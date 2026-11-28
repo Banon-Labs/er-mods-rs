@@ -302,9 +302,13 @@ harness refuses because the agent already completed still closes it. Enforced by
 `scripts/cupcake_turn_scan.py`), tested by `scripts/test-unclosed-finished-agents-signal.py` and
 `scripts/test-cupcake-stop-guards.py`. An agent that is waiting on its own background work is not
 closed until it finishes: a TaskStop on it kills that work (2026-11-11, a waiting agent's selftest).
-`.cupcake/policies/claude/no_stop_waiting_agent.rego` refuses one unless the user's last message names
-the agent or asks to stop it (`.cupcake/signals/task_stop_waiting_agent.sh`,
+`.cupcake/policies/claude/no_stop_waiting_agent.rego` refuses a TaskStop on a subagent still running
+or waiting, or on a shell a subagent started, unless the user's last message tells the agent to stop,
+kill, close or cancel it (`.cupcake/signals/task_stop_waiting_agent.sh`,
 `scripts/cupcake_task_stop_waiting_agent.py`, tested by `scripts/test-task-stop-waiting-agent-signal.py`).
+A question about a task, or a message that only names it, is answered and nothing is stopped (user,
+2026-11-28, after "are needed?" about a subagent and its shell was answered with a TaskStop on both:
+"Nobody asked you to stop both. What was asked of you is known").
 
 A subagent never arms a `Monitor`. Every Monitor event wakes the subagent, and each turn it ends
 after one sends the main session a task notification that has to be answered. A subagent waiting

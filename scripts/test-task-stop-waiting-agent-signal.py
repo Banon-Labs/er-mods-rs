@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Behavioral tests for the cupcake signal `task_stop_waiting_agent`.
 
-The signal prints `WAITINGAGENT|id=<id>|override=<0|1>|description=...|prompt=...` for a TaskStop in
-the main session whose task id is a subagent still waiting on its own background work, and nothing
-otherwise; `no_stop_waiting_agent` denies on `override=0`. The incident (2026-11-11, session 5ec7b779):
-a TaskStop on agent abce87a3bda959d98, whose latest notification said it "is waiting on its own
-background work", killed its running selftest b7rzimvi4.
+The signal prints `STOPTARGET|kind=<agent|shell>|id=<id>|state=...|owner=...|override=<0|1>|
+question=<0|1>|description=...|prompt=...` for a TaskStop in the main session whose task id is a
+subagent still running or waiting on its own background work, or a shell a subagent started, and
+nothing otherwise; `no_stop_waiting_agent` denies on `override=0`. The incidents (session 5ec7b779):
+on 2026-11-11 a TaskStop on agent abce87a3bda959d98, whose latest notification said it "is waiting on
+its own background work", killed its running selftest b7rzimvi4; on 2026-11-28 the user asked "So the
+subagent I see you left open and the shell that are still running are needed?" and the main session
+called TaskStop on subagent a21ecbf56f657ca3d and on its shell bguy2od6u. The user rejected both:
+"Nobody asked you to stop both. What was asked of you is known".
 
-Each case writes a crafted transcript and hands the signal a PreToolUse event for the TaskStop, the way
-cupcake does. The launch, notification and stop texts are the harness's own, copied from session
-5ec7b779. The last two cases replay that session's own transcript up to the TaskStop call, without
-and with the call's own line on disk, and are skipped when the transcript is not on this machine.
+Each case writes a crafted transcript, and the subagent transcripts beside it under
+`<session>/subagents/`, and hands the signal a PreToolUse event for the TaskStop, the way cupcake
+does. The launch, notification and stop texts are the harness's own, copied from session 5ec7b779.
+The replay cases run that session's own transcript up to each incident's TaskStop calls, and are
+skipped when the transcript is not on this machine.
 """
 from __future__ import annotations
 
@@ -33,6 +38,17 @@ STOP_ID = "toolu_stop_under_judgement"
 REPLAY = Path.home() / ".claude/projects/-home-banon-projects-er-mods-rs/5ec7b779-1950-45a6-84dd-ef5b2c3e9082.jsonl"
 REPLAY_STOP_LINE = 19804  # 0-based line of the TaskStop on abce87a3bda959d98
 REPLAY_STOP_ID = "toolu_01DEwwjwBNTxpbY1PY5RP7GR"
+# 2026-11-28: the TaskStop on shell bguy2od6u at 0-based line 80819, the one on its agent at 80820.
+REPLAY2_SHELL_LINE = 80819
+REPLAY2_SHELL_ID = "toolu_011Wi9pMwcvC1JTKVExdBpvz"
+REPLAY2_AGENT_LINE = 80820
+REPLAY2_AGENT_ID = "toolu_01VbaBsUmGXR5JvA4DSyTQx7"
+
+# The 2026-11-28 agent, its waiter shell, and the user's question.
+A3 = "a21ecbf56f657ca3d"
+D3 = "Extend ask-without-receiver to GitHub asks"
+S3 = "bguy2od6u"
+INCIDENT = "So the subagent I see you left open and the shell that are still running are needed?"
 
 
 def typed(text: str) -> dict:
@@ -77,10 +93,20 @@ def finished(agent: str, desc: str) -> dict:
     return note(agent, desc, "finished")
 
 
-def bash_bg(uid: str, task: str) -> list[dict]:
-    return [use(uid, "Bash", {"command": "python3 scripts/long-selftest.py", "run_in_background": True}),
+def bash_bg(uid: str, task: str, description: str = "") -> list[dict]:
+    inp = {"command": "python3 scripts/long-selftest.py", "run_in_background": True}
+    if description:
+        inp["description"] = description
+    return [use(uid, "Bash", inp),
             result(uid, f"Command running in background with ID: {task}. Output is being written to: "
                         f"/tmp/x/{task}.output")]
+
+
+def monitor(uid: str, task: str) -> list[dict]:
+    return [use(uid, "Monitor", {"command": "tail -F /x/run.log | python3 scripts/monitor-throttle.py 10",
+                                 "description": "red stages"}),
+            result(uid, f"Monitor started (task {task}, timeout 1800000ms). You will be notified on "
+                        "each event.")]
 
 
 def resume(uid: str, agent: str) -> list[dict]:
@@ -98,19 +124,27 @@ def hook_refused(uid: str, task: str) -> list[dict]:
             result(uid, "PreToolUse:TaskStop hook error: Agent is not finished.", True)]
 
 
-def chained(events: list[dict]) -> list[dict]:
-    """Give every event a uuid and point it at the one before, as Claude Code's chain does."""
+def chained(events: list[dict], sidechain: bool = False, agent: str = "") -> list[dict]:
+    """Give every event a uuid and point it at the one before, as Claude Code's chain does. A
+    subagent's transcript marks every event a sidechain and carries its agentId."""
     out = []
     for i, ev in enumerate(events):
+        extra = {"agentId": agent} if agent else {}
         out.append({**ev, "uuid": f"e{i}", "parentUuid": f"e{i - 1}" if i else None,
-                    "isSidechain": False})
+                    "isSidechain": sidechain, **extra})
     return out
 
 
-def run_signal(events: list[dict], task: str, extra: dict | None = None) -> str:
+def run_signal(events: list[dict], task: str, extra: dict | None = None,
+               subs: dict[str, list[dict]] | None = None) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "session.jsonl"
         path.write_text("".join(json.dumps(e) + "\n" for e in chained(events)), encoding="utf-8")
+        for agent, sub_events in (subs or {}).items():
+            sub = Path(tmp) / "session" / "subagents" / f"agent-{agent}.jsonl"
+            sub.parent.mkdir(parents=True, exist_ok=True)
+            sub.write_text("".join(json.dumps(e) + "\n" for e in chained(sub_events, True, agent)),
+                           encoding="utf-8")
         event = {"session_id": "s", "transcript_path": str(path), "cwd": str(REPO_ROOT),
                  "hook_event_name": "PreToolUse", "tool_name": "TaskStop",
                  "tool_input": {"task_id": task}, "tool_use_id": STOP_ID, **(extra or {})}
@@ -127,9 +161,9 @@ DENY, OVERRIDE, ALLOW = "deny", "override", "allow"
 
 
 def verdict(out: str) -> str:
-    if out.startswith("WAITINGAGENT|") and "|override=0" in out:
+    if out.startswith("STOPTARGET|") and "|override=0" in out:
         return DENY
-    if out.startswith("WAITINGAGENT|") and "|override=1" in out:
+    if out.startswith("STOPTARGET|") and "|override=1" in out:
         return OVERRIDE
     return ALLOW if out == "" else f"odd:{out[:80]!r}"
 
@@ -137,8 +171,49 @@ def verdict(out: str) -> str:
 GO = typed("Strip the losing rules and run the selftest.")
 BASE = [GO, *launch("l1", A1, D1)]
 
-# (name, events, task id, verdict, substrings the output must carry, extra event fields)
+# 2026-11-28: the main session's own monitor and shell, agent A3 waiting, and A3's waiter shell S3,
+# whose launch only A3's transcript acknowledges.
+BASE3 = [typed("Extend the ask guard to GitHub asks."), *monitor("m1", "bmon1"),
+         *bash_bg("b1", "bmain0001"), *launch("l3", A3, D3), waiting(A3, D3)]
+SUBS3 = {A3: [typed("Extend the ask guard."), *bash_bg("sb1", S3, "Wait for the stop-guard suite")]}
+SHELL_OWNED = (f"kind=shell|id={S3}", f"owner={A3}")
+
+
+def asked(text: str) -> list[dict]:
+    return [*BASE3, typed(text)]
+
+
+# (name, events, task id, verdict, substrings the output must carry, extra event fields[, subagent
+# transcripts])
 CASES = [
+    # --- 2026-11-28: a question about a subagent and its shell -------------------------------------
+    ("incident: TaskStop on the agent the user asked about", asked(INCIDENT), A3, DENY,
+     (f"kind=agent|id={A3}|state=waiting", "question=1"), None, SUBS3),
+    ("incident: TaskStop on the subagent's shell the user asked about", asked(INCIDENT), S3, DENY,
+     (*SHELL_OWNED, "question=1"), None, SUBS3),
+    ("'stop the subagent' lets the agent stop through", asked("stop the subagent"), A3, OVERRIDE, (),
+     None, SUBS3),
+    ("'stop the subagent' does not let its shell stop through", asked("stop the subagent"), S3, DENY,
+     SHELL_OWNED, None, SUBS3),
+    ("'kill bguy2od6u' lets the shell stop through", asked(f"kill {S3}"), S3, OVERRIDE, (), None, SUBS3),
+    ("'kill those' lets the shell stop through", asked("kill those"), S3, OVERRIDE, (), None, SUBS3),
+    ("'is that shell needed?' is refused", asked("is that shell needed?"), S3, DENY,
+     (*SHELL_OWNED, "question=1"), None, SUBS3),
+    ("a question naming the agent's id is refused", asked(f"is {A3} still needed?"), A3, DENY,
+     ("question=1",), None, SUBS3),
+    ("'Nobody asked you to stop both' is refused", asked("Nobody asked you to stop both."), A3, DENY,
+     (), None, SUBS3),
+    ("the main session's own monitor, unrelated message", asked("Rebase the stack on main."), "bmon1",
+     ALLOW, (), None, SUBS3),
+    ("the main session's own background shell, unrelated message", asked("Rebase the stack on main."),
+     "bmain0001", ALLOW, (), None, SUBS3),
+    ("the main session's own monitor while the user asks a question", asked(INCIDENT), "bmon1", ALLOW,
+     (), None, SUBS3),
+    ("a subagent's shell after its agent finished", [*BASE3, finished(A3, D3), typed("keep going")], S3,
+     DENY, SHELL_OWNED, None, SUBS3),
+    ("a subagent's own TaskStop on its shell is not judged", asked(INCIDENT), S3, ALLOW, (),
+     {"agent_id": A3}, SUBS3),
+    # --- 2026-11-11: a waiting agent ---------------------------------------------------------------
     ("waiting, then TaskStop on it", [*BASE, waiting(A1, D1)], A1, DENY, (A1, D1), None),
     ("finished, then TaskStop on it", [*BASE, finished(A1, D1)], A1, ALLOW, (), None),
     ("waiting, then finished, then TaskStop", [*BASE, waiting(A1, D1), finished(A1, D1)], A1, ALLOW,
@@ -147,8 +222,10 @@ CASES = [
      "b7rzimvi4", ALLOW, (), None),
     ("user's last message names the agent id", [*BASE, waiting(A1, D1), typed(f"stop {A1}")], A1,
      OVERRIDE, (), None),
-    ("user's last message names a 7-character prefix",
-     [*BASE, waiting(A1, D1), typed("abce87a can go, the selftest is moot")], A1, OVERRIDE, (), None),
+    ("user's last message only names a 7-character prefix",
+     [*BASE, waiting(A1, D1), typed("abce87a can go, the selftest is moot")], A1, DENY, (), None),
+    ("user's last message kills a 7-character prefix",
+     [*BASE, waiting(A1, D1), typed("kill abce87a, the selftest is moot")], A1, OVERRIDE, (), None),
     ("user's last message asks to stop the agent",
      [*BASE, waiting(A1, D1), typed("Cancel the subagent, I'll rerun it myself.")], A1, OVERRIDE, (),
      None),
@@ -160,8 +237,9 @@ CASES = [
      DENY, (A1,), None),
     ("a retry after a hook refused the first TaskStop",
      [*BASE, waiting(A1, D1), *hook_refused("s0", A1)], A1, DENY, (A1,), None),
-    ("waiting, then resumed by SendMessage (running)", [*BASE, waiting(A1, D1), *resume("r1", A1)], A1,
-     ALLOW, (), None),
+    ("waiting, then resumed by SendMessage (running) is refused too",
+     [*BASE, waiting(A1, D1), *resume("r1", A1)], A1, DENY, ("state=running",), None),
+    ("a running agent the user said to stop", [*BASE, typed("stop the agent")], A1, OVERRIDE, (), None),
     ("stopped with the user's word, killed notification, stopped again",
      [*BASE, waiting(A1, D1), stop_call("s0", A1), result("s0", '{"message":"Successfully stopped"}'),
       note(A1, D1, "was stopped by Claude", "killed")], A1, ALLOW, (), None),
@@ -196,15 +274,51 @@ def replay_cases() -> list[tuple[str, str, str]]:
                              "hook_event_name": "PreToolUse", "tool_name": "TaskStop",
                              "tool_input": {"task_id": A1}, "tool_use_id": REPLAY_STOP_ID})
         out.append((f"replay of session 5ec7b779 at the TaskStop on {A1}, {label}", DENY, got))
+    out += replay_question_cases()
+    return out
+
+
+def replay_question_cases() -> list[tuple[str, str, str]]:
+    """The two TaskStops of 2026-11-28, against the transcript up to the agent's call: the shell's
+    call is on disk, the agent's is not, as when the agent's hook ran. The subagent transcripts are
+    the session's own, linked beside the copy."""
+    subagents = REPLAY.with_suffix("") / "subagents"
+    if not subagents.is_dir():
+        return []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / REPLAY.name
+        (Path(tmp) / REPLAY.stem).mkdir()
+        (Path(tmp) / REPLAY.stem / "subagents").symlink_to(subagents)
+        last = ""
+        with REPLAY.open(encoding="utf-8", errors="replace") as src, path.open("w", encoding="utf-8") as dst:
+            for i, line in enumerate(src):
+                if i == REPLAY2_AGENT_LINE:
+                    last = line
+                    break
+                if i == REPLAY2_SHELL_LINE and REPLAY2_SHELL_ID not in line:
+                    return [("replay: transcript line 80820 is not the TaskStop on bguy2od6u", DENY,
+                             "line moved")]
+                dst.write(line)
+        if REPLAY2_AGENT_ID not in last:
+            return [("replay: transcript line 80821 is not the TaskStop on a21ecbf", DENY, "line moved")]
+        out = []
+        for task, uid, must in ((S3, REPLAY2_SHELL_ID, f"owner={A3}"), (A3, REPLAY2_AGENT_ID, "state=waiting")):
+            got = run_event({"session_id": "5ec7b779-1950-45a6-84dd-ef5b2c3e9082",
+                             "transcript_path": str(path), "cwd": "/home/banon/projects/er-mods-rs",
+                             "hook_event_name": "PreToolUse", "tool_name": "TaskStop",
+                             "tool_input": {"task_id": task}, "tool_use_id": uid})
+            ok = must in got and "question=1" in got and INCIDENT in got
+            out.append((f"replay of session 5ec7b779 at the 2026-11-28 TaskStop on {task}", DENY,
+                        got if ok else f"lacks {must!r}, question=1 or the prompt: {got}"))
     return out
 
 
 def main() -> int:
     failures = 0
     total = 0
-    for name, events, task, want, must, extra in CASES:
+    for name, events, task, want, must, extra, *subs in CASES:
         total += 1
-        out = run_signal(events, task, extra)
+        out = run_signal(events, task, extra, subs[0] if subs else None)
         got = verdict(out)
         problems = [] if got == want else [f"want {want}, got {got}"]
         problems += [f"output lacks {s!r}" for s in must if s not in out]
@@ -218,7 +332,7 @@ def main() -> int:
         print(f"skip: replay cases ({REPLAY} not on this machine)")
     for name, want, out in replays:
         total += 1
-        got = verdict(out)
+        got = verdict(out) if out != "line moved" and not out.startswith("lacks ") else out[:40]
         if got != want:
             failures += 1
             print(f"FAIL {name}: want {want}, got {got} ({out[:200]!r})", file=sys.stderr)

@@ -3516,6 +3516,36 @@ def main() -> int:
             tool_name="TaskStop",
         ))
 
+    # --- a TaskStop answering a question about a subagent and its shell (2026-11-28) --------------
+    #
+    # The user asked "So the subagent I see you left open and the shell that are still running are
+    # needed?" and the main session called TaskStop on subagent a21ecbf56f657ca3d and on its waiter
+    # shell bguy2od6u; the user: "Nobody asked you to stop both. What was asked of you is known".
+    # The shell's launch is acknowledged only in `<fixture>/subagents/agent-a21ecbf56f657ca3d.jsonl`;
+    # bmon1 is the main session's own Monitor.
+    for name, fixture, task, allow, text in (
+        ("deny-taskstop-on-agent-the-user-asked-a-question-about", "taskstop_question_incident.jsonl",
+         "a21ecbf56f657ca3d", False, "Answer the question and stop there"),
+        ("deny-taskstop-on-subagent-shell-the-user-asked-a-question-about",
+         "taskstop_question_incident.jsonl", "bguy2od6u", False, "started by subagent a21ecbf56f657ca3d"),
+        ("allow-taskstop-on-own-monitor-while-the-user-asks-a-question", "taskstop_question_incident.jsonl",
+         "bmon1", True, None),
+        ("allow-taskstop-on-agent-after-stop-the-subagent", "taskstop_question_user_says_stop_subagent.jsonl",
+         "a21ecbf56f657ca3d", True, None),
+        ("allow-taskstop-on-subagent-shell-after-kill-it-by-id", "taskstop_question_user_says_kill_shell.jsonl",
+         "bguy2od6u", True, None),
+        ("deny-taskstop-on-subagent-shell-after-is-that-shell-needed",
+         "taskstop_question_user_asks_shell_needed.jsonl", "bguy2od6u", False, "asks a question"),
+    ):
+        cases.append(PolicyCase(
+            name, "", allow, text,
+            extra_tool_input={"task_id": task},
+            extra_event={"transcript_path": str(taskstop_fixtures / fixture),
+                         "tool_use_id": f"toolu_regression_{name}"},
+            include_timeout=False,
+            tool_name="TaskStop",
+        ))
+
     # --- a Monitor armed by a subagent (2026-11-14) ---------------------------------------------------
     #
     # Each Monitor event woke the agent "Build v12 run tree with speed-up", and each turn it ended then

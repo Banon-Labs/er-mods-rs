@@ -1,6 +1,6 @@
 # METADATA
 # scope: package
-# title: Refuse a TaskStop on a subagent still waiting on its own background work
+# title: Refuse a TaskStop on a working subagent or a subagent's shell the user did not ask to stop
 # authors: ["er-quickload agents"]
 # custom:
 #   severity: HIGH
@@ -11,16 +11,21 @@
 #     called TaskStop on the agent to close it, as the Stop guard no_unclosed_finished_agents tells
 #     it to do for finished agents, and the selftest died with it: its output ends in "[killed]".
 #
-#     A waiting agent is not finished. It notifies again, "finished", when its own background work
-#     ends, and that is when it is closed. The `task_stop_waiting_agent` signal
-#     (`scripts/cupcake_task_stop_waiting_agent.py`) reads the agent's state with
-#     `cupcake_turn_scan.subagent_states`, the reader the Stop guard uses, and this policy denies the
-#     TaskStop while that state is "waiting". A bash or monitor task id, and an agent that finished,
-#     was stopped or is running, are not judged.
+#     2026-11-28, same session: the user asked "So the subagent I see you left open and the shell
+#     that are still running are needed?" The main session answered "No ... so I'm stopping both"
+#     and called TaskStop on shell bguy2od6u, started by subagent a21ecbf56f657ca3d, and on that
+#     agent. The user rejected both: "Nobody asked you to stop both. What was asked of you is known".
+#     A question about a task is not a request to stop it; the shell had not been judged at all.
 #
-#     The override is the user's own last typed message naming the agent (its id or a 7-character
-#     prefix of it) or asking to stop it, read the way no_product_work_before_tool_fix reads it:
-#     only a message the user typed counts.
+#     The `task_stop_waiting_agent` signal (`scripts/cupcake_task_stop_waiting_agent.py`) prints a
+#     STOPTARGET line for a TaskStop on an agent the main session launched that is still running or
+#     waiting (state from `cupcake_turn_scan.subagent_states`, the reader the Stop guard uses), or on
+#     a shell whose launch is acknowledged in a subagent's transcript (`cupcake_session_tasks.launches`).
+#     A finished agent, and a shell or monitor the main session started itself, are not judged.
+#
+#     The override is the user's own last typed message asking for the stop: a stop, kill, close,
+#     cancel, abort or terminate verb in command position whose object is the target. A question
+#     never counts, and naming the target alone does not either.
 #   routing:
 #     required_events: ["PreToolUse"]
 #     required_tools: ["TaskStop"]
@@ -32,27 +37,51 @@ import rego.v1
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
 	input.tool_name == "TaskStop"
-	waiting
+	judged
 	not overridden
 	decision := {
 		"rule_id": "ER-EFFECTS-NO-STOP-WAITING-AGENT",
-		"reason": concat("", [
-			"Agent ", field_or_empty("id"), " (\"", field_or_empty("description"), "\") is not finished: its latest notification says it is waiting on its own background work. ",
-			"A TaskStop on it kills that work with it -- on 2026-11-11 a TaskStop on a waiting agent killed its running selftest. ",
-			"Leave it running. It will notify \"finished\" when that work ends; consume its result then and close it with TaskStop. ",
-			"Stop it now only if the user asks: their own message naming the agent id or asking to stop the agent lets this through.",
-		]),
+		"reason": concat("", [question_part, target_part, override_part]),
 		"severity": "HIGH",
 	}
 }
 
-waiting if field_or_empty("id") != ""
+judged if field_or_empty("id") != ""
 
 overridden if field_or_empty("override") == "1"
 
+question_part := concat("", [
+	"The user's last message asks a question (\"", field_or_empty("prompt"), "\"); it does not ask you to stop anything. ",
+	"Answer the question and stop there: do not TaskStop anything because of it. ",
+	"On 2026-11-28 the user asked whether a subagent and its shell were needed, the agent answered and stopped both, and the user said: \"Nobody asked you to stop both. What was asked of you is known\". ",
+]) if {
+	field_or_empty("question") == "1"
+} else := ""
+
+target_part := concat("", [
+	"Shell ", field_or_empty("id"), " (\"", field_or_empty("description"), "\") was started by subagent ", field_or_empty("owner"), ", not by you. ",
+	"A TaskStop on it kills that agent's work. ",
+]) if {
+	field_or_empty("kind") == "shell"
+} else := concat("", [
+	"Agent ", field_or_empty("id"), " (\"", field_or_empty("description"), "\") is not finished: its latest notification says it is waiting on its own background work. ",
+	"A TaskStop on it kills that work with it -- on 2026-11-11 a TaskStop on a waiting agent killed its running selftest. ",
+	"Leave it running. It will notify \"finished\" when that work ends; consume its result then and close it with TaskStop. ",
+]) if {
+	field_or_empty("state") == "waiting"
+} else := concat("", [
+	"Agent ", field_or_empty("id"), " (\"", field_or_empty("description"), "\") is still running. ",
+	"A TaskStop on it kills its work. Leave it running; it will notify \"finished\" when it is done, and you close it then. ",
+])
+
+override_part := concat("", [
+	"Stop it now only if the user asks: their own message telling you to stop, kill, close or cancel it lets this through. ",
+	"A question about it, or a message that only names it, does not.",
+])
+
 facts := line if {
 	line := signal_value
-	startswith(line, "WAITINGAGENT|")
+	startswith(line, "STOPTARGET|")
 } else := ""
 
 field_or_empty(name) := value if {
