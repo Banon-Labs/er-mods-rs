@@ -924,8 +924,8 @@ def subagent_states(events: list[dict]) -> list[Subagent]:
     and transitions `finished_open_agents` documents), oldest state change first.
 
     `finished_open_agents` keeps the finished ones for the Stop guard that says "close it". The
-    PreToolUse guard that refuses a TaskStop on an agent still waiting on its own background work
-    (`scripts/cupcake_task_stop_waiting_agent.py`) reads the waiting ones. One reader, so the two
+    PreToolUse guard that refuses a TaskStop on an agent still running or waiting on its own
+    background work (`scripts/cupcake_task_stop_waiting_agent.py`) reads the working ones. One reader, so the two
     guards cannot disagree about which state an agent is in.
     """
     agents: dict[str, Subagent] = {}

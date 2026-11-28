@@ -2,13 +2,17 @@
 # Cupcake signal: task_stop_waiting_agent
 #
 # Consumed by `.cupcake/policies/claude/no_stop_waiting_agent.rego`. For a TaskStop in the main
-# session whose task id is a subagent still waiting on its own background work, prints one line
+# session whose task id is a subagent still running or waiting on its own background work, or a
+# shell a subagent started, prints one line
 #
-#   WAITINGAGENT|id=<agent id>|override=<0|1>|description=<description>|prompt=<user's last message>
+#   STOPTARGET|kind=<agent|shell>|id=<id>|state=<running|waiting|shell>|owner=<agent or main>
+#     |override=<0|1>|question=<0|1>|description=<description>|prompt=<user's last message>
 #
-# and nothing for anything else. `override=1` means the user's own last typed message names the agent
-# or asks to stop it. The judgement and the incident behind it (2026-11-11: a TaskStop on agent
-# abce87a3bda959d98 killed its running selftest) live in `scripts/cupcake_task_stop_waiting_agent.py`.
+# and nothing for anything else (a finished agent, the main session's own shells and monitors).
+# `override=1` means the user's own last typed message tells the agent to stop it; a question about
+# it, or a mention of it, does not. The judgement and the incidents behind it (2026-11-11: a TaskStop
+# on agent abce87a3bda959d98 killed its running selftest; 2026-11-28: a question about a subagent and
+# its shell was answered with a TaskStop on both) live in `scripts/cupcake_task_stop_waiting_agent.py`.
 #
 # Fails open: any other tool, a subagent's call, an unreadable transcript or a crash prints nothing,
 # and the policy allows on an empty signal.
@@ -29,6 +33,7 @@ case "$event" in
 esac
 
 # Same budget as `push_authorization.sh`: cupcake drops a discovered signal after 5 s. On the
-# 46 MB transcript of session 5ec7b779 the reader takes about 1.5 s.
+# 46 MB transcript of session 5ec7b779 the reader takes about 1.5 s; on its 202 MB transcript and 183
+# subagent transcripts, 2.1 s for an agent and 0.4 s for a shell (measured 2026-11-28).
 printf '%s' "$event" | timeout 4.5 python3 "$reader" 2>/dev/null || true
 exit 0
