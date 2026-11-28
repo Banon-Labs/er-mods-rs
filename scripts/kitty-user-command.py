@@ -54,8 +54,10 @@ import time
 # the condition. A new window's fish runs its config (fastfetch, direnv) before the first prompt, and
 # text sent during that time is consumed by startup and never reaches the line editor -- measured
 # 2026-10-13, when two handed-over tabs showed bare prompts with neither comment nor command.
+# The paste deadline was 5 s until 2026-11-26, when a paste took 3.4 s to reach the screen at a load
+# average of 24 on 4 CPUs.
 SHELL_READY_DEADLINE_S = 20.0
-SCREEN_DEADLINE_S = 5.0
+SCREEN_DEADLINE_S = 20.0
 
 #: What a helper opens: a split (a new window in the agent's own tab) by default, or a tab.
 SPLIT = "split"
@@ -144,18 +146,19 @@ def pasted_block(comments: list[str], prompt_text: str) -> str:
     return "\n".join([*comments, prompt_text])
 
 
-def paste_into(listener: str, match: str, comments: list[str], prompt_text: str) -> None:
-    """Paste the comments and the command as a single block and leave it at the prompt.
+def paste_into(listener: str, match: str, text: str) -> None:
+    """Paste `text` at the cursor as one bracketed paste, submitting nothing.
 
-    One bracketed paste, so nothing can arrive out of order. fish keeps a pasted newline in the
-    buffer instead of running it, and when the user presses enter the `#` lines are comments and
-    the last line runs. Measured 2026-10-15: each comment used to be pasted and submitted on its
-    own, with the next paste sent before fish had redrawn its prompt, and a tab came up as
-    `bash -c '...'# <second comment>` -- the second comment landed after the command's closing
-    quote. Keystrokes are no better: on 2026-10-13 the typed form lost the `'"'"'` quoting.
+    fish keeps a pasted newline in the buffer instead of running it, so the comments, pasted with
+    a trailing newline, and then the command make one buffer: when the user presses enter the `#`
+    lines are comments and the last line runs. The command is pasted only once the comments are
+    on screen (`paste_and_confirm`), so it cannot land before them. Measured 2026-10-15: each
+    comment used to be pasted and submitted on its own, with the next paste sent before fish had
+    redrawn its prompt, and a tab came up as `bash -c '...'# <second comment>` -- the second
+    comment landed after the command's closing quote. Keystrokes are no better: on 2026-10-13 the
+    typed form lost the `'"'"'` quoting.
     """
-    block = pasted_block(comments, prompt_text)
-    kitty(listener, "send-text", f"--match={match}", "--bracketed-paste=enable", "--stdin", stdin=block)
+    kitty(listener, "send-text", f"--match={match}", "--bracketed-paste=enable", "--stdin", stdin=text)
 
 
 def kitty(listener: str, *argv: str, stdin: str | None = None) -> str:
@@ -184,23 +187,34 @@ def listener_or_exit() -> str:
     return listener
 
 
+def window_size(listener: str, match: str) -> tuple[int, int]:
+    """(rows, columns) of the one window `match` names, from `kitty @ ls`."""
+    listing = json.loads(kitty(listener, "ls", f"--match={match}"))
+    window = next(w for os_window in listing for tab in os_window["tabs"] for w in tab["windows"])
+    return window["lines"], window["columns"]
+
+
 def at_prompt(listener: str, match: str) -> bool:
     """kitty's shell integration marks each prompt, and `kitty @ ls` reports it per window."""
     listing = json.loads(kitty(listener, "ls", f"--match={match}"))
     return any(w.get("at_prompt") for os_window in listing for tab in os_window["tabs"] for w in tab["windows"])
 
 
-def screen_text(listener: str, match: str) -> str:
-    return kitty(listener, "get-text", f"--match={match}")
+def screen_text(listener: str, match: str, extent: str = "screen") -> str:
+    """What the window shows: the visible rows, or with `extent="all"` the scrollback as well."""
+    return kitty(listener, "get-text", f"--match={match}", f"--extent={extent}")
 
 
-def poll(what: str, deadline_s: float, probe) -> None:
+def poll(what: str, deadline_s: float, probe, window_id: str | None = None) -> None:
     """Ask kitty until it reports the condition. Each probe is a blocking `kitty @` round trip,
-    which paces the loop; there is no sleep between them."""
+    which paces the loop; there is no sleep between them. A failure names the window it opened,
+    which stays open, so the caller can find it and read it."""
     deadline = time.monotonic() + deadline_s
     while not probe():
         if time.monotonic() > deadline:
-            raise SystemExit(f"gave up after {deadline_s:.0f}s waiting for {what}")
+            where = (f"; window {window_id} is still open (kitty @ get-text --match id:{window_id})"
+                     if window_id else "")
+            raise SystemExit(f"gave up after {deadline_s:.0f}s waiting for {what}{where}")
 
 
 def launch_ready_window(listener: str, title: str, cwd: str, keep_focus: bool, kind: str) -> tuple[str, str]:
@@ -214,7 +228,8 @@ def launch_ready_window(listener: str, title: str, cwd: str, keep_focus: bool, k
     if not window_id.isdigit():
         raise SystemExit(f"kitty @ launch did not return a window id: {window_id!r}")
     match = f"id:{window_id}"
-    poll(f"the first prompt in window {window_id}", SHELL_READY_DEADLINE_S, lambda: at_prompt(listener, match))
+    poll(f"the first prompt in window {window_id}", SHELL_READY_DEADLINE_S,
+         lambda: at_prompt(listener, match), window_id)
     return match, where
 
 
@@ -222,36 +237,79 @@ def without_whitespace(text: str) -> str:
     return "".join(text.split())
 
 
-def pasted_landed(listener: str, match: str, comments: list[str], prompt_text: str) -> bool:
-    """The whole block, in order, on screen.
+def block_shown(text: str, comments: list[str], prompt_text: str) -> bool:
+    """Whether `text`, read back from a window, holds the whole block in order.
 
     Compared without whitespace: a command longer than the window reads back split across lines,
     so a 359-character command came back as `--body` and `-file` on two lines and failed a plain
     substring test. Compared as one string rather than line by line, because the line-by-line
     check passed on 2026-10-15 for a tab whose second comment sat after the command.
     """
-    screen = without_whitespace(screen_text(listener, match))
-    return without_whitespace(pasted_block(comments, prompt_text)) in screen
+    return without_whitespace(pasted_block(comments, prompt_text)) in without_whitespace(text)
 
 
-def paste_and_confirm(listener: str, match: str, comments: list[str], prompt_text: str) -> None:
-    paste_into(listener, match, comments, prompt_text)
-    poll(
-        "the comments and the command to appear on screen",
-        SCREEN_DEADLINE_S,
-        lambda: pasted_landed(listener, match, comments, prompt_text),
-    )
+def tail_fills_screen(visible: str, comments: list[str], prompt_text: str) -> bool:
+    """Whether the visible rows hold nothing but the end of the block.
+
+    That is what fish shows of a command line taller than the window: the rows that end at the
+    cursor, with the prompt and the first lines drawn nowhere, the scrollback included (measured
+    2026-11-26: a 6-row, 171-column split given a 2094-character block held its last 886
+    characters and nothing before them). It proves the paste reached the line editor and ends
+    where the block ends, not that its start is there: a block that lost its start and is still
+    taller than the window looks the same. `paste_and_confirm` covers the start by seeing the
+    comments on screen before it pastes the command.
+    """
+    seen = without_whitespace(visible)
+    return bool(seen) and without_whitespace(pasted_block(comments, prompt_text)).endswith(seen)
+
+
+def pasted_landed(listener: str, match: str, comments: list[str], prompt_text: str) -> str | None:
+    """How the block shows in the window: "whole" when all of it is there in order, scrollback
+    included; "tail" when it is taller than the window and the visible rows are its end; None
+    while neither holds.
+
+    The scrollback counts because a block taller than the window scrolls its first lines off the
+    visible rows. On 2026-11-26 a 6-row, 57-column split held a 640-character push command with a
+    status file in 12 rows, the visible rows showed only its last line, and three hand-overs in one
+    session reported failure for windows the user then ran the command from.
+    """
+    if block_shown(screen_text(listener, match, "all"), comments, prompt_text):
+        return "whole"
+    return "tail" if tail_fills_screen(screen_text(listener, match), comments, prompt_text) else None
+
+
+def paste_and_confirm(listener: str, match: str, comments: list[str], prompt_text: str) -> str:
+    """Paste the comments, wait until they show, then paste the command and wait until the whole
+    block shows; return how it shows ("whole" or "tail").
+
+    Two pastes because a block taller than the window can only be seen by its end
+    (`tail_fills_screen`): seeing the comments first is what shows its start reached the line
+    editor."""
+    window_id = match.removeprefix("id:")
+    how: list[str | None] = [None]
+
+    def landed(head: list[str], text: str) -> bool:
+        how[0] = pasted_landed(listener, match, head, text)
+        return how[0] is not None
+
+    if comments:
+        paste_into(listener, match, pasted_block(comments, ""))
+        poll("the comments to appear on screen", SCREEN_DEADLINE_S, lambda: landed(comments, ""), window_id)
+    paste_into(listener, match, prompt_text)
+    poll("the comments and the command to appear on screen", SCREEN_DEADLINE_S,
+         lambda: landed(comments, prompt_text), window_id)
+    return how[0]
 
 
 def open_window(title: str, cwd: str, comments: list[str], prompt_text: str, kind: str) -> int:
     listener = listener_or_exit()
     match, where = launch_ready_window(listener, title, cwd, keep_focus=False, kind=kind)
-    paste_and_confirm(listener, match, comments, prompt_text)
+    how = paste_and_confirm(listener, match, comments, prompt_text)
     kitty(listener, "focus-window", f"--match={match}")
     window_id = int(match.removeprefix("id:"))
     print(json.dumps({
         "window_id": window_id, "window_type": kind, "placement": where, "title": title, "cwd": cwd,
-        "pre_pasted": prompt_text, "on_screen": True,
+        "pre_pasted": prompt_text, "on_screen": how,
     }))
     return 0
 
@@ -300,19 +358,32 @@ def live_selftest(kind: str) -> int:
     and compares the printed arguments. It also reads which tab the window opened in: a split must
     share the agent window's tab, a tab must not. The scratch window opens without taking focus and
     is closed afterwards, and the probe command only prints its own arguments.
+
+    It runs twice: once with a command longer than the window is wide, and once with a block
+    taller than the window, which fish shows only the end of (`tail_fills_screen`).
     """
     listener = listener_or_exit()
-    # The padding makes the command longer than any window is wide, so fish breaks it across
-    # lines the way it broke the 359-character PR command. Its length is printed rather than the
-    # padding itself, because a wrapped output line cannot be told from two lines on read-back.
-    padding = "w" * 400
-    probe = f"p=\"{padding}\"; printf '[%s]\\n' \"account's\" \"tail.md\" \"${{#p}}\" && echo '[done]'"
-    expected = f"[account's]\n[tail.md]\n[{len(padding)}]\n[done]\n"
+    ok = live_probe(listener, kind, tall=False)
+    ok = live_probe(listener, kind, tall=True) and ok
+    print("live selftest:", "PASS" if ok else "FAILED")
+    return 0 if ok else 1
+
+
+def live_probe(listener: str, kind: str, tall: bool) -> bool:
     comments = comment_lines(["why it's run", "second line"])
     match, _ = launch_ready_window(listener, "quote-probe", "/tmp", keep_focus=True, kind=kind)
     try:
+        # The padding makes the command longer than any window is wide, so fish breaks it across
+        # lines the way it broke the 359-character PR command; `tall` makes the block twice the
+        # window's area, as the 640-character push command was in a 6-row split on 2026-11-26.
+        # Its length is printed rather than the padding itself, because a wrapped output line
+        # cannot be told from two lines on read-back.
+        rows, cols = window_size(listener, match)
+        padding = "w" * (2 * rows * cols if tall else 400)
+        probe = f"p=\"{padding}\"; printf '[%s]\\n' \"account's\" \"tail.md\" \"${{#p}}\" && echo '[done]'"
+        expected = f"[account's]\n[tail.md]\n[{len(padding)}]\n[done]\n"
         placed, placed_words = placement_check(listener, int(match.removeprefix("id:")), kind)
-        paste_and_confirm(listener, match, comments, wrap(probe, raw=False))
+        how = paste_and_confirm(listener, match, comments, wrap(probe, raw=False))
         # The block must still be waiting at the prompt: a pasted newline that ran the buffer
         # early would hand the user a command that had already gone.
         ran_early = "[done]" in screen_text(listener, match).splitlines()
@@ -322,21 +393,23 @@ def live_selftest(kind: str) -> int:
             SCREEN_DEADLINE_S,
             lambda: "[done]" in screen_text(listener, match).splitlines(),
         )
-        screen = screen_text(listener, match)
+        screen = screen_text(listener, match, "all")
     finally:
         kitty(listener, "close-window", f"--match={match}")
     got = "".join(f"{line}\n" for line in screen.splitlines() if re.fullmatch(r"\[[^\]]*\]", line))
+    # Fish never draws the comments of a block it shows only the end of; that the command ran
+    # with the right arguments is then the proof they came first, since a comment pasted after
+    # the closing quote joins the command's last word and `[done]` prints as `[done]#`.
     comments_shown = "# why it's run" in screen and "# second line" in screen
-    ok = got == expected and comments_shown and not ran_early
+    ok = got == expected and (comments_shown or how == "tail") and not ran_early
     print(
-        f"{'ok  ' if ok else 'FAIL'} fish executed -> {got!r}; comments shown={comments_shown}; "
-        f"ran before enter={ran_early}"
+        f"{'ok  ' if ok else 'FAIL'} fish executed -> {got!r}; block shown={how}; "
+        f"comments shown={comments_shown}; ran before enter={ran_early}; "
+        f"{len(probe)}-character command in a {rows}x{cols} window"
     )
     expect = "the agent window's tab" if kind == SPLIT else "a tab of its own"
     print(f"{'FAIL' if placed is False else 'ok  '} {kind} in {expect}: {placed_words}")
-    ok = ok and placed is not False
-    print("live selftest:", "PASS" if ok else "FAILED")
-    return 0 if ok else 1
+    return ok and placed is not False
 
 
 def selftest() -> int:
@@ -384,6 +457,7 @@ def selftest() -> int:
                       and lines[2].startswith(f"exit={code} "))
                 failures += not ok
                 print(f"{'ok  ' if ok else 'FAIL'} {shell:4} status file of {command!r} -> {lines!r}")
+    failures += tall_block_selftest()
     failures += placement_selftest()
     print("selftest:", "PASS" if failures == 0 else f"{failures} FAILED")
     return 0 if failures == 0 else 1
@@ -400,6 +474,52 @@ def sudo_home_programs(command: str, which=shutil.which) -> list[tuple[str, str]
         if path and path.startswith(home):
             out.append((name, path))
     return out
+
+
+def tall_block_selftest() -> int:
+    """A push command with a status file in a 6-row, 57-column split, as on 2026-11-26, soft-wrapped
+    at the width under fish's prompt and continuation indent, read back three ways:
+
+      * scrolled: the whole block drawn, its start scrolled into the scrollback -- found "whole",
+        and not in the visible rows alone, or the case no longer covers a block taller than them;
+      * fish's tall view: only the block's last rows drawn anywhere -- found "tail";
+      * start eaten: the prompt, then only the command -- found neither way. Here the remainder
+        fits in a taller window; one that is still taller than the window reads as "tail", which
+        is why `paste_and_confirm` sees the comments before it pastes the command.
+    """
+    rows, cols = 6, 57
+    status = "/tmp/claude-1000/-home-banon-projects-er-mods-rs/session/scratchpad/push-status.txt"
+    command = with_status("git -C /home/banon/projects/er-mods-rs/.claude/worktrees/agent-0123456789abcdef0 "
+                          "push -u origin fix/kitty-user-command-screen-check", status)
+    comments = comment_lines(["The agent may not push; this publishes fix/kitty-user-command-screen-check."])
+    prompt_text = wrap(command, raw=False)
+
+    def rows_of(*shown: str) -> list[str]:
+        return [chunk for line in shown for chunk in (line[i:i + cols] for i in range(0, len(line), cols))]
+
+    prompt = "\xa0banon\xa0/\xa0tmp\xa0"
+    scrolled = rows_of("fastfetch output", prompt + comments[0], " " * 19 + prompt_text)
+    tall = rows_of(" " * 19 + prompt_text)[-rows:]
+
+    def read(lines: list[str], height: int) -> str | None:
+        """What `pasted_landed` makes of a window `height` rows tall showing `lines`."""
+        if block_shown("\n".join(lines), comments, prompt_text):
+            return "whole"
+        return "tail" if tail_fills_screen("\n".join(lines[-height:]), comments, prompt_text) else None
+
+    failures = 0
+    for name, lines, height, want in (
+        ("scrolled", scrolled, rows, "whole"),
+        ("tall view", tall, rows, "tail"),
+        ("start eaten", rows_of("fastfetch output", prompt + prompt_text), 4 * rows, None),
+    ):
+        got = read(lines, height)
+        ok = got == want and (name != "scrolled" or (len(lines) > rows and not block_shown(
+            "\n".join(lines[-rows:]), comments, prompt_text)))
+        failures += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} {len(prompt_text)}-character command, {name}, {len(lines)} rows "
+              f"in a {height}x{cols} window -> {got}")
+    return failures
 
 
 def placement_selftest() -> int:
