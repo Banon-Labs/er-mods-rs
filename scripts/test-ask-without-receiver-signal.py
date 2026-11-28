@@ -88,6 +88,36 @@ R8_CLOSER = (
 R8_LINE = "- **r8 full run** (task b2mrgwhrl): 850 of 1,276 attacks done. "
 
 
+# The 2026-11-28 closer, verbatim: the user would have had to type that the PRs were ready.
+GH_ASK = (
+    "CI passed on both #642 and #643, and both are still drafts. Once you mark them ready, I'll merge "
+    "them, along with cupcake-config #6 and #7."
+)
+
+
+def bg(uid: str, task: str, command: str) -> list[dict]:
+    return [
+        use(uid, "Bash", {"command": command, "run_in_background": True}),
+        result(uid, f"Command running in background with ID: {task}. Output is being written to: "
+                    f"/tmp/{task}.output. You will be notified when it completes."),
+    ]
+
+
+UNDRAFT_642 = bg("g1", "bg642", 'until [ "$(gh pr view 642 --json isDraft -q .isDraft)" = false ]; '
+                                "do sleep 20; done; echo undrafted")
+UNDRAFT_999 = bg("g9", "bg999", 'until [ "$(gh pr view 999 --json isDraft -q .isDraft)" = false ]; '
+                                "do sleep 20; done")
+STATUS_FILE_WAIT = bg("s5", "bs5", "until grep -q '^exit=' /tmp/push-642.status; do sleep 5; done")
+
+
+def queued_done(uid: str, task: str) -> dict:
+    """A finished notification delivered mid-turn, as a queued_command attachment."""
+    return {"type": "attachment", "attachment": {
+        "type": "queued_command",
+        "prompt": f"<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{uid}</tool-use-id>\n"
+                  f"<status>completed</status>\n<summary>done</summary>\n</task-notification>"}}
+
+
 def run_signal(events: list[dict]) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "session.jsonl"
@@ -339,6 +369,35 @@ CASES = [
     ("I need the game open, phrase line present",
      [user("go"), say("Your reply pays for the commit:\n\nauthorize commit\n\n"
                       "After that I need the game open on the title screen.")], HALT),
+    ("2026-11-28 closer: mark them ready, nothing armed", [user("go"), say(GH_ASK)], HALT),
+    ("mark them ready, until-loop on gh pr view 642", [user("go"), *UNDRAFT_642, say(GH_ASK)], ALLOW),
+    ("mark them ready, Monitor on the trace log is no receiver",
+     [user("go"), *MONITOR, say(GH_ASK)], HALT),
+    ("mark them ready, until-loop on a status file is no receiver",
+     [user("go"), *STATUS_FILE_WAIT, say(GH_ASK)], HALT),
+    ("mark them ready, the only poll follows another PR",
+     [user("go"), *UNDRAFT_999, say(GH_ASK)], HALT),
+    ("mark them ready, poll finished, notified as a queued_command attachment",
+     [user("go"), *UNDRAFT_642, queued_done("g1", "bg642"), say(GH_ASK)], HALT),
+    ("in-game ask, receiver finished, notified as a queued_command attachment",
+     [user("go"), *UNTIL, queued_done("u1", "bu1"), say(ASK)], HALT),
+    ("approve on GitHub is not a typed approval",
+     [user("go"), say("Once you approve the review on #642, I'll merge it.")], HALT),
+    ("undraft with no PR named, any gh poll receives it",
+     [user("go"), *bg("g2", "bg2", "until gh pr view --json isDraft -q .isDraft | grep -q false; "
+                                   "do sleep 20; done"),
+      say("Let me know when you've undrafted it.")], ALLOW),
+    ("re-run CI, nothing armed",
+     [user("go"), say("CI on PR 642 failed on a flaky runner. Please re-run the failed job.")], HALT),
+    ("authorize commit beside a PR needs no poll",
+     [user("go"), say("The review fixes for #642 are written. I need your `authorize commit` reply "
+                      "before I can commit them:\n\nauthorize commit")], ALLOW),
+    ("authorize <sha> beside a PR needs no poll",
+     [user("go"), say("Before I merge #642 I need the `authorize 6ebcd76b0000` phrase for its push.")],
+     ALLOW),
+    ("in-game close beside a PR is not a GitHub ask",
+     [user("go"), *UNTIL, say("PR #640 is merged. I need you to close the item list with B twice.")],
+     ALLOW),
     ("self need", [user("go"), say("I need to rebuild the shell before the next run.")], ALLOW),
     ("quoted ask", [user("go"), say('The bad closer was "I need you to close the item list".')], ALLOW),
     ("ask mid-turn, report at the end",

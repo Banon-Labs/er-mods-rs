@@ -1,6 +1,6 @@
 # METADATA
 # scope: package
-# title: Ban asking the user for an in-game action with nothing armed to receive it
+# title: Ban asking the user for an action with nothing armed to receive it
 # authors: ["er-quickload agents"]
 # custom:
 #   severity: HIGH
@@ -18,6 +18,11 @@
 #     because its exit is not what the user is being asked to cause. Asks answered by the user's
 #     typed reply (judgement, preference, approval, credential, sudo, paste) are exempt in the
 #     signal. The halt quotes the offending sentence back.
+#
+#     User correction 2026-11-28: "Once i mark them as ready, you're completely reliant on me to
+#     tell you that they are marked as ready." An ask for a change on GitHub (mark a PR ready,
+#     approve, merge, close, re-run CI, change a setting) is tagged EXTERNAL by the signal, and only
+#     a live wait that polls that state on GitHub, for a PR the ask names, receives it.
 #   routing:
 #     required_events: ["Stop"]
 #     required_signals: ["last_assistant_ask_without_receiver"]
@@ -36,6 +41,7 @@ halt contains decision if {
 }
 
 reason_for(s) := msg if {
+	not external
 	msg := concat("", [
 		"You asked the user for something you have no receiver for: '", s,
 		"'. Nothing armed in this session will wake you when they do it -- no live Monitor, no background wait whose exit is the event -- so the result would sit in a log until they come back and say 'done'. ",
@@ -44,13 +50,28 @@ reason_for(s) := msg if {
 	])
 }
 
+reason_for(s) := msg if {
+	external
+	msg := concat("", [
+		"You asked the user for something you have no receiver for: '", s,
+		"'. That is a change on GitHub you can read yourself, and nothing armed in this session polls it, so you would learn of it only when they type that it is done. ",
+		"Arm the receiver first: a run_in_background until-loop on that state for the PR you named, for example until [ \"$(gh pr view <N> --json isDraft -q .isDraft)\" = false ]; do sleep 20; done, ",
+		"or gh pr view <N> --json state, reviewDecision or mergeStateStatus, or gh run view <id> --json status. Then ask, and act on its exit without waiting for their reply. ",
+		"A log tail or a wait on something else is no receiver for it.",
+	])
+}
+
+external if startswith(body, "EXTERNAL:")
+
 sentence := s if {
 	startswith(raw, "ASKNORECEIVER:")
-	s := trim(trim_prefix(raw, "ASKNORECEIVER:"), " \t\r\n")
+	s := trim(trim_prefix(body, "EXTERNAL:"), " \t\r\n")
 } else := s if {
 	raw != ""
 	s := raw
 }
+
+body := trim_prefix(raw, "ASKNORECEIVER:")
 
 raw := trim(signal_value, " \t\r\n")
 

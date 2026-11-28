@@ -24,6 +24,24 @@
 #     result was the "running in background" acknowledgement and no finished notification came).
 #     A background job that merely runs (a watcher, a build, a server) is not one: its exit is not
 #     the awaited event, so it would never re-invoke the agent when the user acts.
+# Whether a task is still running comes from `cupcake_turn_scan.running_background_tasks`, which
+# reads a finished notification in every carrier the harness uses. This signal used to keep its own
+# bookkeeping that read only the user-event form, and so missed every notification delivered
+# mid-turn as a `queued_command` attachment: on 2026-11-28 129 long-finished tasks, among them an
+# until-loop on a PR's state, still counted as live receivers, and the closer below passed.
+#
+# External state the agent can read itself (user correction 2026-11-28: "Once i mark them as ready,
+# you're completely reliant on me to tell you that they are marked as ready. ... The "once you mark
+# them as ready, I'll merge them" is missing the step of human involvement, which I don't see why
+# it would be required here"). The closer said CI had passed on two draft PRs, then "Once you mark
+# them ready, I'll merge them". An ask whose clause is a change on GitHub (mark ready, undraft,
+# approve, merge, close, reopen, re-run, trigger, enable or change a setting, review, label) about a
+# PR, a draft, CI, a workflow or a repository (EXTERNAL_ACTION_RE, EXTERNAL_OBJECT_RE) is answered
+# only by a live wait that polls GitHub (`gh pr`/`gh run`/`gh api`/api.github.com, POLL_CMD_RE)
+# and, when the ask or the sentence before it names PR numbers, names one of them. A log tail or an
+# unrelated until-loop is no receiver for it, and the approval words EXEMPT_RE excuses are not
+# excused when they name the GitHub action itself. The tag is then
+# `ASKNORECEIVER:EXTERNAL:<sentence>`, and the halt names the kind of poll to arm.
 #
 # What is exempt, sentence by sentence: an ask whose answer is the user's own typed reply --
 # subjective judgement ("does it look right"), a preference or decision, an approval, a credential
@@ -288,13 +306,64 @@ def sentences(text):
             yield sentence, on_task_line
 
 
+# --- asks for a change the agent can read on GitHub (see the header) -------------------------------
+# The user's act, within the asking clause: from the ask phrase to the next clause boundary, so
+# "Once you mark them ready" is judged and the agent's own "I'll merge them" after the comma is not.
+EXTERNAL_ACTION_RE = re.compile(
+    r"\bmark\w*\s+(?:[\w#-]+\s+){0,5}?(?:as\s+)?ready\b|\bundraft\w*|\bready\s+for\s+review\b"
+    r"|\bapprov\w*|\bmerg(?:e|es|ed|ing)\b|\bclos(?:e|es|ed|ing)\b|\breopen\w*"
+    r"|\bre-?run\w*|\bre-?trigger\w*|\btrigger\w*|\bdispatch\w*|\bkick\w*\s+off\b"
+    r"|\benabl\w*|\bdisabl\w*|\btoggl\w*|\bturn\w*\s+(?:on|off)\b"
+    r"|\bchang\w*\s+(?:[\w-]+\s+){0,3}?settings?\b"
+    r"|\breview(?:s|ed|ing)?\b|\blabel\w*|\bassign\w*"
+    r"|\bstart\w*\s+(?:[\w-]+\s+){0,3}?(?:run|workflow|ci|job)s?\b",
+    re.IGNORECASE,
+)
+# What the act is done to. In the clause itself, or, when the clause names it by a pronoun
+# ("mark them ready"), in the asking sentence or the one before it.
+EXTERNAL_OBJECT_RE = re.compile(
+    r"(?<![\w&])#\d+\b|\bPRs?\b|\bpull\s+requests?\b|\bdrafts?\b|\bgithub\b|\bCI\b"
+    r"|\bworkflows?\b|\bbranch\s+protection\b|\brepo(?:sitory)?\b|\bchecks?\s+runs?\b",
+    re.IGNORECASE,
+)
+# Acts that only ever name GitHub state.
+EXTERNAL_INHERENT_RE = re.compile(r"\bundraft\w*|\bready\s+for\s+review\b", re.IGNORECASE)
+PRONOUN_RE = re.compile(r"\b(?:it|them|both|they|these|those|each|all)\b", re.IGNORECASE)
+PR_NUMBER_RE = re.compile(
+    r"(?<![\w&])#(\d+)\b|\bPRs?\s*#?(\d+)\b|\bpull(?:s|\s+request)?\s*[/#]?\s*(\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def ask_clause(s):
+    m = ASK_RE.search(s)
+    if not m:
+        return ""
+    end = re.search(r"[,;:.!?–—]", s[m.end():])
+    return s[m.start(): m.end() + end.start()] if end else s[m.start():]
+
+
+def external_ask(s, context):
+    """Whether the ask in `s` is for a GitHub change, judged with `context` (this sentence and the
+    one before it, scrubbed)."""
+    clause = ask_clause(s)
+    if not clause or not EXTERNAL_ACTION_RE.search(clause):
+        return False
+    if EXTERNAL_INHERENT_RE.search(clause) or EXTERNAL_OBJECT_RE.search(clause):
+        return True
+    return bool(PRONOUN_RE.search(clause) and EXTERNAL_OBJECT_RE.search(context))
+
+
 offending = None
+external = False
+named_prs = set()
 previous = ""
 for sentence, on_task_line in sentences(TABLE_ROW_RE.sub(" ", scrub(closing))):
     s = KNOWLEDGE_QUESTION_RE.sub(" ", RULE_CONDITIONAL_RE.sub(" ", sentence))
     s = TYPED_REPLY_ASK_RE.sub(" ", s).strip()
     if HANDS_REPLY_PHRASE and REPLY_NOUN_RE.search(previous + " " + sentence):
         s = REPLY_PRONOUN_NEED_RE.sub(" ", s).strip()
+    context = previous + " " + sentence
     if sentence.strip():
         previous = sentence
     if not FIRST_PERSON_OR_INSTRUMENT_RE.search(s):
@@ -304,9 +373,15 @@ for sentence, on_task_line in sentences(TABLE_ROW_RE.sub(" ", scrub(closing))):
         s = TASK_OUTPUT_NEED_RE.sub(" ", s).strip()
     if not s or not ASK_RE.search(s):
         continue
-    if EXEMPT_RE.search(s):
+    is_external = external_ask(s, context)
+    # An approval of a PR on GitHub is a change the agent can read, not a typed approval: the act's
+    # own words do not exempt it, while any other exempt phrase in the sentence still does.
+    if EXEMPT_RE.search(EXTERNAL_ACTION_RE.sub(" ", s) if is_external else s):
         continue
     offending = s
+    external = is_external
+    if external:
+        named_prs = {next(g for g in m.groups() if g) for m in PR_NUMBER_RE.finditer(context)}
     break
 if offending is None:
     sys.exit(0)
@@ -318,61 +393,33 @@ WAIT_CMD_RE = re.compile(
     r"|\bgrep\s+(?:-[A-Za-z]*m\s*\d|--max-count)"
     r"|\btail\b[^|\n]*\s-[A-Za-z]*[fF]\b[^\n]*\|\s*(?:head\b|sed\s+[^|\n]*\bq\b|awk\b[^\n]*\bexit\b)",
 )
-MONITOR_STARTED_RE = re.compile(r"\bmonitor\s+started\b", re.IGNORECASE)
-TASK_ID_RE = re.compile(r"\(task\s+([A-Za-z0-9_-]+)|\bID:\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
+# A command that reads GitHub state. Split at shell separators first, so the PR number has to sit in
+# the same `gh` call: "gh pr view 642 ..." names it, "sleep 6" beside an unrelated call does not.
+POLL_CMD_RE = re.compile(
+    r"\bgh\s+(?:pr|run|api|workflow|repo|issue|release)\b|\bapi\.github\.com\b", re.IGNORECASE
+)
+SHELL_SPLIT_RE = re.compile(r"[;&|\n`]|\$\(|\)")
 
-live = {}       # tool_use_id -> (kind, command)
-task_of = {}    # task id -> tool_use_id
-pending = {}    # tool_use_id -> (kind, command), awaiting its first result
-for ev in events:
-    raw = scan._user_content_string(ev)
-    if raw and scan.TASK_NOTIFICATION_RE.search(raw):
-        m = scan.TASK_TOOL_USE_ID_RE.search(raw)
-        st = scan.TASK_STATUS_RE.search(raw)
-        if m and st and st.group(1).lower() in scan.FINISHED_STATUSES:
-            live.pop(m.group(1), None)
+
+def polls_named_state(cmd):
+    calls = [c for c in SHELL_SPLIT_RE.split(cmd or "") if POLL_CMD_RE.search(c)]
+    if not calls:
+        return False
+    if not named_prs:
+        return True
+    return any(
+        re.search(r"(?<![\w.-])" + n + r"(?![\w.-])", c) for c in calls for n in named_prs
+    )
+
+
+# A Bash a hook refused, one that finished and one whose finished notification came in any carrier
+# (a user event, a mid-turn queued_command attachment, a queue-operation) are all gone from this list.
+for task in scan.running_background_tasks(events):
+    if not (task.kind == "monitor" or WAIT_CMD_RE.search(task.command or "")):
         continue
-    content = ev.get("message", {}).get("content")
-    if not isinstance(content, list):
+    if external and not polls_named_state(task.command):
         continue
-    for block in content:
-        if not isinstance(block, dict):
-            continue
-        if block.get("type") == "tool_use":
-            name = block.get("name") or ""
-            inp = block.get("input") or {}
-            if not isinstance(inp, dict):
-                continue
-            cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
-            if name == "Monitor":
-                pending[block.get("id") or ""] = ("monitor", cmd)
-            elif name == "Bash" and inp.get("run_in_background"):
-                pending[block.get("id") or ""] = ("bash", cmd)
-            elif name in ("TaskStop", "KillShell", "KillBash"):
-                tid = inp.get("task_id") or inp.get("shell_id") or ""
-                live.pop(task_of.get(tid, tid), None)
-        elif block.get("type") == "tool_result":
-            uid = block.get("tool_use_id") or ""
-            if uid not in pending:
-                continue
-            kind, cmd = pending.pop(uid)
-            text = scan._result_text(block)
-            if block.get("is_error"):
-                continue
-            started = (
-                MONITOR_STARTED_RE.search(text) if kind == "monitor"
-                else scan.BACKGROUND_LAUNCH_RE.search(text)
-            )
-            if not started:
-                continue  # refused by a hook, failed, or already finished
-            live[uid] = (kind, cmd)
-            m = TASK_ID_RE.search(text)
-            if m:
-                task_of[m.group(1) or m.group(2)] = uid
+    sys.exit(0)
 
-for kind, cmd in live.values():
-    if kind == "monitor" or WAIT_CMD_RE.search(cmd or ""):
-        sys.exit(0)
-
-sys.stdout.write("ASKNORECEIVER:" + offending[:300])
+sys.stdout.write("ASKNORECEIVER:" + ("EXTERNAL:" if external else "") + offending[:300])
 PY

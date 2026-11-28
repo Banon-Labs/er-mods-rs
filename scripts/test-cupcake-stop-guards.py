@@ -879,6 +879,41 @@ CASES = [
         "it, and asks the user for nothing -- must NOT halt",
     ),
     Case(
+        "ask_external_state_no_watcher.jsonl",
+        "That is a change on GitHub you can read yourself",
+        "the 2026-11-28 closer, verbatim: 'CI passed on both #642 and #643, and both are still "
+        "drafts. Once you mark them ready, I'll merge them, ...' with nothing polling the PRs. The "
+        "agent would learn of the undraft only when the user typed it, so it must halt",
+    ),
+    Case(
+        "ask_external_state_watched.jsonl",
+        None,
+        "the same ask, 'Once you mark #642 and #643 ready, I'll merge them, ...', while a background "
+        "`until [ \"$(gh pr view 642 --json isDraft ...)\" = false ]` loop still runs, tailed in a "
+        "split and named by task id in the closer -- its exit is the undraft, so it must NOT halt. "
+        "The ask leads the message, so no_unexecuted_promise's BURIED arm does not fire either",
+    ),
+    Case(
+        "ask_external_state_unrelated_wait.jsonl",
+        "That is a change on GitHub you can read yourself",
+        "the same closer with two live waits that do not poll the PRs asked about: a status-file "
+        "loop for a push, and a `gh pr view 637` merge wait. Neither exits on the undraft, so it "
+        "must halt",
+    ),
+    Case(
+        "ask_external_state_watcher_finished_queued.jsonl",
+        "That is a change on GitHub you can read yourself",
+        "the `gh pr view 642` loop finished and its notification came mid-turn as a queued_command "
+        "attachment, the carrier the signal used to miss: 129 finished tasks stayed live receivers "
+        "that way in the 2026-11-28 transcript. Nothing polls the PR any more, so it must halt",
+    ),
+    Case(
+        "ask_external_state_authorize_commit.jsonl",
+        None,
+        "an `authorize commit` ask in a closer that names a PR: the answer is the user's typed "
+        "reply, so no poll is needed and it must NOT halt",
+    ),
+    Case(
         "running_task_unexplained.jsonl",
         "Background tasks you started are still running",
         "the 2026-10-07 shape: a stage-log copier loop backgrounded for a push and still running "
