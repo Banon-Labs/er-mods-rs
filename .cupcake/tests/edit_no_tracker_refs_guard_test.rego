@@ -15,14 +15,20 @@ import data.cupcake.policies.claude.edit_no_tracker_refs_guard as guard
 
 bd := concat("", ["er-effects", "-rs"])
 
+# The `tracker_ref_scope` signal's answer for a file the gate reads. The policy judges nothing
+# without it, so every event below carries it unless a test replaces it.
+scanned := {"tracker_ref_scope": "SCANNED\tscripts/x.py\n"}
+
 edit_event(path, old, new) := {
 	"hook_event_name": "PreToolUse",
+	"signals": scanned,
 	"tool_name": "Edit",
 	"tool_input": {"file_path": path, "old_string": old, "new_string": new},
 }
 
 multiedit_event(path, pairs) := {
 	"hook_event_name": "PreToolUse",
+	"signals": scanned,
 	"tool_name": "MultiEdit",
 	"tool_input": {
 		"file_path": path,
@@ -32,6 +38,7 @@ multiedit_event(path, pairs) := {
 
 write_event(path, content) := {
 	"hook_event_name": "PreToolUse",
+	"signals": scanned,
 	"tool_name": "Write",
 	"tool_input": {"file_path": path, "content": content},
 }
@@ -259,6 +266,41 @@ test_allow_an_edit_that_removes_one if {
 test_allow_post_tool_use if {
 	event := object.union(added("scripts/x.py", "# PR #398"), {"hook_event_name": "PostToolUse"})
 	not denied(event)
+}
+
+# --- it judges only a file the gate reads -------------------------------------------------------
+
+with_scope(event, answer) := object.union(event, {"signals": {"tracker_ref_scope": answer}})
+
+without_signals(event) := object.remove(event, ["signals"])
+
+scratchpad_message := "/tmp/claude-1000/-home-u-projects-er-mods-rs/s/scratchpad/commit-632-claims.txt"
+
+commit_message := "fix: thing (#632)\n\n# Rebasing #633 onto main is still pending.\n# PR #633\n"
+
+test_allow_a_commit_message_in_the_scratchpad if {
+	answer := "UNSCANNED\toutside every checkout of this repository\n"
+	not denied(with_scope(write_event(scratchpad_message, commit_message), answer))
+}
+
+test_allow_a_write_the_signal_did_not_answer_for if {
+	not denied(without_signals(write_event(scratchpad_message, commit_message)))
+	not denied(with_scope(write_event(scratchpad_message, commit_message), ""))
+}
+
+test_allow_an_ignored_file_in_the_repo if {
+	answer := "UNSCANNED\tignored in /home/u/projects/er-mods-rs\n"
+	not denied(with_scope(added("target/probe.py", "# landed in PR #398"), answer))
+}
+
+test_deny_the_same_text_in_a_tracked_file if {
+	denied(write_event("/home/u/projects/er-mods-rs/scripts/x.txt", commit_message))
+	denied(added("/home/u/projects/er-mods-rs/scripts/x.py", "# landed in PR #398"))
+}
+
+test_deny_with_the_signal_in_its_output_shape if {
+	answer := {"output": "SCANNED\tscripts/x.py\n"}
+	denied(with_scope(added("scripts/x.py", "# landed in PR #398"), answer))
 }
 
 test_the_policy_spells_its_prefix_without_the_word if {

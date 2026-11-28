@@ -2828,6 +2828,39 @@ def main() -> int:
             include_timeout=False,
             tool_name="Write",
         ),
+        # The same guard through its `tracker_ref_scope` signal, which asks git whether the gate
+        # reads the file. 2026-11-26: a commit message written to a scratchpad `.txt` was refused
+        # for citing pull requests, though no checkout holds it and the gate never scans it. An
+        # ignored file inside the checkout is equally never scanned.
+        *(
+            PolicyCase(
+                name,
+                "",
+                True,
+                None,
+                {"file_path": path, "content": "# Rebasing PR #633 onto main is still pending.\n# landed in PR #398\n"},
+                include_timeout=False,
+                tool_name="Write",
+            )
+            for name, path in (
+                ("allow-write-pull-request-number-outside-every-checkout",
+                 "/tmp/cupcake-policy-regression-scratchpad/commit-632-claims.txt"),
+                ("allow-write-pull-request-number-into-an-ignored-file",
+                 str(REPO_ROOT / "target" / "cupcake-policy-regression" / "probe-example.py")),
+            )
+        ),
+        PolicyCase(
+            "deny-write-pull-request-number-into-a-txt-in-the-checkout",
+            "",
+            False,
+            "Comments carry no beads ids, PR numbers or branch names",
+            {
+                "file_path": str(REPO_ROOT / "scripts" / "probe-example-allowlist.txt"),
+                "content": "# Rebasing PR #633 onto main is still pending.\n",
+            },
+            include_timeout=False,
+            tool_name="Write",
+        ),
         # AskUserQuestion (the multiple-choice questionnaire tool). Corrected 2026-08-15: the prior
         # unconditional PreToolUse deny (block_askuserquestion) fired outside /goal work -- a legitimate
         # design-interview question from the `grilling` skill was blocked while not in any /goal work.
