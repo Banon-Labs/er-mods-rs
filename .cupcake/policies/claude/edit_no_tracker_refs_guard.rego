@@ -1,13 +1,14 @@
 # METADATA
 # scope: package
 # title: Comments carry no beads ids, PR numbers or branch names
-# description: Refuse a Write or Edit that adds a beads id, pull request number or branch name to a comment. The gate is scripts/check-no-tracker-refs.py.
+# description: Refuse a Write or Edit that adds a beads id, pull request number or branch name to a comment, in a file scripts/check-no-tracker-refs.py (the gate) reads, one tracked or not ignored in a checkout of this repository.
 # custom:
 #   severity: MEDIUM
 #   id: ER-EFFECTS-NO-TRACKER-REFS-GUARD
 #   routing:
 #     required_events: ["PreToolUse"]
 #     required_tools: ["Write", "Edit", "MultiEdit"]
+#     required_signals: ["tracker_ref_scope"]
 package cupcake.policies.claude.edit_no_tracker_refs_guard
 
 import rego.v1
@@ -79,6 +80,7 @@ lower_tool_name := lower(object.get(input, "tool_name", ""))
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
+	scanned_by_the_gate
 	marker := comment_marker
 	not vendored
 	some pair in written_pairs
@@ -102,6 +104,22 @@ deny contains decision if {
 		]),
 	}
 }
+
+# Only a file the gate reads is judged: one in a checkout of this repository, tracked or not ignored.
+# Measured 2026-11-26: this refused a Write of a commit message to a scratchpad `.txt` for citing two
+# pull requests, a file in no checkout that the gate can never scan, and commit messages and PR
+# bodies cite pull requests by right. The `tracker_ref_scope` signal
+# (`scripts/cupcake_tracker_ref_scope.py`) asks git and prints `SCANNED` or `UNSCANNED`. Anything
+# else, an empty answer included, is an allow: a miss costs a red gate later, as above.
+tracker_ref_scope_signal := s if {
+	s := input.signals.tracker_ref_scope
+	is_string(s)
+} else := s if {
+	s := input.signals.tracker_ref_scope.output
+	is_string(s)
+} else := ""
+
+scanned_by_the_gate if startswith(trim_space(tracker_ref_scope_signal), "SCANNED")
 
 # Each mention `new` holds more often than `old`, mapped to how many more. Comparing totals would
 # let an edit that removes one mention and adds a different one through.
