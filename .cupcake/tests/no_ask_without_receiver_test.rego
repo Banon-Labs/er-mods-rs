@@ -34,6 +34,21 @@ test_halt_on_object_signal if {
 	"ER-EFFECTS-NO-ASK-WITHOUT-RECEIVER" in rule_ids(halts)
 }
 
+test_external_halt_quotes_sentence_and_names_poll if {
+	halts := guard.halt with input as stop_event("ASKNORECEIVER:EXTERNAL:Once you mark them ready, I'll merge them.")
+	"ER-EFFECTS-NO-ASK-WITHOUT-RECEIVER" in rule_ids(halts)
+	some d in halts
+	contains(d.reason, "'Once you mark them ready, I'll merge them.'")
+	not contains(d.reason, "EXTERNAL:")
+	contains(d.reason, "gh pr view")
+}
+
+test_in_game_halt_does_not_name_poll if {
+	halts := guard.halt with input as stop_event("ASKNORECEIVER:please press R3")
+	some d in halts
+	not contains(d.reason, "gh pr view")
+}
+
 test_no_halt_on_empty_signal if {
 	halts := guard.halt with input as stop_event("")
 	count(halts) == 0

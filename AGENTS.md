@@ -263,6 +263,17 @@ to", "please <verb>", "let me know when" or "once you <verb>", the session must 
 is the event (an until-loop on the log). A backgrounded watcher or build does not count: its exit
 is not what the user is being asked to cause. Questions answered by the user's typed reply --
 judgement, preference, decision, credential, what they see where no oracle exists -- are exempt.
+The same holds for state the agent can read itself on GitHub (user correction 2026-11-28: "Once i
+mark them as ready, you're completely reliant on me to tell you that they are marked as ready. They
+are marked as ready. The "once you mark them as ready, I'll merge them" is missing the step of human
+involvement, which I don't see why it would be required here"). The closing message had said CI
+passed on two draft PRs and "Once you mark them ready, I'll merge them", with nothing polling the
+PRs. An ask for a change on GitHub -- mark a PR ready, approve a review, merge or close something,
+change a repo setting, start or re-run CI -- needs a live `run_in_background` until-loop or
+`Monitor` that polls that state for a PR the ask names (`until [ "$(gh pr view <N> --json isDraft
+-q .isDraft)" = false ]; do sleep 20; done`), so the agent acts the moment it flips. A log tail or
+a wait on something else does not receive it, and an `authorize commit` or `authorize <sha>` ask
+still needs no watcher.
 Enforced by `.cupcake/policies/claude/no_ask_without_receiver.rego` over
 `.cupcake/signals/last_assistant_ask_without_receiver.sh`, tested by
 `scripts/test-ask-without-receiver-signal.py` and `scripts/test-cupcake-stop-guards.py`.
