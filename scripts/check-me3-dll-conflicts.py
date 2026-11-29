@@ -63,11 +63,8 @@ VALID_KINDS = {
     # A function-pointer slot the game later calls holds a value that is not a function entry.
     # Distinct from `hook-collision`, which corrupts code at a hooked prologue and presents as
     # silent inertness: this corrupts data and presents as a hard fault at a fixed address, with
-    # `rcx == rip` at the fault because the call went through the pointer. Added 2026-09-02 for
-    # er-quickload X er-invasion-warp rather than mislabel it `hook-collision`, which is what it
-    # was first recorded as and what the register capture then falsified. Use this kind when the
-    # pair is REPRODUCIBLE but the writer of the bad pointer is not yet identified -- the honest
-    # label for "we know it dies and we know how, not why".
+    # `rcx == rip` at the fault because the call went through the pointer. Use this kind when the
+    # pair is reproducible but the writer of the bad pointer is not yet identified.
     "corrupt-callback-pointer",
 }
 

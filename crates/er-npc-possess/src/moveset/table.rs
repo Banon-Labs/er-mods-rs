@@ -1,53 +1,28 @@
 //! The shipped moveset table: what each creature can be made to do, decided offline.
 //!
-//! # Why a table at all, rather than reading the graph at runtime
+//! # Why offline
 //!
-//! Whether an animation can be fired is a property of the creature's Havok behaviour graph, and
-//! the answer is not observable from inside the game. `CSChrEventModule::requestAnimationId`
-//! formats the name `W_Event%04d`, hands it to the behaviour world, and if no
-//! `hkbStateMachine::TransitionInfo` consumes that event id the call **returns cleanly and does
-//! nothing at all** -- no error, no exception, no visible failure. A runtime "try it and see"
-//! therefore cannot tell a wrong animation from a working one.
+//! `CSChrEventModule::requestAnimationId` formats `W_Event%04d` for the behaviour world, and if no
+//! `hkbStateMachine::TransitionInfo` consumes that event id the call returns cleanly and does
+//! nothing, so a runtime try cannot tell a wrong animation from a working one.
+//! `scripts/er-moveset-table-gen.py` walks every unpacked `<chr>.behbnd.dcx`, keeps the ids a
+//! transition consumes whose target state has a clip (the median creature declares 1366 event
+//! names and can fire 580), and resolves which spelling reaches each id per creature (see
+//! [`Prefix`]).
 //!
-//! So the gate happens offline, where the graph can be read: `scripts/er-moveset-table-gen.py`
-//! walks every unpacked `<chr>.behbnd.dcx`, keeps only the ids some transition really consumes and
-//! whose target state really has a clip, and writes the result here. Declared is not fireable --
-//! the median creature declares 1366 event names and can fire 580 of them -- and that gap is
-//! precisely what this file exists to have already resolved.
+//! The file holds only integers (chr id, animation ids, bucket, rank, reach band, prefix, denial
+//! reason); animation ids are BND entry filenames. See the generator's header.
 //!
-//! ...and that is only half of it. The field write formats `W_Event%04d`, but `W_Event` is a broad
-//! alias layer rather than a total one, so an id can be perfectly fireable under a different name
-//! and unreachable by that field -- every dodge in the game is exactly that. The generator
-//! therefore also resolves which spelling reaches each id on each creature, from that creature's
-//! own event table; see [`Prefix`].
+//! `W_Event3110` plays clip `a000_003000`, not 3110 (all eleven bosses checked), so a row carries
+//! [`Move::fire`] (written to the request field) and [`Move::played`] (on screen); the format
+//! spells the second only when it differs.
 //!
-//! # What is in the file
-//!
-//! Integers. Chr id, animation ids, a bucket, a rank, a reach band, a prefix index, a denial
-//! reason. No game
-//! bytes, no asset payloads, no strings taken out of the game -- animation ids are BND entry
-//! filenames, and everything else is a decision the generator made about one. That is what keeps
-//! it inside the repo's no-game-derived-binaries rule; see the generator's own header.
-//!
-//! # The one animation that lies about its own name
-//!
-//! `W_Event3110` plays clip `a000_003000`, not 3110 -- confirmed on every one of the eleven bosses
-//! checked. So a row carries both ids: [`Move::fire`] is what gets written into the request field,
-//! [`Move::played`] is what actually appears on screen. They are equal everywhere else, which is
-//! why the format spells the second one only when it differs.
-//!
-//! # The grab, and the animation everybody mistakes for it
-//!
-//! A grab is not a 4000-band animation and it is not TimeAct event 304. It is an ordinary,
-//! already-fireable attack whose `AtkParam_Npc` row has `throwTypeId != 0`: when that hit lands,
-//! `ApplyDamage` hands it to the throw system before calculating any damage, and the throw system
-//! -- not the event layer -- drives both parties into the 4000-band clips. That is exactly why no
-//! event name in the 4000 band has a transition behind it on any of the 409 creatures swept: those
-//! clips are reached by the bare names `W_ThrowAtk`/`W_ThrowDef` and are never addressed by id.
-//! See [`Throw`] for the join and [`Denial::ThrowResultClip`] for how the clips are reported.
+//! A grab is an ordinary attack whose `AtkParam_Npc` row has `throwTypeId != 0`, not a 4000-band
+//! animation or TimeAct event 304: the 4000-band clips are reached by the bare names
+//! `W_ThrowAtk`/`W_ThrowDef`, which is why none has a transition on any of the 409 creatures
+//! swept. See [`Throw`] and [`Denial::ThrowResultClip`].
 
-// Pure parsing; no game memory is touched here, so it stays ungated and `cargo test` proves it on
-// the host.
+// Pure parsing, ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::settings::Bucket;
@@ -65,21 +40,14 @@ pub(crate) const TABLE_VERSION: u32 = 4;
 
 /// Which spelling of an animation ID this creature actually answers to.
 ///
-/// `W_Event` is a broad alias layer, not a total one -- 88.4% num==anim-id across the corpus
-/// against 100% for `W_Step` in 6000-6023 -- so an id can be perfectly fireable and still have no
-/// `W_Event` name. c2120's dodges (6000/6001/6002/6003/6011) are exactly that: reachable under
-/// `W_Step`, `W_RideStep`, `W_Ridden_Enemy_Step` and `W_Ride_Enemy_Step`, and under no `W_Event`
-/// name at all.
+/// `W_Event` is an alias layer, not a total one (88.4% num==anim-id across the corpus against 100%
+/// for `W_Step` in 6000-6023): c2120's dodges (6000/6001/6002/6003/6011) are reachable under
+/// `W_Step`, `W_RideStep`, `W_Ridden_Enemy_Step` and `W_Ride_Enemy_Step` and no `W_Event` name.
 ///
-/// **This is the one thing in the crate that costs a game function address**, and only for the
-/// non-`Event` variants. [`Self::Event`] is fired by writing `CSChrEventModule+0x18`, which is a
-/// field; everything else needs `PlayAnimationByBehaviorName` with a name built from the id. The
-/// generator therefore prefers `Event` wherever it resolves, so the address is on the fallback
-/// path only and the great majority of moves never touch it.
-///
-/// The variant is resolved per creature from that creature's own event table, never from the
-/// animation-id band -- the two disagree constantly. c4500 declares `W_Step6000` through
-/// `W_Step6023` and can fire none of them; c2120 declares the same range and fires five.
+/// [`Self::Event`] is the field write at `CSChrEventModule+0x18`; the rest need
+/// `PlayAnimationByBehaviorName`, so the generator prefers `Event`. Resolved per creature from its
+/// own event table, never from the id band: c4500 declares `W_Step6000`..`W_Step6023` and fires
+/// none; c2120 declares the same range and fires five.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Prefix {
     /// The field write. No game address, and the default for everything that has one.
@@ -140,27 +108,22 @@ impl Prefix {
 
 /// One way this attack can turn into a grab.
 ///
-/// A grab is not an animation you play. `CS::ChrDamageModule::ApplyDamage` reads
+/// `CS::ChrDamageModule::ApplyDamage` reads
 /// `AtkParam.throwTypeId` off the hit that just landed and, before it calculates any damage,
 /// calls `CSChrThrowModule::InitThrow(attackerThrowModule, victimChrIns, throwTypeId)`.
 /// `CSThrowNode::ValidateAttemptAndReturnParamId` then walks `ThrowParam` looking for a row whose
 /// `AtkChrId` is the attacker's `ChrIns::npcId`, whose `DefChrId` is the victim's, and whose
 /// `throwTypeId` matches. On a match the throw system drives both parties into that row's
 /// `atkAnimId`/`defAnimId` -- the 4000-band clips, reached through the bare behaviour names
-/// `W_ThrowAtk`/`W_ThrowDef` and never by id.
-///
-/// So this type is the row's half of that match: who has to be on the receiving end, and how far
-/// away they may be. It is what makes a grab refusable for a stated reason rather than a swing
-/// that mysteriously never grabs anything.
+/// `W_ThrowAtk`/`W_ThrowDef` and never by id. This is the row's half: the victim and the range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Throw {
     /// `ThrowParam.DefChrId` -- the victim's `ChrIns::npcId`, matched exactly, not as a wildcard.
     /// `0` is the player, and it is `0` for 189 of the 190 creature rows in the shipped
     /// regulation; the single exception is c4280 grabbing c3300.
     pub(crate) victim_chr: u32,
-    /// `ThrowParam.Dist` in DECIMETRES, because the table is integers-only. Divide by ten for
-    /// metres. Measured across the shipped table: 50 to 1000, i.e. 5 m to 100 m -- most rows are
-    /// 100 (10 m), and the 1000 is a single outlier. Comfortably inside a `u16`.
+    /// `ThrowParam.Dist` in decimetres (the table is integers-only). Shipped range 50 to 1000, most
+    /// rows 100.
     pub(crate) range_dm: u16,
 }
 
@@ -170,11 +133,8 @@ impl Throw {
         f32::from(self.range_dm) / 10.0
     }
 
-    /// Is the required victim the player's own body rather than another creature?
-    ///
-    /// It decides whether a live distance reading means anything for this throw. The possession
-    /// co-locates the player's `PlayerIns` with the creature every frame, so a player-victim throw
-    /// always has its victim in reach and a "nothing nearby" reading is about the wrong body.
+    /// Is the required victim the player's own body (co-located with the creature, so always in
+    /// reach)?
     pub(crate) const fn victim_is_player(self) -> bool {
         self.victim_chr == 0
     }
@@ -182,10 +142,8 @@ impl Throw {
 
 /// Every `ThrowParam` row one attack can complete, inline and `Copy`.
 ///
-/// Fixed-size rather than a `Vec` because [`Move`] is `Copy` and is copied per press. Four slots
-/// against a measured maximum of TWO: swept over all 409 creatures, exactly one attack
-/// (c4280's a3006) matches more than one row, and it matches two. The spare pair is headroom for
-/// a regulation edit, not a guess.
+/// Fixed-size because [`Move`] is `Copy`. Four slots against a measured maximum of two (over all
+/// 409 creatures only c4280's a3006 matches two rows).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Throws {
     slots: [Option<Throw>; Self::CAPACITY],
@@ -199,9 +157,8 @@ impl Throws {
         slots: [None; Self::CAPACITY],
     };
 
-    /// Append, silently dropping past [`Self::CAPACITY`]. Dropping is right here: the slots hold
-    /// alternative victims for the same attack, so an overflow costs one alternative rather than
-    /// the move, and the move is still correctly marked a grab.
+    /// Append, dropping past [`Self::CAPACITY`]: an overflow costs one alternative victim, and the
+    /// move stays marked a grab.
     fn push(&mut self, throw: Throw) {
         if let Some(slot) = self.slots.iter_mut().find(|slot| slot.is_none()) {
             *slot = Some(throw);
@@ -218,19 +175,10 @@ impl Throws {
 
     /// Can this grab reach a victim, given the live distance to the nearest hostile?
     ///
-    /// `None` for the distance means nothing is loaded nearby. The two cases are genuinely
-    /// different and are kept apart on purpose:
-    ///
-    /// * a throw whose victim is the player is always reachable, because the possession keeps the
-    ///   player's body co-located with the creature -- the hostile distance is measuring somebody
-    ///   else entirely and must not be allowed to veto;
-    /// * a throw whose victim is another creature needs that creature within `ThrowParam.Dist`,
-    ///   and the nearest-hostile distance is the best reading the crate has of it.
-    ///
-    /// This is a necessary condition, not a sufficient one. It does not check the victim's chr id
-    /// (the crate does not read `ChrIns::npcId`), nor the angle and vertical gates
-    /// `ThrowPoseChecks` applies. The game re-checks all of it; this only stops the dispatcher
-    /// from spending a press on a grab that provably cannot land.
+    /// `None` means nothing is loaded nearby. A player-victim throw is always reachable; another
+    /// victim must be within `ThrowParam.Dist` of the nearest hostile. Necessary, not sufficient:
+    /// the victim's `ChrIns::npcId` and `ThrowPoseChecks`' angle and vertical gates are left to the
+    /// game.
     pub(crate) fn reachable(&self, distance_m: Option<f32>) -> bool {
         self.iter().any(|throw| {
             throw.victim_is_player()
@@ -241,13 +189,10 @@ impl Throws {
 
 /// How far an attack reaches, in bands rather than metres.
 ///
-/// Bands rather than a number because the dispatcher compares this against a live distance that is
-/// itself noisy, and because the underlying source differs per move: a melee swing's reach is its
-/// `AtkParam_Npc` hit-capsule radius, a projectile's is its `Bullet.dist` travel distance.
+/// From the `AtkParam_Npc` hit-capsule radius for melee and `Bullet.dist` for projectiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Reach {
-    /// The generator found a real behaviour row but no damaging hit capsule to measure -- so the
-    /// move ships, and nothing is claimed about how far it goes.
+    /// A real behaviour row with no damaging hit capsule to measure.
     Unknown,
     Close,
     Mid,
@@ -287,9 +232,8 @@ const fn bucket_from_code(code: u8) -> Option<Bucket> {
 
 /// Why an animation the generator looked at is not offered.
 ///
-/// Every one of these reaches the player: [`crate::moveset::derived`] writes the whole list, with
-/// the reason spelled out, into `er-npc-possess.derived.toml` on every possession. Withholding a
-/// move silently would be indistinguishable from the mod being broken.
+/// [`crate::moveset::derived`] writes every denial, with its reason, into
+/// `er-npc-possess.derived.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Denial {
     /// The event name exists in the graph's string table, but no transition consumes it. Firing it
@@ -307,21 +251,12 @@ pub(crate) enum Denial {
     SpEffectOnly,
     /// The TimeAct names a behaviour id that `BehaviorParam` does not have a row for.
     UnresolvedBehavior,
-    /// It is the animation the throw system plays once a grab has been accepted, not one anybody
-    /// can fire. `CSChrThrowModule::PlayThrowAnim` reaches these through the two bare, un-numbered
-    /// behaviour names `W_ThrowAtk` and `W_ThrowDef`; which clip that lands on is decided by the
-    /// `ThrowParam` row, so there is no id to ask for. 108 animations across the corpus carry
-    /// TimeAct event 304 `ThrowAttackBehavior`, all in the 4000 band, and not one of them is
-    /// fireable under any prefix -- which is the whole of the "grabs are unreachable" finding,
-    /// pointed at the wrong half of the mechanism. The grab itself is a 3000-band attack; see
-    /// [`Throw`].
+    /// The clip the throw system plays once a grab is accepted: `CSChrThrowModule::PlayThrowAnim`
+    /// reaches it through the bare names `W_ThrowAtk`/`W_ThrowDef`, the `ThrowParam` row choosing
+    /// the clip. 108 animations carry TimeAct event 304 `ThrowAttackBehavior`, all in the 4000 band,
+    /// none fireable under any prefix. The grab itself is a 3000-band attack; see [`Throw`].
     ThrowResultClip,
-    // RETIRED: reason 7, `PrefixUnreachable`. It meant "the graph can play this but the
-    // `W_Event%04d` field write cannot spell it", and it covered every dodge in the game. The
-    // class no longer exists: those ids are fired now, through `PlayAnimationByBehaviorName`
-    // with the prefix the generator resolved -- see [`Prefix`]. An id no prefix reaches is
-    // `NotFireable`, which is what it always was. The code is left unused rather than recycled,
-    // so a table written before the fallback cannot be misread by this parser.
+    // Reason code 7 is retired, not recycled, so an older table cannot be misread.
     /// Not a generator verdict: the runtime watchdog saw this animation softlock the creature and
     /// wrote it back. See [`crate::moveset::watchdog`].
     UnusableAtRuntime,
@@ -359,41 +294,28 @@ impl Denial {
 /// One thing a possessed creature can be told to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Move {
-    /// The id written into `CSChrEventModule::requestAnimationId`. The request field formats
-    /// `W_Event%04d` from it, so this is the number that has to be fireable -- not the one that
-    /// plays.
+    /// The id written into `CSChrEventModule::requestAnimationId`, the one that must be fireable.
     pub(crate) fire: i32,
     /// The animation that actually appears. Equal to [`Self::fire`] except for `W_Event3110`.
     pub(crate) played: i32,
     pub(crate) bucket: Bucket,
-    /// Position within the bucket, ascending by the generator's `duration x damage` score. Stable
-    /// across regenerations, which is what makes rank-cycling reproducible.
+    /// Position within the bucket, ascending by the generator's `duration x damage` score; stable
+    /// across regenerations.
     pub(crate) rank: u8,
     pub(crate) reach: Reach,
     /// The `ThrowParam` rows this attack can complete, empty for an ordinary one.
     ///
-    /// Non-empty means this is a grab INITIATOR: an ordinary, already-fireable attack whose
-    /// `AtkParam_Npc` row carries a non-zero `throwTypeId` and for which a `ThrowParam` row pairs
-    /// this creature with a victim. Landing it is what starts a grab. See [`Throw`] for the
-    /// mechanism and [`Denial::ThrowResultClip`] for the 4000-band clips that are not this.
-    ///
-    /// 153 of the 9426 shipped moves across 78 creatures, every one of them in the 3000 band.
-    /// (169 counting `(animation, throwTypeId)` pairs -- a few attacks carry two.)
+    /// Non-empty means a grab initiator: its `AtkParam_Npc` row has a non-zero `throwTypeId` and a
+    /// `ThrowParam` row pairs this creature with a victim. See [`Throw`]. 153 of the 9426 shipped
+    /// moves across 78 creatures, all in the 3000 band (169 `(animation, throwTypeId)` pairs).
     pub(crate) throws: Throws,
-    /// Which event-name spelling reaches this animation on this creature. See [`Prefix`]; it
-    /// decides whether firing is a field write or a call.
+    /// Which event-name spelling reaches this animation on this creature; see [`Prefix`].
     pub(crate) prefix: Prefix,
-    /// When this move stops being worth protecting, in centiseconds from the start of the clip.
-    ///
-    /// The moment the last damage window closes: before it, a press that fires something else
-    /// cancels a hit that has not landed; after it, the swing has done everything it is going to
-    /// do and a follow-up is a combo rather than an interruption. Compared against
-    /// `CSChrTimeActModule::animQueue[readIdx].localTime` by [`crate::moveset::chain`].
-    ///
-    /// `None` means the generator could not measure one -- a move with no resolvable ability
-    /// event, which after the fireability gate is almost always a step or a dodge. Those are
-    /// treated as committed for their whole length: a press during one waits. Centiseconds rather
-    /// than a float because this table is integers only, and 10 ms is finer than a 60 Hz frame.
+    /// When the last damage window closes, in centiseconds from the clip start; after it a press
+    /// is a combo, not an interruption. Compared against
+    /// `CSChrTimeActModule::animQueue[readIdx].localTime` by [`crate::moveset::chain`]. `None`
+    /// (no resolvable ability event, almost always a step or dodge) is committed for the whole
+    /// clip.
     pub(crate) chain_from_cs: Option<u16>,
 }
 
@@ -433,21 +355,11 @@ impl Moveset {
 
     /// The move behind an animation the creature is observed to be playing.
     ///
-    /// [`Move::played`] first, [`Move::fire`] second, and the order is the whole reason this is
-    /// not [`Self::find`]. What comes back from `CSChrTimeActModule` is what is on screen, and
-    /// for `W_Event3110` that is 3000 while the id the table is keyed on is 3110 -- so looking up
-    /// by `fire` would miss exactly the one animation this crate already knows lies about its own
-    /// name, and miss it silently.
+    /// [`Move::played`] first, then [`Move::fire`]: `CSChrTimeActModule` reports what is on
+    /// screen, 3000 for `W_Event3110`.
     pub(crate) fn playing(&self, animation: i32) -> Option<&Move> {
-        // The runtime ID is raw and this table'S is collapsed, so the lookup has to try both.
-        //
-        // `TAE_Callback` hands `CSChrTimeActModule::animQueue[].animId` the id Havok is running,
-        // ungrouped -- and a creature's TimeAct numbers the same animation once per group, as
-        // `<group> * 1000000 + <id>`. `scripts/er-moveset-table-gen.py` collapses that with
-        // `% 1000000` before it writes a row, so a c3700 clip the engine reports as 3009000 is
-        // 9000 in here. Measured on the 2026-09-02 Battlemage run: 3009000 and 3009500 are both
-        // literal raw ids in c3700's own TimeAct, and matching only the raw value would have
-        // missed every one of them.
+        // `animQueue[].animId` is raw, `<group> * 1000000 + <id>`, and the generator collapses
+        // with `% 1000000` (measured 2026-09-02: c3700 reports 3009000 and 3009500).
         let collapsed = animation.rem_euclid(1_000_000);
         self.moves
             .iter()
@@ -478,10 +390,8 @@ impl Moveset {
 
     /// Re-admit a denied animation, for the `[chr.*] usable` override.
     ///
-    /// It comes back in [`Bucket::Light`] at the end of the rank order with [`Reach::Unknown`],
-    /// because the generator declined to classify it and this crate has no way to do better: the
-    /// numbers that would decide bucket and reach live in `regulation.bin`, not in the process.
-    /// The player asked for it by animation id, so it is offered by animation id.
+    /// It comes back in [`Bucket::Light`] at the end of the rank order with [`Reach::Unknown`]: the
+    /// numbers that would classify it live in `regulation.bin`.
     pub(crate) fn admit(&mut self, fire: i32) -> bool {
         if self.moves.iter().any(|m| m.fire == fire) {
             return false;
@@ -500,28 +410,17 @@ impl Moveset {
             bucket: Bucket::Light,
             rank: u8::try_from(rank).unwrap_or(u8::MAX),
             reach: Reach::Unknown,
-            // Re-admitted by animation id, and a `ThrowParam` join cannot be redone in the
-            // process -- so it comes back as a plain attack. If it really is a grab initiator the
-            // game still starts the throw when it lands; only this crate's label is missing, and
-            // with it the `allow_grabs` veto the player just overrode by name anyway.
+            // The `ThrowParam` join cannot be redone in process; the game still throws if it is.
             throws: Throws::NONE,
-            // Re-admitted by animation id, so the only spelling that can be assumed is the one
-            // the field write can ask for. If it needed a different prefix the generator would
-            // have offered it already.
             prefix: Prefix::Event,
-            // Unmeasured, which for a chain window means committed for the whole clip: a press
-            // during a move the player forced back on waits for it to finish rather than
-            // cancelling it on a number nobody measured.
+            // Unmeasured: committed for the whole clip.
             chain_from_cs: None,
         });
         true
     }
 }
 
-/// The version the compiled-in table declares, read at compile time.
-///
-/// A `const fn` rather than a runtime check so that regenerating the table with a newer generator
-/// and forgetting to update the parser is a build failure, not a silently mis-columned moveset.
+/// The version the compiled-in table declares, read at compile time so a mismatch fails the build.
 const fn declared_version(text: &str) -> u32 {
     let bytes = text.as_bytes();
     let mut index = 0;
@@ -559,10 +458,8 @@ const _: () = assert!(
 
 /// Parse the grab suffix: `g<victim>,<rangeDm>[+<victim>,<rangeDm>]...`.
 ///
-/// `None` when the suffix is present but malformed, so a mangled grab spec costs the whole entry
-/// rather than silently downgrading a grab into an ordinary attack -- `parse_line` then skips the
-/// field and says so by omission. Silently dropping the spec would leave a grab on offer that
-/// `allow_grabs = false` no longer withholds.
+/// `None` when malformed, so the whole entry is skipped rather than a grab downgraded to an
+/// attack that `allow_grabs = false` would no longer withhold.
 fn parse_throws(spec: &str) -> Option<Throws> {
     let mut throws = Throws::NONE;
     for row in spec.split('+') {
@@ -582,9 +479,7 @@ fn parse_move(field: &str) -> Option<Move> {
     let bucket = bucket_from_code(parts.next()?.parse().ok()?)?;
     let rank = parts.next()?.parse().ok()?;
     let reach = Reach::from_code(parts.next()?.parse().ok()?)?;
-    // The prefix column is omitted for `W_Event`, which is both the common case and the one that
-    // costs no game address -- so a four-field entry reads as "fired by the field write" and a
-    // five-field one as "fired by name".
+    // The prefix column is omitted for `W_Event`.
     let prefix = match parts.next() {
         Some(code) => Prefix::from_code(code.parse().ok()?)?,
         None => Prefix::Event,
@@ -592,18 +487,13 @@ fn parse_move(field: &str) -> Option<Move> {
     if parts.next().is_some() {
         return None;
     }
-    // The grab suffix is `g` and everything after it. `split_once` rather than a search from the
-    // end, because the spec itself contains no `g` -- only digits, commas and `+`.
+    // The grab suffix is `g` and everything after it (the spec holds no `g`).
     let (head, throws) = match head.split_once('g') {
         Some((rest, spec)) => (rest, parse_throws(spec)?),
         None => (head, Throws::NONE),
     };
-    // ...and the chain window is `w` and the digits after it, stripped before the grab spec has
-    // been removed above, so `3006w45g0,100` reads as (3006, window 0.45s, grab). It is a suffix
-    // rather than a seventh colon-separated column because the prefix column is already optional:
-    // a positional window would force every `W_Event` move to spell a prefix it does not have.
-    // Absent means unmeasured, not zero -- zero would say "chainable from the first frame", which
-    // is the opposite of what an unmeasured move should be treated as.
+    // Then the chain window, `w` and digits: `3006w45g0,100` is (3006, 0.45 s, grab). Absent means
+    // unmeasured, not zero.
     let (head, chain_from_cs) = match head.split_once('w') {
         Some((rest, window)) => (rest, Some(window.parse().ok()?)),
         None => (head, None),
@@ -635,8 +525,7 @@ fn parse_denial(field: &str) -> Option<(i32, Denial)> {
 
 /// Parse one creature's line. `None` for a comment, the version marker, or a blank.
 ///
-/// A field that does not parse is skipped rather than failing the line: one malformed entry
-/// costing one move is better than costing the creature its whole moveset.
+/// A field that does not parse is skipped rather than failing the line.
 pub(crate) fn parse_line(line: &str) -> Option<(u32, Moveset)> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') || line.starts_with('v') {
@@ -659,9 +548,7 @@ pub(crate) fn parse_line(line: &str) -> Option<(u32, Moveset)> {
 
 /// The moveset for one creature, by numeric chr id (`c4500` is `4500`).
 ///
-/// Scans the compiled-in text rather than building a map: it is called once per possession, the
-/// table is a few hundred lines, and a lazily-initialised static would cost a lock on a path that
-/// runs once.
+/// Scans the compiled-in text; called once per possession.
 pub(crate) fn lookup(chr_id: u32) -> Option<Moveset> {
     let wanted = chr_id.to_string();
     for line in TABLE_TEXT.lines() {
@@ -705,8 +592,7 @@ mod tests {
             let (chr, moveset) =
                 parse_line(line).unwrap_or_else(|| panic!("unparsable line: {line}"));
             assert!(chr > 0, "chr id 0 in: {line}");
-            // Field-level skipping is deliberate, so a line that parsed but dropped everything
-            // would be invisible. Count instead, and assert the totals below.
+            // Fields skip silently, so the totals are asserted.
             chrs += 1;
             moves += moveset.moves.len();
             denials += moveset.denials.len();
@@ -755,8 +641,7 @@ mod tests {
         }
     }
 
-    /// Ranks inside a bucket must be a dense 0..n. The dispatcher cycles by index, so a gap
-    /// would be a press that fires nothing.
+    /// Ranks inside a bucket are a dense 0..n; the dispatcher cycles by index.
     #[test]
     fn ranks_are_dense_within_every_bucket() {
         for chr in chr_ids() {
@@ -805,9 +690,7 @@ mod tests {
         assert_eq!(plain.chain_from_cs, None);
     }
 
-    /// The window sits between the played id and the grab spec, and all four parts of a head have
-    /// to survive being spelled together -- this is the entry shape c4280's a3006 would take if
-    /// it ever gained one.
+    /// The window sits between the played id and the grab spec.
     #[test]
     fn a_chain_window_parses_beside_a_played_id_and_a_grab_spec() {
         let full = parse_move("3110=3000w947g0,100:2:4:3").expect("well-formed");
@@ -820,9 +703,7 @@ mod tests {
         assert_eq!(bare.fire, 3000);
     }
 
-    /// Centiseconds in, seconds out, because the game's animation clock counts in seconds and
-    /// the table counts in integers. A tenth of a frame of drift here would be invisible; a
-    /// factor of ten would put every window past the end of its animation.
+    /// Centiseconds in, seconds out.
     #[test]
     fn the_window_converts_from_centiseconds_to_the_seconds_the_game_counts_in() {
         let entry = parse_move("3000w947:0:0:1").expect("well-formed");
@@ -830,18 +711,14 @@ mod tests {
         assert_eq!(parse_move("3000:0:0:1").unwrap().chain_from_s(), None);
     }
 
-    /// A window that will not parse costs the whole entry rather than being silently dropped:
-    /// keeping the move with no window would turn a typo into "this attack can never be chained",
-    /// which is indistinguishable from the mod working.
+    /// A window that will not parse costs the whole entry.
     #[test]
     fn a_malformed_window_rejects_the_entry_rather_than_dropping_the_window() {
         assert!(parse_move("3000wxyz:0:0:1").is_none());
         assert!(parse_move("3000w:0:0:1").is_none());
     }
 
-    /// `Moveset::playing` is keyed on what is on screen, and `W_Event3110` is the one animation
-    /// where that differs from the id the table is keyed on. Looking the window up by `fire`
-    /// would miss it, and miss it quietly.
+    /// `Moveset::playing` finds `W_Event3110` by what is on screen.
     #[test]
     fn the_played_animation_finds_the_move_even_when_it_is_not_the_fired_id() {
         let (_, moveset) = parse_line("4500 3110=3000w947:2:0:3 3001w853:2:1:3").expect("parses");
@@ -850,8 +727,7 @@ mod tests {
         assert!(moveset.playing(9999).is_none());
     }
 
-    /// c4280's a3006 is the only attack in the game that matches two `ThrowParam` rows, and the
-    /// only creature-victim grab there is. It is the reason [`Throws`] is a list.
+    /// c4280's a3006 matches two `ThrowParam` rows, one a creature victim.
     #[test]
     fn a_grab_can_name_more_than_one_victim() {
         let parsed = parse_move("3006g0,100+3300,100:0:0:1").expect("well-formed");
@@ -886,8 +762,7 @@ mod tests {
         );
     }
 
-    /// A mangled grab spec must cost the whole entry, never quietly downgrade a grab into an
-    /// ordinary attack that `allow_grabs = false` would then fail to withhold.
+    /// A mangled grab spec costs the whole entry.
     #[test]
     fn a_malformed_grab_spec_rejects_the_entry_rather_than_dropping_the_grab() {
         assert!(parse_move("3006g:0:0:1").is_none());
@@ -900,8 +775,6 @@ mod tests {
     #[test]
     fn a_player_victim_throw_is_always_reachable_and_a_creature_one_is_not() {
         let player = parse_move("3016g0,100:0:0:1").expect("well-formed").throws;
-        // The player's body is co-located with the creature, so a hostile distance -- or the
-        // absence of one -- says nothing about whether this throw has a victim.
         assert!(player.reachable(None));
         assert!(player.reachable(Some(200.0)));
 
@@ -911,12 +784,9 @@ mod tests {
         assert!(creature.reachable(Some(9.9)), "9.9 m is inside a 10 m Dist");
         assert!(!creature.reachable(Some(10.1)));
         assert!(!creature.reachable(None), "nothing loaded is not a victim");
-        // Exactly at the range is inclusive here and exclusive in the game -- `ThrowPoseChecks`
-        // is `if (distance < GetDist(row))`. Deliberate: this gate is a filter in front of the
-        // game's own check, and being a hair generous costs a swing that misses rather than a
-        // grab silently withheld. The reading it compares is coarser than that anyway: the game
-        // measures between each party's physics position, swapped for a dummy-poly position when
-        // the row names one in `judgeRangeBasePosDmyId1/2` (`GetPlayerThrowPositions`).
+        // Inclusive here, exclusive in the game (`ThrowPoseChecks`: `if (distance <
+        // GetDist(row))`), which measures between physics positions or the
+        // `judgeRangeBasePosDmyId1/2` dummy polys (`GetPlayerThrowPositions`). Generous on purpose.
         assert!(creature.reachable(Some(10.0)));
 
         // The two-victim case falls back to the player half, which always holds.
@@ -932,8 +802,7 @@ mod tests {
         assert!(!Throws::NONE.reachable(Some(0.0)));
     }
 
-    /// Past capacity the move stays a grab and loses only an alternative victim -- never the
-    /// other way round, which would put an ungated grab on offer.
+    /// Past capacity the move stays a grab and loses only an alternative victim.
     #[test]
     fn more_victims_than_there_are_slots_costs_a_victim_and_not_the_grab() {
         let spec: String = (0..Throws::CAPACITY + 3)
@@ -976,8 +845,7 @@ mod tests {
 
     #[test]
     fn a_known_boss_looks_up_with_a_usable_moveset() {
-        // c4500, the Flying Dragon: the creature every offline finding in this layer was checked
-        // against. If the table ever stops carrying it, the corpus join broke.
+        // c4500, the Flying Dragon, the reference creature for the offline findings.
         let dragon = lookup(4500).expect("c4500 must be in the table");
         assert!(dragon.moves.len() >= 15, "{}", dragon.moves.len());
         assert!(dragon.bucket(Bucket::Ranged).count() >= 1);
@@ -997,10 +865,8 @@ mod tests {
         }
     }
 
-    /// The grabs, asserted against the shipped data rather than against the finding that produced
-    /// it. Before the `ThrowParam` join the table carried zero grab-marked moves, so `allow_grabs`
-    /// gated nothing and said so in its own doc comment. If this goes back to zero the join broke
-    /// and the setting is dead again.
+    /// The shipped table carries grabs, all fireable 3000-band attacks (zero means the
+    /// `ThrowParam` join broke).
     #[test]
     fn the_shipped_table_carries_real_grabs_and_every_one_is_a_fireable_attack() {
         let mut grabs = 0;
@@ -1013,8 +879,6 @@ mod tests {
             }
             grabs += here;
             for entry in moveset.moves.iter().filter(|entry| entry.grab()) {
-                // The whole point. A grab initiator is an ordinary attack; the 4000-band clip it
-                // leads to is the throw system's, and is never on offer.
                 assert!(
                     (3000..4000).contains(&entry.fire),
                     "c{chr} {} is marked a grab but is not in the attack band",
@@ -1041,8 +905,7 @@ mod tests {
         );
     }
 
-    /// The other half: the 4000-band clips are reported, with a reason that is true of them,
-    /// instead of vanishing or being mislabelled `not-fireable`.
+    /// The 4000-band clips are denied with their own reason, not `not-fireable`.
     #[test]
     fn the_throw_result_clips_are_denied_with_their_own_reason() {
         let mut clips = 0;
@@ -1065,8 +928,7 @@ mod tests {
         );
     }
 
-    /// Malenia, the creature whose grab the config file names by animation id. Both halves of the
-    /// mechanism have to show up on her line, or the documentation is lying to the player.
+    /// Malenia, whose grab the config file names: both halves of the mechanism on her line.
     #[test]
     fn malenias_grab_is_an_attack_and_her_4100_is_a_throw_result_clip() {
         let malenia = lookup(2120).expect("c2120 must be in the table");
@@ -1093,9 +955,7 @@ mod tests {
         }
     }
 
-    /// The FALLBACK, asserted against the shipped data. Dodges have no `W_Event` name, so if any
-    /// step in the table claimed to be a field write the runtime would write an id the request
-    /// field cannot spell and the button would silently do nothing.
+    /// Dodges have no `W_Event` name, so every step ships with the by-name prefix.
     #[test]
     fn every_step_ships_with_a_by_name_prefix_and_never_the_field_write() {
         let mut steps = 0;
@@ -1117,8 +977,7 @@ mod tests {
         );
     }
 
-    /// ...and the converse: the address is confined to the minority that needs it. If this ratio
-    /// inverts, the crate started paying a resolved game address for moves a field write reaches.
+    /// ...and most moves still use the field write.
     #[test]
     fn most_moves_still_cost_no_game_address() {
         let (mut field_write, mut by_name) = (0, 0);
@@ -1158,8 +1017,7 @@ mod tests {
         }
     }
 
-    /// The omitted column means `W_Event`, which is the difference between a field write and a
-    /// call -- so a four-field entry must never come back as anything else.
+    /// The omitted prefix column means `W_Event`.
     #[test]
     fn an_absent_prefix_column_reads_as_the_field_write() {
         assert_eq!(parse_move("3000:0:0:1").unwrap().prefix, Prefix::Event);
@@ -1170,33 +1028,11 @@ mod tests {
         );
     }
 
-    /// How much of the shipped table has a real chain window, asserted rather than described.
-    ///
-    /// Measured on the corpus: 4,669 attacks, 4,576 of them (98.0%) carrying a TAE type-0
-    /// `ChrActionFlag` FlagType-86 window, against 2,252 movement moves of which only 510 do.
-    /// That split is the shape of the data and not a defect -- a dodge is not an attack, so it
-    /// authors no attack-cancel window -- and it is exactly what the runtime falls back on: a
-    /// press during a windowless move waits for the animation to end.
-    ///
-    /// The floor is what makes this a gate. If the generator ever reads FlagType 4 (the player
-    /// combo flag, 0.3% of creature attack animations) instead of 86, or the wrong param index,
-    /// the table still parses and every attack silently becomes uncancellable.
-    /// A creature with no attacks is the failure this table is most likely to ship silently.
-    ///
-    /// It shipped exactly that way once. The generator joined the behaviour graph (what a creature
-    /// can fire) against `<chr>.tae` (what the animation does) by chr id on both sides, and a
-    /// third of the roster does not own its TimeAct: c4351 Godrick Knight's `.anibnd` is a
-    /// skeleton and nothing else, because the whole 435x knight family plays out of `c4350.tae`.
-    /// Those 133 creatures reached the classifier with an empty TimeAct, had every attack denied
-    /// `no-damage-window`, and shipped as twelve `W_Step` walk clips with `denied=0` -- which
-    /// reads, in the derived report and in the log, as a creature that simply has no attacks.
-    /// Nothing went red. See `scripts/er-moveset-tae-owner.py` for the join that fixed it.
-    ///
-    /// So the counts are asserted. 25 creatures genuinely have no attack animations (Balloon
-    /// Dummy, Talk Dummy, Ranni, the Two Fingers, an owl), 20 more have nothing fireable at all,
-    /// and the numbers below leave room for a handful either way rather than pinning an exact
-    /// figure a legitimate corpus change would break. What they will not survive is the join
-    /// regressing: that puts a hundred and thirty creatures back in the attackless column at once.
+    /// Few creatures classify zero attacks. A third of the roster does not own its TimeAct (c4351
+    /// Godrick Knight's `.anibnd` is a skeleton; the 435x family plays out of `c4350.tae`), and
+    /// joining by chr id on both sides made 133 creatures attackless; see
+    /// `scripts/er-moveset-tae-owner.py`. 25 creatures have no attack animations (Balloon Dummy,
+    /// Talk Dummy, Ranni, the Two Fingers, an owl) and 20 more nothing fireable.
     #[test]
     fn only_a_handful_of_creatures_in_the_shipped_table_have_no_attacks_at_all() {
         let mut attackless = Vec::new();
@@ -1227,6 +1063,9 @@ mod tests {
         );
     }
 
+    /// Measured on the corpus: 4,576 of 4,669 attacks (98.0%) carry a TAE type-0 `ChrActionFlag`
+    /// FlagType-86 window, against 510 of 2,252 movement moves. Reading FlagType 4 (the player
+    /// combo flag, 0.3% of creature attacks) or the wrong param index would fail this.
     #[test]
     fn nearly_every_attack_in_the_shipped_table_carries_a_real_chain_window() {
         let mut attacks = 0;
@@ -1256,9 +1095,7 @@ mod tests {
         );
     }
 
-    /// A window that is longer than any animation in the game would mean the units are wrong --
-    /// seconds written where centiseconds were meant, or the other way round. 25.53 s is the
-    /// longest the corpus has; anything past a minute is a bug, not a boss.
+    /// A window past a minute means wrong units; the corpus's longest is 25.53 s.
     #[test]
     fn no_chain_window_is_longer_than_an_animation_could_plausibly_be() {
         for chr in chr_ids() {

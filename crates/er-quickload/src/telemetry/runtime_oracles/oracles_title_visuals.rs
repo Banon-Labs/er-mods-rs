@@ -2,11 +2,7 @@
 // visual and logo suppression, the title menu resource + Scaleform acquisition counters, press
 // start binding, the profile summary, and the custom title cover jobs.
 //
-// This is the largest single subsystem and it does not split further, which is a property of the
-// source rather than a decision: its ~200 locals feed two enormous `format!` emissions, so any cut
-// inside it would have to thread most of those locals through a signature. The one value that does
-// escape -- `title_custom_cover_profile_source_ready` -- is returned, because the native-profile
-// capture field emitted at the very end of the telemetry reports it.
+// Its ~200 locals feed two large `format!` emissions, so it stays one function.
 
 /// Returns `title_custom_cover_profile_source_ready` for the native-profile capture field.
 fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
@@ -147,21 +143,12 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
         title_visual_current_flags,
         title_visual_current_draw_bit_set,
     ) = title_menu_window_id_flags(base, title_visual_native_window);
-    // Actual visible logo surface telemetry: `TitleBackViewParts` / `05_001_Title_Logo` is an
-    // embedded object at TitleTopDialog+0xaa8, separate from the preserved `05_000_Title`
-    // MenuWindowJob. A real portrait cover depends on post-SL2 profile_summary readiness and the
-    // SYSTEX_Menu_Profile render pipeline, so expose both in RAM telemetry before any mutation.
-    // Stale-dialog UAF guard (root fix 2026-07-03). `title_logo_gfx_current_frame`
-    // calls a virtual on the title dialog's BackViewParts GFX handle. The title logo only exists at
-    // the title screen; once we have loaded into a world that stored dialog is freed (and, on every
-    // character switch, freed+rebuilt). A freed object keeps its vtable, and worse, its reused
-    // vtable+8 slot can point at a valid-but-wrong game function (observed: the factory, 1.16.1 dump FUN_1411d10f0),
-    // so the earlier `vtable_in_game_image` check passes and the call still derefs freed memory ->
-    // access violation deep in the game (crash write_oracle_telemetry -> game+0x11d10f3). You cannot
-    // safely virtual-call a maybe-freed object. So skip this GFX walk entirely once in-world: the
-    // oracle is a boot-title diagnostic and is meaningless (and unsafe) after the first load. This is
-    // what actually surfaced as the "crash on opening escape after N switches" -- the telemetry tick,
-    // not the menu, dereferencing the stale title dialog.
+    // Visible logo surface: `TitleBackViewParts` / `05_001_Title_Logo` is embedded at
+    // TitleTopDialog+0xaa8, separate from the preserved `05_000_Title` MenuWindowJob.
+    // `title_logo_gfx_current_frame` virtual-calls the dialog's BackViewParts GFX handle, and once
+    // in-world that dialog is freed; its stale vtable+8 slot can still point at a real game function
+    // (1.16.1 dump FUN_1411d10f0), so a vtable-in-image check passes and the call faults
+    // (game+0x11d10f3). So the GFX walk is skipped in-world.
     let in_world = IN_WORLD_REACHED.load(Ordering::SeqCst) == IN_WORLD_REACHED_YES;
     let title_logo_dialog = PRODUCT_CORE_LAST_TITLE_DIALOG.load(Ordering::SeqCst);
     let title_logo_back_view_parts = if !in_world
@@ -228,8 +215,7 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
         TITLE_SCALEFORM_FILE_OPEN_LAST_RET_VTABLE.load(Ordering::SeqCst);
     let title_scaleform_file_open_last_caller_rva =
         TITLE_SCALEFORM_FILE_OPEN_LAST_CALLER_RVA.load(Ordering::SeqCst);
-    // PINNED: the env-driven memory-GFX loader that fed these two is deleted (it had been an
-    // inert no-op since 2026-07-19), so both have always emitted 0.
+    // Nothing feeds these two (no memory-GFX loader exists); kept at 0 for the JSON shape.
     let title_scaleform_memory_gfx_bytes = 0usize;
     let title_scaleform_memory_gfx_failures = 0usize;
     let title_scaleform_resource_ctor_installed =
@@ -275,15 +261,6 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
         TITLE_PRESS_START_BIND_LAST_CONTEXT.load(Ordering::SeqCst);
     let title_press_start_bind_hide_calls =
         TITLE_PRESS_START_BIND_HIDE_CALLS.load(Ordering::SeqCst);
-    // Removed (2026-07-31): the `oracle_title_overlay_cover_*` family and
-    // `oracle_title_profile_cover_bound_to_logo_surface`. All six backing counters had zero
-    // writers anywhere in the tree and the bound-to-logo-surface value was a hard-coded
-    // `false` -- they were placeholders for the unbuilt custom title render surface.
-    // Emitting them made an absent feature look like a failing one: a
-    // reader could not tell "the title cover rendered nothing" from "nothing was ever wired to
-    // count", and that is exactly how they misread -- an agent cited render_calls=0 as proof
-    // the title cover painted no pixels during a loading-screen gap. When trp lands its real
-    // surface, add these back with writers at the actual render site.
     let title_logo_profile_summary = {
         let game_data_man = crate::game_data_man_ptr_or_null();
         if game_data_man != NULL_PTR {
@@ -308,25 +285,12 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
     }
     .is_some();
     let title_profile_face_bind_hits = TITLE_PROFILE_FACE_BIND_HITS.load(Ordering::SeqCst);
-    // Pinned to their shipped values. The only writer of
-    // TITLE_PROFILE_FACE_TRANSFORM_APPLIED / TITLE_PROFILE_FACE_OTHER_HIDDEN was
-    // title_custom_cover_menu_window_run_hook, whose only address-taker
-    // (install_title_custom_cover_run_hook) had no callers -- so rustc never codegen'd either and
-    // both counters read 0 in every build that has ever shipped. Emitting the same literals keeps
-    // this JSON byte-identical while the counters go away. Consequence, tracked separately:
-    // `title_loaded_character_portrait_rendered` below is structurally false, not merely unobserved.
+    // Pinned literals: nothing writes these (no installed title_custom_cover_menu_window_run_hook);
+    // kept for the JSON shape.
     let title_profile_face_transform_applied = false;
     let title_profile_face_other_hidden = 0usize;
     let title_profile_face_last_proxy = TITLE_PROFILE_FACE_LAST_PROXY.load(Ordering::SeqCst);
     let title_profile_face_last_value = TITLE_PROFILE_FACE_LAST_VALUE.load(Ordering::SeqCst);
-    // `title_loaded_character_portrait_rendered` and the two oracles derived from it were removed
-    // 2026-08-31. They were not merely unobserved -- they could not be true: of the five and-terms,
-    // `title_profile_face_transform_applied` and `title_profile_face_other_hidden` are pinned `false`
-    // and `0` just above (their writer was never codegen'd), and the fifth read
-    // TITLE_CUSTOM_COVER_RUN_CALLS, which had no write site anywhere in the tree. A permanent `false`
-    // from a conjunction that cannot evaluate true is worse than no oracle: it reads as "the portrait
-    // did not render", which is the exact defect scripts/check-oracle-writers.py exists to catch.
-    // Re-derive them when title_custom_cover_menu_window_run_hook is genuinely installed and writing.
     let title_scaleform_bind_observer_hits =
         TITLE_SCALEFORM_BIND_OBSERVER_HITS.load(Ordering::SeqCst);
     let title_scaleform_bind_observer_systex_hits =
@@ -339,14 +303,6 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
         TITLE_SCALEFORM_BIND_OBSERVER_LAST_SYMBOL_PTR.load(Ordering::SeqCst);
     let title_scaleform_bind_observer_last_target_ptr =
         TITLE_SCALEFORM_BIND_OBSERVER_LAST_TARGET_PTR.load(Ordering::SeqCst);
-    // The six `oracle_title_portrait_visible_surface_*` keys were removed 2026-08-31. Nothing in the
-    // tree ever rewrote the profile visible-surface bind: only the symbol constant was ever used
-    // (title_resources_stats_text.rs), and all four counters behind `_bind_rewrites`, `_bound`,
-    // `_bind_last_owner`, `_bind_last_pair` and `_bind_last_symbol_ptr` had no write site. They were
-    // long-standing entries on scripts/oracle-writers-allowlist.txt; `_bind_rewrites` in particular
-    // was copied into the loading-screen-portrait event JSON by scripts/er-readiness-watch.py, so a
-    // permanent 0 sat beside the screenshot a human reads. Re-add them with the rewrite that fills
-    // them if the bind is ever implemented.
     let now_loading_helper_hooks_installed =
         NOW_LOADING_HELPER_HOOKS_INSTALLED.load(Ordering::SeqCst);
     let now_loading_helper_ctor_hits = NOW_LOADING_HELPER_CTOR_HITS.load(Ordering::SeqCst);
@@ -414,11 +370,6 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
         TITLE_CUSTOM_COVER_BLACK_LAST_JOB.load(Ordering::SeqCst);
     let title_custom_cover_black_last_caller_rva =
         TITLE_CUSTOM_COVER_BLACK_LAST_CALLER_RVA.load(Ordering::SeqCst);
-    // The whole `title_custom_cover_run_*` family was removed 2026-08-31. Its sole writer
-    // (title_custom_cover_menu_window_run_hook) was never codegen'd -- its only address-taker had no
-    // callers -- so `_last_native_job`/`_last_cover_job`/`_last_cover_window`/`_last_ret` were already
-    // pinned literals and `_calls` was a counter nothing wrote. Six JSON keys that could only ever
-    // report absence, indistinguishable from the hook running and finding nothing.
     let title_pab_information_visual_builds =
         TITLE_PAB_INFORMATION_VISUAL_BUILDS.load(Ordering::SeqCst);
     let title_pab_information_visual_last_job =
@@ -427,10 +378,6 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
         TITLE_PAB_INFORMATION_VISUAL_LAST_WINDOW.load(Ordering::SeqCst);
     let title_pab_information_visual_last_caller_rva =
         TITLE_PAB_INFORMATION_VISUAL_LAST_CALLER_RVA.load(Ordering::SeqCst);
-    // The first branch here used to prefer `title_custom_cover_run_last_cover_window`, one of the
-    // pinned-literal `title_custom_cover_run_*` values removed 2026-08-31. It was pinned `0usize`,
-    // which is `NULL_PTR`, so the branch could never be taken -- a dead preference that read like a
-    // live one.
     let title_custom_cover_black_cover_window = if title_custom_cover_black_last_job != NULL_PTR
         && title_custom_cover_black_last_job != TITLE_OWNER_SCAN_START_ADDRESS
     {
@@ -449,8 +396,6 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
         title_pab_information_visual_current_flags,
         title_pab_information_visual_current_draw_bit_set,
     ) = title_menu_window_id_flags(base, title_pab_information_visual_last_window);
-    // `title_custom_cover_black_exclusive_visible` removed 2026-08-31 with the run-calls counter it
-    // and-ed against: that term was permanently 0, so this could never be true either.
     // Latched peak-load proof. `oracle_load_correctness_seen > 0` proves a real character
     // reached the world this run, latched so a quit-to-title (which resets the live
     // oracle_char_* fields) cannot erase it.
@@ -466,13 +411,9 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
         "  \"oracle_load_correctness_seen\": {loaded_peak_seen},\n  \"oracle_loaded_peak_level\": {loaded_peak_level},\n  \"oracle_loaded_peak_c30\": \"0x{loaded_peak_c30:x}\",\n  \"oracle_loaded_peak_name\": \"{}\",\n  \"oracle_loaded_peak_name_len\": {loaded_peak_name_len},\n",
         json_escape(&loaded_peak_name)
     ));
-    // Reload-SCOPED MessageBoxDialog oracle. `oracle_msgbox_total_builds` is a process-lifetime
-    // total, so "0 before the reload, 1 after" and "1 at boot, 0 across the reload" read the same
-    // at teardown. AGENTS.md's bar -- "Product proof requires zero MessageBoxDialog builds" -- is
-    // about the character load, so score the delta since the System->Quit->Load-Character switch
-    // armed. `-1` on both fields means no switch has armed in this process, which is "not proven",
-    // not "proven zero"; the pass condition for a reload is
-    // `oracle_msgbox_builds_since_switch_arm == 0`.
+    // MessageBoxDialog builds since the System->Quit->Load-Character switch armed
+    // (`oracle_msgbox_total_builds` is process-lifetime). `-1` = no switch armed yet; a reload
+    // passes with `oracle_msgbox_builds_since_switch_arm == 0`.
     let msgbox_arm_baseline =
         er_telemetry_core::counters::MSGBOX_BUILDS_AT_SWITCH_ARM.load(Ordering::SeqCst);
     let (msgbox_arm_baseline_json, msgbox_builds_since_arm) = if msgbox_arm_baseline == usize::MAX {
@@ -486,28 +427,18 @@ fn write_title_visual_oracles(body: &mut String, base: usize) -> bool {
     body.push_str(&format!(
         "  \"oracle_msgbox_switch_arm_baseline\": {msgbox_arm_baseline_json},\n  \"oracle_msgbox_builds_since_switch_arm\": {msgbox_builds_since_arm},\n"
     ));
-    // World-LOST: the second-load teardown as a gated number. Non-zero means a genuinely loaded
-    // world reverted to the title map during this run -- the black screen. Published so a checker
-    // can fail on it; a counter read by nobody is decoration, not a semaphore.
+    // World lost: non-zero means a loaded world reverted to the title map during this run.
     body.push_str(&format!(
         "  \"oracle_world_lost_to_title\": {},\n  \"oracle_switch_return_title_request_retired\": {},\n",
         er_telemetry_core::counters::WORLD_LOST_TO_TITLE_COUNT.load(Ordering::SeqCst),
         er_telemetry_core::counters::SWITCH_RETURN_TITLE_REQUEST_RETIRED_COUNT.load(Ordering::SeqCst)
     ));
-    // The title left standing over a loaded world, as three numbers instead of a screenshot.
-    //
-    // `run_ticks_in_world` is the defect: menu-pump ticks in which `05_000_Title`,
-    // `05_001_Title_Logo` or `05_020_TitleInformation` ran its `MenuWindowJob` while `GameMan+0xc30`
-    // named a real map and a switch had committed. A switch that ends with this at 0 put no title
-    // surface over the character. `close_requests` is what this crate did about it; a non-zero
-    // `run_ticks_in_world` with 0 requests means the gate refused (wrong build, no window, budget
-    // spent) rather than the defect being absent. `menu_window_count` is the game's own tally at
-    // `TitleStep+0x128` -- the vector `STEP_MenuJobWait` pumps -- and `-1` means no title owner was
-    // resolvable this run, which is "not proven", not "proven zero".
-    //
-    // Sampled from the owner the title tick already latched, not from a fresh scan: resolving the
-    // title owner walks committed memory when its cache is cold, and a telemetry write must not pay
-    // for that.
+    // The title left over a loaded world. `run_ticks_in_world` = menu-pump ticks in which
+    // `05_000_Title`, `05_001_Title_Logo` or `05_020_TitleInformation` ran its `MenuWindowJob` while
+    // `GameMan+0xc30` named a real map after a switch committed. `close_requests` = our close
+    // requests (0 with ticks means the gate refused). `menu_window_count` = the game's tally at
+    // `TitleStep+0x128` (`-1` = no title owner resolvable). Read from the owner the title tick
+    // latched: a cold owner scan walks committed memory.
     let latched_title_owner =
         er_telemetry_core::counters::SYSTEM_QUIT_QUICKLOAD_LAST_TITLE_OWNER.load(Ordering::SeqCst);
     if latched_title_owner != NULL_PTR

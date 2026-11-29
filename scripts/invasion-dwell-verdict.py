@@ -244,10 +244,9 @@ def selftest() -> int:
 
     check("single sample", verdict(frame[:1])[0], "INCONCLUSIVE")
 
-    # The real live data, and the case the previous rule got wrong. These six dwells span only a
-    # 1.08x frame-rate spread, which the old "needs a big fps spread" gate rejected as
-    # inconclusive -- yet they pin wall clock decisively, because the clock is ~12x tighter than
-    # the tick count. Pinned verbatim so the threshold can never drift back to refusing them.
+    # The real live data. These six dwells span only a 1.08x frame-rate spread, yet they pin wall
+    # clock decisively, because the clock is ~12x tighter than the tick count. Pinned verbatim so
+    # a "needs a big fps spread" threshold cannot refuse them.
     live_0x11 = [
         Dwell("0x11", "0x0d", 816, 14_990),
         Dwell("0x11", "0x0d", 814, 15_043),

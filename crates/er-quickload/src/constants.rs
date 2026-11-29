@@ -1,7 +1,4 @@
 //! Runtime constants, static state, and reverse-engineered layout facts.
-//!
-//! This is intentionally broad for the first lib.rs slimming pass. Split into
-//! narrower constants submodules once stable clusters emerge.
 
 use std::sync::{Once, atomic::AtomicUsize};
 
@@ -45,9 +42,8 @@ pub(crate) const EXCEPTION_ACCESS_VIOLATION_CODE: u32 = 0xC000_0005;
 pub(crate) const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
 /// Run our VEH first so it logs before Arxan's handlers consume the exception.
 pub(crate) const VECTORED_FIRST_HANDLER: u32 = 1;
-/// Cap access-violation log lines so an Arxan exception storm cannot fill disk. Raised 32->256
-/// (2026-07-15) so the late 2nd-in-process character-reload AV is not silenced by earlier Arxan
-/// first-chance AVs hitting the cap before the real faulting RIP is logged.
+/// Cap access-violation log lines so an Arxan exception storm cannot fill disk; high enough that
+/// earlier Arxan first-chance AVs do not exhaust it before a late reload AV.
 pub(crate) const MAX_AV_LOG_LINES: usize = 256;
 pub(crate) const AV_LOG_LINE_INCREMENT: usize = 1;
 /// NTSTATUS severity field (bits 30-31) and its "error" value. The VEH's catch-all arm logs only
@@ -58,8 +54,7 @@ pub(crate) const AV_LOG_LINE_INCREMENT: usize = 1;
 /// `warning`), which earlier arms of the handler own anyway.
 pub(crate) const EXCEPTION_SEVERITY_MASK: u32 = 0xC000_0000;
 pub(crate) const EXCEPTION_SEVERITY_ERROR: u32 = 0xC000_0000;
-/// The exception codes this DLL's own failures arrive as, none of which were logged before
-/// 2026-07-30 because the VEH gated all logging on `EXCEPTION_ACCESS_VIOLATION_CODE`.
+/// The exception codes this DLL's own failures arrive as.
 pub(crate) const EXCEPTION_STACK_OVERFLOW_CODE: u32 = 0xC000_00FD;
 pub(crate) const EXCEPTION_ILLEGAL_INSTRUCTION_CODE: u32 = 0xC000_001D;
 pub(crate) const EXCEPTION_HEAP_CORRUPTION_CODE: u32 = 0xC000_0374;
@@ -130,22 +125,10 @@ pub(crate) const INHERIT_HANDLE_FALSE: i32 = 0;
 /// taking the EffectsState lock before the player check.
 pub(crate) use er_telemetry_core::counters::C30_WATCH_FRAME_COUNTER;
 
-// The portrait constants files (portrait_semaphores.rs, portrait_camera.rs,
-// portrait_lookat.rs) and several anti_debug.rs/stats_panel_text.rs/gaitem_restore.rs
-// blocks moved to the er-loading-portrait-core crate (portrait crate split); the glob shim
-// re-exports them so every remaining flat-namespace reference keeps compiling unchanged.
+// These globs put the extracted crates' constants into this flat namespace.
 pub(crate) use er_loading_portrait_core::*;
-// `CS::ProfileSummary` reading + writing moved to `er_profile_summary_core` (the ProfileSummary
-// crate extraction): the live-record fingerprint, the summary pointer, the serialized-save reader
-// that fills a record, the whole-table rebuild, and the picked-save re-read. Same values, same
-// doc comments; this glob keeps the product's flat namespace unchanged.
 pub(crate) use er_profile_summary_core::*;
 
-// The autoload_state.rs / return_title.rs / own_load_pump.rs constant tables moved to the
-// er-title-flow crate (autoload/title-flow slice) alongside the code that reads them. Same glob
-// shim as the portrait split above, replacing the per-name `pub(crate) use er_title_flow::NAME;`
-// lines those three files used to carry: the tables are large and entirely re-exported, so a
-// name-by-name list here would be a second copy of the table to keep in sync.
 pub(crate) use er_title_flow::*;
 
 include!("constants/software_breakpoints.rs");

@@ -1,10 +1,8 @@
 //! The two Scaleform movies the System>Quit rows stand on, derived in place from the game's own
 //! vanilla payload.
 //!
-//! Moved out of `er-quickload`'s `experiments/startup_hooks/loading_cover/profile_table_gfx_files.rs`,
-//! which still serves the loading cover, the title `05_000` and the profile table `05_010` from the
-//! same file-open observer. Only the quit-menu half is here, because only the quit-menu half is
-//! what a standalone quit-menu shell has to serve when the product is absent:
+//! `er-quickload` serves the loading cover, the title `05_000` and the profile table `05_010` from
+//! its own file-open observer; this is the quit-menu half a standalone shell has to serve:
 //!
 //! * `02_040_optionsetting` -- the Quit Game panel's grid. Vanilla ships two cells and the mod's
 //!   rows are cells three through six, so a shell that clones rows without this swap clones into
@@ -84,8 +82,7 @@ pub fn gfx_swap_serves() -> (usize, usize, usize) {
 ///
 /// Two cache keys reach the 02_990 path (`02_990_TextInput_PathEditor` and
 /// `02_990_TextInput_BuildUrl`), each redirected to the same canonical vanilla payload and each
-/// deriving a different movie from it. Sharing one derivation is what put an unstyled link field in
-/// the corner of the screen, so the two are kept apart by construction rather than by a flag.
+/// deriving a different movie from it, so the two are kept apart by construction.
 struct Derivation {
     cache: &'static OnceLock<Vec<u8>>,
     serves: &'static AtomicUsize,
@@ -243,12 +240,9 @@ pub unsafe fn text_input_02_990_swap_to_build_url(base: usize, file: usize) -> b
 /// plate and both frame placements, because over ProfileSelect the picker's own `CurrentPath`
 /// button already supplies the frame.
 ///
-/// A key with no file behind it is why the field came up blank. Scaleform caches by that string and
-/// there is no `02_990_TextInput_PathEditor` on disk, so the redirect to the canonical payload is
-/// not an optimisation -- without it the editor opens onto nothing, which is what the player saw on
-/// run br-20260912-204014-00a5: the current path read `Z:\` on the picker, and the field went empty
-/// the moment it was entered. The product redirected both keys from its own file-open observer; a
-/// shell installs none, so this crate has to redirect its own.
+/// There is no `02_990_TextInput_PathEditor` on disk, so without the redirect to the canonical
+/// payload the editor opens onto nothing. A shell has no product file-open observer, so this crate
+/// redirects its own keys.
 ///
 /// # Safety
 ///
@@ -348,9 +342,8 @@ pub unsafe fn options_02_040_quit6_swap_to_edited(base: usize, file: usize) -> b
                     // the pair is what would arm it. The fingerprint in `er_gfx` was taken from the
                     // unpacked file; the loader hands us a payload 9 bytes longer, so the length
                     // check fails and the derived output is never compared against its golden hash
-                    // -- a changed movie would be edited blind and served. Pinning the runtime
-                    // input's own length and fnv as a second accepted fingerprint closes that, and
-                    // this line is where the number to pin comes from.
+                    // -- a changed movie would be edited blind and served. This line logs the
+                    // runtime input's length and fnv to pin as a second accepted fingerprint.
                     let in_fnv = er_gfx::fnv1a64(vanilla);
                     append_autoload_debug(format_args!(
                         "system-quit-gfx: 02_040 quit grid items={items} runtime edit derived in={len} in_fnv=0x{in_fnv:016x} out={} known_vanilla={known} out_fnv=0x{out_fnv:016x}",
@@ -376,10 +369,8 @@ pub unsafe fn options_02_040_quit6_swap_to_edited(base: usize, file: usize) -> b
 ///
 /// The row-populate detour dresses a browse row only when the row proxy has an `ErCharStats` child
 /// (`profile_row_chrome::row_is_stats_panel_template`), and that field exists only in this derived
-/// movie. A host that hooks the populate without serving the movie therefore dresses nothing: every
-/// row is scored foreign and left native, which run br-20260912-201935-ad27 recorded 13 times as
-/// `has no ErCharStats child -- not our ProfileSelect movie; left native` while the picker on screen
-/// rendered in the game's own vanilla presentation.
+/// movie. A host that hooks the populate without serving the movie dresses nothing: every row is
+/// scored foreign and left native.
 ///
 /// The product derives the same movie from its own file-open observer. Two derivers are not a race:
 /// `er_gfx::title_05_010::stats_panel` fail-closes on already-derived input, which is why the pair
@@ -485,8 +476,8 @@ static PROFILE_05_010_SERVES: AtomicUsize = AtomicUsize::new(0);
 /// Which movies this host wants served.
 ///
 /// The Quit grid is the one that must not be served unconditionally. Vanilla's tab has two cells
-/// and the six-cell derivation is for cloned rows; a host that clones none gets a widened grid with
-/// four empty cells (bd `slim-quickload-still-widened-the-quit-grid-2026-09-12`). The Save Game row
+/// and the six-cell derivation is for cloned rows; a host that clones none would get a widened grid
+/// with four empty cells. The Save Game row
 /// replaces a row that already exists, so it needs the picker movie and not the grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GfxServeSet {
@@ -656,9 +647,8 @@ unsafe fn bounded_ascii_contains(url: usize, needle: &[u8]) -> bool {
 /// Scaleform file-open prologue.
 ///
 /// Union-shaped, not game-shaped: this prologue is already detoured by `er-armament-icons`, and two
-/// MinHook instances on one prologue overwrite each other's trampolines -- measured, with the
-/// product reporting `installed = true` and zero hits for a whole session while every GFx swap it
-/// owns went silently vanilla. The game passes three arguments; the fourth register is ignored and
+/// MinHook instances on one prologue overwrite each other's trampolines. The game passes three
+/// arguments; the fourth register is ignored and
 /// the flags word is forwarded unchanged.
 ///
 /// # Safety
@@ -718,16 +708,14 @@ unsafe extern "system" fn quit_menu_scaleform_file_open_hook(
     // gate if the loader answers it with a different object. The key's open is redirected back to
     // the canonical url (the key names no file), so the loader is free to answer out of the cache
     // entry the title's Load Game already holds -- and `install_payload` then rewrites the movie
-    // both surfaces draw. That is what the user photographed on run br-20260913-150909-6701: the
-    // picker's row geometry on the title's Load Game. A pointer compare is what tells a fresh load
-    // from a cache hit, and it costs one store on a path that runs a few times per boot.
+    // both surfaces draw (run br-20260913-150909-6701). A pointer compare tells a fresh load from a
+    // cache hit.
     if is_native_05_010 {
         PROFILE_05_010_CANONICAL_FILE.store(native, Ordering::SeqCst);
     }
-    // Every 05_010 open, both keys, with the object the loader answered with. The pointer compare
-    // below can only speak when the canonical open passed through this hook, and on run
-    // br-20260913-151533-5edf it never spoke -- which leaves two unseparated explanations, a fresh
-    // object or a canonical open this hook never saw. One line per open separates them.
+    // Every 05_010 open, both keys, with the object the loader answered with: the pointer compare
+    // below speaks only when the canonical open passed through this hook, and one line per open
+    // separates a fresh object from a canonical open this hook never saw.
     if is_native_05_010 || has_picker_key {
         append_autoload_debug(format_args!(
             "system-quit-gfx: 05_010 open #{hit} key={} serve_bits(native={} picker={}) -> file=0x{native:x} canonical_seen=0x{:x}",
@@ -744,13 +732,9 @@ unsafe extern "system" fn quit_menu_scaleform_file_open_hook(
     // The picker's open is redirected to the canonical url above to get its bytes, so it is worth
     // saying in the log whether the movie it was answered with could be the title's.
     //
-    // It is not, and that was measured rather than argued. On 2026-09-19 this borrowed-url case
-    // was made a refusal on the theory that Scaleform keys the parsed `MovieDef` by the url and
-    // the title's Load Game would therefore draw our derivation -- alpha-0 `Icon_0`, no face box.
-    // The next run refused every picker open (`served ... memory_replacement=false`, so the
-    // derivation was installed nowhere at all) and the title's portraits were still blank. That
-    // falsifies the theory outright: whatever blanks them, it is not this edit. The refusal was
-    // reverted, because it cost the picker its drive strip and its current-path bar for nothing.
+    // It is not (measured 2026-09-19): refusing every borrowed-url picker open installed the
+    // derivation nowhere, and the title's portraits were still blank, so this edit does not blank
+    // them.
     if is_picker_05_010 && CANONICAL_PROFILE_SELECT_URL.get().is_some() {
         let canonical = PROFILE_05_010_CANONICAL_FILE.load(Ordering::SeqCst);
         if canonical != 0 && canonical == native {
@@ -833,9 +817,7 @@ pub unsafe fn install_quit_menu_gfx_swap_hook() -> bool {
 ///
 /// Written from the latches rather than from the caller's set, because the set is additive across
 /// hosts: the line has to describe what this process now serves, not what the last caller asked
-/// for. It replaced a hard-coded "the six-cell Quit grid and the link field's movie", which went on
-/// claiming both after the serve set arrived -- run br-20260912-202348-248f printed exactly that
-/// while the host had asked for the picker movie alone.
+/// for.
 fn served_movie_list() -> String {
     let mut names: Vec<&str> = Vec::new();
     if SERVE_QUIT_GRID.load(Ordering::SeqCst) != 0 {
@@ -911,15 +893,11 @@ pub unsafe fn install_gfx_swap_hook_for(serve: GfxServeSet) -> bool {
         FILE_OPEN_INSTALLED.store(0, Ordering::SeqCst);
         return false;
     };
-    // `register_shared_hook`, not `register_union_hook`, and the difference is the whole feature.
-    // The local form installs this dll's own MinHook instance on the prologue. `er-quickload`
-    // detours the same address for its title-resource observer, so with the product co-loaded the
-    // two instances raced and this one lost: run br-20260913-022901-f395 logged the registration
-    // and then not one `served` line, not even the canonical url capture, while the Quit tab came
-    // up `cols=2 rows=1 navigable_cells=2` against `item_count=6` -- four cloned rows in the list
-    // with no cell to be drawn or hit in. The shared form resolves `er_effects_union_register_2720` out
-    // of the product and chains into the union it already owns, and falls back to the local one
-    // when the product is absent.
+    // `register_shared_hook`, not `register_union_hook`: `er-quickload` detours the same address
+    // for its title-resource observer, and two MinHook instances race (run br-20260913-022901-f395:
+    // no `served` line, Quit tab `navigable_cells=2` against `item_count=6`). The shared form
+    // resolves `er_effects_union_register_2720` out of the product and chains into the union it
+    // already owns, and falls back to the local one when the product is absent.
     match unsafe {
         er_hook::register_shared_hook(addr, quit_menu_scaleform_file_open_hook, &FILE_OPEN_ORIG)
     } {

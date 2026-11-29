@@ -1,24 +1,10 @@
 //! Turning a [`CharacterRead`] into the planner document the share link carries.
 //!
-//! Two separate crates meet here and neither should know about the other: [`crate::read_character`]
-//! speaks in `ChrAsmSlot`s and param ids, and `er-build-export` speaks in planner JSON. This module
-//! is the only place that knows both, so a change to either side breaks exactly one file.
+//! The only place that knows both [`crate::read_character`] (`ChrAsmSlot`s, param ids) and
+//! `er-build-export` (planner JSON).
 //!
-//! # Everything read is equipped, so everything emitted is equipped
-//!
-//! The read is scoped to the loadout, so every armament, armour piece and talisman in a
-//! [`CharacterRead`] came out of an equipment slot. Each therefore gets both `equipIndex` and
-//! `equipSet` -- the planner writes them together, and an `equipIndex` without a matching
-//! `equipSet` describes an item equipped in no set at all.
-//!
-//! Spells are the exception, and not by omission: the planner gives memorised spells no
-//! `equipIndex` at all, only `order`. Their list position is the memorisation order, which is
-//! exactly how the importer reads them back.
-//!
-//! # Four shapes, not one, and three of them are not slot lists
-//!
-//! The document does not spell every category the same way, and each difference is a way to write
-//! a valid-looking document that describes a different character:
+//! Every armament, armour piece and talisman carries `equipIndex` and `equipSet` together, as the
+//! planner writes them. Spells carry `order` only: list position is the memorisation order.
 //!
 //! | category | where it goes | how the position is spelled |
 //! |---|---|---|
@@ -26,11 +12,6 @@
 //! | spells | `spells.slots` | `order` alone; there is no equip position |
 //! | quickbar and pouch | `items.tools.slots` -- One list for both | `equipIndex`, `0..10` quickbar and `10..16` pouch, and **no** `equipSet` |
 //! | ammunition | `items.ammo` | not a list at all: the key is the position and the value is a bare name |
-//!
-//! The last two rows are the ones that were missing entirely until 2026-08-31. `items.tools` was
-//! never assigned, which is one omission costing two categories, and `items.ammo` was never
-//! assigned either -- so a generated link carried the physick (the one thing under `items` that
-//! *was* written) and nothing else, which is exactly what the player reported.
 
 use er_build_export::BuildExportDoc;
 use er_build_export::model::{CRYSTAL_TEAR_SLOTS, Slot, SlotList, Stats};
@@ -43,18 +24,14 @@ use crate::read_character::{CharacterRead, ReadSlot};
 
 /// The equip index the planner writes for armour.
 ///
-/// One, not zero, and not the body part: the planner's own writer is
-/// `setSlotEquipIndex('protectors', slot, 1)` -- membership only, since which part a piece is worn
-/// on comes from which of the four lists it sits in. Most of the site reads armour back with
-/// `equipIndex != null`, which zero satisfies, but its build-code exporter looks for
-/// `equipIndex === 1` exactly and finds nothing when the value is zero.
+/// One, not zero: the planner writes `setSlotEquipIndex('protectors', slot, 1)` (the part comes
+/// from which list it sits in), and its build-code exporter tests `equipIndex === 1` exactly.
 const PROTECTOR_EQUIP_INDEX: u32 = 1;
 
 /// One item, as a planner slot: name, position in its list, and everything the read knew about it.
 ///
-/// The equip index is what separates a worn item from a carried one, and it is the read's answer
-/// rather than the list position -- the two are different numbers, and conflating them is what
-/// would put a backup weapon in the main hand.
+/// The equip index is the read's answer, not the list position; conflating them would put a
+/// backup weapon in the main hand.
 fn planner_slot(item: &ReadSlot, order: usize) -> Slot {
     let mut slot = Slot::carried(&item.name, order as i64);
     if let Some(index) = item.equip_index {
@@ -66,23 +43,19 @@ fn planner_slot(item: &ReadSlot, order: usize) -> Slot {
     if let Some(art) = item.weapon_art.as_deref() {
         slot = slot.with_weapon_art(art);
     }
-    // Every armament states its own level. `weaponUpgrade` is one number for the whole character
-    // (the game's own `matching_weapon_level`), so leaving the per-slot key off showed a backup
-    // weapon at the main weapon's level -- and the level is not an inference here: it is read
-    // straight off the id of the instance in the slot.
+    // Every armament states its own level, read off the instance's id; `weaponUpgrade` alone would
+    // show a backup weapon at the main weapon's level.
     if let Some(upgrade) = item.upgrade {
         slot = slot.with_upgrade(upgrade);
     }
     slot
 }
 
-/// The planner's stat keys, in the order [`CharacterRead::stats`] produces them. Named here so a
-/// key that stops matching fails to find its field rather than silently exporting a zero.
+/// The planner's stat keys, in the order [`CharacterRead::stats`] produces them.
 const STAT_LEVEL: &str = "rl";
 const STAT_VIGOR: &str = "vig";
 const STAT_MIND: &str = "mnd";
-/// The planner calls endurance `vit`. Verified, not inferred -- and the single most dangerous key
-/// here, because reading it as Vitality produces a build that is wrong in a way that looks right.
+/// The planner calls endurance `vit`; reading it as Vitality gives a plausible wrong build.
 const STAT_ENDURANCE: &str = "vit";
 const STAT_STRENGTH: &str = "str";
 const STAT_DEXTERITY: &str = "dex";
@@ -118,18 +91,11 @@ pub fn document_from(read: &CharacterRead) -> BuildExportDoc {
         ..BuildExportDoc::default()
     };
 
-    // `weaponUpgrade` is measured off the armaments, not taken from the character.
-    //
-    // `PlayerGameData::matching_weapon_level` looks like the right field and is not: it read 25 on
-    // a character whose every armament is +17 or +7 (nothing it owned was +25), which put a "+25"
-    // on the shared sheet that described nothing. So the number is derived from the armaments this
-    // export actually carries, on the planner's regular-stone scale -- a somber armament's level is
-    // mapped back up, because that is the scale this field is in and it also acts as a CAP:
-    // the planner renders a slot at `min(slot.upgrade, lr[weaponUpgrade])`, so a number below any
-    // slot's own level would silently clamp it.
-    //
-    // The character's field remains the fallback for a build with no armaments at all, where there
-    // is nothing to measure.
+    // `weaponUpgrade` is measured off the exported armaments, not taken from
+    // `PlayerGameData::matching_weapon_level` (which read 25 on a character with nothing above
+    // +17). On the regular-stone scale, somber levels mapped up: the planner renders a slot at
+    // `min(slot.upgrade, lr[weaponUpgrade])`, so a lower number would clamp slots. The character's
+    // field is the fallback when there are no armaments.
     let measured = read
         .armaments
         .iter()
@@ -159,10 +125,8 @@ pub fn document_from(read: &CharacterRead) -> BuildExportDoc {
         .map(|(order, item)| planner_slot(item, order))
         .collect();
 
-    // Armour, one list per body part, carrying everything the character holds for that part with
-    // the worn piece marked. Ordered by part rather than by the order the inventory listed them,
-    // because the planner keeps four separate lists and an item's list is what says which part it
-    // is for.
+    // Armour, one list per body part (the list says which part), everything held with the worn
+    // piece marked.
     for part in PROTECTOR_PARTS {
         let slots: Vec<Slot> = read
             .protectors
@@ -186,14 +150,12 @@ pub fn document_from(read: &CharacterRead) -> BuildExportDoc {
             "body" => doc.protectors.body = list,
             "arms" => doc.protectors.arms = list,
             "legs" => doc.protectors.legs = list,
-            // `PROTECTOR_PARTS` is a fixed four-element table, so this is unreachable; dropping
-            // rather than panicking keeps a future fifth part from taking the game down.
+            // Unreachable for the fixed four-element table; dropping avoids a panic.
             _ => {}
         }
     }
 
-    // Spells carry order only: the planner gives a memorised spell no equip index, and its position
-    // in this list is the memorisation slot.
+    // Spells carry order only; the position is the memorisation slot.
     doc.spells.slots = read
         .spells
         .iter()
@@ -201,14 +163,9 @@ pub fn document_from(read: &CharacterRead) -> BuildExportDoc {
         .map(|(order, item)| Slot::carried(&item.name, order as i64))
         .collect();
 
-    // Ammunition is not a slot list, and its key is its equip position. The keys and the order
-    // both come out of the shared table so this cannot interleave differently from the read: the
-    // engine runs `Arrow1, Bolt1, Arrow2, Bolt2` while the planner's UI groups the two kinds, and
-    // a bolt written under an arrow key is a valid document describing a different character.
-    //
-    // `set` refuses a key that is not one of the four, and a refusal is reported rather than
-    // dropped -- there is no read-back on this side, and an unknown key would ride all the way to
-    // the website and simply never be looked at.
+    // Ammunition is keyed by equip position, keys and order from the shared table (the engine runs
+    // `Arrow1, Bolt1, Arrow2, Bolt2`; the planner groups kinds). `set` refuses an unknown key, and
+    // the refusal is reported since nothing on this side reads it back.
     for (key, name) in AMMO_POSITION_KEYS.iter().zip(read.ammo.iter()) {
         let Some(name) = name else { continue };
         if !doc.items.ammo.set(key, name) {
@@ -220,18 +177,10 @@ pub fn document_from(read: &CharacterRead) -> BuildExportDoc {
         }
     }
 
-    // The QUICKBAR and the pouch are one planner list, and this is the write whose absence was
-    // the defect: `items.tools` was never assigned at all, so both categories left the game
-    // empty while the physick -- the only other thing under `items` that was assigned -- came
-    // through, which is precisely what the player saw.
-    //
-    // There is no `items.quickbar` and no `items.pouch` anywhere in the document. The planner
-    // folds `items.tools.slots` into a 16-long array by `equipIndex` and slices it at 10, so the
-    // pouch positions are simply the quickbar positions plus `QUICKBAR_SLOTS`.
-    //
-    // `order` is a running index over what is actually written, not the equip position: the
-    // planner's `getAt` finds a row by `order`, so the values have to be distinct, and holes for
-    // the unassigned positions would leave several rows sharing whatever `getAt` returned.
+    // The quickbar and the pouch are one planner list, `items.tools.slots`, folded into a 16-long
+    // array by `equipIndex` and sliced at 10, so pouch positions are quickbar positions plus
+    // `QUICKBAR_SLOTS`. `order` is a running index over what is written: the planner's `getAt`
+    // finds rows by `order`, so values must be distinct.
     let quickbar = read.quickbar.iter().take(QUICKBAR_SLOTS).enumerate();
     let pouch = read
         .pouch
@@ -248,10 +197,7 @@ pub fn document_from(read: &CharacterRead) -> BuildExportDoc {
     }
     doc.items.tools = SlotList::new(tools);
 
-    // Physick: always two entries, `null` for an empty half, which is the shape `makeDefault` has
-    // -- so the read's answer is fitted to that length rather than written through. A read that
-    // came back short would otherwise ship `crystalTears: []`, which is a length no document the
-    // planner writes has ever had.
+    // Physick: always two entries, `null` for an empty half, the shape `makeDefault` has.
     doc.items.crystal_tears = (0..CRYSTAL_TEAR_SLOTS)
         .map(|index| read.crystal_tears.get(index).cloned().flatten())
         .collect();
@@ -260,12 +206,8 @@ pub fn document_from(read: &CharacterRead) -> BuildExportDoc {
     doc.items.flasks.total = read.flask_crimson + read.flask_cerulean;
 
     doc.great_rune = read.great_rune.clone();
-    // The appearance, decoded into the planner's own slider object rather than shipped as a blob.
-    //
-    // A malformed buffer writes no key at all. That is the same decision the read side already
-    // made -- `read_face_data` returns `None` rather than 288 bytes of unrelated heap -- and it
-    // matters more here, because a `sliders` key the Cosmetics tab renders is a face somebody will
-    // look at. Better a build with no appearance than a build with a wrong one.
+    // The appearance, decoded into the planner's slider object. A malformed buffer writes no key,
+    // as `read_face_data` returns `None`: no appearance beats a wrong one.
     doc.sliders = read
         .face_data
         .as_deref()
@@ -276,20 +218,12 @@ pub fn document_from(read: &CharacterRead) -> BuildExportDoc {
 
 /// `PlayerGameData::gender` as the planner's two bodies.
 ///
-/// # The direction of this mapping is inferred, not measured
-///
-/// What is established: the field holds 0 or 1 and nothing else -- both this repo's save readers
-/// and `scripts/save-slot-oracle.py` gate on `gender <= 1` -- and the planner has exactly two
-/// bodies. What is not established anywhere in this repo or in `fromsoftware-rs` is which value
-/// is which. [`GENDER_BODY_B`] is 1 on two pieces of outside convention that agree: ER's own
-/// character creator labels the bodies "Type A" and "Type B" where A is the masculine one, and
-/// `EquipParamProtector::equipModelGender` uses 0 for male and 1 for female.
-///
-/// It is written as an inference rather than measured because the whole cost of being wrong is a
-/// preview rendered on the other body on a website. Nothing about the character, the save, or the
-/// 264 bytes of sliders depends on it -- the planner's own AOB importer does not even read it,
-/// which is why it has to be set here at all. A single live export of a character whose body is
-/// known settles it; see the note in the agent report that shipped this.
+/// `INFERRED`: the direction is not measured. The field holds 0 or 1 (this repo's save readers and
+/// `scripts/save-slot-oracle.py` gate on `gender <= 1`) and the planner has two bodies.
+/// [`GENDER_BODY_B`] is 1 on two outside conventions that agree: the character creator's "Type A"
+/// is the masculine body, and `EquipParamProtector::equipModelGender` uses 0 male, 1 female. Being
+/// wrong only renders the website preview on the other body; the planner's AOB importer does not
+/// read it. One live export of a known body settles it.
 fn body_type_for(gender: u8) -> BodyType {
     if gender == GENDER_BODY_B {
         BodyType::B
@@ -298,6 +232,6 @@ fn body_type_for(gender: u8) -> BodyType {
     }
 }
 
-/// The `PlayerGameData::gender` value taken to be the planner's body B. See [`body_type_for`] --
-/// this is an inference, and the one number to change if a live export disagrees.
+/// The `PlayerGameData::gender` value taken to be the planner's body B (`INFERRED`; see
+/// [`body_type_for`]).
 const GENDER_BODY_B: u8 = 1;

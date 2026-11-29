@@ -3,10 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-// Single cc-compile of the vendored MinHook C source, replacing the three near-identical build
-// scripts that previously lived in each game cdylib (er-quickload, er-reload-trace,
-// er-input-harness). Windows-target gated -- the C uses Win32 APIs, so a host `cargo check`
-// (which still runs build scripts) must not try to compile it.
+// The one cc-compile of the vendored MinHook C source. Windows targets only: the C uses Win32
+// APIs, and a host `cargo check` still runs build scripts.
 fn main() {
     let root_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
     let target = env::var("TARGET").unwrap();
@@ -77,9 +75,8 @@ fn resolve_minhook_src_dir(manifest_dir: &Path) -> PathBuf {
         if candidate.join("buffer.c").is_file() {
             return candidate;
         }
-        // `vendor/` is git-excluded and exists only in the main checkout, so a build from a linked
-        // git worktree finds nothing above itself. Follow the worktree's `.git` file back to the
-        // main working tree and look there before giving up.
+        // `vendor/` is gitignored and exists only in the main checkout; a linked worktree's
+        // `.git` file leads back to it.
         if let Some(main_worktree) = main_worktree_root(ancestor) {
             let candidate = main_worktree.join("vendor/minhook/src");
             if candidate.join("buffer.c").is_file() {
@@ -88,14 +85,8 @@ fn resolve_minhook_src_dir(manifest_dir: &Path) -> PathBuf {
         }
     }
 
-    // A git WORKTREE has no `vendor/` of its own: the directory is gitignored, so it exists only in
-    // the checkout that populated it, and a worktree's ancestors are wherever it happens to sit --
-    // typically a sibling of the repo, where the loop above finds nothing. Every worktree therefore
-    // failed this build with "set ER_MINHOOK_SRC_DIR", which is a per-agent, per-session workaround
-    // for a path the repo can resolve by itself.
-    //
-    // `--git-common-dir` is the main checkout's `.git` even when invoked from a worktree, so its
-    // parent is the main working tree and the vendor drop lives beneath it.
+    // A worktree outside the repo (no ancestor holds `vendor/`): `--git-common-dir` is the main
+    // checkout's `.git` even from a worktree, so its parent holds the vendor drop.
     if let Some(main_tree) = git_common_dir_parent(manifest_dir) {
         let candidate = main_tree.join("vendor/minhook/src");
         if candidate.join("buffer.c").is_file() {

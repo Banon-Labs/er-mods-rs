@@ -1,38 +1,21 @@
 //! Putting the granted items on the character, through the menu's own equip handler.
 //!
-//! # The handler, not a reimplementation
+//! `EquipItemToChrAsmSlot` is what the inventory UI calls: it resolves the gaitem handle, clears
+//! the slot's previous occupant, writes the equipment entry and fires `BroadCastEquipmentChange`.
 //!
-//! `EquipItemToChrAsmSlot` is what the inventory UI calls. It resolves the gaitem handle,
-//! clears whatever previously occupied the slot, writes the equipment entry and fires
-//! `BroadCastEquipmentChange`. Doing those four things by hand would be reimplementing a
-//! function the game already exports, so this builds the one argument it needs and calls it.
+//! # Traps
 //!
-//! # Two traps it hides
-//!
-//! * It takes an **inventory index**, not a param id. The index is only valid after the item is
-//!   granted, and which index it is is the subject of the section below.
-//! * Equipping an item into the slot it **already occupies toggles it off**. So every equip
-//!   is preceded by `GetSlotIndexByItemIndex`, and skipped when the item is already there.
-//!   Without that check a re-run strips the gear it just put on.
-//!
-//! # An item id cannot name one copy, so the equip does not ask by item id
-//!
-//! An ash of war lives on the **gaitem instance**, not in the item id. A build carrying four
-//! Miséricordes that differ only by their ash gives three of them the identical item id
-//! `0x000FB9C8`, and there is no id-shaped question whose answer is "the third one".
-//! `EquipInventoryData::GetItemInventoryIdx` (`0x14024c560`) is exactly such a question -- its
-//! whole body is `if (*itemId != -1) GetItemIndex(&inv->itemsData, itemId)` plus a null-handle
-//! rejection -- and `InventoryItemsData::InsertItemIntoLookupMap` keeps the lowest index for a
-//! repeated id. So it returns the same copy for all four positions, and `GetParamIdInSlot`, which
-//! compares only the param id, then reports every one of them as verified.
-//!
-//! `plan.rs` grants the worn copy first to make that one answer the right one. That mitigates
-//! exactly one position per id and cannot do more, which is why it is a mitigation and this is
-//! the fix: the grant now hands each minted armament's `GaItemHandle` forward and the equip
-//! resolves the inventory index from that, through
-//! `GET_ITEM_INDEX_BY_GAITEM_HANDLE_RVA`. Where no handle is available the id lookup is still used
-//! -- and [`EquipOutcome::by_item_id`] records that it was, because an unannounced fall back to
-//! the ambiguous question is how this bug stayed invisible.
+//! * It takes an **inventory index**, not a param id, valid only after the item is granted.
+//! * Equipping an item into the slot it **already occupies toggles it off**, so every equip is
+//!   preceded by `GetSlotIndexByItemIndex` and skipped when the item is already there.
+//! * An item id cannot name one copy. An ash of war lives on the gaitem instance, so four
+//!   Miséricordes differing only by ash share item id `0x000FB9C8`.
+//!   `EquipInventoryData::GetItemInventoryIdx` (`0x14024c560`) is `GetItemIndex` by id, and
+//!   `InventoryItemsData::InsertItemIntoLookupMap` keeps the lowest index for a repeated id, so it
+//!   returns the same copy for all four. The grant therefore hands each minted armament's
+//!   `GaItemHandle` forward and the equip resolves the index through
+//!   `GET_ITEM_INDEX_BY_GAITEM_HANDLE_RVA`; the id lookup remains only as a fall back, recorded in
+//!   [`EquipOutcome::by_item_id`].
 
 use er_build_import_core::equip::{
     CHR_ASM_SLOT_QUICK_BASE, EquipLedger, EquipRef, PlannedPosition, PlannedVacancy, PositionKind,
@@ -42,30 +25,23 @@ use er_build_import_core::plan::ArmamentSkill;
 
 /// `EquipItemToChrAsmSlot(ChrAsmSlot slot, MenuGaitem *item)`.
 const EQUIP_ITEM_TO_CHR_ASM_SLOT_RVA: usize = 0x788f60;
-/// `UnequipItem(ChrAsmSlot slot, bool removeItem)` -- the engine's own "take this off".
+/// `UnequipItem(ChrAsmSlot slot, bool removeItem)` -- the engine's own "take this off", the path
+/// `EquipItemToChrAsmSlot` takes for a gaitem whose `itemId` is `-1`.
 ///
-/// It is what `EquipItemToChrAsmSlot` itself calls when the menu hands it a gaitem whose
-/// `itemId` is `-1`, so it is the same code path a player takes when they clear a slot in the
-/// equipment menu, not a reimplementation of one.
+/// `IsSlotLessThen40_` splits it: quickbar, pouch and great-rune slots go through
+/// `ConvertChrAsmSlotToQuickItemOrPouchSlot`, everything else through
+/// `FUN_140247160(egd, slot, true)`, which restores the slot's own empty (the unarmed fist for a
+/// hand, `GetDefaultItemIdForEmptyProtectorSlot` for armour, null for ammunition and talismans).
+/// Both branches end in `BroadCastEquipmentChange`.
 ///
-/// One function covers both families, which is why the vacate pass needs only this address where
-/// the equip pass needs two. `IsSlotLessThen40_` splits it: a quickbar, pouch or great-rune slot
-/// goes through `ConvertChrAsmSlotToQuickItemOrPouchSlot`, and everything else through
-/// `FUN_140247160(egd, slot, true)`, which restores the slot's own idea of empty -- the unarmed
-/// fist for a hand, `GetDefaultItemIdForEmptyProtectorSlot` for a piece of armour, a null entry
-/// for ammunition and talismans. Both branches end in `BroadCastEquipmentChange`, so the worn
-/// model and the HUD follow.
-///
-/// `removeItem` is passed `false` at every call site in this crate. Passing `true` routes through
-/// `CS::EquipGameData::RemoveItem` and destroys the item; the point of a vacancy is that the item
-/// stops being worn and stays in the inventory.
+/// `removeItem` is always `false` here: `true` routes through `CS::EquipGameData::RemoveItem` and
+/// destroys the item.
 ///
 /// It reads `GLOBAL_CSMenuMan`, `GLOBAL_GameDataMan->mainPlayerGameData` and `GLOBAL_WorldChrMan`
-/// for itself, and takes the `DLPanic` path on the first and third when they are null -- which is
-/// why [`vacate_all`] proves the player is in the world before it calls this at all.
+/// itself and takes the `DLPanic` path on a null first or third, so [`vacate_all`] proves the
+/// player is in the world first.
 const UNEQUIP_ITEM_RVA: usize = 0x78b190;
-// Both addresses are declared once in `er-game-base::rva`, which `er-better-refills` also
-// reads them from.
+// Declared once in `er-game-base::rva`, shared with `er-better-refills`.
 use er_game_base::rva::{
     GET_EQUIP_INVENTORY_DATA_RVA as GET_EQUIP_INVENTORY_DATA,
     GET_EQUIPPED_GREATRUNE_RVA as GET_EQUIPPED_GREATRUNE,
@@ -75,38 +51,24 @@ use er_game_base::rva::{
 };
 /// `CS::EquipGameData::GetSlotIndexByItemIndex(egd, itemIdx) -> ChrAsmSlot`.
 const GET_SLOT_INDEX_BY_ITEM_INDEX_RVA: usize = 0x248440;
-/// `0x140789dc0(ChrAsmSlot) -> bool` -- the permission gate `EquipItemToChrAsmSlot` consults
-/// before doing anything. Probed only, never relied on: when it says no, that function returns
-/// void having silently done nothing.
+/// `0x140789dc0(ChrAsmSlot) -> bool` -- the permission gate `EquipItemToChrAsmSlot` consults.
+/// Probed only: when it says no, that function silently does nothing.
 const EQUIP_PERMISSION_GATE_RVA: usize = 0x789dc0;
 /// `CS::EquipInventoryData::GetGaItemHandleByIndex(inv, uint *out, uint itemIdx) -> uint*`.
 const GET_GAITEM_HANDLE_BY_INDEX_RVA: usize = 0x24c7b0;
 /// `CS::EquipInventoryData::GetItemIndexByGaitemHandle(EquipInventoryData*, uint *gaitemHandle)
-/// -> int` -- the inventory question that can tell two copies of one armament apart.
+/// -> int` -- tells two copies of one armament apart.
 ///
-/// Verified against the 1.16.2 dump and byte-checked in `eldenring-deobf-1.17.2.bin` at the same
-/// rva (`41 56 48 83 EC 40 48 C7 44 24 20 FE FF FF FF`). It resolves the handle into a
-/// `GaitemLookupResult`, reads the instance's item id, and then splits:
-///
-/// * **stackable** ids -- consumables, which have no per-instance identity -- fall back to the
-///   same `GetItemIndex` the id lookup uses, because there is nothing to distinguish;
-/// * **everything else**, armaments included, is answered by walking `0..=itemEntriesCount` and
-///   returning the index of the entry whose own `InventoryItemEntry::GetGaitemHandle` equals the
-///   handle asked about. That is the exact-instance answer, and `-1` when the handle names
-///   nothing in this inventory.
-///
-/// The engine uses it the same way: `FUN_140248670`, the ash-mounting path, feeds its result
-/// straight to `EquipInventoryData::RemoveItem`. The first argument is
-/// `&egd->equipInventoryData`, which is literally what `GetEquipInventoryData` returns, so it is
-/// the pointer this module already holds.
+/// Byte-checked in `eldenring-deobf-1.17.2.bin` (`41 56 48 83 EC 40 48 C7 44 24 20 FE FF FF FF`).
+/// Stackable ids fall back to `GetItemIndex`; everything else walks `0..=itemEntriesCount` for the
+/// entry whose `InventoryItemEntry::GetGaitemHandle` equals the handle, `-1` when none. The
+/// ash-mounting path `FUN_140248670` uses it the same way. The first argument is
+/// `&egd->equipInventoryData`, which is what `GetEquipInventoryData` returns.
 const GET_ITEM_INDEX_BY_GAITEM_HANDLE_RVA: usize = 0x24c460;
 /// `CS::EquipGameData::SetEquipmentEntries(egd, slot, uint *gaitemHandle, int itemIdx,
 /// bool force, bool writeEntry, bool isArrowOrBolt)` -- the actual equipment writer.
 ///
-/// # `isArrowOrBolt` is inert on this path, and the `false` below is not an ammunition bug
-///
-/// Ammunition goes through this call like every other `ChrAsm` position, so a reader adding arrows
-/// will look for that flag. Its whole body is:
+/// `isArrowOrBolt` is inert on this path. The body is:
 ///
 /// ```text
 /// if (currentHandle != *gaitemHandle || equipmentItemIdxList[slot] != itemIdx || force) {
@@ -116,11 +78,8 @@ const GET_ITEM_INDEX_BY_GAITEM_HANDLE_RVA: usize = 0x24c460;
 /// }
 /// ```
 ///
-/// The flag is read only in the `else`, i.e. only when the slot already holds this exact handle
-/// and index -- a no-op write, which for a stackable arrow still needs the entry's item id
-/// refreshed. Every call here passes `force = true`, which takes the first branch unconditionally
-/// and does that refresh anyway, so the third flag can never be reached. Setting it for ammo would
-/// change nothing; the note exists so nobody has to re-derive that.
+/// Every call here passes `force = true`, so the flag is never read and `false` is correct for
+/// ammunition too.
 const SET_EQUIPMENT_ENTRIES_RVA: usize = 0x249160;
 /// `FUN_140249a90(egd)` -- the post-write refresh the menu path always calls.
 const EQUIP_REFRESH_RVA: usize = 0x249a90;
@@ -133,40 +92,30 @@ const BROADCAST_EQUIPMENT_CHANGE_RVA: usize = 0x659f90;
 /// `ChrAsmSlot - 0x16`, which is what `ConvertChrAsmSlotToQuickItemOrPouchSlot` computes.
 const SET_QUICK_OR_POUCH_OR_RUNE_RVA: usize = 0x249a50;
 /// `CS::EquipGameData::GetPhysicTearBySlot(egd, slot) -> int` -- the physick read-back.
-/// `EquipGameData::physicTears`, `int[3]` (empty == `-1`). Confirmed by the getter's own
-/// addressing, `MOV ECX,dword ptr [RCX + RAX*0x4 + 0x3e4]`. Recorded, not written: see
-/// [`read_physick`] for why writing it directly produced error icons in the flask.
+/// `EquipGameData::physicTears`, `int[3]` (empty == `-1`), from the getter's own addressing
+/// `MOV ECX,dword ptr [RCX + RAX*0x4 + 0x3e4]`. Written directly by [`fill_physick`].
 const EQUIP_GAME_DATA_PHYSIC_TEARS: usize = 0x3e4;
 /// `CS::EquipGameData::GetItemIdByQuickSlotIndex` -- the quickbar read-back.
-///
-/// Derived from `er-game-base` rather than written out again: `er-invasion-warp` reaches the same
-/// function to find which slot holds an invasion finger, and a second literal is what
-/// `scripts/check-rva-alias-drift.py` counts as drift. The behaviour it documents is unchanged and
-/// now lives with the value.
+/// `CS::EquipGameData::GetItemIdByQuickSlotIndex` -- the quickbar read-back. Taken from
+/// `er-game-base` (shared with `er-invasion-warp`) so `scripts/check-rva-alias-drift.py` sees one
+/// literal.
 const GET_ITEM_ID_BY_QUICK_SLOT_INDEX_RVA: usize =
     er_game_base::rva::GET_ITEM_ID_BY_QUICK_SLOT_INDEX_RVA;
 /// `EquipGameData::equipmentEntries`, a `ChrAsmEquipEntries` -- 39 `int`s of category-tagged item
-/// ids indexed by `ChrAsmSlot`, of which `0x16..0x1F` are `quickItem1..10` and `0x20..0x25` are
-/// `pouch1..6`. This is the array the pouch writer `FUN_14024bb20` stores into
-/// (`*(int *)(entries + (index + 0x20) * 4)`) and the array
-/// [`GET_ITEM_ID_BY_QUICK_SLOT_INDEX_RVA`] reads, so a direct read of it is the same question the
-/// game's own getter asks -- there just is no named getter that covers the pouch.
-///
-/// The offset is corroborated by its neighbour: `physicTears` sits at `840 + 156 = 996 = 0x3E4`,
-/// which [`EQUIP_GAME_DATA_PHYSIC_TEARS`] already proves correct at runtime.
+/// ids indexed by `ChrAsmSlot`; `0x16..0x1F` are `quickItem1..10`, `0x20..0x25` `pouch1..6`. The
+/// pouch writer `FUN_14024bb20` stores into it (`*(int *)(entries + (index + 0x20) * 4)`), and
+/// no named getter covers the pouch. Corroborated by its neighbour: `physicTears` is at
+/// `840 + 156 = 996 = 0x3E4`.
 const EQUIP_GAME_DATA_EQUIPMENT_ENTRIES: usize = 0x348;
 
 /// `WorldChrMan::mainPlayerIns`.
 const WORLD_CHR_MAN_MAIN_PLAYER_INS: usize = 0x1e508;
 
-/// The bare param row inside a category-tagged item id.
-///
-/// `GetParamIdInSlot` masks the category nibble off before answering, so every comparison against
-/// it has to mask the same way. Declared here rather than reached for out of `grant.rs` because
-/// this module's read-backs are the reason it matters here.
+/// The bare param row inside a category-tagged item id. `GetParamIdInSlot` masks the category
+/// nibble off, so every comparison against it masks the same way.
 const ITEM_ROW_MASK: u32 = 0x0FFF_FFFF;
 
-/// `MenuGaitem` is 128 bytes; the equip path reads only two of its fields.
+/// `MenuGaitem` is 128 bytes; the equip path reads only two fields.
 const MENU_GAITEM_SIZE: usize = 128;
 /// `MenuGaitem::itemIdx`.
 const MENU_GAITEM_ITEM_IDX: usize = 0x48;
@@ -176,8 +125,7 @@ const MENU_GAITEM_ITEM_ID: usize = 0x4c;
 type EquipFn = unsafe extern "system" fn(i32, *const u8);
 type GetInventoryFn = unsafe extern "system" fn(usize) -> usize;
 type GetItemIdxFn = unsafe extern "system" fn(usize, *const i32) -> i32;
-/// `GetItemIndexByGaitemHandle(EquipInventoryData*, uint *gaitemHandle) -> int`. The handle is
-/// read through the pointer and never written, so it is `*const`.
+/// `GetItemIndexByGaitemHandle(EquipInventoryData*, uint *gaitemHandle) -> int`; reads the handle.
 type GetItemIdxByHandleFn = unsafe extern "system" fn(usize, *const u32) -> i32;
 type GetSlotFn = unsafe extern "system" fn(usize, i32) -> i32;
 type GetParamIdInSlotFn = unsafe extern "system" fn(usize, i32) -> i32;
@@ -187,47 +135,33 @@ type SetEntriesFn = unsafe extern "system" fn(usize, i32, *const u32, i32, bool,
 type RefreshFn = unsafe extern "system" fn(usize);
 type BroadcastFn = unsafe extern "system" fn(usize);
 type SetQuickFn = unsafe extern "system" fn(usize, u32, *const u32, u32);
-/// `UnequipItem(ChrAsmSlot slot, bool removeItem)`. Takes no `EquipGameData*`: it walks to it
-/// from `GLOBAL_GameDataMan` itself.
+/// `UnequipItem(ChrAsmSlot slot, bool removeItem)`. Walks to `EquipGameData` from
+/// `GLOBAL_GameDataMan` itself.
 type UnequipFn = unsafe extern "system" fn(i32, bool);
-/// `CS::EquipGameData::GetItemIdByQuickSlotIndex(egd, int *out, uint index) -> int*` --
-/// out-parameter form, like every other `Get*` here.
+/// `CS::EquipGameData::GetItemIdByQuickSlotIndex(egd, int *out, uint index) -> int*`.
 type GetQuickIdFn = unsafe extern "system" fn(usize, *mut i32, u32) -> *mut i32;
-/// `CS::EquipGameData::GetPhysicTearBySlot(egd, int *out, uint slot) -> int*`.
-///
-/// An out-parameter form, not a return-value getter: the body is literally
-/// `*out = egd->physicTears[slot]`. Calling it as `(egd, slot)` puts the slot index in RDX and
-/// the function writes through it -- a store to address 0, which took the game down once.
+/// `CS::EquipGameData::GetPhysicTearBySlot(egd, int *out, uint slot) -> int*`. Out-parameter
+/// form: the body is `*out = egd->physicTears[slot]`, so a two-argument call stores through the
+/// slot index.
 type GetTearFn = unsafe extern "system" fn(usize, *mut i32, u32) -> *mut i32;
-/// `CS::EquipItemData::GetEquippedGreatrune(EquipItemData*, int *out, int slot)`.
-///
-/// Three arguments, and the third is not optional -- see [`equipped_great_rune`] for the run of
-/// wrong answers that produced.
+/// `CS::EquipItemData::GetEquippedGreatrune(EquipItemData*, int *out, int slot)`; the third
+/// argument is required, see [`equipped_great_rune`].
 type GreatRuneFn = unsafe extern "system" fn(usize, *mut i32, i32) -> *mut i32;
 
 /// Which minted armament instance belongs in which `ChrAsmSlot`.
 ///
-/// # The join, and why it is on (item id, ash) rather than on order
+/// The grant produces one [`ArmamentOutcome`](crate::grant::ArmamentOutcome) per armament in plan
+/// order; the equip walks `ChrAsmSlot` order. So the join is on (item id, ash), the pair that
+/// identifies an armament to a player: two copies agreeing on both are interchangeable. An entry
+/// is consumed once claimed, so two positions wanting the same pair get different copies.
 ///
-/// The grant produces one [`ArmamentOutcome`](crate::grant::ArmamentOutcome) per armament, in plan
-/// order; the equip walks positions in `ChrAsmSlot` order. Neither order is the other's, and
-/// matching them by position would be an assumption about two lists built from different
-/// traversals of the build document.
-///
-/// So the join is on the pair that actually *identifies* an armament to a player: its item id and
-/// the ash mounted on it. That pair is complete -- two copies agreeing on both are genuinely
-/// interchangeable instances, so it does not matter which of them a position takes -- and it is
-/// the smallest thing that is. An entry is consumed once claimed, so two positions asking for the
-/// same armament with the same ash get two different copies rather than the same one twice.
-///
-/// The ash side of the pair comes from [`er_build_import_core::plan::equipped_armament_skills`], the
-/// same table the post-import read-back is adjudicated against, and the gem encoding is decoded
-/// by the grant's own [`crate::grant::gem_row_of`] rather than re-implemented here.
+/// The ash side comes from [`er_build_import_core::plan::equipped_armament_skills`], decoded by
+/// [`crate::grant::gem_row_of`].
 pub struct WornInstances {
     /// Every armament the grant minted a usable handle for.
     minted: Vec<Minted>,
-    /// `ChrAsmSlot` -> the gem row the build wants worn there. An absent slot is a position that
-    /// is not an armament at all, which is a different answer from an armament with no ash.
+    /// `ChrAsmSlot` -> the gem row wanted there. An absent slot is not an armament position,
+    /// which differs from an armament with no ash.
     wanted: std::collections::BTreeMap<i32, Option<u32>>,
 }
 
@@ -254,18 +188,10 @@ enum Resolved {
 impl WornInstances {
     /// Build the join from what the grant minted and what each armament slot should wear.
     ///
-    /// # When this can pick the wrong ash, and why that is safe
-    ///
-    /// `wants` may name one slot more than once, because a planner payload can have several rows
-    /// claiming one position. The last entry wins here, which is payload order;
-    /// `equip::settle` breaks the same tie by the rows' `order` field, and
-    /// `equipped_armament_skills` selects rows by the bare `equipIndex` while `equip_plan` selects
-    /// them by the active set. Those agree on an ordinary payload and can disagree on a
-    /// self-contradicting one -- which the import already reports as `CONTESTED`.
-    ///
-    /// When they do disagree this looks up an ash the plan did not place, finds no minted copy
-    /// carrying it, and returns `Resolved::ById` with a reason. So the disagreement degrades to
-    /// the old id lookup with a log line saying so, never to a confidently-wrong handle.
+    /// `wants` may name one slot more than once (several payload rows claiming one position); the
+    /// last wins here, while `equip::settle` breaks the tie by `order`. On such a
+    /// self-contradicting payload (reported `CONTESTED`) the lookup finds no minted copy with the
+    /// ash and degrades to `Resolved::ById` with a reason, never to a wrong handle.
     pub fn new(armaments: &[crate::grant::ArmamentOutcome], wants: &[ArmamentSkill]) -> Self {
         Self {
             minted: armaments
@@ -297,13 +223,8 @@ impl WornInstances {
                 "this position is not an armament, so the grant minted no instance for it",
             );
         };
-        // Matched without the upgrade level, which is the last two digits of an armament's item
-        // id. The grant mints at the level the build asked for (`60500125`) while the equip plan
-        // names the armament (`60500100`) -- it has no business deciding a level, and could not
-        // anyway, since the clamp against this armament's real `ReinforceParamWeapon` rows is a
-        // runtime question. Comparing the raw ids made every armament fall to the id lookup, and
-        // then miss there too because the unlevelled id names nothing in the inventory: measured
-        // 2026-08-23 as `0 position(s) found by minted gaitem handle` and 10/10 gear -> 8/10.
+        // Matched without the upgrade level (the last two digits): the grant mints at the
+        // build's level (`60500125`) while the equip plan names the armament (`60500100`).
         let identity = armament_identity(item_id);
         let Some(found) = self
             .minted
@@ -320,8 +241,8 @@ impl WornInstances {
 
     /// The levelled item id the grant actually minted for `slot`, if it minted one.
     ///
-    /// The fall-back id lookup needs this: the plan's own id is unlevelled, so asking the
-    /// inventory about it reports the armament missing when it is right there at +25.
+    /// The fall-back id lookup needs it: the plan's id is unlevelled and names nothing in the
+    /// inventory.
     pub fn minted_id_for(&self, slot: i32, item_id: u32) -> Option<u32> {
         let gem = self.wanted.get(&slot).copied()?;
         let identity = armament_identity(item_id);
@@ -334,22 +255,15 @@ impl WornInstances {
 
 /// An armament's identity without its upgrade level: base row plus affinity.
 ///
-/// The game's own normalisation -- `EquipParamWeapon::GetEntry` looks up `(paramId / 100) * 100`
-/// precisely because the last two digits are the level.
+/// The game normalises the same way: `EquipParamWeapon::GetEntry` looks up `(paramId / 100) * 100`.
 fn armament_identity(item_id: u32) -> u32 {
     item_id / 100 * 100
 }
 
 /// What the equip pass observed while filling the plan.
 ///
-/// # Where the counts are not
-///
-/// Deliberately: this struct holds evidence, never a score. The score lives in the
-/// [`EquipLedger`] the caller opened over the plan, so a position the pass never visits stays
-/// in the denominator instead of leaving with it. The field this replaced -- `quick_written`,
-/// incremented once per dispatcher call and read back by nothing -- was both halves of that
-/// mistake at once: a call count presented as a result, over a denominator that had already
-/// dropped the positions it counted.
+/// Holds evidence, never a score: the score lives in the caller's [`EquipLedger`], so a position
+/// the pass never visits stays in the denominator.
 #[derive(Debug, Default)]
 pub struct EquipOutcome {
     /// What the menu path's permission gate said, for the first few slots.
@@ -360,87 +274,45 @@ pub struct EquipOutcome {
     /// Item ids the inventory could not locate, i.e. the grant did not land.
     pub not_in_inventory: Vec<u32>,
     /// `(slot, the id wanted, what the position holds)` for a quick/pouch/rune position whose
-    /// item no row of could be found in the inventory.
-    ///
-    /// The id the character owns is the one fact this failure is missing, and the position
-    /// itself is holding it. Reading it costs one getter call on a path that was about to give
-    /// up anyway, and it turns "not in the inventory" -- which for two flasks was wrong twice in
-    /// a row and unfalsifiable from the log -- into a line naming the row that is actually
-    /// there. When that row is one the build's name resolves to, the position is already correct
-    /// and is recorded as such instead of as a casualty.
+    /// item no row of could be found in the inventory. When the held row is one the build's name
+    /// resolves to, the position is recorded as correct instead.
     pub position_holds_instead: Vec<(i32, u32, i32)>,
     /// Positions whose inventory index came from the exact instance the grant minted.
     pub by_handle: usize,
     /// `(kind, slot, item id, why)` for every position that fell back to the item-id lookup.
     ///
-    /// Kept in full rather than counted, and carrying its kind, because the two cases are not
-    /// equally serious. A talisman or a quickbar consumable has no per-instance identity to lose,
-    /// so the id lookup is the right question for it and the entry is bookkeeping. An armament
-    /// falling back is the importer admitting it may have equipped an arbitrary twin, and that
-    /// admission is worthless if the log buries it among the harmless ones.
+    /// Kept in full with its kind: a talisman or consumable has no per-instance identity, but an
+    /// armament falling back may have equipped an arbitrary twin.
     pub by_item_id: Vec<(PositionKind, i32, u32, &'static str)>,
     /// `(kind, slot, the id the build named, the id the inventory actually held)` for every
-    /// position that was found under one of [`EquipRef::also_known_as`].
-    ///
-    /// Not bookkeeping. The build names an item; the character owns a different row of that same
-    /// item because they have upgraded it, and the two are different ids. Every entry here is a
-    /// position that would previously have been recorded `NotInInventory` and left empty, so the
-    /// log has to name the substitution rather than let a silent id swap look like a plain
-    /// success.
+    /// position found under one of [`EquipRef::also_known_as`] -- an upgraded variant, which is a
+    /// different row of the same item.
     pub by_upgrade_variant: Vec<(PositionKind, i32, u32, u32)>,
     /// `(slot, expected, actual)` for armament positions holding the right armament at a
-    /// different upgrade level.
-    ///
-    /// Counted as the position being filled -- the equip's job is which armament is in which
-    /// hand, and the level is the grant's job, reported on its own `ARMAMENT` line. Kept
-    /// separately so "the plan asked for +25 and the hand holds +10" is still visible instead of
-    /// being folded into a bare `Verified`.
+    /// different upgrade level. Counted as filled (the level is the grant's job, on its own
+    /// `ARMAMENT` line), kept here so the difference stays visible.
     pub level_differences: Vec<(i32, i32, i32)>,
     /// `(slot, item id, inventory index, the slot that already claimed it)` for every position
-    /// whose inventory index was already spoken for by an earlier position in the same pass.
+    /// whose inventory index an earlier position in the same pass already took.
     ///
-    /// Equipping one entry twice strips the first slot. `EquipItemToChrAsmSlot` (`0x140788f60`)
-    /// calls `FUN_140247160(egd, oldSlot, true)` -- unequip it from where it already sits --
-    /// before writing the new slot, so a later position naming an entry an earlier position is
-    /// already wearing tears the earlier one back off. The per-position read-back cannot see it:
-    /// it runs before the position that will undo it. Observed 2026-08-23 on build
-    /// 94252a868b4f2a, where the ledger recorded `12 planned = 12 verified` and both hands were
-    /// empty by the end of the same import.
+    /// Equipping one entry twice strips the first slot: `EquipItemToChrAsmSlot` (`0x140788f60`)
+    /// calls `FUN_140247160(egd, oldSlot, true)` before writing the new slot, and the earlier
+    /// position's read-back has already run.
     pub index_collisions: Vec<(i32, u32, i32, i32)>,
     /// `(slot, expected, actual)` for the first few positions that read back wrong.
     pub mismatches: Vec<(i32, i32, i32)>,
     /// `(slot, expected, actual)` for positions that passed their own read-back and were wrong
-    /// again by the end of the pass.
-    ///
-    /// The per-position read-back proves a write landed; only the final sweep proves it survived
-    /// the rest of the pass. A position that passes the first and fails the second was taken back
-    /// off by something later, which is a different defect from one that never took -- so only
-    /// that case lands here. A position that was already wrong at its own read-back is not
-    /// evidence of a stripper and must not be reported as one: the sweep re-reads it, finds it
-    /// still wrong, and leaves the failure it already had. Saying "something took them back off"
-    /// about a position that never held the item is a claim the sweep has not established, and
-    /// for three whole runs it was the only thing the log said about them.
+    /// again by the end of the pass, i.e. taken back off by something later. A position already
+    /// wrong at its own read-back is not evidence of a stripper and is not listed here.
     pub stripped_after_verifying: Vec<(i32, i32, i32)>,
     /// The equip game data pointer was unusable, so nothing at all was attempted.
     pub no_inventory: bool,
     /// Game functions refused on the running build (only 2.7.2.0 is measured), so the positions
-    /// that needed them were not attempted.
-    ///
-    /// Kept as names rather than a bool because the useful next action is re-measuring each one on
-    /// that build, and a bool names none of them. Empty is the normal state.
+    /// that needed them were not attempted. Names, so each can be re-measured. Empty normally.
     pub unresolved_natives: Vec<&'static str>,
 }
 
 /// The game functions [`equip_all`] calls, resolved for the build that is actually running.
-///
-/// # Why this is a struct and not thirteen `let`s
-///
-/// It used to be thirteen `transmute(module_base + <the RVA>)` lines under one shared comment
-/// claiming "verified 1.16.2 RVAs within the loaded image". Every one was a direct call into game
-/// code at an address from a previous patch, and the shared comment made them look like one
-/// decision that had been checked once. Grouping them makes the resolution a single decision that
-/// really is checked once -- and makes the two optional families below visible as families rather
-/// than as thirteen equally-load-bearing addresses.
 struct EquipNatives {
     equip: EquipFn,
     get_inventory: GetInventoryFn,
@@ -452,32 +324,21 @@ struct EquipNatives {
     set_entries: SetEntriesFn,
     refresh: RefreshFn,
     broadcast: BroadcastFn,
-    /// The menu path's permission gate. Probe only -- its answer is recorded and then used to
-    /// choose between two write paths that are both available. `None` means it could not be
-    /// resolved, which is treated as "not permitted": that is the branch that writes through the
-    /// engine's own setters, i.e. the one that does not need the gate's opinion at all.
+    /// The menu path's permission gate. Probe only: its answer picks between two write paths
+    /// that are both available. `None` reads as "not permitted", the branch that writes through
+    /// the engine's own setters and needs no gate.
     gate: Option<GateFn>,
-    /// The quick/pouch/rune family: the single dispatcher that writes those positions, and the
-    /// getter that reads the quickbar back.
-    ///
-    /// One `Option` for the pair because a write with no read-back would put an unproven position
-    /// in the ledger, and this module's whole discipline is that no number is derived from a call
-    /// having been made. `None` means those positions are not attempted at all.
+    /// The quick/pouch/rune family: the dispatcher that writes those positions and the getter
+    /// that reads them back. One `Option` for the pair, so no write happens without a read-back;
+    /// `None` means those positions are not attempted.
     quick: Option<QuickNatives>,
-    /// The engine's own unequip. Used by [`vacate_all`]; the reorder pass opens its own.
-    ///
-    /// Optional for the same reason `gate` is: its absence costs one pass and leaves the rest of
-    /// the equip working. A build the address has no mapping for reports every vacancy as not
-    /// attempted rather than silently leaving the previous build's gear on the character while
-    /// the log says the import succeeded.
+    /// The engine's own unequip, used by [`vacate_all`]. Optional: without it every vacancy is
+    /// reported as not attempted and the rest of the equip still works.
     unequip: Option<SlotClearer>,
 }
 
-/// The engine's own "take this off", resolved once.
-///
-/// A type of its own because two passes need it and neither should resolve a game address twice:
-/// [`vacate_all`] clears the positions a build leaves empty, and the reorder pass clears the one
-/// slot standing between a worn item and the storage box.
+/// The engine's own "take this off", resolved once. Used by [`vacate_all`] and by the reorder
+/// pass, which clears the slot between a worn item and the storage box.
 #[derive(Clone, Copy)]
 pub struct SlotClearer {
     unequip: UnequipFn,
@@ -510,17 +371,15 @@ impl SlotClearer {
 struct QuickNatives {
     set_quick: SetQuickFn,
     get_quick_id: GetQuickIdFn,
-    /// The great rune is not in the quickbar array at all -- index 16 writes `equipItemData+0x88`
-    /// -- so its read-back is a third function rather than the same getter with another index.
+    /// The great rune is not in the quickbar array -- index 16 writes `equipItemData+0x88` -- so
+    /// its read-back is a third function.
     get_great_rune: GreatRuneFn,
 }
 
 impl EquipNatives {
     /// Resolve every function the equip pass calls, or say which ones have no mapping.
     ///
-    /// The required ten are the ones both write paths need; missing any of them means the pass
-    /// cannot run and `Err` names all of them, because fixing them one rebuild at a time is how a
-    /// morning disappears.
+    /// The required ten are the ones both write paths need; `Err` names every missing one.
     fn resolve(module_base: usize) -> Result<Self, Vec<&'static str>> {
         let [
             equip,
@@ -596,8 +455,7 @@ impl EquipNatives {
             }),
             Err(_) => None,
         };
-        // The gate is asked for separately because it is the one function whose absence changes
-        // nothing: its `false` answer and its absence lead to the same write path.
+        // Asked separately: its `false` answer and its absence lead to the same write path.
         let gate = crate::native::resolve(
             module_base,
             EQUIP_PERMISSION_GATE_RVA,
@@ -605,9 +463,7 @@ impl EquipNatives {
         )
         // Safety: resolved for the running build immediately above.
         .map(|address| unsafe { core::mem::transmute::<usize, GateFn>(address) });
-        // Separately again, and for the opposite reason to the gate: its absence changes exactly
-        // one pass. `equip_all` never calls it, so a build without a mapping for it must still be
-        // able to equip.
+        // Separately again: only `vacate_all` needs it, so its absence must not stop the equip.
         let unequip = SlotClearer::open(module_base);
         // Safety: every address below was resolved for the running build by `resolve_all`.
         Ok(unsafe {
@@ -634,15 +490,12 @@ impl EquipNatives {
 
 /// Read what a quick/pouch/rune position currently holds. `-1` means empty.
 ///
-/// Returns the category-tagged item id, which is what all three of these positions store --
-/// so the comparison is against [`EquipRef::item_id`], never `param_id`. Getting that wrong is
-/// how the physick "verified 2/2" while showing error icons: a read-back only proves a value
-/// round-tripped, so it has to be compared against the value the game would have written.
+/// Returns the category-tagged item id these positions store, so compare against
+/// [`EquipRef::item_id`], never `param_id`.
 ///
 /// # Safety
 ///
-/// Game thread, `egd` live, `index` in `0..=16`. `quick` must be the natives resolved for the
-/// running build -- which is what having a [`QuickNatives`] at all means.
+/// Game thread, `egd` live, `index` in `0..=16`.
 unsafe fn read_quick_position(
     quick: QuickNatives,
     egd: usize,
@@ -653,8 +506,7 @@ unsafe fn read_quick_position(
         // The native getter, which covers exactly the ten quickbar positions.
         PositionKind::Quickbar => {
             let mut out = -1i32;
-            // Safety: out-parameter getter, resolved for the running build; the slot is ours and
-            // outlives the call.
+            // Safety: out-parameter getter, resolved for the running build; `out` outlives it.
             unsafe { (quick.get_quick_id)(egd, &raw mut out, index) };
             out
         }
@@ -670,8 +522,8 @@ unsafe fn read_quick_position(
         // `equipItemData + 0x88`, which is what GetEquippedGreatrune reads.
         PositionKind::GreatRune => {
             let mut out = -1i32;
-            // Safety: the three-argument out-parameter form, resolved for the running build; the
-            // out slot is ours and outlives the call.
+            // Safety: the three-argument out-parameter form, resolved for the running build;
+            // `out` outlives the call.
             unsafe { (quick.get_great_rune)(egd, &raw mut out, 0) };
             out
         }
@@ -682,25 +534,18 @@ unsafe fn read_quick_position(
 
 /// What a hand reads back as once it holds nothing: the Unarmed fist.
 ///
-/// `GetDefaultUnarmedParamId` (`0x140248270`) is a three-instruction leaf whose whole body is
-/// `mov dword ptr [rcx], 0x1adb0 ; mov rax, rcx ; ret`, so the value is the function. It is a
-/// constant rather than an eleventh resolved native because an address that has to be re-measured
-/// on every game build to fetch a compile-time constant is a liability with no upside: clearing a
-/// hand does not put nothing in it, it puts the fist in it, and this is the id that says so.
-///
-/// Derived from the core crate's tagged id rather than written out again. The same five values
-/// were spelled three different ways in three modules -- tagged here, untagged there, a lone fist
-/// in the grant pass -- which is three chances for one engine fact to drift.
+/// `GetDefaultUnarmedParamId` (`0x140248270`) is the leaf
+/// `mov dword ptr [rcx], 0x1adb0 ; mov rax, rcx ; ret`, so the value is a constant, taken from the
+/// core crate's tagged id.
 const UNARMED_PARAM_ID: i32 = (er_build_import_core::sweep::UNARMED_ITEM_ID
     & er_build_import_core::sweep::ITEM_ID_ROW_MASK) as i32;
 
 /// What each armour slot reads back as once it holds nothing, in `ChrAsmSlot` order from
 /// [`CHR_ASM_SLOT_PROTECTOR_HEAD`]: head, chest, arms, legs.
 ///
-/// `GetDefaultItemIdForEmptyProtectorSlot` (`0x140d4a620`) is a four-way constant switch returning
-/// the category-tagged item ids the core crate holds. `GetParamIdInSlot` answers with the param
-/// row rather than the tagged id, so the category nibble comes off here and the rows are what
-/// remain: `10000`, `10100`, `10200`, `10300`.
+/// `GetDefaultItemIdForEmptyProtectorSlot` (`0x140d4a620`) is a four-way constant switch over the
+/// core crate's tagged ids; `GetParamIdInSlot` answers with the param row, so the category nibble
+/// comes off: `10000`, `10100`, `10200`, `10300`.
 const EMPTY_PROTECTOR_PARAM_IDS: [i32; 4] = {
     let tagged = er_build_import_core::sweep::EMPTY_PROTECTOR_ITEM_IDS;
     let mask = er_build_import_core::sweep::ITEM_ID_ROW_MASK;
@@ -714,18 +559,15 @@ const EMPTY_PROTECTOR_PARAM_IDS: [i32; 4] = {
 
 /// The value a vacated position of this kind reads back as.
 ///
-/// Two of the four families do not read back as `-1`, and that is the whole reason this exists:
-/// the engine fills a bare hand with the Unarmed fist and a bare armour slot with that slot's
-/// empty-piece row, so a vacate pass that treated `-1` as the only empty would report every
-/// successfully cleared hand and every cleared piece of armour as still occupied.
+/// A bare hand reads back as the Unarmed fist and a bare armour slot as its empty-piece row, not
+/// `-1`.
 fn empty_value(kind: PositionKind, index: usize) -> i32 {
     match kind {
         PositionKind::Armament => UNARMED_PARAM_ID,
         PositionKind::Protector => EMPTY_PROTECTOR_PARAM_IDS
             .get(index)
             .copied()
-            // A protector index outside 0..4 is not a body part the game has, so nothing can be
-            // wearing anything there; `-1` is the answer that reads as empty for it.
+            // Not a body part the game has; `-1` reads as empty.
             .unwrap_or(-1),
         _ => -1,
     }
@@ -744,8 +586,7 @@ pub struct VacateOutcome {
     pub still_occupied: Vec<(PositionKind, i32, i32)>,
     /// `(kind, slot)` for a position that could not be read, so its clear is unproven.
     ///
-    /// A quickbar or pouch vacancy on a build whose quick natives have no mapping lands here: the
-    /// call may well have worked, and this pass will not claim it did.
+    /// A quickbar or pouch vacancy on a build whose quick natives have no mapping lands here.
     pub unproven: Vec<(PositionKind, i32)>,
     /// Why nothing at all was attempted, when that is the answer.
     pub unavailable: Option<&'static str>,
@@ -773,37 +614,23 @@ impl VacateOutcome {
 
 /// Take off everything the build does not ask the character to wear.
 ///
-/// # Why an import has to do this at all
-///
-/// Equipping is not the complement of a build: it writes the positions the build fills and says
-/// nothing about the ones it leaves empty. Import build B onto a character that was wearing build
-/// A and the character ends up wearing the union of the two -- B's talisman beside A's, B's three
-/// quickbar entries beside A's other seven, A's great rune still lit. Nothing in the old log said
-/// so, because every number it printed was measured against the positions B filled.
-///
-/// This pass closes that gap from the other side. Its denominator is
-/// [`er_build_import_core::equip::EquipPlan::vacancies`], the positions the plan explicitly wants
-/// empty, and its numerator is a read-back of each one.
-///
-/// # It does not destroy anything
-///
-/// `UnequipItem`'s `removeItem` is `false`, so a vacated item goes back to being an ordinary
-/// inventory entry. Everything this pass takes off is still in the player's pockets afterwards
-/// and can be put straight back on.
+/// Equipping writes the positions the build fills and says nothing about the ones it leaves
+/// empty, so importing build B over build A would leave the union of both. The denominator is
+/// [`er_build_import_core::equip::EquipPlan::vacancies`] and the numerator a read-back of each.
+/// `removeItem` is `false`, so vacated items stay in the inventory.
 ///
 /// # Ordering
 ///
-/// Run it before the equip pass, never after. Two reasons, and the second is the sharp one:
-/// clearing a slot the equip is about to fill would undo the equip, and a vacated slot is a slot
-/// whose inventory entry is no longer named by `EquipGameData.equipmentItemIdxList` -- which is
-/// what lets [`crate::storage::Storage::deposit`] move it, and therefore what lets the reorder
-/// pass touch anything that was worn.
+/// Run it before the equip pass: clearing a slot the equip is about to fill would undo the
+/// equip, and a vacated slot's entry is no longer named by
+/// `EquipGameData.equipmentItemIdxList`, which is what lets
+/// [`crate::storage::Storage::deposit`] move it for the reorder pass.
 ///
 /// # Safety
 ///
 /// Game thread, character in the world (`UnequipItem` reads `GLOBAL_WorldChrMan->mainPlayerIns`
-/// and `GLOBAL_CSMenuMan` for itself and takes the `DLPanic` path on a null singleton, so the
-/// caller must have proved the player is present), `egd` a live `EquipGameData*`.
+/// and `GLOBAL_CSMenuMan` and takes the non-returning `DLPanic` path on a null one), `egd` a live
+/// `EquipGameData*`.
 pub unsafe fn vacate_all(
     module_base: usize,
     egd: usize,
@@ -829,11 +656,8 @@ pub unsafe fn vacate_all(
         return outcome;
     };
 
-    // Checked, not assumed, and checked here rather than trusted from the caller. `UnequipItem`
-    // reads both of these for itself and takes the `DLPanic` path -- which does not return -- when
-    // either is null. The importer only runs with a character in the world, so both should hold;
-    // "should" is the reason the two lines below exist, and it is the same reason
-    // `storage::Storage::open` opens with the identical pair.
+    // Checked here, not trusted from the caller: `UnequipItem` takes the non-returning `DLPanic`
+    // path when either singleton is null. `storage::Storage::open` opens with the same pair.
     // Safety: game thread; the helper is fault-checked and answers false at the title screen.
     if !unsafe { crate::grant::player_present() } {
         outcome.unavailable =
@@ -887,8 +711,7 @@ pub unsafe fn vacate_all(
 
 /// What a position holds right now, or `None` when nothing on this build can read it.
 ///
-/// The two families answer through different functions and the split is the same one
-/// [`read_quick_position`] draws, so it is drawn once here and both the vacate read-backs use it.
+/// The family split matches [`read_quick_position`].
 ///
 /// # Safety
 ///
@@ -901,16 +724,9 @@ unsafe fn read_position(
 ) -> Option<i32> {
     if kind.is_quick_dispatch() {
         let quick = natives.quick?;
-        // `read_quick_position` wants the dispatcher index, not the kind's own index: quickbar
-        // 0..9, pouch 10..15, great rune 16. Derived from the slot the way `equip_all` derives it,
-        // rather than from `vacancy.index`, because the two disagree for exactly one family and
-        // the disagreement is invisible in the answer.
-        //
-        // Measured on the first live import that ran this pass, 2026-09-10: `VACATE: 19/20 ... 1
-        // still holds something -- pouch (slot 33) holds 1073743574`. Slot 33 is pouch 1, whose
-        // dispatcher index is 11; passing the kind index 1 read `equipmentEntries[0x16 + 1]`,
-        // which is quickbar 1. So the clear had worked and the read-back was looking at another
-        // position entirely, and reported a cleared slot as still occupied.
+        // `read_quick_position` wants the dispatcher index (quickbar 0..9, pouch 10..15, rune 16),
+        // derived from the slot, not `vacancy.index`: for the pouch they differ. Measured
+        // 2026-09-10: `pouch (slot 33) holds 1073743574` was quickbar 1 read through kind index 1.
         let index = u32::try_from(slot - CHR_ASM_SLOT_QUICK_BASE).ok()?;
         if index > QUICK_DISPATCH_MAX_INDEX {
             return None;
@@ -924,9 +740,8 @@ unsafe fn read_position(
 
 /// Equip everything the ledger's plan asks for, recording each position's read-back into it.
 ///
-/// `instances` carries the gaitem handles the grant minted; each armament position claims its own
-/// so that copies of one armament differing only by ash reach the right hands. It is consumed as
-/// the pass walks, which is why it is taken by mutable reference.
+/// Each armament position claims its own minted handle from `instances`, so copies differing
+/// only by ash reach the right hands.
 ///
 /// # Safety
 ///
@@ -938,27 +753,16 @@ pub unsafe fn equip_all(
     instances: &mut WornInstances,
 ) -> EquipOutcome {
     let mut outcome = EquipOutcome::default();
-    // `(slot, inventory index)` for every position this pass has already equipped, so a later
-    // position cannot name an entry an earlier one is wearing. See the guard below for why that
-    // is destructive rather than merely redundant.
+    // `(slot, inventory index)` already equipped this pass; see the collision guard below.
     let mut claimed: Vec<(i32, i32)> = Vec::new();
-    // What each position was left holding, and whether its own read-back agreed, indexed the same
-    // way as `planned`. The final sweep needs both: the id to re-compare against (which is not the
-    // one the plan names, once an upgrade level is in play) and whether this position was ever
-    // right, because only a position that was right and then went wrong was stripped by something
-    // later. `None` is a position the pass never reached.
+    // What each position was left holding and whether its own read-back agreed, indexed like
+    // `planned`. The final sweep re-compares against it; `None` is a position never reached.
     let mut placements: Vec<Option<Placement>> = vec![None; ledger.planned().len()];
-    // Cloned so the ledger stays writable while the pass walks it. The list is at most ~20
-    // entries, and holding a borrow of the thing being recorded into is not worth the saving.
+    // Cloned so the ledger stays writable while the pass walks it (at most ~20 entries).
     let planned: Vec<PlannedPosition> = ledger.planned().to_vec();
 
-    // Resolved for the running build, not added blind. Every address below is a 2.7.2.0 RVA;
-    // `crate::native::resolve` passes it through on 2.7.2.0 and refuses it on any other build,
-    // where a call through it would transfer control into the middle of an unrelated function.
-    //
-    // A refusal here costs the equip pass and nothing else -- the grants, the stats and the
-    // spells are separate steps and still run. Every planned position is recorded as not
-    // attempted, so the ledger's denominator keeps them rather than quietly shrinking.
+    // `crate::native::resolve` passes 2.7.2.0 RVAs through and refuses them on any other build.
+    // A refusal costs only the equip pass; every planned position is recorded as not attempted.
     let natives = match EquipNatives::resolve(module_base) {
         Ok(natives) => natives,
         Err(missing) => {
@@ -990,13 +794,11 @@ pub unsafe fn equip_all(
         broadcast,
         gate,
         quick,
-        // `equip_all` never takes anything off deliberately: the one unequip it depends on is the
-        // one `EquipItemToChrAsmSlot` performs for itself when a position's previous occupant has
-        // to make way. Clearing a position is `vacate_all`'s job and runs before this pass.
+        // Clearing positions is `vacate_all`'s job, before this pass.
         unequip: _,
     } = natives;
 
-    // Resolved once: BroadCastEquipmentChange wants the live PlayerIns.
+    // BroadCastEquipmentChange wants the live PlayerIns.
     let main_player = {
         use eldenring::cs::WorldChrMan;
         use fromsoftware_shared::FromStatic;
@@ -1027,8 +829,7 @@ pub unsafe fn equip_all(
     }
 
     for (at, position) in planned.iter().enumerate() {
-        // The physick is not a ChrAsmSlot and is written by `fill_physick`. It stays UNACCOUNTED
-        // here on purpose: whoever writes it records it, and if nobody does, the ledger says so.
+        // The physick is not a ChrAsmSlot; `fill_physick` writes and records it.
         if position.kind == PositionKind::Physick {
             continue;
         }
@@ -1040,17 +841,13 @@ pub unsafe fn equip_all(
             continue;
         };
 
-        // The ID to ask the inventory about, which for an armament is not the one the plan names:
-        // the plan names the armament, the grant minted it at a level, and the level is part of
-        // the id. Asking about the unlevelled id reports a +25 weapon as not in the inventory.
+        // For an armament, the levelled id the grant minted, not the plan's unlevelled one.
         let lookup_id = instances
             .minted_id_for(slot, position.item.item_id)
             .unwrap_or(position.item.item_id);
         let id = lookup_id as i32;
 
-        // Which copy. Asking by item id cannot answer that -- see the module header -- so the
-        // handle the grant minted for this exact position is tried first, and the fall back to
-        // the ambiguous question is recorded rather than taken quietly.
+        // The minted handle first (see the module header); the id fall back is recorded.
         let mut fell_back_to_id = None;
         let mut item_idx = match instances.claim(slot, position.item.item_id) {
             Resolved::Handle(handle) => {
@@ -1058,9 +855,8 @@ pub unsafe fn equip_all(
                 // native reads the handle through the pointer and never writes it.
                 let found = unsafe { get_item_idx_by_handle(inventory, &raw const handle) };
                 if found < 0 {
-                    // The instance was minted but this inventory does not hold it. That is a real
-                    // finding, not a reason to silently equip a twin -- but the id lookup is
-                    // still the better of the two remaining answers, so it is used and said.
+                    // Minted but not in this inventory: the id lookup is the better remaining
+                    // answer, and is recorded.
                     fell_back_to_id =
                         Some("the minted handle names no entry in this inventory any more");
                 }
@@ -1083,16 +879,10 @@ pub unsafe fn equip_all(
                 .push((position.kind, slot, lookup_id, why));
         }
 
-        // The row this character actually owns. An id is not a stable name for an item the
-        // player can upgrade: an upgraded flask or talisman is a different `EquipParamGoods`
-        // row from the unupgraded one, under a name the game suffixes ` +N`. So a character who
-        // has drunk one Sacred Tear holds none of the ids the build's name resolved to, and
-        // asking only about those reports an item that is visibly in the pouch as missing --
-        // which is what `NOT-IN-INVENTORY 0x400003E8` / `0x4000041A` were, on both the Crimson
-        // and the Cerulean flask, in every import run there is a log of.
-        //
-        // Only reached when the named id is genuinely absent, so a character holding the exact
-        // row the build named is never sent down this path.
+        // An upgraded flask or talisman is a different `EquipParamGoods` row (name suffix
+        // ` +N`), so a character who used a Sacred Tear holds none of the build's ids
+        // (`NOT-IN-INVENTORY 0x400003E8` / `0x4000041A`, the Crimson and Cerulean flasks). Only
+        // reached when the named id is absent.
         let mut placed_id = lookup_id;
         if item_idx < 0 {
             for candidate in &position.item.also_known_as {
@@ -1143,13 +933,10 @@ pub unsafe fn equip_all(
             continue;
         }
 
-        // Quickbar, pouch and great-rune positions are not ChrAsm equipment entries at all -- the
-        // engine routes them to a different writer, so SetEquipmentEntries would be the wrong
-        // call even when the menu gate allows it. Unlike the equipment path this writer is a
-        // plain assignment rather than a toggle, so there is nothing to check beforehand.
+        // Quickbar, pouch and great-rune positions are not ChrAsm equipment entries; the engine
+        // routes them to a different writer, a plain assignment rather than a toggle.
         if position.kind.is_quick_dispatch() {
-            // Bounded before it is used: the pouch read-back below indexes a fixed-size array
-            // with it, so an index the plan should never produce must not become a wild read.
+            // Bounded first: the pouch read-back indexes a fixed-size array with it.
             let index = match u32::try_from(slot - CHR_ASM_SLOT_QUICK_BASE) {
                 Ok(index) if index <= QUICK_DISPATCH_MAX_INDEX => index,
                 _ => {
@@ -1162,9 +949,7 @@ pub unsafe fn equip_all(
                     continue;
                 }
             };
-            // The write and its read-back resolved together or not at all: writing a position
-            // this pass cannot then read back would put an unproven entry in the ledger, and the
-            // module header says no number here is derived from a call having been made.
+            // Write and read-back resolve together or not at all.
             let Some(quick) = quick else {
                 ledger.record(
                     at,
@@ -1179,31 +964,14 @@ pub unsafe fn equip_all(
             unsafe { get_handle(inventory, handle.as_mut_ptr(), item_idx as u32) };
             // Safety: the native dispatcher for quick/pouch/rune, resolved for this build.
             unsafe { (quick.set_quick)(egd, index, handle.as_ptr(), item_idx as u32) };
-            // The dispatcher fills the slot and nothing else, and a filled slot the player cannot
-            // see is what that leaves behind. `EquipItemData::selectedQuickSlot` (`+0xa0`) is the
-            // position the pouch widget draws, the write does not touch it, and `FUN_140249a90` is
-            // what reconciles the two. While that field holds `-1`,
-            // `GetSelectedQuickslotItemIndex` returns `-1` and the widget draws nothing however
-            // full the array is.
-            //
-            // Measured on run `br-20260924-010423-e16d`, 2026-09-23, reading the live field out of
-            // `/proc/<pid>/mem` across an import (`scripts/er-quickbar-state.py`):
-            //
-            //     18:04:35   quick filled 0   selectedQuickSlot  0
-            //     18:04:39   quick filled 0   selectedQuickSlot -1
-            //     18:05:08   quick filled 6   selectedQuickSlot -1
-            //
-            // The middle sample is `vacate_all` emptying the bar through `UnequipItem`, which
-            // calls the reconcile itself, so `-1` is correct there. The last is this loop writing
-            // six positions and never putting the selection back. `RemoveItem` calls the reconcile
-            // too, which is why taking the first item off and re-equipping it by hand cleared the
-            // symptom: that ran what this pass skipped. The slot it reappears in is always the
-            // first, because the reconcile takes `FUN_14024f7e0(eid, -1)` ->
-            // `FUN_1402501a0(eid, 9)`, which scans forward from slot 9 and wraps onto slot 0.
-            //
-            // `EquipItemToChrAsmSlot` calls the reconcile after this same dispatcher on this same
-            // branch, and the broadcast after that, so the change reaches the rest of the engine
-            // the way a menu equip does.
+            // The dispatcher fills the slot only. `EquipItemData::selectedQuickSlot` (`+0xa0`) is
+            // the position the pouch widget draws and `FUN_140249a90` reconciles it; while it is
+            // `-1`, `GetSelectedQuickslotItemIndex` returns `-1` and the widget draws nothing.
+            // Measured 2026-09-23 from `/proc/<pid>/mem` (`scripts/er-quickbar-state.py`):
+            // after `vacate_all` it was `-1`, and six writes later still `-1`. The reconcile takes
+            // `FUN_14024f7e0(eid, -1)` -> `FUN_1402501a0(eid, 9)`, which scans forward from slot 9
+            // and wraps onto slot 0. `EquipItemToChrAsmSlot` calls it, then the broadcast, after
+            // this same dispatcher.
             //
             // Safety: the post-write reconcile, resolved for this build, on the game thread.
             unsafe { refresh(egd) };
@@ -1211,9 +979,8 @@ pub unsafe fn equip_all(
                 // Safety: a live `PlayerIns`, read once above out of the `WorldChrMan` singleton.
                 unsafe { broadcast(main_player) };
             }
-            // Safety: same context; a read of the position that was just written. The reconcile
-            // above moves only the selection, never `ChrAsmEquipEntries`, so this still reads what
-            // the dispatcher wrote.
+            // Safety: same context. The reconcile moves only the selection, never
+            // `ChrAsmEquipEntries`, so this reads what the dispatcher wrote.
             let actual = unsafe { read_quick_position(quick, egd, position.kind, index) };
             outcome.dispatch.push((slot, placed_id, item_idx, actual));
             let result = verdict(&mut outcome, position.kind, slot, placed, actual);
@@ -1225,12 +992,9 @@ pub unsafe fn equip_all(
             continue;
         }
 
-        // One inventory entry, one slot. Equipping an entry that an earlier position in this very
-        // pass is already wearing does not add a second copy -- `EquipItemToChrAsmSlot` unequips it
-        // from the earlier slot first (`FUN_140247160(egd, oldSlot, true)`), so the later write
-        // silently strips the earlier one and the earlier position's read-back, taken before this
-        // one ran, still says Verified. Refusing here keeps a wrong answer out of the character
-        // and out of the log; the position is recorded as a failure, which is what it is.
+        // One inventory entry, one slot: `EquipItemToChrAsmSlot` unequips an entry from its
+        // earlier slot first (`FUN_140247160(egd, oldSlot, true)`), silently stripping a position
+        // whose read-back already passed. Refused and recorded as a failure.
         if let Some((held_by, _)) = claimed
             .iter()
             .copied()
@@ -1262,9 +1026,7 @@ pub unsafe fn equip_all(
             continue;
         }
 
-        // Ask the menu path's gate what it thinks, purely to record it. An unresolved gate reads
-        // as "not permitted", which is not a guess: that answer selects the branch that writes
-        // through the engine's own setters, i.e. the one that never needed the gate's opinion.
+        // Asked only to record it; unresolved reads as "not permitted", the setter branch.
         // Safety: a pure predicate over engine singletons, already known non-null here.
         let permitted = match gate {
             Some(gate) => unsafe { gate(slot) },
@@ -1283,9 +1045,8 @@ pub unsafe fn equip_all(
             // Safety: the handler reads only itemIdx and itemId on this path.
             unsafe { equip(slot, gaitem.as_ptr()) };
         } else {
-            // The menu handler refuses outside its own context, so write through the layer it
-            // itself uses once its gate passes. These are the engine's own setters -- the only
-            // thing skipped is the menu's permission question.
+            // The menu handler refuses outside its own context, so write through the engine
+            // setters it uses once its gate passes.
             let mut handle = [0u32; 2];
             // Safety: engine-owned inventory, validated index, our own handle buffer.
             unsafe { get_handle(inventory, handle.as_mut_ptr(), item_idx as u32) };
@@ -1298,19 +1059,9 @@ pub unsafe fn equip_all(
             }
         }
 
-        // Read the slot back. The handler returns void and declines silently, so this is the
-        // only thing that distinguishes "equipped" from "asked politely and was ignored".
-        // The ChrAsm getter masks the category nibble off, so the comparison here is against
-        // the bare param id -- the opposite of the quick/pouch/rune read-back above.
-        //
-        // Against the row that was equipped, not the row the plan named. For an armament those
-        // are different numbers by construction: the plan names the armament (`7100000`) and the
-        // grant mints it at the level the build asked for (`7100010`), so comparing against
-        // `position.item.param_id` asks whether the hand holds a +0 Eclipse Shotel and reports
-        // the +10 one that was just correctly equipped as a failure. That is what
-        // `SLOT 1 expected 7100000 but holds 7100010` was -- in the same run whose ash read-back
-        // called the same slot OK -- and it cost three armaments out of three in every import
-        // this branch has a log for.
+        // The handler returns void and declines silently; the read-back is the only proof. The
+        // ChrAsm getter masks the category nibble, so compare bare param ids, against the levelled
+        // row that was equipped (`7100010`), not the plan's (`7100000`).
         // Safety: same context; a plain read of the slot's current param id.
         let actual = unsafe { param_in_slot(egd, slot) };
         let expected = (placed_id & ITEM_ROW_MASK) as i32;
@@ -1322,27 +1073,18 @@ pub unsafe fn equip_all(
         ledger.record(at, result);
     }
 
-    // The sweep that actually proves it. Every read-back above happened before the positions after
-    // it were written, so each one proves only that its own write landed -- not that it was still
-    // there at the end. A position stripped by a later equip passes the first check and fails this
-    // one, and that difference is the whole reason the two are recorded separately.
-    //
-    // It is a detector and it only gets to accuse what it can see. A position that was already
-    // wrong at its own read-back is not evidence that anything stripped it, so re-reading it and
-    // finding it still wrong adds no fact: it keeps the failure it already had, and stays out of
-    // `stripped_after_verifying`. Only a position that was verified and is now wrong supports the
-    // sentence "something later in the pass took it back off".
+    // The final sweep. Each read-back above ran before later positions were written; a position
+    // stripped by a later equip passes its own check and fails this one. A position already wrong
+    // at its own read-back keeps that failure and is not reported as stripped.
     for (at, position) in planned.iter().enumerate() {
-        // Same exclusions the pass itself uses: the physick is not a ChrAsmSlot, and the
-        // quick/pouch/rune positions read back through their own dispatcher rather than ChrAsm.
+        // The same exclusions as the pass: physick, and the quick/pouch/rune dispatcher positions.
         if position.kind == PositionKind::Physick || position.kind.is_quick_dispatch() {
             continue;
         }
         let Some(slot) = position.slot else {
             continue;
         };
-        // A position the pass never placed has no expectation to re-check, and its failure is
-        // already recorded.
+        // Never placed: no expectation, and its failure is already recorded.
         let Some(placement) = placements[at] else {
             continue;
         };
@@ -1372,8 +1114,7 @@ pub unsafe fn equip_all(
 }
 
 /// The dispatcher's highest index: 0..9 quickbar, 10..15 pouch, 16 great rune. `FUN_140249a50`
-/// itself returns without doing anything past this, and the pouch read-back indexes a fixed-size
-/// array, so anything higher is refused rather than passed on.
+/// does nothing past it, and the pouch read-back indexes a fixed-size array.
 const QUICK_DISPATCH_MAX_INDEX: u32 = 16;
 /// How many gate answers to keep for the log.
 const GATE_ANSWERS_KEPT: usize = 8;
@@ -1383,9 +1124,8 @@ const MISMATCHES_KEPT: usize = 8;
 /// What one position was left holding, and whether its own read-back agreed.
 #[derive(Clone, Copy)]
 struct Placement {
-    /// The id the position should read back as -- the row that was actually equipped, bare for a
-    /// `ChrAsm` slot and category-tagged for a quick/pouch/rune one, matching each read-back's
-    /// own convention.
+    /// The id the position should read back as: the equipped row, bare for a `ChrAsm` slot and
+    /// category-tagged for a quick/pouch/rune one.
     expected: i32,
     /// Whether the read-back taken immediately after the write agreed.
     verified: bool,
@@ -1393,13 +1133,9 @@ struct Placement {
 
 /// Whether `actual` is the item the pass placed.
 ///
-/// Exact for everything except an armament, whose upgrade level is the last two digits of its
-/// param id and is not part of which armament it is. The game normalises the same way --
-/// `EquipParamWeapon::GetEntry` looks up `(paramId / 100) * 100` for exactly this reason -- and
-/// `lib.rs`'s ash read-back already adjudicates the worn armament on the same rule. The level is
-/// not dropped: it is reported on its own by the grant's `ARMAMENT ... +N -> +N` line, and a
-/// position that matches only after normalising is recorded in
-/// [`EquipOutcome::level_differences`] so the difference stays in the log.
+/// Exact except for an armament, whose upgrade level (last two digits) is not part of which
+/// armament it is (`EquipParamWeapon::GetEntry` looks up `(paramId / 100) * 100`). A match only
+/// after normalising is recorded in [`EquipOutcome::level_differences`].
 fn holds_expected(kind: PositionKind, expected: i32, actual: i32) -> bool {
     if expected == actual {
         return true;
@@ -1435,10 +1171,7 @@ fn verdict(
 
 /// What the final independent read of the character's equipment found.
 ///
-/// Every number here is a read-back taken after the whole import, not a count of calls made. The
-/// per-position verdicts inside the equip pass can only prove their own write landed at the
-/// moment it landed; this is the pass that says what the character is wearing once the import is
-/// over.
+/// Every number is a read-back taken after the whole import, not a count of calls made.
 #[derive(Debug, Default)]
 pub struct PlacementAudit {
     /// Positions the plan has an opinion about: the ones it fills plus the ones it clears.
@@ -1448,9 +1181,7 @@ pub struct PlacementAudit {
     /// `(kind, slot, expected, actual)` for a position holding something the build did not put
     /// there.
     ///
-    /// The counter the report needs, and the one number that answers "an imported item landed in
-    /// the wrong place". A leftover in a position the build wanted bare is the same fault from
-    /// the character's side, so both land here.
+    /// A leftover in a position the build wanted bare lands here too.
     pub misplaced: Vec<(PositionKind, i32, i32, i32)>,
     /// `(kind, slot)` for a position nothing on this build can read back, so whether it is right
     /// is unknown. Never counted as correct.
@@ -1458,12 +1189,9 @@ pub struct PlacementAudit {
     /// `(slot, mirror id, equipment id)` for an armament whose two readers disagree.
     ///
     /// `ChrAsm.equipmentGaItemHandles` and `EquipGameData`'s equipment entries describe the same
-    /// slot through different structures, and the mirror lags. Measured 2026-09-11: the ash
-    /// read-back walked the mirror immediately after the equip and reported all three armaments
-    /// as the wrong weapon, while `GetParamIdInSlot` reported all three correct and a portrait
-    /// record taken seven milliseconds later agreed with `GetParamIdInSlot`. A check that reports
-    /// a correct import as `0/3 correct` is worse than no check, so the disagreement is named as
-    /// itself rather than as a wrong weapon.
+    /// slot and the mirror lags. Measured 2026-09-11: right after the equip the mirror reported all
+    /// three armaments wrong while `GetParamIdInSlot` and a portrait record 7 ms later agreed they
+    /// were right, so a disagreement is named as itself, not as a wrong weapon.
     pub mirror_disagreements: Vec<(i32, i32, i32)>,
     /// Why nothing was read, when that is the answer.
     pub unavailable: Option<&'static str>,
@@ -1507,20 +1235,10 @@ impl PlacementAudit {
 
 /// Read every position the plan has an opinion about, and say what it holds.
 ///
-/// # Why this exists separately from the ledger
-///
-/// The ledger records what each write saw immediately after making it, which is the only thing a
-/// per-position read can prove. It cannot see a later write that displaced an earlier one, and it
-/// has nothing at all to say about the positions the build leaves empty -- those belong to the
-/// vacate pass, which runs before the equip and therefore before anything that could refill them.
-///
-/// So the two halves of "is the character wearing the build" were measured by two passes at two
-/// different times and neither was measured last. This is measured last, over both halves, from
-/// the plan rather than from either pass's own record of what it attempted.
-///
-/// A vacancy is expected to hold [`empty_value`]; a filled position is expected to hold the id
-/// the equip writes for its kind, which is the bare param id for a `ChrAsm` slot and the
-/// category-tagged id for a quick, pouch or rune one.
+/// The ledger records what each write saw immediately after it, and the vacate pass ran before
+/// the equip, so neither was measured last. This is, over both halves, from the plan. A vacancy
+/// should hold [`empty_value`]; a filled position the id the equip writes for its kind (bare
+/// param id for `ChrAsm`, category-tagged for quick, pouch or rune).
 ///
 /// # Safety
 ///
@@ -1545,8 +1263,7 @@ pub unsafe fn audit_placement(
 
     for position in positions {
         let Some(slot) = position.slot else {
-            // The physick is a field rather than a slot and is read back by `read_physick`, which
-            // the caller already reports on its own line.
+            // The physick is a field, read back by `read_physick` on its own line.
             audit.examined -= 1;
             continue;
         };
@@ -1601,19 +1318,10 @@ pub unsafe fn audit_placement(
 
 /// Fill the Flask of Wondrous Physick.
 ///
-/// `EquipGameData::physicTears` is `int[3]` at `+0x3e4` (empty == `-1`), confirmed by the
-/// getter's own addressing `MOV ECX,[RCX + RAX*4 + 0x3e4]`. No native setter for it exists in
-/// the dump under any searchable name, so this writes the field -- but it now writes the right
-/// kind of value, which the first attempt did not.
-///
-/// The first attempt stored the tear's bare param id and produced error icons in game. The
-/// field actually holds the **category-tagged** id: a flask populated by the game itself reads
-/// back as `0x40001FC1`, i.e. nibble 4 (goods) in the high nibble. Writing `11003` where
-/// `0x40002AFB` belongs gives the UI an id it cannot resolve, which is exactly an error icon.
-///
-/// That first attempt also "verified 2/2", because it compared the read-back against the same
-/// wrong value it had written. A read-back only proves a value round-tripped; it cannot prove
-/// the value means what you think. The comparison here is against the tagged id for that reason.
+/// `EquipGameData::physicTears` is `int[3]` at `+0x3e4` (empty == `-1`), from the getter's
+/// addressing `MOV ECX,[RCX + RAX*4 + 0x3e4]`. No native setter was found, so this writes the
+/// field. It holds the **category-tagged** id (a game-filled flask reads `0x40001FC1`); a bare
+/// param id (`11003` for `0x40002AFB`) shows an error icon, so the read-back compares tagged ids.
 ///
 /// # Safety
 ///
@@ -1623,13 +1331,9 @@ pub unsafe fn fill_physick(
     egd: usize,
     tears: &[Option<EquipRef>],
 ) -> Option<usize> {
-    // The write is a STRUCT field; Only the read-back is a game function. The store below goes to
-    // `egd + 0x3e4`, a field offset -- a different kind of 1.17 risk, owned by
-    // `scripts/detect-struct-field-drift.py`, not by the address gate. The getter is code, and
-    // code moved. So an unresolvable getter means the tears are still written and nothing is
-    // verified, which is what `None` says: `0` would be indistinguishable from "the game read the
-    // flask back and it held something else", and that is the exact confusion the first version
-    // of this function shipped (it "verified 2/2" against the wrong value it had itself written).
+    // The store is a struct field (drift owned by `scripts/detect-struct-field-drift.py`); only
+    // the read-back is a game function. An unresolvable getter means the tears are written but
+    // unverified, hence `None` rather than `0`, which would read as "held something else".
     let get_tear = crate::native::resolve(
         module_base,
         GET_PHYSIC_TEAR_BY_SLOT,
@@ -1661,9 +1365,7 @@ pub unsafe fn fill_physick(
 ///
 /// Game thread, `egd` live.
 pub unsafe fn read_physick(module_base: usize, egd: usize) -> Option<[i32; 2]> {
-    // `None`, not `[-1, -1]`: in this field `-1` means empty, so a refusal returned as `-1`
-    // would be reported to the reader as an empty flask on a character that may be carrying two
-    // tears. A refusal has to be unrepresentable as a value.
+    // `None`, not `[-1, -1]`: `-1` means empty in this field.
     let get_tear = crate::native::resolve(
         module_base,
         GET_PHYSIC_TEAR_BY_SLOT,
@@ -1683,27 +1385,17 @@ pub unsafe fn read_physick(module_base: usize, egd: usize) -> Option<[i32; 2]> {
 
 /// Read back the equipped great rune. `-1` means none.
 ///
-/// Another out-parameter getter, like `GetPhysicTearBySlot`: the disassembly is
-/// `ADD RCX,0x288 / MOV RBX,RDX / CALL ... / MOV RAX,RBX`, i.e. RDX is a pointer the callee
-/// writes through and RAX is just that same pointer handed back. Treating it as a scalar
-/// getter passes the caller's second argument as a destination address and stores through it.
+/// Out-parameter getter: `ADD RCX,0x288 / MOV RBX,RDX / CALL ... / MOV RAX,RBX`, so RDX is the
+/// destination and RAX the same pointer returned.
 ///
 /// # Safety
 ///
 /// Game thread, `egd` live.
 pub unsafe fn equipped_great_rune(module_base: usize, egd: usize) -> Option<i32> {
-    // Three arguments. The outer wrapper at 0x140247900 is only
-    //     add RCX,0x288 / MOV RBX,RDX / call 0x14024f390 / MOV RAX,RBX
-    // -- it never writes R8, so the slot argument passes straight through from the caller into
-    // `CS::EquipItemData::GetEquippedGreatrune(EquipItemData*, int *out, int slot)`, whose body
-    // begins `*out = -1; if (slot == 0 && ...)`. Calling it with two arguments leaves R8 holding
-    // whatever the call site happened to have, the `slot == 0` test fails, and it reports -1 no
-    // matter what is equipped. That produced three runs of "the rune will not equip" when the
-    // rune was fine and the question was malformed.
-    //
-    // `None` for a refusal for the same reason the malformed call was worth fixing: `-1` is this
-    // getter's own answer for "no rune equipped", so returning it for "could not ask" reports a
-    // fact the code never established.
+    // Three arguments. The wrapper at 0x140247900 never writes R8, so the slot passes straight
+    // into `CS::EquipItemData::GetEquippedGreatrune(EquipItemData*, int *out, int slot)`, whose
+    // body begins `*out = -1; if (slot == 0 && ...)`; with two arguments R8 is garbage and it
+    // always reports -1. `None` for a refusal because `-1` already means "no rune".
     let get = crate::native::resolve(
         module_base,
         GET_EQUIPPED_GREATRUNE,
@@ -1730,10 +1422,9 @@ mod tests {
 
     /// Clearing a slot does not leave it holding nothing, and two of the four families say so.
     ///
-    /// `FUN_140247160` fills a bare hand with the Unarmed fist and a bare armour slot with that
-    /// slot's empty-piece row. A read-back that treated `-1` as the only empty would report every
-    /// cleared hand and every cleared piece of armour as still occupied -- ten of the twenty-two
-    /// `ChrAsm` positions.
+    ///
+    /// `FUN_140247160` fills a bare hand with the Unarmed fist and a bare armour slot with its
+    /// empty-piece row -- ten of the twenty-two `ChrAsm` positions.
     #[test]
     fn a_cleared_hand_holds_the_fist_and_cleared_armour_holds_its_empty_piece() {
         assert_eq!(empty_value(PositionKind::Armament, 0), 0x1adb0);

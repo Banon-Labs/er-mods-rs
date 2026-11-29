@@ -1,12 +1,9 @@
 //! The ids `MsgRepository::GetAndFormat` was most recently asked for, and who asked.
 //!
 //! A dialog fetches its text through that one call in the frames before the box is built, so the
-//! detour that records ids here names the message that is about to appear. It is what identified
-//! `GRD` 110000 as the box behind the native first Quit row -- a message previously known only from
-//! a screenshot of its English text, which no later run can check and no oracle can read.
-//!
-//! It lives in this crate rather than in `er-quickload` because its only writer is the Save Game
-//! row's text detour, and that detour is moving here so any host can carry the row.
+//! detour that records ids here names the message that is about to appear (it identified `GRD`
+//! 110000 as the box behind the native first Quit row). Its only writer is the Save Game row's
+//! text detour.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -21,9 +18,7 @@ const RECENT_MSG_TEXT_ID_SLOTS: usize = 12;
 ///
 /// A dialog fetches its text through that call in the frames before the box itself is built, so
 /// recording the ids there and printing them beside each `msgbox-builder` line names the message
-/// that is about to appear. The warning this was added for -- the one the title shows about the
-/// previous session -- has never been identified by anything but a screenshot of its English text,
-/// which no later run can check and no oracle can read.
+/// that is about to appear.
 static RECENT_MSG_TEXT_IDS: [AtomicUsize; RECENT_MSG_TEXT_ID_SLOTS] =
     [const { AtomicUsize::new(RECENT_MSG_TEXT_ID_EMPTY) }; RECENT_MSG_TEXT_ID_SLOTS];
 /// Total ids recorded. Also the write cursor, modulo the slot count.
@@ -68,8 +63,7 @@ pub unsafe fn note_msg_text_id(text_id: i32, abbrev: usize) {
 ///
 /// The only writer is `note_msg_text_id`, called from the Save Game row's
 /// `MsgRepository::GetAndFormat` detour, so a build without `save-game-row` records nothing. It says
-/// that here rather than printing an empty list, because an empty list reads as "the game formatted
-/// no message", which would be a lie about the one line this field exists to answer.
+/// so rather than printing an empty list, which would read as "the game formatted no message".
 pub fn recent_msg_text_ids() -> String {
     let written = RECENT_MSG_TEXT_ID_CURSOR.load(Ordering::SeqCst);
     let first = written.saturating_sub(RECENT_MSG_TEXT_ID_SLOTS);

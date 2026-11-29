@@ -20,28 +20,28 @@ Every option must keep the user-visible Tarnished/body distinction explicit. A p
 
 Relevant files:
 
-- `crates/er-npc-possess/src/possess/mod.rs:8-23`
+- `crates/er-npc-possess/src/possess/mod.rs:3-12`
   - Possession builds a thunk/vtable patch, installs it on the creature, sets camera override, neuters/co-locates the real player body, writes movement intent into the creature, and fires attacks by writing `CSChrEventModule+0x18 requestAnimationId`.
-- `crates/er-npc-possess/src/possess/thunk.rs:1-57`
+- `crates/er-npc-possess/src/possess/thunk.rs:1-22`
   - Current settled design swizzles the creature's real `ComManipulator` vtable and only replaces slot `+0x48` (`UpdateAi`). Slot `+0x50` still executes, so local locomotion/execute paths remain native. This is a local object/vtable change.
-- `crates/er-npc-possess/src/possess/driver.rs:1091-1238`
+- `crates/er-npc-possess/src/possess/driver.rs:824-942`
   - Per-frame active possession re-neuters the player, reasserts camera/team/camera settings, retargets HUD, co-locates the player with `player.request_move(last_position, creature.yaw())`, writes creature movement intent, and samples net-damage telemetry.
-- `crates/er-npc-possess/src/possess/game.rs:720-739`
+- `crates/er-npc-possess/src/possess/game.rs:567-581`
   - `Chr::request_move` writes `ChrCtrl` proxy position/rotation flags. Comment says the same drain pushes to `WorldChrManImp::GetNetChrSyncPositionUpdateBuffer`, so an unmodded client sees the *player* standing at the creature.
-- `crates/er-npc-possess/src/possess/game.rs:1438-1499`
+- `crates/er-npc-possess/src/possess/game.rs:1134-1179`
   - Existing telemetry walks `WorldChrMan.player_chr_set` and reads the last received PvP `Packet15` buffer. This is the right evidence seam for any networked behavior gate.
-- `crates/er-npc-possess/src/engine.rs:72-136`
+- `crates/er-npc-possess/src/engine.rs:47-95`
   - `PossessionOutcome` and `PossessionEngine` already separate accepted/refused/no-engine, per-frame tick, active state, reload gating, and shutdown. A network layer should not bypass this state machine.
 
 ### Damage routing currently proves NPC attacks cannot damage a remote player from this machine
 
 Relevant files and facts:
 
-- `crates/er-npc-possess/src/possess/netdamage.rs:1-89`
+- `crates/er-npc-possess/src/possess/netdamage.rs:1-77`
   - Remote-player victim + NPC attacker routes to mode 0 (`ComputeOnly`): damage numbers are computed, `HitChr` is skipped, no `Packet15` or vitals packet is built.
   - Only attacker category 1 (`CS::PlayerIns::IsMainPlayerIns`, the local player's own `PlayerIns`) reaches `SendPvpDamage` for a remote-player victim.
   - Spawned creatures have an invalid/unresolvable P2P handle; map-placed enemies have a handle, but this crate's attack is a local `requestAnimationId` write and is not what the peer's copy is animating.
-- `crates/er-npc-possess/src/possess/netdamage.rs:480-600`
+- `crates/er-npc-possess/src/possess/netdamage.rs:426-544`
   - `Ledger::observe` already prints a verdict, remote HP deltas, and the PvP receive buffer state. It distinguishes "packet absent," "packet arrived," and "HP moved."
 - Beads memory `possession-pvp-damage-blocked-by-net-routing-matrix-2026-09-02`
   - Static RE settled outgoing damage: NPC->remote-player is computed and dropped; Packet15 receive resolves both handles; current spawned creatures cannot be named on the peer.
@@ -52,28 +52,28 @@ Relevant files and facts:
 
 Relevant files:
 
-- `crates/er-npc-possess/src/spawn/mod.rs:1-56`
+- `crates/er-npc-possess/src/spawn/mod.rs:1-22`
   - Spawn creates a creature locally, waits for readiness, and removes it later. It deliberately has no residency restriction; missing assets are bounded by readiness deadline.
-- `crates/er-npc-possess/src/spawn/game.rs:81-124`
+- `crates/er-npc-possess/src/spawn/game.rs:61-99`
   - Calls `WorldChrManImp::SpawnDynamicChr` and `RemoveChrIns` by verified RVAs.
-- `crates/er-npc-possess/src/spawn/game.rs:145-174`
+- `crates/er-npc-possess/src/spawn/game.rs:115-142`
   - Uses `WorldChrMan.summon_buddy_chr_set`, checks capacity, and refuses if the roster is too short because Seamless also lives in this `ChrSet`.
-- `crates/er-npc-possess/src/spawn/request.rs:33-46`
+- `crates/er-npc-possess/src/spawn/request.rs:20-36`
   - Spawn request deliberately uses creature branch (`charaInitParam = -1`) and `eventEntityId = 0`; it does not create a map entity identity.
-- `crates/er-npc-possess/src/spawn/readiness.rs:1-29`
+- `crates/er-npc-possess/src/spawn/readiness.rs:1-17`
   - Readiness has no game error edge; it distinguishes ready, vanished, and expired. This pattern should be copied for any network gate: positive proof or explicit refusal, not silent waiting.
 
 ### Config and UI already follow useful honesty patterns
 
 Relevant files:
 
-- `crates/er-npc-possess/src/config.rs:73-111`
+- `crates/er-npc-possess/src/config.rs:53-91`
   - Default config says what works today, what is not wired yet, and that unknown values are reported and ignored.
-- `crates/er-npc-possess/src/config.rs:145-180`
+- `crates/er-npc-possess/src/config.rs:125-160`
   - `[target]` is staged, not live, and `mode = "spawn"` is explicitly described as creating a local creature.
-- `crates/er-npc-possess/src/settings.rs:109-151`
+- `crates/er-npc-possess/src/settings.rs:95-134`
   - `TargetMode` already distinguishes lock-on/nearest/crosshair/chr_id/spawn, and `creates()` isolates the mode that creates a character.
-- `crates/er-npc-possess/src/settings.rs:197-215` and `settings.rs:300-319`
+- `crates/er-npc-possess/src/settings.rs:173-183` and `settings.rs:256-275`
   - Spawn settings include `readiness_ms`, `despawn_on_release`, and a `summary()` that appears in request logs. Network options should follow this pattern and be summarized in every possession request.
 
 ### Static RE memory for peer-visible NPC channel

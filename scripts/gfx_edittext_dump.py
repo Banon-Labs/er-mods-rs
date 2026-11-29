@@ -184,13 +184,9 @@ def place_names(body, code):
         # HasAddTerms UB[1], HasMultTerms UB[1], Nbits UB[4], then four mult terms
         # (RGBA) if HasMultTerms and four add terms if HasAddTerms -- the layout the
         # crate's own codec reads (crates/er-gfx/src/codec/shape/primitives.rs,
-        # CxformWithAlpha::read, round-trip tested against the corpus).
-        #
-        # This used to consume one flag bit and pick 3-vs-4 terms from it, so every tag
-        # carrying a color transform desynced the reader by a few bits and the instance
-        # name that follows was read mid-string: the alpha-zeroed PlayTime placement in
-        # the edited 05_010 movie dumped as 'ime'. A name that silently loses its first
-        # characters reads as a renamed field, which is a different bug entirely.
+        # CxformWithAlpha::read, round-trip tested against the corpus). Two flag bits, not
+        # one: a misread desyncs the reader and the instance name that follows is read
+        # mid-string ('ime' for PlayTime).
         b.align()
         has_add = b.ub(1)
         has_mult = b.ub(1)

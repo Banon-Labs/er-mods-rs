@@ -1,10 +1,7 @@
 //! The in-game save-file picker, rendered through the native `05_010_ProfileSelect` window.
 //!
-//! Moved out of `er-quickload` so the System>Quit **Load Character from File** row can ship in a
-//! standalone shell. It belongs here rather than in `er-save-picker-core` because it drives the
-//! ProfileSelect window this crate already submits, and the dependency runs one way --
-//! `er-quit-menu-core` -> `er-save-picker-core` -- so the row model it stages comes from there
-//! while the window it stages into comes from here.
+//! The row model comes from `er-save-picker-core`; this crate owns the ProfileSelect window it is
+//! staged into (the dependency runs `er-quit-menu-core` -> `er-save-picker-core`).
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -66,24 +63,15 @@ use crate::software_keyboard::{
     save_picker_reset_path_editor_state,
 };
 
-/// Resolve a game function by RVA through the build's verified address map, or `None`.
-///
-/// `base + rva` never asks the map where the function went; this does, which is the whole
-/// difference between a refused hook and a detour installed mid-instruction on a build the
-/// address was never measured against.
+/// Resolve a game function by RVA through the build's verified address map, or `None`, so an
+/// unmeasured build refuses the hook instead of installing it mid-instruction.
 fn gated_game_fn(rva: usize, what: &'static str) -> Option<usize> {
     er_game_base::mem::game_rva_named(rva as u32, what).ok()
 }
 
-/// Hand an installed detour over to MinHook and stop tracking its handle here.
-///
-/// This used to call `std::mem::forget`, to say "the detour outlives the scope that created it".
-/// That was a no-op and the sentiment behind it was wrong: `MhHook` is three raw pointers with no
-/// `Drop` impl, so dropping one never uninstalled anything -- MinHook has owned the detour since
-/// `MH_ApplyQueued`. `clippy::forget_non_drop` flags exactly that.
-///
-/// Takes `MhHook` by value rather than a generic on purpose: a generic would silently accept a type
-/// that does implement `Drop` and really run its destructor.
+/// Hand an installed detour over to MinHook and stop tracking its handle here. `MhHook` has no
+/// `Drop`, and MinHook owns the detour since `MH_ApplyQueued`, so dropping the handle uninstalls
+/// nothing. Takes `MhHook` by value, not a generic, so a type with a real `Drop` cannot be passed.
 pub(crate) fn leak_installed_hook(_hook: MhHook) {}
 
 /// The steps a host with a character switch and a save-swap ledger behind it supplies.
@@ -172,14 +160,9 @@ const SAVE_PICKER_NAV_ALL_MASK: usize = SAVE_PICKER_NAV_LEFT_MASK
     | SAVE_PICKER_NAV_WHEEL_UP_MASK
     | SAVE_PICKER_NAV_WHEEL_DOWN_MASK;
 
-/// Drain `mask` from the host's edge latch, or from the crate's own native reader when no host
-/// supplies one.
-///
-/// The fallback used to be `0`, which is how a shell ended up with a drive strip the mouse could
-/// click and the arrows could not reach: the three seam fields are filled only by the product, so
-/// in every standalone shell this answered nothing at all, forever, with no line in the log to say
-/// so. [`crate::save_picker_native_nav`] answers it by asking the engine which way the player
-/// pressed, so the seam is now an override rather than a requirement.
+/// Drain `mask` from the host's edge latch, or from the crate's own native reader
+/// ([`crate::save_picker_native_nav`], which asks the engine) when no host supplies one, so a
+/// standalone shell still gets arrow-key navigation.
 fn take_nav_edges_for(mask: usize) -> usize {
     match hooks().take_nav_edges_for {
         Some(take) => take(mask),
@@ -192,19 +175,17 @@ static SAVE_PICKER_LIST_BUILDER_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGIN
 
 // In-game save-file picker rendered through the native `05_010_ProfileSelect` window.
 //
-// Replaces the System>Quit "Load Character from File" `GetOpenFileNameW` OS dialog (context switch
-// out of the game) with the same native 10-row window the character switcher already drives. The
-// rows are a browsable directory listing -- the drive switcher always first when present, then
-// destination-only `[ new ]`, up, dirs + mode-locked save files -- staged as synthetic
-// ProfileSummary records; the shared model lives in `experiments::save_picker` and owns the row
-// layout (see its module docs for the order and derived indices). It is also the surface the Save Game row
-// press opens directly, with no confirm in front of it. Directory/drive navigation and edge-hover
+// The same native 10-row window the character switcher drives, used instead of the
+// `GetOpenFileNameW` OS dialog. The rows are a browsable directory listing -- the drive switcher
+// always first when present, then destination-only `[ new ]`, up, dirs + mode-locked save files --
+// staged as synthetic ProfileSummary records; the row model (`er-save-picker-core`) owns the row
+// layout. It is also the surface the Save Game row press opens directly. Directory/drive navigation and edge-hover
 // scroll-window restaging rebuild the row list in place via the game's own records-changed rebuild
 // (close + menu-pump resubmit as fallback). Picking a file feeds the validation/preview pipeline
 // the OS picker used (`system_quit_ingest_picked_save`) and then reopens the window as the normal
 // slot view, so the "pick file -> pick character" flow never leaves the game's visual system.
 //
-// The only input this window gives the DLL is row ACTIVATION: `system_quit_profile_load_activate_hook`
+// The only input this window gives the DLL is row activation: `system_quit_profile_load_activate_hook`
 // intercepts `CS::ProfileLoadDialog` vtable slot 20 (`0x9a5cc0`) and reads the highlighted list
 // index out of `dialog+0xb0c`. Cursor movement, back and every other press stay inside the game's
 // own list widget. Directory and drive browse actions are row/cell activations; overflow scrolling is
@@ -214,7 +195,7 @@ static SAVE_PICKER_LIST_BUILDER_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGIN
 /// the System dialog (action+0x8), submit queue and window list from it on every (re)submit.
 pub use er_telemetry_core::counters::SAVE_PICKER_ACTION_OBJ;
 pub use er_telemetry_core::counters::SAVE_PICKER_CANCEL_COUNT;
-/// 1 while the live picker is the save-destination chooser (save-game-flow WP3) instead of the
+/// 1 while the live picker is the save-destination chooser instead of the
 /// load-source browser: `[ new ]` is the initial selection (row 1 when drives occupy row 0), and
 /// activation feeds the save flow.
 pub use er_telemetry_core::counters::SAVE_PICKER_DEST_MODE;
@@ -300,7 +281,7 @@ pub fn save_picker_start_dir() -> Option<PathBuf> {
 ///   * a slot marked unoccupied produces no row at all. That is the only way to make a short
 ///     listing render nothing below the last entry: a zeroed record still renders as a name plus
 ///     `Level 0` and `0:00:00`, because those fields exist and are simply zero.
-///   * the appended rows are COMPACTED in slot order, so `slot index == visible list index` holds
+///   * the appended rows are compacted in slot order, so `slot index == visible list index` holds
 ///     for the staged ProfileSummary prefix. Cursor values read from the live `05_010_ProfileSelect`
 ///     dialog use the same dense row index; do not read the parent System/Quit dialog and try to
 ///     compensate for the resulting garbage offset.
@@ -358,10 +339,8 @@ pub unsafe fn save_picker_write_row_records(
 /// Snapshot on the transition, not on every call. Staging re-runs on every browse keypress and at
 /// every native list build (`save_picker_profile_list_builder_hook`), and by the second call the
 /// live allocation holds our labels -- re-reading it then would snapshot `[ new ]` as "the user's
-/// real rows" and the restore would put the bug back. The latch is per-session (every restore
-/// clears it), which is the property the old `summary_snapshot.is_empty()` guard lacked: that one
-/// was cleared only by a restore that ran, so a suppressed restore left a snapshot from a previous
-/// save container armed indefinitely.
+/// real rows". The latch is per-session (every restore clears it), so a suppressed restore cannot
+/// leave a snapshot from a previous save container armed.
 ///
 /// The pointer term is not redundant with the latch. If the container is reallocated while a
 /// picker session is live, the new allocation still holds the game's real records (we never staged
@@ -383,11 +362,9 @@ pub unsafe fn save_picker_arm_row_snapshot(summary: usize) {
 /// Menu-thread only (record writes + renderer refresh -- same context the foreign-save preview
 /// uses).
 ///
-/// The snapshot is the staging'S own, not the foreign-save preview's. This used to set
-/// `preview_applied` and lean on the preview's snapshot/restore, and that conflation is the whole
-/// defect: the preview restore is (correctly) suppressed once `committed` is set, `committed` is
-/// sticky for the life of the process, and so the picker's labels were left in the game's records
-/// for every session after the first cross-file load. See
+/// The snapshot is the staging's own, not the foreign-save preview's: the preview restore is
+/// suppressed once `committed` is set, and `committed` is sticky for the process, so sharing it
+/// would leave the picker's labels in the game's records after the first cross-file load. See
 /// [`save_picker_restore_staged_row_records`].
 /// # Safety
 ///
@@ -408,16 +385,11 @@ pub unsafe fn save_picker_stage_row_records(
     SAVE_PICKER_STAGED_ROW_COUNT.store(staged, Ordering::SeqCst);
     if let Ok(base) = game_module_base() {
         // `PROFILE_RENDERER_REFRESH_RVA` walks the profile model renderer table without checking
-        // it, so calling it on a null table reads `[null + 0x754]` and the process dies -- the
-        // access violation measured three times at `eldenring.exe+0x9ab874`
-        // on 1.17.1 (2.7.2.0 `+0x9abd24`).
-        // `system_quit_open_profile_load_dialog_on` guards its own submit the same way; this call
-        // site had no guard, and run br-20260912-200740-d5e1 died here, between the line saying the
-        // pump had a staged request and any line saying the browser opened.
+        // it, so calling it on a null table reads `[null + 0x754]` and the process dies (AV at
+        // `eldenring.exe+0x9ab874` on 1.17.1, 2.7.2.0 `+0x9abd24`; run br-20260912-200740-d5e1).
         //
         // Staging is not abandoned when the table cannot be made safe: the rows are already
-        // written, and the refresh only redraws them. Skipping it leaves the list stale for a frame
-        // rather than ending the session.
+        // written, and skipping the refresh only leaves the list stale for a frame.
         if unsafe { crate::profile_table_guard::ensure_profile_table_ready(base) } {
             let refresh: unsafe extern "system" fn() = unsafe {
                 std::mem::transmute(
@@ -451,7 +423,7 @@ pub unsafe fn save_picker_stage_row_records(
 
 /// Open the load-source picker from the "Load Character from File" row action (menu thread). Which
 /// surface that is -- this in-game browser or the OS file dialog -- is decided in one place,
-/// [`open_picker_for_intent`]; the signature and the four call sites are unchanged.
+/// [`open_picker_for_intent`].
 /// # Safety
 ///
 /// Menu-thread press context, with `action_obj` the row's live action object.
@@ -464,8 +436,8 @@ pub unsafe fn system_quit_open_save_picker_menu(action_obj: usize) -> PickerOpen
     }
 }
 
-/// Open the in-game file picker (menu thread). Mirrors the old OS-picker preflight (restore stale
-/// preview, arm the active save snapshot), then stages the browse rows and submits the
+/// Open the in-game file picker (menu thread). Restores a stale preview, arms the active save
+/// snapshot, then stages the browse rows and submits the
 /// `05_010_ProfileSelect` window.
 /// # Safety
 ///
@@ -481,11 +453,9 @@ pub unsafe fn system_quit_open_save_picker_menu_in_game(action_obj: usize) -> bo
         }
     };
     unsafe { system_quit_save_swap_restore_profile_summary("save-picker-reopen") };
-    // Best-effort, not a gate. Arming the original snapshot is what lets a host UNDO a foreign-save
+    // Best-effort, not a gate. Arming the original snapshot is what lets a host undo a foreign-save
     // commit later; browsing needs none of it, and a host with no save-swap ledger answers false
-    // simply because it has no ledger. Treating that as a refusal is what left the standalone
-    // **Load Character from File** row inert with nothing in the log to say why (2026-09-11): the
-    // press routed, the path resolved, and the browser never opened.
+    // simply because it has no ledger.
     let armed = system_quit_save_swap_arm_original(&save_path);
     if !armed {
         append_autoload_debug(format_args!(
@@ -548,10 +518,9 @@ pub unsafe fn system_quit_open_save_picker_menu_in_game(action_obj: usize) -> bo
     true
 }
 
-/// Open the save-destination chooser for the Save Game flow (save-game-flow WP3). Menu-pump
-/// owned: called from `system_quit_menu_window_run_post` after the tick stages
-/// `SAVE_DEST_OPEN_PICKER_PENDING`. Which surface opens is decided in one place,
-/// [`open_picker_for_intent`]; the signature and the call site are unchanged.
+/// Open the save-destination chooser for the Save Game flow. Menu-pump owned: called from
+/// `system_quit_menu_window_run_post` after the tick stages `SAVE_DEST_OPEN_PICKER_PENDING`.
+/// Which surface opens is decided in one place, [`open_picker_for_intent`].
 /// # Safety
 ///
 /// Menu-pump context, with `system_dialog` the live System dialog the Save Game flow came from.
@@ -570,9 +539,8 @@ pub unsafe fn system_quit_open_save_dest_picker(system_dialog: usize) -> PickerO
 /// Differences from the load-source picker, all deliberate:
 ///   * start dir = the loaded save's own directory, not the remembered preferred dir -- "save
 ///     next to the save you loaded" is the expected default and the remembered dir belongs to the
-///     load flow. Since the Save Game row press opens this browser with nothing in front of it,
-///     that folder is also the first thing the user sees, so it has to be the one where both
-///     answers -- a fresh file, or the save they are playing -- are one press away;
+///     load flow, and from it both answers -- a fresh file, or the save they are playing -- are one
+///     press away;
 ///   * no save-swap byte preview is armed: nothing foreign is previewed here, and the safety
 ///     snapshot of the live save is taken later, at the fire gate, by `save_dest_arm_redirect`;
 ///   * the model carries the loaded save's filename so the `[ new ]` row writes that leaf, and its
@@ -594,10 +562,7 @@ pub unsafe fn system_quit_open_save_dest_picker_in_game(system_dialog: usize) ->
         loaded_path,
     }) = save_dest_start_dir()
     else {
-        // Silent until 2026-09-12, and the silence is what cost run br-20260912-194412-7743: the
-        // standalone shell's press staged a browse request, this returned false on every pass with
-        // nothing written down, and the only evidence was the stage machine timing out 180 ticks
-        // later saying the browser "never opened" -- true, but not why.
+        // Logged so a failed open says why, not only the stage machine's later timeout.
         append_autoload_debug(format_args!(
             "save-dest-picker: refused to open -- the host answers no `save_dest_start_dir`, so there is no directory to browse and no loaded file to name the `[ new ]` row after"
         ));
@@ -776,7 +741,7 @@ pub unsafe fn save_dest_handle_picked_target(dialog: usize, target: PathBuf, sou
         match save_dest_route_picked_target(&target) {
             DestRoute::ConfirmOverwrite => {
                 SAVE_DEST_TARGET_EXISTING_COUNT.fetch_add(1, Ordering::SeqCst);
-                // No confirm means no OVERWRITE. On a build whose MessageBoxBuilder recipe failed its
+                // No confirm means no overwrite. On a build whose MessageBoxBuilder recipe failed its
                 // prologue check the question cannot be asked, and the answer to "may I destroy this
                 // file without asking" is no. The user stays in the browser and can still save to a
                 // free name; the refusal is counted so a run can tell it from a decline.
@@ -793,17 +758,12 @@ pub unsafe fn save_dest_handle_picked_target(dialog: usize, target: PathBuf, sou
                     return;
                 }
                 save_dest_set_target(target, source);
-                // The confirm is hosted by the PICKER dialog (the game raises its own confirms over
+                // The confirm is hosted by the picker dialog (the game raises its own confirms over
                 // 05_010 the same way), so it does not contend with the System dialog queue that owns
-                // the picker window job. Submitted inline here (menu thread); a not-ready queue leaves
-                // the pending latch for the next menu pump.
-                // Both of these are this crate's own functions. They used to be reached only
-                // through the optional host seam, which no shell fills, so the host dialog stayed
-                // bound to the System dialog whose queue owns the picker's window job -- and the
-                // submit then deferred on that queue for as long as the browser was open, which is
-                // forever. Run br-20260913-003649-a52f deferred the submit once against
-                // `queue=dialog+0x10` and then hit the 180-tick build timeout. The seam still
-                // overrides when a host installs one.
+                // the picker window job (that queue defers the submit for as long as the browser is
+                // open). Submitted inline here (menu thread); a not-ready queue leaves the pending
+                // latch for the next menu pump. The crate's own functions are the default; a host
+                // seam overrides them.
                 match hooks().save_flow_box_set_host_dialog {
                     Some(bind) => bind(dialog),
                     None => crate::save_flow_boxes::save_flow_box_set_host_dialog(dialog),
@@ -863,10 +823,7 @@ pub unsafe fn save_dest_stage_commit_and_close_picker(dialog: usize, reason: &st
     // is about to run a native save, and the native save writes the ProfileSummary table into the
     // container (`0x14067cc40` -> `MarkProfileIndexAsUsed` + `0x140262280`). Firing while our
     // browse-row labels are still in those records would persist `[ new ]` as a character name
-    // into the file the user just chose. The picker's own close path restores too; this is
-    // deliberately not left to it, because "commit" is one of the three exits the restore must
-    // cover and the ordering here is what makes it a save-correctness fix rather than a cosmetic
-    // one.
+    // into the file the user just chose. The picker's own close path restores too, but too late.
     let _ = hooks()
         .restore_staged_row_records
         .is_some_and(|restore| unsafe { restore("save-dest-commit") });
@@ -1008,8 +965,7 @@ pub unsafe fn save_picker_handle_activation(dialog: usize, cursor: i32) -> usize
                 SAVE_PICKER_OPEN_SLOTS_PENDING.store(1, Ordering::SeqCst);
                 unsafe { save_picker_native_close(dialog, "picked-file") };
             } else {
-                // Invalid container: stay in the picker so the user can choose another file. The
-                // browse rows are not untouched (the old comment here claimed they were):
+                // Invalid container: stay in the picker so the user can choose another file.
                 // `write_profile_summary_records_from_save_bytes` zeroes all ten records before it
                 // discovers the container has no readable slot, so the preview path restores this
                 // listing itself on that refusal before returning 0.
@@ -1046,11 +1002,9 @@ pub unsafe fn save_picker_native_close(dialog: usize, reason: &str) {
 ///
 /// `save_picker_resubmit_pending` alone cannot answer this. `save_picker_menu_pump_resubmit`
 /// clears both pending flags *before* it submits the reopen, and the queued post-Run restore for
-/// the window it closed is consumed on a later pass -- by which time the predicate reads false and
-/// the restore runs. Measured in run `br-20260917-041126-4836`: reopen at `+58604ms`, then
-/// `restore-real-profile-native-finalizer` one millisecond later putting the live save back, and
-/// the reopened list populated from the active container at `+58738ms`. The user picked a save
-/// file and got their own characters.
+/// the window it closed is consumed on a later pass, by which time the predicate reads false and
+/// the restore would repopulate the reopened list from the live save (run
+/// `br-20260917-041126-4836`).
 ///
 /// Cleared by the next `note_profile_select_finalized`, which is the reopened window's own: the
 /// resubmit cannot run while the previous window is still live (it early-returns on
@@ -1077,14 +1031,10 @@ pub fn save_picker_resubmit_pending() -> bool {
 /// Per-frame sweep: put the game's records back if a picker session ended without any of the
 /// named exits running the restore. No-op in the overwhelmingly common case.
 ///
-/// Why a sweep and not just more call sites. The restore already runs at the close, at the
-/// destination commit, and on every open/rollback path -- but "did EVERY exit remember to call it"
-/// is precisely the property that failed here, and the failure mode is silent and only visible
-/// three loading screens later. The abort paths alone are five separate `save_dest_reset` /
-/// `save_flow_enter_stage(IDLE)` sites in `save_flow.rs` (commit plan refused, bypass arm refused,
-/// redirect arm failed, aborted without writing, unknown stage), and a sixth added tomorrow would
-/// reintroduce the bug. This closes the class instead of the instances: rows staged, no picker on
-/// screen, no resubmit queued means nobody owns those labels any more.
+/// The restore runs at the close, at the destination commit, and on every open/rollback path, but
+/// the abort paths alone are five `save_dest_reset` / `save_flow_enter_stage(IDLE)` sites in
+/// `save_flow.rs`, and a missed exit is silent until a later loading screen. The sweep covers the
+/// class: rows staged, no picker on screen, no resubmit queued means nobody owns those labels.
 ///
 /// The two exemptions are both real states, not escapes:
 ///   * `missing_save_selection_pending` -- the startup picker deliberately keeps its rows staged
@@ -1126,25 +1076,17 @@ const SAVE_PICKER_ORPHAN_SCAN_INTERVAL_TICKS: usize = 30;
 /// is not a character, at a moment when no picker owns the rows -- the RAM oracle for
 /// a stale latch.
 ///
-/// Why this exists rather than a count of restores. `SAVE_PICKER_ROW_RECORDS_RESTORED` says we ran
-/// the restore; it cannot say the records are actually the game's. Three separate defects have left
-/// labels in these records (a sticky `committed` flag suppressing the restore, a snapshot latched
-/// from a previous container, and a build site that stages without arming one), and each was found
-/// only after the user watched a loading screen name a character `[ new ]`. The records themselves
-/// are the one place all three converge, so the oracle reads them. The rule is
+/// `SAVE_PICKER_ROW_RECORDS_RESTORED` only says a restore ran; this reads the records themselves,
+/// where every way of leaving labels behind converges. The rule is
 /// [`er_loading_portrait_core::portrait_identity::scan_live_records`], host-tested there.
 ///
-/// Called after [`save_picker_sweep_orphaned_row_records`], in the same tick, and that order is the
-/// whole point. The frame a picker closes, its rows are legitimately still staged and the sweep is
-/// what puts them back; sampling first would set a bit on every ordinary close and the oracle would
-/// be non-zero in the healthy case, which is how an oracle earns its own dismissal. Sampling after
-/// the heal means a bit can only set when the heal did not happen.
+/// Called after [`save_picker_sweep_orphaned_row_records`] in the same tick: the frame a picker
+/// closes its rows are legitimately still staged, so sampling after the heal means a bit sets only
+/// when the heal did not happen.
 ///
-/// Sampled every [`SAVE_PICKER_ORPHAN_SCAN_INTERVAL_TICKS`] ticks, not every frame. Ten occupied
-/// slots cost up to 190 `ReadProcessMemory`-guarded reads (`read_utf16_name_units` costs one per
-/// UTF-16 unit), which at 60fps would be over eleven thousand a second to watch a state that
-/// persists until something writes the records. The defect cannot hide inside a half-second window:
-/// an orphaned stomp survives until a restore or the game's own save path overwrites it.
+/// Sampled every [`SAVE_PICKER_ORPHAN_SCAN_INTERVAL_TICKS`] ticks: ten occupied slots cost up to 190
+/// guarded reads (one per UTF-16 unit), and an orphaned stomp persists until something writes the
+/// records.
 ///
 /// # Safety
 ///
@@ -1192,7 +1134,7 @@ pub unsafe fn save_picker_scan_orphaned_records() {
             continue;
         };
         occupied[slot] = flag != 0;
-        // An UNOCCUPIED slot'S record is never read further. It produces no row (the native builder
+        // An unoccupied slot's record is never read further. It produces no row (the native builder
         // appends only where `saveSlotsStates[slot]` is set), so it can contribute no bit and no
         // character to the has-been-deserialized gate -- and skipping it is most of this scan's
         // cost on a save with three characters in it.
@@ -1256,9 +1198,8 @@ const MENU_ITEM_LIST_CURSOR_FIELD_OFFSET: usize = 0xd4;
 /// `0x14073cf10(grid, index)` -- the native select-index primitive, not a field poke.
 ///
 /// Writing `+0xd4` directly changes which row is selected without any of the side effects that
-/// make the selection VISIBLE: the highlight stays where it was while the logical cursor moves
-/// somewhere else (reported 2026-08-12 as the wheel scrolling rows "but the chrome doesn't travel
-/// with it"). This is the function the game's own mouse handler calls after resolving a hit
+/// make the selection visible: the highlight stays where it was while the logical cursor moves
+/// somewhere else. This is the function the game's own mouse handler calls after resolving a hit
 /// (`GridControl::HandleMouse` -> `0x140737f90` returns the cell -> `0x14073cf10(grid, cell)`),
 /// and it bounds-checks the index, runs `0x14073ab30`, and only then writes `+0xd4`.
 ///
@@ -1269,7 +1210,7 @@ pub(crate) const MENU_ITEM_LIST_SET_CURSOR_RVA: usize = 0x73cf10;
 /// The grid's ensure-visible bases, column and row: `0x14073ab30` measures the target as
 /// `index % cols - [+0xe0]` and `index / cols - [+0x348]`.
 ///
-/// `+0x348` is the SCROLLBAR position, not a private grid field. The scrollbar control is embedded
+/// `+0x348` is the scrollbar position, not a private grid field. The scrollbar control is embedded
 /// at `grid+0x1a8` and `ScrollbarControl::SetPosition` (`0x14074ee60`) writes `scrollbar+0x1a0`
 /// -- and `0x1a8 + 0x1a0 == 0x348`. The native list scrolls its view by that position: the game's
 /// design is one item array plus a moving window.
@@ -1277,8 +1218,7 @@ pub(crate) const MENU_ITEM_LIST_SET_CURSOR_RVA: usize = 0x73cf10;
 /// The picker inverts that: it stages only the ten visible rows and scrolls by re-staging them, so
 /// its cursor indices are always 0..9 while the scrollbar carries a model-space position (row 8 of
 /// 32). Those two spaces disagree, so any native ensure-visible decides the selection is far above
-/// the window and scrolls to it -- resetting the scrollbar to 0, which is the list "re-orienting"
-/// under a hover and one wheel notch travelling two rows (live log 2026-08-12: base 8 while
+/// the window and scrolls to it, resetting the scrollbar to 0 (live log 2026-08-12: base 8 while
 /// scroll_offset=8/32, reset to 0 by the select call).
 pub(crate) const GRID_CONTROL_VIEW_COL_BASE_OFFSET: usize = 0xe0;
 pub(crate) const GRID_CONTROL_VIEW_ROW_BASE_OFFSET: usize = 0x348;
@@ -1460,14 +1400,10 @@ fn save_picker_rebuild_target_is_live(
     list_vtable: usize,
     game_base: usize,
 ) -> bool {
-    // Both expected vtables are resolved for the running build, and neither comparison may be
-    // satisfied by zero. The dialog half used to be a raw `game_base + RVA` sitting next to a
-    // resolved sibling: `CS::ProfileLoadDialog`'s vtable moved on 1.17 (0x2b229f8 -> 0x2b25a78;
-    // 2.7.2.0 0x2b27b68), so that half could never match and the in-place list rebuild was
-    // silently declined on every records-changed event. The zero screens close the other
-    // direction -- `game_data_addr` answers 0 for a refusal and both observed vtables arrive here
-    // as `unwrap_or(0)`, so `0 == 0` would have called the native rebuild on a dialog nothing had
-    // identified.
+    // Both expected vtables are resolved for the running build (`CS::ProfileLoadDialog`'s moves:
+    // 1.16.2 0x2b229f8, 1.17 0x2b25a78, 2.7.2.0 0x2b27b68), and neither comparison may be satisfied
+    // by zero: `game_data_addr` answers 0 for a refusal and the observed vtables arrive as
+    // `unwrap_or(0)`.
     let expected_dialog_vtable = er_game_base::mem::game_data_addr(
         game_base,
         er_title_flow::PROFILE_LOAD_DIALOG_VTABLE_RVA,
@@ -1997,10 +1933,9 @@ pub unsafe fn save_picker_menu_pump_drive_strip_mouse() {
                     Some((DriveStripPointerHit::Cell(_), _, _)) => {
                         model.focus_active_drive_from_drive_strip()
                     }
-                    // Pointer hit nothing on the row. Treating that as a drive-cell hover used to
-                    // yank focus back off CurrentPath on any jog through the 20px dead zone between
-                    // the cell band and the path control -- and since the focused sub-control is
-                    // also the row's native hit area, that re-locked the pointer out of the path.
+                    // Pointer hit nothing on the row. Not a drive-cell hover: that would yank focus
+                    // off CurrentPath in the 20px dead zone between the cell band and the path
+                    // control, and lock the pointer out of the path.
                     None => false,
                 })
             };
@@ -2021,18 +1956,9 @@ pub unsafe fn save_picker_menu_pump_drive_strip_mouse() {
     if !on_drive_row {
         // Left click on a list row = accept, on the row that was actually clicked -- and the only
         // thing done here is moving the native selection onto that row. The game activates the click
-        // itself; it simply had nothing to act on while the pointer could not reach the selection.
-        //
-        // Two things had to be unlearned to get here. Raising the Confirm menu event at
-        // `CSMenuManImp+0x90+0x3d` did nothing at all: the write landed on every click
-        // (`confirm_raised=true`) and the only `ProfileLoadDialog ACTIVATE` in that window arrived
-        // 1.3 seconds later from a real key press, so that constant is not the id this dialog reads.
-        // Calling the activation ourselves then worked far too well -- one click produced two
-        // parent-folder steps, ours at `+114118ms` (`listed 'save-files'`) and the game's own at
-        // `+114139ms` (`listed 'er-quickload'`), twenty milliseconds apart. That is the wheel's
-        // double-scroll wearing a different hat, and on a screen whose rows load and overwrite saves
-        // an uninvited second activation is a hazard rather than a cosmetic flaw. Same rule as the
-        // wheel: where two mechanisms can serve one input, leave exactly one of them holding it.
+        // itself once the pointer can reach the selection. Raising Confirm at
+        // `CSMenuManImp+0x90+0x3d` does nothing for this dialog, and calling the activation
+        // ourselves doubles it (two parent-folder steps 20ms apart), so only the game activates.
         if pressed & SAVE_PICKER_DRIVE_STRIP_LBUTTON_MASK != 0 {
             let Some(hit_row) = save_picker_stage_cursor()
                 .and_then(|(_, stage_y)| save_picker_row_from_stage_y(stage_y))
@@ -2218,18 +2144,9 @@ pub unsafe fn save_picker_menu_pump_native_scrollbar() {
         unsafe { std::mem::transmute(set_position_addr) };
 
     // Give the control the picker's page size before the total, because both setters clamp the
-    // position into `[0, total - page]` and the page is the half nobody was writing.
-    //
-    // `ProfileSelect` builds this scrollbar for a ten-row character list, so the page it was left
-    // holding describes those ten rows and not the picker's window, which is 10 minus the drive,
-    // `[ new ]` and parent rows -- 7 or 8 in every directory run br-20260912-212001-9610 visited.
-    // With a stale page the clamp is tighter than the model: a 32-entry listing scrolls to offset
-    // 25 while the control refuses anything past `32 - 10`, so the thumb stops three rows short of
-    // the bottom and then disagrees with the rows on screen. It never showed, because the offset
-    // this pump sends was 0 in every frame of every run until the wheel was given an owner.
-    //
-    // Read before write: the previous value is worth one log line, since nothing in this workspace
-    // has ever recorded what the movie leaves here.
+    // position into `[0, total - page]`. `ProfileSelect` leaves a ten-row page, but the picker's
+    // window is 10 minus the drive, `[ new ]` and parent rows (7 or 8), so a stale page stops the
+    // thumb short of the bottom. The previous value is logged once.
     let native_page = unsafe { safe_read_i32(scrollbar + SCROLLBAR_CONTROL_PAGE_OFFSET) };
     let model_page = page.min(i32::MAX as usize) as i32;
     if native_page.is_some_and(|native| native != model_page) {
@@ -2244,16 +2161,12 @@ pub unsafe fn save_picker_menu_pump_native_scrollbar() {
     // `scrollbar + 0x1a0` and `grid + 0x348` are one field -- the control is embedded at
     // `grid + 0x1a8` -- and the grid reads it as the view row base: which item sits in the top
     // visible cell. The picker's ten staged records are the whole of that list, so the only base
-    // the grid can lay itself out at is 0; parking the model's scroll offset there told it the top
-    // rows had scrolled off, and the header row went with them. It did not come back on the way
-    // up because `0x14074ee60` only redraws the thumb -- the cells are re-laid out by the grid's
-    // own scroll path, which nothing here calls.
+    // the grid can lay itself out at is 0; a nonzero base hides the top rows, and `0x14074ee60`
+    // only redraws the thumb, not the cells.
     //
-    // So the field carries the position exactly as long as the setter needs it: the previous
-    // position goes in first so `0x14074ee60`'s change test passes and `0x14074efc0` moves the
-    // thumb, and zero goes back in immediately afterwards. Both writes are to the raw field, which
-    // is the same thing the page store above does and for the same reason -- the setter owns the
-    // visual, and this owns the geometry the setter has no opinion about.
+    // So the field carries the position only while the setter needs it: the previous position goes
+    // in first so `0x14074ee60`'s change test passes and `0x14074efc0` moves the thumb, and zero goes
+    // back in immediately afterwards. Both writes are to the raw field, like the page store above.
     let wanted = current.min(i32::MAX as usize) as i32;
     let previous = SAVE_PICKER_SCROLLBAR_LAST_POSITION.swap(current, Ordering::SeqCst);
     let applied_position = if previous == current {
@@ -2276,17 +2189,15 @@ pub unsafe fn save_picker_menu_pump_native_scrollbar() {
     }
 }
 
-// The native list's own input and geometry moved to `save_picker_native_scroll_input` when this
-// file crossed the hard size limit: the menu-event ids, the cursor setter, the wheel delta, the
-// point-to-index hit test and the grid view base. They are one idea -- keeping the native control's
-// beliefs consistent with a ten-row window that slides under it -- and this module calls into them.
+// The native list's own input and geometry (menu-event ids, cursor setter, wheel delta,
+// point-to-index hit test, grid view base) live in `save_picker_native_scroll_input`.
 pub(crate) use crate::save_picker_native_scroll_input::*;
 
 /// Menu-pump-owned scroll-window maintenance. The native ProfileSelect backing list has only ten
 /// row models, so long directory listings are represented as a sliding ten-row window with no page
 /// or pseudo-scroll rows. When the native cursor rests on a window edge, the model advances and this
-/// queues the same in-place rebuild used by directory/drive navigation.
-/// Scroll the ten-row native window by one row per explicit UP/DOWN press taken at an edge row.
+/// queues the same in-place rebuild used by directory/drive navigation: one row per explicit
+/// up/down press taken at an edge row.
 /// Consuming the latch unconditionally (even when the picker is not live) keeps a press made
 /// elsewhere from being replayed into the list the next time the picker opens.
 /// # Safety
@@ -2302,11 +2213,8 @@ pub unsafe fn save_picker_menu_pump_edge_scroll() {
     //
     // `save_picker_wheel_delta_hook` latches the game's own notch and works in every host; the
     // host's `take_nav_edges_for` reads the raw input device and exists only where a product
-    // installed it. A standalone shell has only the first, which is the whole of the dead wheel in
-    // run br-20260912-212001-9610 -- 20 notches silenced, none delivered, `scroll_offset` pinned at
-    // 0 for all 50 selection moves. Preferring the native latch and consulting the host's only when
-    // the detour is absent keeps a product tick from acting on both reads of one detent, which is
-    // the double scroll the detour's own doc comment was written to end.
+    // installed it. Preferring the native latch, and the host's only when the detour is absent,
+    // keeps a product tick from acting on both reads of one detent.
     let wheel_edges = if save_picker_native_wheel_latch_live() {
         save_picker_take_native_wheel_edges()
     } else {
@@ -2353,7 +2261,7 @@ pub unsafe fn save_picker_menu_pump_edge_scroll() {
     // Remember where the selection was before this tick's key was read. The native list moves and
     // wraps its own cursor the moment it sees the press, so by the time this pump runs the sampled
     // row is already the wrap destination -- at the bottom row a down press reads back as the
-    // drives row. Judging the edge on the post-press row is why holding down stopped scrolling.
+    // drives row.
     let prev_cursor = SAVE_PICKER_EDGE_SCROLL_PREV_CURSOR.swap(
         usize::try_from(cursor).unwrap_or(EDGE_SCROLL_NO_PREV_CURSOR),
         Ordering::SeqCst,
@@ -2370,21 +2278,13 @@ pub unsafe fn save_picker_menu_pump_edge_scroll() {
     };
     let edge_down = nav_edges & down_mask != 0;
     let edge_up = nav_edges & up_mask != 0;
-    // A hard limit at the end of a listing used to be enforced by clearing a byte in
-    // `CSMenuManImp+0x90`, on the belief that it was a keystate bitmap. It is not: it records which
-    // menu windows are shown this frame, indexed by menu window id, and the writer that proves it is
-    // `CS::MenuWindowJob::Run` itself (`GLOBAL_CSMenuMan->field99_0x90[window->id] |= 1`). So every
-    // suppression told the game one of its menus had stopped being on screen -- once per tick for as
-    // long as a direction was held at the end of a listing, which is exactly when a player leans on
-    // the key. That is gone and nothing replaces it, including the two scroll-limit flags that fed
-    // it: the wrap detection below already turns the native list's own wrap into a window step,
-    // which is the right place for this and does not write to the engine at all. See bd
-    // `inputmgr-90-is-a-shown-menu-window-id-bitmap-not-keystate-2026-09-05`.
-    // Native selection MOVE: the cursor changed with no latched input of ours behind it. Named for
-    // what it measures rather than a guessed cause -- reading it as "the pointer" is how a wheel
-    // detent's native step got mistaken for mouse movement, and a duplicate step shipped on top of
-    // it. The model's scroll state rides along because a report of rows re-orienting cannot be
-    // attributed without knowing whether our window moved or the game re-laid itself out.
+    // Never clear bytes in `CSMenuManImp+0x90` to stop the list at a limit: it is not a keystate
+    // bitmap but the shown-menu-window-id table (`CS::MenuWindowJob::Run` does
+    // `GLOBAL_CSMenuMan->field99_0x90[window->id] |= 1`). The wrap detection below turns the native
+    // list's own wrap into a window step without writing to the engine.
+    // Native selection move: the cursor changed with no latched input of ours behind it (it may be
+    // the pointer or a wheel detent's native step). The model's scroll state rides along so a log
+    // can tell whether our window moved or the game re-laid itself out.
     if nav_edges == 0
         && !wheel_down
         && !wheel_up
@@ -2406,11 +2306,9 @@ pub unsafe fn save_picker_menu_pump_edge_scroll() {
             ));
         }
     }
-    // Did the native list just WRAP? A wrap is a jump between the two extreme rows in one sample,
-    // and it is the only motion the list makes that the player never asked for. Detecting the wrap
-    // itself -- rather than only the key edge that caused the first one -- is what covers a held
-    // direction: the menu auto-repeats and each repeat moves the cursor, but only the first press
-    // ever produces an edge, so an edge-only rule guards one step and lets every later repeat wrap.
+    // Did the native list just wrap? A wrap is a jump between the two extreme rows in one sample.
+    // Detecting the wrap itself, not only the key edge, covers a held direction: the menu
+    // auto-repeats and each repeat moves the cursor, but only the first press produces an edge.
     let wrapped_from = (prev_cursor != EDGE_SCROLL_NO_PREV_CURSOR)
         .then(|| {
             let prev = i64::try_from(prev_cursor).unwrap_or(-1);
@@ -2441,15 +2339,10 @@ pub unsafe fn save_picker_menu_pump_edge_scroll() {
         .filter(|mask| held & mask != 0 || pending & mask != 0)
         .unwrap_or(0);
     // One press, one step. At an extreme row the native list always wraps, so the key edge and the
-    // wrap it causes are the same press seen one tick apart. Acting on both scrolled the window
-    // twice and rebuilt the list twice for a single press -- visible in the live log as two
-    // `reason=edge-scroll-pump` rebuilds 29ms apart, and on screen as the list running away faster
-    // than the presses. Defer to the wrap at an extreme row; act on the edge only where no wrap can
-    // follow. The pending latch carries the press across the gap so a tap released before the wrap
-    // is sampled still gets its step.
-    // A wheel detent is exempt from that deferral: the native list does not wrap for the wheel, so
-    // there is no wrap coming to defer to. Deferring one anyway is why the wheel did nothing at
-    // exactly the top and bottom rows -- the only rows where the wheel has to do the work itself.
+    // wrap it causes are the same press seen one tick apart. Defer to the wrap at an extreme row;
+    // act on the edge only where no wrap can follow. The pending latch carries the press across the
+    // gap so a tap released before the wrap is sampled still gets its step.
+    // A wheel detent is exempt: the native list does not wrap for the wheel.
     let wheel_nav = wheel_down || wheel_up;
     let edge_at_extreme = (edge_down && prev_cursor == last_visible_row)
         || (edge_up && prev_cursor == 0 && last_visible_row > 0);
@@ -2493,14 +2386,9 @@ pub unsafe fn save_picker_menu_pump_edge_scroll() {
         let before = (model.scroll_offset(), model.scroll_max());
         (model.scroll_window_from_edge_press(model_row, down), before)
     };
-    // Scored from the log rather than from the screen: this is the one line that fires for a
-    // consumed wheel detent, and it carries the window offset the detent acted on. Two of them with
-    // the same `scroll` and a rising `model_row` is the selection walking the window; a rising
-    // `scroll` is the window itself sliding. A detent that reaches nothing prints no line at all,
-    // which is what every wheel notch in run br-20260912-212001-9610 did.
-    //
-    // Logged outside the lock, as every other line in this pump is: the sink is a file write on the
-    // menu thread, and the model has no reason to be held across it.
+    // The one line a consumed wheel detent prints, with the window offset it acted on: the same
+    // `scroll` with a rising `model_row` is the selection walking the window; a rising `scroll` is
+    // the window sliding. Logged outside the lock (the sink is a file write on the menu thread).
     if wheel_only {
         let n = SAVE_PICKER_WHEEL_EDGES_CONSUMED.fetch_add(1, Ordering::SeqCst) + 1;
         if n <= 40 || n.is_multiple_of(25) {
@@ -2530,16 +2418,12 @@ pub unsafe fn save_picker_menu_pump_edge_scroll() {
         // `[0, ((count-1)/cols) - rows + 1]` (`0x14073b3a0`) and reports "unchanged" at either
         // clamp -- and the picker owns scrolling in its model, staging a fixed window of records, so
         // that native range is a degenerate one or two positions that our select hook then pins.
-        // At a clamped base the whole detent reaches nothing at all: no view move, no cursor move,
-        // no chrome. That is the reported dead wheel at the top of the scrollbar.
+        // At a clamped base the whole detent reaches nothing: no view move, no cursor move, no
+        // chrome.
         //
-        // The wheel is unconditionally ours, and it is safe to act on the spot only because the
-        // other mechanism no longer exists: `save_picker_wheel_delta_hook` zeroes the notch the grid
-        // would have read, so `0x14073b8c0` never scrolls or moves the cursor while the picker is
-        // up. Two earlier shapes of this both double-scrolled, because both tried to decide who acts
-        // by looking at the cursor -- once on the arrival tick, once a tick later -- and the native
-        // handler runs later than either (live log: our step `+107884ms`, its move `+107911ms`).
-        // There is no tick that answers the question, so the question had to stop being asked.
+        // So the wheel is unconditionally ours: `save_picker_wheel_delta_hook` zeroes the notch the
+        // grid would have read, so `0x14073b8c0` never scrolls or moves the cursor while the picker
+        // is up, and acting here on the spot cannot double-scroll.
         if wheel_only {
             let step_row = if down {
                 model_row.saturating_add(1).min(last_visible_row)
@@ -2558,16 +2442,13 @@ pub unsafe fn save_picker_menu_pump_edge_scroll() {
     // list has already wrapped the cursor to the far end of the listing, so this is also what keeps
     // the selection from teleporting there.
     //
-    // Through the list's own select (`save_picker_select_native_row`), never by writing `+0xd4`.
-    // The field write moved the index and left the highlight behind, which is the scroll that moves
-    // every row while the focus stays invisible -- the same defect the wheel step was fixed for on
-    // 2026-08-12, still live on this path until 2026-09-12. The select also stores the edge sample
-    // the next tick judges its press against, so the wrap destination this overrode cannot be read
+    // Through the list's own select (`save_picker_select_native_row`), never by writing `+0xd4`,
+    // which moves the index and leaves the highlight behind. The select also stores the edge sample
+    // the next tick judges its press against, so the overridden wrap destination cannot be read
     // back as a row the selection occupied.
     //
-    // A wheel step is exempt: it never moved the native cursor, so there is nothing to hold, and
-    // selecting anyway drags the highlight off whatever row the pointer is over -- the mouse and
-    // the wheel fighting over one selection, which reads as mouse row navigation being broken.
+    // A wheel step is exempt: it never moved the native cursor, and selecting anyway drags the
+    // highlight off whatever row the pointer is over.
     let native_pin = (!wheel_only)
         .then(|| unsafe { save_picker_select_native_row(dialog, pinned_row, "edge-scroll-pin") })
         .flatten();
@@ -2671,21 +2552,19 @@ mod text;
 pub use text::*;
 
 /// Entry hook on the native ProfileSelect item-list builder (`PROFILE_SELECT_LIST_BUILDER_RVA`,
-/// `0x140876a30`): while the browse picker owns the `05_010` rows, RE-stage the browse-row records
+/// `0x140876a30`): while the browse picker owns the `05_010` rows, re-stage the browse-row records
 /// immediately before the native builder turns ProfileSummary records into visible list rows.
 ///
-/// Root cause of the stray current-character row: the ProfileSummary records
-/// are game-owned and volatile in-world. Every save the game performs runs the save-write path
+/// The ProfileSummary records are game-owned and volatile in-world. Every save the game performs runs the save-write path
 /// `0x14067cc40`, which calls `CS::ProfileSummary::MarkProfileIndexAsUsed(summary, saveSlot)`
 /// and then `0x140262280(summary, saveSlot)` -- and `0x140262280` rewrites the active slot's
 /// record from the live `mainPlayerGameData` (`wcsncpy(record.name, pgd.name, 0x10)` + level +
 /// playtime + rune memory + map + face data; static RE on the 1.16.2 dump, the addresses are the
-/// 2.7.2.0 functions with the same bytes). A save landing between our
-/// row staging and the builder's record read left that slot's record holding the loaded character,
-/// which then rendered as a stray browse row (user report: `[ up .. ]`, <current character name>,
-/// <save file name>). Rewriting the records here, on the same menu thread that immediately reads
-/// them, closes that window for every build site with one seam -- the dialog ctor/bind paths and
-/// the delete-flow in-place rebuild (`PROFILE_LOAD_DIALOG_LIST_REBUILD_RVA`) all call this builder.
+/// 2.7.2.0 functions with the same bytes). A save landing between our row staging and the
+/// builder's record read leaves that slot's record holding the loaded character, rendered as a
+/// stray browse row. Rewriting the records here, on the menu thread that immediately reads them,
+/// covers every build site -- the dialog ctor/bind paths and the delete-flow in-place rebuild
+/// (`PROFILE_LOAD_DIALOG_LIST_REBUILD_RVA`) all call this builder.
 pub(crate) unsafe extern "system" fn save_picker_profile_list_builder_hook(
     out_list: usize,
 ) -> usize {
@@ -2801,8 +2680,8 @@ pub fn save_picker_reset(source: &str) {
     save_picker_reset_path_editor_state();
     SAVE_PICKER_ACTION_OBJ.store(0, Ordering::SeqCst);
     SAVE_PICKER_SYSTEM_DIALOG.store(0, Ordering::SeqCst);
-    // The DEST-mode latch dies with the window, but the chosen destination and the commit latch
-    // deliberately do NOT: closing the picker is exactly how a confirmed destination commit
+    // The dest-mode latch dies with the window, but the chosen destination and the commit latch
+    // deliberately do not: closing the picker is exactly how a confirmed destination commit
     // proceeds, and the save-flow tick still needs the target after this reset runs.
     let was_destination = SAVE_PICKER_DEST_MODE.swap(0, Ordering::SeqCst) != 0;
     if was_active || had_model {
@@ -2814,7 +2693,7 @@ pub fn save_picker_reset(source: &str) {
 }
 
 // ===========================================================================
-// startup (title) missing-save PICKER
+// Startup (title) missing-save picker
 // ===========================================================================
 //
 // When the DLL attaches with no configured save and no readable default, the title boots to its
@@ -2852,20 +2731,11 @@ pub fn save_picker_title_start_dir() -> PathBuf {
 ///
 /// The press itself only stages a request: `save_game_start_flow` sets
 /// `SAVE_DEST_OPEN_PICKER_PENDING` and parks in the browse stage, because opening the browser
-/// records and submits a `MenuJob`, which is menu-pump work and not game-task work. Something has
-/// to run in the pump and discharge that request, and until 2026-09-12 the only caller lived inside
-/// the product's `quit-rows` module. With that feature off the press staged a request nobody
-/// consumed: run br-20260912-190345-54bb logged `row press #1 ... opening the destination list`
-/// and then, 3.6 seconds later, `destination browser never opened after 180 ticks -- ending the
-/// flow, the user's save did not happen`. The button looked like a no-op.
+/// records and submits a `MenuJob`, which is menu-pump work. Any host with a menu pump calls this
+/// to discharge the request, so the Save Game row behaves the same in every host.
 ///
-/// The chrome it drives already lived here, beside `Load Character from File`'s own browser, which
-/// is why this entry point belongs here too rather than in a host: any host with a menu pump can
-/// call it, and the Save Game row then behaves the same in every one of them.
-///
-/// What clears the latch is that a picker ran, not that one is up. Re-arming on a picker that came
-/// back empty re-asks a question the user just declined -- with the operating system surface that
-/// reopened the dialog about 57 ms after every cancel, forever.
+/// What clears the latch is that a picker ran, not that one is up: re-arming on a picker that came
+/// back empty would reopen the (OS) dialog right after every cancel.
 ///
 /// # Safety
 ///
@@ -2896,11 +2766,6 @@ pub unsafe fn save_flow_menu_pump() {
     // game's own menu pump executing a `MenuWindowJob`, which is that context. A failed submit
     // leaves the latch set so the next pump retries -- the usual cause is the dialog's job queue
     // still owning the previous box's job.
-    //
-    // It used to live in the product's own pump handler and nowhere else, so a standalone shell
-    // staged the overwrite confirm and nothing ever submitted it: run br-20260913-002757-9317 shows
-    // `overwrite-file-confirm BUILD TIMEOUT after 180 ticks (submit_pending=1)` on every attempt to
-    // overwrite an existing destination, with nothing written.
     let pending_box = SAVE_FLOW_SUBMIT_BOX_PENDING.load(Ordering::SeqCst);
     if pending_box != SAVE_FLOW_BOX_NONE
         && unsafe { crate::save_flow_boxes::save_flow_submit_box(pending_box) }
@@ -2932,10 +2797,7 @@ static PICKER_ACTIVATE_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 ///
 /// While the live `05_010` window is this crate's directory browser, every slot activation is a
 /// browse action -- up, switch drive, enter a directory, page, pick a file -- and never a character
-/// load. Forwarding it runs vanilla's OK handler, which asks **Start with selected profile**: on run
-/// br-20260912-203044-5fbd clicking a folder row raised exactly that confirm, because the only
-/// interception in the tree lives in `er-quickload`'s `system_quit_ownership_repro.rs` and a shell
-/// installs none of it.
+/// load. Forwarding it runs vanilla's OK handler, which asks **Start with selected profile**.
 ///
 /// Only the picker branch is here. Everything else -- the character-load arm, its flow gates, the
 /// diagnostics -- stays in the product, and this handler forwards those calls untouched, so a
@@ -2949,11 +2811,10 @@ static PICKER_ACTIVATE_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 ///
 /// # The fault this refuses
 ///
-/// Run br-20260920-170800-d70b, `er_quit_menu.dll` alone in the profile: the player opened
-/// **Load Character**, picked a slot, and the game died with `0xc0000005` reading `-1` at
-/// `eldenring.exe+0x67226a`, which is 1.17.1 `CSGaitemImp::Deserialize+0x2ea` (1.17.1 function
-/// `0x140671f80`; 2.7.2.0 `0x140672430`, so `+0x67271a`). The instruction is a virtual call
-/// through a table indexed by a lookup result the code never checks:
+/// Run br-20260920-170800-d70b, `er_quit_menu.dll` alone: picking a slot in **Load Character**
+/// faulted with `0xc0000005` reading `-1` at `eldenring.exe+0x67226a`, 1.17.1
+/// `CSGaitemImp::Deserialize+0x2ea` (1.17.1 `0x140671f80`; 2.7.2.0 `0x140672430`, so
+/// `+0x67271a`), a virtual call through a table indexed by an unchecked lookup result:
 ///
 /// ```text
 ///   movslq %r14d,%rax          ; r14d came back -1 from the id lookup
@@ -2970,17 +2831,11 @@ static PICKER_ACTIVATE_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 /// and tears the world down before it reloads, gaitem reset included. A standalone shell has none
 /// of that, so its pick reaches the native in-world load unguarded.
 ///
-/// # Why refusing, and not something cleverer
+/// A host must not offer a press that reaches a flow it cannot carry out: the row may open the
+/// window, but the activation needs a switch machine the shell does not have yet (phase 4 of
+/// `docs/plans/menus-and-saves-consolidation.md`), so the press is refused and logged.
 ///
-/// This crate already states the rule: a host must not offer a press that reaches a flow it cannot
-/// carry out. The row may open the window -- browsing characters is useful and safe -- but the
-/// activation behind it belongs to a switch machine that is not here yet. Giving the shell that
-/// machine is phase 4 of
-/// `docs/plans/menus-and-saves-consolidation.md`; until it lands, a press that does nothing and
-/// says so is the only honest answer, because the alternative is measured to kill the process.
-///
-/// Scoped as narrowly as the evidence is, by two conditions that are both already true here rather
-/// than by a new switch:
+/// Scoped by two conditions:
 ///
 /// * the caller is [`picker_profile_load_activate_hook`], which only
 ///   [`install_picker_profile_load_activate_hook`] installs and only
@@ -3032,9 +2887,8 @@ unsafe extern "system" fn picker_profile_load_activate_hook(
         }
         return unsafe { original(dialog, b, c, d) };
     }
-    // Identity, not just the mode latch: `PROFILE_LOAD_DIALOG_VTABLE_RVA` moved on 1.17, and a
-    // stale address once made this comparison fail for every dialog, so every activation fell
-    // through to the native load with nothing in the log to say why.
+    // Identity, not just the mode latch, resolved for the running build
+    // (`PROFILE_LOAD_DIALOG_VTABLE_RVA` moves between builds).
     let Ok(base) = game_module_base() else {
         return unsafe { original(dialog, b, c, d) };
     };

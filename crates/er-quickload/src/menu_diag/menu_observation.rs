@@ -15,11 +15,9 @@ use crate::{
 };
 use er_game_base::mem::{safe_read_i32, safe_read_usize};
 
-/// Decode one x86-64 jmp-thunk hop. Matches either `add rcx,8 ; jmp rel32` (the MSVC
-/// `std::function` `_Do_call` thunk family the FD4 menu-item action functor routes
-/// through) or a bare `jmp rel32`, returning the absolute jump target. Returns `None`
-/// when `addr` is not such a thunk (i.e. it is the real lambda body). Fault-tolerant:
-/// reads via `safe_read_*`, never faults on unmapped code.
+/// Decode one x86-64 jmp-thunk hop: `add rcx,8 ; jmp rel32` (the MSVC `std::function` `_Do_call`
+/// thunk the menu-item action functor routes through) or a bare `jmp rel32`, returning the target.
+/// `None` when `addr` is not such a thunk (it is the real body). Fault-tolerant reads.
 pub(crate) unsafe fn decode_thunk_hop(addr: usize) -> Option<usize> {
     // Low 5 bytes `48 83 C1 08 E9` = `add rcx,8 ; jmp` (little-endian in the qword).
     const ADDRCX8_JMP_PREFIX: usize = 0xE9_08C1_8348;
@@ -42,15 +40,10 @@ pub(crate) unsafe fn decode_thunk_hop(addr: usize) -> Option<usize> {
     }
 }
 
-/// Stage 1 (strictly no-write): walk the title menu-item container at `owner+0x138` and
-/// log each item, so we can (a) confirm the live FD4 SBO pointer-vector layout matches
-/// the static RE (the captured recipe pointers were suspiciously low, so verify before
-/// any call) and (b) identify the Load-Game leaf by its `+0xa8` action functor's
-/// `_Do_call` jmp-chain resolving to `dialog_factory 0x14081fe00` (Continue's instead
-/// routes to confirm `0x140b0fd50`, no dialog). All reads go through fault-tolerant
-/// ReadProcessMemory -- No writes, no native calls, no SetState -> save-safe at the
-/// parked title. Tries both container interpretations (inline SBO vs base-pointer at
-/// `+0x18`) and reports which yields valid menu-item vtables. Runs once.
+/// Read-only walk of the title menu-item container at `owner+0x138`, logging each item: checks the
+/// live FD4 SBO pointer-vector layout (inline SBO vs base pointer at `+0x18`) and finds the
+/// Load-Game leaf, whose `+0xa8` functor's `_Do_call` chain reaches `dialog_factory 0x14081fe00`
+/// (Continue's reaches confirm `0x140b0fd50`).
 pub(crate) unsafe fn diagnostic_menu_walk(
     owner: usize,
     module_base: usize,
@@ -82,8 +75,7 @@ pub(crate) unsafe fn diagnostic_menu_walk(
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let item_vtable_abs =
         er_game_base::mem::game_data_addr(module_base, ITEM_VTABLE_RVA, "ITEM_VTABLE_RVA");
-    // Resolved, like the `ITEM_VTABLE_RVA` sibling one line up: a raw form would match no functor
-    // on another build, and this walk would classify every row as "not the Load-Game leaf".
+    // Resolved, like `ITEM_VTABLE_RVA` above.
     let dialog_factory_abs = er_game_base::mem::game_data_addr(
         module_base,
         DIALOG_FACTORY_RVA,
@@ -155,8 +147,6 @@ pub(crate) unsafe fn diagnostic_menu_walk(
             let desc_lo = unsafe { safe_read_usize(item + ITEM_DESC_58) }.unwrap_or(null);
             let desc_hi =
                 unsafe { safe_read_usize(item + ITEM_DESC_58 + PTR_STRIDE) }.unwrap_or(null);
-            // Follow the action functor's _Do_call jmp-chain; if it reaches the dialog
-            // factory this is the Load-Game item.
             let mut is_load_game = false;
             let mut chain = String::new();
             if functor != null {
@@ -183,8 +173,7 @@ pub(crate) unsafe fn diagnostic_menu_walk(
                     }
                     hop += WALK_STEP;
                 }
-                // Post-loop, so `docall` may be 0 from an unreadable hop -- and a refused
-                // `dialog_factory_abs` is 0 too. Screen it here; the in-loop test cannot reach 0.
+                // Both sides may be 0 here (unreadable hop, refused RVA).
                 if dialog_factory_abs != null && docall == dialog_factory_abs {
                     is_load_game = true;
                 }
@@ -209,10 +198,8 @@ pub(crate) unsafe fn diagnostic_menu_walk(
     load_game_item
 }
 
-/// Does `item`'s action functor at `+0xa8` resolve (through its `_Do_call` jmp-chain) to
-/// the dialog factory 0x14081fe00? That uniquely marks the Load-Game leaf (Continue's
-/// functor instead routes to the c30->SetState(5) confirm 0x140b0fd50). Appends the decoded
-/// chain to `chain` for logging. Fault-tolerant reads; never faults.
+/// Does `item`'s `+0xa8` functor's `_Do_call` chain reach the dialog factory 0x14081fe00? That
+/// marks the Load-Game leaf (Continue's reaches confirm 0x140b0fd50). Appends the chain to `chain`.
 pub(crate) unsafe fn functor_chain_hits_factory(
     item: usize,
     module_base: usize,
@@ -225,9 +212,7 @@ pub(crate) unsafe fn functor_chain_hits_factory(
     const HOP_START: usize = 0;
     const HOP_STEP: usize = 1;
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // Resolved, and a refusal must not answer `true`: this predicate is the sole discriminator
-    // between the Load-Game leaf and Continue. Refusing early matters: `docall` is
-    // `unwrap_or(null)` = 0, which a refused RVA would match.
+    // A refused (0) RVA must answer false: `docall` falls back to 0 too.
     let dialog_factory_abs = er_game_base::mem::game_data_addr(
         module_base,
         DIALOG_FACTORY_RVA,
@@ -261,21 +246,16 @@ pub(crate) unsafe fn functor_chain_hits_factory(
         }
         hop += HOP_STEP;
     }
-    // Screened at the top, so a `docall` of 0 from an unreadable hop cannot answer `true`.
     docall == dialog_factory_abs
 }
 
-/// Read-only enumerator of the TitleTopDialog's realized selectable-entry vector -- the actual
-/// Continue/Load-Game/New-Game rows the user navigates. These are not FD4 MenuWindowJobs in the
-/// Sequence tree (which is why every job-tree walk + the 0x1407ae4f0 Update hook miss them); they
-/// live in the dialog's own CSMenu sub-object (menu = dialog+0xa38) as a vector
-/// `[menu+0x1290]..[menu+0x1298]` stride 0x210, cursor `[dialog+0xb0c]`, bound `[dialog+0xb08]`
-/// (mainmenu-items-are-titletopdialog-widgets-not-fd4-jobs-2026). The confirm router (1.16.2
-/// 0x14078e1c0) fires an entry via `rax=[entry]; call [rax+0x10]` when `[entry+0xf8]!=0`. For each
-/// entry this logs the vtable, its action method `[vtable+0x10]`, the `+0xf8` action-functor + its
-/// decoded `_Do_call` jmp-chain, and whether either resolves to dialog_factory 0x14081fe00
-/// (Load-Game) or continue_confirm 0x140b0fd50 (Continue). Pure vector math + reads (no game call) -> save-safe.
-/// Returns (load_game_entry, continue_entry, cursor) for stage 2 to drive.
+/// Read-only enumerator of the title's selectable rows (Continue/Load-Game/New-Game), which are not
+/// FD4 MenuWindowJobs in the Sequence tree. The rows live on a separate CSMenu controller
+/// ("router_this", below) as `[+0x1290]..[+0x1298]`, stride 0x210, cursor `[+0xb0c]`, bound
+/// `[+0xb08]`; the confirm router (1.16.2 0x14078e1c0) fires an entry via `rax=[entry]; call
+/// [rax+0x10]` when `[entry+0xf8]!=0`. Logs each entry's vtable, action method, `+0xf8` functor and
+/// its `_Do_call` chain, classified against dialog_factory 0x14081fe00 and continue_confirm
+/// 0x140b0fd50. Returns (load_game_entry, continue_entry, cursor).
 pub(crate) unsafe fn dump_titletop_menu_entries(
     owner: usize,
     base: usize,
@@ -330,22 +310,16 @@ pub(crate) unsafe fn dump_titletop_menu_entries(
         ));
         return (None, None, cursor);
     }
-    // The selectable-row vector does not live on the TitleTopDialog -- [dialog+0x1290] is GFx
-    // markup text (runtime read = ASCII). The rows live on a separate title CSMenu controller
-    // ("router_this", 2.7.2.0 vtable base+0x2aff1e0): the select router (1.16.2
-    // 0x14078e1c0) calls the resolver (1.16.2 0x14078fbd0) with rcx=router_this, reading [router_this+0x1290]
-    // /[+0x1298] (stride 0x210); cursor [+0xb0c], bound [+0xb08]. Locate router_this by scanning
-    // the TitleTopDialog's fields for a pointer to an object whose [0] == that vtable. Pure reads
-    // (safe_read_usize tolerates bad derefs) -> save-safe.
+    // [dialog+0x1290] is GFx markup text (reads as ASCII), not the rows. They live on
+    // "router_this" (2.7.2.0 vtable base+0x2aff1e0): the select router (1.16.2 0x14078e1c0) calls the
+    // resolver (1.16.2 0x14078fbd0) with rcx=router_this.
     const ROUTER_VTABLE_RVA: usize = ROUTER_THIS_VTABLE_RVA;
     const ROUTER_SCAN_QWORDS: usize = 0x400;
     const PTR_ALIGN_MASK: usize = 0x7;
     const QW_START: usize = 0;
     const QW_STEP: usize = 1;
     const PTR_SZ: usize = 8;
-    // Resolved, and refused rather than used as a scan needle on a build other than 2.7.2.0. 0 as
-    // a needle would match the first zeroed qword of the 0x400-qword sweep -- the same failure
-    // `er-input-harness::title_scan` refuses to scan for.
+    // A refused (0) needle would match the first zeroed qword of the 0x400-qword sweep.
     let router_vt =
         er_game_base::mem::game_data_addr(base, ROUTER_VTABLE_RVA, "ROUTER_THIS_VTABLE_RVA");
     if router_vt == NULL {
@@ -354,8 +328,7 @@ pub(crate) unsafe fn dump_titletop_menu_entries(
         ));
         return (None, None, cursor);
     }
-    // Prefer the ctor-latched router_this (cap_csmenu_ctor_hook captures it at construction --
-    // it is not field-linked from the TitleTopDialog). Fall back to a dialog-field scan.
+    // The ctor-latched router_this (cap_csmenu_ctor_hook), else a dialog-field scan.
     let mut router_this = MENU_ROUTER_THIS.load(Ordering::SeqCst);
     if router_this == NULL {
         let mut q = QW_START;
@@ -392,8 +365,6 @@ pub(crate) unsafe fn dump_titletop_menu_entries(
     append_autoload_debug(format_args!(
         "titletop-entries: dialog=0x{dialog:x} menu=0x{menu:x} count={count} cursor={cursor} bound={bound} vec=[0x{vec_begin:x}..0x{vec_end:x}]"
     ));
-    // All three classifier targets resolved; raw ones would let `classify` return only
-    // `(false, false)` on another build and log every row as neither Load-Game nor Continue.
     let factory_abs =
         er_game_base::mem::game_data_addr(base, DIALOG_FACTORY_RVA, "LIVE_DIALOG_FACTORY_RVA");
     let confirm_abs =
@@ -403,13 +374,9 @@ pub(crate) unsafe fn dump_titletop_menu_entries(
         TRACE_MENU_CONTINUE_WRAPPER_RVA as usize,
         "TRACE_MENU_CONTINUE_WRAPPER_RVA",
     );
-    // Decode a function/thunk address forward through up to JMP_HOPS jmp-thunks, reporting if it
-    // reaches the Load-Game factory, Continue confirm, or native Continue wrapper. (Full-function
-    // actions that only call the factory internally won't chain-resolve -- the raw action address is
-    // logged regardless.)
-    // A resolved 0 is a refusal and the walk ends at 0 on any unreadable hop, so every comparison
-    // requires the expected side to be real -- including the two after the loop, where `tgt` is
-    // 0 most often.
+    // Decode through up to JMP_HOPS thunks: does it reach the Load-Game factory, Continue confirm,
+    // or native Continue wrapper. (A body that only calls the factory will not resolve; the raw
+    // address is logged.) Every comparison requires the expected side to be nonzero.
     let is_factory = |tgt: usize| factory_abs != NULL && tgt == factory_abs;
     let is_continue = |tgt: usize| {
         (confirm_abs != NULL && tgt == confirm_abs)
@@ -491,27 +458,18 @@ pub(crate) unsafe fn dump_titletop_menu_entries(
     (load_game, continue_entry, cursor)
 }
 
-/// Save-safe read-only structural scan of the open TitleTopDialog for the Load-Game entry,
-/// using the two RTTI fingerprints from the 2026-06-18 reconciliation
-/// (bd title-load-is-profileloaddialog-not-movemapliststep-b78-dead-2026):
+/// Read-only scan of the open TitleTopDialog for the Load-Game entry, by two RTTI fingerprints
+/// (2.7.2.0 addresses):
 ///   * d180 std::function `_Func_impl` vtable = `base+0x2ac9018` (its `_Do_call`, 1.16.2 0x140820c60:
 ///     `add rcx,8; jmp dialog_factory`), held at a MenuWindowJob's `+0xa8`;
-///   * `CS::MenuMemberFuncJob<TitleTopDialog>` vtable = `base+0x2b2b740` (run 0x1409ac1f0),
-///     the entries the registrar 0x1409b3be0 registers into `[dialog+0xa48]`. (2.7.2.0 addresses.)
+///   * `CS::MenuMemberFuncJob<TitleTopDialog>` vtable = `base+0x2b2b740` (run 0x1409ac1f0), the
+///     entries the registrar 0x1409b3be0 registers into `[dialog+0xa48]` (an FD4 delegate registry,
+///     insert 1.16.2 0x1407a6c00, not statically walkable).
 ///
-/// The prior d180-locate walked the FD4 MenuJobSequence tree (owner+0xe0/0x130/0x138) and never
-/// surfaced the item, because the title rows are TitleTopDialog registry entries, not Sequence
-/// children, and `[dialog+0xa48]` is an opaque FD4 delegate registry (insert 1.16.2 0x1407a6c00, vcall
-/// node-build -- not statically walkable). This instead does a bounded flat scan of the dialog
-/// object's own fields for any pointer to either fingerprint (and any object whose `+0xa8` holds
-/// the d180 functor = a MenuWindowJob d180). Pure ReadProcessMemory (safe_read_usize tolerates bad
-/// derefs) -> no writes, no native calls -> save-safe. Recon-ONLY: logs every hit and returns
-/// `(member_node, window_item)`: `member_node` = the first Load-Game CS::MenuMemberFuncJob node
-/// (vt MEMBERFUNCJOB_VTABLE_RVA, member_fn reaches the dialog factory) -- this is the node the
-/// native run 0x1409ac1f0 is fired against; `window_item` = the first d180 MenuWindowJob item
-/// (whose +0xa8 holds the d180 functor). It does not latch/advance (the caller decides) so a first
-/// run stays no-write at the menu. (Extended 2026-06-18 to also return the MenuMemberFuncJob node
-/// so a caller can fire its run; previously it returned only the window item.)
+/// A bounded flat scan of the dialog's fields, then the row vector. Logs every hit and returns
+/// `(member_node, window_item)`: the first MenuMemberFuncJob whose member_fn reaches the dialog
+/// factory (the node run 0x1409ac1f0 is fired against), and the first d180 MenuWindowJob. Does not
+/// latch anything; the caller decides.
 pub(crate) unsafe fn scan_dialog_for_loadgame(
     owner: usize,
     base: usize,
@@ -520,7 +478,6 @@ pub(crate) unsafe fn scan_dialog_for_loadgame(
     const DIALOG_E0: usize = TITLE_OWNER_MENU_HOLDER_E0_OFFSET;
     const ENTRY_REGISTRY_A48: usize = 0xa48;
     const ENTRY_SOURCE_A38: usize = DIALOG_SCENE_PROXY_CAPTURE_A38_OFFSET;
-    // d180 std::function _Func_impl vtable (user-capture-confirmed); MenuMemberFuncJob vtable.
     // 2.7.2.0 rvas.
     const FUNCTOR_VTABLE_RVA: usize = 0x02ac9018;
     const MEMBERFUNCJOB_VTABLE_RVA: usize = 0x02b2b740;
@@ -541,28 +498,13 @@ pub(crate) unsafe fn scan_dialog_for_loadgame(
     const HIT_CAP: usize = 24;
     const HIT_START: usize = 0;
     const HIT_STEP: usize = 1;
-    // The row vector, and why the flat scan above could never see into it (2026-09-06).
-    //
-    // The title's rows are not direct pointer fields on the dialog. `CS::TitleTopDialog::
-    // TitleTopDialog` (0x1409a8180, named in the 1.16.2 dump) adds each one through
-    // `FUN_140744540(MenuWindow*, MenuString, action_fn, enabled_fn)`, whose last act is
-    // `FUN_1407486c0(&param_1->field255_0x1f0, entry)` -- an append into a vector living in
-    // `MenuWindow` itself. `FUN_1407486c0`'s own body gives the layout with no guessing: it reads
-    // `+0x10` as end, `+0x08` as begin, `+0x18` as capacity, divides the offset by `0x140` and
-    // bumps end by `0x140`, so relative to the dialog that is begin=+0x1f8, end=+0x200,
-    // cap=+0x208, stride=0x140. `MenuWindow`'s Ghidra layout agrees: `+0x1f0 DLAllocator*` then
-    // three longlongs.
-    //
-    // The flat scan sees `dialog+0x1f8` as one candidate pointer, reads the first row's first
-    // qword as if it were a vtable, gets no match, and moves on -- it never strides. That is why
-    // run br-20260906-195900-9b8f (branch build) and br-20260906-195423-28aa (main) both logged
-    // `loadgame-scan: done hits=0` and then parked at `PREPARING SAVE 6/11 (COMPLETE 2/2)`
-    // forever: the Continue MenuWindowJob latch is unsatisfiable by construction (bd
-    // `continue-latch-is-unsatisfiable-docall-is-backscreen-accept-is-global-busy-2026-09-06`),
-    // so this scan is the only path to a fireable node, and it was looking one dereference short.
-    //
-    // Each row is walked with the same fingerprints and the same `reaches_factory` validation the
-    // flat scan uses, so nothing new is trusted -- only a place that was never looked at.
+    // The row vector. `CS::TitleTopDialog::TitleTopDialog` (0x1409a8180, 1.16.2 dump) adds each row
+    // via `FUN_140744540(MenuWindow*, MenuString, action_fn, enabled_fn)`, which ends with
+    // `FUN_1407486c0(&param_1->field255_0x1f0, entry)`, an append into a vector in `MenuWindow`:
+    // `+0x08` begin, `+0x10` end, `+0x18` capacity, stride `0x140`. Relative to the dialog:
+    // begin=+0x1f8, end=+0x200, cap=+0x208 (Ghidra: `+0x1f0 DLAllocator*` then three longlongs).
+    // The flat scan reads `dialog+0x1f8` as one pointer and never strides (`hits=0` on
+    // br-20260906-195900-9b8f). Rows get the same fingerprints and `reaches_factory` check.
     const ROW_VEC_BEGIN_1F8: usize = 0x1f8;
     const ROW_VEC_END_200: usize = 0x200;
     const ROW_STRIDE: usize = 0x140;
@@ -599,9 +541,7 @@ pub(crate) unsafe fn scan_dialog_for_loadgame(
         "MEMBERFUNCJOB_VTABLE_RVA",
     );
     let factory_abs = er_game_base::mem::game_data_addr(base, FACTORY_RVA, "FACTORY_RVA");
-    // Resolve a (member-)fn forward through up to JMP_HOPS jmp-thunks; true if it reaches the
-    // Load-Game dialog_factory. (A full member fn that only CALLs the factory internally won't
-    // chain-resolve; the raw fn VA is logged regardless for offline disasm.)
+    // Through up to JMP_HOPS thunks: does it reach dialog_factory (raw VA logged regardless).
     let reaches_factory = |start: usize| -> bool {
         let mut tgt = start;
         let mut hop = HOP_START;
@@ -622,12 +562,9 @@ pub(crate) unsafe fn scan_dialog_for_loadgame(
     append_autoload_debug(format_args!(
         "loadgame-scan: dialog=0x{dialog:x} registry(0xa48)=0x{registry:x} source(0xa38)=0x{source:x} functor_vt=0x{functor_vt:x} memberjob_vt=0x{memberjob_vt:x} -- scanning {SCAN_QWORDS} qwords"
     ));
-    // Direct-build r8 (ctor owner-obj) candidate validation (2026-06-18 breakthrough: the
-    // ProfileLoadDialog ctor (1.16.2 0x1409a3d90) is cold-viable -- it builds router_this + slot rows
-    // inline, no session/PGD/input-focus deps). dialog_factory 0x14081fe00 passes the ctor
-    // r8 = *(capture+8); the gold capture showed that = owner+0x138, and the ctor reads the
-    // profile row-vector count at [r8+0xa60]. Validate read-only which candidate has a plausible
-    // vtable [+0] + a small row count [+0xa60] before any native build call (look before acting).
+    // ProfileLoadDialog ctor (1.16.2 0x1409a3d90) owner-obj candidates: dialog_factory 0x14081fe00
+    // passes r8 = *(capture+8) (owner+0x138 in the capture), and the ctor reads the row count at
+    // [r8+0xa60]. Logged read-only: which candidate has a plausible vtable and a small row count.
     const OWNER_MENU_OBJ_138: usize =
         TITLE_OWNER_MENU_LIST_130_OFFSET + core::mem::size_of::<usize>();
     const CTOR_ROW_COUNT_A60: usize = 0xa60;
@@ -650,17 +587,11 @@ pub(crate) unsafe fn scan_dialog_for_loadgame(
     let mut found_item: Option<usize> = None;
     let mut found_member_node: Option<usize> = None;
     let mut hits = HIT_START;
-    // What the dialog actually holds, as opposed to what the scan is looking for.
-    //
-    // The scan reports its matches and nothing else, so a run where it matches nothing -- which is
-    // every 1.17.1 run measured so far, `hits=0` over 3000 repeats -- says only "not these two
-    // vtables" and cannot say what the rows are instead. These are the distinct vtable addresses
-    // of every heap object the dialog points at, with the offset each was found at, so the objects
-    // can be named in the 1.16.2 dump by their own `.rdata` address rather than guessed at.
+    // Census of distinct image-range vtables of objects the dialog points at, with offsets, so a
+    // run with `hits=0` (every 1.17.1 run so far) still names what the dialog holds.
     const VTABLE_CENSUS_MAX: usize = 24;
-    /// Upper bound on the mapped image, so a vtable is told apart from a heap pointer by where it
-    /// lives. `eldenring.exe` 1.17.1 maps about 0x4.2 MB of `.text` plus its data sections; 0x8
-    /// MB is comfortably past the last section and far below any heap this game allocates.
+    /// Upper bound on the mapped image, past its last section and below any game heap; tells a
+    /// vtable from a heap pointer.
     const IMAGE_SPAN_MAX: usize = 0x800_0000;
     let mut census: [(usize, usize, usize); VTABLE_CENSUS_MAX] =
         [(NULL, NULL, NULL); VTABLE_CENSUS_MAX];
@@ -732,8 +663,7 @@ pub(crate) unsafe fn scan_dialog_for_loadgame(
         }
         q += QW_STEP;
     }
-    // Row-vector pass. Only runs when the flat pass came up short, so a dialog whose rows the flat
-    // scan already resolved keeps its existing behaviour byte for byte.
+    // Row-vector pass, only when the flat pass came up short.
     let mut rows_walked = HIT_START;
     if found_member_node.is_none() || found_item.is_none() {
         let begin = unsafe { safe_read_usize(dialog + ROW_VEC_BEGIN_1F8) }.unwrap_or(NULL);

@@ -32,10 +32,9 @@ GADGET = "127.0.0.1:27042"
 ACCESSOR = "SteamAPI_SteamMatchmaking_v009"
 
 #: What ersc's own query demands of each key, captured from its filter set. Presence is not the
-#: test -- Value is. Measured 2026-08-06: a host lobby carried
-#: `lobby_breakin_lobby_ykssr_199_6 = "false"`, and a presence check called that advertised. A
-#: lobby whose value does not equal what the filter asks for is invisible to every invader, exactly
-#: as if the key were missing.
+#: test -- Value is (measured 2026-08-06: a host lobby carried
+#: `lobby_breakin_lobby_ykssr_199_6 = "false"`). A lobby whose value does not equal what the
+#: filter asks for is invisible to every invader, exactly as if the key were missing.
 REQUIRED_VALUES = {
     "lobby_breakin_lobby_ykssr_199_6": "true",
     "ykssr_dlc": "1",
@@ -199,9 +198,8 @@ def _selftest() -> int:
     check(v["verdict"] == "REACHABLE-BY-INVADERS", "a lobby matching every filter value is reachable")
     check("can return" in v["note"], "and says our key is on a queryable lobby")
 
-    # The measured trap, 2026-08-06: breakin was present with the value "false", and a
-    # presence-based check reported the lobby as advertised. ersc filters on == "true", so that
-    # lobby is invisible to every invader -- a key that is there and says no.
+    # The `REQUIRED_VALUES` trap: breakin present with the value "false" -- a key that is there
+    # and says no.
     says_no = dict(reachable, **{"lobby_breakin_lobby_ykssr_199_6": "false"})
     v = discriminator(says_no)
     check(v["verdict"] == "master-lobby-not-reachable",

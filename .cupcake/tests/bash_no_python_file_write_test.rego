@@ -79,26 +79,14 @@ test_committed_script_plus_inline_write_is_denied if {
 
 # --- the committed-script exemption is scoped to scripts/, not any .py path -
 #
-# Guard gap measured 2026-09-17: the old exemption regex checked only the
-# `.py` suffix, so a script run from outside the repo's tracked `scripts/`
-# tree was waved through exactly like a reviewed file. Neither denied command
-# below carries an inline `open(..., 'w')` on its own line -- that text lives
-# inside the file being run -- which is precisely why the fix has to distrust
-# the invocation itself rather than widen the text scan.
+# The denied commands carry no inline write; it lives in the file run, so the invocation is judged.
 
 test_tmp_scratchpad_script_is_denied if {
 	cmd := "python3 /tmp/claude-1000/-home-banon-projects-er-mods-rs/scratchpad/patch_actions.py"
 	count(bash_no_python_file_write.deny) == 1 with input as bash(cmd)
 }
 
-# A separator abutting the path is still the same invocation.
-#
-# Measured against the live policy 2026-09-17, immediately after the location
-# fix above landed: the bare form denied and this one did not, because the
-# trailing context was whitespace-or-end and `;` is neither. The suffix is one
-# the harness actively encourages -- another guard here asks for a command's
-# exit code to be read as `; echo "exit=$?"` -- so this was the shape most
-# likely to be typed, not an exotic one.
+# A separator abutting the path (`; echo "exit=$?"`) is still the same invocation.
 test_tmp_script_with_abutting_separator_is_denied if {
 	every cmd in [
 		`python3 /tmp/x/patch.py; echo "exit=$?"`,
@@ -153,14 +141,9 @@ test_nested_scripts_subdir_script_is_allowed if {
 	count(bash_no_python_file_write.deny) == 0 with input as bash(cmd)
 }
 
-# --- this repo's own ABSOLUTE path is the same committed file ---------------
+# --- this repo's own absolute path is the same committed file ---------------
 #
-# Added 2026-09-21. Admitting only the repo-relative spelling made the guard a
-# teacher of it, and the spelling it taught then reached a user-facing message,
-# where the user's shell is not in the repo root and the command names nothing.
-# The exemption is about WHICH FILE runs, so both spellings of the same file
-# resolve the same way; the lookalike test above still denies an absolute path
-# that lands outside this repo.
+# The exemption is about which file runs, so both spellings resolve the same way.
 test_repo_absolute_path_script_is_allowed if {
 	every cmd in [
 		"python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py",
@@ -192,11 +175,9 @@ test_absolute_scratch_scripts_dir_is_denied if {
 	}
 }
 
-# --- the same checkout spelled relative to the repo root (2026-10-13) --------
+# --- the same checkout spelled relative to the repo root --------
 #
-# The absolute spelling above was admitted and this one was refused. The first command is
-# the one that was refused in production: a committed test run from a PR worktree, reached
-# through `$W`.
+# The first command runs a committed test from a PR worktree through `$W`.
 worktree_user_cmd := "cd /home/banon/projects/er-mods-rs && S=/tmp/x; W=.worktrees; ( python3 $W/pr-hook-shim/scripts/test-cupcake-hook-shim.py > $S/hs.log 2>&1; echo done )"
 
 test_worktree_relative_path_script_is_allowed if {
@@ -298,9 +279,7 @@ test_other_tools_are_untouched if {
 
 # --- keyword arguments are not modes -------------------------------------
 #
-# Added 2026-09-16, one command after the guard landed: it refused a pure read
-# because `errors='replace'` begins with `r`, which a loose mode regex read as a
-# python mode. A guard that blocks the work it exempts is a guard gap.
+# `errors='replace'` begins with `r` and is no mode.
 
 test_errors_replace_is_not_a_write if {
 	cmd := `python3 -c "print(open(p, encoding='utf8', errors='replace').read())"`
@@ -327,13 +306,9 @@ test_append_mode_is_a_write if {
 	count(bash_no_python_file_write.deny) == 1 with input as bash(cmd)
 }
 
-# --- a payload that QUOTES a python command is not one ---------------------
+# --- a payload that quotes a python command is not one ---------------------
 #
-# Measured in production 2026-09-21. The invoked binary is `bd` and `git`; the
-# python is a quotation inside the memory or the commit message being recorded. The
-# old anchor was "start, or after whitespace or a quote", which every quoted
-# argument satisfies, and the ellipsis in the prose then broke the committed-script
-# exemption on top of it.
+# The invoked binary is `bd` or `git`; the python is quoted inside the record.
 
 test_bd_memory_quoting_a_python_command_is_allowed if {
 	cmd := `bd remember --key trace-tsv "measured with python3 scripts/er-fd-trace.py --tsv ... which printed 12 rows"`
@@ -375,15 +350,11 @@ test_python_write_inside_a_shell_wrapper_payload_is_denied if {
 	count(bash_no_python_file_write.deny) == 1 with input as bash(cmd)
 }
 
-# --- a scratch script that only reads (2026-09-29) --------------------------
+# --- a scratch script that only reads --------------------------
 #
-# Both commands below were refused in production although the scripts they ran write
-# nothing. The policy cannot read a file, so the verdict on its contents comes from the
-# `python_script_writes` signal (`.cupcake/signals/python_script_writes.sh`, judgement in
-# `scripts/cupcake_python_script_writes.py`, whose `--selftest` scans real temp files for
-# the same shapes). `opa test` runs no signals, so each case supplies the line the signal
-# would print. The scratchpad path is a placeholder: the policy compares it only against
-# the signal's text and never touches the filesystem.
+# The verdict on a file's contents comes from the `python_script_writes` signal
+# (`scripts/cupcake_python_script_writes.py --selftest` scans real files). `opa test` runs no
+# signals, so each case supplies the line it would print; the path is a placeholder.
 
 scratch := "/tmp/claude-1000/-home-banon-projects-er-mods-rs/SESSION/scratchpad"
 
@@ -463,14 +434,10 @@ test_read_only_script_plus_inline_write_is_denied if {
 	count(bash_no_python_file_write.deny) == 1 with input as bash_with_signal(cmd, signal)
 }
 
-# --- a read-only script beside a `sed -n` or a `$(...)` (2026-11-19/20) -------
+# --- a read-only script beside a `sed -n` or a `$(...)` -------
 #
-# Both were refused in production while running a script the signal reads as READONLY on its
-# own: the signal marked every command naming `sed`, and every command holding `$(`. It now
-# judges sed by its arguments and reads a substitution's words like any others, so it prints
-# READONLY for these, and these cases pin that the policy admits on that line. The `sed -i` and
-# `s///w` shapes still get UNKNOWN from the signal (its `--selftest` checks both), and the
-# policy keeps the refusal on that line and on no line at all.
+# The signal prints READONLY for these; `sed -i` and `s///w` get UNKNOWN (its `--selftest`),
+# which keeps the refusal, as does no line at all.
 
 stamp_script := "/home/banon/projects/er-mods-rs/.worktrees/r21/target/v28-mem/stamp_log.py"
 
@@ -511,11 +478,7 @@ test_script_beside_a_sed_that_writes_is_denied if {
 	}
 }
 
-# --- two ways a scratch script used to run uninspected (2026-10-13) ---------
-#
-# Every command in the two deny tests below was allowed by this policy before that date,
-# measured. A quoted path failed the `.py` suffix test, and a `-c` or stdin `-` anywhere in
-# the command switched off the script-file rule instead of only withholding the exemption.
+# --- a quoted path, and a `-c` or stdin `-` elsewhere in the command ---------
 
 test_quoted_scratch_script_is_denied if {
 	every cmd in [
@@ -565,13 +528,10 @@ test_inline_program_marker_beside_admitted_scripts_is_allowed if {
 	count(bash_no_python_file_write.deny) == 0 with input as bash_with_signal(cmd, signal)
 }
 
-# --- a committed test suite of the user's guard repos (2026-11-16) ------------
+# --- a committed test suite of the user's guard repos ------------
 #
-# Refused in production that day: the global cupcake guards' own test suite. It runs
-# subprocesses and writes temp files, and it lives outside this repo's `scripts/`. The signal
-# prints `GUARDTEST <operand>` only for a file under a guard repo's tests directory that is in
-# that repo's HEAD (`scripts/cupcake_python_script_writes.py --selftest` checks that half
-# against the real repo); each case here supplies the line it would print.
+# The signal prints `GUARDTEST <operand>` (`scripts/cupcake_python_script_writes.py --selftest`
+# checks that half against the real repo); each case supplies the line.
 
 guard_suite := "/home/banon/.config/cupcake/tests/check_background_tails.py"
 
@@ -638,12 +598,10 @@ test_guard_test_suite_beside_other_writes_is_denied if {
 	}
 }
 
-# --- a python program run by name (2026-11-16) ---------------------------------
+# --- a python program run by name ---------------------------------
 #
-# `kitty-tail-bg --selftest` ran unchecked that day: a python program on PATH carries neither
-# `python` nor `.py` on the command line. The signal resolves each word to a file and prints
-# `EXEC-<verdict> TAB <word> TAB <real path> TAB <why>`; the policy refuses a WRITES or UNKNOWN
-# verdict for a word in command position.
+# The signal prints `EXEC-<verdict> TAB <word> TAB <real path> TAB <why>`; WRITES or UNKNOWN for a
+# word in command position is refused.
 
 tail_bg := "/home/banon/.local/bin/kitty-tail-bg"
 
@@ -744,13 +702,9 @@ test_script_and_program_in_one_command_deny_once if {
 	count(bash_no_python_file_write.deny) == 1 with input as bash_with_signal(cmd, tail_bg_writes)
 }
 
-# --- exec launchers in front of python (2026-11-19) ------------------------
+# --- exec launchers in front of python ------------------------
 #
-# Measured 2026-11-19 with `opa eval` on this policy: `python3 /tmp/x/patch.py` was denied and
-# each of these ran the same uncommitted script allowed, because the launcher was read as the
-# program and `python3` as its operand. An agent session ran a scratch script with a computed
-# `spec_from_file_location` path through `chrt --idle 0` that way. "EXEC LAUNCHERS" in
-# `.cupcake/system/commands.rego` has the grammar.
+# "Exec launchers" in `.cupcake/system/commands.rego` has the grammar.
 
 launched_uncommitted := [
 	"chrt --idle 0 python3 /tmp/x/patch.py",

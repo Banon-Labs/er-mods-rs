@@ -118,17 +118,10 @@ class Image:
                 "pass --bytes N, or --gap to decode the leaf's own extent"
             )
         # A leaf or a linker thunk carries no unwind record, so its end is DECODED by the shared
-        # `leaf_extent` watermark rule (via `function_extent.body_end`).
-        #
-        # This arm used to run to the next `.pdata` start, capped at 0x400 -- the retired guess
-        # that the since-deleted `pair-leaf-functions-1162-1170.py` kept as its `--mutate extent`
-        # control because it walks through inter-function padding whose bytes differ between builds, so
-        # everything after the first pad compares unequal. Measured on the pair
-        # `verify-thunk-rva-1170.py` exists for, 0x14090a0a0 -> 0x14090b240 (two 23-byte
-        # `CS::KnowledgeLoadingScreen` `_Func_impl` thunks, identical but for a moved `.rdata`
-        # label and a moved callee): the old arm read 0x60 bytes on both sides, decoded 24 vs 25
-        # instructions and printed `0.6122 similarity, 3 differing region(s)`. Every one of those
-        # differences was past byte 23 and belonged to the next thunk.
+        # `leaf_extent` watermark rule (via `function_extent.body_end`), not "the next `.pdata`
+        # start": that walks through inter-function padding whose bytes differ between builds, so
+        # everything after the first pad compares unequal (two identical 23-byte thunks at
+        # 0x14090a0a0 -> 0x14090b240 would read 0.6122 similarity).
         end = function_extent.body_end(self.data, va)
         if end is None:
             raise SystemExit(

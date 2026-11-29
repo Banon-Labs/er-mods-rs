@@ -9,20 +9,15 @@
 #   scripts/hooks/pre-push -- does the commit pass scripts/check.sh, when the ref being pushed is
 #     not the pushing checkout's `HEAD` (.worktrees/pre-push-gate, target/ kept inside it).
 #
-# The worktree is reused rather than made fresh because cargo fingerprints include the absolute
-# source path: a new directory per run is a cold build every time (~10 minutes here), a stable one
-# is incremental. Callers serialise on their own lock; nothing here locks.
-#
-# Every git command names its repository with -C. A hook runs with GIT_DIR exported in a linked
-# worktree, and GIT_DIR outranks -C, so callers must have scrubbed `git rev-parse
-# --local-env-vars` before calling in -- both current callers do, first thing.
+# Reused because cargo fingerprints include the absolute source path (a fresh directory is a ~10
+# minute cold build). Callers serialize on their own lock. GIT_DIR outranks -C, so callers scrub
+# `git rev-parse --local-env-vars` first.
 
 # pinned_worktree_pin <repo> <worktree> <sha> [<clean-exclude-pattern>...]
 #
 # Leaves <worktree> checked out, detached, at <sha>, with every untracked and ignored file
-# removed except those matching the given `git clean -e` patterns. The removal is the point: a
-# file the previous commit under test left behind would otherwise make a commit that deleted it
-# look whole.
+# removed except those matching the given `git clean -e` patterns, so a leftover cannot make a
+# commit that deleted it look whole.
 pinned_worktree_pin() {
 	local repo=$1 worktree=$2 sha=$3
 	shift 3
@@ -57,13 +52,9 @@ pinned_worktree_pin() {
 #
 # Only ever replaces a symlink, never a real directory.
 #
-# `pwd -P`, not `pwd`. bash's logical pwd echoes back the path you arrived by, symlinks and all --
-# so when the real path and the link name the same path, `ln -sfn` points the link at itself and
-# every later read of it dies with ELOOP ("Too many levels of symbolic links"), which cargo reports
-# as `failed to load manifest for dependency eldenring`. That happens whenever the invoking
-# checkout is itself a worktree under `<repo>/.worktrees/` and the pinned worktree is in the same
-# family's scratch dir: both then resolve to `<repo>/.worktrees/fromsoftware-rs`. Measured
-# 2026-09-03; it also poisons the link for every later run, because the damage is on disk.
+# `pwd -P`, not `pwd`: when the invoking checkout is itself under `<repo>/.worktrees/`, the logical
+# path makes `ln -sfn` point the link at itself, ELOOP on every later read (cargo: `failed to load
+# manifest for dependency eldenring`), measured 2026-09-03.
 pinned_worktree_link_sibling() {
 	local real=$1 worktree=$2 link
 	link="$(dirname -- "$worktree")/fromsoftware-rs"

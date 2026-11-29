@@ -894,13 +894,9 @@ class Scanner:
             return set(), "parameter position unknown"
         out, followed = set(), 0
         call = re.compile(r"(?<![\w.])" + re.escape(function) + r"\s*\(")
-        # Callers in the defining crate only. Seven crates each define their own `install_one`;
-        # following every file that mentions the name filled er-reload-trace's site with
-        # er-input-harness's pad addresses, then hit the caller cap before reaching the one caller
-        # that walks the trace table. A wrapper only another crate calls comes out unresolved, and
-        # the unresolved list names it. Measured 2026-10-23 when this was scoped: every address a
-        # site lost was another crate's, and each either still resolves at its own crate's site or
-        # is not detoured anywhere (er-convenient-deaths' byte-patched functions, a data global).
+        # Callers in the defining crate only: seven crates each define their own `install_one`, and
+        # following every file that mentions the name mixes their addresses. A wrapper only another
+        # crate calls comes out unresolved, and the unresolved list names it.
         crate = self.crate_of(path)
         for other in (p for p in self.mentioning(function) if self.crate_of(p) == crate):
             code = self.text_of(other)

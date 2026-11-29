@@ -1,17 +1,8 @@
-// The game-module oracle emission spine.
-//
-// This file used to hold the whole 3,206-line emission as a single function. It is now the order
-// that emission happens in, and nothing else: each subsystem lives in its own `oracles_*.rs`
-// sibling and is called from here. Order is load-bearing -- the telemetry JSON is read positionally
-// by nothing, but a reader diffing two runs relies on the field order being stable -- so the calls
-// below are in exactly the sequence the fields were emitted in before the split.
-//
-// The seams were chosen where the source already had them: at every boundary below, at most one
-// local value flows onward, and those two are returned/passed explicitly rather than recomputed.
+// The game-module oracle emission spine: the order the `oracles_*.rs` subsystems emit in. Keep it
+// stable; runs are diffed by field order.
 
 fn write_game_module_oracles(body: &mut String) {
-    // Outside the `game_module_base` gate on purpose: the frame-time counters are ours, so the FPS
-    // oracle must still be emitted on a run where the game module cannot be resolved.
+    // Outside the `game_module_base` gate: the frame-time counters are ours.
     write_frame_pacing_oracles(body);
     if let Ok(base) = crate::game_module_base() {
         write_engine_loop_oracles(body, base);

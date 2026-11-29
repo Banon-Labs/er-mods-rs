@@ -1,41 +1,39 @@
-// Save-to-a-chosen-destination commit state (save-game-flow WP3).
+// Save-to-a-chosen-destination commit state.
 //
 // The System->Quit "Save Game" flow can end on a destination the user browsed to instead of the
 // loaded save. Nothing about the native save is re-implemented: the game's own writer is diverted
 // at the `CreateFileW` funnel every FromSoft file open uses.
 //
-// # What the native writer actually does (1.16.2 decompile, corrected 2026-07-28)
+// # What the native writer actually does (1.16.2 decompile)
 //
 // The addresses in this section are the 2.7.2.0 functions; the decompile was read on 1.16.2.
 //
 // The save job body `0x142413d20` formats the container path (`L"%s\\%s%s"`) and then picks one
-// of two write paths itself -- the `if`/`else` is its own code. (Attribution corrected 2026-07-29:
-// this comment used to say the choice came from the probe `0x1424171e0`. That function is a third,
-// separate call the body makes first, and the branch tests its result code, read back out of the
-// job via `0x142411ba0`/`0x142411880`.) `0x1424171e0` mounts the container already on disk at
+// of two write paths itself -- the `if`/`else` is its own code, testing the result code of a
+// separate probe call `0x1424171e0`, read back out of the job via `0x142411ba0`/`0x142411880`.
+// `0x1424171e0` mounts the container already on disk at
 // that path and checks whether every block the request supplies still fits its existing entry,
 // returning 6 when everything fits and 0 when it does not -- the inverse of the writers' own
 // 0 = success convention:
 //
 //   * probe returns 0: no usable container / a block outgrew its entry -> `0x142417810`, the
-//     full REBUILD: it rebuilds the whole image in memory and emits it as one `WriteBytes` from
+//     full rebuild: it rebuilds the whole image in memory and emits it as one `WriteBytes` from
 //     offset 0.
 //   * probe returns 6: every block fits (the steady state for a save over an existing container)
 //     -> `0x142418290`, the per-block in-place writer, called once per supplied block:
 //     `OpenFile` -> `Seek(entry.dataOffset)` -> `WriteBytes(block)` -> optionally
 //     `Seek(entryHeaderOffset)` + `WriteBytes(0x20)` -> `Seek(0, END)` -> `CloseStream`.
 //
-// Which branch a given save actually took is now measurable rather than inferred: see
+// Which branch a given save took is measured by
 // `oracle_save_write_full_rebuild_calls` / `oracle_save_write_in_place_calls`, the passive
 // observers in `er-save-suppress`.
 //
 // The in-place writer never writes the bytes it did not change, and
 // `MicrosoftDiskFileOperator::OpenFile` opens write-mode handles with `OPEN_ALWAYS` (`dwCreation
 // Disposition = 4`, 1.16.2 `0x141fc13f0`, 2.7.2.0 `0x141fc4950`) -- it creates a missing file and
-// does not truncate. So diverting only the write-opens onto an empty destination produced exactly
-// what run 4 measured: a sparse file, zero from byte 0, ending at the highest written block
-// (`USER_DATA010`'s end, 26,608,560 of the live container's 28,967,888), with no `BND4` magic.
-// Catching the opens was never enough.
+// does not truncate. So diverting only the write-opens onto an empty destination produces a
+// sparse file, zero from byte 0, ending at the highest written block, with no `BND4` magic
+// (measured: 26,608,560 of the live container's 28,967,888 bytes).
 //
 // # Why this seeds the destination
 //
@@ -61,15 +59,11 @@
 //
 // # The other destination: the loaded save itself
 //
-// A browsed pick that resolves back to the loaded save means the native
-// writer rewrites the live container in place -- correct, sanctioned, and until now completely
-// unnamed in telemetry, which is how run 4's 20:43:51 live-file rewrite read as an anonymous
-// mutation. `save_dest_arm_live_overwrite` records that intent before the fire and verifies it
-// afterwards, so every save this flow performs names the file it is about to rewrite.
+// A browsed pick that resolves back to the loaded save means the native writer rewrites the live
+// container in place. `save_dest_arm_live_overwrite` records that intent before the fire and
+// verifies it afterwards, so every save this flow performs names the file it is about to rewrite.
 //
-// # The four rules that keep this from eating a save (2026-07-29)
-//
-// Each replaces a decision that used to be made on evidence too weak to carry it.
+// # The four rules that keep this from eating a save
 //
 // 1. **"Is the destination the loaded save?" is a handle question, never a string question.**
 //    `save_dest_commit_identity` compares `BY_HANDLE_FILE_INFORMATION` (see
@@ -77,28 +71,26 @@
 //    `C:\users\steamuser\...\ER0000.sl2` and as
 //    `Z:\...\pfx\drive_c\users\steamuser\...\ER0000.sl2`, and the destination browser really does
 //    produce the second spelling. Answering "different" there seeds and redirects the loaded save
-//    onto ITSELF: the write lands, the live stamp moves because it is the destination, the safety
+//    onto itself: the write lands, the live stamp moves because it is the destination, the safety
 //    net calls that a leak, and it restores the pre-fire snapshot over the save that just
 //    succeeded. Identity that cannot be established is `Unknown`, and `Unknown` refuses to fire.
 //
 // 2. **A write-open is matched by its full path.** The leaf alone (`er0000.sl2`) belongs to every
 //    Steam account folder, every backup tool, every other mod and our own staged tree, and any of
-//    them opening one during the armed window used to have its bytes rerouted into the user's
-//    chosen destination. The match is now the normalized full path, its `.sl2`/`.co2` twin, or a
-//    directory proven to be the loaded save's by handle identity.
+//    them opening one during the armed window would have its bytes rerouted. The match is the
+//    normalized full path, its `.sl2`/`.co2` twin, or a directory proven to be the loaded save's
+//    by handle identity.
 //
 // 3. **Nothing is written until the commit is committed to firing, and the seed is all-or-
 //    nothing.** The seed is ~29 MB over a file the user may have picked out of their own save
-//    collection; `fs::write` truncates first, so a failure part way through leaves that file
-//    unloadable -- and the old ordering could still abort after seeding, reporting that the save
-//    did not happen having already overwritten the destination. It is now a sibling temp file
-//    plus a rename, run after the last abort gate.
+//    collection, and `fs::write` truncates first, so it is a sibling temp file plus a rename, run
+//    after the last abort gate.
 //
 // 4. **Teardown waits for the writer, and the restore waits for proof.** The in-place writer
 //    opens the container once per dirty block, so a window closed on a tick count can close
 //    between block k and k+1 and patch the remainder into the live save, after the leak check has
 //    already run. Teardown is gated on `er_save_suppress::save_job_writer_idle`. And the restore
-//    -- itself a whole-container write over the user's loaded save -- now requires positive
+//    -- itself a whole-container write over the user's loaded save -- requires positive
 //    evidence of a content change: an unreadable stat is reported as unreadable, not as mutation.
 
 // The destination-commit SAFETY oracles this file raises -- every refusal, deferral and
@@ -134,10 +126,8 @@ use crate::save_dest_identity::{
 
 /// The SL save-job body observer, injected at the call site.
 ///
-/// The counters live in `er-save-suppress`, which owns save suppression and stays outside this
-/// crate (see the boundary note in `lib.rs`). They are read at the exact points the moved code
-/// always read them -- these are the same three functions, reached through a pointer instead of a
-/// path -- so a log line still quotes the value the writer had when the line was built.
+/// The counters live in `er-save-suppress` (see the boundary note in `lib.rs`), reached through
+/// pointers, so a log line quotes the value the writer had when the line was built.
 #[derive(Clone, Copy)]
 pub struct SaveJobObserver {
     /// True when no save-job body is executing right now.
@@ -285,7 +275,7 @@ pub fn save_dest_file_stamp(path: &Path) -> Option<(u64, u128)> {
 /// The native writer is left completely alone here -- this is the overwrite the user confirmed.
 /// The point is attribution: without this line a rewrite of `ER0000.sl2` (and, through the native
 /// `.bak` copy, its backup) is indistinguishable in the log from a suppression leak or a staging
-/// copy, which is exactly the ambiguity run 4's 20:43:51 live-file change created.
+/// copy.
 pub fn save_dest_arm_live_overwrite(live_path: &Path, reason: &'static str) {
     let before = save_dest_file_stamp(live_path);
     let bak_before = save_dest_file_stamp(&save_dest_bak_path(live_path));
@@ -310,14 +300,12 @@ pub fn save_dest_arm_live_overwrite(live_path: &Path, reason: &'static str) {
 /// Arm the scoped write-open redirect for one commit. Snapshots the live save first so a leaked
 /// write can be undone, then seeds the destination with that snapshot: the native in-place block
 /// writer seeks to offsets read from the live container's index, so the destination has to already
-/// be that container or the seeks land in empty space (measured run 4: a sparse 26,608,560-byte
-/// file with no `BND4` magic).
+/// be that container or the seeks land in empty space.
 ///
 /// Returns false when the live save is unreadable, the destination path is unusable, or the seed
 /// cannot be written -- the caller must then abort without firing rather than report a save that
 /// cannot land. A destination the user confirmed overwriting is left holding the seed if the native
-/// write then fails: a complete, loadable container of the current character, which is a far better
-/// failure mode than the truncated garbage the un-seeded redirect produced.
+/// write then fails: a complete, loadable container of the current character.
 pub fn save_dest_arm_redirect(
     live_path: &Path,
     target_path: &Path,
@@ -366,16 +354,13 @@ pub fn save_dest_arm_redirect(
         return false;
     };
     let target_existed = save_dest_file_stamp(target_path).is_some();
-    // Seed (the fix for run 4): the native writer patches blocks at offsets it read from the live
+    // Seed: the native writer patches blocks at offsets it read from the live
     // container's index and opens with OPEN_ALWAYS (no truncate), so the destination must be that
     // container before the first write-open. Written from the same buffer that is the live-file
     // safety snapshot, so the seed and the "did it change" baseline can never disagree.
     //
-    // All-or-nothing. A destination the user picked is very often one of their own saves, and a
-    // truncate-then-write of ~29 MB that fails half way through leaves it unloadable -- while the
-    // very next line of this function reports that the save must not be treated as landed. The
-    // sibling-temp-plus-rename in `save_dest_write_atomic` makes every failure here leave the
-    // destination byte-for-byte as the user left it.
+    // All-or-nothing: the sibling-temp-plus-rename in `save_dest_write_atomic` leaves a failed seed's
+    // destination (often one of the user's own saves) byte-for-byte as it was.
     if let Err(err) = save_dest_write_atomic(target_path, &live_bytes, "seed") {
         SAVE_DEST_SEED_FAIL_COUNT.fetch_add(1, Ordering::SeqCst);
         append_autoload_debug(format_args!(
@@ -498,10 +483,8 @@ pub fn save_dest_teardown_allowed(
 /// # What may be diverted
 ///
 /// Exactly the loaded save's own container, by full path. The leaf test is only a prefilter:
-/// `ER0000.sl2` is the name of every Elden Ring save on the machine, and matching on it alone
-/// meant that during the armed window any process's write-open of any file with that name --
-/// another Steam account's folder, a backup tool, Seamless, another mod, our own staged tree --
-/// had its bytes rerouted into the destination the user chose for this character.
+/// `ER0000.sl2` is the name of every Elden Ring save on the machine (other Steam accounts, backup
+/// tools, Seamless, other mods, our own staged tree).
 ///
 /// A path that clears the leaf prefilter but is not an accepted full path gets one more chance:
 /// its parent directory is compared to the loaded save's by handle identity, which is what
@@ -561,8 +544,8 @@ pub fn save_dest_redirect_for_open(path: &[u16], access: u32) -> Option<Vec<u16>
 
 /// Record a diverted write-open. First occurrence plus power-of-two milestones. A commit produces
 /// one open per dirty block on the native in-place path (`0x142418290`) and one for a full
-/// rebuild, so several hits are normal -- Zero is the anomaly, and the commit verification is what
-/// catches that.
+/// rebuild, so several hits are normal -- zero is the anomaly, which the commit verification
+/// catches.
 pub fn save_dest_note_redirect_hit(handle_ok: bool) {
     let hits = SAVE_DEST_REDIRECT_HITS.fetch_add(1, Ordering::SeqCst) + 1;
     if hits == 1 || hits.is_power_of_two() {
@@ -588,7 +571,7 @@ pub fn save_dest_note_redirect_hit(handle_ok: bool) {
 /// Loaded-save overwrites: the live container must still be a complete `BND4` and its stamp must
 /// have moved, which is what proves the rewrite the flow announced actually happened.
 ///
-/// Hard INTERLOCK, applied to every caller: while the SL worker is inside a save-job body the
+/// Hard interlock, applied to every caller: while the SL worker is inside a save-job body the
 /// window is not taken away from it, and this returns `None` having disarmed nothing. The flow's
 /// own stage 8 never reaches that state (it gates on the same signal a step earlier), so this
 /// covers the opportunistic resets -- a corrupted stage, a fresh row press -- that would otherwise
@@ -668,11 +651,9 @@ pub fn save_dest_verify_destination(state: &SaveDestRedirect, reason: &str) -> S
     }
 }
 
-/// What became of the loaded save across a destination commit. Three states, not two: the old
-/// code folded "cannot read it" into "it changed" with `is_none_or`, and a transient stat failure
-/// -- a restrictive share mode while the game or the native `.bak` `CopyFileW` holds the file is
-/// enough -- then triggered a whole-container overwrite of the user's live save with a snapshot,
-/// on no evidence at all that anything had happened to it.
+/// What became of the loaded save across a destination commit. Three states, not two: "cannot
+/// read it" is not "it changed" -- a transient stat failure (a restrictive share mode while the
+/// game or the native `.bak` `CopyFileW` holds the file) must not trigger a restore.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SaveDestLiveState {
     /// Stamp and content match the pre-fire snapshot. The commit kept its promise.
@@ -706,9 +687,9 @@ impl SaveDestLiveState {
 ///
 ///   * the stamp must have moved and the bytes must actually differ from the snapshot -- a stamp
 ///     that moved with identical content is not a lost save;
-///   * the destination must not turn out to be this file (the case that made a successful save
-///     get overwritten by its own pre-save snapshot), re-checked here by handle identity rather
-///     than trusted from the arm;
+///   * the destination must not turn out to be this file (a successful save would be overwritten
+///     by its own pre-save snapshot), re-checked here by handle identity rather than trusted from
+///     the arm;
 ///   * and the write goes through the same temp-plus-rename as the seed, so a restore that fails
 ///     leaves the container the writer produced instead of a truncated one. There is deliberately
 ///     no in-place fallback: a valid save of the wrong vintage beats an unloadable file.
@@ -938,10 +919,8 @@ mod save_dest_commit_tests {
         );
     }
 
-    /// The redirect must recognize the loaded save's container by its full path. `ER0000.sl2` is
-    /// the name of every Elden Ring save on the machine; matching the leaf alone diverted any
-    /// process's write-open of that name -- another Steam account's folder included -- into the
-    /// destination the user picked for this character.
+    /// The redirect must recognize the loaded save's container by its full path, not by the
+    /// `ER0000.sl2` leaf every Elden Ring save shares.
     #[test]
     fn another_accounts_save_of_the_same_name_is_not_an_accepted_path() {
         let live = Path::new(r"C:\users\steamuser\AppData\Roaming\EldenRing\7656\ER0000.sl2");
@@ -1032,10 +1011,7 @@ mod save_dest_commit_tests {
         }
     }
 
-    /// A loaded save whose stat cannot be read is UNREADABLE, not mutated. The old `is_none_or`
-    /// folded the two together, so one transient stat failure -- a restrictive share mode while
-    /// the game or the native `.bak` copy holds the file is enough -- triggered a blind whole-
-    /// container overwrite of the user's live save.
+    /// A loaded save whose stat cannot be read is unreadable, not mutated, so no restore runs.
     #[test]
     fn an_unreadable_loaded_save_is_not_restored_over() {
         let dir = save_dest_test_dir("live-unreadable");
@@ -1093,12 +1069,9 @@ mod save_dest_commit_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Arming a commit must WIPE the previous commit's verdict.
-    ///
-    /// Each verdict oracle is stored only on the branch that observes it, so an unreset flag stays
-    /// at 1 for the life of the process: after one verified commit, `target_written_ok` was still
-    /// published as 1 while a later commit failed, which reports a save that never landed as one
-    /// that did. Only the oracles no other test in this crate writes are read back here -- the
+    /// Arming a commit must wipe the previous commit's verdict: each verdict oracle is stored only
+    /// on the branch that observes it, so an unreset `target_written_ok` would report a later
+    /// failed commit as landed. Only the oracles no other test in this crate writes are read back here -- the
     /// tests share one process and `save_dest_score_live_file`'s own tests legitimately raise
     /// `LIVE_FILE_MUTATED` / `LIVE_STAT_UNREADABLE`. Those two are covered by the membership test
     /// below, which nothing concurrent can perturb.

@@ -1,9 +1,7 @@
 //! Tier A: fault-safe RAM readers + game module base / RVA resolution.
 //!
-//! Implemented over raw `#[link(name = "kernel32")]` externs so this stays a
-//! zero-dependency leaf that all three DLLs (product, reload-trace, input-harness)
-//! and er-telemetry-core can sit on without re-implementing `ReadProcessMemory` reads.
-//! Ported from the product's `experiments/mem.rs` (single source of truth now).
+//! Implemented over raw `#[link(name = "kernel32")]` externs so this stays a zero-dependency leaf
+//! every DLL and er-telemetry-core can sit on.
 
 use core::ffi::c_void;
 
@@ -49,18 +47,9 @@ pub fn game_module_base() -> Result<usize, String> {
 /// build it is an `Err`, so a caller that ignores the error cannot call into whatever now occupies
 /// those bytes. See [`crate::game_build::resolve_game_address`].
 ///
-/// # Why `#[track_caller]`
-///
-/// This is the unnamed spelling, so its refusals used to be labelled `game_rva` and nothing else
-/// -- which names ~150 call sites at once and therefore names none of them. It has now cost two
-/// hunts. The first was 57 refusals in one boot. The second was a session that logged **339,764**
-/// refusals of `0x140000000` (image base + RVA 0, which is never a meaningful address) with no
-/// way to tell from the log which site was asking; it turned out to be `delay_delete_pending`
-/// resolving RVA 0 just to obtain the module base, four times a second for 25 hours.
-///
-/// The caller's `file:line` goes into the refusal line so that class of hunt cannot recur. It is
-/// a property of the function rather than a discipline expected of ~150 call sites, which is the
-/// only reason it holds.
+/// `#[track_caller]` puts the caller's `file:line` into the refusal line: this unnamed spelling
+/// has ~150 call sites (one session logged 339,764 refusals of `0x140000000`, RVA 0, from
+/// `delay_delete_pending` with nothing naming the site).
 #[track_caller]
 pub fn game_rva(rva: u32) -> Result<usize, String> {
     resolve_rva(rva, "game_rva", core::panic::Location::caller())
@@ -69,20 +58,14 @@ pub fn game_rva(rva: u32) -> Result<usize, String> {
 /// `game_module_base() + rva`, for an address about to be handed to a hook API.
 ///
 /// `er_hook::MhHook::new`, `register_union_hook` and `register_shared_hook` run the address
-/// through [`crate::game_build::resolve_detour_address`] themselves, which checks the build and
-/// the detour allowlist and logs the refusal naming the address. So this does no check of its own:
-/// the `Result` is the module-base lookup and nothing else, and the refusal is reported by the
-/// layer that knows whether the address is merely callable or also a place a detour may go.
+/// through [`crate::game_build::resolve_detour_address`] themselves (build and detour allowlist),
+/// so this does no check of its own: the `Result` is the module-base lookup only.
 pub fn game_rva_for_hook(rva: u32) -> Result<usize, String> {
     Ok(game_module_base()? + rva as usize)
 }
 
 /// [`game_rva`], but the caller names the address so a refusal is attributable by name as well
-/// as by source line.
-///
-/// Both halves earn their place: the name says which constant went inert (the thing a reader
-/// wants), and the location says which of the several sites that resolve it was asking (the
-/// thing that makes it fixable). Prefer this form when a name exists.
+/// as by source line. Prefer this form when a name exists.
 #[track_caller]
 pub fn game_rva_named(rva: u32, what: &'static str) -> Result<usize, String> {
     resolve_rva(rva, what, core::panic::Location::caller())
@@ -91,9 +74,7 @@ pub fn game_rva_named(rva: u32, what: &'static str) -> Result<usize, String> {
 /// Shared body of [`game_rva`] and [`game_rva_named`]: resolve `rva` for the running build,
 /// labelling any refusal with both the name and the source line that asked for it.
 ///
-/// `at` is passed in rather than read here because `#[track_caller]` reports the caller of the
-/// nearest tracked frame; reading it in this untracked helper would report `game_rva` itself and
-/// re-create the exact anonymity this exists to remove.
+/// `at` is passed in: in this untracked helper `#[track_caller]` would report `game_rva` itself.
 fn resolve_rva(rva: u32, what: &str, at: &core::panic::Location<'_>) -> Result<usize, String> {
     let raw = game_module_base()? + rva as usize;
     crate::game_build::resolve_game_address_fmt(
@@ -111,22 +92,13 @@ fn resolve_rva(rva: u32, what: &str, at: &core::panic::Location<'_>) -> Result<u
 
 /// `base + rva` for a read on the supported build -- or `0` on any other.
 ///
-/// # Why zero rather than an error
+/// Zero, because the callers are fault-tolerant reads of game globals
+/// (`safe_read_usize(crate::mem::game_data_addr(base, FOO_RVA, "FOO_RVA"))`) that already handle a
+/// null global, so a refusal takes that path unchanged.
 ///
-/// The call sites this exists for are reads of game globals: `safe_read_usize(crate::mem::game_data_addr(base, FOO_RVA, "FOO_RVA"))`
-/// and friends, which are already fault-tolerant and already have a "this global is not there"
-/// path. Handing them address 0 puts a refusal down that existing path unchanged -- the read
-/// fails, the caller takes the branch it already had for a null global, and nothing new has to
-/// be decided at ~73 separate sites.
-///
-/// # Why reads needed this at all
-///
-/// A stale call announces itself: an address from another patch is usually mid-instruction and the
-/// process dies immediately. A stale read does not. Every `.data` global moved when 1.17 shipped
-/// -- most by +0x4070 -- so `safe_read_usize` succeeded and returned whatever occupied the old
-/// slot. Two measured consequences: a garbage repository pointer reached `CreateTpfResCap`, which
-/// divided by zero 894ms into boot; and the swapchain find read a stale `GX_DRAW_CONTEXT_RVA`
-/// root, missed for 1200 consecutive tries, and left a live process behind a black screen.
+/// A stale read does not announce itself: every `.data` global moved when 1.17 shipped (most by
+/// +0x4070) and `safe_read_usize` returned whatever occupied the old slot (measured: a garbage
+/// repository pointer reached `CreateTpfResCap`, which divided by zero 894ms into boot).
 ///
 /// Never use this for a call target. Zero is a safe address to fail a read at and a fatal one to
 /// jump to; call sites must take the `Option` from [`crate::game_build::resolve_game_address`]
@@ -138,16 +110,9 @@ pub fn game_data_addr(base: usize, rva: usize, what: &'static str) -> usize {
 /// [`game_data_addr`] for an indexed global -- a table row, an array element -- returning
 /// `base + rva + byte_offset`, or `0` when the base RVA has no mapping.
 ///
-/// # Why the plain form is not enough
-///
-/// [`game_data_addr`] answers `0` for a refusal, and every caller's null check depends on that
-/// `0` surviving. `game_data_addr(base, TABLE_RVA, "TABLE") + slot * 8` destroys it: a refusal on
-/// slot 3 produces the address `24`, which is not zero, so an `if address != 0` guard passes and
-/// the caller dereferences page zero. Reads survive that (`safe_read_*` is kernel-validated and
-/// merely fails), but a write faults -- and there is such a write: the loading-portrait teardown
-/// nulls `table[slot]` to spare a renderer from the native delete.
-///
-/// Adding the offset here keeps the refusal a refusal all the way to the caller.
+/// `game_data_addr(base, TABLE_RVA, "TABLE") + slot * 8` turns a refusal into a non-zero address
+/// past an `if address != 0` guard; a write through it faults (the loading-portrait teardown
+/// nulls `table[slot]`). Adding the offset here keeps the refusal `0`.
 pub fn game_data_addr_offset(
     base: usize,
     rva: usize,
@@ -163,17 +128,9 @@ pub fn game_data_addr_offset(
 /// Read a pointer-sized game global by RVA: resolve the address for the running build, then read
 /// it fault-tolerantly. `0` for a refusal, an unmapped address, or a genuinely null global.
 ///
-/// # Why this exists as one call
-///
-/// The two halves are useless apart and were repeatedly written apart. Resolving without a safe
-/// read turns a refusal into a crash, because [`game_data_addr`] answers 0 and `*(0 as *const _)`
-/// faults. Safe-reading without resolving is worse and quieter: on another patch the read succeeds
-/// and returns whatever now occupies the slot.
-///
-/// This is a safe function on purpose. It dereferences nothing the caller can get wrong: the
-/// address is resolved here and the read is kernel-validated, so there is no precondition to
-/// state and no `unsafe` block for a caller to write around it. Marking it `unsafe` would only
-/// add ceremony at every site and make the safe form look like the risky one.
+/// One call because the halves are unsafe apart: resolving without a safe read faults on a
+/// refusal's `0`, and safe-reading without resolving returns whatever occupies the slot on another
+/// patch. Safe: the address is resolved here and the read is kernel-validated.
 pub fn read_global_ptr(base: usize, rva: usize, what: &'static str) -> usize {
     unsafe { safe_read_usize(game_data_addr(base, rva, what)) }.unwrap_or(ZERO)
 }
@@ -185,11 +142,8 @@ pub fn read_global_u8(base: usize, rva: usize, what: &'static str) -> u8 {
 
 /// Store a byte into a game global by RVA. Returns whether the store happened.
 ///
-/// A store is the one access that must never go through unresolved. Reading a moved global returns
-/// nonsense the caller can at least notice; writing one corrupts whatever now lives there, and
-/// writing a refusal (address 0) crashes outright. Measured 2026-08-29: the title's zero-input
-/// menu-accept byte moved +0x4080 on 1.17 and its raw store landed on a neighbouring byte, logging
-/// success while the title menu never opened.
+/// An unresolved store corrupts whatever lives at a moved global (2026-08-29: the title's
+/// zero-input menu-accept byte moved +0x4080 on 1.17 and a raw store hit a neighbouring byte).
 ///
 /// # Safety
 ///
@@ -208,12 +162,8 @@ pub unsafe fn write_global_u8(base: usize, rva: usize, what: &'static str, value
 ///
 /// # Safety
 ///
-/// There is no precondition and no unsafety here: this function dereferences nothing.
-/// It is integer arithmetic on `ptr` -- a range test against the low 64 KiB reserve and
-/// an alignment mask -- and would be sound as a safe `fn`. The `unsafe` marker is
-/// vestigial, kept only because removing it would change the signature of a function
-/// called across every DLL in this workspace. A `true` result is a cheap plausibility
-/// screen, not proof that `ptr` is mapped or points at a live object.
+/// No precondition: integer arithmetic only. The `unsafe` marker is kept for signature
+/// compatibility across every DLL. `true` is a plausibility screen, not proof `ptr` is mapped.
 pub unsafe fn is_heap_aligned_ptr(ptr: usize) -> bool {
     const HEAP_LO: usize = 0x10000;
     const PTR_ALIGN_MASK: usize = 0x7;
@@ -243,9 +193,8 @@ pub fn vtable_in_game_image(vtable: usize, base: usize) -> bool {
 /// live object of the expected type, and the game may free or overwrite the region on
 /// another thread immediately afterwards. Treat the value as a sample, not a borrow.
 ///
-/// The `unsafe` marker is therefore about interpretation, not memory validity, and is
-/// retained rather than removed only because dropping it would change the signature of
-/// a function every DLL in this workspace calls.
+/// The `unsafe` marker is about interpretation, not memory validity, and is kept for signature
+/// compatibility across every DLL. The other `safe_read_*` functions share this contract.
 pub unsafe fn safe_read_usize(addr: usize) -> Option<usize> {
     let mut value: usize = ZERO;
     let mut read: usize = ZERO;
@@ -269,20 +218,7 @@ pub unsafe fn safe_read_usize(addr: usize) -> Option<usize> {
 ///
 /// # Safety
 ///
-/// `addr` has no precondition: any value, including 0, a freed pointer, or a wholly
-/// unmapped address, is safe to pass. The read goes through `ReadProcessMemory`, which
-/// validates the range in the kernel and returns `FALSE` rather than raising an access
-/// violation, so this function cannot fault on a bad address -- that fault-tolerance is
-/// the entire reason it exists.
-///
-/// What the caller owns is the meaning of the bytes that come back. A successful read
-/// only proves those bytes were mapped at that instant; it does not prove they are a
-/// live object of the expected type, and the game may free or overwrite the region on
-/// another thread immediately afterwards. Treat the value as a sample, not a borrow.
-///
-/// The `unsafe` marker is therefore about interpretation, not memory validity, and is
-/// retained rather than removed only because dropping it would change the signature of
-/// a function every DLL in this workspace calls.
+/// As [`safe_read_usize`]: no precondition on `addr`; the caller owns the bytes' meaning.
 pub unsafe fn safe_read_i32(addr: usize) -> Option<i32> {
     let mut value: i32 = 0;
     let mut read: usize = ZERO;
@@ -304,11 +240,8 @@ pub unsafe fn safe_read_i32(addr: usize) -> Option<i32> {
 
 /// Fault-tolerant i32 store: answers whether the four bytes were written.
 ///
-/// The write twin of [`safe_read_i32`], and it exists for the same reason: a store into a live
-/// engine object addressed by a chain of read offsets must fail rather than fault when one of
-/// those offsets is wrong on the running build. `WriteProcessMemory` validates the range in the
-/// kernel and answers `FALSE`, where a raw store would raise an access violation with no unwind
-/// information inside a game thread.
+/// The write twin of [`safe_read_i32`]: `WriteProcessMemory` validates the range in the kernel and
+/// answers `FALSE` where a raw store through a wrong offset chain would fault in a game thread.
 ///
 /// # Safety
 ///
@@ -333,20 +266,7 @@ pub unsafe fn safe_write_i32(addr: usize, value: i32) -> bool {
 ///
 /// # Safety
 ///
-/// `addr` has no precondition: any value, including 0, a freed pointer, or a wholly
-/// unmapped address, is safe to pass. The read goes through `ReadProcessMemory`, which
-/// validates the range in the kernel and returns `FALSE` rather than raising an access
-/// violation, so this function cannot fault on a bad address -- that fault-tolerance is
-/// the entire reason it exists.
-///
-/// What the caller owns is the meaning of the bytes that come back. A successful read
-/// only proves those bytes were mapped at that instant; it does not prove they are a
-/// live object of the expected type, and the game may free or overwrite the region on
-/// another thread immediately afterwards. Treat the value as a sample, not a borrow.
-///
-/// The `unsafe` marker is therefore about interpretation, not memory validity, and is
-/// retained rather than removed only because dropping it would change the signature of
-/// a function every DLL in this workspace calls.
+/// As [`safe_read_usize`]: no precondition on `addr`; the caller owns the bytes' meaning.
 pub unsafe fn safe_read_f32(addr: usize) -> Option<f32> {
     let mut value: f32 = 0.0;
     let mut read: usize = ZERO;
@@ -370,20 +290,7 @@ pub unsafe fn safe_read_f32(addr: usize) -> Option<f32> {
 ///
 /// # Safety
 ///
-/// `addr` has no precondition: any value, including 0, a freed pointer, or a wholly
-/// unmapped address, is safe to pass. The read goes through `ReadProcessMemory`, which
-/// validates the range in the kernel and returns `FALSE` rather than raising an access
-/// violation, so this function cannot fault on a bad address -- that fault-tolerance is
-/// the entire reason it exists.
-///
-/// What the caller owns is the meaning of the bytes that come back. A successful read
-/// only proves those bytes were mapped at that instant; it does not prove they are a
-/// live object of the expected type, and the game may free or overwrite the region on
-/// another thread immediately afterwards. Treat the value as a sample, not a borrow.
-///
-/// The `unsafe` marker is therefore about interpretation, not memory validity, and is
-/// retained rather than removed only because dropping it would change the signature of
-/// a function every DLL in this workspace calls.
+/// As [`safe_read_usize`]: no precondition on `addr`; the caller owns the bytes' meaning.
 pub unsafe fn safe_read_u8(addr: usize) -> Option<u8> {
     let mut value: u8 = 0;
     let mut read: usize = ZERO;
@@ -409,14 +316,8 @@ pub unsafe fn safe_read_u8(addr: usize) -> Option<u8> {
 ///
 /// # Safety
 ///
-/// `addr` has no precondition -- see [`safe_read_usize`]; the read is performed by
-/// `ReadProcessMemory` and fails closed on an unmapped range instead of faulting. This
-/// is what lets the `.text` AOB scanner walk a drifted or partially-unmapped image
-/// without crashing the game.
-///
-/// `out` is an ordinary Rust slice and is only written on a fully successful read, so a
-/// `false` return leaves its contents unspecified but initialised. The caller owns the
-/// meaning of the bytes, exactly as above.
+/// `addr` has no precondition -- see [`safe_read_usize`]. On `false`, `out`'s contents are
+/// unspecified but initialised.
 pub unsafe fn read_bytes(addr: usize, out: &mut [u8]) -> bool {
     if out.is_empty() {
         return true;
@@ -485,20 +386,7 @@ pub fn module_text_range() -> Option<(usize, usize)> {
 ///
 /// # Safety
 ///
-/// `addr` has no precondition: any value, including 0, a freed pointer, or a wholly
-/// unmapped address, is safe to pass. The read goes through `ReadProcessMemory`, which
-/// validates the range in the kernel and returns `FALSE` rather than raising an access
-/// violation, so this function cannot fault on a bad address -- that fault-tolerance is
-/// the entire reason it exists.
-///
-/// What the caller owns is the meaning of the bytes that come back. A successful read
-/// only proves those bytes were mapped at that instant; it does not prove they are a
-/// live object of the expected type, and the game may free or overwrite the region on
-/// another thread immediately afterwards. Treat the value as a sample, not a borrow.
-///
-/// The `unsafe` marker is therefore about interpretation, not memory validity, and is
-/// retained rather than removed only because dropping it would change the signature of
-/// a function every DLL in this workspace calls.
+/// As [`safe_read_usize`]: no precondition on `addr`; the caller owns the bytes' meaning.
 pub unsafe fn safe_read_u16(addr: usize) -> Option<u16> {
     let mut value: u16 = 0;
     let mut read: usize = ZERO;
@@ -525,18 +413,11 @@ const PAGE_SIZE: usize = 0x1000;
 
 /// Fault-safe, length-bounded read of a NUL-terminated C string.
 ///
-/// This exists because `CStr::from_ptr` on a pointer that came from outside our own code is a
-/// crash waiting for the right afternoon: it calls `strlen`, `strlen` dereferences, and a
-/// non-null-but-garbage pointer takes the process down. A null check does not help -- the
-/// pointers that actually killed Elden Ring on two testers on 2026-08-23 were
-/// `0x011000010e05acda` and `0x0110000107be5e2c`, both very much non-null (bd
-/// `ersc-steam-garbage-key-ptr-crashes-lobby-publish-2026-08-24`).
+/// For pointers from outside our code, where `CStr::from_ptr`'s `strlen` faults on non-null
+/// garbage (2026-08-23 crashes: `0x011000010e05acda`, `0x0110000107be5e2c`).
 ///
 /// Returns the bytes before the NUL, or `None` if the string is unreadable, if `addr` is null,
-/// or if no NUL appears within `max_len`. That last case is deliberately a failure and not a
-/// truncation: a readable region with no terminator in range is not a string we have any reason
-/// to trust, and silently returning `max_len` bytes of it would launder junk into a value the
-/// caller goes on to use.
+/// or if no NUL appears within `max_len` (a failure, not a truncation).
 ///
 /// # Safety
 ///
@@ -553,11 +434,8 @@ pub unsafe fn safe_read_cstr(addr: usize, max_len: usize) -> Option<Vec<u8>> {
 
 /// The page-bounded walk behind [`safe_read_cstr`], with the actual read injected.
 ///
-/// Split out for one reason: `ReadProcessMemory` does not exist on the host, so a test that
-/// called [`safe_read_cstr`] would not link, and the guard would ship with its logic unexercised
-/// -- which is how the bug it exists to prevent got out in the first place. `read` stands in for
-/// the kernel: it returns `false` for a range that is not fully readable, exactly as
-/// [`read_bytes`] does.
+/// Split out so the host tests reach it (`ReadProcessMemory` does not exist there). `read` stands
+/// in for the kernel: `false` for a range that is not fully readable, as [`read_bytes`].
 fn cstr_walk(
     addr: usize,
     max_len: usize,
@@ -591,19 +469,12 @@ fn cstr_walk(
 /// The module an address belongs to and its offset within it, or `None` for heap and other
 /// non-image memory.
 ///
-/// Exists so a refusal can name `eldenring.exe+0x3c0cdc0` rather than call an address
-/// `implausible`. On 2026-09-08 a session scan accepted that exact address -- the game's own
-/// `.data` -- because it was above the minimum, 8-aligned, and happened to hold plausible bytes at
-/// the two offsets anything checked. Seamless then locked a `std::mutex` that was really static
-/// game data, nothing unlocks a static global, and the main thread waited until the stall watchdog
-/// fired. Where a pointer lives is the property that separates a real object from data that merely
-/// reads like one.
+/// Where a pointer lives separates a real object from data that reads like one (2026-09-08: a
+/// session scan accepted `eldenring.exe+0x3c0cdc0`, the game's own `.data`, and Seamless locked a
+/// `std::mutex` that was static data until the stall watchdog fired).
 ///
-/// A `VirtualQuery` that does not land reports `Some(("unqueryable", 0))`: an address whose region
-/// cannot be described should be refused the same way one inside an image is.
-///
-/// Declared through a raw `kernel32` extern rather than the `windows` crate, because this crate's
-/// tier A is deliberately zero-dependency -- see its `Cargo.toml`.
+/// A `VirtualQuery` that does not land reports `Some(("unqueryable", 0))`, to be refused like an
+/// address inside an image. Raw `kernel32` extern: tier A is zero-dependency.
 #[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
@@ -673,10 +544,7 @@ pub fn module_backing(_candidate: usize) -> Option<(String, usize)> {
 
 /// Whether the UTF-16 string at `ptr` is exactly `ascii`, terminator included.
 ///
-/// A fault-safe read per unit, so an unmapped or misread pointer answers `false` rather than
-/// faulting. It stood in `quit_menu/system_quit_dialog_handlers.rs` and has nothing to do with
-/// the rows -- it reads memory, which is what this module is. Moved here from `er-quickload`
-/// on 2026-09-12 so the Save Game row's text detour can live outside the product.
+/// A fault-safe read per unit, so an unmapped or misread pointer answers `false`.
 ///
 /// # Safety
 ///

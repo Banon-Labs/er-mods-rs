@@ -1,18 +1,15 @@
 //! RAM layout of the `PropertyEditDialog` the System>Quit tab builds, plus the two native input
 //! predicates its rows are classified with.
 //!
-//! Moved out of `er-quickload`'s `constants::autoload_state` with the row-identity code that is
-//! their only reader; that module now re-exports them from here, so each address and offset still
-//! has exactly one declaration (`scripts/check-rva-alias-drift.py`).
+//! `er-quickload`'s `constants::autoload_state` re-exports them from here, so each address and
+//! offset has exactly one declaration (`scripts/check-rva-alias-drift.py`).
 
 use er_game_base::mem::safe_read_u16;
 
 /// A null pointer, named.
 ///
-/// Same value as the product's `er_title_flow::TITLE_OWNER_SCAN_START_ADDRESS` (`usize::MIN`).
-/// It is not an address, so there is no reverse-engineering fact here that could drift between
-/// the two spellings -- which is why this crate names its own rather than taking a dependency on
-/// the title-flow crate for a zero.
+/// Same value as `er_title_flow::TITLE_OWNER_SCAN_START_ADDRESS` (`usize::MIN`); not an address,
+/// so nothing can drift between the two spellings.
 const NULL_POINTER: usize = usize::MIN;
 
 /// `PropertyEditDialog.properties.items`: 0x1260 + BasicViewItemList.items(+8).

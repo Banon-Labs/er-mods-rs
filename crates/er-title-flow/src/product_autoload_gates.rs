@@ -51,8 +51,7 @@ pub fn arm_product_autoload_from_request(request: &SaveLoader) {
     //
     // Product autoload stays armed even during a missing-save boot: this arm runs once at DllMain,
     // and gating it on the (then-pending) missing-save latch would leave it unarmed forever, so the
-    // load never resumes after the pick (observed 2026-07-07: the redirect activated but the boot
-    // never advanced to a world load). The world-load drive is instead gated dynamically in
+    // load never resumes after the pick. The world-load drive is instead gated dynamically in
     // `own_stepper_enabled()` on `missing_save_selection_pending()`, which re-enables the frame the
     // pick clears the latch. The loading bar advances normally and sticks at the save-check (the
     // ShowProgressJob continue-loop) with the overlay picker on top; the pick resumes it.
@@ -172,12 +171,8 @@ pub unsafe fn selectbot_probe_once(module_base: usize, tick: u64) {
     // advances the inner TitleStep to Finish (state 11 -> -1) the inner owner is
     // torn down, but `pump_ran` (does the outer MenuLoop spin up?) and the latch
     // byte live in module globals, so we must still capture them post-cascade.
-    // Every one of these three is a build-checked address read through a fault-tolerant reader,
-    // and both halves are load-bearing. The build check stops the read landing on whatever
-    // occupies the slot on another build; the fault-tolerant reader is what makes a refusal
-    // survivable, because `game_data_addr` answers 0 on any build other than 2.7.2.0 and a raw
-    // `*(0 as *const _)` turns a refusal into a crash. A probe must not be able to kill the boot
-    // it is observing.
+    // Each is a build-checked address read through a fault-tolerant reader: `game_data_addr`
+    // answers 0 on any other build, and a raw read of 0 would crash the boot being observed.
     let registry = read_global_ptr(
         module_base,
         SELECTBOT_REGISTRY_GLOBAL_RVA,
@@ -211,7 +206,7 @@ pub unsafe fn selectbot_probe_once(module_base: usize, tick: u64) {
     append_autoload_debug(format_args!(
         "selectbot_probe: state={state} queue128={queue128:#x} selection130={selection130} registry={registry:#x} load_gate={load_gate} input_mgr={input_manager:#x} pump_ran={pump_ran} tick={tick}"
     ));
-    // Lever-1 title-accept experiment: set the proceed latch [0x143d8c740]=1 once,
+    // Title-accept experiment: set the proceed latch [0x143d8c740]=1 once,
     // only while the inner owner is confirmed at MenuJobWait (state 10), so the
     // native MenuJobWait handler advances itself to state 11 (Finish) on its next
     // tick. Sampling continues above so the cascade (state, pump_ran, registry) is
@@ -237,7 +232,7 @@ pub unsafe fn selectbot_probe_once(module_base: usize, tick: u64) {
             "title_proceed_gate: stored={stored} value={after} at state {state} tick={tick}"
         ));
     }
-    // Lever-2 (option c): satisfy the global menu-accept side-effect zero-input. At the parked
+    // Satisfy the global menu-accept side-effect zero-input. At the parked
     // press-any-button title (state 10), set the global accept byte 0x144590c7c=1 once so the
     // native TitleTopDialog::update runs the open-menu registrar on its own next tick -- the
     // natural advance (builds Continue/Load + transfers focus -> select-layer/router_this), which
@@ -273,8 +268,8 @@ pub unsafe fn selectbot_probe_once(module_base: usize, tick: u64) {
 /// — it primes the world/streaming subsystems through the game's own state
 /// machine (which `force_play_game` bypassed). So we set the slot via the native
 /// setter `0x67bb10` and raise the force flag once, then let the engine load.
-/// The earlier crash from raising that flag came from leaving the slot at -1 (a
-/// Finish teardown with no load armed); arming the slot first is the fix.
+/// The slot must be armed first: raising the flag with the slot at -1 is a Finish teardown with
+/// no load armed, which crashes.
 pub unsafe fn native_autoload_once(module_base: usize, slot: i32, tick: u64) {
     if tick < TITLE_NATIVE_JOB_MIN_TICK {
         return;
@@ -317,9 +312,8 @@ pub unsafe fn native_autoload_once(module_base: usize, slot: i32, tick: u64) {
         ));
         return;
     }
-    // Corrected recipe (native-continue-and-slotn-recipe-2026): the latch
-    // 0x143d8c740 must stay clear; the arm flag is [GameMan+0xb72]=1. (The old
-    // code set the latch to 1, which the disasm proves aborts the load.)
+    // The latch 0x143d8c740 must stay clear (setting it aborts the load, per disasm); the arm flag
+    // is [GameMan+0xb72]=1.
     let latch_before = read_global_u8(
         module_base,
         SELECTBOT_LOAD_GATE_RVA,
@@ -353,49 +347,22 @@ pub unsafe fn native_autoload_once(module_base: usize, slot: i32, tick: u64) {
         "native_autoload: armed slot={slot_after} b72=1 latch_left={latch_before} b80={save_state} csfeman=0x{csfeman:x} tick={tick}"
     ));
 }
-/// Ask the engine to close the title dialog a switch left standing over the world.
+/// Report the title dialog a switch left standing over the world, and leave it alone.
 ///
-/// # What this used to call, and why it could not work
+/// Neither engine call closes it. `TITLE_TOP_DIALOG_CLEANUP_RVA` (1.16.2 `0x1409a8890`) is
+/// `CS::TitleTopDialog::~TitleTopDialog`: it restores the vtable, frees the +0xd60 allocation,
+/// destroys six `CSScaleformValue`s and chains to `~MenuWindow` (1.16.2 `FUN_1407430c0`), but
+/// deregisters nothing, so the object stays in owner+0xe0's `DLFixedVector<MenuWindow*>` and keeps
+/// being pumped (live 1.17.1 process 2026-09-11: owner+0x128 still 1, the `MenuWindow::Close`
+/// latch at +0x3b0 still 0, six minutes later). `CloseAsFailed(MenuWindow*)` sets a terminal
+/// result and calls `MenuWindow::Close`, but the deregistration lives in
+/// `MENU_WINDOW_JOB_FINALIZE_RVA` (`0x1407aed70`; 1.16.2 `FUN_1407ada40`), which runs only when the
+/// window's `MenuWindowJob` runs, and after a switch commits it does not; tried live, it left a
+/// registered, undrawn window holding the player's input (`owner_window_count 1->1`).
 ///
-/// It called `TITLE_TOP_DIALOG_CLEANUP_RVA` (1.16.2 `0x1409a8890`) on the dialog at owner+0xe0.
-/// That function is `CS::TitleTopDialog::~TitleTopDialog`: it stores the `TitleTopDialog` vtable
-/// back into the object, frees the +0xd60 allocation, destroys six `CSScaleformValue`s and chains
-/// to `~MenuWindow` at 1.16.2 `FUN_1407430c0`. It deregisters nothing and closes nothing. The object
-/// stays in the owner's `DLFixedVector<MenuWindow*>` at owner+0xe0 with its reference count still
-/// 1, so the engine keeps pumping an object whose destructor has run.
-///
-/// Measured on the live process 2026-09-11 19:44 (1.17.1, pid 3031799, the 19:39 run): the call ran at
-/// +27947ms on `dialog=0x318ca880` and returned `0x1429d11d8`, which is the vtable it had just
-/// written back. Six minutes later owner+0xe0 still held `0x318ca880`, owner+0x128 still read 1,
-/// and `0x318ca880+0x3b0` -- the `MenuWindow::Close` re-entry latch -- still read 0, so the window
-/// had never been closed once. `PRESS ANY BUTTON` and the publisher footer were on screen over a
-/// loaded character for that whole stretch.
-///
-/// # Why it now only looks
-///
-/// It was changed on 2026-09-11 to ask the engine's own `CloseAsFailed(MenuWindow*)` instead, and
-/// that was tried live the same evening. It did exactly half a teardown and the half it did was
-/// worse than doing nothing: `title-dialog-close: ... dialog=0x16a66280 owner_window_count 1->1`.
-/// `CloseAsFailed` sets a terminal result and calls `MenuWindow::Close`; the deregistration lives
-/// in `MENU_WINDOW_JOB_FINALIZE_RVA` (`0x1407aed70`; 1.16.2 `FUN_1407ada40`), which runs only when
-/// the window's `MenuWindowJob` is run, and after a switch
-/// commits that job is not run at all. So `PRESS ANY BUTTON` and the footer went away and a
-/// registered, undrawn window stayed behind holding the player's input. The user's report of that
-/// build: "I got spat into the title screen with the logo, but the footer and the press any button
-/// were not visible. I cannot appear to do anything."
-///
-/// # What the same run showed the real defect to be
-///
-/// The title dialog is not a leftover from before the switch. It is built during the switch,
-/// because the switch drops to the title on its way through: the log's world-lost line
-/// (`c30 0xe000000 -> 0xa010000`) at `+136606ms`, the commit at `+136781ms`, and `T_controllable` with
-/// `LOAD-CORRECTNESS name="Vagabond" level=9` at `+138722ms`. The character does load; the title it
-/// passes through builds a dialog that the reload then comes up underneath. That is
-/// `oracle_world_lost_to_title`, and it is the thing to fix. A window closed after the fact is a
-/// symptom being tidied away, and this tidying cost the player their controls.
-///
-/// So this gate reports the orphan and its count and leaves it alone. The number it prints is the
-/// same field `oracle_title_owner_menu_window_count` samples.
+/// The dialog is built during the switch, which drops to the title on its way through
+/// (`oracle_world_lost_to_title`); that is the defect to fix. The count printed is the field
+/// `oracle_title_owner_menu_window_count` samples.
 pub unsafe fn cleanup_title_dialog_after_world_once(module_base: usize, frame: u64) {
     static CLOSE_REQUESTED_FOR_DIALOG: AtomicUsize =
         AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
@@ -471,7 +438,7 @@ pub unsafe fn cleanup_title_dialog_after_world_once(module_base: usize, frame: u
 /// registrar `0x1409b3be0(rcx=dialog)` -- the exact action a button press triggers -- to open the menu
 /// (sets a40=1). Requires online-disable (`er-quickload-offline.txt`) so the connection modal is skipped
 /// and the SM reaches Loop. One-shot. Then `maybe_fire_tfc_continue` (gated a40==1) fires Continue. No
-/// input. (Same self-fire the own_stepper STAGE1d uses, extracted for the tfc flow.)
+/// input.
 pub unsafe fn maybe_auto_open_menu(base: usize) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     if TFC_AUTO_MENU_OPENED.load(Ordering::SeqCst) != 0 {
@@ -537,8 +504,8 @@ pub unsafe fn maybe_auto_open_menu(base: usize) {
     // (1.16.2 0x1409b1260) sets it =1 (open main menu in place), pump/back paths set it =0. A bare
     // open_menu with
     // the byte left stale may route the registrar into an error-modal branch. Replicate the press-accept
-    // set (subagent-C static RE: product native-open with this byte set reached the menu with 0 msgbox).
-    // Null-/readability-guarded; no save write, no input. bd title-accept-to-registrar-narrow-path-143d5dea8.
+    // set (static RE: native-open with this byte set reached the menu with 0 msgbox).
+    // Null-/readability-guarded; no save write, no input.
     let transition_singleton = unsafe {
         safe_read_usize(er_game_base::mem::game_data_addr(
             base,
@@ -589,15 +556,13 @@ pub unsafe fn maybe_auto_open_menu(base: usize) {
 /// byte 0x144590c7c=1 once so the game's own `TitleTopDialog::update` accept-gate runs the open-menu
 /// registrar in its native frame -- which posts the Continue/Load/NewGame MenuJob chain and drains it
 /// (MenuWindow::Update, 1.16.1 dump 0x140745520) in the same native flow, so the rows actually
-/// build. A direct registrar self-fire (`maybe_auto_open_menu`) only posts the chain; the native update does not drain
-/// a chain it did not open itself, so the rows never build (continue-scan = 0 nodes; bd
-/// rowbuild-mechanism-incontext-openmenu-2026-06-23 + title-global-accept-byte-144589bdc). This is the
-/// decoded accept flag the input pipeline sets on press -- Not a synthesized DInput/keystate/XInput
-/// event -> still `simulated_button_presses_total == 0`. Save-safe (menu-UI build, no save write). The
-/// ToS/language over-trigger this byte caused in 2026-06 is now neutralized by the offline-mode +
-/// Menu_IsEnableOnlineMode patches, so it should reach the main menu cleanly; the msgbox/policy oracles
-/// will catch any regression. One-shot via TITLE_ACCEPT_BYTE_GATE_FIRED, latched only after the gating
-/// passes so a not-yet-settled title does not consume the shot.
+/// build. A direct registrar self-fire (`maybe_auto_open_menu`) only posts the chain; the native
+/// update does not drain a chain it did not open itself, so the rows never build. This is the
+/// decoded accept flag the input pipeline sets on press, not a synthesized DInput/keystate/XInput
+/// event, so `simulated_button_presses_total == 0`. Save-safe (menu-UI build, no save write). The
+/// offline-mode + Menu_IsEnableOnlineMode patches stop it over-triggering the ToS/language build.
+/// One-shot via TITLE_ACCEPT_BYTE_GATE_FIRED, latched only after the gating passes so a
+/// not-yet-settled title does not consume the shot.
 /// Accept the title command list's default row once it is up, using the same decoded byte that
 /// opened the menu.
 ///
@@ -606,15 +571,10 @@ pub unsafe fn maybe_auto_open_menu(base: usize) {
 /// the list comes up with the cursor already on it, and the row's own action
 /// (`_Func_impl` vtable [`TITLE_COMMAND_LIST_CONTINUE_FUNCTOR_VTABLE_RVA`]) is the function that
 /// builds the load job through `0x1408279b0` (1.16.2 `FUN_140826510`). Delivering the accept is
-/// therefore the whole
-/// remaining step: the game selects, builds, chains and submits its own job, exactly as it does for
-/// a player pressing the button.
+/// the whole remaining step: the game selects, builds, chains and submits its own job.
 ///
-/// Why this could not be done before: until the summary was populated ahead of the open, the
-/// command list had no Continue row at all (run br-20260913-040031-43e2, `game_save_slot` `-1` for
-/// the entire boot), so an accept here would have landed on whatever row did exist. The gates below
-/// are the conditions that make the first row the intended one, and every one of them is a read of
-/// the game's own state:
+/// The gates below make the first row the intended one, each a read of the game's own state
+/// (without a populated summary the list has no Continue row, run br-20260913-040031-43e2):
 ///
 ///   * the menu-open one-shot has fired and the `a40` latch says the menu is genuinely open;
 ///   * `GameMan+0xac0` carries a slot the summary has a record for -- the same pair
@@ -685,21 +645,14 @@ pub unsafe fn maybe_set_title_accept_byte(base: usize) {
     // Continue candidate ... waiting for semantic native-accept MENU_CONTINUE_ITEM") and the row is
     // never rebuilt -> soft-lock at the title right after the pick. Deferring the arm until the pick
     // clears `missing_save_selection_pending()` (redirect active, save-check hold released) makes the
-    // menu build once with the save present, so Continue comes up enabled and fires. This is the same
-    // dynamic missing-save gating the load-drive already documents in `arm_product_autoload_from_request`.
-    // Returns before the one-shot latch so the shot is preserved for the post-pick frame; the per-frame
-    // product tick re-calls this until the arm succeeds. See bd
-    // missing-save-picker-disabled-continue-soft-lock-2026-07-07.
+    // menu build once with the save present (see `arm_product_autoload_from_request`). Returns before
+    // the one-shot latch so the shot is preserved; the per-frame tick re-calls this.
     if missing_save_selection_pending() {
         return;
     }
-    // NOTE: do not gate this on the picked slot appearing in ProfileSummary. That looks correct (the
-    // Continue row builds disabled because ProfileSummary is still empty ~1s after the pick), but it
-    // DEADLOCKS: runtime-proven 2026-07-07 that opening the menu here is itself what makes the game
-    // read the picked save into ProfileSummary. Blocking the open until ProfileSummary is populated
-    // means it is never populated -> the menu never opens (44s+ of "waiting to arm", latch=0). The
-    // Continue row must be built enabled some other way (rebuild after population, or populate
-    // ProfileSummary before the open), tracked separately -- never by waiting here.
+    // Do not gate this on the picked slot appearing in ProfileSummary: opening the menu is what
+    // makes the game read the picked save into ProfileSummary (runtime 2026-07-07), so waiting for it
+    // deadlocks. The summary is populated before the open instead (below).
     if TITLE_ACCEPT_BYTE_GATE_FIRED.load(Ordering::SeqCst) {
         return;
     }
@@ -727,10 +680,8 @@ pub unsafe fn maybe_set_title_accept_byte(base: usize) {
     // effects). This must precede the a40 "already open" shortcut below: on a 2nd-switch return-title
     // teardown the a40 latch is transiently != 0 while the dialog is not yet in Loop, and taking the
     // shortcut there would consume the TITLE_ACCEPT_BYTE_GATE_FIRED one-shot before the title ever parks
-    // at press-any-button -- so the accept byte is never set, the menu never opens, and the consecutive
-    // switch soft-locks at the covered title (root-caused from the log delta 2026-07-15: switch #2 had no
-    // "set [..]=1 on settled TitleTopDialog" line, jumping straight to press button ready). Returning here
-    // while not-in-Loop preserves the one-shot so the byte is set once the title genuinely settles.
+    // at press-any-button, so the menu never opens and the consecutive switch soft-locks at the
+    // covered title. Returning here while not-in-Loop preserves the one-shot.
     let sm = dialog + TITLE_TOP_DIALOG_STATE_MACHINE_A60_OFFSET;
     let is_in_state: unsafe extern "system" fn(usize, usize) -> u8 = unsafe {
         std::mem::transmute(
@@ -807,19 +758,11 @@ pub unsafe fn maybe_set_title_accept_byte(base: usize) {
     // `IsAnySavedCharacterPresent` walks slots 0..9 asking `FUN_140261cd0(summary, i)`, and
     // `FUN_140875750` answers false for any negative slot and otherwise asks the same question of
     // that one slot. A false answer does not build a disabled row -- it builds no row, so there is
-    // no node for anything downstream to find.
+    // no node for anything downstream to find. Without this the list is built before the boot's own
+    // summary read (run br-20260913-040031-43e2: byte set at +14594ms, summary read at +15409ms).
     //
-    // Measured on run br-20260913-040031-43e2: this function set the byte at `+14594ms`, while the
-    // same run's stats text had been reporting the configured slot as `name="" level=0
-    // map=0xffffffff` since `+11308ms`, and the boot's own summary read did not fire until
-    // `+15409ms`. The command list was therefore built about eight hundred milliseconds before the
-    // game had any record to build it from, `game_save_slot` stayed at `-1` for the whole boot, and
-    // the title sat there until teardown.
-    //
-    // This is the "populate ProfileSummary before the open" half of the note at the top of this
-    // function, not the "wait for the game to populate it" half that deadlocked on 2026-07-07 --
-    // nothing is waited on and nothing is skipped. The records are rewritten from the container
-    // this run already staged, and the slot is handed to the game's own `set_save_slot`.
+    // Nothing is waited on: the records are rewritten from the container this run already staged,
+    // and the slot is handed to the game's own `set_save_slot`.
     let summary_ready = refresh_direct_source_profile_summary() || direct_source_slot_summary_real();
     let want_slot = OWN_STEPPER_SLOT.load(Ordering::SeqCst);
     if summary_ready
@@ -841,14 +784,10 @@ pub unsafe fn maybe_set_title_accept_byte(base: usize) {
             "title-accept-byte: command-list inputs before the open -- summary_ready={summary_ready} slot={want_slot} (the native Continue row is built only when the ProfileSummary record for this slot exists)"
         ));
     }
-    // The store that moved. This byte is the whole zero-input menu-open: the game's own
-    // `TitleTopDialog::update` reads it, runs the open-menu registrar in its native frame, and
-    // that native frame is what builds and drains the Continue/Load/NewGame rows. On 1.17 the
-    // global moved +0x4080 (0x4589bdc -> 0x458dc5c) and this store was raw, so it wrote a
-    // neighbouring byte, the log said `set [0x144589bdc]=1` as if it had worked, and the title
-    // sat at press button forever "waiting for native a40/menu-open latch". A store is the one
-    // access that cannot be allowed through unresolved: reading a moved global returns nonsense,
-    // writing one corrupts whatever now lives there.
+    // This byte is the whole zero-input menu-open: the game's own `TitleTopDialog::update` reads it
+    // and runs the open-menu registrar in its native frame, which builds and drains the
+    // Continue/Load/NewGame rows. The global moves between builds (1.16.2 0x4589bdc, 1.17
+    // 0x458dc5c), and a store through an unresolved address corrupts whatever lives there now.
     let stored = unsafe {
         write_global_u8(
             base,
@@ -873,7 +812,7 @@ pub unsafe fn maybe_set_title_accept_byte(base: usize) {
         ));
     }
 }
-/// Connection-state offline lever (zero-input, save-safe) -- the milestone-3 fix. The title's
+/// Connection-state offline lever (zero-input, save-safe). The title's
 /// network/session event handlers (`CSLuaEventScriptImitation::On{LanCutError,DisconnectGameServer,
 /// FailedGetBlockNum,NpServerSignOut,DisconnectEOSServer,...}`) build the "Cannot connect to network /
 /// connection lost / network error" `GR_System_Message` MessageBoxDialogs that our offline pab boot
@@ -881,13 +820,12 @@ pub unsafe fn maybe_set_title_accept_byte(base: usize) {
 /// (IsServerConnectionEnabled() && ...) { build popup } }`, which reduces to two `GameMan` bytes:
 /// `isInOnlineMode = [GameMan+0xBC8]`, `serverConnectionEnabled = [GameMan+0xBC9]`
 /// (`GameMan = *(base+GAME_SAVE_SLOT_SINGLETON_RVA)`; getter `0x14067b330` is `mov rax,[GameMan];
-/// movzx eax,[rax+0xBC8]; ret` -- Verified by deobf disasm). NOTE the existing online-disable patches
-/// that getter's return value, but the handlers consult the bytes (directly / via getters our patch
+/// movzx eax,[rax+0xBC8]; ret` -- verified by deobf disasm). The online-disable patches that
+/// getter's return value, but the handlers consult the bytes (directly / via getters the patch
 /// does not cover), so the patch alone does not gate them. Forcing both bytes to 0 each title frame
-/// short-circuits the whole connection-loss family at the source (the guard fails -> no popup is ever
-/// enqueued -- not suppressed, not dismissed). Pure offline state, no save write, no input. Readable-
-/// guarded so a not-yet-initialized GameMan can never fault the game thread.
-/// (subagent-D GR_System_Message gate, subagent-B premise: modals are network notices not SaveRetry).
+/// short-circuits the whole connection-loss family at the source (no popup is ever enqueued). Pure
+/// offline state, no save write, no input. Readable-guarded so a not-yet-initialized GameMan can
+/// never fault the game thread.
 pub unsafe fn force_offline_connection_bytes(base: usize) {
     const IS_IN_ONLINE_MODE_BC8_OFFSET: usize = 0xBC8;
     const SERVER_CONNECTION_ENABLED_BC9_OFFSET: usize = 0xBC9;
@@ -979,8 +917,7 @@ pub unsafe fn maybe_fire_tfc_continue(base: usize) {
     // Require the main menu to be open, not the bare press-any-button screen. State 10
     // (MenuJobWait) occurs at both; the open-menu registrar 0x1409b3be0 sets the menu-opened latch
     // [dialog+0xa40]=1. Firing the bit at the closed press-any-button screen is dormant (the selector
-    // that consumes tfc+0x14c is a Continue-item funclet not pumped until the menu is open) -- bd
-    // tfc-14c-bit-dormant-without-menu-open-or-selector-invoke-2026-06-22.
+    // that consumes tfc+0x14c is a Continue-item funclet not pumped until the menu is open).
     let menu_opened = unsafe {
         safe_read_usize(dialog + TITLE_TOP_DIALOG_MENU_OPENED_A40_OFFSET)
             .map(|v| v & TITLE_TOP_DIALOG_LATCH_BYTE_MASK)
@@ -1000,8 +937,7 @@ pub unsafe fn maybe_fire_tfc_continue(base: usize) {
     // ~0x7fff..., not a small count) -> dialog+0x50 is not yet a valid/ready vector in our self-opened
     // flow, and firing then crashes (insert reads garbage count -> 'out of memory'). Fire only when the
     // count is a plausible small value with room (< 8); else wait (do not consume the one-shot) and
-    // retry next frame. If it never becomes valid we simply never fire (no crash). bd
-    // dialog-plus0x50-not-a-vector-built-job-miscontextualized-2026-06-23.
+    // retry next frame. If it never becomes valid we simply never fire (no crash).
     let load_vec_count = unsafe {
         safe_read_usize(dialog + DIALOG_MENUWINDOW_VEC_50_OFFSET + DLFIXEDVECTOR_COUNT_48_OFFSET)
     }
@@ -1021,7 +957,7 @@ pub unsafe fn maybe_fire_tfc_continue(base: usize) {
     let before = unsafe { safe_read_i32(tfc + TFC_DISPATCH_STATE_14C_OFFSET) }.unwrap_or(-1);
     // Set the save slot on mss first (builder reads mss+0x1200 as the factory r8), then the dispatch
     // bit -- mirroring the native confirm handler's two key writes (1.16.2 0x1409a9250).
-    // Guard (user spec 3+4 "any slot active" / "never load a slot if none active"): resolve the active
+    // Guard (load an active slot, never a slot when none is active): resolve the active
     // slot holding a real character instead of blindly loading the configured slot. The gold save's
     // configured slot 0 is a NULL slot -> loading it spawns the new-game intro cutscene + a null character.
     // resolve_active_load_slot() validates via the contamination-free record fingerprint and falls back to
@@ -1050,8 +986,7 @@ pub unsafe fn maybe_fire_tfc_continue(base: usize) {
     // Force the dispatcher's build branch: clear tfc+0x18c (IsNotReleaseFlag55, 1.16.2 0x14082cd60
     // `cmpb $0,0x18c(rcx)`). The open-menu path sets this nonzero after press-any-button, which
     // makes the load dispatcher 0x1409b4770 take its abort branch (empty job, no load -- the
-    // builder 0x9ade60 never fired). Clearing it guarantees the real LoadGame build. bd dispatcher-abort-branch-force-
-    // tfc-18c-zero-2026-06-23.
+    // builder 0x9ade60 never fired). Clearing it guarantees the real LoadGame build.
     let nrf_before = unsafe { safe_read_usize(tfc + TFC_NOT_RELEASE_FLAG_18C_OFFSET) }
         .map(|v| (v & 0xff) as u8)
         .unwrap_or(0xff);
@@ -1107,11 +1042,10 @@ pub unsafe fn maybe_fire_tfc_continue(base: usize) {
         )
     ));
     // Install the built job as currentTopMenuJob (CSPopupMenu+0xB0) via CS::MenuJob::Assign, so the
-    // native per-frame menu pump runs its Run in context -- the fix for the self-pump menu-jumping (our
-    // ExecuteMenuJob/drain-wrapper attempts ran the job out of context and never deserialized). The
+    // native per-frame menu pump runs its Run in context (pumping it ourselves via
+    // ExecuteMenuJob/drain-wrapper runs it out of context and it never deserializes). The
     // selector/dispatcher only build + return the job (out_job[0]); the native flow normally installs
-    // it into a pump-drained slot. We replicate that install. bd menu-job-install-mechanism-2026-06-23
-    // + inject-job-into-native-pump-slots-recipe-2026-06-23. No input.
+    // it into a pump-drained slot. We replicate that install. No input.
     let job = out_job[0];
     if !(job > OWNER_CTX_MIN_PLAUSIBLE_PTR && job < OWNER_CTX_MAX_PLAUSIBLE_PTR) {
         append_autoload_debug(format_args!(
@@ -1125,18 +1059,16 @@ pub unsafe fn maybe_fire_tfc_continue(base: usize) {
     let _ = MENUJOB_PUSHBACK_RVA;
     let _ = MENU_DRAIN_WRAPPER_RVA;
     let _ = EXECUTE_MENU_JOB_RVA;
-    // (removed the dialog+0x50 count-reset hack: a live TitleTopDialog's +0x98 count is provably
-    // always 0..8 -- the garbage we saw means we read a non-LIVE/transient object, so zeroing it just
-    // masks the real lifecycle problem and would corrupt a valid dialog's window list. The readiness
-    // gate above (count<8) + the vtable/a40 gates are the correct fail-closed guard. bd
-    // forge-breaks-lifecycle-native-confirm-is-correct-context-2026-06-23.)
+    // Never reset the dialog+0x50 count: a live TitleTopDialog's +0x98 count is always 0..8, so
+    // garbage there means a non-live object, and zeroing it would corrupt a valid dialog's window
+    // list. The count<8 + vtable/a40 gates above are the fail-closed guard.
     let _ = DIALOG_MENUWINDOW_VEC_50_OFFSET;
     let _ = DLFIXEDVECTOR_COUNT_48_OFFSET;
     // Target = owner+0x130, the title flow's active MenuJob slot that STEP_MenuJobWait runs
     // ExecuteMenuJob(&owner+0x130) on every frame (the title's own per-frame pump, definitely live at
     // the title menu -- unlike currentTopMenuJob+0xB0 which a run showed is EMPTY/unused by the title).
-    // owner+0x130 is a MenuJob* slot (PushBackJob AV'd there because it is not a FixOrderJobSequence;
-    // Assign -- a slot replace -- is the right primitive). bd currenttopjob-B0-empty-not-drained.
+    // owner+0x130 is a MenuJob* slot (PushBackJob AVs there because it is not a FixOrderJobSequence;
+    // Assign -- a slot replace -- is the right primitive).
     let _ = GLOBAL_CSMENUMAN_RVA;
     let _ = CSMENUMAN_POPUP_80_OFFSET;
     let _ = CSPOPUP_TOP_JOB_B0_OFFSET;
@@ -1184,15 +1116,9 @@ pub unsafe fn maybe_fire_tfc_continue(base: usize) {
 /// `0x1409aac10`; every offset from the entry is the same on 2.7.2.0.) There is no
 /// argument 4: its home slot holds a spilled `rbx`.
 ///
-/// This used to go through `create_continue_trace_hook`, which transmuted the detour to
-/// `er_hook::UnionFn` -- four `usize`s -- and handed it to the hook union. The union dispatcher
-/// forwards integer registers only, so it neither receives `xmm1` nor passes it on, and the
-/// detour's declared `f32` would have been read from whatever the dispatcher body happened to
-/// leave there. The float made the union unusable, not optional, so this installs its own
-/// [`MhHook`] with the true signature, the same call this repo already makes for
-/// `er-npc-possess`'s `CSFeManImp::UpdatePlayerComponents` and `er-loading-portrait-core`'s
-/// `loading_screen_update_hook`. `scripts/check-union-hook-abi.py` is the gate that keeps a float
-/// handler off the union from here on.
+/// The hook union dispatcher forwards integer registers only, so it cannot carry `xmm1`; this
+/// installs its own [`MhHook`] with the true signature. `scripts/check-union-hook-abi.py` keeps a
+/// float handler off the union.
 pub unsafe fn install_title_update_hook(base: usize) {
     if TITLE_UPDATE_HOOK_INSTALLED.swap(OWN_STEPPER_CALL_INC, Ordering::SeqCst)
         != TITLE_OWNER_SCAN_START_ADDRESS
@@ -1255,12 +1181,8 @@ pub unsafe fn install_title_update_hook(base: usize) {
             ));
         }
     }
-    // The handle is deliberately dropped here without ceremony: `MhHook` is three raw pointers
-    // with no `Drop`, and MinHook owns the installed detour keyed by target address -- so letting
-    // the handle go does not uninstall the hook. The `std::mem::forget` that used to sit here was
-    // a no-op that said otherwise, which is what `clippy::forget_non_drop` flags. An explicit
-    // `drop(hook)` would be the same no-op under a different lint (`clippy::drop_non_drop`), so
-    // the binding simply ends with the function.
+    // `MhHook` has no `Drop` and MinHook owns the installed detour, so the handle going out of
+    // scope does not uninstall the hook.
 }
 /// Gated, fail-closed, one-shot readiness advance past press-any-button. Reads the built job at
 /// `[step+0x130]`; once it is a valid in-image job (we are at press-any-button) and has settled, sets
@@ -1272,15 +1194,11 @@ pub unsafe fn pab_advance_try(step: usize) {
         return;
     }
     // A press-any-button screen and a local player cannot coexist: the title tears the world down
-    // before it builds that job. Until this check the one-shot above was the only thing that ever
-    // stopped this function, and `system_quit_repro_guards` clears that one-shot on purpose when a
-    // character switch arms -- so a switch that reaches a world without passing press-any-button
-    // left the gate live in a loaded world for the rest of the process. The detour it hangs off is
-    // the menu pump (`PAB_NODE_UPDATE_RVA` is also `MENU_WINDOW_JOB_RUN_RVA`), which hands it a
-    // different in-image menu job on every pass, so the window never settled and never latched:
-    // run `br-20260917-183537-0445` measured 21,824 restarts and 8.3 MB of log in four minutes,
-    // from +87s when a `ProfileSelectSlotActivate` switch re-armed it. The state answers this
-    // question; the one-shot only ever answered "has it fired yet".
+    // before it builds that job. `system_quit_repro_guards` clears the one-shot above when a switch
+    // arms, and this detour is also the menu pump (`PAB_NODE_UPDATE_RVA` is
+    // `MENU_WINDOW_JOB_RUN_RVA`), which hands it a different menu job every pass, so without this
+    // check a loaded world restarts the settle window forever (run br-20260917-183537-0445: 21,824
+    // restarts in four minutes).
     if unsafe { PlayerIns::local_player_mut() }.is_ok() {
         return;
     }
@@ -1315,11 +1233,8 @@ pub unsafe fn pab_advance_try(step: usize) {
         1
     };
     if settle == 1 {
-        // Bounded the way `reload-drain-b80` is, and for the same reason: when a window re-opens
-        // once per pump pass, an unbounded line per arm is a line per pass, and after the first few
-        // the count is the whole diagnostic. `PAB_ADVANCE_ARMS` keeps counting when the printing
-        // stops, so the arm number in the last line still says how many there have been. No gate
-        // should be able to write 21,824 lines whatever the state it finds itself in.
+        // Bounded like `reload-drain-b80`: a window that re-opens once per pump pass would log a
+        // line per pass. `PAB_ADVANCE_ARMS` keeps counting after the printing stops.
         let arms = PAB_ADVANCE_ARMS.fetch_add(1, Ordering::SeqCst) + 1;
         if pab_advance_arm_should_log(arms) {
             if moved {

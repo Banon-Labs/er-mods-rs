@@ -1,114 +1,37 @@
 use super::*;
 
-// The missing-save boot picker: its one-shot open, and the OS-native arm of it.
+// The missing-save boot picker: its one-shot open, and the OS-native arm of it. The open routes
+// through `open_picker_for_intent`, like the System>Quit intents, so `os_native_save_picker`
+// governs the boot arm too.
 //
-// What this fixes. `er-quickload.toml`'s `os_native_save_picker` governed the two System>Quit
-// pickers and nothing else. The boot arm -- armed by `enforce_save_override_or_abort` when no
-// usable save resolves -- called the DLL-drawn overlay browser directly, so no code on that path
-// ever read the key and a user who asked for the OS dialog still got the in-game browser at boot.
-// The open now routes through `open_picker_for_intent`, the same function the System>Quit intents
-// use, and `save_picker_surface.rs`'s table test covers the boot intent alongside them.
+// # Which thread blocks
 //
-// ============================================================================================
-// which thread blocks, and why it is not one of the game'S
-// ============================================================================================
+// `GetOpenFileNameW` is synchronous (17.2 s of browsing in one System>Quit run). At System>Quit the
+// blocked thread is the menu pump, which is the modality the dialog wants. At boot the two threads
+// that reach the picker are the game's own: the D3D12 Present hook (`present_overlay.rs`, the only
+// thread that reads OS keys under Wine; blocking it freezes the swapchain mid-submission) and the
+// CSTaskImp recurring game task (`lifecycle.rs`; blocking it stalls its task group). So the dialog
+// opens on a thread of ours, nothing of the game stalls, and `no_picker_cover` follows. Run
+// pr109-boot-oscancel-20260730-110704 showed comdlg32 rendering and taking input from this thread
+// under Wine/Proton (24.5 s of browsing, `result=cancelled`).
 //
-// `GetOpenFileNameW` is synchronous. Whichever thread calls it is gone for as long as the user
-// browses -- measured at 17.2 seconds in one live System>Quit run. At System>Quit that is the
-// POINT: the blocked thread is the menu pump, and a frozen menu pump is the modality the dialog
-// wants. At boot there is no menu pump, and the two threads that actually reach the boot picker
-// are both the game's own:
+// # What cancel means at boot
 //
-//   * the D3D12 Present hook (`present_overlay.rs`), which is where the Wine build drives the boot
-//     picker because it is the only thread that reads OS keys under Wine (bd
-//     `save-picker-input-wine-background-thread-broken-2026-07-07`). Blocking it stops the
-//     swapchain: the boot loading bar, the picker overlay and every Present-driven surface freeze,
-//     and we would be parked inside the game's render submission with command lists in flight.
-//   * the CSTaskImp recurring game task (`lifecycle.rs`, the native-Windows path and the thread
-//     that completes every pick). It is pumped by the engine's frame loop; a callback that never
-//     returns stalls that task group for the dialog's whole lifetime.
+// A cancelled System>Quit picker returns to the System menu; a cancelled boot picker quits the game
+// ("OK -> choose a save, Cancel -> exit", the `path_hooks.rs` contract). There is no menu to fall
+// back to, and `missing_save_selection_pending()` denies world entry (`title_tick_cover.rs` refuses
+// `SetState(4/5)`) until a save is chosen. The in-game overlay browser has no cancel: its
+// `PICKER_ACT_BACK` is `go_up()`, a no-op at a drive root. The exit is `ExitProcess(0)`, as for
+// Return to Desktop and the quit teardown, with nothing to save first.
 //
-// Blocking either one produces the "not responding" window `save_picker_dim_overlay.rs` exists to
-// explain -- and at boot it would freeze the very overlay that is the alternative picker. So this
-// arm opens the dialog on a thread we own. Nothing of the game's stalls, Present keeps running,
-// the boot bar keeps animating, and `no_picker_cover` follows from that: there is no frozen game
-// for a cover to account for.
+// # Why the picker thread performs the exit
 //
-// Proven 2026-07-30 (run pr109-boot-oscancel-20260730-110704): comdlg32 does render and take input
-// from this thread under Wine/Proton. The dialog opened at +4277ms, the log records its real child
-// windows being created (`class=Button name=Cancel`, the file ListBox, the ComboBoxEx32 path bar),
-// the user browsed it for 24.5 seconds, and it returned `result=cancelled`. The thread choice was
-// the one thing this file was least sure of and it is now settled.
-//
-// The failure signature that used to be documented here -- "open_count advances, boot_state stuck at
-// open, no closed line" -- Was wrong and is deliberately not repeated: that same run matched its
-// telemetry half exactly while working perfectly, because the telemetry file had gone stale. See
-// `write_telemetry.rs`, where `oracle_save_picker_boot_telemetry_flushed` now discriminates the two.
-//
-// ============================================================================================
-// what cancel means here, and why it differs from system>quit
-// ============================================================================================
-//
-// A cancelled System>Quit picker discharges its open request and returns to the System menu (the
-// reopen-loop fix). A cancelled boot picker quits the game. That is not a new invention: it is the
-// contract `path_hooks.rs` has documented since before the in-game browser existed -- "OK ->
-// choose a save, Cancel -> exit" -- and at a missing-save boot it is the only bounded terminal
-// outcome available. There is no menu to fall back to, and `missing_save_selection_pending()`
-// denies world entry (`title_tick_cover.rs` refuses `SetState(4/5)`) until a save is chosen, so
-// "return to what you were doing" would mean returning to a title that can never be left.
-//
-// THE ARMS DISAGREE, AND THIS IS THE LOUD PART OF SAYING SO. The in-game overlay browser has no
-// cancel at all and this change does not give it one: its `PICKER_ACT_BACK` is `go_up()`, which is
-// a no-op at a drive root, so a user on that surface has no exit but killing the process. That is
-// pre-existing, it is the default surface, and it is the one
-// place "world entry denied forever with no way out" still exists. comdlg32 draws a Cancel button
-// whether we want one or not, so the OS arm cannot decline to have the outcome; what it can do is
-// make it a designed, bounded, telemetry-visible quit rather than an unhandled dismissal, which is
-// what the rest of this file is. Closing the gap on the in-game arm means adding a key to a
-// shipping input surface, and that belongs in a change that can be runtime-validated on its own
-// rather than riding along with an unproven one.
-//
-// The exit is the product's own quit: `ExitProcess(0)`, the same clean kill
-// `system_quit_dialog_handlers.rs` performs on a confirmed Return to Desktop and
-// `system_quit_ownership_repro.rs` performs on the quit teardown. The in-world path requests a
-// character save first; there is nothing to save here, which is the premise of the whole flow.
-//
-// ============================================================================================
-// why the PICKER thread performs the exit itself (corrected by run pr109-boot-oscancel-20260730-110704)
-// ============================================================================================
-//
-// The first version handed the exit to the game task, because that task holds `EffectsState` and
-// could therefore flush the telemetry carrying the cancel-exit oracle before the process ended --
-// "a counter set and then immediately abandoned by `ExitProcess` proves nothing". The reasoning was
-// sound and the mechanism was inapplicable, which the first live run showed in one line:
-//
-//     [+33804ms] the game task did not perform the cancel-exit within 5s -- quitting from the
-//                picker thread instead
-//
-// The hand-off did not merely lose a race; it never worked, and the 5s "backstop" was the only path
-// that ever ran. Measured from that run's artifacts:
-//
-//   * the game task was registered and ticking -- `bootstrap.jsonl` records
-//     `game_task_recurring_registered`, and the debug log shows it reaching tick 60 at +16806ms,
-//     12.5 seconds after the dialog opened. So "the task never ticks at a missing-save boot" is
-//     false and was not the cause.
-//   * it then stopped. The final telemetry reports `game_task_ticks = 58` and
-//     `savelike_opens = 0` while the dialog's own closed line reports `savelike_opens = 898`: the
-//     file had gone stale at ~tick 58 / ~+16.8s. Between +16950ms and the cancel at +28790ms the
-//     debug log contains nothing but comdlg32's own window churn -- 11.8s with no game thread
-//     activity at all.
-//   * so by the time the user answered the dialog, the task had been silent for 12 seconds. It was
-//     never going to perform the exit, and waiting 5s for it only made the user watch a dead game.
-//
-// Why the task stopped is not established and is deliberately not guessed at here: the game booted
-// normally for the first 12.7s with the dialog already open, so the dialog's mere existence is not
-// the cause. `SAVE_PICKER_BOOT_GAME_TICKS_AT_OPEN`/`_AT_ANSWER` were added to measure it directly on
-// the next run rather than to argue about it on this one.
-//
-// The correction: this thread -- the one that is demonstrably alive, because it just returned from
-// comdlg32 -- owns the whole path. It sets the counters, records the outcome on the lock-free
-// bootstrap-event channel, attempts the telemetry flush with `try_lock` (a frozen task holding the
-// state mutex costs a stale file, never a hung quit), and exits. No hand-off, no 5s wait.
+// Handing it to the game task (which holds `EffectsState` and could flush telemetry) never worked:
+// in run pr109-boot-oscancel-20260730-110704 the task had been silent for 12 s when the user
+// cancelled (telemetry stale at tick 58, ~+16.8s), and only the 5 s backstop ran. Why it stopped
+// is not established; `SAVE_PICKER_BOOT_GAME_TICKS_AT_OPEN`/`_AT_ANSWER` measure it. This thread,
+// alive because it just returned from comdlg32, sets the counters, records the outcome on the
+// lock-free bootstrap-event channel, tries the telemetry flush with `try_lock`, and exits.
 
 pub(crate) use er_save_picker_core::{
     BOOT_PICKER_CANCEL_EXIT, BOOT_PICKER_FELL_BACK, BOOT_PICKER_IDLE, BOOT_PICKER_OPEN,
@@ -129,20 +52,16 @@ pub(crate) use er_telemetry_core::counters::SAVE_PICKER_OS_BOOT_STATE;
 
 /// Flush attempts the picker thread makes before quitting with a stale file.
 ///
-/// Small on purpose. The ordinary case is the game task holding the state mutex for the microseconds
-/// of its own tick, which one or two tries cover; the pathological case is a task that has stopped
-/// giving the mutex back, and no number of retries fixes that -- it only delays the user's quit.
+/// Small on purpose: a tick holds the state mutex for microseconds, and a task that stopped
+/// releasing it is not fixed by retries.
 pub(crate) const BOOT_EXIT_FLUSH_ATTEMPTS: usize = 4;
 
 /// How long the OS arm waits for the core `CreateFileW` detour before handing the pick to the
 /// in-game browser.
 ///
-/// A time bound, not a tick count, because the two threads that call in tick at wildly different
-/// rates -- Present starves to ~4 fps during boot asset streaming while the game task runs at
-/// frame rate -- so a tick budget would mean two different waits. The detour is installed from a
-/// thread spawned in `DllMain` and is normally live within a second; this is the backstop for the
-/// case where it never is, and its expiry is a FALLBACK rather than a failure, so the user still
-/// gets a picker.
+/// A time bound, not a tick count: Present starves to ~4 fps during boot asset streaming while the
+/// game task runs at frame rate. The detour, installed from a thread spawned in `DllMain`, is
+/// normally live within a second; on expiry the user still gets the in-game picker.
 pub(crate) const BOOT_OS_CORE_HOOK_WAIT: Duration = Duration::from_secs(20);
 
 /// When the OS arm first found the core detour not yet live.
@@ -154,17 +73,13 @@ pub(crate) static BOOT_OS_THREAD_STARTED: std::sync::atomic::AtomicBool =
 /// Open the boot missing-save picker on whichever surface the config asks for, once.
 ///
 /// Safe to call from every tick of every thread that reaches the boot picker: the pending gate and
-/// the state latch make the second and every later call a no-op. `IDLE` is restored when an arm
-/// reports it did not take the pick over, which is what turns "the core detour is not live yet"
-/// into a retry instead of a dropped picker.
+/// the state latch make later calls no-ops. `IDLE` is restored when an arm did not take the pick
+/// over, so "the core detour is not live yet" is retried.
 pub(crate) fn boot_open_missing_save_picker_if_pending() {
     if !missing_save_selection_pending() {
         return;
     }
-    // Compare-exchange, not a load-then-store. Present and the game task can both be inside this
-    // function at once (the native-Windows build drives the picker from the game task while the
-    // Present hook may also be installed), and two dialogs at a boot with one screen is exactly
-    // the reopen shape this design exists to prevent.
+    // Compare-exchange: Present and the game task can both be in here at once.
     if SAVE_PICKER_OS_BOOT_STATE
         .compare_exchange(
             BOOT_PICKER_IDLE,
@@ -176,12 +91,8 @@ pub(crate) fn boot_open_missing_save_picker_if_pending() {
     {
         return;
     }
-    // `request_discharged()` is the "did a surface take this over" question, spelled the way the
-    // System>Quit menu pump spells it. The boot arms can only answer `Opened` or `NotOpened` (a
-    // boot cancel is handled on the picker's own thread and never returns through the router), so
-    // the only thing that releases the latch here is "nobody owns the pick yet" -- which is exactly
-    // the case that must be re-asked next tick, and is how the OS arm waits for the core
-    // `CreateFileW` detour without either spinning a dialog or stranding the boot.
+    // The boot arms answer only `Opened` or `NotOpened` (a cancel is handled on the picker thread),
+    // so the latch is released only when nobody owns the pick yet, to be re-asked next tick.
     if !unsafe { open_picker_for_intent(PickerOpenRequest::MissingSaveBoot) }.request_discharged() {
         SAVE_PICKER_OS_BOOT_STATE.store(BOOT_PICKER_IDLE, Ordering::SeqCst);
     }
@@ -192,12 +103,9 @@ pub(crate) fn boot_open_missing_save_picker_if_pending() {
 /// Returns whether the pick has been taken over. `false` means "not yet" -- the core `CreateFileW`
 /// detour has not gone live -- and the caller retries on its next tick.
 pub(crate) fn boot_os_open_missing_save_picker() -> bool {
-    // H4, hoisted out of `os_pick_validated` on purpose. Inside, a not-yet-live detour is a
-    // `NotOpened` abort -- and the dialog thread has no next tick to spend it on, so it would fall
-    // straight through to the in-game browser the very first time the picker armed, which is nearly
-    // always: the boot picker arms within milliseconds of `DllMain` while the detour installs from a
-    // freshly spawned thread. Checking here, on a caller that is re-entered every tick, makes the
-    // normal case a retry and keeps the fallback for a detour that never arrives at all.
+    // Checked here, on a caller re-entered every tick, not inside `os_pick_validated`: the boot
+    // picker arms within milliseconds of `DllMain`, before the detour is live, and the dialog thread
+    // has no next tick to retry on.
     if !crate::save_file_core_hooks_live() {
         let waited = BOOT_OS_CORE_HOOK_WAIT_STARTED
             .get_or_init(Instant::now)
@@ -212,15 +120,12 @@ pub(crate) fn boot_os_open_missing_save_picker() -> bool {
         ));
     }
     if BOOT_OS_THREAD_STARTED.swap(true, Ordering::SeqCst) {
-        // The thread is already up and owns the state; report the pick as taken so the caller does
-        // not release the latch out from under it.
+        // The thread owns the state; the caller must not release the latch.
         return true;
     }
     let spawned = std::thread::Builder::new()
         .name("er-quickload-boot-os-picker".to_owned())
         .spawn(|| {
-            // A panic must not leave the boot latched open with nothing behind it, so the bail-out
-            // hands the pick to the in-game browser.
             if std::panic::catch_unwind(boot_os_picker_thread).is_err() {
                 boot_os_fall_back_to_in_game("the boot OS picker thread panicked");
             }
@@ -234,11 +139,9 @@ pub(crate) fn boot_os_open_missing_save_picker() -> bool {
 
 /// The dialog, and the one decision each outcome leads to. Runs on `er-quickload-boot-os-picker`.
 pub(crate) fn boot_os_picker_thread() {
-    // Same flavor filter and the same source of it as the in-game boot arm, so the two surfaces
-    // cannot offer different containers at the same boot.
+    // Same flavor filter and start directory as the in-game boot arm.
     let seamless = save_picker_seamless_mode_after_settle("boot-os-picker");
     let extensions: &[&str] = if seamless { &["co2", "sl2"] } else { &["sl2"] };
-    // Same start directory as the in-game boot arm, for the same reason.
     let start_dir = crate::save_picker_title_start_dir();
     let Some(start_dir) = start_dir.to_str().map(save_picker_windows_path_string) else {
         boot_os_fall_back_to_in_game("the boot start directory is not representable as text");
@@ -246,17 +149,13 @@ pub(crate) fn boot_os_picker_thread() {
     };
     SAVE_PICKER_OS_BOOT_OPEN_COUNT.fetch_add(1, Ordering::SeqCst);
     SAVE_PICKER_OPEN_COUNT.fetch_add(1, Ordering::SeqCst);
-    // Sample the game task's free-running beat on both sides of the blocking call. Taken here by a
-    // thread that is provably alive, so the pair measures the game's liveness across the dialog
-    // rather than our own -- the question the first live run could not answer.
+    // The game task's beat on both sides of the blocking call: its liveness across the dialog.
     SAVE_PICKER_BOOT_GAME_TICKS_AT_OPEN.store(
         GAME_TASK_TICKS_TOTAL.load(Ordering::SeqCst),
         Ordering::SeqCst,
     );
-    // The staging is done after the claim drops, not inside the closure: it enumerates a directory
-    // and reads every candidate container, and unlike the System>Quit arms there is no save-flow
-    // tick reading `SAVE_PICKER_OS_DIALOG_OPEN` as a "browser is live" term at boot, so nothing
-    // needs the claim held across it. The closure only copies the path out.
+    // Staging (a directory enumeration) runs after the claim drops: at boot no save-flow tick reads
+    // `SAVE_PICKER_OS_DIALOG_OPEN`.
     let picked = os_pick_validated(
         false,
         start_dir,
@@ -292,20 +191,13 @@ pub(crate) fn boot_os_picker_thread() {
 /// Hand an accepted container to the character sub-picker -- the same second stage the in-game arm
 /// reaches after its own file pick.
 ///
-/// Not optional, and not symmetry for its own sake. `native_fullread_slot()` reads the slot the
-/// sub-picker records; with none recorded it falls through to the configured autoload slot and
-/// finally to slot 0, and a picked container whose slot 0 is empty then trips the save watchdog's
-/// `process::abort()`. Choosing the file in the OS dialog and the character in the overlay is what
-/// keeps "the OS dialog picked my save" from meaning "the game loaded a different character".
-///
-/// The overlay is armed with a browser rooted at the picked file's own folder, so the sub-picker's
-/// existing back lands somewhere real. That is a deliberate hand-off to the other surface rather
-/// than a re-open of this one: comdlg32 has no character list, and reopening it on back is the
-/// reopen loop this whole design refuses.
+/// Required: `native_fullread_slot()` reads the slot the sub-picker records, else falls through to
+/// the configured autoload slot and then slot 0, and an empty slot 0 trips the save watchdog's
+/// `process::abort()`. The overlay's browser is rooted at the picked file's folder, so the
+/// sub-picker's back lands somewhere real instead of reopening comdlg32.
 pub(crate) fn boot_os_stage_pick(path: PathBuf) {
     if !crate::boot_stage_picked_save_for_character_choice(path.clone()) {
-        // The predicate accepted it and the slot parse then found nothing -- the two disagree, so
-        // there is nothing to choose from. Back to the in-game browser rather than a dead stage.
+        // The pick predicate accepted it but the slot parse found nothing.
         boot_os_fall_back_to_in_game(&format!(
             "'{}' cleared the pick predicate but yielded no character slots",
             path.display()
@@ -334,39 +226,30 @@ pub(crate) fn boot_os_fall_back_to_in_game(reason: &str) -> bool {
 
 /// Record the cancel durably, then quit. Runs entirely on the picker thread.
 ///
-/// Order is the whole design, because every step after the first has to survive the possibility
-/// that the game is already dead:
+/// Ordered so each step survives the game already being dead:
 ///
-///  1. **counters** -- so any flush that does happen carries the outcome;
-///  2. **bootstrap event** -- append-only, lock-free, no game state touched. This is the record that
-///     cannot fail: it is the same channel `bootstrap.jsonl` already uses from `DllMain` and from
-///     spawned threads, and the harness preserves it alongside the telemetry;
-///  3. **telemetry flush, `try_lock`** -- the nice-to-have. Success makes the main oracle file
-///     describe the cancel; failure records itself as `boot_telemetry_flushed = 0` and costs
-///     nothing, because step 2 already told the story;
-///  4. **`ExitProcess(0)`**.
+///  1. counters, so any flush carries the outcome;
+///  2. bootstrap event: append-only and lock-free, the `bootstrap.jsonl` channel, the record that
+///     cannot fail;
+///  3. telemetry flush with `try_lock`; a failure records `boot_telemetry_flushed = 0`;
+///  4. `ExitProcess(0)`.
 ///
-/// `ExitProcess(0)` is the product's own quit: `system_quit_dialog_handlers.rs` uses it for a
-/// confirmed Return to Desktop and `system_quit_ownership_repro.rs` for the quit teardown, both
-/// deliberately in preference to the native quit (which rebuilds a title whose `MenuOffscrRendParam`
-/// table the teardown has unloaded, and `DLPanic`s). The in-world path requests a character save
-/// first and releases the cursor clip; here there is no character to save -- that is the premise of
-/// a missing-save boot -- so only the input release carries over.
+/// `ExitProcess(0)` rather than the native quit, which rebuilds a title whose `MenuOffscrRendParam`
+/// table the teardown has unloaded and `DLPanic`s. With no character to save, only the input
+/// release carries over from the in-world quit.
 pub(crate) fn boot_os_perform_cancel_exit() -> ! {
     SAVE_PICKER_OS_BOOT_CANCEL_EXIT_COUNT.fetch_add(1, Ordering::SeqCst);
     SAVE_PICKER_OS_BOOT_STATE.store(BOOT_PICKER_CANCEL_EXIT, Ordering::SeqCst);
     append_autoload_debug(format_args!(
         "save-picker-boot-os: the user CANCELLED the boot save picker -- at a missing-save boot that means quit (OK -> choose a save, Cancel -> exit)"
     ));
-    // The record that cannot fail. Written before the flush is attempted, because the flush is the
-    // part that depends on a thread which may already be gone.
+    // Before the flush, which depends on a thread that may already be gone.
     write_bootstrap_event(BOOTSTRAP_EVENT_BOOT_PICKER_CANCEL_EXIT, "cancelled");
     let flushed = try_write_telemetry_off_game_task(false, BOOT_EXIT_FLUSH_ATTEMPTS);
     SAVE_PICKER_BOOT_TELEMETRY_FLUSHED.store(usize::from(flushed), Ordering::SeqCst);
     SAVE_PICKER_OS_BOOT_EXIT_PERFORMED.store(1, Ordering::SeqCst);
-    // Flush once more when the first attempt worked, so the file also carries `exit_performed = 1`
-    // and `telemetry_flushed = 1` rather than the values from one step earlier. Skipped entirely
-    // when the lock was unavailable -- retrying a lock nobody is releasing only delays the quit.
+    // A second flush carries `exit_performed = 1` and `telemetry_flushed = 1`; skipped when the lock
+    // was unavailable.
     if flushed {
         let _ = try_write_telemetry_off_game_task(false, 1);
     }
@@ -387,7 +270,6 @@ pub(crate) fn boot_os_perform_cancel_exit() -> ! {
             " -- the state mutex was not available, so er-quickload-telemetry.json predates this cancel; er-quickload-bootstrap.jsonl carries the outcome"
         }
     ));
-    // ExitProcess never returns, so it is the `!` tail expression.
     unsafe { windows::Win32::System::Threading::ExitProcess(0) }
 }
 
@@ -396,14 +278,8 @@ mod save_picker_boot_tests {
     use super::*;
     use std::time::Duration;
 
-    /// The detour wait is finite, and the cancel path has no wait at all.
-    ///
-    /// The second half is the point. The first version of this file made the user's quit depend on
-    /// the game task performing it, with a 5s bound; the first live run showed the task had been
-    /// silent for 12 seconds by then, so the bound was not a backstop but the only path, and its
-    /// only effect was 5 seconds of dead game after the user pressed Cancel. The cancel path now
-    /// runs entirely on the thread that just returned from comdlg32, and the only bounded thing left
-    /// on it is a `try_lock` flush attempt whose failure is recorded rather than waited out.
+    /// The detour wait is finite, and the cancel path waits for nothing but a bounded `try_lock`
+    /// flush whose failure is recorded.
     #[test]
     fn the_cancel_path_waits_for_nothing() {
         assert!(BOOT_OS_CORE_HOOK_WAIT > Duration::ZERO);

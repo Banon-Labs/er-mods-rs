@@ -42,20 +42,16 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# Resolved by scripts/struct_drift_out.py, not spelled here: this used to be a literal
-# containing an agent session UUID, which is correct for exactly one session and wrong for
-# every other one. `$ER_STRUCT_DRIFT_OUT` still overrides, and so does `--out-dir`.
+# The output directory comes from scripts/struct_drift_out.py; `$ER_STRUCT_DRIFT_OUT` overrides
+# it, and so does `--out-dir`.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import struct_drift_out  # noqa: E402 -- the path is set up on the line above
 
 DEFAULT_OUT = struct_drift_out.default_out()
 
-# Owning class per constant, read from the doc comment above it. `None` records a deliberate
-# "this is not a game structure" (a Windows ABI struct cannot move in a game patch) or "no class
-# owns this" so the reason survives instead of being rediscovered.
 # Owning object per repo constant, read out of the doc comment the RE was recorded in -- never
 # inferred from the number, and never from a class name that merely appears nearby (the same file
-# mentions `CSDlcImp` beside the `DLString` offsets, and an auto-match happily proposed it).
+# mentions `CSDlcImp` beside the `DLString` offsets).
 #
 #   "Class"            one named class. If it is a leaf, any route's evidence counts.
 #   ("A", "B", ...)    the field belongs to a shared base, so several concrete classes are asked
@@ -111,19 +107,14 @@ OWNERS: dict[str, object] = {
     "INGAMESTEP_OVERRIDE_TRIGGER_OFFSET": ("CS::InGameStep", "CS::TitleStep"),
     "INGAMESTEP_OVERRIDE_GUARD_OFFSET": ("CS::InGameStep", "CS::TitleStep"),
     "INGAMESTEP_OVERRIDE_TARGET_OFFSET": ("CS::InGameStep", "CS::TitleStep"),
-    # ADJUDICATED 2026-08-31: 0x48, and it had been 0x40 since introduction -- not drift, an
-    # offset that was never a field. The step-template constructor (1.16.2 0x140dec6d0 /
-    # 1.17 0x140dee4d0, 57/57 aligned) zeroes currentState+requestedState as one qword at
-    # +0x48 in both builds and never touches 0x40, which holds
-    # FD4ComponentAttachSystem_Step::allocator. Frozen in
-    # scripts/check-object-field-offsets.py and pinned there to 0x48.
+    # 0x48: the step-template constructor (1.16.2 0x140dec6d0 / 1.17 0x140dee4d0, 57/57 aligned)
+    # zeroes currentState+requestedState as one qword at +0x48 in both builds and never touches
+    # 0x40, which holds FD4ComponentAttachSystem_Step::allocator. Pinned in
+    # scripts/check-object-field-offsets.py.
     "CS_SYSTEM_STEP_CURRENT_STATE_OFFSET": "CS::CSSystemStep",  # 0x48 cleared
-    # The same field under the boot-progress crate's local alias, which is a straight
-    # `= er_game_base::rva::CS_SYSTEM_STEP_CURRENT_STATE_OFFSET` and whose doc comment names
-    # `CS::CSSystemStep` outright. It went unattributed the moment the shared constant moved
-    # 0x40 -> 0x48, because the ratchet keys on (name, file, value) -- so a corrected offset
-    # enters as a new row and the gate refuses growth. Attributing the alias is the documented
-    # exit from that, not a refresh.
+    # The same field under the boot-progress crate's local alias, a straight
+    # `= er_game_base::rva::CS_SYSTEM_STEP_CURRENT_STATE_OFFSET` whose doc comment names
+    # `CS::CSSystemStep`. The ratchet keys on (name, file, value), so it is attributed by name.
     "BOOT_SYS_STEP_STATE_OFFSET": "CS::CSSystemStep",
     # --- menus --------------------------------------------------------------------------------
     "GRID_CONTROL_VIEW_COL_BASE_OFFSET": "CS::GridControl",
@@ -216,15 +207,11 @@ OWNERS: dict[str, object] = {
     # the witnesses table below: `GameMan::GameMan` reaches the whole 0xdd0..0xe08 region through
     # `lea rdi,[rsi+0xdd0]` and never writes 0xdf0 through `this`, so a displacement census keyed
     # on the ctor's base register finds nothing and a witness row here would fail, not confirm.
-    # It carried two other names -- `OWNER_DF0_OFFSET` and `DF0_OFFSET`, both in
-    # `bootstrap_drive.rs`, both claiming a mechanism it does not have -- until 2026-08-31.
     "GAME_MAN_FILE_PATH_STRING_LEN_DF0_OFFSET": "CS::GameMan",
     # --- 2026-08-31 unattributed-owner sweep --------------------------------------------------
-    # Each of these was UNATTRIBUTED until its own doc comment was read at the definition site;
-    # every class below is RTTI-paired in both images, and the verdict beside it is what
-    # `scripts/clear-fields-by-object.py` returned for that (class, offset) on the day it was
-    # added. A verdict of still-unknown is recorded as an attribution and not as a clearance --
-    # naming the owner is what makes the offset measurable later; it is not evidence it held.
+    # Owners read from each constant's doc comment at its definition site; every class below is
+    # RTTI-paired in both images, and the verdict beside it is what the cross-build witness
+    # returned for that (class, offset). Still-unknown is an attribution, not a clearance.
     #
     # CS::CSMenuProfModelRend (vtable 0x142b80128 / 0x142b831d8). portrait_camera.rs states it
     # outright: "All offsets are BYTE offsets from the renderer (CSMenuProfModelRend) base."
@@ -235,18 +222,14 @@ OWNERS: dict[str, object] = {
     "PROFILE_RENDERER_MODEL_INS_OFFSET": "CS::CSMenuProfModelRend",  # 0x778 still-unknown
     "PROFILE_ANIM_HANDLE_OFFSET": "CS::CSMenuProfModelRend",  # 0x96c still-unknown
     "TITLE_CUSTOM_COVER_PROFILE_RENDERER_TEX_INDEX_OFFSET": "CS::CSMenuProfModelRend",  # 0x9a8
-    # FD4::FD4PadDevice / FD4::FD4PadManager (2026-08-31). The census left VK_ARRAY_88_OFFSET as
-    # the only offset that was both written through and unsettled, attributed to CS::CSInGamePad --
-    # a class that yields 2 usable paired bodies out of 40, which is why it would not settle. It is
-    # the wrong class. The array's only writer (1.16.2 0x1426634a0, `mov byte [rcx+rdx*2+0x88],1`,
-    # bound `cmp eax,0x50` on id-1000) is called from exactly four sites (0x140240e70, 0x140241130,
-    # 0x140e321b0, 0x140e32470) and every one of them computes `rcx` as `*(manager + 0x18 + dev*8)`
+    # FD4::FD4PadDevice / FD4::FD4PadManager, not CS::CSInGamePad. The array's only writer
+    # (1.16.2 0x1426634a0, `mov byte [rcx+rdx*2+0x88],1`, bound `cmp eax,0x50` on id-1000) is
+    # called from exactly four sites (0x140240e70, 0x140241130, 0x140e321b0, 0x140e32470) and
+    # every one of them computes `rcx` as `*(manager + 0x18 + dev*8)`
     # = `FD4PadManager::padDevices[dev]`. `FD4PadManager::Init` fills that array with
     # `HeapAlloc(0x3c0)` + `FD4PadDevice::FD4PadDevice` + `FD4PadDevice::vftable`. The CSInGamePad
     # is one indirection away: it holds the device at its own +0x10 (Ghidra's type name
-    # `CSInGamePad0x10` records exactly that).
-    #
-    # Both 1.17 values re-measured, held, and frozen in
+    # `CSInGamePad0x10` records exactly that). Both 1.17 values are frozen in
     # scripts/check-object-field-offsets.py.
     "VK_ARRAY_88_OFFSET": "FD4::FD4PadDevice",  # 0x88 cleared (writer 7/7 aligned; ctor 168/168)
     "PAD_MGR_DEVICES_18_OFFSET": "FD4::FD4PadManager",  # 0x18 cleared (builder A 195/195 aligned)
@@ -347,11 +330,10 @@ NON_GAME_STRUCT_REASONS = {
 BASE_SUBOBJECT_LIMIT = 0x10
 
 # Constants whose owning object has no vtable of its own, adjudicated instead against one named
-# consumer function: `constant -> (witness label prefix, base register)`. The witness evidence was
-# re-measured by the cross-build `clear-fields-by-object.py --witness` (deleted 2026-10-23), never
-# quoted from notes. The object identity here rests on the repo's own RE (recorded in the doc comment
-# beside the constant) rather than on RTTI, which is weaker -- so these are reported as
-# cleared-by-named-witness, not as cleared, and the witness is printed with them.
+# consumer function: `constant -> (witness label prefix, base register)`, measured by a cross-build
+# witness, never quoted from notes. The object identity here rests on the repo's own RE
+# (recorded in the doc comment beside the constant) rather than on RTTI, which is weaker -- so
+# these are reported as cleared-by-named-witness, not as cleared, and the witness is printed with them.
 NAMED_WITNESS: dict[str, tuple[str, str]] = {
     # Ghidra 1.16.2 decompiles FUN_14073bc10 as `(longlong param_1, uint param_2)` reading
     # param_1+0xd0/0xd8/0xdc and writing `*(uint *)(param_1 + 0xd4) = index` -- one object, and

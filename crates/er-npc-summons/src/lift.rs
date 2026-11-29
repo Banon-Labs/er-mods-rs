@@ -15,10 +15,9 @@
 //! - a handle is matched on its block (high dword) and index (low 20 bits), which holds for both
 //!   kinds, so a lift's asset and its collision parts all map to the lift's entity id.
 //!
-//! While the player is airborne the last answer stands, so a jump on a lift does not flap the fact.
-//! A companion is aboard when it stands on the same lift, however far from the player: measured
-//! 2026-10-06, the turtles stopped 1.8-2 m away on a lift and kept re-boarding against a fixed
-//! radius.
+//! While the player is airborne the last answer stands. A companion is aboard when it stands on the
+//! same lift, at any distance (measured 2026-10-06: turtles stopped 1.8-2 m away and a fixed radius
+//! made them re-board).
 
 #![cfg_attr(not(windows), allow(dead_code))]
 

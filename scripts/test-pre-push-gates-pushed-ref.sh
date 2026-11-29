@@ -2,20 +2,10 @@
 # Prove scripts/hooks/pre-push runs the suite on the commit being pushed, not on the checkout `git
 # push` was typed in.
 #
-# The defect this pins, measured 2026-10-05: `git -C <main checkout> push -u origin <branch>`,
-# from a checkout that had another branch out. The stage selection diffed the pushed ref; check.sh
-# then read the main checkout's working tree, went red on a crate the pushed branch does not
-# contain, and would equally have passed code the pushed branch breaks.
-#
-# How it is measured. A fixture repository carries two commits whose stub scripts/check.sh differ:
-# each records which commit it is and in which directory it ran, and exits with that commit's own
-# verdict. The checkout sits on commit A and pushes commit B through the real hook. A hook that
-# gates the checkout records A; a hook that gates the push records B. The verdict half matters as
-# much as the record: B's check.sh fails, so the push must fail even though A's would pass.
-#
-# Nothing here touches the repository it lives in: every git command names a fixture under a temp
-# directory, the hook is invoked with that fixture as its cwd, and the gate worktree the hook pins
-# lands under the fixture.
+# Two fixture commits whose stub scripts/check.sh records which commit and directory it ran in and
+# exits with that commit's verdict. The checkout is on A and pushes B through the real hook: B must
+# be recorded, and B's failing verdict must fail the push. Every git command names a fixture under
+# a temp directory.
 set -uo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -66,9 +56,7 @@ import sys
 # A narrowed selection, so the hook takes its ER_CHECK_STAGES branch.
 print("\n".join(["lint", "policy"] if "--stages" in sys.argv else ["lint"]))
 PY
-# The stub also behaves like the real check.sh towards its result directory: it clears the stage
-# logs it finds there and writes its own, so a hook that hands every tip the same directory loses
-# the earlier tip's log exactly the way the real one did.
+# Like the real check.sh, the stub clears the stage logs in its result directory and writes its own.
 cat >"$fixture/scripts/check.sh" <<'SH'
 #!/usr/bin/env bash
 printf 'tree=%s head=%s which=%s stages=%s input=%s results=%s\n' \
@@ -200,8 +188,7 @@ fi
 
 # --- ...and each tip's stage logs survive the next tip's run --------------------------------
 #
-# The defect, measured 2026-10-08: every tip's check.sh wrote to the one shared result directory,
-# so a red tip's logs were deleted by the next tip's run before anyone read them.
+# Each tip writes its own result directory (2026-10-08: a shared one lost a red tip's logs).
 if [[ $rec_a == *"results=$logs/$sha_a"* && $rec_b == *"results=$logs/$sha_b"* ]]; then
 	ok "each tip's suite is handed its own result directory, keyed by its sha"
 else
@@ -236,10 +223,8 @@ fi
 
 # --- negative control ----------------------------------------------------------------------
 #
-# Without this, the cases above would pass on any fixture where the stub happened to record B. So
-# the same push runs through a copy of the hook whose "is this tip HEAD" test is replaced by
-# `false` -- the hook as it was before 2026-10-05, gating whatever is checked out -- and that copy
-# must record A. Both occurrences must be replaced, or the control is measuring a half-edited hook.
+# A copy of the hook whose "is this tip HEAD" test (both occurrences) is replaced by `false` gates
+# the checkout, and must record A.
 # shellcheck disable=SC2016  # a regex matching the hook's literal source text, not an expansion.
 not_head_test='\[\[ -n \$sha && \$sha != "\$head_sha" \]\]'
 occurrences=$(grep -c "$not_head_test" "$hook")

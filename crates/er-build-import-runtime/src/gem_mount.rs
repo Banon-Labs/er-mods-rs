@@ -1,18 +1,12 @@
 //! Whether a gem may be mounted on an armament -- the game's rule, transcribed.
 //!
-//! # Why this has to exist on both sides
-//!
-//! Nothing in the grant path stops a gem being written onto an armament that cannot take it: the
-//! item id and the skill id are two numbers, and the engine stores what it is handed. So a build
-//! can ask for `Golden Parry` on a katana, get it, and the character then carries a combination
-//! the game itself would never let a player make -- which the export then faithfully reports, and
-//! the planner refuses to believe.
+//! The engine stores whatever gem it is handed, so a build can put `Golden Parry` on a katana, a
+//! pairing the game never allows and the planner rejects.
 //!
 //! The rule is `CheckIfWepTypeCanEquipGem` @`0x140d2cc70`: a switch on `EquipParamWeapon::wepType`
-//! selecting one `canMountWep_*` flag off the `EquipParamGem` row, and `false` for any weapon type
-//! it does not list (ammunition, unarmed). The switch is transcribed below rather than called,
-//! because calling it needs an `EquipParamGemLookupResult` the caller would have to build, and the
-//! flags are plain param fields either way.
+//! selecting one `canMountWep_*` flag of the `EquipParamGem` row, `false` for unlisted types
+//! (ammunition, unarmed). Transcribed rather than called, since calling needs an
+//! `EquipParamGemLookupResult` and the flags are plain param fields.
 
 use eldenring::cs::{EquipParamGem, SoloParamRepository};
 use eldenring::param::EQUIP_PARAM_GEM_ST;
@@ -20,7 +14,7 @@ use fromsoftware_shared::FromStatic;
 
 /// Whether `gem_row` may be mounted on an armament of `wep_type`.
 ///
-/// `false` when either row is missing, which is the same answer the engine gives for a null row.
+/// `false` when either row is missing, as the engine answers for a null row.
 #[must_use]
 pub fn gem_can_mount(gem_row: u32, wep_type: u16) -> bool {
     // Safety: read-only row access behind the populated-singleton check.
@@ -34,8 +28,7 @@ pub fn gem_can_mount(gem_row: u32, wep_type: u16) -> bool {
 
 /// The `canMountWep_*` flag `wep_type` selects, transcribed from `CheckIfWepTypeCanEquipGem`.
 ///
-/// A weapon type the switch does not list -- 0x21 unarmed, 0x51..0x56 ammunition -- falls through
-/// to `false` in the engine too.
+/// Unlisted types -- 0x21 unarmed, 0x51..0x56 ammunition -- are `false` in the engine too.
 fn flag_for(row: &EQUIP_PARAM_GEM_ST, wep_type: u16) -> bool {
     match wep_type {
         0x01 => row.can_mount_wep_dagger(),

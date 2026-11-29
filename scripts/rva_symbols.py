@@ -1,39 +1,15 @@
 #!/usr/bin/env python3
 """Which symbol declares this address? Every spelling this tree uses, or an honest "I cannot tell".
 
-Why this exists
----------------
-Two gates were caught on 2026-08-30 giving a confidently wrong answer to the same question, for
-the same reason.
+A regex over spellings misses addresses declared as enum discriminants, through module paths or
+aliases (`MenuJobWait = 0x00b0d400` in `#[repr(u32)] enum MenuTraceRva`, reached as
+`TITLE_MENU_JOB_WAIT_RVA`). So this module reads every declaration form in `crates/`, evaluates
+each to a number, and matches on values.
 
-  `check-stale-rva-calls.py` searched for a SCREAMING_SNAKE constant added to a module base. It
-  reported `1 known ungated site(s), none new` while roughly twenty real sites stood, because
-  `er-title-flow` spells most of its addresses as enum variants
-  (`ProfileLoadMenuRva::ProfileLoadSelectSaveSlot as usize`) and other crates reach one through its
-  module (`jp::GAME_MAN_GLOBAL_RVA`).
-
-  `check-1170-translation-collisions.py` (deleted with the carry, 2026-10-23) searched for the
-  literal `const NAME: usize = 0x<addr>;` and, finding none, printed "row B is claimed by no
-  feature: deleting it removes this collision at zero cost." For 1.16.2 0xb0d400 (2.7.2.0
-  0xb0efd0, the value the selftest now pins) that advice was wrong and destructive. The declaration is
-  `MenuJobWait = 0x00b0d400` inside `#[repr(u32)] pub enum MenuTraceRva`, reached through
-  `pub const TITLE_MENU_JOB_WAIT_RVA: usize = MenuTraceRva::MenuJobWait as usize;`. The hex literal
-  is in the tree; the shape `const NAME: usize = 0x..;` is not. Its three live use sites are on the
-  autoload path (`native_title_job.rs`, and twice in `title_load_step_hooks.rs`; a fourth mention is
-  the string label passed beside one of them). Following the gate's own advice would have deleted a
-  working feature's address.
-
-Both failures are one failure: Searching for a spelling finds SPELLINGS, not addresses. So this
-module resolves values. It reads every declaration form in `crates/`, evaluates each to a number,
-and answers "which symbols equal this address" from the resolved values rather than from a regex
-over the source text.
-
-The part that matters more than the matching
---------------------------------------------
-"I found no reference" and "there is no reference" are different facts and must not print the same
-sentence. A resolver has a residue -- declarations whose right-hand side it could not evaluate --
-and while that residue is non-empty, any one of them could be the address. So `claims()` returns
-`proven_unclaimed` as a separate field from `found_nothing`, and it is True only when
+"I found no reference" and "there is no reference" must not print the same sentence. The residue
+is the declarations whose right-hand side could not be evaluated; while it is non-empty any of
+them could be the address. `claims()` returns `proven_unclaimed` apart from `found_nothing`, True
+only when
 
   * the walk read files (a scan that read nothing must never look like a clean scan);
   * No declaration in the integer-valued universe resolved to the address;
@@ -41,15 +17,11 @@ and while that residue is non-empty, any one of them could be the address. So `c
     address with no constant name at all -- er-reload-trace shipped exactly that); and
   * the residue that could hold this address is empty.
 
-A caller may only advise deletion when `proven_unclaimed` is True. Anything else is
-"not proven", and the difference is a deleted feature.
+A caller may only advise deletion when `proven_unclaimed` is True.
 
-The universe, stated so the proof means something
--------------------------------------------------
-An address constant in Rust is an integer-typed `const`/`static`, an integer-repr enum's
-discriminant, an element of an integer array/slice/tuple, or an integer `Range` band. Three classes
-are then subtracted, each for a reason about what the thing is rather than what it is called --
-which is the discipline the failures above violated:
+The universe: an integer-typed `const`/`static`, an integer-repr enum's discriminant, an element
+of an integer array/slice/tuple, or an integer `Range` band. Three classes are subtracted, each by
+what the thing is rather than what it is called:
 
   * a non-integer type. A `&str` cannot hold an address, so an unevaluated one does not weaken the
     proof;
@@ -61,9 +33,8 @@ which is the discipline the failures above violated:
     eldenring.exe's image. A constant that adds a layout quantity to something else is not in this
     class and stays in the residue.
 
-Measured on this tree, 2026-08-30: 5124 address-capable declarations, 285 unevaluated, 219 of them
-layout-derived, 66 genuinely unread, and 4 wide enough to hold a `.text` RVA. Those four are what
-stands between the three baselined collisions and a proof that nothing claims them.
+Measured 2026-08-30: 5124 address-capable declarations, 285 unevaluated, 219 of them
+layout-derived, 66 unread, 4 wide enough to hold a `.text` RVA.
 
     python3 scripts/rva_symbols.py 0xb0efd0        # who declares this address
     python3 scripts/rva_symbols.py 0x140b0efd0     # VA or RVA, both accepted
@@ -81,17 +52,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CRATES = os.path.join(ROOT, "crates")
 IMAGE_BASE = 0x140000000
 
-# The sibling `fromsoftware-rs` checkout this repo's Cargo.toml path-deps actually point at
-# (`../../../fromsoftware-rs/crates/eldenring`, `.../shared`, verified against
-# `crates/er-death-persist/Cargo.toml` and `crates/er-loading-portrait-core/Cargo.toml`). Read
-# only for struct/enum/bitfield layout and macro-sourced associated-const values -- never as a
-# source of address declarations. Files here are never added to `files_read`, `decls`, `text` or
-# the address universe: this repo's own `crates/` tree is the only thing "who claims this
-# address" is ever asked about, and widening that scope would make the universe/residue counts
-# describe a tree nobody asked about. Scoped to `eldenring` + `shared` because those are the only
-# two fromsoftware-rs crates any `crates/*/Cargo.toml` path-depends on (checked 2026-08-30); a repo
-# missing the sibling checkout (or a future removal of these deps) degrades gracefully -- every
-# reader below is a no-op over an empty/absent tree, not a crash.
+# The sibling `fromsoftware-rs` checkout the crates path-depend on (`eldenring` and `shared` are
+# the only two, checked 2026-08-30). Read only for type layout and macro-sourced associated
+# consts, never as a source of address declarations: nothing here enters `files_read`, `decls`,
+# `text` or the universe. An absent checkout makes every reader a no-op.
 FROMSOFT_TYPE_ROOTS = [
     os.path.normpath(os.path.join(ROOT, "..", "fromsoftware-rs", "crates", "eldenring")),
     os.path.normpath(os.path.join(ROOT, "..", "fromsoftware-rs", "crates", "shared")),
@@ -106,26 +70,10 @@ FROMSOFT_TYPE_ROOTS = [
 def code_only(text):
     """`text` with every Rust comment and string body blanked to spaces, offsets preserved.
 
-    Moved here from `check-stale-rva-calls.py` on 2026-08-30 so both gates share one dialect
-    instead of growing a third. That gate's baseline was contaminated by not doing this at all:
-    two of its three rows were prose -- a `//` paragraph in `er-game-base/src/game_build.rs`
-    explaining that "a stale address is equally reachable as a CALL (`transmute(base + RVA)`)",
-    and a `///` doc comment in `er-invasion-warp-core/src/lib.rs` saying every call "used to be a
-    bare `transmute(base + SOME_RVA)`". Both were recorded as findings. That is worse than a plain
-    false positive: a ratchet whose baseline holds non-findings stays green while real sites are
-    added beside them, and the next agent to shrink the baseline "fixes" a sentence.
+    Shared with `check-stale-rva-calls.py`. Prose and quoted examples that mention an address are
+    not claims on it, and nothing either gate looks for can live inside a string literal.
 
-    It matters in the other direction here. All three collision addresses this module was written
-    for appear in `crates/` only inside doc comments that describe the collision. Counting those
-    as claims would make every address look live and the gate's advice useless; failing to blank
-    them would be the mirror image of the bug it exists to fix.
-
-    String bodies are blanked for the same reason comments are, and it is the same failure one
-    step along: `"// transmute(base + QUOTED_RVA)"` is a quoted example, not a call. Nothing
-    either gate looks for can legitimately live inside a string literal, so blanking the body
-    cannot hide a finding, while leaving it readable manufactures one.
-
-    The two are parsed together rather than in separate passes, because each can quote the other:
+    Comments and strings are parsed together, because each can quote the other:
     a `//` inside a string does not open a comment, and a `"` inside a comment does not open a
     string. Getting that backwards would blank live code. Block comments nest, as they do in Rust;
     raw strings honour their hash count; and a `'` is a char literal only when it closes,
@@ -218,12 +166,8 @@ def rust_sources(root=None):
 # Declaration forms
 # --------------------------------------------------------------------------------------------
 
-# An integer-valued type. The residue that blocks a deletion recommendation is counted over
-# declarations of these types only, so what counts is written down rather than assumed: a `&str`
-# or a struct literal cannot be an address, and letting one sit in the residue would suppress the
-# advice forever for no reason. `Range` is in because a band constant
-# (`const LEGACY_CONFIRM_CALLER_BAND: Range<usize> = 0x7a3000..0x7a4000;`) claims every address
-# inside it, and arrays/slices are in because a table of addresses claims each element.
+# The residue is counted over these types only. `Range` is in because a band constant claims
+# every address inside it; arrays/slices because a table claims each element.
 INT_SCALAR = r"(?:usize|isize|u8|u16|u32|u64|u128|i8|i16|i32|i64|i128)"
 INT_TYPE = re.compile(
     r"^\s*(?:&'?\w*\s*)?(?:\[\s*)?"
@@ -234,11 +178,8 @@ INT_TYPE = re.compile(
     + r"\b"
 )
 
-# A declaration is found by its head and then scanned, not matched whole. A single regex cannot do
-# it: `const TABLE: [usize; 2] = [..];` puts a `;` inside the type, and `const _: () = assert!(A ==
-# B);` puts an `=` inside the expression, so any `[^=;]` fence either drops array-typed address
-# tables or stops at the wrong character. Both forms carry addresses in this tree, so both are
-# scanned with bracket depth instead.
+# Found by its head, then scanned with bracket depth: `[usize; 2]` puts a `;` in the type and
+# `assert!(A == B)` an `=` in the expression, so no single regex fence works.
 DECLARATION_HEAD = re.compile(
     r"(?:^|[\s;{}()])(?:pub(?:\s*\([^)]*\))?\s+)?(const|static)\s+(?:mut\s+)?"
     r"([A-Za-z_][A-Za-z0-9_]*)\s*:"
@@ -280,15 +221,10 @@ ENUM_HEAD = re.compile(
     r"(?:#\[\s*repr\s*\(\s*([A-Za-z0-9_]+)\s*\)\s*\]\s*)?"
     r"(?:pub(?:\s*\([^)]*\))?\s+)?enum\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>{]*>\s*)?\{"
 )
-# `use a::b::OLD as NEW;` and `use a::{B as C, D as E};`. An alias does not declare a value, but it
-# is another name for one, and a gate that reports "no symbol claims this" while an alias points at
-# a claiming symbol is repeating the miss in a different key.
+# `use a::b::OLD as NEW;` and `use a::{B as C, D as E};`: another name for a claiming symbol.
 USE_LINE = re.compile(r"(?:^|[\s;{}])(?:pub(?:\s*\([^)]*\))?\s+)?use\s+([^;]+);", re.S)
-# An identifier, and not the tail of a numeric literal. Without the lookbehind, `0x007a7b60`
-# yields the "identifier" `x007a7b60`, which resolves to nothing, and every hex constant in the
-# tree becomes unresolvable -- the residue swallows the universe and no address can ever be proven
-# unclaimed. A `.` is in the lookbehind so a method call is left as punctuation the arithmetic
-# filter then rejects, rather than being mistaken for a name.
+# The lookbehind keeps `x007a7b60` in `0x007a7b60` from reading as a name, and leaves a `.method`
+# as punctuation for the arithmetic filter to reject.
 IDENTIFIER = re.compile(
     r"(?<![0-9A-Za-z_.])[A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*"
 )
@@ -322,47 +258,25 @@ BUILTIN = {
 
 ARITHMETIC_ONLY = re.compile(r"^[0-9a-fA-FxXoObB_+\-*/%()<>|&^~! ]*$")
 
-# A `const fn` whose whole body is one expression is a name for an expression, and a call to it
-# with literal arguments is that expression with the arguments substituted. Inlining it is the same
-# discipline as substituting `offset_of!`: evaluate the value rather than exempt the declaration.
-#
-# Why it has to exist: `PORTRAIT_REBUILD_STEPS: usize = portrait_step_bit(2) | portrait_step_bit(4)`
-# is a step bitmask worth 0x14, but `usize` is 64 bits wide so the width test cannot rule it out,
-# and an unevaluated wide declaration sits in every query's residue and suppresses every
-# `proven_unclaimed` answer for every `.text`-scale address. One readable helper in one crate
-# silenced the whole resolver.
-#
-# Deliberately narrow. Only a body that is a single expression -- no `;`, no `let`, no `if`, no
-# `match`, no block -- is inlined, because anything else is control flow this does not evaluate and
-# guessing at it would put a wrong number into the claims universe, which is worse than a residue
-# entry. Arguments are wrapped in parentheses so precedence survives substitution, and the walk is
-# depth-bounded so a helper calling itself cannot spin.
+# A single-expression `const fn` call is inlined with its arguments substituted, so a value such
+# as `portrait_step_bit(2) | portrait_step_bit(4)` (a wide `usize`) leaves the residue. Bodies with
+# `;`, `let`, `if`, `match` or a block are control flow and are not guessed at. Arguments are
+# parenthesized so precedence survives; the depth bound stops self-recursion.
 CONST_FN_HEAD = re.compile(
     r"\bconst\s+fn\s+([A-Za-z_]\w*)\s*\(", re.M
 )
 CONST_FN_INLINE_DEPTH = 4
 
-# How wide is the slot? The residue is what blocks a "nothing claims this" proof, so shrinking it
-# soundly matters more than shrinking it. This is the one sound way to shrink it: a `u8` cannot
-# hold 0x7ad710 no matter what expression fills it, so an unevaluated `&[u8; 64]` byte string is
-# not a declaration that "might be the address" -- it is one that PROVABLY is not.
-#
-# It is the same move `check-stale-rva-calls.py` makes when it excludes `PE_DOS_LFANEW_OFFSET` by
-# value rather than by name: an exclusion has to rest on what the thing is. Excluding byte arrays
-# because they "look like strings" would be the name-based reasoning this whole module exists to
-# stop.
+# A `u8` cannot hold 0x7ad710 whatever fills it, so a too-narrow declaration leaves the residue
+# soundly.
 SCALAR_WIDTH = re.compile(r"\b(" + INT_SCALAR + r")\b")
 WIDTH = {
     "u8": 8, "i8": 7, "u16": 16, "i16": 15, "u32": 32, "i32": 31,
     "u64": 64, "i64": 63, "u128": 128, "i128": 127, "usize": 64, "isize": 63,
 }
 
-# (size, align) in bytes, x86_64-pc-windows-msvc -- the one target this repo cross-compiles the
-# game DLLs for (`cargo xwin build --release --target x86_64-pc-windows-msvc`), so `usize`/`isize`
-# are pinned at 8 rather than left target-generic. Used only to compute `offset_of!`/`size_of!` /
-# `align_of!` calls that reach a real Rust type -- never to guess a value, so an unlisted type
-# (a generic, a smart pointer, a `#[repr(Rust)]` struct with no field list we trust) simply misses
-# this table and the caller falls back to "unresolved", the same as before this table existed.
+# (size, align) in bytes on x86_64-pc-windows-msvc, the game DLLs' only target. An unlisted type
+# stays unresolved.
 PRIMITIVE_SIZE_ALIGN = {
     "u8": (1, 1), "i8": (1, 1), "bool": (1, 1),
     "u16": (2, 2), "i16": (2, 2),
@@ -382,19 +296,9 @@ def _can_hold(type_text, value):
     return True if bits is None else value < (1 << bits)
 
 
-# Rust type layout is not a game address. `offset_of!`, `size_of` and `align_of` compute the layout
-# of our own types: a byte offset inside a struct, or a length. Neither is an address in
-# eldenring.exe's image, so a declaration built only from them and integer literals names no game
-# address whatever number it happens to evaluate to, and keeping it in the residue would suppress
-# every proof forever for no reason. Measured 2026-08-30: 219 of this tree's 285 unevaluated
-# address-capable declarations are exactly that (`PROFILE_SUMMARY_LEVEL_OFFSET`,
-# `PGD_NAME_9C_OFFSET`, the `read_character.rs` field table), leaving 66 that are genuinely
-# unread -- and 4 once the width test below has ruled out the ones too narrow to hold a game RVA.
-#
-# The exclusion is RECURSIVE and it is by what the expression is, not by what it is called -- the
-# same discipline as excluding a PE-header field by value. A constant that adds a layout quantity
-# to something else (`SOME_RVA + size_of::<T>()`) is not layout-derived: the other operand could be
-# a game address, so it stays in the residue and continues to block the proof.
+# `offset_of!`, `size_of` and `align_of` compute our own types' layout, never an address in
+# eldenring.exe. A declaration built only from them and literals, recursively, leaves the residue;
+# `SOME_RVA + size_of::<T>()` does not, since the other operand could be an address.
 LAYOUT_CALL = re.compile(
     r"(?:[A-Za-z_]\w*\s*::\s*)*(?:offset_of|size_of|align_of|size_of_val)\s*(?:!|::\s*<[^<>]*>)?\s*\("
 )
@@ -421,22 +325,13 @@ def _strip_layout_calls(expr):
 
 
 # --------------------------------------------------------------------------------------------
-# Rust type layout -- Evaluated, not just recognised. `_strip_layout_calls` above answers "is this
-# expression built only from layout intrinsics" (for the residue exclusion); the functions below
-# answer "what NUMBER does this layout intrinsic actually compute", by reading the real
-# `#[repr(C)]` struct/enum/bitfield-wrapper definitions this tree and its `fromsoftware-rs` sibling
-# declare. This is what turns `CHR_ASM_UNKD4_OFFSET`/`CHR_ASM_UNKD8_OFFSET` from "excluded by
-# pattern" into "resolved to 0xd4 / 0xd8" -- the actual documented values in
-# `chr_asm_layout.rs`, independently confirmed there against the ctor disassembly
-# (`movq $-1,0xd4(%rsi)`). Every step below fails closed: an unrecognised type, an ambiguous name,
-# or a struct without `#[repr(C...)]` returns None and the caller is left unresolved exactly as it
-# was before this existed -- nothing here can manufacture a wrong value, only a missing one.
+# Rust type layout, evaluated: the number a layout intrinsic computes, read from the `#[repr(C)]`
+# struct/enum/bitfield definitions in this tree and `fromsoftware-rs` (e.g. `CHR_ASM_UNKD4_OFFSET`
+# resolves to 0xd4, matching the ctor's `movq $-1,0xd4(%rsi)`). Every step fails closed: an
+# unknown type, an ambiguous name or a non-`repr(C)` struct gives None, never a guess.
 REPR_C = re.compile(r"repr\s*\(\s*C\b")
-# A permissive sibling of `ENUM_HEAD` (used for address DISCRIMINANTS) for layout purposes only:
-# `ChrAsmArmStyle` carries `#[repr(u32)]` followed by a `#[derive(..)]` before `enum`, which
-# `ENUM_HEAD`'s single-optional-attribute shape does not admit. Kept separate rather than loosening
-# `ENUM_HEAD` itself, so this change cannot alter which enum variants the address-claim scanner
-# sees -- it only widens what this module can compute a size for.
+# For layout only: admits `#[derive(..)]` after `#[repr(u32)]`. Kept apart from `ENUM_HEAD` so the
+# address-claim scanner's set of variants is unchanged.
 ENUM_TYPE_HEAD = re.compile(
     r"#\s*\[\s*repr\s*\(\s*([A-Za-z0-9_]+)\s*\)\s*\]\s*"
     r"(?:#\s*\[[^\[\]]*\]\s*)*"
@@ -448,25 +343,17 @@ STRUCT_HEAD = re.compile(
 FIELD_RE = re.compile(
     r"^(?:#\s*\[[^\[\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?([A-Za-z_]\w*)\s*:\s*(.+)$", re.S
 )
-# `bitfield! { ... pub struct GaitemHandle(u32); ... }` -- a primitive-wrapping newtype whose size
-# is its inner primitive's size. Only the struct line inside the macro body is matched; the bit
-# accessor methods around it are irrelevant to layout.
+# `bitfield! { ... pub struct GaitemHandle(u32); ... }`: sized as its inner primitive.
 BITFIELD_MACRO = re.compile(r"\bbitfield!\s*\{")
 BITFIELD_STRUCT_LINE = re.compile(r"\bstruct\s+([A-Za-z_]\w*)\s*\(\s*([A-Za-z_][\w:]*)\s*\)\s*;")
 # `solo_params!( (SpEffectParam, SP_EFFECT_PARAM_ST, 15), .. )` in fromsoftware-rs's
-# `solo_param_repository.rs` macro-generates `impl SoloParam for SpEffectParam { const INDEX: u32
-# = 15; .. }` -- a param-table row index, not an address, and the macro invocation is the only
-# place its value is spelled out (the `impl` body itself only ever contains the macro's `$Index`
-# placeholder). Matched generically by shape, not hard-coded to `SpEffectParam` specifically, so
-# any other row added to the same macro resolves the same way.
+# `solo_param_repository.rs` generates `const INDEX: u32 = 15`; the invocation is the only place
+# the value is spelled out.
 SOLO_PARAMS_CALL = re.compile(r"\bsolo_params!\s*\(")
 SOLO_PARAM_TUPLE = re.compile(
     r"^\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_][\w:<>]*)\s*,\s*(.+?)\s*\)$", re.S
 )
-# `core::mem::offset_of!(ChrAsm, equipment_param_ids)`, `core::mem::size_of::<i32>()`,
-# `align_of::<T>()`. These substitute a number into the expression text before the ordinary
-# arithmetic evaluator runs, so downstream arithmetic (`OFFSET + COUNT * size_of::<i32>()`) needs
-# no special-casing at all once the intrinsic itself is a plain digit string.
+# Substituted as digits before the arithmetic evaluator runs.
 OFFSET_OF_RE = re.compile(
     r"(?:[A-Za-z_]\w*\s*::\s*)*offset_of\s*!\s*\(\s*([A-Za-z_][\w:]*)\s*,\s*([A-Za-z_][\w.]*)\s*\)"
 )
@@ -493,12 +380,8 @@ def _scan_balanced(text, open_index, open_char, close_char):
 
 
 def _skip_to_struct_open(text, start):
-    """`(index, char)` of the first top-level `{`/`(`/`;` at/after `start`, `<...>` skipped.
-
-    A generic struct's `<T>` parameter list can itself contain `{`/`(`; without tracking angle
-    depth a bound like `struct Foo<T: Fn() -> X>` would stop on the closure-arg `(` instead of the
-    real body opener.
-    """
+    """`(index, char)` of the first top-level `{`/`(`/`;` at/after `start`, `<...>` skipped
+    (a bound like `<T: Fn() -> X>` holds a `(`)."""
     i, n, angle = start, len(text), 0
     while i < n:
         c = text[i]
@@ -586,21 +469,14 @@ class Claims:
 
     @property
     def proven_unclaimed(self):
-        """True only when nothing claims it and the resolver could evaluate everything.
-
-        The two halves are separate on purpose. `found_nothing` is what a regex can tell you;
-        this is what a resolver can prove, and only this may be used to advise a deletion.
-        """
+        """True only when nothing claims it and the resolver could evaluate everything; only this
+        may be used to advise a deletion."""
         return self.files_read > 0 and self.found_nothing and not self.residue
 
 
 def _element_count(expr):
-    """How many elements a literal `[..]` / `&[..]` table has, or None if it is not one.
-
-    The elements need not be numbers: `const ALL_SEAMS: &[MapSeam] = &[MapSeam { .. }, ..];`
-    yields no values at all, but its length is still an ordinary compile-time integer, and leaving
-    `ALL_SEAMS.len()` unresolved put a log-line limit into the residue that blocks every proof.
-    """
+    """How many elements a literal `[..]` / `&[..]` table has, or None if it is not one. The
+    elements need not be numbers (`&[MapSeam { .. }, ..]`)."""
     expr = expr.strip()
     while expr.startswith("&"):
         expr = re.sub(r"^&\s*(?:mut\s+|'\w+\s+)?", "", expr).strip()
@@ -656,9 +532,8 @@ class Index:
         self.text = {}  # path -> comment/string-stripped source
         # `name -> (params, body)` for single-expression `const fn`s; `None` marks an ambiguous name.
         self.const_fns = {}
-        # Type layout, not address declarations -- see the module docstring above `REPR_C`. Keyed
-        # by simple type name; a list because the same name can be declared more than once (only
-        # `len(..) == 1` is trusted, same "ambiguous is unresolved" rule as everywhere else here).
+        # Type layout by simple name; a list because a name may be declared twice, and only
+        # `len(..) == 1` is trusted.
         self.structs = {}  # name -> [(path, [(field_name, type_text), ..]), ..]
         self.enum_sizes = {}  # name -> [size_bytes, ..]  (fieldless #[repr(uN)] enums only)
         self.bitfield_inner = {}  # name -> [inner_type_text, ..]
@@ -689,13 +564,8 @@ class Index:
         return index
 
     def _read_external(self):
-        """`fromsoftware-rs` sibling: type layout + macro-sourced consts, value source only.
-
-        Deliberately does not touch `files_read`, `decls`, `text`, `by_simple`/`by_qualified`, or
-        `literals` -- those define "who in crates/ claims this address", and this tree is not
-        `crates/`. See the `FROMSOFT_TYPE_ROOTS` comment for why this scope is safe to widen (it
-        can only add resolving power, never remove an address from the claims universe).
-        """
+        """`fromsoftware-rs` sibling: type layout + macro-sourced consts, value source only (see
+        `FROMSOFT_TYPE_ROOTS`)."""
         for root_dir in FROMSOFT_TYPE_ROOTS:
             if not os.path.isdir(root_dir):
                 continue
@@ -715,13 +585,8 @@ class Index:
             self.by_qualified.setdefault(decl.qualified, []).append(decl)
 
     def _read_const_fns(self, path, text):
-        """Record every single-expression `const fn` as `name -> (params, body)`.
-
-        A name declared twice with different bodies is dropped rather than guessed at: the call
-        site's meaning would depend on which module it resolved through, and this resolver has no
-        module scope. Dropping it returns the declaration to the residue, which is the honest
-        answer.
-        """
+        """Record every single-expression `const fn` as `name -> (params, body)`. A name with two
+        different bodies is dropped: this resolver has no module scope to pick one."""
         for match in CONST_FN_HEAD.finditer(text):
             open_paren = match.end() - 1
             close_paren = _scan_balanced(text, open_paren, "(", ")")
@@ -759,14 +624,8 @@ class Index:
     def _inline_let_block(self, expr):
         """A `{ let a = ..; let b = ..; TAIL }` const block reduced to `TAIL` with `a`/`b` inlined.
 
-        Sound because there is nothing to interpret: every statement is an irrefutable binding of a
-        name to an expression, evaluated once, in order. No branch, no mutation, no loop -- a block
-        containing any of those is left alone and stays in the residue, because guessing at control
-        flow would put a wrong number into the claims universe, which is worse than not answering.
-
-        `EMPTY_PROTECTOR_PARAM_IDS` is why it exists: `[i32; 4]` is wide enough to hold a
-        `.text`-scale address, so while it sat unevaluated it blocked every `proven_unclaimed`
-        answer -- even though its four values are 10000..10300.
+        Sound only for irrefutable bindings evaluated once in order; a block with a branch,
+        mutation or loop is left alone (e.g. `EMPTY_PROTECTOR_PARAM_IDS`, a wide `[i32; 4]`).
         """
         body = expr.strip()
         if not (body.startswith("{") and body.endswith("}")):
@@ -794,17 +653,10 @@ class Index:
         return body
 
     def _reduce_indexing(self, expr, seen, scope):
-        """`[a, b, c][1]` -> `b`, so one element of a table can be read instead of the union.
-
-        The index must be a plain integer literal. Anything else -- a named constant, arithmetic,
-        a range -- is left alone: this exists to read a fixed element out of a fixed table, and a
-        computed index is a different question this resolver does not answer.
-        """
+        """`[a, b, c][1]` -> `b`. Only a plain integer-literal index is reduced."""
         for _ in range(CONST_FN_INLINE_DEPTH):
-            # A named table first: `FOO[2]`, or `(FOO)[2]` once a `let` binding has been inlined.
-            # The name is resolved to its own declaration and that declaration's literal list is
-            # what gets indexed -- only when the name has exactly one declaration, the same
-            # "ambiguous is unresolved" rule the rest of this resolver keeps.
+            # A named table first (`FOO[2]`, or `(FOO)[2]` after `let` inlining), only when the
+            # name has exactly one declaration.
             named = re.search(
                 r"\(?\s*((?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*)\s*\)?\s*\[\s*(\d+)\s*\]", expr
             )
@@ -892,9 +744,7 @@ class Index:
             if scanned is None:
                 continue
             type_text, expr, _ = scanned
-            # `match.start(1)`, not `match.start()`: the head pattern eats one leading character
-            # so it can anchor on a boundary, and counting newlines to it reports the previous
-            # line whenever that character is the newline itself.
+            # `start(1)`: the head pattern eats one leading boundary char, which may be the newline.
             line = text.count("\n", 0, match.start(1)) + 1
             self._add(Decl(path, line, match.group(2), None, match.group(1), type_text, expr))
 
@@ -979,12 +829,8 @@ class Index:
         self._read_bitfields(path, text)
 
     def _read_structs(self, path, text):
-        """Named-field `#[repr(C)]` structs -> ordered `(field_name, type_text)` lists.
-
-        A struct with no `#[repr(C)]` in its attribute cluster is skipped outright: Rust's default
-        repr has unspecified field order, so guessing a layout for one would not be evaluation, it
-        would be fabrication wearing the same shape.
-        """
+        """Named-field `#[repr(C)]` structs -> ordered `(field_name, type_text)` lists. Default
+        repr has unspecified field order, so other structs are skipped."""
         for match in STRUCT_HEAD.finditer(text):
             attrs, name = match.group(1), match.group(2)
             if not REPR_C.search(attrs):
@@ -1039,12 +885,7 @@ class Index:
                 self.bitfield_inner.setdefault(found.group(1), []).append(found.group(2))
 
     def _read_solo_params(self, path, text):
-        """`solo_params!( (Type, StructType, Index), .. )` -> `Type::INDEX = Index`.
-
-        The macro's own body only ever contains `const INDEX: u32 = $Index;` -- the placeholder,
-        never a number -- so the invocation's tuple list is the only place the real value is
-        written down at all.
-        """
+        """`solo_params!( (Type, StructType, Index), .. )` -> `Type::INDEX = Index`."""
         for match in SOLO_PARAMS_CALL.finditer(text):
             close_index = _scan_balanced(text, match.end() - 1, "(", ")")
             if close_index is None:
@@ -1067,11 +908,7 @@ class Index:
     # -- type layout evaluation ----------------------------------------------------------------
 
     def _type_size_align(self, type_text, seen=None):
-        """`(size, align)` in bytes for a Rust type text, or None if it cannot be computed.
-
-        Fails closed at every branch: a type this cannot classify (a generic, a smart pointer, an
-        ambiguous or undeclared struct/enum/bitfield name) returns None rather than a guess.
-        """
+        """`(size, align)` in bytes for a Rust type text, or None if it cannot be computed."""
         seen = set() if seen is None else seen
         t = " ".join(type_text.split())
         if t.startswith("&"):
@@ -1179,14 +1016,9 @@ class Index:
         return bool(INT_TYPE.match(decl.type_text or ""))
 
     def value_of(self, decl, seen=None):
-        """`decl`'s value(s), or None. `seen` is the ancestor path, not a visited set.
-
-        It has to be popped on the way out. Left as a visited set it also excludes SIBLINGS: one
-        traversal that happens to touch `QuitRow::SaveGame` and then, later in the same traversal,
-        needs it again gets None -- and the second answer was cached, so an ordinary implicit enum
-        discriminant was recorded as unresolvable and sat in the residue blocking every proof.
-        Successes are cached on the declaration; failures are not cached at all, because a failure
-        caused by the cycle guard is a fact about one traversal, not about the declaration.
+        """`decl`'s value(s), or None. `seen` is the ancestor path, popped on the way out, not a
+        visited set (that would also reject siblings). Only successes are cached: a cycle-guard
+        failure is a fact about one traversal.
         """
         if decl.value is not None or decl.band is not None:
             return decl.value
@@ -1209,8 +1041,7 @@ class Index:
         expr = expr.strip()
         if not expr:
             return None
-        # Before the array branch below, not in `_scalar`: the tail of a const block is very often
-        # a table, and a table is evaluated here rather than there.
+        # Here, not in `_scalar`: a const block's tail is often a table.
         if expr.startswith("{"):
             expr = self._inline_let_block(expr).strip()
         if expr.startswith("__IMPLICIT__"):
@@ -1223,17 +1054,15 @@ class Index:
                 if earlier and len(earlier) == 1
                 else None
             )
-        # `&[..]`, `&FOO`
         while expr.startswith("&"):
             expr = expr[1:].strip()
             expr = re.sub(r"^(?:mut|'\w+)\s+", "", expr).strip()
-        # A bracketed or parenthesised list: an array, slice or tuple of addresses. Each element
-        # is a claim, so every one is evaluated and the union returned.
+        # An array, slice or tuple: the union of every element.
         if (expr.startswith("[") and expr.endswith("]")) or (
             expr.startswith("(") and expr.endswith(")") and _split_top(expr[1:-1], [","])[1:]
         ):
             inner = expr[1:-1]
-            # `[0u8; 32]` is a repeat, not a list of addresses -- the count is not an address.
+            # `[0u8; 32]`: the repeat count is not an address.
             repeat = _split_top(inner, [";"])
             if expr.startswith("[") and len(repeat) == 2:
                 inner = repeat[0]
@@ -1248,7 +1077,6 @@ class Index:
                 values |= part[0]
                 bands += part[1]
             return (values, bands) if ok or values else None
-        # A range band: every address inside it is claimed.
         for sep, inclusive in (("..=", True), ("..", False)):
             halves = _split_top(expr, [sep])
             if len(halves) == 2 and halves[0].strip() and halves[1].strip():
@@ -1264,20 +1092,13 @@ class Index:
 
     def _scalar(self, expr, seen, scope=None):
         expr = expr.strip()
-        # Before anything else, so a helper wrapping a layout intrinsic still reaches the
-        # substitutions below: `foo()` becomes its body, which may itself contain `size_of::<T>()`.
+        # First, so an inlined helper's body can still hold a layout intrinsic.
         if "(" in expr:
             expr = self._inline_const_fns(expr)
         if "[" in expr:
             expr = self._reduce_indexing(expr, seen, scope)
-        # `core::mem::offset_of!(ChrAsm, equipment_param_ids)`, `size_of::<i32>()`,
-        # `align_of::<T>()` -- substituted with the actual computed number (via `_offset_of` /
-        # `_type_size_align`, which read real `#[repr(C)]` layouts) before anything else runs, so
-        # downstream arithmetic needs no special-casing at all: `offset + count *
-        # size_of::<i32>()` becomes an ordinary digit expression once the intrinsic is a digit.
-        # Each loop `break`s (never substitutes a partial answer) the moment one occurrence can't
-        # be computed, so a call this cannot resolve is left verbatim and falls through to the
-        # ordinary "not an arithmetic expression" rejection below, exactly as before this existed.
+        # Layout intrinsics become digits. A call that cannot be computed is left verbatim and
+        # fails the arithmetic filter below.
         while True:
             found = OFFSET_OF_RE.search(expr)
             if not found:
@@ -1302,9 +1123,7 @@ class Index:
             if size_align is None:
                 break
             expr = expr[: found.start()] + str(size_align[1]) + expr[found.end() :]
-        # `const STARTING_CLASS_COUNT: usize = STARTING_CLASSES.len();` -- the length of a literal
-        # table is known at parse time, and leaving it unresolved put a plain row count in the
-        # residue that blocks every unclaimed proof.
+        # `STARTING_CLASSES.len()` of a literal table.
         while True:
             found = self.LEN_CALL.search(expr)
             if not found:
@@ -1314,11 +1133,8 @@ class Index:
             if count is None:
                 return None
             expr = expr[: found.start()] + str(count) + expr[found.end() :]
-        # `X as usize`, `X as u32`, and the `::<..>` turbofish are noise for a value.
         expr = re.sub(r"\s+as\s+[A-Za-z_][A-Za-z0-9_:]*", " ", expr)
-        # A typed literal suffix, `0x10usize` and `0x8007_007e_u32` alike. The underscore form is
-        # the one that matters: without it the `_u32` survives, the arithmetic filter rejects the
-        # `u`, and an ordinary HRESULT constant becomes unresolvable residue.
+        # Typed literal suffixes, `0x10usize` and `0x8007_007e_u32` alike.
         expr = re.sub(r"(?<=[0-9a-fA-F])_?(?:u|i)(?:8|16|32|64|128|size)\b", "", expr)
         substituted, offset = [], 0
         for match in IDENTIFIER.finditer(expr):
@@ -1331,16 +1147,12 @@ class Index:
             substituted.append((match.start(), match.end(), str(next(iter(resolved)))))
         for start, end, replacement in reversed(substituted):
             expr = expr[:start] + replacement + expr[end:]
-        # A multi-line expression is one expression. `const CURSOR_SLOT_MASK: usize = (1 <<
-        # slot::CURSOR_UP)\n | (1 << slot::CURSOR_DOWN) ...` resolved every name and then failed
-        # the arithmetic filter on the NEWLINES, which is a formatting accident recorded as
-        # "unknown value" and, downstream, as a reason no address can be proven unclaimed.
+        # A multi-line expression is one expression; the filter rejects newlines.
         expr = " ".join(expr.split())
         if not ARITHMETIC_ONLY.fullmatch(expr):
             return None
         expr = re.sub(r"(?<![/])/(?![/])", "//", expr)
-        # Rust spells bitwise not `!`; Python spells it `~`. `!X` is how this tree writes a
-        # sentinel (`const OWN_STEPPER_SLOT_NONE: i32 = !OWN_STEPPER_SLOT_ZERO;`).
+        # Rust's bitwise not `!` is Python's `~`.
         expr = expr.replace("!", "~")
         try:
             value = eval(expr, {"__builtins__": {}}, {})  # noqa: S307 - digits and operators only
@@ -1359,11 +1171,8 @@ class Index:
     def _lookup(self, path, seen, scope=None):
         """A name at a use site -> its value(s). Aliases, module paths and enum variants alike.
 
-        `scope` is the file the name was written in, and its declarations are consulted first.
-        Without that, a short name that several crates declare independently -- `BASE` is declared
-        three times with three meanings -- reads as ambiguous and drags every constant built on it
-        into the residue, which is a wrong answer (it is not ambiguous at the site that wrote it)
-        that also suppresses every proof.
+        `scope` is the file the name was written in, consulted first: `BASE` is declared three
+        times with three meanings, and is not ambiguous at the site that wrote it.
         """
         path = path.strip()
         if path in BUILTIN:
@@ -1371,11 +1180,9 @@ class Index:
         segments = [s for s in path.split("::") if s]
         if not segments:
             return None
-        # A declaration already being evaluated is not a candidate for its own value. This tree
-        # re-exports a crate-wide address under the same simple name in a hundred places
-        # (`const GAME_MAN_SINGLETON_RVA: usize = er_game_base::rva::GAME_MAN_SINGLETON_RVA;`), so
-        # without this a file-local preference resolves the name to the constant currently being
-        # resolved, hits the cycle guard, and reports a perfectly ordinary re-export as residue.
+        # A declaration being evaluated is not a candidate for its own value: re-exports under the
+        # same simple name (`GAME_MAN_SINGLETON_RVA = er_game_base::rva::GAME_MAN_SINGLETON_RVA`)
+        # would otherwise resolve to themselves.
         def candidates(pool):
             return [decl for decl in pool if id(decl) not in seen]
 
@@ -1398,10 +1205,7 @@ class Index:
                 return through
         if pool:
             return self._first_value(pool, seen)
-        # No declaration in `crates/` names this -- the last resort is a fromsoftware-rs macro
-        # const (`SpEffectParam::INDEX`, from `solo_params!`; see `_read_solo_params`). Checked
-        # last, after every local possibility, for the same reason `scope`-local decls win above:
-        # this repo's own declarations are the authority on its own names.
+        # Last resort, after every local declaration: a fromsoftware-rs macro const.
         if len(segments) >= 2:
             qualified = "::".join(segments[-2:])
             values = self.external_consts.get(qualified)
@@ -1415,20 +1219,14 @@ class Index:
             got = self.value_of(decl, seen)
             if got is not None:
                 values |= got
-        # A name declared twice with different values is ambiguous, and ambiguous is unresolved:
-        # picking one would be a guess wearing a number.
+        # Two different values is ambiguous, and ambiguous is unresolved.
         return values if len(values) == 1 else None
 
     # -- querying ----------------------------------------------------------------------------
 
     def layout_derived(self, decl, seen=None):
-        """Is this declaration built only from Rust type layout and integer literals?
-
-        `seen` is the ancestor path and is popped on the way out, for the same reason it is in
-        `value_of`: as a visited set it also rejects siblings, so a constant that adds two layout
-        offsets together decided the second one was unknown purely because the first had already
-        been looked at.
-        """
+        """Is this declaration built only from Rust type layout and integer literals? `seen` is
+        the ancestor path, as in `value_of`."""
         seen = set() if seen is None else seen
         if id(decl) in seen:
             return False
@@ -1447,20 +1245,15 @@ class Index:
             for match in IDENTIFIER.finditer(stripped)
             if match.group(0).replace(" ", "") not in BUILTIN
         ]
-        # A literal is not layout-derived, and neither is an empty expression. An expression that
-        # is nothing but another layout constant is -- `const ITEM_FUNCTOR_A8: usize =
-        # MENU_ITEM_FUNCTOR_A8_OFFSET;` re-exports a struct offset and is no more an address than
-        # the offset_of! it forwards.
+        # A bare literal or empty expression is not layout-derived; a forward of another layout
+        # constant is.
         if not removed and not names:
             return False
         for name in names:
             pool = self.by_qualified.get(
                 "::".join(name.split("::")[-2:]), []
             ) or self.by_simple.get(name.split("::")[-1], [])
-            # Same-file first, and never the declaration currently being judged: this tree
-            # re-exports a struct offset under its own name (`const GAME_MAN_FLAG_BC4_OFFSET:
-            # usize = crate::GAME_MAN_FLAG_BC4_OFFSET;`), and matching that against itself makes a
-            # plain forwarding constant look like something unknown.
+            # Same-file first, never the declaration being judged (same-name re-exports).
             pool = [decl for decl in pool if id(decl) not in seen]
             local = [decl for decl in pool if decl.path == decl_path]
             targets = local or pool
@@ -1469,11 +1262,7 @@ class Index:
         return True
 
     def residue(self):
-        """Declarations in the address-capable universe that could not be evaluated.
-
-        This is the reason a caller may not say "nothing claims this address". Each entry is a
-        declaration that might be the address and could not be read.
-        """
+        """Declarations in the address-capable universe that could not be evaluated."""
         return [
             decl
             for decl in self.decls
@@ -1500,12 +1289,8 @@ class Index:
         return out
 
     def claims(self, address):
-        """Everything that claims `address`, and whether "nothing does" is proven.
-
-        Both the RVA and the `0x140000000 +` VA spelling are looked for, because the tree writes
-        an address either way and a resolver that only knew one would repeat the class of miss
-        this module exists to close.
-        """
+        """Everything that claims `address`, and whether "nothing does" is proven. Both the RVA and
+        the `0x140000000 +` VA spelling are looked for."""
         rva = address - IMAGE_BASE if address >= IMAGE_BASE else address
         wanted = {rva, rva + IMAGE_BASE}
         result = Claims(rva)
@@ -1528,8 +1313,7 @@ class Index:
                 result.literals.append(literal)
         for symbol in sorted(claimed_names):
             result.uses[symbol] = self.uses_of(symbol)
-        # The residue is computed for this address, not in the abstract: a declaration whose type
-        # cannot represent the address is not a declaration that might be it.
+        # Only declarations whose type can represent this address.
         result.residue = [
             decl
             for decl in self.residue()
@@ -1602,16 +1386,9 @@ def describe_claims(result, out=sys.stdout, indent="  "):
 # Selftest
 # --------------------------------------------------------------------------------------------
 
-# The MATCHER this module replaces, frozen as a literal. `check-1170-translation-collisions.py`
-# built its question as `rf"const [A-Z0-9_]+: *usize *= *0x{rva:x}\b"` and, finding no match, told
-# the reader to delete the row. Kept here so the controls below can prove each widening is
-# load-bearing: a control the old pattern also catches would pass on the broken gate and prove
-# nothing.
-#
-# Spelled out, not composed. A frozen control assembled from the live pieces is not frozen -- it
-# widens whenever they widen, and "the old matcher misses this" silently becomes "the new matcher
-# misses this", which is the opposite claim. That is exactly how `check-stale-rva-calls.py`'s
-# controls nearly stopped proving anything.
+# The spelling-only matcher this module replaces, frozen as a literal so the controls below prove
+# each widening is load-bearing. Spelled out, never composed from the live patterns, or it would
+# widen with them.
 def legacy_names_the_address(rva, text):
     """The pre-2026-08-30 test, verbatim: a hex literal in a `const NAME: usize = ...;`."""
     return re.findall(rf"const [A-Z0-9_]+: *usize *= *0x{rva:x}\b", text, re.I)
@@ -1644,8 +1421,7 @@ def selftest():
             open(path, "w", encoding="utf-8").write(body)
         return Index.build(root=scratch)
 
-    # The control this module exists for. An address declared only as an enum discriminant. The
-    # old matcher cannot see it, and on that silence the gate recommended deleting the row.
+    # An address declared only as an enum discriminant, which the old matcher cannot see.
     check(
         "the OLD matcher misses an enum-discriminant address (control is non-vacuous)",
         legacy_names_the_address(0xB0D400, ENUM_ONLY_SOURCE),
@@ -1661,7 +1437,6 @@ def selftest():
     check("...so the address is not unclaimed", found.proven_unclaimed, False)
     check("...and it is not merely 'found nothing'", found.found_nothing, False)
 
-    # The other declaration forms, each one a spelling that defeated a matcher in this tree.
     forms = tree(
         {
             "crates/a/src/lib.rs": (
@@ -1707,12 +1482,9 @@ def selftest():
         True,
     )
 
-    # Proof, not silence. A tree the resolver fully understands may report an address unclaimed.
     clean = tree({"crates/a/src/lib.rs": "pub const ONLY_RVA: usize = 0x111000;\n"})
     check("a fully-resolved tree can PROVE an address unclaimed", clean.claims(0x999000).proven_unclaimed, True)
 
-    # ...and one it does not fully understand may not, even though it found nothing. This is the
-    # whole point: the two answers must not print the same sentence.
     murky = tree(
         {
             "crates/a/src/lib.rs": (
@@ -1726,8 +1498,6 @@ def selftest():
     check("...so the address is NOT proven unclaimed", unknown.proven_unclaimed, False)
     check("...even though nothing was found", unknown.found_nothing, True)
 
-    # A non-address type does not pollute the residue: a `&str` cannot be an address, and letting
-    # one block the proof forever would make the safe answer useless rather than safe.
     strings = tree(
         {
             "crates/a/src/lib.rs": (
@@ -1738,12 +1508,9 @@ def selftest():
     )
     check("a &str const is outside the address universe", strings.claims(0x999000).proven_unclaimed, True)
 
-    # An empty walk is not a clean walk. A scan that read nothing must never look like proof.
     empty = tree({})
     check("a walk that read no files cannot prove anything", empty.claims(0x111000).proven_unclaimed, False)
 
-    # Prose is not a claim. All three collision addresses appear in crates/ only inside doc
-    # comments that describe the collision; counting those would make every address look live.
     prose = tree(
         {
             "crates/a/src/lib.rs": (
@@ -1755,9 +1522,8 @@ def selftest():
     )
     check("a doc comment does not claim an address", prose.claims(0x7AD710).proven_unclaimed, True)
 
-    # Ambiguity is unresolved, not a guess -- but only real ambiguity. A name declared in the
-    # same file as the use resolves there; a name that only two other files declare, differently,
-    # does not, and the constant built on it stays residue rather than taking a number on faith.
+    # A name declared in the using file resolves there; one only two other files declare,
+    # differently, does not.
     ambiguous = tree(
         {
             "crates/a/src/lib.rs": "pub const DUP: usize = 0x1000;\n",
@@ -1782,14 +1548,11 @@ def selftest():
         True,
     )
 
-    # The real tree. A resolver that only ever runs against its own fixtures is a fixture.
     live = index()
     check("the real walk reads a tree", live.files_read > 200, True)
     check("the real universe is populated", live.universe_size() > 500, True)
-    # `TITLE_MENU_JOB_WAIT_RVA` on 2.7.2.0. It was 1.16.2 0xb0d400 until the port; the shape that
-    # matters is unchanged -- an enum discriminant reached through an `as usize` alias -- and so is
-    # the point: a matcher for `const NAME: usize = 0x..;` finds none of these. Since 2026-10-23 it
-    # is also an element of `DETOUR_ALLOWLIST`, which claims every detour target by value.
+    # `TITLE_MENU_JOB_WAIT_RVA` on 2.7.2.0 (1.16.2 0xb0d400): an enum discriminant reached through
+    # an `as usize` alias, and an element of `DETOUR_ALLOWLIST`.
     real = live.claims(0xB0EFD0)
     check(
         "0xb0efd0 is claimed in the real tree (the case the old matcher called unclaimed)",
@@ -1798,15 +1561,12 @@ def selftest():
     )
     check("...and it has live use sites", sum(len(u) for u in real.uses.values()) > 0, True)
 
-    # The four that blocked `proven_unclaimed` for every `.text` address, 2026-08-30. Frozen
-    # expected values, hand-derived independently of this resolver (never by calling it and
-    # asserting the result equals itself, which would let a widened matcher grade its own
-    # homework):
+    # The four wide declarations that blocked `proven_unclaimed` on 2026-08-30. Expected values
+    # are hand-derived, never taken from this resolver:
     #   * SP_EFFECT_PARAM_INDEX -- `solo_params!` in fromsoftware-rs's `solo_param_repository.rs`
     #     lists `(SpEffectParam, SP_EFFECT_PARAM_ST, 15)`: row 15, read by source inspection.
-    #   * CHR_ASM_UNKD4_OFFSET / CHR_ASM_UNKD8_OFFSET -- `chr_asm_layout.rs`'s own doc comments
-    #     name +0xd4/+0xd8 from the ctor's `movq $-1,0xd4(%rsi)` (deobf 0x1403be208), independent
-    #     disassembly evidence that predates this fix and does not depend on it.
+    #   * CHR_ASM_UNKD4_OFFSET / CHR_ASM_UNKD8_OFFSET -- `chr_asm_layout.rs` names +0xd4/+0xd8
+    #     from the ctor's `movq $-1,0xd4(%rsi)` (deobf 0x1403be208).
     #   * CHR_ASM_ENTRY_COUNT -- the same file's `CHR_ASM_EQUIPMENT_ENTRY_COUNT` is independently
     #     pinned to 22 by the ctor's `mov $0x16,%ecx` (deobf 0x1403be213), and 0x16 == 22.
     frozen_values = {
@@ -1821,18 +1581,12 @@ def selftest():
         if len(decls) == 1:
             check(f"{name} EVALUATES to its real (frozen) value", decls[0].value, {expected})
 
-    # Proof, not silence -- On the real tree. Before this fix, `proven_unclaimed` was False for
-    # every `.text`-scale address (all four sat in every query's residue, wide enough to hold
-    # anything). An address nothing declares must now prove unclaimed...
     check(
         "an undeclared .text-scale address is now PROVEN unclaimed on the real tree",
         live.claims(0x6F6F6F6F).proven_unclaimed,
         True,
     )
-    # ...while a real address this fix's own new machinery resolved (CHR_ASM_UNKD4_OFFSET's own
-    # computed value, reached only through offset_of!/size_of! evaluation -- a non-literal path)
-    # correctly still reports claimed, not unclaimed. The fix must not make its own targets look
-    # free.
+    # An address resolved only through offset_of!/size_of! evaluation stays claimed.
     unkd4_claims = live.claims(0xD4)
     check(
         "...while an address claimed through the NEW offset_of!-evaluation path stays CLAIMED",
@@ -1841,12 +1595,9 @@ def selftest():
     )
     check("...so THAT address is not proven unclaimed", unkd4_claims.proven_unclaimed, False)
 
-    # The mechanism, on a fixture -- so this control does not depend on fromsoftware-rs's current
-    # content, which can drift independently of this test. Mirrors the shape that blocked the real
-    # CHR_ASM offsets: offset_of! through a nested #[repr(C)] struct, an array of a bitfield-
-    # wrapped primitive newtype, and a fieldless #[repr(u32)] enum field. Expected offsets are
-    # hand-computed C layout (sequential fields, each aligned to its own alignment), not obtained
-    # by calling the resolver and comparing it to itself:
+    # The same mechanism on a fixture independent of fromsoftware-rs: offset_of! through a nested
+    # #[repr(C)] struct, a bitfield-newtype array and a fieldless #[repr(u32)] enum. Offsets are
+    # hand-computed C layout:
     #   unk0:i32 @0 (+4) -> style:u32(enum) @4, slots:[u32;3] @8(+12)=Equip size 16 -> equip @4
     #   (+16=20) -> handles:[Handle(bitfield u32);5] @20(+20=40) -> ids:[i32;5] @40(+20=60) ->
     #   unkd4:u32 @60. So IDS_OFFSET=40 (0x28), UNKD4_OFFSET=40+5*4=60 (0x3c).
@@ -1895,10 +1646,8 @@ def selftest():
         {"UNKD4_OFFSET"},
     )
 
-    # The macro path, directly -- `solo_params!` is only read from the fromsoftware-rs sibling
-    # (`_read_external`), which a `tree()` fixture's synthetic root does not stand in for. Exercise
-    # `_read_solo_params` on its own fixture text instead: still evaluation of real source shape,
-    # just not routed through the sibling-directory walk for this control.
+    # `solo_params!` is read only from the sibling checkout, so `_read_solo_params` is driven
+    # directly here.
     solo_probe = Index()
     solo_probe._read_solo_params(
         "<fixture>",
@@ -1936,9 +1685,7 @@ def main():
         return selftest()
     live = index()
     if args.residue:
-        # With an address, the residue is the one that matters: a `u8` cannot hold 0x7ad710, so a
-        # byte-string constant is not a declaration that "might be it". Without one, the whole
-        # unevaluated set is printed, which is always the larger number.
+        # With an address, only declarations wide enough to hold it.
         if args.address:
             for text in args.address:
                 value = int(text, 16 if text.lower().startswith("0x") else 0)

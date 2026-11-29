@@ -74,10 +74,7 @@ CRASH_LOG_NAME = "er-crash-log.txt"
 # uinput -> the compositor -> Wine -> `GetAsyncKeyState`, where `er-hotkey-config` reads it as
 # `VK_F9 == 0x78`.
 #
-# Why not `xdotool`. This session is Wayland (`XDG_SESSION_TYPE=wayland`) and the game presents no
-# X11 window: searching `--class steam_app_1245620`, `eldenring` and `ELDEN` all returned nothing
-# while the game was running. `xdotool` had nothing to target, so the first attempt at this proof
-# refused rather than pressing keys into whatever else was focused. `ydotool` injects at
+# Not `xdotool`: the session is Wayland and the game presents no X11 window. `ydotool` injects at
 # `/dev/uinput`, below the display server, so it is indifferent to X11 vs Wayland.
 KEY_F9 = 67
 
@@ -88,17 +85,9 @@ KEY_F9 = 67
 # ever named, printed or enumerated (AGENTS.md's privacy rule on window lists).
 GAME_HYPR_CLASS = "steam_app_1245620"
 
-# Bounded like every other agent-shell op. The game window is bounded separately by `--seconds`,
-# which is the thing being measured; these are the little subprocesses around it.
-# The share of attempted presses that must actually reach the game for the run to mean anything.
-# One press per completed load, not one press per tick.
-#
-# A cross-area warp is a full map load and takes roughly 20-30 seconds to land. Pressing on a fixed
-# 6-second interval therefore fires four or five times into a load that is already running: the
-# first 90 seconds of one run produced 8 warps, which is hammering the key rather than exercising
-# "repeatedly F9-LOAD". Each press now waits for its own `ARRIVED` line before the next one is
-# sent, so the press count and the completed-load count are the same number and the cadence is the
-# game's, not a timer's.
+# One press per completed load, not one press per tick: a cross-area warp is a full map load of
+# roughly 20-30 seconds, so each press waits for its own `ARRIVED` line before the next one is
+# sent, and the cadence is the game's, not a timer's.
 ARRIVE_MARKER = "invasion-warp: ARRIVED"
 # How long one warp may take to land before the run calls it a stall. Generous against a measured
 # ~20-30s so a slow area load is not scored as a failure.
@@ -173,7 +162,7 @@ def measured_fault_window() -> tuple[float | None, int]:
 # while surviving them: one measured 10-minute run with the full mod set logged 23 x 0xc0000026
 # (STATUS_INVALID_UNWIND_TARGET) and one 0xc0000005 at `ersc.dll+0x258da` with `rcx=0`, all
 # `reason=veh-first-chance-exception`, and the process was still running with 127 threads
-# afterwards. Scoring on the raw record count called that a crash and tore down a healthy game.
+# afterwards.
 #
 # The distinction the logger already draws is the reason line: `unhandled-exception-fatal` is
 # written by the top-level filter and means the process died on it. That is the failure. The
@@ -255,11 +244,9 @@ def focus_game() -> bool:
     """
     if active_is_game():
         return True
-    # The new LUA dispatcher API, not the classic string form. This Hyprland parses the argument
-    # as Lua, so `hyprctl dispatch focuswindow class:...` fails with a Lua syntax error rather than
-    # a dispatcher error -- which reads like "the window is missing" and is not. That error was
-    # swallowed for a whole 180s run: focus never took, 17 of 20 presses were refused, and the run
-    # returned a pass it had not earned. There is no `focus` under `hl.dsp.window`; the focus
+    # The Lua dispatcher API, not the classic string form: this Hyprland parses the argument as
+    # Lua, so `hyprctl dispatch focuswindow class:...` fails with a Lua syntax error, which reads
+    # like "the window is missing" and is not. There is no `focus` under `hl.dsp.window`; the focus
     # dispatcher is top-level and takes a table (`hl.dsp.focus{...}` with one of direction,
     # monitor, window, urgent_or_last, last).
     # Subscribe before dispatching. Connecting afterwards races the very event being waited for:
@@ -370,10 +357,9 @@ def crash_evidence(run_dir: Path) -> tuple[int, list[str]]:
     return records, panics
 
 
-# A LOCKUP writes no exception record. The crash logger's watchdog reports it separately, into
-# this file beside the executable -- so a run that hangs rather than faults is invisible to the
-# record count alone, which is exactly the failure this driver was blind to until a hard lock
-# produced a 56 KB hang report the driver never looked at.
+# A lockup writes no exception record. The crash logger's watchdog reports it separately, into
+# this file beside the executable, so a run that hangs rather than faults is invisible to the
+# record count alone.
 HANG_REPORT_NAME = "er-crash-hang-latest.txt"
 
 
@@ -387,15 +373,13 @@ def hang_report_state() -> tuple[bool, int, float]:
     return True, stat.st_size, stat.st_mtime
 
 
-# The readiness signal for "THE CHARACTER IS IN THE WORLD". Watching from the title screen would
+# The readiness signal for "the character is in the world". Watching from the title screen would
 # score the boot, not the build: the fault window is measured from DLL install, and a run that
 # spends four of its ten minutes on a loading screen is watching a different program.
 #
 # The field is `player_available`, which `er_quickload` writes from a RAM read each frame and which
 # means the player object exists right now. Not `player_seen`, which is sticky once the world has
-# ever been reached, and not `player_present`, which does not exist -- a first cut of this waiter
-# keyed on that invented name, found it missing from every snapshot, and sat out its entire backstop
-# beside a game that had been in the world for minutes.
+# ever been reached, and not `player_present`, which does not exist.
 PLAYER_TELEMETRY_NAME = "er-quickload-telemetry.json"
 
 
@@ -481,10 +465,7 @@ def drive(
             f"{time.monotonic() - started_waiting:.1f}s -- starting the drive now"
         )
 
-    # Focus after the character loads, never before. The window does not exist yet at launch, so
-    # asking for it first refuses a run that was only a few seconds early -- measured 2026-09-04,
-    # a relaunch was aborted at t+0 with "could not focus an ELDEN RING window" while the game was
-    # still booting perfectly well.
+    # Focus after the character loads, never before: the window does not exist yet at launch.
     window = GAME_HYPR_CLASS if no_input else game_window_id()
     if window is None:
         print(
@@ -620,14 +601,9 @@ def drive(
         return 1
 
     alive = er_run_lib.process_alive(pid)
-    # Surviving is not passing. The claim is "repeatedly F9-load for N minutes", so a run whose
-    # presses never landed proves only that an idle game does not crash. The first 180s run
-    # returned pass on 3 delivered presses out of 20 -- 2 warps in three minutes -- which is not
-    # the thing being claimed. A run must deliver most of its presses to say anything at all.
-    # Surviving a warp run is not passing it. The claim a warp run makes is "N completed map jumps
-    # and no lock", so the gate is arrivals -- warps the DLL itself said it finished. Scoring on
-    # presses instead would pass a run whose every keystroke landed and whose every warp stalled,
-    # which is the exact run that proves nothing about the failure being chased.
+    # Surviving a warp run is not passing it. The claim is "N completed map jumps and no lock", so
+    # the gate is arrivals -- warps the DLL itself said it finished -- not presses, which would pass
+    # a run whose every keystroke landed and whose every warp stalled.
     attempted_warps = arrived + stalls
     delivered_enough = no_input or (
         attempted_warps > 0 and arrived >= (attempted_warps * MIN_DELIVERED_FRACTION)

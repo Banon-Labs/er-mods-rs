@@ -5,16 +5,13 @@
 //! `MenuString` takes `rawString` when it is not null (`MenuString::Replace`, 1.16.2
 //! `0x140763490`), and the `DLString` half is left as the original built it, for its destructor.
 //!
-//! Names are keyed by `ChrIns*` and checked against the handle at `ChrIns+0x8` on every call, so a
-//! character freed and replaced at the same address does not inherit the name. The UTF-16 buffers
-//! are leaked on purpose: a reader may hold `rawString` past this call, so a buffer must outlive
-//! every `MenuString` that points at it. One buffer per distinct name, so the leak is bounded by
-//! the config, not by the number of summons.
+//! Names are keyed by `ChrIns*` and checked against the handle at `ChrIns+0x8`, so a reused address
+//! does not inherit one. One UTF-16 buffer per distinct name is leaked, since a reader may hold
+//! `rawString` past the call.
 //!
-//! Who calls `GetChrName` (1.16.2): `UpdateEnemyTags`, the summon and red-hunter network messages,
-//! `SendHome`, `SendInvadingPhantomsHome`, and the friendly tag producer `FUN_140777380`. That
-//! producer only builds rows for party members; [`crate::mid_hooks::tag_list`] gives the
-//! companions rows of their own with `ilhook` mid hooks, and their names there come from here.
+//! Callers (1.16.2): `UpdateEnemyTags`, the summon and red-hunter network messages, `SendHome`,
+//! `SendInvadingPhantomsHome`, and the friendly tag producer `FUN_140777380` (companion rows via
+//! [`crate::mid_hooks::tag_list`]).
 
 #![cfg(windows)]
 

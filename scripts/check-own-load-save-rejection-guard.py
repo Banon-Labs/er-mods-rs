@@ -41,11 +41,9 @@ def audit(texts: dict[str, str]) -> list[str]:
     failures: list[str] = []
     try:
         resolver = rust_fn_body(texts["drive"], "own_load_read_sl2_bytes")
-        # The anchor is the first source-resolution step in the resolver. It was
-        # `switch_save_file_override()` until 2026-09-05, when the menu-free control-file switch
-        # driver that fed it was deleted; the first step is now the committed-foreign path. Naming a
-        # call that no longer exists does not fail loudly here -- `before()` would just compare
-        # against -1 and report the guard as broken, which is how this line was found.
+        # The anchor is the first source-resolution step in the resolver, the committed-foreign
+        # path. Naming a call that does not exist does not fail loudly here -- `before()` would just
+        # compare against -1 and report the guard as broken.
         if not before(
             resolver,
             "own_load_save_rejection_terminal()",
@@ -104,10 +102,8 @@ def audit(texts: dict[str, str]) -> list[str]:
 
 def fixture() -> dict[str, str]:
     return {
-        # The source-resolution anchor is `system_quit_committed_foreign_save_path()` since
-        # 2026-09-05. It was `switch_save_file_override()`, whose menu-free control-file switch
-        # driver was deleted -- and a fixture naming a call the resolver no longer makes does not
-        # fail loudly here: `before()` compares against -1 and the guard reports itself broken.
+        # The source-resolution anchor is `system_quit_committed_foreign_save_path()`; a fixture
+        # naming a call the resolver does not make would not fail loudly (see above).
         "drive": """fn own_load_read_sl2_bytes() { if own_load_save_rejection_terminal() {} system_quit_committed_foreign_save_path(); missing_save_selection_pending(); direct_save_file_source_active(); record_own_load_save_rejection(fingerprint); }""",
         "load_drive": """fn own_load_drive() { own_load_save_rejection_terminal(); own_load_read_sl2_bytes(base); }""",
         "switch": """fn own_load_feed_deserialize() { own_load_save_rejection_terminal(); own_load_read_sl2_bytes(base); }""",

@@ -1,9 +1,6 @@
 //! The two predicates that answer "does the product's loading cover own the screen right now",
-//! and the title force-hide question that follows from it.
-//!
-//! Split out of `counters.rs` as a pure code move: both read only the `BOOT_VIEW_*` /
-//! `SYSTEM_QUIT_*` latches defined in the parent module, and both are re-exported from
-//! `er_telemetry_core::counters`, so every call site is unchanged.
+//! and the title force-hide question that follows from it. Both read only the `BOOT_VIEW_*` /
+//! `SYSTEM_QUIT_*` latches of the parent module and are re-exported from it.
 
 use std::sync::atomic::Ordering;
 

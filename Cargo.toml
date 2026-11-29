@@ -110,7 +110,7 @@ members = [
   # Holds no product decision -- when to fade, at what alpha and what the frame looks like all stay
   # in er-quickload, which feeds the pixels through a rasterize callback.
   "crates/er-cover-fade",
-  # Save-picker crate extraction (docs/plans/save-picker-crate-extraction.md).
+  # Save-picker crate extraction.
   # (A) the DLL-drawn boot picker + the shared row model + the OS-native dialog surface;
   # (B) the customized System>Quit menu, which depends on (A) one way. The product links
   # er-quit-menu-core into er_quickload.dll; er-quit-menu is an optional harness only.

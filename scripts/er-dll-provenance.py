@@ -216,12 +216,8 @@ def build_record(package: str, artifact: Path) -> dict:
         "artifact": artifact.name,
         "source_sha": sha,
         "source_file_count": count,
-        # The file list, not just its length. A mismatch used to report
-        # `344 -> 345 files` and stop there, which names the symptom and hides the cause: one
-        # file appeared somewhere under a closure that spans a dozen crates, and the only move
-        # left was a full rebuild and a hope. Measured twice on 2026-09-20, in both directions
-        # (87 -> 87 with a changed hash, then 344 -> 345), each time costing a push and a
-        # diagnosis. With the list recorded, `verify` can say which paths arrived or left.
+        # The file list, not just its length: `344 -> 345 files` names the symptom, and with the
+        # list recorded `verify` can say which paths arrived or left.
         "source_files": [path.relative_to(REPO_ROOT).as_posix() for path in closure_files(members)],
         "closure": members,
         "external_deps": external,
@@ -286,10 +282,8 @@ def verify(package: str, artifact: Path) -> tuple[int, list[str]]:
             f"(recorded {str(record.get('source_sha'))[:12]}, tree is now {current_sha[:12]}; "
             f"{record.get('source_file_count')} -> {current_count} files). Rebuild."
         )
-        # ...and say which files, when the record is new enough to know. A count difference is
-        # the one thing a reader cannot act on: `344 -> 345` on a crate the branch never touched
-        # sends them hunting through a dozen crate directories. An older record has no list, and
-        # that is not a failure of its own -- it just gets the count, as before.
+        # ...and say which files, when the record is new enough to know. An older record has no
+        # list, and that is not a failure of its own -- it just gets the count.
         recorded_files = record.get("source_files")
         if isinstance(recorded_files, list):
             current_files = [
@@ -370,10 +364,8 @@ def selftest() -> int:
         check(len(digest) == 16, f"a built DLL fingerprints to a 16-hex digest ({digest})")
         check(fingerprint_of(artifact) == digest, "fingerprinting is deterministic")
 
-        # Exercise the verdicts against a copy in a temp dir. An earlier version of this test
-        # asserted that the real build had no provenance record, which was true only until
-        # someone built through scripts/er-build-dlls.sh -- a test whose result depended on
-        # whether a sibling file happened to exist proves nothing about the logic.
+        # Exercise the verdicts against a copy in a temp dir, so the result does not depend on
+        # whether a real build has a provenance record.
         import shutil
         import tempfile
 

@@ -74,11 +74,8 @@ GENERATOR = ROOT / "build-support/prologue_build.rs"
 # This table says what each variant means here: `"game"` for the 2.7.2.0 image this script loads,
 # or `None` for a real variant whose module this script does not load.
 #
-# It is checked for completeness against the enum at run time, and a variant the enum declares and
-# this table does not model is a hard failure rather than a skip.  That rule exists because the
-# absence of it once cost three pins: a new variant was added, the dispatch here compared against
-# the old one, and three pins that armed were filed as skip in a gate whose exit code stayed 0.  A
-# skip inside a green gate is indistinguishable from a check that ran.
+# Checked against the enum at run time: an unmodeled variant is a hard failure, since a skip inside
+# a green gate reads as a check that ran.
 IMAGE_ROLE = {
     "EldenRing2720": "game",
     # Seamless Co-op's `ersc.dll`.  A real image with real pins, ground-truthed by the build script
@@ -469,10 +466,8 @@ _FIELD = {
     "name": re.compile(r'name:\s*"([A-Za-z0-9_]+)"'),
     "image": re.compile(r"image:\s*Image::(\w+)"),
     "va": re.compile(r"va:\s*([A-Za-z0-9_]+)\s*,"),
-    # Either an inline `&[0x.., ..]` or the name of a `const .._PIN: &[u8]` in the same build.rs.
-    # Both spellings are in the tree, and only the first used to be read: four specs share a named
-    # pin, and they were dropped by the parser and never appeared in the report at all.
-    # `prologue_spec_gaps()` is what makes that impossible to repeat.
+    # Either an inline `&[0x.., ..]` or the name of a `const .._PIN: &[u8]` in the same build.rs
+    # (four specs share a named pin); `prologue_spec_gaps()` catches a spec this misses.
     "pin": re.compile(r"pin:\s*(&\[.*?\]|[A-Z][A-Z0-9_]*)\s*,", re.DOTALL),
 }
 _HEXBYTE = re.compile(r"0x([0-9A-Fa-f]{1,2})")
@@ -481,9 +476,7 @@ _HEXBYTE = re.compile(r"0x([0-9A-Fa-f]{1,2})")
 def _spec_bodies(src):
     """Every `PrologueSpec { .. }` body, brace-matched.
 
-    A non-greedy `\\{(.*?)\\}\\s*,` stops at the first `}` followed by a comma, so one nested
-    struct literal inside a spec would truncate the body, drop the fields after it, and silently
-    lose the spec. Counting braces cannot do that, and the count it yields is what
+    A non-greedy regex would stop at a nested struct literal's `}`. The count is what
     `prologue_spec_gaps()` compares against.
     """
     bodies = []

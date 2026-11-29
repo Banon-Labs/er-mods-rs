@@ -3,9 +3,8 @@ set -euo pipefail
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 GAME_DIR="${GAME_DIR:-$HOME/.local/share/Steam/steamapps/common/ELDEN RING/Game}"
-# me3 is the only loader (LazyLoader dinput8 proxy/chainload removed 2026-07-04): the DLL is
-# delivered as an me3 [[natives]] profile entry; me3 launches Game/eldenring.exe directly through
-# the Steam compat tool (waitforexitandrun verb), never a Steam AppID/URL form or the EAC launcher.
+# The DLL is an me3 [[natives]] entry; me3 launches Game/eldenring.exe through the Steam compat
+# tool, never a Steam AppID/URL form or the EAC launcher.
 # shellcheck source=scripts/me3-launch-lib.sh
 # shellcheck disable=SC1091
 source "$REPO_ROOT/scripts/me3-launch-lib.sh"
@@ -15,27 +14,20 @@ PID_FILE="${PID_FILE:-$ARTIFACT_DIR/me3-launch.pid}"
 TELEMETRY_PATH="${TELEMETRY_PATH:-$ARTIFACT_DIR/er-quickload-telemetry.json}"
 BOOTSTRAP_PATH="${BOOTSTRAP_PATH:-$ARTIFACT_DIR/bootstrap.jsonl}"
 BOOTSTRAP_STATE_PATH="${BOOTSTRAP_STATE_PATH:-$ARTIFACT_DIR/bootstrap-state.json}"
-# Consolidated per-run DLL log outputs: keep the crash log + autoload debug log in the same
-# timestamped artifact dir as telemetry/bootstrap, instead of accumulating across runs in the game
-# dir under divergent names. The DLL honors ER_QUICKLOAD_CRASH_LOG_PATH / ER_QUICKLOAD_AUTOLOAD_DEBUG_PATH.
-#
-# "Instead of accumulating" understates it. A GAME_DIR log does not accumulate -- it is single-SLOT:
-# the DLL rotates `<name>` to `<name>.prev` on its first write, so run N-2 is already gone, and a
-# harness that pre-deletes the log drops the surviving `.prev` with it. Measured 2026-08-31: two
-# launches destroyed a 5.4 MB continue trace nobody had read. Add a line here (and to both launch
-# env blocks below) for any future log rather than copying it out at teardown -- a copy after the
-# run cannot recover a file this run clobbered at launch, and a crashed run never reaches it.
+# Every DLL log goes to the per-run artifact dir. A GAME_DIR log is single-slot (the DLL rotates
+# `<name>` to `<name>.prev` on first write; two launches destroyed an unread 5.4 MB trace on
+# 2026-08-31), so add any new log here and to both launch env blocks below, never copy it out at
+# teardown.
 CRASH_LOG_PATH="${CRASH_LOG_PATH:-$ARTIFACT_DIR/er-quickload-crash-log.txt}"
 AUTOLOAD_DEBUG_PATH="${AUTOLOAD_DEBUG_PATH:-$ARTIFACT_DIR/er-quickload-autoload-debug.log}"
 TRACE_CONTINUE_PATH="${TRACE_CONTINUE_PATH:-$ARTIFACT_DIR/er-quickload-continue-trace.log}"
 INPUT_TRACE_PATH="${INPUT_TRACE_PATH:-$ARTIFACT_DIR/er-quickload-input-trace.jsonl}"
-# Boot profiler (opt-in via ER_QUICKLOAD_PROFILE=1): per-run CPU sample stream in the artifact dir.
+# Boot profiler, opt-in via ER_QUICKLOAD_PROFILE=1.
 PROFILE_PATH="${PROFILE_PATH:-$ARTIFACT_DIR/er-quickload-profile.jsonl}"
 HYPR_PLACER_PID_FILE="${HYPR_PLACER_PID_FILE:-$ARTIFACT_DIR/hypr-window-placer.pid}"
 AUTOLOAD_PATH="${AUTOLOAD_PATH:-$GAME_DIR/er-quickload-autoload.txt}"
 AUTOLOAD_REQUEST="${AUTOLOAD_REQUEST:-}"
-# Single source of truth for the runtime-probe wall-clock cap (seconds). Read from the canonical
-# file; fail safe to the historical 60 if it is somehow unreadable.
+# The runtime-probe wall-clock cap (seconds), from its canonical file.
 RUNTIME_TIMEOUT_CAP_SECONDS="$(cat "$REPO_ROOT/.auto/runtime_timeout_cap_seconds" 2>/dev/null || echo 45)"
 RUNTIME_TIMEOUT_SECONDS="${RUNTIME_TIMEOUT_SECONDS:-$RUNTIME_TIMEOUT_CAP_SECONDS}"
 RUNTIME_EXPECTED_MODE="${RUNTIME_EXPECTED_MODE:-vanilla}"
@@ -49,30 +41,22 @@ VISUAL_RESOURCE_MUTATION_ENVS=(
   ER_QUICKLOAD_TITLE_05_000_MEMORY_GFX
 )
 
-# Save-source selection. Default mode still stages a configured gold save for older probes.
-# Default to the same save source as the user/product launcher: no ER_QUICKLOAD_SAVE_FILE, no staged
-# gold save, and no appdata wipe. The older staged-save/explicit-save_file probe path is deprecated
-# for release/autoload validation because it exercises different DLL internals and has produced
-# softlocks that do not reproduce under ~/Elden/launch.sh. Use the staged path only for save-redirect
-# internals by explicitly setting ER_QUICKLOAD_ALLOW_DEPRECATED_STAGED_SAVE_PROBE=1 and
-# RUNTIME_USE_DEFAULT_SAVE=0.
+# Default: the product launcher's save source (no ER_QUICKLOAD_SAVE_FILE, no staged save, no
+# appdata wipe). The staged-save path exercises different DLL internals and has produced softlocks
+# ~/Elden/launch.sh does not; it needs ER_QUICKLOAD_ALLOW_DEPRECATED_STAGED_SAVE_PROBE=1 and
+# RUNTIME_USE_DEFAULT_SAVE=0, for save-redirect internals only.
 DEFAULT_PROBE_GOLD_SAVE="$REPO_ROOT/save-files/150-Banon/ER0000.sl2"
-# Runtime probes must not require the operator/user to supply a save path. Prefer an explicit
-# ER_QUICKLOAD_GOLD_SAVE when provided; otherwise fall back to the repo-local established probe save.
 GOLD_SAVE="${ER_QUICKLOAD_GOLD_SAVE:-$DEFAULT_PROBE_GOLD_SAVE}"
 RUNTIME_TELEMETRY_ONLY="${RUNTIME_TELEMETRY_ONLY:-0}"
 RUNTIME_USE_DEFAULT_SAVE="${RUNTIME_USE_DEFAULT_SAVE:-1}"
 ALLOW_DEPRECATED_STAGED_SAVE_PROBE="${ER_QUICKLOAD_ALLOW_DEPRECATED_STAGED_SAVE_PROBE:-0}"
 # A real fixed-slot ER0000.sl2 BND4 is ~28MB even with empty slots; reject anything implausibly small.
 GOLD_SAVE_MIN_BYTES="${GOLD_SAVE_MIN_BYTES:-1048576}"
-# Root of the per-account default save dirs. Their save files are wiped before launch and on teardown
-# so the game can never read a default character -- a successful load can only come from our override.
-# Never back these up: the user holds their own backups (never-backup-user-saves-2026-06-23).
+# In staged mode these saves are wiped (never backed up) before launch and on teardown, so a load
+# can only come from the override.
 APPDATA_ER_ROOT="${APPDATA_ER_ROOT:-$HOME/.local/share/Steam/steamapps/compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing}"
 
-# Wipe (delete, no backup) every save artifact under the default appdata save dirs. Idempotent.
-# Skipped when RUNTIME_SKIP_APPDATA_WIPE=1 (the vanilla save-read trace needs a char-present save to
-# survive in the real appdata so we can observe how the working case opens ER0000.sl2).
+# RUNTIME_SKIP_APPDATA_WIPE=1 keeps a char-present save for the vanilla save-read trace.
 wipe_appdata_saves() {
   [[ "${RUNTIME_SKIP_APPDATA_WIPE:-0}" == "1" ]] && return 0
   [[ "$RUNTIME_USE_DEFAULT_SAVE" == "1" ]] && return 0
@@ -81,20 +65,14 @@ wipe_appdata_saves() {
     \( -name '*.sl2' -o -name '*.co2' -o -name '*.bak' \) -delete 2>/dev/null || true
 }
 
-# Path to the freshly-built DLL that the me3 mod host loads as the run's sole native.
 BUILT_DLL="${BUILT_DLL:-$REPO_ROOT/target/x86_64-pc-windows-msvc/release/er_quickload.dll}"
 
-# Deploy hygiene (setup): copy the freshly-built DLL into the per-run artifact dir and write the
-# me3 profile referencing it, so every launch through this script runs the just-built DLL from an
-# immutable per-run payload (a stale-DLL run silently missing new debug lines was observed under
-# the old game-dir deploy). Fails closed if the build is missing.
+# Copy the built DLL into the per-run artifact dir and write the me3 profile for it.
 stage_me3_payload() {
   [[ -f "$BUILT_DLL" ]] || fatal "built DLL not found: $BUILT_DLL -- run 'cargo xwin build --release --target x86_64-pc-windows-msvc' first (refusing to run a stale DLL)"
   cp -f "$BUILT_DLL" "$ARTIFACT_DIR/er_quickload.dll"
-  # Seamless MODE: load the user's installed Seamless Co-op alongside our DLL, referenced in place by
-  # absolute path from the per-run profile (never copied/staged -- the Do-not-bundle rule). Fails
-  # closed when the install is missing so a "seamless" run can never silently be vanilla (the exact
-  # miss of run seamless-save-smoke-20260706-144801: Seamless-authored save, vanilla runtime).
+  # Seamless mode references the installed ersc.dll in place, never copied, and fails closed when
+  # it is missing so a "seamless" run is never silently vanilla.
   local seamless_native=""
   if [[ "$RUNTIME_EXPECTED_MODE" == "seamless" ]]; then
     seamless_native="${SEAMLESS_ERSC_DLL:-$GAME_DIR/SeamlessCoop/ersc.dll}"
@@ -146,10 +124,8 @@ runtime_pids() {
     pid=${proc##*/}
     [[ -r "$proc/comm" ]] || continue
     comm=$(<"$proc/comm")
-    # The exact process name is specific to the game (not a broad pattern like "wine"), and
-    # "eldenring.exe" (13 chars) is not /proc/comm-truncated. Match it directly so a
-    # wine-reparented process whose cmdline no longer contains the install path is still found
-    # and torn down -- the earlier cmdline-substring-only match leaked such processes.
+    # "eldenring.exe" fits in comm untruncated; this also finds a wine-reparented process whose
+    # cmdline lost the install path.
     if [[ "$comm" == "eldenring.exe" ]]; then
       printf '%s\n' "$pid"
       continue
@@ -164,8 +140,7 @@ runtime_pids() {
       printf '%s\n' "$pid"
       continue
     fi
-    # me3's own Windows-side launcher: part of this run's tree, torn down with it. Path-anchored
-    # match only, never prose mentions of the name in an agent shell wrapper's cmdline.
+    # me3's Windows-side launcher, path-anchored so prose mentions in a cmdline never match.
     if [[ "$cmdline" == *"windows-bin/me3-launcher.exe"* || "$cmdline" == *"windows-bin\\me3-launcher.exe"* ]]; then
       printf '%s\n' "$pid"
     fi
@@ -200,14 +175,8 @@ preflight() {
     fi
   fi
 
-  # Steam must be running: the offline eldenring.exe Proton launch reuses Steam's environment
-  # (wineprefix, CWD, Steam account/save-dir id). With Steam down the game still boots but in a
-  # different environment -- the DLL's debug log lands elsewhere and Steam-dependent state degrades,
-  # producing a non-representative run (observed 2026-06-21). Fail closed rather than burn a launch.
-  # WSL-aware Steam check: on a WSL2 + Windows-Steam box Steam is the Windows process steam.exe, so a
-  # bare `pgrep -x steam` false-negatives and refuses to launch when Steam is actually up (that false
-  # negative once cost an entire overnight session). See scripts/steam-running.sh and bd
-  # steam-detection-wsl-false-negative-2026-07-18.
+  # The offline launch reuses Steam's environment (wineprefix, CWD, account/save-dir id); with
+  # Steam down the run is degraded (observed 2026-06-21).
   # shellcheck source=scripts/steam-running.sh
   # shellcheck disable=SC1091
   source "$REPO_ROOT/scripts/steam-running.sh"
@@ -233,16 +202,12 @@ preflight() {
   if [[ "$RUNTIME_TELEMETRY_ONLY" != "1" && "$RUNTIME_USE_DEFAULT_SAVE" != "1" && "$ALLOW_DEPRECATED_STAGED_SAVE_PROBE" != "1" ]]; then
     fatal "deprecated staged-save/ER_QUICKLOAD_SAVE_FILE probe path is disabled for release/autoload validation; use ~/Elden/launch.sh or default-save mode (RUNTIME_USE_DEFAULT_SAVE=1). Set ER_QUICKLOAD_ALLOW_DEPRECATED_STAGED_SAVE_PROBE=1 only for save-redirect internals."
   fi
-  # This probe exercises default/staged save resolution, native Continue, and own-load. It cannot
-  # exercise System->Quit reload, world-map markers, Seamless session tracing, or invasion hunt.
-  # The named gate scope still requires every registered save/load/Continue predicate.
+  # This probe exercises save resolution, native Continue and own-load only.
   me3_preflight save-load-continue || fatal "me3 preflight failed (see guidance above)"
   me3_require_no_lazyloader "$GAME_DIR" || fatal "leftover LazyLoader proxy in $GAME_DIR"
   require_file "$GAME_DIR/eldenring.exe"
   require_file "$REPO_ROOT/.auto/runtime_probe.sh"
-  # Validate the probe harness offline before spending a launch: py_compile + bash -n the probe
-  # scripts and exercise the watcher's early-exit telemetry predicates against None/empty/oracle
-  # states. A runtime launch must never be burned to discover a pure-Python harness bug.
+  # Validate the probe harness offline before spending a launch.
   if [[ -f "$REPO_ROOT/scripts/preflight-runtime-watcher.py" ]]; then
     python3 "$REPO_ROOT/scripts/preflight-runtime-watcher.py" \
       || fatal "runtime-harness preflight failed; refusing to launch (fix the watcher/probe scripts first)"
@@ -251,9 +216,8 @@ preflight() {
   if [[ -n "$(runtime_pids)" ]]; then
     fatal "eldenring.exe is already running; refusing to mix probe ownership"
   fi
-  # Save-presence CHECK: telemetry-only needs no save; default-save mode reports (but tolerates)
-  # a missing default save because the DLL's missing-save picker covers it; staged mode still
-  # fails closed on a missing/implausible configured gold save.
+  # Default-save mode tolerates a missing save (the DLL's missing-save picker covers it); staged
+  # mode fails closed on a missing or implausible gold save.
   if [[ "$RUNTIME_YK0J_UNRESOLVABLE_PROBE" == "1" ]]; then
     echo "save-source: YK0J probe preflight source=$YK0J_SOURCE (read-only, exact container, outside active APPDATA); watcher target=$RUNTIME_WATCH_TARGET"
   elif [[ "$RUNTIME_TELEMETRY_ONLY" != "1" && "$RUNTIME_USE_DEFAULT_SAVE" == "1" ]]; then
@@ -275,9 +239,6 @@ print(count)
 PY
 )
     if (( default_count == 0 )); then
-      # Not fatal by design: the DLL's missing-save picker is the product's last-resort save
-      # source, so the probe launches exactly like the product would and lets the user pick a
-      # save (or quit) when no plausible default ER0000.sl2 exists.
       echo "save-source: no plausible default ER0000.sl2 under $APPDATA_ER_ROOT -- launching so the DLL shows its missing-save picker"
     fi
   elif [[ "$RUNTIME_TELEMETRY_ONLY" != "1" ]]; then
@@ -334,8 +295,7 @@ terminate_runtime_pids() {
       kill "$pid" 2>/dev/null || true
     fi
   done
-  # Deterministic, bounded wait for graceful exit (no sleep): block on each pid's exit with
-  # `tail --pid`, hard-capped by a <=30s timeout. tail returns the instant the pid is gone.
+  # Bounded wait for graceful exit: `tail --pid` returns the instant the pid is gone.
   for pid in "${pids[@]}"; do
     [[ -n "$pid" ]] || continue
     timeout 6 tail --pid="$pid" -f /dev/null >/dev/null 2>&1 || true
@@ -351,9 +311,7 @@ terminate_runtime_pids() {
 # shellcheck disable=SC2329 # Registered with trap rather than invoked by a normal call site.
 cleanup() {
   local pid
-  # No teardown screenshot: teardown already proves the world-stable end state, not the logo
-  # replacement moment. The readiness watcher captures loading-screen-portrait-screenshot.jpg when the
-  # in-process portrait-cover oracle first asserts, while the loading-screen-portrait is still on screen.
+  # No teardown screenshot: the watcher captures the portrait when its oracle first asserts.
   if [[ -s "$HYPR_PLACER_PID_FILE" ]]; then
     IFS= read -r pid < "$HYPR_PLACER_PID_FILE" || pid=""
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
@@ -367,7 +325,6 @@ cleanup() {
     fi
   fi
   terminate_runtime_pids
-  # Teardown wipe: leave the default appdata save dirs with no save files, every time.
   wipe_appdata_saves
 }
 trap cleanup EXIT INT TERM HUP
@@ -404,27 +361,17 @@ EOF
   exit 0
 fi
 
-# Reset stale per-run evidence before launch so the readiness watcher cannot read a prior run's
-# completion and tear the new game down instantly. Observed 2026-06-21: a reused ARTIFACT_DIR left
-# an old er-quickload-telemetry.json at cold_char_mount_phase=5, so every rerun false-positived
-# "cold_char_mount_complete" within ~1s (brief white window) before the new process executed
-# anything. Deleting these reproduces first-run-in-a-fresh-dir behavior; the DLL re-creates them
-# once it boots, and the watcher already tolerates their absence while waiting for fresh telemetry.
+# Stale evidence in a reused ARTIFACT_DIR made the watcher see a prior run's completion within ~1s
+# (observed 2026-06-21). The DLL re-creates these once it boots.
 rm -f "$TELEMETRY_PATH" "$BOOTSTRAP_PATH" "$BOOTSTRAP_STATE_PATH" "$CRASH_LOG_PATH" "$AUTOLOAD_DEBUG_PATH" "$PROFILE_PATH"
-# Wipe any prior loading-screen-portrait screenshot before the run so a fail-closed/absent capture this run
-# is obvious (no file) instead of a stale image we might mis-read as current. The readiness watcher
-# writes it at the exact portrait-cover/loading-screen-portrait oracle transition, not at teardown.
+# So an absent capture this run shows as no file, not a stale image.
 rm -f "$ARTIFACT_DIR/loading-screen-portrait-screenshot.jpg" "$ARTIFACT_DIR/loading-screen-portrait-screenshot.png" "$ARTIFACT_DIR/loading-screen-portrait-screenshot.txt"
 write_autoload_request
 write_yk0j_probe_contract
 
-# Stage the fresh me3 payload before any launch branch (after the auth gates so --dry-run/-h stay
-# read-only, before both the RUNTIME_NO_TEARDOWN exec path and the gamescope/watcher path) so every
-# real launch through this script runs the just-built DLL. Fails closed if the build is missing.
+# After the dry-run exit, before both launch branches.
 stage_me3_payload
 
-# Save SOURCE: telemetry-only loads nothing; default-save mode intentionally uses the real/default
-# Steam-user save; otherwise stage an isolated configured save copy and point the DLL at it.
 if [[ "$RUNTIME_TELEMETRY_ONLY" == "1" ]]; then
   export ER_QUICKLOAD_TELEMETRY_ONLY=1
   echo "save-source: TELEMETRY-ONLY (no character load; default save dir not read)"
@@ -437,59 +384,39 @@ elif [[ "$RUNTIME_USE_DEFAULT_SAVE" == "1" ]]; then
   unset ER_QUICKLOAD_SAVE_FILE ER_QUICKLOAD_AUTOLOAD_SLOT ER_QUICKLOAD_TELEMETRY_ONLY
   echo "save-source: DEFAULT USER SAVE (no ER_QUICKLOAD_SAVE_FILE, no configured slot; DLL will use active Steam default ER0000.sl2 and best active profile slot)"
 else
-  # Stage into an EldenRing/<steamid>/ subtree: the DLL redirects the whole
-  # %APPDATA%\Roaming\EldenRing directory handle (the game decides "save present?" by enumerating it,
-  # never opening ER0000.sl2 by path), so the staged tree must mirror that structure with the active
-  # account's SteamID so the game's <steamid> path resolves into our copy.
+  # The DLL redirects the %APPDATA% root via SHGetFolderPathW and the game finds the save by
+  # enumerating EldenRing/<steamid>/, so the staged tree mirrors that path, in the game's own case.
   ACTIVE_STEAMID="${ER_QUICKLOAD_ACTIVE_STEAMID:-76561197986456766}"
   STAGED_ROOT="$ARTIFACT_DIR/save"
-  # Stage matching the game's own case (EldenRing/<steamid>/ER0000.sl2, as the vanilla-created file).
-  # The DLL redirects the %APPDATA% root via SHGetFolderPathW, so the game builds these exact paths
-  # under our tree and opens them natively -- an exact-case match is the safest under Wine.
   STAGED_SAVE_DIR="$STAGED_ROOT/EldenRing/$ACTIVE_STEAMID"
   STAGED_SAVE="$STAGED_SAVE_DIR/ER0000.sl2"
   mkdir -p "$STAGED_SAVE_DIR"
   cp -f "$GOLD_SAVE" "$STAGED_SAVE"
-  # Seamless MODE: ersc redirects the game's save IO to ER0000.co2, so stage the same bytes under the
-  # co2 name too (identical BND4 container; only the extension differs). The .sl2 copy stays for the
-  # pre-redirect boot reads covered by the DllMain .sl2/.co2 fallback gate.
+  # ersc redirects save IO to ER0000.co2 (the same BND4 bytes); the .sl2 copy serves the
+  # pre-redirect boot reads.
   if [[ "$RUNTIME_EXPECTED_MODE" == "seamless" ]]; then
     cp -f "$GOLD_SAVE" "$STAGED_SAVE_DIR/ER0000.co2"
     chmod u+w "$STAGED_SAVE_DIR/ER0000.co2"
     echo "save-source: seamless mode -- also staged $STAGED_SAVE_DIR/ER0000.co2"
   fi
-  # A real user's save is WRITABLE; our gold sources are deliberately read-only to protect them, and
-  # `cp` inherits that bit. The title-flow "Updating save data" step writes the save (autosave/backup),
-  # so a read-only staged copy makes it fail -> "Failed to save game. Save data is corrupted." popup
-  # (bd offline-notice-fix-works-revealed-save-update-gate-2026-06-23). Make the isolated staged copy
-  # writable so that write lands on the copy (save-safe: the user's gold is never touched).
+  # `cp` keeps the read-only gold bit, and the title flow's "Updating save data" write then fails
+  # with "Save data is corrupted"; the staged copy must be writable.
   chmod u+w "$STAGED_SAVE"
   export ER_QUICKLOAD_SAVE_FILE="$STAGED_SAVE"
-  # Seamless MODE: ER_QUICKLOAD_SAVE_FILE must target the .co2 -- and this override must come after the
-  # .sl2 export above or it gets clobbered (run seamless-co2unified-smoke-20260706-150810 armed on .sl2
-  # for exactly that ordering slip). The DLL arms its save-swap snapshot/commit and the own-load feed
-  # deserialize on this path, and under Seamless the game deserializes + autosaves + re-reads the
-  # ProfileSummary table from the .co2: a .sl2-armed run commits foreign bytes to a file the game's
-  # table re-read never sees, so mid-load stats/portrait show the prior character even when the load
-  # itself lands (runs 150435/150810).
+  # Under Seamless the game re-reads the ProfileSummary table from the .co2, so the DLL must arm on
+  # the .co2; this must come after the .sl2 export above (runs 150435/150810).
   if [[ "$RUNTIME_EXPECTED_MODE" == "seamless" ]]; then
     export ER_QUICKLOAD_SAVE_FILE="$STAGED_SAVE_DIR/ER0000.co2"
     echo "save-source: seamless mode -- ER_QUICKLOAD_SAVE_FILE targets $ER_QUICKLOAD_SAVE_FILE"
   fi
-  # Steer the native Continue (most-recent) path to the gold character's slot: the DLL calls the
-  # game's set_save_slot(GOLD_SLOT) before firing Continue so continue_load(-1) resolves to it. Unset
-  # GOLD_SLOT (or -1) leaves the game's true most-recent selection.
+  # The DLL calls set_save_slot(GOLD_SLOT) before Continue; unset or -1 keeps the most recent.
   if [[ -n "${ER_QUICKLOAD_GOLD_SLOT:-}" && "${ER_QUICKLOAD_GOLD_SLOT}" != "-1" ]]; then
     export ER_QUICKLOAD_AUTOLOAD_SLOT="$ER_QUICKLOAD_GOLD_SLOT"
   fi
   echo "save-source: staged gold save -> $STAGED_SAVE (ER_QUICKLOAD_SAVE_FILE); slot=${ER_QUICKLOAD_GOLD_SLOT:-most-recent}; autosaves isolated from $GOLD_SAVE"
 
-  # Display CONFIG: the redirected %APPDATA%\EldenRing root also redirects graphicsconfig.xml.
-  # For on-screen probes, default to the user's real appdata GraphicsConfig.xml so direct/offline
-  # probe launches use the same display config as the known-good manual offline launcher. A stale
-  # repo golden config can encode the wrong monitor/display dimensions and make startup window
-  # reconfiguration jump across Hyprland monitor coordinate origins. Staged WRITABLE so any in-game
-  # settings write lands on the per-run copy and is discarded at teardown.
+  # The redirect also moves graphicsconfig.xml: stage the user's real one (a stale repo copy can
+  # carry the wrong monitor dimensions), writable so settings writes land on the per-run copy.
   DEFAULT_GRAPHICS_CONFIG="$APPDATA_ER_ROOT/GraphicsConfig.xml"
   GRAPHICS_CONFIG_SOURCE="${ER_QUICKLOAD_GRAPHICS_CONFIG_SOURCE:-${ER_QUICKLOAD_GOLD_GRAPHICS_CONFIG:-$DEFAULT_GRAPHICS_CONFIG}}"
   if [[ -f "$GRAPHICS_CONFIG_SOURCE" ]]; then
@@ -503,23 +430,15 @@ else
   fi
 fi
 
-# Pre-launch wipe for staged-save probes only. Default-save mode deliberately preserves and uses the
-# user's real/default save tree.
 wipe_appdata_saves
 
-# True T0 = the closest bash timestamp to eldenring.exe process start. Captured here, immediately
-# before the Proton launch is fired, written to launch-epoch.txt and exported to the watcher as
-# ER_PROBE_LAUNCH_EPOCH so every milestone delta (and the world-load fail-fast deadline) is measured
-# from the real launch, not from watcher-start. The watcher's spawn-poll tolerates the game process
-# already existing, so starting it just after the launch fire does not race.
+# T0 for every milestone delta, taken just before the launch (the watcher tolerates the game
+# already running).
 LAUNCH_EPOCH="$(date +%s.%N)"
 printf '%s\n' "$LAUNCH_EPOCH" > "$ARTIFACT_DIR/launch-epoch.txt"
 
-# Session-default runtime probes render to a real on-screen window so the user can watch the
-# zero-input autoload and falsify any title-cover claim visually. The DLL's input block auto-releases
-# in-world (IN_WORLD_REACHED), so the user takes control once the character is in the world.
-# RUNTIME_ONSCREEN=0: force the old gamescope headless/offscreen compositor path for oracle-only runs
-# that should never appear on the user's monitor.
+# On screen by default (the input block releases in-world); RUNTIME_ONSCREEN=0 renders headless
+# through gamescope.
 if [[ "${RUNTIME_ONSCREEN:-1}" == "1" ]]; then
   gamescope_prefix=()
   echo "render: ON-SCREEN direct Proton window (RUNTIME_ONSCREEN=1) -- watch + test; input block releases in-world"
@@ -531,10 +450,7 @@ fi
 
 start_hypr_window_placer() {
   [[ "${RUNTIME_ONSCREEN:-1}" == "1" ]] || return 0
-  # Do not move/resize Elden Ring during startup. The old polling Hypr placer could move a
-  # live XWayland/Wine window across monitor/workspace coordinate spaces before the game
-  # finished reconfiguring its startup window, producing invalid crops and off-screen
-  # coordinates such as x=-3069 on the 3072px-offset monitor layout.
+  # Moving the window during startup put it across monitor coordinate spaces (x=-3069).
   if [[ "${ER_QUICKLOAD_HYPR_PLACE_WINDOW:-0}" != "0" ]]; then
     fatal "ER_QUICKLOAD_HYPR_PLACE_WINDOW is disabled: runtime probes must observe Elden Ring's natural mapped geometry, not move/resize it"
   fi
@@ -543,14 +459,9 @@ start_hypr_window_placer() {
 
 start_hypr_window_placer
 
-# RUNTIME_NO_TEARDOWN=1: run the game in the foreground of this launcher (which a human runs detached,
-# e.g. via the agent's background mode) and do not run the readiness watcher. The me3 CLI owns the
-# compat-tool/wine tree, which dies with its parent, so we must stay as the launch parent for the
-# game's whole lifetime --
-# backgrounding and exiting kills it (observed). The zero-input autoload then runs on the user's
-# monitor; the DLL input block releases in-world so the user takes over. End the run through the
-# game's native in-game quit flow. Save-safe: the gold is only read; writes go to the isolated staged
-# copy / pre-wiped default dir, never save-files/...).
+# RUNTIME_NO_TEARDOWN=1: the game runs in this launcher's foreground with no watcher. me3 owns the
+# compat-tool/wine tree, which dies with its parent (observed), so this stays the launch parent
+# until the in-game quit.
 if [[ "${RUNTIME_NO_TEARDOWN:-0}" == "1" ]]; then
   echo "$$" > "$PID_FILE"
   echo ""
@@ -564,8 +475,7 @@ if [[ "${RUNTIME_NO_TEARDOWN:-0}" == "1" ]]; then
   echo " END when done: use Elden Ring's native in-game quit flow"
   echo "============================================================================"
   cd "$GAME_DIR"
-  # exec -> this launcher becomes the foreground me3 CLI, which owns the compat-tool/wine tree;
-  # it holds the game until quit. me3 sets its own STEAM_COMPAT_* env internally.
+  # me3 sets its own STEAM_COMPAT_* env.
   exec env \
     ER_QUICKLOAD_TELEMETRY_PATH="$TELEMETRY_PATH" \
     ER_QUICKLOAD_BOOTSTRAP_PATH="$BOOTSTRAP_PATH" \
@@ -643,9 +553,7 @@ fi
   "${gamescope_prefix[@]}" "$ME3_BIN" --steam-dir "$ME3_STEAM_DIR" launch -g eldenring -p "$ME3_PROFILE" > "$ARTIFACT_DIR/me3-launch.out" 2>&1 & echo $! > "$PID_FILE"
 )
 
-# The watcher remains oracle-first even for on-screen runs; screenshots are diagnostic only and the
-# product proof comes from in-process telemetry. Keep the phase/deadline relaxations unless a probe is
-# explicitly tightened, because both gamescope and visible Proton launches can have compositor/GPU jitter.
+# Relaxed phase/deadline watches by default: both render paths have compositor/GPU jitter.
 DEFAULT_RUNTIME_EXTRA_WATCH_ARGS="--no-phase-watchdog --no-world-load-deadline"
 (
   cd "$REPO_ROOT"

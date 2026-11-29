@@ -1,18 +1,11 @@
 // ============================================================================================
-// ownership ledger -- conservation oracle for the "took a native object, released it one-sidedly"
-// bug class (the repeated-switch spared-renderer leak: we excluded a CSMenuProfModelRend from the
-// engine's delete to render the portrait, then a bare `store(0)` dropped our responsibility for it
-// without discharging it, leaking one live renderer per switch). A raw `usize` in an AtomicUsize
-// carries no ownership semantics, so `store(0)` reads as innocuous. This ledger makes ownership
-// conservation observable: every "take" (we become responsible for freeing a native object) and
-// "release" (we hand it back to the native lifecycle) is counted per class, and a per-switch check
-// asserts outstanding <= bound. The old leak would have tripped this at switch #2 (outstanding
-// climbing 1->2->3->4) instead of crashing the GX queue at #4. It is also the acceptance test for a
-// future RAII `EngineOwned` wrapper: build the invariant first, then make it structurally unbreakable.
+// Ownership ledger: every "take" (we become responsible for freeing a native object, e.g. a
+// CSMenuProfModelRend excluded from the engine's delete) and "release" (handed back to the native
+// lifecycle) is counted per class, and a per-switch check asserts outstanding <= bound, so a
+// one-sided release shows as outstanding climbing per switch.
 // ============================================================================================
-/// Classes of native object we take manual ownership of. Extend as the RAII wrapper subsumes more of
-/// the spare/pin family; only classes with a true release obligation belong here (borrowed engine
-/// pointers -- the RT/depth pins, the anim-bound renderer -- are observation, not ownership).
+/// Classes of native object we take manual ownership of. Only classes with a release obligation
+/// belong here (borrowed engine pointers such as the RT/depth pins are not ownership).
 #[derive(Clone, Copy)]
 pub(crate) enum OwnedClass {
     /// The teardown-spared portrait renderer (excluded from the native delete; we must delete it).
@@ -40,11 +33,9 @@ pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_MENU_WINDOW_JOB_RUN_LOG_
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_INGAME_TOP_WINDOW;
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_OPTION_SETTING_WINDOW;
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_PROFILE_SELECT_WINDOW;
-/// Latched from the moment the user clicks System->Quit->Load Profile (the profile-load route fire) until
-/// ProfileSelect is reset. `SYSTEM_QUIT_PROFILE_SELECT_WINDOW` is only set later, in the MenuWindowJob::Run
-/// hook, so there is a window where the own_stepper self-pump builds the native load-confirm MessageBox
-/// while that var is still 0 -- the confirm then escapes msgbox suppression and crashes the game (2026-07-15).
-/// This flag spans the whole flow so `switch_active` in the msgbox builder hook covers that gap.
+/// Latched from the System->Quit->Load Profile route fire until ProfileSelect is reset, so
+/// `switch_active` in the msgbox builder hook covers the load-confirm MessageBox built before the
+/// MenuWindowJob::Run hook sets `SYSTEM_QUIT_PROFILE_SELECT_WINDOW` (unsuppressed, it crashes).
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_PROFILE_LOAD_FLOW_ACTIVE;
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_SKIP_RESTORE_AFTER_QUICKLOAD_COUNT;
 #[cfg(feature = "quit-rows")]
@@ -65,18 +56,15 @@ pub(crate) const SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_RVA: u32 =
     er_title_flow::PROFILE_LOAD_ACTIVATE_RVA as u32;
 #[cfg(feature = "quit-rows")]
 /// `<lambda_4c99...>::operator()` (2.7.2.0 `0x1409a63e0`). This
-/// only writes `*(dialog+0x1cc8+0x14c)=2` and `dialog+0x1e8=Success`; runtime evidence showed the
-/// crash happens before this lambda is reached when the confirmation is accepted, so this transition
-/// is safe to allow after blocking the actual load job.
+/// only writes `*(dialog+0x1cc8+0x14c)=2` and `dialog+0x1e8=Success`, so it is allowed once the
+/// load job itself is blocked.
 pub(crate) const SYSTEM_QUIT_PROFILE_LOAD_CONFIRMED_RVA: u32 = 0x9a63e0;
 #[cfg(feature = "quit-rows")]
 /// `CS::MenuJobWithContext<LoadJobContext,...>::Run` (2.7.2.0 `0x1408281f0`). This is the load
-/// job queued behind the native confirmation dialog; accepting confirmation reaches this job and
-/// then crashed at CSGaitemImp::Deserialize (1.16.2 `0x14067141a`).
+/// job queued behind the native confirmation dialog; run in-world it crashes at
+/// CSGaitemImp::Deserialize (1.16.2 `0x14067141a`).
 pub(crate) const SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_RVA: u32 = 0x8281f0;
 #[cfg(feature = "quit-rows")]
-/// Times the list-builder hook re-staged the browse rows before a native list build (oracle; each
-/// re-stage repairs any game-save record stomp that landed since the previous staging).
 /// One-shot latch: set when we have invoked the native ProfileSelect close during a return-title
 /// transition, so the per-tick handler closes it exactly once. Reset with the ProfileSelect state.
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_PROFILESELECT_NATIVE_CLOSE_FIRED;
@@ -87,9 +75,8 @@ pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_PROFILESELECT_NATIVE_CLO
 /// called by `CS::MoveMapStep::DoSaveStuff` when `GameMan.saveState/b80 == 2`: it reads the slot's save
 /// file and runs `PlayerGameData::Deserialize -> CSGaitemImp::Deserialize` (the in-world deserialize
 /// that crashed at 1.16.2 0x67141a), then `warpRequested=true`. Guarded during the in-world
-/// System->Quit->Load-Profile transition so the picked slot is not deserialized into the still-live
-/// world; forwarded normally at a clean title so the autoload loads the slot. Distinct from the save
-/// path (DoSaveStuff `IsSaveState1` branch), so the return-title's save-on-quit is untouched.
+/// System->Quit->Load-Profile transition; forwarded at a clean title. The save path (DoSaveStuff
+/// `IsSaveState1` branch) is separate.
 pub(crate) const SYSTEM_QUIT_INWORLD_LOAD_RVA: u32 = 0x67c590;
 #[cfg(feature = "quit-rows")]
 pub(crate) static SYSTEM_QUIT_INWORLD_LOAD_ORIG: AtomicUsize =
@@ -98,9 +85,8 @@ pub(crate) static SYSTEM_QUIT_INWORLD_LOAD_ORIG: AtomicUsize =
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_INWORLD_LOAD_INSTALLED;
 #[cfg(feature = "quit-rows")]
 /// Claim states for [`SYSTEM_QUIT_INWORLD_LOAD_INSTALLED`], read by `mh_install_hook_once`'s
-/// compare-exchange. The guard installs LAZILY (at the moment a switch arms, not at boot) and the
-/// arm can happen many times a session, so the claim is the rolled-back kind: a real failure puts
-/// the flag back to NOT_INSTALLED and the next arm retries.
+/// compare-exchange. The guard installs when a switch arms (many times a session), so a failure
+/// rolls the flag back to NOT_INSTALLED and the next arm retries.
 pub(crate) const SYSTEM_QUIT_INWORLD_LOAD_NOT_INSTALLED: usize = 0;
 #[cfg(feature = "quit-rows")]
 pub(crate) const SYSTEM_QUIT_INWORLD_LOAD_INSTALLED_YES: usize = 1;
@@ -116,16 +102,14 @@ pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_INWORLD_LOAD_ABORT_COUNT
 /// 0->2 to request an in-world load of an explicit slot 0-9 (2.7.2.0 `FUN_14067c500`). It
 /// validates the slot's ProfileSummary then calls the common arm worker (1.16.2
 /// `FUN_140e6ec30(mgr, slot, 0)`) and, on success, writes `GLOBAL_GameMan->saveState
-/// = 2`. Called from the per-frame MoveMapStep load steps (`STEP_LoadSaveData`, 1.16.1 dump `FUN_140afb970`) once
-/// the confirmed ProfileSelect chain pushes the map machine into loading -- Independent of our load-job
-/// block, which is why blocking the load-job/confirm never stopped the arm. Setting saveState=2 both
-/// makes `DoSaveStuff` deserialize (guarded) and starts the 02_904_NowLoading transition that freezes
-/// the menu pump so the queued return-title chain can never run (observed 2026-07-01: bc4=0,
-/// functor_call_count=0, player present; the reactive abort is too late because NowLoading commits in
-/// the same frame). During the in-world switch we neutralize this at the source so saveState never
-/// reaches 2. NOTE distinct from the Continue/boot variants FUN_14067c590 (sentinel slot 10) and
-/// FUN_14067c870 (sentinel slot 0xb): those arm the boot/clean-title autoload and must not be blocked.
-/// See bd system-quit-loadjob-success-commits-phantom-load-2026-07-01.
+/// = 2`. Called from the per-frame MoveMapStep load steps (`STEP_LoadSaveData`, 1.16.1 dump
+/// `FUN_140afb970`) once the confirmed ProfileSelect chain pushes the map machine into loading,
+/// independent of the load job. saveState=2 makes `DoSaveStuff` deserialize and starts the
+/// 02_904_NowLoading transition in the same frame, freezing the menu pump so the queued
+/// return-title chain never runs; so during the in-world switch it is refused at the source. The
+/// Continue/boot variants FUN_14067c590 (sentinel slot 10) and FUN_14067c870 (sentinel slot 0xb)
+/// arm the boot/clean-title autoload and are not blocked. See bd
+/// system-quit-loadjob-success-commits-phantom-load-2026-07-01.
 pub(crate) const SYSTEM_QUIT_REQUEST_LOAD_SLOT_RVA: u32 = 0x67c500;
 #[cfg(feature = "quit-rows")]
 pub(crate) static SYSTEM_QUIT_REQUEST_LOAD_SLOT_ORIG: AtomicUsize =
@@ -133,8 +117,8 @@ pub(crate) static SYSTEM_QUIT_REQUEST_LOAD_SLOT_ORIG: AtomicUsize =
 #[cfg(feature = "quit-rows")]
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_REQUEST_LOAD_SLOT_INSTALLED;
 #[cfg(feature = "quit-rows")]
-/// Claim states for [`SYSTEM_QUIT_REQUEST_LOAD_SLOT_INSTALLED`]; same rolled-back claim as its
-/// in-world-load sibling above, for the same reason (lazy install, re-armed per switch).
+/// Claim states for [`SYSTEM_QUIT_REQUEST_LOAD_SLOT_INSTALLED`] (rolled back on failure, like the
+/// in-world-load sibling above).
 pub(crate) const SYSTEM_QUIT_REQUEST_LOAD_SLOT_NOT_INSTALLED: usize = 0;
 #[cfg(feature = "quit-rows")]
 pub(crate) const SYSTEM_QUIT_REQUEST_LOAD_SLOT_INSTALLED_YES: usize = 1;
@@ -224,15 +208,12 @@ pub(crate) static SYSTEM_QUIT_PROFILE_LOAD_JOB_POST_RETURN_TITLE_FIRED: AtomicUs
     AtomicUsize::new(0);
 #[cfg(feature = "quit-rows")]
 /// Guard on the native title Continue confirm `0x140b0fd50` (`CONTINUE_CONFIRM_RVA`): it only reads
-/// GameMan+0xc30 -> owner+0xbc -> SetState(5) and picks no slot, so after a System->Quit switch the
-/// clean-title reload would re-stream the pre-switch GameMan/PlayerGameData state (no fresh
-/// deserialize of the picked slot runs anywhere on that native path -- static RE 2026-07-02, bd
+/// GameMan+0xc30 -> owner+0xbc -> SetState(5) and picks no slot, so on its own it re-streams the
+/// pre-switch GameMan/PlayerGameData state (bd
 /// system-quit-cleantitle-load-is-stale-restream-not-slot-source-2026-07-02). While a switch is
-/// active the hook drives one synchronous feed-deserialize of the picked slot
-/// (`own_load_feed_deserialize`) before forwarding, so ac0/c30/PGD all become the picked slot and
-/// the confirm streams the right character. Installed unconditionally at attach (single MinHook per
-/// address: this hook also carries the continue-trace `CAP continue_confirm` logging that used to be
-/// a separate trace-set hook -- same precedent as `install_c30_writer_hook`).
+/// active the hook first runs one synchronous `own_load_feed_deserialize` of the picked slot, so
+/// ac0/c30/PGD all become that slot. Installed at attach; it also carries the continue-trace
+/// `CAP continue_confirm` logging (one MinHook per address).
 pub(crate) static SYSTEM_QUIT_CONTINUE_CONFIRM_ORIG: AtomicUsize =
     AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 #[cfg(feature = "quit-rows")]
@@ -245,32 +226,26 @@ pub(crate) static START_SYSTEM_QUIT_CHILD_FINISH_TRACE_HOOK: Once = Once::new();
 /// System->Quit switch (reset by `system_quit_arm_quickload_autoload`); 1 = it succeeded and the
 /// confirm may stream. While 0, any confirm during an active switch first drives the deserialize.
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_DONE;
-/// Count of successful fresh picked-slot deserializes driven by the confirm hook (product proof
-/// expects exactly 1 per switch).
+/// Count of fresh picked-slot deserializes driven by the confirm hook (1 per switch).
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT;
 #[cfg(feature = "quit-rows")]
-/// One-shot guard for the menu-free clean-title switch reload (own_load_switch_reload_fire, 2026-07-18).
-/// The warm-rebuilt TitleTopDialog never reaches Loop post-return-title (press-start SceneObjProxy at
-/// dialog+0xb78 unbound), so the title accept-byte/open-menu path deadlocks. For a genuine in-world
-/// switch we instead drive the picked slot through the boot load's own native commit (feed-deserialize
-/// -> continue_confirm -> SetState5). 0 = not yet attempted this switch; compare_exchange(0,1) claims
-/// the single attempt so a flickering-owner / partial-feed frame never re-runs the leak-prone feed.
-/// Reset per switch in system_quit_arm_quickload_autoload.
+/// One-shot guard for the menu-free switch reload (own_load_switch_reload_fire). After
+/// return-title the warm-rebuilt TitleTopDialog never reaches Loop (press-start SceneObjProxy at
+/// dialog+0xb78 unbound), so the picked slot goes through the boot load's native commit
+/// (feed-deserialize -> continue_confirm -> SetState5) instead. compare_exchange(0,1) claims the
+/// single attempt; reset per switch in system_quit_arm_quickload_autoload.
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_SWITCH_MENU_FREE_RELOAD_FIRED;
-/// Menu-free reload completion latch (2026-07-18, repeatability fix). Continuous in-world frames observed
-/// after own_load_switch_reload_fire committed the picked slot (FRESH_DESER_DONE==1) while the switch phase
-/// is still armed. Once sustained, the switch is DONE: reset the phase to idle + clear the arm so the
-/// return-title chain cannot re-submit and bounce the freshly-loaded world back to title (which would block
-/// the next switch). Reset whenever the completion condition breaks. See bd
-/// repeatability-menu-free-phase-reset-fix-2026-07-18.
+/// Continuous in-world frames after own_load_switch_reload_fire committed the picked slot
+/// (FRESH_DESER_DONE==1) while the switch phase is still armed. Once sustained, the phase resets to
+/// idle and the arm clears, so the return-title chain cannot bounce the new world back to title.
+/// Reset whenever the condition breaks (bd repeatability-menu-free-phase-reset-fix-2026-07-18).
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_MENU_FREE_STABLE_TICKS;
-/// Sustained in-world frames after the menu-free reload commit before latching the switch done (~1s at
-/// task rate). Long enough that a transient mid-stream player flicker does not latch prematurely, short
-/// enough to disarm well before the return-title chain's queue-ready re-submit window (~tens of seconds).
+/// Sustained in-world frames before latching the switch done (~1s): past a mid-stream player
+/// flicker, well before the return-title chain's re-submit window (tens of seconds).
 pub(crate) const SYSTEM_QUIT_MENU_FREE_STABLE_TICKS_THRESHOLD: usize = 60;
-/// Count of confirms blocked fail-closed because the fresh deserialize could not be proven (no save
-/// bytes / parse failed / fingerprint not real). Streaming stale state would load the wrong
-/// character and the post-load autosave would then write it back to the picked slot.
+/// Count of confirms blocked because the fresh deserialize could not be proven (no save bytes /
+/// parse failed / fingerprint not real); stale state would load the wrong character and autosave it
+/// into the picked slot.
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_CONTINUE_CONFIRM_BLOCK_COUNT;
 /// Count of confirms forwarded to the native original (boot autoload, normal play, or post-deser).
 /// This is the authoritative total world-load count for a session, boot included -- unlike the load
@@ -287,43 +262,29 @@ pub(crate) const SYSTEM_QUIT_QUICKLOAD_PHASE_CONFIRMED: usize = 1;
 pub(crate) use er_title_flow::SYSTEM_QUIT_QUICKLOAD_PHASE_RETURN_TITLE_REQUESTED;
 pub(crate) use er_title_flow::SYSTEM_QUIT_QUICKLOAD_PHASE_AUTOLOAD_HANDOFF;
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_QUICKLOAD_PHASE;
-/// Continuous in-world game-task frames observed while a return-title reload is still armed
-/// (`SYSTEM_QUIT_QUICKLOAD_PHASE >= RETURN_TITLE_REQUESTED`) with the local player present. A genuine
-/// user-initiated return-title tears the world down within ~1-2s so the player vanishes and this never
-/// climbs; a SPURIOUS arm -- the boot autoload's own ProfileSelect navigation queuing a post-load reload
-/// of the character we just loaded (`system_quit_arm_quickload_autoload`) -- leaves the player present
-/// indefinitely. Reset to 0 whenever no reload is armed. See bd
-/// angre-reload-full-causal-chain-and-fix-2026-07-18.
+/// Continuous in-world frames while a return-title reload is armed
+/// (`SYSTEM_QUIT_QUICKLOAD_PHASE >= RETURN_TITLE_REQUESTED`) with the local player present. A
+/// genuine return-title removes the player within ~1-2s; a spurious arm (the boot autoload's own
+/// ProfileSelect navigation re-queuing the character it just loaded) leaves the player present.
+/// Reset when no reload is armed (bd angre-reload-full-causal-chain-and-fix-2026-07-18).
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_INWORLD_ARMED_STABLE_TICKS;
-/// Continuous armed+in-world frames after which a still-armed return-title is treated as SPURIOUS and
-/// disarmed (phase -> idle). ~5s at the game-task rate: far below a genuine stable load's tens-of-seconds
-/// presence (observed ~47s to the destructive submit) and comfortably above a real switch's ~1-2s
-/// arm->teardown window, so it never disarms a legitimate user switch.
+/// Armed+in-world frames after which a return-title is treated as spurious and disarmed (~5s:
+/// above a real switch's ~1-2s arm->teardown, below the ~47s observed to the destructive submit).
 pub(crate) const SYSTEM_QUIT_INWORLD_ARMED_DISARM_TICKS: usize = 300;
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_INWORLD_ARMED_DISARM_COUNT;
-/// SPURIOUS-vs-genuine arm discriminator (2026-07-18, bd repeatable-multi-save-consolidated-plan).
-/// Records whether the local player was absent at the moment a return-title reload was armed
-/// (`system_quit_arm_quickload_autoload`). The two arm scenarios differ causally by exactly this:
-///   * SPURIOUS boot self-reload -- the boot autoload navigates the ProfileSelect load flow from the
-///     title/menu (player absent) and queues a pointless post-load return-title of the character it is
-///     about to load. `armed_while_absent = 1`.
-///   * genuine in-world switch -- the user (or the harness) is already in-world (player present) and
-///     initiates System->Quit->Load-Profile to a different character. `armed_while_absent = 0`.
-///
-/// The time-based disarm below is only correct for the SPURIOUS case; gating it on this flag stops it
-/// from cancelling a genuine switch whose old world lingers past the threshold (the switch-regression
-/// in bd angre-4loads-goal-met-but-switch-regression-2026-07-18). 1 = armed while player absent.
+/// 1 = the local player was absent when the return-title reload was armed
+/// (`system_quit_arm_quickload_autoload`): the spurious boot self-reload, armed from the title.
+/// A genuine in-world switch arms with the player present (0). The time-based disarm applies only
+/// to 1, so it never cancels a genuine switch whose old world lingers.
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_ARM_PLAYER_WAS_ABSENT;
 /// Latch (0/1): we drove menuData+0x5d=1 to walk the child past 18 and are holding it until the child
 /// leaves step 18, then we clear it -- a lingering 0x5d re-requests quit-to-title ~4s after the reload
-/// commits (return_title.rs:1-7), bouncing the freshly-loaded world back to title.
+/// commits (er-title-flow constants_return_title.rs:5-11), bouncing the freshly-loaded world back to title.
 pub(crate) use er_telemetry_core::counters::ENDING_REQUEST_SET;
 /// Runtime semaphore: >0 == the recovery fired (SET menuData+0x5d=1 at an mms18 stall) this run.
 pub(crate) use er_telemetry_core::counters::ENDING_REQUEST_SET_COUNT;
-/// The MoveMapStep pointer as resolved by write_oracle (the only resolution that reliably tracks
-/// load2's in-world step; the game-task's fresh title_owner scan reads a stale owner -> stale step).
-/// Published each telemetry write; the in-world finalize drive consumes it instead of re-resolving.
-/// 0 == not currently resolved.
+/// The MoveMapStep pointer as resolved by write_oracle each telemetry write (the game task's own
+/// title_owner scan can read a stale owner); consumed by the in-world finalize drive. 0 = unresolved.
 pub(crate) use er_telemetry_core::counters::ORACLE_RELIABLE_INGAME_PTR;
 pub(crate) use er_telemetry_core::counters::ORACLE_RELIABLE_MMS_PTR;
 pub(crate) use er_telemetry_core::counters::SYSTEM_QUIT_QUICKLOAD_SELECTED_SLOT;

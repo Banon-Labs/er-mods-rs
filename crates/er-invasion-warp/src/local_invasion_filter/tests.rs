@@ -1,47 +1,18 @@
-//! Tests for the local invasion filter.
-//!
-//! In their own file since 2026-09-02, when the parent crossed the 3200-line limit. That is not
-//! purely cosmetic: several of these tests read the parent's source with `include_str!` and assert
-//! on what is and is not in a particular function's body, and a test that scans the file it lives
-//! in finds its own assertion text. That had already bitten twice, which is why the needles below
-//! are assembled at runtime rather than written out; from here the scanned file no longer contains
-//! them at all.
+//! Tests for the local invasion filter. Several read the parent's source with `include_str!`, so
+//! they live outside it and never find their own assertion text.
 
 use super::*;
 
-/// The filter's source as these tests read it: the parent plus the modules split out of it.
-///
-/// Seven tests assert on what is and is not in the filter's own text, and each used to
-/// `include_str!` the parent file alone. That reads as "the filter" only while the filter is one
-/// file. When `join_outcome` was split out on 2026-09-17 to get back under the 3200-line limit,
-/// five of those tests went red at once -- `the orphan-drop path exists`,
-/// `trace_session_state must exist`, and so on -- reporting that code had been deleted when it had
-/// only moved. Concatenating here keeps the question the tests are asking ("is this behaviour
-/// still in the filter") independent of which file currently holds it.
-///
-/// Add a module to this list when the next split happens, or these tests will lie in the same way.
-///
-/// The parent comes last, and the order is load-bearing. `product_code` truncates this whole string
-/// at the first test-configuration attribute it finds, and the parent's trailing test module is the
-/// only one in the set -- so with the parent first, every line of every module after it is cut and
-/// the scans read a fraction of the filter. Splitting a module out therefore means adding it above
-/// this line, never below.
+/// The filter's source as these tests read it: the parent plus the modules split out of it. Add a
+/// module here on the next split. The parent comes last: `product_code` truncates at the first
+/// test-configuration attribute, and only the parent has one.
 const FILTER_SOURCE: &str = concat!(
     include_str!("join_outcome.rs"),
     include_str!("../local_invasion_filter.rs"),
 );
 
-/// Every option that changes behaviour has to show up in the `config loaded` line.
-///
-/// Not a style rule -- it is the difference between a hot-reload you can verify and one you can
-/// only hope about. Measured cost of the gap, 2026-08-06: `dll_users_only` was toggled mid-run,
-/// the line reprinted (so the file had certainly been re-read), and it still did not say what
-/// the option was now set to. The A/B could not be confirmed until a `lobby-pool` line happened
-/// to appear on the next query. "The config reloaded" is a fact nobody needs; "here is what is
-/// in force" is the one they do.
-///
-/// Checked against the struct's real field list rather than a copy of it, so adding a field and
-/// forgetting the log line fails here instead of silently on someone's live run.
+/// Every option that changes behaviour has to show up in the `config loaded` line, so a hot-reload
+/// is verifiable. Checked against the struct's real field list.
 #[test]
 fn every_behaviour_changing_option_is_named_in_the_config_line() {
     let config_source = include_str!("../../../er-invasion-warp-core/src/local_invasion.rs");
@@ -79,12 +50,8 @@ fn every_behaviour_changing_option_is_named_in_the_config_line() {
     let call_end = source[line_start..]
         .find("));")
         .expect("the log call must be closed");
-    // Comments are stripped, and the check is for the read itself rather than the bare name.
-    // Both guards earn their place: a first version of this test looked for the bare field name
-    // anywhere in the call, and a negative control proved it toothless -- the explanatory
-    // comment in the argument list mentions `dll_users_only`, so deleting the actual argument
-    // left the test passing on prose alone. A gate that cannot fail is worse than no gate,
-    // because it is mistaken for coverage.
+    // Comments are stripped and the check is for the read itself, not the bare name, so prose in
+    // the argument list cannot satisfy it.
     let call: String = source[line_start..line_start + call_end]
         .lines()
         .map(|line| line.split("//").next().unwrap_or(""))
@@ -136,12 +103,8 @@ fn a_sub_millisecond_dwell_never_reports_as_a_stalled_task() {
 
 /// The mark keys are the historical defaults, and distinct from the two function keys.
 ///
-/// It checked them against the warp driver's F7/F8/F9 until 2026-09-15, when those keys were
-/// removed with the feature. The hazard it guards is unchanged and is not about warping: two
-/// pollers on one key eat each other's `GetAsyncKeyState` "pressed since last call" edge, so one
-/// of the two features silently stops firing. Only the defaults can be asserted -- the keys are
-/// configurable, so a player is free to collide on purpose, and the config line reports which
-/// keys are live when they do.
+/// Two pollers on one key eat each other's `GetAsyncKeyState` edge. Only the defaults can be
+/// asserted; the keys are configurable.
 #[test]
 fn the_default_mark_keys_are_insert_and_delete_and_are_distinct_from_the_function_keys() {
     let defaults = er_invasion_warp_core::local_invasion::LocalInvasionConfig::default();
@@ -177,35 +140,18 @@ fn the_configured_keys_render_names_a_player_would_recognise() {
 
 #[test]
 fn this_module_installs_exactly_five_detours_and_all_three_seamless_ones_are_read_only() {
-    // The budget, made explicit so growing it is a decision rather than a drift:
+    // The hook budget:
     //   ORIG_SET_JOIN_DATA    -- the game's SetMultiplayJoinData, where matches are judged.
-    //   ORIG_SHOW             -- ersc's menu builder, observation only, because OSM has no
-    //                            static to read it out of (see NEXT_OBJECT_OFFSET's docs).
-    //   ORIG_BUILD_LOBBY_KEY  -- ersc's lobby-key builder, observation only. Grown from two to
-    //                            three deliberately: the key is the single value that decides
-    //                            whether two Seamless players can see each other, it exists
-    //                            only as a stack `std::string` inside one function, and no
-    //                            field holds it afterwards -- so there is nothing to read
-    //                            passively and a hook is the only way to observe it.
-    //   ORIG_INVADE_ACTION    -- ersc's "Invade world" action, observation only. Grown from
-    //                            three to four on 2026-09-08 for a measured reason: `show` runs
-    //                            only when the player opens Seamless's menu, and an invasion
-    //                            item does not open it. Run `br-20260908-230004-d163` judged 13
-    //                            matches with zero `captured Seamless's option-menu object`
-    //                            lines, so every one of them ended `NOT cancelled`. This action
-    //                            is the seam that sees the object on the item path.
-    //   ORIG_JOIN_SESSION     -- the game's CSSessionManager::JoinSession, the only one of these
-    //                            that refuses rather than observes. Grown from four to five on
-    //                            2026-09-10 with a measurement behind it: after a rejection the
-    //                            engine parks its disconnect while `lobbyState` is `Joining` and
-    //                            waits out the Steam RPC, which is where the 30s came from --
-    //                            30278ms and 30201ms on the two rejections of run
-    //                            br-20260910-012622-fd23. Refusing the join before the RPC is
-    //                            issued cut that to 25-34ms across seven attempts. It is a
-    //                            one-shot latch, not a mode: `REFUSE_NEXT_JOIN` is set at a
-    //                            reject verdict and consumed by the next call.
-    // The cancel action stays un-hooked: it reads `rcx` only and nothing calls it but us, so
-    // calling it with `(OSM, 0, 1, 1)` needs no captured arguments and therefore no detour.
+    //   ORIG_SHOW             -- ersc's menu builder, observation only (OSM has no static).
+    //   ORIG_BUILD_LOBBY_KEY  -- ersc's lobby-key builder, observation only: the key exists only
+    //                            as a stack `std::string` inside one function.
+    //   ORIG_INVADE_ACTION    -- ersc's "Invade world" action, observation only: an invasion item
+    //                            does not open the menu (run `br-20260908-230004-d163`: 13
+    //                            matches, zero OSM captures).
+    //   ORIG_JOIN_SESSION     -- the game's CSSessionManager::JoinSession, the one that refuses:
+    //                            a one-shot `REFUSE_NEXT_JOIN` latch cut a rejection from ~30s
+    //                            (30278ms, 30201ms on br-20260910-012622-fd23) to 25-34ms.
+    // The cancel action stays un-hooked: only we call it, with `(OSM, 0, 1, 1)`.
     let source = filter_module_code();
     let orig_slots = source.matches("\nstatic ORIG_").count();
     assert_eq!(orig_slots, 5, "detour budget is five trampolines");
@@ -228,15 +174,8 @@ fn this_module_installs_exactly_five_detours_and_all_three_seamless_ones_are_rea
     );
 }
 
-/// Turning the filter off must not turn the banner off.
-///
-/// `enabled = false` means "judge nothing", not "say nothing": the player still wants to be told
-/// where the server sent them, stated as the server's choice rather than as something this mod
-/// approved. The switch that governs the banner is `reject_notice`, and conflating the two would
-/// make a player who only wanted the filter paused go silent as well.
-///
-/// Asserted structurally, on the order of the two: the announcement has to come before the
-/// `enabled` early return, or it can never run in the disabled case.
+/// Turning the filter off must not turn the banner off (`reject_notice` governs it): the
+/// announcement must come before the `enabled` early return.
 #[test]
 fn disabling_the_filter_leaves_the_arrival_banner_speaking() {
     let source = filter_module_code();
@@ -264,20 +203,9 @@ fn disabling_the_filter_leaves_the_arrival_banner_speaking() {
     }
 }
 
-/// The lobby-key observer must stay an observer. Altering `lobby_key` changes what every other
-/// Seamless client's filter matches, which is not this DLL's to do.
-///
-/// Amended 2026-08-06, deliberately and narrowly. The original banned `SetLobbyData(` and
-/// `AddRequestLobbyListStringFilter(` outright, which was broader than its own stated reason:
-/// the harm it names is to `lobby_key`, and publishing a separate namespaced key does not touch
-/// it. Measured that day: a host publishes 7 keys and an invader filters on 5 of them, and a
-/// lobby lacking a filtered key is excluded (baseline 13 lobbies -> 0 with a filter on an
-/// unpublished key, reproduced). So one extra key is exactly how a location filter can exist,
-/// and it is invisible to vanilla Seamless players -- they never query it, and their own
-/// matching is on `lobby_key`, which stays untouched.
-///
-/// What remains absolute: `lobby_key` itself is never written, and no filter is ever added on
-/// `lobby_key` or `lobby_type`. Those two decide who can see whom at all.
+/// The lobby-key observer must stay an observer: `lobby_key` is never written, and no filter is
+/// ever added on `lobby_key` or `lobby_type`, which decide who can see whom. Separate namespaced
+/// keys are allowed (2026-08-06: a lobby lacking a filtered key is excluded, 13 lobbies -> 0).
 #[test]
 fn the_lobby_key_is_never_published_or_altered() {
     let code = product_code();
@@ -311,19 +239,8 @@ fn the_lobby_key_is_never_published_or_altered() {
     );
 }
 
-/// This module's shipping code, with comments and the test module removed.
-///
-/// Both exclusions are load-bearing and were learned by the guards failing on themselves:
-/// * comments, because these names appear throughout the documentation, where describing what
-///   Seamless does is the entire point. A check that cannot tell prose from a call site either
-///   fails on its own docs or forces the docs to go quiet about the mechanism.
-/// * the test module, because a ban list is written in code -- `["lobby_key", ...]` is a string
-///   literal, so a guard scanning the whole file trips on the very list that defines it. Both
-///   new guards failed exactly that way on first run.
-///
-/// Both files are read, and the stripping happens per file rather than after the join: the
-/// parent's own `#[cfg(test)]` would otherwise truncate everything concatenated behind it, which
-/// is the silent-blindness failure `filter_module_code` below already documents.
+/// This module's shipping code, with comments (prose names the banned calls) and the test module
+/// (ban lists are string literals) removed, stripped per file.
 fn product_code() -> String {
     [FILTER_SOURCE, include_str!("actions.rs")]
         .map(|source| {
@@ -341,17 +258,9 @@ fn product_code() -> String {
 
 /// `product_code` stops at the first `#[cfg(test)]`, so that attribute may only appear last.
 ///
-/// The truncation is what keeps a needle written in a test from satisfying a guard written about
-/// shipping code. It is also a loaded gun: the attribute is ordinary Rust and reads as harmless
-/// anywhere, but one placed early cuts the scanned string off at that line and every gate above
-/// silently passes on the handful of lines that survive. Measured 2026-09-15 -- gating two
-/// unused-in-release imports with it truncated the parent to its first 133 lines and took eight
-/// source-scan tests down at once, which at least failed loudly; a gate that scans for something
-/// it must never find would have gone green instead.
-///
-/// So the rule is the attribute appears exactly once per scanned file, on the trailing test
-/// module. Anything else wants `#[allow(unused)]`, a `cfg(test)` submodule of its own, or the
-/// constant referenced through its module path.
+/// An early one would cut the scanned string short and let absence checks pass (2026-09-15: it
+/// truncated the parent to 133 lines). Use `#[allow(unused)]`, a `cfg(test)` submodule, or a module
+/// path instead.
 #[test]
 fn the_only_cfg_test_in_scanned_source_is_the_trailing_test_module() {
     let attribute = format!("#[cfg({})]", "test");
@@ -377,18 +286,8 @@ fn the_only_cfg_test_in_scanned_source_is_the_trailing_test_module() {
     }
 }
 
-/// The session scanner's shipping code, comments and test module removed.
-///
-/// A second reader rather than a widened `product_code`, because these guards pin the shape of one
-/// function each and a reader that concatenated both files would let a string in either satisfy a
-/// guard written for the other.
-/// The filter's own source plus the submodules split out of it, as one string.
-///
-/// Every gate in this file that scans `local_invasion_filter.rs` for a pattern went silently blind
-/// the moment a block moved into a submodule -- the needle was simply absent and the assertion
-/// read as satisfied, or the `expect` fired against correct code. Both happened on 2026-09-08 when
-/// the file crossed the 3200-line limit and `capture_osm` moved to `menu_object.rs`. Concatenating
-/// here means a future split costs one line in this function rather than a gate nobody notices.
+/// The filter's own source plus the submodules split out of it, as one string, so a split does
+/// not blind the gates that scan it.
 fn filter_module_code() -> String {
     [
         FILTER_SOURCE,
@@ -419,26 +318,11 @@ fn session_scan_code() -> String {
         .join("\n")
 }
 
-/// No invasion target may ever be chosen by who the other player is.
-///
-/// # The line, and why it is drawn here rather than left to judgement
-///
-/// Measured 2026-08-06: a lobby query returns a real candidate set (13 lobbies), ersc picks one
-/// (index 14, then 7), and `GetLobbyOwner` / `GetLobbyMemberByIndex` are both called on the
-/// result. So selecting a candidate by SteamID is not merely conceivable -- every primitive it
-/// needs is already in the process, it needs nothing from the host, and it would work today.
-///
-/// That is exactly what makes it unacceptable. Its one advantage and its one abuse are the same
-/// property: needing nothing from the target. Any consent check would require the target to run
-/// this DLL, which removes the advantage entirely, so there is no version of it that is both
-/// useful and safe. And a location is somewhere a player chose to stand; an account is the
-/// player, everywhere, forever.
-///
-/// The principle this encodes, which generalises past this one call: filtering may decline, it
-/// may never select a person. Declining removes options from ourselves -- the worst case is not
-/// invading someone, which the user could do by hand. Selecting imposes on somebody who never
-/// opted in. `er_map` passes because a host is findable by location only if that host chose to
-/// broadcast it; consent is structural rather than a policy someone can quietly drop.
+/// No invasion target may ever be chosen by who the other player is: filtering may decline, it
+/// may never select a person. Every primitive is in the process (2026-08-06: ersc calls
+/// `GetLobbyOwner` / `GetLobbyMemberByIndex` on its pick), and it needs nothing from the target,
+/// so no consent check is possible. `er_map` passes because a host broadcasts its location only by
+/// choice.
 #[test]
 fn no_invasion_target_is_ever_chosen_by_steam_id() {
     let code = product_code();
@@ -531,10 +415,7 @@ fn the_lobby_key_is_a_sha256_hex_digest_not_the_sixteen_char_intermediate() {
 
 /// `mov dword ptr [rdi + displacement], immediate` -- `C7 /0` with a disp32 on `rdi`.
 ///
-/// The option-action pins run through the state write, so this is how a test asks "does the
-/// pin actually encode the offset and the code this [`ersc::Abi`] claims". It is the check
-/// that keeps the table honest: the bytes come from `build.rs` and were ground-truthed against
-/// a real copy of that Seamless build, so a hand-edited field number stops agreeing with them.
+/// How a test asks whether a pin encodes the offset and code its [`ersc::Abi`] claims.
 fn mov_dword_rdi(displacement: usize, immediate: u32) -> Vec<u8> {
     let mut bytes = vec![0xc7, 0x87];
     bytes.extend_from_slice(&(displacement as u32).to_le_bytes());
@@ -566,12 +447,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 /// Every declared offset and state code must appear, encoded, inside the pin it describes.
 ///
-/// This is the load-bearing test of the whole re-pin. The pins are generated by `build.rs` from
-/// named instructions and verified there against a real copy of each Seamless build, located by
-/// the version string inside the file. So if `session_state_offset` or `state_searching` is
-/// ever edited without re-measuring, the number stops matching the bytes and this fails --
-/// rather than the module quietly writing a renumbered code into a neighbouring field of a
-/// live multiplayer session.
+/// The pins are generated and verified by `build.rs`, so a hand-edited offset or code fails here.
 #[test]
 fn every_abi_number_is_encoded_in_the_bytes_that_were_measured_for_it() {
     for abi in ersc::SUPPORTED {
@@ -688,12 +564,7 @@ fn the_pinned_abi_is_the_one_measured_out_of_the_supported_seamless_build() {
 
 /// Each pin has to identify a function rather than a code shape.
 ///
-/// The cross-build half of this test went with the retired table -- there is no second build to
-/// tell this one apart from any more. What remains is the property the code still depends on, and
-/// the one the original fourteen-byte pins actually failed: five different option actions share
-/// those fourteen bytes, so a pin that stops near them proves only that some option action lives
-/// at the address. The measurement that proves each pin unique needs the DLL and so cannot run
-/// here; what runs here is the shape requirement that makes such a pin possible.
+/// Five option actions share their first fourteen bytes, so a pin must reach past them.
 #[test]
 fn the_version_discriminator_actually_discriminates() {
     const SHARED_OPTION_ACTION_OPENING: usize = 14;
@@ -763,12 +634,8 @@ fn an_unrecognised_seamless_build_is_refused_rather_than_guessed_at() {
 
 #[test]
 fn capturing_the_menu_object_is_not_gated_on_the_seamless_tag() {
-    // Regression, 2026-08-05. `show_observer` used to store OSM only if `+0x68` held the ASCII
-    // `seamless` tag. The tag had been measured once in one live frida session; as a
-    // precondition it never matched, OSM was never stored, and the feature failed exactly
-    // where it was supposed to work -- the live log read `REJECT ...` immediately followed by
-    // `cannot cancel -- session is not resolvable`. A single observation is evidence, not a
-    // gate. The tag is now a diagnostic string and nothing branches on it.
+    // 2026-08-05: gating OSM on the `+0x68` `seamless` tag never matched (`REJECT ...` then
+    // `cannot cancel -- session is not resolvable`). The tag is diagnostic only.
     let source = filter_module_code();
     // Both observers hand their pointer to the same helper, so the gate could only reappear
     // there. Checking the helper covers `show` and the invade action at once.
@@ -814,16 +681,8 @@ fn capturing_the_menu_object_is_not_gated_on_the_seamless_tag() {
 
 #[test]
 fn self_recovery_cannot_resume_a_search_after_a_kept_match() {
-    // The hazard, and why this is a test rather than a comment. Restarting whenever the session
-    // is idle is what makes the loop survive a Seamless stall -- but a successful invasion
-    // unwinds through exactly the same states as a failed one. Measured 2026-08-06: `KEEP` was
-    // followed by `0x15 -> 0x22 -> 0x23 -> 0x00 IDLE`, identical to a rejection. So idle alone
-    // cannot tell "the attempt died" from "you are standing in their world", and a restart on
-    // the latter would yank the player back out into a search they never asked for.
-    //
-    // What separates them is that `Verdict::Keep` DISARMS the loop. That makes the disarm check
-    // load-bearing rather than incidental, which is precisely the kind of thing a later tidy-up
-    // reorders without noticing.
+    // A successful invasion unwinds through the same states as a failed one (2026-08-06: `KEEP`
+    // then `0x15 -> 0x22 -> 0x23 -> 0x00 IDLE`), so `Verdict::Keep` must disarm the restart loop.
     let source = filter_module_code();
     let recovery = source
         .split_once("fn arm_self_recovery(")
@@ -901,14 +760,8 @@ fn the_stall_detector_never_times_the_searching_state() {
 
 #[test]
 fn the_auto_search_arms_on_the_invade_transition_not_on_merely_being_busy() {
-    // Regression, 2026-08-05, caught live. Arming used to be "state != idle, so a search must
-    // be running". That made standing down when the menu opened useless: you open the menu
-    // during a search, the loop stands down, and one frame later the session is still non-idle
-    // so it re-arms. The log read `stood down` and then `0x11 -> 0x0d` with another automatic
-    // restart immediately after.
-    //
-    // Arming now keys on the transition into searching, which is sound because the static scan
-    // found `S+0x110 = 0x0d` written at exactly one site in the whole unpacked .text.
+    // Arming keys on the transition into searching, not "not idle" (2026-08-05: a stand-down
+    // re-armed a frame later); the store scan found `S+0x110 = 0x0d` at exactly one site.
     let source = filter_module_code();
     // Assembled, not written out: a test that scans its own file finds its own assertion text.
     // That has now bitten twice in this module, so every needle here is built at runtime.
@@ -949,11 +802,9 @@ fn the_auto_search_arms_on_the_invade_transition_not_on_merely_being_busy() {
 
 /// The recovery loop must not re-arm against an invade action it cannot call.
 ///
-/// Measured twice on live runs -- 6056 restart lines with `rearmed=0` on 2026-09-08 and 7523 on
-/// 2026-09-09 -- both times because `ersc_action` returned `None` inside `drive_pending_reinvade`,
-/// which clears the flag and returns without a word, so the next tick re-armed having learned
-/// nothing. The probe has to sit where the arming decision is, and the report has to be once per
-/// change or it is 6061 identical lines instead of one.
+/// 6056 (2026-09-08) and 7523 (2026-09-09) `rearmed=0` restart lines came from `ersc_action`
+/// returning `None` silently inside `drive_pending_reinvade`; the probe sits at the arming
+/// decision and reports once per change.
 #[test]
 fn the_recovery_loop_probes_the_invade_action_before_re_arming() {
     let source = filter_module_code();
@@ -996,13 +847,8 @@ fn the_recovery_loop_probes_the_invade_action_before_re_arming() {
 
 #[test]
 fn starting_or_ending_an_invasion_attempt_invalidates_the_pin_cache() {
-    // The coupling that makes the dim appear on a map that is already open. `restyle_live_pins`
-    // early-returns when this signature is unchanged, so without the attempt state mixed in the
-    // pins would keep their idle frames for the whole search and only dim on the next map open
-    // -- i.e. never, for the player who noticed by trying to click one.
-    //
-    // Restores the latch afterwards: it is process-global and every other test in this binary
-    // reads it through the same accessor.
+    // `restyle_live_pins` early-returns on an unchanged signature, so the attempt state must be in
+    // it for the dim to reach an open map. The process-global latch is restored afterwards.
     let restore = er_invasion_warp_core::warp::invasion_attempt_in_flight();
     er_invasion_warp_core::warp::set_invasion_attempt_in_flight(false);
     let idle = pin_choice_signature();
@@ -1052,12 +898,8 @@ fn nothing_writes_one_icon_id_across_every_param_row() {
 
 #[test]
 fn the_recurring_build_fingerprint_never_reads_a_function_this_module_hooks() {
-    // Regression, 2026-08-05. `resolve_session` fingerprinted ersc.dll by comparing `show`'s
-    // opening bytes -- and this module hooks `show`. MinHook overwrote those bytes with its
-    // jump, so from the first install onward the check compared Seamless against our own
-    // detour, failed, and reported `ErscUnrecognised`. A live invasion was judged, rejected,
-    // and then not cancelled because of it. Whatever the recurring check reads must be
-    // something nothing patches.
+    // 2026-08-05: fingerprinting `show`'s bytes measured our own detour (`ErscUnrecognised`). The
+    // recurring check must read something nothing patches.
     let source = FILTER_SOURCE;
     let resolver = source
         .split_once("fn resolve_session(")
@@ -1139,19 +981,9 @@ fn the_ersc_action_prologues_are_the_bytes_read_out_of_the_shipped_dlls() {
 /// The address that broke the filter must not be accepted as a session, and the one that is a real
 /// session must still be.
 ///
-/// # This is a regression test with a date and a log line behind it
-///
-/// 2026-09-06, live run `br-20260906-212236-d9b7`: `scan_for_session` reported
-/// `session resolved WITHOUT hooking Seamless -- found at 0x3dfadb ... owner 0x0`. Read back out of
-/// the running process through `/proc/<pid>/mem`, `0x3dfadb` is a three-byte-misaligned window into
-/// a table of Wine pointers whose bytes at `+0x150` read `01 00 00 00` -- this build's `state_idle`
-/// exactly, and permanently. The run judged four invasions, rejected all four, cancelled none, and
-/// logged `ersc=0x01` on all 53 `join-progress` samples because the "session state" it was reading
-/// was a fragment of somebody else's pointer.
-///
-/// The positive case matters as much as the negative one: the check must be weak enough that it
-/// cannot reject a real session. `0x1801b2560` is the session this module actually resolved on this
-/// machine, recorded in `scan_for_session`'s own comment.
+/// Run `br-20260906-212236-d9b7` resolved `0x3dfadb`, a three-byte-misaligned window into a table
+/// of Wine pointers whose `+0x150` read `01 00 00 00` (`state_idle`) permanently: four rejections,
+/// none cancelled. `0x1801b2560` is a real session resolved on this machine.
 #[test]
 fn the_measured_false_positive_is_not_a_plausible_session_pointer() {
     assert!(
@@ -1180,11 +1012,8 @@ fn the_measured_false_positive_is_not_a_plausible_session_pointer() {
 
 /// The identity check must consult the pointer before it consults the field.
 ///
-/// `identifies_a_session` answers "is this object a session", and until 2026-09-06 it only ever
-/// looked at what `+0x150` contained. Three false positives were each answered by narrowing the
-/// permitted values -- zero, then any byte, then the four reversed codes -- and the third one
-/// proved the value was never the whole question, because the address it came from could not have
-/// held an object at all. If this call is ever dropped the scan is back to matching coincidences.
+/// Three false positives were matched on the `+0x150` value alone; the third came from an address
+/// that could not hold an object.
 #[test]
 fn the_session_identity_check_rejects_implausible_pointers_first() {
     let code = product_code();
@@ -1202,16 +1031,8 @@ fn the_session_identity_check_rejects_implausible_pointers_first() {
 
 /// The identity check must ask for the session's mutex, not just its state field.
 ///
-/// # The run that bought this
-///
-/// br-20260908-193258-27ba: the scan resolved `0x860f90f8`, the filter judged one match, and
-/// `ersc_owner_or_refuse` then declined to cancel it because `_Type` at `session+0x100` was not a
-/// shape MSVC's mutex constructors write. The refusal was correct and it came too late --
-/// `cached_scan_for_session` had already latched that pointer, and it revalidates through this
-/// same function, so the wrong answer held for the whole process and the rejected invasion
-/// proceeded.
-///
-/// The discriminator existed; it ran at the wrong end of the run. This pins it to the scan.
+/// br-20260908-193258-27ba latched `0x860f90f8`, whose `_Type` at `session+0x100` only the drive
+/// refused, so the rejected invasion proceeded.
 #[test]
 fn the_session_identity_check_requires_a_mutex_where_a_session_carries_one() {
     let code = product_code();
@@ -1230,19 +1051,9 @@ fn the_session_identity_check_requires_a_mutex_where_a_session_carries_one() {
 
 /// Judging a match must not throw away the session that would cancel it.
 ///
-/// # The run that bought this
-///
-/// br-20260908-212740-ea7c is the first run in which the drive worked end to end: the session
-/// resolved at `0x55080038`, and ERSC's own cancel executed through a synthesized owner, moving
-/// the state `0x0e SEARCHING -> 0x23 CANCELLING`. The very next rejection -- `reject 0x3c2b1f00
-/// (WrongBlock)` -- then reported `MenuNeverOpened` and let the invasion proceed.
-///
-/// Nothing about Seamless changed in between. `judge_incoming_match` called
-/// `invalidate_cached_session()` two lines before it judged, so the session was cleared by the
-/// arrival of the event that needed it, and the sweeper that would replace it runs on a fifteen
-/// second interval on another thread. The cache is revalidated on every read by
-/// `cached_scan_for_session`, so a dead session is already discarded on evidence; clearing it
-/// here only ever discarded a live one.
+/// br-20260908-212740-ea7c cancelled once (`0x0e -> 0x23` via a synthesized owner), then the next
+/// `reject 0x3c2b1f00 (WrongBlock)` reported `MenuNeverOpened`: `judge_incoming_match` had
+/// invalidated the cached session (already revalidated on every read) just before judging.
 #[test]
 fn judging_a_match_keeps_the_session_it_will_need_to_cancel_with() {
     let code = product_code();
@@ -1261,17 +1072,8 @@ fn judging_a_match_keeps_the_session_it_will_need_to_cancel_with() {
 
 /// The join-in-flight idle refusal is a discovery rule and must not be applied to retention.
 ///
-/// # Why the same predicate cannot answer both questions
-///
-/// While a join is in flight the real session is never idle, which is a sound way to shrink a
-/// haystack of a million candidates: `identifies_a_session` uses it to refuse the ocean of memory
-/// that merely happens to hold `0x01`. Applied to the pointer already in hand it inverts --
-/// br-20260908-212740-ea7c drove ERSC's cancel through the cached session and then could not
-/// resolve it for the next rejection, because the join that made the cancel necessary is what
-/// made the rule refuse the pointer that would have performed it.
-///
-/// So the caller says which question it is asking. If `discovering` ever stops gating this, the
-/// cached session becomes unresolvable for the whole duration of every match.
+/// It shrinks discovery's haystack, but applied to the held pointer it refused the session mid-join
+/// (br-20260908-212740-ea7c), so `discovering` gates it.
 #[test]
 fn the_idle_refusal_applies_only_while_choosing_a_new_candidate() {
     let code = product_code();
@@ -1300,21 +1102,9 @@ fn the_idle_refusal_applies_only_while_choosing_a_new_candidate() {
 /// A session that has reached `state_in_world` must still resolve, and must still not be
 /// discoverable.
 ///
-/// # What breaks without the retention half
-///
-/// `resolve_session` starts failing the moment a join completes, and every consequence is silent.
-/// No session means `publish_invasion_attempt_state` never sets `invasion_attempt_in_flight`,
-/// which means `invasion_warp_policy()` stops answering `MarkersOnly`, which means
-/// `request_invasion_warp` no longer refuses -- so the map pin and the warp hotkeys go live in the
-/// middle of an invasion. The user reviewed the opposite behaviour and kept it, in as many words:
-/// "unable to warp while invading, which is great" (2026-08-12).
-///
-/// # What breaks without the discovery half
-///
-/// The scan asks this question of every qword in ERSC's writable data. Six candidates have already
-/// been latched and rejected on a field that merely held a small constant, so every value added to
-/// the accepted set during discovery is a wider net over the same ocean. Retention is asking about
-/// one pointer that was identified properly; discovery is asking about a million that were not.
+/// Without retention, `resolve_session` fails once a join completes, `invasion_attempt_in_flight`
+/// is never set, and warping goes live mid-invasion. Without the discovery refusal the scan widens
+/// its net (six candidates already latched on a small constant).
 #[test]
 fn being_in_an_invasion_is_retained_but_never_discovered() {
     let code = product_code();
@@ -1342,17 +1132,8 @@ fn being_in_an_invasion_is_retained_but_never_discovered() {
 
 /// The first reading of a session must not arm the auto-search loop.
 ///
-/// # The run that bought this
-///
-/// br-20260908-212740-ea7c resolved a session whose very first read was `0x0e SEARCHING`. The
-/// tracer treated that as a transition, logged "you started a search", and armed the hunt --
-/// before the player had used an invasion item. Five seconds later the stall watchdog called the
-/// handshake stuck and cancelled it, parking the session at `0x23`, which is outside the set
-/// ERSC's hide-predicate draws its Cancel row for. So the genuine rejection later in that run
-/// could not have been enforced even with a session in hand.
-///
-/// `usize::MAX` is the sentinel `LAST_SESSION_STATE` starts at, and it separates "this is what the
-/// session reads" from "this is what the session just became".
+/// br-20260908-212740-ea7c's first read was `0x0e SEARCHING`, taken as a transition, so the hunt
+/// armed before any item use. `LAST_SESSION_STATE` starts at the `usize::MAX` sentinel.
 #[test]
 fn the_first_reading_of_a_session_is_a_baseline_not_a_search_the_player_started() {
     let code = product_code();
@@ -1371,19 +1152,8 @@ fn the_first_reading_of_a_session_is_a_baseline_not_a_search_the_player_started(
 
 /// The scan's mutex signature must reject a bare `_Mtx_plain`.
 ///
-/// # Why this is stricter than the refusal it shares code with
-///
-/// `lock_shape_refusal` lets `_Mtx_plain` through, correctly: `mtx_do_lock` cannot report a plain
-/// mutex busy, so it is no reason to decline an action. As a signature it is worthless -- the
-/// value is `1`.
-///
-/// Live proof, run br-20260908-200726-15d4. With the budget finally covering all of ersc.dll the
-/// scan reached `ersc+0x62c908` and accepted the session `0x451200`; read back out of the running
-/// process, that address is a table with stride `0x50` whose every boundary holds
-/// `01 00 00 00 00 00 00 00`. The state field sits at `+0x150` and the mutex at `+0x100` -- one
-/// stride apart -- so the state check and the mutex check read the same repeating `1` and
-/// corroborated each other about an object that is neither a session nor a mutex. Its `_Count`
-/// reads `0x6fff`.
+/// `_Mtx_plain` is `1`. Run br-20260908-200726-15d4 reached `ersc+0x62c908` and accepted
+/// `0x451200`, a stride-`0x50` table of `01 00 00 00 00 00 00 00` (`_Count` `0x6fff`).
 #[test]
 fn the_scans_mutex_signature_rejects_a_bare_plain_type() {
     let code = include_str!("lock_report.rs");
@@ -1407,14 +1177,8 @@ fn the_scans_mutex_signature_rejects_a_bare_plain_type() {
 
 /// The scan's budget has to cross the module it is scanning.
 ///
-/// Measured from the installed Seamless v2.0.1 PE section table: the writable sections total
-/// `0xafa0a5` = 10.98 MB, of which the `ERSC` section alone is 10.94 MB. The budget was `1 << 18`
-/// qwords = 2.00 MB, so the scan crossed 18.2% of the image and then stopped without saying so --
-/// a scan that gave up 8.9 MB early was indistinguishable from a scan that looked everywhere and
-/// found nothing. An owner-bearing global past that cut was simply unreachable.
-///
-/// A byte figure rather than a repeat of the constant, so a future shrink has to argue with the
-/// measurement instead of with a number that agrees with itself.
+/// Seamless v2.0.1's writable sections total `0xafa0a5` = 10.98 MB (`ERSC` alone 10.94 MB); a
+/// `1 << 18`-qword budget crossed 18.2% and stopped silently.
 #[test]
 fn the_session_scan_budget_covers_all_of_seamlesss_writable_data() {
     /// `0xafa0a5`, rounded up: what ersc.dll v2.0.1's writable sections actually total.
@@ -1429,23 +1193,16 @@ fn the_session_scan_budget_covers_all_of_seamlesss_writable_data() {
 
 /// A missing OSM must no longer refuse the action.
 ///
-/// # What reading the function settled
-///
-/// Both driven actions were read end to end out of the installed ersc.dll v2.0.1 with
-/// `scripts/disas-ersc.py --whole`. They are 0x64 and 0x75 bytes, and in each one `rcx` is read
-/// exactly once:
+/// Both driven actions (0x64 and 0x75 bytes, ersc.dll v2.0.1, `scripts/disas-ersc.py --whole`)
+/// read `rcx` exactly once:
 ///
 /// ```text
 /// cancel ersc+0x258d0:  mov rdi, [rcx + 0x58]   then everything via rdi
 /// invade ersc+0x25850:  mov rdi, [rcx + 0x58]   then everything via rdi
 /// ```
 ///
-/// So `this` is a box with a session pointer at `+0x58`, and whose box it is does not matter to
-/// them. `synthesized_owner` supplies one we own, which cannot be a misidentification and cannot
-/// be freed under a call -- strictly safer than the object the scan spent four false positives,
-/// two killed processes and a whole-address-space sweep failing to identify.
-///
-/// This guards the direction of the change: a null OSM must produce a shim, never a refusal.
+/// So `synthesized_owner`, a box we own with the session at `+0x58`, serves; a null OSM produces a
+/// shim, never a refusal.
 #[test]
 fn a_missing_osm_is_answered_with_a_synthesized_owner_rather_than_a_refusal() {
     let code = product_code();
@@ -1477,20 +1234,10 @@ fn a_missing_osm_is_answered_with_a_synthesized_owner_rather_than_a_refusal() {
 
 /// The game thread must never sweep.
 ///
-/// # The freeze this closes
-///
-/// Measured on run br-20260908-204210-6513: a 3.5-second stall every 11 seconds -- six in sixty
-/// -- during which the game task advanced between one and five ticks. Read out of
-/// `er-telemetry-timeseries.jsonl` as gaps in a stream whose median sample spacing is 218 ms. The
-/// frame-delta oracle in the same file saturates at exactly 50.0 ms, so it cannot report a stall
-/// this size at all and the gaps are the measurement rather than the samples.
-///
-/// Reading pages in bulk fixed the wrong half of the cost. Crossing 10.98 MB is 2,812 calls, but
-/// `identifies_a_session` asks the kernel about each candidate -- state, then `_Type`, then
-/// `_Count` -- and those pointers are on the heap, outside the page in hand, so they cannot be
-/// served from the buffer. In 1.4 million qwords that is hundreds of thousands of round trips.
-///
-/// None of it needs the game thread, so none of it may run there.
+/// Run br-20260908-204210-6513: a 3.5-second stall every 11 seconds (gaps in
+/// `er-telemetry-timeseries.jsonl`, median spacing 218 ms; the frame-delta oracle saturates at
+/// 50.0 ms). `identifies_a_session` reads heap pointers per candidate, hundreds of thousands of
+/// round trips over 1.4 million qwords.
 #[test]
 fn the_game_thread_reads_the_cache_and_never_sweeps() {
     let code = session_scan_code();
@@ -1538,13 +1285,8 @@ fn a_session_found_without_an_owner_keeps_the_sweeper_looking() {
 
 /// The sweeper is bounded, and blocks between passes.
 ///
-/// A worker thread cannot stall a frame, but it can still burn a core forever. The thing it looks
-/// for arrives when Seamless builds it -- a human-scale event -- so every iteration of the loop
-/// ends in a blocking wait, and the loop stops rather than running for the life of the process.
-///
-/// The wait is a condvar rather than a sleep, which `scripts/check-no-timeouts.py` requires and
-/// which is also the better mechanism: the two callers that raise a request are the two moments the
-/// answer is wanted, so the sweeper starts its pass then instead of up to fifteen seconds later.
+/// Every pass ends in a condvar wait (`scripts/check-no-timeouts.py` forbids sleeps), woken by the
+/// two callers that want an answer, and the loop stops.
 #[test]
 fn the_sweeper_is_bounded_and_paces_itself() {
     let code = session_scan_code();
@@ -1601,22 +1343,9 @@ fn refilling_the_sweep_budget_always_wakes_the_sweeper() {
 
 /// A bare session find may never veto an owner find.
 ///
-/// # The shape of the bug this pins
-///
-/// `scan_for_session` produces two shapes. The bare one -- a global pointing straight at something
-/// that identifies itself as a session -- names no owner, so it can only ever yield `owner: 0`, and
-/// `ersc_owner_or_refuse` then declines to drive Seamless for the rest of the process. The owned
-/// one additionally hands back the OSM, and it is the only shape that lets a rejected match be
-/// cancelled.
-///
-/// The owned arm used to carry `&& found.map(|(_, session)| session == next).unwrap_or(true)`: an
-/// owner was accepted only if it pointed at the session a previous bare hit had already accepted.
-/// One wrong bare hit therefore vetoed every real owner in the image, because a real OSM points at
-/// the real session and the real session was not the wrong one. Measured 2026-09-06: four
-/// rejections, zero cancellations, `owner 0x0` for the whole run.
-///
-/// Corroboration is still used -- it is a reason to stop scanning early. It is never a reason to
-/// reject.
+/// Accepting an owner only if it matched a prior bare hit let one wrong bare hit veto every real
+/// owner (2026-09-06: four rejections, zero cancellations, `owner 0x0`). Corroboration may stop
+/// the scan early, never reject.
 #[test]
 fn a_bare_session_find_cannot_veto_an_owner_find() {
     let code = session_scan_code();
@@ -1645,19 +1374,9 @@ fn a_bare_session_find_cannot_veto_an_owner_find() {
 
 /// No connected invasion may be cancelled because of where it is.
 ///
-/// This replaces the two tests that pinned the old behaviour, and it pins the opposite. The
-/// location filter ran at `SetMultiplayJoinData`, which is after the connection to the host
-/// exists, so its only available move was to tear down an invasion that had already been
-/// negotiated. Deleted 2026-09-15 by user directive; the narrowing lives in `lobby_publish`, where
-/// it costs a query rather than a connection.
-///
-/// A source scan rather than a call, because the thing being asserted is an absence: there is no
-/// function left to invoke. The needles are assembled so this file does not contain them.
-///
-/// `cancel_match` itself is deliberately not on the list. Cancelling is still a real thing this
-/// module does -- the deadline abandons a connect that has gone nowhere, on the player's behalf
-/// and at their request. What was deleted is the reason, not the mechanism: no location verdict
-/// may reach it. The machinery that carried a verdict to a cancel is what must stay gone.
+/// The narrowing lives in `lobby_publish`, where it costs a query rather than a connection. A
+/// source scan for an absence, with assembled needles; `cancel_match` stays (no location verdict
+/// may reach it).
 #[test]
 fn no_connected_invasion_is_cancelled_for_its_location() {
     let code = product_code();
@@ -1682,16 +1401,9 @@ fn no_connected_invasion_is_cancelled_for_its_location() {
 
 /// Discarding a wrong shape-scan guess must not delete the differential snapshot.
 ///
-/// The two answer different questions about different pointers. `invalidate_cached_session` is
-/// called when a latched candidate proves it cannot be a session; the snapshot is a list of
-/// addresses that read idle a moment ago, and no discovery about some other pointer can falsify
-/// that. Losing it costs the invasion it was collected for, because it can only be taken while
-/// the session is idle -- so once a join has started there is no way to rebuild it.
-///
-/// Measured on run br-20260909-194041-6558: the sweeper armed the scan with 12,129 candidates, the
-/// shape scan latched `0xce40038`, the liveness check discarded it and came through here, and the
-/// player's invasion seconds later found an empty list. The rejection was reported
-/// `MenuNeverOpened` and the invasion landed in the wrong block.
+/// The snapshot can only be taken while idle. Run br-20260909-194041-6558: 12,129 candidates, the
+/// shape scan latched and discarded `0xce40038`, and the invasion found an empty list
+/// (`MenuNeverOpened`, wrong block).
 #[test]
 fn discarding_a_bad_shape_guess_keeps_the_differential_snapshot() {
     let source = include_str!("session_scan.rs");
@@ -1711,10 +1423,6 @@ fn discarding_a_bad_shape_guess_keeps_the_differential_snapshot() {
 
 /// A differential scan with nothing recorded has to say so.
 ///
-/// The silent early return is what made the failure above invisible for a whole run: the log went
-/// from `differential scan armed -- 12129 object(s)` straight to `cannot cancel -- MenuNeverOpened`
-/// with nothing in between, so the message the reader got named a menu for a fault that had
-/// nothing to do with one.
 #[test]
 fn an_empty_differential_scan_reports_itself() {
     let source = include_str!("differential_scan.rs");
@@ -1733,14 +1441,8 @@ fn an_empty_differential_scan_reports_itself() {
 
 /// The sweeper must not retire on a session it could not prove.
 ///
-/// A bare hit -- a session with no owner -- is what the shape scan produces almost every time, and
-/// it has been a look-alike on five separate runs. Returning on it ends the sweeper thread for the
-/// life of the process, which silently disables every later pass: the owner scan, the differential
-/// re-arm, and any narrowing a subsequent join could have supplied.
-///
-/// Measured on run br-20260909-202153-5a46: a join took 12,493 differential candidates down to 8,
-/// and `owner scan over` was never written, because the thread that would have run it had exited
-/// at boot on `0xbdd0038` -- a pointer that read idle through the whole join.
+/// A bare hit (look-alikes on five runs) must not end the sweeper. Run br-20260909-202153-5a46: a
+/// join took 12,493 candidates to 8 but the thread had exited at boot on `0xbdd0038`.
 #[test]
 fn the_sweeper_does_not_retire_on_a_session_with_no_owner() {
     let source = include_str!("session_scan.rs");
@@ -1755,15 +1457,9 @@ fn the_sweeper_does_not_retire_on_a_session_with_no_owner() {
         .split_once("await_sweep_request")
         .expect("the bare-session arm waits for another request rather than returning")
         .0;
-    // Two returns are allowed here now, and the distinction is the point: the sweeper may retire
-    // once it has an owner, and may never retire while it does not.
-    //
-    // The second return was added on 2026-09-16, inside the `owner_among(&[session])` arm that
-    // turns a bare hit into an owned one on the same pass. Retiring there is correct -- the answer
-    // is complete -- and not retiring there was the whole of the near+far handoff's intermittency:
-    // run br-20260916-101429-e595 fired the handoff three times, pressed three times, pinned the
-    // Lynchpin three times, and `RequestLobbyList` never reached our detour, because the cached
-    // answer read `owner 0x0` and every drive declined on it.
+    // Two returns: the sweeper retires only once it has an owner, including the
+    // `owner_among(&[session])` arm (run br-20260916-101429-e595 declined every drive on a cached
+    // `owner 0x0`).
     let returns = bare.matches("return;").count();
     assert!(
         returns <= 2,
@@ -1780,11 +1476,8 @@ fn the_sweeper_does_not_retire_on_a_session_with_no_owner() {
 
 /// The externally-requested search must not demand a pointer the shipping build can never hold.
 ///
-/// `OSM` is written only by a detour on `ersc.dll`, and every such detour is disabled because
-/// installing one faults the game at `eldenring.exe+0x10043`. Gating the request on it meant the
-/// export reported "nothing to drive" in exactly the configuration it ships in, while the drive
-/// path underneath was able to run the whole time -- `ersc_owner_or_refuse` synthesizes a `this`
-/// when no menu object was captured, and needs only a session to put inside it.
+/// `OSM` is written only by an `ersc.dll` detour, all disabled (installing one faults at
+/// `eldenring.exe+0x10043`); `ersc_owner_or_refuse` synthesizes a `this` from a session.
 #[test]
 fn requesting_a_search_asks_for_a_session_not_a_hooked_menu_object() {
     let source = filter_module_code();
@@ -1808,16 +1501,8 @@ fn requesting_a_search_asks_for_a_session_not_a_hooked_menu_object() {
 
 /// A session at rest is idle, and discovery must say so in both directions.
 ///
-/// The join-in-flight arm has been there since the scan started accepting a state field at all: a
-/// real session is never idle during a join, so an idle candidate is refused then. The other half
-/// was missing, and it is the same argument run backwards -- with no join in flight there is
-/// nothing for a session to be doing, so a candidate reading `searching` or `cancelling` while the
-/// player stands still is holding a constant rather than a state.
-///
-/// Measured on run br-20260909-213454-2c38: `0x11500038` was resolved out of ERSC's own writable
-/// data reading `0x23 cancelling`, with no search anywhere in the session. Every drive through it
-/// was then declined, correctly, because the invade action only runs from idle -- so a useless
-/// pointer held the cache while the sweeper had stopped looking.
+/// With no join in flight a candidate reading `searching` or `cancelling` holds a constant. Run
+/// br-20260909-213454-2c38 resolved `0x11500038` reading `0x23 cancelling` with no search.
 #[test]
 fn discovery_refuses_a_busy_candidate_while_nothing_is_happening() {
     let code = product_code();
@@ -1837,10 +1522,7 @@ fn discovery_refuses_a_busy_candidate_while_nothing_is_happening() {
 /// The player-driven stand-down, asserted from the source because the flags it clears are
 /// process-global statics a host test cannot observe.
 ///
-/// Both switches that mean "stop" must reach `stand_down_hunt`. Before this, only three things
-/// disarmed the loop and all three were the engine's doing -- a `Keep` verdict, an invasion
-/// landing, and the show observer, which is gated behind `ersc_observers` and has shipped off
-/// since the `0x140010043` crash. A player who cancelled got another search.
+/// Both switches that mean "stop" must reach `stand_down_hunt`.
 #[test]
 fn both_off_switches_stand_the_hunt_down() {
     let hotkeys = include_str!("hotkeys.rs");
@@ -1880,17 +1562,8 @@ fn both_off_switches_stand_the_hunt_down() {
 
 /// A cancel the player asked for must leave the loop disarmed, and `cancel_match` armed it.
 ///
-/// `cancel_match` has exactly one caller -- `cancel_live_search_for_player`, which passes
-/// `RejectReason::PlayerStopped` -- so its unconditional re-arm, written for the rejection case it
-/// no longer serves, fired only on the player's own stop. Run `br-20260918-032135-4b68` measured
-/// what that cost: `auto re-search stood down` and `cancelled rejected match (#1) -- the search
-/// restarts automatically` four lines apart, an invade driven two milliseconds after the session
-/// reached idle, and `hunt: decision=no_finger` on the query that followed, because
-/// `stand_down_hunt` had already retired the finger. A `Nearby only` call-off invaded a host from
-/// the whole Seamless population, unnarrowed and unjudged.
-///
-/// Asserted from the source because both flags are process-global statics and the drive behind
-/// them is an `ersc.dll` call, neither of which a host test can observe.
+/// Its only caller passes `RejectReason::PlayerStopped`; run `br-20260918-032135-4b68` re-armed
+/// and invaded unnarrowed (`hunt: decision=no_finger`) two milliseconds after idle.
 #[test]
 fn the_players_own_cancel_does_not_restart_the_search() {
     let code = product_code();
@@ -1931,10 +1604,7 @@ fn the_players_own_cancel_does_not_restart_the_search() {
 
 /// The finger's narrowing is the last thing a stand-down retires, after the search it narrowed.
 ///
-/// Retiring it first opens a window with the same shape as the bug beside it: `FINGER_REACH_NONE`
-/// makes `hunt_target` answer `no_finger` and takes `apply_finger_override`'s forced `enabled`
-/// with it, so a query going out while the stopped search is still unwinding reaches the whole
-/// population with nothing judging what comes back. That is the search the player declined.
+/// Retired first, `FINGER_REACH_NONE` lets a query from the unwinding search reach everyone.
 #[test]
 fn the_finger_override_outlives_the_search_it_narrowed() {
     let code = product_code();
@@ -1960,16 +1630,9 @@ fn the_finger_override_outlives_the_search_it_narrowed() {
 
 #[test]
 fn the_connect_deadline_times_only_states_ersc_offers_a_cancel_row_for() {
-    // Regression, caught live on run br-20260915-025202-c779, the first run the deadline shipped
-    // in. The phase mapping was a blocklist -- "not idle, not searching, not cancelling, therefore
-    // connecting" -- so it called `0x16` a connect. `0x16` is a successful invasion: 313 attempts
-    // reached it and dwelt there between 771ms and 465 seconds, because that dwell is the
-    // invasion itself. The deadline fired 1500ms in, found no Cancel row offered, fell through to
-    // OPTIONSELECT_LEAVEWORLD, and tore the player out of a live invasion into a hard lock.
-    //
-    // Deriving the timed set from ERSC's own hide-predicate is what makes that unrepresentable:
-    // `0x16` is not in it, and neither is any other state Seamless would not let the player cancel
-    // by hand.
+    // Run br-20260915-025202-c779: a blocklist phase mapping called `0x16` (a landed invasion, 313
+    // attempts dwelling 771ms to 465s) a connect, and the deadline fell through to
+    // OPTIONSELECT_LEAVEWORLD into a hard lock. The timed set comes from ERSC's hide-predicate.
     let source = filter_module_code();
     let phase = source
         .split_once("fn connect_phase(")
@@ -2034,13 +1697,7 @@ fn the_connect_deadline_times_only_states_ersc_offers_a_cancel_row_for() {
         "the watcher must keep the Cancel-row check, because reaching a state outside that set \
          means the mapping misjudged and that is worth saying out loud"
     );
-    // And it must never drive a cancel again.
-    //
-    // User ground truth, 2026-09-16, given while invading: "Because of the er-invasion-warp
-    // feature it says no connection. I normally can invade people." Both halves of that sentence
-    // are this path -- "no connection" is its banner, and the cancel is what made the sentence
-    // true. The deadline came from an aggregation of runs this mod was itself driving, so it
-    // described connects shaped by the instrument rather than connects as the player meets them.
+    // And it must never drive a cancel again: the deadline was derived from runs this mod drove.
     assert!(
         !watcher.contains("cancel_stalled_attempt(session"),
         "the connect deadline must REPORT, never cancel. Restoring an action here requires a \
@@ -2051,15 +1708,8 @@ fn the_connect_deadline_times_only_states_ersc_offers_a_cancel_row_for() {
 
 /// The `0x16` regression, asserted against the real code rather than against its source text.
 ///
-/// The source-scan test beside this one pins the shape of [`super::actions::connect_phase`]; this
-/// one runs it. The distinction earned its keep the hard way: a scan can only say the mapping
-/// mentions the right predicate, and the build that hard-locked run br-20260915-025202-c779
-/// mentioned every right thing while still classifying a live invasion as a connect in progress.
-///
-/// `ersc::Abi` is a `const` table, so the supported build's real state codes are available on the
-/// host with no game and no memory read -- including `state_in_world`, which the ABI has named all
-/// along. That name is the whole indictment of the blocklist that shipped: the number the deadline
-/// tore a player out of was not unknown, it was already written down one module over.
+/// Runs [`super::actions::connect_phase`] over the `const` `ersc::Abi` codes, `state_in_world`
+/// included.
 #[test]
 fn the_deadline_never_classifies_a_live_invasion_as_a_connect() {
     use er_invasion_warp_core::attempt_verdict::Phase;
@@ -2118,13 +1768,8 @@ fn the_deadline_never_classifies_a_live_invasion_as_a_connect() {
 /// The everywhere rung must reach the caller as "add no filter", and nothing may turn it back
 /// into a location.
 ///
-/// Structural, because the code it guards is `cfg(windows)` and reads live game state. That is
-/// also how the bug shipped: `advance_ring` returned `None` for "drop the filter and ask
-/// everywhere", `hunt_target` ended in `.or(Some(centre))` -- written for the unrelated case of
-/// no readable block -- and the two `None`s were indistinguishable. Run br-20260915-173522-e76b
-/// announced "looking everywhere instead" on screen and in the log, then asked Steam for the
-/// player's own tile 33 more times, every connect dying at the deadline against stale entries.
-/// A type the compiler checks replaced the `Option`; this stops the collapse coming back.
+/// A `None` for "everywhere" once met `.or(Some(centre))` (run br-20260915-173522-e76b asked for
+/// the player's own tile 33 more times); a checked type replaced the `Option`.
 #[test]
 fn the_everywhere_rung_cannot_be_collapsed_back_into_a_location() {
     let source = include_str!("../lobby_publish.rs");
@@ -2169,17 +1814,9 @@ fn the_ring_step_type_keeps_its_three_outcomes() {
 
 /// The second door onto `OPTIONSELECT_LEAVEWORLD` must be shut in `state_in_world`.
 ///
-/// `connect_phase` already refuses that state for the deadline path, and the test beside this one
-/// asserts it. This is the other caller: `drop_a_match_the_engine_has_already_failed` acts on the
-/// engine reporting `lobbyState == None`, which in a Seamless invasion is not proof the attempt is
-/// dead -- Seamless owns the session and `0x16` is its word for "the invasion landed". It checked
-/// only for idle, so a live invasion fell straight through to the cancel, whose Cancel row is
-/// withdrawn at `0x16`, whose fallback is `OPTIONSELECT_LEAVEWORLD`. That hard-locked run
-/// br-20260915-025202-c779 and then br-20260915-173901-7934, the first run whose lobby query was
-/// genuinely unfiltered and so the first to reach a real host at all.
-///
-/// Structural because the function is `cfg(windows)` and reads live session memory. What is
-/// pinned is the order: the refusal has to precede the cancel, or it is decoration.
+/// `drop_a_match_the_engine_has_already_failed` acts on `lobbyState == None`, which under Seamless
+/// does not mean dead; checking only for idle hard-locked runs br-20260915-025202-c779 and
+/// br-20260915-173901-7934. The refusal must precede the cancel.
 #[test]
 fn the_orphan_drop_refuses_a_player_standing_in_the_hosts_world() {
     let source = filter_module_code();
@@ -2225,13 +1862,7 @@ fn the_cancel_row_is_not_offered_in_world() {
 
 /// The effects key must not be gated on the map having moved.
 ///
-/// It was, and silently. `publish_current_map` returned early when the block was unchanged, and
-/// the effects write sat behind that return -- so a host who used Taunter's Tongue standing still
-/// went on advertising `none` until they walked into another block. Every window the feature
-/// exists to cover is exactly the window where nobody is walking anywhere.
-///
-/// Structural, because the function is `cfg(windows)` and talks to Steam. What it pins is the
-/// order: both pending values are decided before the return that can skip the tick.
+/// Both pending values are decided before `publish_current_map`'s unchanged-block return.
 #[test]
 fn the_effects_key_is_decided_before_the_unchanged_map_returns() {
     let source = include_str!("../lobby_publish.rs");
@@ -2287,11 +1918,8 @@ fn the_two_keys_are_written_independently() {
 
 /// The bracket picker is never a config key, on either side of the file.
 ///
-/// The whole reason it is in memory is the bug that shipped as `widen_to_anywhere`: a key that
-/// could be set could disagree with the row the player picked, and on 2026-09-18 a file still
-/// carrying one from a previous week dropped them into two strangers' worlds. Both keys were
-/// deleted. Nothing here may quietly reintroduce the shape by giving the picker a line in the
-/// TOML, so this asserts the absence in the parser, the struct and the shipped template at once.
+/// A key could disagree with the row the player picked (`widen_to_anywhere`, 2026-09-18). Absence
+/// is asserted in the parser, the struct and the shipped template.
 #[test]
 fn the_invade_bracket_never_reaches_the_config_file() {
     // Assembled rather than written out, for the reason this module's docs give: a needle spelled
@@ -2345,12 +1973,8 @@ fn the_bracket_rows_are_applied_before_the_config_is_touched() {
 
 /// The player's own bracket is read from memory, not latched off the wire.
 ///
-/// The panel greys out everything below it on the frame it opens, which is typically long before
-/// any query has gone out -- so a band learned from a search arrives too late to grey anything.
-/// The pointer chain must also go through `game_data_addr`: the rva is a 2.7.2.0 one, every `.data`
-/// global moves between patches, and a raw `base + rva` read on another build lands on a pointer
-/// into the image. Measured 2026-09-18 by `scripts/frida/own-bracket-from-pgd.js`, which faulted
-/// on exactly that (on 1.17.1, with a 1.16.2 rva) before it was given the mapped address.
+/// The panel greys bands on the frame it opens, before any query. The chain goes through
+/// `game_data_addr` (`scripts/frida/own-bracket-from-pgd.js` faulted on a raw rva, 2026-09-18).
 #[test]
 fn the_players_own_bracket_is_read_through_the_build_gate() {
     let source = include_str!("../invade_difficulty.rs");
@@ -2374,10 +1998,7 @@ fn the_players_own_bracket_is_read_through_the_build_gate() {
 
 /// The far-half latch dies with the search that set it.
 ///
-/// Left standing, it puts the difficulty's bracket on the opening query of the next invasion --
-/// the ring, at a band the player never climbed to -- and the only thing on screen would be a
-/// neighbourhood that has apparently emptied. Both endings have to clear it: the player stopping
-/// the search, and a fresh search arming.
+/// Both the player stopping and a fresh search arming clear it.
 #[test]
 fn the_far_half_latch_is_cleared_by_every_ending() {
     let leave = ["leave", "far", "half"].join("_");
@@ -2417,11 +2038,8 @@ fn the_far_half_latch_is_cleared_by_every_ending() {
 
 /// The picked bracket, and every other band rewrite, reaches only a search a finger started.
 ///
-/// User directive 2026-10-22: "We want users to get their normal brackets from challenger
-/// lynchpin, not effect it, but take configuration updates through our mod items only". The
-/// Lynchpin's queries pass through the same filter detour as a finger's, so the one predicate that
-/// tells them apart has to be the first thing the rewrite asks, and the pick itself has to ask it
-/// too so no later caller can apply it to the Lynchpin by going around the detour.
+/// The Lynchpin keeps its normal brackets. Its queries share the filter detour, so the predicate
+/// that tells them apart is asked first by the rewrite and by the pick.
 #[test]
 fn only_a_fingers_search_has_its_band_rewritten() {
     let gate = ["applies", "to", "this", "search()"].join("_");

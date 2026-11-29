@@ -28,10 +28,9 @@ oracle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(oracle)
 
 # The starting classes, indexed by PlayerGameData::archetype. This is the second copy of the
-# list -- the product's is `STARTING_CLASSES` in crates/er-build-import-core/src/class.rs -- and
-# it was stuck at ten when 1.17 added archetypes 10 and 11, so a character of a new class printed
-# `class=10`. The copies can no longer drift apart silently: `scripts/check-starting-classes.py`
-# compares both against the installed regulation.bin and the game's own GR_MenuText strings.
+# list -- the product's is `STARTING_CLASSES` in crates/er-build-import-core/src/class.rs --
+# and `scripts/check-starting-classes.py` compares both against the installed regulation.bin and
+# the game's own GR_MenuText strings.
 ARCHETYPES = {
     0: "Vagabond", 1: "Warrior", 2: "Hero", 3: "Bandit", 4: "Astrologer", 5: "Prophet",
     6: "Confessor", 7: "Samurai", 8: "Prisoner", 9: "Wretch",

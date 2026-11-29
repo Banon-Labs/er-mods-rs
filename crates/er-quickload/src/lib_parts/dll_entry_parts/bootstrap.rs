@@ -1,12 +1,10 @@
 #[allow(unused_imports)]
 use crate::{config::*, constants::*, crashlog::*, ffi::*, hooks::*, telemetry::*};
 
-// Constants/statics live in constants.rs; keep lib.rs focused on DLL entrypoints and task wiring.
 #[derive(Default)]
 pub(crate) struct SafeInputRuntime {
-    // Four of these are written and read only by the confirm driver in `hooks.rs`, so they follow
-    // it behind `autoload`. `confirm_count` and `pulses_sent` stay: the telemetry writer reports
-    // them whether or not a driver is compiled in.
+    // The `autoload`-gated fields belong to the confirm driver in `hooks.rs`; telemetry reports
+    // `confirm_count` and `pulses_sent` in every build.
     #[cfg(feature = "autoload")]
     loaded: bool,
     confirm_count: u32,
@@ -26,7 +24,7 @@ pub(crate) struct EffectsState {
     /// Latched when the expected appear animation is observed either as current or as a queue write
     /// between task ticks; runtime proof needs the semantic event, not a one-frame sampling race.
     expected_animation_seen: bool,
-    #[allow(dead_code)] // Retained: Written by the appear-animation latch; nothing reads it back yet.
+    #[allow(dead_code)] // written by the appear-animation latch; not read yet
     applied_for_current_appear: bool,
     /// TimeAct queue write index at the previous tick; used to detect appear
     /// animations that were enqueued (and possibly finished) between ticks.
@@ -89,15 +87,10 @@ pub unsafe extern "system" fn DirectInput8Create(
     unsafe { forward(hinst, version, riid, out, outer) }
 }
 
-/// Import a build planner link into the character in the world, the way the `Load Build from URL`
-/// link field does when a player accepts one: validate it, start the import, and remember it as
-/// `build_url` so a relaunch lands on the same build.
-///
-/// For tooling that drives the importer without the menu: the portrait batch swaps one build for
-/// the next in place through this. Starting the import only spawns the fetch worker -- the game
-/// task applies it -- so any thread may call it, a Frida RPC thread included. Returns 1 when the
-/// import started and 0 when it was refused (a link that does not validate, or an import already in
-/// flight); the autoload debug log says which.
+/// Import a build planner link into the live character, as the `Load Build from URL` field does:
+/// validate, start the import, and persist it as `build_url`. For tooling (the portrait batch).
+/// Any thread may call it (the game task applies the import). Returns 1 when the import started,
+/// 0 when refused; the autoload debug log says why.
 ///
 /// # Safety
 ///
@@ -111,8 +104,7 @@ pub unsafe extern "C" fn er_quickload_request_build_url(url: *const std::ffi::c_
     if url.is_null() {
         return 0;
     }
-    // The caller is another process's agent, so the pointer is foreign: read it through
-    // `safe_read_cstr`, which fails closed on an unmapped page instead of walking off it.
+    // A foreign pointer: `safe_read_cstr` fails closed on an unmapped page.
     let Some(bytes) = (unsafe { er_game_base::mem::safe_read_cstr(url as usize, 4096) }) else {
         append_autoload_debug(format_args!(
             "system-quit-build-url: export refused an unreadable link pointer"
@@ -144,12 +136,9 @@ pub unsafe extern "C" fn er_quickload_request_build_url(url: *const std::ffi::c_
     }
 }
 
-/// Write the live character's planner document to `path` as JSON, without building a link.
-///
-/// The portrait batch's save mode stores each save character on the player's planner account
-/// through this. The read runs on the game task and the write on a worker, so any thread may call
-/// it; the file appears, whole, once both have run. Returns 1 when the export was latched and 0
-/// when it was refused (no path, or an export already in flight); the debug log says which.
+/// Write the live character's planner document to `path` as JSON, without building a link. Any
+/// thread may call it; the file appears whole once the game-task read and worker write have run.
+/// Returns 1 when the export was latched, 0 when refused.
 ///
 /// # Safety
 ///
@@ -161,8 +150,6 @@ pub unsafe extern "C" fn er_quickload_request_build_document(path: *const std::f
     if path.is_null() {
         return 0;
     }
-    // The caller is another process's agent, so the pointer is foreign: read it through
-    // `safe_read_cstr`, which fails closed on an unmapped page instead of walking off it.
     let Some(bytes) = (unsafe { er_game_base::mem::safe_read_cstr(path as usize, 4096) }) else {
         return 0;
     };
@@ -204,17 +191,12 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
     if reason != DLL_PROCESS_ATTACH {
         return DLL_MAIN_SUCCESS;
     }
-    // Route the shared er-hook union/registry-collision logging to this DLL's autoload debug log --
-    // the exact sink the union used before it moved into the er-hook crate. Installed here, before any
-    // hook is registered, so no union-chain or collision line is ever missed.
-    // A rust_panic in a cdylib loaded into the game is otherwise anonymous: the message goes to a
-    // stderr nobody reads, and what survives is a 0xe06d7363 record naming the module and nothing
-    // else. Two boots were lost to one before this existed. See er_game_base::panic_report.
+    // Panic messages and er-hook union/collision lines go to the autoload debug log, wired before
+    // any hook is registered (a panic otherwise leaves only an anonymous 0xe06d7363 record).
     er_game_base::panic_report::report_panics_to("er-quickload", crate::telemetry::append_autoload_debug);
     er_hook::set_hook_logger(crate::telemetry::append_autoload_debug);
-    // Portrait crate split: wire the er-loading-portrait-core seam to the real product fns
-    // before any hook install or task spawn can execute moved code (the crate's neutral
-    // defaults would otherwise gate the whole pipeline off). Pure fn-pointer writes.
+    // Wire each extracted crate's host seam before any hook install or task spawn can run its code;
+    // the seams' neutral defaults gate their features off. Pure fn-pointer writes.
     er_loading_portrait_core::install_host(er_loading_portrait_core::PortraitHost {
         append_autoload_debug: crate::telemetry::append_autoload_debug,
         note_ls_portrait_capture: crate::telemetry::note_ls_portrait_capture,
@@ -244,9 +226,6 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         game_data_man_ptr_or_null: crate::constants::game_data_man_ptr_or_null,
         boot_view_render_frame: crate::boot_view_render_frame,
     });
-    // ProfileSummary crate split: wire the er-profile-summary-core seam before any hook install
-    // or task spawn can execute moved code. Its neutral defaults read no summary and rebuild
-    // nothing, so this must land before the first autoload tick. Pure fn-pointer writes.
     er_profile_summary_core::host::install_host(er_profile_summary_core::host::ProfileSummaryHost {
         append_autoload_debug: crate::telemetry::append_autoload_debug,
         game_data_man_ptr_or_null: crate::constants::game_data_man_ptr_or_null,
@@ -256,9 +235,6 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         load_profile_slot_caches_from_bytes:
             crate::load_profile_slot_caches_from_bytes,
     });
-    // Save-picker crate split: wire product (A)'s seam before any hook install or task spawn can
-    // execute moved picker code. Pure fn-pointer writes; linking the crate still arms nothing by
-    // itself.
     er_save_picker_core::install_host(er_save_picker_core::SavePickerHost {
         append_autoload_debug: crate::telemetry::append_autoload_debug,
         missing_save_selection_pending: crate::missing_save_selection_pending,
@@ -274,25 +250,17 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         save_dest_commit_window_armed: crate::save_dest_commit_window_armed,
         request_game_exit: crate::load_error_close_game,
     });
-    // Quit-menu crate split: wire product (B)'s seam before its moved hook code can run.
-    // This slice moves the OS-dialog dim overlay; the rest of the seam stays on neutral
-    // defaults until the corresponding hooked surfaces move.
     er_quit_menu_core::install_host(er_quit_menu_core::QuitMenuHost {
         append_autoload_debug: crate::telemetry::append_autoload_debug,
         append_crash_log: crate::telemetry::append_crash_log,
         game_main_window: game_main_window_handle_usize,
         os_native_picker_active: crate::os_native_picker_active,
-        // The Seamless flavor of the extension filter. Without this the seam falls to
-        // `QuitMenuHost::defaults()`, whose `default_seamless` answers false, so the System >
-        // Quit browse surface offered `.sl2` alone and a Seamless `.co2` container was dropped
-        // from the listing silently. `SavePickerHost` above already wires the same fn.
+        // The seam default answers false, which would hide Seamless `.co2` containers.
         save_picker_seamless_mode_after_settle:
             crate::save_picker_seamless_mode_after_settle,
         windows_path_for_log: er_quit_menu_core::row_text::system_quit_windows_path_for_log,
         system_dialog_from_action_obj: system_dialog_from_action_obj_usize,
-        // Three fields below belong to the cloned rows. With those off the struct update at the
-        // bottom supplies the seam's own default, which is the honest answer: no rows, no save
-        // swap, no picked save to ingest, no build import to redraw a portrait for.
+        // Without `quit-rows` the seam defaults fill the cloned-row fields.
         #[cfg(feature = "quit-rows")]
         system_quit_save_swap_restore_profile_summary:
             crate::system_quit_save_swap_restore_profile_summary,
@@ -303,37 +271,22 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         system_quit_ingest_picked_save: crate::system_quit_ingest_picked_save,
         save_dest_start_dir: save_dest_start_dir_for_quit_menu,
         save_dest_set_target: crate::save_dest_set_target,
-        // The two box seams that stood here are gone: their implementations moved into
-        // `er-quit-menu-core` with the flow, so the crate calls them directly. What replaced them is
-        // the pair the flow still cannot answer for itself -- the builder capture this DLL installs,
-        // and where this DLL redirects the game's save writer.
         install_msgbox_builder_capture: crate::install_auto_accept_hook,
         save_redirect_native_source_dir: crate::save_redirect_native_source_dir,
-        // Where the loaded save is, answered from this DLL's own redirect state. Left to the seam
-        // default, the quit menu searched every account folder under `%APPDATA%\EldenRing` and took
-        // the newest container, so a second Steam account's folder got statted on 2026-10-13; that
-        // stat is what armed the "picked save did not load" picker mid-session. The default could
-        // also have named the other account's file as the save to back up and restore.
+        // From this DLL's redirect state: the seam default takes the newest container under any
+        // account folder in `%APPDATA%\EldenRing` (it once statted a second Steam account's folder).
         system_quit_env_save_path: crate::system_quit_env_save_path,
         system_quit_env_save_dir: crate::system_quit_env_save_dir,
-        // One route to the summary: the quit menu reads the pointer through the crate that owns
-        // the `GameDataMan+0x78` walk, not through a second copy of it.
+        // Through the crate that owns the `GameDataMan+0x78` walk.
         system_quit_profile_summary_ptr:
             er_profile_summary_core::live_records::system_quit_profile_summary_ptr,
-        // The shared software keyboard moved with the link field it also serves, so the picker's
-        // half of it now reaches the picker's own browse surface through the seam.
         save_picker_stage_row_records: crate::save_picker_stage_row_records,
         reset_path_editor_caret_latch: crate::reset_path_editor_caret_latch,
         #[cfg(feature = "quit-rows")]
         build_import_applied: crate::build_url_refresh_character_portrait,
         ..er_quit_menu_core::QuitMenuHost::defaults()
     });
-    // Title-flow crate split: wire the er-title-flow seam to the real product fns, same
-    // rules as the portrait seam above (installed before any hook install or task spawn
-    // can execute moved code; pure fn-pointer writes).
-    // `TitleFlowHost` is built field by field with no struct update, so the off-feature value is
-    // named here rather than inherited. Nothing commits a foreign save without the rows, so there
-    // is nothing to re-apply after the return-title save -- which is what the seam default does.
+    // `TitleFlowHost` has no struct update, so the off-feature value is named explicitly.
     #[cfg(feature = "quit-rows")]
     let save_swap_recommit_after_title_save =
         crate::system_quit_save_swap_recommit_after_return_title_save;
@@ -353,8 +306,7 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         autoload_disabled: crate::autoload_disabled,
         cleanup_title_dialog_after_world_enabled:
             crate::cleanup_title_dialog_after_world_enabled,
-        // Permanently-off gates: the product-side fns were deleted; er-title-flow still declares the
-        // seam fields, so wire them to a literal-false closure rather than editing the core crate.
+        // Permanently-off gates; er-title-flow still declares these fields.
         experimental_direct_menu_load_enabled: || false,
         fire_tfc_continue_enabled: || false,
         force_profile_render_enabled: crate::force_profile_render_enabled,
@@ -404,82 +356,53 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
     write_bootstrap_event(BOOTSTRAP_EVENT_DLL_MAIN_ATTACH, BOOTSTRAP_DETAIL_START);
     init_runtime_config(hmodule);
 
-    // Record our own DLL base (+ SizeOfImage) so the crash logger can annotate a fault whose
-    // RIP/return-addresses land in our relocated code as `self+0xRVA` instead of raw Wine
-    // addresses the game-base resolver cannot decode. Pure PE-header read, no API/loader lock.
+    // Lets the crash logger tag faults in our relocated code as `self+0xRVA`.
     record_self_dll_base(hmodule.0 as usize);
 
-    // Save-disable suppression (save-game-flow WP1): swallow native SL save enqueues and
-    // answer the status poll with success, so the System->Quit "Save Game" row's scoped
-    // one-shot bypass is the only path that really writes while suppression is armed. This
-    // is dangerous as a partial slice: without the WP2/WP3 arming+commit path, unconditional
-    // install would silently suppress every native save. Keep the product hook default-off
-    // behind er-quickload.toml `save_suppression_enabled = true`; when unset, the save-flow
-    // tick already runs degraded fail-open and fires native saves without a bypass token.
-    // Spawned on its own thread (no hook work inside DllMain); when enabled, the attach-time
-    // spawn beats the boot-time system-slot save (proven by the standalone
-    // er-save-disable's validated run). No product code hooks 0xe730b0/0xe71990/0x67bc80 (2.7.2.0)
-    // elsewhere, so there is no ordering constraint; the product only *calls* 0xe72760 as a
-    // finalizer, which is compatible. GraphicsConfig.xml is untouched: suppression sits on
-    // the SL container funnel only. Never load er_save_disable.dll together with this DLL in
-    // one me3 profile -- two MinHook instances would double-detour the same prologues.
+    // Save suppression (opt-in, er-quickload.toml `save_suppression_enabled = true`): swallow
+    // native SL save enqueues and answer the status poll with success, so the System->Quit "Save
+    // Game" row's one-shot bypass is the only real writer. Hooks 0xe730b0/0xe71990/0x67bc80
+    // (2.7.2.0), which nothing else here hooks; the product only calls 0xe72760 as a finalizer.
+    // Never load er_save_disable.dll in the same me3 profile (two MinHooks on one prologue).
+    // Own thread: no hook work inside DllMain.
     if save_suppression_enabled() {
         START_SAVE_SUPPRESS.call_once(spawn_save_suppress_install);
     } else {
         append_autoload_debug(format_args!(
             "save-suppress: disabled by default config guard (set save_suppression_enabled=true to opt in); native saves are not suppressed"
         ));
-        // Attribution without suppression (2026-08-04). The save-lane observers are read-only --
-        // each calls its original and only counts -- but they used to be reachable only through
-        // `install`, which arms suppression. So in the default configuration, which is the one every
-        // user runs, `oracle_save_dispatch_last_decline_reason` read `unsampled`: the single field
-        // that names why the lane refused a save was unavailable precisely where the refusal
-        // matters. `GameMan+0xb72`/`+0xb73` latching after a reload is the advancer's (1.16.2 `FUN_140afa6d0`) case-7
-        // blocker, and without this the only way to explain it is to guess.
+        // Read-only save-lane observers, so `oracle_save_dispatch_last_decline_reason` names why
+        // a save was refused in the default configuration too (e.g. `GameMan+0xb72`/`+0xb73`
+        // latched after a reload, the advancer's (1.16.2 `FUN_140afa6d0`) case-7 blocker).
         START_SAVE_OBSERVERS.call_once(spawn_save_observers_only);
     }
 
-    // SAVE-DESTINATION WRITE-OPEN REDIRECT CORE (save-game-flow WP3): the "save somewhere else"
-    // path diverts the native writer's single container write-open, which means the CreateFileW
-    // detour must exist in every save mode -- including the default game-owned APPDATA mode, where
-    // `install_save_redirect_hooks` deliberately installs nothing. The detour body is
-    // pass-through-safe without a redirect dir (it only observes), and the Wine-only free-space
-    // overrides stay behind their own gate. Own thread: no hook work inside DllMain.
+    // The save-destination redirect diverts the native writer's container write-open, so the
+    // CreateFileW detour is needed in every save mode; without a redirect dir it only observes.
     START_SAVE_FILE_OPS_CORE.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("er-quickload-save-file-core".to_owned())
             .spawn(install_save_file_core_hooks);
     });
 
-    // Boot profiler: spawn the independent CPU sampler first so it captures the engine-init threads
-    // during the pre-CSTaskImp-instance gap (the largest uninstrumented boot window). Read-only by
-    // default (QueryThreadCycleTime/GetThreadTimes, no thread suspension); RIP sampling is a separate
-    // opt-in sub-switch. Gated off unless ER_QUICKLOAD_PROFILE=1 / er-quickload-profile.txt.
+    // Boot profiler (ER_QUICKLOAD_PROFILE=1 / er-quickload-profile.txt): samples engine-init threads
+    // before CSTaskImp exists. Read-only (QueryThreadCycleTime/GetThreadTimes).
     if er_boot_profiler::profiler_enabled() {
         START_BOOT_PROFILER
             .call_once(|| er_boot_profiler::spawn_boot_profiler(append_autoload_debug));
     }
 
-    // First, so it can observe an exit or access violation from any later subsystem. It has been
-    // unconditional since the day a self-enabling sentinel meant the first crash of a clean install
-    // went unlogged; the gate that said so was a `-> bool { true }` and is deleted. The handler
-    // writes a record and then leaves the exception for the game's own handlers
-    // (`VECTORED_FIRST_HANDLER` + `EXCEPTION_CONTINUE_SEARCH`), so installing it always changes no
-    // game behaviour -- `deliberate_fail_fast_enabled()` stays the separate explicit opt-in.
+    // Before the later subsystems, so it observes their faults. It logs and returns
+    // `EXCEPTION_CONTINUE_SEARCH`, changing no game behaviour.
     install_crash_logger();
 
-    // Save-source enforcement / default FALLBACK.
-    // Explicit ER_QUICKLOAD_SAVE_FILE / er-quickload.toml save_file sources install the scoped Win32
-    // save-path redirect. If no explicit source is supplied, the active Steam user's default
-    // %APPDATA%/EldenRing/<SteamID>/ER0000.sl2 is accepted and read normally. If neither exists,
-    // enforce_save_override_or_abort shows a clear popup and exits before the title flow drifts into
-    // a no-character state.
+    // An explicit save_file source (ER_QUICKLOAD_SAVE_FILE / er-quickload.toml) installs the scoped
+    // save-path redirect; else the Steam user's default %APPDATA%/EldenRing/<SteamID>/ER0000.sl2 is
+    // read normally; with neither, enforce_save_override_or_abort shows a popup and exits.
     let save_override_mode = enforce_save_override_or_abort();
     let missing_save_gate_pending = missing_save_selection_pending();
     match save_override_mode {
-        // Telemetry-only: install the hooks only when the save-trace gate is on (diagnostics only --
-        // no redirect dir, so the detours just log and pass through). Lets us trace the working
-        // vanilla save-read (char-present save in the real appdata, no redirect).
+        // Trace-only detours (no redirect dir) when the save-trace gate is on.
         SaveOverrideMode::TelemetryOnly => {
             if save_trace_enabled() {
                 START_SAVE_REDIRECT.call_once(|| {
@@ -489,10 +412,8 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
                 });
             }
         }
-        // `Deferred` rides the same arm as `Redirect`: the container is not decided yet, so the
-        // detours must already be live for whichever answer the first game-task tick produces.
-        // Installing them costs nothing on a run that ends up needing no redirect -- they are
-        // pass-throughs until a redirect dir or a save destination is armed.
+        // `Deferred`: the container is decided on the first game-task tick, so the detours (pass-
+        // throughs until a redirect is armed) must already be live.
         SaveOverrideMode::Redirect | SaveOverrideMode::Deferred => {
             START_SAVE_REDIRECT.call_once(|| {
                 let _ = std::thread::Builder::new()
@@ -511,11 +432,9 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         }
     }
     if missing_save_gate_pending {
-        // The in-game missing-save picker (save_picker_menu.rs) rides the native no-save title:
-        // the SetState detour denies only the world-entry states (4/5) while the selection is
-        // pending, and the show-progress hook lets the save-data job complete naturally so the
-        // title menu becomes interactive. Both hooks also serve normal boots; install them here
-        // so the earliest title states are already covered.
+        // The missing-save picker rides the native no-save title: the SetState detour denies the
+        // world-entry states (4/5) while the pick is pending, and the show-progress hook lets the
+        // save-data job finish. Installed early so the first title states are covered.
         if let Ok(base) = game_module_base() {
             unsafe { install_title_setstate_trace_hook(base) };
         }
@@ -528,13 +447,10 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
     let initial_state = EffectsState::default();
     arm_product_autoload_from_request(&initial_state.autoload);
     let state = Arc::new(Mutex::new(initial_state));
-    // Publish the handle so a non-game-task thread can flush telemetry before it ends the process.
-    // Without this the telemetry file can only ever describe events the game task lived to see, and
-    // the boot picker's cancel path deliberately outlives it.
+    // Lets a non-game-task thread (the boot picker's cancel path) flush telemetry before exiting.
     publish_effects_state(&state);
 
-    // Splash-skip: apply the clean BeginLogo branch-flip as early as possible,
-    // from a thread, so it lands before the title state machine runs state 2.
+    // The BeginLogo branch flip must land before the title state machine runs state 2.
     if splash_skip_enabled() {
         START_SPLASH_SKIP.call_once(|| {
             let _ = std::thread::Builder::new()
@@ -543,9 +459,8 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         });
     }
 
-    // Online-disable: patch GameMan::IsOnlineMode -> always-offline so the boot never attempts
-    // online login and the "Unable to start in online mode" modal is never raised -- the headless
-    // autoload reaches the real title/main-menu directly. Same early-attach pattern as splash-skip.
+    // GameMan::IsOnlineMode -> always offline: no online login attempt and no "Unable to start in
+    // online mode" modal on the way to the title.
     if online_disable_enabled() {
         START_ONLINE_DISABLE.call_once(|| {
             let _ = std::thread::Builder::new()
@@ -554,14 +469,7 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         });
     }
 
-    // Foreground-force removed (user directive 2026-07-16): the product feature must not force the
-    // game's foreground state. Patching CS::CSWindowImp::IsGameInForeground to always-true made the
-    // game behave as if focused, which captures/confines the OS cursor onto the window when a load
-    // completes and the world comes up -- unwanted product behavior. The old 2026-06-21 "keep it on"
-    // directive (full-speed unfocused probes) is superseded; the game now uses its real focus state.
-
-    // Audio-side startup/title-logo semaphore: log actual Wwise PostEvent IDs because this regression
-    // can be heard without a reliable visual artifact. Read-only; forwards the event unchanged.
+    // Read-only Wwise PostEvent ID log for the startup/title-logo audio.
     START_SOUND_POST_EVENT_OBSERVER.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("er-quickload-sound-post-event".to_owned())
@@ -584,20 +492,15 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
     DLL_MAIN_SUCCESS
 }
 
-/// Wire the er-save-suppress seams to the product sinks and install the suppression hooks
-/// off the loader lock. Log sink -> the autoload debug log; publish sink -> deliberate
-/// no-op, because the product's periodic telemetry writer already exports the suppress and
-/// bypass counters as `oracle_save_*` fields on its own 250 ms cadence (a second snapshot
-/// writer would just double the file traffic).
+/// Wire the er-save-suppress sinks and install the suppression hooks off the loader lock. The
+/// publish sink is a no-op: the telemetry writer already exports the `oracle_save_*` counters.
 fn spawn_save_suppress_install() {
     let _ = std::thread::Builder::new()
         .name("er-quickload-save-suppress".to_owned())
         .spawn(|| {
             er_save_suppress::set_log_sink(crate::telemetry::append_autoload_debug);
             er_save_suppress::set_publish_sink(|| {});
-            // Spin until the game module resolves (same loop shape as the standalone
-            // er-save-disable installer): MinHook and the prologue verification need
-            // the image mapped before install can bind anything.
+            // MinHook and the prologue verification need the image mapped.
             let mut attempts = 0_u64;
             loop {
                 match er_game_base::mem::game_module_base() {
@@ -609,15 +512,12 @@ fn spawn_save_suppress_install() {
                             ));
                         }
                         attempts = attempts.saturating_add(1);
-                        // Bounded (2026-08-29): user-space backoff instead of a bare yield, which
-                        // hammered the wineserver hard enough to hang a boot. The enclosing loop
-                        // waits on GetModuleHandleA(NULL) and has never been observed to spin.
+                        // User-space backoff: a bare yield per attempt can starve the wineserver.
                         er_game_base::wait::back_off(attempts);
                     }
                 }
             }
-            // The product opt-in is the er-quickload.toml guard above, not an env var or a
-            // standalone-DLL positive-control lever. Once opted in, `false` = never disarm.
+            // `false` = never disarm.
             let installed = er_save_suppress::install(false);
             crate::telemetry::append_autoload_debug(format_args!(
                 "save-suppress: install done hooks={installed}/{} armed={} -- all native \
@@ -628,25 +528,16 @@ fn spawn_save_suppress_install() {
         });
 }
 
-/// Bind the save-lane observers without arming suppression.
-///
-/// Same thread shape and same module-base wait as [`spawn_save_suppress_install`] -- MinHook and the
-/// prologue verification both need the image mapped -- but it installs only the read-only observer
-/// batch. No suppressor is bound, `ARMED` is never set, and every native save proceeds exactly as it
-/// does today. The single thing that changes is that a refused save now says why.
+/// Bind only the read-only save-lane observers, without arming suppression (same module-base
+/// wait as [`spawn_save_suppress_install`]). Native saves are untouched; a refused save says why.
 fn spawn_save_observers_only() {
     let _ = std::thread::Builder::new()
         .name("er-quickload-save-observers".to_owned())
         .spawn(|| {
             er_save_suppress::set_log_sink(crate::telemetry::append_autoload_debug);
-            // The save-state witness reports who abandoned a save, and the caller's RVA is the half
-            // of that no decompile can supply. The stack walk knows which module is the game, so it
-            // lives here rather than in the Tier-A crate; without this the witness still counts and
-            // logs, but its line reads "caller unknown".
+            // The caller RVA of whoever abandoned a save (else "caller unknown").
             er_save_suppress::set_caller_rva_sink(crate::crashlog::trace_first_game_caller_rva);
-            // The same epoch the log lines use. `oracle_save_dispatch_first_latched_ms` exists to be
-            // read against the accept record that latched the device, and those records live in this
-            // log; a stamp from a clock of the crate's own would be correct and unalignable.
+            // The log's own epoch, so `oracle_save_dispatch_first_latched_ms` aligns with log lines.
             er_save_suppress::set_clock_sink(save_suppress_elapsed_ms);
             let mut attempts = 0_u64;
             loop {
@@ -659,9 +550,6 @@ fn spawn_save_observers_only() {
                             ));
                         }
                         attempts = attempts.saturating_add(1);
-                        // Bounded (2026-08-29): user-space backoff instead of a bare yield, which
-                        // hammered the wineserver hard enough to hang a boot. The enclosing loop
-                        // waits on GetModuleHandleA(NULL) and has never been observed to spin.
                         er_game_base::wait::back_off(attempts);
                     }
                 }
@@ -679,27 +567,16 @@ fn spawn_save_observers_only() {
 /// `spawn_save_suppress_install`.
 const SAVE_SUPPRESS_WAIT_LOG_INTERVAL: u64 = 4096;
 
-/// `er_save_suppress`'s clock sink: the process-log epoch, narrowed to `u64`.
-///
-/// A free function rather than a closure because [`er_save_suppress::ClockSinkFn`] is a plain `fn`
-/// pointer. The clamp is unreachable in any real run (`u64::MAX` ms is ~584 million years); it stops
-/// one short of [`er_save_suppress::ELAPSED_MS_UNAVAILABLE`] so an absurd clock reports an absurd
-/// time rather than impersonating the "no clock wired" sentinel, and it clamps rather than truncates
-/// so it can never wrap into a plausible one.
+/// `er_save_suppress`'s clock sink: the process-log epoch as `u64`, clamped one below
+/// [`er_save_suppress::ELAPSED_MS_UNAVAILABLE`] so it never impersonates the "no clock" sentinel.
 fn save_suppress_elapsed_ms() -> u64 {
     u64::try_from(crate::telemetry::process_log_elapsed_ms())
         .unwrap_or(er_save_suppress::ELAPSED_MS_UNAVAILABLE)
         .min(er_save_suppress::ELAPSED_MS_UNAVAILABLE - 1)
 }
 
-/// The game's task manager, or `None` if it never turns up.
-///
-/// Bounded (2026-08-29). This used to be `loop { yield_now() }`. On 1.17 the singleton did not
-/// appear promptly and two shells running the same loop saturated the wineserver: the game
-/// managed 104 CPU ticks in three minutes while those two threads burned 19,000 each, and around
-/// thirty of our own threads never got scheduled at all. `er_game_base::wait` spins in user space
-/// between attempts and gives up, so a missing singleton costs the product its per-frame task
-/// rather than costing the user their game.
+/// The game's task manager, or `None` if it never turns up. Bounded: an unbounded `yield_now` loop
+/// here starved the wineserver on 1.17 (2026-08-29: the game got 104 CPU ticks in three minutes).
 pub(crate) fn wait_for_task_instance() -> Option<&'static CSTaskImp> {
     let mut wait_attempts = 0_u64;
     er_game_base::wait::poll_until(|| match unsafe { CSTaskImp::instance() } {

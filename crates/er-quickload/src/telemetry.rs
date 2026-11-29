@@ -1,4 +1,4 @@
-//! telemetry module (split from lib.rs; pure code reorganization, no behavior change).
+//! Telemetry JSON, oracle writers, and the DLL's log files.
 
 use std::{
     fs,

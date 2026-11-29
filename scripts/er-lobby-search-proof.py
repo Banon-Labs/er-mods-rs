@@ -332,7 +332,7 @@ def main(argv: list[str]) -> int:
     script.exports_sync.query("seamless shape", {
         "distance": DISTANCE_WORLDWIDE, "resultCount": 50, "strings": filters,
     })
-    # Round two and a half: can one query ask "is anybody at all carrying a block id", so a search
+    # Can one query ask "is anybody at all carrying a block id", so a search
     # can skip the whole ring when the answer is no?
     #
     # Steam has no "this key exists" filter, so the test has to be built out of `NotEqual` against

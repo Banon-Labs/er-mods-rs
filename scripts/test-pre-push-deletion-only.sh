@@ -2,31 +2,15 @@
 # Prove scripts/hooks/pre-push runs no gate on a push that only deletes refs, and every gate on
 # one that does not.
 #
-# The defect this pins, measured 2026-09-14. `git push origin --delete <branch>` from a checkout
-# sitting on an unrelated fix branch printed
-#     check-stages: 7 of 11 stage(s) selected from 6 changed path(s).
-# and the deletion never completed. Those six paths were the checked-out branch's own commits:
-# with no `--rev` the stage selector falls back to the working tree against origin/main, and
-# `check-runtime-evidence.sh` with no tip falls back to `git rev-parse --short HEAD`. Both gated a
-# tree the push was not sending -- a guard judging the checked-out `HEAD` instead of the ref
-# being sent, in its purest form, because a deletion sends no commit for a content gate to read.
+# A deletion sends no commit, but with no `--rev` the stage selector and
+# `check-runtime-evidence.sh` fell back to the checked-out `HEAD` and gated it (2026-09-14).
 #
-# Why the fixture is built rather than the ref lists typed. The whole decision turns on bytes this
-# repo does not author: git writes `(delete)` in field 1 and forty zeros in field 2 for a deleted
-# ref, and a test that writes those characters itself proves the hook parses its own author's
-# guess. So this builds a bare remote plus a working clone under mktemp, installs the real hook
-# through `core.hooksPath`, and drives it with real `git push` invocations -- the first case does
-# nothing but record and assert the ref line git actually produces.
+# The ref lines are git's own bytes (`(delete)` and forty zeros for a deleted ref): a bare remote
+# and a clone under mktemp, the real hook through `core.hooksPath`, real `git push` invocations.
+# Every gate is a stub appending its name to `.reached`, except the hook itself (copied byte for
+# byte) and the real `scripts/git-pre-push-block-main.sh` behind a recording wrapper.
 #
-# Why the gates are stubs. The hook ends in `exec bash scripts/check.sh`, which is a half-hour
-# suite that refuses to run in an agent worktree by design. The fixture supplies a stub for every
-# gate the hook invokes, each appending its own name to a `.reached` file, so what the hook did is
-# observable and cheap. Two things are not stubbed: the hook itself is copied byte for byte, and
-# the main-push guard is the real `scripts/git-pre-push-block-main.sh`, reached through a
-# one-line wrapper that records the call and `exec`s the real file. So "deleting main is still
-# refused" is proven by the guard that does the refusing, not by a stand-in for it.
-#
-# Nothing here touches the repository it lives in: every git invocation names the fixture.
+# Every git invocation names the fixture, never this repository.
 set -uo pipefail
 # Every push here must reach the gates; a green marker from an earlier push in this fixture would
 # answer for a commit instead (scripts/test-pre-push-green-cache.sh covers that path).
@@ -46,9 +30,8 @@ bad() {
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/er-quickload-pre-push-deletion.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-# `env -u ...` for the same reason scripts/test-git-pre-push-block-main.sh does it: this suite is
-# itself run by the pre-push hook, and in a linked worktree git exports GIT_DIR to that hook. A
-# `git init` that inherits it builds no fixture and edits this repository instead.
+# Run under the pre-push hook in a linked worktree, an inherited GIT_DIR would point `git init` at
+# this repository.
 git_clean=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git)
 
 remote="$tmp/remote.git"
@@ -63,10 +46,8 @@ work="$tmp/work"
 "${git_clean[@]}" -C "$work" commit -q --allow-empty -m init
 mkdir -p "$work/scripts/hooks"
 
-# Setting up the fixture must not run the hook under test -- a hook that refuses would leave the
-# remote with no branches to delete, and every case below would then be measuring git's "remote ref
-# does not exist" rather than the hook's answer. `core.hooksPath` is pointed at a directory that
-# does not exist, which is git's own way of running no hooks and needs no `--no-verify`.
+# Setup must not run the hook under test, or the remote could lack the branches to delete. A
+# missing `core.hooksPath` directory runs no hooks.
 publish() { # publish <branch>
 	"${git_clean[@]}" -C "$work" -c core.hooksPath="$tmp/no-hooks" push -q origin "$1"
 }
@@ -85,9 +66,7 @@ branch feat/d
 branch feat/e
 branch feat/f
 
-# A recording hook first, so the ref lines the cases below rely on are git's own bytes rather than
-# a line this file typed. It refuses, so `feat/c` survives the attempt and is still there to be
-# deleted for real further down.
+# A recording hook first, capturing git's own ref lines. It refuses, so `feat/c` survives.
 cat >"$work/scripts/hooks/pre-push" <<'HOOK'
 #!/usr/bin/env bash
 cat >>"$(git rev-parse --show-toplevel)/.stdin-capture"
@@ -225,10 +204,8 @@ fi
 
 # --- empty stdin: unchanged ---------------------------------------------------------------
 #
-# git will not produce this on request -- a push with nothing to send exits before the hook -- so
-# it is fed directly, which is also how scripts/test-git-pre-push-block-main.sh reaches the case.
-# The checkout is on feat/e rather than main, so the guard's own empty-stream refusal (which is
-# conditioned on a main checkout and has its own test) does not decide this.
+# Fed directly (git exits before the hook with nothing to send), from feat/e so the guard's
+# main-checkout empty-stream refusal does not decide it.
 feed ""
 if [[ $status -eq 0 ]]; then
 	ok "empty stdin: allowed from a non-main checkout, as before"
@@ -266,12 +243,8 @@ fi
 
 # --- negative control ----------------------------------------------------------------------
 #
-# Without this, every case above would pass on a hook that had never learnt about deletions:
-# `git push --delete` of a branch whose gates all happen to be green looks identical to a skip
-# from the outside. So the same deletion is run again through a copy of the hook with the skip
-# block cut out, and it must reach the stage selector -- the exact line the 2026-09-14 push
-# printed. Cut by line range rather than by pattern, so a reworded comment does not silently turn
-# this control into a second copy of the case above.
+# The same deletion through a copy of the hook with the skip block cut out (by line range, found
+# from the code) must reach the stage selector.
 skip_start=$(awk '/^if \[\[ .*pushed_refs\[@\].*pushed_shas\[@\].*\]\]; then$/ { print NR; exit }' "$hook")
 if [[ -z "$skip_start" ]]; then
 	bad "negative control: the deletion-only condition is not in the hook at all"
@@ -290,12 +263,8 @@ fi
 
 # --- position ------------------------------------------------------------------------------
 #
-# The condition greps fine wherever it sits. Above the main-push guard it would allow a deletion
-# of main; below the runtime-evidence gate it would still let that gate judge the checked-out
-# `HEAD`, which is half the defect. Position is the part that rots, so it is asserted.
-# Comment lines are excluded from both searches: this file's own header names the guard, and the
-# hook's prose names every gate several times before invoking any of them, so a search that reads
-# comments finds line numbers that have nothing to do with what runs.
+# The skip must sit below the main-push guard (or a deletion of main passes) and above the
+# runtime-evidence gate. Comment lines are excluded: the hook's prose names every gate.
 line_guard=$(awk '!/^[[:space:]]*#/ && /bash scripts\/git-pre-push-block-main\.sh/ { print NR; exit }' "$hook")
 line_skip=$(awk '/^if \[\[ .*pushed_refs\[@\].*pushed_shas\[@\].*\]\]; then$/ { print NR; exit }' "$hook")
 line_first_gate=$(awk '!/^[[:space:]]*#/ && /(bash scripts\/check-runtime-evidence\.sh|bash scripts\/check-committed-compiles\.sh|python3 scripts\/check-stages\.py|python3 scripts\/er-change-scope\.py)/ { print NR; exit }' "$hook")

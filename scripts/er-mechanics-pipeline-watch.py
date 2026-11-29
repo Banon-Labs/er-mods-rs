@@ -655,8 +655,8 @@ def selftest() -> int:
         check(got == {"a": True, "b": False, "c": True, "d": True},
               f"stage_counters: through an alias, none, in place and through a helper module ({got})")
 
-    # The real loadout: every stage it can start writes a counter (user, 2026-10-20: the bar must
-    # always have a counter that moves). Read from the source, so a stage added without one fails
+    # The real loadout: every stage it can start writes a counter, so the bar always moves (user,
+    # 2026-10-20). Read from the source, so a stage added without one fails
     # here before any run is spent finding out.
     import ast
     loadout = Path(__file__).resolve().parent / "er-mechanics-combo-loadout.py"

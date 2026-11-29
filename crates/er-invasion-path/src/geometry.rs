@@ -1,49 +1,31 @@
 //! The pure maths: world -> screen, how bold a path is, and what colour it gets.
 //!
 //! Everything here is `f32` in, `f32` out, with no game and no `windows` crate, so it is proven
-//! by `cargo test` on the host. That split is deliberate: a projection that is off by a factor of
-//! `aspect` looks, in game, exactly like "the overlay is broken", and diagnosing it from a
-//! screenshot costs a launch. Here it costs a test.
+//! by `cargo test` on the host.
 
-// Every non-test consumer of this module is `cfg(windows)`, so on the host it is structurally
-// dead and the allow is unavoidable. What keeps that from hiding a genuinely unused item -- the
-// failure bd `host-build-cfg-gate-allow-pattern-hides-real-lints-2026-08-23` records against
-// er-title-flow -- is that dead_code is still denied on the shipping target, where the windows
-// modules are compiled and every one of these has a caller. A tighter `not(test)` variant was
-// tried first and is wrong: it makes `cargo test` on the host fail for items whose only callers
-// are cross-compiled, which is not a defect.
+// Every non-test consumer is `cfg(windows)`, so on the host this module is dead; dead_code is
+// still denied on the shipping target, where every item has a caller. A `not(test)` variant would
+// fail host `cargo test` for items whose only callers are cross-compiled.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-/// Camera-space `z` below which a point is behind (or on) the lens and cannot be projected.
-///
-/// Not `0.0`: a point exactly on the plane divides by zero and a point a micrometre in front of
-/// it projects to somewhere past the horizon, which draws as a line shooting off screen. The
-/// game's own near plane is typically much larger than this; this is only the arithmetic floor.
+/// Camera-space `z` below which a point is behind (or on) the lens and cannot be projected. Not
+/// `0.0`: a point just in front of the plane projects past the horizon.
 pub const NEAR_EPSILON: f32 = 0.05;
 
 /// A camera reduced to what projection needs.
 ///
-/// The three axes come from `CS::CSCam::viewMatrix` (`CSCam+0x10`), which despite the name is the
+/// The axes come from `CS::CSCam::viewMatrix` (`CSCam+0x10`), which despite the name is the
 /// camera-to-world transform: rows 0..2 are the right/up/forward basis and row 3 is the eye
-/// position in Havok space.
+/// position in Havok space. The game's own world-to-screen (the nameplate path,
+/// `CSFeManImp::UpdateChrEnemyTagEntries` -> `FUN_1407763d0` -> `FloatMatrix4x4::TransformCopy`
+/// at `0x140680910`, 1.16.2) `Invert`s what `GetViewMatrix` returns before multiplying a world
+/// position through, which establishes that direction.
 ///
-/// That direction is not an assumption. The game's own world-to-screen -- the overhead nameplate
-/// path, `CSFeManImp::UpdateChrEnemyTagEntries` -> `FUN_1407763d0` -> `FloatMatrix4x4::TransformCopy`
-/// (`0x140680910`), 1.16.2 addresses -- takes the matrix `GetViewMatrix` hands back and
-/// **`Invert`s** it before multiplying a world position through. Inverting a matrix to reach
-/// camera space is only necessary if it maps camera space out to the world. Had it been a true
-/// view matrix the game would use it directly, and reading it as camera-to-world would put every
-/// path somewhere it is not.
+/// `crate::game::camera` re-normalises the axes, because this projection inverts the basis by
+/// transposing it.
 ///
-/// The axes are re-normalised by the reader in `crate::game::camera`, because this projection
-/// takes the inverse by transposing the basis -- correct for an orthonormal one, silently
-/// wrong for a scaled one. The engine's `Invert` handles the general case; normalising costs
-/// three square roots a frame and removes the difference.
-///
-/// `fov_y` is the vertical field of view in RADIANS -- read out of `CS::CSPersCam::ToPerspective`
-/// (1.16.2 `0x1403e9ac0`), which builds `cot(fov*0.5)` and divides only the X term by `aspect`.
-/// Getting that backwards stretches the overlay horizontally by about 1.78 at 16:9, which is why
-/// the convention is written down here rather than assumed.
+/// `fov_y` is the vertical field of view in radians: `CS::CSPersCam::ToPerspective` (1.16.2
+/// `0x1403e9ac0`) builds `cot(fov*0.5)` and divides only the X term by `aspect`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
     pub right: [f32; 3],
@@ -92,24 +74,16 @@ pub fn normalize(a: [f32; 3]) -> Option<[f32; 3]> {
 
 /// Walk a route and return a point every `spacing` metres along it, start and end included.
 ///
-/// This is where the markers go. Placing one at every navmesh waypoint instead would clump them:
-/// the engine emits waypoints where the mesh geometry demands a turn, so a route across open
-/// ground is a handful of points tens of metres apart while a doorway is half a dozen inside two
-/// metres. Even spacing is what reads as a trail rather than as debris.
-///
-/// The end point is always included even when it does not land on the spacing grid, because the
-/// last marker is the one that says "here", and dropping it because the route length was not a
-/// multiple of the spacing is the one omission a player would notice.
-///
-/// Returns at most `max` points; a route longer than `max * spacing` is truncated rather than
-/// thinned, so the markers nearest you -- the ones you are about to walk past -- stay put.
+/// These are the marker spots. Navmesh waypoints clump where the mesh turns (half a dozen in a
+/// doorway, none for tens of metres of open ground). The end point is always included, even off
+/// the spacing grid. At most `max` points: a longer route is truncated from the far end rather
+/// than thinned.
 pub fn resample(points: &[[f32; 3]], spacing: f32, max: usize) -> Vec<[f32; 3]> {
     if points.len() < 2 || !spacing.is_finite() || spacing <= 0.0 || max == 0 {
         return points.iter().copied().take(max).collect();
     }
     let mut out = vec![points[0]];
-    // Distance already walked past the last emitted marker.
-    let mut carried = 0.0f32;
+    let mut walked_since_last_marker = 0.0f32;
     for pair in points.windows(2) {
         let (from, to) = (pair[0], pair[1]);
         let segment = sub(to, from);
@@ -120,7 +94,7 @@ pub fn resample(points: &[[f32; 3]], spacing: f32, max: usize) -> Vec<[f32; 3]> 
         let Some(direction) = normalize(segment) else {
             continue;
         };
-        let mut travelled = spacing - carried;
+        let mut travelled = spacing - walked_since_last_marker;
         while travelled <= span {
             if out.len() >= max {
                 return out;
@@ -128,13 +102,11 @@ pub fn resample(points: &[[f32; 3]], spacing: f32, max: usize) -> Vec<[f32; 3]> 
             out.push(add_scaled(from, direction, travelled));
             travelled += spacing;
         }
-        carried = span - (travelled - spacing);
+        walked_since_last_marker = span - (travelled - spacing);
     }
     let last = points[points.len() - 1];
-    // Skipped only when a marker is already on the destination, which happens when the route
-    // length is a whole multiple of the spacing. The threshold is a few centimetres rather than
-    // a fraction of the spacing: half a spacing looks like a sensible "close enough" and quietly
-    // deletes a real destination marker that merely fell one metre short of the grid.
+    // A few centimetres, not a fraction of the spacing, or a destination marker that fell just
+    // short of the grid would be dropped.
     const COINCIDENT_METERS: f32 = 0.05;
     let duplicate = out
         .last()
@@ -172,13 +144,8 @@ impl Camera {
     /// draw list wants (origin top-left, `y` down).
     #[must_use]
     pub fn view_to_screen(&self, view: [f32; 3], screen: [f32; 2]) -> Option<[f32; 2]> {
-        // Each guard screens NaN first and only then compares: a NaN reaching the compare
-        // would pass a naive `<` and go on to produce NaN pixel coordinates, which imgui takes
-        // as vertex positions.
-        //
-        // `< NEAR_EPSILON`, not `<=`: `project_segment` trims a crossing segment to exactly this
-        // plane, and rejecting the point it just produced would drop the whole segment -- the
-        // behaviour the trim exists to prevent.
+        // Each guard screens NaN before comparing; a NaN passes a naive `<`. `< NEAR_EPSILON`,
+        // not `<=`: `project_segment` trims a crossing segment to exactly this plane.
         let depth = view[2];
         if !depth.is_finite() || depth < NEAR_EPSILON {
             return None;
@@ -187,8 +154,6 @@ impl Camera {
         if !tan_half.is_finite() || tan_half <= f32::EPSILON {
             return None;
         }
-        // `ToPerspective` divides only the X term by the aspect ratio; an aspect of zero would be
-        // a division by zero rather than a merely wrong picture, so it is screened here.
         if !self.aspect.is_finite() || self.aspect <= f32::EPSILON {
             return None;
         }
@@ -211,12 +176,8 @@ impl Camera {
         self.view_to_screen(self.to_view(world), screen)
     }
 
-    /// Project a world-space segment, trimming it at the near plane.
-    ///
-    /// A polyline drawn by projecting endpoints independently and skipping the ones that fail is
-    /// not merely incomplete -- when one end is behind the camera the surviving end connects to
-    /// whatever the next visible point is, so the path visibly jumps across the screen as the
-    /// player turns. Trimming instead keeps the line ending where the world actually leaves view.
+    /// Project a world-space segment, trimming it at the near plane, so the line ends where the
+    /// world leaves view instead of jumping to the next visible point.
     #[must_use]
     pub fn project_segment(
         &self,
@@ -230,8 +191,7 @@ impl Camera {
             return None;
         }
         if !a_in || !b_in {
-            // Parameter along a->b where `z` crosses the near plane. The denominator cannot be
-            // zero here: one endpoint is strictly above the plane and the other is not.
+            // Nonzero denominator: exactly one endpoint is strictly above the plane.
             let t = (NEAR_EPSILON - a[2]) / (b[2] - a[2]);
             let clipped = [
                 a[0] + (b[0] - a[0]) * t,
@@ -251,18 +211,14 @@ impl Camera {
 pub const DEFAULT_BOLD_AT_METERS: f32 = 20.0;
 /// The distance at which a path has faded to [`MIN_ALPHA`], in metres.
 pub const DEFAULT_FAINT_AT_METERS: f32 = 150.0;
-/// A fully faded path is still visible. Fading to nothing would make a distant player and a
-/// player with no route look identical -- both would show no line at all.
+/// A fully faded path stays visible, so "far away" never looks like "no route".
 pub const MIN_ALPHA: f32 = 0.22;
 /// Stroke width of a fully faded path, in pixels.
 pub const MIN_STROKE_PX: f32 = 1.6;
 /// Stroke width of a path at [`DEFAULT_BOLD_AT_METERS`] or nearer, in pixels.
 pub const MAX_STROKE_PX: f32 = 5.5;
 
-/// `1.0` for a target at or inside `bold_at`, falling to `0.0` at `faint_at`.
-///
-/// Linear in distance rather than in squared distance: the eye reads a path's weight as a proxy
-/// for "how far do I still have to run", and that is a distance, not its square.
+/// `1.0` for a target at or inside `bold_at`, falling linearly to `0.0` at `faint_at`.
 #[must_use]
 pub fn boldness(distance_meters: f32, bold_at: f32, faint_at: f32) -> f32 {
     if !distance_meters.is_finite() {
@@ -271,9 +227,7 @@ pub fn boldness(distance_meters: f32, bold_at: f32, faint_at: f32) -> f32 {
     if distance_meters <= bold_at {
         return 1.0;
     }
-    // A config that inverts or collapses the two thresholds must not produce NaN; treat anything
-    // past the near threshold as fully faded. NaN is screened before the compare, not by negating
-    // it, so the intent reads as written.
+    // Inverted or collapsed thresholds: fully faded past the near one, never NaN.
     if !faint_at.is_finite() || !bold_at.is_finite() || faint_at <= bold_at {
         return 0.0;
     }
@@ -292,22 +246,19 @@ pub fn alpha(boldness: f32) -> f32 {
     MIN_ALPHA + (1.0 - MIN_ALPHA) * boldness.clamp(0.0, 1.0)
 }
 
-/// Distinct RGB for path `index`.
-///
-/// Hues are spread by the golden angle rather than by `index / total`, so a path keeps its colour
-/// when another player joins or dies. Dividing the circle by `total` would recolour every path
-/// the instant the roster changed, and the player's mental "the red one is the host" would break
-/// mid-fight -- which is precisely when it is being relied on.
+/// Distinct RGB for path `index`. Hues step by the golden angle rather than `index / total`, so a
+/// path keeps its colour when another player joins or dies.
 #[must_use]
 pub fn path_color(index: usize) -> [f32; 3] {
     /// 360 / phi, the angle that fills the hue circle most evenly for any prefix length.
     const GOLDEN_ANGLE_DEGREES: f32 = 137.507_76;
-    /// The first hue. 20 degrees is orange -- warm, and clear of the game's own blue-white UI.
+    /// Orange: clear of the game's own blue-white UI.
     const FIRST_HUE_DEGREES: f32 = 20.0;
+    /// High enough to read as a hue at [`MIN_ALPHA`] over bright terrain.
+    const SATURATION: f32 = 0.85;
+    const VALUE: f32 = 1.0;
     let hue = (FIRST_HUE_DEGREES + GOLDEN_ANGLE_DEGREES * index as f32).rem_euclid(360.0);
-    // High saturation reads as a colour even at 22% alpha over bright terrain; full value keeps
-    // it legible against the game's dark ground.
-    hsv_to_rgb(hue, 0.85, 1.0)
+    hsv_to_rgb(hue, SATURATION, VALUE)
 }
 
 /// HSV (`h` in degrees, `s`/`v` in `0..=1`) -> RGB triple.
@@ -337,12 +288,8 @@ pub struct Arrow {
     pub right_barb: [f32; 3],
 }
 
-/// Build the arrow that leaves the player's body pointing at `target`.
-///
-/// The direction is the full 3D direction, not its horizontal projection: a host directly above
-/// you in a tower and a host directly ahead of you are the difference between climbing and
-/// running, and flattening the arrow would tell you they are the same. Returns `None` when the
-/// two positions coincide and there is no direction to point.
+/// Build the arrow that leaves the player's body pointing at `target`, in full 3D (a host above
+/// you points up). `None` when the two positions coincide.
 #[must_use]
 pub fn arrow(
     origin: [f32; 3],
@@ -356,9 +303,7 @@ pub fn arrow(
     const BARB_SPREAD: f32 = 0.6;
     let direction = normalize(sub(target, origin))?;
     let tip = add_scaled(origin, direction, length_meters);
-    // A barb axis perpendicular to the shaft. `up` is the camera's up vector, so the head opens
-    // towards the viewer and stays a visible arrowhead instead of collapsing to a line when the
-    // shaft points straight at the camera.
+    // A barb axis perpendicular to both the shaft and `up`, which sets the plane the head opens in.
     let side = normalize(cross(direction, up)).unwrap_or([0.0, 0.0, 0.0]);
     let back = add_scaled(tip, direction, -length_meters * BARB_FRACTION);
     let spread = length_meters * BARB_FRACTION * BARB_SPREAD;
@@ -454,9 +399,7 @@ mod tests {
 
     #[test]
     fn inverted_thresholds_do_not_produce_nan() {
-        // With `bold_at` past `faint_at` the ramp has no width, so everything is either inside
-        // the near threshold (full) or past it (nothing). Neither may be NaN: a NaN alpha reaches
-        // imgui as a vertex colour and paints garbage.
+        // A NaN alpha would reach imgui as a vertex colour.
         for distance in [0.0_f32, 50.0, 150.0, 200.0, 10_000.0] {
             let value = boldness(distance, 150.0, 20.0);
             assert!(value.is_finite(), "boldness({distance}) was {value}");
@@ -493,9 +436,6 @@ mod tests {
         }
     }
 
-    /// Markers must be evenly spaced, not one per navmesh waypoint: the engine emits waypoints
-    /// where the mesh turns, so a doorway gets six inside two metres and open ground gets none
-    /// for forty.
     #[test]
     fn markers_land_at_an_even_spacing_along_a_straight_run() {
         let route = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
@@ -506,7 +446,6 @@ mod tests {
         }
     }
 
-    /// Spacing is measured along the route, so a corner does not swallow a marker.
     #[test]
     fn spacing_carries_across_a_corner_rather_than_restarting() {
         let route = [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 0.0, 3.0]];
@@ -518,8 +457,6 @@ mod tests {
         assert!(points.len() >= 3);
     }
 
-    /// The last marker is the one that says "here". Dropping it because the route length was not
-    /// a multiple of the spacing is the omission a player would actually notice.
     #[test]
     fn the_destination_always_gets_a_marker() {
         let route = [[0.0, 0.0, 0.0], [7.0, 0.0, 0.0]];
@@ -528,7 +465,6 @@ mod tests {
         assert!(length(sub(last, [7.0, 0.0, 0.0])) < 1e-3, "{last:?}");
     }
 
-    /// ...but not stacked on top of a marker that is already there.
     #[test]
     fn a_destination_on_the_grid_is_not_marked_twice() {
         let route = [[0.0, 0.0, 0.0], [6.0, 0.0, 0.0]];
@@ -536,8 +472,6 @@ mod tests {
         assert_eq!(points.len(), 3);
     }
 
-    /// A long route truncates rather than thinning, so the markers nearest you -- the ones you
-    /// are about to walk past -- keep their spacing.
     #[test]
     fn a_long_route_is_capped_from_the_far_end() {
         let route = [[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]];
@@ -546,7 +480,6 @@ mod tests {
         assert!((points[7][0] - 7.0).abs() < 1e-3);
     }
 
-    /// Degenerate input must not spin: a zero-length route, a zero spacing, a NaN.
     #[test]
     fn degenerate_routes_terminate_and_return_something_sane() {
         assert!(resample(&[], 1.0, 8).is_empty());

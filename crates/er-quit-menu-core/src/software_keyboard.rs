@@ -1,11 +1,9 @@
 //! The native `CS::SoftwareKeyboard` job, and the two text fields this repo opens with it.
 //!
-//! Moved out of `er-quickload`'s `quit_menu/save_picker_path_editor.rs`. Two surfaces drive one
-//! mechanism -- the save picker's CurrentPath editor and the System>Quit **Load Build from URL**
-//! link field -- and they are kept apart by [`KeyboardPurpose`] rather than by a flag, because each
-//! owns its own job slot, outcome slot, window latch and Scaleform cache key. The picker half still
-//! reaches its browse surface through the `QuitMenuHost` seam; the link-field half needs no product
-//! at all, which is what lets a standalone shell open it.
+//! Two surfaces drive one mechanism -- the save picker's CurrentPath editor and the System>Quit
+//! **Load Build from URL** link field -- kept apart by [`KeyboardPurpose`], because each owns its
+//! own job slot, outcome slot, window latch and Scaleform cache key. The picker half reaches its
+//! browse surface through the `QuitMenuHost` seam; the link-field half needs no product.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -161,15 +159,11 @@ const PATH_EDITOR_WINDOW_STALE_PROFILE_TICKS: usize = 3;
 /// text-input resource.
 pub const TEXT_INPUT_RESOURCE_NAME: &str = "02_990_TextInput_PathEditor";
 
-/// One movie, two cache keys, two DERIVATIONS.
-///
-/// The build-url field used to pass the path editor's key, which meant it also got the path
-/// editor's derived movie -- and that derivation alpha-zeroes the movie's backing plate and both
-/// frame placements, because over ProfileSelect the picker's own `CurrentPath` button supplies the
-/// frame. Nothing on the Quit tab supplies one, so the link field rendered as a bare text run in
-/// the top-left corner of the screen (user report 2026-08-23). Scaleform caches by this string, so
-/// a second key is what buys the Quit tab its own bytes; the file-open hook redirects both keys to
-/// the same canonical 02_990 payload and derives from it separately.
+/// One movie, two cache keys, two derivations. The path editor's derivation alpha-zeroes the
+/// backing plate and both frame placements (over ProfileSelect the picker's `CurrentPath` button
+/// supplies the frame); nothing on the Quit tab does, so the link field needs its own key.
+/// Scaleform caches by this string; the file-open hook redirects both keys to the same canonical
+/// 02_990 payload and derives from it separately.
 pub const BUILD_URL_TEXT_INPUT_RESOURCE_NAME: &str = "02_990_TextInput_BuildUrl";
 
 /// NUL-terminated UTF-16 copy of an ASCII resource name, for the native
@@ -193,10 +187,8 @@ const fn utf16_resource<const N: usize>(name: &str) -> [u16; N] {
 // then. It is loaded later, from the job's own first step: 2.7.2.0 `0x14081e0a0` reads the copied
 // config back out of `job+0x150` and takes `config.resource` as the `CSScaleformLoadInfo::filename`
 // it hands to 2.7.2.0 `0x1407fc380`. That dereference happens long after
-// `submit_software_keyboard` has returned, so the bytes must outlive it. A `const` is inlined as a
-// temporary at each use site and `.as_ptr()` on one has no lifetime past its statement unless the
-// compiler happens to promote it -- a guarantee this must not depend on when the failure mode is
-// the keyboard loading a movie named out of reused stack.
+// `submit_software_keyboard` has returned, so the bytes must outlive it; a `const` is a temporary
+// at each use site and is not guaranteed to be promoted.
 static TEXT_INPUT_RESOURCE: [u16; 28] = utf16_resource(TEXT_INPUT_RESOURCE_NAME);
 static BUILD_URL_TEXT_INPUT_RESOURCE: [u16; 26] =
     utf16_resource(BUILD_URL_TEXT_INPUT_RESOURCE_NAME);
@@ -250,15 +242,10 @@ static SAVE_PICKER_PATH_EDITOR_OUTCOME: OnceLock<Mutex<Option<PathEditorOutcome>
     OnceLock::new();
 
 // ---------------------------------------------------------------------------------------------
-// Two editors, one pair of DETOURS.
+// Two editors, one pair of detours.
 //
-// The Quit tab's "Load Build from URL" row needs the same native `CS::SoftwareKeyboard` this file
-// already drives for save paths. It must not install its own hooks on 0x81e700 / 0x81e550: two
-// MinHook detours on one prologue overwrite each other's trampolines, which is the exact corruption
-// `scripts/me3-dll-conflicts.toml` exists to keep out of a profile -- and it would be worse here,
-// inside one DLL, where no profile check could see it.
-//
-// So the detours stay single and gain an owner. Each purpose has its own active-job slot and its
+// Both editors share the hooks on 0x81e700 / 0x81e550: two MinHook detours on one prologue
+// overwrite each other's trampolines. Each purpose has its own active-job slot and its
 // own outcome mailbox; a dispatched job belongs to whichever slot holds it, and a job in neither is
 // forwarded untouched (the game opens this keyboard for character names too).
 // ---------------------------------------------------------------------------------------------
@@ -274,21 +261,15 @@ pub enum KeyboardPurpose {
 
 static BUILD_URL_EDITOR_ACTIVE_JOB: AtomicUsize = AtomicUsize::new(0);
 
-/// Menu-pump passes since the DLL loaded, counted by [`build_url_menu_pump_tick`].
-///
-/// Not `PROFILE_SELECT_WINDOW_RUN_TICKS`, which the first version of this watchdog used and which
-/// made it inert: that counter is incremented only by the `05_010_ProfileSelect` branch of the run
-/// post-hook, so on the System>Quit tab -- where the link field actually lives -- it never advances
-/// at all. `now - last` stayed 0 forever and no latch was ever judged abandoned (measured
-/// `dll:f9d11870`, 2026-08-23: four opens, zero releases). A watchdog is only as good as the clock
-/// it reads, and this one now reads a clock that ticks where the field is.
+/// Menu-pump passes since the DLL loaded, counted by [`build_url_menu_pump_tick`]. Not
+/// `PROFILE_SELECT_WINDOW_RUN_TICKS`, which only the `05_010_ProfileSelect` branch advances, so it
+/// never ticks on the System>Quit tab where the link field lives.
 static BUILD_URL_MENU_PUMP_TICKS: AtomicUsize = AtomicUsize::new(0);
 
 /// The [`BUILD_URL_MENU_PUMP_TICKS`] value when the link field's window was last seen running.
 ///
-/// A closed 02_990 window is not reported terminal to us -- it simply stops being run, so the
-/// live->terminal transition an earlier fix watched for never arrives. Absence is the only signal
-/// the closed field emits, and this stamp is what makes absence measurable.
+/// A closed 02_990 window is not reported terminal to us -- it simply stops being run, so this
+/// stamp is what makes its absence measurable.
 static BUILD_URL_EDITOR_WINDOW_LAST_TICK: AtomicUsize = AtomicUsize::new(0);
 
 /// The largest gap, in menu-job ticks, between two consecutive runs of this field's window --
@@ -310,23 +291,14 @@ static BUILD_URL_EDITOR_WINDOW: AtomicUsize = AtomicUsize::new(0);
 
 /// Which keyboard job was latched when [`BUILD_URL_EDITOR_WINDOW`] adopted its window.
 ///
-/// The pairing is the point. Without it the close path took whatever job the slot held, which is
-/// not necessarily the job the closing window belonged to -- and in run `br-20260911-151334-56a8`
-/// it was not: at `+106723ms` a job was submitted and, in the same millisecond, reported closed and
-/// cancelled, before its window had run a single frame. What closed was the previous field's
-/// window, going terminal one frame late; the job it cancelled was the one just submitted. The
-/// second occurrence is starker still -- `window=0x0 closed with job=0x1c5a4cb80` -- a null window
-/// cancelling a field the player had only just opened.
+/// The close path releases only this job: the job slot may already hold the next field's job when
+/// the previous field's window goes terminal a frame late (run `br-20260911-151334-56a8`).
 static BUILD_URL_EDITOR_WINDOW_JOB: AtomicUsize = AtomicUsize::new(0);
 
 /// The window pointer whose field has already closed, and which must not be adopted again.
 ///
-/// A closed 02_990 window keeps being run live for a further ~200ms before it stops, and during
-/// that tail it was re-adopted as though it were a fresh field. Run br-20260911-152507-b8e5: the
-/// old window `0x28dcf080` was still being positioned at `+51122ms`, the player pressed the row at
-/// `+51736ms`, and one millisecond later that same old window reported terminal and cancelled the
-/// job that had just been submitted. The window the new field actually got was `0x28dcc080`, and
-/// the game asked for its movie at `+51765ms` -- after the cancel.
+/// A closed 02_990 window keeps being run live for a further ~200ms before it stops, and must not
+/// be re-adopted as a fresh field during that tail (run br-20260911-152507-b8e5).
 ///
 /// Cleared by [`build_url_note_movie_served`], because the game acquiring the 02_990 resource is
 /// its own statement that a new field is being built. Keyed on the pointer, so an allocator that
@@ -347,9 +319,7 @@ pub fn build_url_note_movie_served() {
 /// caller may position it; `false` once the window is terminal and its SceneObjProxy teardown has
 /// begun, after which writing a transform through that proxy is a use-after-free.
 pub fn build_url_note_editor_window_state(window: usize, state: i32) -> bool {
-    // Log every state change for this window. Two fixes were built on a guess about which state
-    // arrives and when, and both were wrong, because no line in the log carried the number. It is
-    // one line per transition, not per frame, so a field that is simply up stays silent.
+    // Log every state change for this window: one line per transition, not per frame.
     let previous =
         BUILD_URL_EDITOR_WINDOW_LAST_STATE.swap(state as usize as isize, Ordering::SeqCst);
     if previous != state as usize as isize {
@@ -362,9 +332,8 @@ pub fn build_url_note_editor_window_state(window: usize, state: i32) -> bool {
         if BUILD_URL_CLOSED_WINDOW.load(Ordering::SeqCst) == window
             && BUILD_URL_EDITOR_WINDOW.load(Ordering::SeqCst) == 0
         {
-            // Its field is over; it is being run out, not up. Adopting it here is what let a dying
-            // window cancel the field that replaced it, and positioning it writes a transform
-            // nobody will see.
+            // Its field is over; it is being run out, not up. Adopting it would let a dying window
+            // cancel the field that replaced it.
             return false;
         }
         let now = BUILD_URL_MENU_PUMP_TICKS.load(Ordering::SeqCst);
@@ -383,13 +352,8 @@ pub fn build_url_note_editor_window_state(window: usize, state: i32) -> bool {
                 Ordering::SeqCst,
             );
             // A fresh field. The window pointer is recycled across opens, so this 0 -> window
-            // transition is the only per-open signal there is.
-            //
-            // This used to re-arm the save picker's path editor instead of the link field's own
-            // latches -- a neighbouring editor that loads the same 02_990 movie, and in a
-            // standalone shell with no host a no-op. So the link field's caret pass ran once per
-            // process and every field after the first opened with the caret at index 0, which
-            // makes typing prepend to the prefilled link.
+            // transition is the only per-open signal there is. Re-arm the link field's own latches,
+            // or later fields open with the caret at index 0 and typing prepends to the link.
             BUILD_URL_WINDOW_SEEN_GAP.store(0, Ordering::SeqCst);
             reset_build_url_field_latches();
         }
@@ -403,14 +367,9 @@ pub fn build_url_note_editor_window_state(window: usize, state: i32) -> bool {
         if paired != latched || paired == 0 {
             // This close does not belong to the latched job, so it releases nothing.
             //
-            // `paired == 0` is the case that made the first attempt at this guard useless, caught
-            // in run br-20260911-152041-9dff: a window whose field has already closed keeps being
-            // run live for a few more frames, gets re-adopted at a moment when no job is latched,
-            // and pairs with 0. The first version treated 0 as "unknown, go ahead and release" and
-            // so still cancelled the next field 2ms after it opened -- `link field requested` at
-            // `+66928ms`, `closed with job=0x9a6d60c0 ... releasing it` at `+66930ms`. A window
-            // adopted while nothing was latched cannot own a job, which makes 0 a positive answer
-            // rather than a missing one.
+            // `paired == 0` is a positive answer, not a missing one: a window adopted while
+            // nothing was latched cannot own a job (a closed field's window can be re-adopted in
+            // its run-out tail; run br-20260911-152041-9dff).
             if paired != 0 || latched != 0 {
                 append_autoload_debug(format_args!(
                     "system-quit-build-url: window=0x{window:x} closed carrying job=0x{paired:x} \
@@ -419,22 +378,12 @@ pub fn build_url_note_editor_window_state(window: usize, state: i32) -> bool {
             }
             return false;
         }
-        // The window going terminal is the only reliable "THE FIELD CLOSED" signal we get.
-        //
-        // The back action was supposed to arrive at the result gate (1.16.2 `0x81d3d0`), which
-        // would record `Cancelled` and clear the active-job slot. It does not: a live session
-        // opened three link fields, the player closed each with B, and that detour fired zero
-        // times (runtime log `dll:8dca09bb`, 2026-08-23). Neither did the terminal callback
-        // (1.16.2 `0x81d220`). Those two RVAs are on the `SoftwareKeyboardJob` path, and this
-        // field is served by the SCALEFORM 02_990 fallback instead -- so a cancel there never reaches them, the job slot stays set forever,
-        // and the row refuses every future press with "editor already active". The row is dead for
-        // the rest of the session.
-        //
-        // The window is the participant that actually knows. It runs while the field is up and goes
-        // terminal when it closes -- the game's own verdict, read from the state it hands the run
-        // post-hook every frame, not a timeout and not an inference from silence. Releasing here
-        // covers the cancel and any other close that skips those detours; an accept still reaches
-        // the terminal callback first and leaves nothing for this to do.
+        // The window going terminal is the only reliable "the field closed" signal. A back action
+        // never reaches the result gate (1.16.2 `0x81d3d0`) or the terminal callback (1.16.2
+        // `0x81d220`): those are on the `SoftwareKeyboardJob` path, and this field is served by the
+        // Scaleform 02_990 fallback (runtime log `dll:8dca09bb`, 2026-08-23: three B-closes, zero
+        // detour calls). Releasing here covers the cancel; an accept reaches the terminal callback
+        // first and leaves nothing for this to do.
         release_build_url_keyboard_on_window_close(window);
     }
     false
@@ -466,24 +415,17 @@ pub fn build_url_keyboard_latch_is_abandoned() -> bool {
 /// The clock counts menu jobs, not menu frames: `build_url_menu_pump_tick` runs at the tail of the
 /// `MenuWindowJob::Run` detour, so it advances once per live menu window per frame, while
 /// [`BUILD_URL_EDITOR_WINDOW_LAST_TICK`] advances only when the job being run is the link field's
-/// own. A fixed limit of 8 was therefore eight jobs -- under two frames with nine windows alive --
-/// and it tore down every field about two frames after it opened, while the player was looking at
-/// it (run br-20260911-152940-417c: the window's only state transition is `-999 -> 0 (live=true)`
-/// at `+53877ms`, and the release lands at `+53911ms` with no terminal state in between).
+/// own. A fixed job count would tear a field down within frames on a busy screen.
 ///
-/// So the period is measured instead of assumed. While the field is up its window is run every
-/// frame, so the largest gap between two consecutive sightings is one frame expressed in jobs.
-/// Four of those is the limit, and it self-calibrates to however many menu windows this particular
-/// screen happens to have. The fixed floor stays as the answer before any gap has been observed.
+/// So the period is measured: while the field is up its window is run every frame, so the largest
+/// gap between two consecutive sightings is one frame in jobs. Four of those is the limit. The
+/// fixed floor is the answer before any gap has been observed.
 fn build_url_unseen_limit() -> usize {
     let frame = BUILD_URL_WINDOW_SEEN_GAP.load(Ordering::SeqCst);
     if frame == 0 {
-        // Seen once, or not at all: there is no measured period yet, so absence cannot be measured
-        // against one. `BUILD_URL_WINDOW_UNSEEN_TICK_LIMIT` was the old answer here and it is the
-        // bug -- eight jobs is under two frames on any busy screen. This bound exists only to stop
-        // a latch sticking forever if a field is seen exactly once and then vanishes; on a
-        // twelve-window screen it is about twenty frames, far longer than the one-frame gap a live
-        // field ever shows, and the measured period takes over at the second sighting.
+        // Seen once, or not at all: no measured period yet. This bound only stops a latch sticking
+        // forever if a field is seen exactly once and then vanishes (about twenty frames on a
+        // twelve-window screen); the measured period takes over at the second sighting.
         return BUILD_URL_UNCALIBRATED_UNSEEN_LIMIT;
     }
     frame.saturating_mul(4)
@@ -551,20 +493,11 @@ fn keyboard_owner_of(job: usize) -> Option<KeyboardPurpose> {
         return Some(purpose);
     }
     // A job whose latch we already released is still ours, and the detours must still claim it.
-    //
-    // This is what crashed the game (`dll:a71aa552`, 2026-08-23, `0xe06d7363` ->
-    // `ThrowBadFunctionCallException` from inside 1.16.2 `FUN_14081d220+0xf8` (2.7.2.0
-    // `0x14081e648`), then `NtTerminateProcess(0xc0000005)`). The job is constructed with an
-    // intentionally empty `std::function` as its completion callback, which is only safe because
-    // the terminal-callback detour recognises the job and never lets the native side invoke it. The abandoned-latch watchdog
-    // cleared the active-job slot while the job was still alive, so when that job later terminated
-    // `keyboard_owner_of` no longer recognised it, the detour forwarded to the original, and the
-    // engine called an empty `std::function` -- `std::bad_function_call`, straight through the
-    // game's stack.
-    //
-    // Ownership therefore outlives the latch: releasing the latch is about the row being pressable
-    // again, and says nothing about who is responsible for the job. Only the job actually finishing
-    // ends that responsibility.
+    // The job carries an intentionally empty `std::function` completion callback, safe only because
+    // the terminal-callback detour recognises the job; a forwarded one makes the engine call it
+    // (`std::bad_function_call` in 1.16.2 `FUN_14081d220+0xf8`, 2.7.2.0 `0x14081e648`; crash
+    // `dll:a71aa552`, 2026-08-23). Releasing the latch only makes the row pressable again; only the
+    // job finishing ends ownership.
     RELEASED_KEYBOARD_JOBS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -632,12 +565,11 @@ pub fn save_picker_path_editor_active() -> bool {
 /// Called only from the owned 02_990 MenuWindowJob::Run post-hook. A terminal MenuWindow result
 /// means its SceneObjProxy teardown has begun: never write another transform through that proxy.
 ///
-/// Shared with the build-url field, which loads the same movie and needs the same answer -- one
-/// rule, so the two editors cannot drift into disagreeing about when a window is safe to touch.
+/// Shared with the build-url field, which loads the same movie.
 pub fn text_input_02_990_window_is_live(state: i32) -> bool {
     // A newly-created MenuWindow begins at zero before its first controller update. Continue is 1;
-    // only Success/Failed are terminal. Treating zero as terminal cancelled every editor during its
-    // construction frame and queued a ProfileSelect rebuild against half-bound child components.
+    // only Success/Failed are terminal. Treating zero as terminal would cancel every editor during
+    // its construction frame.
     state == 0 || state == MENU_JOB_STATE_CONTINUE
 }
 
@@ -652,11 +584,9 @@ pub fn save_picker_note_path_editor_window_state(window: usize, state: i32) -> b
             // A fresh editor: re-arm the end-caret. This transition is the only per-open signal --
             // the window pointer itself gets recycled across opens.
             //
-            // Two latches, because there are two implementations of the same idea: the host's, for a
-            // product whose `05_010` editor owns the caret, and this crate's own, which a shell uses
-            // because it has no such editor. Re-arming only the host's left a shell placing the
-            // caret on the first open and never again -- the second edit would have put every typed
-            // character in front of the path.
+            // Two latches: the host's, for a product whose `05_010` editor owns the caret, and this
+            // crate's own, which a shell uses. Both must re-arm, or later edits type in front of
+            // the path.
             reset_path_editor_caret_latch();
             crate::scaleform_proxy::reset_path_editor_window_latches();
             let dialog = SAVE_PICKER_PATH_EDITOR_ACTIVE_DIALOG.load(Ordering::SeqCst);
@@ -693,20 +623,12 @@ pub fn save_picker_note_path_editor_window_state(window: usize, state: i32) -> b
 
 /// Release a path-editor keyboard whose latch has to be dropped while the job may still be running.
 ///
-/// The latch and ownership are different things, and the build-url field has had this right since
-/// 2026-08-23 while the save path never did. The job carries the intentionally empty
-/// `std::function` this crate hands the engine, and the `0x81e550` / `0x81e700` detours are the only
-/// reason that is safe: they recognise the job and never let the native side invoke it. Clearing the
-/// active-job slot without recording the job here makes `keyboard_owner_of` stop recognising it, the
-/// detour forwards to the original, and the engine calls the empty `std::function` --
-/// `std::bad_function_call` thrown straight through the game's stack.
-///
-/// That killed run br-20260912-211042-2222 the instant a typed path was submitted: cancelling never
-/// invokes the callback, so backing out of the field worked all session and the first accept was
-/// fatal. The crash record names it exactly -- `exception_code=0xe06d7363`,
-/// `cpp_throw_type=std::bad_function_call`, thrown at `eldenring.exe+0x81e198` with the released job
-/// still in `r15` (1.17.1 terminal callback `0x14081e0a0` + `0xf8`; 2.7.2.0 `+0x81e648`). It is
-/// the same failure recorded as `dll:a71aa552` on 2026-08-23.
+/// The latch and ownership are different things. The job carries the intentionally empty
+/// `std::function` this crate hands the engine, safe only because the `0x81e550` / `0x81e700`
+/// detours recognise the job. Clearing the active-job slot without recording the job here makes
+/// `keyboard_owner_of` stop recognising it, and the first accept throws `std::bad_function_call`
+/// through the game's stack (run br-20260912-211042-2222: `eldenring.exe+0x81e198`, 1.17.1 terminal
+/// callback `0x14081e0a0` + `0xf8`; 2.7.2.0 `+0x81e648`). Cancelling never invokes the callback.
 ///
 /// `Cancelled` is deposited only when nothing is already waiting: an accept records its text from
 /// the terminal callback and its window goes terminal immediately afterwards, so overwriting here
@@ -852,32 +774,15 @@ unsafe fn software_keyboard_result_state(job: usize) -> Option<i32> {
     unsafe { safe_read_i32(controller + SOFTWARE_KEYBOARD_CONTROLLER_RESULT_78_OFFSET) }
 }
 
-// The 02_990 controller substitutes some punctuation on the way out, and the PLACEHOLDERS are
-// circled numbers.
-//
-// What comes back from `controller + 0x80` is not always what was typed. The backslash case was
-// found first (a `Z:\...` path returned with U+3254 where each `\` had been) and decoded as a
-// one-off. The second case cost a user-visible bug: a build link pasted into the System>Quit field
-// came back with U+2473 where its `?` had been, so `validate_build_url` said "that link has no ?b=
-// build id" and the field refused a link that was correct (runtime-captured 2026-08-23,
-// `dll:6808d66f`, on `https://er-build-planner.nyasu.business/?b=bc2a932db14675`).
-//
-// The two placeholders name themselves once looked up: U+2473 is circled number twenty and U+3254
-// is circled number twenty-four. The controller is emitting an index into some table of substituted
-// characters, drawn as a circled numeral -- `?` is #20 and `\` is #24. Two points do not give the
-// rest of that table, and it is not a contiguous u16 array anywhere in the image (both constants
-// were searched for; their only co-location is inside high-entropy data).
-//
-// So this table holds what has been measured, and anything else non-ASCII is reported rather than
-// guessed at -- see `native_field_text_sentinel_report`. The next unknown placeholder arrives in the
-// log as its own code point and becomes a one-line addition here with evidence behind it, instead
-// of another silent "that link is invalid".
+// The 02_990 controller substitutes some punctuation on the way out (`controller + 0x80`), as
+// circled numerals: `?` comes back as U+2473 (circled twenty) and `\` as U+3254 (circled
+// twenty-four), measured 2026-08-23 (`dll:6808d66f`). The rest of that table is unknown and is not a
+// contiguous u16 array in the image, so this holds only what was measured; anything else non-ASCII
+// is reported by `native_field_text_sentinel_report`.
 const NATIVE_FIELD_SENTINELS: [(char, char); 2] = [('\u{2473}', '?'), ('\u{3254}', '\\')];
 
 /// Decode every measured transport placeholder back to the character the player actually typed.
-///
-/// Applied to both editors now. Scoping it to paths was the mistake that shipped the bug: a URL has
-/// no backslashes, so the build-url field skipped the decode entirely -- and then lost its `?`.
+/// Applied to both editors (a URL loses its `?`).
 fn decode_native_field_text(text: String) -> String {
     let mut out = text;
     for (sentinel, decoded) in NATIVE_FIELD_SENTINELS {
@@ -891,8 +796,7 @@ fn decode_native_field_text(text: String) -> String {
 /// Any non-ASCII left after decoding, as `U+XXXX` codes, or `None` when the text is clean.
 ///
 /// A planner link and a Windows path are both pure ASCII, so anything left here is a placeholder
-/// this DLL has not learned yet. Naming the code point turns the next occurrence into a fix rather
-/// than an investigation.
+/// this DLL has not learned yet.
 fn native_field_text_sentinel_report(text: &str) -> Option<String> {
     let unknown: Vec<String> = text
         .chars()
@@ -987,10 +891,7 @@ unsafe extern "system" fn software_keyboard_terminal_callback_hook(
 
     let outcome = match unsafe { software_keyboard_text(job) } {
         Some(raw_text) => {
-            // Both purposes decode. The first version only decoded for paths, on the reasoning
-            // that "a URL has no backslashes" -- true, and beside the point: the controller also
-            // substitutes `?`, so the build-url field silently lost the one character that makes a
-            // link importable.
+            // Both purposes decode: the controller also substitutes `?`.
             let text = decode_native_field_text(raw_text.clone());
             if let Some(unknown) = native_field_text_sentinel_report(&text) {
                 append_autoload_debug(format_args!(
@@ -1137,26 +1038,20 @@ unsafe fn submit_path_editor(dialog: usize) -> PathEditorSubmit {
 /// Build and submit one native `CS::SoftwareKeyboardJob` on `dialog`'s own MenuJobQueue, prefilled
 /// with `initial` (NUL-terminated UTF-16).
 ///
-/// Owner-agnostic on purpose: the save picker and the System>Quit build-url row differ only in what
-/// they prefill and what they do with the answer, and duplicating this would mean a second
-/// allocation/ctor/submit sequence to keep in step with the native one -- and, worse, a second pair
-/// of detours on the same two prologues.
+/// Owner-agnostic: the save picker and the System>Quit build-url row differ only in what they
+/// prefill and what they do with the answer.
 ///
-/// # which arguments the native side keeps, and for how long
+/// # Which arguments the native side keeps, and for how long
 ///
-/// Every pointer below is handed to code that outlives this call, so "does it copy?" is settled
-/// here from the 1.16.2 dump rather than re-litigated each time the field misbehaves (the
-/// addresses below are the 2.7.2.0 functions). It has been blamed for a stale field twice, and it
-/// was not the cause either time.
+/// From the 1.16.2 dump (the addresses below are the 2.7.2.0 functions):
 ///
 /// * `initial` is copied three times over, and none of the copies keeps the pointer.
 ///   `enter_name` (`0xe74160`) and `set_initial` (`0xe73f50`) both run it through
 ///   `DLTX::DLString::CopyFromU16Array` into a stack `DLString` and then assign that into the
 ///   validator with `0x14241aea0` (a `DLString::substr(dst, src, 0, -1)`). The ctor takes it a third
 ///   time as its 5th argument and calls `DLTX::DLString<wchar_t>::FromU16Array(job+0xe8, initial,
-///   GetMenuHeapAllocator())` -- which measures the string, allocates on the menu heap and copies.
-///   The live log is the independent confirmation: a field left open for 36 seconds returned
-///   exactly the 43 code units it was opened with.
+///   GetMenuHeapAllocator())` -- which measures the string, allocates on the menu heap and copies
+///   (a field left open for 36 seconds returned exactly the 43 code units it was opened with).
 /// * `validator` is deep-copied into `job+0x60` by `0x1407f51e0`, which runs `DLString::Copy` over
 ///   both of its strings. That is why destroying the stack validator immediately after the ctor is
 ///   correct and not a use-after-free.
@@ -1376,17 +1271,11 @@ fn apply_path_editor_outcome(dialog: usize, outcome: PathEditorOutcome) {
 /// which is where the caret sits while typing and where `set_text_input_02_990_text` leaves it. The
 /// field stays open and the player keeps typing.
 ///
-/// Tab closes the field, and that is the game's doing, not this crate's. Run br-20260912-221445-595f
-/// proved it with nothing at all bound to Tab: `offering 'Z:\home'` is followed straight by `the
-/// editor window 0x1cbab8480 is gone` and a cancel, with no accept line anywhere between them.
-/// `GetAsyncKeyState` reads a key without consuming it, so the press reaches the game's editor
-/// handling whatever this crate does with it, and the handling is not in the movie either -- the
-/// only ActionScript in `02_990_textinput.gfx` is 525 bytes of symbol-class linkage with no event
-/// handler in it (bd `tab-closes-the-02990-software-keyboard-2026-09-12`).
-///
-/// So Tab is not fought, it is honoured: the completion is written, and when the close arrives it
-/// commits that text instead of discarding it. Tab completes and opens the folder; Right completes
-/// and leaves you in the field.
+/// Tab closes the field, and that is the game's doing (run br-20260912-221445-595f, with nothing
+/// bound to Tab; the only ActionScript in `02_990_textinput.gfx` is 525 bytes of symbol-class
+/// linkage). `GetAsyncKeyState` does not consume the key. So the completion is written and the
+/// close commits it: Tab completes and opens the folder; Right completes and leaves you in the
+/// field.
 const VK_TAB: i32 = 0x09;
 const VK_RIGHT: i32 = 0x27;
 
@@ -1395,11 +1284,9 @@ static PATH_COMPLETION_ACCEPT_DOWN: AtomicUsize = AtomicUsize::new(0);
 
 /// The completion the player accepted, and the text the field held when it was last read.
 ///
-/// Tab's accept writes the completion and the game then closes the field. Without these two the
-/// close reads as a cancel and the completion is thrown away, which is what made Tab useless: the
-/// player pressed the obvious key, watched the right text appear, and landed nowhere. Holding both
-/// lets the close ask one precise question -- was the field showing exactly the completion that was
-/// accepted? -- and commit it when the answer is yes.
+/// Tab's accept writes the completion and the game then closes the field. These two let the close
+/// ask whether the field was showing exactly the accepted completion, and commit it if so rather
+/// than reading the close as a cancel.
 static PATH_COMPLETION_ACCEPTED_TEXT: Mutex<Option<String>> = Mutex::new(None);
 static PATH_COMPLETION_FIELD_TEXT: Mutex<Option<String>> = Mutex::new(None);
 
@@ -1500,10 +1387,8 @@ pub unsafe fn save_picker_path_editor_completion_tick(base: usize, menu_window: 
     if SAVE_PICKER_PATH_EDITOR_ACTIVE_JOB.load(Ordering::SeqCst) == 0 {
         return;
     }
-    // The field's own document, not the keyboard controller. The controller holds a result mailbox
-    // written at confirm, so reading it offered completions for the text the field started with
-    // and never for anything typed since -- which on run br-20260912-214831-a541 meant typing
-    // `Z:\h` produced no offer and no log line at all.
+    // The field's own document, not the keyboard controller, whose result mailbox is written only
+    // at confirm and so holds the text the field started with.
     let Some(typed) =
         (unsafe { crate::scaleform_proxy::read_text_input_02_990_text(base, menu_window) })
     else {
@@ -1624,27 +1509,16 @@ pub unsafe fn save_picker_menu_pump_path_editor() {
         }
     }
 
-    // The editor's own window, asked directly rather than through a callback.
-    //
-    // Run br-20260912-205253-822d closed the field with Back and `cancel consumed` was never
-    // logged: neither the result-state observer below nor the stale-tick watchdog above released
-    // ownership, so `SAVE_PICKER_PATH_EDITOR_ACTIVE_JOB` stayed set and the submit path's
-    // `if ACTIVE_JOB != 0 { return }` refused every later open -- the field could not be re-entered
-    // for the rest of the session.
-    //
-    // Which native callback reports a Back depends on which SoftwareKeyboard backend is live, and
-    // on this machine it is the Scaleform fallback rather than the platform one (bd
-    // `softwarekeyboard-two-backends-field-vs-result-mailbox-2026-08-23`). The window is not
-    // backend-specific: a live `MenuWindow`'s first qword is a game vtable and a torn-down one is
-    // not, so this asks the object instead of trusting a callback to fire.
+    // The editor's own window, asked directly rather than through a callback: which native callback
+    // reports a Back depends on which SoftwareKeyboard backend is live (here the Scaleform
+    // fallback), and a missed one leaves `SAVE_PICKER_PATH_EDITOR_ACTIVE_JOB` set so the field can
+    // never be re-entered. A live `MenuWindow`'s first qword is a game vtable and a torn-down one's
+    // is not, whatever the backend.
     let editor_window = SAVE_PICKER_PATH_EDITOR_WINDOW.load(Ordering::SeqCst);
     let editor_job = SAVE_PICKER_PATH_EDITOR_ACTIVE_JOB.load(Ordering::SeqCst);
     // An accept closes the window too, so window-gone is not by itself a cancel. The controller's
-    // own result code says which it was, and it is set before the terminal callback runs: on run
-    // br-20260912-220944-7f50 pressing Enter on `Z:\home` produced `cancel consumed; directory
-    // remains 'C:\users\...'` one line BEFORE `native editor accepted text="Z:\home"`, because
-    // this edge fired first, deposited `Cancelled`, and the pump drained the mailbox before the
-    // real outcome could reach it. The player pressed Enter on a valid path and went nowhere.
+    // own result code says which it was, and it is set before the terminal callback runs, so an
+    // accept is not misread as a cancel when this edge fires first (run br-20260912-220944-7f50).
     let native_accepted =
         unsafe { software_keyboard_result_state(editor_job) } == Some(MENU_JOB_STATE_SUCCESS);
     if editor_job != 0
@@ -1656,10 +1530,7 @@ pub unsafe fn save_picker_menu_pump_path_editor() {
             .is_ok()
     {
         SAVE_PICKER_PATH_EDITOR_WINDOW.store(0, Ordering::SeqCst);
-        // Tab's close lands here, and the completion it wrote is still the field's text. Committing
-        // that rather than cancelling is what makes Tab usable at all: the key closes the field no
-        // matter what this crate does, so the choice is between honouring the completion and
-        // throwing it away.
+        // Tab's close lands here with the completion it wrote still the field's text; commit it.
         if let Some(completed) = path_completion_to_commit_on_close() {
             remember_released_keyboard_job(editor_job, KeyboardPurpose::SavePath);
             *path_editor_outcome()
@@ -1745,22 +1616,10 @@ pub unsafe fn save_picker_menu_pump_path_editor() {
 mod tests {
     use super::*;
 
-    /// Shared process STATICS, raced by parallel test threads.
-    ///
-    /// The BuildUrl/SavePath keyboard-purpose slots below (`keyboard_active_job_slot`,
+    /// Serialises tests that touch the process-wide keyboard statics (`keyboard_active_job_slot`,
     /// `keyboard_outcome_slot`, `BUILD_URL_EDITOR_WINDOW`, `BUILD_URL_EDITOR_WINDOW_LAST_TICK`,
-    /// `BUILD_URL_MENU_PUMP_TICKS`, `RELEASED_KEYBOARD_JOBS`) are process-wide `static`s with no
-    /// synchronization of their own, and `cargo test` runs every test in this module on its own
-    /// thread by default. Left unguarded, one test's setup races another's assertion on the same
-    /// static: measured by running the full suite repeatedly (`cargo xwin test --lib`) on the base
-    /// commit -- the failure always has the shape "112 passed; 1 failed", but which of the tests
-    /// below fails changes from run to run
-    /// (`a_window_close_after_an_accept_does_not_clobber_the_accepted_text` one run,
-    /// `a_link_field_window_closing_releases_a_latch_no_detour_cleared` the next), always landing on
-    /// a test that touches this state. The production code is not at fault -- the named failing test
-    /// passes deterministically when run alone. Every test that touches this shared state takes this
-    /// lock first, so their setup/act/assert runs atomically with respect to one another; tests that
-    /// do not touch it are unaffected and keep running in parallel.
+    /// `BUILD_URL_MENU_PUMP_TICKS`, `RELEASED_KEYBOARD_JOBS`): `cargo test` runs tests on parallel
+    /// threads, and one test's setup would race another's assertion.
     static KEYBOARD_STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
@@ -1774,12 +1633,8 @@ mod tests {
         );
     }
 
-    /// The two cache keys must not collide, and each must be NUL-terminated.
-    ///
-    /// Sharing one key is what shipped the unstyled link field: Scaleform handed the Quit tab the
-    /// save picker's derived movie, whose chrome is deliberately hidden. If these two strings ever
-    /// become equal again the symptom returns silently -- the field still opens, it just has no box
-    /// around it.
+    /// The two cache keys must not collide (a shared key gives the Quit tab the save picker's
+    /// chrome-less derived movie), and each must be NUL-terminated.
     #[test]
     fn each_editor_asks_scaleform_for_its_own_movie() {
         assert_ne!(TEXT_INPUT_RESOURCE_NAME, BUILD_URL_TEXT_INPUT_RESOURCE_NAME);
@@ -1808,12 +1663,8 @@ mod tests {
         );
     }
 
-    /// The exact bug, as the game produced it. Captured 2026-08-23 from `dll:6808d66f`: a correct
-    /// build link was typed into the System>Quit field and came back with U+2473 where its `?` had
-    /// been, so the gate reported "that link has no ?b= build id" and refused it eight times.
-    ///
-    /// The decode must restore the `?` and the restored text must satisfy the same validator the
-    /// field runs -- decoding it into something the gate still rejects would fix nothing.
+    /// A build link as the field returned it (`dll:6808d66f`, 2026-08-23, U+2473 for `?`): the
+    /// decode must restore the `?` and the result must pass the field's own validator.
     #[test]
     fn the_question_mark_sentinel_decodes_and_the_link_then_validates() {
         let from_the_field = "https://er-build-planner.nyasu.business/\u{2473}b=bc2a932db14675";
@@ -1914,11 +1765,8 @@ mod tests {
     /// The second link field of a session must re-arm its own latches, not a neighbour's.
     ///
     /// `reset_build_url_field_latches` is keyed to the 0 -> window transition because the allocator
-    /// hands back the same window pointer across opens. Until 2026-09-11 that transition called the
-    /// save picker's reset instead, so the link field's caret pass and placement counter ran once
-    /// per process: field two opened with the caret at index 0 and typing prepended to the
-    /// prefilled link. The placement attempt counter is the observable half of the same latch, so
-    /// it is what this asserts.
+    /// hands back the same window pointer across opens. The placement attempt counter is the
+    /// observable half of the caret latch, so it is what this asserts.
     #[test]
     fn a_second_link_field_re_arms_the_caret_and_placement_latches() {
         let _guard = KEYBOARD_STATE_TEST_LOCK
@@ -1947,8 +1795,7 @@ mod tests {
             MENU_JOB_STATE_FAILED
         ));
         // The closed window is refused until the game asks for the movie again, which is what
-        // says a new field is being built. Without this the pointer is still the previous
-        // field's, and adopting it is what let a dying window cancel its successor.
+        // says a new field is being built.
         assert!(
             !build_url_note_editor_window_state(window, MENU_JOB_STATE_CONTINUE),
             "a window that has closed is not a fresh field just because it runs again"
@@ -1966,12 +1813,8 @@ mod tests {
         );
     }
 
-    /// A window that outlives its own field must not cancel the field that replaces it.
-    ///
-    /// Run br-20260911-152041-9dff: `link field requested` at `+66928ms`, and at `+66930ms` --
-    /// two milliseconds later, before the new field's window had run once -- the previous field's
-    /// window went terminal and released the job that had just been latched. The player had opened
-    /// a second link field and it was cancelled out from under them.
+    /// A window that outlives its own field must not cancel the field that replaces it (run
+    /// br-20260911-152041-9dff).
     #[test]
     fn a_stale_window_closing_does_not_cancel_the_field_that_replaced_it() {
         let _guard = KEYBOARD_STATE_TEST_LOCK
@@ -2021,11 +1864,8 @@ mod tests {
         keyboard_active_job_slot(KeyboardPurpose::BuildUrl).store(0, Ordering::SeqCst);
     }
 
-    /// The unseen limit is one measured frame times four, not eight menu jobs.
-    ///
-    /// Eight jobs is under two frames whenever nine or more menu windows are alive, which is why
-    /// every link field was torn down about two frames after it opened. A field whose window is
-    /// seen every frame must never be judged abandoned, however many other windows share the pump.
+    /// The unseen limit is one measured frame times four: a field whose window is seen every frame
+    /// must never be judged abandoned, however many other windows share the pump.
     #[test]
     fn a_field_seen_every_frame_is_never_judged_abandoned() {
         let _guard = KEYBOARD_STATE_TEST_LOCK
@@ -2069,12 +1909,8 @@ mod tests {
         BUILD_URL_EDITOR_WINDOW_LAST_TICK.store(0, Ordering::SeqCst);
     }
 
-    /// Pressing B closed the field and killed the row for the rest of the session.
-    ///
-    /// Live session `dll:8dca09bb`, 2026-08-23: three link fields opened, each closed with the back
-    /// action, and the cancel gate (1.16.2 `0x81d3d0`) fired zero times -- so the active-job slot
-    /// stayed set and every later press was refused with "editor already active". The window going terminal is
-    /// the signal that actually arrives, so it has to be the one that releases the latch.
+    /// Closing the field with B must release the latch: the cancel gate (1.16.2 `0x81d3d0`) never
+    /// fires for it (`dll:8dca09bb`, 2026-08-23), so the window going terminal does.
     #[test]
     fn a_link_field_window_closing_releases_a_latch_no_detour_cleared() {
         let _guard = KEYBOARD_STATE_TEST_LOCK
@@ -2149,12 +1985,9 @@ mod tests {
             "the accepted text must outlive its window"
         );
     }
-    /// A closed 02_990 window is never reported terminal -- It just stops being run.
-    ///
-    /// `dll:9caf1a27`, 2026-08-23: four link fields opened and closed with B, and the
-    /// live->terminal release fired zero times, because the transition never reaches us. Absence is
-    /// the only evidence a closed field leaves, so the latch has to be released from the window
-    /// going unseen, measured in the game's own window-run ticks.
+    /// A closed 02_990 window may never be reported terminal -- it just stops being run
+    /// (`dll:9caf1a27`, 2026-08-23) -- so the latch is released from the window going unseen,
+    /// measured in the game's own window-run ticks.
     #[test]
     fn a_link_field_window_that_stops_running_abandons_its_latch() {
         let _guard = KEYBOARD_STATE_TEST_LOCK
@@ -2207,13 +2040,8 @@ mod tests {
         BUILD_URL_EDITOR_WINDOW_LAST_TICK.store(1, Ordering::SeqCst);
         assert!(!build_url_keyboard_latch_is_abandoned());
     }
-    /// The watchdog is only as good as the clock it reads.
-    ///
-    /// Its first version read `PROFILE_SELECT_WINDOW_RUN_TICKS`, which is incremented only by the
-    /// `05_010_ProfileSelect` branch of the run post-hook. The link field lives on the System>Quit
-    /// tab, where that window never runs, so the counter was frozen, `now - last` was always 0, and
-    /// no latch could ever be judged abandoned -- an inert watchdog that shipped and tested green
-    /// (`dll:f9d11870`, 2026-08-23: four opens, zero releases). This pins the clock to the pump.
+    /// The watchdog's clock must tick on the System>Quit tab, where the link field lives: it is the
+    /// menu pump, not `PROFILE_SELECT_WINDOW_RUN_TICKS`.
     #[test]
     fn the_abandon_clock_advances_on_the_pump_not_on_profile_select() {
         let _guard = KEYBOARD_STATE_TEST_LOCK
@@ -2231,14 +2059,9 @@ mod tests {
             "and keep advancing, or an abandoned latch is never noticed"
         );
     }
-    /// Releasing the latch must not DISOWN the job -- That crashed the game.
-    ///
-    /// `dll:a71aa552`, 2026-08-23: `0xe06d7363` -> `ThrowBadFunctionCallException` inside
-    /// 1.16.2 `FUN_14081d220+0xf8` (2.7.2.0 `0x14081e648`), then `NtTerminateProcess(0xc0000005)`.
-    /// The job carries an intentionally empty `std::function`, safe only because our detour claims
-    /// the job and never lets the engine invoke it. The abandoned-latch watchdog cleared the
-    /// active-job slot while the job was still alive, `keyboard_owner_of` stopped recognising it,
-    /// the detour forwarded, and the engine called an empty function.
+    /// Releasing the latch must not disown the job: the job carries an intentionally empty
+    /// `std::function`, and a forwarded terminal callback throws `std::bad_function_call`
+    /// (`dll:a71aa552`, 2026-08-23, 1.16.2 `FUN_14081d220+0xf8`, 2.7.2.0 `0x14081e648`).
     #[test]
     fn a_released_job_is_still_ours_to_intercept() {
         let _guard = KEYBOARD_STATE_TEST_LOCK

@@ -1,5 +1,4 @@
-// Product loading-cover / title resource modules.
-// Shared imports preserved from the former flat startup-hook namespace for child modules.
+// Product loading-cover / title resource modules; the imports below are shared by the children.
 use crate::mh::{MH_ApplyQueued, MH_Initialize, MH_STATUS, MhHook};
 use crate::*;
 use crate::{crashlog::*, telemetry::*};
@@ -35,8 +34,7 @@ pub(crate) use startup_modals_menu_cover::*;
 pub(crate) mod loading_cover_save_slot;
 pub(crate) use loading_cover_save_slot::*;
 
-// Moved to er-loading-portrait-core; the file that remains is a documentation-only facade and
-// exports nothing, so it carries no `pub(crate) use` (which rustc would flag as unused).
+// Documentation-only facade; the code is in er-loading-portrait-core.
 pub(crate) mod portrait_equip_oracle;
 
 pub(crate) mod profile_table_gfx_files;
@@ -53,14 +51,10 @@ pub(crate) use window_reconfig_observer::install_window_reconfig_observer_hooks;
 
 /// Install the `er-loading-portrait-core` loading-cover seam, exactly once.
 ///
-/// The portrait seam (`PortraitHost`) is installed from `DllMain`. This one cannot be: adding
-/// fields to that struct literal would edit `lib_parts/dll_entry_parts/bootstrap.rs`, which is the
-/// spine several parallel crate extractions hang off. Instead every facade entry point into the
-/// moved loading-cover code calls this first, so the seam is always installed before any moved
-/// code can read through it -- the moved modules are unreachable from the root by any other path.
-///
-/// `OnceLock::set` is the idempotence, and `Once` keeps the steady-state cost to one relaxed load,
-/// which is why a per-frame facade wrapper can call it unconditionally.
+/// Not installed from `DllMain` like `PortraitHost`: every facade entry point into the
+/// loading-cover code calls this first, and those are the only paths into it. `OnceLock::set` is the
+/// idempotence and `Once` keeps the steady-state cost to one relaxed load, so per-frame wrappers
+/// can call it unconditionally.
 pub(crate) fn ensure_loading_cover_host() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {

@@ -1,9 +1,7 @@
 //! The subset of a planner build document this crate reads.
 //!
-//! The real payload carries far more (computed AR, absorption, resistances, view
-//! state, tags, author). Everything not needed to grant and equip items is
-//! ignored rather than modelled, so an upstream field addition cannot fail the
-//! parse.
+//! Everything not needed to grant and equip items is ignored, so an upstream field addition cannot
+//! fail the parse.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -20,15 +18,13 @@ pub struct BuildDoc {
     /// Starting class, when the author picked one.
     #[serde(default, rename = "characterClass")]
     pub character_class: Option<String>,
-    /// Default armament upgrade level, applied to any weapon slot that does not
-    /// override it.
+    /// Default armament upgrade level for slots that do not override it.
     #[serde(default, rename = "weaponUpgrade")]
     pub weapon_upgrade: u16,
     /// Requested level and attributes (`rl`, `vig`, `str`, ...).
     #[serde(default)]
     pub stats: BTreeMap<String, i64>,
-    /// The named loadout sets, one list per equip category. Absent on builds
-    /// authored before the planner grew sets.
+    /// The named loadout sets, per equip category. Absent before the planner had sets.
     #[serde(default)]
     pub sets: Sets,
     /// Armaments. Named `inventory` upstream.
@@ -54,10 +50,8 @@ pub struct BuildDoc {
     pub great_rune: Option<String>,
     /// The character's appearance, as the planner's Cosmetics tab carries it.
     ///
-    /// Absent on a build whose author never opened that tab, which is most of them, and on every
-    /// build authored before the planner grew it in v2.19. The importer leaves the character's own
-    /// face alone in that case rather than applying a default one -- see
-    /// [`crate::sliders::SlidersRejection::Absent`].
+    /// Absent when the author never opened that tab and on builds before planner v2.19; the
+    /// character's own face is then kept ([`crate::sliders::SlidersRejection::Absent`]).
     #[serde(default)]
     pub sliders: Option<crate::sliders::SlidersDoc>,
 }
@@ -65,10 +59,8 @@ pub struct BuildDoc {
 impl BuildDoc {
     /// The appearance this build asks for, or why there is none to apply.
     ///
-    /// A `sliders` object carrying no slider values is [`SlidersRejection::Absent`] and not an
-    /// empty appearance: the planner writes exactly that shape when its Cosmetics tab is opened
-    /// and nothing is touched, and applying it would flatten every slider on the character to
-    /// zero -- a face, but not one anybody chose.
+    /// A `sliders` object with no values is [`SlidersRejection::Absent`]: the planner writes that
+    /// shape when the tab is opened and nothing touched, and applying it would zero every slider.
     ///
     /// ```
     /// use er_build_import_core::model;
@@ -121,14 +113,13 @@ pub struct Slot {
     pub weapon_art: Option<String>,
     /// The equip position this slot holds **in the active set**.
     ///
-    /// A cache of `equipSet[active]`, not an independent fact -- see
-    /// [`Slot::equip_index_in_set`], which is what the importer reads.
+    /// A cache of `equipSet[active]`; the importer reads [`Slot::equip_index_in_set`].
     #[serde(default, rename = "equipIndex")]
     pub equip_index: Option<u32>,
     /// The equip position this slot holds in *each* set, indexed by set.
     ///
-    /// Holes are sets the item is not equipped in, and the array is only as long
-    /// as the highest set that uses the item. Absent on pre-sets builds.
+    ///
+    /// Holes are sets the item is not equipped in; absent on pre-sets builds.
     #[serde(default, rename = "equipSet")]
     pub equip_set: Option<Vec<Option<u32>>>,
 }
@@ -136,11 +127,8 @@ pub struct Slot {
 impl Slot {
     /// The equip position this slot holds in set `set_index`, if any.
     ///
-    /// `equipSet` is authoritative when present; [`Slot::equip_index`] is only
-    /// its active-set entry, kept in step by the planner. When `equipSet` is
-    /// absent the build predates sets, which is the same thing as being equipped
-    /// in set 0 and nowhere else -- exactly what the planner's own migration
-    /// (`equipSet = [equipIndex]`) makes of such a row the moment sets appear.
+    /// `equipSet` is authoritative. When absent the build predates sets, which means set 0 only --
+    /// what the planner's migration (`equipSet = [equipIndex]`) produces.
     ///
     /// ```
     /// use er_build_import_core::model;
@@ -162,22 +150,12 @@ impl Slot {
 
     /// The equip position this slot holds in the set that is currently active.
     ///
-    /// Same answer as [`Slot::equip_index_in_set`] except where the two keys contradict each
-    /// other: a hole in `equipSet` at the active set, with `equipIndex` naming a position anyway.
-    /// `equipIndex` is defined as a cache of `equipSet[active]`, so the pair can only disagree by
-    /// the source being stale, and the cache is then the only record that the author equipped the
-    /// item at all.
+    /// As [`Slot::equip_index_in_set`], except where `equipSet` has a hole at the active set while
+    /// `equipIndex` names a position: the source is then stale and the cache is the only record.
     ///
-    /// Measured on build `b36964c2314bc5`, 2026-09-22. Its one talisman set is active, and four
-    /// rows carry `equipIndex` 0, 1, 2 and 3 -- a full four-slot loadout, each position claimed
-    /// once. Two of them carry `equipSet: [3]` and `equipSet: [1]`; the other two carry
-    /// `equipSet: [null]`. Reading `equipSet` alone dropped positions 0 and 2, and the character
-    /// came into the world wearing two talismans with two slots empty.
-    ///
-    /// The mirror risk -- a row the author unequipped whose stale cache re-equips it -- is what
-    /// keeps this off the inactive sets, where `equipIndex` describes a different loadout and says
-    /// nothing about this one. Within the active set, a position claimed twice is still settled by
-    /// the caller's `Contest`.
+    /// Measured on build `b36964c2314bc5`, 2026-09-22: four talisman rows with `equipIndex` 0..3,
+    /// two of them `equipSet: [null]`; reading `equipSet` alone dropped positions 0 and 2. Not
+    /// applied to inactive sets, where the cache describes another loadout.
     ///
     /// ```
     /// use er_build_import_core::model;
@@ -197,9 +175,8 @@ impl Slot {
     /// ```
     pub fn equip_index_in_active_set(&self, set_index: usize) -> Option<u32> {
         self.equip_index_in_set(set_index).or_else(|| {
-            // Only a hole the array actually declares is a contradiction. An array that stops
-            // short of this set never claimed anything about it, and the row's cache belongs to
-            // whichever set is active, not to this one.
+            // Only a hole the array declares contradicts; an array that stops short of this set
+            // says nothing about it.
             match self.equip_set.as_ref() {
                 Some(sets) if sets.get(set_index).is_some() => self.equip_index,
                 _ => None,
@@ -210,9 +187,7 @@ impl Slot {
 
 /// The loadout sets a build carries, one independent list per equip category.
 ///
-/// The planner lets an author keep several loadouts side by side -- a bow set, a
-/// two-handing set -- and exactly one per category is active. Each category
-/// switches independently, so there is no single "active set" for a build.
+/// One active set per category; each switches independently.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Sets {
     /// Armament sets.
@@ -256,9 +231,8 @@ pub struct EquipSet {
 
 /// Which set of `list` is active, defaulting to the first.
 ///
-/// A build with no `sets` key at all, or one where nothing carries `active`,
-/// still has to import *something*; set 0 is what the planner renders in both
-/// cases, and it is the set a pre-sets `equipIndex` belongs to.
+/// A build with no `sets` key or no `active` flag still imports set 0, which is what the planner
+/// renders and what a pre-sets `equipIndex` belongs to.
 fn active_index(list: &[EquipSet]) -> usize {
     list.iter().position(|set| set.active).unwrap_or(0)
 }
@@ -282,42 +256,16 @@ pub struct Items {
 
 /// The four ammunition positions, each holding an item name.
 ///
-/// # This category has a shape of its own, and it is not a [`SlotList`]
+/// Not a [`SlotList`]: a flat object keyed by position with bare name values --
+/// `{"arrow1": "Bone Arrow", "bolt2": "Lightning Bolt"}` -- so no `order`, `equipIndex`, `equipSet`
+/// or upgrade. From the planner's code: its picker writes `character.items.ammo[slot] = ammo.name`
+/// for `['arrow1','arrow2']` and `['bolt1','bolt2']`, and its view reads
+/// `e.arrow1 ? {name: e.arrow1} : null`.
 ///
-/// Every other category is a list of [`Slot`] objects. Ammo is a flat object keyed by position,
-/// whose value is the bare name string -- `{"arrow1": "Bone Arrow", "bolt2": "Lightning Bolt"}` --
-/// so there is no `order`, no `equipIndex`, no `equipSet` and no upgrade: the key is the equip
-/// position, and an ammo entry that is not equipped simply does not exist. Taken from the
-/// planner's own code rather than inferred: its picker writes
-/// `character.items.ammo[slot] = ammo.name` for `slot` drawn from `['arrow1','arrow2']` and
-/// `['bolt1','bolt2']`, its equip view reads `e.arrow1 ? {name: e.arrow1} : null` for each of the
-/// four, and its "already equipped" test is `n.arrow1 === name || n.arrow2 === name || ...`.
-///
-/// # Absent, empty, and the shape that was deleted
-///
-/// All three of the captured fixtures carry no ammo -- two spell it `"ammo": {}` (which is the
-/// planner's own default for a new character) and the third, authored at planner version 3.7.7,
-/// has no `ammo` key at all, because the feature shipped in 3.9 (2025-07-25, "*New Feature: Ammo
-/// inventory*"). Unequipping the last one deletes the object again, so an absent key and an empty
-/// one mean the same thing and both have to parse.
-///
-/// There was an older shape, and modelling it would be modelling something the planner destroys:
-/// its migration runs `if (items.ammo && 'slots' in items.ammo) delete items.ammo`, so a
-/// `{"slots": [...]}` ammo object is not a variant to support -- it is a document the planner has
-/// already decided is unreadable.
-///
-/// # No quantity, again
-///
-/// Like every other category, nothing here says how many. `plan::ammo_quantity` documents where
-/// the number comes from instead.
-///
-/// # The keys, and why they are a shared table
-///
-/// [`AMMO_POSITION_KEYS`] holds the four spellings in `ChrAsmSlot` order, and both directions
-/// read it: this module to name the position it parsed, and `er-build-import-runtime`'s exporter
-/// to name the position it is writing. Two hand-written lists is two chances to interleave them
-/// differently, and the export direction has no read-back to catch it -- a bolt written under an
-/// arrow key produces a valid document describing a different character.
+/// Absent and `{}` mean the same (the planner's default, and the feature shipped in 3.9,
+/// 2025-07-25). An older `{"slots": [...]}` shape is deleted by the planner's own migration
+/// (`if (items.ammo && 'slots' in items.ammo) delete items.ammo`), so it is not supported. No
+/// quantity either: see `plan::ammo_quantity`. [`AMMO_POSITION_KEYS`] is shared with the exporter.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Ammo {
     /// First arrow position, `ChrAsmSlot::Arrow1`.
@@ -337,21 +285,15 @@ pub struct Ammo {
 /// The planner's four ammunition keys, **in `ChrAsmSlot` order** -- `Arrow1 = 6, Bolt1 = 7,
 /// Arrow2 = 8, Bolt2 = 9`.
 ///
-/// The order is the engine's and the SPELLINGS are the planner's, and neither half is free to
-/// change: the engine interleaves the two kinds while the planner's UI groups them
-/// (`['arrow1','arrow2']`, then `['bolt1','bolt2']`), so a table written in the planner's grouping
-/// and added to [`crate::equip::CHR_ASM_SLOT_AMMO_1`] puts every bolt in an arrow slot. One table,
-/// read by [`Ammo::positions`] on the way in and by the exporter on the way out.
+/// The order is the engine's and the spellings the planner's: the planner's UI groups
+/// (`['arrow1','arrow2']`, then `['bolt1','bolt2']`), and that grouping added to
+/// [`crate::equip::CHR_ASM_SLOT_AMMO_1`] would put bolts in arrow slots.
 pub const AMMO_POSITION_KEYS: [&str; 4] = ["arrow1", "bolt1", "arrow2", "bolt2"];
 
 impl Ammo {
     /// The four positions **in `ChrAsmSlot` order**, each with the planner key that names it.
     ///
-    /// The order is load-bearing and is the engine's, not the planner's: `ChrAsmSlot` runs
-    /// `Arrow1 = 6, Bolt1 = 7, Arrow2 = 8, Bolt2 = 9`, interleaving the two kinds, while the
-    /// planner's own UI groups them (`['arrow1','arrow2']` then `['bolt1','bolt2']`). A caller
-    /// that indexed this array and added it to the base slot while using the planner's grouping
-    /// would put bolts in the arrow slots -- so the interleave lives here, once.
+    /// The interleave lives here once (see [`AMMO_POSITION_KEYS`]).
     ///
     /// ```
     /// use er_build_import_core::model;

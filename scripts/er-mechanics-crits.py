@@ -494,10 +494,8 @@ def parry_exposure(t, weapon, grips=('one', 'both')):
 #: the Buckler Parry (`INFERRED`: the corpus names the parry skill, not which shield carries it).
 PARRY_SHIELD, PARRY_SHIELD_LEVEL = 'Buckler', 25
 #: Slot weight = (damage per committed frame) ** this. A power above 1 lets a slot that is far
-#: better than the rest decide the weapon's parryability (`INFERRED`, user 2026-10-04: "if the
-#: only moveset that isn't parryable is the best moveset by far, then maybe the others don't
-#: matter quite as much"; the windup penalty in `er-mechanics-gear-synergy` uses 2 for the same
-#: reason).
+#: better than the rest decide the weapon's parryability (`INFERRED`, user 2026-10-04; the windup
+#: penalty in `er-mechanics-gear-synergy` uses 2 for the same reason).
 PARRY_VALUE_POWER = 2
 _GUARD = []
 

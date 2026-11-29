@@ -7,9 +7,7 @@
 //! before the model is built, and the kick writes the record's `equipment_param_ids` back
 //! over the fed array.
 //!
-//! Split out of `counters.rs` as a pure code move: nothing is renamed and no initial value
-//! changes. Every name here is re-exported from `er_telemetry_core::counters` with a glob, so
-//! each consumer still spells it `er_telemetry_core::counters::<name>`.
+//! Re-exported from `er_telemetry_core::counters` with a glob.
 
 use std::sync::atomic::AtomicUsize;
 

@@ -55,10 +55,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Per-port run state, so two dumps (1.16.2 on 8765, 1.17 on 8766) can be live at once -- which is
-# the whole point during a version migration: the same question asked of both images in one session.
-# Port 8765 deliberately keeps the original unsuffixed filenames, so a daemon started before this
-# change stays manageable rather than being orphaned by its pidfile moving out from under it.
+# Per-port run state, so two dumps can be live at once. Port 8765 keeps the unsuffixed filenames.
 SUF=""
 [[ "$PORT" != "8765" ]] && SUF="-$PORT"
 LOG="$RUN_DIR/daemon${SUF}.log"
@@ -69,10 +66,8 @@ mkdir -p "$RUN_DIR" "$TMP"
 export TMPDIR="$TMP"
 export GHIDRA_JAVA_OPTIONS="-Djava.io.tmpdir=$TMP"
 
-# Liveness for this port only. The pidfile is authoritative: `setsid bash -c "exec ..."` execs into
-# the JVM, so $! is the java process itself. A bare `pgrep -f MCPServeHeadless.java` matches every
-# daemon, which previously made do_start refuse to bring up a second dump ("already running") and
-# made do_stop's pkill fallback take down both.
+# Liveness for this port only. The pidfile is authoritative (`setsid bash -c "exec ..."` makes $!
+# the JVM); a bare `pgrep -f MCPServeHeadless.java` matches every daemon.
 daemon_pid() {
   local p
   [[ -f "$PIDFILE" ]] && p="$(cat "$PIDFILE" 2>/dev/null)" || p=""
@@ -85,12 +80,9 @@ daemon_pid() {
 is_running() { daemon_pid >/dev/null 2>&1; }
 port_up()    { ss -ltn 2>/dev/null | grep -q ":$PORT "; }
 
-# Self-heal exec bits on the install's native helper binaries (decompile, sleigh, demanglers,
-# lzfse). A Ghidra install copied off a Windows/drvfs mount silently loses +x on these; Ghidra's
-# Java side still works, but DecompInterface cannot spawn `decompile`, so every MCP decompile
-# returns "Decompilation failed" while disasm/xref/symbol queries keep working (root-caused
-# 2026-07-28: ~/tools/ghidra_12.1.2_PUBLIC had decompile/sleigh at 0664). chmod is idempotent
-# and cheap; run it every start so a re-copied install can never regress decompilation.
+# Restore +x on the install's native helpers (decompile, sleigh, demanglers, lzfse): a copy off a
+# drvfs mount loses it, and every decompile then returns "Decompilation failed" while other queries
+# work (2026-07-28: decompile/sleigh at 0664). Idempotent, run every start.
 fix_native_exec_bits() {
   local root="${HEADLESS%/support/analyzeHeadless}"
   [[ -d "$root" ]] || return 0
@@ -105,10 +97,8 @@ do_start() {
   if is_running; then echo "already running on :$PORT (pid $(daemon_pid))"; return 0; fi
   rm -f "$STOPFILE"
   echo "starting MCP daemon: $PROJ_NAME on port $PORT ${RO:-(writable)}"
-  # Isolate the postScript in a clean script dir. Ghidra builds one OSGi bundle for the entire
-  # -scriptPath directory, so a compile error in any sibling .java (scripts/ghidra holds ~40 RE
-  # scripts) fails the whole bundle and MCPServeHeadless never loads ("Failed to get OSGi bundle
-  # containing script"). Staging only this script sidesteps sibling-compile coupling.
+  # A clean script dir: Ghidra builds one OSGi bundle per -scriptPath directory, so a compile error
+  # in any sibling .java would stop MCPServeHeadless loading.
   local MCP_SCRIPT_DIR="$GH_MAPORCH/mcp-script"
   mkdir -p "$MCP_SCRIPT_DIR"
   cp -f "$SCRIPT_DIR/MCPServeHeadless.java" "$MCP_SCRIPT_DIR/MCPServeHeadless.java"

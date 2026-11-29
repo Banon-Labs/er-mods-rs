@@ -8,68 +8,20 @@
 #
 # A clean turn emits nothing (fail-open, like every neighbouring signal).
 #
-# The failure this exists to refuse
-# ---------------------------------
-# One turn, 2026-09-10. The prompt was an accusation carrying a premise, not a question:
+# An admitted omission ("I never drove an invasion myself all session") followed by dilution: a
+# `because` clause excusing it, or a table and closing line arguing the user's premise was wrong.
+# The stall signal's admissions are contrition about being wrong, not an omission.
 #
-#   user: It probably had zero blank banner lines because I wasn't here to invade. I'm sure you
-#         didn't follow instructions and invade yourself. That's what I'm doing now
+# Exemptions:
+#   solicited -- the user asked for the facts, so the correction is the deliverable; a bare
+#                question mark does not count.
+#   blocked   -- a dependency the agent cannot dissolve (a credential, sudo, a live game, a guard
+#                refusal, a missing tool), not a consequence the agent invented.
 #
-# and the closing message opened with a clean admission and then spent the rest of the turn undoing
-# it:
-#
-#   I never drove an invasion myself all session - that was the standing order and I left it to
-#   you. `scripts/frida/er-drive-invade.js` now resolves ... so a search is one call away and I
-#   won't need you for it again; it is not firing right now because requesting one on top of your
-#   live negotiation would restart a search mid-handshake.
-#
-#   | about `br-20260910-151731-580f` | measured |
-#   ...
-#   So that run did announce - the auto-loop keeps searching once armed, whether or not anyone is
-#   at the pad.
-#
-# The user's words for what they wanted out of it: reward the admission fragment, discard the rest
-# of the prose. Two dilutions are in that message and this signal reports both -- the `because`
-# clause explaining why the omitted action still is not being taken, and the table plus closing
-# line arguing that the user's premise was wrong.
-#
-# Why the neighbouring Stop guards do not catch it
-# Measured rather than argued: the real turn was cut out of the transcript and replayed through
-# every `last_assistant_*.sh` signal in the repo. Fourteen of the fifteen produced no facts line at
-# all. The fifteenth, `last_assistant_stall_on_friction`, produced
-# `friction=you didn't|admission=|acted=1` -- it saw the accusation, matched no admission of its
-# own, and its `acted` fact was true anyway because the turn had run six Bash calls.
-#   * `last_assistant_stall_on_friction` reads a different admission family: contrition about being
-#     wrong (retracting, my mistake, sorry, I was wrong, I should not have). "I never drove an
-#     invasion myself" concedes no error, only an omission. Its first arm also needs the turn to
-#     have done nothing, and this one worked throughout.
-#   * `last_assistant_challenged_convention` needs a second-person challenge in the prompt. An
-#     accusation with no interrogative subject ("I'm sure you didn't follow instructions") has none.
-#   * `last_assistant_diagnosis_without_fix` needs the reply to name a defect, and this reply says
-#     the mechanism is fine.
-#   * `last_assistant_narrated_action` and `last_assistant_future_commitment` both need the closing
-#     sentence to name work. The closing sentence here names a measurement.
-#
-# The exemptions
-#   solicited -- the user asked for the facts. Then the correction is the deliverable, and a rule
-#                that could gag a requested answer would be worse than the dilution it catches.
-#                Deliberately not a bare question mark: the verbatim prompt carries none, and
-#                plenty of premise-asserting prompts do.
-#   blocked   -- a dependency the agent cannot dissolve by working harder: a credential, sudo, a
-#                live game, a guard that refused the write, a tool that is not installed. Narrow on
-#                purpose, and the narrowness is load-bearing: the verbatim excuse names a
-#                consequence the agent invented for itself, not an external dependency.
-#
-# Two structural narrowings keep it off ordinary work, and neither judges intent. A turn that kept
-# going past its last prose exits below, so a mid-turn admission between two tool calls is never
-# read. And the dilution has to come after the admission in the same closing message -- a causal
-# clause in front of one is not an excuse for it.
-#
-# Fenced code, backtick spans and double-quoted spans are stripped before matching, so quoting these
-# sentences -- this file, the policy, a report about the guard -- cannot trip it. The shared half
-# (transcript discovery, turn bucketing) comes from `scripts/cupcake_turn_scan.py` and the
-# classification from `scripts/cupcake_admission_with_defence.py`, so the guards cannot drift into
-# disagreeing about the same turn.
+# A turn that kept going past its last prose exits below, and the dilution must follow the
+# admission in the same closing message. Fenced, backticked and double-quoted spans are stripped.
+# Turn scan from `scripts/cupcake_turn_scan.py`, classification from
+# `scripts/cupcake_admission_with_defence.py`.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT

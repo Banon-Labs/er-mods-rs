@@ -1,35 +1,20 @@
 //! When a spawned creature may be possessed, and what to do when it never can be.
 //!
-//! # The deadline is the mod's, because the game has none
+//! The game has no error edge or timeout in its eight `ChrRes` or eleven `EneDat` states: a chr id
+//! without a `chrbnd` sits in `LoadWait` forever with a registered `ChrIns`, so the deadline here
+//! is the only end. `EneDatManImp::Update` walks all 64 slots every frame from `STEP_Update`, so
+//! nothing needs pumping.
 //!
-//! There is no error edge and no timeout anywhere in the eight `ChrRes` states or the eleven
-//! `EneDat` ones. A chr id whose `chrbnd` does not exist does not fail -- it sits in `LoadWait`
-//! forever, quietly, with a `ChrIns` allocated and registered and nothing ever completing. So the
-//! deadline here is not belt-and-braces around a native failure path; it is the only thing that
-//! ends that state, and its expiry is the one signal that says "that was a bad pick".
+//! [`Gate::ORDER`] stops at the first unsatisfied gate. [`Gate::AssetsResident`] mirrors 1.16.2
+//! `FUN_1404ca4a0` (2.7.2.0 `0x1404cb050`), which does not null-check its `EneDat*`; only
+//! [`Gate::ChrResLoaded`] establishes one (`ChrIns::GetEneDat` is null unless the step is in
+//! `3..6`). [`Readiness::observe`] enforces the order.
 //!
-//! Nothing is pumped while it waits: `EneDatManImp::Update` walks all sixty-four slots every frame
-//! from the game's own `STEP_Update`, so the load progresses whether or not this mod looks at it.
-//! Waiting is genuinely waiting.
-//!
-//! # The gate order is a safety property, not a presentation choice
-//!
-//! [`Gate::ORDER`] is evaluated front to back and stops at the first one that is not satisfied.
-//! That matters for [`Gate::AssetsResident`]: the predicate it mirrors, 1.16.2 `FUN_1404ca4a0`
-//! (2.7.2.0 `0x1404cb050`), does not
-//! null-check its `EneDat*`, and the only thing that establishes there is an `EneDat` is
-//! [`Gate::ChrResLoaded`] -- `ChrIns::GetEneDat` returns null unless the step is in `3..6`. The
-//! live reader defends itself as well, but the ordering is where the contract lives and
-//! [`Readiness::observe`] enforces it for every caller rather than asking each one to remember.
-//!
-//! # Three outcomes, and only one of them may call `RemoveChrIns`
-//!
-//! * [`Poll::Expired`] -- we gave up. The creature exists and is ours, so we remove it.
-//! * [`Poll::Vanished`] -- the game removed it. `EnemyIns::InitializeCharacterRendering`
-//!   self-despawns a character whose caps loaded but yielded no FLVER, and `ChrSet::RemoveChrIns`
-//!   nulls the entry on its way out. Calling `RemoveChrIns` on that pointer again would hand a
-//!   freed `ChrIns` to `CSDelayDeleteMan` a second time. Drop the pointer and say so.
-//! * [`Poll::Ready`] -- possession may start.
+//! * [`Poll::Expired`]: we gave up; the creature is ours to remove.
+//! * [`Poll::Vanished`]: `EnemyIns::InitializeCharacterRendering` self-despawned it (caps loaded,
+//!   no FLVER) and `ChrSet::RemoveChrIns` nulled the entry; removing it again would hand a freed
+//!   `ChrIns` to `CSDelayDeleteMan` twice.
+//! * [`Poll::Ready`]: possession may start.
 
 // Pure state handling; ungated so `cargo test` proves it on the host with no game running.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -39,8 +24,7 @@
 pub(crate) enum Gate {
     /// `chrSet->entries[slot].chrIns` is still the pointer the spawn returned.
     ///
-    /// First because it is the cheapest and because everything after it reads through that pointer:
-    /// once the game has taken the character back, the rest are reads of freed memory.
+    /// First: every later gate reads through that pointer.
     Registered = 0,
     /// `3 <= chrRes->step < 6`, which is `ChrIns::IsInLoadedState` spelled as a field read.
     ChrResLoaded = 1,
@@ -49,10 +33,7 @@ pub(crate) enum Gate {
     /// Must not be evaluated before [`Self::ChrResLoaded`]; see the module docs.
     AssetsResident = 2,
     /// The `ChrCtrl` chain possession itself needs -- the control block, its back-pointer to this
-    /// `ChrIns`, and the real `ComManipulator` the thunk will forward to.
-    ///
-    /// Last because it is the one whose failure means "not yet built" rather than "not yet loaded",
-    /// and because it is the precondition for the very next thing the engine does.
+    /// `ChrIns`, and the real `ComManipulator` whose vtable is swizzled.
     Drivable = 3,
 }
 
@@ -142,15 +123,9 @@ impl Readiness {
 
     /// Evaluate the gates in order, stopping at the first that is not satisfied.
     ///
-    /// `evaluate` answers `Some(true)`, `Some(false)`, or `None` for a gate that cannot be decided
-    /// on the running build -- which is [`Gate::AssetsResident`] on a build whose `EneDat` offsets
-    /// nobody has measured. `None` skips the gate rather than failing it: the alternative is a
-    /// spawn layer that refuses to work at all on a third build, when three of its four gates are
-    /// byte-proven identical across both known ones.
-    ///
-    /// A gate is never asked once an earlier one has answered `false`, which is the ordering
-    /// contract the module docs describe and the reason this takes a closure rather than a struct
-    /// of pre-computed booleans.
+    /// `evaluate` answers `None` for a gate undecidable on the running build ([`Gate::AssetsResident`]
+    /// with unmeasured `EneDat` offsets), which skips it. A closure, so no gate is asked after an
+    /// earlier `false`.
     pub(crate) fn observe(
         &mut self,
         elapsed_ms: u64,
@@ -226,10 +201,8 @@ mod tests {
         assert_eq!(readiness.reached(), Some(Gate::Drivable));
     }
 
-    /// The ordering contract. 1.16.2 `FUN_1404ca4a0` does not null-check its `EneDat*`, and the
-    /// only thing that establishes there is one is the step gate before it. A poll that asked for
-    /// assets while the step said "not loaded" would be reading through a pointer the game has not
-    /// published.
+    /// Assets are never asked while the step gate says not loaded (1.16.2 `FUN_1404ca4a0` does
+    /// not null-check its `EneDat*`).
     #[test]
     fn no_gate_is_asked_once_an_earlier_one_has_said_no() {
         let mut recorder = Recorder::new([Some(true), Some(false), Some(true), Some(true)]);
@@ -243,10 +216,7 @@ mod tests {
         );
     }
 
-    /// The one outcome that must not remove the character. The game self-despawns a chr whose caps
-    /// loaded but yielded no FLVER, and `ChrSet::RemoveChrIns` nulls the entry on its way out.
-    /// Handing that same pointer to `WorldChrManImp::RemoveChrIns` again hands a freed `ChrIns` to
-    /// `CSDelayDeleteMan` twice.
+    /// A vanished character is not removed again.
     #[test]
     fn registration_going_away_after_it_was_there_is_a_self_despawn_not_a_timeout() {
         let mut readiness = Readiness::new(5_000);

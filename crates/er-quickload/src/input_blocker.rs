@@ -9,23 +9,10 @@ use crate::mh::{MH_STATUS, UnionFn, register_union_hook};
 
 static INPUT_BLOCKER: OnceLock<&'static InputBlocker> = OnceLock::new();
 pub use er_telemetry_core::counters::DINPUT_INJECTED_KEY_STAMPS;
-/// DIAGNOSTIC: how many times the game actually calls the DInput keyboard `GetDeviceState`
-/// (i.e. whether native ER reads keyboard input via DInput at all). If the keyboard counter stays 0
-/// while the harness holds, ER does not read keyboard via DInput on native -> our `set_injected_key`
-/// stamp never reaches the game and a different injection path (WM_KEYDOWN / RawInput) is required.
-///
-/// # Answered on the native Linux build, 2026-09-16
-///
-/// It does read it. Run br-20260916-074718-82a9, a native Steam install, ended with
-/// `oracle_dinput_kb_hook_fires = 17118` and `oracle_dinput_injected_key_stamps = 32`, so the game
-/// calls the keyboard `GetDeviceState` constantly and our scancode reaches the buffer it reads.
-///
-/// That is worth stating because it rules the channel out as a suspect: a held `DIK_W` (0x11) moved
-/// the player exactly `0.000` on that run while the harness reported `delivered=true`, the product
-/// export was confirmed reached by an `Interceptor` (`calls: 1, lastDik: 17`), and these counters
-/// showed the stamp landing. Whatever swallows that press is downstream of the stamp, not the
-/// absence of a DInput read, so do not go looking for `WM_KEYDOWN` or RawInput on the strength of a
-/// dead keypress alone -- check these two counters first.
+/// DIAGNOSTIC: calls the game makes to the DInput keyboard `GetDeviceState`. The game does read it:
+/// run br-20260916-074718-82a9 (native Steam) ended with `oracle_dinput_kb_hook_fires = 17118` and
+/// `oracle_dinput_injected_key_stamps = 32`. A held `DIK_W` still moved the player 0.000 there, so a
+/// dead keypress is downstream of the stamp; check these counters before suspecting the channel.
 pub use er_telemetry_core::counters::DINPUT_KB_HOOK_FIRES;
 pub(crate) use er_telemetry_core::counters::DINPUT_SUPPRESSED_ARROW_KEYS;
 pub(crate) use er_telemetry_core::counters::INJECTED_KEY;
@@ -72,8 +59,7 @@ impl InputBlocker {
             return Ok(());
         }
         unsafe { install_dinput_hooks()? };
-        // A failure here is not fatal: the keyboard path still works, and a machine with no pad
-        // never loads the module at all.
+        // Not fatal: a machine with no pad never loads the module.
         unsafe { install_xinput_hook() };
         self.hooks_installed.store(true, Ordering::Relaxed);
         Ok(())
@@ -94,15 +80,10 @@ impl InputBlocker {
             .fetch_and(inputs.complement().bits(), Ordering::Relaxed);
     }
 
-    /// Inject a keyboard key (DInput DIK scancode) into the blocked keyboard state each poll until
-    /// cleared (0 = none). User input remains suppressed.
     /// Hold a pad state for the game's next `XInputGetState`, or clear it with all zeroes.
     pub fn set_injected_pad(&self, buttons: u16, thumb_lx: i16, thumb_ly: i16) {
-        // Installed here, not in `install_hooks`, because the game loads its XInput module long
-        // after the blocker's hooks go in: on run br-20260916-081331-8453 the eager install found no
-        // `xinput1_4.dll` and silently did nothing, and the entry's `e9 d1 ec 74 02` -- a Wine
-        // forwarding thunk, not a detour -- made it look installed. This runs on every hold, is a
-        // cheap atomic load once the hook is in, and cannot install twice.
+        // Here as well as in `install_hooks`: the game loads its XInput module long after the
+        // blocker's hooks go in (br-20260916-081331-8453). Idempotent.
         // SAFETY: resolves a loaded module by name and fails closed when it is absent.
         unsafe { install_xinput_hook() };
         INJECTED_PAD_BUTTONS.store(u32::from(buttons), Ordering::Relaxed);
@@ -110,6 +91,7 @@ impl InputBlocker {
         INJECTED_PAD_THUMB_LY.store(i32::from(thumb_ly), Ordering::Relaxed);
     }
 
+    /// Hold a DInput DIK scancode in the keyboard buffer on every poll until cleared (0 = none).
     pub fn set_injected_key(&self, dik: u8) {
         INJECTED_KEY.store(dik, Ordering::Relaxed);
     }
@@ -202,10 +184,8 @@ pub(crate) use er_telemetry_core::counters::DINPUT_KB_GET_STATE_ORIG;
 
 /// The keyboard detour, in the hook union's four-`usize` shape.
 ///
-/// `DINPUT_KB_GET_STATE_ORIG` may hold the next handler in the chain rather than the game
-/// trampoline, so it is called through [`UnionFn`] and not through the narrower three-argument
-/// `GetDeviceState` signature. The `usize` return carries the `HRESULT` in its low 32 bits, which
-/// is where the caller reads it from, so it is passed straight back.
+/// `DINPUT_KB_GET_STATE_ORIG` may hold the next handler in the chain, so it is called through
+/// [`UnionFn`]. The `HRESULT` is in the low 32 bits of the `usize` return, passed straight back.
 unsafe extern "system" fn dinput_kb_get_state_hook(
     device: usize,
     size: usize,
@@ -220,15 +200,8 @@ unsafe extern "system" fn dinput_kb_get_state_hook(
     let call: UnionFn = unsafe { std::mem::transmute::<usize, UnionFn>(next) };
     let raw = unsafe { call(device, size, data, unused) };
     let (hr, size, data) = (raw as i32, size as u32, data as *mut u8);
-    // The stamp must PRECEDE the latch (2026-09-05). The save-file picker does not read this buffer
-    // when the game does -- it LATCHES a copy here, and the copy used to be taken before
-    // `stamp_injected_dinput_key` wrote anything into it. So the picker was the one consumer in the
-    // process structurally incapable of seeing an injected key: the pause menu, which reads the
-    // buffer later, consumed injected Up and E perfectly (cell 0 -> 6, then the System pane opened),
-    // while an injected Right inside the file browser changed nothing in any of the fourteen live
-    // GridControls -- measured by diffing them across the press on br-20260905-181031-f1a0. Both
-    // halves of that comparison came from the same run and the same channel, so the only variable
-    // left was which side of this line the consumer sat on.
+    // The stamp (inside `zero_blocked_dinput_state`) must precede the picker's latch, which copies
+    // the buffer here; latched first, the picker never saw an injected key (br-20260905-181031-f1a0).
     zero_blocked_dinput_state(hr, size, data, InputFlags::Keyboard);
     if hr == 0 && !data.is_null() {
         crate::save_picker_latch_dinput_keyboard_state(data as *const u8, size as usize);
@@ -253,28 +226,15 @@ fn zero_blocked_dinput_state(hr: i32, size: u32, data: *mut u8, flags: InputFlag
         unsafe { std::ptr::write_bytes(data, 0, size) };
     }
 
-    // Focus-independent keyboard injection (2026-09-05). The stamp used to live inside the
-    // `is_blocked` branch, so the harness could only put a key in front of the game while the input
-    // block was engaged -- and the can-move probe never engages it in-world, so its key never landed.
-    // Worse, the probe's actual delivery path was `SendInput` -> RawInput, which ER cannot read:
-    // `eldenring.exe` (1.17) imports no RawInput API at all -- not `GetRawInputData`, not
-    // `GetRawInputBuffer`, not `RegisterRawInputDevices` (the string is absent from the image; the
-    // USER32 import block carries `GetKeyState`/`GetKeyboardState`/`ToAscii` and `DINPUT8`'s
-    // `DirectInput8Create`). That is why run br-20260905-031610-5406 reported
-    // `supplied_movement_input_frames=150` beside `rawinput_key_events=0`: 150 SendInputs the game
-    // had no code path to observe. The 4325 `GetRawInputData` calls our counter saw are the overlay's,
-    // not the game's.
-    //
-    // Stamping here is focus-independent by construction: it runs after DInput has filled (or, when
-    // the window is not foreground, zeroed) the buffer, so the byte the game reads is ours either way.
-    // No `SetForegroundWindow`, no focus theft -- the point of the change.
+    // Outside the `is_blocked` branch, so injection works with the block released, and after DInput
+    // has filled (or, unfocused, zeroed) the buffer, so it is focus-independent. The 4325
+    // `GetRawInputData` calls our counter saw on br-20260905-031610-5406 were the overlay's; the
+    // game imports no RawInput API.
     stamp_injected_dinput_key(size, data, flags);
 }
 
-/// Write the harness's injected DirectInput scancode into the keyboard buffer the game is about to
-/// read. Runs on every keyboard `GetDeviceState` regardless of the input block, so injection does not
-/// depend on either the block being engaged or ER holding the keyboard focus. A zero `INJECTED_KEY`
-/// (the resting value) stamps nothing, so this is inert outside an active injection window.
+/// Write the injected DirectInput scancode into the keyboard buffer the game is about to read.
+/// Inert while `INJECTED_KEY` is 0.
 fn stamp_injected_dinput_key(size: usize, data: *mut u8, flags: InputFlags) {
     if !flags.contains(InputFlags::Keyboard) || size < DINPUT_KEYBOARD_BUFFER_LEN {
         return;
@@ -327,12 +287,9 @@ unsafe fn install_dinput_hooks() -> Result<(), MH_STATUS> {
         })
     };
 
-    // Through the union, never a bare `MhHook`. `er-net-effects` and `er-enemynpc-effects`
-    // detour this same `GetDeviceState` slot, and each links its own MinHook instance -- two
-    // instances on one prologue overwrite each other's trampolines and the loser silently never
-    // runs. Owning it in the union is also what lets those DLLs chain in through this DLL's
-    // `er_effects_union_register_2720` export. See the [[shared]] rows in
-    // scripts/me3-dll-conflicts.toml.
+    // Through the union, never a bare `MhHook`: `er-net-effects` and `er-enemynpc-effects` detour
+    // this slot too and chain in through `er_effects_union_register_2720` (the [[shared]] rows in
+    // scripts/me3-dll-conflicts.toml).
     unsafe {
         register_union_hook(
             keyboard_addr,
@@ -343,13 +300,10 @@ unsafe fn install_dinput_hooks() -> Result<(), MH_STATUS> {
     Ok(())
 }
 
-// -------------------------------------------------------------------------------------------
-// XInput, which is the stage this machine's ELDEN RING actually acts on
-// -------------------------------------------------------------------------------------------
+// ----- XInput -------------------------------------------------------------------------------
 
-/// Field offsets inside `XINPUT_STATE`, which is 16 bytes: a packet number, then the
-/// `XINPUT_GAMEPAD` -- a button mask, two trigger bytes, then four stick axes as signed 16-bit
-/// values in the order `sThumbLX`, `sThumbLY`, `sThumbRX`, `sThumbRY`.
+/// Field offsets in the 16-byte `XINPUT_STATE`: packet number, then `XINPUT_GAMEPAD` (button mask,
+/// two trigger bytes, `sThumbLX`, `sThumbLY`, `sThumbRX`, `sThumbRY` as i16).
 const XINPUT_STATE_PACKET_OFFSET: usize = 0x00;
 const XINPUT_STATE_BUTTONS_OFFSET: usize = 0x04;
 const XINPUT_STATE_THUMB_LX_OFFSET: usize = 0x08;
@@ -357,26 +311,10 @@ const XINPUT_STATE_THUMB_LY_OFFSET: usize = 0x0a;
 
 static ORIG_XINPUT_GET_STATE: AtomicUsize = AtomicUsize::new(0);
 
-/// Add the harness's pad state to what the pad actually reported.
-///
-/// # Why this exists beside the DirectInput stamp
-///
-/// Both are needed because they are different stages and the game acts on whichever device is live.
-/// On run br-20260916-074718-82a9 the keyboard stamp was provably reaching the game --
-/// `DINPUT_KB_HOOK_FIRES` 21342, `DINPUT_INJECTED_KEY_STAMPS` 35, the product export confirmed
-/// reached by an `Interceptor` -- and a held `DIK_W` moved the character exactly 0.000. An
-/// `XInputGetState` counter on the same run read 590 polls in six seconds, all on slot 0, every one
-/// returning `ERROR_SUCCESS`: a pad is connected and ER is reading it about 98 times a second.
-///
-/// The original runs first and its answer is kept; this only ORs in what was asked for, so a real
-/// pad in a real hand keeps working while an injection window is open. The packet number is bumped
-/// whenever anything was added, because a consumer that skips unchanged packets would otherwise
-/// never see the injected frame.
-///
-/// Registered through this DLL's union rather than as a bare `MhHook`, in the four-argument
-/// shape: `er-npc-summons` chains its picker's pad handler onto the same followed address, and a
-/// second MinHook on one prologue silently drops one of the two. `ORIG_XINPUT_GET_STATE` may hold
-/// the next handler, so it is called through `UnionFn`.
+/// Merge the harness's pad state into what the real pad reported (see `er_quickload_hold_xinput_pad`
+/// for why the keyboard stamp alone is not enough). The packet number is bumped when anything was
+/// added, since a consumer may skip unchanged packets. In the union's four-argument shape:
+/// `er-npc-summons` chains a pad handler onto the same address.
 unsafe extern "system" fn xinput_get_state_detour(
     user_index: usize,
     state_ptr: usize,
@@ -428,8 +366,7 @@ unsafe extern "system" fn xinput_get_state_detour(
 ///
 /// # Safety
 ///
-/// Runs in the target process once XInput is loaded. A missing module is not an error: a machine
-/// with no pad never loads one, and the keyboard path covers that case.
+/// Runs in the target process. A missing module is not an error (no pad, no module).
 unsafe fn install_xinput_hook() {
     if ORIG_XINPUT_GET_STATE.load(Ordering::Relaxed) != 0 {
         return;
@@ -445,15 +382,8 @@ unsafe fn install_xinput_hook() {
         let Some(exported) = (unsafe { GetProcAddress(module, s!("XInputGetState")) }) else {
             continue;
         };
-        // Follow a Wine forwarding thunk before hooking.
-        //
-        // On this prefix the export does not begin a function: it reads `e9 d1 ec 74 02`, a
-        // five-byte relative jump into the module's real implementation. Detouring that address
-        // means overwriting the jump itself, and the install silently fails to take -- measured on
-        // run br-20260916-081922-9b62, where `XINPUT_HOOK_FIRES` stayed 0 while
-        // `DINPUT_KB_HOOK_FIRES` climbed to 310 on the same snapshot, so the counters were live and
-        // this detour simply never ran. It also made the entry look already hooked, which is how a
-        // Wine thunk gets mistaken for somebody else's trampoline.
+        // Follow a Wine forwarding thunk (`e9 d1 ec 74 02`) to the real implementation: detouring
+        // the jump itself silently never fired (br-20260916-081922-9b62).
         const JMP_REL32: u8 = 0xe9;
         const JMP_REL32_LEN: usize = 5;
         let mut target = exported as usize;
@@ -463,9 +393,7 @@ unsafe fn install_xinput_hook() {
             let displacement = unsafe { *((target + 1) as *const i32) };
             target = (target + JMP_REL32_LEN).wrapping_add_signed(displacement as isize);
         }
-        // Through the union, so `er-npc-summons`' pad handler on this same followed address
-        // chains instead of losing the prologue (the `[[shared]]` row in
-        // scripts/me3-dll-conflicts.toml).
+        // Through the union (the `[[shared]]` row in scripts/me3-dll-conflicts.toml).
         // SAFETY: the handler has the union's four-`usize` shape and calls its slot through it.
         if unsafe { register_union_hook(target, xinput_get_state_detour, &ORIG_XINPUT_GET_STATE) }
             .is_err()
@@ -473,9 +401,7 @@ unsafe fn install_xinput_hook() {
             ORIG_XINPUT_GET_STATE.store(0, Ordering::Relaxed);
             continue;
         }
-        // No log line: this module has none, and `XINPUT_HOOK_FIRES` climbing from zero is the
-        // same report without inventing a logger here. A zero counter beside a loaded
-        // `xinput1_4.dll` is the shape that means this install failed.
+        // No logger here: a zero `XINPUT_HOOK_FIRES` beside a loaded xinput DLL means it failed.
         return;
     }
 }

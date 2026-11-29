@@ -1,66 +1,34 @@
 //! How far in front of the player a spawned creature goes, once its own size is known.
 //!
-//! # The defect this exists to close
+//! The placed distance is `max(distance_m, creature_radius + player_radius + `[`CLEARANCE_M`]`)`.
+//! Measured: c6310's `hitRadius` is 4.00 m (`NpcParam 63100000`, also read off
+//! `CSChrPhysicsModule+0x344`), so the old fixed `distance_m` of 3.0 put the player inside it.
+//! Overlap is horizontal, so the radius (`+0x344`) decides it, not `hitHeight`.
 //!
-//! `[spawn].distance_m` was the whole answer, and it is one number for every creature from a
-//! Ballista to a Fallingstar Beast. Measured, from the run that produced this module: c6310's
-//! physics capsule is `hitRadius` **4.00 m** (`NpcParam 63100000`, and the same value the camera
-//! layer read off `CSChrPhysicsModule+0x344` that session), and `distance_m` was **3.0**. So the
-//! creature was created with the player already a metre inside its own capsule. Eight other
-//! possessions in that same session placed creatures whose capsules were 0.80-2.70 m tall and
-//! none of them overlapped; the one that did is the one the player did not walk away from.
+//! The physics module exists only after `CSChrPhysicsModule::InitForEnemy`, long after
+//! `SpawnDynamicChr` returns. The request's position is not read on the creature path
+//! ([`crate::possess::layout::chr_spawn_request`]); `finish_spawn` places the creature once it is
+//! drivable (166-249 ms later on the nine spawns in the reference log), when the capsule reads.
 //!
-//! # `distance_m` is now a floor, not the answer
-//!
-//! The placed distance is `max(distance_m, creature_radius + player_radius + `[`CLEARANCE_M`]`)`,
-//! so a small creature still lands exactly where the file says and a large one is pushed out until
-//! its capsule clears the player's. The config file says so in the comment beside the key; a
-//! player who wants a creature closer than its own body allows cannot have it, and that is the
-//! point rather than a limitation.
-//!
-//! # Why the radius and not the height
-//!
-//! `hitHeight` is what the camera layer sizes itself on, because the camera cares how tall the
-//! subject is. Overlap is horizontal: two capsules intersect when their centres are closer than
-//! the sum of their radii, whatever their heights. `+0x344` is the field that decides it.
-//!
-//! # The chicken and egg, and where it is actually resolved
-//!
-//! A creature's `CSChrPhysicsModule` does not exist until `CSChrPhysicsModule::InitForEnemy` has
-//! run, which is long after `SpawnDynamicChr` returns -- so the radius cannot be read when the
-//! request is built. It does not need to be: the request's position field is not read on the
-//! creature path at all (see [`crate::possess::layout::chr_spawn_request`]), and the creature is
-//! actually put somewhere by `finish_spawn`, once it is drivable. That is 166-249 ms later on the
-//! nine spawns in the reference log, and by then the capsule reads. So this arithmetic runs at
-//! placement time, on the real number, and never on a guess.
-//!
-//! Everything here is pure, so `cargo test` proves it on the host with no game running.
+//! Pure, tested on the host.
 
 // Pure arithmetic; it stays ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 /// The gap left between the two capsules, in metres, on top of both radii.
 ///
-/// One metre: far enough that a creature which settles or takes one step on its first frame does
-/// not immediately re-enclose the player, and short enough that the creature is still obviously
-/// "in front of you" rather than across the clearing.
+/// Enough that a first-frame step does not re-enclose the player.
 pub(crate) const CLEARANCE_M: f32 = 1.0;
 
 /// The furthest a creature may be pushed out, in metres.
 ///
-/// The same fifty metres `crate::possess::game::MAX_TARGET_DISTANCE_SQUARED` bounds a target search
-/// at, and for the same reason: a creature further away than the mod would ever look for one is not
-/// a spawn the player can make sense of. Nothing in the shipped `NpcParam` gets near it -- the
-/// largest `hitRadius` is well under twenty -- so this is a bound on the arithmetic rather than on
-/// any real creature.
+/// The same bound as `crate::possess::game::MAX_TARGET_DISTANCE_SQUARED`; the largest shipped
+/// `hitRadius` is well under twenty.
 pub(crate) const MAX_DISTANCE_M: f32 = 50.0;
 
 /// The largest capsule radius that is believed rather than discarded, in metres.
 ///
-/// A physics module that has not finished initialising, or a pointer chain that landed somewhere
-/// wrong, reads as a float rather than as a failure. Anything outside `(0, 25]` is treated as
-/// unreadable, which falls back to the configured distance instead of hurling the creature to the
-/// clamp.
+/// Outside `(0, 25]` the read is treated as garbage and the configured distance is used.
 const MAX_BELIEVABLE_RADIUS_M: f32 = 25.0;
 
 /// Where the creature goes, and enough of why for the log line to say it.
@@ -106,9 +74,7 @@ fn believable(radius: Option<f32>) -> Option<f32> {
 
 /// Decide the placement distance.
 ///
-/// `configured_m` is `[spawn].distance_m`, already bounded to 1..50 by the settings validator; it
-/// is re-sanitised here anyway, because this function is the last thing between a number and a
-/// character being put on top of the player.
+/// `configured_m` is `[spawn].distance_m`, re-sanitized here although the validator bounds it.
 #[must_use]
 pub(crate) fn place(
     configured_m: f32,

@@ -75,6 +75,13 @@
   ETA; a pipeline with stages prints each stage's duration when it ends (attack similarity:
   `Timing.lap`). `python3 scripts/er-mechanics-progress.py --selftest` checks the counter line,
   and the attack-similarity `--selftest` checks the stage lines.
+  - A percentage or a time left on a counter line names what it is a share of (user, 2026-11-29,
+    of "142/143 attack sets ... 99.5% of the estimated work, ~0s left" during a run with stages
+    still to come: the user "can tell what percentage 142/143 represents (99.5) but cannot tell
+    what percent of the overall work still remains"). A stage's share is labelled as the stage's;
+    when the run knows its other stages' expected seconds (`Count(whole=...)`), the line also
+    gives the whole run's share done and its time left. An item running past its estimate reads
+    "past the estimate", never "~0s left". The progress `--selftest` checks the wording.
   - An ETA over items of unequal cost is a projection, and says what it projects from. A
     count-linear one assumes every item costs the same; a weighted one (`Count(weight=...)`)
     assumes its weight predicts time, and neither assumption holds by default. r11 of attack

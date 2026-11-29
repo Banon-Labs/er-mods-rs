@@ -1,21 +1,10 @@
 //! `er-npc-possess.derived.toml` -- what the mod decided, and what it refused.
 //!
-//! # Why a whole second file
+//! Every animation the generator looked at: those on offer with bucket, rank and reach, and those
+//! withheld with the reason.
 //!
-//! A moveset layer that quietly drops half of a boss's attacks is indistinguishable, from the
-//! player's chair, from one that is broken. Both look like "I press the button and nothing
-//! interesting happens". So every animation the generator looked at appears here: the ones on
-//! offer with their bucket, rank and reach, and the ones withheld with the reason they were
-//! withheld. If a favourite attack is missing, this file says whether it was denied, and for what.
-//!
-//! # It is output, not input
-//!
-//! Nothing reads it back. Corrections go in `er-npc-possess.toml` under `[chr.cNNNN]`, where
-//! `unusable = [...]`, `usable = [...]` and `pin = { r2 = 3046 }` are already parsed. That split
-//! is deliberate: this file is rewritten on every possession, so an edit here would be lost the
-//! next time the hotkey was pressed, and a config file that silently discards your edits is worse
-//! than no config file. The header says so in the file itself, where somebody about to type into
-//! it will actually see it.
+//! Output only, rewritten on every possession; corrections go in `er-npc-possess.toml` under
+//! `[chr.cNNNN]` (`unusable`, `usable`, `pin`), and the file's header says so.
 
 // Pure text generation; ungated so `cargo test` proves it on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -46,12 +35,8 @@ pub(crate) fn render(chr_id: u32, moveset: &Moveset, summary: &str) -> String {
     );
     let _ = writeln!(out, "[chr.c{chr_id:04}]");
     let _ = writeln!(out, "# {summary}");
-    // Said in words, not left to be inferred from four zeroes in the counts above. A creature whose
-    // whole moveset is `movement` answers every attack button with a walk clip, which from the
-    // player's chair is indistinguishable from a mod that has stopped working -- and 25 of the 408
-    // creatures in the shipped table really are like that (a Balloon Dummy has no attacks, and no
-    // amount of fixing will give it any). The counts were already here and nobody read them as a
-    // sentence; this is the sentence.
+    // A movement-only moveset answers every attack button with a walk clip; 25 of the 408 shipped
+    // creatures are like that (a Balloon Dummy has no attacks), so it is said in words.
     if !moveset.moves.is_empty() && moveset.bucket(Bucket::Movement).count() == moveset.moves.len()
     {
         out.push_str(
@@ -92,9 +77,8 @@ pub(crate) fn render(chr_id: u32, moveset: &Moveset, summary: &str) -> String {
             } else {
                 format!(" plays {}", entry.played)
             };
-            // A grab says who it needs. `ThrowParam.DefChrId` is matched exactly against the
-            // victim's `ChrIns::npcId`, so "grab" on its own would be a half-truth: c2120's grab
-            // works on the player and on nothing else in the game. The range is the row's `Dist`.
+            // `ThrowParam.DefChrId` is matched exactly against the victim's `ChrIns::npcId` (c2120's
+            // grab works only on the player). The range is the row's `Dist`.
             let grab = if entry.grab() {
                 let victims: Vec<String> = entry
                     .throws
@@ -107,13 +91,8 @@ pub(crate) fn render(chr_id: u32, moveset: &Moveset, summary: &str) -> String {
                         }
                     })
                     .collect();
-                // And whether it can actually complete. A grab whose only victim is the player
-                // is refused for as long as the possession lasts: the neuter sets
-                // `chrFlags1c5 & 0x10` on the player's body and `IsImmuneToAttack` reads exactly
-                // that bit before the hit that would start the throw ever reaches `ApplyDamage`.
-                // Saying "throws the player" and stopping there would send somebody hunting for a
-                // bug in their own config. A row that also names a creature is not refused, so
-                // the note is only added when every row is the player's.
+                // A player-only grab cannot complete: the neuter sets `chrFlags1c5 & 0x10`, which
+                // `IsImmuneToAttack` reads before the hit reaches `ApplyDamage`.
                 let refused = if entry.throws.iter().all(Throw::victim_is_player) {
                     " -- REFUSED while you are possessing, because your own body is the only \
                      victim it has and possession makes it invincible; the swing still plays"
@@ -124,19 +103,14 @@ pub(crate) fn render(chr_id: u32, moveset: &Moveset, summary: &str) -> String {
             } else {
                 String::new()
             };
-            // The prefix is printed only when it is not the field write, because that is when it
-            // is worth knowing: the move is fired through PlayAnimationByBehaviorName rather than
-            // by writing a field, and the name it is fired under is the one shown.
+            // Shown only when fired through PlayAnimationByBehaviorName.
             let by = if entry.prefix.is_field_write() {
                 String::new()
             } else {
                 format!(" via {}{:04}", entry.prefix.name(), entry.fire)
             };
-            // Whether a press during this move can chain, or has to wait it out. The distinction
-            // is the difference between a combo and a pause, so it is said per move rather than
-            // left for the player to infer from how it feels. `chains from` is the start of the
-            // animation's own TimeAct cancel window; "no chain window" means the animation
-            // authors none and a press during it waits for the animation to end.
+            // `chains from` is the start of the TimeAct cancel window; with none, a press waits
+            // for the animation to end.
             let chain = match entry.chain_from_s() {
                 Some(from) => format!(" chains from {from:.2}s"),
                 None => String::from(" no chain window -- a press during it waits"),
@@ -164,17 +138,9 @@ pub(crate) fn render(chr_id: u32, moveset: &Moveset, summary: &str) -> String {
 
 /// The `[pages]` block: which attack set each hand is on, and what its two buttons lead with.
 ///
-/// # Why the page needs a report at all
-///
-/// The page is the one piece of moveset state the player moves, and it is invisible: nothing on
-/// screen says whether right arrow has been pressed three times or none. Every other decision in
-/// this file was made offline and is fixed for the possession; this one changes under the player's
-/// hand, so it is the one most worth being able to look up.
-///
-/// `leads with` is what the next press gives from a standing start. A press made mid-combo or at an
-/// unusual distance can still land elsewhere -- the rank cursor walks on from the page, and the
-/// `context` model filters by reach -- and the note below says so rather than letting the block
-/// read as a promise.
+/// The page is the one moveset state the player moves, and nothing on screen shows it. `leads with`
+/// is the next press from a standing start; mid-combo or at other distances the rank cursor and
+/// the `context` model's reach filter can land elsewhere, as the block's note says.
 pub(crate) fn pages_block(dispatcher: &Dispatcher) -> String {
     let mut out = String::from(
         "\n# ---------------------------------------------------------------------------\n\
@@ -233,17 +199,8 @@ pub(crate) fn pages_block(dispatcher: &Dispatcher) -> String {
 
 /// The same file, for a spawn that never produced a creature to report on.
 ///
-/// # Why the refusal goes here rather than only in the log
-///
-/// `mode = "spawn"` is the one mode where the player picks a number out of thin air, and the number
-/// they picked is the thing most likely to be wrong. A refusal that lives only in
-/// `er-npc-possess.log` asks them to go and find a log; this file is already the place they are
-/// told to look after a press, it is already regenerated on every press, and it is named in the
-/// same breath as the config they need to edit. So a bad `chr_id` explains itself in the file
-/// beside the file that set it.
-///
-/// It overwrites the previous possession's moveset report, which is correct: this file always
-/// describes the most recent press, and the most recent press produced no moveset.
+/// A bad `mode = "spawn"` `chr_id` explains itself here, beside the config that set it. It
+/// overwrites the previous report: this file always describes the most recent press.
 pub(crate) fn render_spawn_refusal(chr_id: u32, reason: &str) -> String {
     let mut out = String::new();
     out.push_str(
@@ -342,9 +299,7 @@ mod tests {
         assert!(!armed.contains("HAS NO ATTACK ANIMATIONS"), "{armed}");
     }
 
-    /// The page is the only piece of moveset state the player moves, and nothing on screen shows
-    /// it. The report is where they look it up, so what it says has to be the truth about the live
-    /// dispatcher rather than a fixed line of prose.
+    /// The pages block reports the live dispatcher.
     #[test]
     fn the_pages_block_names_the_current_set_and_what_each_button_leads_with() {
         let mut engine = dispatcher("4500 3000:0:0:1 3001:0:1:1 3002:0:2:1 3010:1:0:1");
@@ -416,10 +371,8 @@ mod tests {
         );
     }
 
-    /// A player-only grab cannot complete while the possession is running -- the neuter's
-    /// invincibility bit is the same one `IsImmuneToAttack` reads, and it drops the hit before
-    /// `ApplyDamage` can hand `throwTypeId` to the throw system. Saying "throws the player" and
-    /// stopping there sends somebody hunting for a bug in their own config.
+    /// A player-only grab is reported as refused: the neuter's invincibility bit is the one
+    /// `IsImmuneToAttack` reads before `ApplyDamage` hands `throwTypeId` to the throw system.
     #[test]
     fn a_player_only_grab_says_it_is_refused_while_possessing() {
         let text = render(2120, &moveset("2120 3022g0,100:0:0:1"), "summary");
@@ -455,9 +408,7 @@ mod tests {
         assert!(text.contains("[chr.c4500]"));
     }
 
-    /// A refused spawn has to name the id that was refused and the reason, and it has to still be
-    /// a TOML file -- a player copying a block out of it into the real config gets a rejection they
-    /// cannot explain otherwise.
+    /// A refused spawn names the id and the reason, and is still TOML.
     #[test]
     fn a_refused_spawn_names_the_id_and_the_reason_and_still_parses() {
         let text = render_spawn_refusal(
@@ -474,9 +425,7 @@ mod tests {
         );
     }
 
-    /// The refusal must not blame distance or the current map: any four-digit id is spawnable, and
-    /// sending the player off to stand nearer something would be sending them after the wrong
-    /// cause.
+    /// The refusal does not blame distance or the map: any four-digit id is spawnable.
     #[test]
     fn the_refusal_says_residency_is_not_the_reason() {
         let text = render_spawn_refusal(4500, "whatever");
@@ -515,9 +464,7 @@ mod tests {
         assert!(position("3001 =") < position("3002 ="));
     }
 
-    /// The file must survive being handed back to this crate's own TOML reader -- otherwise a
-    /// player who copies a block out of it into the real config gets a rejection they cannot
-    /// explain.
+    /// The file parses with this crate's own TOML reader.
     #[test]
     fn the_rendered_file_parses_as_toml() {
         let text = render(

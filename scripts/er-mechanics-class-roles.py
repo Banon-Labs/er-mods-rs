@@ -101,8 +101,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PREFS = HERE.parent / "data" / "ash-preferences.toml"
-#: The L1 attacks thrown out of movement, scored per family beside the L1 string (user, 2026-10-19:
-#: value is moveset-dependent, standing R1 is not the only animation). They are the L1 side of
+#: The L1 attacks thrown out of movement, scored per family beside the L1 string (user,
+#: 2026-10-19). They are the L1 side of
 #: `er-mechanics-parry.MOVE_SLOTS` (running, rolling, backstep and crouch R1). With a powerstance
 #: pair they are `dual_dash`, `dual_roll`, `dual_bstep` and `dual_crouch`
 #: (`er-mechanics-powerstance-guard.DUAL_SLOTS`). With a plain off hand they are L1 #1: the
@@ -141,9 +141,9 @@ LOWER_BETTER = ({"r1_recovery", "r1_startup", "stamina", "l1_startup", "l1_recov
 #: Costs in HP per attack, subtracted rather than normalised: weight x cost / the pool's best value
 #: of the paired HP feature, so with the paired feature's weight an HP of cost counts as an HP of
 #: damage lost (`er-mechanics-parry.py` `weapons`: the riposte the corpus's parriers are expected
-#: to land per attack I throw; user, 2026-10-10: "Model parrying"; `er-mechanics-perfect-block.py`
-#: `weapons`: what the corpus's perfect blockers take off per attack, user 2026-10-10). The weight
-#: sits outside the normalising total, so a pool with no costs scores as before.
+#: to land per attack I throw; `er-mechanics-perfect-block.py` `weapons`: what the corpus's
+#: perfect blockers take off per attack; user 2026-10-10). The weight sits outside the
+#: normalising total, so a pool with no costs scores as if there were none.
 PENALTIES = {"parry_cost": "ar", "l1_parry_cost": "l1_hit", "pb_cost": "ar", "l1_pb_cost": "l1_hit"}
 #: Gains in HP per attack, added the way `PENALTIES` subtract but with the paired feature's own
 #: weight, so an HP a feint lands counts as an HP of hit damage (`FeintModel`) and no new weight
@@ -151,17 +151,14 @@ PENALTIES = {"parry_cost": "ar", "l1_parry_cost": "l1_hit", "pb_cost": "ar", "l1
 BONUSES = {"feint_hp": "ar"}
 LEFT_CHAIN = ("left_1", "left_2", "left_3", "left_4", "left_5", "left_6")
 #: Scaling pick: a weapon at most `SCALING_TIE` below the class's best hit damage that reaches
-#: `SCALING_REACH_GAIN` farther on R1 #1 is picked instead (user, 2026-10-08: 0.8% less damage
-#: for 18% more reach, "maybe 5% further is enough"; then 2.5%, after Wakizashi's 2.6% more R1
-#: reach than Bloodstained Dagger fell short: "We can change our rule from 5% to 2.5% minimum
-#: then"). The main-hand and off-hand picks apply the same rule to their score and their own
-#: reach (`hand_pick`).
+#: `SCALING_REACH_GAIN` farther on R1 #1 is picked instead (user, 2026-10-08: 2.5% more reach is
+#: enough, so Wakizashi's 2.6% over Bloodstained Dagger counts). The main-hand and off-hand picks
+#: apply the same rule to their score and their own reach (`hand_pick`).
 SCALING_TIE = 0.02
 SCALING_REACH_GAIN = 0.025
 #: Weapons with a true combo (measured R1/R2 links from `--combos`, or listed in `TRUE_COMBOS`)
 #: get this added to every pick score -- more than the spread of most classes, so a combo weapon
-#: wins its class's moveset pick (user, 2026-10-08: "any known true combos should add a massive
-#: weight to a weapons choseability").
+#: wins its class's moveset pick (user, 2026-10-08).
 TRUE_COMBO_BONUS = 0.25
 TRUE_COMBOS = HERE.parent / "data" / "true-combos.toml"
 RIGHT_GRIPS = ("1H", "2H")
@@ -196,9 +193,8 @@ def hit_damage(r):
     """A vector's one motion-value-100 hit, greased when its row takes a grease (the build carries
     the DLC drawstring greases, and an elemental or status infusion cannot take one)."""
     # Plus the HP its own status is worth per hit (`status_hp`, the linear proc model), averaged
-    # over every attack slot -- R1s, R2s, running, rolling, jumping: Spiked Caestus did 4 less
-    # than Caestus and lost the class with bleed counted nowhere (user, 2026-10-08: "barely less
-    # damage/scaling but apply bleed and are otherwise identical").
+    # over every attack slot -- R1s, R2s, running, rolling, jumping (Spiked Caestus does 4 less
+    # than Caestus but bleeds, user 2026-10-08).
     per_hit = [sum(s["status_hp"].values()) / s["hits"]
                for s in (r.get("slots") or {}).values() if s.get("status_hp") and s.get("hits")]
     status = sum(per_hit) / len(per_hit) if per_hit else 0.0
@@ -587,8 +583,7 @@ def right_features(ok, av, parry=None, pb=None, cover=None, trades=None, feint=N
         # (`throwAtkRate`, Misericorde +40, Executioner's Greataxe +15).
         # Only for a weapon whose critical multiplier is above the normal one; for the rest it
         # would only repeat `ar`, so `score` gives its weight to `r1_reach` instead (user,
-        # 2026-10-08: "Crit should only be used if the crit value is above the normal value,
-        # otherwise range should fill the gap").
+        # 2026-10-08).
         "crit": (round(hit_damage(top) * (100 + top["crit"]) / 100, 1)
                  if top and top.get("crit", 0) > 0 else None),
     }
@@ -1190,8 +1185,8 @@ def main() -> int:
           file=sys.stderr)     # stdout is the `--list-wieldable` list the pipeline reads
     # A reach override only goes to a weapon whose strongest scaling is one of the build's main
     # stats (at least half its highest): a same-moveset sibling built for other stats is not a
-    # longer copy of the winner (user, 2026-10-09, Wakizashi over Bloodstained Dagger on STR 80:
-    # "Its not really a fun weapon since its just the sibling to bloodstained for other stats").
+    # longer copy of the winner (user, 2026-10-09: Wakizashi is Bloodstained Dagger's sibling for
+    # other stats).
     spec = importlib.util.spec_from_file_location("er_mechanics_ar", HERE / "er-mechanics-ar.py")
     AR = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(AR)
@@ -1386,9 +1381,8 @@ def main() -> int:
             weapons[w]["score"] = round(score(ok, w, FEATURES), 3)
             weapons[w]["score_no_ar"] = round(score(ok, w, [f for f in FEATURES if f != "ar"]), 3)
         # The scaling pick is the highest hit damage, unless a weapon within `SCALING_TIE` of that
-        # damage reaches `SCALING_REACH_GAIN` farther on R1 #1; then the longest such weapon. User,
-        # 2026-10-08: Nightrider Glaive does 0.8% less than Gargoyle's Halberd at STR 80 but
-        # reaches 18% farther, "that's the weapon that should be chosen".
+        # damage reaches `SCALING_REACH_GAIN` farther on R1 #1; then the longest such weapon
+        # (`SCALING_TIE`).
         top = max(ok, key=lambda w: weapons[w]["features"]["ar"] or 0, default=None)
         scaling = top
         if top:
@@ -1412,7 +1406,7 @@ def main() -> int:
                       "twins": twins,
                       "main_hand": hand_pick(ok, "main_hand"), "offhand": hand_pick(ok, "offhand"),
                       # The top-damage weapon the reach rule passed over: one copy, not a row
-                      # (user, 2026-10-08: "We can have 1 of the was, but a row of the now").
+                      # (user, 2026-10-08).
                       "damage_top": top if top != scaling else None,
                       "fun": [{**cand, "mechanic": m, "label": mech[m]["label"],
                                "share": mech[m]["share"], "rarity": round(1 - mech[m]["share"], 4)}
@@ -1420,8 +1414,7 @@ def main() -> int:
                       "top": sorted(ok, key=lambda w: -weapons[w]["score"])[:3]}
     # The same weighted score normalised over every wieldable weapon instead of one class, ash left
     # out: how good the moveset is against the whole arsenal. Bloodhound's Step goes on the best of
-    # these that has a crouch attack (user, 2026-10-08: "If a weapon has a crouch attack, and its
-    # the best moveset by far, then I think bloodhound step is maximally ideal on it").
+    # these that has a crouch attack (user, 2026-10-08).
     every = [w for w, v in weapons.items() if v["wieldable"]]
     for w in every:
         weapons[w]["moveset_score"] = round(score(every, w, [f for f in FEATURES if f != "ash_value"]), 3)

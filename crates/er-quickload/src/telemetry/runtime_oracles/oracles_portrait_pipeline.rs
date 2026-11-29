@@ -9,11 +9,10 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
     const NULL_PTR: usize = 0;
     let format_optional_ptr = format_optional_oracle_ptr;
     write_portrait_bridge_hold_oracles(body);
-    // Cross-slot SWAP tripwires: the pinned content-RT candidate (0 = never latched a confirmed head),
-    // how many times the pin moved after first latch (>0 in one load window = unstable content source,
-    // the swap bug's signature), how many per-slot target build kicks fired (0 = the loaded character
-    // was never requested), and the max count of non-target renderers seen holding a live model during
-    // the feed window (>0 = a foreign character built on the loading screen -- the swap precondition).
+    // Cross-slot swap tripwires: the pinned content-RT (0 = never latched), pin moves after first
+    // latch (>0 in one window = unstable source), per-slot target build kicks (0 = never requested),
+    // and the max non-target renderers holding a live model during the feed window (>0 = a foreign
+    // character built on the loading screen).
     push_json_usize(
         body,
         "oracle_portrait_rt_pin",
@@ -34,17 +33,12 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_foreign_models",
         PROFILE_FOREIGN_MODELS_MAX.load(Ordering::SeqCst),
     );
-    // NUDE-portrait armor oracle.
-    // Sampled every game tick off the profile renderer's live stage-0 ChrAsm (+0x130 -- Not the
-    // +0x548 inbox), replicating 1.16.2 FUN_1409e6fb0's override arithmetic, so these are the
-    // EquipParamProtector rows the model build actually requests.
-    //
-    // Read it like this. `bad_frames > 0` = fail, and no later frame can erase it.
-    // `sampled_frames == 0` = also FAIL: the oracle never got to look. `capture_verdict` is
-    // tri-state on purpose -- 0 means "no capture-frame sample", which is not a pass. The raw
-    // unk0/unkd4/unkd8 must all read -1; any non-negative value is the whole-outfit override that
-    // rendered the character nude. Param-id fields read -2147483648 when never sampled, which is
-    // distinct from the -1 that means "this slot is legitimately empty".
+    // Nude-portrait armor oracle, sampled every tick off the profile renderer's live stage-0 ChrAsm
+    // (+0x130, not the +0x548 inbox) with 1.16.2 FUN_1409e6fb0's override arithmetic: the
+    // EquipParamProtector rows the model build requests. `bad_frames > 0` fails permanently;
+    // `sampled_frames == 0` also fails. `capture_verdict` 0 = no capture-frame sample (not a pass).
+    // unk0/unkd4/unkd8 must read -1; non-negative is the whole-outfit override that renders nude.
+    // Param ids read -2147483648 when never sampled, -1 when the slot is empty.
     push_json_usize(
         body,
         "oracle_portrait_equip_window",
@@ -90,13 +84,10 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_equip_capture_verdict",
         PORTRAIT_EQUIP_CAPTURE_VERDICT.load(Ordering::SeqCst),
     );
-    // The repair'S own SEMAPHORES. `restore_kicks` counts build kicks where the write-back ran;
-    // `restore_failures > 0` means at least one portrait was built from the native feed's stripped
-    // ChrAsm and the run's picture is not evidence for anything. `restore_noop_kicks` is the
-    // honest-zero case -- a character genuinely holding nothing and wearing nothing on arms or legs
-    // -- and is why a zero in the three slot counters is not by itself a failure. The four
-    // `restore_record_*` ids are what the save says the character has, so a portrait that still
-    // renders bare against non-negative ids here is a downstream defect, not a missing input.
+    // The equipment repair: `restore_kicks` counts build kicks where the write-back ran;
+    // `restore_failures > 0` means a portrait was built from the native feed's stripped ChrAsm.
+    // `restore_noop_kicks` counts characters genuinely wearing nothing there. The four
+    // `restore_record_*` ids are what the save says the character has.
     push_json_usize(
         body,
         "oracle_portrait_equip_restore_kicks",
@@ -112,9 +103,8 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_equip_inbox_arm_style_writes",
         PORTRAIT_EQUIP_INBOX_ARM_STYLE_WRITES.load(Ordering::SeqCst),
     );
-    // The switch's own record repair. Zero on a run whose portrait showed the previous character
-    // means the records were never put back after the game's return-title save (see
-    // `reapply_profile_summary_after_return_title_save`); the mask says which slots it covered.
+    // Records put back after the game's return-title save
+    // (`reapply_profile_summary_after_return_title_save`); the mask says which slots.
     push_json_usize(
         body,
         "oracle_profile_summary_reapplied_after_return_title",
@@ -203,10 +193,9 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_scaleform_handler_dtors",
         SCALEFORM_HANDLER_DTORS.load(Ordering::SeqCst),
     );
-    // Game-Options pane visibility oracle (read-only, blank Game Options pane detector): on
-    // OptionSetting re-entry the DLL reads each option pane's DisplayInfo.Visible. blank_detected
-    // > 0 = the WindowList container resolved in the tree but its pane was not visible (tabs/footer
-    // render, row list black); resolved/visible masks + last_datatype + guard_skips give context.
+    // Game-Options pane visibility (read-only): on OptionSetting re-entry each pane's
+    // DisplayInfo.Visible is read. blank_detected > 0 = the WindowList container resolved but its
+    // pane was not visible (row list black).
     push_json_usize(
         body,
         "oracle_optionsetting_pane_sample_count",
@@ -253,9 +242,8 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         OPTIONSETTING_PANE_BLANK_DETECTED_COUNT.load(Ordering::SeqCst),
     );
     // Real row-pane signal: current tab dialog (composite+0xb8) and its pane proxy (dialog+0x1200)
-    // DisplayInfo.Visible -- the object the game's tab-select actually toggles. real_blank_detected
-    // fires only after a healthy (visible) pane was seen and then the actively-shown pane went hidden,
-    // so it cannot false-fire on boot/preload (unlike the named-child mask above).
+    // DisplayInfo.Visible, the object the game's tab-select toggles. real_blank_detected fires only
+    // when the actively-shown pane goes hidden after a visible one was seen.
     push_json_usize(
         body,
         "oracle_optionsetting_current_dialog",
@@ -306,10 +294,9 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_optionsetting_pane_fix_applied",
         OPTIONSETTING_PANE_FIX_APPLIED.load(Ordering::SeqCst),
     );
-    // Active OptionSetting row-table oracle: classifies the currently visible tab dialog's rows by
-    // action pointers. tab 0 with cloned_mask!=0 is the Game Options contamination bug; Quit tab
-    // with missing cloned_mask is the "feature not injected" bug. This is read-only and independent
-    // of screenshot/OCR.
+    // The visible tab dialog's rows classified by action pointer: tab 0 with cloned_mask != 0 means
+    // our rows leaked into Game Options; the Quit tab with no cloned_mask means they were not
+    // injected.
     push_json_usize(
         body,
         "oracle_optionsetting_active_row_sample_count",
@@ -393,8 +380,7 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_gx_cmdqueue_nearfull_hits",
         GX_CMD_QUEUE_NEARFULL_HITS.load(Ordering::SeqCst),
     );
-    // Repeated-switch spared-renderer leak fix: renderers reclaimed via CSDelayDeleteMan (should
-    // rise ~1/switch) and the count currently spared -- proves the orphan accumulation is capped.
+    // Spared renderers reclaimed via CSDelayDeleteMan (~1/switch) and the count currently spared.
     push_json_usize(
         body,
         "oracle_profile_spare_orphans_deleted",
@@ -405,16 +391,9 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_profile_renderer_spare_hits",
         PROFILE_RENDERER_SPARE_HITS.load(Ordering::SeqCst),
     );
-    // Ownership-ledger conservation oracle: violations must stay 0 (nonzero == a native-owned
-    // object taken without a paired release -- the spared-renderer leak class). spared_outstanding
-    // and its high-water should track the bound (1); a climbing value is the early leak signal.
-    // `oracle_ownership_ledger_violations` is deleted, not merely unwired (2026-09-05). Its only
-    // writer was `ownership_ledger_check`, which ran at the sq-repro autopilot's switch boundary and
-    // went with it. Left in place the field would have published a constant 0 -- a spared-renderer
-    // leak detector that reports "no leaks" because it never runs, which is strictly worse than an
-    // absent field. Reinstating the detector means calling the check from the live switch boundary in
-    // `system_quit_arm_quickload_autoload` and validating it there; that is a deliberate change with
-    // its own proof, not something to leave implied by a zero.
+    // Ownership ledger: spared_outstanding and its high-water should stay at the bound (1); a
+    // climbing value is a leak. No violation check runs on the live switch boundary
+    // (`system_quit_arm_quickload_autoload` would be its place), so none is emitted.
     push_json_usize(
         body,
         "oracle_ownership_spared_outstanding",
@@ -439,19 +418,15 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_publish_skipped_unkeyed",
         PROFILE_PUBLISH_SKIPPED_UNKEYED.load(Ordering::SeqCst),
     );
-    // Harness-failure semaphore (user directive 2026-07-06): windows that drove the model but
-    // published no portrait. The readiness watcher fails the run when this is non-zero -- the
-    // publish gates must never silently degrade the product; drive this to 0 by fixing the root
-    // render (per-cause in `..._fail_cause`: 1=torn 2=unkeyed 3=badiou 4=lowmask).
+    // Windows that drove the model but published no portrait; the readiness watcher fails the run
+    // on non-zero (`..._fail_cause`: 1=torn 2=unkeyed 3=badiou 4=lowmask).
     push_json_usize(
         body,
         "oracle_portrait_window_publish_failures",
         PORTRAIT_WINDOW_PUBLISH_FAILURES.load(Ordering::SeqCst),
     );
-    // READBACK stall split (diagnostic): average microseconds per coherent readback for the GPU-wait
-    // (removable by an async ring buffer) vs the CPU de-swizzle + mask/key (stay on the render
-    // thread). Decides how close to the ~7.5s floor an async readback can get before the CPU pass
-    // becomes the residual bottleneck.
+    // Readback cost split: average microseconds per coherent readback spent in the GPU wait vs the
+    // CPU de-swizzle and mask/key.
     {
         let n = PORTRAIT_RB_COUNT.load(Ordering::SeqCst).max(1);
         let mn = PORTRAIT_RB_MASK_COUNT.load(Ordering::SeqCst).max(1);
@@ -486,10 +461,9 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_have_keyed_frame",
         PROFILE_HAVE_KEYED_FRAME.load(Ordering::SeqCst),
     );
-    // Torn-readback semaphore: tear score of the last publish attempt + the run max, plus how many
-    // keyed frames were skipped as torn vs published clean. A high max with clean>0 means clean
-    // frames do land (gate suffices); clean==0 with high max means every driven frame tears (the
-    // readback needs real GPU sync). clean_min is the lowest clean score seen (baseline).
+    // Torn readback: tear score of the last publish attempt and the run max, keyed frames skipped
+    // as torn vs published clean (clean == 0 with a high max means every frame tears), and
+    // clean_min, the lowest clean score (baseline).
     push_json_usize(
         body,
         "oracle_portrait_tear_last",
@@ -525,8 +499,8 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_publish_skipped_torn",
         PROFILE_PUBLISH_SKIPPED_TORN.load(Ordering::SeqCst),
     );
-    // Animation-stall: last loading window's animated (drive) vs displayed frames. drive<<display
-    // means the head froze early (freeze-after-capture) -- the user's "stopped animating" symptom.
+    // Last loading window's animated (drive) vs displayed frames; drive << display means the head
+    // froze early.
     push_json_usize(
         body,
         "oracle_portrait_drive_frames_last_window",
@@ -537,9 +511,8 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_display_frames_last_window",
         PROFILE_DISPLAY_FRAMES_WINDOW_LAST.load(Ordering::SeqCst),
     );
-    // Teardown-fence protocol (freeze relaxation): skips = pump frames yielded to a live
-    // teardown; waits = teardowns that paused for a mid-drive pump; timeouts must stay 0
-    // (nonzero == one frame of the old TOCTOU exposure leaked past the 10ms cap).
+    // Teardown fence: skips = pump frames yielded to a live teardown; waits = teardowns that paused
+    // for a mid-drive pump; timeouts must stay 0 (one frame past the 10ms cap, unfenced).
     push_json_usize(
         body,
         "oracle_portrait_drive_fence_skips",
@@ -555,8 +528,8 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_teardown_fence_timeouts",
         PROFILE_TEARDOWN_FENCE_TIMEOUTS.load(Ordering::SeqCst),
     );
-    // Color/depth source provenance (green-face wrong-buffer fix): only bundle-provenance color
-    // may display; unpaired counts real frames held back for lacking it.
+    // Color/depth source provenance: only bundle-provenance color may display; unpaired counts
+    // frames held back for lacking it.
     push_json_usize(
         body,
         "oracle_portrait_color_from_bundle",
@@ -582,8 +555,8 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_publish_skipped_unpaired",
         crate::PROFILE_PUBLISH_SKIPPED_UNPAIRED.load(Ordering::SeqCst),
     );
-    // hi2: partial-mask band (mask cut something but under the floor) + how long the bridge
-    // held before the window's first publish.
+    // Partial-mask skips (mask under the floor) and how long the bridge held before the window's
+    // first publish.
     push_json_usize(
         body,
         "oracle_portrait_publish_skipped_lowmask",
@@ -640,33 +613,22 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
             "  \"oracle_delaydelete_highwater\": {dd_highwater},\n"
         ));
     }
-    // Render-resource-release oracles (bd AC-2-answered-native-reload-no-dip-mod-ownload-dips-real-
-    // divergence-phase3 + PHASE3-render-release-is-CommonFinalize). The switch reload renders ~+40ms/
-    // frame heavier than firstload at idle with flat GX cmdqueue fill and flat entity counts, so the
-    // extra cost is render execution the reload leaves live: own_load_switch_reload_fire skips the native
-    // return-title render-resource release that `CS::InGameStep::_Common_Finalize` (2.7.2.0 RVA 0xaeeb50)
-    // performs -- that teardown resets g_GxDrawContext's per-window render outputs (FUN_1419eaf90) and
-    // frees GLOBAL_CSDistViewManager / GLOBAL_WorldChrMan / GLOBAL_MapItemMan / bullet+dmg managers.
-    // These are passive reads (no hooks -- per bd gpu-frame-us-ecl-piggyback-oracle-crashes-native-path
-    // no per-ECL/per-draw hooks) that expose the live render-output vector plus the render managers the
-    // skipped teardown would have freed, so a heavier reload frame can be told apart from a clean control
-    // by structure (extra render outputs / leftover managers) rather than only the _Common_Finalize hook
-    // counter (oracle_common_finalize_count). RE grounding (dump pc_eldenring_runtime.1.16.2.exe, base
-    // 0x140000000): the 0xaed380 disasm loads these exact GLOBAL_* data globals; the GxDrawContext
-    // render-output container layout is confirmed by its ctor GXSR::GxDrawContext::GxDrawContext
-    // (0x1419e4740 -> FUN_1419e3dc0), a DLKR container = {allocator@+0x120, begin@+0x128, end@+0x130,
-    // cap@+0x138}, and +0x128==begin matches the production swapchain-find chain
-    // (present_overlay::find_game_swapchain, runtime-proven). NOTE: WorldChrMan entity list-counts are
-    // already emitted (oracle_wcm_*/oracle_worldchrman_* in write_player_presence_oracle) and are flat
-    // per AC-2, so they are not duplicated here.
+    // Render resources the native return-title release would free. `CS::InGameStep::_Common_Finalize`
+    // (2.7.2.0 RVA 0xaeeb50) resets g_GxDrawContext's per-window render outputs (FUN_1419eaf90) and
+    // frees GLOBAL_CSDistViewManager / GLOBAL_WorldChrMan / GLOBAL_MapItemMan / bullet+dmg managers;
+    // own_load_switch_reload_fire skips it (bd PHASE3-render-release-is-CommonFinalize). Passive reads
+    // only (bd gpu-frame-us-ecl-piggyback-oracle-crashes-native-path). RE (dump
+    // pc_eldenring_runtime.1.16.2.exe): the 0xaed380 disasm loads these GLOBAL_* data globals; the
+    // GxDrawContext ctor (0x1419e4740 -> FUN_1419e3dc0) lays out a DLKR container {allocator@+0x120,
+    // begin@+0x128, end@+0x130, cap@+0x138}, and +0x128 == begin matches
+    // present_overlay::find_game_swapchain. WorldChrMan list counts are in write_player_presence_oracle.
     {
         const G_GX_DRAW_CONTEXT_RVA: usize = er_loading_portrait_core::GX_DRAW_CONTEXT_RVA;
         const GXDC_OUTPUT_VEC_BEGIN_OFFSET: usize = 0x128;
         const GXDC_OUTPUT_VEC_END_OFFSET: usize = 0x130;
         const GXDC_OUTPUT_VEC_CAP_OFFSET: usize = 0x138;
-        // Per-window render-output entry stride (prior RE, present_overlay: each inline entry is 0x170
-        // bytes, first qword = the per-window output object). Used only to derive a human-readable count;
-        // the raw byte span is emitted alongside so the signal survives if the stride is ever corrected.
+        // Per-window render-output entry stride (present_overlay RE: 0x170 bytes, first qword = the
+        // output object). Only the count uses it; the raw byte span is emitted too.
         const GXDC_OUTPUT_ENTRY_STRIDE: usize = 0x170;
         // GLOBAL_* render managers _Common_Finalize frees (data RVAs read off the 1.16.2 0xaed380
         // disasm; the constant is the 2.7.2.0 rva, same 0x143d_xxxx block as GameDataMan/CSSystemStep).
@@ -735,15 +697,11 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_multi_model_publish_skips",
         PROFILE_MULTI_MODEL_PUBLISH_SKIPS.load(Ordering::SeqCst),
     );
-    // Idle-ANIM BIND semaphores (bd portrait-anim-bind-RE-corrects-6hz-gate-2026-07-03):
-    // bind_state 1 = an engine-grounded idle anim bound (handle real), 2 = no candidate resolved;
-    // handle_before != sentinel proves the native static-pose anim-0 bind had resolved (anim
-    // resources are loaded); sentinel is the null-handle global (0x143b40490; 1.16.2 DAT_143b39470;
-    // constant if the
-    // corrected RE is right). Motion vs FLICKER: motion_metric diffs the depth-keyed alpha
-    // silhouette (lighting-immune), luma_flicker diffs luma on the same grid (quantifies the
-    // per-frame lighting change). Product proof of "portrait animates" = bind_state 1 and
-    // motion_metric_max clearly above 0 with luma_flicker as the lighting control.
+    // Idle-anim bind (bd portrait-anim-bind-RE-corrects-6hz-gate-2026-07-03): bind_state 1 = an idle
+    // anim bound, 2 = no candidate resolved; handle_before != sentinel means the native anim-0 bind
+    // resolved; sentinel is the null-handle global (0x143b40490; 1.16.2 DAT_143b39470).
+    // motion_metric diffs the depth-keyed alpha silhouette (lighting-immune), luma_flicker diffs luma
+    // on the same grid (the lighting control). "Animates" = bind_state 1 and motion_metric_max > 0.
     push_json_usize(
         body,
         "oracle_portrait_anim_bind_state",
@@ -754,10 +712,8 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_facedata_neq_ticks",
         PORTRAIT_FACEDATA_NEQ_TICKS.load(Ordering::SeqCst),
     );
-    // Face-identity semaphore (user directive 2026-07-06): at each build kick for a slot owned by a
-    // foreign-save preview, the record's inner FaceDataBuffer is re-hashed against the fingerprint
-    // stored when the preview wrote it. `mismatches > 0` == the portrait was about to render a
-    // different character's face than the one the user picked -- fail-fast signal for probe watchers.
+    // At each build kick for a slot owned by a foreign-save preview, the record's FaceDataBuffer is
+    // re-hashed against the fingerprint the preview stored; `mismatches > 0` = a different face.
     push_json_usize(
         body,
         "oracle_portrait_face_identity_checks",
@@ -768,12 +724,8 @@ fn write_portrait_pipeline_oracles(body: &mut String, base: usize) {
         "oracle_portrait_face_identity_mismatches",
         PORTRAIT_FACE_IDENTITY_MISMATCHES.load(Ordering::SeqCst),
     );
-    // Published-vs-loaded identity.
-    // Asserted at every loading-window close. The face-identity pair above catches a record
-    // whose face was rewritten under a slot; these catch the portrait being built for the
-    // wrong slot entirely -- the class that put slot 9's head on screen for 29.7s while slot 5
-    // loaded with every other oracle reporting ok. Read `_checks` first: 0 mismatches with 0
-    // checks is an unexercised path, not a pass.
+    // Published-vs-loaded identity, asserted at every loading-window close: a portrait built for
+    // the wrong slot. 0 mismatches with 0 `_checks` is unexercised, not a pass.
     push_json_usize(
         body,
         "oracle_portrait_published_identity_checks",

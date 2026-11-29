@@ -1,34 +1,16 @@
 //! The world-map seams this DLL detours, and the guard that refuses to hook a wrong build.
 //!
-//! # Two independent checks, and why both exist
+//! Every rva here is a 2.7.2.0 rva, byte-checked offline against `eldenring-deobf-1.17.2.bin` (and
+//! at its 1.16.2 counterpart in `eldenring-deobf.bin`, where the seams were first reversed);
+//! [`verify_seam`] re-reads each prologue from live memory before anything is patched. `FUN_` names
+//! are 1.16.2 dump names; other addresses are 2.7.2.0 unless labelled.
 //!
-//! Every rva here is a 2.7.2.0 rva, byte-checked offline against `eldenring-deobf-1.17.2.bin`:
-//! each seam's recorded prologue occurs at its rva there (and at its 1.16.2 counterpart in
-//! `eldenring-deobf.bin`, where the seams were first reversed). That proves the address is right
-//! *for the image we reverse-engineered*. It says nothing about the image actually running, which
-//! is why each seam also carries the first bytes of its prologue and [`verify_seam`] re-reads them
-//! from live memory before anything is patched. A patch applied to a differently-built game lands
-//! mid-instruction and crashes; refusing to hook merely costs the feature.
+//! A prologue signature catches drift, not identity: the three `BonfireWarp*` param lookups share
+//! the 12-byte prologue `40 57 48 83 ec 40 48 c7 44 24 20 fe`. Never relax a signature to fix a
+//! mismatch.
 //!
-//! The `FUN_` names in this file are 1.16.2 dump names; any other address in a comment is 2.7.2.0
-//! unless labelled with another build.
-//!
-//! # What a prologue signature does and does not catch
-//!
-//! It catches drift -- a different game build where the function moved or changed. It does not
-//! identify which function this is: the three `BonfireWarp*` param lookups share a byte-identical
-//! 12-byte prologue (`40 57 48 83 ec 40 48 c7 44 24 20 fe`) because they are the same
-//! binary-search shape over different param tables. Only the RVA distinguishes them, and the RVA
-//! is only as good as the offline byte-check that produced it. Do not "fix" a mismatch by
-//! relaxing the signature.
-//!
-//! # Argument-count trap
-//!
-//! `er_hook`'s union dispatcher is a four-argument `extern "system"` shape. A target taking five
-//! or more register/stack arguments silently loses the extras -- including out-parameters the
-//! callee writes through, which corrupts memory rather than failing loudly. Any seam added here
-//! with more than four arguments must get its own typed `MhHook` instead of riding the union;
-//! `arg_count` records the count so that decision is explicit rather than remembered.
+//! `er_hook`'s union dispatcher forwards four arguments; a seam with more needs its own typed
+//! `MhHook` (`arg_count` records it).
 
 /// One detour target: where it is, what it looks like, and how many arguments it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,14 +21,12 @@ pub struct MapSeam {
     pub rva: usize,
     /// First bytes of the function's prologue in the image the addresses were verified against.
     pub prologue: &'static [u8],
-    /// Register/stack argument count. `> 4` means this seam must not ride the four-argument
-    /// union dispatcher.
+    /// Register/stack argument count.
     pub arg_count: usize,
 }
 
 impl MapSeam {
-    /// Whether this seam can ride `er_hook`'s four-argument union dispatcher without dropping
-    /// arguments.
+    /// Whether this seam can ride `er_hook`'s four-argument union dispatcher.
     #[must_use]
     pub const fn fits_union_dispatcher(&self) -> bool {
         self.arg_count <= UNION_DISPATCHER_ARG_COUNT
@@ -59,8 +39,7 @@ impl MapSeam {
     }
 }
 
-/// Image base every VA in the RE notes is expressed against. The images are flat at this base,
-/// so `RVA = VA - this`.
+/// Image base every VA in the RE notes is expressed against (`RVA = VA - this`).
 pub const RE_IMAGE_BASE: usize = 0x1_4000_0000;
 
 /// Arguments `er_hook`'s union dispatcher forwards. Exceeding this silently truncates.
@@ -70,26 +49,17 @@ pub const UNION_DISPATCHER_ARG_COUNT: usize = 4;
 /// list at `+0x2d8` is populated here and nowhere else, so an epilogue hook here is the injection
 /// seam for synthetic rows.
 ///
-/// Lifetime, corrected twice and now pinned by the static call graph: the ViewModel is built once
-/// per world entry -- not once per session, and not once per map view. On 1.16.2, where every
-/// address in this paragraph was read, this ctor's only code xref
-/// is `FUN_1407ed840 @0x1407ed8d3`, whose body is `if (popupMenu->worldMapViewModel == NULL) {
-/// alloc(0x450, MenuHeap); ctor(...) }`; its only caller is `FUN_140766010 @0x14076607b`, whose
-/// only caller is `MoveMapStep`'s constructor `@0x140af2e47`, reached from `STEP_MoveMap_Init`.
-/// Teardown mirrors it: `~MoveMapStep -> FUN_140765fa0 @0x140af3eb5 -> FUN_1407ed790`, which runs
-/// the dtor, frees the block and nulls the slot. So the object's lifetime is `MoveMapStep`'s.
+/// Built once per world entry: its lifetime is `MoveMapStep`'s. On 1.16.2 its only xref is
+/// `FUN_1407ed840 @0x1407ed8d3` (`if (popupMenu->worldMapViewModel == NULL) { alloc(0x450,
+/// MenuHeap); ctor(...) }`), called only from `FUN_140766010 @0x14076607b`, called only from
+/// `MoveMapStep`'s constructor `@0x140af2e47` (`STEP_MoveMap_Init`). Teardown: `~MoveMapStep ->
+/// FUN_140765fa0 @0x140af3eb5 -> FUN_1407ed790` runs the dtor, frees the block and nulls the slot.
 ///
-/// Two consequences that have each cost a wrong diagnosis:
-/// - A map-layer switch (`FUN_1409c1fc0`) does not come near this function -- it mutates
-///   `dialog+0xa88` and re-sizes the clip pool. `VIEWMODEL_CTOR_HITS > 1` means the player moved
-///   maps, never that they toggled a layer.
-/// - Opening the map does not rebuild the list either. There is no refresh, rebuild or dirty-flag
-///   path anywhere in the image: the grow helper, the row ctor and the row copy-ctor each have
-///   exactly one calling function, and it is this one. Anything the list must gain later, we have
-///   to put there ourselves.
-///
-/// Keying injection on the `this` pointer is therefore unsound: the block is freed to the same heap
-/// at the same size class, so a later ViewModel can land on the same address.
+/// - A map-layer switch (`FUN_1409c1fc0`) only mutates `dialog+0xa88` and re-sizes the clip pool,
+///   so `VIEWMODEL_CTOR_HITS > 1` means the player moved maps.
+/// - Nothing rebuilds the list: the grow helper, row ctor and row copy-ctor each have exactly one
+///   caller, this one.
+/// - The block is freed to the same heap size class, so keying on `this` is unsound.
 pub const WORLDMAP_VIEWMODEL_CTOR: MapSeam = MapSeam {
     name: "CS::WorldMapViewModel::WorldMapViewModel",
     rva: 0x088_6a50,
@@ -106,11 +76,9 @@ pub const WORLDMAP_VIEWMODEL_CTOR: MapSeam = MapSeam {
 /// `SetNPCInvadeTargetEntryPoint(0)` -> `+0xAF0` (hard zero, which is why that field always read
 /// 0 in the RAM sampling).
 ///
-/// This is the seam the location filter judges at: the destination is decided and the player has
-/// not moved. Measured live 2026-08-05 -- `ServerPushJoinData+0x00` was the only offset in all 128
-/// bytes whose u32 equalled the destination that landed in `GameMan+0xAC8`, so the field is
-/// identified by correlation rather than by its reversed name (`matchPlayerCount`, which would
-/// have pointed at the wrong dword).
+/// The location filter judges here: the destination is decided and the player has not moved.
+/// Measured live 2026-08-05: `ServerPushJoinData+0x00` was the only u32 of the 128 bytes equal to
+/// the destination in `GameMan+0xAC8` (its reversed name `matchPlayerCount` is wrong).
 pub const SET_MULTIPLAY_JOIN_DATA: MapSeam = MapSeam {
     name: "CS::SosSignMan::SetMultiplayJoinData",
     rva: 0x06f_c820,
@@ -121,27 +89,14 @@ pub const SET_MULTIPLAY_JOIN_DATA: MapSeam = MapSeam {
 /// `CS::CSSessionManager::JoinSession` -- `0x140cb1470` (1.16.2 `0x140cae640`). The call that
 /// issues the Steam join RPC, and the last instant at which a rejected match is still free.
 ///
-/// `SosSignMan::JoinSession` calls `SetMultiplayJoinData` and then this, 87 bytes later in the same
-/// function, so the seam the filter already judges at runs immediately before the join is sent.
+/// `SosSignMan::JoinSession` calls `SetMultiplayJoinData` and then this, 87 bytes later.
 ///
-/// # Why a rejection has to be refused here rather than cancelled afterwards
-///
-/// Once this has run, `lobbyState` is `Joining` and the engine will not unwind:
-/// `CSSessionManager::LeaveSession` (1.16.2 `0x140cae730`) sets `disconnectRequested` and returns
-/// without tearing anything down while the state is `Creating` or `Joining`, and
-/// `CSSessionManagerImp::Update` (`0x140cafd10` in 1.16.2) only acts on that request under
-/// `lobbyState != Creating && lobbyState != Joining`. So the disconnect is parked until the join
-/// RPC resolves on its own.
-///
-/// Measured on run `br-20260910-012622-fd23`, four rejections: the two whose RPC resolved reached
-/// `lobbyState == Closing` and were done in ~1.6s; the two whose RPC did not resolve sat at
-/// `Joining` for 30.2s and 30.3s. That is the delay the player feels as the invasion item timing
-/// out, and no cancel driven into Seamless can shorten it, because Seamless is not what is waiting.
-///
-/// Returning `false` from here without calling the original leaves the engine exactly as it was:
-/// the caller only reaches this line when `lobbyState` is already one of `None`, `CreateFailed` or
-/// `JoinFailed` (its `(0x25 >> lobbyState) & 1` guard), and no RPC has been issued yet, so there is
-/// nothing outstanding to unwind.
+/// A rejection must be refused here: once this runs, `lobbyState` is `Joining`, and
+/// `CSSessionManager::LeaveSession` (1.16.2 `0x140cae730`) only sets `disconnectRequested`, which
+/// `CSSessionManagerImp::Update` (1.16.2 `0x140cafd10`) ignores while `Creating` or `Joining`. Run
+/// `br-20260910-012622-fd23`: two rejections reached `Closing` in ~1.6s, two sat at `Joining` for
+/// 30.2s and 30.3s. Returning `false` without the original leaves nothing to unwind: the caller's
+/// `(0x25 >> lobbyState) & 1` guard admits only `None`, `CreateFailed` or `JoinFailed`.
 pub const CS_SESSION_MANAGER_JOIN_SESSION: MapSeam = MapSeam {
     name: "CS::CSSessionManager::JoinSession",
     rva: 0x0cb_1470,
@@ -207,9 +162,7 @@ pub const GET_BONFIRE_ENTITY_ID: MapSeam = MapSeam {
 };
 
 /// `FUN_140885ed0` (2.7.2.0 `0x140887370`) -- the `CS::WorldMapWarpPinData` copy-constructor. The
-/// row owns two heap regions, so this is the only safe way to duplicate one; a `memcpy`
-/// double-frees at teardown. It carries no symbol in the 1.16.2 dump -- an earlier agent-supplied
-/// name for it was fabricated and refuted.
+/// row owns two heap regions, so a `memcpy` double-frees at teardown. No symbol in the 1.16.2 dump.
 pub const WORLDMAP_PIN_ROW_COPY_CTOR: MapSeam = MapSeam {
     name: "WorldMapWarpPinData copy-ctor (1.16.2 FUN_140885ed0)",
     rva: 0x088_7370,
@@ -258,13 +211,9 @@ pub const WORLDMAP_PIN_LIST_GROW: MapSeam = MapSeam {
 /// `(row /*RCX*/, categoryMask /*EDX*/, allowUnvisited /*R8B*/)` returns non-zero when the row
 /// should be listed.
 ///
-/// It is **not** the map-marker visibility gate, whatever this comment used to claim. All four
-/// of its callers (1.16.2 `0x1409cef10`, `0x1408803b0`, `0x14088a6c0`, `0x14088aba0`) build the
-/// fast-travel list or the bookmark dialog. A live run that saw the pins on the map while this
-/// reported `ours 0/0` was reporting the truth; the earlier reading of that as a bug sent an
-/// agent chasing a refuted experiment, which is why the correction is spelled out here.
-///
-/// The real marker gate is `WorldMapPinData::UpdateVisible` (2.7.2.0 `0x14087c440`, 1.16.2
+/// Not the map-marker visibility gate: all four callers (1.16.2 `0x1409cef10`, `0x1408803b0`,
+/// `0x14088a6c0`, `0x14088aba0`) build the fast-travel list or the bookmark dialog, so pins drawn
+/// while this reports `ours 0/0` is correct. The marker gate is `WorldMapPinData::UpdateVisible` (2.7.2.0 `0x14087c440`, 1.16.2
 /// `0x14087afa0`, pin vtable slot 3),
 /// which writes the per-row draw flag `row+0xc` from four tests: `IsOpen`, the map-layer bit
 /// (`(row+0x60 >> FUN_140887e90(mapId)) & 1`), an any-label-enabled test, and a zoom threshold.
@@ -280,21 +229,10 @@ pub const WORLDMAP_ROW_FILTER: MapSeam = MapSeam {
 /// `CS::WorldMapAreaConverter::ConvertMsbCoordsToMapCoords` -- `0x1408775e0` (1.16.2
 /// `0x140876140`). Produces the `WorldMapCoordinates{x, z}` a pin renders at.
 ///
-/// The signature stops at 10 bytes on purpose. The eleventh byte begins the `disp32` of
-/// `mov rax,[rip+disp32]`, and a RIP-relative displacement is the distance between the
-/// instruction and the global it names -- so it re-encodes whenever either end moves, even when
-/// the function is untouched. Every patch so far moved both: the body is byte-identical across
-/// builds except that `disp32` (1.16.2 `62 4c 3e 03`, 1.17 `d2 7c 3e 03`, 2.7.2.0 `32 a8 3e 03`).
-/// An earlier 12-byte signature captured the low half of that field, so it matched nowhere in 1.17
-/// and `verify_seam` -- which compares exactly, having no mask -- would have refused a correct
-/// address. That is the same failure the generated pins hit, where it was solved with a `_MASK`
-/// that ignores exactly these bytes; a hand-written seam has no mask, so it stops short of the
-/// field instead. This is the `take` idea from `build-support/prologue_build.rs`: name the
-/// instructions in full, keep only the bytes that are stable.
-///
-/// Truncating costs nothing here, which is why this is the fix rather than a wider one: the
-/// 10-byte prefix occurs exactly once in each image (1.16.2, 1.17 and 2.7.2.0 all n=1). A shorter
-/// signature is only a weaker signature when it actually matches more; this one does not.
+/// The signature stops at 10 bytes, before the `disp32` of `mov rax,[rip+disp32]`, which
+/// re-encodes every patch (1.16.2 `62 4c 3e 03`, 1.17 `d2 7c 3e 03`, 2.7.2.0 `32 a8 3e 03`) while
+/// the body is otherwise byte-identical; `verify_seam` has no mask. The 10-byte prefix is unique in
+/// each image (1.16.2, 1.17 and 2.7.2.0 all n=1).
 pub const CONVERT_MSB_COORDS_TO_MAP_COORDS: MapSeam = MapSeam {
     name: "WorldMapAreaConverter::ConvertMsbCoordsToMapCoords",
     rva: 0x087_75e0,
@@ -306,24 +244,14 @@ pub const CONVERT_MSB_COORDS_TO_MAP_COORDS: MapSeam = MapSeam {
 /// pins replace.
 ///
 /// It reads `CSServerInterface->netPlayerWatcher->playRegionActivityList` and appends one
-/// `CS::WorldMapPlayRegionData` row per entry into the map menu's own `0x30`-stride list, then
-/// sizes that list's sprite pool. Those rows are the only thing the Map Functions row that
-/// [`crate::map_pin_toggle`] rides ever drew, so suppressing them is what frees the row to mean
-/// our pins instead.
+/// `CS::WorldMapPlayRegionData` row per entry into the map menu's `0x30`-stride list, then sizes
+/// its sprite pool. Those rows are all the Map Functions row [`crate::map_pin_toggle`] rides ever
+/// drew. The detour suppresses them by never entering the trampoline (so the `mov rax, rsp`
+/// prologue's JMP-entry hazard does not apply): the list stays empty and nothing is written.
 ///
-/// The suppression is the absence of a trampoline entry, not a write: the list is populated here
-/// and nowhere else, so a detour that returns without entering leaves it as the menu built it --
-/// empty -- and leaves the sprite pool at zero. Nothing is written and nothing is freed, which is
-/// why a refused seam costs exactly the suppression: the player would see the vanilla markers
-/// alongside our pins rather than in place of them.
-///
-/// The prologue opens `mov rax, rsp`, so the JMP-entry hazard spelled out on
-/// [`WORLDMAP_VIEWMODEL_CTOR`] applies -- but only to a handler that wants to enter the
-/// trampoline. This one never does, which takes that hazard off the table here.
-///
-/// Read back from the running 1.17.1 process at `0x1409c7980` through Frida in run
-/// `br-20260919-063332-c93b`; the twelve bytes below are that reading, not a carry-across, and
-/// they also open the 2.7.2.0 function in `eldenring-deobf-1.17.2.bin`.
+/// Prologue read from the running 1.17.1 process at `0x1409c7980` through Frida in run
+/// `br-20260919-063332-c93b`; the same bytes open the 2.7.2.0 function in
+/// `eldenring-deobf-1.17.2.bin`.
 pub const WORLDMAP_NATIVE_MARKER_BUILD: MapSeam = MapSeam {
     name: "native map-marker builder (1.16.2 FUN_1409c6730)",
     rva: 0x09c_7e30,
@@ -334,18 +262,11 @@ pub const WORLDMAP_NATIVE_MARKER_BUILD: MapSeam = MapSeam {
 };
 
 /// `FUN_140887580` (2.7.2.0 `0x140888a20`) -- the writer behind the Map Functions row that now
-/// toggles our pins.
-///
-/// Two stores, byte-proven in `eldenring-deobf-1.17.1.bin` at `0x140888570` and read back live
-/// from the running process at the same address, and present unchanged in 2.7.2.0 at `+0x9` and
-/// `+0x14` of this entry: `88 91 c5 03 00 00` is `mov [rcx+0x3c5], dl`,
-/// the live flag [`crate::map_pin_toggle`] reads, and `88 98 f1 0f 00 00` is
-/// `mov [rax+0xff1], bl`, the copy inside `CSMenuProfileSaveLoad` (`0xfc8 + 0x29`) that makes
-/// the row remember its position across sessions.
-///
-/// Nothing detours this. It is recorded as a seam so the startup banner reports whether the
-/// flag's owner is where this build expects, which gives the offset in
-/// [`crate::map_pin_toggle`] a checked address to stand on rather than a remembered one.
+/// toggles our pins. Two stores, byte-proven in `eldenring-deobf-1.17.1.bin` at `0x140888570`
+/// (read back live too) and unchanged in 2.7.2.0 at `+0x9` and `+0x14`: `88 91 c5 03 00 00` is
+/// `mov [rcx+0x3c5], dl`, the live flag [`crate::map_pin_toggle`] reads, and `88 98 f1 0f 00 00`
+/// is `mov [rax+0xff1], bl`, the persisted copy in `CSMenuProfileSaveLoad` (`0xfc8 + 0x29`).
+/// Not detoured; listed so the startup banner checks the flag owner's address.
 pub const WORLDMAP_PIN_TOGGLE_SETTER: MapSeam = MapSeam {
     name: "map pin-toggle setter (1.16.2 FUN_140887580)",
     rva: 0x088_8a20,
@@ -381,13 +302,8 @@ pub enum SeamError {
     /// The prologue could not be read -- unmapped or protected.
     Unreadable { name: &'static str, address: usize },
     /// The detour gate refused the address: the running build is not 2.7.2.0, or the rva is not
-    /// on the 2.7.2.0 detour allowlist.
-    ///
-    /// Separate from [`Self::PrologueMismatch`] on purpose, because the two need opposite fixes
-    /// and this file once reported the wrong one for the whole of the 1.17 migration.
-    /// Byte-comparing at `base + rva` on another build reads unrelated code and answers "prologue
-    /// mismatch", which blames the signature -- sending a reader to re-derive bytes that were
-    /// never wrong -- when the address is what moved and the fix is to re-measure the function.
+    /// on the 2.7.2.0 detour allowlist. Distinct from [`Self::PrologueMismatch`]: here the address
+    /// moved, and the fix is to re-measure the function, not the signature.
     RefusedForBuild {
         name: &'static str,
         /// The 2.7.2.0 address that was asked for.
@@ -438,46 +354,17 @@ impl core::fmt::Display for SeamError {
 
 impl std::error::Error for SeamError {}
 
-/// How many times [`call_target`] may write its refusal line, per process.
-///
-/// # The refusal line is counted, and that is not fussiness
-///
-/// The only caller is `inject_pins`, which runs once per `CS::WorldMapViewModel` construction --
-/// and that object's lifetime is `MoveMapStep`'s, so it is rebuilt on every world entry. An
-/// unlatched refusal is therefore five identical lines every time the player loads in, for as
-/// long as the session lasts, with no upper bound but playtime. That is precisely the shape
-/// `scripts/check-no-rva-zero.py` exists to stop: one session wrote **339,764** copies of a
-/// single refusal, and the volume is what made the real cause unfindable rather than the refusal
-/// itself. The cap costs a reader nothing -- the first pass says everything the ten-thousandth
-/// would -- and turns the log into a bounded artifact. [`ALL_SEAMS`] sizes it so that every seam
-/// gets to speak once even if all of them move at the same time.
-///
-/// Not `#[cfg(windows)]`, unlike the counter and [`call_target`] themselves, so that the host
-/// test run can assert the bound exists and is small. A cap that only compiles on the target it
-/// protects is a cap nothing can regression-test.
+/// How many times [`call_target`] may write its refusal line, per process: once per seam. Its
+/// caller `inject_pins` runs on every world entry, so an unlatched line grows with playtime (one
+/// session once wrote 339,764 copies of a refusal). Not `#[cfg(windows)]`, so host tests can bound
+/// it.
 pub const CALL_REFUSAL_LOG_LIMIT: usize = ALL_SEAMS.len();
 #[cfg(windows)]
 static CALL_REFUSAL_LOGS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-/// The address to call for `seam` on the running build, or `None` after saying why not.
-///
-/// # The call resolver, deliberately beside the detour one
-///
-/// [`verify_seam`] is for a seam about to carry a MinHook detour and uses `resolve_detour_address`.
-/// This is for a seam about to be `transmute`d into a function pointer and called, and uses
-/// `resolve_game_address`, which checks only the build -- good enough to call a function, not
-/// good enough to say MinHook may write five bytes there, which also needs the detour allowlist.
-/// The two live together so the choice is a visible fork rather than a habit.
-///
-/// # Why it logs here
-///
-/// `er-game-base`'s own refusal goes to the sink `er_hook::set_hook_logger` installs, which is a
-/// per-DLL static. This line is what makes a dead map surface readable in this DLL's log, beside
-/// the injection tallies that will now read zero. It is capped by
-/// [`CALL_REFUSAL_LOG_LIMIT`]; see that constant for why.
-///
-/// On 2.7.2.0 `resolve_game_address` returns its argument unchanged, so this is a pass-through;
-/// on any other build it refuses.
+/// The address to call for `seam` on the running build, or `None` after logging why not (capped by
+/// [`CALL_REFUSAL_LOG_LIMIT`]). Uses `resolve_game_address`, which checks only the build: enough to
+/// call a function, not to detour it ([`verify_seam`] uses the detour allowlist).
 #[cfg(windows)]
 #[must_use]
 pub fn call_target(base: usize, seam: &MapSeam) -> Option<usize> {
@@ -501,30 +388,10 @@ pub fn call_target(base: usize, seam: &MapSeam) -> Option<usize> {
 
 #[cfg(windows)]
 /// Resolve a seam to a live address, refusing when the running build is not 2.7.2.0 or when the
-/// bytes there are not what we reversed.
-///
-/// # gate first, byte-check second
-///
-/// The order is the fix. This used to byte-compare at `base + seam.rva` with no gate at all,
-/// which on 1.17 read whatever the patch put at a 1.16.2 address -- so every seam reported
-/// [`SeamError::PrologueMismatch`], a message that blames the signature when the address is what
-/// moved. The build gate is asked first now, and its refusal has its own variant.
-///
-/// # Why the detour gate and not the call one
-///
-/// Every caller hands the result straight to a hook API; every one of them is installing a
-/// detour. `resolve_game_address` checks only the build, which is what a call needs. A detour
-/// needs the further claim that the destination is a real function entry with a relocatable
-/// five-byte prologue, and only `resolve_detour_address` speaks to it, through the detour
-/// allowlist -- letting weaker addresses carry detours is what killed a boot on 2026-08-29. If a
-/// future caller wants one of these seams as a plain call target, it must resolve with
-/// `resolve_game_address` itself rather than loosening this.
-///
-/// # What it returns
-///
-/// `base + seam.rva`, the native 2.7.2.0 address, which is also where the byte check ran: the
-/// gate no longer translates, it only refuses. The hook API the caller hands it to checks the same
-/// address once more.
+/// bytes there are not what we reversed. The build gate runs before the byte check, so a moved
+/// address reports [`SeamError::RefusedForBuild`], not a mismatch. Uses `resolve_detour_address`
+/// because every caller installs a detour (weaker addresses carrying detours killed a boot on
+/// 2026-08-29). Returns `base + seam.rva`.
 ///
 /// # Safety
 ///
@@ -604,9 +471,6 @@ mod tests {
 
     #[test]
     fn no_seam_silently_exceeds_the_union_dispatchers_argument_count() {
-        // A 5+ argument target riding the 4-argument union loses an out-parameter the callee
-        // writes through -- memory corruption, not a clean failure. Anything that does not fit
-        // must be given its own typed MhHook, and this test is where that decision surfaces.
         for seam in ALL_SEAMS {
             assert!(
                 seam.fits_union_dispatcher(),
@@ -619,8 +483,6 @@ mod tests {
 
     #[test]
     fn the_three_param_lookups_share_a_prologue_so_only_the_rva_tells_them_apart() {
-        // Pinned deliberately: this is why a prologue signature must never be treated as
-        // identifying which function was found. It detects drift, nothing more.
         assert_eq!(
             BONFIRE_WARP_TAB_LOOKUP.prologue,
             BONFIRE_WARP_SUBCATEGORY_LOOKUP.prologue
@@ -638,15 +500,7 @@ mod tests {
 
     #[test]
     fn the_call_refusal_line_is_bounded_and_every_seam_still_gets_to_speak() {
-        // The bound is the whole point: `call_target`'s only caller runs once per world entry,
-        // so an unlatched refusal grows with playtime. 339,764 copies of one line is what that
-        // looks like in practice. Asserting an upper bound here is what stops a later edit from
-        // deleting the latch and re-creating it.
-        // `const {}` rather than a runtime assert: both operands are compile-time constants, so
-        // this becomes a build error rather than a test failure -- strictly stronger, and it is
-        // what `clippy::assertions_on_constants` asks for. The lint only fires on the Windows
-        // target (`cargo xwin clippy -p er-invasion-warp --all-targets`), because the module it
-        // guards is `#[cfg(windows)]` and a host clippy run never compiles it.
+        // `const {}` for `clippy::assertions_on_constants`, which fires only on the Windows target.
         const {
             assert!(
                 CALL_REFUSAL_LOG_LIMIT > 0,
@@ -684,10 +538,7 @@ mod tests {
 
     #[test]
     fn a_refused_address_is_not_reported_as_a_byte_mismatch() {
-        // The defect this pair exists to stop coming back. `verify_seam` used to byte-compare at
-        // `base + rva` with no gate, so on 1.17 every seam came back "prologue mismatch" -- which
-        // reads as "our recorded bytes are wrong" and sends the next agent to re-derive a
-        // signature that was never the problem. The two failures must not share wording.
+        // The two failures need opposite fixes, so they must not share wording.
         let refused = SeamError::RefusedForBuild {
             name: "example",
             address: 0x1_4088_6a50,
@@ -698,11 +549,8 @@ mod tests {
         assert!(refused.contains("THE ADDRESS IS IN QUESTION"), "{refused}");
         assert!(refused.contains("2.7.3.0"), "{refused}");
         assert!(refused.contains("140886a50"), "{refused}");
-        // The word a reader greps for when they think the signature is stale must not appear.
         assert!(!refused.contains("prologue mismatch"), "{refused}");
 
-        // And the converse: a mismatch at an address the gate admitted says so, so it is not read
-        // as the refusal above.
         let mismatch = SeamError::PrologueMismatch {
             name: "example",
             address: 0x1_4088_6a50,
@@ -716,8 +564,6 @@ mod tests {
 
     #[test]
     fn every_seam_error_refuses_rather_than_reporting_a_partial_success() {
-        // The enum's contract, asserted rather than left to the doc comment: no variant may render
-        // as anything a reader could take for "patched anyway".
         for error in [
             SeamError::ModuleBase("no module".to_owned()),
             SeamError::Unreadable {

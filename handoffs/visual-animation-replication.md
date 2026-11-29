@@ -23,12 +23,12 @@ Confidence: **moderate-high for "current `requestAnimationId` / `PlayAnimationBy
 
 ### Current possess/moveset mechanism is local field write + local behavior event
 
-- `crates/er-npc-possess/src/possess/mod.rs:6-22` documents the architecture: the mod installs a manipulator thunk, writes movement intent into the creature's `AiIns`, and fires attacks by writing `CSChrEventModule+0x18 requestAnimationId`.
-- `crates/er-npc-possess/src/moveset/mod.rs:7-20` states the moveset layer's core: `CSChrEventModule::RequestAnimation` is effectively one `int` store into `requestAnimationId`; `CSChrEventModule::Update` formats `W_Event%04d`, resolves the behavior graph, and local clip TimeAct/VFX/sound/root motion follow from the local graph.
-- `crates/er-npc-possess/src/possess/game.rs:368-385` implements `Chr::request_animation` as a write to `event + chr_event_module::REQUEST_ANIMATION_ID`.
-- `crates/er-npc-possess/src/possess/game.rs:442-455` reads only a local dispatch flag bit (`CSChrEventModule+0x24 bit 0`) to learn whether the local request reached the behavior world.
-- `crates/er-npc-possess/src/possess/game.rs:499-529` implements the fallback by resolving `PLAY_ANIMATION_BY_BEHAVIOR_NAME_RVA` and calling `PlayAnimationByBehaviorName` on the local `hkbCharacter` slot.
-- `crates/er-npc-possess/src/possess/layout.rs:589-622` records the same RE: request field at `+0x18`, local update at `0x14043a580`, dispatch flag at `+0x24`, no mention of a publish/send path.
+- `crates/er-npc-possess/src/possess/mod.rs:3-12` documents the architecture: the mod installs a manipulator thunk, writes movement intent into the creature's `AiIns`, and fires attacks by writing `CSChrEventModule+0x18 requestAnimationId`.
+- `crates/er-npc-possess/src/moveset/mod.rs:3-10` states the moveset layer's core: `CSChrEventModule::RequestAnimation` is effectively one `int` store into `requestAnimationId`; `CSChrEventModule::Update` formats `W_Event%04d`, resolves the behavior graph, and local clip TimeAct/VFX/sound/root motion follow from the local graph.
+- `crates/er-npc-possess/src/possess/game.rs:298-307` implements `Chr::request_animation` as a write to `event + chr_event_module::REQUEST_ANIMATION_ID`.
+- `crates/er-npc-possess/src/possess/game.rs:362-371` reads only a local dispatch flag bit (`CSChrEventModule+0x24 bit 0`) to learn whether the local request reached the behavior world.
+- `crates/er-npc-possess/src/possess/game.rs:406-429` implements the fallback by resolving `PLAY_ANIMATION_BY_BEHAVIOR_NAME_RVA` and calling `PlayAnimationByBehaviorName` on the local `hkbCharacter` slot.
+- `crates/er-npc-possess/src/possess/layout.rs:508-537` records the same RE: request field at `+0x18`, local update at `0x14043a580`, dispatch flag at `+0x24`, no mention of a publish/send path.
 
 ### Static Ghidra check of the animation path
 
@@ -43,16 +43,16 @@ Interpretation: the current two firing paths are local behavior-dispatch mechani
 
 ### Damage is already statically settled: NPC attacks cannot damage remote players from the possessor machine
 
-- `crates/er-npc-possess/src/possess/netdamage.rs:36-57`: remote-player victim + NPC attacker selects mode 0 (`ComputeOnly`), computes damage and drops it; no `HitChr`, no `Packet15`, no vitals packet. Only local `PlayerIns::IsMainPlayerIns` attacker category enters mode 4 (`SendPvpDamage`) and sends `Packet15`.
-- `crates/er-npc-possess/src/possess/netdamage.rs:61-74`: even a forged `Packet15` requires both victim and dealer handles to resolve via `GetChrInsByP2PEntityHandle`; crate-spawned dynamic NPCs use invalid `blockId = 0xffffffff` and peers cannot resolve them.
-- `crates/er-npc-possess/src/possess/netdamage.rs:82-85`: map-placed NPCs have real handles, but the swing itself does not: attacks are fired by local `requestAnimationId`, so peers animate their own owner-driven copy.
-- `crates/er-npc-possess/src/possess/netdamage.rs:264-274`: transcribed route table `DAT_142a36400`; row remote-player victim (`Category::RemotePlayer = 2`) has mode 0 for NPC attacker columns 3 and 4.
-- `crates/er-npc-possess/src/possess/game.rs:1476-1502` and `layout.rs:1134-1175` read the incoming `Packet15` buffer only as an oracle, not as a route to publish NPC damage.
+- `crates/er-npc-possess/src/possess/netdamage.rs:29-50`: remote-player victim + NPC attacker selects mode 0 (`ComputeOnly`), computes damage and drops it; no `HitChr`, no `Packet15`, no vitals packet. Only local `PlayerIns::IsMainPlayerIns` attacker category enters mode 4 (`SendPvpDamage`) and sends `Packet15`.
+- `crates/er-npc-possess/src/possess/netdamage.rs:59-74`: even a forged `Packet15` requires both victim and dealer handles to resolve via `GetChrInsByP2PEntityHandle`; crate-spawned dynamic NPCs use invalid `blockId = 0xffffffff` and peers cannot resolve them.
+- `crates/er-npc-possess/src/possess/netdamage.rs:72-74`: map-placed NPCs have real handles, but the swing itself does not: attacks are fired by local `requestAnimationId`, so peers animate their own owner-driven copy.
+- `crates/er-npc-possess/src/possess/netdamage.rs:236-246`: transcribed route table `DAT_142a36400`; row remote-player victim (`Category::RemotePlayer = 2`) has mode 0 for NPC attacker columns 3 and 4.
+- `crates/er-npc-possess/src/possess/game.rs:1168-1181` and `layout.rs:919-953` read the incoming `Packet15` buffer only as an oracle, not as a route to publish NPC damage.
 
 ### Dynamic spawn is local for this crate
 
-- `crates/er-npc-possess/src/spawn/game.rs:180-218` creates a creature with `SPAWN_DYNAMIC_CHR_RVA` (`WorldChrManImp::SpawnDynamicChr`, 1.16.2 RVA `0x506f30`) and returns a local `ChrIns`/slot.
-- `netdamage.rs:70-74` records the decisive network identity issue: dynamic spawn's `P2PEntityHandle` uses `blockId = -1 / 0xffffffff`, which the receiver-side damage forwarding tests as invalid. That same identity problem applies to animation/visual replication: unmodded peers need a resolvable entity to apply any state to.
+- `crates/er-npc-possess/src/spawn/game.rs:150-177` creates a creature with `SPAWN_DYNAMIC_CHR_RVA` (`WorldChrManImp::SpawnDynamicChr`, 1.16.2 RVA `0x506f30`) and returns a local `ChrIns`/slot.
+- `netdamage.rs:62-66` records the decisive network identity issue: dynamic spawn's `P2PEntityHandle` uses `blockId = -1 / 0xffffffff`, which the receiver-side damage forwarding tests as invalid. That same identity problem applies to animation/visual replication: unmodded peers need a resolvable entity to apply any state to.
 - Ghidra `CreateBuddyFromPacket` (`0x1404b7780`) exists for vanilla summon/buddy packet creation, but the crate does not use that packet path; it calls `SpawnDynamicChr` directly. `CreateBuddyFromPacket` is reached from `UpdateSpiritSummons` and calls `CreateSummonChr` from a `BuddyPacketEntry` linked to a creator `PlayerIns`/Steam ID, not from this crate's local dynamic spawn helper.
 
 ## Ghidra network-sync findings

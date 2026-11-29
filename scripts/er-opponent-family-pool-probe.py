@@ -177,7 +177,7 @@ info['library_max_abs'] = max(chk)
 info['library_cover'] = {'r1_fallback': round(LIB.cover['r1_fallback'], 4),
                          'dropped': {k: round(v, 4) for k, v in LIB.cover['dropped'].items()}}
 # The skill term's dodge table (`er-mechanics-ashes.opponents_from_results`) from the stored slots
-# alone, as before the jump openers were synthesized, and with them.
+# alone, without the synthesized jump openers, and with them.
 ASH = load('er-mechanics-ashes')
 for nm, fn in (('opponents_stored', None),
                ('opponents_jumps', lambda r: {**r['slots'], **pvp.jump_openers(r['slots'])})):

@@ -1,35 +1,14 @@
-// Portrait framing oracles: the frozen crop envelope and the applied orbit camera.
-//
-// These live in their own include file rather than inline in `write_game_module_oracles.rs` only
-// because that file sits within ~20 lines of the 3200-line hard gate
-// (`scripts/check-rust-file-sizes.py`) and has no room for a group this size; the split is the same
-// mechanism `runtime_oracles.rs` already documents for exactly that pressure.
-//
-// What the group as a whole answers: "why is this character's portrait framed like that, and is the
-// framing the same as the last character's?" Until 2026-08-21 an artifact set could not answer either
-// question -- the apparent size of the portrait is decided by a crop rect and an orbit camera, and
-// neither exported a single value, only derived summaries and "it ran" counters.
+// Portrait framing oracles: the frozen crop envelope and the applied orbit camera, which together
+// decide the portrait's apparent size, so two characters' framing can be compared.
 
 fn write_portrait_framing_oracles(body: &mut String) {
-    // CROP envelope (portrait_overlay.rs): the head's alpha bounding box, unioned over the first
-    // PORTRAIT_CROP_SEED_N frames and then frozen; the crop is rescaled so its height is 80% of the
-    // screen, which makes this rect -- not the camera alone -- the last word on apparent portrait size.
-    // Only the derived area (`oracle_portrait_alpha_cover_pct`, emitted just above) was exported, and a
-    // percentage cannot say where the rect is or what shape it has, so two characters' framing could not
-    // be compared and an implausible percentage could not be attributed. The four bounds do both.
-    //
-    // Reading them: minx/miny start at `usize::MAX` and maxx/maxy at 0, so a run that never seeded
-    // reports exactly that sentinel pair rather than a plausible-looking rect. `seed_frames` counts the
-    // frames folded into the envelope and saturates at PORTRAIT_CROP_SEED_N (until 2026-08-22 it counted
-    // every composited frame and a live run read 324 against a window of 40, so it could not answer the one
-    // question it exists for); at the cap the rect can no longer move, so a bad rect at that point is
-    // permanent for the rest of the loading screen. `growth_events` is how many of those folds actually
-    // moved a bound -- i.e. how many visible size steps the settle took, since apparent head size is
-    // `dst_h / crop_h`. The per-event detail (which bound, by how much, resulting crop_h) is in the autoload
-    // debug log as `portrait-crop[sN/40]` lines; only the DLL can see it, because the seed window is under a
-    // second and this file is a point-in-time latch with no history. A rect covering
-    // (near) the whole source is the signature of one fully-opaque, unkeyed frame having been folded in
-    // -- which is what a measured cover_pct of 99 against a depth_key_bg_pct of 76 implies.
+    // Crop envelope (portrait_overlay.rs): the head's alpha bounding box, unioned over the first
+    // PORTRAIT_CROP_SEED_N frames and then frozen, then rescaled to 80% of screen height (apparent
+    // head size is `dst_h / crop_h`). minx/miny start at `usize::MAX` and maxx/maxy at 0, so a run
+    // that never seeded reports that sentinel pair. `seed_frames` saturates at PORTRAIT_CROP_SEED_N,
+    // after which the rect is fixed for the loading screen. `growth_events` = folds that moved a
+    // bound (per-event detail: `portrait-crop[sN/40]` lines in the autoload debug log). A rect
+    // covering (nearly) the whole source means an opaque, unkeyed frame was folded in.
     push_json_usize(
         body,
         "oracle_portrait_crop_minx",
@@ -61,11 +40,8 @@ fn write_portrait_framing_oracles(body: &mut String) {
         PORTRAIT_CROP_GROWTH_EVENTS.load(Ordering::SeqCst),
     );
     // Applied orbit camera (lookat_stage_camera.rs `apply_profile_camera_override`): the seven values
-    // the last successful apply wrote into the renderer. The neighbouring `oracle_profile_cam_*`
-    // counters say the override ran, on which slot, and that the matrix came out finite -- none of them
-    // says what the camera was, so "every character gets the same portrait camera" was a static-dump
-    // inference (`MenuOffscrRendParam` row 20 for all ten slots) that no run could confirm or refute.
-    // With these, two characters' artifacts either carry identical numbers or they do not.
+    // the last successful apply wrote into the renderer (statically, `MenuOffscrRendParam` row 20
+    // serves all ten slots).
     //
     // These are the applied values, i.e. the engine baseline after PROFILE_CAM_DISTANCE_SCALE /
     // _PITCH_DELTA_RAD / _YAW_DELTA_RAD / _FOV_SCALE, because that is what the render actually used;
@@ -84,8 +60,7 @@ fn write_portrait_framing_oracles(body: &mut String) {
         cam(&PROFILE_CAM_LAST_YAW_BITS),
         cam(&PROFILE_CAM_LAST_FOV_BITS),
     ));
-    // UNMASKED-frame REFUSALS (mask gate, 2026-08-21). Both counters now have real writers, so they
-    // are emitted here rather than held back by `scripts/check-oracle-writers.py`.
+    // Unmasked-frame refusals (mask gate).
     //
     // `draw_refused_unmasked` counts frames the compositor declined to blit because the published
     // buffer had no alpha cut (`portrait_onto`, er-loading-portrait-core). `bake_publish_refused_unmasked`
@@ -100,8 +75,7 @@ fn write_portrait_framing_oracles(body: &mut String) {
     //   * draw > 0 -- an unmasked buffer got past publish and only the compositor stopped it. That is a
     //     publish-side hole, not a compositor one; find the writer.
     //   * both 0 with `oracle_portrait_alpha_cover_pct` near 100 -- the gate is not catching what it was
-    //     built for. The percentage and the refusals disagreeing is the signal, which is exactly why a
-    //     permanently-0 counter here would have been worse than no counter.
+    //     built for.
     push_json_usize(
         body,
         "oracle_portrait_draw_refused_unmasked",

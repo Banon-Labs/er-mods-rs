@@ -1,10 +1,5 @@
 
-// The two return-address stack readers now live in `er_game_base::stack`, re-exported here under
-// their original names so the ~35 `crate::crashlog::` call sites read unchanged. They left because
-// neither touches product state and both are needed outside this DLL: `trace_first_game_caller_rva`
-// had a second definition that `er-loading-portrait-core` reached through a `LoadingCoverHost`
-// function pointer, and `callstack_contains_game_rva` is how the System>Quit row cloner tells its
-// two native `AddCancelButton` call sites apart.
+// Re-exported from `er_game_base::stack` for the `crate::crashlog::` call sites.
 pub(crate) use er_game_base::stack::{callstack_contains_game_rva, trace_first_game_caller_rva};
 
 /// Locate the live module's .text section [start, len) by parsing the PE headers at `base`.
@@ -86,17 +81,13 @@ fn read_module_base_name(entry: usize) -> String {
         }
         index += 1;
     }
-    // A loader BaseDllName is well-formed UTF-16; a lossy decode only affects the diagnostic label
-    // and is preferable to erroring at fault time (from_utf16_lossy, not the banned from_utf8_lossy).
+    // Lossy only affects a diagnostic label, and must not error at fault time.
     String::from_utf16_lossy(&units)
 }
 
-/// Snapshot the loaded modules as `(base, size, name)` by walking
-/// PEB->Ldr->InMemoryOrderModuleList. Rebuilt per access violation (AVs are rate-limited) rather
-/// than cached, since modules load over the process lifetime and the fault-time snapshot must
-/// reflect what is mapped now. Returns an empty Vec if the loader chain cannot be read. Enables the
-/// AV path to name return addresses in any module (me3_mod_host.dll, ntdll.dll, our own er_*.dll),
-/// matching the `module+0xoffset` shape `scripts/parse-crash-dump.py` prints from a minidump.
+/// Snapshot the loaded modules as `(base, size, name)` by walking PEB->Ldr->InMemoryOrderModuleList.
+/// Rebuilt per (rate-limited) access violation, since modules load over the process lifetime. Empty
+/// if the loader chain cannot be read.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) fn loaded_modules() -> Vec<(usize, usize, String)> {
     let mut modules: Vec<(usize, usize, String)> = Vec::new();
@@ -157,10 +148,9 @@ pub(crate) fn module_for_addr(
     None
 }
 
-/// Port of ProDebug's patchDbgChecks, corrected for ER 1.16.1: scan this module's .text (resolved
-/// from the real game_module_base, not GetModuleHandle(NULL) which ProDebug got wrong under the
-/// LazyLoader) for the timed anti-debug patterns and neutralize them, so debug exceptions reach
-/// our VEH. Patches are tiny (branch-offset edits) per ANTI_ANTIDEBUG_CHECKS. Runs once.
+/// Port of ProDebug's patchDbgChecks: scan the game's `.text` (from `game_module_base`, not
+/// `GetModuleHandle(NULL)`) for the timed anti-debug patterns in ANTI_ANTIDEBUG_CHECKS and patch
+/// their branch offsets, so debug exceptions reach our VEH. Runs once.
 pub(crate) unsafe fn apply_anti_antidebug_once(base: usize) {
     if ANTI_ANTIDEBUG_APPLIED.swap(ANTI_ANTIDEBUG_STEP, Ordering::SeqCst)
         != ANTI_ANTIDEBUG_NOT_APPLIED
@@ -238,12 +228,9 @@ type CrashExitTarget = (
 /// which game code requested the exit.
 pub(crate) fn install_crash_logger() {
     CRASH_LOGGER_INSTALLED.call_once(|| {
-        // Stamped before anything else can fail, so that "no exit record" later reads as "no exit
-        // path ran" instead of being indistinguishable from "this logger never installed".
+        // First, so a later "running" outcome means no exit path ran, not "never installed".
         mark_run_started();
-        // The only signal that distinguishes "died BY this fault" from "somebody quit": an
-        // exception nothing claimed. Registered before the VEH so a fault during install is still
-        // classified.
+        // Before the VEH, so a fault during install is still classified.
         install_fatal_exception_filter();
         unsafe { AddVectoredExceptionHandler(VECTORED_FIRST_HANDLER, crash_vectored_handler) };
         match unsafe { MH_Initialize() } {
@@ -355,14 +342,11 @@ pub(crate) fn trace_callers_summary() -> String {
     format!("callers=[{callers}]")
 }
 
-/// GX command-queue producer attribution (`gx_reserve_cmd_queue_slot_hook`): walk the captured
-/// stack and return `(producer_rva, self_in_stack)` -- the first game-.text return address (as an
-/// RVA) that falls outside `wrapper_rvas` (the reserve/enqueue transport band), plus whether any
-/// frame below the game code lies inside our own DLL image (submissions our pipeline caused vs
-/// pure-native ones). The stack's leading frames are our own instrumentation (this helper + the
-/// MinHook detour), so self frames only count after a non-self frame has appeared -- counting the
-/// prefix tagged every reserve as +self (observed run autostep10d: 8/8 producers false-tagged).
-/// `producer_rva` is 0 when no qualifying game frame was captured.
+/// GX command-queue producer attribution (`gx_reserve_cmd_queue_slot_hook`): `(producer_rva,
+/// self_in_stack)` -- the first game `.text` return RVA outside `wrapper_rvas` (the reserve/enqueue
+/// band), and whether a frame of our own DLL lies below the game code. Self frames count only after
+/// a non-self frame, since the leading frames are this helper and the detour. `producer_rva` is 0
+/// when no game frame qualified.
 #[cfg(windows)]
 pub(crate) fn stack_producer_rva(wrapper_rvas: std::ops::Range<usize>) -> (usize, bool) {
     let mut frames = [std::ptr::null_mut::<c_void>(); STACK_TRACE_FRAME_COUNT];

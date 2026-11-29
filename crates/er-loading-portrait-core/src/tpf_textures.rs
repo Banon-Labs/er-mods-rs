@@ -1,9 +1,7 @@
 //! In-memory TPF (Tier-4) texture wire-up constants for the title/loading cover.
 //!
-//! Moved verbatim from er-quickload `constants/tpf_textures.rs` with the loading-cover crate
-//! extraction, together with `CREATE_TPF_RESCAP_RVA` from `constants/anti_debug.rs` (an RVA has
-//! exactly one literal declaration in this workspace -- `scripts/check-rva-alias-drift.py` -- so it
-//! moved rather than being copied). The root re-exports every name through its `constants.rs` glob.
+//! The root re-exports every name through its `constants.rs` glob. `CREATE_TPF_RESCAP_RVA` is
+//! declared only here (`scripts/check-rva-alias-drift.py`).
 
 // === er-tpf Tier-4 in-memory texture wire-up (Route B, static-RE confirmed 2026-06-28) ===========
 // In-process build of an er-tpf TPF003 blob -> the engine's own raw-(ptr,len) TPF->GPU factory ->
@@ -27,8 +25,6 @@ pub const CREATE_TPF_RES_CAP_RVA: usize = CREATE_TPF_RESCAP_RVA;
 /// In-memory TPF -> TpfResCap factory `CreateTpfResCap` (`0x140b85260`).
 /// `fn(tpfRepo /rcx = *GLOBAL_TpfRepository/, name: *const u16 /rdx/, bytes: *const u8 /r8/, size: u64
 /// /r9/, flag: u8 /stack=0/, extra: u32 /stack=0/) -> *mut TpfResCap` (0xb8; +0x78 count, +0x80 array).
-/// Moved here from er-quickload `constants/anti_debug.rs`; its only readers are the loading-cover
-/// texture paths.
 pub const CREATE_TPF_RESCAP_RVA: usize = 0xb85260;
 /// `GLOBAL_TpfRepository` singleton pointer (`0x143d7b048`; data RVA = VA - 0x140000000, the same
 /// convention as the other singleton RVAs here). Must be read + null-checked before
@@ -53,9 +49,5 @@ pub const ER_TPF_COVER_SYSTEX_KEY: &str = "SYSTEX_ErTpf_Cover00";
 pub const ER_TPF_COVER_TEX_DIM: u32 = 256;
 #[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
 pub const ER_TPF_COVER_TEX_CELL: u32 = 32;
-// ER_TPF_COVER_ERR_* removed 2026-07-31 with ER_TPF_COVER_LAST_ERROR: every
-// code had exactly one reference -- its own definition -- because nothing ever recorded one.
-// ER_TPF_COVER_REGISTERED / _LAST_RESCAP / _BOUND / _FAILURES / _LAST_ERROR removed 2026-07-31:
-// all five were read once each to emit an oracle and written nowhere, so the
-// TPF cover texture path reported registered=false, bound=0, failures=0, err=none on every run
-// whether or not it ever ran. Re-add with writers at the register/bind sites if that path is built.
+// This path has no status counters; add them with writers at the register/bind sites if it is
+// built.

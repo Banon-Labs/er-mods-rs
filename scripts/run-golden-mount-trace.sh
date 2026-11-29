@@ -10,14 +10,10 @@ set -euo pipefail
 # context to the game DIR er-quickload-crash.log. That caller chain is the evidence we need to replicate
 # the m28 EBL mount on the menu-free SetState5 path.
 #
-# Save-SAFE: no SetState5, no own-load, no autoload, no input block. The user loads their own save the
-# normal way; we add only a read-only INT3 logger (plus the anti-anti-debug patch the INT3 needs to
-# reach our handler). Mirrors run-product-continue-direct-probe.sh's preflight + direct-Proton launch +
-# teardown trap, minus the autoload request and the world-stable readiness watcher (the user drives the
-# menu by hand, so a fixed bounded wait replaces the early-teardown watcher).
-#
-# This script does not launch the game by itself unless the authorization gates are set; with --dry-run
-# it only validates and reports. The orchestrator + user run the real launch.
+# No SetState5, own-load, autoload or input block: only a read-only INT3 logger and the
+# anti-anti-debug patch it needs. Otherwise run-product-continue-direct-probe.sh's shape, with a
+# bounded wait instead of the readiness watcher because the user drives the menu. --dry-run only
+# validates.
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 GAME_DIR="${GAME_DIR:-$HOME/.local/share/Steam/steamapps/common/ELDEN RING/Game}"
@@ -32,11 +28,8 @@ BOOTSTRAP_PATH="${BOOTSTRAP_PATH:-$ARTIFACT_DIR/bootstrap.jsonl}"
 BOOTSTRAP_STATE_PATH="${BOOTSTRAP_STATE_PATH:-$ARTIFACT_DIR/bootstrap-state.json}"
 DEPLOYED_DLL="${DEPLOYED_DLL:-$REPO_ROOT/target/x86_64-pc-windows-msvc/release/er_quickload.dll}"
 
-# Every per-run artifact goes into this run's directory. A GAME_DIR artifact is single-SLOT: the DLL
-# rotates `<name>` to `<name>.prev` on its first write, so two launches lose the run before last --
-# and several sessions launch concurrently in this repo, which makes that the normal case rather
-# than a race. A copy at teardown cannot fix it (this run already clobbered the last one's file at
-# launch) and never runs at all when the game crashes, which is exactly the run worth keeping.
+# Every per-run artifact goes into this run's directory: a GAME_DIR artifact is single-slot (the DLL
+# rotates `<name>` to `<name>.prev` on first write).
 CRASH_LOG_PATH="${CRASH_LOG_PATH:-$ARTIFACT_DIR/er-quickload-crash-log.txt}"
 AUTOLOAD_DEBUG_PATH="${AUTOLOAD_DEBUG_PATH:-$ARTIFACT_DIR/er-quickload-autoload-debug.log}"
 TRACE_CONTINUE_PATH="${TRACE_CONTINUE_PATH:-$ARTIFACT_DIR/er-quickload-continue-trace.log}"
@@ -57,11 +50,7 @@ LOADING_PORTRAIT_CRASH_LOG_PATH="${LOADING_PORTRAIT_CRASH_LOG_PATH:-$ARTIFACT_DI
 # Game-dir control files this scout writes/manages.
 BREAKPOINTS_FILE="$GAME_DIR/er-quickload-breakpoints.txt"
 CRASH_LOG_ON_FILE="$GAME_DIR/er-quickload-crash-log.txt"
-# The SW-BP evidence file, and it was reading the wrong name. This was `$GAME_DIR/er-quickload-
-# crash.log` -- a name the DLL stopped writing on 2026-06-22, when `crash_log_path()` settled on the
-# canonical `er-quickload-crash-log.txt`. Every `grep -a 'sw-bp'` below therefore ran against a file
-# that does not exist and reported nothing rather than failing. It now follows the redirect, so the
-# INT3 hits land in this run's own directory and the post-run grep reads what the DLL actually wrote.
+# The SW-BP evidence file: the redirect target, where `crash_log_path()` writes the INT3 hits.
 CRASH_LOG="$CRASH_LOG_PATH"
 AUTOLOAD_PATH="$GAME_DIR/er-quickload-autoload.txt"
 AUTOLOAD_BACKUP="$GAME_DIR/er-quickload-autoload.txt.golden-mount-trace.bak"
@@ -73,8 +62,7 @@ BLOCK_INPUT_FILE="$GAME_DIR/er-quickload-block-input.txt"
 # each frame; in-image return addresses show as 0x140xxxxxxx in the stack=[...] dump).
 MOUNT_EBL_ARCHIVE_RVA="${MOUNT_EBL_ARCHIVE_RVA:-1efc00}"
 
-# Single source of truth for the runtime wall-clock cap (seconds). The user needs the full window to
-# navigate the menu and trigger the load, so default to the cap (120) rather than a shorter probe value.
+# Defaults to the whole cap: the user needs it to navigate the menu.
 RUNTIME_TIMEOUT_CAP_SECONDS="$(cat "$REPO_ROOT/.auto/runtime_timeout_cap_seconds" 2>/dev/null || echo 45)"
 RUNTIME_TIMEOUT_SECONDS="${RUNTIME_TIMEOUT_SECONDS:-$RUNTIME_TIMEOUT_CAP_SECONDS}"
 DRY_RUN=0
@@ -157,10 +145,8 @@ arm_scout_files() {
   cp -f "$BREAKPOINTS_FILE" "$ARTIFACT_DIR/er-quickload-breakpoints.txt"
   # 1b) UI overlay OFF: no extra render hooks/overhead for a clean trace run.
   : > "$GAME_DIR/er-quickload-no-overlay.txt"
-  # 2) Crash log on (file channel; reliable through Proton). The sentinel is vestigial --
-  #    `crash_logger_enabled()` has returned an unconditional `true` since 2026-07-08 -- but the file
-  #    is still touched so an older staged DLL behaves the same. The log itself is redirected into
-  #    this run's directory, so there is nothing of the user's to preserve or truncate here.
+  # 2) Crash log on. `crash_logger_enabled()` is unconditionally true since 2026-07-08; the file is
+  #    still touched for an older staged DLL.
   [[ -f "$CRASH_LOG_ON_FILE" ]] || : > "$CRASH_LOG_ON_FILE"
   # 3) No autoload: the user drives the native menu. Move the existing autoload request aside so our
   #    own-load/SetState5 path never arms; restore on exit so the user's config survives.
@@ -244,10 +230,7 @@ wc -l < "$CRASH_LOG" > "$ARTIFACT_DIR/crash-log-lines-before.txt" 2>/dev/null ||
 echo "***** GOLDEN MOUNT-TRACE SCOUT: launching eldenring.exe (NATIVE, user-driven) -- window <=${RUNTIME_TIMEOUT_SECONDS}s *****"
 echo "***** USER: at the title, do Continue (or Load Game -> pick your save -> confirm). The INT3 at MountEblArchive logs to: $CRASH_LOG *****"
 
-# True T0 = the closest bash timestamp to eldenring.exe process start, written to launch-epoch.txt so
-# golden runs report the same headline metric (world-loaded - bash launch) as the product probe. The
-# user drives the native menu by hand here; the DLL's own load-timeline markers (event ... ms=) plus
-# the [+Nms] DLL-log prefix carry the in-process offsets, and this file anchors the bash launch epoch.
+# T0 for the same headline metric as the product probe (world-loaded minus bash launch).
 LAUNCH_EPOCH="$(date +%s.%N)"
 printf '%s\n' "$LAUNCH_EPOCH" > "$ARTIFACT_DIR/launch-epoch.txt"
 export ER_PROBE_LAUNCH_EPOCH="$LAUNCH_EPOCH"
@@ -292,9 +275,8 @@ export ER_PROBE_LAUNCH_EPOCH="$LAUNCH_EPOCH"
 
 launcher_pid="$(cat "$PID_FILE" 2>/dev/null || echo)"
 if [[ -n "$launcher_pid" ]]; then
-  # Bounded wait for launcher exit, in literal <=30s segments up to RUNTIME_TIMEOUT_SECONDS. Each
-  # `tail --pid` returns the instant the launcher exits; the literal per-segment timeout is the safety
-  # cap (the no-timeouts scanner forbids a variable timeout duration). No sleeps.
+  # Literal <=30s `tail --pid` segments up to RUNTIME_TIMEOUT_SECONDS (check-no-timeouts forbids a
+  # variable duration).
   golden_waited=0
   while kill -0 "$launcher_pid" 2>/dev/null && (( golden_waited < RUNTIME_TIMEOUT_SECONDS )); do
     timeout 20 tail --pid="$launcher_pid" -f /dev/null >/dev/null 2>&1 || true

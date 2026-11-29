@@ -1,10 +1,7 @@
 //! The AddCancelButton row cloner, the row router it feeds, and the one entry point that arms them.
 //!
-//! Moved out of `er-quickload`'s `quit_menu/system_quit_dialog_handlers.rs`, which keeps the Save
-//! Game flow and the ProfileLoad dialog opener -- the rows this file routes *to* rather than the
-//! machinery that creates and identifies them. The split is deliberate: the two build rows need the
-//! cloner and the router with no product DLL behind them, while the other four rows drive flows
-//! only a product has.
+//! The build rows need the cloner and the router with no product DLL behind them; the other rows
+//! drive flows only a product has.
 //!
 //! # How the rows this file does not own still work
 //!
@@ -281,10 +278,8 @@ fn read_action<T>(slot: &AtomicUsize) -> Option<T> {
 /// Called on the owning DLL: directly by [`arm`] for its own registration, and through the
 /// `er_quit_rows_register` export for every other DLL's.
 pub(crate) fn merge_registration(rows: RowSet, actions: QuitRowActions) {
-    // Each flow is reported by name, with what the merge did to it. A registration that logged only
-    // the `RowSet` is what left run br-20260913-141132-2d39 unreadable: the election was right, the
-    // four cloned rows bound, and the native first row still came back `Save Game=#0:Some(Foreign)`
-    // with nothing in either log to say whether `save_game_start_flow` had crossed the boundary.
+    // Each flow is reported by name, with what the merge did to it, so a log can say whether e.g.
+    // `save_game_start_flow` crossed the DLL boundary.
     let merged = [
         (
             "open_profile_load_dialog",
@@ -418,13 +413,8 @@ fn row_actions() -> QuitRowActions {
 /// to save", "Save and return to playing the game?" -- and the product substitutes all three onto
 /// the native first Quit row through `MsgRepository::GetAndFormat`. The promise holds only when a
 /// host also supplied `save_game_start_flow`, because without it [`system_quit_route_row_press`]
-/// forwards the press to the vanilla action, which saves and returns to the title screen.
-///
-/// The two halves disagreed on run br-20260912-185308-639d. `quit-rows` had come off the product's
-/// default features, so it no longer armed the row, but its text hook was still installed: the tab
-/// showed a button reading `Save Game`, the confirm asked whether to return to playing, and
-/// answering yes went to the title. The substitution asks this first so the text can never again
-/// describe a flow that is not there.
+/// forwards the press to the vanilla action, which saves and returns to the title screen. The
+/// substitution asks this first so the text never describes a flow that is not there.
 ///
 /// Statics are per DLL, so this answers for the module that calls it -- which is the module whose
 /// hook is about to rewrite the text, and therefore the one whose ownership is in question.
@@ -529,11 +519,9 @@ pub unsafe fn system_quit_route_button_action_or_forward(
     if dialog == 0 || table_dialog == 0 || dialog != table_dialog {
         // The one forward in this function that happens without resolving a row, and the action
         // behind the second Quit row's thunk is the irreversible Return to Desktop -- so a mismatch
-        // here can quit the process with nothing in the log to say it did. A genuinely foreign
-        // dialog (no table captured at all) stays silent, because this thunk vtable is shared with
-        // menus that have nothing to do with the Quit tab and logging those would bury the run.
-        // What is worth a line is a DISAGREEMENT: a table exists and this press belongs to some
-        // other dialog, which is either a stale table or a second dialog wearing the same thunk.
+        // here can quit the process. A genuinely foreign dialog (no table captured) stays silent,
+        // because this thunk vtable is shared with unrelated menus; a disagreement (a table exists
+        // and this press belongs to another dialog) is logged.
         if table_dialog != 0 && dialog != 0 {
             let seen = SYSTEM_QUIT_FOREIGN_DIALOG_FORWARDS.fetch_add(1, Ordering::SeqCst) + 1;
             if seen <= FOREIGN_DIALOG_FORWARD_LOG_LIMIT {
@@ -665,18 +653,13 @@ pub unsafe fn system_quit_route_button_action_or_forward(
             }
             // A load with no Save Game flow must not swallow this row. The press is positively
             // the native first row, and its own thunk still holds the game's action, so forwarding
-            // leaves the row exactly as vanilla built it -- label and behaviour together. Replacing
-            // it with nothing is what a standalone shell used to do: measured 2026-09-11 on an
-            // product-less profile arming this row alone, where the tab's first row read "Quit Game"
-            // and did nothing at all, because this arm suppressed the native action unconditionally
-            // and then had no flow to run in its place.
+            // leaves the row exactly as vanilla built it -- label and behaviour together.
             //
             // Both halves of the identity have to agree before anything is forwarded. The cursor
             // naming this row is not enough on its own: the visible buttons dispatch through only
             // two controllers, so a press can arrive carrying the other native row's thunk, and the
             // action behind that one is the irreversible Return to Desktop. The captured first-row
-            // controller is the second half, and without it this falls through to the suppression
-            // it always did.
+            // controller is the second half, and without it this falls through to the suppression.
             let save_game_controller =
                 SYSTEM_QUIT_NATIVE_SAVE_GAME_CONTROLLER_LAST_OBJECT.load(Ordering::SeqCst);
             match native_row_action(
@@ -719,10 +702,9 @@ pub unsafe fn system_quit_route_button_action_or_forward(
         Some(QuitRow::ReturnToDesktop) => {
             // The genuine Return to Desktop, positively identified. Make quit an instant ALT+F4:
             // persist the save, release the cursor clip, and ExitProcess(0) before the world
-            // teardown renders a loading screen. The old clean-kill (system_quit_ownership_repro)
-            // fired mid-teardown, so the loading cover was already visible.
+            // teardown renders a loading screen.
             //
-            // Two further refusals guard this irreversible step (save-safety hardening, kept):
+            // Two further refusals guard this irreversible step:
             //   * the activated controller must not be the Save Game row's -- a Save Game press can
             //     never quit the game;
             //   * `save_flow_stage == IDLE` -- never exit mid save-flow, where a commit may be armed
@@ -1031,10 +1013,8 @@ pub unsafe extern "system" fn property_new_button_controller_activate_hook(
         // `AddCancelButton` call and therefore carries the second row's `action_fn` -- Return to
         // Desktop's. Forwarding runs that activation, and the activation raises "Save the game and
         // return to the desktop?" before it ever reaches the do-call the action-route hook is
-        // installed on, so the press is answered by the wrong question and the router never runs.
-        // Observed on run br-20260913-012517-d426: the confirm on screen, and not one routing line
-        // in the log. The flow starts here instead, and the native activation is suppressed the way
-        // it is for every other cloned row.
+        // installed on (run br-20260913-012517-d426). The flow starts here instead, and the native
+        // activation is suppressed the way it is for every other cloned row.
         Some(QuitRow::SaveGameAs) => {
             if dialog < 0x10000 {
                 append_autoload_debug(format_args!(
@@ -1121,10 +1101,8 @@ pub unsafe fn system_quit_build_static_label_component(
 
 /// Say once, per process, that a call-site comparison has declined on this build.
 ///
-/// Once and not per-call: these sit on hook paths that run at frame rate, and the failure mode
-/// this whole change exists to fix is a silent one -- the cure for silence is a line a reader can
-/// find, not 300,000 of them. (One session logged 339,764 copies of a single refusal; see
-/// `scripts/check-no-rva-zero.py`.)
+/// Once and not per-call: these sit on hook paths that run at frame rate (one session logged
+/// 339,764 copies of a single refusal; see `scripts/check-no-rva-zero.py`).
 fn note_unsupported_build_comparison(what: &str) {
     use std::sync::atomic::AtomicUsize;
     static SAID: AtomicUsize = AtomicUsize::new(0);
@@ -1168,10 +1146,7 @@ pub unsafe extern "system" fn system_quit_duplicate_add_cancel_button_hook(
     let original: unsafe extern "system" fn(usize, usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(orig) };
     // Both return addresses are offsets into the containing function (`0x140959f60`), so they
-    // pass one build check together. Reached raw, these were once 1.16.2
-    // RVAs compared against live stack frames: on 1.17 neither ever matched, nothing was hooked
-    // or resolved so nothing was logged, and all three cloned rows silently vanished from the
-    // System>Quit tab. A refusal here is loud, once, and names the constant.
+    // pass one build check together. A refusal here is logged once and names the constant.
     let Some((first_row_return, second_row_return)) = er_title_flow::system_quit_row_return_rvas()
     else {
         system_quit_row_returns_unavailable_once();
@@ -1267,8 +1242,7 @@ pub unsafe extern "system" fn system_quit_duplicate_add_cancel_button_hook(
         // The cloned rows, as data. Each is the same five steps -- build a `MenuHelpLabelComponent`
         // over this DLL's own process-lifetime label/help arrays, call the native AddCancelButton
         // with it, destruct the component, read back the row the call appended, and record that
-        // row's controller + property index. They were two hand-expanded copies of those steps
-        // until the third row arrived; a table walked once is what stops the copies drifting.
+        // row's controller + property index.
         //
         // Order is the product contract, not a detail: the property index a row lands at is its
         // grid cell (`row * cols + col`), so this order is what puts Load Character at `Item_1_0`,
@@ -1400,8 +1374,8 @@ pub unsafe extern "system" fn system_quit_duplicate_add_cancel_button_hook(
         // Raise the list widget's item count through the native setter, not by poking the field.
         // `GridControl::SetItemCount` writes `+0xd0` and recomputes the scroll/page row count on the
         // embedded scroll control at `+0x1a8` -- exactly what the native rebuild `0x140976690`
-        // calls. A raw field write left that scroll control still describing the two-row list, which
-        // is the state the vertical movement clamp reads.
+        // calls. A raw field write leaves that scroll control describing the two-row list, which
+        // the vertical movement clamp reads.
         let prior_bound =
             unsafe { safe_read_i32(dialog + DIALOG_SLOT_BOUND_B08_OFFSET) }.unwrap_or(-1);
         let new_bound = (after_final.min(i32::MAX as usize)) as i32;
@@ -1582,9 +1556,8 @@ pub unsafe fn arm(rows: RowSet, actions: QuitRowActions) -> Result<(), ArmError>
             // Also into this DLL's own table. Delegating hands the owner the rows and the flows, but
             // a host keeps predicates of its own that ask its local table what it owns -- the
             // product's `MsgRepository::GetAndFormat` hook asks whether it owns the native first
-            // row before substituting the `Save Game` label. With the local table left empty by the
-            // delegation, run br-20260913-141748-a381 gave the row our flow and the game's own text:
-            // it read `Quit Game` and behaved as Save Game.
+            // row before substituting the `Save Game` label; an empty local table gives the row our
+            // flow and the game's own `Quit Game` text (run br-20260913-141748-a381).
             merge_registration(rows, actions);
             append_autoload_debug(format_args!(
                 "system-quit-dup: another DLL owns this process's Quit row table; registered rows={rows:?} through its er_quit_rows_register (status={status})"
@@ -1643,10 +1616,9 @@ pub unsafe fn arm(rows: RowSet, actions: QuitRowActions) -> Result<(), ArmError>
         }
     ));
 
-    // The three routing entry points. Each installs or fails inside its own block: they used to
-    // sit in one function that returned on the first refusal, so a single unresolved address took
-    // the other two with it -- including the guard in front of the native Return-to-Desktop
-    // confirm, which is the irreversible one. On 1.17 that was not hypothetical.
+    // The three routing entry points. Each installs or fails inside its own block, so one
+    // unresolved address cannot take the others (including the guard in front of the native
+    // Return-to-Desktop confirm) with it.
     'first: {
         let Ok(addr) = game_rva_for_hook(SYSTEM_QUIT_RETURN_TITLE_ACTION_DO_CALL_RVA) else {
             report_unresolved("first Quit-tab action invoke");

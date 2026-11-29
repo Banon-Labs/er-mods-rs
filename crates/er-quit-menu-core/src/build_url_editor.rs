@@ -2,7 +2,7 @@
 //!
 //! Pressing the row opens the game's own `CS::SoftwareKeyboard` over the Quit dialog, pre-filled
 //! with the link on the clipboard (or the bare `?b=` prefix). Accepting a link that validates
-//! imports it; accepting one that does not RE-opens the field with the text still in it and the
+//! imports it; accepting one that does not re-opens the field with the text still in it and the
 //! reason on the row's help line; backing out applies nothing.
 //!
 //! # Why "refuse to accept" is a re-open and not a veto
@@ -15,41 +15,21 @@
 //!
 //! So the accept is allowed to complete natively, and the refusal is expressed the only way the
 //! engine offers -- by submitting another keyboard job through the same `MenuJobQueue` the row used
-//! the first time. The native job owns its own lifetime; we own the decision to ask again. From the
-//! player's side the effect is what was asked for: pressing accept on a bad link does not take, the
-//! text is still there to fix, and the row says why.
+//! the first time. The native job owns its own lifetime; we own the decision to ask again.
 //!
 //! # Why the re-open is bounded
 //!
-//! [`MAX_REJECTED_REOPENS`] caps the chain. The back action always ends it, so the cap is not what
-//! lets a player out -- it is what stops a submit that fails for a reason validation cannot see
-//! (a queue that never becomes ready, a recipe that stops resolving) from re-arming forever. The
-//! save picker learned this the expensive way: an OS dialog that reopened ~57 ms after every cancel,
-//! with no way out of the flow.
+//! [`MAX_REJECTED_REOPENS`] caps the chain. The back action always ends it; the cap stops a submit
+//! that fails for a reason validation cannot see (a queue that never becomes ready, a recipe that
+//! stops resolving) from re-arming forever.
 //!
-//! # Why the clipboard is read while the field is open and not only when it opens
+//! # Why the clipboard is read while the field is open
 //!
 //! Ctrl+V inside the field does nothing -- the field has no paste, and the one native clipboard
 //! reader in the image is unreachable from it (`build_url_clipboard`'s module docs carry the
-//! evidence). For a while the answer was "read the clipboard once, when the field opens", and the
-//! user's own session shows exactly how that fails, from `er-quickload-autoload-debug.log`
-//! (`dll:41638ed8`, 2026-08-23):
-//!
-//! ```text
-//! [+47142ms]  submitted native SoftwareKeyboardJob  initial_units=43   <- the bare prefix
-//!             ... the player pastes, and waits 36 seconds ...
-//! [+83008ms]  native editor accepted text="https://er-build-planner.nyasu.business/?b="  43 units
-//! [+83009ms]  REFUSED (nothing was typed after the prefix)
-//! [+155745ms] prefilling the editor from the clipboard (57 chars)
-//! [+155747ms] submitted native SoftwareKeyboardJob  initial_units=57
-//! [+158095ms] native editor accepted ...?b=bc2a932db14675  -> ACCEPTED, import applied
-//! ```
-//!
-//! Two things are proven there. The round trip is sound: 36 seconds in the field returned exactly
-//! the 43 units that were put in it, so nothing is stale, dangling or misread. And the link only
-//! appeared on a later open because that is the only moment this DLL looked at the clipboard. The
-//! player experiences that as a one-entry lag -- paste, see nothing, accept, back out, re-enter,
-//! and there it is.
+//! evidence). Reading the clipboard only at open time makes a link pasted while the field is up
+//! appear only on the next open (`dll:41638ed8`, 2026-08-23; the round trip itself returned exactly
+//! the 43 units put in after 36 seconds open).
 //!
 //! So the mirror runs every frame the field is up: [`clipboard_sequence`] is a lock-free counter
 //! that says whether anything was copied at all, and only a change justifies a real read. A read
@@ -135,9 +115,7 @@ const MIRROR_UNCONDITIONAL_FRAMES: usize = 30;
 /// How far apart those unconditional re-reads are spaced.
 ///
 /// A real read takes the process-wide clipboard lock, and under Wine that is a round trip to the
-/// X11 selection owner. Doing it on every frame of the window would be three dozen of them in half
-/// a second, for a bridge whose whole problem is that it is slow. Spacing them gives the same
-/// coverage for a handful of reads.
+/// X11 selection owner, so the reads are spaced rather than done every frame.
 const MIRROR_UNCONDITIONAL_STRIDE: usize = 10;
 
 /// Frames the open field has run. Reset per open.
@@ -148,8 +126,8 @@ static MIRROR_FRAMES: AtomicUsize = AtomicUsize::new(0);
 /// Both fields load the same movie, so the run post-hook has to decide which editor a given window
 /// belongs to, and "is the build-url keyboard up right now" alone is one frame too narrow: the
 /// keyboard's job slot clears the instant the terminal callback fires, while its window still runs
-/// for a frame or two afterwards. Those frames would be handed to the save picker's editor state,
-/// which is exactly what the routing exists to prevent. Remembering the pointer closes that gap.
+/// for a frame or two afterwards; remembering the pointer keeps those frames from the save
+/// picker's editor state.
 static EDITOR_WINDOW: AtomicUsize = AtomicUsize::new(0);
 
 /// Mirror outcomes logged this open. A per-frame path that logged every attempt would bury the rest
@@ -167,14 +145,9 @@ const CARET_APPLY_FRAMES: usize = 8;
 
 /// Passes of [`build_url_editor_menu_pump`] this session.
 ///
-/// The one fact that separates "the submit keeps being deferred" from "nothing is driving the
-/// submit at all", and the two have nothing in common. A deferred submit is the dialog's job queue
-/// still owning the previous job, which clears itself within a frame or two. A pump that never runs
-/// means the detour at `PAB_NODE_UPDATE_RVA` was not installed, and no amount of waiting fixes it:
-/// the field stays queued for the rest of the session and the row looks inert.
-///
-/// It is never reset. A count that restarted per open could not answer the question it exists for,
-/// because zero would then mean either cause.
+/// Separates "the submit keeps being deferred" (the dialog's job queue still owns the previous job,
+/// clears within a frame or two) from "nothing drives the submit" (the detour at
+/// `PAB_NODE_UPDATE_RVA` was not installed). Never reset, so zero means only the second.
 static PUMP_PASSES: AtomicUsize = AtomicUsize::new(0);
 
 /// How many times the menu pump has run this session. See [`PUMP_PASSES`].
@@ -213,11 +186,8 @@ pub fn build_url_editor_active() -> bool {
 
 /// What, exactly, is claiming to be active.
 ///
-/// [`build_url_editor_active`] answers yes/no, and a yes that turns out to be wrong is
-/// indistinguishable from a yes that is right -- which is how three consecutive presses of the row
-/// were swallowed with nothing but "editor already active" to show for it (runtime log
-/// `dll:e9e66c62`, +106002/+107447/+108703ms, 2026-08-23). Naming the latch costs one format and
-/// means the next occurrence explains itself instead of needing the log archaeology that one did.
+/// [`build_url_editor_active`] answers yes/no; naming the latch in the refusal line says which one
+/// claimed it.
 fn active_latch_state() -> String {
     format!(
         "phase={:?} keyboard_active={} latched_dialog=0x{:x} editor_window=0x{:x}",
@@ -232,16 +202,13 @@ fn active_latch_state() -> String {
 ///
 /// A latch is only meaningful for the dialog it was taken against. The Quit tab destroys and
 /// rebuilds its dialog freely -- tab away and back, and every pointer from the previous one is
-/// dead. `system_quit_row_table_reset` clears this editor for exactly that reason, but it fires on
-/// the tab's own rebuild path, and any route that strands the latch without going through it leaves
-/// the row permanently dead: every future press sees "already active" and refuses, forever, because
-/// nothing will ever arrive to clear a latch whose field no longer exists.
+/// dead. `system_quit_row_table_reset` clears this editor on the tab's own rebuild path, but any
+/// route that strands the latch without it would leave the row refusing every press.
 ///
 /// So the press does not trust the latch. A latch taken against a different dialog than the one now
 /// pressing cannot be a live field on this one, and a non-Idle phase with no keyboard job and no
 /// window behind it is a request that died before it ever opened. Either is debris, and the press
-/// that found it is entitled to clear it and proceed -- a stale flag must never outrank a player
-/// pressing the button.
+/// that found it clears it and proceeds.
 fn active_latch_is_stale(dialog: usize) -> bool {
     let latched = DIALOG.load(Ordering::SeqCst);
     if latched != 0 && latched != dialog {
@@ -252,9 +219,8 @@ fn active_latch_is_stale(dialog: usize) -> bool {
     }
     // The player pressing the row is itself a reason to re-ask the abandonment question rather
     // than wait for the pump's next pass. A field the player has closed is only detected by its
-    // window going unseen, and the press that follows can land inside that window: run
-    // br-20260911-153836-c874 swallowed one at `+64139ms` and the close it was racing landed at
-    // `+64141ms`, two milliseconds later. Asking here turns that race into an open.
+    // window going unseen, and the press that follows can land inside that window (run
+    // br-20260911-153836-c874: 2ms apart).
     build_url_keyboard_latch_is_abandoned()
 }
 
@@ -322,20 +288,14 @@ fn reset_build_url_mirror() {
     reset_build_url_backdrop_probe();
 }
 
-// The link field is told apart by its resource name, not by asking who owns the window.
-//
-// A `build_url_editor_owns_window` helper lived here, deciding between the two 02_990 fields from
-// keyboard-active state plus a remembered window address. It became dead on 2026-08-23, when the
-// link field gained its own Scaleform cache key (`02_990_TextInput_BuildUrl`): the run post-hook
-// now separates the two windows by the game's own `CSScaleformLoadInfo::filename`, which cannot go
-// stale, cannot be confused by a recycled window address, and needs no cross-editor interlock.
-// Deleted rather than kept "just in case" -- a second answer to a question the filename already
-// settles is exactly how the two fields got tangled in the first place.
+// The link field is told apart from the path editor by its Scaleform cache key
+// (`02_990_TextInput_BuildUrl`): the run post-hook separates the two 02_990 windows by the game's
+// own `CSScaleformLoadInfo::filename`, which cannot go stale or be confused by a recycled address.
 
 /// Should this frame read the clipboard for real, rather than trusting its sequence number?
 ///
 /// `reopens` is how many times this press has already been refused, and it is what keeps the
-/// unconditional window off a RE-open. On a first open the field holds whatever the clipboard said
+/// unconditional window off a re-open. On a first open the field holds whatever the clipboard said
 /// at press time, so re-reading can only improve it. On a re-open the field holds text the player
 /// edited into being wrong, and re-reading the same unchanged clipboard would throw their edit away
 /// and hand back the link they were in the middle of correcting. Past that, a genuine clipboard
@@ -366,8 +326,7 @@ pub unsafe fn build_url_editor_window_run(base: usize, menu_window: usize) {
     if frame < CARET_APPLY_FRAMES {
         // The field is not necessarily focused on the frame its window first runs, and taking focus
         // is what resets a caret set too early -- so this repeats over the same short window the
-        // path editor's caret pass uses. Without it the link field opens with its caret at index 0
-        // and a player's first keystroke lands in front of the prefilled link.
+        // path editor's caret pass uses.
         let _ = unsafe { place_text_input_02_990_caret_at_end(base, menu_window) };
     }
     unsafe { mirror_clipboard_into_field(base, menu_window, frame) };
@@ -426,8 +385,8 @@ unsafe fn mirror_clipboard_into_field(base: usize, menu_window: usize, frame: us
 ///
 /// Runs from `system_quit_menu_window_run_post`, which is the game's own `MenuWindowJob::Run`
 /// post-hook -- the same context the save picker's editor and the return-title chain submit from.
-/// Building or submitting a `MenuJob` from the game task instead produced the Scaleform race that
-/// caused the non-deterministic execute faults (bd `system-quit-return-title-scaleform-race`).
+/// Building or submitting a `MenuJob` from the game task instead races the Scaleform pump into
+/// non-deterministic execute faults.
 ///
 /// # Safety
 ///
@@ -437,9 +396,8 @@ pub unsafe fn build_url_editor_menu_pump() {
     // 0. A latch whose window stopped running is debris. The field's 02_990 MenuWindow is not
     //    reported terminal when it closes -- it simply stops being run -- so neither the 0x81e700
     //    cancel gate, the 0x81e550 terminal callback, nor the live->terminal release can see a
-    //    field the player closed with the back action. Absence is the only signal it emits, and
-    //    this is where it is acted on: the row must never stay dead for the rest of the session
-    //    because a close went unreported (user report + `dll:9caf1a27`, 2026-08-23).
+    //    field the player closed with the back action (`dll:9caf1a27`, 2026-08-23). Absence is the
+    //    only signal it emits, and this is where it is acted on.
     build_url_menu_pump_tick();
     if build_url_keyboard_latch_is_abandoned() {
         release_abandoned_build_url_keyboard();
@@ -546,11 +504,8 @@ unsafe fn on_accepted(text: String) {
             // the "did not accept" the player sees: the field they just accepted is in front of
             // them again, unchanged, with the reason on the row behind it.
             //
-            // Except when there is nothing to correct. The live log caught this: a player cleared
-            // the field, accepted, and the refusal re-opened with `initial_units=0` -- an empty box
-            // with no prefix to build on and no way back to one short of backing out entirely.
-            // Empty is not a typo, so an empty accept restarts from the clipboard-or-prefix the
-            // first open would have used.
+            // Except when there is nothing to correct: an empty accept restarts from the
+            // clipboard-or-prefix the first open would have used, not an empty box.
             *NEXT_TEXT
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) =
@@ -580,9 +535,7 @@ fn reopen_text_after_rejection(rejected: &str) -> String {
 mod tests {
     use super::*;
 
-    /// The `initial_units=0` step from the live log. A player cleared the field and accepted; the
-    /// refusal carried the empty string back and re-opened an empty box. An empty accept is not a
-    /// typo to correct in place, so it must restart from something usable.
+    /// An empty accept must restart from something usable, not re-open an empty box.
     ///
     /// `build_url_initial_text` reads the clipboard, which a host test has no control over, so the
     /// assertion is the property that matters either way: what comes back is never empty, and it is
@@ -660,7 +613,7 @@ mod tests {
         );
     }
 
-    /// A RE-open holds text the player edited into being wrong, and re-reading an unchanged
+    /// A re-open holds text the player edited into being wrong, and re-reading an unchanged
     /// clipboard there would replace their correction-in-progress with the very link they were
     /// editing away from. Only a deliberate new copy -- which moves the sequence number, not this
     /// rule -- may touch a re-opened field.
@@ -698,13 +651,9 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The row went dead for three presses, and the only reason it came back was a dialog rebuild.
-    ///
-    /// Live log `dll:e9e66c62`, 2026-08-23: presses at +106002/+107447/+108703ms were all refused
-    /// with "editor already active" against controller `0x1ad3a180`; the press that finally opened
-    /// the field at +110546ms was on controller `0x10854580`. A different dialog, i.e. the latch was
-    /// held against one that no longer existed. Nothing was ever going to clear it on the dead
-    /// dialog, so without this the row is dead until the player happens to rebuild the tab.
+    /// A latch held against a dialog that no longer exists must not refuse a press on the new one
+    /// (`dll:e9e66c62`, 2026-08-23: three refused presses on controller `0x1ad3a180`, opened on
+    /// `0x10854580`).
     #[test]
     fn a_latch_taken_against_another_dialog_is_stale() {
         let _guard = latch_test_guard();

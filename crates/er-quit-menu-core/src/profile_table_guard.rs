@@ -8,16 +8,16 @@
 //!
 //! The table is set up by exactly one native site, the `TitleTopDialog` constructor, so an in-world
 //! ProfileSelect opened by this crate runs the refresh against whatever the last teardown left
-//! behind. Measured 2026-09-11 on 1.17.1 with a product-less profile: pressing Load Character took
+//! behind. Measured 2026-09-11 on 1.17.1: pressing Load Character took
 //! `0xc0000005` at `eldenring.exe+0x9ab874` (1.17.1 refresh `0x1409ab820` + `0x54`; 2.7.2.0
 //! `+0x9abd24`) reading `0x754`, with `rdi = *(0x143d71940) = 0` (the 1.17.1 table global; 2.7.2.0
 //! `0x143d74960`).
 //!
 //! # What this does about it
 //!
-//! [`profile_table_guard_body`] is the decision the product has run for months, moved here so a
-//! host without the loading-cover pipeline can run it too. On entry to the native refresh it scans
-//! all ten slots and then does one of three things:
+//! [`profile_table_guard_body`] is the product's decision, here so a host without the
+//! loading-cover pipeline can run it too. On entry to the native refresh it scans all ten slots and
+//! then does one of three things:
 //!
 //! * every slot valid -- latch [`PROFILE_TABLE_WAS_POPULATED`] (proof the engine and `ResMan` are
 //!   up) and let the refresh run;
@@ -27,18 +27,14 @@
 //! * any slot null, mid hook not armed -- skip the refresh entirely for this call, the fallback
 //!   that still stops it dereferencing the null it is about to read.
 //!
-//! There used to be a third answer between those two: an all-null table re-ran the native table
-//! setup [`er_loading_portrait_core::PROFILE_TABLE_BUILDER_RVA`] and rescanned, so the refresh
-//! could run against a table this code had built. It is gone, and the measurement that removed it
-//! is in [`profile_table_guard_body`]. The short version: that builder cannot make a generation
+//! It never re-runs the native table setup
+//! [`er_loading_portrait_core::PROFILE_TABLE_BUILDER_RVA`]: that builder cannot make a generation
 //! that draws unless `TitleTopDialog` is the one calling it, and calling it destroys the
-//! generation that was drawing. Skipping already prevents the access violation on its own, which
-//! is all the builder call was ever needed for.
+//! generation that was drawing (measurement in [`profile_table_guard_body`]).
 //!
 //! # Two installers, deliberately
 //!
-//! The product installs this on a private `MhHook` and has done since before the hook union
-//! existed. This crate installs it through [`er_hook::register_union_hook`], which its own
+//! The product installs this on a private `MhHook`. This crate installs it through [`er_hook::register_union_hook`], which its own
 //! `Cargo.toml` requires of every detour it owns. The two never share a process --
 //! `scripts/me3-dll-conflicts.toml` records the pair as a duplicate owner -- so the product's
 //! installer is left as it is rather than converted. The product's detour
@@ -149,14 +145,10 @@ pub unsafe fn profile_table_guard_body() -> bool {
     // the native setup allocates all ten unconditionally.
     let degraded = null_mask != 0;
     let caller_rva = trace_first_game_caller_rva();
-    // Every entry, healthy ones included, because a healthy refresh used to log nothing at all and
-    // that is precisely the frame a portrait question needs.
-    //
-    // What it prints is the pair from [`PROFILE_RENDERER_BOUND_STATE_OFFSET`], so a reader can see
-    // at the refresh's own entry whether the renderers it is about to feed are bound to anything.
-    // A line whose slots read `bound=0 handle=0x0` describes ten portraits that will not appear no
-    // matter what the refresh does, and that is a different bug from the one this guard is named
-    // for -- it is the table having been rebuilt out from under the title.
+    // Every entry, healthy ones included. It prints the pair from
+    // [`PROFILE_RENDERER_BOUND_STATE_OFFSET`], so a line whose slots read `bound=0 handle=0x0`
+    // shows ten portraits that will not appear whatever the refresh does (the table was rebuilt
+    // out from under the title).
     let entry = PROFILE_TABLE_REFRESH_ENTRY_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
     if entry <= 20 || entry.is_multiple_of(25) {
         let bound = |slot: usize| {
@@ -198,9 +190,8 @@ pub unsafe fn profile_table_guard_body() -> bool {
         // successfully, which is what makes the repair below safe to attempt later.
         PROFILE_TABLE_WAS_POPULATED.store(1, Ordering::SeqCst);
     }
-    // The repair that used to live here called the native table setup on a fully-empty table. It
-    // is gone, and the reason is that it never worked -- it only looked like it did, because the
-    // table it left behind passes every check this code can make.
+    // Do not call the native table setup on a fully-empty table: the table it leaves passes every
+    // check this code can make, but never draws.
     //
     // Measured 2026-09-19 on a live title screen that was drawing its portraits correctly: one
     // call of that builder (`scripts/frida/one-extra-table-build-blinds-the-portraits.js`)
@@ -216,12 +207,9 @@ pub unsafe fn profile_table_guard_body() -> bool {
     // per-slot name at `0x143b40860 + slot * 0x20` (`L"SYSTEX_Menu_Profile00"` onwards), and the
     // builder's teardown hands the
     // previous ten to `CSDelayDeleteMan` instead of deleting them, so a generation built while
-    // another still holds those ten names is never bound to anything and can never draw.
-    //
-    // What the user saw, which is what sent anyone looking: open the in-game Save Game menu once,
-    // back out, quit to menu, open Load Game -- ten blank portraits, and re-entering the list did
-    // not fix it. Re-issuing the game's own refresh through Frida armed all ten renderers and
-    // still drew nothing, which is what ruled out the request and pointed here.
+    // another still holds those ten names is never bound to anything and can never draw
+    // (re-issuing the game's own refresh through Frida armed all ten renderers and still drew
+    // nothing).
     //
     // Nothing is lost by not building. The skip below is what stops the native builder from
     // dereferencing `[null + 0x754]`, and it stops it on its own; a portrait the builder makes in
@@ -260,24 +248,11 @@ pub unsafe fn profile_table_guard_body() -> bool {
     true
 }
 
-/// Make the profile-renderer table safe to open `05_010_ProfileSelect` against, building it if it
-/// is empty. Returns whether the table is now fit to walk.
+/// Whether the profile-renderer table is fit to open `05_010_ProfileSelect` against.
 ///
-/// The opener needs this and the detour above cannot provide it: the detour only runs once the
-/// native refresh is entered, and the refresh is only entered once the window has been submitted --
-/// which is the thing the opener is deciding whether to do. Asking the host to build one does not
-/// close the loop either, because the host entry is the loading-cover pipeline and a shell's
-/// neutral default does nothing (measured 2026-09-11: four presses, each
-/// `build_requested=false`, no picker).
-///
-/// # There is no readiness gate any more, because nothing is built
-///
-/// This used to weigh whether the engine was up before calling the native setup --
-/// [`PROFILE_TABLE_WAS_POPULATED`] as a proxy, with the local `PlayerIns` as the stronger signal
-/// for a product-less in-world load that had never seen a valid table. Both questions were about
-/// when the builder is safe to call, and the builder is no longer called from anywhere in this
-/// module. What remains is a single question with a single answer: an empty table may be opened
-/// against when the refresh detour is installed to skip the refresh, and may not when it is not.
+/// The opener needs this before submitting the window, which is before the detour above can run.
+/// An empty table may be opened against when the refresh detour is installed to skip the refresh,
+/// and may not when it is not; nothing is built.
 ///
 /// # Safety
 ///
@@ -309,16 +284,8 @@ pub unsafe fn ensure_profile_table_ready(base: usize) -> bool {
         return false;
     }
     // An all-null table is safe to submit against as long as the refresh detour is installed: the
-    // detour skips the refresh rather than letting it read `[null + 0x754]`. The skip is what
-    // makes the picker openable here, and it always was -- the native setup this function used to
-    // call was never what did it.
-    //
-    // That call is gone for the reason recorded in `profile_table_guard_body` above: a generation
-    // the builder makes outside `TitleTopDialog`'s own construction sequence is never bound to the
-    // title's Scaleform components, so it cannot draw a portrait, and making one destroys the
-    // generation that was drawing. Measured live 2026-09-19 on a title screen that had portraits.
-    // Our rows here are files with no character model to draw, so the picker loses nothing it ever
-    // had.
+    // detour skips the refresh rather than letting it read `[null + 0x754]` (no native table setup;
+    // see `profile_table_guard_body`). Our rows here are files with no character model to draw.
     //
     // Read through `PROFILE_SELECT_TABLE_DIAG_ORIG` rather than this crate's `GUARD_INSTALLED`,
     // because the product installs the same detour from its own `MhHook` and never raises that

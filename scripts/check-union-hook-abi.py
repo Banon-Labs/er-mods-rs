@@ -68,7 +68,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 REGISTRAR_ARITY = {
     "register_union_hook": 4,
     "register_union_hook_runtime_derived": 4,
-    # These alternate entry points were missing until 2026-10-22, leaving their handlers unchecked.
+    # The alternate entry points, so their handlers are checked too.
     "register_union_hook_runtime_derived_following_arxan": 4,
     "register_union_hook7_runtime_derived": 7,
     "register_shared_hook": 4,

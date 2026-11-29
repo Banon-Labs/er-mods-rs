@@ -1,90 +1,41 @@
 //! Sending the gear the build does not name back to the storage box.
 //!
-//! # The invariant this pass owes
+//! # The invariant
 //!
 //! Every gear entry the character holds when this pass finishes is a copy the build's grant list
-//! names, in no more items of it than that list asks for, and every copy that is not appears by
-//! name in this pass's report with the reason it could not be moved.
+//! names, in no more items than that list asks for, and every copy that is not appears by name in
+//! the report with the reason it could not be moved. The first two parts are decided by the
+//! host-tested [`er_build_import_core::sweep`]; the last is this module's read-back.
 //!
-//! The first two thirds of that are decided by [`er_build_import_core::sweep`], which is host
-//! testable and is held to the invariant over generated inventories rather than chosen ones. The
-//! last third is this module's own job and is the part that used to be missing: the pass counted
-//! what it had attempted and never asked the game what was still there afterwards.
+//! Only armaments, armour and talismans are swept: crafting materials and consumables are left
+//! alone, while unnamed gear is the previous build still in the pockets.
 //!
-//! # The complaint this answers
+//! # Never touched
 //!
-//! Reported 2026-09-10, twice: "loading a build from URL doesn't appear to send the previous
-//! inventory back into storage -- at least not the weapons, or armor, talismans". It did not, and
-//! that was a decision rather than an oversight: [`crate::reorder`] makes the build's items sort
-//! above everything else, so nothing gets in the way of the order, and evicting a player's
-//! belongings to tidy a list is a larger change to the character than the import itself.
+//! [`Category::is_gear`] excludes consumables, materials, key items, spells and remembrances by
+//! the item id's top nibble; [`er_build_import_core::sweep::is_engine_placeholder`] excludes the
+//! engine's empty-slot rows (Unarmed fist, empty armour pieces). Ammunition is excluded through
+//! [`crate::catalog::Quivers`] in [`allowance_for`]: arrows are `EquipParamWeapon` rows, but the
+//! build document keeps quivers in `items.ammo` and names at most four.
 //!
-//! That reasoning holds for crafting materials and consumables. It does not hold for the three
-//! categories the report names. A build is a statement about what the character wears and carries
-//! to fight with, and a hundred armaments the build never mentions are not context -- they are the
-//! previous build, still in the pockets.
+//! # Where a surplus copy goes
 //!
-//! # What is never touched, and why that is a property rather than a list
+//! 1. The storage box.
+//! 2. The ground, when the box is full: `CS::MapItemManImpl::DropItem` with the engine's filler
+//!    built from the gaitem instance, so an armament keeps its level and Ash of War.
+//! 3. Destroyed, only when neither will take it **and** the character would still own
+//!    [`REDUNDANT_COPIES`] or more of the item without it (measured 2026-09-10 and 2026-09-11 on a
+//!    box at `1920 of 1920`). The count comes from [`retained_after`], not a running total. The Ash
+//!    of War comes off first ([`er_game_base::rva::REMOVE_GEM_FROM_WEAPON_RVA`]).
 //!
-//! [`Category::is_gear`] answers it from the item id's top nibble, so every consumable, crafting
-//! material, key item, spell and remembrance is outside this pass by construction. The engine's
-//! own empty-slot rows -- the Unarmed fist in a bare hand, the empty-piece row in a bare armour
-//! slot -- are outside it by [`er_build_import_core::sweep::is_engine_placeholder`], which is a
-//! statement about what those ids mean rather than a list this module maintains. Both live in the
-//! core crate, where the property
-//! test can hold the classification to being total.
+//! Drops and destroys are reported separately and never summed. A refusal about the item's kind,
+//! or an entry still worn, leaves it where it was.
 //!
-//! Ammunition is the third, and it needs the regulation rather than the id: an arrow is an
-//! `EquipParamWeapon` row, so the nibble calls it gear, while the planner's build document keeps
-//! quivers in `items.ammo` and can name at most the four the character has nocked. The rows come
-//! from [`crate::catalog::Quivers`] through [`allowance_for`].
+//! # The trap
 //!
-//! # When the box is full, a surplus copy goes on the ground
-//!
-//! The storage box is not the only place an item can go, and for a long time this pass acted as
-//! though it were. `CS::MapItemManImpl::DropItem` puts the item in the world where the character
-//! is standing, and the engine's own filler builds the request from the gaitem instance -- so the
-//! armament arrives carrying the upgrade level it was carried at and the Ash of War still mounted
-//! on it. The ground has no capacity, so a full box stops being a reason for anything to stay.
-//!
-//! That rung is preferred over destroying the item and is reported separately from it, because
-//! one costs the player a walk and the other costs them the item. They must never be added
-//! together in a report.
-//!
-//! # When neither will take it
-//!
-//! An armament does not always have somewhere else to go. Measured 2026-09-10 and again
-//! 2026-09-11: the storage box was at `1920 of 1920` entries, so the box refused gear for no
-//! reason to do with the gear at all.
-//!
-//! So, by user directive: when neither the box nor the ground will take an entry **and** the
-//! character would still own [`REDUNDANT_COPIES`] or more of the same item without it, the
-//! carried copy is destroyed instead.
-//!
-//! The threshold stays at two even though the directive that authorised this widened it, and the
-//! reason is what the player actually agreed to. They agreed to items going on the ground. With
-//! the drop available that is what happens and the threshold never comes up; with the drop
-//! unavailable, destroying the only copy of a `+25` weapon is a materially different act from the
-//! one they approved, so it is not done silently in its place. Raising this number is a decision
-//! for the player, not a tidy-up for whoever reads this next. That count is measured rather than accumulated -- see [`retained_after`] -- because
-//! three separate live failures were all the same failure: a running total of the character's
-//! holdings that the loop keeping it was itself mutating.
-//!
-//! The Ash of War comes off first, through the engine's own remove action
-//! ([`er_game_base::rva::REMOVE_GEM_FROM_WEAPON_RVA`]), because an ash is an item consumed into
-//! one specific instance and destroying the weapon with it mounted destroys the ash too.
-//!
-//! A refusal the box makes about the *item* -- it will not take that kind at all -- leaves it
-//! exactly where it was, and so does an entry still on the character.
-//!
-//! # The trap that would have deposited the build's own weapons
-//!
-//! An armament's upgrade level lives in the last two digits of its item id, so the id the plan
-//! names (+0) and the id the character carries (+25) are different numbers. An allowance built
-//! from the plan alone therefore does not recognise the very armaments the grant just minted. It
-//! is built from both: the planned ids and the `GaItemHandle`s the grant reports actually landing,
-//! which is what [`GrantOutcome::armaments`] carries and what
-//! [`er_build_import_core::sweep::Kept::Pinned`] is named for.
+//! An armament's level is in its item id's last two digits, so the plan's (+0) and the carried
+//! (+25) ids differ. The allowance is built from the planned ids and the `GaItemHandle`s the grant
+//! minted ([`GrantOutcome::armaments`], [`er_build_import_core::sweep::Kept::Pinned`]).
 //!
 //! [`GrantOutcome::armaments`]: crate::grant::GrantOutcome::armaments
 
@@ -105,19 +56,15 @@ use crate::storage::{InventoryEntry, Storage};
 /// How many of an item the character must still own before a copy the box will not take is
 /// destroyed instead of carried.
 ///
-/// Two, by user directive 2026-09-10. The player keeps a pair; a third copy that the box has no
-/// room for is redundant, and carrying it defeats the whole point of the sweep. One would be too
-/// thin -- an item held once is the only one there is, and the five armaments that survived the
-/// 2026-09-11 import were each the only one of themselves. That is this threshold working, not
-/// failing, and the report now says so on its own line instead of inside a sentence about
-/// something else.
+/// Two, by user directive 2026-09-10: the player keeps a pair. One would destroy the only copy.
+/// The drop rung was authorised more widely; destroying the last copy of a `+25` weapon was not,
+/// so raising this is the player's decision.
 const REDUNDANT_COPIES: i64 = 2;
 
 /// Whether a copy the box will not take can be destroyed, given how many the character keeps.
 ///
-/// `owned_elsewhere` is what the character still owns once this copy is gone: the box's holding,
-/// plus what this pass has already deposited, plus every copy the plan keeps. A copy on the
-/// character counts exactly as much as one on the shelf.
+/// `owned_elsewhere` is what remains once this copy is gone: the box's holding, what this pass has
+/// already deposited, and every copy the plan keeps.
 fn is_redundant(owned_elsewhere: i64) -> bool {
     owned_elsewhere >= REDUNDANT_COPIES
 }
@@ -130,15 +77,10 @@ fn is_armament(item_id: u32) -> bool {
 /// Build the allowance from the plan's grants, the instances the grant pass produced, and the
 /// weapon rows the regulation classifies as quivers.
 ///
-/// The handles matter as much as the ids. An ash lives on the gaitem instance, so the item id
-/// cannot tell the copy this import just made from the older one it replaces, and a sweep working
-/// from ids alone will pick whichever the inventory filed lowest.
-///
-/// `ammunition` is [`crate::catalog::Quivers::rows`], carried here rather than re-derived: a build
-/// document can name at most the four quivers the character has nocked, so counting a player's
-/// ammunition against the build's allowance sheds every stack they were not shooting. See the
-/// header of `er_build_import_core::sweep`. An empty set restores the old behaviour, which is why
-/// the caller logs how many rows it passed.
+/// An ash lives on the gaitem instance, so only the handles tell this import's copy from the one
+/// it replaces. `ammunition` is [`crate::catalog::Quivers::rows`] (see
+/// `er_build_import_core::sweep`); an empty set means quivers are swept, so the caller logs how
+/// many rows it passed.
 pub fn allowance_for(
     grants: &[Grant],
     armaments: &[ArmamentOutcome],
@@ -159,11 +101,8 @@ fn as_held(entry: &InventoryEntry) -> Held {
 /// How many items of each identity the character will still hold once this pass has done what the
 /// plan says.
 ///
-/// Computed once, from the plan, before anything moves. That is the whole correction: the count
-/// this feeds -- whether a copy the box refuses is redundant -- was previously accumulated inside
-/// the loop that was changing the thing being counted, and every one of the three fixes made to
-/// it on 2026-09-10 was a place the accumulation had missed an update. A total taken from the
-/// plan cannot miss one, because it is not accumulated at all.
+/// Computed once, from the plan, before anything moves, so it cannot miss an update the way a
+/// total accumulated inside the moving loop did.
 fn retained_after(
     entries: &[Held],
     plan: &er_build_import_core::sweep::SweepPlan,
@@ -179,9 +118,7 @@ fn shelf_counts(entries: Vec<InventoryEntry>) -> BTreeMap<u32, i64> {
 
 /// Why one deposit was refused.
 ///
-/// An enum rather than the string it prints, because the decision that follows -- destroy this
-/// copy, or keep it and report -- turns on which of these it is, and matching on a sentence is
-/// how the wrong one gets destroyed after somebody rewords a log line.
+/// An enum because the destroy decision turns on which one it is.
 #[derive(Clone, Copy)]
 enum Refusal {
     /// Still on the character, so removing its entry would leave a `ChrAsm` slot dangling.
@@ -197,10 +134,8 @@ enum Refusal {
 impl Refusal {
     /// Whether the refusal is about the box being out of space rather than about the item.
     ///
-    /// The two cases where destroying a redundant copy is the answer. `Worn` is not one of them:
-    /// the pass could not take the item off, so it has no business destroying it. Neither is
-    /// `WrongKind`, where the box would refuse the item however empty it was, and a copy the box
-    /// would never hold is not redundant with anything.
+    /// The only cases where destroying a redundant copy applies: not `Worn` (it could not be taken
+    /// off) and not `WrongKind` (the box would never hold it).
     fn is_the_box_being_full(self) -> bool {
         matches!(self, Self::BoxHasNoRoom | Self::StackAtMaximum)
     }
@@ -232,13 +167,8 @@ impl Refusal {
 
 /// What the game calls this item, with the raw id kept beside it.
 ///
-/// A log line reading `item 0x100FDE80` cannot answer the only question anyone asks of this pass
-/// -- which of my things went where -- so every line names the item. The id stays because it is
-/// what a follow-up query needs.
-///
-/// An armament is named by its base row, the same row the exporter names it by: the upgrade level
-/// has no `EquipParamWeapon` row of its own, so a levelled id has no name at all, and the
-/// affinity is a prefix the menu shows separately.
+/// The id stays beside the name for follow-up queries. An armament is named by its base row: a
+/// levelled id has no `EquipParamWeapon` row, and the affinity is shown separately.
 ///
 /// # Safety
 ///
@@ -253,16 +183,14 @@ unsafe fn label_for(msg: Option<usize>, module_base: usize, item_id: u32) -> Str
         Category::Protector => (Kind::Protector, item_id & ITEM_ID_ROW_MASK),
         _ => (Kind::Talisman, item_id & ITEM_ID_ROW_MASK),
     };
-    // Safety: delegated -- `name_for` resolves its getter for the running build and answers `None`
-    // rather than faulting on a row the repository does not carry.
+    // Safety: delegated; `name_for` resolves its getter and answers `None` for a missing row.
     match unsafe { crate::catalog::name_for(kind, msg, module_base, row) } {
         Some(name) => format!("{name} ({hex})"),
         None => hex,
     }
 }
 
-/// Which of the three swept categories an id belongs to, as an index into the per-category log
-/// caps.
+/// Which of the three swept categories an id belongs to, as an index into the log caps.
 fn category_of(item_id: u32) -> usize {
     match Category::of(item_id) {
         Category::Armament => 0,
@@ -281,20 +209,14 @@ pub struct EvictOutcome {
     pub deposited_items: u32,
     /// Entries taken off the character so they could be deposited at all.
     ///
-    /// The previous build's gear is worn in the positions the new build also names, and
-    /// [`crate::equip_native::vacate_all`] does not touch those -- it clears only the positions
-    /// the build wants bare. So this pass takes off what it is about to deposit, exactly as
-    /// [`crate::reorder`] does, and leaves the equip that follows to dress the character.
+    /// [`crate::equip_native::vacate_all`] clears only positions the build wants bare, so the
+    /// previous build's gear in positions the new build names is taken off here, as
+    /// [`crate::reorder`] does; the equip that follows dresses the character.
     pub unequipped: usize,
     /// Entries left alone because the build names them -- the character keeps these.
     pub kept: usize,
-    /// Entries the pass has no business with at all: not gear, or an engine placeholder, or an
-    /// entry holding nothing.
-    ///
-    /// Counted separately from [`Self::kept`] because they are not a decision. Folding them in
-    /// inflated the numerator of a ratio that is supposed to say how much of the character the
-    /// build accounts for, and the five empty-slot rows the vacate pass creates immediately
-    /// before this one runs were being counted as five things the build asked for.
+    /// Entries the pass has no business with: not gear, an engine placeholder, or empty. Kept out
+    /// of [`Self::kept`] (the vacate pass creates five empty-slot rows right before this runs).
     pub untouchable: usize,
     /// Names of the kept entries, capped like the rest.
     pub kept_names: Vec<String>,
@@ -310,17 +232,12 @@ pub struct EvictOutcome {
     pub refused_box_no_room: usize,
     /// Judged redundant, and the destroy did nothing anyway.
     ///
-    /// Always zero in a healthy run. A number here means the discard was asked to destroy an item
-    /// the inventory does not hold under that id, which is how a copy survives while every count
-    /// says it should not.
+    /// Zero in a healthy run: non-zero means the discard targeted an id the inventory lacks.
     pub destroy_failed: usize,
     /// Entries put on the ground because the storage box would not take them.
     ///
-    /// The rung that made a full box stop being a reason for anything to stay. Reversible: the
-    /// item is a world object the player can walk back to, carrying its upgrade level and its Ash
-    /// of War, which is why it is preferred over the destroy below and reported separately from
-    /// it. The two must never be added together in a report -- one costs the player a walk and
-    /// the other costs them the item.
+    /// Reversible: a world object carrying its level and Ash of War. Never added to the destroyed
+    /// count.
     pub dropped_entries: usize,
     /// How many items that came to.
     pub dropped_items: u32,
@@ -334,37 +251,25 @@ pub struct EvictOutcome {
     pub ashes_recovered: usize,
     /// `(item, how many, whether an ash came back)` for the log, one per entry and never capped.
     ///
-    /// The refusal list is sampled because a character with a full box can refuse hundreds of
-    /// arrows and the log has to stay readable. This one is not, and the asymmetry is the point:
-    /// a refusal leaves the item where it was and can be summarised, while destruction is the
-    /// only thing this importer does that the player cannot walk back. They are owed the list.
+    /// Uncapped, unlike the sampled refusal list: destruction is the one thing the player cannot
+    /// walk back.
     pub discarded: Vec<(String, u32, bool)>,
-    /// Gear the character still holds that the build does not entitle it to, measured by reading
-    /// the inventory back after the pass rather than by counting what the pass attempted.
-    ///
-    /// The number this pass exists to drive to zero, and the number it could not previously
-    /// report at all. A pass that says what it tried is a pass that cannot be wrong about the
-    /// result; this one says what is there.
+    /// Gear still held that the build does not entitle the character to, read back after the pass.
+    /// The number this pass exists to drive to zero.
     pub left_behind: usize,
     /// How many items those entries come to.
     pub left_behind_items: i64,
     /// Of those, the ones this pass has no recorded reason for.
     ///
-    /// Every survivor should be a refusal this pass decided and logged. One that is not means a
-    /// deposit or a discard reported a number the inventory does not agree with -- which is
-    /// exactly what a sweep acting on "whichever copy has this item id" can do when several
-    /// copies share one -- and it is the failure that has no other symptom.
+    /// Each one means a deposit or discard reported a number the inventory disagrees with, e.g. by
+    /// acting on whichever copy has the item id.
     pub left_behind_unexplained: usize,
-    /// `(item, why)` for every survivor. Uncapped on purpose: there should be none, and when
-    /// there are, they are the whole content of the report.
+    /// `(item, why)` for every survivor, uncapped.
     pub left_behind_names: Vec<(String, String)>,
     /// Instances this import produced that are no longer in the inventory when the pass ends.
     ///
-    /// The over-removal direction, and the expensive one: this is the sweep having deposited or
-    /// destroyed the build's own copy. It happens because the natives that move an entry resolve
-    /// it by item id and `carried_index` names the lowest-indexed copy rather than the one the
-    /// decision was about, so two copies of one id are not distinguishable to the call that moves
-    /// them. Nothing else in this pass can see it: the counts all say the surplus copy left.
+    /// The sweep deposited or destroyed the build's own copy: the natives resolve by item id and
+    /// `carried_index` names the lowest-indexed copy. The counts cannot see it.
     pub pinned_lost: usize,
     /// Names of those instances. Uncapped, for the same reason the survivors are.
     pub pinned_lost_names: Vec<String>,
@@ -377,8 +282,7 @@ pub struct EvictOutcome {
 impl EvictOutcome {
     /// Whether the character ended up holding no more than the build asks for.
     ///
-    /// The pass's own verdict on itself, and the one a caller should score. `deposited` and
-    /// `discarded` are work done; this is work finished.
+    /// The verdict a caller should score: deposits and discards are work done, this is the result.
     pub fn reconciles(&self) -> bool {
         self.unavailable.is_none()
             && self.left_behind == 0
@@ -388,10 +292,7 @@ impl EvictOutcome {
 
     /// One line for the import log, leading with what is still on the character.
     ///
-    /// The order is deliberate. The previous line opened with how many entries were examined and
-    /// buried the survivors between a refusal breakdown and a destroyed count in the thousands,
-    /// so five weapons the pass had failed to move read as a footnote. What the pass failed to do
-    /// goes first.
+    /// What the pass failed to do goes first.
     pub fn summary(&self) -> String {
         match self.unavailable {
             Some(why) => format!("EVICT: nothing was moved -- {why}"),
@@ -468,23 +369,13 @@ impl EvictOutcome {
 
 /// Deposit every carried armament, piece of armour and talisman the build does not name.
 ///
-/// # Why it takes gear off the character itself
-///
 /// A worn entry is named by `EquipGameData.equipmentItemIdxList` and `Storage::deposit` refuses
-/// it, because removing it from the inventory would leave that slot naming whatever entry slid
-/// into its place. So gear can only be deposited once it is off the character.
+/// it, so worn gear is taken off here: [`crate::equip_native::vacate_all`] clears only positions
+/// the build leaves empty, and the equip cannot run first because every deposit shifts the indices
+/// it resolves.
 ///
-/// [`crate::equip_native::vacate_all`] runs first but takes off only part of it: the positions
-/// the build leaves empty. The previous build's weapon in a hand the new build also names stays
-/// on, because the pass that replaces it -- the equip -- has not run yet, and cannot run first
-/// (it resolves inventory indices, which every deposit here shifts).
-///
-/// # It reads the inventory back before it reports
-///
-/// The last thing it does is walk the carried inventory again and run the same classification
-/// over what it finds. Anything still surplus is a survivor, is named, and carries either the
-/// refusal this pass recorded for it or the fact that this pass has no reason for it at all.
-/// Without that, the report is a list of intentions.
+/// The pass ends by re-walking the inventory with the same classification; every survivor is named
+/// with its recorded refusal or the fact that none was recorded.
 ///
 /// # Safety
 ///
@@ -514,12 +405,10 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
         outcome.unavailable = Some("the storage box is unreachable this session");
         return outcome;
     };
-    // Optional on purpose, and the cost of it being absent is exactly the failure this pass was
-    // rebuilt for: worn gear is refused rather than moved, and says so.
+    // Optional: without it worn gear is refused rather than moved, and says so.
     let clearer = SlotClearer::open(module_base);
 
-    // Snapshot first, decide second, move third. Every deposit reindexes the inventory, so walking
-    // and depositing in one pass would read entries that have shifted under it.
+    // Snapshot, decide, move: every deposit reindexes the inventory.
     // Safety: game thread, read only.
     let entries = unsafe { storage.carried_entries() };
     let held: Vec<Held> = entries.iter().map(as_held).collect();
@@ -529,26 +418,19 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
     outcome.kept = counts.kept();
     outcome.found = counts.surplus;
 
-    // What the storage box already holds, keyed by item rather than by exact id, and read once.
-    // The box on a well-played character holds close to two thousand entries and each one costs a
-    // call, so this is the one walk it gets.
+    // The box's holdings by identity, read once (close to two thousand entries on a full box).
     // Safety: game thread, read only.
     let mut shelf = shelf_counts(unsafe { storage.box_entries() });
-    // What the character will still hold when the plan has been carried out, taken from the plan
-    // rather than accumulated while carrying it out. See `retained_after`.
+    // See `retained_after`.
     let retained = retained_after(&held, &plan);
 
-    // Resolved once. Absent only before the params stream in, which cannot be the case here --
-    // the pass runs on a character in the world -- so the hex fallback is a belt, not a plan.
+    // Present once params are streamed, which holds here; the hex fallback is a belt.
     let msg = crate::catalog::msg_repository();
 
-    // Per category, not per pass. A flat cap is what hid the gear: sixteen lines filled up with
-    // ammunition and armour before a single weapon reached the log, so the pass looked like it
-    // had never touched one.
+    // Capped per category so ammunition and armour cannot crowd weapons out of the log.
     let mut refused_shown = [0usize; 3];
 
-    // Why each surplus entry did not leave, keyed by the handle of the copy it was decided about.
-    // The verify pass reads this to say whether a survivor is one this pass knew about.
+    // Why each surplus entry stayed, keyed by the decided copy's handle, for the verify pass.
     let mut reasons: BTreeMap<u32, String> = BTreeMap::new();
 
     for (index_in_plan, entry) in entries.iter().enumerate() {
@@ -558,9 +440,7 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
         {
             // Safety: game thread, `msg` live.
             let label = unsafe { label_for(msg, module_base, entry.item_id) };
-            // The reason, not just the name. A kept item and a stuck item look identical from the
-            // outside, and so do "the build named this" and "this import made this copy" -- which
-            // are different answers to the only question a reader asks of this list.
+            // The reason too: "the build named this" and "this import made this copy" differ.
             outcome
                 .kept_names
                 .push(format!("{label}: {}", why.explain()));
@@ -572,25 +452,22 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
             handle, item_id, ..
         } = *entry;
 
-        // Take it off first. `deposit` re-resolves the entry by item id and refuses a worn one,
-        // so the index asked about here is the one it will act on -- and for several copies of an
-        // id, the lowest-index copy being worn is what blocks every other copy from moving too.
+        // Take it off first. `deposit` re-resolves by item id and refuses a worn entry, so this is
+        // the index it will act on; a worn lowest-index copy blocks every copy of the id.
         // Safety: game thread, read only.
         let index = unsafe { storage.carried_index(item_id) };
         // Safety: a bounded read of 22 ints inside a live `EquipGameData`.
         if let Some(slot) = unsafe { storage.equipped_slot_of_index(index) }
             && let Some(clearer) = clearer.as_ref()
         {
-            // Safety: game thread, player in the world (the caller's contract), and the item
-            // stays in the inventory, which is what makes it depositable on the next line.
+            // Safety: game thread, player in the world (the caller's contract); the item stays in
+            // the inventory.
             unsafe { clearer.clear(slot) };
             outcome.unequipped += 1;
         }
-        // The plan's own number, never `carried_quantity`. For a non-stackable that helper counts
-        // the matching entries rather than reading a quantity -- eleven Longswords answer `11`
-        // while each entry holds one -- and `TransferItemBetweenInventoryDatas` rejects a move of
-        // eleven against an entry of one through its own `quantity <= entry quantity` guard. The
-        // result is a deposit that silently does nothing, once per copy.
+        // The plan's number, never `carried_quantity`: for a non-stackable that counts entries
+        // (eleven Longswords answer `11`), and `TransferItemBetweenInventoryDatas` rejects eleven
+        // against an entry of one.
         //
         // Safety: `deposit` asks the box what it will take, refuses a worn entry, re-resolves the
         // index immediately before the transfer and measures what actually moved.
@@ -598,8 +475,7 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
         if moved > 0 {
             outcome.deposited_entries += 1;
             outcome.deposited_items += moved;
-            // The shelf now holds one more, and the next copy of this item has to be judged
-            // against that rather than against the count taken before the pass began.
+            // The next copy of this item is judged against the updated shelf.
             *shelf.entry(identity(item_id)).or_default() += i64::from(moved);
             if i32::try_from(moved).unwrap_or(i32::MAX) >= shed {
                 continue;
@@ -607,20 +483,16 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
         }
         // Safety: a bounded read of 22 ints inside a live `EquipGameData`.
         let index = unsafe { storage.carried_index(item_id) };
-        // Three different facts, and folding them together is how a full box reads as a broken
-        // sweep. `ChangeAmountInBox` answers 0 both for an item the box refuses and for one it
-        // has no room for, so the two are told apart by asking what the box already holds.
+        // `ChangeAmountInBox` answers 0 both for a refused item and for no room, so what the box
+        // holds tells them apart.
         // Safety: game thread, read only.
         let why = if unsafe { storage.equipped_slot_of_index(index) }.is_some() {
             Refusal::Worn
         } else if unsafe { storage.box_free_slots() }
             .is_some_and(|(used, capacity)| used >= capacity)
         {
-            // First of the three box answers, because it is the one that has nothing to do with
-            // the item. A non-stackable being added never consults the box's holdings of its id:
-            // `GetAddOrRemoveAmount` answers the single boolean `count < capacity`, so a full box
-            // refuses every piece of gear identically and would otherwise be reported as the box
-            // refusing that kind of item.
+            // Checked first: for a non-stackable add, `GetAddOrRemoveAmount` answers only
+            // `count < capacity`, so a full box refuses every piece of gear identically.
             Refusal::BoxHasNoRoom
         } else if unsafe { storage.stored_quantity(item_id) } > 0 {
             Refusal::StackAtMaximum
@@ -628,19 +500,11 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
             Refusal::WrongKind
         };
 
-        // The box would not take it, so the ground does. This is the rung that makes a full
-        // storage box stop being a reason for the previous build's gear to stay on the character,
-        // and it is preferred over destroying the item for the reason the whole rung exists: the
-        // engine's drop carries the armament's upgrade level and its mounted Ash of War onto the
-        // ground with it, so a `+25` shield is a `+25` shield the player can pick back up.
-        //
-        // Only for a box that is out of space. A worn entry means the unequip failed and this pass
-        // has no business moving it at all, and an item the box refuses by kind is refused for a
-        // reason that has nothing to do with room.
+        // The ground, when the box is full: the drop carries the level and Ash of War. Not for a
+        // worn entry (the unequip failed) or a kind refusal.
         if why.is_the_box_being_full() && storage.can_drop() {
             // Safety: game thread, player in the world (the caller's contract), `index` a live
-            // carried entry; the call fills from the gaitem, removes the entry and drops exactly
-            // what left.
+            // carried entry; fills from the gaitem, removes the entry and drops what left.
             let dropped = unsafe { storage.drop_to_ground(index, shed) }.max(0) as u32;
             if dropped > 0 {
                 outcome.dropped_entries += 1;
@@ -652,36 +516,25 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
             }
         }
 
-        // The drop was unavailable or declined. If the character would still own two or more of
-        // the same item without this copy -- the same item by name, so a different ash or infusion
-        // is still the same item -- it is redundant and is destroyed rather than carried around
-        // forever. See the module header for why the threshold is two and why the ash comes off
-        // first.
+        // The drop was unavailable or declined: destroy if redundant by identity (a different ash
+        // or infusion is the same item). See the module header.
         let id = identity(item_id);
         let owned_elsewhere =
             shelf.get(&id).copied().unwrap_or(0) + retained.get(&id).copied().unwrap_or(0);
         let mut destroy_failed_here = false;
         if why.is_the_box_being_full() && is_redundant(owned_elsewhere) && storage.can_discard() {
-            // The ash first, and on the index `discard` will actually take -- `carried_index`
-            // names the lowest copy of the id and both calls ask it the same question, so they
-            // agree about which copy is being destroyed.
+            // The ash first, on the same lowest-copy index `discard` resolves.
             // Safety: game thread, player in the world, `index` a live carried entry.
             let ash_recovered = is_armament(item_id) && unsafe { storage.strip_ash(index) };
-            // The id again, because the strip may have changed it. Taking an ash off resets the
-            // armament's affinity and the affinity is part of the item id, so a Magic Spiralhorn
-            // Shield comes back as the Standard one -- and `discard`, which resolves by id, then
-            // looks up a row the inventory no longer holds, destroys nothing and reports nothing.
-            // The index survives the strip; the id does not.
+            // The id again: stripping the ash resets the affinity, which is part of the id (a Magic
+            // Spiralhorn Shield comes back Standard), and `discard` resolves by id.
             // Safety: game thread, read only.
             let doomed = unsafe { storage.carried_item_id_at(index) }.unwrap_or(item_id);
-            // Safety: game thread; `discard` re-resolves the index immediately before the
-            // destructive call and refuses when the pair has no mapping for this build.
+            // Safety: game thread; `discard` re-resolves the index before the destructive call and
+            // refuses when the pair has no mapping.
             let destroyed = unsafe { storage.discard(doomed, shed) }.max(0) as u32;
             if destroyed == 0 {
-                // Judged redundant, and nothing happened. That is a different failure from the
-                // box being full and it must not print as one: it read as an ordinary box-full
-                // refusal for a whole round trip while the real cause was `strip_ash` changing
-                // the item id out from under `discard`.
+                // Judged redundant and nothing happened: not a box-full refusal.
                 outcome.destroy_failed += 1;
                 destroy_failed_here = true;
             }
@@ -699,14 +552,11 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
             }
         }
 
-        // Counted here rather than where `why` is decided, so an entry that goes on to be
-        // destroyed is not also counted as one the box refused. It is one or the other.
+        // Counted here so a destroyed entry is not also counted as refused.
         why.record(&mut outcome);
         outcome.refused_total += 1;
-        // How many the character would still own, spelled out. A refusal that says only "the box
-        // is full" does not say whether the copy was spared by the threshold or was never
-        // eligible, and those are the two different things a reader has to tell apart before
-        // deciding whether the threshold is the thing to change.
+        // How many the character would still own, so a reader can tell "spared by the threshold"
+        // from "never eligible".
         let held = owned_elsewhere;
         let sentence = match why {
             _ if destroy_failed_here => format!(
@@ -730,11 +580,7 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
         }
     }
 
-    // The pass is over. Ask the game what is actually there.
-    //
-    // Everything above is a record of what this pass attempted; this is the only part that knows
-    // what it achieved. The same classification, over the inventory as it now stands: anything
-    // still surplus was left behind, whatever the counts above say.
+    // The pass is over: the same classification over the inventory as it now stands.
     // Safety: game thread, read only.
     let after = unsafe { storage.carried_entries() };
     let held_after: Vec<Held> = after.iter().map(as_held).collect();
@@ -758,15 +604,9 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
         }
     }
 
-    // The other direction, and the one with no other symptom at all.
-    //
-    // `Storage::deposit` and `Storage::discard` both resolve the entry they act on by item id, and
-    // `carried_index` names the lowest-indexed copy rather than the copy the decision was made
-    // about. Two entries sharing an id -- the copy this import just minted and the older one it
-    // replaces -- are therefore not distinguishable to the call, so a surplus entry can be
-    // deposited by moving the kept one instead. The surplus copy then shows up above as a survivor
-    // with no recorded reason; this is the same event seen from the side that costs the player
-    // something, and it is the only thing here that says the build's own item went into the box.
+    // The other direction: the build's own copy moved. `Storage::deposit` and `Storage::discard`
+    // resolve by item id and `carried_index` names the lowest copy, so a surplus entry can be
+    // "deposited" by moving the kept one.
     let handles_now: std::collections::BTreeSet<u32> =
         after.iter().map(|entry| entry.handle).collect();
     for entry in &entries {
@@ -788,9 +628,7 @@ pub unsafe fn unlisted_gear(module_base: usize, egd: usize, allowance: &Allowanc
 
 /// How many lines each of the three categories may contribute to the log.
 ///
-/// Per category rather than per pass, so a hundred refused arrows cannot crowd out the one
-/// refused shield -- which is exactly what happened on 2026-09-10, when all sixteen printed
-/// refusals were talismans and armour and the weapons went unmentioned.
+/// Per category, so refused arrows cannot crowd out a refused shield.
 const LINES_PER_CATEGORY: usize = 8;
 /// How many kept entries are named. A build names two dozen things at most.
 const KEPT_NAMED: usize = 32;
@@ -940,8 +778,7 @@ mod tests {
         ];
         let allowance = Allowance::new(&[grant_of(shield, 2, &[])], []);
         let plan = plan_sweep(&held, &allowance);
-        // Two are kept, so the third is judged against a count of two before anything moves --
-        // which is the answer the accumulated version only reached after the fact, or not at all.
+        // Two are kept, so the third is judged against two before anything moves.
         assert_eq!(retained_after(&held, &plan).get(&shield), Some(&2));
     }
 

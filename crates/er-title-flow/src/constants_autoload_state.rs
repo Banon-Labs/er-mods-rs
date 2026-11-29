@@ -3,19 +3,14 @@
 // the prose are 2.7.2.0 too unless labelled with another build (1.16.2 for the deobf image and the
 // named dump, 1.16.1 for the older dump, 1.17 for the 1.17.x images).
 
-/// `base + rva` for a native 2.7.2.0 rva, or `None` on any other build.
-///
-/// The title flow's calls were hand-built `base + rva` function pointers. On a build the rva was
-/// not measured on, that transfers control into whatever occupies the address, with nothing to
-/// refuse it, so every call goes through `game_rva_named` and a refusal costs a dead title feature
-/// instead of a fault.
+/// `base + rva` for a native 2.7.2.0 rva, or `None` on any other build, so an unmeasured build
+/// loses a title feature instead of jumping into unrelated code.
 #[cfg(windows)]
 pub(crate) fn title_fn(rva: usize, what: &'static str) -> Option<usize> {
     er_game_base::mem::game_rva_named(rva as u32, what).ok()
 }
 // ---------------------------------------------------------------------------
-// Native-load gate (observe-only own_stepper; corrected-autoload-design-observe-not-force-native-load-2026).
-// A separate gate from own_stepper: when enabled, the idx10 handler does not force the title
+// Native-load gate (observe-only own_stepper), separate from own_stepper: when enabled, the idx10 handler does not force the title
 // state machine (no SetState(2/3), no beginlogo-gate clear, no registrar self-fire, no
 // direct_build / cold_char_mount). It lets OWN_STEPPER_ORIG_IDX10 pass-through advance the native
 // title machine, and once the live TitleTopDialog menu is rendered + settled, it fires the native
@@ -28,15 +23,12 @@ pub(crate) fn title_fn(rva: usize, what: &'static str) -> Option<usize> {
 /// calls the member-fn pointer at [node+0x18] -- which chains to the Load-Game dialog factory
 /// 0x14081fe00.
 /// Firing it on the naturally-booted menu builds a live registered ProfileLoadDialog the native
-/// pump drives (the live-dialog MenuWindow wall was a forcing artifact -- this de-risks step 4).
+/// pump drives.
 pub const MENU_MEMBER_FUNC_JOB_RUN_RVA: usize = ProfileLoadMenuRva::MenuMemberFuncJobRun as usize;
-/// The native-load observer now fires only when `title_menu_action_ready` validates the concrete
-/// Load-Game `MenuMemberFuncJob` node/action; there is no fixed post-menu settle frame count.
 /// Throttle interval for native-load observe logging (frames).
 pub const NATIVE_LOAD_LOG_INTERVAL: u64 = 120;
 
-/// === native full-save-read observe chain (native-full-save-read-slot-resolve-chain-observe-recipe-2026). ===
-/// The slot-resolve global the menu cursor / Continue selection writes: resolver (1.16.2
+/// Native full-save-read observe chain. The slot-resolve global the menu cursor / Continue selection writes: resolver (1.16.2
 /// 0x1406793c0) returns
 /// `GameMan::requestedSaveSlotLoadIndex`. Step 1 of the recipe sets that field before set_save_slot
 /// so the native chain resolves our slot.
@@ -84,14 +76,11 @@ pub use er_telemetry_core::counters::FULLREAD_REQ_DISARM_LAST_PREV_SLOT;
 pub use er_telemetry_core::counters::LOADED_PEAK_C30;
 pub use er_telemetry_core::counters::LOADED_PEAK_LEVEL;
 pub use er_telemetry_core::counters::LOADED_PEAK_NAME_LEN;
-/// LATCHED peak-load semaphore. The live `oracle_char_*` fields read
-/// PlayerGameData directly, so a quit-to-title tears the character down and a final telemetry snapshot
-/// reads them empty even on a fully-successful run -- the load proof lived only in the mid-run
-/// `LOAD-CORRECTNESS` log line. These latch the highest-level real character ever confirmed in-world
-/// this run (set once by `dump_load_correctness` when pgd is present with level>=1 and a non-empty
-/// name), so `oracle_load_correctness_seen > 0` proves a real char reached the world regardless of a
-/// later quit. Process-lifetime (never reset within a session): it attests "a real character loaded at
-/// some point this run", which a quit or a later System->Quit switch cannot falsify.
+/// Latched peak-load semaphore. The live `oracle_char_*` fields read PlayerGameData directly, so a
+/// quit-to-title empties them. These latch the highest-level real character confirmed in-world
+/// this run (set by `dump_load_correctness` when pgd is present with level>=1 and a non-empty name),
+/// so `oracle_load_correctness_seen > 0` proves a real char reached the world regardless of a later
+/// quit. Never reset within a process.
 pub use er_telemetry_core::counters::LOADED_PEAK_SEEN_COUNT;
 pub static LOADED_PEAK_NAME: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -104,20 +93,18 @@ pub static LOADED_PEAK_NAME: std::sync::Mutex<String> = std::sync::Mutex::new(St
 /// 0x140e6f5b0). The menu-free cold path skips this, so [iodev+0x40]==0 and the cold
 /// async full read no-ops empty (saveState 2->0, never resident=3). Calling it before the
 /// submit routes the read through the bound branch. Internally gated by 0x14240acd0(
-/// [0x143d872e0]) which needs the IO worker registry [0x144843038+0x18]!=0. Decoded in
-/// bd b80-mount-routine-0x140e6e8d0-recipe-and-guard-open-question-2026-06-21.
+/// [0x143d872e0]) which needs the IO worker registry [0x144843038+0x18]!=0.
 pub const IODEV_MOUNT_OPEN_RVA: usize = 0xe71e30;
 /// The iodev getter 0x140e715c0() -> iodev (lazily creates the singleton if null).
 pub const IODEV_GETTER_RVA: usize = 0xe715c0;
-/// Root-cause fix (b80-ROOTCAUSE-worker-empty-iodev-dir-string-...): the cold full read
-/// completes empty because the worker builds a MALFORMED save path -- the request's
+/// The cold full read completes empty because the worker builds a malformed save path -- the request's
 /// directory std::u16string is unset (the worker's `"%s\%s%s%s"` format yields a bare
 /// `.sl2`). The live title->Continue boot populates that directory via the iodev state
 /// machine (opcode 0x17/0x18 handler 1.16.2 0x140e6ded0): it builds `<userdata>/EldenRing/<steamid>/`
 /// then installs it on the path DB. The menu-free cold path skips that opcode, so the
-/// directory is never set. Pre-submit replay is refuted (io20=[iodev+0x20] is NULL before
-/// submit; bd b80-cold-fix-refuted-...). The correct replay is post-submit, on the live
-/// io20, in the same game-task invocation (tightest race vs the worker drain):
+/// directory is never set. The replay must be post-submit (io20=[iodev+0x20] is NULL before
+/// submit), on the live io20, in the same game-task invocation (tightest race vs the worker
+/// drain):
 ///   1. SAVE_DIR_BUILDER (0x140e11be0; 1.16.2 0x140e0e680)(rcx=&wrapper): self-fetches the
 ///      userdata folder (SHGetFolderPathW CSIDL 0x1a) + Steam id (1.16.2 0x140e8d550) and formats
 ///      `%s/EldenRing/%s/` (fmt @1.16.2 0x142bda858) into the wrapper. The id path runs 1.16.2
@@ -141,14 +128,11 @@ pub const SAVE_DIR_ALLOC_GETTER_RVA: usize = 0x1ebdec0;
 /// `entry+0xb0`. Used for the post-setter readback.
 pub const SAVE_DIR_SLOT_LOOKUP_RVA: usize = 0x2410220;
 /// The indirect-call slot inside the SteamID64 accessor (2.7.2.0 abs 0x143b50060; 1.16.2
-/// 0x143b48ff0). Renamed from
-/// `STEAM_INTERFACE_GUARD_RVA` on 2026-08-31; the old name said "Steam interface pointer the
-/// save-dir builder dereferences" and every clause of that was wrong, which mattered because
-/// there is a real Steam interface in this same call chain (`SteamInternal_ContextInit(&
-/// s_GetSteamUser_CallbackCounterAndContext)` inside `STEAM_ID64_GETTER_RVA`) and the old name
-/// invited a future reader to treat this qword as that object and dereference it.
+/// 0x143b48ff0). A code pointer, not the Steam interface object (that one is
+/// `SteamInternal_ContextInit(&s_GetSteamUser_CallbackCounterAndContext)` inside
+/// `STEAM_ID64_GETTER_RVA`).
 ///
-/// What it actually is, from the 1.16.2 dump. `getXrefsTo 0x143b48ff0` returns exactly one
+/// From the 1.16.2 dump: `getXrefsTo 0x143b48ff0` returns exactly one
 /// reference in the whole image -- a read at 0x140e8d52a -- and the instruction after it is
 /// `CALL RAX`:
 ///
@@ -165,10 +149,8 @@ pub const SAVE_DIR_SLOT_LOOKUP_RVA: usize = 0x2410220;
 /// 0x140e8f3c0 in 1.17), jumping into Arxan rubble, and no code Ghidra found ever writes the
 /// slot.
 ///
-/// The null check the two callers below perform is still exactly right, and now says what it
-/// means: a null here would make the reader (1.16.2 `0x140e8d510`) execute `CALL 0`, so
-/// SAVE_DIR_BUILDER must not be
-/// called until the slot is populated.
+/// A null here would make the reader (1.16.2 `0x140e8d510`) execute `CALL 0`, so
+/// SAVE_DIR_BUILDER must not be called until the slot is populated.
 pub const STEAM_ID_ACCESSOR_CALL_SLOT_RVA: usize = 0x3b50060;
 /// Active SteamID64 getter (2.7.2.0 0x140e90af0): returns the current signed-in Steam account's full
 /// SteamID64 as a `u64`. Static-grounded from the SAVE_DIR_BUILDER chain; used to normalize staged
@@ -198,16 +180,14 @@ pub const IO_WORKER_REGISTRY_COUNT_18_OFFSET: usize = 0x18;
 /// The FD4 IO worker manager singleton (abs 0x14485a0b8) the read job is posted to. The
 /// enqueue (1.16.2 0x14240e420) immediately DISCARDS the request (no-op completion 1.16.2
 /// 0x14240a000, status 0xe, saveState 2->0 in one frame) when [worker+0x19]!=0 (the worker
-/// no-accept/shutdown byte) @1.16.2 0x14240e472. Prime suspect for the read-completes-empty wall (b80-device-mount-
-/// refuted-...).
-/// Correction (2026-08-01): this is `SaveLoad2::SLSystemImpl*`, not an FD4 IO worker
-/// manager -- its lazy initializer (1.16.2 `FUN_14240dee0`) opens with
-/// `*param_1 = SaveLoad2::SLSystemImpl::vftable`. The name is kept for its call sites.
+/// no-accept/shutdown byte) @1.16.2 0x14240e472.
+/// The object is `SaveLoad2::SLSystemImpl*`, not an FD4 IO worker manager -- its lazy
+/// initializer (1.16.2 `FUN_14240dee0`) opens with `*param_1 = SaveLoad2::SLSystemImpl::vftable`.
+/// The name is kept for its call sites.
 ///
-/// Unresolved, and it matters: the doc above reads `+0x19` as "the worker no-accept/
-/// shutdown byte", while er-quickload's `own_stepper/bootstrap_drive.rs` reads the same field
-/// on the same object as "sysimpl built+ready (`sysimpl+0x19 != 0`)". Those are opposite
-/// polarities. Tracked in bd; do not build new logic on either reading until it is settled.
+/// Unresolved: this doc reads `+0x19` as the no-accept/shutdown byte, while er-quickload's
+/// `own_stepper/bootstrap_drive.rs` reads it as "sysimpl built+ready (`sysimpl+0x19 != 0`)",
+/// the opposite polarity. Do not build new logic on either reading until it is settled.
 pub const FD4_IO_WORKER_MGR_RVA: usize = RuntimeGlobalRva::SaveLoad2SlSystemImpl as usize;
 pub const FD4_IO_WORKER_NOACCEPT_19_OFFSET: usize = 0x19;
 /// The worker's job queue fields the normal (non-discard) enqueue pushes to: the enqueue
@@ -234,26 +214,15 @@ pub const RENDER_PROBE_INTERVAL: usize = 120;
 /// 0; flipping je(0x74)->jg(0x7f) falls through to the SetState(state 3) advance instead, skipping
 /// the logo via the game's own flow. Applied early (DLL attach) before the title runs state 2.
 ///
-/// # Why this is a function plus an offset and not one address
-///
-/// It used to be the single mid-function RVA `0xb0c35d`, and that address was UNMAPPABLE: the 1.17
-/// address gate was keyed on `.pdata` function starts, and a byte in the middle of a function is
-/// not one, so the 1.17 ledger's row selector never saw it and the patch went out ungated. On 1.17 `0xb0c35d` holds `0x4a` -- the first displacement byte of a `lea` -- and writing
-/// `0x7f` there would have corrupted an unrelated instruction. Nothing was corrupted only because
-/// `apply_splash_skip` checks the opcode before it writes, and it logged
-/// `splash-skip: ABORT -- byte at 0x140b0c35d is 0x4a, expected 0x74` on 2026-08-29.
-///
-/// Naming the function start keeps the pair honest across builds, and the offset rides along. On
-/// 2.7.2.0 the function is `0xb0de70` (1.16.2 `0xb0c2a0`), and the byte at `+0xbd` is `0x74`
+/// A function start plus an offset, because address gates and maps are keyed on `.pdata`
+/// function starts and a mid-function byte cannot be mapped across builds. On 2.7.2.0 the
+/// function is `0xb0de70` (1.16.2 `0xb0c2a0`), and the byte at `+0xbd` is `0x74`
 /// (`74 53`) in `eldenring-deobf-1.17.2.bin` exactly as it is in the 1.16.2 image.
 pub const SPLASH_SKIP_FN_RVA: usize = 0xb0de70;
 /// Offset of the `je` within [`SPLASH_SKIP_FN_RVA`]. Same in 1.16.2, 1.17 and 2.7.2.0.
 pub const SPLASH_SKIP_JE_OFFSET: usize = 0xbd;
-/// Address of the splash-skip `je` on 2.7.2.0, or `None` on any other build.
-///
-/// Lives here, beside the constants, so the patcher and the telemetry oracle that reads the byte
-/// back can never disagree about which byte that is -- they used to compute `base + <mid-function
-/// RVA>` independently, which is two places to get the 1.17 move wrong instead of none.
+/// Address of the splash-skip `je` on 2.7.2.0, or `None` on any other build. Shared by the patcher
+/// and the telemetry oracle that reads the byte back.
 #[cfg(windows)]
 pub fn splash_skip_je_address() -> Option<usize> {
     let base = er_game_base::mem::game_module_base().ok().filter(|&b| b != 0)?;
@@ -270,16 +239,11 @@ pub fn splash_skip_je_address() -> Option<usize> {
 pub const SPLASH_SKIP_EXPECTED_JE: u8 = 0x74;
 pub const SPLASH_SKIP_REPLACEMENT_JG: u8 = 0x7f;
 pub const SPLASH_PATCH_LEN: usize = 1;
-// Foreground-force constants removed (user directive 2026-07-16): the product must not patch
-// CS::CSWindowImp::IsGameInForeground (it made the game grab the OS cursor on world-entry). See
-// bootstrap.rs / profile_select_flow.rs.
-
 /// `0x1407b2020` (1.16.2 `FUN_1407b0cf0`) -- vtable slot 14 of every MessageBoxDialog-family vtable. Whole body is
 /// `return 1 < *(i32*)(this+0x25e8)`, i.e. "this box has MORE THAN ONE button" (a Yes/No
 /// confirm rather than a single-OK notice). It is not a finished/decided poll: `+0x25e8` is
-/// the button count the ctor writes at construction (see `MSGBOX_BUTTON_COUNT_25E8_OFFSET`).
-/// The old name (`MSGBOX_FINISHED_GETTER_RVA`) was wrong and is what made the save-flow poll
-/// resolve a freshly built two-button confirm on its first frame (2026-07-28).
+/// the button count the ctor writes at construction (see `MSGBOX_BUTTON_COUNT_25E8_OFFSET`), so
+/// polling it resolves a freshly built two-button confirm on its first frame.
 #[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
 pub const MSGBOX_MULTI_CHOICE_GETTER_RVA: u32 = MsgBoxRva::MultiChoiceGetter as u32;
 /// `CS::MessageBoxDialog::Update` (`0x140929380`; 1.16.2 `FUN_140927d30`), vtable slot 2.
@@ -314,8 +278,7 @@ pub const MSGBOX_BUTTON_COUNT_25E8_OFFSET: usize =
 pub const MSGBOX_FIRST_BUTTON_INDEX: i32 = false as i32;
 /// The button count that makes `MSGBOX_MULTI_CHOICE_GETTER_RVA` (`1 < count`) return true.
 /// The deprecated auto-accept writes this over the real count so the title flow's modal poll
-/// treats the box as resolved -- a deliberate corruption of a real field, kept only because
-/// that historical path depends on it.
+/// treats the box as resolved, deliberately corrupting a real field.
 pub const MSGBOX_BUTTON_COUNT_MULTI_CHOICE: i32 = 2;
 /// `dialog+0x1e8` -- the dialog's own `MenuJobResult` (state i32, subcode i32 at +0x1ec).
 /// This is where a pressed button's answer lands. RE (1.16.2, 2026-07-28):
@@ -353,13 +316,6 @@ pub const MENU_JOB_RESULT_STATE_NONE: i32 = 0;
 /// `FUN_1407ac890`, which emits `Failed`) -- which is why the
 /// save-flow observes it instead of guessing from dialog fields.
 pub const MENU_JOB_EMIT_RESULT_RVA: u32 = 0x748180;
-// The `generated_autoload_state_prologues.rs` include that used to sit here stayed in the root
-// crate (`crates/er-quickload/src/constants/autoload_state.rs`) when this table moved. Its
-// generator is that crate's `build.rs`, and every `*_SIG` it emits is consumed by root-crate
-// quit-menu files (`save_flow_boxes.rs`, `system_quit_dialog_handlers.rs`) -- nothing in this
-// table or in this crate reads one. Moving the generator here would relocate the msgbox and
-// save-request prologues into the title-flow crate purely as a side effect of the include's
-// old position.
 pub static MENU_JOB_EMIT_RESULT_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub const MENU_JOB_EMIT_RESULT_NOT_INSTALLED: usize = 0;
 pub const MENU_JOB_EMIT_RESULT_INSTALLED_YES: usize = 1;
@@ -397,16 +353,11 @@ pub use er_telemetry_core::counters::BOOT_VIEW_COMPOSITE_FIRST_MS;
 /// The fresh_deser load epoch whose world is genuinely live (play_time advanced past that epoch's
 /// baseline), published by the play-time-live oracle. The boot-view compositor uses this as a
 /// per-epoch world-reached signal to stop its per-frame GPU readback promptly after an own-menu switch
-/// (load2+) becomes playable -- `IN_WORLD_REACHED` above is a stale latch that never re-arms during a
-/// switch, so it cannot stop the readback in-world (bd
-/// fps-killer-rootcaused-per-frame-gpu-readback-boot-view-not-stopping-inworld-load2). `usize::MAX` = none.
+/// (load2+) becomes playable -- `IN_WORLD_REACHED` above never re-arms during a switch.
+/// `usize::MAX` = none.
 pub use er_telemetry_core::counters::BOOT_VIEW_EPOCH_WORLD_LIVE;
-// BOOT_VIEW_EPOCH_BAIL_PERMILLE removed 2026-07-31 along with the FPS bail's
-// permille arm: "the bar reads ~full" is a progress reading, not the freeze predicate the bail
-// needs, and it fired ~1.3s into every healthy switch. BOOT_VIEW_EPOCH_COMPOSITE_CAP_MS is now the
-// bail's only trigger.
 /// Hard cap (ms) on how long the composite may run for one own-menu reload epoch before the FPS bail
-/// force-stops it, so the GPU readback can never tank FPS indefinitely even if permille stalls.
+/// force-stops it; the bail's only trigger.
 pub const BOOT_VIEW_EPOCH_COMPOSITE_CAP_MS: u64 = 20_000;
 /// DIAGNOSTIC: identify the real connection-error dialog (the inferred MessageBoxDialog vtable
 /// 1.16.2 0x142b03550 did not match -- the auto-accept never fired). Hook the dialog builder
@@ -584,11 +535,10 @@ pub const AUTO_ACCEPT_VT_LOG_MAX: usize = 24;
 /// runs to wrap the live host MenuWindow in a transient SceneObjProxy. Disasm-verified (1.16.2)
 /// prologue: `mov %rdx,%rbx`
 /// (0x14074a720) then store `mov %rbx,0x20(%rsi)` (0x14074a735) -> proxy+0x20 = the incoming RDX =
-/// the engine-verified MenuWindow (probe-6 proved the TitleTopDialog factory rdx was a std::function
-/// delegate, not the MenuWindow). We MinHook this ctor at process attach and latch the validated
-/// MenuWindow (arg2/rdx) on every valid call (most-recent live host window wins) so the live-dialog
-/// path reuses it as the Load-Game factory 0x14081fe00 rdx
-/// (bd live-dialog-probe6-factory-fires-returns-dialog-rdx-not-menuwindow-2026).
+/// the MenuWindow (the TitleTopDialog factory's rdx is a std::function delegate, not the
+/// MenuWindow). We MinHook this ctor at process attach and latch the validated MenuWindow
+/// (arg2/rdx) on every valid call (most-recent wins) so the live-dialog path reuses it as the
+/// Load-Game factory 0x14081fe00 rdx.
 pub const SCENE_OBJ_PROXY_CTOR_RVA: u32 = 0x74ba00;
 /// The host MenuWindow* latched from the SceneObjProxy ctor (incoming rdx) at title build. 0 until
 /// the title builds. Updated on every valid (vtable-checked) call. Read by
@@ -611,25 +561,13 @@ pub const SYSTEM_QUIT_DUPLICATE_ADD_CANCEL_BUTTON_RVA: u32 = 0x9222e0;
 /// The Quit Game tab builder, 2.7.2.0 `0x140959f60` (1.16.2 `FUN_140958910`) -- the function whose
 /// two `AddCancelButton` calls the product clones its three rows from.
 ///
-/// # Why the function is the constant and the return addresses are offsets
-///
-/// Both row detections are return addresses, captured off the live stack and compared against a
-/// 2.7.2.0 RVA. A return address is mid-function, so it could never appear in the old 1.16.2 ->
-/// 1.17 address map -- that map was keyed on `.pdata` function starts, which is what a masked
-/// signature can identify. The 1.17 ledger's row selector could not see `0x958a20` at all,
-/// so on 1.17 the two comparisons below simply never matched: no hook was refused, no address was
-/// resolved, nothing was logged, and the Load Character / Load Character from File / Load Build
-/// from URL rows were never cloned onto the tab. Silence, not a refusal.
-///
-/// Naming the containing function keeps the offsets honest across builds. On 2.7.2.0
-/// `eldenring-deobf-1.17.2.bin` holds `e8 70 82 fc ff` at `+0x10b` and `e8 59 81 fc ff` at
+/// Both row detections compare return addresses captured off the live stack. Those are
+/// mid-function, and address maps are keyed on `.pdata` function starts, so the function is the
+/// constant and the returns are offsets. On 2.7.2.0 `eldenring-deobf-1.17.2.bin` holds `e8 70 82 fc ff` at `+0x10b` and `e8 59 81 fc ff` at
 /// `+0x222`, both calling `AddCancelButton` at `0x1409222e0`, exactly the two calls the 1.16.2
-/// builder makes, so the returns are at `+0x110` and `+0x227` on both builds.
-///
-/// Putting the return addresses themselves into a verdict table was the alternative, and it is
-/// the wrong one: `DETOURABLE_ENTRY_EVIDENCE` accepts `NEITHER-ENTRY`, so such a row would
-/// license a mid-function address as a detour target and MinHook would write five bytes into the
-/// middle of a live function.
+/// builder makes, so the returns are at `+0x110` and `+0x227` on both builds. Do not put the
+/// return addresses in a verdict table: `DETOURABLE_ENTRY_EVIDENCE` accepts `NEITHER-ENTRY`, so
+/// the row would license a mid-function detour target.
 pub const SYSTEM_QUIT_QUIT_TAB_BUILDER_RVA: usize = 0x959f60;
 /// Offset of the return after the first `AddCancelButton` within the Quit Game tab builder. The
 /// first native row is Quit Game / return-to-title; the second is Return to Desktop and must not
@@ -642,10 +580,7 @@ pub const SYSTEM_QUIT_SECOND_ROW_TARGET_RETURN_OFFSET: usize = 0x227;
 pub const SYSTEM_QUIT_DUPLICATE_CALLER_WINDOW_BYTES: usize = 0x20;
 
 /// The two Quit Game tab row return addresses as RVAs on 2.7.2.0, or `None` on any other build.
-///
-/// One resolution for both, deliberately: they are two offsets into one function, so resolving
-/// twice would emit two refusal lines for one missing mapping and invite the two halves of the
-/// same fact to disagree.
+/// One resolution for both, since they are offsets into one function.
 #[cfg(windows)]
 pub fn system_quit_row_return_rvas() -> Option<(usize, usize)> {
     let first = er_game_base::game_build::resolve_call_site_rva(
@@ -712,7 +647,7 @@ pub const SYSTEM_QUIT_REQUEST_SAVE_RVA: u32 = 0x67b820;
 /// flag byte, return -- so calling them is exactly the game's own retract semantics with
 /// no offset of ours in the loop.
 ///
-/// They exist because a refused save lane touches NOTHING: the flags stay latched, the
+/// They exist because a refused save lane touches nothing: the flags stay latched, the
 /// per-frame dispatcher (`B80_DISPATCHER2_RVA`, 1.16.2 `FUN_140afb880`) re-enters the refusing
 /// lane every frame, and each
 /// entry serializes the whole character into a 0x280000 buffer and throws it away. Measured
@@ -726,19 +661,16 @@ pub const SAVE_REQUEST_RETRACT_B73_RVA: u32 = 0x679a10;
 // RIP-relative GameMan load, flag store, return -- generated with the rest of this file's
 // prologues. Verified before the call: if the bytes ever differ, the address means something
 // else in that build and the retraction is skipped rather than fired blind at unknown code.
-// ---- SAVE-FLOW state machine (save-game-flow WP1, 2026-07-28; reshaped 2026-07-31) ----
-// The Save Game row is close-then-FIRE: a commit is staged (stage 6), the proven close sequence
-// runs, and only with menus closed + RAM gates green does the tick arm the one-shot
-// er-save-suppress bypass and fire the forced (throttle-skipping) request pair.
+// ---- Save-flow state machine ----
+// The Save Game row is close-then-fire: a commit is staged (stage 6), the close sequence runs, and
+// only with menus closed + RAM gates green does the tick arm the one-shot er-save-suppress bypass
+// and fire the forced (throttle-skipping) request pair. The row press goes straight to the
+// destination list (stage 3); the only question is the overwrite confirm (stage 4). Full stage
+// map lives on `er_telemetry_core::counters::SAVE_FLOW_STAGE`.
 //
-// The row press goes straight to the destination list (stage 3). It asks nothing first: the only
-// question in the flow is the overwrite confirm (stage 4), and it is asked about a file the user
-// has already pointed at. Full stage map lives on `er_telemetry_core::counters::SAVE_FLOW_STAGE`.
-//
-// Stage IDS 1 and 2 are retired, not reused. They were the two up-front confirms. Leaving the gap
-// keeps every existing log line and `oracle_save_flow_stage` value in the archive meaning what it
-// meant when it was written; renumbering 3..8 down would silently redefine them. A live 1 or 2 is
-// now state corruption, and `save_flow_tick`'s catch-all arm resets loudly on it.
+// Stage ids 1 and 2 are retired, not reused, so archived logs and `oracle_save_flow_stage` values
+// keep their meaning. A live 1 or 2 is state corruption; `save_flow_tick`'s catch-all arm resets
+// on it.
 pub const SAVE_FLOW_STAGE_IDLE: usize = 0;
 /// The destination browser owns the screen -- opening, being browsed, or tearing down after a
 /// destination was chosen (`SAVE_DEST_COMMIT_PENDING`). The Save Game row press enters here.
@@ -788,19 +720,15 @@ pub use er_telemetry_core::counters::SAVE_FLOW_SERIALIZE_FAILURES_AT_FIRE;
 pub use er_telemetry_core::counters::SAVE_FLOW_SUBMITS_SWALLOWED_AT_FIRE;
 /// Game-task ticks stage 8 waits for the fired save request to actually reach the writer (an SL
 /// save enqueue arriving at the suppressor) before declaring the fire failed. ~3 s at 60 ticks/s,
-/// the same budget the confirm-box build and destination-browser open timeouts use.
-///
-/// This exists because the full `SAVE_BYPASS_WATCHDOG_TICKS` (900) is the wrong bound for a fire
-/// that never dispatched: the Save Game row is gated on the flow being idle, so a dead stage 8
-/// froze every subsequent press for ~15-30 s (user-reported 2026-07-28). A write that is in
-/// flight still gets the full watchdog -- only the never-enqueued case bails early.
+/// the same budget the confirm-box build and destination-browser open timeouts use. A fire that
+/// never dispatched would otherwise hold the idle-gated Save Game row for the full
+/// `SAVE_BYPASS_WATCHDOG_TICKS`; a write in flight still gets the full watchdog.
 pub const SAVE_FLOW_ENQUEUE_GRACE_TICKS: usize = 180;
 pub use er_telemetry_core::counters::SAVE_FLOW_GATE_LATCH_BLOCKED_COUNT;
 pub use er_telemetry_core::counters::SAVE_FLOW_STAGE;
 pub use er_telemetry_core::counters::SAVE_FLOW_STAGE_TICKS;
-// ---- SAVE-FLOW confirm box (save-game-flow WP2, 2026-07-28; one box since 2026-07-31) ----
-// The Save Game row does not commit on press and does not ask on press: it opens the destination
-// list. The flow's one confirm ("Are you sure you want to overwrite this file?", default No) is
+// ---- Save-flow confirm box ----
+// The flow's one confirm ("Are you sure you want to overwrite this file?", default No) is
 // built through the game's own `CS::MessageBoxBuilder` recipe (RVAs below) and submitted to a
 // MenuJob queue, so it is localized, skinned and input-routed exactly like the native quit
 // confirm. See `save_flow_boxes.rs` for the recipe.
@@ -825,14 +753,13 @@ pub use er_telemetry_core::counters::SAVE_FLOW_SUBMIT_BOX_PENDING;
 /// never appear. There is deliberately no timeout on the user's decision.
 pub const SAVE_FLOW_BOX_BUILD_TIMEOUT_TICKS: usize = 180;
 pub use er_telemetry_core::counters::SAVE_FLOW_BOX_HOST_DIALOG;
-// ---- SAVE-DESTINATION browser (save-game-flow WP3, 2026-07-28) ----
-// The Save Game row press opens the shipping `05_010` picker REPURPOSED as a save-destination
-// chooser (`[ new ]` is the initial selection, below the always-first drive row when present), and
-// the commit writes there instead of the loaded save by
-// diverting the native writer's single container write-open. See `save_dest_commit.rs`. A pick
-// that resolves back to the loaded save is recognised as such and routed to the sanctioned
-// in-place overwrite -- with the up-front "Overwrite your loaded save?" box gone, that is the only
-// way a user overwrites their own save, so the filesystem-identity check is load-bearing.
+// ---- Save-destination browser ----
+// The Save Game row press opens the shipping `05_010` picker as a save-destination chooser
+// (`[ new ]` is the initial selection, below the always-first drive row when present), and the
+// commit writes there by diverting the native writer's single container write-open (see
+// `save_dest_commit.rs`). A pick that resolves back to the loaded save is routed to the in-place
+// overwrite; that is the only way a user overwrites their own save, so the filesystem-identity
+// check is load-bearing.
 /// 1 = an OS Save-As chose an existing file and the Box3 overwrite confirm is owed. Consumed by
 /// the save-flow tick, which owns every `SAVE_FLOW_STAGE` transition on the OS path.
 pub use er_telemetry_core::counters::SAVE_DEST_CONFIRM_PENDING;
@@ -841,11 +768,9 @@ pub use er_telemetry_core::counters::SAVE_DEST_OVERWRITE_UNCONFIRMABLE_COUNT;
 /// open was staged for the menu pump (~3 s at 60 ticks/s, same budget as a confirm-box build).
 /// Exceeding it aborts back to the world with nothing written.
 pub const SAVE_DEST_PICKER_OPEN_TIMEOUT_TICKS: usize = 180;
-// ---- Destination-commit SAFETY ORACLES (2026-07-29) ----
+// ---- Destination-commit safety oracles ----
 // Each one names a decision the commit refused to guess at, a wait it had to take, or a fact it
-// could not establish. They exist because the previous shape of this flow could destroy the loaded
-// save while its log read "restored pre-fire snapshot ok=true": a decision it got wrong had no
-// name, so no run could report it.
+// could not establish, so a run can report it.
 pub use er_telemetry_core::counters::SAVE_DEST_DISARM_DEFERRED;
 pub use er_telemetry_core::counters::SAVE_DEST_DISARM_UNPROVEN;
 pub use er_telemetry_core::counters::SAVE_DEST_FOREIGN_OPEN_PASSED;
@@ -863,12 +788,11 @@ pub use er_telemetry_core::counters::SAVE_FLOW_SAVE_JOB_COMPLETIONS_AT_FIRE;
 /// redirect window open when the bypass token was consumed but no save-job body ever started
 /// (~60 s at 60 ticks/s).
 ///
-/// The window cannot be closed on the watchdog alone: an enqueue that the worker has not picked up
-/// yet is a write that has not happened, and disarming in front of it sends the native writer's
-/// per-block opens to the loaded save. Waiting is the safe side, so the extension exists purely so
-/// a permanently stalled SL queue cannot disable the Save Game row for the rest of the session --
-/// and reaching it is a named failure (`oracle_save_dest_disarm_unproven`), never a quiet timeout.
-/// A writer that is genuinely inside a body is never cut off by this; that case waits it out.
+/// The window cannot be closed on the watchdog alone: disarming in front of an enqueue the worker
+/// has not picked up sends the native writer's per-block opens to the loaded save. The extension
+/// only keeps a permanently stalled SL queue from disabling the Save Game row for the session;
+/// reaching it is a named failure (`oracle_save_dest_disarm_unproven`). A writer inside a body is
+/// never cut off.
 pub const SAVE_DEST_TEARDOWN_UNPROVEN_EXTRA_TICKS: usize = 3600;
 /// `PropertyEditDialog` pointer stored at `action_object + 0x8` -- how every System>Quit row
 /// action reaches its owning dialog.
@@ -1139,9 +1063,9 @@ pub use er_telemetry_core::counters::SYSTEM_QUIT_ROW_INDEX_LOAD_SAVE_PROFILES_PL
 pub use er_telemetry_core::counters::SYSTEM_QUIT_ROW_INDEX_RETURN_DESKTOP_PLUS1;
 pub use er_telemetry_core::counters::SYSTEM_QUIT_ROW_INDEX_SAVE_GAME_PLUS1;
 pub use er_telemetry_core::counters::SYSTEM_QUIT_ROW_TABLE_DIALOG;
-/// Legacy fallback latch for older confirmation-based Save Game routing. The product Save Game row
-/// now requests save + closes menus directly and clears this latch so it never reaches the native
-/// Quit Game / return-title action.
+/// Fallback latch for confirmation-based Save Game routing. The Save Game row requests save +
+/// closes menus directly and clears this latch so it never reaches the native Quit Game /
+/// return-title action.
 pub use er_telemetry_core::counters::SYSTEM_QUIT_SAVE_GAME_ARMED_DIALOG;
 pub use er_telemetry_core::counters::{
     SYSTEM_QUIT_ACTION_ALIAS_FALSE_QUIT_CLAIMS, SYSTEM_QUIT_GRID_COLS, SYSTEM_QUIT_GRID_ITEM_COUNT,
@@ -1181,7 +1105,7 @@ pub const MENU_WINDOW_ROOT_PROXY_CTOR_RVA: u32 = 0x748c80;
 /// `CSScaleformValue`/SceneObjProxy scratch destructor used by native MenuWindow fade helpers.
 pub const MENU_WINDOW_ROOT_PROXY_SCRATCH_DTOR_RVA: u32 = 0xd82cf0;
 pub const MENU_WINDOW_ROOT_PROXY_SCRATCH_SIZE: usize = 0x80;
-/// SCALEFORM menu-handler LIFECYCLE guard (er-quickload crash, repeated-switch ProfileSelect UAF).
+/// Scaleform menu-handler lifecycle guard (repeated-switch ProfileSelect UAF).
 /// The crash is the inner destructor (2.7.2.0 0x1411abe60; 1.16.2 deobf 0x1411a8900) walking a
 /// garbage intrusive list of a double-freed 0x58-byte Scaleform handler (1.16.2 vtable 0x142cc22c8),
 /// embedded at +0x40 of a 0x98 container cached at owner+0x28. ctor 2.7.2.0 0x1411abdd0 (1.16.2
@@ -1206,16 +1130,16 @@ pub use er_telemetry_core::counters::SCALEFORM_HANDLER_DTORS;
 pub use er_telemetry_core::counters::SCALEFORM_HANDLER_LAST_DOUBLE_FREE_OBJ;
 
 /// ~MenuWindowJob doomed-window guard (return-to-title crash rva 0x7ada87 and
-/// 0x7adb28, 1.16.2). Root of the whack-a-mole: `CS::MenuWindowJob::~MenuWindowJob` (2.7.2.0
+/// 0x7adb28, 1.16.2). `CS::MenuWindowJob::~MenuWindowJob` (2.7.2.0
 /// 0x1407ada50; 1.16.2 deobf 0x1407ac720) calls the finalize (2.7.2.0 0x1407aed70; 1.16.2 deobf
 /// 0x1407ada40), whose `if (owningMenuWindow != 0)` block virtual-calls the window
 /// (`vfptr[3]`) to fetch an input-event descriptor, indexes the event table by the descriptor's first
 /// i32, and consumes the entry as a refcounted CSScaleformLoadResult. During return-to-title the title
-/// window is doomed: `vfptr[3]` leaves the descriptor index UNINITIALISED (stack garbage, e.g.
-/// 0x7FFF0000/0x51EBA95), so the table pointer is wildly OOB. Patching individual dereferences just
-/// moved the crash (getter deref 0x7ada87 -> second virtual call 0x7adb28 with a nulled vtable), and
-/// the entry is consumed as a GFx object so there is no safe sentinel entry. The only correct fix is to
-/// keep the finalize's whole window block from running. All observed crashes had `menu_id == 0xffff`
+/// window is doomed: `vfptr[3]` leaves the descriptor index uninitialised (stack garbage, e.g.
+/// 0x7FFF0000/0x51EBA95), so the table pointer is wildly OOB. Guarding single dereferences moves
+/// the crash (getter deref 0x7ada87 -> second virtual call 0x7adb28 with a nulled vtable), and the
+/// entry is consumed as a GFx object so there is no safe sentinel entry, so the finalize's whole
+/// window block must not run. All observed crashes had `menu_id == 0xffff`
 /// (the unmapped state) and reproduce the descriptor index via `vfptr[3]`. At the destructor we
 /// reproduce that exact call: if owningMenuWindow's vtable is not in the game module (freed+reused), or
 /// its `vfptr[3]` yields an out-of-range index (doomed), we null `owningMenuWindow` so the finalize
@@ -1223,50 +1147,37 @@ pub use er_telemetry_core::counters::SCALEFORM_HANDLER_LAST_DOUBLE_FREE_OBJ;
 /// so healthy mapped windows are untouched (byte-identical, no extra virtual call). The dtor forwards
 /// rdx/r8/r9 to the finalize untouched, so all four argument registers are forwarded verbatim.
 ///
-/// Identity layer (2026-07-29, closes the 2026-07-23 false-negative at 1.16.2 rva 0x7ada7c): the state
-/// heuristic above forwards whenever `menu_id != 0xffff` -- but a freed-and-reused window can carry an
-/// in-module vtable and arbitrary non-0xffff bytes at +0x180, so the native finalize then virtual-
-/// calls the reused object and crashes at its first `vfptr[3]` call (1.16.2 rva 0x7ada7c; observed
-/// 2026-07-23 with the guard armed). No memory-state probe can identify that case. What can identify
-/// it is OWNERSHIP: the only producer of stale jobs is our own title-cover masquerade, which latches
+/// Identity layer: the state heuristic above forwards whenever `menu_id != 0xffff`, but a
+/// freed-and-reused window can carry an in-module vtable and arbitrary non-0xffff bytes at +0x180,
+/// so the native finalize crashes at its first `vfptr[3]` call (1.16.2 rva 0x7ada7c; observed
+/// 2026-07-23 with the guard armed). No memory-state probe can identify that case; ownership can:
+/// the only producer of stale jobs is our own title-cover masquerade, which latches
 /// every job it preserves (`title_native_menu_visual_begin_title_hook` /
 /// `title_pab_information_visual_hook`). Those latches now also record the job pointer in
 /// `MASQUERADE_PRESERVED_JOBS`; at `~MenuWindowJob` a preserved job gets the strict lifetime
 /// predicate: forward natively only when the window is verifiably still in the state the finalize's
 /// contract requires (in-module vtable and `menu_id < 0x47` mapped, i.e. the native deregistration is
-/// valid), probe `vfptr[3]` for the `0xffff` never/de-registered state, and DETACH (native
+/// valid), probe `vfptr[3]` for the `0xffff` never/de-registered state, and detach (native
 /// vector-remove `MENU_WINDOW_LIST_REMOVE_RVA`, 1.16.2 `FUN_140733d70`, + null `job+0x130`) on every
 /// unverifiable state (unreadable window,
 /// out-of-module vtable, unreadable or garbage `menu_id`, garbage descriptor index). The 1.16.2
 /// finalize (0x1407ada40) and dtor both gate every window access on `owningMenuWindow != 0`, so the
-/// detached state is native-tolerated by construction. Non-preserved (native-owned) jobs keep the
-/// legacy heuristic byte-identically.
+/// detached state is native-tolerated by construction. Native-owned jobs keep the state heuristic.
 pub const MENU_WINDOW_JOB_DTOR_RVA: usize = 0x7ada50;
 
-/// `CS::MenuWindowJob` FINALIZE (2.7.2.0 0x1407aed70; 1.16.2 deobf 0x1407ada40) -- the function
+/// `CS::MenuWindowJob` finalize (2.7.2.0 0x1407aed70; 1.16.2 deobf 0x1407ada40) -- the function
 /// whose `if (owningMenuWindow != 0)` block virtual-calls `owningMenuWindow->vfptr[3]`, faulting at
 /// (1.16.2) rva 0x7ada7c when that window is freed/reused.
 ///
 /// It has five callers and `MENU_WINDOW_JOB_DTOR_RVA` is only one of them; the others are (1.16.2)
 /// three sites inside `MenuWindowJob::Run` (0x7ad3fb / 0x7ad54d / 0x7ad66a) and 0x7bdee0. The
-/// destructor guard therefore cannot see the crash observed on the profile switch, which arrives via
-/// `Run` (proven twice 2026-07-30: agent + user runs, identical AV signature). Hooking the finalize
-/// itself covers every caller with one detour, and the finalize has no other detour -- unlike
-/// `MenuWindowJob::Run` (`ProfileLoadMenuRva::MenuItemUpdate`), where two detours already collided
-/// (MinHook allows one per address; see bd
-/// system-quit-menuwindowjob-run-dead-hook-rootcause-2026-07-15).
+/// destructor guard cannot see the profile-switch crash, which arrives via `Run` (2026-07-30, two
+/// runs, identical AV signature). Hooking the finalize covers every caller with one detour, and
+/// nothing else detours it (MinHook allows one detour per address, and `MenuWindowJob::Run` already
+/// has two contenders).
 pub const MENU_WINDOW_JOB_FINALIZE_RVA: usize = 0x7aed70;
-// The MSB-PARSE / STEP_LoadListWait / DLC-virtual-root trace addresses are not in this table.
-// They moved out on 2026-08-25 with the traces that owned them, into
-// `crates/er-diag-harness/src/rva.rs`: `MSB_FILECAP_PARSE_CALLBACK_RVA` (0x21bbf0),
-// `STEP_LOADLIST_WAIT_RVA` (0xaf2fd0), `DLC_ROOTS_BLANK_RVA` (0xe099f0) and `DLC_ROOTS_JOB_RVA`
-// (0x8383d0), plus the `MOVEMAPLISTSTEP_*` gate operands and the verbose-call budgets. This table
-// carried them only because it was lifted out of the root crate while those three traces still
-// compiled into the product DLL -- they had no reader here other than the traces, and one game
-// address gets exactly one literal declaration (`scripts/check-rva-alias-drift.py`).
-//
-// `DLC_ROOTS_REFILL_RVA`, `CSDLC_SINGLETON_RVA` and `DLC_ROOT_ALIAS_NAME` below did not move: the
-// DLC-root self-heal in `dlc_roots_self_heal.rs` is product code and names all three.
+// The MSB-parse / STEP_LoadListWait / DLC-virtual-root trace addresses live in
+// `crates/er-diag-harness/src/rva.rs`.
 /// `0x140e09510(CSDlcImp*, bool)` (1.16.2 `FUN_140e05fb0`) -- the REFILL: re-queries Steam DLC
 /// ownership and calls
 /// `CSDlcImp::AddVirtualFileRoots`. Hooked at this shared entry rather than at either caller,
@@ -1318,19 +1229,9 @@ pub use er_telemetry_core::counters::MENU_WINDOW_JOB_DTOR_LAST_GUARDED_WINDOW;
 pub use er_telemetry_core::counters::MENU_WINDOW_JOB_DTOR_LIST_REMOVALS;
 pub use er_telemetry_core::counters::MENU_WINDOW_JOB_DTOR_PRESERVED_STALE_DETACHES;
 pub use er_telemetry_core::counters::MENU_WINDOW_JOB_DTOR_TRACE_INSTALLED;
-// The MSB-PARSE / LOADLIST-wait / DLC-root trace counters are deliberately absent from this table.
-// They left `er_telemetry_core::counters` on 2026-08-25 together with the traces that owned them:
-// `crates/er-diag-harness/` holds them as private statics beside `msb_parse_trace.rs`,
-// `loadlist_wait_trace.rs` and `dlc_roots_trace.rs`. This table only ever listed them because it
-// was lifted out of the root crate while those three traces still compiled into the product DLL --
-// nothing in this crate read one, and re-exporting them here would make a product crate name a
-// diagnostics crate's state and quietly undo that extraction.
-//
-// `DLC_ROOTS_REFILL_ORIG` is the single exception, and it stayed in `er-telemetry-core` for a
-// product reason: `dlc_roots_self_heal.rs` reads it to prefer a live trampoline over the raw
-// `game_rva` fallback. It is now always 0 in a product-only profile (the detour that filled it
-// lives in the other image), which is the intended reading -- the fallback resolves the
-// un-detoured native, and under product + harness it enters the harness detour, which forwards.
+// `dlc_roots_self_heal.rs` reads `DLC_ROOTS_REFILL_ORIG` to prefer a live trampoline over the raw
+// `game_rva` fallback. The detour that fills it lives in `er-diag-harness`, so it is 0 in a
+// product-only profile and the fallback calls the un-detoured native.
 pub use er_telemetry_core::counters::DLC_ROOTS_REFILL_ORIG;
 pub use er_telemetry_core::counters::{
     MENU_WINDOW_JOB_FINALIZE_GUARDS, MENU_WINDOW_JOB_FINALIZE_INSTALLED,
@@ -1341,8 +1242,8 @@ pub use er_telemetry_core::counters::{
 /// `MenuWindowJob::Run` bounds the same index identically, so `< 0x47` is the game's own definition
 /// of "registered in the CSMenuMan window-flag table".
 pub const MENU_WINDOW_MAPPED_MENU_ID_MAX: u16 = 0x47;
-/// Identity set of `MenuWindowJob*` values preserved by our title-cover masquerade (er-quickload-
-/// j74t identity layer; see `MENU_WINDOW_JOB_DTOR_RVA`). The part-a latches insert
+/// Identity set of `MenuWindowJob*` values preserved by our title-cover masquerade (see
+/// `MENU_WINDOW_JOB_DTOR_RVA`). The masquerade latches insert
 /// (`masquerade_preserved_job_note`); `menu_window_job_dtor_hook` removes at destruction
 /// (`masquerade_preserved_job_take`), so the set self-cleans and 4 slots comfortably cover the at
 /// most two preserved jobs (05_000_Title + 05_020_TitleInformation) live per title build. On
@@ -1355,7 +1256,7 @@ pub static MASQUERADE_PRESERVED_JOBS: [AtomicUsize; MASQUERADE_PRESERVED_JOB_SLO
     AtomicUsize::new(0),
 ];
 
-/// Quit-to-desktop clean kill (user directive 2026-07-08): the native quit saves the character then
+/// Quit-to-desktop clean kill: the native quit saves the character then
 /// tears the world down and rebuilds the title -- slow, and with our flow the rebuilt title's
 /// `CSMenuProfModelRend` looks up the `MenuOffscrRendParam` param table, which the teardown has
 /// unloaded, so the game `DLPanic`s (`MenuOffscrRendParam.cpp:0x23`, `GetParamResCap(..., MenuOffscr-
@@ -1428,8 +1329,7 @@ pub const OPTIONSETTING_PANE_NAMES: [&str; 8] = [
 pub use er_telemetry_core::counters::OPTIONSETTING_ACTIVELY_SHOWN;
 /// The real row-pane signal: the current tab dialog (`*(composite+0xb8)`) and the DisplayInfo.Visible of
 /// its embedded pane proxy at `dialog+0x1200` -- the object the game's own tab-select SetVisibles. The 8
-/// named WindowList children are always Visible=0 and are not the signal (they made blank_detected fire
-/// before the user could even reproduce). `actively_shown` = CSMenuMan flag bit 0x4 (drawn this frame).
+/// named WindowList children are always Visible=0 and are not the signal. `actively_shown` = CSMenuMan flag bit 0x4 (drawn this frame).
 pub use er_telemetry_core::counters::OPTIONSETTING_CURRENT_DIALOG;
 pub use er_telemetry_core::counters::OPTIONSETTING_CURRENT_PANE_DATATYPE;
 /// Latch: the current pane was seen visible at least once (a healthy Game Options open). The teardown
@@ -1546,8 +1446,7 @@ pub const TITLE_NATIVE_MENU_VISUAL_VISIBLE_FLAGS_MASK: u8 = 0x3;
 /// +0x34 (fixed 192). When count >= capacity the append branch is skipped and the engine writes the
 /// slot through a NULL pointer -- the repeated-switch crash at 1.16.2 rva 0x1aeaf05. Switches #1-#3 survive
 /// and #4 overflows, so some producer's per-frame submissions grow per switch. This hook is
-/// telemetry-only (always forwards -- the 5ae3965 drop-on-overflow guard corrupted rendering and was
-/// removed in c2794d9): it tracks occupancy high-water (cumulative + per-switch) and a caller
+/// telemetry-only and always forwards (dropping on overflow corrupts rendering): it tracks occupancy high-water (cumulative + per-switch) and a caller
 /// histogram so the run that overflows names the accumulating producer instead of just crashing.
 pub const GX_RESERVE_CMD_QUEUE_SLOT_RVA: usize = 0x1aee3c0;
 /// Queue-struct field offsets (from the reserve_command_queue_slot decompile).
@@ -1577,10 +1476,8 @@ pub const GX_CMD_QUEUE_WRAPPER_RVA_MAX: usize = 0x1aee4c0;
 /// Offsets of the band's endpoints from [`GX_RESERVE_CMD_QUEUE_SLOT_RVA`] (0x1aee3c0), which sits
 /// inside the band and is a function start.
 ///
-/// # Why an anchored band is honest here and is not honest everywhere
-///
 /// A band spanning several functions only carries across builds if those functions moved together.
-/// This one does, and it was measured rather than assumed: all 12 `.pdata` functions overlapping the
+/// This one does (measured): all 12 `.pdata` functions overlapping the
 /// 1.16.2 band `0x1aea900..0x1aeaf60` moved by exactly `+0x1e00` between 2.6.2.0 and 2.7.0.0, and the
 /// 2.7.2.0 band `0x1aede60..0x1aee4c0` holds the same bytes as the 1.16.2 one at 1543 of 1632
 /// positions (the rest are rel32 displacements), so the block is rigid and its width is preserved.
@@ -1594,8 +1491,7 @@ pub const GX_CMD_QUEUE_WRAPPER_BAND_END_OFFSET: isize =
 /// The reserve/enqueue transport band as RVAs on 2.7.2.0, or `None` on any other build.
 ///
 /// A caller that gets `None` must not fall back to the raw pair: with a stale band every
-/// transport frame reads as a producer, and the histogram then names the wrong function as the
-/// thing filling the command queue -- a wrong answer that looks exactly like a right one.
+/// transport frame reads as a producer and the histogram names the wrong function.
 #[cfg(windows)]
 pub fn gx_cmd_queue_wrapper_rva_band() -> Option<core::ops::Range<usize>> {
     er_game_base::game_build::resolve_call_site_band(
@@ -1621,8 +1517,8 @@ pub use er_telemetry_core::counters::GX_CMD_QUEUE_HIST_DROPPED;
 pub const GX_CMD_QUEUE_NEARFULL_MARGIN: usize = 24;
 pub const GX_CMD_QUEUE_NEARFULL_LOG_EVERY: usize = 64;
 pub use er_telemetry_core::counters::GX_CMD_QUEUE_NEARFULL_HITS;
-/// Bucket-table instrument (names the retainer class the producer histogram cannot: run 10d proved
-/// the drain pump (1.16.1 dump FUN_141b3bdc0) dominates reserves by RESUBMITTING its context list
+/// Bucket-table instrument (names the retainer class the producer histogram cannot: run 10d showed
+/// the drain pump (1.16.1 dump FUN_141b3bdc0) dominates reserves by resubmitting its context list
 /// each frame, so the leak is list membership). The pump's context (its param_1; latched by a thin
 /// entry hook at 2.7.2.0 0x1b3f300; 1.16.2 deobf 0x1b3bda0, 1.16.1 dump 0x141b3bdc0) holds a 109-bucket table of
 /// per-frame queue
@@ -1686,22 +1582,19 @@ pub const DELAY_DELETE_MAN_PENDING_HIGHWATER_OFFSET: usize = 0x44;
 /// Sane upper bound for the pending count; a larger read means the singleton RVA/layout is wrong.
 pub const DELAY_DELETE_MAN_PENDING_SANE_MAX: usize = 100_000;
 /// CSDelayDeleteMan ENQUEUE, 2.7.2.0 0x140e7a9f0 (1.16.2 deobf 0x140e77490, 1.16.1 dump
-/// `FUN_140e77540`),
-/// ground-truthed from the 1.16.2 profile-renderer teardown (0x9b2db0): it calls this at 0x9b2e0d as
-/// `call 0x140e77490` with
-/// rcx=manager (the singleton above), rdx=object. This is the safe delayed-destruction path the game
+/// `FUN_140e77540`), ground-truthed from the 1.16.2 profile-renderer teardown (0x9b2db0): it calls
+/// this at 0x9b2e0d as `call 0x140e77490` with rcx=manager (the singleton above), rdx=object. This is the safe delayed-destruction path the game
 /// uses for the other 9 renderers every teardown -- marks the object's +0x756 byte, enqueues it, and
 /// the delete pump frees it when the GPU is done. We call it to destroy the previously-spared
 /// portrait renderer (see `PROFILE_SPARE_ORPHAN`) instead of leaking it.
 pub const DELAY_DELETE_ENQUEUE_RVA: usize = 0xe7a9f0;
 /// The previously-spared portrait renderer awaiting safe destruction. The teardown-spare excludes
 /// one CSMenuProfModelRend from the native delete each load (nulls its table slot) to render the
-/// now-loading portrait; the load-complete reset then dropped the pointer without freeing it, so one
-/// live renderer -- still running its ResMan offscreen draw task -- leaked per System->Quit->Load
-/// switch, each filling the 192-slot GX command queue every frame until it overflowed (1.16.2 0x1aeaf05,
-/// ~switch #4). The reset now moves the pointer here (render thread, a plain store); the game-thread
-/// teardown-spare hook delete-enqueues it via CSDelayDeleteMan at the next teardown (thread-correct,
-/// same thread the native teardown runs on).
+/// now-loading portrait. Dropping it unfreed leaks a live renderer per System->Quit->Load switch,
+/// each still submitting to the 192-slot GX command queue every frame until it overflows (1.16.2
+/// 0x1aeaf05, ~switch #4). The load-complete reset moves the pointer here (render thread, a plain
+/// store); the game-thread teardown-spare hook delete-enqueues it via CSDelayDeleteMan at the next
+/// teardown, on the thread the native teardown runs on.
 pub use er_telemetry_core::counters::PROFILE_SPARE_ORPHAN;
 /// Count of leaked spared renderers reclaimed via the native delete path (repeated-switch GX fix).
 pub use er_telemetry_core::counters::PROFILE_SPARE_ORPHANS_DELETED;
@@ -1711,9 +1604,8 @@ pub use er_telemetry_core::counters::PROFILE_SPARE_ORPHANS_DELETED;
 /// invokes the window's own close vmethod (`window->vtable+0x60`). Calling it on the ProfileSelect
 /// window sets `owningMenuWindow+0x1e8` terminal, so `CS::MenuWindowJob::Run` (0x7ae4f0; 1.16.2
 /// 0x7ad1c0) reads a terminal result and `ExecuteMenuJob` (1.16.1 dump 0x7a96f0) pops the job from the menu-job queue head. That
-/// is the native cancel/back close (approach B): it clears `queue[0]` so the return-title chain's
-/// `queue[0]==0` ready-gate finally passes and the direct chain can submit. See bd
-/// `system-quit-profileselect-native-close-B-path` / `menu-job-queue-pump-dequeue-mechanism`.
+/// is the native cancel/back close: it clears `queue[0]` so the return-title chain's
+/// `queue[0]==0` ready-gate passes and the direct chain can submit.
 pub const SYSTEM_QUIT_PROFILESELECT_NATIVE_CLOSE_RVA: u32 =
     er_game_base::rva::MENU_WINDOW_CLOSE_WITH_FAILED_RVA as u32;
 /// Native return-title semantic request used after System->ProfileSelect confirmation. This is

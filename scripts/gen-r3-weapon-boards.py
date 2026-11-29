@@ -82,6 +82,8 @@ import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
 REPO_ROOT = HERE.parent
 #: The main tree, when this checkout is one of its worktrees (`.worktrees/<name>` or
 #: `.claude/worktrees/<name>`); the board cache is shared between them.
@@ -872,13 +874,14 @@ def sha256_file(p: Path) -> str:
     return h.hexdigest()
 
 
-def cache_key() -> str:
-    """Every script in `scripts/` but this one, whose wording a cached weapon does not depend on,
-    and the layout version."""
+def cache_key(root: Path = HERE) -> str:
+    """Every script in `scripts/` (or `root`) but this one, whose wording a cached weapon does not
+    depend on, each as `er_source_stamp.source_sha256` so a comment-only edit keeps the cache, and
+    the layout version."""
     h = hashlib.sha256(f"layout {LAYOUT}\n".encode())
-    for p in sorted(HERE.glob("*.py")):
+    for p in sorted(root.glob("*.py")):
         if p.resolve() != Path(__file__).resolve():
-            h.update(p.name.encode() + b"\0" + p.read_bytes())
+            h.update(p.name.encode() + b"\0" + bytes.fromhex(er_source_stamp.source_sha256(p)))
     return h.hexdigest()[:16]
 
 
@@ -1814,6 +1817,15 @@ def selftest() -> int:
     assert render_body([(1, {"icon_id": 2, "class": "C", "name": "N", "rule": "R", "unique_intro": "U",
                              "unique": [], "infusions_intro": "I", "infusions": [], "speed": [], "gear": []})]
                        ).count("\n    (1, Board {") == 1
+
+    # The board cache's key (`cache_key`) ignores a comment and moves on code, over a copy of
+    # every script it reads.
+    def key_check(ok, msg):
+        assert ok, msg
+
+    every = sorted((p.name for p in HERE.glob("*.py") if p.name != Path(__file__).name),
+                   key=lambda n: (n != "er_corpus.py", n))
+    er_source_stamp.stamp_selftest_check(key_check, cache_key, every, HERE, "the board cache's key")
     shard_selftest()
     print("selftest ok: unique, gear, crit and speed rows match the Misericorde board; staleness detected; "
           "shard grants match zerk's numbers")

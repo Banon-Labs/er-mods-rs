@@ -1,26 +1,20 @@
 //! A free cursor and a still camera while the picker is open.
 //!
-//! In the world the game holds the cursor for the camera, and the only native way to get one is
-//! to open one of its menus. Both halves of that come from one predicate, "a menu has the mouse",
-//! `bool(CSMenuManImp*)` (2.7.2.0 `0x140766b00`). It reads
-//! `CSMenuMan+0x1a` and the shown-menu bitmap at `+0x1c`, and it has three callers:
+//! One predicate, "a menu has the mouse", `bool(CSMenuManImp*)` (2.7.2.0 `0x140766b00`), reads
+//! `CSMenuMan+0x1a` and the shown-menu bitmap at `+0x1c`. Its three callers:
 //!
 //! * the cursor gate (2.7.2.0 `0x140e21b80`), `predicate && IsGameInForeground`, which decides
 //!   whether `CSMouseMan` shows the cursor and stops clipping and re-centring it;
 //! * the mouse X and Y axis readers (`0x140e2ca50`, `0x140e2cb40`), which return 0 while it is
 //!   true; `ChrCam`'s input update and the mouse-flick lock-on switch read only those.
 //!
-//! So the detour answers true while the picker is open and asks the game otherwise. Foreground
-//! handling is untouched: an unfocused game still keeps its cursor rules. Mouse buttons, keyboard
-//! actions and the right stick are gated by direct reads of `CSMenuMan+0x1c`, not by this; the
-//! left button is blanked over the picker by `er-dinput-suppress-core`.
+//! The detour answers true while the picker is open and asks the game otherwise. Mouse buttons,
+//! keyboard actions and the right stick read `CSMenuMan+0x1c` directly, not this.
 //!
-//! Measured live 2026-10-06 with `scripts/frida/npc-summons-gaps-probe.js`: the predicate answers
-//! 0 in the world and 1 while a game menu is open. It is hooked by its 2.7.2.0 address on 2.7.2.0
-//! only, after its opening bytes are checked, through the elected hub's runtime-derived registrar
-//! so it shares one detour with every other menu DLL's handler. On its own union it lost the
-//! read-then-patch race to the menu DLLs on 2026-10-23: the picker was open 88 seconds and the
-//! handler answered 0 calls.
+//! Measured live 2026-10-06 (`scripts/frida/npc-summons-gaps-probe.js`): 0 in the world, 1 with a
+//! game menu open. Hooked on 2.7.2.0 only, after its opening bytes are checked, through the elected
+//! hub so it shares one detour with the menu DLLs' handlers; on its own union it lost the
+//! read-then-patch race (2026-10-23: picker open 88 s, 0 calls answered).
 
 #![cfg(windows)]
 
@@ -97,8 +91,7 @@ pub(crate) fn install() {
         ));
         return;
     }
-    // Through the elected hub, as `er-overlay-input`'s `install_cursor` does for every other menu
-    // DLL: one MinHook instance on the entry, every handler in its chain.
+    // Through the elected hub, as `er-overlay-input`'s `install_cursor` does.
     // SAFETY: a runtime-derived 2.7.2.0 entry whose bytes were just checked; the handler calls its
     // slot through `UnionFn`.
     match unsafe {

@@ -1,6 +1,5 @@
-//! Product-side compatibility shim for the save-picker extraction: the boot picker overlay lives
-//! in `er-save-picker-core`; this module keeps existing product callsites stable while the remaining
-//! picker/quit-menu seams are moved.
+//! Product-side re-exports of the boot picker overlay and load-error screen from
+//! `er-save-picker-core`, plus the product-owned glue.
 
 pub(crate) use er_save_picker_core::overlay::{
     SAVE_PICKER_KBD_HOOK_HITS, SAVE_PICKER_OVERLAY_ARMED, SAVE_PICKER_OVERLAY_DRAW_HITS,
@@ -20,10 +19,9 @@ pub(crate) use er_save_picker_core::load_error::{
 
 /// Close Game on the load-error screen.
 ///
-/// The same quit the boot picker's cancel uses (`boot_os_perform_cancel_exit`): release the input
-/// block, then `ExitProcess(0)`. The one refusal is the one the Return to Desktop row also makes --
-/// never while the save flow is mid-commit, because ending the process there tears the write in
-/// half. A refusal returns `false` and the screen tells the player to try again.
+/// The boot picker cancel's quit (`boot_os_perform_cancel_exit`): release the input block, then
+/// `ExitProcess(0)`. Refused (returns `false`) while the save flow is mid-commit, as Return to
+/// Desktop is, since exiting would tear the write.
 pub(crate) fn load_error_close_game(reason: &str) -> bool {
     let stage =
         er_telemetry_core::counters::SAVE_FLOW_STAGE.load(std::sync::atomic::Ordering::SeqCst);

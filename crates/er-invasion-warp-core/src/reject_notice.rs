@@ -1,35 +1,12 @@
 //! Decides when a rejection is worth putting on screen, and what it should say.
 //!
-//! Kept separate from the code that displays it so the policy can be tested on a host with no game
-//! attached. The display side is a game-thread call into `CSPopupMenu`; this half is arithmetic.
+//! Pure policy, testable off the game. Seamless retries roughly every 20 seconds (2026-08-06), so
+//! a place is announced only when it differs from the last thing announced.
 //!
-//! # Why this is not simply "one banner per rejection"
-//!
-//! Measured 2026-08-06: Seamless retries roughly every 20 seconds, and during a hunt in a busy
-//! bracket most of those retries end in a rejection at the same wrong place — the same host, or
-//! the same popular area, coming back around. A banner every time would be wallpaper within a
-//! minute, and a notification the player learns to ignore is worse than none: it costs screen space
-//! and teaches them the mod is noisy.
-//!
-//! So a place is announced when it is new relative to the last thing announced, and consecutive
-//! rejections at that same place stay silent. Moving to a different wrong place is genuinely new
-//! information and is announced again, including a return to somewhere announced earlier — the
-//! player's question is "where am I being sent right now", not "where have I ever been sent".
-//!
-//! # Two lines, and the second one is the place
-//!
-//! Every message here is built as `outcome` then `\n` then `where` — "No invasion found (3/48
-//! locations)" over "Stormveil Castle" — which is the shape the player asked for on 2026-09-17:
-//! "see if you can make the banner multi-line, so each key point can be on its own line".
-//! `observe_arrival` is the one that puts a person on the second line instead of a place, because
-//! its first line is already the place and the host is its other half.
-//!
-//! The surface only draws two of them. `er_gfx::announce_notice::make_notice_two_line` grows the
-//! banner's text field by exactly one line of `MenuFont_01` and the panel behind it by the same
-//! amount, so a third line would be laid out past the art and clipped;
-//! `no_message_is_more_than_the_two_lines_the_banner_can_draw` is what holds every builder here to
-//! that. A message whose second half is unknown — no place name before the world map has been read
-//! — is one line rather than a line and a blank.
+//! Every message is `outcome` then `\n` then `where` ("No invasion found (3/48 locations)" over
+//! "Stormveil Castle"); `observe_arrival` puts the host on the second line. The banner draws two
+//! lines (`er_gfx::announce_notice::make_notice_two_line`), enforced by
+//! `no_message_is_more_than_the_two_lines_the_banner_can_draw`; an unknown second half is one line.
 
 use core::fmt::Write as _;
 
@@ -38,20 +15,14 @@ use crate::local_invasion::RejectReason;
 
 /// The longest host name the banner will carry.
 ///
-/// A Steam persona can be 32 characters, and the announce surface truncates rather than wraps, so
-/// a maximal name plus a place name would push the place off the end -- and the place is the half
-/// the player cannot get anywhere else. Cut the name instead, visibly.
+/// A Steam persona can be 32 characters and the surface truncates, so the name is cut, not the
+/// place.
 pub const HOST_NAME_MAX_CHARS: usize = 20;
 
 /// Append `<separator><host>` when the host is known.
 ///
-/// Separate from the three builders so all of them read the same, and so the truncation rule lives
-/// in one place. A `None` host leaves the line exactly as it was before this existed, which is what
-/// every test written before the host was reachable still asserts.
-///
-/// `separator` is the caller's because the host is not always the same kind of fact. Beside a
-/// place it is the second half of one line -- "Limgrave -- Paperplane" -- and the arrival banner,
-/// whose whole content is the place and the person, gives each of them a line of its own.
+/// A `None` host leaves the line unchanged. `separator` is `" -- "` beside a place, or a newline on
+/// the arrival banner.
 fn append_host(text: &mut String, host: Option<&str>, separator: &str) {
     let Some(host) = host else {
         return;
@@ -72,33 +43,14 @@ fn append_host(text: &mut String, host: Option<&str>, separator: &str) {
 
 /// A few words naming why a destination was refused, for the banner.
 ///
-/// The player can already see where from the block name; what they cannot see is whether the mod
-/// refused it on the rule they set, on a place they excluded by hand, or because it could not
-/// resolve a name at all. Those lead to different actions — move, un-exclude, or open the map —
-/// so collapsing them into a bare "rejected" wastes the notification.
-///
-/// Deliberately terse: the banner's width is bounded by the donor string's allocation, and an
-/// overrun is silently truncated rather than wrapped.
+/// Reasons that lead to different actions (move, un-exclude, open the map) stay distinct. Terse:
+/// an overrun is truncated.
 #[must_use]
 pub const fn reason_phrase(reason: RejectReason) -> &'static str {
     match reason {
-        // The ordinary case during a hunt, and the two halves read very differently to a player.
-        //
-        // `WrongBlock` is a destination whose block differs from the anchor's -- and in Seamless
-        // that is routinely the same place in someone else's world. Calling it "elsewhere" then
-        // contradicts what the player can see: reported live 2026-09-08, standing in The First
-        // Step, the banner read `Rejected The First Step (elsewhere)`. The place was right; the
-        // world was not, and that is what the phrase has to say.
-        // The world, not the action. "cancelled" was tried here and is worse than what it
-        // replaced: the banner already opens with `Rejected`, so the second word repeated the
-        // action and left the one fact the player cannot see -- which world -- unsaid. Reported
-        // live 2026-09-09 as unreadable, from a session where it fired eight times.
-        //
-        // A wrong block is routinely the same place in another player's world, so no wording built
-        // on geography can be both short and unconfusing here; "another world" and "not this one"
-        // were each tried and each needed explaining. The other reasons below stay distinct
-        // because they lead to different actions -- move, un-exclude, open the map -- while these
-        // two lead to the same one: keep hunting.
+        // A wrong block is routinely the same place in another player's world (2026-09-08:
+        // `Rejected The First Step (elsewhere)` while standing in it), and both lead to the same
+        // action: keep hunting.
         RejectReason::WrongBlock | RejectReason::WrongPlaceName => "another world",
         RejectReason::NotNamed => "not on your list",
         // Actionable in a way the others are not: the map has not been opened, so no destination
@@ -115,49 +67,28 @@ pub const fn reason_phrase(reason: RejectReason) -> &'static str {
 
 /// The last thing this banner said, so a repeat of it can stay quiet.
 ///
-/// A success and a rejection are different announcements about the same place, which is why this
-/// is one enum rather than two independent latches: an invasion that finally lands at a block the
-/// player was repeatedly rejected from must speak, and a rejection after a success must speak too.
-/// Two separate latches would have each suppressed the other's news.
+/// One enum, so a success and a rejection at the same place are each news after the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Announced {
     Rejected(u32, RejectReason),
     Succeeded(u32),
     /// The place the neighbourhood sweep stopped on, because somebody is hosting there.
     ///
-    /// Kept apart from `Succeeded`, which means an invasion landed. This one means the search has
-    /// decided where to go and nothing has been joined yet, and sharing a variant would make the
-    /// later success at the same block read as a repeat of the find and be swallowed.
+    /// Nothing joined yet; apart from `Succeeded` so a later success there is not a repeat.
     FoundHost(u32),
     /// A destination the mod did not judge -- the filter's master switch is off, so this is the
     /// server's choice reported as-is.
     Arrived(u32),
     /// A connection that outlived every recorded success, carrying which attempt it was.
     ///
-    /// The ordinal is what makes two failures in a row two pieces of news. A payload-free variant
-    /// would make the second one a repeat of the first and swallow it, which is the opposite of
-    /// what a player retrying a failing hunt needs to see.
+    /// The ordinal makes two failures in a row two pieces of news.
     Failed(u32),
-    /// Which step of the widening search is being asked for, by ordinal.
-    ///
-    /// Keyed by ordinal rather than by tile so a ring that comes back round to a tile it has
-    /// already tried still counts as news: the number is what tells the player the search is
-    /// moving, and suppressing a repeat would make a stalled rotation look like a working one.
+    /// Which step of the widening search is being asked for, by ordinal (so a ring that comes
+    /// back round to a tile is still news).
     Searching(usize),
     /// The search was armed and then dropped before a single query could go out.
-    ///
-    /// Payload-free on purpose: the reason is always the same shape -- Seamless has no live
-    /// session to search from -- and repeating it once per game tick would paint the banner
-    /// several times a second.
     CannotSearch,
-    /// The ring is spent and the search has dropped the location filter.
-    ///
-    /// Payload-free, unlike [`Self::Searching`], because this rung does not move: every round
-    /// after it asks the same unfiltered question. Announcing it once is the whole point -- the
-    /// log repeated the same sentence on every query round and the banner said nothing at all,
-    /// so from the player's seat a search that had already widened looked identical to one still
-    /// grinding through nearby tiles. Reported 2026-09-15 as "I have not observed it going from
-    /// searching nearby to searching everywhere"; it had been searching everywhere for minutes.
+    /// The ring is spent and the search has dropped the location filter; announced once.
     SearchingEverywhere,
 }
 
@@ -173,22 +104,8 @@ pub struct RejectNotice {
 impl RejectNotice {
     /// Announce which place the widening search is asking for, and how far through it is.
     ///
-    /// `place` is the name when one is known and `None` when it is not. A tile id is deliberately
-    /// not used as a substitute: `m60_51_36_00` tells a player nothing, and a banner that shows it
-    /// is worse than one that just counts. The count alone is still useful -- it is what separates
-    /// "nobody is nearby" from "we have three tiles left to ask about". That is also why an
-    /// unknown place is one line rather than a line and a blank one: there is no second key point
-    /// to give.
-    ///
-    /// The two-line shape is the player's own, given as an example on 2026-09-17:
-    ///
-    /// ```text
-    /// No invasion found (3/48 locations)
-    /// Stormveil Castle
-    /// ```
-    ///
-    /// Returns `None` when this exact step was the last thing announced, so a query loop that
-    /// re-asks for the same tile does not repaint the banner every frame.
+    /// `place` is the name when known; a tile id is never substituted, and an unknown place is one
+    /// line. Returns `None` when this exact step was the last thing announced.
     pub fn observe_prefilter_step(
         &mut self,
         enabled: bool,
@@ -218,29 +135,8 @@ impl RejectNotice {
         })
     }
 
-    /// Announce that the widening search has run out of nearby places and dropped the filter.
-    ///
-    /// Returns `None` on a repeat, which is the common case by a wide margin: the everywhere rung
-    /// is re-derived on every query round, so this is asked roughly every fifteen seconds for as
-    /// long as the search runs.
-    ///
-    /// `nearby` is how many places were tried before giving up, and it is worth carrying because
-    /// the two cases read completely differently to a player. Forty-eight tried and empty is a
-    /// quiet neighbourhood; one tried is a legacy dungeon, where a block id encodes a dungeon and
-    /// a floor rather than a grid position, so there are no neighbours to ask about and the radius
-    /// the player set could never have applied.
-    /// Say that an armed search was dropped before it could ask anybody, and why.
-    ///
-    /// # The silence this replaces
-    ///
-    /// Run br-20260916-040126-e719 put "Searching for an invasion in Foot of the Forge" on screen
-    /// and then said nothing for the rest of the run. The search had already been dropped: the
-    /// object `ersc.dll` points at as its session had an uninitialised `CRITICAL_SECTION` at
-    /// `+0x100`, so there was no lock to take and no query could ever go out. The player watched a
-    /// banner that named a place, believed a search was running, and waited.
-    ///
-    /// A refusal that reaches only the log is indistinguishable, from the chair, from a search
-    /// that is quietly working. This is the same refusal said out loud.
+    /// Say that an armed search was dropped before it could ask anybody (run
+    /// br-20260916-040126-e719 said nothing after "Searching for an invasion in Foot of the Forge").
     #[must_use]
     pub fn observe_cannot_search(&mut self, enabled: bool) -> Option<String> {
         let repeat = self.last_announced == Some(Announced::CannotSearch);
@@ -249,19 +145,9 @@ impl RejectNotice {
         if repeat || !enabled {
             return None;
         }
-        // Two wordings were wrong here before this one, in opposite ways.
-        //
-        // "Seamless has no session to search from" named an object the player cannot see and
-        // cannot act on. Replacing it with "Seamless is not connected yet" was worse: it asserts a
-        // cause this module has not established, and "yet" hands the player a job. Their answer
-        // was the correct one -- "why not? The user isn't going to do anything to connect it."
-        //
-        // What is measured is only this: the search did not start. Why Seamless's own networking
-        // is silent is an open question with a real measurement behind it and no answer yet: zero
-        // calls on all 38 slots of ersc's matchmaking interface over 120s in-world with the hooks
-        // proven live, 331 of 344 runs never declaring a lobby, our own DLL set and the autoload
-        // both ruled out by their controls, and Steam logged on throughout. A banner may not turn
-        // that into a cause, and it may not ask for something only this mod can do.
+        // Only what is measured: the search did not start. Why Seamless's networking is silent is
+        // open (zero calls on all 38 matchmaking slots over 120s with hooks live, 331 of 344 runs
+        // never declaring a lobby, our DLL set and the autoload ruled out by controls).
         Some("No invasion started".to_string())
     }
 
@@ -277,17 +163,9 @@ impl RejectNotice {
         if repeat || !enabled {
             return None;
         }
-        // "Everywhere" is a lie while hunt is on, and it is the lie the player acts on.
-        //
-        // Dropping the location filter leaves the hunt filter, which asks Steam for a key only
-        // hosts running this build publish. Measured 2026-09-15, run br-20260915-161554-f2a2:
-        // every match found that way reached state `0x12` and died at the connect deadline,
-        // because the entries were stale -- nobody else was running it. Turning hunt off in the
-        // same session, with no restart, landed an invasion within 27 seconds.
-        //
-        // So the widened search is not a search of everywhere. It is a search of everyone running
-        // this mod, which on most evenings is nobody, and a banner that says otherwise sends the
-        // player off to wait for an invasion that cannot arrive.
+        // With hunt on, the widened search still asks for a key only this mod's hosts publish (run
+        // br-20260915-161554-f2a2: every match died at `0x12`; hunt off landed one in 27 seconds),
+        // so it is not "everywhere".
         let reach = if mod_only {
             " -- but still only hosts running this mod"
         } else {
@@ -312,12 +190,8 @@ impl RejectNotice {
 
     /// Feed one rejected destination. Returns the text to display, or `None` to stay silent.
     ///
-    /// `enabled` is threaded through rather than checked by the caller so that a disabled notice
-    /// still advances the state — otherwise turning it on mid-session would announce a stale place
-    /// the player was rejected from minutes ago.
-    /// `place` is the area's own name when the world map has been read this session, and `None`
-    /// before that. It is passed in rather than looked up here so this type stays testable off the
-    /// game: resolving a name means calling into the engine's message repository.
+    /// A disabled notice still advances the state. `place` is the area's name once the world map
+    /// has been read this session, resolved by the caller.
     pub fn observe(
         &mut self,
         enabled: bool,
@@ -337,16 +211,7 @@ impl RejectNotice {
             return None;
         }
         let mut text = String::new();
-        // Short on purpose: the banner's width is bounded by the donor string's allocation, and a
-        // message that overflows is silently truncated rather than wrapped. Where and why, because
-        // the place alone does not tell the player whether to move, un-exclude somewhere, or open
-        // their map.
-        //
-        // The name when there is one. A block id is precise and unreadable -- being told you were
-        // rejected from `m60_50_39_00` on a banner that closes itself in a couple of seconds is a
-        // lookup task, not a notification. The id remains the fallback rather than being dropped,
-        // because it is the only thing available before the map has been opened, and a rejection
-        // with no place at all would be strictly worse than an unfriendly one.
+        // Where and why; the block id is the fallback before the map has been opened.
         let _ = writeln!(text, "Rejected ({})", reason_phrase(reason));
         match place {
             Some(place) if !place.is_empty() => text.push_str(place),
@@ -358,23 +223,7 @@ impl RejectNotice {
         Some(text)
     }
 
-    /// Feed a destination the filter accepted. Returns the text to display, or `None`.
-    ///
-    /// The bug this FIXES: the banner announced every rejection and then said nothing when the
-    /// hunt finally succeeded, so the last thing left on screen was a rejection -- the player was
-    /// told where they were not going and never told they had arrived. Worse, the rejection latch
-    /// was never cleared by the success, so a later rejection at that same block stayed silent as
-    /// a "repeat" of an announcement from before the invasion that happened in between.
-    ///
-    /// Same shape as [`Self::observe`]: state advances even when the notice is disabled, and the
-    /// place name is resolved by the caller so this type stays testable off the game.
-    /// Say the sweep found somebody, and where.
-    ///
-    /// The line this replaces was not a line: `sweep_tick`'s `Outcome::Found` wrote to the debug
-    /// file and nothing else, while the banner carried on reciting the rest of the ring at one
-    /// place per 100ms. So the moment the search stopped asking was the moment the screen started
-    /// lying -- naming places it would never query, for as long as the queue lasted. The caller
-    /// clears that queue and calls this instead.
+    /// Say the sweep found somebody, and where. The caller clears the ring's queue first.
     pub fn observe_found_host(
         &mut self,
         enabled: bool,
@@ -388,14 +237,9 @@ impl RejectNotice {
         if repeat || !enabled {
             return None;
         }
-        // The word is "asking", not "invading", because finding a host is not arriving in their
-        // world. The sweep reads a lobby Steam published; joining it is Seamless's own connect,
-        // which can and does fail afterwards -- run `br-20260917-224518-f81b` restarted the same
-        // search fifteen times without one connect landing. The old wording promised the arrival
-        // and the player got the promise twice with no invasion behind it: "Found a host in
-        // Highroad Cross -- invading" and "but I did not invade. Seamless produces a message when
-        // I'm invading" (2026-09-17). Seamless's own invasion message is the only line entitled to
-        // claim the arrival, so this one stops at the request it actually made.
+        // "Asking", not "invading": Seamless's connect can fail afterwards (run
+        // `br-20260917-224518-f81b`: fifteen restarts, no connect), and only its own message may
+        // claim the arrival.
         Some(match place {
             Some(place) if !place.is_empty() => {
                 format!("Found a host -- asking Seamless to join\n{place}")
@@ -411,17 +255,9 @@ impl RejectNotice {
 
     /// Say that nobody anywhere is publishing a place, so there is nothing to search near or far.
     ///
-    /// Distinct from [`Self::observe_search_everywhere`], whose text is "No nearby locations to
-    /// search here" and "No invasion in N nearby locations" -- both of which claim the
-    /// neighbourhood was asked. On this path it was not: one pre-flight query established that no
-    /// host anywhere carries a block id, so every one of those queries is known empty before it is
-    /// sent, and a banner that recites 48 places it is skipping describes a search nobody is doing.
-    /// `nearby_only` is the row the player pressed, and it changes both halves of the sentence.
-    /// "nearby or far" claims a reach that row does not have, and "invading as usual" promises an
-    /// invasion it will not get: with nobody publishing a block id anywhere, a search that keeps
-    /// its location filter returns nothing, which is the correct outcome and not a failure.
-    /// Measured on run `br-20260917-183537-0445`, where this line was shown for a `Nearby only`
-    /// finger and the invasion that followed landed in a different map.
+    /// One pre-flight query found no host anywhere carrying a block id, so the neighbourhood was
+    /// not asked (unlike [`Self::observe_search_everywhere`]). `nearby_only` is the row the player
+    /// pressed and changes both halves of the sentence (run `br-20260917-183537-0445`).
     pub fn observe_nothing_to_search(
         &mut self,
         enabled: bool,
@@ -472,13 +308,7 @@ impl RejectNotice {
 
     /// Feed a destination that arrived while the filter was switched off.
     ///
-    /// The banner is not a by-product of filtering. With the master switch off nothing is judged,
-    /// so there is no verdict to report -- but where the server just sent the player is still the
-    /// single most useful thing this surface can say, and it is what the player will want when
-    /// this grows into a fuller readout.
-    ///
-    /// Deliberately worded as a statement of fact rather than approval: the mod did not choose
-    /// this destination and must not appear to have blessed it.
+    /// Worded as a statement of fact, not approval: the mod did not choose this destination.
     pub fn observe_arrival(
         &mut self,
         enabled: bool,
@@ -486,20 +316,8 @@ impl RejectNotice {
         place: Option<&str>,
         host: Option<&str>,
     ) -> Option<String> {
-        // An arrival is never suppressed as a repeat, and that is the one place this type treats
-        // the three kinds differently.
-        //
-        // The repeat rule exists for the search-side lines, which Seamless drives: it retries the
-        // same wrong destination roughly every twenty seconds, and saying so each time turns the
-        // banner into wallpaper inside a minute. An arrival is not a retry. It is fed exactly once
-        // per landed match, from the join-data hook, so two in a row are two invasions -- and
-        // suppressing the second told the player nothing had happened while they were being pulled
-        // into somebody's world.
-        //
-        // Reported live 2026-09-18 on run `br-20260919-003230-d6e8`: four matches landed, at
-        // `0x0b050000`, `0x3c332400`, `0x0b050000` and `0x0b050000`. The last two were consecutive
-        // arrivals in the same block, so both were swallowed -- "I got an invasion, but my banner
-        // didn't update".
+        // An arrival is fed once per landed match, so it is never a repeat (run
+        // `br-20260919-003230-d6e8`: two consecutive arrivals at `0x0b050000` were swallowed).
         self.last_announced = Some(Announced::Arrived(block));
         self.suppressed = 0;
         if !enabled {
@@ -522,12 +340,8 @@ impl RejectNotice {
 
     /// Feed an attempt the deadline called lost. Returns the text to display, or `None`.
     ///
-    /// `attempt` distinguishes one failed hunt from the next; see [`Announced::Failed`]. The caller
-    /// owns the count because this type deliberately accumulates nothing across attempts.
-    ///
-    /// No place and no host: join data never arrived, so there is no destination to name. Saying
-    /// where would mean naming the last place the player *was* told about, which reads as a
-    /// rejection from somewhere they never reached.
+    /// `attempt` (owned by the caller) distinguishes one failed hunt from the next. No place: join
+    /// data never arrived.
     pub fn observe_failure(&mut self, enabled: bool, attempt: u32) -> Option<String> {
         let repeat = self.last_announced == Some(Announced::Failed(attempt));
         self.last_announced = Some(Announced::Failed(attempt));
@@ -566,11 +380,7 @@ mod tests {
 
     /// Every message here is at most two lines, and the place is always the last of them.
     ///
-    /// The banner's field is grown to hold exactly two lines of `MenuFont_01`
-    /// (`er_gfx::announce_notice::make_notice_two_line`), so a third would be laid out below the
-    /// panel and clipped. The order matters as much as the count: the user asked for the outcome
-    /// first and the location under it -- "No invasion found (N/M locations)" then "Name of
-    /// Location" -- so a builder that put the place first would read as a different surface.
+    /// The field holds two lines of `MenuFont_01` (`er_gfx::announce_notice::make_notice_two_line`).
     #[test]
     fn no_message_is_more_than_the_two_lines_the_banner_can_draw() {
         const PLACE: &str = "Stormveil Castle";
@@ -659,9 +469,6 @@ mod tests {
 
     /// A tile id is never shown in place of a name.
     ///
-    /// `m60_51_36_00` tells a player nothing, so the banner counts instead. The count alone still
-    /// separates "nobody is nearby" from "three tiles left to ask about", which is the whole
-    /// reason the rotation announces itself.
     #[test]
     fn a_missing_name_leaves_the_count_rather_than_showing_a_tile_id() {
         let mut notice = RejectNotice::default();
@@ -709,9 +516,6 @@ mod tests {
 
     /// The host is an addition to the line, never a replacement for the place.
     ///
-    /// The place is the only thing the player cannot get from anywhere else; a persona name is a
-    /// courtesy. So the assertion is on both halves being present and in that order, not on the
-    /// whole string, which is what would break the next time the wording moves.
     #[test]
     fn a_known_host_is_named_after_the_place_on_all_three_lines() {
         for text in [
@@ -738,10 +542,6 @@ mod tests {
     }
 
     /// An unknown host leaves the place standing alone, with no verb in front of it.
-    ///
-    /// The wording lost its "Invading " prefix on 2026-09-17: by the time this paints the world is
-    /// already fading out, so the only two things the player cannot see for themselves are where
-    /// they are going and who is there.
     #[test]
     fn an_unknown_host_leaves_the_place_alone() {
         assert_eq!(
@@ -1149,12 +949,6 @@ mod tests {
     }
 
     /// Two invasions into the same place are two lines, not one.
-    ///
-    /// This asserted the opposite until 2026-09-18, and the opposite is what the player hit: the
-    /// repeat rule belongs to the search-side lines, which Seamless retries at the same wrong
-    /// destination every twenty seconds. An arrival is fed once per landed match, so a repeated
-    /// block is a second invasion -- and the player was pulled into a host's world with the banner
-    /// still showing the last one.
     #[test]
     fn every_arrival_speaks_even_into_the_same_place_twice() {
         let mut notice = RejectNotice::new();
@@ -1203,12 +997,6 @@ mod tests {
     }
 
     /// A disabled notice paints nothing and still advances the latch the other two kinds read.
-    ///
-    /// This used to assert a second thing as well -- that turning the notice on could not replay
-    /// an arrival from minutes ago -- and that guard was aimed at something the caller cannot do.
-    /// `observe_arrival` is fed once per landed match from the join-data hook, so feeding the same
-    /// block again is a second invasion rather than a replay of the first, and treating it as a
-    /// replay is what left a player mid-invasion looking at the previous banner.
     #[test]
     fn a_disabled_notice_paints_nothing_and_still_advances() {
         let mut notice = RejectNotice::new();
@@ -1278,11 +1066,8 @@ mod tests {
         assert_eq!(notice.observe_search_everywhere(false, 48, false), None);
     }
 
-    /// `Nearby only` may not be told an invasion is coming. Nobody publishing a block id anywhere
-    /// means the nearby ring is empty, and for a row with no far half that is the end of the
-    /// search, not a handoff to an unfiltered one. Run `br-20260917-183537-0445` showed the old
-    /// wording -- "nearby or far -- invading as usual" -- to a `Nearby only` finger, and the
-    /// invasion that followed landed in block `0x0a000000` from an anchor of `0x3d302d00`.
+    /// `Nearby only` may not be told an invasion is coming (run `br-20260917-183537-0445` landed in
+    /// `0x0a000000` from an anchor of `0x3d302d00`).
     #[test]
     fn nearby_only_is_not_promised_an_invasion_it_will_not_get() {
         let mut notice = RejectNotice::new();

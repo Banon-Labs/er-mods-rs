@@ -1,26 +1,17 @@
 //! The title's own visuals: what the loading cover hides, and the character stats it draws.
 //!
-//! These seven hooks stood in `quit_menu/profile_rows_system_quit_menu.rs` because that file was
-//! where the System>Quit work happened to be written, not because the rows own them. None of them
-//! reads a cloned row or a save container: they hide the logo, the `PRESS ANY BUTTON` line and the
-//! native title menu so the cover can be drawn over a clean screen, and they push `ErCharStats`
-//! into the title's row-populate so the stats panel has text. Their own log prefixes say so --
-//! `title-cover-part-a:` and `stats-text:` -- and every call site is
-//! `lifecycle/title_visual_startup.rs`.
-//!
-//! Pure move, no behaviour change. The module tree is what a `#[cfg(feature = ...)]` can be put
-//! on, and it could not go on a directory holding five features' code.
+//! These hooks hide the logo, the `PRESS ANY BUTTON` line and the native title menu so the cover
+//! draws over a clean screen, and push `ErCharStats` into the title's row populate. Every call site
+//! is `lifecycle/title_visual_startup.rs`.
 
 use super::*;
 
 /// Install the row-populate hook (2.7.2.0 `FUN_140876c80`). Runs at most once per process -- the
 /// claim is the first statement -- and mirrors the named-child binder install.
 pub(crate) fn install_profile_row_populate_hook() {
-    // One claim, not a check-then-act read of the success latches -- this installer has two owners
-    // (`title_visual_startup.rs:31` synchronously, then `:37` on the thread that call spawns), and
-    // every latch it could consult instead is stored only after its own apply succeeds. See
-    // `PROFILE_ROW_POPULATE_CLAIMED`, and `TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_CLAIMED` for the
-    // sibling that was measured racing rather than merely able to.
+    // One claim, not a check-then-act read of the success latches: two install paths in
+    // `title_visual_startup.rs` (synchronous, then a spawned thread) can race. See
+    // `PROFILE_ROW_POPULATE_CLAIMED` and `TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_CLAIMED`.
     if PROFILE_ROW_POPULATE_CLAIMED.swap(1, Ordering::SeqCst) != 0 {
         return;
     }
@@ -33,11 +24,7 @@ pub(crate) fn install_profile_row_populate_hook() {
             return;
         }
     }
-    // Four independent rows, each skipping only itself (2026-08-30). Every block below used a
-    // bare `return` for its own refusal, so one refused RVA took the remaining rows with
-    // it -- e.g. a refused player-name getter also cost the ProfileSelect row-populate and the
-    // row-model builder, which are unrelated functions serving unrelated rows. A labelled block
-    // per row keeps a refusal local. bd `one-refused-hook-must-not-abort-the-installer-2026-08-30`.
+    // Four independent rows; a labelled block per row keeps a refusal from skipping the others.
     'name_getter: {
         if PLAYER_GAME_DATA_NAME_GETTER_INSTALLED.load(Ordering::SeqCst) != 0 {
             break 'name_getter;
@@ -123,10 +110,8 @@ pub(crate) fn install_profile_row_populate_hook() {
             )),
         }
     }
-    // The row-model builder, hooked separately from the populate above because it is the only place
-    // a slot's ProfileSummary record is still a record: it reads `record[0x34]` and the filler turns
-    // that into the row's `Location` string. A save whose summary table was copied in from another
-    // file needs its place name corrected here or not at all.
+    // The row-model builder is the only place a slot's ProfileSummary record is still a record (it
+    // reads `record[0x34]` for the row's `Location`), so the place-name correction happens here.
     'row_model_build: {
         if PROFILE_ROW_MODEL_BUILD_INSTALLED.load(Ordering::SeqCst) != 0 {
             break 'row_model_build;
@@ -228,11 +213,8 @@ pub(crate) unsafe extern "system" fn title_gfx_value_set_visible_hook(
         target != null && target != 0 && value == target
     });
     let caller_rva = trace_first_game_caller_rva();
-    // The call site comes from `resolve_call_site_rva` (2.7.2.0 0x746102), so on another build it
-    // is `None` and never matches. Compared raw against another build's constant (1.16.2's
-    // `0x744e02` on 1.17), this comparison never matched and the title FadeIn suppression was
-    // inert with nothing in any log to say so -- no hook to refuse, no address to resolve, so no
-    // refusal line either.
+    // From `resolve_call_site_rva` (2.7.2.0 0x746102): `None` on another build, so it never
+    // matches there.
     let title_fadein_call_site = title_gfx_visible_title_fadein_caller_rva();
     let title_fadein_visible_ordinal = if title_fadein_call_site == Some(caller_rva) && visible != 0
     {
@@ -242,12 +224,9 @@ pub(crate) unsafe extern "system" fn title_gfx_value_set_visible_hook(
     };
     let force_title_fadein_visible =
         title_fadein_visible_ordinal == TITLE_05_000_FADEIN_FLASH_VISIBLE_ORDINAL;
-    // All three force the surface to 0, and all three are cover-window behaviour (2026-09-04).
-    // `PressStart`, the title text set, and the FadeIn-flash ordinal exist to keep the vanilla title
-    // from showing through the product cover. With the cover stopped there is nothing in front of
-    // the title, so forcing these to 0 does not hide a seam -- it just deletes the title. Scoping
-    // them to the cover window is what keeps a failed load recoverable instead of a black screen;
-    // `title_visual_suppression_active` carries the measurement and re-arms on the next cover.
+    // `PressStart`, the title text set and the FadeIn-flash ordinal are forced to 0 only while the
+    // cover draws; afterwards forcing them would leave a black title. See
+    // `title_visual_suppression_active`.
     let forced = er_telemetry_core::counters::title_visual_suppression_active()
         && ((single_target != null && single_target != 0 && value == single_target)
             || in_text_hide_set
@@ -307,9 +286,7 @@ pub(crate) fn install_title_gfx_value_set_visible_hook() {
                     crate::mh::leak_installed_hook(hook);
                     TITLE_GFX_VALUE_SET_VISIBLE_INSTALLED.store(1, Ordering::SeqCst);
                     append_autoload_debug(format_args!(
-                        // Report the call site this build will actually compare against. Printing
-                        // a constant made the line read as armed on builds where the comparison
-                        // could never match.
+                        // The call site this build actually compares against.
                         "title-cover-part-a: hooked GFx visibility setter 0x{addr:x}; forcing 05_000_Title FadeIn flash ordinal {TITLE_05_000_FADEIN_FLASH_VISIBLE_ORDINAL} at rva {} false",
                         match title_gfx_visible_title_fadein_caller_rva() {
                             Some(rva) => format!("0x{rva:x}"),

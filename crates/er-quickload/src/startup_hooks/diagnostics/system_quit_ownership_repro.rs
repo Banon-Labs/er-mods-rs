@@ -7,11 +7,8 @@ use super::*;
 /// pump is not draining the torn-down profile renderers, whose still-registered draw tasks then keep
 /// filling the GX command queue.
 pub(crate) unsafe fn delay_delete_pending() -> Option<(usize, usize)> {
-    // `game_module_base()`, not `game_rva(0)`. RVA 0 is the PE header, never a code or data
-    // address. While `game_rva` still translated, asking it for 0 was always a refusal: this
-    // site alone logged 339,764 of them in one session (it is on the 4 Hz telemetry write),
-    // each reading `ADDRESS REFUSED (game_rva): 0x140000000` and naming nothing. The module base
-    // is version-independent; take it directly.
+    // `game_module_base()`, not `game_rva(0)`: RVA 0 is the PE header, never a code or data
+    // address, and on this 4 Hz telemetry path each refusal is a log line.
     let base = er_game_base::mem::game_module_base().ok()?;
     let man = unsafe {
         safe_read_usize(er_game_base::mem::game_data_addr(
@@ -211,19 +208,11 @@ pub(crate) fn gx_cmd_queue_bucket_summary() -> String {
     parts.join(", ")
 }
 
-/// Sample the command-byte arena's remaining space (arena at queue+0x40; remaining =
-/// limit@+0x20 - align4(cursor_lo@+0x28), per the 1.16.1 dump FUN_141c48e80 decompile) and fold it into the
-/// cumulative + per-switch low-water. Returns the sampled remaining for the caller's own logging,
-/// or None on unreadable fields.
 /// Read one `i32` field off a live object this process is currently operating on.
 ///
-/// The fault-tolerant `safe_read_i32` beside it is `ReadProcessMemory`, a kernel transition per
-/// field, and it is bought to survive a scanned or stale pointer. `queue` is neither: it is the
-/// first argument of the function this detour wraps, and the original -- which runs at the bottom
-/// of the detour -- dereferences it unconditionally.
-///
-/// The detour made four such reads per call and was called 1,516,591 times in one autoload session,
-/// so the fault tolerance alone was six million syscalls.
+/// Not `safe_read_i32` (`ReadProcessMemory`, a kernel transition per field): `queue` is the first
+/// argument of the wrapped function, which dereferences it unconditionally, and the detour ran
+/// 1,516,591 times in one autoload session with four reads per call.
 ///
 /// # Safety
 ///
@@ -233,6 +222,9 @@ unsafe fn read_live_i32(addr: usize) -> i32 {
     unsafe { (addr as *const i32).read_volatile() }
 }
 
+/// Sample the command-byte arena's remaining space (arena at queue+0x40; remaining =
+/// limit@+0x20 - align4(cursor_lo@+0x28), per the 1.16.1 dump FUN_141c48e80 decompile) and fold it
+/// into the cumulative and per-switch low-water.
 pub(crate) unsafe fn gx_cmd_arena_sample_remaining(queue: usize) -> Option<i64> {
     let arena = queue + GX_CMD_QUEUE_ARENA_OFFSET;
     let limit = unsafe { read_live_i32(arena + GX_CMD_ARENA_LIMIT_OFFSET) };
@@ -247,9 +239,7 @@ pub(crate) unsafe fn gx_cmd_arena_sample_remaining(queue: usize) -> Option<i64> 
 
 /// Say once, bounded, that producer attribution has no transport band on this build.
 ///
-/// Bounded because this sits on `reserve_command_queue_slot`, which runs thousands of times a
-/// frame; an unbounded line here would be the 339,764-refusal failure from
-/// `scripts/check-no-rva-zero.py` all over again.
+/// Bounded because this sits on `reserve_command_queue_slot`, which runs thousands of times a frame.
 fn gx_cmd_queue_band_unavailable_once() {
     static SAID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     const SAY_AT_MOST: usize = 4;
@@ -264,13 +254,12 @@ fn gx_cmd_queue_band_unavailable_once() {
 }
 
 /// Telemetry-only wrapper for `reserve_command_queue_slot` (2.7.2.0 0x141aee3c0): the fixed 192-slot
-/// GX command queue whose full-queue null-slot write is the repeated-switch crash (rva 0x1aeaf05 on
-/// 1.16.2, reproduced at switch #4, run autostep10c-directarm-20260703-145348; the same instruction
-/// is 0x1aee465 on 2.7.2.0). Tracks occupancy high-water (cumulative + per-switch), total
-/// reserves, and a producer histogram keyed by the first game-.text caller outside the
-/// enqueue-wrapper band (self-tagged when our DLL is in the chain), and dumps the top producers as
-/// the queue nears the edge -- so the overflow run names the accumulating producer. Always forwards unchanged: the 5ae3965 drop-on-overflow guard corrupted
-/// the render (c2794d9) and must not return.
+/// GX command queue whose full-queue null-slot write is the repeated-switch crash (0x1aee465 on
+/// 2.7.2.0, 0x1aeaf05 on 1.16.2; switch #4, run autostep10c-directarm-20260703-145348). Tracks
+/// occupancy high-water (cumulative + per-switch), total reserves, and a producer histogram keyed by
+/// the first game-.text caller outside the enqueue-wrapper band (self-tagged when our DLL is in the
+/// chain), and dumps the top producers near the edge. Always forwards unchanged: dropping on
+/// overflow corrupted the render.
 pub(crate) unsafe extern "system" fn gx_reserve_cmd_queue_slot_hook(
     queue: usize,
     param2: usize,
@@ -288,22 +277,10 @@ pub(crate) unsafe extern "system" fn gx_reserve_cmd_queue_slot_hook(
         GX_CMD_QUEUE_CAP_SEEN.store(cap as usize, Ordering::Relaxed);
     }
     GX_CMD_QUEUE_SUBMITS.fetch_add(1, Ordering::Relaxed);
-    // The transport band is an exclusion set, so a stale one is not inert -- it is wrong in a way
-    // that reads as right: every reserve/enqueue frame would be counted as a producer and the
-    // histogram would name the transport wrapper as the thing filling the queue. Resolve it, and
-    // when this build has no answer, attribute nothing rather than attributing it wrongly.
-    // Attribute producers only in the regime the attribution is for. `stack_producer_rva` walks the
-    // thread's frames, and this detour sits on `reserve_command_queue_slot`, which runs thousands
-    // of times a frame -- one autoload session took `oracle_gx_cmdqueue_reserves` to 1,516,591, so
-    // an unconditional walk is one and a half million stack traces to answer a question about a
-    // queue that spends nearly all of them nowhere near its 192-slot edge.
-    //
-    // `GX_CMD_QUEUE_PEAK_LOG_MIN` is the same occupancy the peak dump below already treats as the
-    // start of the interesting band, and the histogram is only ever read out by that dump and by
-    // the near-full line, both of which fire above it. What this gives up is baseline attribution
-    // far from the edge, which no consumer prints; what it keeps is exactly the producers that
-    // carried the queue from there to the edge, which is the accumulating producer the doc above
-    // promises to name.
+    // Producers are attributed only from `GX_CMD_QUEUE_PEAK_LOG_MIN` up, where the peak dump and the
+    // near-full line read the histogram: each attribution is a stack walk, and this runs thousands of
+    // times a frame. The transport band is an exclusion set, so a build without one attributes
+    // nothing rather than naming the transport wrapper.
     if count >= 0 && count as usize >= GX_CMD_QUEUE_PEAK_LOG_MIN {
         let (producer, self_in_stack) = match er_title_flow::gx_cmd_queue_wrapper_rva_band() {
             Some(band) => stack_producer_rva(band),
@@ -320,8 +297,8 @@ pub(crate) unsafe extern "system" fn gx_reserve_cmd_queue_slot_hook(
         gx_cmd_queue_hist_bump(key);
     }
     let arena_remaining = unsafe { gx_cmd_arena_sample_remaining(queue) };
-    // Peak-frame bucket snapshot: the growth only materializes in teardown/reload frames (run 10e),
-    // so capture the bucket composition as the per-switch high-water climbs, not just near cap.
+    // The growth shows only in teardown/reload frames (run 10e), so buckets are captured as the
+    // per-switch high-water climbs, not just near cap.
     if count >= 0 {
         let count_us = count as usize;
         let last = GX_CMD_QUEUE_PEAK_LAST_LOGGED.load(Ordering::Relaxed);
@@ -350,9 +327,7 @@ pub(crate) unsafe extern "system" fn gx_reserve_cmd_queue_slot_hook(
     }
     let orig = GX_RESERVE_CMD_QUEUE_SLOT_ORIG.load(Ordering::SeqCst);
     if orig == HOOK_ORIGINAL_UNSET || orig == 0 {
-        // Fail-open is impossible here (the caller needs a real slot buffer); this branch can only
-        // be reached if MinHook called the detour before the trampoline store, which queue_enable
-        // ordering prevents. Keep a loud log so an impossible state is visible, not silent.
+        // Unreachable given the store-before-queue_enable ordering; logged if it ever happens.
         append_autoload_debug(format_args!(
             "gx-cmdqueue: trampoline unset in detour (queue=0x{queue:x}) -- forwarding impossible"
         ));
@@ -517,15 +492,14 @@ pub(crate) fn install_scaleform_handler_lifecycle_guard() {
 /// return-to-title crashes (rva 0x7ada87 and 0x7adb28 on 1.16.2; 0x7aedb7 and 0x7aee58 on 2.7.2.0)
 /// at their common root: the finalize's whole `if (owningMenuWindow != 0)` block runs on a doomed
 /// title window during return-to-title. See `MENU_WINDOW_JOB_DTOR_RVA` for the full analysis.
-/// rcx = the job; the native dtor passes rdx/r8/r9 to the finalize
-/// untouched, so we forward all four verbatim.
+/// rcx = the job; the native dtor passes rdx/r8/r9 to the finalize untouched, so all four are
+/// forwarded.
 ///
-/// We reproduce the exact call the finalize makes -- `owningMenuWindow->vfptr[3](window, &scratch)` --
-/// and inspect the descriptor's first i32 (the event-table index). If the vtable is not in the game
-/// module (freed+reused), or the index is out of range (doomed unmapped window), we null
-/// `owningMenuWindow` so the finalize skips the block entirely (and correctly does not unref a dead
-/// window). Gated to `menu_id == 0xffff` (the unmapped state every crash was in and the precondition
-/// of the finalize's second getter) so healthy mapped windows are byte-identical -- no extra call.
+/// Reproduces the finalize's `owningMenuWindow->vfptr[3](window, &scratch)` and inspects the
+/// descriptor's first i32 (the event-table index). If the vtable is not in the game module
+/// (freed+reused) or the index is out of range, `owningMenuWindow` is nulled so the finalize skips
+/// the block. Gated to `menu_id == 0xffff` (the unmapped state of every crash), so healthy mapped
+/// windows see no extra call.
 pub(crate) unsafe extern "system" fn menu_window_job_dtor_hook(
     job: usize,
     rdx: usize,
@@ -533,9 +507,7 @@ pub(crate) unsafe extern "system" fn menu_window_job_dtor_hook(
     r9: usize,
 ) {
     if job != 0 {
-        // Identity first (identity layer): if our masquerade preserved this job,
-        // take it out of the set unconditionally -- this destructor is the job's lifecycle end --
-        // and apply the strict lifetime predicate below instead of the legacy state heuristic.
+        // Taken out of the preserved set unconditionally: this destructor is the job's end.
         let preserved_stale = masquerade_preserved_job_take(job);
         if let Some(base) = game_module_base().ok().filter(|&b| b != 0) {
             let owning_addr = job + MENU_WINDOW_JOB_OWNING_WINDOW_OFFSET;
@@ -545,13 +517,10 @@ pub(crate) unsafe extern "system" fn menu_window_job_dtor_hook(
                     unsafe { menu_window_doomed_event_index(window, base, preserved_stale) }
                 && doomed
             {
-                // The finalize would remove the window from its push-target vector, but
-                // it crashes at the getter first, leaving the window dangling in the
-                // title-step's active-window vector STEP_MenuJobWait walks (crash rva
-                // 0x735280). Do that removal ourselves so no stale entry survives.
+                // The finalize would remove the window from its push-target vector but crashes at
+                // the getter first, leaving it in the vector STEP_MenuJobWait walks (crash rva
+                // 0x735280); removed here instead.
                 let removed = unsafe { menu_window_remove_from_push_target(job, window, base) };
-                // Null owningMenuWindow so the finalize skips its own (now-crashing)
-                // window block entirely.
                 unsafe { (owning_addr as *mut usize).write_volatile(0) };
                 let n = MENU_WINDOW_JOB_DTOR_DOOMED_GUARDS.fetch_add(1, Ordering::SeqCst) + 1;
                 MENU_WINDOW_JOB_DTOR_LAST_GUARDED_WINDOW.store(window, Ordering::SeqCst);
@@ -582,29 +551,24 @@ pub(crate) unsafe extern "system" fn menu_window_job_dtor_hook(
 /// Reproduce the finalize's `owningMenuWindow->vfptr[3](window, &scratch)` and return
 /// `(doomed, event_index)`, or `None` when the window must be left untouched (the native finalize's
 /// lifetime contract verifiably holds). `doomed` is true when the window is freed/reused (vtable or
-/// vfptr[3] not in the game module) or the descriptor's event index is out of range -- exactly the
-/// states that make the finalize dereference wild memory. Only ever calls the game's own getter
-/// method (which returned successfully in every observed run; the crash was always the caller's
-/// later deref), and only for unmapped (0xffff) windows.
+/// vfptr[3] not in the game module) or the descriptor's event index is out of range: the states that
+/// make the finalize dereference wild memory. Calls only the game's own getter (which returned in
+/// every observed run; the crash was the caller's later deref), and only for unmapped (0xffff)
+/// windows.
 ///
-/// `preserved_stale` selects the predicate direction for the `menu_id != 0xffff` states:
-/// * `false` (native-owned job): legacy behavior, byte-identical -- any non-0xffff (or unreadable)
-///   menu_id forwards untouched. The game's own coupling of job destruction to window close is
-///   trusted for jobs we never touched.
-/// * `true` (a job our masquerade preserved past its window's native lifetime): the coupling is
-///   already known-broken, so only a VERIFIABLY healthy mapped window (`menu_id <
-///   MENU_WINDOW_MAPPED_MENU_ID_MAX`, the game's own bound) forwards; an unreadable or garbage
-///   menu_id means freed/reused memory and is doomed. This closes the 2026-07-23 false negative
-///   (crash at rva 0x7ada7c on 1.16.2, 0x7aedac on 2.7.2.0: reused window, in-module vtable,
-///   menu_id garbage != 0xffff, native finalize virtual-called the reused object).
+/// `preserved_stale` selects the predicate for `menu_id != 0xffff`:
+/// * `false` (native-owned job): any non-0xffff or unreadable menu_id forwards untouched.
+/// * `true` (a job our masquerade preserved past its window's lifetime): only a mapped window
+///   (`menu_id < MENU_WINDOW_MAPPED_MENU_ID_MAX`, the game's own bound) forwards; an unreadable or
+///   garbage menu_id is freed/reused memory (2026-07-23 crash at rva 0x7aedac on 2.7.2.0, 0x7ada7c on
+///   1.16.2: in-module vtable, garbage menu_id).
 pub(crate) unsafe fn menu_window_doomed_event_index(
     window: usize,
     base: usize,
     preserved_stale: bool,
 ) -> Option<(bool, Option<i32>)> {
     let in_module = |p: usize| p >= base && p.wrapping_sub(base) < GAME_MODULE_VTABLE_SPAN;
-    // Read the window's vtable. A freed+reused window's vtable is heap garbage (not in the module) ->
-    // doomed; the finalize's virtual call would fault. Do not call through a non-module vtable.
+    // A freed+reused window's vtable is heap garbage; never call through a non-module vtable.
     let Some(vtable) = (unsafe { safe_read_usize(window) }) else {
         return Some((true, None));
     };
@@ -613,14 +577,11 @@ pub(crate) unsafe fn menu_window_doomed_event_index(
     }
     let menu_id = unsafe { safe_read_u16(window + MENU_WINDOW_MENU_ID_OFFSET) };
     match menu_id {
-        // Never/de-registered window: fall through to the vfptr[3] probe below (both paths).
+        // Never/de-registered window: probe vfptr[3] below.
         Some(MENU_WINDOW_MENU_ID_UNMAPPED_SENTINEL) => {}
-        // Native-owned job: leave every non-0xffff state byte-identical (legacy behavior).
         _ if !preserved_stale => return None,
-        // Our stale job, verifiably mapped window: the native finalize's deregistration is valid
-        // (same `< 0x47` bound the game itself applies) -- forward so the native cleanup runs.
+        // Mapped (the game's own `< 0x47` bound): the native deregistration is valid.
         Some(id) if id < MENU_WINDOW_MAPPED_MENU_ID_MAX => return None,
-        // Our stale job, unreadable or garbage menu_id: freed/reused window -> doomed.
         _ => return Some((true, None)),
     }
     let Some(vf3) = (unsafe { safe_read_usize(vtable + MENU_WINDOW_INPUT_DESC_VTABLE_SLOT) })
@@ -630,8 +591,7 @@ pub(crate) unsafe fn menu_window_doomed_event_index(
     if !in_module(vf3) {
         return Some((true, None));
     }
-    // Reproduce the finalize's call: fn(window, &scratch) -> descriptor pointer. The descriptor's
-    // first i32 is the event-table index the getter would use.
+    // fn(window, &scratch) -> descriptor; its first i32 is the event-table index.
     let mut scratch = [0u8; MENU_WINDOW_INPUT_DESC_SCRATCH_LEN];
     let get_desc: unsafe extern "system" fn(usize, usize) -> usize =
         unsafe { std::mem::transmute(vf3) };
@@ -641,10 +601,9 @@ pub(crate) unsafe fn menu_window_doomed_event_index(
     Some((doomed, index))
 }
 
-/// OWNERSHIP: record a `MenuWindowJob*` our title-cover masquerade preserved past its native
-/// replacement point (identity layer; see `MENU_WINDOW_JOB_DTOR_RVA`). Called by
-/// the part-a latches. Idempotent per pointer; on a full set the job just falls back to the legacy
-/// state heuristic at `~MenuWindowJob` (logged so the fallback is visible in the run evidence).
+/// Record a `MenuWindowJob*` our title-cover masquerade preserved past its native replacement point
+/// (see `MENU_WINDOW_JOB_DTOR_RVA`). Idempotent per pointer; on a full set the job falls back to the
+/// state heuristic at `~MenuWindowJob`, and that is logged.
 pub(crate) fn masquerade_preserved_job_note(job: usize) {
     if job == 0 {
         return;
@@ -667,12 +626,9 @@ pub(crate) fn masquerade_preserved_job_note(job: usize) {
     ));
 }
 
-/// Remove `job` from the masquerade-preserved identity set, returning whether it was present. Called
-/// exactly once per destructor entry so the set self-cleans across title rebuilds.
-/// Non-consuming membership test for the masquerade-preserved identity set. The FINALIZE hook needs
-/// this instead of `masquerade_preserved_job_take`: the finalize runs repeatedly over a job's life
-/// (three call sites in `MenuWindowJob::Run` alone), whereas the destructor runs exactly once, so
-/// consuming the entry there would disarm the strict predicate for every later call on the same job.
+/// Non-consuming membership test for the masquerade-preserved identity set, for the finalize hook:
+/// the finalize runs repeatedly over a job's life (three call sites in `MenuWindowJob::Run` alone),
+/// so consuming the entry there would disarm the strict predicate for later calls.
 pub(crate) fn masquerade_preserved_job_contains(job: usize) -> bool {
     if job == 0 {
         return false;
@@ -682,6 +638,8 @@ pub(crate) fn masquerade_preserved_job_contains(job: usize) -> bool {
         .any(|slot| slot.load(Ordering::SeqCst) == job)
 }
 
+/// Remove `job` from the masquerade-preserved identity set, returning whether it was present. Called
+/// once per destructor entry so the set self-cleans across title rebuilds.
 pub(crate) fn masquerade_preserved_job_take(job: usize) -> bool {
     if job == 0 {
         return false;
@@ -699,10 +657,9 @@ pub(crate) fn masquerade_preserved_job_take(job: usize) -> bool {
 
 /// Remove `window` from the job's push-target `DLFixedVector` (`*(job+0x50)`) via the game's own
 /// list remove (2.7.2.0 0x140735070), replicating the cleanup the finalize can no longer reach.
-/// Returns true iff the removal ran. Validated before calling: the push-target pointer must be
-/// readable and its count (`vector+0x48`) sane, because the native search loop is not SEH-guarded
-/// and a corrupt vector pointer would otherwise fault. The removal itself only touches vector slots -- never the window's
-/// vtable -- so it is safe on a doomed window.
+/// Returns true iff the removal ran. The push-target pointer must be readable and its count
+/// (`vector+0x48`) sane, because the native search loop is not SEH-guarded. The removal touches only
+/// vector slots, never the window's vtable, so it is safe on a doomed window.
 pub(crate) unsafe fn menu_window_remove_from_push_target(
     job: usize,
     window: usize,
@@ -730,30 +687,19 @@ pub(crate) unsafe fn menu_window_remove_from_push_target(
     true
 }
 
-/// Install the ~MenuWindowJob doomed-window guard. Idempotent.
-/// `MenuWindowJob` FINALIZE hook (2.7.2.0 0x1407aed70) -- the call-path-complete counterpart to
-/// `menu_window_job_dtor_hook`.
-///
-/// The destructor guard only covers the finalize's caller at 0x7ada50. The finalize has five
-/// callers, and the profile-switch crash reproduced twice on 2026-07-30 on 1.16.2 (agent run
-/// 15:27:41, user run 15:45:14, both `access-violation rva=0x7ada7c ... NtTerminateProcess
-/// code=0xc0000005`; the same instruction is 0x7aedac on 2.7.2.0) arrives via
-/// `MenuWindowJob::Run`, which the destructor hook never sees. Hooking the finalize itself closes
-/// every caller at once.
-///
-/// Identical neutralization to the destructor guard: reuse `menu_window_doomed_event_index`, and when
-/// the window is doomed null `owningMenuWindow` so the native code's own `if (owningMenuWindow != 0)`
-/// check skips the block instead of virtual-calling freed memory. A healthy window is untouched, so
-/// the non-crashing path stays byte-identical.
+/// `MenuWindowJob` finalize hook (2.7.2.0 0x1407aed70), covering all five of the finalize's callers.
+/// The destructor guard covers only the one at 0x7ada50; the profile-switch crash (2026-07-30,
+/// `access-violation rva=0x7ada7c` on 1.16.2, 0x7aedac on 2.7.2.0) arrives via `MenuWindowJob::Run`.
+/// Same neutralization as the destructor guard: a doomed window's `owningMenuWindow` is nulled so the
+/// native `if (owningMenuWindow != 0)` skips the block. A healthy window is untouched.
 pub(crate) unsafe extern "system" fn menu_window_job_finalize_hook(
     job: usize,
     rdx: usize,
     r8: usize,
     r9: usize,
 ) {
-    // Preserve the exact active ProfileSelect identity before native finalization clears job+0x130.
-    // This is lifecycle evidence, not a pointer retained for later dereference.
-    // Read only so the gated note below can name the window the finalize just cleared.
+    // The active ProfileSelect window, read before the finalize clears job+0x130 so the note below
+    // can name it. Never dereferenced later.
     #[cfg(feature = "quit-rows")]
     let finalized_profile_window = if job != 0 {
         let window =
@@ -766,7 +712,7 @@ pub(crate) unsafe extern "system" fn menu_window_job_finalize_hook(
     if job != 0
         && let Some(base) = game_module_base().ok().filter(|&b| b != 0)
     {
-        // PEEK, never take: unlike the destructor this is not the job's lifecycle end.
+        // Peek, never take: this is not the job's end.
         let preserved_stale = masquerade_preserved_job_contains(job);
         let owning_addr = job + MENU_WINDOW_JOB_OWNING_WINDOW_OFFSET;
         if let Some(window) = unsafe { safe_read_usize(owning_addr) }
@@ -837,6 +783,7 @@ pub(crate) fn install_menu_window_job_finalize_guard() {
     }
 }
 
+/// Install the ~MenuWindowJob doomed-window guard. Idempotent.
 pub(crate) fn install_menu_window_job_dtor_guard() {
     if MENU_WINDOW_JOB_DTOR_TRACE_INSTALLED.load(Ordering::SeqCst) != 0 {
         return;
@@ -961,7 +908,7 @@ pub(crate) unsafe fn menu_offscr_rend_param_table_absent(base: usize) -> bool {
     }
     .unwrap_or(0);
     if repo == 0 {
-        return false; // repo itself not up yet -> not the quit-teardown condition; forward.
+        return false; // repo not up yet: not the quit teardown.
     }
     let Ok(getcap_addr) = game_rva(GET_PARAM_RESCAP_RVA as u32) else {
         return false;
@@ -1182,11 +1129,8 @@ pub(crate) unsafe extern "system" fn system_quit_profile_load_activate_hook(
         unsafe { std::mem::transmute(orig) };
     let base = game_module_base().unwrap_or(TITLE_OWNER_SCAN_START_ADDRESS);
     let vt = unsafe { safe_read_usize(dialog) }.unwrap_or(TITLE_OWNER_SCAN_START_ADDRESS);
-    // Resolved. `CS::ProfileLoadDialog`'s vtable (2.7.2.0 0x142b27b68) moves between builds. Read
-    // raw on another build, the stale address matched no dialog and every slot activation on the
-    // profile picker fell through to "forward-original(no-op)" -- neither the save-file picker
-    // branch nor arm-load reachable, with nothing in the log to say so. `vt` is `unwrap_or(0)` and
-    // a refusal resolves to 0, so `vt_matches` screens the sentinel for every comparison below.
+    // `CS::ProfileLoadDialog`'s vtable (2.7.2.0 0x142b27b68) moves between builds, so it is
+    // resolved; a refusal resolves to 0, which `vt_matches` screens out.
     let expected_vt = if base != TITLE_OWNER_SCAN_START_ADDRESS {
         er_game_base::mem::game_data_addr(
             base,
@@ -1200,9 +1144,7 @@ pub(crate) unsafe extern "system" fn system_quit_profile_load_activate_hook(
     let hidden = SYSTEM_QUIT_REAL_WINDOWS_HIDDEN.load(Ordering::SeqCst) != 0;
     let profile_window = SYSTEM_QUIT_PROFILE_SELECT_WINDOW.load(Ordering::SeqCst);
 
-    // Diagnostic (2026-07-16): slot-click does nothing on native Windows 1.16.2 despite ghosting fixed.
-    // Log every activation with the full gate inputs so one click pinpoints the failing condition
-    // (vt mismatch = wrong vtable RVA, or profile_window unset, or hidden unset).
+    // Every activation logs its gate inputs, so one click names a failing condition.
     let flow_active_diag = SYSTEM_QUIT_PROFILE_LOAD_FLOW_ACTIVE.load(Ordering::SeqCst) != 0;
     append_autoload_debug(format_args!(
         "sqdiag: ProfileLoadDialog ACTIVATE dialog=0x{dialog:x} vt_match={} flow_active={flow_active_diag} (old-async: hidden={hidden} profile_window=0x{profile_window:x}) save_picker={} -> {}",
@@ -1215,32 +1157,24 @@ pub(crate) unsafe extern "system" fn system_quit_profile_load_activate_hook(
         }
     ));
 
-    // Save-file PICKER: while the live 05_010 window is our directory browser (in-game System
-    // menu picker or the startup title picker), every slot activation is a browse action (up /
-    // switch drive / enter dir / page / pick file) -- never a character load. This hook is also
-    // the only picker input the DLL receives from this window, which is why drive switching is a
-    // row rather than a left/right axis. Routed before all other logic:
-    // at the title the in-game predicate below is false (nothing hidden), but the picker still
-    // owns the dialog. Never forwards the native activation (which would arm a world load).
+    // Save-file picker: while the live 05_010 window is our directory browser, every slot
+    // activation is a browse action (up / switch drive / enter dir / page / pick file), never a
+    // load, and is never forwarded. This hook is the only picker input from this window, which is
+    // why drive switching is a row. Routed first: at the title nothing is hidden.
     if SAVE_PICKER_MODE_ACTIVE.load(Ordering::SeqCst) != 0 && vt_matches {
         let cursor = unsafe { safe_read_i32(dialog + DIALOG_SLOT_CURSOR_B0C_OFFSET) }.unwrap_or(-1);
         SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_LAST_DIALOG.store(dialog, Ordering::SeqCst);
         SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_LAST_CURSOR.store(cursor as usize, Ordering::SeqCst);
-        // Split out from the shared total: a picker activation is a browse step (up, enter dir,
-        // page, pick file), never a load. Summing both kinds into one counter is what let a reader
-        // divide the activation count by 2 and call the result a load count -- true only in a session
-        // with zero directory navigation. See er_telemetry_core::load_count.
+        // Counted apart from slot arms so the total is not read as a load count
+        // (er_telemetry_core::load_count).
         SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_PICKER_COUNT.fetch_add(1, Ordering::SeqCst);
         SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_COUNT.fetch_add(1, Ordering::SeqCst);
         return unsafe { save_picker_handle_activation(dialog, cursor) };
     }
 
-    // Timing-independent gate (2026-07-16): the old gate required `hidden` + `profile_window`, both set
-    // asynchronously by run_post on a later frame. A fast slot-click raced them and fell through to the
-    // native no-op -- native Windows exposes the race Wine's scheduling hides. Gate instead on
-    // SYSTEM_QUIT_PROFILE_LOAD_FLOW_ACTIVE (set SYNCHRONOUSLY the instant "Load Profile" is clicked, in the
-    // route fire) plus the dialog vtable read right here -- both known at click time, no run_post dependency,
-    // so the click can't race a value it reads itself.
+    // Both inputs are known at click time: SYSTEM_QUIT_PROFILE_LOAD_FLOW_ACTIVE is set synchronously
+    // when "Load Profile" is clicked, and the vtable is read here. `hidden` and `profile_window` are
+    // set by run_post on a later frame, which a fast click raced on native Windows.
     let flow_active = SYSTEM_QUIT_PROFILE_LOAD_FLOW_ACTIVE.load(Ordering::SeqCst) != 0;
     let system_quit_profile_active = flow_active && vt_matches;
     if !system_quit_profile_active {
@@ -1253,18 +1187,10 @@ pub(crate) unsafe extern "system" fn system_quit_profile_load_activate_hook(
     SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_LAST_CURSOR.store(cursor as usize, Ordering::SeqCst);
     SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_LAST_BOUND.store(bound as usize, Ordering::SeqCst);
 
-    // The cursor is a row index, not a ProfileSummary slot -- resolve it before any of the checks
-    // below treat it as one. `05_010_ProfileSelect` lists only the slots that exist, so the two
-    // numbers coincide only for a container whose characters run densely from slot 0. Everything
-    // here used to pass `cursor` straight through as a slot, which made every sparse container
-    // unloadable: `~/Downloads/ER0000.co2` (one character, slot 3) previewed as a one-row list, the
-    // user pressed A on row 0, and the mod asked whether slot 0 held a character -- it did not, so
-    // the pick was refused, while the native `load_activate` in the same frame resolved row 0 to
-    // slot 3 and built its load job for it (`loadgame-builder: ... built for slot=3`, 2026-08-25).
-    //
-    // The resolution is the game's own: the same clamp -> row-list -> row -> `save_slot` chain
-    // `load_activate` is about to walk. An unresolvable row yields `None` and forwards the native
-    // activation rather than guessing a slot.
+    // The cursor is a row index, not a ProfileSummary slot: `05_010_ProfileSelect` lists only the
+    // slots that exist (a one-character container with the character in slot 3 shows one row). The
+    // resolution is the clamp -> row-list -> row -> `save_slot` chain `load_activate` walks; an
+    // unresolvable row is `None` and forwards the native activation.
     let row_slot = er_quit_menu_core::profile_rows::profile_select_row_for_cursor(cursor, bound)
         .and_then(|row| unsafe { er_title_flow::profile_dialog_row_slot(dialog, row) });
 
@@ -1272,28 +1198,14 @@ pub(crate) unsafe extern "system" fn system_quit_profile_load_activate_hook(
     SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_SLOT_COUNT.fetch_add(1, Ordering::SeqCst);
     SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_COUNT.fetch_add(1, Ordering::SeqCst);
 
-    // Product path (human-driven pick): the slot activation is the load confirmation. A human's A on
-    // a slot must load that character; the old flow instead forwarded into the native confirm ->
-    // MessageBox -> OK -> load-job chain, but the product msgbox path SUPPRESSES that "load this
-    // profile?" MessageBox before it renders, so a human never gets an OK to press and every A just
-    // re-opens+re-suppresses the confirm -- the pick stalls, no load-job Run, no arm (observed
-    // 2026-07-02: 24 activations, zero loads). Arm the save-safe switch directly here and natively
-    // cancel-close ProfileSelect, satisfying the confirm's only semantic side effect (user chose to
-    // load this profile) with zero MessageBox and zero extra input. Repeatable: the continue_confirm
-    // hook returns the phase to idle after each reload, so the next pick re-arms cleanly.
-    //
-    // The now-deleted repro autopilot took this same direct-arm path as a human pick. Its old scripted
-    // double-A confirm chain (A pick -> confirm MessageBox -> A OK -> load-job Run -> arm) was already
-    // unreachable after the first completed switch: that switch's arm latches PRODUCT_AUTOLOAD_ARMED,
-    // whose msgbox suppression then eats the confirm box the second A needs, so every later pick
-    // stalled (observed autostep10b 2026-07-03: switch #1 confirmed via the OK chain, switch #2
-    // suppressed msgbox-skip #2/#3 and held 20 min). It also no longer matched the human flow that
-    // autopilot existed to reproduce. Remaining gates: skip when a switch is already in flight
-    // (phase != idle), for an out-of-range cursor, or for an empty slot (arming an empty slot would
-    // tear down to a clean title then fail the deserialize).
+    // The slot activation is the load confirmation: the product msgbox path suppresses the native
+    // "load this profile?" MessageBox before it renders, so forwarding into the confirm chain
+    // stalls every pick (observed 2026-07-02: 24 activations, zero loads). Arm the switch here and
+    // cancel-close ProfileSelect natively. Not while a switch is in flight, and not for an
+    // unresolved row or an empty slot (which would tear down to a clean title, then fail the
+    // deserialize).
     let phase = SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst);
-    // The direct arm is the cloned rows' load path: a pick here becomes a character switch.
-    // Without the rows the native activation is forwarded unchanged, which is vanilla.
+    // Without the rows the native activation is forwarded unchanged.
     #[cfg(feature = "quit-rows")]
     if phase == SYSTEM_QUIT_QUICKLOAD_PHASE_IDLE
         && let Some(slot) = row_slot
@@ -1310,13 +1222,10 @@ pub(crate) unsafe extern "system" fn system_quit_profile_load_activate_hook(
                 Err(()) => return 0,
             };
         unsafe { system_quit_arm_quickload_autoload(slot, "ProfileSelectSlotActivate") };
-        // The arm only takes when the preserved System dialog is present; on success it advances the
-        // phase past idle. If it took, cancel-close ProfileSelect ourselves (no confirm-lambda runs on
-        // this direct path) so the menu-pump return-title chain tears the world down + reloads the
-        // picked slot at a clean title. If it did not take, fall through to the native activation so
-        // the pick is not silently dropped.
+        // The arm takes (phase leaves idle) only with the preserved System dialog present; if it
+        // did not, the native activation is forwarded so the pick is not dropped.
         if SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst) != SYSTEM_QUIT_QUICKLOAD_PHASE_IDLE {
-            // Baseline `oracle_msgbox_builds_since_switch_arm`: score the switch on its own builds.
+            // Baseline for `oracle_msgbox_builds_since_switch_arm`.
             let msgbox_baseline = er_title_flow::MSGBOX_BUILDER_LOG.load(Ordering::SeqCst);
             MSGBOX_BUILDS_AT_SWITCH_ARM.store(msgbox_baseline, Ordering::SeqCst);
             if let Ok(close_addr) = game_rva(SYSTEM_QUIT_PROFILESELECT_NATIVE_CLOSE_RVA) {

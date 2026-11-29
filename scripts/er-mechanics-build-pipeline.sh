@@ -165,10 +165,8 @@ if ! fresh "$P-pb.json" "$P-embed.json" scripts/er-mechanics-perfect-block.py; t
     python3 scripts/er-mechanics-perfect-block.py --build "$B" --weapons-from "$P-embed.json" --json "$P-pb.json" \
         ${ARENA_M:+--arena-m "$ARENA_M"} --jobs "$JOBS" > "$P-pb.log" 2>&1
 fi
-# The script is an input too: the roles' shape changes with it (per-grip main-hand features,
-# `by_grip`, 2026-10-19), and a roles file written before that scores every set the old way.
-# The strings are valued by `er-mechanics-ash-interrupt.ChainTrades`, over a duel's distance spread
-# with `--arena-m`, so that script is an input too.
+# The class-roles script is an input (the roles' shape changes with it), and so is
+# `er-mechanics-ash-interrupt`, whose `ChainTrades` values the strings.
 if ! fresh "$P-roles.json" "$P-embed.json" "$P-true-combos.jsonl" "$P-pb.json" scripts/er-mechanics-class-roles.py \
         scripts/er-mechanics-ash-interrupt.py; then
     step "7c class roles"

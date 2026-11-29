@@ -23,26 +23,12 @@ const _: () = assert!(PGD_NAME_LEN_U16 == 17);
 // ---------------------------------------------------------------------------------------------
 // CS::PlayerGameData layout pins (2026-08-30)
 //
-// Why these exist. 44 sites across this workspace compute a PlayerGameData offset with
-// `offset_of!`, and every one of them gets its answer from `../fromsoftware-rs`'s `#[repr(C)]`
-// mirror. That mirror is provably a 1.16.2 MODEL: its filler fields are named `unka54`, `unka78`,
-// `unka91`, `unkab4` -- which are exactly the 1.16.2 offsets measured as moved on 1.17
-// (0xa54->0xa58, 0xa78->0xa80, 0xa91->0xa99, 0xab4->0xabc) -- and it ends at 0xae8, eight bytes
-// short of the 1.17 object.
-//
-// Nothing is wrong today: every field this workspace actually references sits at or below
-// face_data 0x760, and the first measured 1.17 move is at 0x960. The hazard is the shape of the
-// mechanism. A
-// compiler-computed, `offset_of!`-bound constant looks maximally trustworthy -- it is the thing
-// this repo reaches for instead of a hand-decoded hex number -- and it is one added field
-// reference away from silently reading a neighbouring field. A wrong struct offset is the only
-// 1.17 failure class with no refusal, no fault and no log line: it returns a plausible number of
-// the right width, forever.
-//
-// So each referenced field's offset is frozen to a literal that was verified against the two
-// de-ARXAN'D images, not copied out of the binding. The moment the sibling binding drifts -- an
-// inserted field, a resized enum, a corrected `unk` filler -- these stop compiling and a human
-// looks, instead of the DLL reading `base_max_hp` and calling it `current_max_hp`.
+// 44 sites compute a PlayerGameData offset with `offset_of!` against `../fromsoftware-rs`'s
+// `#[repr(C)]` mirror, which was a 1.16.2 model (fillers `unka54`, `unka78`, `unka91`, `unkab4` are
+// the 1.16.2 offsets that moved on 1.17: 0xa54->0xa58, 0xa78->0xa80, 0xa91->0xa99, 0xab4->0xabc). A
+// wrong struct offset returns a plausible value with no refusal, fault or log line, so each
+// referenced field's offset is frozen to a literal verified against the two de-Arxan'd images: if
+// the binding drifts, these stop compiling.
 //
 // How each literal was verified. Every offset below is read as a PlayerGameData field by both
 // images, established by three routes that each prove the base register holds a PGD without any
@@ -58,20 +44,15 @@ const _: () = assert!(PGD_NAME_LEN_U16 == 17);
 //      `[this+0]` (1.16.2 0x1429e15f8 / 0x1429e5fa8, 1.17 0x1429e45f8 / 0x1429e8fa8).
 //
 // Together those witness 109 PGD field offsets in both images, and all 25 values pinned below are
-// among them. That is the whole claim each pin rests on: 1.17 code demonstrably reads this offset
-// as a PlayerGameData field, so the number is not merely "what the binding says".
+// among them.
 //
-// The two images' witness sets also differ at 20 offsets, and those are not all moves. A witness
-// set is "offsets somebody's code happens to read inside the scanned window", not the object's
-// field list, so a one-sided witness proves nothing by itself. Below 0xa58 the divergences at
-// 0x18, 0x28, 0x38, 0x60 and 0x66 are one-sided coverage gaps.
+// The two witness sets also differ at 20 offsets, not all moves: a witness set is the offsets some
+// code reads, not the field list (below 0xa58, 0x18, 0x28, 0x38, 0x60 and 0x66 are one-sided
+// coverage gaps).
 //
-// Corrected 2026-08-31 by aligning the CONSTRUCTOR'S two bodies rather than intersecting two
-// witness sets (scripts/check-object-field-offsets.py, whose 18 frozen rows re-measure this
-// on every run; scripts/pair-object-field-drift.py is the matcher). The earlier reading of "+4
-// from 0x9c8" and "0x964 read by 1.17 alone" was a coverage artifact of the census: 0x9c8 was
-// merely the lowest moved offset that scan happened to witness, and 0x964 is not a new 1.17
-// field at all. The real shape is one 4-byte insertion at 0x960:
+// Aligning the constructor's two bodies (scripts/check-object-field-offsets.py, 18 frozen rows,
+// re-measured every run; scripts/pair-object-field-drift.py is the matcher) shows one 4-byte
+// insertion at 0x960:
 //
 //   1.16.2 ctor: mov [rbx+0x958],..  lea rcx,[rbx+0x960]  call <stat sub-object ctor>
 //   1.17   ctor: mov [rbx+0x958],..  mov byte [rbx+0x960],0  lea rcx,[rbx+0x964]  call <same>
@@ -85,13 +66,11 @@ const _: () = assert!(PGD_NAME_LEN_U16 == 17);
 //   [0x960, 0xa78)  +4     -- e.g. resistance_gauges 0x9c8 -> 0x9cc (leaf accessor, independent)
 //   [0xa78, 0xae8)  +8     -- e.g. the scadutree override 0xab4 -> 0xabc
 //
-// A mechanical "+8 above the insertion" fix would therefore put resistance_gauges at 0x9d0 --
-// four bytes into the array rather than at its start, reading a neighbouring element with no
-// fault and no log line. That is the whole reason the bands are written out here.
+// (A uniform "+8 above the insertion" would put resistance_gauges at 0x9d0, four bytes into the
+// array.)
 //
-// Eight referenced fields are deliberately not pinned, because the 1.17 image never witnesses
-// their offset and a pin asserting a value nobody verified is worse than no pin. They are, with
-// the offset the binding computes and what the images actually say about it:
+// Eight referenced fields are not pinned because the 1.17 image never witnesses their offset. With
+// the offset the binding computes and what the images say:
 //
 //   base_max_hp                    0x18   read by 1.16.2 twice, by 1.17 never in this scan;
 //                                         bracketed by both-witnessed 0x14 and 0x1c
@@ -103,16 +82,11 @@ const _: () = assert!(PGD_NAME_LEN_U16 == 17);
 //   base_hero_point                0x5c   no witness in either; bracketed by 0x4c and 0x68
 //   matchmaking_spirit_ashes_level 0xc7   no witness in either; bracketed by 0xc6 and 0xc8
 //
-// A bracket is not a proof. A compensating insertion-plus-removal inside one bracket moves the
-// fields between its ends while leaving both ends exactly where they were -- which is precisely
-// what the audit measured happening to `CS::PlayerIns`: an 8-byte insertion in (0x398,0x3a8] and
-// an 8-byte removal in (0x560,0x580] (narrowed 2026-08-31 from the earlier (0x38c,0x400] /
-// (0x538,0x580] by aligning the constructor, the destructor and 183 vtable slots), net object
-// size unchanged, so a "+8 above the insertion" rule would have corrupted
-// PLAYER_INS_SESSION_MANAGER_PLAYER_ENTRY_OFFSET = 0x6b8, which is witnessed held by both the
-// constructor and `~PlayerIns`. Seven of these eight sit in brackets one or two slots wide
-// where that is implausible, but implausible is not measured, so they stay unpinned and named
-// here rather than argued into place.
+// A bracket is not a proof: a compensating insertion-plus-removal inside one moves the fields
+// between its ends. `CS::PlayerIns` has exactly that: an 8-byte insertion in (0x398,0x3a8] and an
+// 8-byte removal in (0x560,0x580] (aligning the constructor, the destructor and 183 vtable slots),
+// net size unchanged, with PLAYER_INS_SESSION_MANAGER_PLAYER_ENTRY_OFFSET = 0x6b8 witnessed held by
+// both the constructor and `~PlayerIns`. So these stay unpinned.
 // ---------------------------------------------------------------------------------------------
 
 // Vitals. 0x10/0x1c/0x2c are the live values, 0x14/0x20/0x30 the current maxima.
@@ -160,30 +134,11 @@ const _: () = assert!(core::mem::offset_of!(PlayerGameData, max_fp_flask) == 0x1
 const _: () = assert!(core::mem::offset_of!(PlayerGameData, equipment) == 0x2b0);
 const _: () = assert!(core::mem::offset_of!(PlayerGameData, face_data) == 0x760);
 
-// The pins above protect individual fields. This protects the shape, and it has now fired once,
-// which is what it was written for.
-//
-// The sibling binding was a 1.16.2 model. It was refreshed to the 1.17 layout by
-// `fromsoftware-rs` a5f0e1f ("More of quickmatch stuff"):`unkaa4: i32` became
-// `quick_match_spawn_slot_fraction: f32`, `quick_match_desired_team` became an enum, two bools
-// were named out of `unkaa9`/`unkb2`, and the tail filler `unkab4` gave up two bytes to
-// `host_scadutree_blessing` and `host_scaling_applied`. Every one of those edits is at or above
-// 0xa90, so no `offset_of!` answer this workspace consumes moved -- and that is not an argument,
-// it is the compiler's: all 25 pins above were the only other asserts in this file and they
-// compiled clean against the refreshed binding while this one failed alone.
-//
-// The object's size is the one number the refresh does change, 0xae8 -> 0xaf0, exactly as this
-// comment predicted before it happened. The number is still measured rather than trusted: the way
-// to read it is to replace this assertion with `const _: [(); 0] = [(); size_of::<PlayerGameData>()];`
-// and take `found one with a size of 2800` out of the type error. Do that on the next refresh
-// instead of editing the constant until the build passes -- a guess that happens to be right and a
-// measurement look identical afterwards. So the literal moves to 0xaf0 and the tripwire is armed
-// again for the next binding edit.
-//
-// A bound that sat here, `face_data` below the lowest offset 1.17 moved against 1.16.2 (0x960),
-// was deleted with the port to 2.7.2.0: it guarded a version-aware offset this workspace no longer
-// needs, since 2.7.2.0 is the only build it reads, and the `face_data == 0x760` pin above already
-// holds that field exactly.
+// The pins above protect individual fields; this protects the shape. After `fromsoftware-rs`
+// a5f0e1f refreshed the binding to the 1.17 layout (all edits at or above 0xa90; the 25 pins
+// compiled clean), the size is 0xaf0 (was 0xae8). To re-measure on the next refresh, replace this
+// assertion with `const _: [(); 0] = [(); size_of::<PlayerGameData>()];` and read `found one with
+// a size of 2800` out of the type error.
 const _: () = assert!(core::mem::size_of::<PlayerGameData>() == 0xaf0);
 
 /// Treat the game's empty-name sentinels as empty character identities.

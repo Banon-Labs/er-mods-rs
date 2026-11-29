@@ -6,9 +6,7 @@
 //! catches the game's own boot read overwriting it with the stale summary, and the
 //! title-time deserialize a correct run never makes.
 //!
-//! Split out of `counters.rs` as a pure code move: nothing is renamed and no initial value
-//! changes. Every name here is re-exported from `er_telemetry_core::counters` with a glob, so
-//! each consumer still spells it `er_telemetry_core::counters::<name>`.
+//! Re-exported from `er_telemetry_core::counters` with a glob.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 
@@ -123,19 +121,3 @@ pub static TITLE_OWNER_MENU_WINDOW_COUNT: AtomicUsize = AtomicUsize::new(usize::
 /// ProfileSelect rows and a run driven by the diagnostic control file are scored by the same
 /// measurement.
 pub static WORLD_LOST_TO_TITLE_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-// `TITLE_LOAD_BLOCKED_BY_MODAL_COUNT` and `TITLE_LOAD_BLOCKED_MODAL_CALLER_RVA` stood here until
-// 2026-09-20 and went with the `er-quit-rows` fork, which was their only writer -- an
-// `if is_msgbox && !in_world` at that crate's
-// `experiments/startup_hooks/loading_cover/title_scaleform_msgbox.rs:796`. The product has that
-// file at the same path and never wrote the pair, so after the deletion both read 0 forever and
-// `scripts/check-counter-writers.py` refused the push. It was right to: 0 out of a counter nothing
-// sets is indistinguishable from "the modal never appeared", which is the exact reading this pair
-// existed to make impossible.
-//
-// The measurement behind them is worth re-wiring on purpose rather than carrying here as a
-// declaration nobody sets. It covers what the box means,
-// the two caller rvas that tell a refused load apart from a terms-of-service or connection box,
-// and the correction that the earlier version of the gate was dead in a no-autoload build. Putting
-// it back means adding the write at the product's own msgbox site and proving it on a run where
-// the box appears -- a change with its own evidence, not a side effect of a deletion.

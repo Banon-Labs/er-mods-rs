@@ -8,54 +8,18 @@
 #
 # A clean turn emits nothing (fail-open, like every neighbouring signal).
 #
-# The failure this exists to refuse
-# ---------------------------------
-# Reported by the user 2026-09-10, after three consecutive turns of it:
+# A second-person challenge to one of the agent's own choices ("Do you crutch on 1.16.2 addresses
+# for a specific reason?") is a correction; a turn that answers with justification owes a diff.
 #
-#   user:      Do you crutch on 1.16.2 addreses for a specific reason?
-#   assistant: a table of why the convention exists, closing "I'll ask the agent for the
-#              return-value contract rather than the 1.16.2 address". No file changed.
-#   user:      Why on earth would I want that convention?
-#   assistant: "You wouldn't -- and there's no need to invent a new field, because line 1022
-#              already does the right thing ...", then 160 words of rationale. No file changed.
-#   user:      Right, but it exists. Why do you insist on going 'My real point <em-dash> massive
-#              amount of prose that is never worth reading' followed by me going 'Yes I understand
-#              that I wouldn't so now you're pausing on something I clearly want you to correct'
+# Exemptions:
+#   changed -- the turn wrote something or dispatched an agent to; any edit clears it.
+#   blocked -- a dependency the agent cannot dissolve (a credential, sudo, a live game, a guard
+#              refusal, a missing tool); "I need X before I can do Y" is not one.
+#   asked   -- the user explicitly asked for an explanation; a bare question mark does not count.
 #
-# The third message is the user's own diagnosis and it is the specification: a question about a
-# convention the assistant chose is a correction, and the assistant kept spending turns justifying
-# rather than fixing. Every explanation was accurate. None was wanted.
-#
-# Why the neighbouring Stop guards do not catch it
-#   * `last_assistant_stall_on_friction` needs an admission or a hand-back in the reply, and it
-#     exempts any turn whose opening prompt asked a question. All three prompts here are questions,
-#     so its `question` fact exempts every one of them.
-#   * `last_assistant_diagnosis_without_fix` needs the reply to name a defect. A defence of a
-#     convention names no defect; it says the convention is fine.
-#   * `last_assistant_future_commitment` needs a first-person future promise. Turn one closed on
-#     one ("I'll ask the agent for ...") but the promise was a read, and the turn had read
-#     already, so its class exemption cleared it.
-# The fact that convicts here is the conjunction of a second-person challenge in the prompt and a
-# turn that produced justification where it owed a diff.
-#
-# The exemptions
-#   changed -- the turn wrote something, or dispatched an agent to. Deliberately generous: any edit
-#              at all clears the rule, because a false "nothing changed" accuses a turn that did the
-#              work, while a false "something changed" is a quiet non-event.
-#   blocked -- a dependency the agent cannot dissolve by working harder (a credential, sudo, a live
-#              game, a guard that refused the write, a tool that is not installed). Narrow on
-#              purpose: "I need X before I can do Y" was the stall in the real transcript, so a bare
-#              statement of need is not a blocker here.
-#   asked   -- the user explicitly asked for an explanation. Then explaining is the deliverable and
-#              this guard must stay out of it. Deliberately not a bare question mark: every prompt
-#              in the corpus above ends in one.
-#
-# Fenced code, backtick spans and double-quoted spans are stripped before matching, so quoting these
-# sentences -- this file, the policy, a report about the guard -- cannot trip it. Single-quoted
-# spans are left alone, because the third prompt carries its challenge around two of them. The
-# shared half (transcript discovery, turn bucketing) comes from `scripts/cupcake_turn_scan.py` and
-# the classification from `scripts/cupcake_challenged_convention.py`, so the guards cannot drift
-# into disagreeing about the same turn.
+# Fenced, backticked and double-quoted spans are stripped; single-quoted spans stay, since a
+# challenge can sit around them. Turn scan from `scripts/cupcake_turn_scan.py`, classification from
+# `scripts/cupcake_challenged_convention.py`.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT

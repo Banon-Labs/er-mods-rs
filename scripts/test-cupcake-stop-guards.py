@@ -932,7 +932,8 @@ CASES = [
     ),
     Case(
         "unclosed_finished_agent.jsonl",
-        "Subagents you launched have finished and you have not closed them: a4d14f2d4d71a5ba0",
+        "Subagents or workflow runs you launched have finished and you have not closed them: "
+        "a4d14f2d4d71a5ba0",
         "the 2026-11-11 shape: a background agent notified 'finished', the turn read its diff and "
         "closed on a report without a TaskStop naming a4d14f2d4d71a5ba0. The user: 'If I ever see a "
         "subagent that is finished but hasn't been closed, I always have VERY HIGH concerns that you "
@@ -943,6 +944,19 @@ CASES = [
         None,
         "the same agent closed with TaskStop after its diff was read; the stop is refused as 'not "
         "running (status: completed)', which is still the close -- must NOT halt",
+    ),
+    Case(
+        "unclosed_finished_workflow.jsonl",
+        "you have not closed them: w7o94dimq (\"workflow wf_015a442b-193:",
+        "the 2026-11-18 shape: Workflow run w7o94dimq (wf_015a442b-193) notified completed, the turn "
+        "read its output and closed on a report without a TaskStop naming it; the pill stayed in the "
+        "status bar for days. The user, 2026-11-29: 'Who was responsible for closing it?'",
+    ),
+    Case(
+        "unclosed_finished_workflow_closed.jsonl",
+        None,
+        "the same run closed with TaskStop after its output was read; the stop is refused as 'No task "
+        "found with ID', which is still the close -- must NOT halt",
     ),
     Case(
         "waiting_agent_not_closed.jsonl",

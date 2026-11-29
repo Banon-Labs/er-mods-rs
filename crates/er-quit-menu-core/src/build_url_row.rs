@@ -39,10 +39,8 @@ use crate::row_text::set_build_url_row_help;
 /// Frames a press may wait for its submit before the tick says so.
 ///
 /// The submit is menu-pump work and normally lands on the pump's very next pass, a frame or two
-/// after the press. Three seconds at 60 fps is far past that and still prompt enough that the line
-/// is beside the press in the log rather than buried. The only thing this threshold trades away is
-/// how long a genuinely deferred submit stays quiet, and a deferral that outlives it is worth a
-/// line anyway.
+/// after the press. Three seconds at 60 fps is far past that and keeps the line beside the press
+/// in the log.
 const AWAITING_SUBMIT_REPORT_TICKS: usize = 180;
 
 /// Consecutive `FrameBegin` ticks the current press has waited for its submit.
@@ -167,9 +165,7 @@ pub fn system_quit_log_build_import_press(site: &str, press: &BuildUrlPress) {
 /// Say once, per session, that the row is armed and has not been pressed.
 ///
 /// Without it "nobody pressed the row" and "the press went nowhere" are both a log with no
-/// build-url lines in it, and telling them apart means knowing what the reader did rather than what
-/// the DLL saw. One line at the first tick makes the unpressed case a positive statement: the row
-/// exists, the counters are all zero, and any later oracle line is a change from this one.
+/// build-url lines in it; one line at the first tick makes the unpressed case a positive statement.
 fn report_session_baseline() {
     if IMPORT_TICKS.fetch_add(1, Ordering::SeqCst) != 0 {
         return;
@@ -180,10 +176,8 @@ fn report_session_baseline() {
 
 /// Queue the game-directory `build_url`, once per session, so setting that one line is enough.
 ///
-/// Until 2026-10-07 only the standalone `er-build-import` shell did this, and that shell cannot be
-/// loaded beside the product (both own `er-build-import-runtime`'s statics). So with the product
-/// loaded a configured `build_url` imported nothing until someone pressed the row, which is not
-/// what the config file promises. The runtime's own guards still apply: the build only lands once
+/// The standalone `er-build-import` shell does the same, and cannot be loaded beside the product
+/// (both own `er-build-import-runtime`'s statics). The runtime's own guards still apply: the build only lands once
 /// the character is in the world, and a configured request refuses a character created this
 /// session.
 fn request_configured_import() {
@@ -208,12 +202,9 @@ fn request_configured_import() {
 ///
 /// This is the state that has no other witness. `request_build_url_editor` latches and returns
 /// true, the press logs `OPENING the link field` and the editor-open counter rises -- and if
-/// nothing ever calls `build_url_editor_menu_pump`, that is the last thing the session records. On
-/// screen it is identical to a row that does nothing at all, which is how run
-/// `br-20260913-155423-2fe7` reported the feature broken with every line in the log saying it had
-/// worked.
+/// nothing ever calls `build_url_editor_menu_pump`, that is the last thing the session records.
 ///
-/// The pump-pass count is what makes the line a diagnosis instead of a complaint. Zero means the
+/// The pump-pass count makes the line a diagnosis. Zero means the
 /// detour at `PAB_NODE_UPDATE_RVA` is not installed and waiting will not help; a non-zero count
 /// means the pump is alive and the submit itself is being refused, which is a different bug in a
 /// different place.
@@ -241,7 +232,7 @@ fn report_awaiting_submit() {
     crate::arm::append_build_row_oracle_line("build-url-awaiting-submit");
 }
 
-/// Report the runtime's last ASYNCHRONOUS failure, once, if there is one pending.
+/// Report the runtime's last asynchronous failure, once, if there is one pending.
 ///
 /// A press returns `Ok` the instant the worker is spawned, so a 404, an unparseable payload or a
 /// build whose level and attributes disagree all fail long afterwards -- and land only in

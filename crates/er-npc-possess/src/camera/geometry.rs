@@ -1,59 +1,26 @@
-//! The size LAW: one creature height in, one camera row out. Pure arithmetic, no game.
+//! The size law: one creature height in, one camera row out. Pure arithmetic, no game.
 //!
-//! # What the law is for, stated as a measurement
+//! # The composition it holds
 //!
-//! Possessing something six times your size used to crop its head off the top of the screen. The
-//! user reported the vanilla composition they wanted in the same breath: *"when I'm in my normal
-//! form, I have at least a full character's height between my head and the top of the screen"*.
-//! That is not a matter of taste, it is a ratio, and it can be computed from the shipped params:
-//!
-//! * `LockCamParam` row 0 puts the camera **3.8 m** from a pivot **1.45 m** up a **1.5 m** body,
-//!   with a vertical field of view of **48 degrees**.
-//! * A 48-degree vertical FOV spans `tan(24 deg) = 0.4452` of the depth either side of the axis,
-//!   so at 3.8 m the frame is 1.6919 m tall above centre.
-//! * The head sits 1.5 - 1.45 = 0.05 m above the aim point, i.e. **2.96%** of the way from the
-//!   centre of the screen to the top.
-//! * So the gap from the head to the top edge is `(1 - 0.0296) * 1.6919 = 1.642 m` -- **1.09 times
-//!   the subject's own height.**
-//!
-//! "At least a full character's height" is 1.09 character-heights. The user's eyes and the
-//! binary's projection matrix agree to two significant figures, which is what makes this module an
-//! arithmetic problem rather than a tuning problem.
+//! `LockCamParam` row 0 puts the camera 3.8 m from a pivot 1.45 m up a 1.5 m body with a 48-degree
+//! vertical FOV: `tan(24 deg) = 0.4452`, so the frame is 1.6919 m tall above centre at 3.8 m, the
+//! head sits 0.05 m (2.96%) above centre, and the headroom is `(1 - 0.0296) * 1.6919 = 1.642 m`,
+//! 1.09 subject heights (the user described it as "at least a full character's height").
 //!
 //! # The law
 //!
-//! Hold that composition for a subject of height `H`. Two conditions, and they have one solution:
+//! For a subject of height `H`:
 //!
-//! 1. **The head lands in the same place on screen.** The head is `H - pivot` above the aim point
-//!    at distance `distance`, and it projects to the same screen position when that ratio is the
-//!    player's: `(H - pivot) / distance == (1.5 - 1.45) / 3.8`. Solve for the pivot ->
-//!    [`Shape::pivot_height`].
-//! 2. **The headroom is the same fraction of the subject.** The frame's half-height at the subject
-//!    is `distance * tan(fov/2)`, so headroom-as-a-fraction-of-`H` is held only when
-//!    `distance` scales with `H`: `distance = 3.8 * H / 1.5`.
+//! 1. The head lands in the same place on screen: `(H - pivot) / distance == (1.5 - 1.45) / 3.8`,
+//!    solved for [`Shape::pivot_height`].
+//! 2. The headroom is the same fraction of `H`, so `distance = 3.8 * H / 1.5`.
 //!
-//! Together they are just similarity: scale the whole shot by `H / 1.5`, which puts the pivot at
-//! `1.45 * H / 1.5` and reproduces every angle in the frame. Two consequences worth stating
-//! because they are what make this robust rather than fitted:
+//! That is similarity: neither the FOV (copied from the base row) nor the camera pitch appears in
+//! the answer. Condition 1 is solved against the distance actually used, so when the clearance
+//! floor, the ceiling or `camera_distance_scale` moves the distance, the shot gets wider or
+//! tighter but the head stays framed.
 //!
-//! * **The FOV does not appear in the answer.** It was needed to learn *what* the vanilla framing
-//!   is (1.09 heights of headroom); it is not needed to *hold* it. The patched row copies
-//!   `camFovY` from the base row untouched, so whatever the FOV is, the framing follows.
-//! * **The camera's pitch does not appear either.** Angles are scale-invariant, so the shot is the
-//!   player's at every pitch the player can reach -- level, orbiting overhead, or looking up from
-//!   below. That is why this module writes no pitch limit; see "What it deliberately does not do".
-//!
-//! Condition 1 is written as the pivot solve rather than as `1.45 * H / 1.5` on purpose. The two
-//! agree exactly whenever the distance follows condition 2, but the distance can be pushed off it
-//! -- by the clearance floor, by the configured ceiling, by a per-creature `camera_distance_scale`
-//! -- and solving the pivot against the distance that will actually be used keeps the head on
-//! screen anyway. It degrades to "the framing is wider than the player's" instead of to "the head
-//! is cropped".
-//!
-//! # Where every anchor number comes from
-//!
-//! Each is a value read out of the shipped `regulation.bin` or proven in the binary, and each is
-//! named with its source so the next reader can check it rather than trust this comment:
+//! # Anchor numbers
 //!
 //! | constant | value | source |
 //! |---|---|---|
@@ -62,91 +29,51 @@
 //! | [`PLAYER_PIVOT`] | 1.45 | `LockCamParam` row 0 `chrOrgOffset_Y` |
 //! | [`PLAYER_FOV_Y_DEG`] | 48.0 | `LockCamParam` row 0 `camFovY` |
 //!
-//! Read them back with `python3 scripts/er-param-read.py LockCamParam --row 0`. That
-//! `camFovY` is a vertical angle in degrees is proven, not assumed:
-//! `CS::ChrExFollowCam::ApplyZoomLerp` (1.16.2 `0x1403b7560`) multiplies it by
-//! `GLOBAL_DegreeToRadian` into `CSCam.fov`, and `CS::CSPersCam::ToPerspective` (`0x1403e9ac0`)
-//! builds the projection as `m11 = cot(fov/2)` with `m00 = cot(fov/2) / aspectRatio` -- the extra
-//! division by the aspect ratio on X is exactly what makes the stored angle the vertical one.
+//! Read them back with `python3 scripts/er-param-read.py LockCamParam --row 0`. `camFovY` is a
+//! vertical angle in degrees: `CS::ChrExFollowCam::ApplyZoomLerp` (1.16.2 `0x1403b7560`)
+//! multiplies it by `GLOBAL_DegreeToRadian` into `CSCam.fov`, and `CS::CSPersCam::ToPerspective`
+//! (`0x1403e9ac0`) builds `m11 = cot(fov/2)` and `m00 = cot(fov/2) / aspectRatio`.
 //!
-//! # The dataset that looks like it should have decided this, and why it did not
+//! # Not the vanilla `lockCameraParamId` rows
 //!
-//! Joining every `NpcParam` row that names a `lockCameraParamId` onto that `LockCamParam` row
-//! gives 155 hand-tuned (creature height -> camera) pairs, and fitting them yields
-//! `camDistTarget ~ 3.75 * H^0.10` with `chrOrgOffset_Y` almost flat at 1.3-2.15 m across a range
-//! running from 0.6 m to 42 m. Reading that as the size law would be a category error.
+//! The 155 `NpcParam` rows naming a `lockCameraParamId` fit `camDistTarget ~ 3.75 * H^0.10` with
+//! `chrOrgOffset_Y` flat at 1.3-2.15 m, but those rows are selected by the target and applied to
+//! the subject, which in vanilla is always the 1.5 m player. They do confirm `camFovY` does not
+//! move with size (48-50 across the range).
 //!
-//! Those rows describe **a 1.5 m player fighting an H-metre target**, not an H-metre subject.
-//! `ApplyZoomLerp` applies `chrOrgOffset_Y` to the camera's subject, and the subject in vanilla is
-//! always the player -- which is exactly why the offset stays at human chest height however big
-//! the thing being fought is. The row is *selected* by the target and *applied* to the subject.
-//! Possession swaps the subject, so the selection side of that dataset says nothing about what we
-//! need. The same objection retires the other thing that dataset appears to show, that
-//! `rotRangeMinX` relaxes with size: it relaxes for a player fighting a giant, which is a
-//! statement about where the player's camera may orbit, not about wearing the giant.
+//! # Checked over every possessable creature
 //!
-//! What it does confirm and this module follows: `camFovY` does not move with size at all (48-50
-//! across the entire range), which is why the FOV is copied from the base row and never written.
+//! `scripts/er-possess-camera-framing.py` runs the law over the 405 creatures in
+//! `data/moveset.tbl` with a usable height (0.30 m to 59.00 m, median 2.00 m): head at `+0.0296`
+//! half-frames, headroom `1.0946` heights, except `c5472`/`c6082` Great Dragonfly (0.8 m tall,
+//! 2.0 m wide), where the clearance floor widens it to 1.35. Pinned by
+//! [`tests::the_framing_is_the_players_for_every_size_the_game_ships`].
 //!
-//! # Checking it, over the creatures that exist rather than two picked by hand
+//! # What it does not do
 //!
-//! `scripts/er-possess-camera-framing.py` runs this law over every possessable creature's real
-//! `NpcParam.hitHeight` and prints where the head lands. Over the 405 creatures in
-//! `data/moveset.tbl` with a usable height (0.30 m to 59.00 m, median 2.00 m) the head sits at
-//! `+0.0296` half-frames and the headroom is `1.0946` subject-heights -- the player's numbers, for
-//! every one of them, at every pitch. The two exceptions are `c5472`/`c6082` Great Dragonfly,
-//! 0.8 m tall and 2.0 m wide, where the clearance floor pushes the camera further out than the law
-//! asks and the headroom grows to 1.35 heights. Wider is a safe direction; cropped is not.
-//! [`tests::the_framing_is_the_players_for_every_size_the_game_ships`] pins that in Rust.
-//!
-//! # What it deliberately does not do
-//!
-//! * **It writes no pitch limit.** `rotRangeMinX` used to be lerped from -40 to -15 degrees as the
-//!   subject grew, on the theory that a tall creature needs the camera to swing higher. It does
-//!   not do that. The sign was measured: `ChrExFollowCam.anglesEuler.x` comes from
-//!   `angleFromXZPlane` (1.16.2 `0x1403b0b70`), which returns `atan2(v.y, |v.xz|)` NEGATED for
-//!   `v` the camera-to-target vector -- so **positive means the camera is above the subject
-//!   looking down**. `applyControlMovement` (1.16.2 `0x1403b7be0`) clamps that angle below by
-//!   `+0x258`, which is
-//!   where `ApplyZoomLerp` writes `rotRangeMinX`, and above by `+0x25c`, which the constructor
-//!   fixes at `0x3f9c61aa` = 1.2217 rad = **+70 degrees** and nothing else ever writes (all three
-//!   fields, the same constants and the same shape, are present on the installed 1.17 build at
-//!   `+0x10`: `uv run --with capstone python3 scripts/scan-struct-field-access.py --image
+//! * It writes no pitch limit. `ChrExFollowCam.anglesEuler.x` comes from `angleFromXZPlane`
+//!   (1.16.2 `0x1403b0b70`), `atan2(v.y, |v.xz|)` negated for `v` camera-to-target, so positive is
+//!   the camera above looking down. `applyControlMovement` (1.16.2 `0x1403b7be0`) clamps it below
+//!   by `+0x258` (where `ApplyZoomLerp` writes `rotRangeMinX`) and above by `+0x25c`, which the
+//!   constructor fixes at `0x3f9c61aa` = 1.2217 rad = +70 degrees and nothing else writes (same on
+//!   1.17 at `+0x10`: `uv run --with capstone python3 scripts/scan-struct-field-access.py --image
 //!   eldenring-deobf-1.17.bin --range 0x1403b0000-0x1403c0000 --disp 0x258,0x25c,0x2d4`). So
-//!   `rotRangeMinX` is the limit on how far below the subject the camera may drop to look up at
-//!   it, and raising it from -40 to -15 took away a shot without buying a single degree of
-//!   overhead. The lever for overhead is `+0x25c`, it is a field of the camera rather than of the
-//!   row, and it needs no change because the framing is pitch-invariant. Leaving `rotRangeMinX`
-//!   alone also means a map region that narrowed the pitch range keeps its narrowing through a
-//!   possession.
-//! * **It does not chase the model, only the physics capsule.** `hitHeight` is the capsule, and a
-//!   creature whose model is proportionally taller than its capsule gets proportionally less
-//!   headroom. It was worth measuring how badly, so it was measured: the FLVER bounding box of
-//!   every chr in the game, against that chr's `NpcParam.hitHeight`, 400 pairs
-//!   (`scripts/chr-flver-bbox-census.py` + `scripts/chr-hitheight-bbox-ratio.py`). The ratio runs
-//!   0.24 to 12.4 with p10 0.89 and p90 2.08 -- real scatter -- but it does **not trend with
-//!   size**: the median is 1.15/1.20/1.17/1.26/1.06/1.18 across the 0-1/1-2/2-4/4-8/8-15/15+ metre
-//!   buckets and the rank correlation between height and ratio is **-0.03**. That is the shape
-//!   that matters here. A size-independent scatter cancels out of a ratio law's slope, so the
-//!   framing does not degrade as creatures get bigger -- which is the complaint this module was
-//!   written for; what is left is individual creatures off by a roughly constant factor, and a
-//!   per-creature constant is exactly what `[chr.cNNNN].camera_distance_scale` is. (The bbox is
-//!   itself a loose proxy -- it is the bind-pose mesh extent, wings and props included, which is
-//!   why `c3670` reads 12.4 -- so that scatter is an upper bound on the real mis-framing.)
-//!
-//!   There is also no better scalar available. ELDEN RING has no chr-scale param in any of its 179
-//!   paramdefs, and the bbox is degenerate (`FLT_MAX`, `meshCount = 0`) on eleven chrs *including
-//!   `c0000`* -- so the player, the one body the whole law is anchored on, has no readable model
-//!   height and there is no ratio to anchor. `hitHeight` is also what the engine's own lock-on
-//!   manager uses for its search-origin height, i.e. it is the game's own answer to "how tall is
-//!   this".
-//! * **The mount blend.** `ApplyZoomLerp`'s second branch, taken when `ChrExFollowCam+0x488` is
-//!   set, adds a constructor-cached delta to everything derived here and then clamps the pivot to
-//!   10 m. A 59 m subject wants a 57 m pivot, so possessing a giant while mounted will be clamped
-//!   into a wrong shot. Nobody has measured how it looks; the alternative is fighting the game's
-//!   own Torrent zoom, which is worse.
+//!   `rotRangeMinX` limits how far below the camera may drop; the framing is pitch-invariant, and a
+//!   map region's narrowed pitch range survives a possession.
+//! * It follows the physics capsule (`hitHeight`), not the model. FLVER bounding box against
+//!   `NpcParam.hitHeight` over 400 chrs (`scripts/chr-flver-bbox-census.py` +
+//!   `scripts/chr-hitheight-bbox-ratio.py`): ratio 0.24 to 12.4 (p10 0.89, p90 2.08), median
+//!   1.15/1.20/1.17/1.26/1.06/1.18 across 0-1/1-2/2-4/4-8/8-15/15+ m, rank correlation with height
+//!   -0.03. A size-independent scatter is a per-creature constant, which
+//!   `[chr.cNNNN].camera_distance_scale` covers (`c3670`'s 12.4 is wings and props in the
+//!   bind-pose extent). No chr-scale param exists in the 179 paramdefs, and the bbox is degenerate
+//!   (`FLT_MAX`, `meshCount = 0`) on eleven chrs including `c0000`. The lock-on manager also uses
+//!   `hitHeight` for its search-origin height.
+//! * The mount blend: `ApplyZoomLerp`'s branch for `ChrExFollowCam+0x488` adds a constructor-cached
+//!   delta and clamps the pivot to 10 m, so a giant possessed while mounted gets a clamped shot
+//!   (unmeasured).
 
-// Pure arithmetic; ungated so `cargo test` proves it on the host with no game running.
+// Pure arithmetic; ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::settings::CameraSettings;
@@ -159,54 +86,32 @@ pub(crate) const PLAYER_CAM_DIST: f32 = 3.8;
 /// `LockCamParam` row 0 `chrOrgOffset_Y` -- the camera pivot, just below head height on a 1.5 m
 /// body.
 pub(crate) const PLAYER_PIVOT: f32 = 1.45;
-/// `LockCamParam` row 0 `camFovY`, the vertical field of view in degrees. See the module docs for
-/// the two functions that prove both halves of that sentence.
-///
-/// It is never written -- the patched row copies it from the base row -- and it is not an input to
-/// the size law. It is here because it is what turns the law's output into a statement about the
-/// screen, which is the only place the user can see whether the law is right.
+/// `LockCamParam` row 0 `camFovY`, the vertical field of view in degrees (module docs). Never
+/// written and not an input to the law; it turns the law's output into screen positions.
 pub(crate) const PLAYER_FOV_Y_DEG: f32 = 48.0;
 
-/// How far the player's head sits above their camera's aim point: 0.05 m.
-///
-/// Spelled as the subtraction rather than as `0.05` so it cannot drift away from the two row-0
-/// values it is the difference of -- and because the subtraction is exact in `f32`, which is what
-/// lets [`shape`] reproduce `chrOrgOffset_Y = 1.45` to the bit at player size.
+/// How far the player's head sits above their camera's aim point: 0.05 m. The subtraction is
+/// exact in `f32`, so [`shape`] reproduces `chrOrgOffset_Y = 1.45` to the bit at player size.
 const PLAYER_HEAD_ABOVE_PIVOT: f32 = PLAYER_HIT_HEIGHT - PLAYER_PIVOT;
 
-/// How much further out than the creature's own physics radius the camera must sit. The radius is
-/// `CSChrPhysicsModule+0x344`, the horizontal half-extent of the capsule the world collides with,
-/// so anything at or inside it is inside the model.
+/// How much further out than the creature's physics radius (`CSChrPhysicsModule+0x344`, the
+/// capsule's horizontal half-extent) the camera must sit.
 pub(crate) const RADIUS_CLEARANCE: f32 = 1.25;
 /// Nothing is framed from closer than this, whatever the per-chr scale says.
 pub(crate) const MIN_DISTANCE: f32 = 0.5;
-/// Heights above this are a broken or modded row rather than a creature -- the tallest thing the
-/// shipped regulation contains is 59 m (`c4450`, the Walking Mausoleum). Clamped rather than
-/// refused, because a possession that works with an odd camera beats one that refuses over a
-/// number nobody will ever see.
+/// Heights above this are a broken or modded row (the tallest shipped is 59 m, `c4450` Walking
+/// Mausoleum); clamped rather than refused.
 pub(crate) const MAX_PLAUSIBLE_HEIGHT: f32 = 200.0;
 
-/// The shipped `[camera].distance_max` default: at or above the distance the law asks for at
-/// [`MAX_PLAUSIBLE_HEIGHT`], and therefore above every distance it can ever ask for.
-///
-/// A ceiling is only a guard if it cannot fire on a real subject, and the previous ones could: at
-/// 40 m it cropped everything above 3.8 m tall, and even at 120 m it cropped the 59 m Walking
-/// Mausoleum, whose framing distance is 149.5 m. Nonsense heights are already handled one step
-/// earlier and better, by clamping the height -- which keeps the distance and the pivot consistent
-/// with each other, where clamping only the distance breaks the composition. So this is derived
-/// from that clamp instead of guessed, and is by construction unable to crop any height the law
-/// will accept. It remains a real knob for anyone who wants their camera closer.
-///
-/// The exact derived value is `3.8 * 200 / 1.5 = 506.67`, rounded up to the next power of two so
-/// that the shipped `er-npc-possess.toml` can spell it as a decimal literal that parses back to
-/// the same `f32` -- the round trip a config file has to survive. [`tests::the_shipped_ceiling_
-/// cannot_crop_the_tallest_creature_that_exists`] pins that it is still above the derivation.
+/// The shipped `[camera].distance_max` default: above the law's distance at
+/// [`MAX_PLAUSIBLE_HEIGHT`] (`3.8 * 200 / 1.5 = 506.67`), so it can never crop a height the law
+/// accepts. Rounded up to a power of two so the shipped `er-npc-possess.toml` literal parses back
+/// to the same `f32`. Pinned by
+/// [`tests::the_shipped_ceiling_cannot_crop_the_tallest_creature_that_exists`].
 pub(crate) const MAX_FRAMING_DISTANCE: f32 = 512.0;
 
-/// The two `LockCamParam` fields the size law decides.
-///
-/// Everything else in the row -- FOV, the pitch minimum, the lock vertical offset, the chase rate,
-/// the lock-on radii -- is copied from the base row untouched; see [`crate::camera`].
+/// The two `LockCamParam` fields the size law decides; the rest of the row is copied from the
+/// base row (see [`crate::camera`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shape {
     /// `camDistTarget`, metres.
@@ -215,8 +120,7 @@ pub(crate) struct Shape {
     pub(crate) pivot_height: f32,
 }
 
-/// Where a [`Shape`] actually puts the subject on screen. The law's output, restated in the terms
-/// the complaint was made in.
+/// Where a [`Shape`] puts the subject on screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Framing {
     /// The top of the subject, in half-screen-heights above the centre of the screen. `0.0` is
@@ -224,17 +128,12 @@ pub(crate) struct Framing {
     /// body sits at `+0.0296`.
     pub(crate) head_screen_y: f32,
     /// The gap from the top of the subject to the top edge of the frame, measured in subject
-    /// heights. The player gets `1.0946` -- the "full character's height" of the complaint.
+    /// heights. The player gets `1.0946`.
     pub(crate) headroom_heights: f32,
 }
 
-/// Why a possession is being framed with the vanilla camera instead of an adapted one.
-///
-/// Every one of these is an ordinary outcome rather than an error: the feature is off, the build
-/// is one nobody measured, the creature has no readable size, or the getter could not be hooked.
-/// All of them end with the camera behaving exactly as it did before this layer existed, and all
-/// of them are named in `er-npc-possess.derived.toml` so "my camera did not change" has an answer
-/// that is not "read the source".
+/// Why a possession is framed with the vanilla camera; each is named in
+/// `er-npc-possess.derived.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// `[camera].enabled = false`.
@@ -352,9 +251,8 @@ impl Report {
 
 /// The camera for a subject `hit_height` metres tall and `hit_radius` metres wide.
 ///
-/// `None` when the height is not a usable number -- three shipped `NpcParam` rows carry
-/// `hitHeight = 0.0`, and a modded one could carry anything -- in which case the caller leaves the
-/// camera alone rather than dividing by it.
+/// `None` when the height is not a usable number (three shipped `NpcParam` rows carry
+/// `hitHeight = 0.0`).
 pub(crate) fn shape(
     hit_height: f32,
     hit_radius: f32,
@@ -365,8 +263,7 @@ pub(crate) fn shape(
         return None;
     }
     let height = hit_height.min(MAX_PLAUSIBLE_HEIGHT);
-    // A negative or NaN radius is treated as no radius rather than refusing: the clearance floor
-    // is a safety net, and losing the net is not a reason to lose the camera.
+    // A junk radius only costs the clearance floor.
     let radius = if hit_radius.is_finite() && hit_radius > 0.0 {
         hit_radius
     } else {
@@ -374,8 +271,7 @@ pub(crate) fn shape(
     };
     let scale = height / PLAYER_HIT_HEIGHT;
 
-    // `powf` on a non-finite exponent would poison everything downstream; the settings parser
-    // already rejects those, and this is the second belt.
+    // The settings parser already rejects non-finite exponents.
     let exponent = if settings.distance_exponent.is_finite() {
         settings.distance_exponent
     } else {
@@ -391,26 +287,14 @@ pub(crate) fn shape(
     } else {
         f32::MAX
     };
-    // The framing distance, then the two things allowed to override it. The clearance floor is
-    // applied last and wins over the ceiling on purpose: a camera outside a 120 m box is a bad
-    // shot, a camera inside the model is not a shot at all.
+    // The clearance floor is applied last and wins over the ceiling: inside the model is no shot.
     let distance = (PLAYER_CAM_DIST * scale.powf(exponent) * per_chr)
         .clamp(MIN_DISTANCE, ceiling)
         .max(radius * RADIUS_CLEARANCE);
 
-    // The pivot solve. Put the top of the subject exactly where the top of the player's head sits
-    // on screen: the same fraction of the distance above the aim point. Solved against the
-    // distance that will actually be used -- so a shot the clearance floor pushed out, or the
-    // ceiling pulled in, or the player's own `camera_distance_scale` moved, still frames the head
-    // rather than cropping it.
-    //
-    // `distance / PLAYER_CAM_DIST` is exactly 1.0 at player size and the subtraction inside
-    // `PLAYER_HEAD_ABOVE_PIVOT` is exact in `f32`, so this reproduces 1.45 to the bit -- the
-    // anchor `tests::at_player_size_the_derived_row_is_the_vanilla_row` pins.
+    // The pivot solve (law condition 1), against the distance actually used.
     let head_above_aim = (distance / PLAYER_CAM_DIST) * PLAYER_HEAD_ABOVE_PIVOT;
-    // A pivot below the creature's feet would aim the camera at the ground. Only reachable by
-    // pushing `camera_distance_scale` past ~30, and clamped rather than refused for the same
-    // reason an absurd height is.
+    // Below the feet is reachable only with `camera_distance_scale` past ~30.
     let pivot_height = (height - head_above_aim).max(0.0);
 
     Some(Shape {
@@ -421,20 +305,14 @@ pub(crate) fn shape(
 
 /// Where `shape` actually puts a subject of `height` metres, with the camera at `pitch_deg`.
 ///
-/// This is the law's own report card, and it is what the derived file prints so a player who
-/// thinks the framing is wrong has a number rather than an impression. It is not an input to
-/// anything.
-///
-/// `pitch_deg` is `ChrExFollowCam.anglesEuler.x` in degrees, positive meaning the camera is above
-/// the subject looking down -- see the module docs for the proof of that sign. The answer barely
-/// moves with it (the headroom runs 1.0915 to 1.1119 across the whole -40..+70 range the game
-/// allows), which is the pitch-invariance of similarity showing up as a number.
+/// Printed in the derived file; not an input to anything. `pitch_deg` is
+/// `ChrExFollowCam.anglesEuler.x` in degrees, positive with the camera above looking down (module
+/// docs). The headroom runs 1.0915 to 1.1119 across the game's -40..+70 range.
 pub(crate) fn framing(shape: Shape, height: f32, pitch_deg: f32) -> Framing {
     let half_frame = (PLAYER_FOV_Y_DEG / 2.0).to_radians().tan();
     let above_aim = height - shape.pivot_height;
     let (sin_pitch, cos_pitch) = pitch_deg.to_radians().sin_cos();
-    // How far along the view axis the top of the subject sits: the camera pitching down shortens
-    // it, pitching up lengthens it.
+    // Depth of the subject's top along the view axis.
     let depth = above_aim.mul_add(-sin_pitch, shape.distance);
     let head_screen_y = (above_aim * cos_pitch / depth) / half_frame;
     Framing {
@@ -456,9 +334,7 @@ mod tests {
         shape(PLAYER_HIT_HEIGHT, 0.4, 1.0, settings()).expect("a real height")
     }
 
-    /// The anchor. A subject the size of the player must come out as `LockCamParam` row 0, to the
-    /// float -- otherwise possessing a human-sized NPC would visibly move the camera for no
-    /// reason, and the whole extrapolation would be resting on nothing.
+    /// A subject the size of the player comes out as `LockCamParam` row 0, to the float.
     #[test]
     fn at_player_size_the_derived_row_is_the_vanilla_row() {
         // c0000's own `NpcParam` row: hitHeight 1.5, hitRadius 0.4.
@@ -467,23 +343,13 @@ mod tests {
         assert_eq!(shape.pivot_height, PLAYER_PIVOT);
     }
 
-    /// The product. Every creature the game ships must land where the player lands.
-    ///
-    /// This is the test the old law would have failed and the old tests did not catch, because
-    /// they asked only whether distance rose with height -- which the old law did, while cropping
-    /// the subject harder the taller it got. The claim here is the one the user can see: the top
-    /// of the body sits in the same place on screen, and the gap above it is the same fraction of
-    /// the body, for every size the game contains.
-    ///
-    /// The heights are the real distribution, not two picked by hand: `NpcParam.hitHeight` for the
-    /// base variant of every creature in `data/moveset.tbl` runs 0.30 m to 59.00 m with a median
-    /// of 2.00 m, so the sweep covers that range densely and names its endpoints. Re-derive with
-    /// `scripts/er-possess-camera-framing.py`.
+    /// Every size the game ships lands where the player lands: same head position, same headroom
+    /// fraction. The sweep covers `NpcParam.hitHeight` over `data/moveset.tbl` (0.30 m to 59.00 m;
+    /// re-derive with `scripts/er-possess-camera-framing.py`).
     #[test]
     fn the_framing_is_the_players_for_every_size_the_game_ships() {
         let want = framing(player(), PLAYER_HIT_HEIGHT, 0.0);
-        // Radius zero: this measures the size law alone. The clearance floor is a deliberate
-        // departure from it and has its own test below.
+        // Radius zero: the size law alone; the clearance floor has its own test.
         for step in 0_u16..=400 {
             // 0.30 m (c1000 Talk Dummy) to 59.00 m (c4450 Walking Mausoleum).
             let height = 0.30 + (59.00 - 0.30) * f32::from(step) / 400.0;
@@ -504,9 +370,8 @@ mod tests {
         }
     }
 
-    /// ...and it is the player's framing at every pitch the game lets the camera reach, because
-    /// similarity preserves angles. `-40` is `rotRangeMinX`; `+70` is the constructor-fixed
-    /// maximum at `ChrExFollowCam+0x25c`.
+    /// ...at every pitch: `-40` is `rotRangeMinX`, `+70` the constructor-fixed maximum at
+    /// `ChrExFollowCam+0x25c`.
     #[test]
     fn the_framing_holds_across_the_whole_pitch_range() {
         for pitch in [-40.0_f32, -20.0, 0.0, 20.0, 45.0, 70.0] {
@@ -524,9 +389,7 @@ mod tests {
         }
     }
 
-    /// The composition the whole module exists to hold, stated as the two numbers the user
-    /// described it with. A change that moves either of these is a change to what possession
-    /// looks like, and should have to say so.
+    /// The player's composition, as the two numbers the module holds.
     #[test]
     fn the_player_framing_is_the_one_the_complaint_described() {
         let got = framing(player(), PLAYER_HIT_HEIGHT, 0.0);
@@ -545,11 +408,7 @@ mod tests {
         );
     }
 
-    /// The tallest creature the game ships must not be cropped by the shipped ceiling.
-    ///
-    /// The previous ceilings both cropped real subjects -- 40 m cropped everything above 3.8 m
-    /// tall, and 120 m still cropped this one, whose framing distance is 149.5 m. A ceiling that
-    /// fires on a creature is not a guard, it is the bug.
+    /// The shipped ceiling does not crop the tallest shipped creature (framed at 149.5 m).
     #[test]
     fn the_shipped_ceiling_cannot_crop_the_tallest_creature_that_exists() {
         // c4450, the Walking Mausoleum: the tallest `hitHeight` in the shipped regulation.
@@ -568,8 +427,7 @@ mod tests {
             "{}",
             got.headroom_heights
         );
-        // ...and the ceiling can never fire on its own, because it sits above the distance the law
-        // asks for at the height clamp that runs one step earlier.
+        // ...and it sits above the law's distance at the height clamp.
         const {
             assert!(
                 MAX_FRAMING_DISTANCE
@@ -595,8 +453,7 @@ mod tests {
             (4520, 10.0, 10.0),
             (4600, 7.2, 1.8),
             (5210, 2.4, 3.5),
-            // The two creatures in the whole game wider than the law's own distance: 0.8 m tall,
-            // 2.0 m across. The floor pushes the camera out, which only ever adds headroom.
+            // Wider than the law's own distance; the floor pushes the camera out.
             (5472, 0.8, 2.0),
         ];
         for (chr, height, radius) in CREATURES {
@@ -609,9 +466,7 @@ mod tests {
         }
     }
 
-    /// A camera the clearance floor pushed out still frames the head -- wider than the player's
-    /// shot, never tighter. That is the whole reason the pivot is solved against the distance that
-    /// will be used rather than computed from the height.
+    /// A camera the clearance floor pushed out still frames the head, wider than the player's.
     #[test]
     fn a_camera_pushed_out_by_the_floor_frames_wider_rather_than_cropping() {
         let want = framing(player(), PLAYER_HIT_HEIGHT, 0.0);
@@ -619,13 +474,11 @@ mod tests {
         let pushed = shape(0.8, 2.0, 1.0, settings()).expect("a real height");
         assert_eq!(pushed.distance, 2.0 * RADIUS_CLEARANCE);
         let got = framing(pushed, 0.8, 0.0);
-        // The head stays exactly where the player's is...
         assert!(
             (got.head_screen_y - want.head_screen_y).abs() < 1.0e-4,
             "{}",
             got.head_screen_y
         );
-        // ...and the extra distance shows up as more room above it, never less.
         assert!(
             got.headroom_heights > want.headroom_heights,
             "{} vs {}",
@@ -634,8 +487,7 @@ mod tests {
         );
     }
 
-    /// A ceiling low enough to pull the camera in still frames the head. Same property from the
-    /// other side: the pivot follows the distance wherever it ends up.
+    /// A ceiling low enough to pull the camera in still frames the head.
     #[test]
     fn a_camera_pulled_in_by_the_ceiling_still_frames_the_head() {
         let tight = CameraSettings {
@@ -651,8 +503,7 @@ mod tests {
             "the head must not be cropped by a low ceiling: {}",
             got.head_screen_y
         );
-        // The shot is worse -- there is less room above a 29 m body seen from 20 m -- and the
-        // report says so rather than the head disappearing.
+        // Less headroom, reported.
         assert!(
             got.headroom_heights < want.headroom_heights,
             "{}",
@@ -672,11 +523,8 @@ mod tests {
         assert_eq!(shape.distance, 17.0 * RADIUS_CLEARANCE);
     }
 
-    /// Bigger is further away and pivots higher, monotonically, over the whole shipped range.
-    ///
-    /// Weak on its own -- the law this replaced also passed it, while cropping the subject harder
-    /// the taller it got -- and kept only as a sanity floor under
-    /// [`the_framing_is_the_players_for_every_size_the_game_ships`], which is the real claim.
+    /// Bigger is further away and pivots higher, monotonically; a sanity floor under
+    /// [`the_framing_is_the_players_for_every_size_the_game_ships`].
     #[test]
     fn distance_and_pivot_rise_with_size() {
         let heights = [0.6_f32, 1.0, 1.5, 1.9, 3.6, 7.2, 12.0, 29.0, 59.0];
@@ -701,11 +549,8 @@ mod tests {
         }
     }
 
-    /// The pivot is the player's fraction of the body, not its chest.
-    ///
-    /// The old law converged on `0.65 * height`, which put a 29 m subject's head at `+0.31`
-    /// half-frames -- ten times the player's `+0.03`, three quarters of the way to the top edge --
-    /// and cost a quarter of the headroom. That is the "not high enough" half of the complaint.
+    /// The pivot is the player's fraction of the body; a `0.65 * height` chest pivot puts a 29 m
+    /// subject's head at `+0.31` half-frames instead of `+0.03`.
     #[test]
     fn a_big_body_is_framed_where_the_player_is_and_not_on_its_chest() {
         let huge = shape(29.0, 0.0, 1.0, settings()).expect("h");
@@ -715,10 +560,7 @@ mod tests {
             "{}",
             huge.pivot_height
         );
-        // ...which is well above where the chest law aimed.
         assert!(huge.pivot_height > 0.65 * 29.0, "{}", huge.pivot_height);
-        // And the framing that law produced, computed here so the regression is measured rather
-        // than remembered: head at +0.31 half-frames instead of +0.03.
         let chest = Shape {
             distance: huge.distance,
             pivot_height: 0.65 * 29.0,
@@ -743,18 +585,14 @@ mod tests {
         assert!(shape.distance.is_finite());
         assert!(shape.pivot_height.is_finite());
         assert!(shape.distance <= MAX_FRAMING_DISTANCE);
-        // The clamp is on the height, so the pivot is consistent with the distance and the shot is
-        // still the player's rather than merely finite.
+        // The clamp is on the height, so the shot is still the player's.
         let got = framing(shape, MAX_PLAUSIBLE_HEIGHT, 0.0);
         let want = framing(player(), PLAYER_HIT_HEIGHT, 0.0);
         assert!((got.head_screen_y - want.head_screen_y).abs() < 1.0e-4);
     }
 
-    /// A `distance_max` below the hard floor is ignored rather than made to panic.
-    ///
-    /// `f32::clamp` panics when its minimum exceeds its maximum, and the settings parser accepts
-    /// any positive number -- so `distance_max = 0.1` reaches this function and must not take the
-    /// game down over a config typo.
+    /// A `distance_max` below the hard floor is ignored (`f32::clamp` would panic, and the parser
+    /// accepts any positive number).
     #[test]
     fn a_ceiling_below_the_hard_floor_is_ignored_rather_than_a_panic() {
         let silly = CameraSettings {
@@ -778,9 +616,7 @@ mod tests {
         }
     }
 
-    /// `camera_distance_scale` multiplies the law and can pull the camera in as well as push it
-    /// out, which is what a player tuning a quadruped needs -- and the head stays framed either
-    /// way, because the pivot is solved against the distance the scale produced.
+    /// `camera_distance_scale` moves the distance both ways and the head stays framed.
     #[test]
     fn the_per_chr_scale_moves_the_distance_both_ways_without_losing_the_head() {
         let want = framing(player(), PLAYER_HIT_HEIGHT, 0.0);
@@ -813,8 +649,7 @@ mod tests {
         }
     }
 
-    /// A zero exponent turns the size law off without turning the clearance floor off -- the one
-    /// setting combination that could otherwise put a camera inside a dragon.
+    /// A zero exponent turns the size law off but not the clearance floor.
     #[test]
     fn a_flat_exponent_still_clears_the_body() {
         let flat = CameraSettings {
@@ -825,9 +660,7 @@ mod tests {
         assert_eq!(shape.distance, 12.0 * RADIUS_CLEARANCE);
     }
 
-    /// An exponent below 1.0 is the setting that caused the complaint, and it is still available
-    /// as a taste knob. It must not be able to crop the head: the pivot solve follows whatever
-    /// distance it produces.
+    /// An exponent below 1.0 tightens the shot without cropping the head.
     #[test]
     fn a_sublinear_exponent_tightens_the_shot_without_cropping_the_head() {
         let old = CameraSettings {
@@ -847,8 +680,7 @@ mod tests {
         assert!(got.headroom_heights < want.headroom_heights);
     }
 
-    /// A negative pivot would aim the camera underground, and only an absurd `distance_scale` can
-    /// ask for one.
+    /// An absurd `distance_scale` cannot put the pivot underground.
     #[test]
     fn an_absurd_distance_scale_cannot_aim_below_the_feet() {
         let shape = shape(1.5, 0.0, 500.0, settings()).expect("h");

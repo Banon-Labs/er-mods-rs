@@ -57,25 +57,16 @@ IMAGE_ADDR = re.compile(
 # The byte-patch primitives, which take `(base, rva)` as arguments and so carry no `base + rva`
 # text for IMAGE_ADDR to find.
 RVA_ARG_CALL = re.compile(r"\b(patch_3byte_stub|apply_xor_ret_stub)\s*\(")
-# `fn patch_3byte_stub(` is the definition, not a call. It matched RVA_ARG until 2026-08-31 and
-# accounted for 2 of the 6 findings -- the same self-match that put four er-hook wrappers on
-# audit-installer-partial-failure's list.
+# `fn patch_3byte_stub(` is the definition, not a call.
 RVA_ARG_DEF = re.compile(r"\bfn\s+$")
-# Where the gate actually lives (2026-08-31). The other four RVA_ARG findings were the four real
-# call sites in `er-title-flow`, and every one of them was already safe: `patch_3byte_stub` and
-# `apply_xor_ret_stub` each open by resolving `base + rva` through
+# Where the gate lives: `patch_3byte_stub` and `apply_xor_ret_stub` (the `er-title-flow` call
+# sites' primitives) each open by resolving `base + rva` through
 # `er_game_base::game_build::resolve_game_address`, refuse on `None`, then audit the site with
-# `detour_site::write_site_is_sound` and confirm the expected first byte. The gate is inside the
-# primitive, which is the right place for it -- a per-call-site gate would be four copies of one
-# rule, and the class as originally written could not distinguish "ungated" from "gated somewhere
-# this regex cannot see", so it reported all six as findings and gated nothing.
-#
-# The invariant that is actually worth failing a build over is therefore not "does this call site
-# gate" but "does the primitive still gate". Delete that `resolve_game_address` line and all four
-# call sites silently become raw writes into whatever build is running at 2.7.2.0 offsets, with no
-# other check in the tree noticing. So: a call site is reported only when the primitive it calls has lost its
-# gate, and a primitive whose definition is not in the scanned set is treated as ungated
-# (fail-closed -- an audit that cannot see the definition must not vouch for it).
+# `detour_site::write_site_is_sound` and confirm the expected first byte. A per-call-site gate
+# would be copies of one rule, so the invariant is "does the primitive still gate": a call site is
+# reported only when the primitive it calls has lost its gate, and a primitive whose definition is
+# not in the scanned set is treated as ungated (fail-closed -- an audit that cannot see the
+# definition must not vouch for it).
 PRIMITIVE_NAMES = ("patch_3byte_stub", "apply_xor_ret_stub")
 PRIMITIVE_GATE = re.compile(r"resolve_game_address(?:_fmt)?\s*\(")
 SENTINEL = re.compile(r"game_data_addr\s*\(")
@@ -168,7 +159,7 @@ def scan_text(path: str, src: str, gating: dict[str, bool] | None = None) -> lis
         end = close_paren(mask, m.end() - 1)
         tail = mask[end : end + 40]
         # `-` only when it is not the `->` of a return type: `game_data_addr(..) -> usize {` is the
-        # definition, not a call, and it matched here until 2026-08-30.
+        # definition, not a call.
         if re.match(r"\s*(?:\+|-(?!>))\s*[^=]", tail):
             line = src[: m.start()].count("\n") + 1
             out.append(("SENTINEL", line, "game_data_addr(..)+offset", lines[line - 1].strip()[:120]))

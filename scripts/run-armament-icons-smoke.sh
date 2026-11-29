@@ -28,7 +28,7 @@ fail() {
 	exit 2
 }
 
-# --- GAME_DIR resolution (current-user-aware; never hard-code /home/<user>) ---
+# --- GAME_DIR resolution ---
 if [[ -z "${GAME_DIR:-}" ]]; then
 	for c in \
 		"/mnt/c/SteamLibrary/steamapps/common/ELDEN RING/Game" \
@@ -47,11 +47,7 @@ fi
 # shellcheck disable=SC1091
 source "$REPO_ROOT/scripts/steam-running.sh"
 steam_running || fail "Steam is not running. Start Steam first."
-# Freshness, not existence. This loop asserted only that three files exist, and the profile
-# below points me3 straight at target/.../release -- so the badge oracle could be scored against
-# a badge DLL from last week and report "0 DRAWN" for code that has since been fixed. The
-# report.txt footer records mtime + sha after the fact, which is provenance for the archive, not
-# a gate: nothing consulted it before launching. This is the gate.
+# Freshness, not existence: the profile points me3 straight at target/.../release.
 # shellcheck source=scripts/er-dll-freshness.sh
 # shellcheck disable=SC1091
 source "$REPO_ROOT/scripts/er-dll-freshness.sh"
@@ -140,14 +136,8 @@ export ER_ARMAMENT_ICONS_FORCE_ICON="${FORCE_ICON:-}"
 export ER_ARMAMENT_ICONS_TARGET="${TARGET:-}"
 # No save redirect: pure APPDATA vanilla save (whatever character is last-active).
 [[ -f "$GAME_DIR/er-quickload.toml" ]] && mv -f "$GAME_DIR/er-quickload.toml" "$ARTIFACT_DIR/er-quickload.toml.bak"
-# Sweep stale logs/markers so a prior run cannot pollute this one.
-# The three redirected logs are no longer swept from GAME_DIR. er-input-harness.log,
-# er-input-harness-phases.jsonl and er-telemetry-timeseries.jsonl are written into ARTIFACT_DIR now,
-# so a copy left in the game directory belongs to another session -- and deleting the live file takes
-# its `.prev` with it, because `begin_fresh_run` drops a stale `.prev` when the live file is absent.
-# That is two runs' evidence, neither of them this one's. er-armament-icons.log joined them on
-# 2026-08-31 (ER_QUICKLOAD_ARMAMENT_ICONS_PATH), so nothing this run writes is left in GAME_DIR and
-# only the marker/control .txt files below are cleared.
+# Only marker/control files are cleared: every log is redirected into ARTIFACT_DIR, and a log in
+# GAME_DIR is another session's (`begin_fresh_run` drops `.prev` when the live file is absent).
 rm -f "$GAME_DIR"/er-harness-probe-hold-id.txt "$GAME_DIR"/er-harness-os-input.txt \
 	"$GAME_DIR"/er-harness-native-quit.txt "$GAME_DIR"/er-harness-force-drive.txt \
 	"$GAME_DIR"/er-armament-icons-force-icon.txt "$GAME_DIR"/er-armament-icons-target.txt 2>/dev/null
@@ -223,10 +213,7 @@ echo "======================================================================"
 if [[ "$ME3_NATIVE" == 1 ]]; then
 	# Same invocation shape as the known-good ~/Elden/launch.sh (offline comes from the
 	# profile's start_online=false; me3 runs from the game dir).
-	# Every per-run artifact goes into this run's directory. A GAME_DIR artifact is single-SLOT: the DLL
-	# rotates `<name>` to `<name>.prev` on its first write, so two launches lose the run before last,
-	# and several sessions launch concurrently here. A copy after the run cannot fix that -- by then
-	# this run has clobbered the previous one's file -- and a crashed run never reaches the copy.
+	# Every per-run artifact goes into this run's directory (a GAME_DIR artifact is single-slot).
 	(cd "$GAME_DIR" && env \
 		ER_QUICKLOAD_TELEMETRY_PATH="$ARTIFACT_DIR/er-quickload-telemetry.json" \
 		ER_QUICKLOAD_INVASION_WARP_LOG_PATH="$ARTIFACT_DIR/er-invasion-warp.log" \

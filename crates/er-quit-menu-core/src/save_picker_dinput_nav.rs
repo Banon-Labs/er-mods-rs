@@ -1,36 +1,26 @@
 //! The save picker's arrow-key navigation, read where the game reads it: DirectInput.
 //!
-//! # Why this exists a second time
+//! # Why it reads the device state
 //!
-//! The picker's scrolling worked in the product DLL and did not work in a standalone shell, and the
-//! difference was never in the pump -- `save_picker_menu_pump_edge_scroll` is the same code in both.
-//! It was the input contract underneath. `er-quickload` hooks the keyboard's
-//! `IDirectInputDevice8::GetDeviceState` and latches the four arrow scancodes out of the buffer the
-//! game itself just read, which gives the pump two distinct things:
+//! Hooking the keyboard's `IDirectInputDevice8::GetDeviceState` and latching the four arrow
+//! scancodes out of the buffer the game itself just read (as `er-quickload` does) gives
+//! `save_picker_menu_pump_edge_scroll` two distinct things:
 //!
 //! | what the pump asks for | what a device-state read answers |
 //! |---|---|
 //! | `nav_held()` | the arrow is down **right now**, on every tick it stays down |
 //! | `take_nav_edges_for()` | the tick the arrow **became** down, once per physical press |
 //!
-//! A shell with no product had neither, so it substituted `CS::MoveDir` -- the engine's resolved
-//! menu direction. That answers a different question: it is the direction the menu is acting on
-//! this frame, so it pulses with the menu's own auto-repeat and reads as "not held" on every tick
-//! between repeats. The pump needs a true hold, because Elden Ring's menus auto-repeat while a
-//! direction is down and only the first press produces an edge -- `wrap_nav` refuses to treat the
-//! native list's wrap as navigation unless the direction is genuinely held, so under a pulsing
-//! source it refuses nearly all of them and the list wraps to the top instead of scrolling.
-//!
-//! So this is the product's reader, in the crate that owns the rows, available to any shell that
-//! links it. `save_picker_native_nav` keeps `CS::MoveDir` only for the case where this reader
-//! cannot install.
+//! `CS::MoveDir` (the engine's resolved menu direction) pulses with the menu's own auto-repeat and
+//! reads as "not held" between repeats, and `wrap_nav` accepts the native list's wrap as
+//! navigation only while the direction is genuinely held. `save_picker_native_nav` keeps
+//! `CS::MoveDir` for the case where this reader cannot install.
 //!
 //! # What it does not cover
 //!
-//! The pad. The product reads it from `XInputGetState` in the same file this was lifted from, and
-//! that half stayed there because it is entangled with the input blocker's fabrication path. A
-//! shell therefore navigates the picker by keyboard and mouse; a controller falls through to the
-//! `CS::MoveDir` reader and its pulse semantics.
+//! The pad. The product reads it from `XInputGetState`, entangled with the input blocker's
+//! fabrication path. In a shell a controller falls through to the `CS::MoveDir` reader and its
+//! pulse semantics.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

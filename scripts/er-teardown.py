@@ -280,34 +280,25 @@ def survey(prefix: str = DEFAULT_PREFIX) -> list[dict[str, object]]:
             continue
         comm = comm.strip()
         exe = _link(f"{entry}/exe")
-        # `WINEPREFIX` is the third place a process can say it belongs to this game, and without it
-        # eight `start.exe` processes leaked -- one per run, all eight alive at once on 2026-09-08,
-        # and by then launches were timing out at the 90s DLL-testimony wait. They carry
-        # `WINEPREFIX=<prefix>/pfx` and none of the three Steam appid variables, while their `exe`
-        # resolves into the Proton install rather than the prefix, so `by_appid` and `in_prefix`
-        # were both false and every classifier missed them. Reading the env is what catches a
-        # process whose paths point at Proton but whose prefix is ours.
+        # `WINEPREFIX` is the third place a process can say it belongs to this game: `start.exe`
+        # carries `WINEPREFIX=<prefix>/pfx` and none of the three Steam appid variables, while its
+        # `exe` resolves into the Proton install rather than the prefix.
         in_prefix = (
             prefix in exe
             or prefix in _link(f"{entry}/cwd")
             or _env_names_prefix(entry, prefix)
         )
         by_appid = _has_appid(entry)
-        # The game itself needs no CORROBORATION, and twice it has been missed for want of some.
-        # Launched through the Steam Linux Runtime the game's /proc/<pid>/exe and cwd are inside
-        # the bwrap container, not the prefix, and the appid env is not always readable -- so both
-        # of the other rules can be false for a process whose comm is literally `eldenring.exe`.
-        # Measured twice on 2026-08-29: `--status` reported "no eldenring.exe" while pid 829287
-        # (86 threads) sat there with a mapped 3068x1703 window on screen. There is one ELDEN RING
-        # on this machine; its name is enough.
+        # The game itself needs no corroboration. Launched through the Steam Linux Runtime its
+        # /proc/<pid>/exe and cwd are inside the bwrap container, not the prefix, and the appid env
+        # is not always readable -- so both of the other rules can be false for a process whose
+        # comm is literally `eldenring.exe`. There is one ELDEN RING on this machine; its name is
+        # enough.
         by_name = comm == "eldenring.exe"
         # A `WINEPREFIX` naming this game's prefix is enough on its own, whatever the comm. The
-        # comm list only knows what Wine and Proton start; anything else run inside the prefix was
-        # invisible. On 2026-10-22 that was `C:\frida-server-17.17.0.exe` (comm `frida-server-17`,
-        # 2 threads, 13.5 hours old, parented to the user session) left behind by
-        # `er-frida-up.py`: `--status` reported 0 prefix processes while it sat in the prefix. The
-        # cwd and exe halves of `in_prefix` stay behind the comm list, because a shell that merely
-        # `cd`s into the prefix is not part of the game.
+        # comm list only knows what Wine and Proton start, not e.g. `C:\frida-server-17.17.0.exe`
+        # left behind by `er-frida-up.py`. The cwd and exe halves of `in_prefix` stay behind the
+        # comm list, because a shell that merely `cd`s into the prefix is not part of the game.
         by_wineprefix = _env_names_prefix(entry, prefix)
         if not (
             by_appid
@@ -450,12 +441,9 @@ def game_status(
                 "pid": pid,
                 "threads": threads,
                 "cpu_ticks": burned,
-                # Zombie first, and separately from husk. Folding the two together is what
-                # deadlocked this tool on 2026-09-08: a zombie eldenring.exe kept 130 task entries
-                # and burned no CPU, so it was reported `HUSK (wedged; tear down)`, the walk-first
-                # refusal then blocked the teardown, and the walker it pointed at could not read
-                # /proc/<pid>/mem because the process was already gone. A zombie must be reaped,
-                # not walked.
+                # Zombie first, and separately from husk: a zombie eldenring.exe keeps its task
+                # entries and burns no CPU, like a husk, but it must be reaped, not walked (its
+                # /proc/<pid>/mem is gone).
                 "verdict": (
                     GAME_ZOMBIE
                     if is_zombie(pid)
@@ -674,11 +662,8 @@ def selftest() -> int:
         "a two-thread game counts as a husk and a full one does not",
         HUSK_THREAD_CEILING >= 2 and HUSK_THREAD_CEILING < 57,
     )
-    # AGENTS.md forbids matching on command lines -- `rsi` matches `version`, `wine` matches
-    # anything. Checked BEHAVIOURALLY: two earlier versions of this test scanned this file for a
-    # literal and both matched their own text, reporting fail against a file that was correct.
-    # What matters is not the source text but that every row survey() returns was classified by
-    # comm plus prefix, so that is what is asserted.
+    # No matching on command lines -- `rsi` matches `version`, `wine` matches anything. Checked by
+    # behaviour, not source text: every row survey() returns was classified by comm plus prefix.
     rows = survey()
     # The run-outcome contract. These are the cases that make `running` mean something: a
     # teardown must be distinguishable from a death nobody explains, and an absent file must not
@@ -738,11 +723,9 @@ def selftest() -> int:
 
     check(
         "every row records which rule caught it",
-        # `name` belongs in this set and its absence was a live red gate on 2026-09-08. A zombie
-        # eldenring.exe has an unreadable `environ`, so the appid classifier cannot see the
-        # 1245620 needle and the fallback that catches it is its `comm`. That is a real rule, not
-        # a leak: the row it produced was `{comm: eldenring.exe, state: Z, in_prefix: False,
-        # matched_by: name}`, which is exactly the process a teardown must still reap.
+        # `name` belongs in this set: a zombie eldenring.exe has an unreadable `environ`, so the
+        # appid classifier cannot see the 1245620 needle and its `comm` is what catches it -- the
+        # process a teardown must still reap.
         all(row["matched_by"] in {"appid", "prefix", "launcher", "name"} for row in rows),
     )
     check(
@@ -859,10 +842,8 @@ def selftest() -> int:
                 if child.poll() is None:
                     child.kill()
                 child.wait()
-    # Structural, not textual. Three earlier checks in this file scanned the source for a literal
-    # and each matched the check's own text, reporting fail against a file that was correct. The
-    # module simply does not import `time`; if a sleep is ever reintroduced it must import it, and
-    # this fails.
+    # Structural, not textual (a source scan matches the check's own text): the module does not
+    # import `time`, so a reintroduced sleep must import it, and this fails.
     check("the module has no time facility to sleep on", "time" not in globals())
     # The WINEPREFIX classifier, exercised against this process rather than a fixture: it must say
     # no for a prefix nothing is running under, and the matching must be on the variable rather
@@ -1050,9 +1031,7 @@ def main() -> int:
         for comm, count in sorted(by_comm.items()):
             print(f"    {count:3d}  {comm}")
         print(f"[er-teardown] game health: {game_health(args.prefix)}")
-        # The outcome file is reported here because not reading it is the whole defect this
-        # change exists to close: on 2026-09-06 "did it crash?" was answered by inference from
-        # process absence while the file that answers it sat unread beside the game.
+        # The outcome file answers "did it crash?"; process absence does not.
         outcome = read_run_outcome(args.game_dir)
         if outcome is None:
             print(
@@ -1065,11 +1044,9 @@ def main() -> int:
         return 0
 
     # A wedged game is the only artifact that can answer "which two threads are waiting on each
-    # other", and killing it destroys that artifact permanently. On 2026-09-08 a load-time
-    # deadlock was torn down before anything walked it, leaving 77 threads in `ntsync_schedule`
-    # and 40 in `futex_wait` as the entire record -- which proves a deadlock and names not one
-    # frame of it. `/proc` cannot do better; Frida attaches to a wedged process and
-    # `Thread.backtrace` is exactly what a stalled thread is for.
+    # other", and killing it destroys that artifact permanently. `/proc` shows only thread states
+    # (`ntsync_schedule`, `futex_wait`); Frida attaches to a wedged process and `Thread.backtrace`
+    # names the frames.
     #
     # So a HUSK refuses here rather than dying quietly. A live game and an already-dead one are
     # unaffected: there is nothing to walk in either.

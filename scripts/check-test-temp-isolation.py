@@ -185,8 +185,7 @@ FROZEN_PROCESS_SCOPED: dict[str, int] = {
     "crates/er-save-picker-core/src/lib.rs": 1,
     "crates/er-save-redirect/src/lib.rs": 3,
     "crates/er-invasion-warp/src/lib.rs": 1,
-    # Was 4 until 2026-09-15, when the tests covering the deleted match-time filter went with
-    # it. The floor tracks what the file actually has so a removal cannot read as a licence.
+    # The floor tracks what the file actually has so a removal cannot read as a licence.
     "crates/er-invasion-warp-core/src/local_invasion_config.rs": 3,
     "crates/soulsformats/src/lib.rs": 1,
     "crates/er-game-base/src/log.rs": 2,
@@ -849,8 +848,8 @@ def selftest() -> int:
 
     # --- the real tree, mutated: every clean site must go red when its pid is removed --------
     # The floors below prove the detector still sees the tree. This proves it still judges it:
-    # each frozen file is re-read with every `process::id()` call deleted -- the exact edit that
-    # produced the six defects -- and every site that was clean must come back as a finding. A
+    # each frozen file is re-read with every `process::id()` call deleted, and every site that
+    # was clean must come back as a finding. A
     # detector that has drifted into matching only one spelling passes the floors and fails here.
     for relative, floor in FROZEN_PROCESS_SCOPED.items():
         path = REPO_ROOT / relative

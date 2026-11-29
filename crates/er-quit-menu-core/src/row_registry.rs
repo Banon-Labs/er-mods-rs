@@ -1,27 +1,18 @@
 //! One row table per process, not one per DLL.
 //!
 //! `ROW_SET`, `ROW_ACTIONS` and `ARM_ONCE` in [`crate::row_cloner`] are plain Rust statics, and a
-//! static is per-cdylib: every ME3 native that links this crate gets its own copy. So two DLLs that
-//! each carry some of the Quit rows built two row tables, each claiming the same native row indices,
-//! and a press resolved against whichever table the routing detour happened to reach. Measured on
-//! run br-20260913-135314-4804, with the product and `er_quit_menu.dll` both loaded: the product's
-//! table came back `Return to Desktop=#5:Some(Ours(GenerateBuildLink))` -- the game's own Return to
-//! Desktop row bound to a cloned row's action.
+//! static is per-cdylib: every ME3 native that links this crate gets its own copy, and two DLLs
+//! with their own row tables bind the same native row indices to different actions (run
+//! br-20260913-135314-4804: Return to Desktop bound to a cloned row's action).
 //!
-//! The cure is the one `er-hook` already applies to detours: elect a single owner for the process
-//! and have everybody else register through it. `er-hook` used to elect by name, looking up
-//! `er_quickload.dll`'s `er_effects_union_register_2720` export, which held only while one DLL was
-//! always the product; since 2026-09-19 it elects by export walk instead, on this module's own
-//! rule (`er_hook::elect_union_host`) and this module's own walk. Rows still need a second
-//! election because a build may carry any subset of them, or none, and a row host is not
-//! necessarily a hook hub: the first caller into [`crate::row_cloner::arm`] publishes its own
+//! So one owner is elected per process, the way `er-hook` elects its union host
+//! (`er_hook::elect_union_host`): the first caller into [`crate::row_cloner::arm`] publishes its own
 //! `er_quit_rows_register` export, and every later caller finds that address and hands its rows
-//! and flows to the owner rather than arming a second cloner.
+//! and flows to the owner rather than arming a second cloner. Rows need their own election because
+//! a build may carry any subset of them, and a row host is not necessarily a hook hub.
 //!
-//! The owner is found by walking the loader's module list, not through a shared mapping: see
-//! [`row_hosts`] for the run where a `Local\` section came back per-caller under Proton. A walk
-//! that finds nothing is not fatal -- the caller owns the table locally, which is the single-DLL
-//! behaviour this crate had before.
+//! The owner is found by walking the loader's module list (see [`row_hosts`]). A walk that finds
+//! nothing is not fatal: the caller owns the table locally.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -41,15 +32,10 @@ const ARMED_EXPORT: &[u8] = b"er_quit_rows_armed\0";
 
 /// Every loaded module that exports the registrar, as `(base, register, armed)`.
 ///
-/// Walked out of the PEB rather than asked of a named kernel object. The first version of this used
-/// a `Local\` file mapping to publish the owner, and under Proton that silently produced a separate
-/// section per caller: run br-20260913-140957-b22b logged both DLLs claiming the table, at mapped
-/// addresses `0x4fca0000` and `0x4f520000`, so each compare-exchange saw a fresh zero. A module walk
-/// asks the loader what is actually in the process and cannot be faked by a name that does not bind.
-///
-/// The walk itself moved to [`er_hook::loaded_module_bases`] on 2026-09-19, when `er-hook` began
-/// electing its own hook-union hub by the same rule this module elects a row owner by. One PEB
-/// walk, read by both elections, rather than a second copy drifting beside the first.
+/// Walked out of the PEB ([`er_hook::loaded_module_bases`], shared with `er-hook`'s own election)
+/// rather than asked of a named kernel object: under Proton a `Local\` file mapping came back as a
+/// separate section per caller (run br-20260913-140957-b22b), so each compare-exchange saw a fresh
+/// zero.
 #[cfg(windows)]
 fn row_hosts() -> Vec<(usize, usize, usize)> {
     use er_hook::loaded_module_bases;
@@ -119,9 +105,7 @@ pub(crate) enum Election {
 /// answer is an export it can be asked for. If not, the lowest module base wins, which every host
 /// computes identically from the same module list, so the decision needs no shared state at all.
 ///
-/// Every outcome is logged. The first attempt at this shipped silent, and run
-/// br-20260913-140547-c9db then loaded two row hosts with nothing in either log to say why neither
-/// had delegated. An election that cannot be read is not an election.
+/// Every outcome is logged.
 pub(crate) fn elect() -> Election {
     let module = crate::row_cloner::this_dll_module();
     let hosts = row_hosts();

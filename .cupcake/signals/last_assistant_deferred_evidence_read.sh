@@ -5,46 +5,18 @@
 #   * no_deferred_evidence_read (Stop): halts turn-end when the closing message names a concrete
 #     piece of evidence that already exists as holding the answer, and the turn never opened it.
 #
-# The shape, verbatim from the turn that prompted it (2026-09-09):
+# A closing message that says existing evidence holds the answer and defers reading it ("... which
+# its own log answers, so I am reading that next."). The `unread` arm of
+# last_assistant_diagnosis_without_fix covers the plainest shapes; this signal covers the ones its
+# narrower model declines (`er-quickload-autoload-debug.log will say which`, `What remains is to
+# read the newest er-invasion-warp log`, `reading that log now`), and the policy yields to that arm.
 #
-#     ... and the next measurement is whether the DLL is using the menu object it now captures
-#     (`r14`) for the re-invade gate or still falling back to the scan -- which its own log answers,
-#     so I am reading that next.
-#
-# The answer was in a file on disk. Naming the read instead of doing it costs the user a round trip
-# worth zero information: they learn only that the agent knows where to look.
-#
-# Why this is not one of the neighbours. `last_assistant_unexecuted_promise` keys on a first-person
-# intention verb ("I'll", "I'm going to", "let me"); `last_assistant_described_next_step` keys on a
-# forward-looking prescription whose noun is in a fixed list that does not contain "measurement";
-# `last_assistant_diagnosis_without_fix` keys on a defect named without an edit. This sentence is
-# phrased as an observation about a file, so all three read past it.
-#
-# Why this is not a copy of its closest neighbour either. Between the assignment and this file,
-# `last_assistant_diagnosis_without_fix` grew an `unread` fact covering the same defect, reported
-# under `ER-EFFECTS-NO-PROMISSORY-CLOSER`. That arm is the one that convicts the verbatim sentence
-# above, and it stays the one: this signal exists for the deferrals its narrower artifact model
-# declines, and the policy that reads it yields whenever that arm recognised the sentence at all.
-# Four measured declines, each replayed through `cupcake eval` before this file was written:
-#
-#   1. `er-quickload-autoload-debug.log will say which` -- a modal between the artifact and the verb
-#      of telling, which its pattern (noun immediately followed by `says|answers|tells|holds|has`)
-#      cannot span.
-#   2. `What remains is to read the newest er-invasion-warp log` -- its weak-artifact pattern needs
-#      the determiner adjacent to the noun, and an adjective in between hides the artifact.
-#   3. `the run artifact under er-me3-runs will tell us which one ran` -- it spells this shape as the
-#      literal `that will tell us`, so a named artifact in the subject position misses.
-#   4. `reading that log now` -- it spells this as `reading that (next|now)`, so a noun between the
-#      pronoun and the adverb misses.
-#
-# The violation is a conjunction of six facts. All must hold, and any one missing keeps it quiet:
+# The violation is six facts together:
 #   1. the closing text run contains a deferral phrase and, in the same sentence, names an artifact:
 #      a path, a filename, an address, a symbol, a run id, or an artifact noun under a determiner;
-#   2. no tool call in the turn touched it. Keyed on strong tokens only -- a path, a filename, an
-#      address, a hyphenated repo name -- because almost every command in this repo mentions some
-#      log, and letting the bare word clear the check would clear the instance above;
-#   3. the evidence exists. Deferring to a log a run has yet to write is a plan, not a skipped read,
-#      and this repo defers to future evidence constantly;
+#   2. no tool call in the turn touched it, keyed on strong tokens (a path, filename, address,
+#      hyphenated repo name), since almost every command mentions some log;
+#   3. the evidence exists; a log a run has yet to write is a plan;
 #   4. the read does not need the user -- no question, no observation only they can make;
 #   5. no genuine blocker was stated;
 #   6. no live background work is carrying it.
@@ -53,16 +25,9 @@
 #   DEFERFACTS|deferral=<clause>|consulted=0|1|future=0|1|userneed=0|1|blocked=0|1|carried=0|1
 # Empty output when the closing message deferred to no existing evidence.
 #
-# Fenced code, backticked spans and double-quoted spans are blanked before phrase matching, so
-# quoting the ban -- this file, the policy, a fixture, a report about the guard -- cannot trip it.
-# They are blanked to spaces rather than removed, which keeps every offset intact so the artifact
-# scan can run over the raw sentence: an artifact name is usually written in backticks, and stripping
-# the span would delete the very thing the rule asks about.
-#
-# The shared half of the classification (transcript discovery, turn bucketing, blocked-on-user
-# phrasing, live background work) comes from `scripts/cupcake_turn_scan.py`, the module the
-# idle-hold, unexecuted-promise and described-next-step signals already read, so the guards cannot
-# drift into disagreeing about the same turn. Fail-open (empty output) on any error.
+# Fenced, backticked and double-quoted spans are blanked to spaces for phrase matching, keeping
+# offsets so the artifact scan reads the raw sentence (artifact names are usually backticked). The
+# shared classification comes from `scripts/cupcake_turn_scan.py`. Fail-open on any error.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT
@@ -117,22 +82,15 @@ def scrub(text):
 
 
 # --- (1) a deferral to evidence -----------------------------------------------------------------
-# Each alternative asserts that an answer is available somewhere the turn did not go. The last two
-# families are the announcement of an imminent read, which is the same deferral with the artifact
-# left implicit; they still need an artifact in the sentence to fire.
+# Each alternative asserts an answer is somewhere the turn did not go; the last two announce an
+# imminent read and still need an artifact in the sentence.
 ARTIFACT_NOUNS = (
     r"log|logs|logfile|dump|dumps|trace|traces|transcript|disassembly|binary|output|artifact"
     r"|artifacts|telemetry|report|manifest|capture|record|records|file|listing"
 )
-# A short gap inside one sentence. A full stop is allowed only when no whitespace follows it, which
-# is what lets `target/er-me3-runs/latest.log` sit between the verb and the adverb in "I am reading
-# target/er-me3-runs/latest.log next": excluding every dot excluded exactly the filenames the rule is
-# about, and the two phrasings that carried one went silent.
+# A short gap inside one sentence; a full stop only with no whitespace after it, so a filename fits.
 GAP = r"(?:[^!?;\n.]|\.(?!\s))"
-# The announcement of an imminent read has to end on its adverb. Without the anchor it swallowed a
-# report of a read already under way -- "Reading it now - `ersc.dll` is on disk and the three frames
-# are exact" -- where the rest of the sentence carries what the file said. The sibling guard measured
-# and deleted the same false positive from its own participle pattern.
+# The announcement must end on its adverb, so "Reading it now - `ersc.dll` is on disk ..." is a report.
 ADVERB_END = r"(?=\s*(?:[.!?;,]|$))"
 DEFERRAL_RE = re.compile(
     # "the next measurement is ...", "our honest next check would be ..."
@@ -154,10 +112,8 @@ DEFERRAL_RE = re.compile(
     # "that will tell us", "it would settle which branch ran"
     r"|\b(?:that|this|it)\s+(?:will|would|should)\s+"
     r"(?:say|tell|show|answer|settle|confirm|decide)\b"
-    # "its own log records that", "the trace at 0x140d39df0 already holds that". The object has to
-    # end the clause: a pronoun with more sentence after it is a report of what the artifact said
-    # ("the log even says it resolved WITHOUT hooking Seamless"), which is the wanted behaviour and
-    # was the last surviving false positive in the transcript replay.
+    # "its own log records that". The object must end the clause: more sentence after it reports
+    # what the artifact said.
     r"|\b(?:its|their|the|that|this|our)\s+(?:own\s+)?(?:\w+\s+){0,3}?"
     r"(?:" + ARTIFACT_NOUNS + r")\b" + GAP + r"{0,30}?\b"
     r"(?:records|answers|says|holds|has|shows|tells)\s+"
@@ -281,11 +237,8 @@ WAITS_ON_RESULT_RE = re.compile(
 )
 
 
-# Sentence boundaries. Semicolons end a sentence here, matching the sibling guards: a closing line
-# often chains an observation and a deferral with one, and the deferral is its own claim. A full stop
-# counts only when whitespace or the end of the run follows it, which is what keeps
-# `er-quickload-autoload-debug.log` one token instead of two sentences -- the failure the sibling
-# guard's own comment records as a misplaced sentence start, reproduced here before it was fixed.
+# Sentence boundaries: `;` ends one, as in the sibling guards; a full stop only before whitespace or
+# the end, so `er-quickload-autoload-debug.log` stays one token.
 BOUNDARY_RE = re.compile(r"[!?;\n]|\.(?=\s|\Z)")
 
 
@@ -347,12 +300,8 @@ if not hit:
     sys.exit(0)
 
 # --- (2) a tool call in this turn opened it -----------------------------------------------------
-# A strong token in a command is not enough on its own when the sentence named the artifact by kind
-# as well: `er-invasion-warp` appears in a command that opened
-# `crates/er-invasion-warp/src/local_invasion_filter.rs`, and that command did not open the crate's
-# log. So a tool call clears the check only when one command carries the token and, if the sentence
-# also named a kind, a word of that kind. A sentence naming only a path or an address keeps the plain
-# token test, because there is no kind to pair.
+# When the sentence also names a kind ("log"), one command must carry both the token and a word of
+# that kind: opening `crates/er-invasion-warp/src/...` is not opening the crate's log.
 tool_texts = [
     tool_input_text(block).lower() for kind, block in turn.blocks if kind == "tool"
 ]

@@ -7,9 +7,7 @@
 //! fingerprints that say whether the renderer came back wearing the imported gear rather
 //! than merely being asked to.
 //!
-//! Split out of `counters.rs` as a pure code move: nothing is renamed and no initial value
-//! changes. Every name here is re-exported from `er_telemetry_core::counters` with a glob, so
-//! each consumer still spells it `er_telemetry_core::counters::<name>`.
+//! Re-exported from `er_telemetry_core::counters` with a glob.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 

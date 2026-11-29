@@ -1229,8 +1229,7 @@ def record_mask(hits):
 #: its `dmgHitRecordLifeTime` (handed down from the first row above 0, `er-mechanics-spells.
 #: record_lifetime`). So Wave of Gold's 4000 -> 4001 -> ... -> 4045 travelling wave, which changes
 #: AtkParam row as it goes (905, 907, 906, 908 at FinalDamageRate 0.8 / 0.7 / 0.65 / 0.6), and
-#: Surge of Faith's flame 2371 with the 2375 it leaves, are one hit per victim each. `skill_hits`
-#: listed every AtkParam row of such a tree and the sums priced them all, until 2026-11-14.
+#: Surge of Faith's flame 2371 with the 2375 it leaves, are one hit per victim each.
 #: Not modelled: a member that still touches him once the record lifetime runs out hits again.
 #: Where a member can be made after the lifetime (its parents' lives summed past it), that may
 #: under-count: Smithing Art Spears (200002313 then 200002314, both penetrating and standing, list
@@ -2201,10 +2200,9 @@ def skill_option(t, weapon_id, sword_arts_id, ctx, level, defender=None, def_mod
 # bullet at speed 0 flies nothing, so it never passes `homingBeginDist`, and its speed is not
 # above 1e-4 (the in-flight homing below). FUN_14038f120 turns the whole 3D forward, and the point
 # is the target's lock-on DummyPoly (220 on c0000, 1.24 m up on the idle pose, `lock_point`) plus
-# `targetYOffsetRange` (decoded 2026-11-12, "Launch frames" below). Every flight takes it (round 4:
-# `row_shots` in `fly_members`, which flies the punish geometry, and the spell record counts,
-# `er-mechanics-spells._fly_records`; until then the punish geometry turned the horizontal heading
-# only). That the caster is locked on to the defender, so the target slot holds him, is `INFERRED`.
+# `targetYOffsetRange` (decoded 2026-11-12, "Launch frames" below). Every flight takes it
+# (`row_shots` in `fly_members`, and `er-mechanics-spells._fly_records`). That the caster is
+# locked on to the defender, so the target slot holds him, is `INFERRED`.
 # The aim point is his position, not a lead: `predictionShootObserveTime` (+0xb8), which would lead
 # it, is 0 on every player bullet (below).
 #
@@ -2411,7 +2409,7 @@ _FLIGHT = {}
 #   * any other id, a dummy not found, a shield's skill (its hand is not known, `held_models`), or
 #     a clip with no unpacked HKX: the root's position at the event plus `BULLET_ORIGIN_M` ahead
 #     and `BULLET_ORIGIN_HEIGHT_M` up (`INFERRED` placeholder); with no clip at all, the caster's
-#     start position (the old placement).
+#     start position.
 #
 # Which way the shot starts (`VERIFIED` 2026-11-10, 1.16.2 named dump on :8765; addresses 1.16.2).
 # The event's orientation byte (`orient`) picks it: TAE 2 `BulletBehavior` (0x140426e60) hands
@@ -2745,7 +2743,7 @@ def _unit(yaw_deg, pitch_deg):
 #     `sfxPostureType` (+0xc0, read at 0x14039b52a): 1 turns the frame so its up is world +Y
 #     (FUN_14038fc20, the shortest turn, FUN_1403ae200), 2 so its up is the hit normal (+Y on an
 #     expiry, `KillBullet`; the ground's on a map hit). On a character hit the normal is the
-#     contact's (round 4, `VERIFIED` chain): FUN_14039dcc0 passes hit record +0x10, which
+#     contact's (`VERIFIED` chain): FUN_14039dcc0 passes hit record +0x10, which
 #     FUN_14038c100 copies from AttackDamageInfo +0x1b0, which FUN_140523710 sets from its contact
 #     entry +0x10 (DmgIns +0x238, FUN_140522590), which FUN_140521c80 fills from an hknp closest-hit
 #     shape cast against the victim's body (the result's normal, w 0, beside the position, w 1). That
@@ -3595,9 +3593,8 @@ def _flight(r, pos, heading, speed=None):
 # (`INFERRED`).
 # Modelled (`homes`, `_fly_loop`): that rule at `BULLET_FPS`, in 3D, toward the defender's lock-on
 # point (`lock_point`: DummyPoly 220, which FUN_140394910 returns for the lock target) plus the
-# row's `targetYOffsetRange`, where he is on that frame (round 4: every flight, the punish geometry's
-# with the record counts'; the 2D turn of the horizontal heading it replaces kept a shot's straight
-# climb or fall). That the target slot holds the defender is the aim's `INFERRED` lock-on; with no
+# row's `targetYOffsetRange`, where he is on that frame, for every flight. That the target slot
+# holds the defender is the aim's `INFERRED` lock-on; with no
 # target (`fly_tree` without one, the reach) a shot flies straight.
 # `isEnableAutoHoming` (+0x9c bit 4), `hormingOffsetRange` (+0x54) and `homingAngleX` (+0xd4) are not
 # read by FUN_140398270. `isEnableAutoHoming` is read once in the whole image (`VERIFIED` 2026-11-12,
@@ -3910,9 +3907,8 @@ def fly_members(t, bt, n=1, fire=0.0, launch=None, defender=None, aim=True, held
             T = fire + (t0[None, :] + np.arange(window + 1)[:, None] / BULLET_FPS) * TAE_FPS
             # Read on `T` (positions, members) against the members as one row: `defender` is
             # elementwise in (frame, member), so each entry is the one the flat read of `T` against
-            # the members tiled gives, without the tiled member arrays (until 2026-11-21 flat: the
-            # line was 29% of Founding Rain of Stars' set, py-spy, .worktrees/haima
-            # target/haima/prof-frs.txt). Laid out as the flat read's reshape was, C order.
+            # the members tiled gives, without the tiled member arrays. Laid out as the flat read's
+            # reshape, C order.
             track = tuple(np.ascontiguousarray(np.broadcast_to(a, T.shape)) for a in defender(T, who[None, :]))
         # Members whose shots read the same (where it is made, its frame, speed and time, and the
         # member's place and invincibility over its flight) fly the same and touch him alike: each
@@ -4209,8 +4205,7 @@ def fly_tree(t, bt, target=None, launch=None):
 # hits no character). The map collision shape is not decoded: the flat-ground rule above is
 # `INFERRED`.
 #
-# Free aim (the user, 2026-11-10: Great Oracular Bubble "can be free aimed directly at the
-# floor"; a game fact from the user, not traced: the launch's aim angles come from
+# Free aim (stated by the user 2026-11-10, not traced: the launch's aim angles come from
 # `IsBulletAimAngleSet`, FUN_1403fb0b0, whose setter was not read). A caster who is not locked on
 # may pitch a spell's shot down so its carrier bursts on the ground (`floor_launch`): the shot then
 # has no lock-on target, so no lock-on aim and no homing (`INFERRED`: free aim is aiming without
@@ -4676,7 +4671,7 @@ def skill_landing(t, weapon_id, sword_arts_id, hits, poises, distances=LANDING_D
             last = tc
             cum += x['poise']
             # Toughness at 0 or below breaks (`FUN_140486bf0`, `VERIFIED`; `CaughtModel` and
-            # `er-mechanics-interrupt` read it so); `>` until 2026-11-16.
+            # `er-mechanics-interrupt` read it so).
             broken = cum >= p
             if broken:
                 cum = 0.0
@@ -7019,30 +7014,20 @@ def _move_key(move):
 
 
 # ---------------------------------------------------------------------------------------------
-# the roll he is in (version 26)
+# the roll he is in
 #
-# User, 2026-11-16: "I don't know what the model is doing, I just want it to be accurate, and
-# logically consistent". Until version 26 a defender who escaped one burst of an attack met the
-# next one back at the distance he started from, free to dodge again from the burst's last live
-# frame plus his roll's recovery past its invincibility (`INFERRED` then), whatever his roll did.
-# The spell kit's re-aimed casts already carried him (`er-mechanics-spells.CastThreats._touches`:
-# each roll from where the last one left him, the next no sooner than the last one's start plus its
-# dodge cancel). Now every outcome does: an escaping press leaves him on that roll's root motion
-# from its start, invincible for its own frames, standing where its clip leaves him, and able to
-# dodge again only from its start plus its dodge cancel; the next burst is read against that
-# (`dodge_chain`, `FollowupModel`, `volley_outcome`). A track is where he has been carried:
+# An escaping press leaves him on that roll's root motion from its start, invincible for its own
+# frames, and able to dodge again only from its start plus its dodge cancel; the next burst is
+# read against that (`dodge_chain`, `FollowupModel`, `volley_outcome`, and the spell kit's
+# `er-mechanics-spells.CastThreats._touches`). A track is where he has been carried:
 # ((start, x, z, move), ...) in time order, each segment the root motion `move['path']` from real
 # frame `start` added to (x, z), the place it started from (sideways, back from where he first
 # stood); before the first segment he stands where he started.
-#
-# Version 27 (the same user words): two of version 26's stand-ins replaced by what the clips say.
-# * His place. Version 26 stood him where the first whole frame of his roll's dodge cancel (f21)
-#   left him; the clip goes on carrying him past it (the back roll 3.71 m back at f21, 3.17 m at
-#   its end; a side roll 3.42 m aside at f21, 4.41 m at f56, `MEASURED` from `roll_motion`). Now a
-#   segment is the whole clip (`track_extend`): free to dodge again from its dodge cancel, he is on
-#   its root motion until he next acts, a later press starting from where it has him then.
-# * The attacker's facing. Version 26 turned the attacker fully to face where the last roll left
-#   him before each later burst and not at all within one (`INFERRED`). Now his facing follows the
+# * His place. A segment is the whole clip (`track_extend`), not where the dodge cancel (f21) left
+#   him: the clip goes on carrying him past it (the back roll 3.71 m back at f21, 3.17 m at its
+#   end; a side roll 3.42 m aside at f21, 4.41 m at f56, `MEASURED` from `roll_motion`). Free to
+#   dodge again from its dodge cancel, he is on its root motion until he next acts.
+# * The attacker's facing follows the
 #   clip's own turn rules every update (`clip_turn`, `_facing`): locked on, he turns toward the
 #   defender at most the rate the clip allows that frame, read by `er-mechanics-reach.turn_rate_at`
 #   from the TAE (0 under JumpTable 7 'Disable Turning', else the last usable TAE 224 SetTurnSpeed,
@@ -7051,11 +7036,10 @@ def _move_key(move):
 #   in (`_turn_apply`): a melee sample at its own frame, a shot at its launch (`TL`). Savage Claws
 #   turns at 600 deg/s through its first five claws and is locked from f70; Rosus's Summons is
 #   locked from f41.1, before its first burst (`TAE`, 2026-11-16). The tracks stay in the attack's
-#   start frame (no more turning the track, version 26's `face_track`), and a roll out of a track
-#   is taken facing the attacker (`oriented`).
+#   start frame, and a roll out of a track is taken facing the attacker (`oriented`).
 # A homing or aimed shot is flown again at where the track puts him (`_homing_touch`), with no
 # facing applied (its aim at creation follows him). The spell kit's re-aimed casts
-# (`er-mechanics-spells.CastThreats`) chain their re-rolls by `dodge_presses` too (version 27).
+# (`er-mechanics-spells.CastThreats`) chain their re-rolls by `dodge_presses` too.
 
 #: A defender who stands where his track left him (`still_move`): one frame of no travel, no
 #: invincibility, every cancel at once.
@@ -7260,10 +7244,8 @@ def turn_shift(turn, frames):
 
 
 #: {key: (theta array or None)} (`_facing`), the one read last at the end: past `FACING_CACHE`
-#: entries or `FACING_BYTES` of arrays the one read longest ago goes. Until 2026-11-18 it was emptied
-#: at 20,000 entries only, and kept across attack sets: one set of Ghostflame Ignition held 10,422
-#: entries and 718 MiB of arrays in it (the timing log's item of 2026-11-18 09:10), so a long set
-#: could hold about 1.4 GB in it. `MEASURED` 2026-11-18 by target/wf/memory/setmem.py: Swift
+#: entries or `FACING_BYTES` of arrays the one read longest ago goes. `MEASURED` 2026-11-18 by
+#: target/wf/memory/setmem.py: Swift
 #: Slash's set held 12,312 entries and 710 MiB at its largest; with 256 MiB it held at most 6,952
 #: and turned the attacker 9,040 times where keeping every facing turns him 5,735 times (43,472
 #: reads), and Divine Beast Frost Stomp's set read none of its 5,185 facings twice. Emptied with
@@ -7561,7 +7543,7 @@ def _homing_entries(part, reg, dist, moves, air, starts, keep=True, least=False)
     # at frame -1 (`moved`).
     PX1 = np.concatenate([np.zeros((len(moves), 1)), PX], axis=1)
     PZ1 = np.concatenate([np.zeros((len(moves), 1)), PZ], axis=1)
-    # A move out of an earlier one (`carried`, version 26): it starts from where its track has him
+    # A move out of an earlier one (`carried`): it starts from where its track has him
     # at each start, and before it he is on the track. Per move, the origins at the starts.
     tracks = [mv.get('track') if mv is not None else None for mv in moves]
     origins = [track_at(trk, mstarts[j])[:2] if trk else None for j, trk in enumerate(tracks)]
@@ -7762,9 +7744,8 @@ def _homing_many(g, dist, reqs):
             for k in _part_keys(part, tts):
                 out[r] = np.minimum(out[r], tts[k][slice(None)] + 0.0)
         # Chunks of up to `HOMING_MANY_MEMBERS` defenders, each move flown from its own starts
-        # (`_homing_entries` with a start list per move). Until 2026-11-19 a chunk flew every move on
-        # its starts' union: Golden Land then R2 at 1.5 m flew 110,178 defenders for 79,711 asked in
-        # its first 90 s (.worktrees/gl-stall prof2).
+        # (`_homing_entries` with a start list per move), not on the starts' union, which flew
+        # 110,178 defenders for 79,711 asked (Golden Land then R2 at 1.5 m, 2026-11-19).
         lat.sort(key=lambda e: (int(e[1].min()), int(e[1].max())))
         chunks, cur, size = [], [], 0
         for e in lat:
@@ -7871,8 +7852,8 @@ def _homing_touch(g, dist, move, starts):
                 # own, so no other grid reads the bucket's other starts (`_homing_batch` flies it at
                 # no other distance either), and each start flies on its own, so the numbers are the
                 # same (2026-11-18, target/wf/goldenland chkG and chkG2: 948 such answers, flown
-                # alone or together by `_homing_many`, against the bucketed flights, every byte equal;
-                # interval children included since 2026-11-18, `fly_members`).
+                # alone or together by `_homing_many`, against the bucketed flights, every byte
+                # equal, interval children included).
                 lo, hi = ii.min(), ii.max() + 1
             else:
                 lo, hi = bucket
@@ -7994,7 +7975,7 @@ def _geo_first_touch(g, dist, move, starts, px, pz, n, radius, bound=None):
     lim = found if bound is None else np.asarray(bound, float)
     immune = not move.get('air') or bool(g.get('AIR'))
     iframes = move['iframes']
-    # A move out of an earlier one (`carried`, version 26): before its start he is on the track, and
+    # A move out of an earlier one (`carried`): before its start he is on the track, and
     # it starts from where the track has him then.
     trk = move.get('track')
     if trk:
@@ -8108,8 +8089,7 @@ def _catches_read(geoms, dist, move, starts, radius):
         r = hprs[h]
         if r is not None:
             # One frame's tie in one record goes to the lower priority, then to the attack created
-            # first, as `CaughtModel._play` breaks it (DmgMan's list, FUN_140527d40; version 21:
-            # until then the earlier geometry in the list took it, and the play could land both).
+            # first, as `CaughtModel._play` breaks it (DmgMan's list, FUN_140527d40).
             bp = rec_p[best_h]
             wins = (rec_i[best_h] == rec_i[h]) & ((rec_p[h, 0] < bp[:, 0])
                                                   | ((rec_p[h, 0] == bp[:, 0]) & (rec_p[h, 1] < bp[:, 1])))
@@ -8865,12 +8845,9 @@ def volley_outcome(bursts, worth, dist, cue=0.0, floor=0.0, families=None, my_ro
 # ---------------------------------------------------------------------------------------------
 # a follow-up pressed late
 #
-# User, 2026-11-10: "you can delay your followup slightly if you think your opponent will attempt
-# to roll a projectile from the first part". `sequence_outcome` cannot show that: a burst the
-# defender evaded holds his next dodge back to the burst's last live frame plus his roll's recovery
-# (`INFERRED` there), not to his own roll, so where a follow-up lands against his roll does not
-# depend on when he rolled. `FollowupModel` plays the opening as `sequence_outcome` does and then
-# meets the follow-up with the roll he actually made:
+# A follow-up may be delayed against a defender expected to roll the first part's projectile
+# (user, 2026-11-10). `FollowupModel` plays the opening as `sequence_outcome` does and then meets
+# the follow-up with the roll he actually made:
 #   * the press. `skill_followups`' window is where the follow-up's SpEffect, input and cancel
 #     windows overlap; a press inside both of the latter is ready on that frame (`VERIFIED`,
 #     attacks.md section 4: `CSChrActionRequestModule::UpdateFromManipulator`), so any frame of
@@ -8882,8 +8859,8 @@ def volley_outcome(bursts, worth, dist, cue=0.0, floor=0.0, families=None, my_ro
 #     alone). A press of his on the last opening burst that reaches him standing leaves him
 #     rolling from that start: the follow-up catches him when it touches him outside that roll's
 #     invincibility before its dodge cancel (`_catches` on the roll's path); otherwise he is free
-#     from the dodge cancel, where it had carried him (version 26, `track_extend`; until then
-#     placed back at the distance), and none of the follow-up's samples before then count again
+#     from the dodge cancel, where it had carried him (`track_extend`), and none of the
+#     follow-up's samples before then count again
 #     (the roll judged them). His floor is taken on the 60 Hz update grid (`DODGE_STEP`).
 #   * his plan. He knows the attack as pressed at once, as `sequence_outcome`'s defender knows
 #     every attack (cue 0), and from that floor dodges the follow-up's bursts as it does. A press
@@ -9386,7 +9363,7 @@ class _TouchTable:
         if rows <= 0:
             # A grid that starts past its end (a burst whose last sample is over before he can press
             # out of the roll he is in, `_tab`): every start he can make is past it and reads `stand`
-            # (`first`). Until 2026-11-17 this built a table of negative rows and stopped the run.
+            # (`first`).
             self.T, self.gid, self.n = np.array([math.inf]), np.array([-1]), 0
             self.nxt = np.zeros((0, 1), np.int32)
             return
@@ -9399,8 +9376,8 @@ class _TouchTable:
                 continue
             if 'HOMING' in g:
                 # A geometry with a homing record is flown again after him from every start, as
-                # `_catches` reads it (`_homing_touch`; version 27: until then the table read its
-                # stored samples). Its first touch per start is one sample of the table there, so a
+                # `_catches` reads it (`_homing_touch`). Its first touch per start is one sample
+                # of the table there, so a
                 # cut past it finds none of it (a touch before the cut was judged by the roll he is
                 # coming out of, which read the same flight).
                 tt = np.asarray(_homing_touch(g, dist, move, grid), float)
@@ -9706,7 +9683,7 @@ class FollowupModel:
                 self._tabs[key] = _TouchTable(gs, dist, None)
             else:
                 gs, lo, hi = self._tab_grid(dist, move, bi)
-                # A move carried out of an earlier roll (version 26): past the grid he never starts it,
+                # A move carried out of an earlier roll: past the grid he never starts it,
                 # so those starts read the track he is on (`_stand_tab`). The whole follow-up's table
                 # is read by `_rolled` alone, at a few starts: its rows are read as asked, and the
                 # standing table only when a start past its grid is (`_RowsTable`).
@@ -10029,9 +10006,7 @@ class FollowupModel:
                             coef[self.where[ix[hit]]] += wt
                         else:
                             # A catch in a dodge of his, or in the roll he is still on: a play, kept
-                            # raw until the delay it is read at is known (`_resolve`; version 26:
-                            # until then one made while an opening sample could still touch him was
-                            # weighed on its geometry, as a catch of a defender standing).
+                            # raw until the delay it is read at is known (`_resolve`).
                             rk = (int(ix[hit]),) + (play[0]['anim'], float(play[1]), float(play[2]))
                             if rk not in raw:
                                 raw[rk] = [play[0], 0.0]
@@ -10232,7 +10207,7 @@ class FollowupModel:
             key = ('open vals', fi, round(dist, 2), k, len(grid), track_key(track))
             if key not in self._stages:
                 # His roll out of where earlier opening rolls carried him, facing the attacker
-                # (`_from_track`, version 27: that track is no longer taken as settled).
+                # (`_from_track`).
                 m, mv = self._from_track(dist, fi, k, track)
                 end = dodge_end(m)
                 gains = self._gains(fi, dist, track)[0]
@@ -10343,8 +10318,8 @@ class FollowupModel:
                                 nxt[k_] = [t2, s0 + dodge_end(oms[k]), mass * w]
                 states = nxt
             free = list(states.values())
-        # Version 27: an opening burst after the last that reaches him standing can still touch him
-        # where a roll carried him (until then it was never read). Each such burst is met as the last
+        # An opening burst after the last that reaches him standing can still touch him
+        # where a roll carried him. Each such burst is met as the last
         # one is (his press there aimed for what it leaves him against the follow-up, `_open_vals`),
         # and the press that meets the follow-up is then that burst's. `pend` holds the states still
         # free: (track, floor, mass, (the track he pressed out of, move index, start) of the press
@@ -10461,7 +10436,7 @@ class FollowupModel:
                 s0 = _grid(s)
                 # The track he pressed out of, collapsed when its clips are over by then.
                 tc_ = collapse_track(trk, s0) if trk else trk
-                # His roll facing the attacker (`_from_track`, version 27), on each delay's clock: a
+                # His roll facing the attacker (`_from_track`), on each delay's clock: a
                 # track still moving at the press moves `d` earlier with it (`_shift_track`).
                 m, _ = self._from_track(dist, fi, k, tc_)
                 end = dodge_end(m)
@@ -10480,8 +10455,7 @@ class FollowupModel:
                 for d in np.nonzero(hit)[0].tolist():
                     caught[i, d] = self._mid('follow', int(self.follow_index[fh[d]]), mvd[d], s0 - float(self.delays[d]),
                                              float(ft[d]), d)
-                # Free from its dodge cancel, on its whole root motion (version 27; version 26 stood
-                # him where its dodge cancel had carried him).
+                # Free from its dodge cancel, on its whole root motion.
                 after = track_extend(tc_, m, s0)
                 sid[i, ~hit] = sid_of(_grid(s0 + end), True, after) + np.nonzero(~hit)[0]
                 # The roll and where it started, his punish's (`_shares`; `mixup`'s 'none' column).
@@ -10979,10 +10953,9 @@ def zero_sum_game(M):
 #   * he stands at the situation's distance when the catching hit first touches a defender who
 #     stands there (`INFERRED`: a defender caught mid-roll is placed so too);
 #   * each hit that lands applies its poise (`poise`, cumulative, refilled on a break, against the
-#     defender's own: since version 21 each pool build's own, `computed.poise.altered` (Bull-Goat's
-#     Talisman) else `original`, the plays mixed by the builds' shares, where until then every
-#     defender held with the median `original`, 62 at RL 150; the pool's own median is 68, and 14.3%
-#     of it holds above Savage Claws' 108-poise first claw, `MEASURED` 2026-11-16) and it breaks
+#     defender's own: each pool build's own, `computed.poise.altered` (Bull-Goat's Talisman) else
+#     `original`, the plays mixed by the builds' shares; the pool's median is 68, and 14.3% of it
+#     holds above Savage Claws' 108-poise first claw, `MEASURED` 2026-11-16) and it breaks
 #     him when it takes him to 0 or below (`>=`, `FUN_140486bf0`), and plays its damage level's reaction (`caught_branch`: the poise-break
 #     level, or SpEffect 6352's while poise holds, `er-mechanics-frame-advantage.reaction_level`);
 #     a reaction that locks carries him back by `displacement_fn` (knockback, `VERIFIED`, plus the
@@ -10991,13 +10964,13 @@ def zero_sum_game(M):
 #     additive flinch) neither holds nor moves him and leaves a running reaction running. Two hits
 #     in one update are one reaction (`_update`);
 #   * when the reaction lets him he leaves: by a medium roll (`roll_motion`, its invincibility
-#     included) from its roll cancel and then, from the roll's move cancel (f22; its dodge cancel,
-#     f21, until version 21), at run speed the way it carried him, or at run speed
+#     included) from its roll cancel and then, from the roll's move cancel (f22), at run speed
+#     the way it carried him, or at run speed
 #     (`er-mechanics-neutral.frames_per_metre`) from its move cancel, straight back or straight to
 #     a side (`_escapes`: the roll that ends furthest back, each roll that ends more to a side than
-#     back, and the three runs), whichever lands the smaller share of the attack's hits. Until
-#     2026-11-14 he left straight back only, which kept him inside a lingering line laid along the
-#     attack axis for as long as it lasted (Ghostflame Ignition's R1 trail, `_escapes`);
+#     back, and the three runs), whichever lands the smaller share of the attack's hits; straight
+#     back alone would keep him inside a lingering line laid along the attack axis (Ghostflame
+#     Ignition's R1 trail);
 #   * a later hit lands only where its own geometry touches him on that path (held back by his
 #     body as `_catches` holds it); a hit list that re-hits every `dmgHitRecordLifeTime`
 #     (`CAUGHT` `lists`, the `full` rule's ticks) lands each tick only while a sample of its
@@ -11006,14 +10979,11 @@ def zero_sum_game(M):
 #     geometry) starts at the first touch of its own samples, not of the geometry's: when the
 #     geometry catches him only the lists live at that frame land, a list whose bullets have
 #     all ended by then never lands, and one whose bullets come later lands where they touch him
-#     on his path, its own poise and reaction applied then (2026-11-16, the user: "I'm quite
-#     curious if the ranking for rosus summons model correctly accomodates for the projectiles
-#     since they hit at different times". Rosus's Summons' three 2 m bursts, Bullet 2872 ->
-#     2873 -> 2874, each `life` 0.23 s and `isPenetrateChr` 1 with no shared record, landed all
-#     three on the frame the first touched him, with one burst's poise and one reaction);
-#   * his own whiff's recovery holds him (2026-11-16, version 21; the user: "So you're saying that
-#     the opponent has to swing, and wiff before your first claw attack lands, and all the other 5
-#     will also land?"). The punish situation's two floors (`er-mechanics-spells.punish_situations`:
+#     on his path, its own poise and reaction applied then (Rosus's Summons' three 2 m bursts,
+#     Bullet 2872 -> 2873 -> 2874, each `life` 0.23 s and `isPenetrateChr` 1 with no shared
+#     record, land one at a time);
+#   * his own whiff's recovery holds him. The punish situation's two floors
+#     (`er-mechanics-spells.punish_situations`:
 #     the real frames from the end of his whiff's last hit window, which is the punish's frame 0,
 #     to the whiff's dodge cancel, and to its move cancel or the dodge cancel, whichever is later)
 #     are the same floors `dodge_presses` keeps his dodge behind. A catch before a floor finds him
@@ -11026,19 +10996,17 @@ def zero_sum_game(M):
 #     (`W_DamageLv<n>`, the same source), which ends the recovery: from then on its own cancels
 #     release him, the floors no longer. The floors are the caller's, after the attacker's run in has
 #     used them up (`net_parts`' `choose`); None (the strike's pricing, the selftests' plays) holds
-#     him to nothing, as before. Until version 21 a flinch freed him on the catching frame, so a
-#     defender caught at f17 by Savage Claws' first claw with 41 frames of recovery left rolled out
-#     at f17;
-#   * he may jump out when a hit is `AIR` (version 21), as a dodger may (`sequence_outcome`'s
+#     him to nothing;
+#   * he may jump out when a hit is `AIR`, as a dodger may (`sequence_outcome`'s
 #     families): the jump in place (`jump_motion`), its invincibility only against `AIR` samples
 #     (`_catches`' rule), through the roll's gate (`INFERRED`), then running back from its landing;
 #   * what one catch lands is capped at that defender's own health (`worth_of` `hp`: each pool
-#     build's health with its poise, per run of poises that play alike, version 21);
+#     build's health with its poise, per run of poises that play alike);
 # `INFERRED`: lists of one geometry live at the same frame start together and react as the one
 # with the most poise; a list without `rows` (a melee window, a list of a record shared down the
 # lineage, a list whose bullets home or are aimed at him and move after they are made, which
 # follow him where the stored samples, the flight against him standing, do not: Stars of Ruin's
-# stars) is read on every sample of its geometry, as before (Ghostflame Ignition's hop explosion
+# stars) is read on every sample of its geometry (Ghostflame Ignition's hop explosion
 # with its trail);
 # the instances of one list (a fan, interval children) tick together; the knockback left when he
 # cancels into his escape is dropped; the knockback itself is straight back.
@@ -11122,26 +11090,24 @@ def caught_shape(g):
 # stands. One geometry holding a chain of lists, each list's bullets made on the frame the last
 # one's end (Rosus's Summons: Bullet 2872 -> 2873 -> 2874, `HitBulletID` at expiry, 0.25 s apart at
 # one spot), so credited a dodge that escapes the first burst and is first touched by a later one
-# with the play from the first burst's standing touch: all three bursts (`MEASURED` 2026-11-16, the
-# issue: a quarter of the dodge presses at floor 50, 4.5-5.5 m, are first touched by burst 2 or 3).
+# with the play from the first burst's standing touch: all three bursts (`MEASURED` 2026-11-16: a
+# quarter of the dodge presses at floor 50, 4.5-5.5 m, are first touched by burst 2 or 3).
 # `split_chains` makes such a geometry one geometry per list, so which burst first touches him is
 # the catching geometry, in `reaction_outcome` and `OutcomeForm` alike, with no change to either:
 #   * a chain is every list with its own `rows` over the geometry's `B`, each sample one list's,
 #     and in time order each list's last sample on the frame of the next one's first (`_live`'s
 #     reading: the frame a bullet ends on is its child's first). Lists live together, a list without
 #     `rows` (a melee window, a record's, a list whose bullets home or are aimed at him after they are
-#     made: Stars of Ruin's) or a gap between two lists keep the geometry whole, as before. A gap
+#     made: Stars of Ruin's) or a gap between two lists keep the geometry whole. A gap
 #     would make the parts separate bursts (`er-mechanics-spells._bursts`), each dodged on its own,
 #     which the whole geometry never was;
-#   * each part keeps its frame, its `wf` and its list's `w`, so the worth weights sum as before
+#   * each part keeps its frame, its `wf` and its list's `w`, so the worth weights sum as the whole's
 #     (`CaughtModel.weights`), and every other key of the geometry (`HPR`, `AIR`, `TOUGHNESS`,
 #     `GUARD`, `EVENT`); a `HOMING` record keeps the shots of its own rows (its part's `rows`,
 #     `_part_keys`: each flight's shots of those rows, whatever slots its interval children take),
 #     so the flight again is one flight for all of them (`_homing_entries` keys it with no `index`
 #     or `rows`); a part none of whose shots in the flight with no target is flown again keeps its
-#     stored samples. Until 2026-11-19 the part kept the lineage keys of the flight with no target
-#     (`fly_shots`), which name every shot of a flight against a dodge only while its interval rows
-#     make no more children than that flight's and, past `BULLET_INTERVAL_CAP`, the same number;
+#     stored samples;
 #   * `CHAIN` (i, n, first frame, the next part's first frame or inf) marks a part. The frame two
 #     parts share belongs to the later (`_catches_read` gives it a tie there; a part that has not
 #     caught him does not catch on it in `CaughtModel._play`), and the escape a caught defender takes
@@ -11272,12 +11238,9 @@ def _escapes():
 #: held, the cap's key): the tables})} (the value and geometries kept so their ids name them): at
 #: most `ESCAPE_VALUES` values (a shifted value holds its shifted geometries alive) and
 #: `ESCAPE_TABLES` tables each; and of its capped sums (`_cap_sum`). Each emptied when full.
-#: `ESCAPE_TABLES` was 4096 until 2026-11-18: a follow-up form keeps one model per press delay, and
-#: Waves of Darkness then R2 f68's 28 models held 1,507 MB of tables after 218 of the 3,483
-#: situations (`MEASURED`, `target/wf/waves/exact.py` with `EXACT_SIZES`, every 16th situation),
-#: on the way to a bound of 28 x 2 x 4096 tables of 23 KB, 5.3 GB; the full set's run reached its
-#: 10 GiB cap after 2,848 s of CPU with two of its six forms read (`target/wf/waves/a1`; a form
-#: holds its models until its key's last line that reads it). A table is asked for again only
+#: A follow-up form keeps one model per press delay: at 4096 tables, Waves of Darkness then R2
+#: f68's 28 models held 1,507 MB after 218 of the 3,483 situations (`MEASURED` 2026-11-18,
+#: `target/wf/waves/exact.py` with `EXACT_SIZES`). A table is asked for again only
 #: within one distance (`dist` is in its key and `FollowupForm` walks the distances once per pass);
 #: the set's second mixup pass read 41,262 tables in its last 4,781 of 5,514 situation keys, over 94
 #: distances and 28 models: under 20 per model and distance. A table read again after the memo was
@@ -11392,7 +11355,7 @@ class CaughtModel:
                 path = np.array(roll['path'], float)
                 # He runs on from the roll's move cancel (f22 against its dodge cancel f21): the
                 # behavior script starts a run only through the move-cancel check (env 2000,
-                # `VERIFIED`, `punish_lead`); until version 21 he ran from the dodge cancel.
+                # `VERIFIED`, `punish_lead`).
                 go = max(float(roll['move']), float(roll['dodge'] or 0.0)) if roll.get('move') is not None \
                     else float(roll['dodge'] or len(path) - 1)
                 self._roll[id(roll)] = (path[:, 0], path[:, 1], np.arange(len(path), dtype=float),
@@ -11796,8 +11759,7 @@ class CaughtModel:
             zl, xl = z, x
         if self.turns and any(s[1] != 0.0 or s[3] not in ('stand', 'hold') for s in segs):
             # Each sample read in the facing the attacker had when he made it, tracking him along
-            # this path (version 27; until then a caught defender's later bursts were read on the
-            # catching burst's line).
+            # this path.
             x, z, xl, zl = x.copy(), z.copy(), xl.copy(), zl.copy()
             if sel is not None:
                 at = np.full(len(self.T), -1, np.int64)
@@ -11897,7 +11859,7 @@ class CaughtModel:
             s0, tc = held[2], held[3]
             trk = m.get('track')
             if trk:
-                # A dodge out of an earlier one (`carried`, version 26): the track he was carried
+                # A dodge out of an earlier one (`carried`): the track he was carried
                 # on, then this dodge from where it had him at its start.
                 for t0, ox, oz, sm in trk:
                     segs.append((t0, ox, float(dist) + oz, 'stand' if sm is STILL else 'dodge',
@@ -11934,7 +11896,6 @@ class CaughtModel:
             state['cum'] += l['poise']
             # A hit that takes his toughness to 0 or below breaks it (`FUN_140486bf0`, `VERIFIED`,
             # frame-advantage.md section 1; `er-mechanics-interrupt` reads `dealt >= poise` too).
-            # Until version 21 this was `>`, which kept a poise equal to the damage standing.
             broken = state['cum'] >= poise
             if bounds is not None:
                 if broken:
@@ -12023,9 +11984,7 @@ class CaughtModel:
                         continue
                     # The first sample of `g` at or after `now` less 1e-9 that touches him: its
                     # samples are in time order, so those at or after it start at `bisect_left`, and
-                    # the first touching one from there is `ntl`'s (until 2026-11-21 a mask of every
-                    # sample of `g` and its `argmax`, per geometry and per hit: 29% of Crystal
-                    # Barrage's set, py-spy, target/haima/prof-cb.txt). A chain part's later samples
+                    # the first touching one from there is `ntl`'s. A chain part's later samples
                     # are all past its end once one is.
                     if ntl is None:
                         ntl = _next_true(tch)
@@ -13448,8 +13407,8 @@ def selftest():
         check('medium roll: R1 from frame 20, forward 3.65 m', (round(rolls[0]['ready']), rolls[0]['distance']),
               (20, 3.65), 'TAE a000 027110 + hkx root motion')
         # He walks or runs no sooner than the move cancel (`punish_lead`): f22 in every direction.
-        # Forward at 9 m he still has 1.99 m to run at f22 (old rule: from f20, 2.08 m: 35.59); back
-        # at 3.5 m he presses at f22 + 26.60 (old 20 + 25.78); forward at 6 m he is in reach at f20.
+        # Forward at 9 m he still has 1.99 m to run at f22; back at 3.5 m he presses at f22 + 26.60;
+        # forward at 6 m he is in reach at f20.
         kf = _neutral().frames_per_metre()
         fwd9, back35, fwd6 = punish_lead(rolls[0], 9.0, 0.0, True), punish_lead(rolls[1], 3.5), punish_lead(rolls[0], 6.0)
         x22, z22 = rolls[0]['path'][22]
@@ -13583,7 +13542,7 @@ def selftest():
                homes({'homingAngle': -1, 'FollowType': 0})), (False, True, False),
               'OnUpdate 0x1403939d0: FollowType & 3 (BulletParam +0x9a) picks FUN_14039afc0')
         # The Phalanx roots hover until their own search launches them (`SEARCH_ARM_S`), no sooner
-        # than 2.0 s; their blades and the rows without a search keep the old rules.
+        # than 2.0 s; their blades and the rows without a search fly their own life.
         ph = [t.bullet.get(b) or {} for b in (10430000, 2300, 10430001, 2301)]
         check('search_launched: the Glintblade Phalanx roots (spell 10430000, ash 2300: life -1, FollowType 1, '
               'autoSearchNPCThinkID 1000100 / 1000102) hover 2.0 s (121 moves at 60 fps), their blades '
@@ -13718,14 +13677,12 @@ def selftest():
         check(f"Glintstone Cometshard's bolt (25 deg/s, 1.13 s), aimed at a defender 8 m ahead who then "
               f"steps 3 m aside, turns after him: {turn:.1f} deg by its end, at most 25 x 1.13",
               5.0 < turn <= 25 * 1.13 + 1e-6, True, 'Bullet 10402000 homingAngle 25, FUN_140398270')
-        # One flight model (round 4): the defenders a flight is flown against together are each
+        # One flight model: the defenders a flight is flown against together are each
         # flown as alone. Carian Phalanx (attached blades), Rancorcall (homing skulls), Glintstone
         # Stars (homing stars that die on him), Cannon of Haima (a falling homing carrier) and Light
         # of Miquella (a carrier at 999 m/s): three defenders 3, 6 and 10 m out, against
         # `fly_shots` at each. Elden Stars (10672000) and its row 10672005 make interval children
-        # whose number and draws depend on the flight's own length: until 2026-11-18 they were taken
-        # from the longest flight of the call, and these two failed this check
-        # (target/wf/interval/batchsolo.py, bs-trial.jsonl).
+        # whose number and draws depend on the flight's own length, not the call's longest flight.
         alone = []
         for root in (10430100, 10500000, 10404000, 10408000, 210670000, 10672000, 10672005):
             fan = bullet_tree(t, root)
@@ -13767,8 +13724,8 @@ def selftest():
               'FUN_14039e8a0 sets the timer to rand[min, max]; UpdateBullet 0x14039a100 takes dt off the '
               'life first; FUN_14039ab10; GoodsInfo 4220 "Fires twelve dark shooting stars"')
         # A row two parents name hangs under both: Stars of Ruin's 40 m/s
-        # legs 10422032-10422035 are each the HitBulletID of two stars' first legs. And a chain deeper than the
-        # old cap of 32 is followed to its end: Wave of Gold's 4000 is 60 legs.
+        # legs 10422032-10422035 are each the HitBulletID of two stars' first legs. And a long chain
+        # is followed to its end: Wave of Gold's 4000 is 60 legs.
         def tree_count(root):
             got, todo = collections.Counter(), [root]
             while todo:
@@ -13804,7 +13761,7 @@ def selftest():
                fly_tree(t, gob)[-1][1][-1][1] > 0.9),
               (True, [4.0, 8.0], True, True),
               'FUN_140398f90 -> FUN_14039dcc0 (FUN_1403aba90: isPenetrateMap 0) -> FUN_14039bba0 at the contact')
-        # The frame rules on many bullets at once are the scalar helpers' (round 4).
+        # The frame rules on many bullets at once are the scalar helpers'.
         frs = [yaw_frame(20.0), look_frame(_unit(-35.0, 70.0)), frame_shot(look_frame(_unit(10.0, -89.0)), 30.0, 20.0),
                look_frame((0.0, -1.0, 0.0))]
         fa = np.array(frs)
@@ -13832,7 +13789,7 @@ def selftest():
                    for v in range(4)), draw_quantile(0, 1, 2)),
               (True, round(360 / 17, 4), round(360 * 16 / 17, 4), True, 0.5),
               'FUN_140390210 (rows from .rdata 0x143279450); Bullet 10421002 numShoot 17; draw_quantile')
-        # Two traced rules no player bullet reaches (round 4, the comments above AIM_EMIT_TYPES and in
+        # Two traced rules no player bullet reaches (the comments above AIM_EMIT_TYPES and in
         # "Launch frames"): predictionShootObserveTime's lead, and a character hit's normal under a
         # sfxPostureType 2 child whose frame would move a flight.
         rfiles = PR.load(t.regulation)
@@ -14734,13 +14691,11 @@ def selftest():
           'rolling or 9 running',
           ([round(x, 3) for x in back], round(cm.landed(4.3)[0][0][0] * 10, 3), round(cm.worth(4.3)[0], 1)),
           ([8.0, 9.0], 1.0, 127.3), '_escapes: roll_motion side rolls (TAE), run speed; Bullet 2294')
-    # Bullets of one tree that hit at different times (2026-11-16, the user: "I'm quite curious if
-    # the ranking for rosus summons model correctly accomodates for the projectiles since they hit
-    # at different times"). Rosus's Summons' three bursts, Bullet 2872 -> 2873 -> 2874 (`HitBulletID`
-    # at expiry, each `life` 0.23 s, `hitRadius` 2.0, `isPenetrateChr` 1, no shared record,
-    # AtkParam_Pc 301412902-904 dmgLevel 2, `REGULATION`), stand 4.5 m ahead 7.5 real frames apart
-    # (`MEASURED` fly_tree, 2026-11-16). One geometry, a list per burst with its own rows: until
-    # 2026-11-16 all three landed on the frame the first touched him, with one burst's poise.
+    # Bullets of one tree that hit at different times. Rosus's Summons' three bursts, Bullet 2872 ->
+    # 2873 -> 2874 (`HitBulletID` at expiry, each `life` 0.23 s, `hitRadius` 2.0, `isPenetrateChr`
+    # 1, no shared record, AtkParam_Pc 301412902-904 dmgLevel 2, `REGULATION`), stand 4.5 m ahead
+    # 7.5 real frames apart (`MEASURED` fly_tree, 2026-11-16). One geometry, a list per burst with
+    # its own rows, each landing when it touches him.
     T3 = np.arange(52.0, 74.5, 0.5)
     B3 = np.where(T3 < 59.5, 2872, np.where(T3 < 67.0, 2873, 2874))
     spot = {'T': T3, 'X': np.zeros(len(T3)), 'Z': np.full(len(T3), -4.5), 'R': np.full(len(T3), 2.4),
@@ -15138,10 +15093,9 @@ def selftest():
     check('an opening with no follow-up scores as sequence_outcome does (value, evade, punish)',
           tuple(round(got[k] - seq[k], 9) for k in ('value', 'p_evade', 'p_punish', 'base')), (0.0, 0.0, 0.0, 0.0),
           'FollowupModel against sequence_outcome')
-    # The mixup (the user, 2026-11-16,"what is called a 50/50"): the game's
-    # value, solved exactly. Known games first, then the equilibrium conditions on a random one: the
-    # attacker's mix earns at least the value against every row, the defender's concedes at most
-    # the value to every column.
+    # The mixup (a 50/50): the game's value, solved exactly. Known games first, then the
+    # equilibrium conditions on a random one: the attacker's mix earns at least the value against
+    # every row, the defender's concedes at most the value to every column.
     games = [(np.array([[1.0, -1.0], [-1.0, 1.0]]), 0.0), (np.array([[0, 1, -1], [-1, 0, 1], [1, -1, 0]], float), 0.0),
              (np.array([[3.0, 1.0], [2.0, 0.0]]), 2.0)]
     solved = [zero_sum_game(M_) for M_, _ in games]
@@ -15237,8 +15191,6 @@ def _selftest_v26(check, t):
     # Floor. The first press pinned at f30 (a plan): i-frames to f43 cover f40-42; his next dodge comes no
     # sooner than f30 + 21 = f51 (its dodge cancel, 20.99999 read on the 0.5 grid). A burst over everything
     # at f50.5-52 finds him in that roll (vulnerable from f43) at f50.5: caught in his roll, never pressed.
-    # Version 25 freed him at the burst's end plus his recovery past the i-frames, f42 + 8 = f50, and he
-    # rolled through it.
     def pin(moves, oks, cue, floor, **_kw):
         return [[(30.0, 1.0)] for _ in moves]
     bf = disc_([50.5, 51.0, 51.5, 52.0], 0.0, 2.5, 1e3)
@@ -15261,9 +15213,8 @@ def _selftest_v26(check, t):
           'volley_outcome, _volley_burst track')
     # Follow-up. The opening over everything at f40-41 (rolled through), the follow-up a 0.5 m burst on the
     # spot from f70 to f130, pressed at f43, delay 0 only: every roll direction leaves him off that spot
-    # (version 27, the whole clip: back 3.71 m sliding to 3.17, forward 3.27 sliding to 3.65, aside 3.42
-    # sliding to 4.41), so nothing of it lands; version 25 met it back on the spot (60 frames he cannot
-    # roll), where it lands.
+    # (the whole clip: back 3.71 m sliding to 3.17, forward 3.27 sliding to 3.65, aside 3.42
+    # sliding to 4.41), so nothing of it lands.
     fo = disc_(np.arange(70.0, 130.0, 1.0), 0.0, 2.5, 0.5)
     op = disc_([40.0, 40.5, 41.0], 0.0, 2.5, 1e3)
     fmv = FollowupModel([(op, 0)], [(fo, 1)], 43.0, [0.0], my_roll=200.0)
@@ -15284,11 +15235,11 @@ def _selftest_v26(check, t):
     check('v26: a carried move\'s table past its grid reads the still track (0.2 m behind the spot: caught at f70)',
           ((int(far_[0][0]), float(far_[1][0])), (int(still_[0][0]), float(still_[1][0]))), ((0, 70.0), (0, 70.0)),
           'FollowupModel._tab / _stand_tab / _StillTable')
-    # A follow-up catch while the opening could still touch him is a play (version 26). The opening never
+    # A follow-up catch while the opening could still touch him is a play. The opening never
     # reaches him (a sample 1000 m aside at f40 and f200: it is not over until f200); the follow-up touches
     # everywhere at f44 and again at f70 (one burst): he rolls through f44 and f70 catches him in that roll,
-    # before f200. Version 25 weighed it on the follow-up geometry (it was not over); now it is a play of
-    # that delay (`_mid` 'follow', delay 0), priced by mid_worth: 7 a unit of weight against the geometry's 1.
+    # before f200. It is a play of that delay (`_mid` 'follow', delay 0), priced by mid_worth: 7 a unit of
+    # weight against the geometry's 1.
     opf = disc_([40.0, 200.0], 1000.0, 2.5, 0.5)
     fof = disc_([44.0, 70.0], 0.0, 2.5, 1e3)
     fmp = FollowupModel([(opf, 0)], [(fof, 1)], 43.0, [0.0], my_roll=200.0)
@@ -15304,9 +15255,8 @@ def _selftest_v26(check, t):
     # whiff's recovery holding a caught defender to f40 (he rolls out there). With his dodge floor at f30
     # every roll press (at f30) comes after the opening caught him: every roll row is the stand row's
     # catch, so with the caught defender's escape (`catch_escapes`) each roll row is the stand row (100
-    # to f2, 111.1, 133.3, 166.7, 177.8, 188.9, then 200). Version 25 had the attacker read the press at
-    # f30 as a roll he saw before the window opened (f30 + his reaction < f43) and press at f9, where
-    # the follow-up catches the roll-out at f40: 200 at every column, for a roll that never happened.
+    # to f2, 111.1, 133.3, 166.7, 177.8, 188.9, then 200), not 200 at every column for a press at f30
+    # read as a roll he saw before the window opened.
     def wide2(frames):
         T_ = np.array(frames, float)
         return {'T': T_, 'X': np.zeros(len(T_)), 'Z': np.full(len(T_), -2.5), 'R': np.full(len(T_), 1000.0),
@@ -15460,9 +15410,9 @@ def _selftest_v27(check, t, disc_, b1):
           'read whole gives (carried and plain rolls, with and without launch reads and turns, starts in '
           'order and shuffled; some pairs touch)',
           (same_t, touched_t > 0), (True, True), '_touch_turned against _touch_rows ref')
-    # The slide (version 27): a back roll from f30 is 3.7094 m back at f51 (its f21), 3.1699 m at its clip's
-    # end (f49) and after; version 26 stood him at 3.7094 throughout. A 0.3 m disc 5.6699 m out at f100
-    # touches him there and missed the f21 place (0.539 m off).
+    # The slide: a back roll from f30 is 3.7094 m back at f51 (its f21), 3.1699 m at its clip's
+    # end (f49) and after. A 0.3 m disc 5.6699 m out at f100 touches him there and misses the f21
+    # place (0.539 m off).
     trb = track_extend((), back, 30.0)
     zb = track_at(trb, [51.0, 79.0, 200.0])[1]
     b3 = disc_([100.0], 0.0, 2.5 + float(back['path'][-1][1]), 0.3)

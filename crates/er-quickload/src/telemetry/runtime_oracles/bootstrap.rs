@@ -2,13 +2,9 @@
 /// Once latched it never clears -- ERSC is not unloaded mid-session.
 static SEAMLESS_COOP_LATCHED: AtomicUsize = AtomicUsize::new(0);
 
-/// True if Seamless Co-op (ERSC) is resident. MONOTONIC LATCH: me3 defers native loading until
-/// after Arxan init and loads ERSC through its me2 compatibility shim, so `ersc.dll` is not yet
-/// registered in the PEB when our own DllMain runs (+1ms) -- a raw `GetModuleHandle` returns false
-/// that early and would wrongly gate every Seamless decision to "vanilla". So we re-poll on each
-/// call until the module first resolves, then latch true forever and never re-sample. This makes the
-/// detection correct at the moment each call site needs it (title ToS build ~+16.9s, save read on the
-/// first game-task tick), regardless of the early false-negative, and never flaps back to false.
+/// True if Seamless Co-op (ERSC) is resident. A monotonic latch: me3 loads ERSC through its me2
+/// shim after Arxan init, so `ersc.dll` is not in the PEB when our DllMain runs; each call
+/// re-polls until the module resolves, then latches true.
 pub(crate) fn seamless_coop_loaded() -> bool {
     if SEAMLESS_COOP_LATCHED.load(Ordering::Relaxed) != 0 {
         return true;
@@ -63,12 +59,9 @@ pub(crate) fn write_bootstrap_event(stage: &str, detail: &str) {
 fn title_logo_gfx_alpha_for_frame(frame: i32) -> i32 {
     match frame {
         TITLE_LOGO_GFX_UNKNOWN_FRAME => TITLE_LOGO_GFX_UNKNOWN_ALPHA,
-        // Disk correlation: `target/autoresearch/gfx-analysis/script-smoke/summary.json` for
-        // `05_001_title_logo.gfx` shows root depth 3 is placed at frame 1 with no color transform,
-        // then moved by FadeIn frames 2..60 using alphaMultTerm 0..256, remains full through
-        // Title_TopMenu/FadeOut frame 113, and fades to 0 by frame 133. The in-memory oracle reads
-        // the live Scaleform current frame through 1.16.1 dump `FUN_140d82620`, so convert that frame back into
-        // the on-disk alpha term instead of treating the entire ramp as a generic visible boolean.
+        // `05_001_title_logo.gfx` root depth 3: placed at frame 1 with no color transform, FadeIn
+        // frames 2..60 ramp alphaMultTerm 0..256, full through Title_TopMenu/FadeOut frame 113, 0 by
+        // frame 133. Maps the live Scaleform frame (1.16.1 dump `FUN_140d82620`) to that alpha.
         1 => TITLE_LOGO_GFX_FULL_ALPHA,
         2..=60 => ((frame - 2) * TITLE_LOGO_GFX_FULL_ALPHA + 29) / 58,
         61..=113 => TITLE_LOGO_GFX_FULL_ALPHA,
@@ -77,9 +70,7 @@ fn title_logo_gfx_alpha_for_frame(frame: i32) -> i32 {
     }
 }
 
-/// `pub(crate)` rather than private since the loading-cover crate extraction: the moved
-/// `cover_after_release` / `portrait_load_windows` oracle emitters call it through the
-/// `LoadingCoverHost` seam, which needs to take its address from the flat namespace.
+/// `pub(crate)`: the `LoadingCoverHost` seam takes its address for the extracted oracle emitters.
 pub(crate) fn push_json_usize(body: &mut String, name: &str, value: usize) {
     body.push_str(&format!("  \"{name}\": {value},\n"));
 }
@@ -137,15 +128,11 @@ unsafe fn title_logo_gfx_current_frame(base: usize, title_logo_back_view_parts: 
     if vtable == 0 || vtable == TITLE_OWNER_SCAN_START_ADDRESS {
         return TITLE_LOGO_GFX_UNKNOWN_FRAME;
     }
-    // The `safe_read_*` guards only reject UNMAPPED pages -- they happily return a mapped-but-garbage
-    // qword. During a System-Quit -> return-title -> reload transition `PRODUCT_CORE_LAST_TITLE_DIALOG`
-    // (the source of `title_logo_back_view_parts`) points at a half-torn-down / reallocated dialog whose
-    // embedded BackViewParts holds a stale `handle` whose vtable lands in the Wine heap, not the game
-    // image. Transmuting `*(vtable+8)` from such a vtable and calling it dispatches through a data
-    // address -> access violation (observed: handle vt=0x7ffe96aa4238, call target 0x7ffe977c61b0, both
-    // outside [game_base, +SizeOfImage); crash self+0x317bd `call *rdx`). Reject any vtable / resolved
-    // call target that is not inside the game module image before the transmute+call
-    // (post-switch reload crash).
+    // The `safe_read_*` guards reject only unmapped pages. During a return-title -> reload,
+    // `PRODUCT_CORE_LAST_TITLE_DIALOG` can point at a torn-down dialog whose BackViewParts `handle`
+    // vtable lands in the Wine heap (observed vt=0x7ffe96aa4238 -> call target 0x7ffe977c61b0,
+    // crash self+0x317bd `call *rdx`), so a vtable or call target outside the game image is
+    // rejected before the call.
     if !crate::vtable_in_game_image(vtable, base) {
         return TITLE_LOGO_GFX_UNKNOWN_FRAME;
     }

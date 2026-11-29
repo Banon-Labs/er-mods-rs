@@ -202,9 +202,8 @@ def summarise(doc: dict) -> str:
     tears = [t for t in (doc.get("items", {}).get("crystalTears") or []) if t]
     lines.append(f"physick       {', '.join(tears) if tears else '(empty)'}")
     lines.append(f"great rune    {doc.get('greatRune') or '(none)'}")
-    # The appearance, under the planner's own key. This used to be an invented `faceData` holding
-    # the game's whole 288-byte buffer as hex, which nothing on the site read; it is now
-    # `sliders`, the shape its Cosmetics tab renders. A handful of named values is printed rather
+    # The appearance, under the planner's own key `sliders`, the shape its Cosmetics tab renders.
+    # A handful of named values is printed rather
     # than all two hundred, with the count so a truncated set is still visible.
     cosmetics = doc.get("sliders") or {}
     sliders = cosmetics.get("sliders") or {}

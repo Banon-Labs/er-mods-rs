@@ -1,19 +1,14 @@
 use crate::prelude::*;
 
-// === Loading-screen portrait bug SEMAPHORES (2026-07-04) ==========================================
-// Two user-reported bugs on the loading transition, resolved to RAM/pixel oracles derived from the
-// captured `LOADING_BG_PORTRAIT_RGBA` (the content that feeds the loading-screen portrait display):
-//   Bug A -- historically, the portrait rendered too small unintentionally (correct content, ~256px
-//            square). Root suspect: the `find_d3d12_resource_ex` "largest TEXTURE2D" scan picked a
-//            small RT instead of the intended target RT (deterministic-pointer fix pending). Current
-//            low-res experiments may intentionally trip the same size semaphore.
-//   Bug B -- our neutral stats-panel texture (RGB 30,28,26) leaked onto the loading screen. Root
-//            suspect: the same scan grabbed one of our 256x256 neutral CreateTpfResCap textures.
-// These oracles let a monitor detect each condition live without reading the screenshot: they carry the
-// captured dims, the neutral-color fraction, and once-seen latches stamped with the capture version.
-/// Threshold (px): a captured portrait whose larger side is <= this is "too small" for monitoring.
-/// The high-quality loading portrait target should be 1024x1024 after native supersampling, so anything
-/// at or below the old 256/512 class remains a regression tripwire.
+// Loading-screen portrait semaphores, derived from the captured `LOADING_BG_PORTRAIT_RGBA`:
+//   Bug A -- the portrait renders too small (correct content, ~256px): the
+//            `find_d3d12_resource_ex` "largest TEXTURE2D" scan picked a small RT.
+//   Bug B -- our neutral stats-panel texture (RGB 30,28,26) leaks onto the loading screen: the same
+//            scan grabbed one of our 256x256 neutral CreateTpfResCap textures.
+// They carry the captured dims, the neutral-color fraction, and once-seen latches stamped with the
+// capture version.
+/// Threshold (px): a captured portrait whose larger side is <= this is too small. The target is
+/// 1024x1024 after native supersampling.
 pub const LS_PORTRAIT_SMALL_MAX_SIDE: u32 = 512;
 /// Read-back portrait dimensions packed as `(width << 16) | height`. 0 until captured. Exposed as
 /// `oracle_loading_bg_portrait_gx_dims`.
@@ -21,10 +16,9 @@ pub use er_telemetry_core::counters::LOADING_BG_PORTRAIT_DIMS;
 /// The DXGI_FORMAT value of the read-back offscreen render target. 0 until captured. Exposed as
 /// `oracle_loading_bg_portrait_gx_format`.
 pub use er_telemetry_core::counters::LOADING_BG_PORTRAIT_FORMAT;
-/// 1 if the read-back portrait looks like a solid-color-checker PLACEHOLDER (magenta/white|yellow cover or
-/// an unrendered RT) rather than a real shaded 3D head -- see `portrait_looks_like_checker`. The
-/// `..._gx_nonblack` flag alone is a FALSE POSITIVE (a bright checker passes max(R,G,B)>24), so REAL-face
-/// proof = `nonblack && !is_checker`. Exposed as `oracle_loading_bg_portrait_is_checker`.
+/// 1 if the read-back portrait looks like a checker placeholder (see `portrait_looks_like_checker`).
+/// A bright checker passes the nonblack test, so real-face proof is `nonblack && !is_checker`.
+/// Exposed as `oracle_loading_bg_portrait_is_checker`.
 pub use er_telemetry_core::counters::LOADING_BG_PORTRAIT_IS_CHECKER;
 pub use er_telemetry_core::counters::LS_PORTRAIT_LAST_H;
 /// Percent (0..100) of sampled texels within tolerance of the neutral bg color in the most recent
@@ -40,9 +34,7 @@ pub use er_telemetry_core::counters::LS_PORTRAIT_NEUTRAL_LEAK_SEEN_VERSION;
 /// `oracle_ls_portrait_slot` / `oracle_ls_portrait_name_hash`.
 pub use er_telemetry_core::counters::LS_PORTRAIT_PUBLISHED_NAME_HASH;
 pub use er_telemetry_core::counters::LS_PORTRAIT_PUBLISHED_SLOT;
-/// Count of portrait captures rejected by the readiness gate (neutral or too-small) -- i.e. transient
-/// wrong-source frames that were kept off the loading screen. >0 with both seen-versions set means the
-/// gate is actively suppressing the two bugs.
+/// Captures rejected by the readiness gate (neutral or too small).
 pub use er_telemetry_core::counters::LS_PORTRAIT_REJECTED_PUBLISHES;
 /// Once-seen latch: a capture with correct (non-neutral) content but too-small dims (Bug A). Stores the
 /// `LOADING_BG_PORTRAIT_RGBA_VERSION` at first detection (0 == never seen).
@@ -61,17 +53,16 @@ pub use er_telemetry_core::counters::PORTRAIT_CONFIRM_TO_PUBLISH_MS_LAST;
 /// Name-hash of the pipeline's current target slot, stamped at the game-thread build kick.
 pub use er_telemetry_core::counters::PORTRAIT_TARGET_NAME_HASH;
 /// CSMenuProfModelRend "marked-for-delete" byte (renderer+0x756) and the CSChrAsmModelIns* pointer
-/// (renderer+0x778) that is non-null only once the character model has finished async-loading -- the
-/// real "portrait is rendering" gate (the +0x754/+0x755 bytes are only a setup-submitted latch).
+/// (renderer+0x778), non-null only once the model has finished async-loading: the real "portrait is
+/// rendering" gate (+0x754/+0x755 are only a setup-submitted latch).
 pub const PROFILE_RENDERER_MARKED_DELETE_OFFSET: usize = 0x756;
 pub const PROFILE_RENDERER_MODEL_INS_OFFSET: usize = 0x778;
 /// `CSMenuAsmModelRend`'s row-major model transform (`renderer+0x900..0x93f`), copied into the
-/// rendered `CSModelIns` every rabbit-task tick by `0x140bbc310`. The identity default is loaded from
-/// the identity matrix at `0x1430b5ba0`; when this changes, its Z axis is the model's backing orientation and the
-/// portrait camera should orbit to the model's face, not a hard-coded screen yaw.
+/// rendered `CSModelIns` every task tick by `0x140bbc310`; the default is the identity matrix at
+/// `0x1430b5ba0`. Its Z axis is the model's backing orientation, which the camera orbits to face.
 pub const PROFILE_RENDERER_MODEL_MATRIX_OFFSET: usize = 0x900;
-/// Per-slot model-facing yaw latched from the first live model pose/matrix and added to the profile camera
-/// orbit. This keeps the loading portrait facing the viewer even when the model/root pose is off-axis.
+/// Per-slot model-facing yaw latched from the first live model matrix and added to the camera orbit,
+/// so the portrait faces the viewer even when the root pose is off-axis.
 pub static PROFILE_CAM_FACE_YAW: std::sync::Mutex<[Option<f32>; 10]> =
     std::sync::Mutex::new([None; 10]);
 pub use er_telemetry_core::counters::PROFILE_CAM_FACE_YAW_LATCHED_MASK;
@@ -79,26 +70,21 @@ pub use er_telemetry_core::counters::PROFILE_CAM_FACE_YAW_LATCHED_MASK;
 /// uploaded the texture. Refcount is the uniform DLReferenceCountObject i32 at obj+0x8.
 pub const GX_TEXTURE_GPU_RESOURCE_OFFSET: usize = 0x10;
 pub const GX_TEXTURE_REFCOUNT_OFFSET: usize = 0x8;
-/// The GPU child of a profile-portrait `CSGxTexture` (gx+0x10) may be a `CSOffscreenGxTexture` C++
-/// wrapper rather than a raw `ID3D12Resource`. Its C++ vtable lives at `game_base + this RVA`; when
-/// `*(gpu_child)` equals that absolute address the gpu_child is a wrapper and the real
-/// `ID3D12Resource` lives at one of the offsets below. The underlying COM resource must be resolved
-/// before any D3D12 call -- invoking a COM vtable method on a non-COM pointer crashes. See
-/// `experiments::gpu_readback::readback_offscreen_rgba8`.
+/// The GPU child of a portrait `CSGxTexture` (gx+0x10) may be a `CSOffscreenGxTexture` C++ wrapper,
+/// recognized by this vtable; the real `ID3D12Resource` is then at one of the offsets below. Calling
+/// a COM method on the wrapper crashes.
 pub const PROFILE_GX_GPU_WRAPPER_VTABLE_RVA: usize = 0x2b85418;
 /// Wrapper -> real `ID3D12Resource` primary slot (`gpu_child + 0x18`); used when non-null.
 pub const PROFILE_GX_GPU_WRAPPER_RESOURCE_PRIMARY_OFFSET: usize = 0x18;
 /// Wrapper -> real `ID3D12Resource` fallback slot (`gpu_child + 0x10`); used when +0x18 is null.
 pub const PROFILE_GX_GPU_WRAPPER_RESOURCE_FALLBACK_OFFSET: usize = 0x10;
-/// DETERMINISTIC content-RT resolution chain (RE'd from a live /proc dump 2026-06-29, bd
-/// live-portrait-d3d12-resource-buried-in-gx-wrapper-nest). The vkd3d ID3D12Resource is 4 fixed hops from
-/// the CSGxTexture -- following these avoids the memory-scan+QI that races the teardown free:
+/// Content-RT resolution chain (from a live /proc dump, 2026-06-29): the vkd3d ID3D12Resource is 4
+/// fixed hops from the CSGxTexture, avoiding the memory scan that races the teardown free:
 ///   srv_gx +0x10  -> CSOffscreenGxTexture  (vt game_base+PROFILE_GX_GPU_WRAPPER_VTABLE_RVA 0x2b85418)
 ///   +0x18         -> holder A              (vt game_base+0x2f0ae60)
 ///   +0x40         -> holder B              (vt game_base+0x30a92f0)
 ///   +0x20         -> ID3D12Resource        (vt in d3d12core.dll)
-/// Each intermediate's vtable is validated so a layout change fails closed (no readback) instead of
-/// dereferencing garbage. The final object's vtable must land in a d3d12 module.
+/// Each vtable is validated, so a layout change fails closed.
 pub const GX_RES_CHAIN_HOLDER_A_OFFSET: usize = 0x18;
 pub const GX_RES_CHAIN_HOLDER_A_VTABLE_RVA: usize = 0x2f0ae60;
 pub const GX_RES_CHAIN_HOLDER_B_OFFSET: usize = 0x40;
@@ -108,56 +94,40 @@ pub const GX_RES_CHAIN_RESOURCE_OFFSET: usize = 0x20;
 /// `TexResCap*`. We rewrite `array[0]`'s `+0x78` CSGxTexture to the kept portrait.
 pub const TPF_RESCAP_CONTAINER_COUNT_OFFSET: usize = 0x78;
 pub const TPF_RESCAP_CONTAINER_ARRAY_OFFSET: usize = 0x80;
-/// No-delay portrait render: the ProfileSelect portrait is a live per-frame 3D model render that the
-/// fast autoload never finishes before the Continue teardown. To get it without delaying boot we
-/// spare slot-0's renderer from the teardown and keep driving its offscreen render into the (free,
-/// multi-second) now-loading screen until the character model latches, then capture it.
 /// Teardown-all `FUN_1409b44b0`: unconditional 10-slot loop of
-/// `FUN_140e7a9f0(GLOBAL_CSDelayDeleteMan, table[i]); table[i]=0`. The enqueue is null-guarded, so we
-/// null `table[slot]` before the original to spare that slot (its enqueue becomes a no-op).
+/// `FUN_140e7a9f0(GLOBAL_CSDelayDeleteMan, table[i]); table[i]=0`. The enqueue is null-guarded, so
+/// nulling `table[slot]` before the original spares that slot's renderer.
 pub const PROFILE_RENDERER_TEARDOWN_RVA: usize = 0x9b44b0;
-/// Offscreen-draw driver `FUN_140bba880`: `fn(renderer)` -> submits the offscreen
-/// render via `FUN_140bb8e90(*(renderer+0xa8))`, reading the global GxDrawContext itself (no arg).
-/// The menu-owned per-frame caller stops at Continue, so we call this ourselves each frame.
+/// Offscreen-draw driver `FUN_140bba880`, `fn(renderer)`: submits
+/// `FUN_140bb8e90(*(renderer+0xa8))` using the global GxDrawContext. Its menu-owned per-frame caller
+/// stops at Continue.
 pub const PROFILE_OFFSCREEN_DRIVE_RVA: usize = 0xbba880;
-/// Count of render-thread offscreen drives issued from the Present hook (gate
-/// `portrait_render_drive_enabled`). Exposed as `oracle_portrait_render_drive_hits` -- proves the drive
-/// ran on the render thread during loading; pair with `oracle_loading_bg_portrait_is_checker` flipping to
-/// 0 (real face) as the success signal that the drive actually rasterized the head into the RT.
+/// Render-thread offscreen drives issued from the Present hook (gate
+/// `portrait_render_drive_enabled`). Exposed as `oracle_portrait_render_drive_hits`.
 pub use er_telemetry_core::counters::PROFILE_RENDER_DRIVE_HITS;
-/// Profile-portrait draw step `FUN_1409ab8e0`. No-arg: loops the 10-slot renderer title table at
-/// base+0x3d74960 and, for each non-null slot, calls the offscreen-draw thunk (PROFILE_OFFSCREEN_DRIVE_RVA)
-/// to rasterize that portrait into its offscreen RT. The engine only invokes it on profile data-change
-/// (e.g. the reset/save menu action `FUN_14082ced0`), not per frame -- so the thumbnails are static. We
-/// call it ourselves every frame from a draw-phase recurring task (CSTaskGroupIndex::GameSceneDraw),
-/// where a GX frame is actively recording so the GX subcontext pool pop succeeds (it returns 0 -> a black
-/// no-op at FrameBegin, before the frame records -- the real reason a game-task-thread drive went black).
+/// Profile-portrait draw step `FUN_1409ab8e0`, no-arg: for each non-null slot of the 10-slot title
+/// table at base+0x3d74960 calls the offscreen-draw thunk (PROFILE_OFFSCREEN_DRIVE_RVA). The engine
+/// calls it only on profile data change (e.g. `FUN_14082ced0`). It needs a recording GX frame: at
+/// FrameBegin the subcontext pool pop returns 0 and the draw is a black no-op.
 pub const PROFILE_DRAW_STEP_RVA: usize = 0x9ab8e0;
-/// Profile-renderer table builder `FUN_1409b0aa0`. No-arg: tears down the existing 10 (FUN_1409b44b0,
-/// no-op on an already-null table) then
-/// HeapAllocs (0xa30, align 0x10, GLOBAL_GfxHeapAllocator) + ctor's a fresh CSMenuProfModelRend into each
-/// of the 10 title-table slots (base+0x3d74960), each self-registering its build/draw tasks with ResMan.
-/// We call it once post-Continue (now-loading, table torn down) to repopulate the table so the existing
-/// mark+refresh feed + per-frame draw + oracle re-engage on the loading screen. RE-confirmed the
-/// ctor is self-contained off process-lifetime singletons (no TitleTopDialog dependency).
+/// Profile-renderer table builder `FUN_1409b0aa0`, no-arg: tears down the existing 10
+/// (FUN_1409b44b0, no-op on a null table), then HeapAllocs (0xa30, align 0x10,
+/// GLOBAL_GfxHeapAllocator) and constructs a fresh CSMenuProfModelRend into each title-table slot
+/// (base+0x3d74960), each registering its build/draw tasks with ResMan. The ctor depends only on
+/// process-lifetime singletons (no TitleTopDialog).
 pub const PROFILE_TABLE_BUILDER_RVA: usize = 0x9b0aa0;
-/// One-shot latch: set when we've rebuilt the profile table for the current load window; cleared when
-/// now-loading drops, so each load rebuilds at most once (no per-frame churn / teardown thrash).
+/// One-shot latch: the table was rebuilt for the current load window; cleared when now-loading drops.
 pub use er_telemetry_core::counters::PROFILE_LOADSCREEN_REBUILT;
 /// Count of post-Continue profile-table (re)builds for the loading-screen portrait (telemetry/sweep).
 pub use er_telemetry_core::counters::PROFILE_LOADSCREEN_TABLE_BUILDS;
-/// 1 while the currently populated profile-renderer table is the loading-screen-owned table we built,
-/// not the ProfileSelect/menu table. Product portrait consumers must key on this ownership bit so the
-/// early/menu static renderer is ignored instead of becoming a visible or source dependency.
+/// 1 while the populated renderer table is the loading-screen table we built, not the
+/// ProfileSelect one. Portrait consumers key on it so the menu's static renderer is ignored.
 pub use er_telemetry_core::counters::PROFILE_LOADSCREEN_TABLE_OWNED;
-// Per-slot profile build kick (replaces the engine's global refresh in our post-Continue feed). The
-// global refresh FUN_1409abcd0 iterates all 10 slots and kicks every real+marked one -- on a multi-
-// character save that built all the save's characters mid-load, and the readback scan flipped onto a
-// foreign slot's RT (the cross-slot portrait swap, run strip-default-drive-20260702-194018). Writing the
-// +0x754/+0x755 latches on unconfigured renderers to suppress those kicks crashed (GX command-queue
-// overflow -> null slot write at 0x141aee465, run portrait-swap-fix-noteardown-20260702-212024), so
-// instead we never call the global refresh post-Continue and replicate its per-slot body for only the
-// loaded slot. All RVAs below are the refresh body's callees (FUN_1409abcd0).
+// Per-slot build kick, replacing the engine's global refresh FUN_1409abcd0 after Continue. The
+// refresh kicks every marked slot, so a multi-character save built every character mid-load and
+// the scan flipped onto a foreign slot's RT; suppressing it by writing the +0x754/+0x755 latches on
+// unconfigured renderers overflowed the GX command queue (null write at 0x141aee465). So only the
+// loaded slot's body is replicated. All RVAs below are the refresh body's callees.
 /// `FUN_140261b90(summary, slot) -> record*`: the slot's ProfileSummary record.
 pub const PROFILE_SUMMARY_RECORD_RVA: usize = 0x261b90;
 /// `CS::FaceData::GetFaceDataBuffer(record+0x38, true) -> FaceDataBuffer*` (`FUN_140252130`).
@@ -197,46 +167,36 @@ pub use er_telemetry_core::counters::PORTRAIT_EQUIP_RESTORE_RECORD_ID;
 pub use er_telemetry_core::counters::PORTRAIT_EQUIP_RESTORE_WEAPON_SLOTS;
 pub use er_telemetry_core::counters::PORTRAIT_MODEL_ARM_STYLE_READBACK;
 pub use er_telemetry_core::counters::PORTRAIT_MODEL_ARM_STYLE_WRITES;
-/// RAM oracle tripwire: max count of non-target renderers observed holding a live model (+0x778 != 0)
-/// during our feed window (`oracle_portrait_foreign_models`). >0 = another character was built on the
-/// loading screen -- the swap-bug precondition returned.
+/// Max non-target renderers seen holding a live model (+0x778 != 0) during our feed window
+/// (`oracle_portrait_foreign_models`). > 0 means another character was built on the loading screen.
 pub use er_telemetry_core::counters::PROFILE_FOREIGN_MODELS_MAX;
-/// RAM oracle (`oracle_portrait_multi_model_publish_skips`): draw-tick publishes suppressed because more
-/// than one profile model was live (the game's Load Profile 10-thumbnail window). >0 confirms the
-/// only-target-live gate engaged and kept the cascade of other characters off the loading screen.
+/// Draw-tick publishes suppressed because more than one profile model was live
+/// (`oracle_portrait_multi_model_publish_skips`).
 pub use er_telemetry_core::counters::PROFILE_MULTI_MODEL_PUBLISH_SKIPS;
-/// Consecutive ticks the profile-renderer title table has been observed empty. The menu's own
-/// teardown+rebuild is synchronous (FUN_1409b0aa0 tears down then re-ctors in one call), so the table is
-/// never seen empty across our async ticks during menu cycling -- only a real Continue (teardown with no
-/// rebuild) leaves it sustained-empty. A short streak therefore fires the post-Continue own-renderer build
-/// early (right after teardown, ~17s) instead of waiting for the now-loading flag (~21s on a fast load,
-/// too late for ResMan to build the model). Reset to 0 whenever a populated table is observed.
+/// Consecutive ticks the title table has been seen empty. The menu's teardown and rebuild are one
+/// synchronous call (FUN_1409b0aa0), so only a real Continue leaves it empty across ticks; a short
+/// streak fires our own-renderer build right after the teardown (~17s) instead of at the
+/// now-loading flag (~21s, too late for ResMan to build the model). Reset when a populated table is
+/// seen.
 pub use er_telemetry_core::counters::PROFILE_TABLE_EMPTY_STREAK;
-/// RAM oracle: target-slot build kicks fired via the per-slot replica (`oracle_portrait_target_kicks`).
-/// Expected >=1 per loading window; 0 means the loaded character's model was never requested.
+/// Target-slot build kicks through the per-slot replica (`oracle_portrait_target_kicks`); 0 means the
+/// loaded character's model was never requested.
 pub use er_telemetry_core::counters::PROFILE_TARGET_KICKS;
-/// Empty-table streak (ticks) that triggers the early post-Continue own-renderer build. Small: the menu
-/// never shows a multi-tick empty table, so even a few frames unambiguously means "Continue happened."
+/// Empty-table streak (ticks) that triggers the early own-renderer build.
 pub const PROFILE_TABLE_EMPTY_STREAK_BUILD_THRESHOLD: usize = 3;
 /// The spared slot-0 CSMenuProfModelRend renderer (0 until the Continue teardown spares it). Its
 /// global ResMan model-update task keeps loading/animating the model while the object lives.
 pub use er_telemetry_core::counters::LOADING_BG_PORTRAIT_SPARED_RENDERER;
-/// Pre-recorded spare CANDIDATE: the target slot's renderer pointer, captured by force_profile_render at
-/// the menu on a frame where its model is actually built (+0x778 valid). Because the menu cycles model_ins
-/// (~4-11% of frames), capturing the candidate during the long menu dwell is robust; the teardown-spare
-/// hook then protects this exact renderer (nulls its table entry) regardless of whether model_ins happens
-/// to be valid at the single teardown instant. 0 = none recorded yet.
+/// Spare candidate: the target slot's renderer, recorded by force_profile_render on a menu frame
+/// where its model is built (+0x778 valid, ~4-11% of frames). The teardown-spare hook protects this
+/// renderer whether or not +0x778 is valid at the teardown instant. 0 = none recorded.
 pub use er_telemetry_core::counters::PROFILE_SPARE_CANDIDATE;
-/// The model_ins (renderer+0x778) captured at the instant the spare candidate is recorded -- when the
-/// model is still built. By spare-time the renderer's own +0x778 field is already zeroed, so this holds
-/// the only reference to the model object; used to probe whether the model object survives Continue (vs
-/// just the renderer's pointer being cleared) and, if it does, to re-attach it post-Continue.
+/// model_ins (renderer+0x778) captured with the spare candidate. By spare time the renderer's own
+/// field is zeroed, so this is the only reference to the model object.
 pub use er_telemetry_core::counters::PROFILE_SPARE_CANDIDATE_MODEL;
-/// Set once we've observed a populated profile table (the menu built it -> the engine/ResMan are up and we
-/// are past the title screen). The early empty-streak build must require this: at boot the table is empty
-/// too, and calling the builder before the engine is ready crashes inside FUN_1409b0aa0 (observed
-/// 2026-06-29: access-violation in the builder at title, game_man unresolved). A later empty table after
-/// this latch is set therefore means a genuine Continue teardown, when the builder is safe to call.
+/// Set once a populated profile table has been seen. The early empty-streak build requires it: at
+/// boot the table is empty too, and the builder faults inside FUN_1409b0aa0 before the engine is
+/// ready (observed 2026-06-29 at title).
 pub use er_telemetry_core::counters::PROFILE_TABLE_WAS_POPULATED;
 pub static PROFILE_RENDERER_TEARDOWN_HOOK_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub use er_telemetry_core::counters::PROFILE_RENDERER_TEARDOWN_HOOK_INSTALLED;
@@ -246,7 +206,7 @@ pub use er_telemetry_core::counters::PROFILE_RENDERER_TEARDOWN_HOOK_INSTALLED;
 /// null-slot AV. Its table setup (`PROFILE_TABLE_BUILDER_RVA`) is called from exactly one
 /// native site, the TitleTopDialog constructor (Ghidra xref), so our cloned in-world ProfileSelect
 /// reopens run the builder against whatever the last teardown left; by the 3rd in-session open the
-/// table is fully empty. The detour logs degraded tables, REBUILDS a fully-empty one via the native
+/// table is fully empty. The detour logs degraded tables, rebuilds a fully-empty one via the native
 /// setup, and fail-soft skips the builder when a slot would still null-deref. `LAST` is the
 /// per-episode latch (distinct valid/null mask + caller) so the degraded log does not fire per frame.
 pub static PROFILE_SELECT_TABLE_DIAG_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
@@ -255,144 +215,88 @@ pub use er_telemetry_core::counters::PROFILE_SELECT_TABLE_DIAG_LAST;
 /// All ten profile-renderer table slots (bit per slot 0..9): the fully-empty `null_mask` value that
 /// triggers the in-world table rebuild.
 pub const PROFILE_TABLE_ALL_SLOTS_MASK: u32 = (1 << TITLE_PROFILE_SLOT_COUNT) - 1;
-/// Minimal-delay portrait hold: the autoload's load-commit (`maybe_fire_tfc_continue`) waits at the
-/// open main menu -- where the ProfileSelect render context is valid -- until the character portrait
-/// has rendered + been captured (`LOADING_BG_PORTRAIT_GX_KEPT` set), or this many recurring-task
-/// ticks elapse, then proceeds. ~60 ticks/s, so 240 ≈ a ~4s cap on the added delay.
+/// Portrait hold: the autoload's load commit (`maybe_fire_tfc_continue`) waits at the main menu,
+/// where the ProfileSelect render context is valid, until the portrait is captured
+/// (`LOADING_BG_PORTRAIT_GX_KEPT`) or `PORTRAIT_HOLD_MAX_TICKS` ticks pass (~60/s, so ~4s).
 pub use er_telemetry_core::counters::PORTRAIT_HOLD_WAIT_TICKS;
 pub use er_telemetry_core::counters::PROFILE_RENDERER_SPARE_HITS;
-/// Count of fail-soft skips of the native profile-portrait builder: after the (possible) repair a
-/// slot still had a null/invalid renderer entry, so chaining the original would AV at
-/// `[entry+0x754]`; the detour dropped that one call instead (the per-frame builder retries).
-/// Exposed as `oracle_profileselect_table_guard_skips`.
+/// Fail-soft skips of the native builder: after the repair a slot still held a null entry, so the
+/// original would fault at `[entry+0x754]`. Exposed as `oracle_profileselect_table_guard_skips`.
 pub use er_telemetry_core::counters::PROFILE_SELECT_TABLE_GUARD_SKIP_COUNT;
 /// Distinct-state latch for the guard-skip log line (same keying idea as the diag latch).
 pub use er_telemetry_core::counters::PROFILE_SELECT_TABLE_GUARD_SKIP_LAST;
-/// Count of in-world profile-renderer table REPAIRS: the builder detour found the 10-slot table
-/// fully empty (nothing repopulates it on our in-world ProfileSelect reopens) and
-/// re-ran the native table setup to satisfy the native invariant. Exposed as
-/// `oracle_profileselect_table_repairs`.
+/// In-world table repairs: the detour found the table fully empty and re-ran the native setup.
+/// Exposed as `oracle_profileselect_table_repairs`.
 pub use er_telemetry_core::counters::PROFILE_SELECT_TABLE_REPAIR_COUNT;
 pub const PORTRAIT_HOLD_MAX_TICKS: usize = 240;
-/// Profile-render refresh `FUN_1409abcd0`: no-arg; gets GameDataMan ProfileSummary
-/// and, per enabled slot with a profile + `+0x754/+0x755 == 0`, equips ChrAsm + copies FaceData +
-/// kicks the async character-model build. The Continue autoload never runs it for our slot (req754=0),
-/// so we call it ourselves once the renderer table is populated to request the portrait model render.
+/// Profile-render refresh `FUN_1409abcd0`, no-arg: from GameDataMan's ProfileSummary, for each
+/// enabled slot with a profile and `+0x754/+0x755 == 0`, equips ChrAsm, copies FaceData and kicks
+/// the async model build. The Continue autoload never runs it for our slot (req754=0).
 pub const PROFILE_RENDERER_REFRESH_RVA: usize = 0x9abcd0;
 /// One-shot log latch so the semaphore's crash-log/debug line prints exactly once before the fault.
 pub use er_telemetry_core::counters::PORTRAIT_RENDER_SEMAPHORE_LOGGED;
-/// Loading-screen portrait fail-fast SEMAPHORE (user directive 2026-07-02: "it
-/// should crash, with our harness so we know early if we introduce a regression"). Our portrait
-/// renderer must build the same slot the game actually loaded (`GameMan.save_slot`/ac0 -- the load
-/// itself is correct; only our custom renderer picks the wrong slot). Packed state on a violation:
-/// `(loaded_slot<<16) | (render_target_slot<<8) | cond`, `cond` bit0 = wrong-slot (render target !=
-/// loaded), bit1 = null loaded-slot renderer while the table is live (the 3rd-open null-deref class).
-/// 0 = healthy / never tripped. Exposed as `oracle_portrait_render_semaphore`.
+/// Fail-fast semaphore: our renderer must build the slot the game loaded (`GameMan.save_slot`/ac0).
+/// Packed on a violation as `(loaded_slot<<16) | (render_target_slot<<8) | cond`; `cond` bit0 =
+/// wrong slot, bit1 = null loaded-slot renderer while the table is live. 0 = never tripped. Exposed
+/// as `oracle_portrait_render_semaphore`.
 pub use er_telemetry_core::counters::PORTRAIT_RENDER_SEMAPHORE_STATE;
 pub use er_telemetry_core::counters::PROFILE_REFRESH_KICKED;
-/// Null-page address the semaphore deliberately writes to force a clean, VEH-captured fail-fast crash
-/// on diagnostic runs (guaranteed unmapped -> AV -> `crash_vectored_handler` logs -> CONTINUE_SEARCH
-/// -> terminate). Distinctive `fault_addr=0xdead` marks the crash log as our semaphore, not a native AV.
+/// Null-page address the semaphore writes to force a VEH-captured crash on diagnostic runs
+/// (`crash_vectored_handler` logs, then CONTINUE_SEARCH terminates); `fault_addr=0xdead` marks it.
 pub const PORTRAIT_RENDER_SEMAPHORE_FAULT_ADDR: usize = 0xDEAD;
-/// Per-call tick counter for `force_profile_render_tick`, used to re-fire the model build on a timer
-/// (the timing test: a later rebuild, after load game has loaded each slot's FaceData, should render
-/// the real character instead of the default).
+/// Per-call tick counter for `force_profile_render_tick`, used to re-fire the model build on a timer.
 pub use er_telemetry_core::counters::PROFILE_FORCE_TICK_COUNTER;
-/// Post-Continue feed window: ticks remaining during which the mark+refresh feed runs frequently (not just
-/// every 240 ticks) to drive the freshly-built renderers' async ResMan model build to completion and keep
-/// it latched. Set when we build our own table post-Continue; decremented each force_profile_render_tick.
-/// The menu kept its models live by feeding across a long dwell; the brief now-loading window needs the
-/// feed driven continuously or the build is kicked once and decays (observed 2026-06-29: built[m] 10->0).
+/// Ticks left in the post-Continue feed window, during which the mark+refresh feed runs every tick
+/// to drive the new renderers' ResMan model build to completion (fed once, the build decays). Set
+/// when we build our own table; decremented each force_profile_render_tick.
 pub use er_telemetry_core::counters::PROFILE_LOADSCREEN_FEED_TICKS;
-/// One-shot log latch for the immediate build-kick (edge-triggered when the autoload target slot's
-/// fingerprint first goes real and its renderer's +0x754 build-request latch is still 0). The kick
-/// itself is idempotent via +0x754, but the debug line should print once.
+/// One-shot log latch for the immediate build kick (edge-triggered when the target slot's
+/// fingerprint goes real while its +0x754 latch is still 0).
 pub use er_telemetry_core::counters::PROFILE_REAL_SLOT_KICK_LOGGED;
 /// Bitmask (bit per slot 0..9) of which profile-renderer slots have had their forced render dumped
 /// to `portrait-capture-slot{N}.bin` -- so the all-slot diagnostic dumps each slot exactly once.
 pub use er_telemetry_core::counters::PROFILE_SLOT_DUMP_MASK;
-/// How many ticks to keep the post-Continue feed window open after an own-renderer build (~bounded so it
-/// can't churn forever). Generous enough to outlast a real load; the refresh is idempotent so extra feeds
-/// no-op once the model is built.
+/// Length of the post-Continue feed window (ticks); the refresh is idempotent once the model is
+/// built.
 pub const PROFILE_LOADSCREEN_FEED_WINDOW_TICKS: usize = 1800;
-/// Higher-RES. Per-slot offscreen base-size table read by `CSMenuProfModelRend` ctor (0x140bbfb20):
+/// Per-slot offscreen base-size table read by the `CSMenuProfModelRend` ctor (0x140bbfb20):
 /// `width = *(u32*)(base+0x3b40868 + slot*0x20)`, `height = *(u32*)(...+0x4)` -> packed u64
-/// `(height<<32)|width`. Static init `FUN_1400a7bb0` writes every slot `0x8000000080` (base 128x128;
-/// the menu's x2 supersample makes the observed 256x256 RT). Patch each entry that still holds the
-/// init value to a larger base before the renderers are constructed (TitleTopDialog ctor) so the
-/// offscreen render targets are bigger; the D3D12 readback reads desc.Width/Height dynamically.
+/// `(height<<32)|width`. Static init `FUN_1400a7bb0` writes every slot `0x8000000080` (128x128; the
+/// menu's x2 supersample makes 256x256). Entries still at the init value are patched before the
+/// renderers are constructed (TitleTopDialog ctor); the readback reads desc.Width/Height.
 pub const PROFILE_OFFSCREEN_SIZE_TABLE_RVA: usize = 0x3b40868;
 pub const PROFILE_OFFSCREEN_SIZE_TABLE_STRIDE: usize = 0x20;
 /// The value `FUN_1400a7bb0` writes (base 128x128 = `(128<<32)|128`); self-validate before patching.
 pub const PROFILE_OFFSCREEN_SIZE_INIT: usize = 0x8000000080;
 /// Height of the portrait offscreen render target, in pixels before the native supersample flag.
-///
-/// 1542 since 2026-07-06 (1028 -> 1542, 150% per user: it keeps the composite upscale while
-/// recovering the quality the half-res 1028 lost). The width is no longer equal to it -- see
-/// [`profile_offscreen_size_target`] -- so this is the one dimension that is a constant, and the
-/// stats font sizes against it (`stats_loading_text.rs`) so on-screen text is unaffected by the
-/// aspect the display happens to have.
+/// The width follows the display (see [`profile_offscreen_size_target`]); the stats font sizes
+/// against this height (`stats_loading_text.rs`).
 pub const PROFILE_OFFSCREEN_SIZE_HEIGHT: usize = 0x606;
 
-/// Widest render this will ask the engine for, as a multiple of the height.
-///
-/// A guard on the arithmetic below rather than a preference: `GetSystemMetrics` returning a
-/// nonsense pair, or a display this code has never seen, must not turn into a request for a
-/// render target of arbitrary size. 32:9 superwide is the widest display sold, and `3.6` clears it.
+/// Widest render requested, as a multiple of the height (x10): a guard against a nonsense
+/// `GetSystemMetrics` pair. 32:9 is the widest display sold.
 const PROFILE_OFFSCREEN_MAX_ASPECT: usize = 36;
 
-/// The size-table value to write: `(height << 32) | width`, with the width derived from the
-/// display's aspect so the render is the same shape as the screen it will be composited onto.
+/// The size-table value to write: `(height << 32) | width`, with the width from the display's aspect
+/// so the render is the shape of the screen it is composited onto.
 ///
-/// # Why the shape matters more than the pixels
+/// A square render on a 16:9 display either shows a long weapon's straight cut edge or, anchored to
+/// that edge, throws the character off center. With the aspect matched, a silhouette that runs off
+/// the render runs off the screen's own edge.
 ///
-/// The render is what clips a long weapon, and no compositing change can bring back pixels the
-/// render never drew. A square render on a 16:9 display therefore had two bad options and took both
-/// in turn: centre it and the straight cut edge sits in plain view, or anchor the cut side to the
-/// matching display edge (`portrait_dst_left`) and the character is thrown off centre -- measured
-/// 2026-09-08 on `TTV/RustBucket`, whose halberd reached the render's left column and pushed the
-/// whole composite flush left with the right 45% of the screen left black.
+/// `CS::CSMenuProfModelRend::CSMenuProfModelRend` (1.16.2 dump; 2.7.2.0 `0x140bbfb20`) sets the
+/// camera aspect at `+0xa24` to `(float)*(int *)(&DAT_143b40868 + row) / (float)*(int *)(&DAT_143b4086c + row)`,
+/// so the low dword is width and the engine derives the aspect from the pair.
 ///
-/// Matching the aspect removes the choice. The render covers the same shape as the display, the
-/// composite fills it edge to edge, and any silhouette that still runs off the side runs off the
-/// screen's own edge -- which reads as a character continuing past the frame rather than as a cut.
-///
-/// # Why the width dword is the one that moves
-///
-/// Measured, not assumed. `CS::CSMenuProfModelRend::CSMenuProfModelRend` (read on the 1.16.2
-/// dump; 2.7.2.0 `0x140bbfb20`) sets the camera aspect at `+0xa24` to
-/// `(float)*(int *)(&DAT_143b40868 + row) / (float)*(int *)(&DAT_143b4086c + row)` -- numerator at
-/// `row+0x00`, denominator at `row+0x04` -- so the low dword is width, the high dword is height,
-/// and the engine derives the render aspect from the pair rather than stretching a square.
-///
-/// # The 2026-09-07 revert, and why it does not stand
-///
-/// A 2056x1542 widening was built and backed out the same day because run
-/// `br-20260907-201055-59a5` died at the title with `0xe06d7363`. That crash was read again on
-/// 2026-09-08 and it is not this: caller `#7=0x1800258b0` is the return address of
-/// `mov ecx,5 ; call 0x1800f8e38` at `ersc+0x258ab`, inside Seamless's invade action, throwing
-/// `std::system_error` errno 36 on a session mutex it could not take. Same bug as the cancel-side
-/// crash that day, one action over, and unrelated to the render target. See bd
-/// `nonsquare-portrait-rt-revert-blamed-the-ersc-invade-deadlock-2026-09-08`.
-///
-/// # The resize case
-///
-/// The display is read once, when the row is patched, which is before the renderers are
-/// constructed. A player who moves the game to a different monitor or resizes it mid-load keeps the
-/// aspect this returned, and the composite covers rather than letterboxes, so the result is a crop
-/// rather than a black band. Accepted as an edge case by the user, 2026-09-08.
+/// The display is read once, before the renderers are constructed; moving the game to another
+/// monitor mid-load keeps this aspect, and the covering composite crops.
 #[must_use]
 pub fn profile_offscreen_size_target() -> usize {
     offscreen_size_for_display(display_size())
 }
 
-/// [`profile_offscreen_size_target`] with the display passed in rather than asked for.
-///
-/// Split out so the fallback has a test. The tests in this crate are built for the windows target
-/// and run under Wine, where `GetSystemMetrics` answers with the real monitor -- so a test that
-/// called the display-reading function and asserted the no-display answer was asserting whatever
-/// screen the machine happened to have, and it failed on a 16:9 one by returning 2741 where it
-/// wanted 1542. The arithmetic is the part worth pinning; reading the display is not.
+/// [`profile_offscreen_size_target`] with the display passed in, so the fallback is testable (the
+/// tests run under Wine, where `GetSystemMetrics` answers with the real monitor).
 #[must_use]
 fn offscreen_size_for_display(display: Option<(usize, usize)>) -> usize {
     let height = PROFILE_OFFSCREEN_SIZE_HEIGHT;
@@ -400,8 +304,6 @@ fn offscreen_size_for_display(display: Option<(usize, usize)>) -> usize {
         Some((w, h)) if w > 0 && h > 0 => {
             (height * w / h).clamp(height, height * PROFILE_OFFSCREEN_MAX_ASPECT / 10)
         }
-        // No display to ask: the square this replaced, which is the shape every measurement in this
-        // module was taken against.
         _ => height,
     };
     (height << 32) | width
@@ -426,11 +328,10 @@ fn display_size() -> Option<(usize, usize)> {
 pub const PROFILE_OFFSCREEN_SIZE_SUPERSAMPLE_FLAG_OFFSET: usize = 0x8;
 /// Bitmask of save slots whose profile offscreen base-size table row has been patched to the target size.
 pub use er_telemetry_core::counters::PROFILE_SIZE_PATCHED;
-/// Lighting. Renderer field holding the IBL env-map-region object (`param_1[0xec]`, allocated by
-/// FUN_140b3b4c0, filled by the IBL build FUN_140b3b510). The IBL build stores the registered
-/// env-region id into `*envObj` only when the `GILM####_rem` env map is resident; if it was skipped
-/// (GILM not resident at construction) `*envObj` stays 0 -> head is unlit/dark. So
-/// `*(renderer+0x760)` then deref again = the residency oracle (non-zero = IBL built).
+/// Renderer field holding the IBL env-map-region object (`param_1[0xec]`, allocated by
+/// FUN_140b3b4c0, filled by the IBL build FUN_140b3b510). The build stores the env-region id into
+/// `*envObj` only when the `GILM####_rem` env map is resident; otherwise it stays 0 and the head is
+/// unlit. `**(renderer+0x760) != 0` is the residency oracle.
 pub const PROFILE_RENDERER_ENV_REGION_OFFSET: usize = 0x760;
 
 #[cfg(test)]
@@ -440,9 +341,7 @@ mod offscreen_size_tests {
         profile_offscreen_size_target,
     };
 
-    /// The packing is the engine's, read out of `CSMenuProfModelRend`'s ctor: low dword width,
-    /// high dword height. Getting the halves the wrong way round would ask for a portrait-shaped
-    /// render on a landscape display, which is the failure this whole change exists to remove.
+    /// Low dword width, high dword height, as `CSMenuProfModelRend`'s ctor reads them.
     #[test]
     fn the_low_dword_is_width_and_the_high_dword_is_height() {
         let target = profile_offscreen_size_target();
@@ -454,18 +353,13 @@ mod offscreen_size_tests {
         assert!(target & 0xffff_ffff >= PROFILE_OFFSCREEN_SIZE_HEIGHT);
     }
 
-    /// With no display to ask, the answer has to be the square this replaced -- the shape every
-    /// measurement in this module was taken against.
-    ///
-    /// It passes `None` rather than calling `profile_offscreen_size_target`, because these tests
-    /// are built for the windows target and run under Wine: the real `display_size` answers there,
-    /// so calling it would assert the machine's monitor instead of the fallback.
+    /// With no display to ask, the render is square. Passes `None` because under Wine the real
+    /// `display_size` answers.
     #[test]
     fn with_no_display_it_falls_back_to_the_square_it_replaced() {
         let square = (PROFILE_OFFSCREEN_SIZE_HEIGHT << 32) | PROFILE_OFFSCREEN_SIZE_HEIGHT;
         assert_eq!(offscreen_size_for_display(None), square);
-        // A display that reports zero on either axis is the same "nothing to ask" case, and must
-        // not divide by it.
+        // A zero axis is the same case and must not divide by it.
         assert_eq!(offscreen_size_for_display(Some((0, 0))), square);
         assert_eq!(offscreen_size_for_display(Some((1920, 0))), square);
     }
@@ -483,7 +377,6 @@ mod offscreen_size_tests {
             offscreen_size_for_display(Some((1080, 1920))) & 0xffff_ffff,
             h
         );
-        // Absurdly wide: clamped rather than allocating a render target off the end of the world.
         assert_eq!(
             offscreen_size_for_display(Some((10_000, 1000))) & 0xffff_ffff,
             h * PROFILE_OFFSCREEN_MAX_ASPECT / 10

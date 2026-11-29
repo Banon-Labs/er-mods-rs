@@ -26,12 +26,10 @@
 //!
 //! # Only the machinery the row set actually uses
 //!
-//! Items 2 and 3 exist for the link field and the importer behind it, and both cost a real detour:
-//! the pump claims `MenuWindowJob::Run`, and the task registers on `CSTaskImp`. A shell arming no
-//! build row has no field to drive and nothing to import, so installing them would put two claims
-//! on the process for work that can never be requested. They are therefore installed only when the
-//! row set contains a build row, and reported as [`None`] -- not as a failure and not as a success
-//! -- when it does not. The grid and the rows themselves are needed by every row set.
+//! Items 2 and 3 exist for the link field and the importer behind it, and both cost a real detour
+//! (`MenuWindowJob::Run`, `CSTaskImp`). They are installed only when the row set contains a build
+//! row, and reported as [`None`] when it does not. The grid and the rows themselves are needed by
+//! every row set.
 
 use core::sync::atomic::Ordering;
 
@@ -98,14 +96,10 @@ pub unsafe fn arm_standalone(rows: RowSet, actions: QuitRowActions) -> Standalon
     // Before the swap hook, because that hook can be reached by a Scaleform load the moment it is
     // installed and this is the answer it reads. The `05_010` edit rewrites the window's layout to
     // make room for fields something has to fill; a host that fills none of them must leave the
-    // window as the game built it. See `profile_select_chrome_gate` for what the edit changes and
-    // for the run this was measured on.
+    // window as the game built it. See `profile_select_chrome_gate`.
     // Read off the actions, not off `rows` alone. The Save Game row has two spellings and only one
     // of them is a cloned row: `save_game_as_start_flow` comes with `rows.save_game_as`, while
-    // `save_game_start_flow` takes the native first row over and clones nothing. Asking `rows` on
-    // its own answers `false` for the take-over shape, which is how `er-save-game-row` came to hand
-    // roll its own arm rather than call this function -- and then opened an undressed browser for a
-    // day because the latch below has exactly one caller and it is here.
+    // `save_game_start_flow` takes the native first row over and clones nothing.
     let save_game_owns_native_row = actions.save_game_start_flow.is_some();
     let save_game_armed = save_game_owns_native_row || actions.save_game_as_start_flow.is_some();
     let browse_rows_armed = rows.load_character_from_file || rows.save_game_as || save_game_armed;
@@ -141,11 +135,9 @@ pub unsafe fn arm_standalone(rows: RowSet, actions: QuitRowActions) -> Standalon
     //
     // The grid is the half that has to be asked about. Vanilla's Quit tab has two cells and the
     // six-cell derivation is for cloned rows, so a host that clones none and instead replaces the
-    // native first row gets a widened grid with four empty cells -- bd
-    // `slim-quickload-still-widened-the-quit-grid-2026-09-12`. `GfxServeSet::ALL_PICKER_KEYED`,
-    // which this used to serve unconditionally, says `quit_grid: true` for every caller.
+    // native first row would get a widened grid with four empty cells.
     //
-    // The other three follow the same rule and cost nothing to get right: the link field's movie
+    // The other three follow the same rule: the link field's movie
     // belongs to the build rows, the path editor to the browse picker, and the picker's own cache
     // key to whichever row puts `05_010_ProfileSelect` on screen. The game's own `profile_select`
     // key stays false here, because serving the derived layout there re-lays out the title's
@@ -164,8 +156,7 @@ pub unsafe fn arm_standalone(rows: RowSet, actions: QuitRowActions) -> Standalon
     };
     // The grid has to be sized to the tab before the movie is loaded, because the derivation is
     // cached on first load and the count is read there. A row with no cell to occupy never
-    // reaches the screen: measured 2026-09-20, a live run with `save-game` listed cloned the row
-    // and reported `cols=2 rows=3 navigable_cells=6 item_count=7`.
+    // reaches the screen (measured 2026-09-20: `navigable_cells=6 item_count=7`).
     //
     // The vanilla pair is always on the tab and is never cloned, so it is the floor every count
     // is built on rather than something a row set can remove.
@@ -227,19 +218,17 @@ pub unsafe fn arm_standalone(rows: RowSet, actions: QuitRowActions) -> Standalon
     // The Save Game row opens the same `05_010` window, by a different route: its destination
     // browser is the load picker pointed at a folder to write into. So everything below that was
     // written for "a character row is armed" is really for "this host puts a ProfileSelect on
-    // screen", and asking the narrower question left the Save Game row with an undressed picker
-    // under an un-hidden pause menu on run br-20260912-201454-d12a.
+    // screen".
     //
     // `save_game_armed`, not `row_cloner::save_game_flow_is_owned()`, which reads
-    // `save_game_start_flow` alone and so answers `false` for the added-row shape -- the shape a
-    // default `er-save-game-row` shipped and the one this function now has to serve.
+    // `save_game_start_flow` alone and so answers `false` for the added-row shape.
     let opens_profile_select = character_rows || save_game_armed;
     let profile_table_guard = opens_profile_select
         .then(|| unsafe { crate::profile_table_guard::install_profile_table_guard() });
     // A row press on our own browser is a browse step -- enter a folder, switch drive, page, pick a
     // file -- never a character load. Without this the press reaches vanilla's own OK handler and
-    // the game asks **Start with selected profile** over a folder, which is what run
-    // br-20260912-203044-5fbd put on screen. The product has its own detour on that address and
+    // the game asks **Start with selected profile** over a folder. The product has its own detour
+    // on that address and
     // chains with this one through the union; a shell has nothing else.
     let picker_activate =
         browse_rows_armed.then(crate::save_picker_menu::install_picker_profile_load_activate_hook);
@@ -268,8 +257,7 @@ pub unsafe fn arm_standalone(rows: RowSet, actions: QuitRowActions) -> Standalon
     //
     // The product installs the same two detours from its own private copy, and the two must never
     // both run: `scripts/me3-dll-conflicts.toml` records the pair as duplicate owners and the
-    // profile generator refuses to emit a profile carrying both, so one owner per process is a
-    // property of the conflict table rather than an assumption made here.
+    // profile generator refuses to emit a profile carrying both.
     if opens_profile_select {
         crate::profile_row_chrome::install_profile_row_populate_hooks();
     }
@@ -303,10 +291,8 @@ pub unsafe fn arm_standalone(rows: RowSet, actions: QuitRowActions) -> Standalon
 
 /// Emit the build rows' telemetry counters as one machine-readable line.
 ///
-/// A standalone shell writes no `er-quickload-telemetry.json`, so until this existed the only
-/// record a shell run left behind was prose -- readable by a person, not assertable by a watcher,
-/// and the reason a row press could only ever be reported as "seen in the log" rather than
-/// measured. Every value here is a count the DLL derived from the game's own memory: a placement
+/// A standalone shell writes no `er-quickload-telemetry.json`, so this is its assertable record.
+/// Every value here is a count the DLL derived from the game's own memory: a placement
 /// counted only when the root proxy accepted a transform, an open counted only when the field's
 /// window ran, an opened link counted only when `ShellExecuteW` said so.
 ///
@@ -315,13 +301,8 @@ pub unsafe fn arm_standalone(rows: RowSet, actions: QuitRowActions) -> Standalon
 pub fn append_build_row_oracle_line(reason: &str) {
     use er_telemetry_core::counters as c;
     let load = |counter: &'static core::sync::atomic::AtomicUsize| counter.load(Ordering::SeqCst);
-    // Each name says what its counter counts, because the first live run made the cost of not
-    // doing that concrete. `url_requests` was `..._REQUEST_COUNT`, which counts imports handed to
-    // the importer, while `link_requests` was the generate row's press. A cancelled link field
-    // therefore printed `url_requests=0 link_requests=1`, which reads as "the build-url row never
-    // fired" -- and the row had fired: it opened the field, the player backed out, and no import
-    // was ever requested. The press counter it should have been showing was in the same module
-    // and simply absent from the line.
+    // Each name says what its counter counts: a press and an import handed to the importer are
+    // different counters (a cancelled link field is one press and no import).
     append_autoload_debug(format_args!(
         "system-quit-rows: oracle at={reason} \
          url_row_presses={} url_imports_requested={} url_editor_opens={} \

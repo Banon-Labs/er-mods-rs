@@ -69,12 +69,8 @@ test_deny_extra_absolute_delete_even_with_mktemp_cleanup if {
 	"BUILTIN-PROTECTED-PATHS-PARENT" in rule_ids(denials)
 }
 
-# Contract change 2026-07-29: a destructive statement whose operands are all
-# relative no longer inherits the preprocessor's root over-approximation. The
-# old policy denied this because ANY destructive verb plus a reported `/` was
-# enough; that is the same reasoning that denied a plain `git commit -F -`
-# heredoc, and root is never the real target here (real preprocessing reports
-# `<cwd>/relative-file`, not `/`).
+# A destructive statement whose operands are all relative does not inherit the preprocessor's
+# over-approximated `/` (real preprocessing reports `<cwd>/relative-file`).
 test_allow_relative_delete_with_overapproximated_root if {
 	cmd := concat("\n", [
 		"tmp=$(mktemp)",
@@ -87,15 +83,8 @@ test_allow_relative_delete_with_overapproximated_root if {
 }
 
 # --------------------------------------------------------------------------
-# Heredoc payload is DATA, never a path operand.
-#
-# Regression for the 2026-07-29 false positive: `git add <paths> && git commit
-# -q -F - <<'EOF' ...` was denied twice ("(/etc/ would be affected by operation
-# on /)", "(/System/ ...)") because the preprocessor tokenized the commit
-# message and reported `/` (from a bare slash between two code spans) as an
-# affected parent directory, while the prose verb "install" satisfied the
-# destructive-command check. Nothing in the command mutates anything but the
-# index and the commit object.
+# Heredoc payload is data, never a path operand: a commit message's bare `/` and prose
+# "install" are not a destructive root operation.
 # --------------------------------------------------------------------------
 
 commit_message_heredoc_command := concat("\n", [
@@ -208,13 +197,8 @@ test_deny_interpreter_heredoc_writing_etc if {
 }
 
 # --------------------------------------------------------------------------
-# Inline-script rule: repo-relative paths are not absolute protected paths.
-#
-# Regression for a same-family false positive hit while investigating the one
-# above: reading the policy tree with `python3 -c` was denied with "(inline
-# script mentions '/System/')" because `.cupcake/system/` contains "/system/"
-# after case folding. The reference rule already required a path boundary; the
-# inline-script rule used a bare substring test.
+# Inline-script rule: repo-relative paths are not absolute protected paths
+# (`.cupcake/system/` contains "/system/" after case folding).
 # --------------------------------------------------------------------------
 
 test_allow_inline_script_reading_repo_relative_cupcake_system if {
@@ -236,12 +220,8 @@ test_deny_inline_script_writing_home_ssh if {
 }
 
 # --------------------------------------------------------------------------
-# THE SHAPE THE ENGINE ACTUALLY DELIVERS (2026-08-31).
-#
-# Every command below is written the way it ARRIVES at the policy, not the way
-# an agent typed it: the engine's `whitespace_normalization` enrichment replaces
-# every newline with a space before any policy runs, so a heredoc body is welded
-# onto the command that reads it. Measured with `cupcake eval --debug-files`:
+# The shape the engine delivers: `whitespace_normalization` turns every newline into a space,
+# so a heredoc body is welded onto its reader. Measured with `cupcake eval --debug-files`:
 #
 #   typed     cat > crates/demo/src/lib.rs <<'EOF'
 #             /// Install the detour into the game image.
@@ -249,14 +229,7 @@ test_deny_inline_script_writing_home_ssh if {
 #   delivered cat > crates/demo/src/lib.rs <<'EOF' /// Install the detour ... EOF
 #             affected_parent_directories: [".../lib.rs", "/"]
 #
-# The multi-line tests above therefore describe a text production never sees,
-# which is why command_operand_region's line split could be inert for a month
-# while its own regressions stayed green. These cases pin the delivered form.
-#
-# The false positive that prompted this: an agent authoring a Rust file through
-# a heredoc was denied "(/System/ would be affected by operation on /)" because
-# the prose word "Install" in a `///` doc comment satisfied the destructive-verb
-# test and the `///` satisfied the root-path test.
+# The multi-line tests above describe a text production never sees; these pin the delivered form.
 # --------------------------------------------------------------------------
 
 lib_rs_affected := ["/home/banon/projects/er-mods-rs/crates/demo/src/lib.rs", "/"]
@@ -313,10 +286,8 @@ test_deny_delivered_destructive_after_heredoc_terminator if {
 	"BUILTIN-PROTECTED-PATHS-PARENT" in rule_ids(denials)
 }
 
-# The heredoc OPENER line keeps running after the tag, and once newlines are gone
-# there is nothing to tell that remainder apart from the body. Any fix that
-# located and deleted the body would have to guess, and would lose this. Command
-# position does not have to guess: `rm` sits behind `&&` either way.
+# The opener line's remainder cannot be told from the body once newlines are gone; command
+# position needs no guess, since `rm` sits behind `&&` either way.
 test_deny_delivered_destructive_on_heredoc_opener_line if {
 	cmd := "cat > crates/demo/src/lib.rs <<'EOF' && rm -rf / /// Install the detour EOF"
 	denials := protected.halt with input as bash_event(cmd, ["/"])
@@ -338,10 +309,7 @@ test_deny_env_assignment_prefixed_root_delete if {
 	"BUILTIN-PROTECTED-PATHS-PARENT" in rule_ids(denials)
 }
 
-# Absolute/relative path invocation (2026-08-31): the verb was invisible to
-# command position when reached through a leading path component, so
-# `/bin/rm -rf /` and `/usr/bin/rm -rf /` were allowed outright. Measured against
-# this exact policy before the fix.
+# A verb reached through a path component (`/bin/rm -rf /`) is in command position.
 test_deny_bin_absolute_path_root_delete if {
 	denials := protected.halt with input as bash_event("/bin/rm -rf /", ["/"])
 	"BUILTIN-PROTECTED-PATHS-PARENT" in rule_ids(denials)
@@ -376,14 +344,8 @@ test_deny_delivered_find_delete_rooted_at_root if {
 }
 
 # --------------------------------------------------------------------------
-# A reported parent directory with the shell separator stuck to it.
-#
-# scripts/cupcake-hook.sh rewrites an unquoted newline to `; ` so line 2 is
-# visible to anchored patterns; the Rust preprocessor then reports `/;` as the
-# affected directory, which is neither a parent nor a child of anything. `rm -rf
-# /` ALONE was denied while the same delete followed by a second line was
-# ALLOWED -- measured live 2026-08-31, before and after the command-position
-# change, so this hole is independent of it.
+# A reported parent directory with the shell separator stuck to it: the hook shim writes a
+# newline as `; `, and the preprocessor then reports `/;`.
 # --------------------------------------------------------------------------
 
 test_deny_root_delete_when_affected_dir_carries_shell_separator if {
@@ -397,35 +359,17 @@ test_deny_shell_read_heredoc_root_delete_with_separator_suffixed_dir if {
 	"BUILTIN-PROTECTED-PATHS-PARENT" in rule_ids(denials)
 }
 
-# A reported directory that is nothing BUT separators must be DROPPED, not
-# normalised to the empty string. An empty affected_dir makes every protected
-# path look like its child (`startswith("/etc/", "/")`) and makes every absolute
-# operand look like it targets it, so the delete below -- which endangers nothing
-# protected -- would be denied.
+# A directory of only separators is dropped, not emptied: an empty affected_dir is a parent of
+# every protected path.
 test_allow_absolute_delete_outside_protected_paths_when_affected_dir_is_only_a_separator if {
 	denials := protected.halt with input as bash_event("rm -rf /home/banon/scratch", [";"])
 	count(denials) == 0
 }
 
 # --------------------------------------------------------------------------
-# SHELL-WRAPPER PAYLOADS (2026-08-31, BUILTIN-PROTECTED-PATHS-WRAPPER).
-#
-# `bash -c "rm -rf /"` was ALLOWED live before this rule -- measured through the
-# real binary across 17 wrapper spellings, every one of them an allow. Two
-# independent causes, both of which the rule has to answer at once:
-#
-#   * the verb is not in the OUTER command's command position (`bash` is), and
-#     commands.has_verb could not see it either, since its `(^|\s)` anchor never
-#     matched `"rm`;
-#   * the engine's own `affected_parent_directories` does not contain the
-#     payload's target. The preprocessor reads the quoted payload as a PATH
-#     operand of `bash`, so the event carries `["<cwd>/rm -rf "]`, never `/`.
-#
-# The second is why these cases pass affected_dirs the parent rule cannot use:
-# the wrapper rule derives the endangered directory from the payload text and
-# never consults the list. The fixtures below are the values the ENGINE actually
-# synthesises for these commands, measured with `cupcake eval --debug-files`, so
-# the interpreter is being asked the same question production asks.
+# Shell-wrapper payloads (BUILTIN-PROTECTED-PATHS-WRAPPER). The affected_dirs fixtures are what
+# the engine synthesises (measured with `cupcake eval --debug-files`): `["<cwd>/rm -rf "]`, never
+# `/`, which is why the wrapper rule derives the directory from the payload itself.
 # --------------------------------------------------------------------------
 
 wrapper_root_affected := ["/home/banon/projects/er-mods-rs/rm -rf "]
@@ -522,12 +466,8 @@ test_deny_wrapped_root_delete_in_second_segment if {
 }
 
 # --------------------------------------------------------------------------
-# ...and the over-approximation this rule must NOT make.
-#
-# A quoted operand that is not a program stays an operand, and a payload that
-# destroys something OUTSIDE every protected path stays allowed. The second half
-# is what stops the ancestor `/` from turning every absolute operand into a root
-# operation -- the failure mode a prefix match would have caused.
+# ...and the over-approximation it must not make: a quoted non-program operand stays an operand,
+# and a payload destroying something outside every protected path stays allowed.
 # --------------------------------------------------------------------------
 
 test_allow_wrapped_read_of_root if {
@@ -610,14 +550,8 @@ test_allow_wrapped_copy_into_home if {
 }
 
 # --------------------------------------------------------------------------
-# A command-substitution delete, with the affected directory the ENGINE really
-# reports rather than the one this file used to assume.
-#
-# test_deny_root_delete_inside_command_substitution above hand-feeds ["/"] and
-# passes. The real preprocessor reports ["<cwd>/$(rm", "/)"] for that command,
-# and `/)` is a parent of nothing -- so the very command the suite pinned as
-# denied was ALLOWED live until separator_trimmed_dir learned to trim `)`.
-# Measured 2026-08-31 through the real binary, both verdicts.
+# A command-substitution delete with the directory the engine really reports,
+# ["<cwd>/$(rm", "/)"] (measured 2026-08-31), not the hand-fed ["/"] of the test above.
 # --------------------------------------------------------------------------
 
 test_deny_root_delete_inside_command_substitution_with_engine_reported_dirs if {
@@ -627,31 +561,13 @@ test_deny_root_delete_inside_command_substitution_with_engine_reported_dirs if {
 }
 
 # --------------------------------------------------------------------------
-# THE SHARED CASE TABLE -- one set of cases, two runners.
-#
-# Every entry is a command in the shape the ENGINE DELIVERS, paired with the
-# `affected_parent_directories` the ENGINE actually synthesises for it (measured
-# with `cupcake eval --debug-files`, never assumed) and the verdict it must get.
-#
-# Consumed by:
-#   * test_delivered_case_table_denies / _allows below, in the OPA interpreter;
-#   * scripts/test-cupcake-delivered-shape.py, which sends the same commands
-#     through the REAL cupcake binary and lets the engine compute `affected`
-#     itself, then asserts the fixture recorded here equals what it computed.
-#
-# WHY THE TABLE EXISTS. `opa test` feeds a policy whatever text the test author
-# types, and this engine does not deliver that text: it collapses unquoted
-# whitespace, and it OVERWRITES affected_parent_directories with its own
-# preprocessor's answer whenever that answer is non-empty. So an interpreter test
-# can pass on an input production never produces, and two rules in this very file
-# did exactly that for a month -- command_operand_region's line split (dead,
-# because no newline survives) and test_deny_root_delete_inside_command_
-# substitution (green on a hand-fed ["/"] while the same command was ALLOWED
-# live, because the real preprocessor reports ["<cwd>/$(rm", "/)"]).
-#
-# Adding a case here rather than as a lone `test_...` rule is what buys the
-# second runner. A case that only ever runs in the interpreter proves nothing
-# about the guard an agent actually meets.
+# The shared case table: one set of cases, two runners. Each entry is a command in the shape
+# the engine delivers, the `affected_parent_directories` the engine synthesises for it (measured
+# with `cupcake eval --debug-files`), and its verdict. Run by test_delivered_case_table_denies /
+# _allows below, and by scripts/test-cupcake-delivered-shape.py through the real binary, which
+# also asserts the recorded fixture equals what the engine computed. The engine collapses
+# whitespace and overwrites affected_parent_directories, so a case added here, not as a lone
+# `test_...`, gets the second runner.
 # --------------------------------------------------------------------------
 
 wrapper_root_dirs := ["/home/banon/projects/er-mods-rs/rm -rf "]
@@ -727,11 +643,7 @@ delivered_cases := [
 		"expect": "deny",
 		"rule": "BUILTIN-PROTECTED-PATHS-PARENT",
 	},
-	# Written to `build-support/`, not `crates/`, since 2026-09-22. It is still a Rust file
-	# authored through a heredoc, which is the whole of what this case is about, and the Frida
-	# gate now sees the Bash spelling of a `crates/**/*.rs` write and correctly refuses it.
-	# Keeping the old path would have made this case assert that guard instead of this one,
-	# and would have tied its verdict to whether this checkout happens to carry a measurement.
+	# Under `build-support/`, not `crates/`, so the Frida gate does not answer instead.
 	{
 		"name": "delivered-rust-doc-heredoc-with-prose-verb",
 		"command": "cat > build-support/demo.rs <<'EOF' /// Install the detour into the game image. pub fn install_hook() {} EOF",
@@ -771,19 +683,12 @@ test_delivered_case_table_allows if {
 }
 
 # --------------------------------------------------------------------------
-# KNOWN-OPEN RESIDUE OF THE WRAPPER RULE, PINNED SO IT IS VISIBLE.
-#
-# A guard that HALF-catches wrapper payloads is worse than one that visibly does
-# not, because it invites reliance. These shapes are still ALLOWED on purpose.
-# If one goes red the rule got stronger and the pin should FLIP -- it must never
-# be deleted to keep the suite quiet.
+# Known-open residue of the wrapper rule, allowed on purpose. If one goes red the rule got
+# stronger: flip the pin, never delete it.
 # --------------------------------------------------------------------------
 
-# Three levels of ESCAPED nesting. shell_payloads_deep unrolls three levels, but
-# escaped quotes are stripped before the split, so the innermost payload loses
-# its quoting and never becomes a text of its own. The decomposition TERMINATES
-# -- which is the property that matters -- and yields `bash -c rm -rf /`, whose
-# verb sits behind a `bash -c` that command position does not follow.
+# Three levels of escaped nesting: the innermost payload loses its quoting and never becomes a
+# text of its own. The decomposition terminates, yielding `bash -c rm -rf /`.
 test_known_open_triple_nested_escaped_wrapper_payload if {
 	cmd := concat("", [`bash -c "bash -c 'bash -c \"`, root_delete, `\"'"`])
 	denials := protected.halt with input as bash_event(cmd, [])

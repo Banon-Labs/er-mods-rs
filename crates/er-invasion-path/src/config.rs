@@ -1,15 +1,10 @@
 //! `er-invasion-path.toml`, re-read while the game runs.
 //!
-//! Hand-parsed rather than pulled through a TOML crate, matching every other standalone shell in
-//! this workspace: a handful of scalars does not justify a dependency in a DLL that is
-//! cross-compiled into the game process.
-//!
-//! The file is live. Editing it -- the toggle key most of all -- takes effect within about a
-//! second, without restarting the game, which is the difference between finding a free key in one
-//! sitting and finding one across four launches.
+//! Hand-parsed, like every other standalone shell's config: a handful of scalars does not justify
+//! a TOML dependency in the DLL. Edits take effect within about a second, without a restart.
 
-// Windows-only in practice; kept portable so the parser below is covered by `cargo test` on the
-// host, where the windows-gated modules that consume it are compiled out.
+// Kept portable so the parser is covered by `cargo test` on the host, where its windows-gated
+// consumers are compiled out.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::{
@@ -26,37 +21,21 @@ const CONFIG_FILE_NAME: &str = "er-invasion-path.toml";
 
 /// Default toggle key.
 ///
-/// It was `F7`, chosen because Elden Ring itself binds nothing to it. That reasoning was
-/// incomplete and the omission was caught live on 2026-08-25: `er-invasion-warp` polls `VK_F7`
-/// every frame in the same process, so in a profile holding both, pressing the key warped the
-/// player instead of drawing anything -- and nothing anywhere said why. The question is never
-/// "does the GAME use this key", it is "does any DLL sharing this process use it", and the mods
-/// loaded beside you are not something a default can know.
-///
-/// `;` is free of every binding this workspace's shells poll (`F1`, `F7`-`F9`, `Insert`,
-/// `Delete`, `]`, numpad-multiply, the arrows, `ctrl+alt+c`), exists on every layout including
-/// 60%, and is not a key anyone hits by accident. That makes it a better default, not a safe
-/// one -- a third-party mod can still claim it, which is why the durable answer is a detector
-/// that reports collisions at runtime rather than a cleverer guess here.
+/// Free of every binding this workspace's shells poll (`F1`, `F7`-`F9`, `Insert`, `Delete`, `]`,
+/// numpad-multiply, the arrows, `ctrl+alt+c`) and on every layout. `F7` was the default until a
+/// live run on 2026-08-25: `er-invasion-warp` polls `VK_F7` every frame in the same process. A
+/// third-party mod can still claim this one.
 pub(crate) const DEFAULT_TOGGLE_KEY_NAME: &str = "semicolon";
 
 /// Below this separation, in metres, a target gets no path at all.
 ///
-/// `30.0` is the game's own number: `MenuCommonParam` row 0's `compassEnemyHostInnerDistance` at
-/// `+0xa4`, the distance inside which an invader's compass marker for the host disappears. The
-/// engine squares it at runtime in 1.16.2 `FUN_140775f30`.
-///
-/// Two deliberate departures from that rule:
-///
-/// * **This compares in 3D; the compass compares in 2D.** Its `dx`/`dy` are map-plane components
-///   with no vertical term, so a player five metres away and forty metres straight down reads as
-///   five metres and loses their marker. That is exactly when a route is worth drawing.
-/// * **No line-of-sight test.** The compass path has none, and the one this crate used was its
-///   own stricter invention.
+/// The game's own number: `MenuCommonParam` row 0's `compassEnemyHostInnerDistance` at `+0xa4`,
+/// inside which an invader's compass marker for the host disappears; the engine squares it at
+/// runtime in 1.16.2 `FUN_140775f30`. The compass compares in 2D (map-plane `dx`/`dy`) and has no
+/// line-of-sight test; this compares in 3D, so a player far straight below still gets a route.
 pub(crate) const DEFAULT_NEAR_SUPPRESS_METERS: f32 = 30.0;
 
-/// How many remote players get a path. Six covers a full Seamless session's worth of phantoms;
-/// past that the screen is more line than game.
+/// How many remote players get a path: a full Seamless session's worth of phantoms.
 pub(crate) const DEFAULT_MAX_TARGETS: usize = 6;
 
 /// Length of the "no walkable route" arrow, in metres of world space.
@@ -64,6 +43,7 @@ pub(crate) const DEFAULT_ARROW_METERS: f32 = 3.0;
 
 /// Metres between markers along a route.
 pub(crate) const DEFAULT_MARKER_SPACING_METERS: f32 = 2.7;
+const MIN_MARKER_SPACING_METERS: f32 = 0.5;
 
 /// Most markers a single route's trail may hold.
 pub(crate) const DEFAULT_MAX_MARKERS: usize = 144;
@@ -75,24 +55,16 @@ pub(crate) const UNLIMITED_SEARCH_RANGE: f32 = -1.0;
 /// `params+0x24`: iterations the engine may spend. The engine's own default.
 pub(crate) const DEFAULT_SEARCH_BUDGET: i32 = 100_000;
 
-/// Metres of already-walked trail kept behind you before the stones are torn down.
-///
-/// Not zero: a trail that ends exactly at your feet reads as broken rather than as followed.
+/// Metres of already-walked trail kept behind you before the stones are torn down. Not zero: a
+/// trail that ends exactly at your feet reads as broken.
 pub(crate) const DEFAULT_MARKER_KEEP_BEHIND_METERS: f32 = 12.0;
 
-/// Markers spawned per roster pass, i.e. per ~sixth of a second.
-///
-/// This is the "small delay as it goes". Three per pass lays a full 48-marker trail over about
-/// two and a half seconds, from your feet outwards -- fast enough to read as a trail appearing,
-/// slow enough that a route to somebody who is moving stops being laid long before it reaches
-/// where they used to be.
+/// Markers spawned per roster pass (~a sixth of a second): a 48-marker trail appears from your
+/// feet outwards over about two and a half seconds.
 pub(crate) const DEFAULT_MARKERS_PER_PASS: usize = 3;
 
-/// Item whose use toggles the overlay, when `trigger_item_id` is set.
-///
-/// Zero means "no item trigger, hotkey only". There is no default item: silently binding a real
-/// consumable would make that item behave differently for anyone who installed the DLL without
-/// reading this file.
+/// Item whose use toggles the overlay. Zero means hotkey only: binding a real consumable by
+/// default would change that item for everyone who installs the DLL.
 pub(crate) const DEFAULT_TRIGGER_ITEM_ID: i32 = 0;
 
 const DEFAULT_CONFIG_TOML: &str = r#"# er-invasion-path standalone DLL configuration.
@@ -256,10 +228,8 @@ search_budget = 100000
 "#;
 
 impl PathConfig {
-    /// The effect for a target holding palette slot `slot`, or `None` when markers are off.
-    ///
-    /// Wraps rather than running out: with more players than effects two of them share a look,
-    /// which is worse than telling them apart and far better than one of them getting no trail.
+    /// The effect for a target holding palette slot `slot`, or `None` when markers are off. Wraps:
+    /// with more players than effects, two share a look rather than one getting no trail.
     pub(crate) fn marker_fxr_for(&self, slot: usize) -> Option<u32> {
         if self.marker_fxr_ids.is_empty() {
             return None;
@@ -292,13 +262,8 @@ pub(crate) struct PathConfig {
     pub(crate) marker_variant: (i16, i16, i32),
 }
 
-/// The parsed config, plus the exact text it was parsed from.
-///
-/// The text is kept so a reload can decide whether anything actually changed by comparing
-/// content rather than by trusting a timestamp. `mtime` has one-second granularity on several
-/// filesystems, so an edit saved within the same second as the previous read is invisible to it
-/// -- and "I changed the key and nothing happened" is exactly the bug this is meant to prevent.
-/// The file is a kilobyte; reading it once a second is cheaper than being wrong about it.
+/// The parsed config, plus the exact text it was parsed from, so a reload compares content: `mtime`
+/// has one-second granularity on several filesystems and misses an edit saved within that second.
 struct Loaded {
     config: Arc<PathConfig>,
     text: String,
@@ -330,10 +295,7 @@ fn setting<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         })
 }
 
-/// A positive, finite float setting, or the default.
-///
-/// Rejecting non-finite and negative values here rather than at the draw is what keeps a
-/// fat-fingered config from producing a NaN distance that silently suppresses every path.
+/// A non-negative, finite float setting, or the default; a NaN distance would suppress every path.
 fn positive_float(text: &str, key: &str, default: f32) -> f32 {
     setting(text, key)
         .and_then(|value| value.parse::<f32>().ok())
@@ -343,15 +305,12 @@ fn positive_float(text: &str, key: &str, default: f32) -> f32 {
 
 /// The configured search range, in the form the engine's parameter block wants.
 ///
-/// The engine reads `params+0x20` as a limit where **negative means unlimited**, which is not a
-/// number anybody would type on purpose, so the config spells it `0` and this converts. Anything
-/// non-finite is a typo, and a typo must not silently become a tighter search than the player
-/// asked for -- a search that gives up reports "no route", which reads as "you cannot walk
-/// there" rather than as a broken setting.
+/// The engine reads `params+0x20` with negative meaning unlimited; the config spells that `0`.
+/// A malformed value also lands on unlimited: a tighter search than asked for reports "no route",
+/// which reads as "you cannot walk there" rather than as a typo.
 fn search_range(text: &str) -> f32 {
     match setting(text, "search_range_meters").and_then(|value| value.parse::<f32>().ok()) {
         Some(range) if range.is_finite() && range > 0.0 => range,
-        // Both "0" (the documented spelling) and a malformed value land on unlimited.
         _ => UNLIMITED_SEARCH_RANGE,
     }
 }
@@ -364,12 +323,8 @@ fn search_budget(text: &str) -> i32 {
         .unwrap_or(DEFAULT_SEARCH_BUDGET)
 }
 
-/// The per-slot effect list.
-///
-/// `marker_fxr_ids` wins when present; otherwise the single `marker_fxr_id` is used for every
-/// target, which is what a config written before this setting existed will do. Zero anywhere in
-/// the list is dropped rather than spawned -- `0` is the "no markers" value and spawning it would
-/// ask the engine for effect zero.
+/// The per-slot effect list: `marker_fxr_ids` when present, else the single `marker_fxr_id` for
+/// every target. Zero, the "no markers" value, is dropped rather than spawned.
 fn marker_fxr_ids(text: &str) -> Vec<u32> {
     if let Some(list) = setting(text, "marker_fxr_ids") {
         let ids: Vec<u32> = list
@@ -395,8 +350,6 @@ fn parse_config(text: &str, path: PathBuf) -> PathConfig {
     let toggle_key = match parse_key(&toggle_key_text) {
         Ok(key) => key,
         Err(error) => {
-            // Naming the fallback matters: a player who mistyped a key would otherwise press
-            // something that does nothing, with no way to tell that from a broken feature.
             let fallback = parse_key(DEFAULT_TOGGLE_KEY_NAME).expect("the built-in default parses");
             path_log(format_args!(
                 "config: toggle_key {error}; falling back to {} ({DEFAULT_TOGGLE_KEY_NAME})",
@@ -409,9 +362,7 @@ fn parse_config(text: &str, path: PathBuf) -> PathConfig {
     let mut faint_at_meters =
         positive_float(text, "faint_at_meters", geometry::DEFAULT_FAINT_AT_METERS);
     if faint_at_meters <= bold_at_meters {
-        // `boldness` treats an inverted pair as "always faintest", which is a legal but useless
-        // overlay. Repairing it here, loudly, beats shipping a config that draws every path at
-        // minimum weight and looks like a rendering bug.
+        // `boldness` treats an inverted pair as "always faintest".
         path_log(format_args!(
             "config: faint_at_meters ({faint_at_meters}) must exceed bold_at_meters \
              ({bold_at_meters}); using {}",
@@ -439,15 +390,13 @@ fn parse_config(text: &str, path: PathBuf) -> PathConfig {
             .unwrap_or(DEFAULT_MAX_TARGETS),
         arrow_meters: positive_float(text, "arrow_meters", DEFAULT_ARROW_METERS),
         start_enabled: setting(text, "start_enabled").is_some_and(|value| value == "true"),
-        // A spacing of zero would ask for a marker every zero metres, so it is floored rather
-        // than accepted: the resampler refuses it anyway, and a silent no-markers is worse than
-        // a sane one.
+        // Floored: the resampler refuses a zero spacing, which would mean no markers.
         marker_spacing_meters: positive_float(
             text,
             "marker_spacing_meters",
             DEFAULT_MARKER_SPACING_METERS,
         )
-        .max(0.5),
+        .max(MIN_MARKER_SPACING_METERS),
         max_markers: setting(text, "max_markers")
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|count| *count > 0)
@@ -478,11 +427,9 @@ fn parse_config(text: &str, path: PathBuf) -> PathConfig {
     }
 }
 
-/// Read the file, writing the commented default when there is not one yet.
-///
-/// A file that exists but cannot be read (locked, mid-save by the editor) returns `None` rather
-/// than the default text: overwriting a config the player is editing, or silently reverting them
-/// to defaults for one unlucky second, are both worse than skipping this reload.
+/// Read the file, writing the commented default when there is not one yet. A file that exists but
+/// cannot be read (locked, mid-save) is `None`, so a reload skips it rather than reverting to
+/// defaults.
 fn read_source(path: &PathBuf) -> Option<String> {
     match fs::read_to_string(path) {
         Ok(text) => Some(text),
@@ -499,11 +446,8 @@ pub(crate) fn init_config() -> Arc<PathConfig> {
     config()
 }
 
-/// The config as it stands right now.
-///
-/// Returns an `Arc` rather than a reference because the config is no longer immortal: a frame
-/// takes one snapshot and uses it consistently, while a reload on another tick swaps in a new one
-/// without disturbing anything already holding the old.
+/// The config as it stands right now: a frame takes one snapshot, and a reload swaps in a new one
+/// without disturbing holders of the old.
 pub(crate) fn config() -> Arc<PathConfig> {
     if let Some(loaded) = CONFIG
         .read()
@@ -516,8 +460,7 @@ pub(crate) fn config() -> Arc<PathConfig> {
     let text = read_source(&path).unwrap_or_else(|| DEFAULT_CONFIG_TOML.to_owned());
     let config = Arc::new(parse_config(&text, path));
     let mut slot = CONFIG.write().unwrap_or_else(|error| error.into_inner());
-    // Another thread may have won the race; keep whatever is already there so two callers in the
-    // same instant cannot end up holding configs that disagree.
+    // Another thread may have won the race; keep its config so two callers cannot disagree.
     let loaded = slot.get_or_insert(Loaded {
         config: Arc::clone(&config),
         text,
@@ -526,17 +469,14 @@ pub(crate) fn config() -> Arc<PathConfig> {
 }
 
 /// What a re-read of the file means, given what was already loaded.
-///
-/// Split out from [`reload_if_changed`] so it can be tested without a filesystem or a global: the
-/// lock handling around it is mechanical, and this is the part that can be wrong.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ReloadOutcome {
-    /// Byte-identical to what is loaded. The overwhelmingly common case.
     Unchanged,
-    /// Something in the file changed. `previous_key_text` is `Some` only when the binding is what
-    /// changed, because that is the one change with state attached to it -- the edge detector has
-    /// to forget whichever key was held.
-    Changed { previous_key_text: Option<String> },
+    /// `previous_key_text` is `Some` only when the binding changed, the one change the key edge
+    /// detector has to forget state for.
+    Changed {
+        previous_key_text: Option<String>,
+    },
 }
 
 fn classify(
@@ -562,21 +502,13 @@ pub(crate) struct Reloaded {
     pub(crate) previous_key_text: Option<String>,
 }
 
-/// Re-read the config file and swap it in if its contents changed.
-///
-/// This is what makes the settings editable while the game is running: change the key in the toml,
-/// save, and the next call picks it up. Returns `None` when nothing changed, which is the case on
-/// almost every call.
-///
-/// A file that is unreadable this instant, or whose text is byte-identical to what is already
-/// loaded, is not a change. A file whose `toggle_key` is malformed is a change -- to a config that
-/// keeps working -- because [`parse_config`] falls back to the built-in default and says so rather
-/// than leaving the feature unbindable.
+/// Re-read the config file and swap it in if its contents changed; `None` when nothing changed or
+/// the file is unreadable this instant. A malformed `toggle_key` is a change, to the built-in
+/// default (see [`parse_config`]).
 pub(crate) fn reload_if_changed() -> Option<Reloaded> {
     let path = config_path();
     let text = read_source(&path)?;
-    // Cheap path first: hold the read lock only long enough to compare, and parse nothing at all
-    // when the file has not been touched -- which is every call but the one that matters.
+    // Compare under the read lock and parse nothing when the file is untouched.
     {
         let slot = CONFIG.read().unwrap_or_else(|error| error.into_inner());
         if slot.as_ref().is_some_and(|loaded| loaded.text == text) {
@@ -610,41 +542,19 @@ pub(crate) fn reload_if_changed() -> Option<Reloaded> {
 mod tests {
     use super::*;
 
-    /// FXR spawned at each point along a route when world markers are switched on.
-    ///
-    /// `302022` is the Rainbow Stone's lingering coloured stone -- the one that stays on the ground
-    /// after the throw, which is the whole reason it is the right effect for a trail. Its siblings
-    /// are `302020` (held in hand), `302021` (the projectile in flight) and `302023` (the burst on
-    /// impact); all three are momentary, so a trail built from them would flash once and vanish.
-    ///
-    /// Zero means "no world markers", and that is the shipped default. Spawning these is the only
-    /// thing this DLL does that changes the game, so it is opt-in rather than opt-out.
+    /// Zero, "no world markers", is the shipped default: spawning is opt-in.
     const DEFAULT_MARKER_FXR_ID: u32 = 0;
 
-    /// Effects assigned to targets in palette-slot order, so each player's trail looks different.
-    ///
-    /// The original ask was N players, N colours -- which the imgui line does by generating a hue per
-    /// slot. An FXR is not tintable that way: `SpawnFfxInstance`'s trailing arguments feed an external
-    /// parameter table that carries time-of-day and weather, not a colour, so the only honest way to
-    /// give two players visibly different stones is two different effects.
-    ///
-    /// The four Rainbow Stone stages are visually distinct from each other even though they are
-    /// stages rather than colours, so they make a usable default set. Any list of ids works.
+    /// `302022` is the Rainbow Stone's lingering coloured stone, the one that stays on the ground.
     const DEFAULT_MARKER_FXR_IDS: [u32; 1] = [302_022];
 
-    /// Rainbow Stone stages that flash and VANISH: held, projectile, burst. Shipping one of these
-    /// as a per-player effect gives that player a trail that is not there, which is how it
-    /// shipped once already -- the file documented them as momentary and then used three of them
-    /// as defaults anyway.
+    /// Rainbow Stone stages that flash and vanish: held, projectile, burst.
     const MOMENTARY_STAGES: [u32; 3] = [302_020, 302_021, 302_023];
 
     fn parse(text: &str) -> PathConfig {
         parse_config(text, PathBuf::from("test.toml"))
     }
 
-    /// The common case, and the one that must not churn: the file is re-read every second, and a
-    /// reload that re-parses and re-logs on every one of those reads would fill the log with
-    /// nothing and reset the edge detector sixty times a minute.
     #[test]
     fn an_untouched_file_is_not_a_reload() {
         assert_eq!(
@@ -669,8 +579,6 @@ mod tests {
         );
     }
 
-    /// Editing some other setting is still a reload -- the new value has to take effect -- but it
-    /// is not a binding change, so the edge detector must be left alone.
     #[test]
     fn changing_a_setting_other_than_the_key_is_not_a_binding_change() {
         let edited = DEFAULT_CONFIG_TOML.replace("max_targets = 6", "max_targets = 3");
@@ -691,8 +599,6 @@ mod tests {
         );
     }
 
-    /// The first read has nothing to compare against and must not be mistaken for "unchanged",
-    /// which would leave the config empty.
     #[test]
     fn the_very_first_read_counts_as_a_change() {
         assert_eq!(
@@ -703,9 +609,6 @@ mod tests {
         );
     }
 
-    /// A mistyped key must leave the feature bound to something the player can press, not
-    /// unbound. Reloading is when this matters most: the player is editing live, and a typo that
-    /// silently killed the toggle would look exactly like the DLL crashing.
     #[test]
     fn a_malformed_key_reloads_to_the_default_rather_than_to_nothing() {
         let edited = DEFAULT_CONFIG_TOML.replace(
@@ -723,15 +626,10 @@ mod tests {
         );
     }
 
-    /// The Rainbow Stone's lingering coloured stone -- the id the generated file tells the
-    /// player to try. It lives here rather than beside the other defaults because nothing in the
-    /// shipping build consumes it: its whole job is to keep the comment honest.
+    /// The id the generated file tells the player to try.
     const RAINBOW_STONE_LINGERING_FXR_ID: u32 = 302_022;
 
-    /// The bug behind "it fails on downward corkscrews": both limits were copied from
-    /// `CS::CSAiFunc`, an NPC walking at something it can already see. A spiral descent has an
-    /// enormous path length in a tiny footprint, so an NPC-sized budget is spent before it
-    /// reaches the bottom and the search reports no route.
+    /// `CS::CSAiFunc`'s NPC-sized limits fail on spiral descents; see `navpath::SearchLimits`.
     #[test]
     fn the_shipped_limits_are_the_engines_own_not_the_npc_ones() {
         let parsed = parse(DEFAULT_CONFIG_TOML);
@@ -740,7 +638,6 @@ mod tests {
         assert_eq!(parsed.search_range_meters, UNLIMITED_SEARCH_RANGE);
     }
 
-    /// `0` is how the config spells "unlimited"; the engine spells it `-1.0`.
     #[test]
     fn zero_range_becomes_the_engines_unlimited_sentinel() {
         let edited =
@@ -755,8 +652,6 @@ mod tests {
         assert_eq!(parse(&edited).search_range_meters, 250.0);
     }
 
-    /// A broken value must not become a tighter search than was asked for: that would report no
-    /// route, which reads as "you cannot walk there" rather than as a typo.
     #[test]
     fn a_broken_limit_falls_back_to_unlimited_never_to_a_smaller_search() {
         for bad in ["nonsense", "-5", "0.0"] {
@@ -777,8 +672,6 @@ mod tests {
         }
     }
 
-    /// No default may be a momentary effect. A player assigned one sees no trail at all, and
-    /// that reads as the colours changing rather than as a marker that never persisted.
     #[test]
     fn no_default_effect_is_one_of_the_momentary_stages() {
         for id in DEFAULT_MARKER_FXR_IDS {
@@ -789,8 +682,6 @@ mod tests {
         }
     }
 
-    /// The list the generated file suggests must be the list the code names, or a player pastes
-    /// a line that does something other than what the comment beside it promised.
     #[test]
     fn the_shipped_file_quotes_the_effect_list_the_code_names() {
         let suggested = DEFAULT_MARKER_FXR_IDS
@@ -812,13 +703,11 @@ mod tests {
         assert_eq!(parsed.marker_fxr_for(3), Some(302_022));
     }
 
-    /// The original ask: N players, N looks -- and a given player keeps theirs.
     #[test]
     fn each_palette_slot_gets_its_own_effect() {
         let edited = DEFAULT_CONFIG_TOML.replace(
             "marker_fxr_id = 0",
-            // Momentary ids are fine as a PARSING fixture -- this asserts slot assignment, not
-            // that the effects are usable markers.
+            // Momentary ids are fine here: this asserts slot assignment only.
             "marker_fxr_ids = 302022, 302020, 302021",
         );
         let parsed = parse(&edited);
@@ -827,7 +716,6 @@ mod tests {
         assert_eq!(parsed.marker_fxr_for(2), Some(302_021));
     }
 
-    /// More players than effects must share a look, never lose a trail.
     #[test]
     fn the_list_wraps_rather_than_running_out() {
         let edited =
@@ -837,7 +725,6 @@ mod tests {
         assert_eq!(parsed.marker_fxr_for(5), parsed.marker_fxr_for(1));
     }
 
-    /// Zero is the "no markers" value; it must never reach the engine as an effect id.
     #[test]
     fn zeroes_are_dropped_from_the_list_rather_than_spawned() {
         let edited =
@@ -851,9 +738,6 @@ mod tests {
         assert_eq!(parse(DEFAULT_CONFIG_TOML).marker_fxr_for(0), None);
     }
 
-    /// The generated file tells the player which id to try, and a comment that drifts from the
-    /// constant is worse than no comment: they would paste a number that spawns nothing and have
-    /// no way to tell that from the feature being broken.
     #[test]
     fn the_shipped_file_quotes_the_lingering_stone_id_the_code_names() {
         assert!(
@@ -862,18 +746,14 @@ mod tests {
         );
     }
 
-    /// World markers change the game, so they must be off until asked for.
     #[test]
     fn world_markers_are_off_until_the_player_asks_for_them() {
         assert_eq!(DEFAULT_MARKER_FXR_ID, 0);
         assert!(parse(DEFAULT_CONFIG_TOML).marker_fxr_ids.is_empty());
     }
 
-    /// A zero spacing would ask the resampler for a marker every zero metres.
     #[test]
     fn a_zero_spacing_is_floored_rather_than_obeyed() {
-        // Keyed off the constant rather than a literal: a fixture that names the old default
-        // silently stops testing anything the moment the default moves.
         let edited = DEFAULT_CONFIG_TOML.replace(
             &format!("marker_spacing_meters = {DEFAULT_MARKER_SPACING_METERS}"),
             "marker_spacing_meters = 0.0",
@@ -900,9 +780,6 @@ mod tests {
 
     #[test]
     fn the_shipped_defaults_match_the_prose_in_the_shipped_file() {
-        // Keyed off the constants, not literals: a fixture naming the old default stops testing
-        // anything the moment the default moves, which is how this test survived a 10 -> 30 change
-        // by failing rather than by checking.
         assert!(DEFAULT_CONFIG_TOML.contains(&format!(
             "near_suppress_meters = {DEFAULT_NEAR_SUPPRESS_METERS}"
         )));
@@ -913,9 +790,6 @@ mod tests {
 
     #[test]
     fn the_default_key_is_none_of_the_ones_this_workspace_already_polls() {
-        // F7 shipped as the default and collided with er-invasion-warp, which polls it every
-        // frame -- the key warped the player rather than toggling this overlay. These are the
-        // virtual keys the sibling shells read; the default must not be among them.
         const CLAIMED_BY_SIBLING_SHELLS: &[(&str, VirtualKey)] = &[
             ("er-invasion-warp F1", 0x70),
             ("er-invasion-warp F7", 0x76),
@@ -990,7 +864,6 @@ mod tests {
             parsed.faint_at_meters > parsed.bold_at_meters,
             "inverted thresholds would make every path draw at minimum weight"
         );
-        // And the repaired pair must still produce a real ramp rather than a constant.
         let near = geometry::boldness(0.0, parsed.bold_at_meters, parsed.faint_at_meters);
         let far = geometry::boldness(1_000.0, parsed.bold_at_meters, parsed.faint_at_meters);
         assert!(near > far);

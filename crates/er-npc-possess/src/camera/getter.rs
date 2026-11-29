@@ -1,9 +1,6 @@
 //! The detour on `LookupLockCamParam(out, id)` that hands the follow camera this DLL's row copy.
 //!
-//! See [`crate::camera::served`] for why the row is served instead of written and why it is
-//! served under an id the table lacks. This module is the part that touches the game: it finds the
-//! getter on the running build, checks it is the function the windows were taken from, hooks it,
-//! and answers one id.
+//! See [`crate::camera::served`] for the design.
 //!
 //! # The getter, as read on 2.7.2.0
 //!
@@ -17,9 +14,7 @@
 //! otherwise reads every field through `out+0` alone (`0x140d409a0` and its siblings are each
 //! `mov rax,[rcx]; movss xmm0,[rax+N]`). Nothing turns the row pointer back into an index.
 //!
-//! The detour calls the getter first and then replaces `out+0` when the id is the served one, so
-//! every other lookup -- the constructor's rows 0/1000/1001, the lock-on manager's -- gets exactly
-//! the game's answer.
+//! The detour calls the getter first and replaces `out+0` only for the served id.
 
 use std::sync::{
     OnceLock,
@@ -64,8 +59,7 @@ static INSTALL: OnceLock<Result<usize, String>> = OnceLock::new();
 
 /// Hook the getter if that has not been tried yet. `true` when the detour is live.
 ///
-/// Lazy, like the overlay: a session that never possesses anything with `[camera] enabled` patches
-/// nothing here.
+/// Lazy: without a `[camera] enabled` possession nothing is patched.
 pub(crate) fn ensure_installed() -> bool {
     INSTALL
         .get_or_init(|| {
@@ -134,8 +128,7 @@ fn install() -> Result<usize, String> {
 
 /// `LookupLockCamParam` in the union's four-argument shape.
 ///
-/// Runs on every `LockCamParam` lookup, from whichever thread asks, so the common path is the
-/// game's own call plus one atomic load and one compare.
+/// Runs on every lookup; the common path adds one atomic load and one compare.
 unsafe extern "system" fn lookup_lock_cam_param(
     out: usize,
     id: usize,

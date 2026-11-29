@@ -1,18 +1,12 @@
-// Who abandoned the save. The instrument that names the frame in which `GameMan.saveState` stops
-// describing a save request the SL device is still holding.
+// Who abandoned the save: names the frame in which `GameMan.saveState` leaves 1 while the SL device
+// still holds the save request (the orphan state of `save_orphan_drain.rs`).
 //
-// `include!`d into `lib.rs` like `save_orphan_drain.rs`, whose block above it establishes the state
-// this one hunts the cause of. That block ends at "once `saveState` leaves 1 with `+0x10` still
-// populated, nothing will ever poll the device again"; everything here is about the word "leaves".
+// Exactly three writes can take `saveState` out of 1 while leaving `iodev+0x10` populated (1.16.2
+// decompiles; names are the 2.7.2.0 functions):
 //
-// What static analysis settled, and where it stopped (1.16.2 decompiles; the names are the 2.7.2.0
-// functions). Exactly three writes can take `saveState` out of 1 while leaving `iodev+0x10`
-// populated:
-//
-//  1. `FUN_14067a480` -> `FUN_140e715e0` returns 4 on the spot when `iodev+0x18 == 0` (that field
-//     belongs to a load, so it is 0 for the whole life of a save) and releases nothing; the wrapper
-//     then writes `saveState = 0` for any answer that is not 0 or 1. No other state is required, so
-//     this is the one that needs no coincidence.
+//  1. `FUN_14067a480` -> `FUN_140e715e0` returns 4 on the spot when `iodev+0x18 == 0` (a load's
+//     field, 0 for the whole life of a save) and releases nothing; the wrapper then writes
+//     `saveState = 0` for any answer but 0 or 1. Needs no other state.
 //  2. `FUN_14067a480`'s own first branch writes `saveState = 3` when `GameMan+0xdd0` is a non-empty
 //     string -- also without releasing. That leaves the orphan one write short, and needs a second
 //     writer to bring 3 down to 0.
@@ -20,28 +14,19 @@
 //     clearing `+0x28` alone, and the wrapper writes `saveState = 0`. Narrower: it needs a deferred
 //     file cap parked on the device and its enqueue to fail.
 //
-// Every other non-1 answer from either poll passes through `FUN_140e72760` first, so it clears
-// `+0x10` on the way out and cannot produce the signature. That is as far as reading gets: all three
-// are reachable, and which one fired is a fact about a particular frame, not about the code.
+// Every other non-1 answer from either poll passes through `FUN_140e72760` first, clearing `+0x10`.
+// All three are reachable; which one fired is a fact about a frame.
 //
-// So this witness answers the remaining question and nothing else. It chains onto both wrappers,
-// samples the device and `saveState` either side of the call, and reports the transitions that leave
-// a save latched with nobody polling it -- with the caller's RVA, which is the part no decompile can
-// supply, and which the decode table in `save_state_device.rs` turns into a function name.
+// The witness chains onto both wrappers (so case 3 is visible too), samples the device and
+// `saveState` either side of the call, and reports the transitions that leave a save latched with
+// nobody polling it, with the caller's RVA (decoded by the table in `save_state_device.rs`). The
+// union keeps the product's own detour on `FUN_14067a480` (the menu trace) working.
 //
-// It forwards every call unchanged and changes no return value. It writes game memory in exactly
-// one place: on the load-poll site it calls `restore_save_state_owner`, putting `saveState` back to
-// the 1 the game held one instruction earlier, so the save it just lost goes back to the game's own
-// pump. `save_state_device.rs` carries why that is a repair rather than a policy, and why the save
-// lane deliberately does not get the same treatment: its only non-releasing answer comes from
-// `FUN_140e728d0`, which clears `iodev+0x28` on the way out, so a re-poll takes a different branch
-// and the state it leaves is the orphan `drain_orphaned_save_request` is built for. Restoring there
-// would hand a repaired-looking state to a repair that then cannot see it.
-//
-// Why both WRAPPERS and not just the load poll. Reporting only `FUN_14067a480` would make case 3
-// invisible, and an instrument that can only confirm the hypothesis it was built for is not
-// evidence. Both are chained through the hook union, so the product's existing detour on
-// `FUN_14067a480` (the menu trace) keeps working and neither owner is silently dropped.
+// It forwards every call unchanged. It writes game memory in one place: on the load-poll site,
+// `restore_save_state_owner` puts back the 1 the game held one instruction earlier, so the game's
+// own pump finishes the save (`save_state_device.rs` explains). The save lane is not restored: its
+// only non-releasing answer comes from `FUN_140e728d0`, which clears `iodev+0x28`, so a re-poll
+// takes another branch and the leftover is the orphan `drain_orphaned_save_request` releases.
 
 /// `FUN_14067a480`: the load-side poll wrapper. Writes `saveState` 3 or 0 depending on
 /// `FUN_140e715e0`'s answer.
@@ -50,12 +35,9 @@ const SAVE_STATE_LOAD_POLL_RVA: usize = er_game_base::rva::SL_LOAD_POLL_WRAPPER_
 /// `FUN_14067a810`: the save-side lane wrapper. Writes `saveState = 0` for any
 /// `FUN_140e71990` answer that is not 1.
 ///
-/// Its `MOVSS XMM1` is a dead store, checked rather than assumed. The wrapper loads a float into
-/// XMM1 immediately before `call FUN_140e71990`, which looks exactly like a float second argument
-/// and would make the union's all-integer shape wrong for it. `FUN_140e71990` reads zero XMM
-/// registers -- none of its instructions touch XMM, and it opens `MOV RBX,RCX; CMP [RCX+0x10],0`
-/// on its single integer parameter. The same `MOVSS` sits at `0x14067a819` on 2.7.2.0 and at the
-/// same offset on 1.16.2, so it is not migration drift either. The union shape is correct here.
+/// Its `MOVSS XMM1` just before `call FUN_140e71990` (at `0x14067a819`, same offset on 1.16.2) is
+/// a dead store: `FUN_140e71990` touches no XMM register and opens `MOV RBX,RCX; CMP
+/// [RCX+0x10],0` on its single integer parameter, so the union's integer shape is correct.
 const SAVE_STATE_SAVE_LANE_RVA: usize = er_game_base::rva::SL_SAVE_LANE_WRAPPER_RVA;
 
 /// No abandoning write has been observed.
@@ -67,17 +49,14 @@ pub const SAVE_STATE_SITE_SAVE_LANE: usize = 2;
 
 /// Does an abandoning write at this site get `saveState` put back?
 ///
-/// Only the load poll. Pure and total so the scoping rule can be exercised with no game attached,
-/// because it is a decision about which native branch is being undone, not about a runtime value:
+/// Only the load poll:
 ///
 /// * `FUN_14067a480` reaches its `saveState = 0` through `FUN_140e715e0`'s `iodev+0x18 == 0`
-///   early-out, which releases nothing and leaves the device byte-identical. Putting the 1 back
-///   restores exactly the state the game had one instruction earlier, and the game's own pump
-///   finishes the save from there.
-/// * `FUN_14067a810`'s only non-releasing answer comes from `FUN_140e728d0`, which UNLOADS the
-///   file cap and zeroes `iodev+0x28` before returning 9. The device is no longer what it was, a
-///   re-poll would take the `+0x28 == 0` branch instead, and the state left behind is precisely
-///   the orphan `drain_orphaned_save_request` exists to release. Restoring there would hide it.
+///   early-out, which leaves the device byte-identical, so putting the 1 back restores the state
+///   of one instruction earlier.
+/// * `FUN_14067a810`'s only non-releasing answer comes from `FUN_140e728d0`, which unloads the
+///   file cap and zeroes `iodev+0x28` before returning 9; a re-poll takes the `+0x28 == 0` branch,
+///   and the leftover is the orphan `drain_orphaned_save_request` releases.
 pub fn save_state_site_takes_the_repair(site: usize) -> bool {
     site == SAVE_STATE_SITE_LOAD_POLL
 }
@@ -87,9 +66,7 @@ pub fn save_state_site_label(site: usize) -> &'static str {
     match site {
         SAVE_STATE_SITE_LOAD_POLL => "load-poll-0x67a480",
         SAVE_STATE_SITE_SAVE_LANE => "save-lane-0x67a810",
-        // The three writes `save_state_writers.rs` completes the set with. Named here rather than
-        // there so one table answers "which site" for every site, and a new one cannot be added
-        // without a reader noticing the others.
+        // The three sites from `save_state_writers.rs`, so one table names every site.
         SAVE_STATE_SITE_MENUJOB_LOADWAIT => "menujob-loadwait-0x67a100",
         SAVE_STATE_SITE_SAVE_LANE_ALT => "save-lane-alt-0x67a7b0",
         SAVE_STATE_SITE_SETTER => "setsavestate-0x67bf90",
@@ -99,17 +76,11 @@ pub fn save_state_site_label(site: usize) -> &'static str {
 
 /// Did this call take `saveState` off a save the device is still holding?
 ///
-/// Pure and total so the rule that decides whether a log line is a real finding can be exercised on
-/// the host. Each clause excludes a way of crying wolf:
-///
-/// * `before_state` must be `SAVE_OWNS`. If the game did not think a save was in flight when the
-///   call started, this call did not take one away from it.
-/// * `after_state` must have left `SAVE_OWNS`. Staying at 1 is the healthy in-flight answer and by
-///   far the common case.
-/// * the device must still hold the save afterwards. A normal completion goes through
-///   `FUN_140e72760` and comes back with `save_content` and `job` at zero -- that is the poll doing
-///   its job, and reporting it would bury the real event in noise.
-/// * an unreadable sample on either side proves nothing and is never a finding.
+/// * `before_state` must be `SAVE_OWNS`: otherwise this call took no save away.
+/// * `after_state` must have left `SAVE_OWNS` (staying at 1 is the common in-flight answer).
+/// * the device must still hold the save: a normal completion goes through `FUN_140e72760` and
+///   comes back with `save_content` and `job` at zero.
+/// * an unreadable sample on either side is never a finding.
 pub fn poll_abandoned_a_save(
     before_state: Option<u32>,
     after_state: Option<u32>,
@@ -124,8 +95,8 @@ pub fn poll_abandoned_a_save(
         && !after.admits_a_save()
 }
 
-/// Calls forwarded through each wrapper, so a run with zero findings can be told apart from a run
-/// where the witness never installed.
+/// Calls forwarded through each wrapper, so zero findings can be told from a witness that never
+/// installed.
 static SAVE_STATE_LOAD_POLL_CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// One bit per distinct value the load poll has returned (value mod 32), so the log carries each
@@ -144,8 +115,7 @@ static LOAD_POLL_ANSWERS_SEEN: core::sync::atomic::AtomicU32 = core::sync::atomi
 /// | 4 | the save IO object had no device attached -- every poll after a torn-down read answers this |
 /// | 5 | the device reported the container could not be read, and the game tore the read down |
 ///
-/// A caller that has to tell the player why their save did not load needs these, so they are
-/// readable rather than only loggable.
+/// Readable, not only logged, for a caller telling the player why a save did not load.
 pub fn load_poll_answers_seen() -> Vec<u32> {
     let seen = LOAD_POLL_ANSWERS_SEEN.load(Ordering::Relaxed);
     (0..32).filter(|bit| seen & (1 << bit) != 0).collect()
@@ -162,14 +132,12 @@ pub fn load_poll_answer_meaning(answer: u32) -> &'static str {
     }
 }
 static SAVE_STATE_SAVE_LANE_CALLS: AtomicU64 = AtomicU64::new(0);
-/// Abandoning writes observed. **This is the finding.** Non-zero means saving died in this run and
-/// the fields below say who did it.
+/// Abandoning writes observed. Non-zero means saving died in this run; the fields below say who.
 static SAVE_STATE_ABANDONING_WRITES: AtomicU64 = AtomicU64::new(0);
-/// `SAVE_STATE_SITE_*` of the first abandoning write. First, not last: later calls re-observe a
-/// device that is already latched, and the author of the state is the one that matters.
+/// `SAVE_STATE_SITE_*` of the first abandoning write (later calls re-observe a latched device).
 static SAVE_STATE_FIRST_SITE: AtomicUsize = AtomicUsize::new(SAVE_STATE_SITE_NONE);
 /// Game RVA of the code that called the wrapper on that first abandoning write, or 0 when no caller
-/// sink was wired. This is the value the whole module exists to produce.
+/// sink was wired.
 static SAVE_STATE_FIRST_CALLER_RVA: AtomicUsize = AtomicUsize::new(0);
 /// `saveState` immediately after that first abandoning write (0 and 3 are different stories: 3 needs
 /// a second writer to finish the orphan, 0 completes it on the spot).
@@ -177,20 +145,19 @@ static SAVE_STATE_FIRST_AFTER: AtomicU32 = AtomicU32::new(u32::MAX);
 /// The device as it stood after that first abandoning write.
 static SAVE_STATE_FIRST_SLOT: SlotSampleCell = SlotSampleCell::new();
 
-/// Where the caller's RVA comes from. The stack walk that produces it lives in the host DLL
-/// (`crate::crashlog::trace_first_game_caller_rva`), like the log and publish sinks, because it is
-/// the host that knows which module is the game.
+/// Where the caller's RVA comes from: a stack walk in the host DLL
+/// (`crate::crashlog::trace_first_game_caller_rva`), which knows which module is the game.
 pub type CallerRvaFn = fn() -> usize;
 static CALLER_RVA_SINK: AtomicUsize = AtomicUsize::new(0);
 
-/// Wire the caller-RVA source. Without it the witness still counts and still logs; it just cannot
-/// name the caller, which is most of the point, so the log says so explicitly.
+/// Wire the caller-RVA source. Without it the witness still counts and logs, and says it cannot
+/// name the caller.
 pub fn set_caller_rva_sink(sink: CallerRvaFn) {
     CALLER_RVA_SINK.store(sink as usize, Ordering::Release);
 }
 
-/// The caller's game RVA, or 0 when no sink was wired. Called only on a finding: the stack walk is
-/// far more expensive than the two samples, and a poll that behaved has nothing to attribute.
+/// The caller's game RVA, or 0 when no sink was wired. Called only on a finding (the walk is
+/// expensive).
 fn caller_rva() -> usize {
     let raw = CALLER_RVA_SINK.load(Ordering::Acquire);
     if raw == 0 {
@@ -207,8 +174,7 @@ static ORIG_SAVE_STATE_SAVE_LANE: AtomicUsize = AtomicUsize::new(0);
 
 /// Forward one wrapper call, sampling either side of it.
 ///
-/// `orig` may be the game trampoline or the next chained handler -- the union decides -- so it is
-/// always called with the full four-argument shape.
+/// `orig` may be the next chained handler, so it is always called with the four-argument shape.
 ///
 /// # Safety
 /// Installed only on the two audited wrappers above, whose parameters are integers.
@@ -225,21 +191,16 @@ unsafe fn witness_call(
     calls.fetch_add(1, Ordering::Relaxed);
     let raw = orig.load(Ordering::SeqCst);
     if raw == 0 {
-        // Unreachable: the union publishes `orig` before it enables the detour. If it ever happens,
-        // 1 is the only safe invention -- it is "still in flight" to both wrappers, so neither
-        // writes `saveState` and no caller mistakes it for a finished load.
+        // Unreachable (the union publishes `orig` before enabling). 1 is "still in flight" to both
+        // wrappers, so neither writes `saveState`.
         return 1;
     }
     let before_state = read_save_state();
     let original: UnionFn = unsafe { core::mem::transmute::<usize, UnionFn>(raw) };
     let answer = unsafe { original(a, b, c, d) };
-    // Which answer the load poll gave, once per distinct value. The whole
-    // ProfileSummary boot fill hangs off this number: `STEP_LoadSaveData_Wait` (0x140af3200)
-    // fills the summary only when this returns 3. Return 0 is the "done" path and advances without
-    // filling; 2 falls through to state 3 without filling; 4..9 are errors. The call count was
-    // already witnessed (4 calls on the parked run) but the counts cannot tell those branches
-    // apart, and every attempt to infer the branch from a downstream consumer has been wrong.
-    // One line per distinct value, so a poll the game runs every frame cannot flood the log.
+    // The load poll's answer, logged once per distinct value. `STEP_LoadSaveData_Wait`
+    // (0x140af3200) fills ProfileSummary only when this returns 3; 0 advances without filling, 2
+    // falls through to state 3 without filling, 4..9 are errors.
     if site == SAVE_STATE_SITE_LOAD_POLL {
         let bit = 1u32 << (answer as u32 & 31);
         if LOAD_POLL_ANSWERS_SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
@@ -250,15 +211,10 @@ unsafe fn witness_call(
         }
     }
     let after_state = read_save_state();
-    // Feed the whole-set counters in `save_state_writers.rs`. Recorded for every witnessed call,
-    // not only for a finding: a zero there is what says the write came from outside the set, and a
-    // counter that only ticked on findings could never say that.
+    // Every witnessed call feeds the whole-set counters in `save_state_writers.rs`.
     note_writer_call(before_state, after_state);
-    // Sampling the device is the expensive half -- a 0x38-byte read through a resolved global, on a
-    // function the game polls every frame -- and the predicate cannot be true unless `saveState`
-    // left `SAVE_OWNS`. So read it only then, and hand the predicate `None` otherwise: that is the
-    // same answer it already gives for an unreadable sample, so the decision stays in one place
-    // instead of being restated by the fast path.
+    // The device read (0x38 bytes, every frame) is taken only when `saveState` left `SAVE_OWNS`;
+    // otherwise the predicate gets `None`, its unreadable answer.
     let after = (before_state == Some(GAME_MAN_SAVE_STATE_SAVE_OWNS) && after_state != before_state)
         .then(read_sl_slot)
         .flatten();
@@ -268,7 +224,7 @@ unsafe fn witness_call(
     answer
 }
 
-/// Record and report one abandoning write. Split out so it is cold code the hot path only jumps to.
+/// Record and report one abandoning write (cold path).
 #[cfg(windows)]
 fn note_abandoning_write(
     site: usize,
@@ -278,9 +234,7 @@ fn note_abandoning_write(
 ) {
     let total = SAVE_STATE_ABANDONING_WRITES.fetch_add(1, Ordering::SeqCst) + 1;
     let rva = caller_rva();
-    // The repair, before the log line: the save is losable for as long as `saveState` is wrong, and
-    // the next thing that runs on this thread is the caller, not us. Load-poll site only -- see the
-    // header, and `save_state_device.rs` for why putting the game's own value back is not a policy.
+    // The repair before the log line: the caller runs next on this thread. Load-poll site only.
     let repaired = save_state_site_takes_the_repair(site) && restore_save_state_owner();
     let first = SAVE_STATE_FIRST_SITE
         .compare_exchange(
@@ -295,8 +249,7 @@ fn note_abandoning_write(
         SAVE_STATE_FIRST_AFTER.store(after_state.unwrap_or(u32::MAX), Ordering::SeqCst);
         store_slot_sample(after, &SAVE_STATE_FIRST_SLOT);
     }
-    // Always reported on the first occurrence: this is the event that ends saving for the process,
-    // and a throttle that hid it behind a power-of-two rule would hide the only copy that matters.
+    // Always reported on the first occurrence.
     if should_report(total, first) {
         log_message(format_args!(
             "suppress: SAVE ABANDONED (#{total}) at {} -- the wrapper answered {answer} and left \
@@ -371,8 +324,7 @@ unsafe extern "system" fn save_state_save_lane_witness(
 /// Chain both witnesses onto the wrappers. Never fatal: a failure costs attribution, not saving.
 ///
 /// Registered through [`register_union_hook`], which checks each 2.7.2.0 rva against the detour
-/// allowlist -- the same audit `mh_install_hook_once` relies on -- and chains rather than
-/// competing with the product's existing detour on `FUN_14067a480`.
+/// allowlist and chains with the product's own detour on `FUN_14067a480`.
 #[cfg(windows)]
 pub fn install_save_state_witness() {
     for (rva, handler, orig, name) in [
@@ -389,8 +341,8 @@ pub fn install_save_state_witness() {
             "save lane 0x67a810",
         ),
     ] {
-        // Non-resolving on purpose (`game_rva_for_hook`, not `game_rva`): `register_union_hook`
-        // owns the single build and detour-allowlist check, and
+        // Unresolved (`game_rva_for_hook`, not `game_rva`): `register_union_hook` owns the single
+        // build and detour-allowlist check.
         let Ok(address) = er_game_base::mem::game_rva_for_hook(rva as u32) else {
             log_message(format_args!(
                 "suppress: save-state witness could not resolve {name}; an abandoned save will stay \
@@ -411,8 +363,7 @@ pub fn install_save_state_witness() {
     }
 }
 
-/// Calls forwarded through the load-side poll wrapper. Zero means the witness never ran, which is a
-/// different verdict from "no save was abandoned".
+/// Calls forwarded through the load-side poll wrapper. Zero means the witness never ran.
 pub fn save_state_load_poll_calls() -> u64 {
     SAVE_STATE_LOAD_POLL_CALLS.load(Ordering::SeqCst)
 }
@@ -422,7 +373,7 @@ pub fn save_state_save_lane_calls() -> u64 {
     SAVE_STATE_SAVE_LANE_CALLS.load(Ordering::SeqCst)
 }
 
-/// Writes that left a save latched with nobody polling it. **Non-zero means saving died.**
+/// Writes that left a save latched with nobody polling it. Non-zero means saving died.
 pub fn save_state_abandoning_writes() -> u64 {
     SAVE_STATE_ABANDONING_WRITES.load(Ordering::SeqCst)
 }
@@ -447,8 +398,6 @@ pub fn save_state_first_slot() -> Option<SlRequestSlot> {
     SAVE_STATE_FIRST_SLOT.snapshot()
 }
 
-// The predicate is the whole reviewable surface of an instrument that otherwise only exists at
-// runtime, so it is tested with no game attached -- same reason as `save_request_is_orphaned`.
 #[cfg(test)]
 mod save_state_witness_tests {
     use super::*;
@@ -472,14 +421,13 @@ mod save_state_witness_tests {
             Some(GAME_MAN_SAVE_STATE_IDLE),
             Some(latched())
         ));
-        // 1 -> 3 stands the orphan up just as surely; it only needs one more writer to finish it.
+        // 1 -> 3 needs only one more writer to finish the orphan.
         assert!(poll_abandoned_a_save(
             Some(GAME_MAN_SAVE_STATE_SAVE_OWNS),
             Some(GAME_MAN_SAVE_STATE_LOAD_RESIDENT),
             Some(latched())
         ));
-        // A healthy completion: the poll's terminal arm ran `FUN_140e72760`, so the device came
-        // back empty. This is the common case and must never be reported.
+        // A healthy completion: `FUN_140e72760` ran and the device came back empty.
         assert!(!poll_abandoned_a_save(
             Some(GAME_MAN_SAVE_STATE_SAVE_OWNS),
             Some(GAME_MAN_SAVE_STATE_IDLE),
@@ -491,9 +439,7 @@ mod save_state_witness_tests {
             Some(GAME_MAN_SAVE_STATE_SAVE_OWNS),
             Some(latched())
         ));
-        // The game did not think a save was in flight when the call started, so this call took
-        // nothing from it -- including the case where the device was already orphaned and later
-        // polls keep seeing it. Attributing those to the wrong frame is the failure this excludes.
+        // No save in flight when the call started (including an already-orphaned device).
         assert!(!poll_abandoned_a_save(
             Some(GAME_MAN_SAVE_STATE_IDLE),
             Some(GAME_MAN_SAVE_STATE_IDLE),
@@ -527,15 +473,12 @@ mod save_state_witness_tests {
     #[test]
     fn only_the_load_poll_site_gets_save_state_put_back() {
         assert!(save_state_site_takes_the_repair(SAVE_STATE_SITE_LOAD_POLL));
-        // The save lane's non-releasing answer already unloaded the file cap; its leftovers are
-        // the orphan the drain releases, and a restored `saveState` would hide them from it.
+        // The save lane's leftovers are the drain's orphan.
         assert!(!save_state_site_takes_the_repair(SAVE_STATE_SITE_SAVE_LANE));
-        // "nothing happened" must never be treated as a reason to write game memory.
         assert!(!save_state_site_takes_the_repair(SAVE_STATE_SITE_NONE));
     }
 
-    /// The two sites send a reader to two different functions, so a shared label would waste the
-    /// one thing this instrument produces.
+    /// The two sites have distinct labels.
     #[test]
     fn every_witness_site_is_distinguishable() {
         let labels: Vec<&str> = [
@@ -553,8 +496,7 @@ mod save_state_witness_tests {
         }
     }
 
-    /// The witness's own predicate and the orphan drain's must agree about the state they share:
-    /// what this reports as abandoned is exactly what that will later find and repair.
+    /// What the witness reports as abandoned is what the orphan drain repairs.
     #[test]
     fn an_abandoned_save_is_the_orphan_the_drain_repairs() {
         let stranded = latched();

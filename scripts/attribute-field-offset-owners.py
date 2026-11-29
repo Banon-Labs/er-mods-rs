@@ -117,9 +117,8 @@ MIN_ATTRIBUTED = 320
 # (`va`, `len` bytes from it) that touches the field through `bases`; it was first a pair of 1.16.2
 # and 1.17 bodies aligned instruction for instruction, then carried to 2.7.2.0 on 2026-10-23 and
 # re-measured. `bases` restricts what is counted to registers that provably hold the object --
-# never left empty. An empty base filter means "count every register base", which is how foreign
-# objects leak in as false witnesses; it produced spurious readings at PlayerIns
-# 0x480/0x508/0x530, all inside a band that had demonstrably moved.
+# never left empty: an empty base filter counts every register base, so foreign objects leak in as
+# false witnesses.
 # ---------------------------------------------------------------------------------------------
 
 # `CS::CSMenuProfModelRend::CSMenuProfModelRend`. `mov %rcx,%r14` in the prologue and then
@@ -496,7 +495,7 @@ def witnessed_constant_findings(unattributed_by_name, attributed_by_name, read_t
         # Any unattributed site is a finding, not "no site at all". The same constant name is
         # frequently redeclared per crate: `DLUID_INPUT_ACTIVE_FLAG_OFFSET` exists four times, and
         # one of them resolves through an `offset_of!` layout while the other three are bare
-        # literals. Asking "is the NAME attributed anywhere" would have reported that as owned.
+        # literals. Asking "is the name attributed anywhere" would report that as owned.
         if name in unattributed_by_name:
             findings.append(
                 f"{name}: measured on {obj} + {value:#x} by this gate, yet at least one of its "

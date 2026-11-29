@@ -4,94 +4,58 @@ use super::*;
 /// for every `AddCancelButton` call except the first Quit Game tab row, where it invokes the
 /// original trampoline again with native args for Load Profile and Open Save Folder rows.
 pub(crate) fn install_system_quit_duplicate_button_hook() {
-    // Do not patch the Quit Game tab's GFx component index. Runtime/user evidence shows switching
-    // the native one-slot GameEnd component to the multi-slot controls component strips the native
-    // character portrait/playtime/level and poisons the shared OptionSetting GFx list as soon as the
-    // Quit tab is visited, even with no cloned rows selected.
+    // The Quit tab's GFx component index is not patched: switching the native one-slot GameEnd
+    // component to the multi-slot controls component strips the character portrait/playtime/level
+    // and poisons the shared OptionSetting GFx list as soon as the Quit tab is visited.
     append_autoload_debug(format_args!(
         "system-quit-dup: component-index patch disabled; preserving native Quit Game GFx component"
     ));
     install_scaleform_handler_lifecycle_guard();
-    // Return-to-title crash fix: the ~MenuWindowJob finalize runs its whole
-    // owningMenuWindow block on a doomed title window during return-to-title, dereferencing wild
-    // memory (crashes rva 0x7aedb7 and 0x7aee58). At the destructor we reproduce the finalize's
-    // vfptr[3] call and, if the window is freed/reused or its event index is out of range, null
-    // owningMenuWindow so the finalize skips the block entirely.
+    // The ~MenuWindowJob finalize runs its owningMenuWindow block on a doomed title window during
+    // return-to-title (crashes rva 0x7aedb7 and 0x7aee58); the guard nulls it for a freed/reused
+    // window.
     install_menu_window_job_dtor_guard();
     // The dtor guard covers only the finalize's 0x7ada50 caller; the switch crash arrives via
-    // MenuWindowJob::Run. Hook the finalize itself so every caller is covered.
+    // MenuWindowJob::Run.
     install_menu_window_job_finalize_guard();
-    // The three traces that used to be installed here are gone (2026-08-25). `install_msb_parse_trace`,
-    // `install_loadlist_wait_trace` and `install_dlc_roots_trace` sat on these three lines with no
-    // gate above them, so a shipped profile detoured the sole `msbResCap` writer (once per MSB, every
-    // boot), `STEP_LoadListWait` (every frame) and the three DLC virtual-root entry points -- five
-    // detours whose entire output was a log line, and whose results no `oracle_*` field ever read
-    // back. They moved verbatim into `crates/er-diag-harness/`, a separate `[[natives]]` shell that
-    // an agent adds to a profile when it wants them. Nothing else in the product called them.
-    //
-    // Quit-to-desktop clean kill: on a quit the world teardown unloads the MenuOffscrRendParam param
-    // table and the rebuilt title's model renderer DLPanics on the missing table. Turn that exact
-    // condition into a fast clean ExitProcess(0) (save-then-kill) instead of the crash.
+    // The world teardown on quit unloads the MenuOffscrRendParam table and the rebuilt title's model
+    // renderer DLPanics on it; this exits cleanly with ExitProcess(0) instead.
     install_quit_to_desktop_clean_kill_hook();
-    // Telemetry-only successor to the removed 5ae3965 overflow guard (dropping command lists on
-    // overflow corrupts the render -- c2794d9): never alters queue behavior, only names which
-    // producer's submissions grow per switch so the 0x1aee465 overflow can be fixed at its source.
+    // Telemetry only: dropping command lists on overflow corrupts the render, so this only names
+    // the producers whose submissions grow per switch toward the 0x1aee465 overflow.
     install_gx_cmd_queue_telemetry();
-    // Disabled 2026-07-15: this detour targets 0x7ae4f0, the same RVA as the default-on PAB detour
-    // (PAB_NODE_UPDATE_RVA == MENU_WINDOW_JOB_RUN_RVA). MinHook binds only one detour per address, and on
-    // native Windows the inline/early PAB install always wins, so this background-thread install fails
-    // ALREADY_CREATED and its post-original work never ran (ghosting + non-interactive ProfileSelect). Its
-    // post-original body (system_quit_menu_window_run_post) is now called directly from the guaranteed
-    // winner, pab_node_update_detour, so this contender is removed to keep PAB the deterministic sole owner
-    // (otherwise a rare System->Quit win would starve pab_advance_try, the autoload driver). See that detour.
-    // install_system_quit_menu_window_job_run_hook();
+    // MENU_WINDOW_JOB_RUN_RVA (0x7ae4f0) is also PAB_NODE_UPDATE_RVA and MinHook binds one detour
+    // per address, so `pab_node_update_detour` is its sole owner and calls
+    // `system_quit_menu_window_run_post` itself.
     #[cfg(feature = "quit-rows")]
     install_system_quit_window_list_push_hook();
-    // Compiled out unless this build replaces the row, so a default build carries no substitution
-    // to reach. The runtime predicate inside the hook stays as well -- a build that has the feature
-    // but never arms the row must still leave the text alone. The message-id recording this hook
-    // also does, which is what named `GRD` 110000 as the dialog behind the row, goes with it.
+    // Compiled out unless this build replaces the row; inside, a runtime predicate still leaves the
+    // text alone for a build that never arms the row.
     #[cfg(feature = "save-game-row")]
     install_system_quit_save_game_text_hook();
-    // The three routing detours this used to install are part of the shared arm call below
-    // (`er_quit_menu_core::row_cloner::arm`), on the `er-hook` union rather than a bare `MhHook`.
     install_system_quit_save_game_confirm_hook();
-    // Save-flow confirm boxes: observe `CS::MenuJob::EmitResult` so the user's Yes/No on a
-    // Save Game confirm is read from the game's own `MenuJobResult` instead of guessed from
-    // dialog fields (the 2026-07-28 defect where a fresh box resolved itself to No).
+    // The user's Yes/No on a Save Game confirm is read from the game's own `MenuJobResult` at
+    // `CS::MenuJob::EmitResult`, not guessed from dialog fields.
     install_menu_job_emit_result_hook();
-    // The three ProfileSelect routing detours exist to carry a cloned row's press into the
-    // switch. Without the rows there is no press to carry.
+    // These carry a cloned row's press into the switch.
     #[cfg(feature = "quit-rows")]
     install_system_quit_profile_load_activate_hook();
     #[cfg(feature = "quit-rows")]
     install_system_quit_profile_load_confirmed_hook();
     #[cfg(feature = "quit-rows")]
     install_system_quit_profile_load_job_run_hook();
-    // Save-picker browse-row integrity: re-stage the picker's browse rows at
-    // the entry of the native ProfileSelect list builder, so an in-world game save that rewrote the
-    // active slot's ProfileSummary record (MarkProfileIndexAsUsed + 0x140262280, 1.16.2 FUN_140262270, stomping the
-    // loaded character's name over a staged row) can never leak a stray character-name row into the
-    // browse list.
-    // The picker itself lives in `er-quit-menu-core` since 2026-09-11. These are the steps only a
-    // host with a save-swap ledger, a save flow and a live-layout editor behind it can perform; a
-    // standalone shell installs none of them and the picker still browses and picks.
-    // Not gated on `save-picker`, and the attempt is recorded here so it is not repeated. The list
-    // builder does not merely add browse rows: it is the hook the `05_010_ProfileSelect` list is
-    // built through in every composition, so removing it emptied the title's character list. The
-    // player reported a Load Game list with no characters on the 2026-09-13 10:33 run and on every
-    // run after it, and the autoload never left the title in any of them -- `c30=0xa010000 level=9
-    // player=false` -- while 10:23 and 10:29 loaded the same save with these installed.
+    // The picker's host-only steps (save-swap ledger, save flow, live-layout editor). They re-stage
+    // browse rows at the native ProfileSelect list builder's entry, so an in-world save that rewrote
+    // the active slot's record (MarkProfileIndexAsUsed + 0x140262280, 1.16.2 FUN_140262270) cannot
+    // leak a character-name row into the browse list. Not gated on `save-picker`: the
+    // `05_010_ProfileSelect` list is built through this hook in every composition, and without it
+    // the title's character list came up empty (2026-09-13).
     super::super::save_picker::save_picker_menu::install_product_save_picker_hooks();
     install_save_picker_list_builder_hook();
-    // Save Game is a vanilla row, not a cloned one, so it does not belong to `quit-rows` -- and
-    // when that feature came off the defaults it went with it anyway, because the only call that
-    // registers its flow was the arm below. What the player then got was the label without the
-    // behaviour: the text hook still renamed the native first row to `Save Game`, the router found
-    // no flow and forwarded the press to the vanilla action, and pressing it saved and returned to
-    // the title (run br-20260912-185308-639d). Arming `RowSet::NONE` clones nothing and adds no
-    // row; it registers the action table and puts this module's row handlers on the `er-hook`
-    // union, which is what a standalone shell's forward reaches when it has no flow of its own.
+    // Save Game is a vanilla row, not a cloned one, so without `quit-rows` its flow is still
+    // registered here; unregistered, the renamed row forwarded to the vanilla save-and-return-to-
+    // title (run br-20260912-185308-639d). `RowSet::NONE` clones nothing; it registers the action
+    // table and puts this module's row handlers on the `er-hook` union.
     #[cfg(all(feature = "save-game-row", not(feature = "quit-rows")))]
     {
         let armed = unsafe {
@@ -111,16 +75,10 @@ pub(crate) fn install_system_quit_duplicate_button_hook() {
                 "system-quit-save: arming the vanilla Save Game row failed: {error:?} -- the row keeps the game's own text and action"
             ));
         }
-        // The pump the row's destination browser needs, and in this build nothing else provides
-        // one. `system_quit_menu_window_run_post` -- the product's own `MenuWindowJob::Run` work,
-        // and the only writer of the ProfileSelect window latch -- lives in the `quit-rows`
-        // directory, so with the cloned rows off the browser opened and nothing watched it. A
-        // backout cleared no latch, `dest_browse_verdict` kept reading `dest_mode` as a browser
-        // still on screen, and the flow never left `SAVE_FLOW_STAGE_DEST_BROWSE`: the second press
-        // logged `Save Game row press IGNORED ... already in flight` (run br-20260913-050924-8131,
-        // `+31111368ms`). The core pump is the same one the standalone shell uses; its
-        // `note_picker_window_closed` is what ends the browse. `set_save_game_row_armed` had no
-        // caller in the tree at all, so that block had never run in any host.
+        // The destination browser needs a pump: `system_quit_menu_window_run_post`, the only other
+        // writer of the ProfileSelect window latch, is in `quit-rows`, and without one the flow
+        // never leaves `SAVE_FLOW_STAGE_DEST_BROWSE` (run br-20260913-050924-8131). The core pump's
+        // `note_picker_window_closed` ends the browse.
         er_quit_menu_core::menu_pump::set_save_game_row_armed(true);
         if !unsafe { er_quit_menu_core::menu_pump::install_quit_menu_window_run_hook() } {
             append_autoload_debug(format_args!(
@@ -128,9 +86,7 @@ pub(crate) fn install_system_quit_duplicate_button_hook() {
             ));
         }
     }
-    // Everything below clones rows onto the Quit tab. With the feature off the tab keeps exactly
-    // what the game ships apart from the Save Game row armed just above, and the installs before
-    // it -- the telemetry, the vanilla Save Game hooks and the picker -- still run.
+    // Everything below clones rows onto the Quit tab.
     #[cfg(feature = "quit-rows")]
     {
         if SYSTEM_QUIT_DUPLICATE_INSTALLED.load(Ordering::SeqCst)
@@ -138,15 +94,9 @@ pub(crate) fn install_system_quit_duplicate_button_hook() {
         {
             return;
         }
-        // One arm call, shared with the standalone `er-quit-menu` shell (2026-09-11). The cloner, the
-        // row router and the three routing detours all moved to `er_quit_menu_core::row_cloner`, so the
-        // product and a shell install the same code rather than two implementations of it -- which is
-        // what makes the shell's path testable by running the product. Every detour goes through the
-        // `er-hook` union: `AddCancelButton` takes five arguments, and until `er_hook::UnionFn5`
-        // existed this prologue was the one row-building hook holding MinHook's single slot by itself.
-        //
-        // The product arms every row and supplies the four flows this crate does not own. A shell arms
-        // `RowSet::BUILD_ROWS_ONLY` and supplies none, so a row whose flow it lacks is never on the tab.
+        // The same arm call as the standalone `er-quit-menu` shell; every detour goes through the
+        // `er-hook` union (`AddCancelButton` takes five arguments: `er_hook::UnionFn5`). The product
+        // arms every row and supplies the flows; a shell arms `RowSet::BUILD_ROWS_ONLY`.
         let armed = unsafe {
             er_quit_menu_core::row_cloner::arm(
                 er_quit_menu_core::row_cloner::RowSet::ALL,
@@ -154,15 +104,12 @@ pub(crate) fn install_system_quit_duplicate_button_hook() {
                     open_profile_load_dialog: Some(system_quit_open_profile_load_dialog),
                     open_save_picker_menu: Some(open_save_picker_menu_for_row),
                     save_game_start_flow: Some(crate::system_quit_save_game_start_flow),
-                    // The cloned row's flow is the same flow: `arm` drops the clone when the native
-                    // takeover is supplied, so this only matters to a host that does not take the
-                    // native row over.
+                    // `arm` drops this clone when the native takeover is supplied.
                     save_game_as_start_flow: Some(crate::system_quit_save_game_start_flow),
                     save_game_request_save_only: Some(
                         crate::system_quit_save_game_request_save_only,
                     ),
-                    // No product half: the moved reset already clears the row table, the link
-                    // field and the export latch, which is everything this side used to do.
+                    // The core reset clears the row table, the link field and the export latch.
                     row_table_reset: None,
                     note_drive_strip_click_event: Some(save_picker_note_drive_strip_click_event),
                 },
@@ -193,10 +140,9 @@ unsafe fn open_save_picker_menu_for_row(action_obj: usize) -> bool {
     )
 }
 
-/// Install the MenuWindow-latch hook once (MinHook on the SceneObjProxy ctor 0x14074ba00),
-/// matching the auto-accept builder-hook precedent exactly (MhHook::new + queue_enable +
-/// MH_ApplyQueued). Must run at process attach before the title builds during boot so the ctor's
-/// rdx (the validated host MenuWindow*) is latched. Idempotent + harmless (latch + passthrough).
+/// Install the MenuWindow-latch hook once (MinHook on the SceneObjProxy ctor 0x14074ba00). Must run
+/// at process attach, before the title builds, so the ctor's rdx (the host MenuWindow*) is latched.
+/// Idempotent; latch + passthrough.
 pub(crate) fn install_menu_window_latch_hook() {
     if MENU_WINDOW_LATCH_INSTALLED.load(Ordering::SeqCst) != MENU_WINDOW_LATCH_NOT_INSTALLED {
         return;

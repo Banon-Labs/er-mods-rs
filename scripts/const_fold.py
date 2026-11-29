@@ -91,8 +91,8 @@ OFFSET_OF_CALL = re.compile(
 )
 ALIGN_OF = re.compile(r"(?:(?:core|std)::)?(?:mem::)?align_of::<\s*([A-Za-z0-9_:\[\]; ]+?)\s*>\s*\(\s*\)")
 # `usize::MIN`, `i32::MIN`, `usize::BITS`. These are the language's own constants, not the
-# workspace's, so resolving them through the declaration index reported "MIN is not declared under
-# crates/" for 35 constants -- a refusal that names a real Rust item as if it were a missing symbol.
+# workspace's, so they are not resolved through the declaration index (which would report "MIN is
+# not declared under crates/").
 PRIMITIVE_CONSTS = {}
 for _t, _w in (("u8", 8), ("u16", 16), ("u32", 32), ("u64", 64), ("u128", 128), ("usize", 64)):
     PRIMITIVE_CONSTS[(_t, "MIN")] = 0
@@ -234,11 +234,8 @@ class Constants:
     overrides: dict[str, int] = field(default_factory=dict)
     type_sizes: dict[str, int] = field(default_factory=dict)
     # `(type, field) -> byte offset`, seeded the same way and for the same reason. Without it an
-    # expression that mixes an `offset_of!` with named terms cannot be folded at all -- and the
-    # partial reader it replaces got those wrong rather than refusing them:
-    # `GAME_MAN_FLAG_B73_PROBE_OFFSET = GAME_MAN_ARM_FLAG_B72_OFFSET + offset_of!(cluster, probe_b73)`
-    # resolved to 1, dropping the 0xb72 base entirely, and was filed as `offset_of(resolved)` --
-    # the inventory's most confident label. Same half-read as the RVA regex, in a third tool.
+    # expression that mixes an `offset_of!` with named terms cannot be folded at all
+    # (`GAME_MAN_FLAG_B73_PROBE_OFFSET = GAME_MAN_ARM_FLAG_B72_OFFSET + offset_of!(cluster, probe_b73)`).
     offsets: dict[tuple[str, str], int] = field(default_factory=dict)
     decls: dict[str, list[Decl]] = field(default_factory=dict)
     variants: dict[tuple[str, str], int] = field(default_factory=dict)

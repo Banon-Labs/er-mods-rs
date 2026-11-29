@@ -1,10 +1,9 @@
-// ===== path B: Private-pump "own the load" (own_load_pump) =====
-// Static-verified 2026-06-22 against the 1.16.1 runtime dump (PathBVerify*.java, /home/banon/ghidra_maporch/
-// pathb*_verify_out.txt). The menu-free alternative to both owner+0x130 install (a proven dead end --
-// owner+0x130 is the title IfElseJob, only ticked by STEP_MenuJobWait/CSMenuMan-dialog pumps) and the
-// SetState5-only continue (reached the loading screen but never mounted m28). We build the LoadGame job
-// with real mss-derived ctx, then privately pump its Run every frame from our recurring game task until
-// it self-builds + deserializes + map-streams (m28 mount), then drive the title->ingame transition.
+// Private-pump "own the load" (own_load_pump), static-verified 2026-06-22 against the 1.16.1
+// runtime dump. Build the LoadGame job with real mss-derived ctx, privately pump its Run every
+// frame from the recurring game task until it self-builds + deserializes + map-streams (m28
+// mount), then drive the title->ingame transition. (owner+0x130 is the title IfElseJob, ticked
+// only by STEP_MenuJobWait/CSMenuMan-dialog pumps, so installing there does not run it; a
+// SetState5-only continue reaches the loading screen but never mounts m28.)
 //
 // Every `*_RVA` value in this table is a native 2.7.2.0 (FileVersion 2.7.2.0) rva; the resolvers
 // refuse it on any other build. Addresses quoted in the prose are 2.7.2.0 too unless labelled with
@@ -37,20 +36,19 @@ pub const GAME_DATA_MAN_GLOBAL_RVA: usize = er_game_base::rva::GAME_DATA_MAN_GLO
 /// `GameDataMan->menuSystemSaveLoad` field offset (`mss = *(GameDataMan + 0x60)`).
 pub const GAME_DATA_MAN_MENU_SAVELOAD_60_OFFSET: usize = 0x60;
 /// LoadGame build factory real ctx args (golden Continue trace): `ctx_parent = mss + 0x50`,
-/// `owner_ctx = *(mss + 0xa38)` (CS::TitleFlowContext). Non-null real ctx; the prior ctx=0 build AV'd
-/// when the outer profile-selection sub-job dereffed the captured null.
+/// `owner_ctx = *(mss + 0xa38)` (CS::TitleFlowContext). Must be non-null: a ctx=0 build AVs when the
+/// outer profile-selection sub-job derefs the captured null.
 #[allow(dead_code)] // Retained RE offset: decoded struct layout, no live reader today.
 pub const MSS_CTX_PARENT_50_OFFSET: usize = 0x50;
 #[allow(dead_code)] // Retained RE offset: decoded struct layout, no live reader today.
 pub const MSS_OWNER_CTX_A38_OFFSET: usize = 0xa38;
-/// Corrected LoadGame build ctx args (static RE 2026-06-22, triple-verified: golden factory site
+/// LoadGame build ctx args (static RE 2026-06-22: golden factory site
 /// 1.16.2 `0x1409ac9cb mov 0xa38(%r13),%r9` where r13 == the live TitleTopDialog; TitleTopDialog
 /// ctor (1.16.1 dump `0x1409a82d0`, 1.16.2 `0x1409a8180`) populates +0xa38; live-SWBP capture `r9=owner+0x138 rdx=dialog+0x50`). The owner
 /// context + parent come from the live `CS::TitleTopDialog`, not from `CSMenuSystemSaveLoad`
-/// (`mss+0xa38` was a red herring -- r13 was misidentified as mss). `ctx_parent = dialog+0x50`,
-/// `owner_ctx = *(dialog+0xa38)` (a `CS::TitleFlowContext*`, written unconditionally by the dialog
-/// ctor -> valid at the settled press-any-button title, unlike `mss+0xa38` which read back garbage).
-/// bd `loadgame-owner-ctx-is-DIALOG-a38-not-mss-CORRECTION-2026-06-22`.
+/// (r13 there is the dialog, not mss). `ctx_parent = dialog+0x50`, `owner_ctx = *(dialog+0xa38)`
+/// (a `CS::TitleFlowContext*`, written unconditionally by the dialog ctor -> valid at the settled
+/// press-any-button title, unlike `mss+0xa38`, which reads back garbage).
 pub const DIALOG_CTX_PARENT_50_OFFSET: usize = 0x50;
 /// CSMenuManImp -> menuData* at +0x8. Return-title final functor writes `menuData+0x5d = 1`.
 pub const CSMENUMAN_MENU_DATA_08_OFFSET: usize = 0x8;
@@ -62,14 +60,11 @@ pub const CSMENUMAN_MENU_DATA_RETURN_TITLE_FLAG_5D_OFFSET: usize = 0x5d;
 /// to confirm the same body: `proxy->controlFlags |= 0x800`, `CSMenuMan+0x494 = 1`, `CSNetMan`
 /// singleton check).
 ///
-/// Why this is an oracle and not decoration (2026-09-04). `RegistReturnTitle` has six callers and
-/// every one of them is a network-disconnect handler: `OnDisconnectEOSServer`,
+/// `RegistReturnTitle`'s six callers are all network-disconnect handlers (`OnDisconnectEOSServer`,
 /// `OnDisconnectGameServer`, `OnFailedGetBlockNum`, `OnLanCutError`, `OnNpServerSignOut`,
-/// `OnSuspendResumeLanDisconnect`. So a 1 here means a disconnect forced a return to title, which
-/// is a completely different cause from anything in our own switch/cover code -- and it is the
-/// leading suspect for the black screen, where a SPURIOUS return-title request (InGameStep+0xd8
-/// going 1 -> 2) appeared 17.2s after the world loaded with nothing in our code asking for it
-/// (run br-20260904-165518-e3be). The flag is a pure read: no detour, no patched byte.
+/// `OnSuspendResumeLanDisconnect`), so a 1 here means a disconnect forced a return to title, not
+/// our own switch/cover code. A suspect for the spurious return-title request 17.2s after the world
+/// loaded (run br-20260904-165518-e3be). A pure read: no detour, no patched byte.
 pub const CSMENUMAN_REGIST_RETURN_TITLE_FLAG_494_OFFSET: usize = 0x494;
 /// Companion global flag written by the same return-title final functor (2.7.2.0 `0x143d73678`;
 /// 1.16.2 `DAT_143d6c5e8 = 1`).
@@ -101,9 +96,8 @@ pub const CAP_SELECTOR_TICK_LOG_INTERVAL_TICKS: usize = 120;
 
 pub const OWN_STEPPER_PHASE_CONTINUE: usize = OwnStepperPhase::Continue as usize;
 /// Phase 3 (mount): mount the slot at state 10 before SetState(5) -- the only place the
-/// MoveMapStep dispatcher (which resets b80 via its b80==1 lane) is NOT running, so our
-/// own b80 poll can drive the save-IO machine 1->2->3 cleanly (minimal-save-mount-
-/// primitive-recipe-2026). Register the FD4 stream worker (0x140b0c550 stub), initiate
+/// MoveMapStep dispatcher (which resets b80 via its b80==1 lane) is not running, so our
+/// own b80 poll can drive the save-IO machine 1->2->3 cleanly. Register the FD4 stream worker (0x140b0c550 stub), initiate
 /// the slot read (0x14067c7e0 -> b80=1), poll 0x14067a480 until b80==3, then full
 /// deserialize 0x14067c590 (c30 = real map + character applied), then SetState(5).
 pub const OWN_STEPPER_PHASE_MOUNT: usize = OwnStepperPhase::Mount as usize;
@@ -125,9 +119,8 @@ pub const B80_LANE1_DRIVER_RVA: usize = er_game_base::rva::SL_SAVE_LANE_WRAPPER_
 /// title hang if the worker never drains). Not a readiness/success predicate.
 pub const OWN_STEPPER_MOUNT_POLL_MAX: u64 = OWN_STEPPER_MOUNT_POLL_TIMEOUT_MS;
 pub static OWN_STEPPER_MOUNT_POLLS: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);
-/// Phase 4 (drive): the validated dispatcher-driven mount (real-load-c30-mount-write-
-/// confirmed-seamless-2026 + menu-b80-mount-orchestration-sequence-2026). Runtime + the
-/// real-load capture proved hand-calling a single b80 initiator never converges (the
+/// Phase 4 (drive): the dispatcher-driven mount. Runtime + a real-load capture showed
+/// hand-calling a single b80 initiator never converges (the
 /// two initiators target different queues; only 0x14067c7e0's preview read populates the
 /// iodev request handle the poll reads, and the char-applying deserialize runs only from
 /// dispatcher-1's b80==2 arm). So: start the preview read (0x14067c7e0), set the b78
@@ -210,7 +203,7 @@ pub static MENU_LOAD_GAME_ITEM: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_
 /// Load-Game leaf d180 is registered but does not tick (only the focused entry ticks via the
 /// leaf Update 0x1407ae4f0, so the leaf hook misses d180). This iterator runs on every
 /// Sequence node and dispatches its children at [seq+0x18 + i*8] (count [seq+0x60]); hooking
-/// it lets us ENUMERATE every Sequence's children and capture d180 as a child (functor ->
+/// it lets us enumerate every Sequence's children and capture d180 as a child (functor ->
 /// dialog_factory) regardless of focus -- the robust zero-input locator.
 pub const SEQUENCE_ITER_RVA: u32 = 0x007ab520;
 pub static SEQUENCE_ITER_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
@@ -242,8 +235,6 @@ pub const MENU_ITEM_UPDATE_LOG_MAX: usize = TraceSampleLimit::Value48 as usize;
 /// ticks one item per frame, so this surfaces each distinct item as the user navigates,
 /// without flooding the trace).
 pub static MENU_ITEM_UPDATE_LAST: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
-/// The product autoload no longer gates startup on a fixed idx10 call count; it polls
-/// `title_boot_ready` for the native owner/state/session/dialog predicates instead.
 /// Shim callback object for the native Continue confirm 0x140b0fd50 (reads
 /// owner=[shim+8]). Persistent (not stack) so the call cannot read freed memory.
 #[repr(C)]
@@ -291,7 +282,7 @@ pub const OWN_STEPPER_B80_IDLE: i32 = OwnStepperB80State::Idle as i32;
 pub const OWN_STEPPER_IDX6_SETTLE: u64 = OWN_STEPPER_IDX6_SETTLE_TICKS;
 pub static mut OWN_STEPPER_SHIM: [usize; OWN_STEPPER_SHIM_LEN] =
     [TITLE_OWNER_SCAN_START_ADDRESS; OWN_STEPPER_SHIM_LEN];
-/// 2026-06-18 direct BUILD: persistent buffers for building a ProfileLoadDialog directly via
+/// Direct build: persistent buffers for building a ProfileLoadDialog directly via
 /// dialog_factory 0x14081fe00 (bypassing the input-gated router_this/d180-on-confirm layer that
 /// never builds headless). `cap[0]` = owner+0x138 (the ctor r8 = *(capture+8)); the factory reads
 /// *(rcx). `ctx` is the zeroed incoming-ctx the factory reads to build the (empty cosmetic) label.

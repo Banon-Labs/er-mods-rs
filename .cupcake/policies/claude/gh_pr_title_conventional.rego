@@ -19,53 +19,25 @@ import rego.v1
 
 import data.cupcake.system.commands
 
-# A commit subject is gated locally by a hook; the PR title was not gated anywhere.
-#
-# 2026-09-09: a pull request opened with the title "Cancel a local invasion that lands in the wrong
-# place" and the `pr-title` job failed five seconds later --
-# `scripts/conventional-commit-subject.py --subject "$PR_TITLE"` refusing it for having no type.
-# The identical rule already fires on every commit through
-# `scripts/hooks/commit-msg`, so the type was written correctly fifteen times in a row on the
-# same branch and then omitted at the one place nothing was checking.
-#
-# The pattern here is a deliberate subset of the python checker: the type list and the
-# `<type>[(scope)][!]: <description>` shape, which is what the failure was. Length limits,
-# trailing punctuation and mood are left to the gate that owns them -- this is a cheap pre-flight
-# at the moment the title is typed, not a second implementation to drift against the first.
-# `scripts/conventional-commit-subject.py` remains the authority.
+# The PR title as the `pr-title` CI job checks it (`scripts/conventional-commit-subject.py`, the
+# authority; `scripts/hooks/commit-msg` checks commit subjects). A subset: the type list and the
+# `<type>[(scope)][!]: <description>` shape; length, punctuation and mood stay with the checker.
 
 command := object.get(input.tool_input, "command", "")
 
-# A cheap pre-filter over the raw text, so the tokenizer below only runs on commands that
-# mention `gh pr create` or `gh pr edit`, the two commands that set a title. It is deliberately
-# loose -- a quote, a slash or a parenthesis may stand before `gh` -- because the decision is made
-# on the tokens, not here.
+# A loose pre-filter so the tokenizer runs only on commands mentioning `gh pr create`/`edit`.
 gh_pr_title_command if {
 	regex.match(`(^|[[:space:];|&('"\x60/])gh[[:space:]]+pr[[:space:]]+(create|edit)([[:space:];|&)'"\x60]|$)`, command)
 }
 
-# Whose `--title` is it.
-#
-# 2026-10-13: this refused
-#
-#     python3 scripts/kitty-user-command.py --title 'push python-write guard fix' --why '...' \
-#         -- 'git ... push ... && gh pr create ... --title "fix(cupcake): admit ...; close ..." ...'
-#
-# naming `push python-write guard fix` -- the kitty tab's title, an argument to a different
-# program. The old rule took the first `--title` of each quoting style anywhere in the command,
-# so the single-quoted tab title won and the real, valid PR title was never read.
-#
-# A title now has to belong to the `gh pr create` / `gh pr edit` invocation itself: the words
-# after `gh pr <verb>` up to the end of that simple command. The command is split into shell
-# words -- quote-aware, so the `;` inside the PR title above does not end the command -- and each
-# quoted word is unquoted and split again, because a `gh pr create` handed to another program
-# as one quoted argument (`bash -c '...'`, the kitty helper's `-- '...'`) still runs and is still
-# judged. Three levels of that nesting are read; `bash -c "ssh h 'gh pr create ...'"` is two.
+# The title must belong to the `gh pr create`/`edit` invocation itself: the words after
+# `gh pr <verb>` to the end of that simple command, not another program's `--title`
+# (`kitty-user-command.py --title ...`). Split into quote-aware shell words, each quoted word
+# unquoted and split again, since `gh pr create` handed on as a quoted argument (`bash -c '...'`,
+# the kitty helper's `-- '...'`) still runs. Three levels are read.
 
-# One shell word -- double-quoted, single-quoted, backslash-escaped and bare runs glued together,
-# as in `--title="a b"` -- or one control operator. Whitespace between words matches nothing and
-# is skipped. A backslash-newline is an escaped character inside a word, which is what keeps a
-# line continuation from reading as a command separator.
+# One shell word (quoted, escaped and bare runs glued, as in `--title="a b"`) or one control
+# operator. A backslash-newline is an escaped character, so a continuation is no separator.
 token_pattern := `(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s;|&()<>"'\\\x60])+|&&|\|\||[;|&()\x60\n]`
 
 # The pieces of one word, for unquoting it.
@@ -73,10 +45,8 @@ piece_pattern := `"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^"'\\]+`
 
 operator_tokens := {"&&", "||", ";", "|", "&", "(", ")", "`", "\n"}
 
-# `regex.find_all_string_submatch_n` rather than `regex.find_n`: Cupcake's WASM runtime does not
-# implement `regex.find_n`, so it returns undefined there and the guard falls silent while
-# `opa test` passes (`scripts/check-cupcake-wasm-builtins.py` names it). Neither pattern has a
-# capture group, so element 0 of each match is the whole match.
+# Not `regex.find_n`, which Cupcake's wasm runtime lacks (`scripts/check-cupcake-wasm-builtins.py`).
+# No capture groups, so element 0 is the whole match.
 tokens(text) := [m[0] | some m in regex.find_all_string_submatch_n(token_pattern, text, -1)]
 
 # What the shell hands the program for this word.
@@ -104,18 +74,13 @@ double_quoted_literal(s) := out if {
 
 backslash_marker := "__gh_pr_title_escaped_backslash__"
 
-# Memory is the constraint here, not speed. Cupcake runs every policy in one WASM module with a
-# bounded heap (10 MB by default, 100 MB under `scripts/cupcake-hook.sh`), and an allocation that
-# does not fit aborts the whole evaluation, which the hook reports as a refusal of the command.
-# So each text is tokenized once, and a word is unquoted only when it can matter: a candidate for
-# nesting, or a title value. The command words themselves (`gh`, `pr`, `create`, `--title`) are
-# compared as typed, so a quoted `"gh"` or `"--title"` is not recognised -- the old rule did not
-# see those either.
+# Memory is the constraint: the wasm heap is bounded (10 MB default, 100 MB under
+# `scripts/cupcake-hook.sh`) and an allocation that does not fit refuses the command. Each text is
+# tokenized once, and a word unquoted only as a nesting candidate or a title value; `gh`, `pr`,
+# `create` and `--title` are compared as typed.
 
-# Token lists for the quoted words of these lists that could hold a `gh pr` command. Plain
-# substring tests pick the candidates before anything is unquoted. A word that is itself an
-# argument of `gh pr create` / `gh pr edit` is data gh never runs -- a `--body` that quotes an
-# example command is the usual one -- so it is not read as a command.
+# Token lists of quoted words that could hold a `gh pr` command, picked by substring first. An
+# argument of `gh pr create`/`edit` itself (a `--body` quoting a command) is data.
 nested_token_lists(lists) := {tokens(word_value(word)) |
 	some toks in lists
 	some k, word in toks
@@ -158,42 +123,20 @@ quoted_or_escaped(word) if contains(word, "'")
 
 quoted_or_escaped(word) if contains(word, `\`)
 
-# Heredoc bodies are cut out before anything is tokenized.
+# Heredoc bodies are cut out before tokenizing, or an apostrophe in a body (`didn't`) opens a
+# quoted word that runs into the title. Cut: from a `<<WORD`/`<<'WORD'`/`<<"WORD"`/`<<-WORD`/
+# `<< WORD` opener through the first line that is `WORD` alone, the `<<` included.
 #
-# 2026-10-19: this refused a valid title, reporting `title : fix`, for
-#
-#     cat > /tmp/x.md <<'EOF'
-#     ... didn't ... (`on`) ...
-#     EOF
-#     cd ...; timeout 25 gh pr create ... --title 'fix(er-cel-shade): start with cel shading off'
-#
-# The tokenizer knows nothing of heredocs, so the apostrophe in `didn't` opened a single-quoted
-# word that ran to the title's own opening quote. That left `fix` as a bare word and `(` as an
-# operator, and `fix` was judged as the title. The shell reads a heredoc body as data, never as
-# words, so the body is cut out: everything after a `<<WORD` / `<<'WORD'` / `<<"WORD"` /
-# `<<-WORD` / `<< WORD` opener up to and including the first line that is `WORD` alone. The
-# opener's `<<` goes with it, so the next pass finds the next heredoc.
-#
-# The body cannot be found by splitting the command into lines, which was the first draft. The
-# engine replaces every newline it thinks is unquoted with a space before a policy runs, and on
-# the refused command it delivered (measured with `cupcake eval`, not inferred)
+# The engine turns only the newlines it thinks unquoted into spaces (measured with `cupcake eval`):
 #
 #     cat > /tmp/x.md <<'EOF' ## Summary The shader didn't start off ...\nEOF\ncd ...
 #
-# -- the newlines before the apostrophe gone, the ones after it kept. So the command is split on
-# spaces, which rejoins exactly, and each word is read as its lines, which is how
-# commands.data_heredoc_spans finds a terminator glued to its neighbours (`default.\nEOF\ncd`).
-# Either shape of the terminator line is found: a word of its own, or a line inside a word.
+# so the command is split on spaces and each word read as its lines, as
+# commands.data_heredoc_spans does; the terminator is found as a word or as a line inside one.
 #
-# Residue, on the side of judging more: an opener with no terminator removes nothing, so a stray
-# `<<` cannot swallow the rest of a command; a body a shell reads (`bash <<'EOF'`) is a program
-# and is kept; `cat <<'EOF' | bash` is not recognised as one, because with the newline gone the
-# opener's line cannot be told from the body; a body line that is the tag alone ends the body
-# early. A `<<<` here-string is not an opener. Three heredocs are cut, the depth the nesting
-# below reads.
-#
-# Written in `indexof`/`split`/`trim` and no new pattern: see the note on a regex added to a
-# cupcake rule crashing the WASM runtime in git_block_main_push.rego.
+# Residue, judging more: an opener with no terminator removes nothing; a body a shell reads
+# (`bash <<'EOF'`) is kept; `cat <<'EOF' | bash` is not recognised; a body line equal to the tag
+# ends the body early; `<<<` is no opener. Three heredocs are cut. No new regex.
 lines_of(word) := split(replace(word, "\r", "\n"), "\n")
 
 # The tag a word opens a heredoc with, read from the text after its first `<<`. Empty when the

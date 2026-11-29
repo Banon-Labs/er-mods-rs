@@ -83,12 +83,9 @@ pub fn build_title_stats_html_utf16(
     )
 }
 
-/// Build all eight ProfileSelect stats as one shorter NUL-terminated UTF-16
-/// Scaleform-HTML line. This is for the compact one-row `05_010` layout: the
-/// native row already has only one spare horizontal band. It intentionally omits
-/// HTML `size=` overrides so Scaleform uses the row field's own embedded MenuFont
-/// definition; the field itself is narrower/smaller, but the face matches the
-/// surrounding native row text.
+/// Build all eight ProfileSelect stats as one NUL-terminated UTF-16 Scaleform-HTML line, for the
+/// compact one-row `05_010` layout. No HTML `size=` overrides, so the face matches the row's own
+/// embedded MenuFont.
 pub fn build_title_stats_compact_html_utf16(attributes: &[i32; STATS_ATTR_COUNT]) -> Vec<u16> {
     build_title_stats_html_utf16_with(
         attributes,
@@ -143,13 +140,9 @@ fn build_title_stats_html_utf16_with(
 
 /// Which of a ProfileSelect row's fields should be on screen.
 ///
-/// This must name every field any row kind writes, not just the native per-slot ones. The row clips
-/// are recycled between the character-slot list, the file-browse list and the drive list, so a field
-/// that one kind writes and another never mentions keeps the first kind's text. That is not
-/// hypothetical: the attribute line (`ErCharStats`) written on character rows reappeared over the
-/// browse rows, and the drive-letter cells written on drive rows reappeared over the character rows,
-/// both surviving a character load, because this struct covered only `level`/`location`/`play_time`
-/// while five other fields were left unstated.
+/// It names every field any row kind writes: row clips are recycled between the character, file
+/// browse and drive lists, so a field one kind writes and another never mentions keeps the first
+/// kind's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowSlotFieldVisibility {
     /// The `Level` FMG caption and the level value, which live and die together.
@@ -170,19 +163,14 @@ pub struct RowSlotFieldVisibility {
     pub drive_cells: [bool; DRIVE_CELL_CAPACITY],
     /// Full current-directory text/button pair, visible only beside the populated drive strip.
     pub current_path: bool,
-    /// Full-width native `Backing`. The drive row hides it because its independent drive buttons
-    /// are the interaction chrome. Native `Cursor` visibility is deliberately not represented here:
-    /// the game's list-selection code owns it, while runtime only changes its drive-row geometry.
+    /// Full-width native `Backing`, hidden on the drive row, whose drive buttons are the chrome.
+    /// `Cursor` visibility is not here: the game's list-selection code owns it.
     pub backing: bool,
 }
 
 impl RowSlotFieldVisibility {
     /// What a row the picker does not own gets: the game's own per-slot fields, plus our attribute
-    /// line, and explicitly not the browse/drive text.
-    ///
-    /// `er_stats` and `drive_cells` are false here on purpose. They are the fields the file and
-    /// drive lists write, and stating them false is the only thing that stops those lists' text
-    /// surviving onto a character row.
+    /// line, and explicitly not the browse/drive text (`er_stats`, `drive_cells`).
     pub const NATIVE: Self = Self {
         level: true,
         location: true,
@@ -194,25 +182,15 @@ impl RowSlotFieldVisibility {
         backing: true,
     };
 
-    /// A character row whose header was MERGED: the name, Rune Level and weapon level are one
-    /// string in `PlayerName` (see `profile_row_label`), so the separate `Level` FMG caption and
-    /// level value must go.
+    /// A character row whose header was merged: name, Rune Level and weapon level are one string in
+    /// `PlayerName` (see `profile_row_label`), so the `Level` caption and value go.
     ///
-    /// This is a distinct constant rather than a change to [`Self::NATIVE`] on purpose. The row
-    /// pass only applies visibility when the wanted state differs from `NATIVE` (or when a row was
-    /// previously hidden), so flipping `NATIVE.level` to false would make the wanted state equal
-    /// `NATIVE` again and skip the very pass that has to hide the fields -- the caption would
-    /// render under the merged label until some other row happened to trigger the pass. Keeping
-    /// them separate means the guard fires on the first merged row, with no change to the guard and
-    /// no visibility work on rows we do not merge.
+    /// A separate constant, not a change to [`Self::NATIVE`]: the row pass applies visibility only
+    /// when the wanted state differs from `NATIVE`, so changing `NATIVE` would skip the pass that
+    /// hides the caption.
     ///
-    /// Every other field matches `NATIVE`: this is a character row, so it still denies the browse
-    /// and drive text that would otherwise survive onto a recycled clip.
-    /// `play_time` is false here for a layout reason, not a data one (user 2026-08-07): the row's
-    /// bottom-right play-time box overlaps the top-right `Location` box, so as long as it is drawn,
-    /// `Location` cannot be widened past it and long place names clip. Dropping the play-time frees
-    /// that whole band for the location, which is the field the user actually reads. A row that
-    /// fails to merge falls back to `NATIVE` and keeps its play-time, so the vanilla view is intact.
+    /// `play_time` is hidden because its box overlaps `Location`, which then clips long place
+    /// names. A row that fails to merge falls back to `NATIVE` and keeps its play time.
     pub const NATIVE_MERGED: Self = Self {
         level: false,
         play_time: false,
@@ -221,13 +199,10 @@ impl RowSlotFieldVisibility {
 
     /// [`Self::NATIVE_MERGED`], but able to say the row has no location to show.
     ///
-    /// The `Location` string is formatted from the `PlaceName` id in that slot's `ProfileSummary`
-    /// record, and in a save assembled outside the game the record can belong to a different
-    /// character than the body in that slot (see `er_save_loader::profile_summary`). The id exists
-    /// nowhere else in the save and the game cannot recompute it from a map, so a row in that state
-    /// has no location available -- and printing the record's anyway is how six of ten rows came to
-    /// claim "Midra's Manse" for characters standing in the Academy (user-reported 2026-08-07).
-    /// Blank is a visible, diagnosable absence; another character's place name is not.
+    /// `Location` comes from the `PlaceName` id in the slot's `ProfileSummary` record, which in a
+    /// save assembled outside the game can belong to another character (see
+    /// `er_save_loader::profile_summary`). The id exists nowhere else, so such a row shows no
+    /// location rather than another character's.
     pub const fn native_merged(location: bool) -> Self {
         Self {
             location,
@@ -239,11 +214,8 @@ impl RowSlotFieldVisibility {
     /// shown only when it carries a staged timestamp, and the bottom play-time row is always hidden
     /// so file rows collapse to one line.
     ///
-    /// `char_stats` is false: the attribute line describes a character, and a picker row has none.
-    /// `er_stats` and `drive_cells` are row-kind decisions supplied by the save-picker model. They
-    /// must not be blanket picker-wide `true`: recycled row clips retain fields that the next row
-    /// never writes, which is how the drive strip appeared on every row and the parent-folder copy
-    /// survived onto the drive row.
+    /// `char_stats` is false (a picker row has no character). `er_stats` and `drive_cells` are
+    /// per-row-kind decisions from the save-picker model, never picker-wide.
     pub fn browse_row(has_timestamp: bool, er_stats: bool, drive_cell_count: usize) -> Self {
         Self {
             level: false,
@@ -371,9 +343,7 @@ mod tests {
         assert!(cells[2..].iter().all(|visible| !*visible));
     }
 
-    /// Dropping a row's unsourceable location must drop only that field. A merged row still owes the
-    /// same statement about every other field, or the browse/drive text it denies starts surviving
-    /// onto it -- the recycled-clip leak this struct exists to prevent.
+    /// Dropping a row's unsourceable location drops only that field.
     #[test]
     fn a_merged_row_without_a_location_still_states_every_other_field() {
         let with = RowSlotFieldVisibility::native_merged(true);
@@ -391,10 +361,7 @@ mod tests {
         assert_ne!(without, RowSlotFieldVisibility::NATIVE);
     }
 
-    /// Every field must be claimed by exactly one row kind and denied by the others, or a recycled
-    /// clip keeps the previous kind's text. The parent/file metadata field and the drive cells are
-    /// separate row kinds as well as being picker-only fields: making both visible picker-wide is
-    /// what put the drive letters on every row and stale parent copy on the drive row.
+    /// Every field is claimed by exactly one row kind and denied by the others.
     #[test]
     fn each_row_kind_states_an_answer_for_every_field_and_they_disagree() {
         let native = RowSlotFieldVisibility::NATIVE;

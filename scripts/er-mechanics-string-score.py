@@ -200,9 +200,8 @@ def selftest() -> int:
     check("Blood Uchigatana: DEX 60 deals more damage than DEX 25", lo["damage"] > hi["damage"])
     # Under the proc-threshold status model the R1 string's bleed stops growing once every
     # defender group procs. On the 2.7.2.0 regulation (measured 2026-10-22) it is 463 HP at ARC 14,
-    # 501 at ARC 30, 504 at ARC 38 and 505 from ARC 45 through 99; on 2026-10-20 it was 503 from
-    # ARC 38. Past that point each arcane level is a DEX level lost, so the best spread no longer
-    # runs arcane past 30 (the expectation of the linear model this test was written against).
+    # 501 at ARC 30, 504 at ARC 38 and 505 from ARC 45 through 99. Past that point each arcane
+    # level is a DEX level lost, so the best spread does not run arcane past 30.
     sat = [sc.parts({"str": 14, "dex": 40, "int": 9, "fth": 8, "arc": a})["status"]["bleed"] for a in (45, 60)]
     check(f"Blood Uchigatana: bleed saturates by ARC 45 (ARC 45 {sat[0]}, ARC 60 {sat[1]})", sat[0] == sat[1])
     st, points = start_spread(sc, "Bandit", 150, 56, 41)

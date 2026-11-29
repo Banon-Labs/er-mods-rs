@@ -1,10 +1,6 @@
-//! The crate'S first and only detour, and everything that follows from that.
+//! The HUD detour: five bytes written into the game image.
 //!
-//! Layers 1 and 2 install no hook at all and layer 3 spends exactly one resolved address on a
-//! call. This layer writes five bytes into the game image, which is a different order of claim,
-//! so the reasoning is written down here rather than assumed.
-//!
-//! # What is hooked, and why it is the right seam
+//! # What is hooked
 //!
 //! `CS::CSFeManImp::UpdatePlayerComponents` -- 2.7.2.0 `0x140773db0` -- is the per-frame pass
 //! that fills the HUD's `FrontEndViewValues` from the local player. It reads the
@@ -12,46 +8,31 @@
 //! instructions; `WorldChrManDbg+0xb8 camOverrideChrIns` (which is how possession moves the
 //! camera) is not consulted, so without this the bars keep showing the abandoned body.
 //!
-//! The detour calls the original **unchanged** and then overwrites eight ints. That ordering is
-//! the entire design:
+//! The detour calls the original unchanged, then overwrites eight ints:
 //!
-//! * Runes, equipment, the great rune and the spell slots come from `PlayerGameData`
-//!   (vtable `+0x168`) and `GetWeaponGaitemHandleBySlot` (vtable `+0x230`) during the original
-//!   call, and are never touched afterwards -- so they keep reading the real player, which is
-//!   what a creature cannot supply. An `EnemyIns` returns 0 from `+0x230` and its `GetChrAsm`
-//!   slots answer 0, so retargeting the whole function would empty the armament HUD.
-//! * The post-pass calls no game code and dereferences one pointer chain the engine itself walks
-//!   (`ChrIns+0x190` -> `+0x00`), so there is no vtable dispatch on a creature and nothing that
-//!   could reach `CSSessionManager` voice chat or the quickmatch manager the way a swapped
-//!   `r12` would.
-//! * Nothing here goes near `IsMainPlayerIns`, which is what gates every save write. The
-//!   dangerous `+0x1e508` readers -- `UpdateSaveRelatedData`, `AddOrRemoveItem`, `RevivePlayer`,
-//!   `UploadPcInfo` and the rest -- are not on this path and must stay off it.
+//! * Runes, equipment, the great rune and spell slots come from `PlayerGameData` (vtable `+0x168`)
+//!   and `GetWeaponGaitemHandleBySlot` (vtable `+0x230`) during the original call and keep reading
+//!   the real player; an `EnemyIns` returns 0 from `+0x230` and its `GetChrAsm` slots answer 0.
+//! * The post-pass calls no game code and walks one chain the engine walks (`ChrIns+0x190` ->
+//!   `+0x00`), so nothing can reach `CSSessionManager` voice chat or the quickmatch manager as a
+//!   swapped `r12` would.
+//! * Nothing here touches `IsMainPlayerIns`, which gates every save write; the `+0x1e508` readers
+//!   (`UpdateSaveRelatedData`, `AddOrRemoveItem`, `RevivePlayer`, `UploadPcInfo`, ...) are not on
+//!   this path.
 //!
-//! Last write wins, and that is checked rather than hoped: all eleven later `Update*` passes in
-//! `CSFeManImp::Update` were disassembled, and every write they make to `[reg+0x84/88/8c/90/98/
-//! a4/ac/b8]` is RSP/RBP-relative stack, never a `CSFeManImp`.
+//! Last write wins: all eleven later `Update*` passes in `CSFeManImp::Update` were disassembled,
+//! and every write to `[reg+0x84/88/8c/90/98/a4/ac/b8]` is RSP/RBP-relative stack.
 //!
-//! # The signature has a float in it, which rules out the hook union
+//! # A float argument, so not the hook union
 //!
-//! `void UpdatePlayerComponents(CSFeManImp* this /*rcx*/, float deltaTime /*xmm1*/)` -- Ghidra's
-//! recovered signature, and independently visible in the prologue (`movaps xmm6,xmm1` at
-//! +0x41, feeding a `subss` against a global accumulator) and at the call site (`movaps
-//! xmm1,xmm6` before every call). `er_hook::register_shared_hook` takes a `UnionFn`, four
-//! `usize`s, and its own docs say "Not for float-arg or >4-stack-arg targets": routing through it
-//! would let the compiler clobber `xmm1` before the trampoline ran, feeding the HUD's timing
-//! accumulator garbage. So this is a bare [`MhHook`] with a correctly typed detour, and the
-//! address is recorded in `scripts/me3-dll-conflicts.toml` as unshared so that a second DLL
-//! arriving on this prologue is a gate failure rather than a silently dropped hook.
+//! `void UpdatePlayerComponents(CSFeManImp* this /*rcx*/, float deltaTime /*xmm1*/)`: Ghidra's
+//! signature, also visible in the prologue (`movaps xmm6,xmm1` at +0x41, feeding a `subss` against
+//! a global accumulator) and at the call site (`movaps xmm1,xmm6`). `er_hook::register_shared_hook`
+//! is "Not for float-arg or >4-stack-arg targets", so this is a typed [`MhHook`], recorded as
+//! unshared in `scripts/me3-dll-conflicts.toml`. (The call site's `r8` load is dead setup, not a
+//! third parameter.)
 //!
-//! (The call site also loads `r8`, which is not a third parameter -- every `r8` touch in the
-//! body is a destination. It is dead setup shared with the sibling call above it.)
-//!
-//! # Inert unless something is possessed
-//!
-//! [`TARGET`] is zero whenever no possession is running, and the detour's whole body in that case
-//! is: call the original, load one atomic, return. Nothing is read, nothing is written, and the
-//! cost is a relaxed load on a function that was already running every frame.
+//! With [`TARGET`] zero the detour is: call the original, load one atomic, return.
 
 use core::ffi::c_void;
 use std::sync::Mutex;
@@ -72,8 +53,7 @@ use crate::possess::layout::{chr_ins, modules};
 /// `CSChrDataModule`, which was derived separately. The 1.16.2 named dump agrees with both
 /// (`getStructure CSChrDataModule`: `hp` `+0x138`, `hpMax` `+0x13c`, `hpMaxUncapped` `+0x140`,
 /// `fp` `+0x148`, `fpMax` `+0x14c`, `stamina` `+0x154`, `staminaMax` `+0x158`,
-/// `recoverableHpLeft` `+0x160`), so a failure here means one of three independently derived
-/// layouts moved and somebody has to find out which.
+/// `recoverableHpLeft` `+0x160`).
 const _: () = {
     let measured = crate::hud::layout::MEASURED.source;
     assert!(core::mem::offset_of!(CSChrDataModule, hp) == measured.hp);
@@ -95,37 +75,21 @@ const _: () = {
 /// for the site table.
 const UPDATE_PLAYER_COMPONENTS_RVA: u32 = 0x0077_3db0;
 
-/// MinHook's trampoline back to the real function.
-///
-/// Zero until the hook is armed. The detour refuses to run rather than skipping the original: not
-/// calling it would blank the entire HUD, which is a far worse failure than the retarget not
-/// happening.
+/// MinHook's trampoline back to the real function; zero until the hook is armed.
 static ORIG: AtomicUsize = AtomicUsize::new(0);
 
 /// The possessed creature's `ChrIns`, or 0 for "not possessing".
-///
-/// The inert check. One relaxed load per frame decides whether any of this module's code runs.
 static TARGET: AtomicUsize = AtomicUsize::new(0);
 
-/// The measured offsets for the running build, published once at install.
-///
-/// A `OnceLock` rather than a `Mutex` because the detour reads it every frame and must not take a
-/// lock on the game's render path; it is written exactly once, before the hook is enabled.
+/// The measured offsets for the running build, set once before the hook is enabled; a `OnceLock`
+/// so the render path takes no lock.
 static LAYOUT: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
 
-/// `MhHook` for the life of the process, so the detour can be removed if this DLL is ever
-/// unloaded.
-///
-/// `MhHook` holds three raw pointers -- the patched site in the game image, our detour, and
-/// MinHook's trampoline -- which makes it `!Send` by inference rather than by intent. None is
-/// thread-affine: all three are process-lifetime addresses in mapped executable memory, and
-/// MinHook's own API is called from arbitrary threads throughout this repo. The claim is spelled
-/// out here rather than worked around, because the alternative is stashing the resolved address
-/// separately and resolving it a second time; keeping the one `MhHook` keeps a single owner of the
-/// address.
+/// `MhHook` for the life of the process, so the detour can be removed on unload. Its three raw
+/// pointers (patched site, detour, trampoline) make it `!Send` by inference only.
 struct InstalledHook(MhHook);
-// SAFETY: see the doc comment above -- the three pointers are process-lifetime, non-thread-affine
-// addresses in mapped memory, and MinHook's own enable/disable API is thread-agnostic.
+// SAFETY: the three pointers are process-lifetime, non-thread-affine addresses in mapped memory,
+// and MinHook's enable/disable API is thread-agnostic.
 unsafe impl Send for InstalledHook {}
 
 static HOOK: Mutex<Option<InstalledHook>> = Mutex::new(None);
@@ -156,10 +120,7 @@ impl Install {
     }
 }
 
-/// The install outcome, kept so the derived report does not need it threaded through the engine.
-///
-/// A plain `AtomicUsize` holding a discriminant rather than a lock: it is written once during
-/// install and read only when a possession starts.
+/// The install outcome for the derived report, as a discriminant.
 static INSTALL_OUTCOME: AtomicUsize = AtomicUsize::new(OUTCOME_NOT_ATTEMPTED);
 const OUTCOME_NOT_ATTEMPTED: usize = 0;
 const OUTCOME_INSTALLED: usize = 1;
@@ -167,8 +128,7 @@ const OUTCOME_DISABLED: usize = 2;
 const OUTCOME_UNMEASURED: usize = 3;
 const OUTCOME_REFUSED: usize = 4;
 
-/// What [`install`] concluded. `Install::Refused` also covers "install never ran", which cannot
-/// happen in the shipped DLL and is the safe reading if it ever did.
+/// What [`install`] concluded; "never ran" reads as `Install::Refused`.
 pub(crate) fn outcome() -> Install {
     match INSTALL_OUTCOME.load(Ordering::Acquire) {
         OUTCOME_INSTALLED => Install::Installed,
@@ -193,9 +153,7 @@ fn record(outcome: Install) -> Install {
 
 /// Install the detour. Called once, from the DLL's install thread.
 ///
-/// Returns without touching the game image on any build whose offsets nobody has measured -- the
-/// hook address would still be refused a step later, but refusing here means the reason in the
-/// log is the true one ("no measured offsets") rather than the downstream one.
+/// An unmeasured build is refused here, so the log names the real reason.
 pub(crate) fn install(enabled: bool) -> Install {
     if !enabled {
         possess_log(format_args!(
@@ -228,8 +186,7 @@ pub(crate) fn install(enabled: bool) -> Install {
         }
     }
 
-    // Unchecked on purpose: `MhHook::new` checks the build and the 2.7.2.0 detour allowlist
-    // itself. `game_rva_for_hook` is the module-base lookup and nothing else.
+    // `MhHook::new` checks the build and the 2.7.2.0 detour allowlist itself.
     let target = match game_rva_for_hook(UPDATE_PLAYER_COMPONENTS_RVA) {
         Ok(address) => address,
         Err(why) => {
@@ -257,8 +214,7 @@ pub(crate) fn install(enabled: bool) -> Install {
         }
     };
 
-    // Before the enable, always. The detour can fire on the very next frame, and one that finds a
-    // zero trampoline declines to call the original -- which would blank the whole HUD.
+    // Before the enable: the detour can fire on the next frame.
     ORIG.store(hook.trampoline() as usize, Ordering::Release);
     if let Err(status) = unsafe { hook.queue_enable() } {
         possess_log(format_args!("hud: queue_enable failed: {status:?}"));
@@ -292,9 +248,7 @@ pub(crate) fn follow(chr_ins: usize) {
 
 /// Give the bars back to the real player.
 ///
-/// Infallible by construction, which is why the teardown step that calls it always reports
-/// success. It must run before the possession is otherwise unwound: everything after it reads
-/// through a creature that is about to stop being one.
+/// Infallible; the first teardown step.
 pub(crate) fn stop() {
     TARGET.store(0, Ordering::Release);
 }
@@ -309,19 +263,9 @@ pub(crate) fn read_source(chr_ins: usize) -> Option<Source> {
 
 /// Disarm, and remove the detour if this DLL is genuinely being unloaded.
 ///
-/// `process_exiting` is `DllMain`'s `lpReserved != NULL`. The two cases want opposite things and
-/// conflating them is how a shutdown path deadlocks:
-///
-/// * **Process exiting.** Other threads are already gone and the whole image is about to be torn
-///   down. `MH_QueueDisableHook` suspends threads to rewrite the prologue, and doing that from
-///   `DllMain` while the loader lock is held, against threads that no longer exist, buys nothing
-///   and can hang the exit. Disarm and leave.
-/// * **A real `FreeLibrary`.** The game keeps running with our code unmapped, so a detour still
-///   pointing into it is a jump into unmapped memory on the next frame. The five bytes must come
-///   back out, and the deadlock risk is the lesser one.
-///
-/// The disarm happens first in both cases, so no frame between here and the disable can run the
-/// post-pass.
+/// `process_exiting` is `DllMain`'s `lpReserved != NULL`. On exit, `MH_QueueDisableHook`'s thread
+/// suspension under the loader lock can hang, so it only disarms; on a real `FreeLibrary` the five
+/// bytes must come out. The disarm runs first either way.
 pub(crate) fn shutdown(process_exiting: bool) {
     stop();
     ORIG.store(0, Ordering::Release);
@@ -347,18 +291,13 @@ type UpdatePlayerComponentsFn = unsafe extern "system" fn(usize, f32);
 unsafe extern "system" fn update_player_components_hook(fe_man: usize, delta_time: f32) {
     let orig = ORIG.load(Ordering::Acquire);
     if orig == 0 {
-        // Nothing to call. Returning without running the original leaves the HUD stale for this
-        // frame, which is the least bad option available: the alternative is inventing a call
-        // target. Reachable only between `MH_ApplyQueued` failing and the store being rolled
-        // back, i.e. effectively never.
+        // Only between `MH_ApplyQueued` failing and the rollback; one stale frame.
         return;
     }
-    // The original, unchanged, first. Everything the creature cannot supply is filled in here.
     unsafe {
         core::mem::transmute::<usize, UpdatePlayerComponentsFn>(orig)(fe_man, delta_time);
     }
 
-    // The inert path ends here on every frame nobody is possessing anything.
     let creature = TARGET.load(Ordering::Acquire);
     if creature == 0 || fe_man == 0 {
         return;
@@ -367,9 +306,7 @@ unsafe extern "system" fn update_player_components_hook(fe_man: usize, delta_tim
         return;
     };
     let Some(source) = read_vitals(creature, layout) else {
-        // A despawning creature stops reading back mid-frame. Leaving the player's own values in
-        // place for that frame is correct: the possession is about to end anyway, and a partial
-        // write would be worse than none.
+        // A despawning creature: leave the player's values rather than write partially.
         return;
     };
     write_view(fe_man, layout, &source);
@@ -377,9 +314,7 @@ unsafe extern "system" fn update_player_components_hook(fe_man: usize, delta_tim
 
 /// Walk `ChrIns+0x190` -> `+0x00` and read the eight fields.
 ///
-/// Every read goes through `safe_read_*`, which is `ReadProcessMemory` against the current-process
-/// pseudo-handle: a despawned character or a half-constructed chain answers `None` rather than
-/// raising an access violation on the render thread.
+/// Through `safe_read_*`, so a broken chain answers `None` on the render thread.
 fn read_vitals(chr_ins: usize, layout: &Layout) -> Option<Source> {
     let container = unsafe { safe_read_usize(chr_ins + chr_ins::MODULES) }?;
     let data = unsafe { safe_read_usize(container + modules::DATA) }?;
@@ -398,10 +333,8 @@ fn read_vitals(chr_ins: usize, layout: &Layout) -> Option<Source> {
 
 /// Overwrite the eight ints in `FrontEndViewValues`.
 ///
-/// A write cannot be made fault-tolerant the way a read can, so this follows the same convention
-/// as `possess::game`: read the address first and skip the whole pass when the read fails, which
-/// turns a stale `CSFeManImp` into a missed frame rather than an access violation. One probe
-/// covers all eight because they are 0x34 bytes apart inside one sub-object of one allocation.
+/// Probe-read first, as in `possess::game`; one probe covers all eight (0x34 bytes apart in one
+/// sub-object).
 fn write_view(fe_man: usize, layout: &Layout, source: &Source) {
     let view = layout.view;
     if unsafe { safe_read_i32(fe_man + view.player_hp) }.is_none() {

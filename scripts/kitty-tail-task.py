@@ -842,8 +842,7 @@ def pool_selftest(check) -> None:
             "p = m.get_context(sys.argv[1]).Pool(int(sys.argv[2]))\n"
             "p.map(time.sleep, [0] * int(sys.argv[2]))\n"
             "sys.stdin.read()\n")
-    # (method, workers, processes carrying the marker); fork with six is the 2026-11-12 shape, a
-    # `--jobs 6` cache build that was refused as its six workers.
+    # (method, workers, processes carrying the marker); fork with six is a `--jobs 6` cache build.
     for method, workers, count in (("fork", 2, 3), ("forkserver", 2, 4), ("fork", 6, 7)):
         marker = f"kitty-tail-pool-{method}-{workers}-marker"
         task = started([sys.executable, "-c", pool, method, str(workers), marker], marker, count)

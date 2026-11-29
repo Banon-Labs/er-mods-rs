@@ -1,32 +1,14 @@
 //! `er-npc-possess.toml`, written on first run and re-read while the game runs.
 //!
-//! Same shape as `er-enemynpc-effects` and `er-refill-all`, for the same reasons: the file lives
-//! in the game's own directory (the process CWD), the DLL writes a fully commented default the
-//! first time it cannot find one, and `er_hotkey_config::HotFile` notices edits by comparing the
-//! file's text rather than its mtime -- mtime has one-second resolution on the filesystems a Wine
-//! prefix sits on, so two saves inside a second are invisible to it, which reads as "changing the
-//! key did nothing".
+//! Same shape as `er-enemynpc-effects` and `er-refill-all`: the file lives in the game directory
+//! (the process CWD), a commented default is written when none exists, and
+//! `er_hotkey_config::HotFile` compares text rather than mtime (one-second resolution on the
+//! filesystems a Wine prefix sits on).
 //!
-//! # The one thing this file does that the other two do not
-//!
-//! **`[target]` is not live.** Everything else here takes effect on the next reload, about a
-//! second after the file is saved. `[target]` decides who you are about to become, and moving that
-//! while a possession is in flight would leave the mapping, the camera and the moveset describing
-//! a different character than the body on screen. So an edit to it is STAGED: the value on disk is
-//! remembered, the value in force does not move, and [`adopt_staged_target`] promotes one to the
-//! other at the next possession. The log says `[target] staged` rather than `[target] now`, so
-//! nobody is left believing an edit took that has not.
-//!
-//! # The second file
-//!
-//! A later layer writes `er-npc-possess.derived.toml` -- one line per animation, auto-classified,
-//! for the player to correct. It is not implemented here, and nothing below assumes there is only
-//! one file: [`PossessConfig::apply`] takes text rather than a path, the watcher is a field rather
-//! than a global, and [`DERIVED_CONFIG_FILE_NAME`] is already spelled out. Adding it is a second
-//! `HotFile` in [`ConfigState`] and a second `apply`, not a rewrite.
+//! `[target]` is not live: an edit is staged, and [`adopt_staged_target`] promotes it at the next
+//! possession. The log says `[target] staged`, not `[target] now`.
 
-// Windows-only crate in practice; this module is pure text handling and stays ungated so its
-// tests run on the host.
+// Pure text handling, ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::{
@@ -56,12 +38,10 @@ use crate::{
 
 const CONFIG_FILE_NAME: &str = "er-npc-possess.toml";
 
-/// The same name, for log lines that have to tell the player which of the two files they should
-/// be typing in. Separate so the private constant stays private to the path logic.
+/// The same name, for log lines; the private constant stays private to the path logic.
 pub(crate) const CONFIG_FILE_NAME_FOR_LOG: &str = CONFIG_FILE_NAME;
 
-/// The auto-classified moveset table a later layer writes and the player then edits. Named here
-/// so the second file has a spelling before it has an implementation; nothing reads it yet.
+/// The derived report written on each possession; nothing reads it back.
 pub(crate) const DERIVED_CONFIG_FILE_NAME: &str = "er-npc-possess.derived.toml";
 
 const DEFAULT_HOTKEY: &str = "F9";
@@ -490,11 +470,8 @@ pub(crate) struct PossessConfig {
     pub(crate) enabled: bool,
     keyboard: Binding<Option<Chord>>,
     pub(crate) keyboard_text: String,
-    /// Not an `er_hotkey_config::Binding`: that type's parser must fail with `KeyParseError`,
-    /// whose `Unknown` message tells the reader to pick a key -- and listing keyboard names at
-    /// somebody who mistyped a pad button is a worse answer than none. The keep-the-last-working
-    /// -value rule it exists to enforce is reimplemented in [`Self::apply_pad`], which is the
-    /// half that matters. Same call `er-refill-all` makes.
+    /// Not an `er_hotkey_config::Binding`, whose `KeyParseError::Unknown` message lists keyboard
+    /// names; [`Self::apply_pad`] keeps the last working value instead (as `er-refill-all` does).
     gamepad: PadChord,
     pub(crate) gamepad_text: String,
     radial: PadChord,
@@ -531,9 +508,7 @@ pub(crate) struct ConfigUpdate {
     pub(crate) radial_rejected: Option<(String, String)>,
     /// `[target]` changed on disk and is waiting for the next possession. Not in force.
     pub(crate) target_staged: Option<(String, String)>,
-    /// One of the live tables moved; carries the whole new summary rather than a per-field diff,
-    /// because these are reserved settings and the useful log line is "here is what is in force
-    /// now", not "combo_window_ms went from 1200 to 800".
+    /// One of the live tables moved; the whole new summary, not a per-field diff.
     pub(crate) tables_moved: Option<String>,
     pub(crate) rejections: Rejections,
 }
@@ -555,10 +530,8 @@ impl ConfigUpdate {
 
     /// Did a binding the input path edge-detects on move?
     ///
-    /// Reported for the log, not as a control signal: `crate::input::Edges::rebind` compares each
-    /// of the three bindings against its own latch every tick, which is what stops an edit to the
-    /// pad chord from clearing the keyboard latch and manufacturing a press out of a held key.
-    /// Routing the reset through one crate-wide boolean is exactly the bug that would reintroduce.
+    /// For the log only: `crate::input::Edges::rebind` compares each binding against its own
+    /// latch, so one edit cannot reset another's latch.
     pub(crate) fn bindings_moved(&self) -> bool {
         self.keyboard_moved.is_some() || self.gamepad_moved.is_some() || self.radial_moved.is_some()
     }
@@ -618,67 +591,38 @@ impl PossessConfig {
 
     /// Stage a creature the in-game picker chose, exactly as if the file had named it.
     ///
-    /// # Why this writes `target_on_disk` and adds no field of its own
-    ///
-    /// `target_on_disk` is not "what the file says" -- it is "what is staged for the next
-    /// possession", and the file is merely its usual author. Writing there means the pick goes
-    /// through the same staging, the same `[target] staged` log line and the same
-    /// [`Self::adopt_staged_target`] promotion as a hand edit, with no second code path that
-    /// could stage differently. A `target_picked` field beside it would have been exactly that
-    /// second path.
-    ///
-    /// The consequence is worth stating because it is a rule rather than an accident: the next
-    /// edit to the config file re-stages from the file and the pick is gone. [`Self::apply`]
-    /// rebuilds `target_on_disk` from the file on every reload, and the shipped file always names
-    /// `mode` and `chr_id`. Editing the file wins; that is the same precedence the rest of this
-    /// config has, and it means a player who wants their pick to stick copies the two lines the
-    /// log prints into their own `[target]`.
+    /// Writes `target_on_disk` (what is staged), so the pick goes through the same staging, log
+    /// line and [`Self::adopt_staged_target`] as a hand edit. The next file edit re-stages from the
+    /// file and the pick is gone: the file wins.
     ///
     /// Returns the `(from, to)` summaries for the log.
     pub(crate) fn pick_target(&mut self, chr_id: u32) -> (String, String) {
         let before = self.target_on_disk.summary();
-        // Spawn mode is preserved, and this is not a nicety. `mode = "chr_id"` searches the
-        // characters already loaded in the map, so choosing from a 408-entry catalogue and being
-        // switched into it means the next press is almost always refused with "no loaded enemy
-        // matches chr_id" -- measured live 2026-09-02: eight consecutive refusals against 428
-        // loaded characters, because the picker had silently overwritten the mode that worked.
-        // In spawn mode the pick names `[spawn].chr_id` instead, which is the field that decides
-        // which creature gets created, and the mode the player chose is left alone.
+        // Spawn mode is kept and the pick names `[spawn].chr_id`: `mode = "chr_id"` only searches
+        // loaded characters (measured 2026-09-02: eight refusals against 428 loaded characters).
         if self.target_on_disk.mode == TargetMode::Spawn {
             self.target_on_disk.spawn.chr_id = chr_id;
             return (before, self.target_on_disk.summary());
         }
         self.target_on_disk = TargetSettings {
             mode: TargetMode::ChrId,
-            // `[target] chr_id` is an `i32` because the file can name a negative and the parser
-            // has to be able to reject it out loud. The catalogue's ids are `u32` and run
-            // 100..9001, so this conversion cannot fail in practice; a value that did not fit
-            // would not be a chr id at all, and `0` is what `mode = "chr_id"` already means by
-            // "no creature named".
+            // Catalogue ids run 100..9001; `0` means "no creature named".
             chr_id: i32::try_from(chr_id).unwrap_or(0),
-            // Not reset: `release_on_death` is a preference about how a possession ends, and the
-            // picker is a statement about who to possess. Carrying it forward is what stops the
-            // picker from silently undoing a setting it has no opinion about.
+            // Carried forward: the picker has no opinion on these.
             release_on_death: self.target_on_disk.release_on_death,
-            // Carried forward for the same reason: `[spawn]` is how a creature is brought into the
-            // world, not which creature, so picking one must not silently reset it.
             spawn: self.target_on_disk.spawn,
         };
         (before, self.target_on_disk.summary())
     }
 
     /// The chr id a possession starting now would use, or `None` when `[target]` is not in
-    /// `chr_id` mode. Read by the picker so re-opening lands on what is already chosen.
-    ///
-    /// The staged value rather than the one in force, because that is what the picker last wrote
-    /// and what the next possession will use.
+    /// `chr_id` mode. The staged value, which the next possession will use; read by the picker.
     pub(crate) fn staged_chr_id(&self) -> Option<u32> {
         let target = self.staged_target().unwrap_or(self.target_in_force);
         if target.mode != TargetMode::ChrId {
             return None;
         }
-        // A negative in the file is a typo, not a creature. It is already reported as a rejection
-        // by the parser; here it simply names nobody, and the picker opens at the top instead.
+        // A negative names nobody.
         u32::try_from(target.chr_id).ok().filter(|id| *id != 0)
     }
 
@@ -716,8 +660,7 @@ impl PossessConfig {
         };
         match parsed {
             Ok(chord) if chord == *current => {
-                // Record the spelling they used, so the status line echoes their file rather than
-                // the last spelling of the same chord. Not a change.
+                // Same chord: record the spelling only.
                 *text = raw.to_owned();
             }
             Ok(chord) => {
@@ -726,8 +669,7 @@ impl PossessConfig {
                 *text = raw.to_owned();
                 *moved = Some((before, pad_chord_name(chord)));
             }
-            // A rejection is not a change and the last working chord stays. Not the shipped
-            // default -- that would drag somebody back onto a collision they had just escaped.
+            // The last working chord stays, not the shipped default.
             Err(error) => {
                 *rejected = Some((format!("{raw:?}: {error}"), pad_chord_name(*current)));
             }
@@ -736,9 +678,8 @@ impl PossessConfig {
 
     /// Apply one file's text to the settings in force.
     ///
-    /// An absent key keeps what is already in force: the built-in default on the first load, the
-    /// last good value on a reload. That is what makes deleting a line the same as never having
-    /// written it.
+    /// An absent key keeps what is in force: the default on first load, the last good value on a
+    /// reload.
     pub(crate) fn apply(&mut self, text: &str) -> ConfigUpdate {
         let doc = Document::parse(text);
         let mut update = ConfigUpdate::default();
@@ -751,8 +692,6 @@ impl PossessConfig {
                     self.enabled = enabled;
                 }
                 Some(_) => {}
-                // Not a silent `false`: a misspelled master switch that reads as "off" is
-                // indistinguishable from the mod being broken.
                 None => rejections.push("enabled", raw),
             }
         }
@@ -791,9 +730,7 @@ impl PossessConfig {
             );
         }
 
-        // [target] is staged, never applied. The `on_disk` copy is rebuilt from the value in
-        // force rather than from itself, so a table the player deleted returns to the built-in
-        // default the same way every other absent setting does.
+        // [target] is staged, never applied; rebuilt from the value in force, not from itself.
         let mut on_disk = self.target_in_force;
         on_disk.apply_from(&doc, &mut rejections);
         if on_disk != self.target_on_disk {
@@ -814,9 +751,6 @@ impl PossessConfig {
 }
 
 /// The live settings plus the watcher that keeps them current.
-///
-/// The derived moveset file is a second `HotFile` field here when it lands, not a rewrite of this
-/// struct -- see the module docs.
 struct ConfigState {
     config: PossessConfig,
     hot: HotFile,
@@ -844,9 +778,8 @@ fn state() -> MutexGuard<'static, ConfigState> {
             }
         };
         let mut hot = HotFile::new(path.clone());
-        // Adopt what we just read -- including a default we just wrote -- so the first poll a
-        // second from now is not a spurious reload of text nothing has touched. A reload resets
-        // the key edge detectors, and one at that moment is a press nobody made.
+        // Adopt what we just read, so the first poll is not a spurious reload (which resets the
+        // key edge detectors).
         hot.adopt(text.clone());
         let mut config = PossessConfig::new(path);
         let update = config.apply(&text);
@@ -855,8 +788,7 @@ fn state() -> MutexGuard<'static, ConfigState> {
         }
         Mutex::new(ConfigState { config, hot })
     });
-    // A poisoned lock means a previous holder panicked. The settings inside are still a valid
-    // config, and refusing to read them would disable the feature over a fault that has happened.
+    // A poisoned lock still holds a valid config.
     match state.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -873,29 +805,16 @@ pub(crate) fn bindings() -> LiveBindings {
     state().config.bindings()
 }
 
-/// Everything an engine needs to start a possession, plus the staged-`[target]` promotion that
-/// happens at exactly that moment.
-///
-/// Doing both under one lock is the point: the request handed to the engine has to be the one
-/// the log line describes, and a promotion that happened between the two would make them differ.
+/// Everything an engine needs to start a possession, plus the staged-`[target]` promotion, under
+/// one lock so the request matches the log line.
 pub(crate) fn take_request() -> (PossessionRequest, Option<(String, String)>) {
     let mut guard = state();
     let adopted = guard.config.adopt_staged_target();
     (guard.config.request(), adopted)
 }
 
-/// The `[movement]` table in force, read fresh.
-///
-/// A per-frame accessor rather than a field on [`PossessionRequest`], because `[movement]` is a
-/// live table: `speed_scale` is the one setting a player tunes by saving the file and watching
-/// what changes, and snapshotting it at possession start would make it the one setting that
-/// mysteriously needs a re-possess. `[target]` is snapshotted for the opposite reason -- see
-/// [`PossessConfig::adopt_staged_target`].
-/// The `[chr.cNNNN]` overrides for one creature, or `None` when the file names none.
-///
-/// Read at possession start rather than snapshotted into [`PossessionRequest`]: the override is a
-/// growable `Vec` of pins and animation ids, and `PossessionRequest` is `Copy` on purpose so that
-/// the log line describing a possession is a value rather than a borrow of a lock.
+/// The `[chr.cNNNN]` overrides for one creature, or `None` when the file names none. Read at
+/// possession start; [`PossessionRequest`] is `Copy` and cannot hold the `Vec`s.
 pub(crate) fn chr_override(chr_id: u32) -> Option<ChrOverride> {
     let wanted = format!("c{chr_id:04}");
     state()
@@ -907,6 +826,7 @@ pub(crate) fn chr_override(chr_id: u32) -> Option<ChrOverride> {
         .cloned()
 }
 
+/// The `[movement]` table in force, read fresh each frame because it is live.
 pub(crate) fn movement() -> MovementSettings {
     state().config.tables.movement
 }
@@ -918,10 +838,8 @@ pub(crate) fn camera() -> CameraSettings {
 
 /// How many reloads have moved something, since the process started.
 ///
-/// The camera layer watches this rather than re-reading its two settings sixty times a second:
-/// `[camera]` costs a lock and the per-character `camera_distance_scale` costs a `format!` and a
-/// clone, and neither changes between edits to the file. One relaxed atomic load per frame buys
-/// the same liveness for nothing. See `camera::Session::refresh`.
+/// The camera layer watches this instead of re-reading its settings each frame; see
+/// `camera::Session::refresh`.
 pub(crate) fn generation() -> usize {
     GENERATION.load(Ordering::Relaxed)
 }
@@ -949,8 +867,7 @@ pub(crate) fn pick_target(chr_id: u32) -> (String, String) {
 
 /// Re-read the file if it changed, and report what moved.
 ///
-/// `None` when nothing happened, which is the overwhelmingly common case and the one that must
-/// stay silent in the log.
+/// `None` when nothing happened.
 pub(crate) fn poll_reload() -> Option<ConfigUpdate> {
     let mut guard = state();
     let ConfigState { config, hot } = &mut *guard;
@@ -960,14 +877,12 @@ pub(crate) fn poll_reload() -> Option<ConfigUpdate> {
             if update.is_quiet() {
                 return None;
             }
-            // Bumped only when something actually moved, which is what makes this usable as a
-            // "are my settings stale" test rather than a "was the file touched" one.
+            // Bumped only when something moved.
             GENERATION.fetch_add(1, Ordering::Relaxed);
             Some(update)
         }
         FileChange::Missing => {
-            // Keep the settings that were working. A deleted config is not an instruction to
-            // unbind the hotkey, and rewriting the default here would fight a player mid-edit.
+            // Keep the working settings; rewriting the default would fight a player mid-edit.
             possess_log(format_args!(
                 "config: {} disappeared; keeping the settings already in force",
                 config.config_path.display()
@@ -1036,9 +951,7 @@ mod tests {
         config
     }
 
-    /// The round trip. The file the DLL writes on first run must parse back to exactly the
-    /// built-in defaults -- otherwise the shipped file silently means something other than what
-    /// the code does, and the difference only shows up in somebody's session.
+    /// The file written on first run parses back to exactly the built-in defaults.
     #[test]
     fn the_shipped_default_file_parses_back_to_the_built_in_defaults() {
         let fresh = PossessConfig::new(PathBuf::from(CONFIG_FILE_NAME));
@@ -1063,8 +976,7 @@ mod tests {
         assert_eq!(loaded.tables, fresh.tables);
     }
 
-    /// ...and those defaults are the ones the file's own text claims, read independently of the
-    /// constants above. A default that drifts from its comment is a lie in the player's editor.
+    /// ...and those defaults are the values the file's text states.
     #[test]
     fn the_shipped_default_file_says_what_it_means() {
         let config = from_default();
@@ -1081,16 +993,11 @@ mod tests {
         assert_eq!(config.tables.mapping.model, MappingModel::Context);
         assert_eq!(config.tables.mapping.combo_window_ms, 1200);
         assert_eq!(config.tables.mapping.bands_m, (4.0, 12.0));
-        // On, and asserted rather than assumed: TAE event 304 is 100% of the 4000 animation band
-        // and every boss grab in the game, so a `false` here silently removes the signature move
-        // of most of what anybody would want to possess.
         assert!(config.tables.mapping.allow_grabs);
         assert_eq!(config.tables.mapping.unbound_inputs, UnboundInputs::Promote);
         assert_eq!(config.tables.mapping.watchdog_seconds, 4.0);
         assert_eq!(config.tables.buttons.r1, Bucket::Light);
-        // The attack-set page keys, asserted rather than assumed for the same reason the picker's
-        // arrows are: these two are the keys vanilla puts the armament swap on, and picking any
-        // other pair would throw away the muscle memory that is the whole argument for them.
+        // The page keys: vanilla's armament-swap keys.
         assert_eq!(
             config.tables.buttons.page_right,
             Some(parse_chord("Right").expect("Right"))
@@ -1112,9 +1019,7 @@ mod tests {
         assert!(picker.enabled);
         assert_eq!(picker.visible_rows, 15);
         assert_eq!(picker.toggle, Some(parse_chord("F10").expect("F10")));
-        // Arrows, not the keypad, and asserted rather than assumed: `KP_8` parses to
-        // `VK_NUMPAD8`, which the numpad does not send with NumLock off, so a keypad default is
-        // silently dead for anyone who leaves it off. See `settings::PickerSettings`.
+        // Arrows, not the keypad; see `settings::PickerSettings`.
         assert_eq!(picker.up, Some(parse_chord("Up").expect("Up")));
         assert_eq!(picker.down, Some(parse_chord("Down").expect("Down")));
         assert_eq!(picker.prev_group, Some(parse_chord("Left").expect("Left")));
@@ -1122,9 +1027,7 @@ mod tests {
             picker.next_group,
             Some(parse_chord("Right").expect("Right"))
         );
-        // Empty, and asserted rather than assumed. This DLL cannot take a key away from the game,
-        // so a shipped pad default for "cursor down" would also swap the player's spell every
-        // time they pressed it. See the `er-npc-possess` entry in scripts/me3-dll-conflicts.toml.
+        // Pad bindings ship empty; see `settings::PickerSettings`.
         for pad in [
             picker.pad_toggle,
             picker.pad_up,
@@ -1142,9 +1045,7 @@ mod tests {
         assert!(config.tables.chr_overrides.is_empty());
     }
 
-    /// A pick stages exactly what a hand edit of `[target]` would have staged, and goes through
-    /// the same promotion. If these ever diverge the picker becomes a second way to choose a
-    /// creature that behaves differently from the documented one.
+    /// A pick stages exactly what a hand edit of `[target]` would, through the same promotion.
     #[test]
     fn a_pick_stages_the_same_thing_a_hand_edit_would() {
         let mut picked = from_default();
@@ -1177,8 +1078,7 @@ mod tests {
         assert_eq!(config.staged_chr_id(), None, "the file took it back");
     }
 
-    /// `release_on_death` is a preference about how a possession ends; the picker has no opinion
-    /// about it and must not quietly reset it.
+    /// A pick carries `release_on_death` forward.
     #[test]
     fn a_pick_carries_release_on_death_forward() {
         let mut config = from_default();
@@ -1189,8 +1089,7 @@ mod tests {
         assert!(!staged.release_on_death);
     }
 
-    /// The picker opens on whatever is already chosen, so this has to read the staged value and
-    /// has to say "nobody" for every mode that is not `chr_id`.
+    /// The staged id, and only in `chr_id` mode.
     #[test]
     fn the_staged_chr_id_is_only_reported_in_chr_id_mode() {
         let mut config = from_default();
@@ -1210,8 +1109,7 @@ mod tests {
         assert_eq!(config.staged_chr_id(), None, "the id is inert in this mode");
     }
 
-    /// A rebind is accepted, names both ends, and reports itself as a binding move -- which is
-    /// what resets the edge detectors.
+    /// A rebind is accepted, names both ends, and reports itself as a binding move.
     #[test]
     fn a_rebind_is_accepted_and_reports_both_ends() {
         let mut config = from_default();
@@ -1231,8 +1129,7 @@ mod tests {
         );
     }
 
-    /// The rule that matters. A typo keeps the key that was working. It does not fall back to the
-    /// built-in default, and it does not turn the binding off.
+    /// A typo keeps the key that was working, not the default, and does not unbind it.
     #[test]
     fn a_rejected_binding_keeps_the_last_working_one() {
         let mut config = from_default();
@@ -1255,8 +1152,7 @@ mod tests {
         );
     }
 
-    /// A value that means the same key is not a change. Reporting one resets the edge detector,
-    /// and a key held at that instant fires without being pressed.
+    /// A respelling of the same key is not a change (a change resets the edge detector).
     #[test]
     fn respelling_a_binding_is_not_a_change() {
         let mut config = from_default();
@@ -1280,8 +1176,7 @@ mod tests {
         assert!(!config.bindings().gamepad.is_bound());
     }
 
-    /// The not-live table. An edit to `[target]` is staged and does not move what a possession
-    /// starting now would use.
+    /// An edit to `[target]` is staged, not in force.
     #[test]
     fn a_target_edit_is_staged_and_does_not_take_effect_until_the_next_possession() {
         let mut config = from_default();
@@ -1315,8 +1210,7 @@ mod tests {
         );
     }
 
-    /// Editing `[target]` back to what is in force clears the staging rather than leaving a
-    /// promotion queued that would be a no-op.
+    /// Editing `[target]` back to what is in force clears the staging.
     #[test]
     fn a_target_edit_reverted_before_the_next_possession_stages_nothing() {
         let mut config = from_default();
@@ -1353,8 +1247,7 @@ mod tests {
         assert!(line.contains("movement.speed_scale=\"fast\""), "{line}");
     }
 
-    /// A poll that changes nothing must produce no log line at all, or the log is a wall of
-    /// "the config reloaded" that hides the one line that matters.
+    /// A poll that changes nothing logs nothing.
     #[test]
     fn re_reading_the_same_text_is_silent() {
         let mut config = from_default();
@@ -1364,8 +1257,7 @@ mod tests {
         }
     }
 
-    /// The two file names the DLL owns, spelled once each and asserted so a rename cannot quietly
-    /// leave the derived file pointing at the config.
+    /// The two file names the DLL owns are distinct and CWD-relative.
     #[test]
     fn the_config_and_derived_files_are_distinct_and_cwd_relative() {
         assert_eq!(CONFIG_FILE_NAME, "er-npc-possess.toml");

@@ -69,9 +69,8 @@ PROGRESS_EVERY_SECONDS = 10.0
 # The evidence recorder, beside this file. Hyphenated, so it is loaded by path rather than imported
 # by name; see `evidence_module`.
 EVIDENCE_SCRIPT = pathlib.Path(__file__).resolve().parent / "er-frida-evidence.py"
-# The log only ever grew. By 2026-10-22 it was 5.4 GB, about 4.5 GB of it written by one per-frame
-# probe in three hours on 2026-09-17. A log at least this big is moved to `<name>.prev` when a
-# session opens it, so the disk holds at most two of them and readers no longer parse a month.
+# A log at least this big is moved to `<name>.prev` when a session opens it, so the disk holds at
+# most two of them (one per-frame probe wrote 4.5 GB in three hours, 2026-09-17).
 ROTATE_LOG_BYTES = 64 * 1024 * 1024
 # What one session may write. Past it, messages are still counted and printed but not written, and
 # the log says so twice: a `log_capped` record when it happens and a `log_dropped` count at close.
@@ -289,10 +288,8 @@ def run(
     config: dict | None = None,
     command_file: pathlib.Path | None = None,
 ) -> int:
-    # Say something immediately. An empty log used to be ambiguous between "still waiting" and
-    # "hung on the first call", and on 2026-09-08 it was the second: the watcher sat mute for a
-    # whole run against a server whose prefix had been torn down, and the run reached the player
-    # with nothing attached while the log said nothing at all.
+    # Say something immediately, so an empty log means "hung on the first call", not "still
+    # waiting".
     print(f"watcher starting: agent={agent_path.name} endpoint={endpoint} role={role}", flush=True)
     dev = device(endpoint)
     print("connected to the wine-side server", flush=True)
@@ -355,16 +352,11 @@ def run(
 
     # One watcher at a time, because a second one silently breaks the first's hooks.
     #
-    # Measured twice on 2026-09-15. Two attaches were live on the same process and the newer
-    # agent's `Interceptor.attach` calls took no effect at all: its integrity controls
-    # (`SteamAPI_RunCallbacks`, `PeekMessageW`, ersc's `_Mtx_lock`) never fired once, while the
-    # very same hooks in a single-attach session fired 600, 1200 and 500 times. Nothing reports an
-    # error -- the agent loads, prints its "hooked" lines, and then says nothing forever, which
-    # reads exactly like "the thing I am watching never happens" and is how two conclusions got
-    # drawn from silence that meant nothing.
-    #
-    # Refusing is the whole fix. A watcher is meant to be attached once and its agent file edited
-    # in place; wanting two is wanting one agent with both sets of hooks in it.
+    # Measured 2026-09-15: with two attaches live on one process, the newer agent's
+    # `Interceptor.attach` calls took no effect (its `SteamAPI_RunCallbacks`, `PeekMessageW` and
+    # ersc `_Mtx_lock` controls never fired, against 600, 1200 and 500 times single-attached), and
+    # nothing reports an error. A watcher is attached once and its agent file edited in place;
+    # wanting two is wanting one agent with both sets of hooks in it.
     existing = [s for s in dev.enumerate_processes() if s.pid == pid]
     attached_already = False
     try:

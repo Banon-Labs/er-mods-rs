@@ -53,14 +53,9 @@ BOUND = re.compile(r"_(MIN|MAX|BOUND|BASE|SIZE|LEN|LENGTH|COUNT|END|START|STRIDE
 
 # The coverage floor. Both populations are derived -- one from a name filter plus the resolver call
 # sites, the other from the field-offset inventory's own classifier -- so a constant leaves them by
-# being edited somewhere else entirely, and until this file existed it left in silence. Only the 24
-# names in `UNRESOLVABLE` had any departure check at all, and the population total cannot stand in
-# for one: measured across the 22 minutes between d130b4ee and 4b4a9722 on 2026-08-31, 28 names left
-# the address population and 30 arrived, so the total moved by +2 and hid 28 departures behind 30
-# arrivals. (All 28 were the `er-build-import-runtime` rename to `*_RVA`, so nothing actually lost
-# coverage -- but nothing said so either, and a rename that dropped the `_RVA` instead would have
-# read exactly the same.) arrivals are free, only departures are gated: more coverage never needs
-# permission, so a new constant does not touch this file and the churn is bounded to real removals.
+# being edited somewhere else entirely, and the population total cannot stand in for a departure
+# check (28 departures and 30 arrivals move it by +2). Arrivals are free, only departures are
+# gated: a new constant does not touch this file and the churn is bounded to real removals.
 FLOOR = Path(__file__).resolve().parent / "expression-constants.floor.txt"
 FLOOR_HEADER = """\
 # Constants that WERE in the gated population of scripts/check-expression-constants.py.
@@ -300,7 +295,7 @@ def refresh_floor(repo: Path) -> int:
 FIXTURE_UNFOLDABLE = """
 pub const PLANTED_MUTANT_RVA: usize = some_extern_crate::TABLE.lookup();
 """
-# Deliberately hex-literal arithmetic, i.e. the exact shape the address harvester used to half-read.
+# Deliberately hex-literal arithmetic, the shape a partial address harvester misreads.
 FIXTURE_FOLDABLE = """
 pub const PLANTED_CONTROL_RVA: usize = 0x142658c60 - 0x140000000;
 """
@@ -384,10 +379,9 @@ def selftest(repo: Path) -> int:
         failures.append(
             f"a #[cfg(test)] declaration became visible: FREELIST_SHUTDOWN_ASSERT_RVA -> {guarded}"
         )
-    # The address the whole exercise is about must resolve, and to the RVA, not the VA. Since the
-    # port to 2.7.2.0 its declaration is the plain rva `0x265cc10` rather than the `VA - base`
-    # expression the frozen `A_RVA` control above still exercises, so this half now proves the
-    # real tree is read at all and that no VA is recorded for it.
+    # The address the whole exercise is about must resolve, and to the RVA, not the VA. Its
+    # declaration is the plain rva `0x265cc10` (the `VA - base` form is the frozen `A_RVA` control
+    # above), so this half proves the real tree is read at all and that no VA is recorded for it.
     real = constants.resolve("ADD_DEFAULT_FILE_LOAD_PROCESS_RVA")
     if real.value != 0x265CC10:
         failures.append(

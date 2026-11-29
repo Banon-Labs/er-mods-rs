@@ -246,9 +246,8 @@ def selftest() -> int:
         caught["save_or_loader_count"] > 0,
     )
 
-    # Non-VACUITY, per the task: regress the matcher, confirm the control fails, then restore.
-    # `_blank_everything` simulates "the gate can no longer see anything" -- the exact failure
-    # mode this whole fix exists to avoid landing in accidentally. If the real-violation control
+    # Non-vacuity: regress the matcher, confirm the control fails, then restore.
+    # `_blank_everything` simulates "the gate can no longer see anything". If the real-violation control
     # could not be made to read zero here, it would prove nothing above: a control that always
     # passes regardless of what `blank` does is not exercising the blanking logic at all.
     regressed = facts_from_text(real_violation, blank=_blank_everything)

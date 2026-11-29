@@ -1,27 +1,14 @@
 //! Reading the two hotkeys, and the edge state that turns "held" into "pressed once".
 //!
-//! # Why this polls instead of hooking
+//! This DLL suppresses nothing, so it polls `GetAsyncKeyState` and `XInputGetState` from the
+//! FrameBegin task (as `er-refill-all` does) instead of joining the three DLLs that detour
+//! `IDirectInputDevice8::GetDeviceState`. Stealing an input would need
+//! `er_hook::register_shared_hook` and a `[[shared]]` row in `scripts/me3-dll-conflicts.toml`.
 //!
-//! `er-enemynpc-effects` detours `IDirectInputDevice8::GetDeviceState` because it needs to suppress
-//! the trigger key -- blanking the byte so the game does not also act on it. This DLL does not
-//! suppress anything, so it takes the cheaper path `er-refill-all` already proved: poll
-//! `GetAsyncKeyState` and `XInputGetState` from the game's own FrameBegin task.
-//!
-//! That is not a shortcut, it is the smaller claim. Three DLLs already detour that one
-//! `GetDeviceState` slot through the shared hook union, and a fourth claimant would need a
-//! `[[shared]]` row in `scripts/me3-dll-conflicts.toml`, a union-shaped handler and a proof that it
-//! chains rather than installing a second MinHook instance on the same prologue -- the exact
-//! configuration that cost this repo a full day when two DLLs did it accidentally. Layer 1 needs
-//! none of that to know a key was pressed. If a later layer needs to steal an input from the game
-//! rather than merely observe it, that is when the detour is earned, and it must go through
-//! `er_hook::register_shared_hook` with a row in that table.
-//!
-//! The thread matters: `GetAsyncKeyState`'s low bit is "pressed since the previous call on this
-//! thread", and under Wine/Proton it only reports reliably from the thread the game itself polls
-//! on. FrameBegin is that thread.
+//! `GetAsyncKeyState`'s low bit is "pressed since the previous call on this thread", and under
+//! Wine/Proton it reports reliably only from the thread the game polls on, which FrameBegin is.
 
-// Windows-only crate in practice; the edge state below is pure logic and stays ungated so its
-// tests run on the host.
+// The edge state is pure logic, ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
 use er_hotkey_config::{
@@ -40,14 +27,12 @@ pub(crate) struct InputSample {
     pub(crate) gamepad_pressed: bool,
     /// The radial chord is held right now. A level, not an edge: it opens a wheel while held.
     pub(crate) radial_held: bool,
-    /// The radial hold started or stopped on this poll -- the only radial transition worth a log
-    /// line, since the level itself is true for as long as a thumb is on the button.
+    /// The radial hold started or stopped on this poll.
     pub(crate) radial_changed: bool,
 }
 
 impl InputSample {
-    /// Which device fired the possess hotkey, for the log line. Keyboard wins a tie because a
-    /// simultaneous press on both devices is one intent, not two.
+    /// Which device fired the possess hotkey, for the log line; keyboard wins a tie.
     pub(crate) const fn possess_source(self) -> Option<&'static str> {
         if self.keyboard_pressed {
             Some("keyboard")
@@ -59,13 +44,10 @@ impl InputSample {
     }
 }
 
-/// The latches. One per binding, because they answer different questions and a shared one would
-/// make releasing the pad look like releasing the keyboard.
+/// The latches, one per binding.
 #[derive(Debug)]
 pub(crate) struct Edges {
-    /// The chord the keyboard latch below is about. Without it a pad rebind would clear that
-    /// latch, and a key held at that instant then reads as `down && !was_down` -- a press nobody
-    /// made, fired by editing an unrelated line of the config file.
+    /// The chord the keyboard latch is about, so only a keyboard rebind clears it.
     keyboard: Option<Chord>,
     keyboard_was_down: bool,
     gamepad: PadEdge,
@@ -74,8 +56,7 @@ pub(crate) struct Edges {
 }
 
 impl Edges {
-    /// Seed from the bindings in force. The pad edges start un-held, which is correct at attach:
-    /// nothing has been sampled yet, and the first sample decides.
+    /// Seed from the bindings in force; the pad edges start un-held.
     pub(crate) fn new(bindings: &LiveBindings) -> Self {
         Self {
             keyboard: bindings.keyboard,
@@ -88,18 +69,10 @@ impl Edges {
 
     /// Move onto new bindings, seeding from the pad sample taken this frame.
     ///
-    /// `buttons` is not decoration. If the player is holding the new chord at the instant a reload
-    /// binds it, a cleared latch makes the very next poll read `held && !was_held` -- a press
-    /// nobody made, fired by the act of saving the file. Seeding from the live sample says "this
-    /// is an ongoing hold", and the next genuine press is the one after they let go.
-    ///
-    /// The keyboard latch is cleared rather than seeded, and only when the keyboard binding is
-    /// what moved: `GetAsyncKeyState` cannot be sampled here without consuming its
-    /// pressed-since-last-call bit, so there is nothing honest to seed it from. Each of the three
-    /// bindings is compared separately for the same reason the pad latch is seeded -- an edit to
-    /// one must not disturb the other two.
-    ///
-    /// Called every tick. In the steady state it is three comparisons and no writes.
+    /// Seeding from `buttons` makes a chord held at rebind an ongoing hold, not a press. The
+    /// keyboard latch is cleared rather than seeded, and only when the keyboard binding moved:
+    /// sampling `GetAsyncKeyState` here would consume its pressed-since-last-call bit. Each binding
+    /// is compared separately. Called every tick.
     pub(crate) fn rebind(&mut self, bindings: &LiveBindings, buttons: u16) -> bool {
         let mut moved = self.gamepad.rebind(bindings.gamepad, buttons);
         if bindings.radial != self.radial {
@@ -117,9 +90,7 @@ impl Edges {
 
     /// Feed one pad sample plus the keyboard's already-computed edge.
     ///
-    /// The keyboard is passed in rather than read here so the whole decision is provable on the
-    /// host: everything below this line is arithmetic, and the only untestable part is the two
-    /// Win32 calls in [`read_pad_buttons`] and [`keyboard_edge`].
+    /// The keyboard edge is passed in so this is testable on the host.
     pub(crate) fn feed(&mut self, buttons: u16, keyboard_pressed: bool) -> InputSample {
         let radial_held = self.radial.held_in(buttons);
         let radial_changed = radial_held != self.radial_held;
@@ -166,9 +137,7 @@ struct XInputStateRaw {
 }
 
 /// Sample controller 0 and hand the state to `use_state`, or do nothing when there is no pad.
-///
-/// One resolution of `XInputGetState`, shared by the two readers, so the DLL search happens once
-/// per process rather than once per consumer.
+/// `XInputGetState` is resolved once per process.
 #[cfg(windows)]
 fn with_pad_state(use_state: impl FnOnce(&XInputStateRaw)) {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -219,9 +188,8 @@ fn with_pad_state(use_state: impl FnOnce(&XInputStateRaw)) {
 
 /// Read controller 0's `wButtons`. Zero when no pad is connected or XInput is absent.
 ///
-/// Resolved through `GetModuleHandle`, never `LoadLibrary`: the game loads XInput for its own
-/// gamepad support, so if none of the three names is present the session is keyboard-only and the
-/// pad binding is simply unavailable -- not an error worth logging sixty times a second.
+/// Resolved through `GetModuleHandle`, never `LoadLibrary`: the game loads XInput itself, so none
+/// present means a keyboard-only session.
 #[cfg(windows)]
 pub(crate) fn read_pad_buttons() -> u16 {
     let mut buttons = 0;
@@ -236,15 +204,8 @@ pub(crate) const fn read_pad_buttons() -> u16 {
 
 /// Controller 0's left thumbstick, raw. `None` when no pad is connected.
 ///
-/// A second `XInputGetState` call rather than widening [`read_pad_buttons`]'s return, because the
-/// two have different lifetimes in the frame: the buttons are sampled before the config reload so
-/// a rebind can seed its latch from them, and the stick is read much later and only while
-/// something is possessed. Threading a tuple from the first call down to the second consumer would
-/// tie an ordering constraint that exists for the latches onto a reader that does not have one.
-///
-/// Deadzone and normalisation are not applied here -- they belong to
-/// [`crate::possess::intent::Stick`], where they are testable on the host. This function is the
-/// one untestable line.
+/// A separate read from [`read_pad_buttons`], which runs before the config reload; this runs later,
+/// only while possessing. Deadzone and normalisation are in [`crate::possess::intent::Stick`].
 #[cfg(windows)]
 pub(crate) fn read_left_stick() -> Option<(i16, i16)> {
     let mut out = None;
@@ -259,10 +220,8 @@ pub(crate) const fn read_left_stick() -> Option<(i16, i16)> {
 
 /// The keyboard standing in for the left stick: four held keys as one unit-scaled axis pair.
 ///
-/// Returns `None` when nothing is held, which is the same answer a resting stick gives, so the
-/// caller cannot tell a keyboard from a pad and does not have to. A diagonal is not normalised
-/// here: `Stick::from_axes` clamps a magnitude over 1, so W+D arrives as (1, 1) and leaves as a
-/// unit vector pointing where the two keys point.
+/// `None` when nothing is held, as for a resting stick. A diagonal (1, 1) is clamped to unit length
+/// by `Stick::from_axes`.
 pub(crate) fn read_move_keys(
     forward: Option<Chord>,
     back: Option<Chord>,
@@ -287,14 +246,11 @@ const PAD_RIGHT_SHOULDER: u16 = 0x0200;
 
 /// How far a trigger must travel to count as pressed.
 ///
-/// `r2` and `l2` are analog on an XInput pad -- they are not in `wButtons` at all, which is why
-/// `er_hotkey_config`'s chord vocabulary has no spelling for them and why they need a reader of
-/// their own. Microsoft's own documented dead zone is 30/255; this is deliberately higher, because
-/// a moveset button that fires a heavy attack on a resting finger is worse than one that needs a
-/// firm pull.
+/// `r2`/`l2` are analog on an XInput pad, not in `wButtons`. Above Microsoft's documented 30/255
+/// dead zone, so a resting finger does not fire a heavy attack.
 const TRIGGER_PRESSED: u8 = 96;
 
-/// Everything the MOVESET layer reads in one frame, and from one PAD read.
+/// Everything the moveset layer reads in one frame, from one pad read.
 ///
 /// Returns `(face, page)`, both held/not-held bitfields:
 ///
@@ -303,14 +259,8 @@ const TRIGGER_PRESSED: u8 = 96;
 /// * `page` is the two attack-set page keys in [`crate::moveset::dispatch::Hand::index`] order --
 ///   bit 0 the right hand's, bit 1 the left hand's.
 ///
-/// Levels, not edges -- [`FaceEdges`] turns both into presses. Keeping the two apart means the pad
-/// read stays the one untestable line in this file and the edge logic is proved on the host.
-///
-/// One `XInputGetState`, because it is the expensive call here: with no controller attached it
-/// walks the driver stack and costs on the order of a millisecond, on the game's own `FrameBegin`
-/// thread, every frame. Reading it twice to answer two questions about the same gamepad state would
-/// pay that twice for nothing -- and worse, the two reads could disagree, so a d-pad tap could land
-/// in one and not the other.
+/// Levels; [`FaceEdges`] turns both into presses. One `XInputGetState` (`INFERRED`: on the order of
+/// a millisecond with no controller attached), so the two bitfields cannot disagree.
 #[cfg(windows)]
 pub(crate) fn read_moveset_inputs(buttons: crate::settings::ButtonSettings) -> (u8, u8) {
     let mut face = 0u8;
@@ -326,10 +276,8 @@ pub(crate) fn read_moveset_inputs(buttons: crate::settings::ButtonSettings) -> (
     let down = |chord: Option<Chord>, pad_chord: PadChord| -> bool {
         chord.is_some_and(chord_held) || pad_chord.held_in(pad_buttons)
     };
-    // The held bit only, never `GetAsyncKeyState`'s pressed-since-last-call bit. `crate::picker`
-    // polls the same two arrow keys through `chord_held` every frame and consumes that bit, so an
-    // edge built on it would lose presses depending on which module happened to run first. A
-    // held-level edge through [`FaceEdges`] cannot.
+    // The held bit only: `crate::picker` polls the same arrow keys and consumes the
+    // pressed-since-last-call bit.
     let page = u8::from(down(buttons.page_right, buttons.pad_page_right))
         | (u8::from(down(buttons.page_left, buttons.pad_page_left)) << 1);
     (face | read_mouse_face_inputs(), page)
@@ -343,9 +291,7 @@ pub(crate) const fn read_moveset_inputs(_buttons: crate::settings::ButtonSetting
 /// The mouse half of the same four inputs, matching the game's own default keyboard layout:
 /// `r1` left click, `r2` shift + left click, `l1` right click, `l2` shift + right click.
 ///
-/// Copied from vanilla rather than invented so a keyboard player's fingers already know it, and so
-/// this needs no new config surface. A shifted click reports only the shifted input, or every
-/// heavy attack would fire a light one alongside it.
+/// A shifted click reports only the shifted input.
 #[cfg(windows)]
 fn read_mouse_face_inputs() -> u8 {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -367,12 +313,7 @@ fn read_mouse_face_inputs() -> u8 {
     out
 }
 
-/// Rising edges over a held/not-held bitfield -- the four moveset inputs, and the two attack-set
-/// page keys, which want exactly the same treatment.
-///
-/// Edges rather than levels because an attack is a press, not a hold: a held trigger would refire
-/// the combo sixty times a second and walk the whole moveset in a fifth of a second. A held page
-/// key would spin through every page in the same fifth of a second and land somewhere arbitrary.
+/// Rising edges over a held bitfield, for the four moveset inputs and the two page keys.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FaceEdges {
     held: u8,
@@ -389,9 +330,7 @@ impl FaceEdges {
 
 /// One keyboard edge for the optional chord.
 ///
-/// Both bits of `GetAsyncKeyState` are used and the low one is not optional: it means "pressed
-/// since the previous call on this thread", so it catches a press that happened and was released
-/// between two frames -- a tap shorter than 16ms, which is an ordinary keypress.
+/// Both bits of `GetAsyncKeyState`: the low one catches a tap released between two frames.
 #[cfg(windows)]
 pub(crate) fn keyboard_edge(chord: Chord, was_down: &mut bool) -> bool {
     use er_hotkey_config::keys::{MODIFIER_CTRL, MODIFIER_SHIFT};
@@ -426,17 +365,9 @@ pub(crate) const fn keyboard_edge(_chord: Chord, _was_down: &mut bool) -> bool {
 
 /// Is this chord held right now? A level read, not an edge.
 ///
-/// The picker needs levels rather than edges because it auto-repeats: an edge detector cannot
-/// tell "held for forty frames" from "pressed once", and a 408-row list that steps once per
-/// keypress is one nobody reaches the end of. The repeat state machine lives in
-/// [`crate::picker::RepeatLatch`], where it is testable; this is the untestable line that feeds
-/// it.
-///
-/// Only the held bit is read, never `GetAsyncKeyState`'s low "pressed since the previous call"
-/// bit -- but calling this still clears that bit for the key, because Windows clears it on read
-/// regardless of which bit the caller looked at. So a chord shared with the possess hotkey would
-/// have its taps stolen if this ran first, which is why `crate::picker::tick` is documented to
-/// run after the possess edge has been sampled.
+/// For [`crate::picker::RepeatLatch`], which auto-repeats. The call still clears the key's
+/// pressed-since-last-call bit, which is why `crate::picker::tick` runs after the possess edge is
+/// sampled.
 #[cfg(windows)]
 pub(crate) fn chord_held(chord: Chord) -> bool {
     use er_hotkey_config::keys::{MODIFIER_CTRL, MODIFIER_SHIFT};
@@ -483,8 +414,7 @@ mod tests {
         }
     }
 
-    /// Nothing held reads as a resting stick, so the caller cannot tell a keyboard from a pad.
-    /// On the host `chord_held` is a const `false`, which is exactly the "nothing held" case.
+    /// Nothing held reads as a resting stick (on the host `chord_held` is `false`).
     #[test]
     fn no_movement_key_held_is_the_same_answer_a_resting_stick_gives() {
         let chord = |s: &str| er_hotkey_config::keys::parse_chord(s).ok();
@@ -492,7 +422,6 @@ mod tests {
             read_move_keys(chord("W"), chord("S"), chord("A"), chord("D")),
             None
         );
-        // ...and an entirely unbound set cannot fire either, which is what an emptied value means.
         assert_eq!(read_move_keys(None, None, None, None), None);
     }
 
@@ -507,8 +436,7 @@ mod tests {
         assert!(edges.feed(both, false).gamepad_pressed, "pressed again");
     }
 
-    /// The radial is a level, not an edge: it opens a wheel for as long as it is held, so it must
-    /// stay true on every poll rather than firing once.
+    /// The radial is a level, with its transitions flagged.
     #[test]
     fn the_radial_reports_a_level_and_flags_only_the_transitions() {
         let live = bindings("select+start", "dpad_down");
@@ -525,8 +453,7 @@ mod tests {
         assert!(sample.radial_changed, "the hold ended");
     }
 
-    /// The phantom press. Saving the config while resting on the chord that the save binds must
-    /// not fire the feature.
+    /// Saving the config while holding the chord it binds does not fire.
     #[test]
     fn rebinding_onto_an_already_held_chord_does_not_fire() {
         let mut edges = Edges::new(&bindings("a", "dpad_down"));
@@ -542,8 +469,7 @@ mod tests {
         );
     }
 
-    /// Same rule for the radial: a rebind while the new chord is down is an ongoing hold, so the
-    /// wheel does not flash open on the frame the file was saved.
+    /// Same for the radial.
     #[test]
     fn rebinding_the_radial_onto_a_held_chord_is_not_a_transition() {
         let mut edges = Edges::new(&bindings("select+start", "a"));
@@ -554,9 +480,7 @@ mod tests {
         assert!(!sample.radial_changed, "already held when it was bound");
     }
 
-    /// The latch that must not be collateral damage. Editing the PAD chord clears the pad latch;
-    /// clearing the keyboard latch at the same time would make a key held at that instant read as
-    /// `down && !was_down` on the next poll -- a press fired by saving an unrelated line.
+    /// A pad rebind leaves the keyboard latch alone.
     #[test]
     fn a_pad_rebind_leaves_the_keyboard_latch_alone() {
         let mut edges = Edges::new(&bindings("a", "dpad_down"));
@@ -567,16 +491,14 @@ mod tests {
             "the keyboard binding did not move, so its latch must not have been touched"
         );
 
-        // ...and moving the keyboard binding does clear it, because the new key has never been
-        // sampled and `GetAsyncKeyState` cannot be probed here without eating its edge bit.
+        // Moving the keyboard binding clears it.
         let mut moved = bindings("select+start", "dpad_down");
         moved.keyboard = Some(er_hotkey_config::keys::parse_chord("F9").expect("F9"));
         assert!(edges.rebind(&moved, 0));
         assert!(!edges.keyboard_was_down());
     }
 
-    /// Rebinding onto the same bindings is not a move, and must not disturb either latch --
-    /// otherwise every reformat of the config file re-primes the edges mid-hold.
+    /// Rebinding onto the same bindings is not a move.
     #[test]
     fn rebinding_onto_the_same_bindings_is_not_a_move() {
         let live = bindings("select+start", "dpad_down");
@@ -621,8 +543,7 @@ mod tests {
         );
     }
 
-    /// Off the game, both device reads are inert rather than absent -- so the tick above compiles
-    /// and runs on the host without a `#[cfg]` at every call site.
+    /// Off the game, both device reads are inert rather than absent.
     #[cfg(not(windows))]
     #[test]
     fn the_device_reads_are_inert_on_the_host() {

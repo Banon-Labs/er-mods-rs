@@ -68,31 +68,17 @@ test_allow_bd_remember_mentioning_ersc_bundle_words if {
 }
 
 # ---------------------------------------------------------------------------
-# 2026-08-04 false positive: NAMING the launcher as data was denied.
-#
-# The blocked command recorded a knowledge-base memory ABOUT the launcher --
-# that /proc/<pid>/comm truncates at 15 chars, so an exact-match entry for the
-# 24-char name could never match a process. The substring fallback asked only
-# "payload contains the name" plus a generic marker word, and "bash" in prose
-# is such a word. Naming a file is not running it: AGENTS.md forbids LAUNCHING
-# the EAC launcher while explicitly permitting detection of stale
-# start_protected_game.exe processes, so the rule has to stay documentable in
-# the repo that enforces it.
+# Naming the launcher as data (a bd memory about it) is not running it.
 # ---------------------------------------------------------------------------
 
-# The exact denied command shape. Two independent defects: the bd text
-# exemption's shape did not anticipate a QUOTED binary path (the leading `"`),
-# and the fallback denied any payload naming the launcher next to a generic
-# marker word.
+# A quoted bd binary path.
 test_allow_bd_remember_quoted_binary_path_naming_eac_launcher if {
 	cmd := `"$HOME/.local/bin/bd" remember "er-stale-run-sentinel compared start_protected_game.exe (24 chars) verbatim against /proc/<pid>/comm, which the kernel truncates at 15 chars, so that entry could never match any process; run bash scripts/er-stale-run-sentinel.sh --selftest" --key stale-sentinel-comm-truncation-2026-08-04`
 	denials := guard.deny with input as bash_event(cmd)
 	count(denials) == 0
 }
 
-# Pipes disable the structural data exemption (see the deny case below), so
-# this shape can only pass through the bd text exemption -- it pins the quoted
-# binary path specifically.
+# Pipes disable the structural exemption, so this passes only through the bd text exemption.
 test_allow_bd_remember_quoted_binary_path_with_pipes_in_prose if {
 	cmd := `"$HOME/.local/bin/bd" remember "comm cap 15 | start_protected_game.exe is 24 | the entry never matched | reproduce with bash" --key stale-sentinel-comm-truncation-2026-08-04`
 	denials := guard.deny with input as bash_event(cmd)
@@ -150,11 +136,8 @@ test_allow_multiple_inert_statements_naming_eac_launcher if {
 
 # --- ... and naming-as-data must not become a launch bypass ------------------
 
-# An inert first statement does not launder a launch in the second: the
-# statement that names the launcher there is headed by `setsid`, which is not
-# an inert command. (No regex arm covers this shape -- `setsid` is not a
-# recognised wrapper verb and the name is not at command position -- so this
-# pins the fallback itself.)
+# An inert first statement does not launder a `setsid` launch in the second. No regex arm
+# covers this shape, so it pins the fallback itself.
 test_deny_echo_prose_then_setsid_bare_launcher if {
 	cmd := `echo 'do not run start_protected_game.exe from bash'; setsid start_protected_game.exe`
 	denials := guard.deny with input as bash_event(cmd)
@@ -215,29 +198,10 @@ test_deny_bd_quoted_binary_path_chained_with_bare_launcher if {
 }
 
 # ---------------------------------------------------------------------------
-# 2026-08-04 false positive #2: EDITING A DOCSTRING that names the launcher was
-# denied.
-#
-# The blocked command was a `python3 - <<'PY'` heredoc that removed this
-# sentence from scripts/frida-dump-module.py's module docstring:
-#
-#     * Offline `eldenring.exe` ONLY. Refuses `start_protected_game.exe` / EAC,
-#       like the sibling `frida-nudge.py`.
-#
-# Root cause: the substring fallback arm. `scrubbed_command` drops the heredoc
-# BODY, so no command-position regex can see anything; the fallback instead
-# scans the RAW payload and denies on "the name occurs" plus
-# `executable_source_marker` -- a set of generic words that includes "python",
-# which the interpreter's own name always supplies. So every python heredoc
-# whose body names the launcher was denied regardless of what the program did.
-#
-# This repo deliberately writes refusal logic and safety documentation that
-# NAMES the forbidden binary, so that made its own safety text uneditable.
+# Editing a docstring that names the launcher, through a `python3 - <<'PY'` heredoc.
 # ---------------------------------------------------------------------------
 
-# The exact denied command (the docstring keeps its markdown backticks, which is
-# why the exemption cannot simply ban backticks in a quoted-tag heredoc body:
-# `<<'PY'` makes the body fully literal, so nothing there expands).
+# The body keeps markdown backticks; `<<'PY'` makes it literal.
 test_allow_python_heredoc_editing_docstring_naming_eac_launcher if {
 	cmd := concat("\n", [
 		"python3 - <<'PY'",
@@ -342,9 +306,7 @@ test_deny_python_heredoc_file_edit_plus_subprocess_launch if {
 	"ER-EFFECTS-START-PROTECTED-LAUNCH-GUARD" in rule_ids(denials)
 }
 
-# Dynamic dispatch reconstructs an exec call out of fragments that no literal
-# marker matches (`getattr(os, 'sy' + 'stem')`). The exemption additionally
-# refuses attribute/namespace lookup verbs for exactly this shape.
+# Dynamic dispatch rebuilds an exec call no literal marker matches (`getattr(os, 'sy' + 'stem')`).
 test_deny_python_heredoc_file_edit_with_getattr_obfuscated_exec if {
 	cmd := concat("\n", [
 		"python3 - <<'PY'",
@@ -430,12 +392,8 @@ test_deny_python_heredoc_edit_with_unquoted_launcher_outside_heredoc if {
 }
 
 # ---------------------------------------------------------------------------
-# Shell riding on the heredoc REDIRECTION LINE (found 2026-08-04 while adding
-# the exemption above; the `/proc` heredoc exemption had the same hole). Every
-# heredoc shape checked the region before `<<` and the region after the
-# terminator, but not the region between the tag and the body -- and
-# `python3 - <<'PY' | bash` feeds the PROGRAM'S OUTPUT to a shell, so a path the
-# program merely prints really executes.
+# Shell riding on the heredoc redirection line: `python3 - <<'PY' | bash` runs what the
+# program prints.
 # ---------------------------------------------------------------------------
 
 test_deny_python_heredoc_edit_piped_into_shell if {
@@ -520,9 +478,7 @@ test_allow_pgrep_start_protected_detection if {
 	count(denials) == 0
 }
 
-# Regression for the 2026-07-04 manual me3 smoke false positive: a preflight
-# guard may check both the approved direct runtime and the stale protected
-# launcher before refusing to mix process ownership.
+# A preflight may check both the direct runtime and the stale protected launcher.
 test_allow_runtime_preflight_pgrep_start_protected_detection if {
 	cmd := `if pgrep -x eldenring.exe >/dev/null || pgrep -x start_protected_game.exe >/dev/null; then echo 'already running'; exit 2; fi`
 	denials := guard.deny with input as bash_event(cmd)
@@ -536,9 +492,7 @@ test_deny_pgrep_then_proton_start_protected_launch if {
 	"ER-EFFECTS-START-PROTECTED-LAUNCH-GUARD" in rule_ids(denials)
 }
 
-# Regression for the 2026-07-07 false positive in the runtime-probe preflight:
-# a shell Steam status check followed by Python exact `pgrep -x <name>` process
-# detection is still read-only and must not be treated as launching EAC.
+# A shell Steam status check, then Python exact `pgrep -x <name>` detection.
 test_allow_shell_steam_status_then_python_subprocess_pgrep_start_protected_detection if {
 	cmd := concat("\n", [
 		"pgrep -x steam >/dev/null && echo steam-running || echo steam-missing; python3 - <<'PY'",
@@ -567,9 +521,7 @@ test_allow_shell_steam_status_then_python_subprocess_pgrep_start_protected_detec
 	count(denials) == 0
 }
 
-# Regression for the 2026-07-05 false positive in the runtime-probe preflight:
-# Python may shell out to exact `pgrep -x <name>` checks for process status,
-# including stale EAC launcher detection, without launching the named process.
+# Python shelling out to exact `pgrep -x <name>`, the EAC launcher included.
 test_allow_python_subprocess_pgrep_start_protected_detection if {
 	cmd := concat("\n", [
 		"python3 - <<'PY'",
@@ -582,9 +534,7 @@ test_allow_python_subprocess_pgrep_start_protected_detection if {
 	count(denials) == 0
 }
 
-# Regression for the 2026-07-07 false positive: assigning the pgrep result
-# for later status inspection is still read-only process detection, not a
-# protected-game launch.
+# Assigning the pgrep result is still detection.
 test_allow_python_subprocess_pgrep_assignment_start_protected_detection if {
 	cmd := concat("\n", [
 		"python3 - <<'PY'",
@@ -599,9 +549,7 @@ test_allow_python_subprocess_pgrep_assignment_start_protected_detection if {
 	count(denials) == 0
 }
 
-# Regression for the 2026-07-14 false positive: after an approved offline/me3
-# launch, runtime validation may wait briefly before a read-only Python exact
-# pgrep check for stale protected-launcher processes.
+# A `sleep` before the read-only Python pgrep check.
 test_allow_sleep_then_python_subprocess_pgrep_start_protected_detection if {
 	cmd := concat("\n", [
 		"sleep 5; python3 - <<'PY'",
@@ -672,11 +620,8 @@ test_deny_python_subprocess_direct_quoted_launcher if {
 
 # --- (b') Read-only /proc comm scans naming the launcher are ALLOWED --------
 
-# The 2026-07-05 false positive: a python heredoc scanning /proc/<pid>/comm
-# and comparing each comm against a tuple of process names, with the EAC
-# launcher named only inside quoted string literals. pgrep is banned for
-# process checks (it self-matches its own command line), so this is the
-# sanctioned detection form and must not be denied.
+# A python heredoc scanning /proc/<pid>/comm against quoted names, the sanctioned detection
+# form (pgrep matches its own command line).
 test_allow_proc_comm_scan_heredoc_naming_eac_launcher if {
 	cmd := concat("\n", [
 		"python3 - <<'PY'",
@@ -698,9 +643,7 @@ test_allow_proc_comm_scan_heredoc_naming_eac_launcher if {
 	count(denials) == 0
 }
 
-# Exact blocked command from the 2026-07-05 cupcake false positive: a worktree
-# `cd` prefix before the same read-only /proc/<pid>/comm scan is still process
-# detection, not a protected-game launch.
+# The same scan behind a worktree `cd` prefix.
 test_allow_cd_prefixed_proc_comm_scan_exact_false_positive if {
 	cmd := concat("\n", [
 		"cd .worktrees/steam-screenshot-boot-bg && python3 - <<'PY'",
@@ -722,9 +665,7 @@ test_allow_cd_prefixed_proc_comm_scan_exact_false_positive if {
 	count(denials) == 0
 }
 
-# Exact 2026-07-13 false positive: shell pgrep checks Steam, then a Python heredoc scans
-# /proc/<pid>/comm for exact game/EAC process names. Cupcake receives this shape whitespace-flattened;
-# with no semicolon before `python3`, it is still read-only process detection, not a launch.
+# A Steam pgrep, then the /proc heredoc, whitespace-flattened with no `;` before `python3`.
 test_allow_steam_pgrep_prefixed_proc_comm_scan_flattened_false_positive if {
 	cmd := `pgrep -x steam >/dev/null && echo steam-running || echo steam-missing python3 - <<'PY' import os for name in ('eldenring.exe','start_protected_game.exe'): found=[] for pid in filter(str.isdigit, os.listdir('/proc')): try: comm=open(f'/proc/{pid}/comm',encoding='utf-8',errors='replace').read().strip() except OSError: continue if comm == name: found.append(pid) print(f'{name}:', 'running '+','.join(found) if found else 'not-running') PY`
 	denials := guard.deny with input as bash_event(cmd)
@@ -739,9 +680,7 @@ test_allow_proc_comm_scan_python_c_naming_eac_launcher if {
 	count(denials) == 0
 }
 
-# Regression: exact /proc process teardown for stale Elden Ring/EAC launcher
-# processes is allowed. It reads /proc, matches only exact comm names, and sends
-# SIGTERM/SIGKILL to those pids; it never launches the named executable.
+# A /proc teardown that signals exact matching stale pids launches nothing.
 test_allow_proc_comm_scan_sigterm_sigkill_cleanup_naming_eac_launcher if {
 	cmd := concat("\n", [
 		"python3 - <<'PY'",
@@ -766,12 +705,8 @@ test_allow_proc_comm_scan_sigterm_sigkill_cleanup_naming_eac_launcher if {
 }
 
 # ---------------------------------------------------------------------------
-# 2026-07-28 false positive: the sanctioned Steam preflight followed by the
-# sanctioned /proc process check was denied. Nothing launches -- the launcher
-# name is a python string literal in a membership test -- but the exemptions
-# whitelist whole-command SHAPES, so the extra read-only statement dropped the
-# payload into the raw substring fallback. Deny now requires the name to occur
-# somewhere a shell/interpreter could actually exec it.
+# The Steam preflight followed by the /proc check: the name is a python string literal, and
+# deny needs it somewhere a shell or interpreter could exec it.
 # ---------------------------------------------------------------------------
 
 # The exact denied command.
@@ -914,34 +849,13 @@ test_deny_proc_scan_heredoc_unquoted_launcher_name if {
 }
 
 # ---------------------------------------------------------------------------
-# 2026-08-04 false positive #3: INERT SHELL AFTER THE HEREDOC TERMINATOR.
-#
-# A read-only /proc walk was denied for printing a timestamp after the program:
-#
-#     python3 - <<'PY'
-#     ... opens /proc/<pid>/{comm,cmdline,stat} and prints every process whose
-#     ... comm matches ["eldenring.exe","me3","start_protected_game.exe"] ...
-#     PY
-#     echo "--- date ---"; date -u +%Y-%m-%dT%H:%M:%SZ
-#
-# It launches nothing -- the launcher name is a python list element compared
-# against /proc/<pid>/comm, which is exactly the process DETECTION AGENTS.md
-# permits and exactly what scripts/er-stale-run-sentinel.sh does with those same
-# three names. Measured on the denied payload: `proc_scan_exec_marker`
-# undefined, `heredoc_tail_chains_command` undefined, tag `PY` resolved, the
-# name quoted. The SOLE failing condition was `terminator_parts[1] == ""`, so
-# the two trailing inert statements dropped the payload into the substring
-# fallback -- whose entire test is "the name occurs" plus a generic marker word,
-# and an interpreter invocation always supplies "python".
-#
-# The narrowing accepts a non-empty trailer only when it is provably inert: no
-# `$`/backtick/`(`/`)`/`<`/`>`/`|`, every `;`/`&`-separated statement headed by a
-# word in `launcher_inert_heads`, and no launcher name in it.
+# Inert shell after the heredoc terminator (`echo "--- date ---"; date -u`): no
+# `$`/backtick/`(`/`)`/`<`/`>`/`|`, every statement headed by a word in
+# `launcher_inert_heads`, and no launcher name.
 # ---------------------------------------------------------------------------
 
-# The read-only /proc walk, verbatim from the denied command. Both the full and
-# the 15-char-truncated comm names are matched because the kernel truncates
-# /proc/<pid>/comm at 15 characters.
+# A read-only /proc walk. The kernel truncates /proc/<pid>/comm at 15 characters, so both
+# spellings are matched.
 proc_walk_lines := [
 	"python3 - <<'PY'",
 	"import os, glob",
@@ -1041,10 +955,8 @@ test_deny_proc_walk_heredoc_then_trailing_bash_script if {
 	"ER-EFFECTS-START-PROTECTED-LAUNCH-GUARD" in rule_ids(denials)
 }
 
-# Deliberate conservatism: the trailer may not NAME the launcher even under an
-# inert head. Pre-existing behavior -- the post-terminator deny arms
-# (`launch_post_heredoc_region`) already match a bare name out there -- so the
-# trailer rule stays consistent with them rather than carving an exception.
+# The trailer may not name the launcher even under an inert head, as
+# `launch_post_heredoc_region` already denies.
 test_deny_proc_walk_heredoc_trailing_echo_naming_launcher if {
 	cmd := proc_walk_with_trailer(`echo 'start_protected_game.exe not found'`)
 	denials := guard.deny with input as bash_event(cmd)
@@ -1213,9 +1125,7 @@ test_deny_unquoted_cp_ersc_dll_still_matches_scrubbed if {
 
 # --- git commit message text mentioning ersc.dll is ALLOWED ------------------
 
-# The 2026-07-07 false positive: a commit whose quoted -m prose mentions
-# ersc.dll alongside marker substrings ("stage", "tar" inside "target") was
-# denied by the raw marker fallback even though the command bundles nothing.
+# A commit message mentioning ersc.dll beside "stage" and "target" bundles nothing.
 test_allow_git_commit_message_mentioning_ersc_dll if {
 	cmd := `git add -A && git commit -m "loader precedence: a resident ersc.dll wins over the env hint; never stage it into target/"`
 	denials := guard.deny with input as bash_event(cmd)
@@ -1237,13 +1147,7 @@ test_allow_git_commit_heredoc_message_mentioning_ersc_dll if {
 	count(denials) == 0
 }
 
-# The OTHER canonical commit form: `git commit -F -` reads the message from
-# STDIN, so the message arrives as a plain heredoc with no `$(cat ...)`
-# substitution. Regression 2026-07-29: a commit DESCRIBING this guard's own
-# launcher fix was denied, because the message necessarily names the launcher and
-# guard prose is full of executable marker words ("shell", "bash", "python"), so
-# the marker fallback fired on documentation. The `-m` and `-m "$(cat <<'TAG'`
-# forms were both exempt; this one was not.
+# `git commit -F -`: the message is a plain heredoc on stdin.
 test_allow_git_commit_stdin_heredoc_message_mentioning_eac_launcher if {
 	cmd := concat("\n", [
 		"git add .cupcake/policies/claude/bash_elden_ring_launch_guard.rego && git commit -q -F - <<'EOF'",
@@ -1258,10 +1162,7 @@ test_allow_git_commit_stdin_heredoc_message_mentioning_eac_launcher if {
 	count(denials) == 0
 }
 
-# `git -C <path>` is the form AGENTS.md mandates for worktree-scoped work, so the
-# exemption has to recognise it. A hard-coded assumption about the invocation
-# shape silently disabled this exemption for the documented form once before
-# (2026-07-28, the `/home/banon/...` literal in bd_text_command).
+# `git -C <path>`, the documented form for worktree-scoped work.
 test_allow_git_commit_stdin_heredoc_with_dash_c_worktree_path if {
 	cmd := concat("\n", [
 		"git -C /home/banon/projects/er-mods-rs add .cupcake/policies/claude/bash_elden_ring_launch_guard.rego && git -C /home/banon/projects/er-mods-rs commit -q -F - <<'EOF'",
@@ -1274,9 +1175,7 @@ test_allow_git_commit_stdin_heredoc_with_dash_c_worktree_path if {
 	count(denials) == 0
 }
 
-# The exemption is shape-bound, not keyword-bound: anything riding after the
-# heredoc terminator turns it back off, so a real launch cannot hide behind a
-# commit message.
+# Anything after the terminator turns the exemption off.
 test_deny_git_commit_stdin_heredoc_then_quoted_launcher if {
 	cmd := concat("\n", [
 		"git commit -q -F - <<'EOF'",
@@ -1324,12 +1223,8 @@ test_deny_git_commit_heredoc_then_quoted_ersc_copy if {
 }
 
 # ---------------------------------------------------------------------------
-# 2026-07-28 false positive: the bundling rule fired on TEXT that only mentions
-# the filename. Two defects: the bd text exemption matched only a hard-coded
-# `/home/banon/...` path (not the `$HOME/.local/bin/bd` form AGENTS.md
-# documents), and the fallback denied on `ersc.dll` plus ANY of the substrings
-# "stage"/"bundle"/"archive"/"tar"/"rar" -- which hide inside "target",
-# "startup", "library", "staged". Deny now requires a real file-moving verb.
+# Text that only mentions the filename, through any bd home spelling. Deny needs a real
+# file-moving verb; "tar" and "rar" hide inside "target" and "library".
 # ---------------------------------------------------------------------------
 
 ctx_execute_event(code) := {
@@ -1516,12 +1411,9 @@ test_deny_bd_home_var_substitution_ersc_copy if {
 	"ER-EFFECTS-ERSC-DLL-BUNDLE-GUARD" in rule_ids(denials)
 }
 
-# --- user game-install RESTORE rename is ALLOWED -----
+# --- user game-install restore rename is allowed -----
 #
-# Re-validated 2026-07-30 via opa eval before fixing: this exact command was
-# denied by the file-moving arms even though the destination is the same
-# game-install path the DLL came from -- only the repo's `.er-quickload-staged`
-# suffix is removed, which is the opposite of bundling.
+# Only the repo's `.er-quickload-staged` suffix is removed; the DLL stays in the game install.
 
 test_allow_mv_restore_staged_ersc_dll_same_gameinstall_path if {
 	cmd := `mv -f '/mnt/c/SteamLibrary/steamapps/common/ELDEN RING/Game/SeamlessCoop/ersc.dll.er-quickload-staged' '/mnt/c/SteamLibrary/steamapps/common/ELDEN RING/Game/SeamlessCoop/ersc.dll'`
@@ -1569,11 +1461,7 @@ test_deny_mv_ersc_dll_to_staged_name if {
 	"ER-EFFECTS-ERSC-DLL-BUNDLE-GUARD" in rule_ids(denials)
 }
 
-# --- read-only interpreter scans of the INSTALLED DLL are ALLOWED ------------
-#
-# Re-validated 2026-07-30 via opa eval before fixing: arm (a) counted
-# python/bash as bundling verbs, so a read-only scan passing the game-install
-# DLL path as an unquoted operand was denied.
+# --- read-only interpreter scans of the installed DLL are allowed ------------
 
 test_allow_python_scan_gameinstall_ersc_dll_unquoted_operand if {
 	cmd := `python3 scripts/pe_export_dump.py /mnt/c/SteamLibrary/steamapps/common/ELDEN\ RING/Game/SeamlessCoop/ersc.dll`
@@ -1600,9 +1488,7 @@ test_allow_python_scan_gameinstall_ersc_dll_and_staged_sibling if {
 	count(denials) == 0
 }
 
-# A relative/repo-tree operand is not a game-install scan target: the staging
-# script deny above (`bash scripts/stage-net-effects-release.sh --dll
-# SeamlessCoop/ersc.dll`) keeps its contract, and so does this python twin.
+# A repo-relative operand is not a game-install scan target.
 test_deny_python_script_with_repo_relative_ersc_dll_operand if {
 	cmd := `python3 scripts/pe_export_dump.py SeamlessCoop/ersc.dll`
 	denials := guard.deny with input as bash_event(cmd)

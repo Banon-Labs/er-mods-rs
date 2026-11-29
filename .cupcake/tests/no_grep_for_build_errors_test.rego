@@ -140,15 +140,9 @@ test_lookalike_verbs_do_not_match if {
 	not denied("./not-make.sh | grep error")
 }
 
-# --- 2026-10-02 false positives: a build word as an argument is not a build --------------------
+# --- a build word as an argument is not a build --------------------
 #
-# Both commands below were denied while running nothing but grep/sed/python over files. The
-# trigger was not `Cargo.toml` (the verb match is case-sensitive) but the path
-# `scripts/check-me3-dll-conflicts.py`: it matched the repo-build-script verb after a plain space
-# in argument position, and again after the `'` of a python string literal. A build verb now only
-# counts in command position. The commands are kept as they ran except for the first file they
-# read, `docs/recon/rva-map-1162-to-1170.functions.tsv`, which went with the 2.7.2.0 port; the
-# stand-in is another recon TSV, and neither name holds a build verb.
+# `scripts/check-me3-dll-conflicts.py` as a grep argument and inside a python string literal.
 
 test_read_only_grep_naming_check_script_and_cargo_toml_is_allowed if {
 	not denied("cd /home/banon/projects/er-mods-rs && grep -P \"\\t0x998260$|\\t0x975890$\" docs/recon/npc-summons-addresses.tsv; sed -n 1922,1960p crates/er-hook/src/lib.rs | grep -n \"pub unsafe fn\"; ls scripts/me3-dll-list.py docs/ci-gate-portability.tsv >/dev/null && grep -n \"er-inventory-sort\" scripts/me3-dll-list.py scripts/check-me3-dll-conflicts.py Cargo.toml | head")
@@ -173,11 +167,7 @@ test_cargo_check_into_grep_is_still_denied if {
 	denied("python3 scripts/check-me3-dll-conflicts.py | grep FAIL")
 }
 
-# --- 2026-10-02 false positive: a grep in a sibling command does not read the build ------------
-#
-# The grep below reads a source file in its own `;`-separated command, before `cargo fmt` runs, and
-# `cargo fmt` is piped nowhere. The guard used to match a build verb and a matcher anywhere in the
-# whole line, so this was denied.
+# --- a grep in a sibling command does not read the build ------------
 
 test_grep_in_earlier_sibling_command_is_allowed if {
 	not denied("cd /home/banon/projects/er-mods-rs; sed -i 's/in this profile to see the X\"/in this profile to see the board\"/' crates/er-r3-view/src/imp.rs; grep -rn \"the X\\|an X\\| X \" crates/er-r3-view/src/imp.rs | grep -v \"X, Y\"; cargo fmt -p er-r3-view && python3 scripts/check-comment-caps.py crates/er-r3-view/src/board.rs")
@@ -195,11 +185,9 @@ test_build_continued_onto_a_new_line_is_still_denied if {
 	denied("echo a && cargo build 2>&1 | tee log | grep error; echo done")
 }
 
-# --- 2026-10-02: a build-into-grep that is only quoted is prose ---------------------------------
+# --- a build-into-grep that is only quoted is prose ---------------------------------
 #
-# The hook driver that proved this policy through `scripts/cupcake-hook.sh` was denied while being
-# written: `cat > cases.sh <<'EOF'` whose body quotes the deny cases. Quoted operands and data
-# heredoc bodies are read through the shared decomposition, so their separators are not pipes.
+# Quoted operands and data heredoc bodies (`cat > cases.sh <<'EOF'`) have no pipes.
 
 test_quoted_build_into_grep_is_allowed if {
 	not denied("git commit -m \"guard: deny cargo check 2>&1 | grep error\"")
@@ -244,11 +232,9 @@ test_cargo_build_into_grep_error_is_still_denied if {
 	denied("cargo build 2>&1 | grep error")
 }
 
-# --- 2026-09-26: a build word that is only an argument or a pattern ----------------------------
+# --- a build word that is only an argument or a pattern ----------------------------
 #
-# The exact command denied on the native-Linux dev box: a read-only check for running cargo/rustc
-# builds and agent sessions before a disk cleanup. `cargo|rustc` is pgrep's pattern and the grep
-# filters pgrep's process list; nothing was built.
+# `cargo|rustc` is pgrep's pattern and the grep filters pgrep's process list.
 test_the_2026_09_26_process_listing_is_allowed if {
 	not denied(concat("", [
 		`pgrep -a -f 'cargo|rustc' | grep -v pgrep | cut -c1-200 | head; `,
@@ -345,12 +331,10 @@ test_listing_then_real_build_grep_is_denied if {
 	denied("pgrep -af cargo | grep -v pgrep; cargo build -p er-quickload 2>&1 | grep error")
 }
 
-# --- 2026-10-15: a git path list filtered beside a check script --------------------------------
+# --- a git path list filtered beside a check script --------------------------------
 #
-# The exact command denied in `.worktrees/er-shader-integrate`. The grep filters git's list of
-# changed paths out of a `( ...; ... )` subshell, and the only build verb is
-# `scripts/check-comment-caps.py` two statements later, which takes that list as arguments and is
-# piped nowhere. The compound-command rule used to accept a build anywhere in the same text.
+# The grep filters git's paths out of a `( ...; ... )` subshell; the check script two statements
+# later takes the list as arguments and is piped nowhere.
 test_the_2026_10_15_git_path_list_filter_is_allowed if {
 	not denied(`cd /home/banon/projects/er-mods-rs/.worktrees/er-shader-integrate && F=$( (git diff --name-only; git ls-files --others --exclude-standard) | grep -vE '\.(dxil|ttf|txt|tsv)$' | sort -u | tr '\n' ' '); echo $F | wc -w; python3 scripts/check-comment-caps.py $F > /tmp/claude-1000/scratchpad/caps.log 2>&1; echo "comment-caps rc=$?"; tail -5 /tmp/claude-1000/scratchpad/caps.log`)
 }
@@ -398,11 +382,9 @@ test_compound_as_the_hook_delivers_it_is_denied if {
 	denied("(;  cargo build;  ) | grep error")
 }
 
-# --- 2026-10-15: a build word inside a single-quoted pattern, beside a substitution -------------
+# --- a build word inside a single-quoted pattern, beside a substitution -------------
 #
-# A text carrying `$(` kept its quoted spans raw, so the `(` inside `'\.(go|rs)$'` stood as a
-# subshell opener and `go` as the Go toolchain piped into the second grep. Single quotes are now
-# read in such a text too (`commands.substitution_single_quotes_blanked`).
+# `'\.(go|rs)$'` is blanked (`commands.substitution_single_quotes_blanked`), so `go` is no program.
 test_the_2026_10_15_extension_filter_is_allowed if {
 	not denied(`F=$(git diff --name-only | grep -E '\.(go|rs)$' | grep -v vendor)`)
 }
@@ -420,11 +402,7 @@ test_real_builds_beside_a_substitution_are_still_denied if {
 	denied("x=`cargo test -p er-hook 2>&1 | grep FAILED`")
 }
 
-# --- 2026-10-15: a gate's file list, filtered by grep inside a substitution ---------------------
-#
-# Denied in `.worktrees/er-shader-integrate` by that worktree's copy of this guard. The grep
-# filters git's list of changed paths, the gate reads that list as arguments and is piped nowhere,
-# and its verdict is read from `exit=$?`.
+# --- a gate's file list, filtered by grep inside a substitution ---------------------
 test_the_2026_10_15_comment_caps_file_list_is_allowed if {
 	not denied(`files=$( (git diff --name-only 72ef6a9b; git ls-files --others --exclude-standard) | sort -u | grep -E '^(crates/er-cel-shade|crates/er-compiler-fixture|scripts)/' | while read f; do [ -f "$f" ] && echo "$f"; done ); echo "$files" | wc -l; python3 scripts/check-comment-caps.py $files; echo "exit=$?"`)
 }
@@ -483,10 +461,8 @@ test_unquoted_heredoc_body_substitution_build_is_still_denied if {
 
 # --- quoted prose with markdown backticks (2026-10-19) -----------------------------------------
 
-# The refused command, verbatim. Its single-quoted body carries markdown backticks and a `;`
-# followed by `scripts/frida/npc-summons-tag-check.js`. A backtick anywhere used to keep the whole
-# text raw, so that quoted `;` made the `-check.js` path a command and the grep after `bd` read as
-# grepping a build. Nothing here builds: the grep filters bd's git-hint stderr.
+# A single-quoted bd body with markdown backticks and a quoted `;` before a `-check.js` path; the
+# grep filters bd's stderr.
 bd_comment_with_backticks := concat("", [
 	"$HOME/.local/bin/bd comments add er-effects-rs-7xbs.3 'Runtime proof 2026-10-19, run br-20261019-230233-2a60 (1.17.1, uncommitted worktree feat/npc-summons-tag-mid-hooks): ",
 	"`mid hooks: 3/3 ARMED` + `tags: voice-chat lookup detoured`. Mimic Tear +10 summoned 4 companions; scripts/frida/npc-summons-tag-check.js (read-only) verdict companions=4 inFriendlyList=4 friendlyColour=4 inEnemyList=0 ok=True. ",

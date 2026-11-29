@@ -1,64 +1,32 @@
 //! `er_npc_possess.dll` -- the "become an NPC" mod.
 //!
-//! # What it does
-//!
 //! Press the hotkey and you are the character you are looking at. `possess` is the engine; this
-//! file is the shell around it -- a hot-reloadable config in the game directory, a keyboard hotkey
-//! and a controller hotkey bound from it, a `FrameBegin` task that drives both, and a structured
-//! line in `er-npc-possess.log` for every press saying what was requested and what happened to it.
+//! file is the shell: a hot-reloadable config in the game directory, keyboard and controller
+//! hotkeys, a `FrameBegin` task that drives both, and a line in `er-npc-possess.log` per press.
+//! [`spawn`] creates the creature `[spawn]` names instead of finding one; a chr id with no assets
+//! waits forever rather than failing, so a deadline ends it.
 //!
-//! Layer 1 shipped everything except the possession and left [`engine`] as the seam; layer 2
-//! filled that seam in and nothing above it had to change, which is the only real evidence that
-//! the seam was cut in the right place.
+//! # Game footprint
 //!
-//! Layer 4 added the other half of "pick an NPC to control": [`spawn`] creates the creature named
-//! in `[spawn]` rather than finding one the map placed, waits for it to become drivable, and takes
-//! it away again afterwards. There is no residency restriction on which creature -- assets load on
-//! demand and nothing on the spawn path validates the id -- so what replaces one is a deadline,
-//! because a chr id with no assets does not fail, it waits forever.
+//! One recurring `FrameBegin` task with two Win32 input reads (see `input` for why polling), and
+//! field writes on two `ChrIns` while possessing (see [`possess::game`]).
 //!
-//! # What it touches in the game
+//! Three game function addresses: `PlayAnimationByBehaviorName` ([`moveset`], for dodges) and
+//! creating and removing a character ([`spawn`]). Two prologues:
+//! `CS::CSFeManImp::UpdatePlayerComponents` ([`hud`], so the bars read the creature) and
+//! `LookupLockCamParam` ([`camera`], so the follow camera gets this DLL's own row copy). All are
+//! 2.7.2.0 rvas refused on any other build (`er-hook` logs `HOOK REFUSED`); recorded in
+//! `scripts/me3-dll-conflicts.toml`.
 //!
-//! One recurring `FrameBegin` task and two Win32 input reads inside it, plus -- only while
-//! something is possessed -- a handful of struct-field writes on two `ChrIns`. See `input` for
-//! why polling rather than hooking is the smaller claim rather than the lazier one, and
-//! [`possess::game`] for why the possession engine itself needed almost no addresses at all.
+//! No param row is written: Seamless Co-op matches players on a fingerprint of the loaded param
+//! tables. hudhook's DX12 `Present` is installed only when the picker opens or an attack-set panel
+//! shows, arbitrated by `er_build_watermark_core::overlay_host`.
 //!
-//! It resolves **three** game function addresses and claims **two prologues**, and both numbers
-//! are worth knowing because they were zero for two layers and every one of them is a thing that
-//! can break on a game patch. [`moveset`] spends one address on `PlayAnimationByBehaviorName`,
-//! without which no dodge in the game is reachable; [`spawn`] spends two, on creating and removing
-//! a character, which are the two things that cannot be done by writing a field. The first
-//! prologue is `CS::CSFeManImp::UpdatePlayerComponents`, detoured by [`hud`] so the HP, FP and
-//! stamina bars read the possessed creature. Those four are 2.7.2.0 rvas resolved through
-//! `game_rva_named` and the hook API, so on any other build the feature is refused rather than
-//! jumping into whatever now occupies those bytes -- `er-hook` logs `HOOK REFUSED` and the bars
-//! keep showing your own character.
-//!
-//! The second prologue is the `LockCamParam` getter `LookupLockCamParam`, detoured by [`camera`]
-//! the first time a possession wants an adapted camera, so the follow camera can be handed this
-//! DLL's own copy of a camera row instead of a resident row being written. Its address is a 2.7.2.0
-//! rva checked against byte windows `build.rs` generates, so it exists on 2.7.2.0 and is refused
-//! everywhere else. That
-//! is the whole of this DLL's footprint in the game image; it is recorded in
-//! `scripts/me3-dll-conflicts.toml`, and no other shell in the suite hooks either function.
-//!
-//! It writes **no param row**. Seamless Co-op matches players on a fingerprint of the param tables
-//! as loaded, so a resident row written for the length of a possession is a matchmaking pool of
-//! one for that long.
-//!
-//! One more hook exists and is not a game prologue: hudhook's DX12 `Present`, which [`picker`]
-//! installs the first time the creature list is opened and never otherwise. That is a swapchain
-//! vtable slot, arbitrated by `er_build_watermark_core::overlay_host` so the process keeps exactly
-//! one of them however many shells want to draw.
-//!
-//! The one thing it does that is dangerous is write `ChrCtrl+0x3b0`, because `ChrCtrl::Unref`
-//! DLPanics on a non-null value there. Every path that can end a possession -- the hotkey, the
-//! creature dying, the creature despawning, and `DLL_PROCESS_DETACH` below -- goes through
-//! `possess::teardown`, which clears it whatever else failed.
+//! The dangerous write is the creature's `ComManipulator` vptr, pointed at a patched table in a
+//! page we free; every path that ends a possession (hotkey, death, despawn, `DLL_PROCESS_DETACH`)
+//! goes through `possess::teardown`, which restores it whatever else failed.
 
-// The config, settings, engine and edge-state modules are ungated on purpose: they are pure logic,
-// so their tests run on the host where the windows-only game bindings do not exist.
+// Pure-logic modules are ungated so their tests run on the host.
 mod camera;
 mod config;
 mod engine;
@@ -108,19 +76,16 @@ const STATUS_LOG_TICKS: usize = 600;
 static START: Once = Once::new();
 #[cfg(windows)]
 static TICKS: AtomicUsize = AtomicUsize::new(0);
-/// Presses seen, whatever the engine did with them. The status line carries this so "nothing
-/// happened" separates into "the key never fired" and "the key fired and there was nobody to tell".
+/// Presses seen, whatever the engine did with them, for the status line.
 #[cfg(windows)]
 static PRESSES_SEEN: AtomicUsize = AtomicUsize::new(0);
-/// The edge latches. A `Mutex` rather than a `static mut`: the FrameBegin task is the only writer,
-/// so it is uncontended, and it costs one uncontended lock per frame to avoid the unsafe.
+/// The edge latches; an uncontended `Mutex` (the FrameBegin task is the only writer).
 #[cfg(windows)]
 static EDGES: Mutex<Option<Edges>> = Mutex::new(None);
 
 #[cfg(windows)]
 fn wait_for_task_instance() -> Option<&'static CSTaskImp> {
-    // Bounded. An unbounded `loop { yield_now() }` here starved the wineserver on 1.17 when the
-    // singleton did not turn up promptly; see er_game_base::wait for the measurement.
+    // Bounded: an unbounded spin starved the wineserver on 1.17; see er_game_base::wait.
     er_game_base::wait::poll_until(|| unsafe { CSTaskImp::instance() }.ok())
 }
 
@@ -128,21 +93,16 @@ fn wait_for_task_instance() -> Option<&'static CSTaskImp> {
 /// a press into a possession request.
 #[cfg(windows)]
 fn tick() {
-    // Sample the pad before the reload, so a rebind can seed its latch from the buttons that are
-    // down at that instant instead of clearing it and manufacturing a press.
+    // Before the reload, so a rebind seeds its latch from the buttons down now.
     let buttons = input::read_pad_buttons();
 
-    // The reload gate. A config reload must not land mid-animation -- the mapping tables are read
-    // while an attack is playing, and swapping them under it would finish one character's swing
-    // with another's. Only the engine knows whether the body is neutral, so it decides when the
-    // file may be consumed. With no engine installed this is always open; see `engine`.
+    // The engine decides when a reload may land; see `engine::accepts_reload`.
     if engine::accepts_reload()
         && let Some(update) = config::poll_reload()
     {
         config::log_update(&update);
         if update.bindings_moved() {
-            // The latches are re-seated below, from the pad sample taken this frame. This is only
-            // the reason the "now listening" line is about to appear.
+            // The latches are re-seated below.
             possess_log(format_args!(
                 "config: a hotkey binding moved; re-seating the latches"
             ));
@@ -172,32 +132,19 @@ fn tick() {
         None => false,
     };
     let sample = edges.feed(buttons, keyboard_pressed);
-    // The latches are advanced above whatever `enabled` says, so turning the mod back on mid-hold
-    // does not read the button that was already down as a fresh press.
+    // Latches advance whatever `enabled` says, so re-enabling mid-hold is not a press.
     drop(guard);
 
-    // The PICKER ticks before the master-switch return, and the master switch is folded into the
-    // picker's own `enabled` rather than short-circuiting past it. It has to be: the panel is
-    // drawn from a snapshot the picker republishes each frame, so a `return` here with the list
-    // up would freeze that snapshot on screen with no key left that could clear it -- `enabled =
-    // false` also makes `take_confirm` unreachable, so neither the picker hotkey nor the possess
-    // hotkey could dismiss it. Routing through `[picker] enabled` instead reuses the close path
-    // that already exists, and keeps advancing the picker's latches for the same reason the
-    // possess latches are advanced above.
+    // The picker ticks before the master-switch return, with the switch folded into its `enabled`:
+    // a skipped tick would freeze its snapshot on screen (see `picker::tick`).
     let mut picker_settings = config::picker();
     picker_settings.enabled &= bindings.enabled;
     if picker::tick(picker_settings, buttons) {
-        // The list just opened, so the overlay now has to exist. Installed here rather than
-        // inside the picker because the install waits on the game's window, takes a named mutex
-        // and may end in `Hudhook::apply()`; none of that may happen while the picker's own lock
-        // is held. It spawns a thread and returns immediately.
+        // Outside the picker's lock; it spawns a thread and returns.
         overlay::install_once();
     }
 
-    // `[hud] pages`, mirrored where the render thread can read it without the config lock. Every
-    // tick rather than once at possession start, so the switch is as live as every other key in
-    // the file -- a player who sets it to false while wearing something sees the panel go on the
-    // next frame, not on the next possession.
+    // `[hud] pages`, mirrored for the render thread every tick so it is live.
     moveset::banner::set_enabled(config::hud().pages);
 
     if !bindings.enabled {
@@ -214,11 +161,7 @@ fn tick() {
 
     if let Some(source) = sample.possess_source() {
         PRESSES_SEEN.fetch_add(1, Ordering::Relaxed);
-        // The PICKER gets this press first. While the creature list is up, the possess hotkey
-        // chooses rather than possesses -- one key to learn instead of two, and "the key that
-        // starts a possession also picks what to possess" is a sentence the config file can
-        // print. `take_confirm` returns `None` whenever the list is closed, which is every frame
-        // the picker is not in use, so the possession path below is unchanged.
+        // While the creature list is up, the possess hotkey confirms the pick.
         if let Some(creature) = picker::take_confirm() {
             let (from, to) = config::pick_target(creature.chr_id);
             possess_log(format_args!(
@@ -231,8 +174,6 @@ fn tick() {
                 config = config::CONFIG_FILE_NAME_FOR_LOG,
             ));
         } else {
-            // Taking the request and promoting a staged `[target]` happen under one lock, so the
-            // request the engine is handed is the one the log line describes.
             let (request, adopted) = config::take_request();
             if let Some((from, to)) = adopted {
                 possess_log(format_args!("config: [target] ADOPTED {from} -> {to}"));
@@ -247,35 +188,21 @@ fn tick() {
             };
             possess_log(format_args!("{}", report.line(&binding)));
         }
-        // Not a `return` in the picker branch. `engine::tick_engine()` below has to run on every
-        // frame -- it is what notices a possessed character dying or despawning -- so skipping it
-        // on the one frame a pick was confirmed would leave a dead body possessed for a frame.
     }
 
-    // The possession itself, one frame of it. After the hotkey edge, so a press and its first
-    // frame land in that order; unconditional, because the engine has to notice a possessed
-    // character dying or despawning on a frame nobody pressed anything.
+    // Every frame, after the hotkey edge: the engine notices death and despawn on frames with no
+    // press.
     engine::tick_engine();
 
-    // The second install trigger, and it is not redundant with the picker's. A possession does
-    // not require the creature list -- `[target] mode = "lock_on"` is the default and never opens
-    // it -- so an attack-set panel gated on the picker's install would draw nothing at all in
-    // exactly the session that needs it. The live run of 2026-09-02 was that session:
-    // `picker_overlay=false` for its whole length while `state=active` wore a creature.
-    // Idempotent after the first call, which is one atomic swap.
+    // The attack-set panel's own install trigger: the default `lock_on` mode never opens the
+    // picker. Idempotent after the first call.
     if moveset::banner::showing() {
         overlay::install_once();
     }
 
     if ticks.is_multiple_of(STATUS_LOG_TICKS) {
         let (state, presses) = engine::snapshot();
-        // Every counter here names what it counts, and that is a correction rather than a style
-        // choice. This line used to read `picker_overlay=true picker_draws=3747 picker_rows=0`,
-        // where `picker_draws` was Present frames (not picker frames) and `picker_rows` is 0
-        // whenever the list is closed -- so the honest reading of a closed picker looked exactly
-        // like a picker that had rendered 3747 empty frames, and it was diagnosed as one. The
-        // counters are now split: `overlay_frames` is the swapchain, `picker_panel_draws` and
-        // `banner_draws` are the two panels, and each is zero for a reason its own name gives.
+        // `overlay_frames` counts the swapchain; `picker_panel_draws` and `banner_draws` the panels.
         possess_log(format_args!(
             "status: enabled={} keyboard={} gamepad={} radial={} engine_installed={} state={} presses_seen={} presses_handled={} pad_buttons=0x{buttons:04x} picker_open={} overlay_installed={} overlay_frames={} picker_panel_draws={} picker_rows={} banner_showing={} banner_draws={}",
             bindings.enabled,
@@ -361,17 +288,9 @@ fn install() {
         config::DERIVED_CONFIG_FILE_NAME,
     ));
 
-    // The HUD layer, and the crate'S only detour. Installed here rather than lazily on the first
-    // possession: patching the game image is a thing to do once, on our own install thread, not on
-    // a game task the first time somebody presses a key. `[hud] enabled = false` skips it
-    // entirely, so a player who does not want the feature carries no patched bytes at all.
+    // Patched once, on this install thread; `[hud] enabled = false` skips it.
     hud::install(config.tables.hud.enabled);
 
-    // Stack layers 2, 3 and 4. Pressing the key writes a forwarding thunk into the target's
-    // `ChrCtrl+0x3b0`, points `WorldChrManDbg+0xb8` at it, and co-locates the player's own
-    // (invisible, silent, invincible, non-attacking) body with it every frame; the four face
-    // inputs fire that creature's own attacks out of the offline-classified table; and in
-    // `mode = "spawn"` the creature is one this mod asked the game to create.
     let installed = engine::install_engine(Box::new(possess::NpcPossessionEngine::new()));
     possess_log(format_args!(
         "possession engine: {} -- build={} | attacks fire by writing \
@@ -405,22 +324,12 @@ pub unsafe extern "system" fn DllMain(
     reserved: *mut core::ffi::c_void,
 ) -> i32 {
     if reason == DLL_PROCESS_ATTACH {
-        // Stashed, not used: the overlay needs a module handle to hand hudhook, and it installs
-        // only when the creature list is first opened or the first possession publishes an
-        // attack-set panel. A session that does neither therefore still hooks nothing at all.
+        // Stashed for hudhook; the overlay installs only when needed.
         overlay::arm(module.0 as usize);
-        // A `rust_panic` in a cdylib loaded into the game is otherwise anonymous: the message goes
-        // to a stderr nobody reads, and what survives is a 0xe06d7363 record naming the module and
-        // nothing else. Every cdylib links its own copy of er-game-base, so this is per-DLL.
-        //
+        // Otherwise a panic leaves only a 0xe06d7363 record naming the module; per-DLL.
         er_game_base::panic_report::report_panics_to("er-npc-possess", crate::possess_log);
-        // The refusal sink, and it must be installed before anything resolves an address. Every
-        // cdylib statically links its own copy of `er-hook` and `er-game-base`, so the logger they
-        // call through is a per-DLL static and an uninstalled one is silent per DLL. The two lines
-        // it carries are the ones that say a feature just went inert -- `HOOK REFUSED` and
-        // `ADDRESS REFUSED` -- and without it `MH_ERROR_UNSUPPORTED_FUNCTION` is ambiguous between
-        // "MinHook cannot hook this" and "the build gate refused the address", which are different
-        // problems with different fixes. One call installs both sinks.
+        // The per-DLL refusal sink for `HOOK REFUSED` / `ADDRESS REFUSED`, installed before any
+        // address resolves (both sinks, one call).
         er_hook::set_hook_logger(crate::possess_log);
         START.call_once(|| {
             let _ = std::thread::Builder::new()
@@ -428,37 +337,22 @@ pub unsafe extern "system" fn DllMain(
                 .spawn(install);
         });
     }
-    // The one TEARDOWN that is not optional. A possession leaves a pointer to our memory in the
-    // possessed character's `ChrCtrl+0x3b0`, and `ChrCtrl::Unref` DLPanics on a non-null slot -- so
-    // a DLL that unloads without clearing it arms a crash for whenever that character is next torn
-    // down, in a process where our code is no longer present to explain it.
-    //
-    // The same release puts `ChrExFollowCam+0x468` back and stops serving the camera's row copy.
-    // The `LookupLockCamParam` detour itself stays, because the hook union has no way to take a
-    // handler out; with nothing published it is a pass-through. On process exit that is moot. A
-    // real `FreeLibrary` of this DLL would leave it jumping into unmapped code -- the one
-    // unload hazard the HUD detour below avoids and this one does not.
+    // A possession leaves the creature pointing into our memory, so it is released here. The
+    // `LookupLockCamParam` detour stays (the hook union cannot remove a handler) and passes
+    // through with nothing published; a real `FreeLibrary` would leave it jumping into unmapped
+    // code.
     if reason == DLL_PROCESS_DETACH {
         engine::shutdown_engine();
-        // ...AND the detour, which is the other pointer to our memory the game is holding. The
-        // release above disarmed the post-pass; this decides whether the five patched bytes come
-        // back out. `lpReserved` is how `DllMain` says which kind of detach this is: NULL means a
-        // real `FreeLibrary` -- the game keeps running with our code unmapped, so a detour still
-        // pointing into it would jump into nothing on the next frame and the bytes must be
-        // reverted. Non-NULL means the process is exiting, where MinHook's thread suspension under
-        // the loader lock is the bigger hazard and there is nothing left to protect.
+        // `lpReserved` NULL is a real `FreeLibrary`: the HUD detour's patched bytes must be
+        // reverted. Non-NULL is process exit, where MinHook's thread suspension under the loader
+        // lock is the bigger hazard.
         hud::shutdown(!reserved.is_null());
     }
     DLL_MAIN_SUCCESS
 }
 
-// If this module wins the IMGUI context, every other overlay in the process has to be able to
-// find it by name. `overlay_host::register_with_host` locates the host by looking this export up
-// on each loaded module, so a host that does not define it is a host nobody can register with --
-// and every other overlay in the profile silently draws nothing. That is the regression the
-// arbitration exists to prevent, and omitting this line reintroduces it. The picker installs
-// lazily, so this DLL normally loses the claim to a shell that installs at attach; "normally" is
-// a timing accident, not a guarantee.
+// `overlay_host::register_with_host` finds the imgui host by this export, so a host without it
+// leaves every other overlay drawing nothing.
 #[cfg(windows)]
 er_build_watermark_core::export_overlay_host!();
 

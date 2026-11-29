@@ -1,6 +1,5 @@
-/// Oracle reads for the proof bundle (per the goal): the live in-world facts the harness asserts
-/// on, independent of any agent narrative. Re-fetches the local player (the lib.rs player borrow
-/// has ended before this runs). For a zero-input run, `simulated_button_presses_total` must be 0;
+/// Oracle reads for the proof bundle: the live in-world facts the harness asserts on. Re-fetches
+/// the local player (the lib.rs player borrow has ended). For a zero-input run, `simulated_button_presses_total` must be 0;
 /// `oracle_grounded` + a valid `oracle_block_id` + finite non-origin `oracle_havok_pos`
 /// distinguish "in the playable world" from "frozen on a loading screen".
 pub(crate) fn write_oracle_telemetry(body: &mut String) {
@@ -21,8 +20,7 @@ pub(crate) fn write_oracle_telemetry(body: &mut String) {
 /// `+0xb4` finish flag clear. Current state -1 with the player in the world means something ended it
 /// early; in vanilla only the map-leave teardown does. `stepper` is `MoveMapStep+0x110`, 0 when the
 /// step is unregistered and `usize::MAX` when the MoveMapStep did not resolve. The state triple is
-/// also logged on every change, so the debug log carries the transition and not only the latest
-/// sample.
+/// also logged on every change.
 fn write_testnet_step_state_oracle(body: &mut String, stepper: usize, request_code: i64, mms: i64) {
     let live = stepper != 0 && stepper != usize::MAX;
     let rdi = |off: usize| -> i64 {
@@ -83,11 +81,9 @@ fn write_testnet_step_state_oracle(body: &mut String, stepper: usize, request_co
 /// render handoff needs requestCode (InGameStep+0xd8) to advance 1->2, which happens only when
 /// MoveMapStep::STEP_Finish reaches terminal. STEP_Finish is gated on: warmup (+0xb0) >= 2, the
 /// testNetStep child finished (MoveMapStep+0x110 stepper == 0), and the CSRemo-idle gate
-/// (CSRemo[+8]remoMan[+0xd0] pending == 0, remoMan != null). Reading all three here (read-only)
-/// deterministically identifies which sub-gate holds STEP_Finish -- to disambiguate the static
-/// STEP_Finish-gate hypothesis from the runtime return-title-bounce observation (requestCode was seen
-/// briefly reaching 2 then reverting while the return-title request pulsed). MoveMapStep is resolved
-/// via the cached session owner -> InGameStep+0x2e8 -> +0xe8 (same path as gm-snap).
+/// (CSRemo[+8]remoMan[+0xd0] pending == 0, remoMan != null). All three are read here to name the
+/// sub-gate holding STEP_Finish. MoveMapStep is resolved via the cached session owner ->
+/// InGameStep+0x2e8 -> +0xe8 (same path as gm-snap).
 fn write_stepfinish_gate_oracle(body: &mut String) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let rd = |p: usize| -> Option<usize> { unsafe { crate::safe_read_usize(p) } };
@@ -107,10 +103,9 @@ fn write_stepfinish_gate_oracle(body: &mut String) {
     ORACLE_RELIABLE_INGAME_PTR.store(ingame.unwrap_or(0), Ordering::SeqCst);
     let mms =
         ingame.and_then(|ig| rd(ig + INGAMESTEP_MOVEMAPSTEP_PTR_OFFSET).filter(|v| *v != null));
-    // Publish the reliably-resolved MoveMapStep pointer for the in-world finalize drive to consume:
-    // this resolution tracks load2's true in-world step (18) whereas the game-task's fresh title_owner
-    // scan reads a stale owner -> stale step (bd corrected-title-owner-gate-not-blocker-load2-mms18-
-    // resolution-disagrees-writeoracle-reliable-2026-07-20).
+    // Published for the in-world finalize drive: the game task's own title_owner scan can read a
+    // stale owner (bd corrected-title-owner-gate-not-blocker-load2-mms18-resolution-disagrees-
+    // writeoracle-reliable-2026-07-20).
     ORACLE_RELIABLE_MMS_PTR.store(mms.unwrap_or(0), Ordering::SeqCst);
     const MOVEMAPSTEP_FINALIZE_SUBSTATE_12A_OFFSET: usize = 0x12a;
     let (warmup, testnet_stepper, mms_state, finalize_substate_12a) = match mms {
@@ -154,15 +149,11 @@ fn write_stepfinish_gate_oracle(body: &mut String) {
         remoman != 0,
         remo_pending != 0
     ));
-    // Residual-state diagnostic (bd fix-real-gap-is-residual-teardown-state-not-continue-shape): the FD4
-    // scheduler stops ticking load2's MoveMapStep child (mms+0x108) after ~6 ticks while load1's keeps
-    // ticking. Publish the child EzChildStepBase ptr + a header window (vtable + state/flags/links) every
-    // frame so a load1-vs-load2 diff pins the exact field that flips when the child leaves the tick set.
-    // Read-only, fault-safe (null when mms/child unresolved). No behavior change.
-    // CORRECTED: the MoveMapStep child (EzChildStepBase) is embedded at mms+0x108 (its first qword is
-    // the vtable), not a pointer. Read its member fields directly (mms+0x108+off) and the step object it
-    // wraps (*(mms+0x110), i.e. ezcsb+0x8). One of these holds the active/scheduled state the FD4
-    // scheduler reads; ez00 (vtable) is static so it is omitted. Diff load1(ticking) vs load2(dropped).
+    // Residual-state diagnostic (bd fix-real-gap-is-residual-teardown-state-not-continue-shape): the
+    // MoveMapStep child (EzChildStepBase) is embedded at mms+0x108 (first qword = vtable). Its member
+    // fields (mms+0x108+off) and the step object it wraps (*(mms+0x110), i.e. ezcsb+0x8) are read
+    // every frame, so loads whose child leaves the FD4 tick set can be diffed. Read-only; null when
+    // unresolved; ez00 (vtable) omitted.
     let cbase = mms.map(|m| m + MOVEMAPSTEP_CHILD_EZSTEP_108_OFFSET);
     let cb = |off: usize| -> String {
         match cbase.and_then(|c| rd(c + off)) {
@@ -217,11 +208,9 @@ fn write_stepfinish_gate_oracle(body: &mut String) {
         mms_u8(MOVEMAPSTEP_ADVANCE_GATE_HI_4B9_OFFSET),
         mms_u8(MOVEMAPSTEP_CONTROL_ENABLE_4BA_OFFSET),
     ));
-    // LOAD2 block-streaming discriminator (bd menu-open-works-real-blocker-is-load2-mms18-completion-
-    // block-streaming-0x35): the loadlist is populated yet load2 stalls at WorldResWait, so scan the
-    // block list from FieldArea=mms+0xf0 to see if the target-area block is registered (registration gap
-    // vs present-but-not-streaming). Reuses the proven own_load scan offsets but runs on the current
-    // native-continue/switch path where that observer is dormant. Passive, capped at 64, fault-safe.
+    // Block-streaming discriminator: scan the block list from FieldArea=mms+0xf0 for the target-area
+    // block (not registered vs registered-but-not-streaming), with the own_load scan offsets.
+    // Passive, capped at 64.
     let field_area = mms.and_then(|m| rd(m + 0xf0)).filter(|&v| v > 0x1_0000);
     let l2_req_coord = field_area.and_then(|fa| rd(fa + 0x2c)).map(|v| v as u32).unwrap_or(0);
     let l2_target_area = ((l2_req_coord >> 24) & 0xff) as usize;
@@ -385,14 +374,8 @@ fn write_title_menu_flow_oracles(body: &mut String) {
         format_optional_ptr(RESULT_ACTION_LAST_WRAPPER_BUILDER_RET_UPDATE_RVA.load(Ordering::SeqCst))
     ));
     body.push_str(&format!(
-        // NOTE: oracle_continue_deser_fired / oracle_continue_confirmed were removed
-        // (2026-06-24): they tracked OWN_STEPPER_DESER_FIRED/OWN_STEPPER_CONFIRMED -- the
-        // own_stepper/native_continue confirm-fire chain -- Not whether the character loaded.
-        // The default zero-input autoload (pab-advance + title-accept-byte natural menu-open)
-        // loads without that chain, so the fields read 0 on success and were repeatedly misread
-        // as "load failed". The real load semaphore is world_loaded (player_present + world_stable
-        // + saved_map_c30), already emitted below. The backing statics stay (they gate block_input
-        // release + own_stepper STAGE2).
+        // Whether the character loaded is world_loaded (player_present + world_stable +
+        // saved_map_c30), below.
         "  \"oracle_continue_phase\": {},\n  \"oracle_continue_expected_slot\": {},\n  \"oracle_continue_mount_c30\": {},\n  \"oracle_continue_guard_waits\": {},\n",
         FULLREAD_PHASE.load(Ordering::SeqCst),
         OWN_STEPPER_EXPECTED_SLOT.load(Ordering::SeqCst),
@@ -404,10 +387,7 @@ fn write_title_menu_flow_oracles(body: &mut String) {
 fn write_player_presence_oracle(body: &mut String) {
     const BLOCK_ID_NONE: i32 = -1;
     if let Ok(world_chr_man) = unsafe { eldenring::cs::WorldChrMan::instance_mut() } {
-        // Loaded-entity list counts (bd STEP4-4fps-attribution-needs-new-telemetry): the ~4fps is a
-        // heavier game render at identical render-state flags -> test whether the mod SetState5 reload
-        // leaves more entities resident (heavier draw) than the vanilla native-Continue reload. These are
-        // the WorldChrMan world-block/area character-list counts.
+        // WorldChrMan world-block/area character-list counts (resident entities after a load).
         body.push_str(&format!(
             "  \"oracle_worldchrman_present\": true,\n  \"oracle_worldchrman_main_player\": \"0x{:x}\",\n  \"oracle_worldchrman_player_chr_set_capacity\": {},\n  \"oracle_wcm_world_area_chr_list_count\": {},\n  \"oracle_wcm_world_block_chr_list_count\": {},\n  \"oracle_wcm_world_grid_area_chr_list_count\": {},\n",
             world_chr_man
@@ -442,23 +422,17 @@ fn write_player_presence_oracle(body: &mut String) {
         .map(|value| value != 0)
         .unwrap_or(true);
         // 1.16.2 `ChrCtrl` movement update (`FUN_1403cbff0`) accepts native movement only when
-        // logic-enable bit 5 and MoveMap control-enable bit 6 are both set and disableMove is false.
-        // This is the direct downstream predicate that distinguishes an ignored full-forward pad
-        // packet from a native-control handoff failure.
+        // logic-enable bit 5 and MoveMap control-enable bit 6 are both set and disableMove is false
+        // (tells an ignored pad packet from a native-control handoff failure).
         let native_controls_enabled =
             chr_ctrl_lua_event_flags & 0x60 == 0x60 && !chr_ctrl_disable_move;
         let chr_draw_group_enabled = player.chr_ins.load_state.draw_group_enabled();
         let chr_render_group_enabled = player.chr_ins.chr_flags1c4.is_render_group_enabled();
         let chr_onscreen = player.chr_ins.chr_flags1c4.is_onscreen();
         let chr_enable_render = player.chr_ins.chr_flags1c5.enable_render();
-        // player_render_ready = the player is actually being RENDERED: model+ctrl instances exist and
-        // the render-group + enable_render flags are on. It intentionally does not require
-        // chr_draw_group_enabled -- that is a load draw-state flag that stays false through a valid
-        // movable reload (run4 load3 moved 115 frames with draw_group=False), which made render_ready a
-        // false-negative reading False while the game presented frames at 20fps (user 2026-07-22:
-        // ">0 fps with render_ready false makes no sense"). draw_group is kept as its own oracle
-        // (oracle_chr_draw_group_enabled): it is the reload "still in loading draw-state" signal, which
-        // stays False for the whole 20fps render-bound reload window and is a candidate FPS-root marker.
+        // player_render_ready: model+ctrl instances exist and the render-group + enable_render
+        // flags are on. chr_draw_group_enabled is not required: it stays false through a valid,
+        // movable reload (it has its own oracle, oracle_chr_draw_group_enabled).
         let player_render_ready = chr_model_ins_ptr != TITLE_OWNER_SCAN_START_ADDRESS
             && chr_ctrl_ptr != TITLE_OWNER_SCAN_START_ADDRESS
             && chr_render_group_enabled
@@ -488,18 +462,14 @@ fn write_player_presence_oracle(body: &mut String) {
     } else {
         body.push_str("  \"oracle_player_present\": false,\n");
     }
-    // Can-move proof (2026-07-18): input-causes-movement gate. can_move latches once a load sustains
-    // >=60 consecutive frames of injected-forward havok motion; moved_frames is the live consecutive
-    // count. Epoch-GATED: only report can_move for the current load -- when fresh_deser flips (a reload
-    // deserialize commits, mid-loading) CAN_MOVE_CONFIRMED is still latched from the prior load until the
-    // probe's next in-world tick resets it, so gate on MOVE_PROBE_EPOCH == current fresh_deser to avoid
-    // misattributing the prior load's movement to the new one (the false-pass fix).
+    // Can-move: latches once a load sustains >=60 consecutive frames of injected-forward havok
+    // motion; moved_frames is the live count. Gated on MOVE_PROBE_EPOCH == current fresh_deser
+    // because CAN_MOVE_CONFIRMED stays latched from the prior load until the probe's next tick.
     let cur_deser =
         crate::constants::SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst);
     let probe_epoch = crate::constants::MOVE_PROBE_EPOCH.load(Ordering::SeqCst);
     let can_move =
         crate::constants::CAN_MOVE_CONFIRMED.load(Ordering::SeqCst) && probe_epoch == cur_deser;
-    // SEMAPHORE split (user 2026-07-19): three distinct signals, not one conflated can_move.
     //  * oracle_can_move           = capability proven (>=60 consecutive moved frames under our input)
     //  * oracle_supplied_movement_input_frames = did we inject (frames we wrote the forward stick)
     //  * oracle_did_move_frames    = did the char actually move (cumulative displaced frames)
@@ -511,10 +481,8 @@ fn write_player_presence_oracle(body: &mut String) {
         crate::constants::SUPPLIED_MOVEMENT_INPUT_FRAMES.load(Ordering::Relaxed),
         crate::constants::DID_MOVE_FRAMES.load(Ordering::Relaxed)
     ));
-    // Harness-attributed verdict (user 2026-07-20): the contamination-proof movement result -- the
-    // probe alternates inject-on/inject-off windows and requires the char to move under our stick and
-    // stop when we release, so a user moving the char cannot read as proof. Epoch-gated like can_move.
-    // 0=pending 1=proven(harness moved char) 2=DISPROVEN(injection ineffective) 3=contaminated(external).
+    // Harness-attributed verdict (see HARNESS_MOVE_VERDICT), epoch-gated like can_move:
+    // 0=pending 1=proven 2=disproven (injection ineffective) 3=contaminated (external input).
     let harness_move_verdict = if probe_epoch == cur_deser {
         crate::constants::HARNESS_MOVE_VERDICT.load(Ordering::SeqCst)
     } else {
@@ -523,19 +491,13 @@ fn write_player_presence_oracle(body: &mut String) {
     body.push_str(&format!(
         "  \"oracle_harness_move_verdict\": {harness_move_verdict},\n"
     ));
-    // The keyboard stages ER actually reads (2026-09-05). These five answer the question the RawInput
-    // counters below cannot. `eldenring.exe` 1.17 imports DINPUT8's DirectInput8Create and USER32's
-    // GetKeyState/GetKeyboardState/ToAscii, and imports no RawInput API at all -- GetRawInputData,
-    // GetRawInputBuffer and RegisterRawInputDevices are absent from the image -- so every RawInput
-    // number below is the overlay's traffic, never the game's. That is what made run
-    // br-20260905-031610-5406 unreadable: 150 supplied SendInput frames against 0 RawInput key events,
-    // with no way to tell "the key never arrived" from "the key arrived and did nothing".
-    // The pad stage is here too, and it is the one that matters on a machine with a controller
-    // plugged in: `oracle_xinput_hook_fires` climbing while `oracle_dinput_injected_key_stamps`
-    // also climbs and the character does not move is the signature of injecting at the wrong stage.
-    // `*_fires` = the game asked this stage for the keyboard. `*_stamps` = we answered "held" into the
-    // buffer/return value it was about to read. Stamping happens after the original call, which is what
-    // makes it focus-independent: both stages otherwise report only for the thread that owns focus.
+    // The input stages ER reads. `eldenring.exe` 1.17 imports DINPUT8's DirectInput8Create and
+    // USER32's GetKeyState/GetKeyboardState/ToAscii and no RawInput API (GetRawInputData,
+    // GetRawInputBuffer, RegisterRawInputDevices are absent), so the RawInput counters below are the
+    // overlay's traffic, never the game's. With a controller plugged in, `oracle_xinput_hook_fires`
+    // and `oracle_dinput_injected_key_stamps` both climbing with no movement means the wrong stage.
+    // `*_fires` = the game asked this stage; `*_stamps` = we answered "held" into what it was about
+    // to read, after the original call, which makes it focus-independent.
     body.push_str(&format!(
         "  \"oracle_dinput_kb_hook_fires\": {},\n  \"oracle_dinput_injected_key_stamps\": {},\n  \"oracle_user32_get_keyboard_state_fires\": {},\n  \"oracle_user32_get_key_state_fires\": {},\n  \"oracle_user32_injected_vk_stamps\": {},\n  \"oracle_user32_get_cursor_pos_fires\": {},\n  \"oracle_dinput_mouse_hook_fires\": {},\n  \"oracle_xinput_hook_fires\": {},\n  \"oracle_xinput_injected_pad_stamps\": {},\n  \"oracle_move_probe_on_disp_milli\": {},\n  \"oracle_move_probe_off_tail_disp_milli\": {},\n  \"oracle_pad_gate_mgr_2f8\": {},\n  \"oracle_pad_gate_mgr_2f9\": {},\n  \"oracle_pad_gate_debug_byte\": {},\n  \"oracle_pad_gate_shut_on_inject_frames\": {},\n",
         crate::input_blocker::DINPUT_KB_HOOK_FIRES.load(Ordering::Relaxed),
@@ -554,9 +516,8 @@ fn write_player_presence_oracle(body: &mut String) {
         er_telemetry_core::counters::PAD_GATE_DEBUG_BYTE.load(Ordering::Relaxed),
         er_telemetry_core::counters::PAD_GATE_SHUT_ON_INJECT_FRAMES.load(Ordering::Relaxed),
     ));
-    // RAWINPUT reception (user 2026-07-20): whether the game received user mouse/keyboard input this
-    // run. The input-harness injects via the direct-memory inputmgr (not RawInput), so any nonzero count
-    // here means the user's input reached the game -> the run is contaminated. Cumulative event counts.
+    // RawInput reception (cumulative): the input harness injects via the direct-memory inputmgr, so
+    // any nonzero count means user input reached the process and the run is contaminated.
     body.push_str(&format!(
         "  \"oracle_rawinput_hook_calls\": {},\n  \"oracle_rawinput_mouse_move_events\": {},\n  \"oracle_rawinput_mouse_button_events\": {},\n  \"oracle_rawinput_key_events\": {},\n  \"oracle_rawinput_blocked_unfocused_events\": {},\n",
         crate::RAWINPUT_HOOK_CALLS.load(Ordering::Relaxed),

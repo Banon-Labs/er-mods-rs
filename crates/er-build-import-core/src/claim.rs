@@ -1,34 +1,19 @@
 //! Giving each copy a build lists an inventory entry of its own.
 //!
-//! # A build names copies, an inventory holds entries
+//! A build names copies, an inventory holds entries. Build `b36964c2314bc5` lists 315 armaments
+//! over 36 ids (seventy-five Swords of Night, forty-five Star Fists, twenty-seven Raptor Talons),
+//! and the grant pass mints one entry per listing. Resolving every listing to the lowest index of
+//! its [`identity`] stamps one entry seventy-five times, so the order check can never pass.
+//! Claiming fixes it: an entry given to a grant is taken, and the next listing gets the next entry.
 //!
-//! The two are not the same thing and the difference is invisible until a build names one item
-//! more than once. Build `b36964c2314bc5` lists 315 armaments over 36 ids -- seventy-five Swords
-//! of Night, forty-five Star Fists, twenty-seven Raptor Talons -- and the grant pass mints one
-//! inventory entry per listing, in the build's order.
+//! # Two keys
 //!
-//! Until 2026-09-22 the reorder pass resolved every listing to the lowest index holding that
-//! [`identity`], so a lookup answered with the same entry seventy-five times. That entry was
-//! stamped seventy-five times, the other seventy-four copies were never touched, and the order
-//! check read one entry seventy-five times and saw a value that had not increased. The pass
-//! therefore could not report the build in order, which is the one condition that stops it
-//! writing, and what it wrote then scattered an inventory the grant had just put in order.
-//!
-//! Claiming is the fix and it is one bit of state: an entry a grant has been given is taken, and
-//! the next listing of the same item gets the next entry.
-//!
-//! # Two keys, deliberately
-//!
-//! [`identity`] folds an armament's affinity and upgrade level away, which is the right answer to
-//! "would a player call these the same item" and the wrong one to "which of this character's
-//! entries should this grant be given". Build `b36964c2314bc5` carries the counterexample:
-//! `0x01502791` and `0x01502921` are Raptor Talons Keen +25 and Lightning +25, the only two of its
-//! 36 armament ids that share an identity, and resolving both to one entry is what made the pass
-//! report
+//! [`identity`] folds affinity and level away, right for "the same item" and wrong for "which
+//! entry". In the same build `0x01502791` and `0x01502921` (Raptor Talons Keen +25 and Lightning
+//! +25) share an identity, and resolving both to one entry made the pass report
 //! `the 165 item(s) that could be read back are NOT in the build's order`
-//! over an inventory that was in the build's order.
-//!
-//! So the identity groups the candidates and [`affinity_key`] chooses among them.
+//! over an inventory that was in order. So the identity groups the candidates and
+//! [`affinity_key`] chooses among them.
 
 use std::collections::BTreeMap;
 
@@ -37,11 +22,9 @@ use crate::sweep::{Category, identity};
 
 /// An armament id with its upgrade level taken off; anything else whole.
 ///
-/// The key that tells a Keen Raptor Talons from a Lightning one while still matching the grant
-/// that names it, because a grant carries no level -- the grant pass computes the level separately
-/// and mints at `armament_item_id(grant.item_id, level)`. So a character holding a Bone Bow at +25
-/// holds item `40500025` while the grant that names it says `40500000`, and the two agree only
-/// once the level is off.
+/// Keeps Keen and Lightning apart while matching the grant, which carries no level (the grant pass
+/// mints at `armament_item_id(grant.item_id, level)`): a Bone Bow +25 is `40500025`, its grant
+/// `40500000`.
 ///
 /// ```
 /// use er_build_import_core::claim::affinity_key;
@@ -72,9 +55,8 @@ struct Claim {
 
 /// Every inventory entry a grant could be given, grouped by [`identity`], ascending by index.
 ///
-/// See the module header for what claiming replaced and why. Built from `(index, item_id)` pairs
-/// so the rules hold without a game attached; the runtime's reorder pass fills it from one walk of
-/// the carried inventory.
+/// Built from `(index, item_id)` pairs so the rules are host-testable; the runtime fills it from
+/// one walk of the carried inventory.
 #[derive(Debug, Default)]
 pub struct Claims {
     /// Candidate entries for each identity, ascending by index.
@@ -104,14 +86,9 @@ impl Claims {
 
     /// Give `grant` an entry of its own, under any id the game files the item as.
     ///
-    /// The grant's own id first, then its alternates, because a name resolving to several rows is
-    /// the other way the character can hold the item under a number the plan does not mention.
-    ///
-    /// Within one identity an exact affinity wins, so a build listing six Keen copies ahead of
-    /// twenty-one Lightning ones hands the Keen entries to the Keen grants and leaves the
-    /// Lightning ones unclaimed until their own grants arrive. Any remaining entry of the identity
-    /// will do after that, which is what lets a grant naming a plain Longsword claim the Occult
-    /// +25 the character actually holds.
+    /// The grant's own id first, then its alternates. Within one identity an exact affinity wins, so
+    /// Keen grants get Keen entries; after that any entry of the identity will do, which lets a plain
+    /// Longsword grant claim the Occult +25 the character holds.
     pub fn claim(&mut self, grant: &Grant) -> Option<i32> {
         for id in std::iter::once(grant.item_id).chain(grant.also_known_as.iter().copied()) {
             let Some(claims) = self.by_identity.get_mut(&identity(id)) else {
@@ -132,9 +109,8 @@ impl Claims {
 
     /// Whether the character holds the item at all, whoever has claimed its entries.
     ///
-    /// [`Self::claim`] answers `None` to two opposite facts -- a build naming more copies than the
-    /// character has, and a build naming something they do not own -- and a report that folds them
-    /// together says nothing about either.
+    ///
+    /// [`Self::claim`] answers `None` both for more copies than held and for an item not owned.
     #[must_use]
     pub fn holds(&self, grant: &Grant) -> bool {
         std::iter::once(grant.item_id)
@@ -162,12 +138,8 @@ mod tests {
         }
     }
 
-    /// The Bone Bow, measured 2026-09-11.
-    ///
-    /// The grant names `40500000` -- base row, no affinity, no level, because the grant pass
-    /// computes the level separately. The character held `40500025`. An inventory lookup for the
-    /// grant's own id finds nothing, and the reorder pass skipped it in silence while reporting
-    /// every other armament in the build as correctly ordered.
+    /// The Bone Bow, measured 2026-09-11: the grant names `40500000` and the character held
+    /// `40500025`.
     #[test]
     fn an_armament_is_found_at_the_level_the_character_holds_it() {
         let bone_bow_base = 40_500_000;
@@ -219,11 +191,7 @@ mod tests {
 
     /// Every copy the build lists gets an entry of its own.
     ///
-    /// The regression this closes, measured on build `b36964c2314bc5` 2026-09-22: the build lists
-    /// 315 armaments and the grant pass minted 315 entries for them, and the reorder pass resolved
-    /// every listing of one item to the lowest index holding it. So 165 entries were stamped, the
-    /// other 150 were left where they were, and the inventory the grant had just put in order came
-    /// out split in two.
+    /// Build `b36964c2314bc5`, 2026-09-22: 315 minted entries, 165 stamped, 150 left in place.
     #[test]
     fn each_copy_the_build_lists_claims_its_own_entry() {
         let sword_of_night = 2_150_000;
@@ -236,20 +204,14 @@ mod tests {
         assert_eq!(claims.claim(&grant), Some(40));
         assert_eq!(claims.claim(&grant), Some(41));
         assert_eq!(claims.claim(&grant), Some(42));
-        // A fourth listing has no entry left, and the character still holds the item -- which is
-        // the difference between a build asking for more copies than exist and one asking for
-        // something absent.
+        // A fourth listing has no entry left, yet the item is held: more copies asked than exist.
         assert_eq!(claims.claim(&grant), None);
         assert!(claims.holds(&grant));
     }
 
     /// Two affinities of one armament are two entries, not one entry read twice.
     ///
-    /// `0x01502791` and `0x01502921` are Raptor Talons Keen +25 and Lightning +25, the only two of
-    /// build `b36964c2314bc5`'s 36 armament ids that share an [`identity`]. Resolving both to the
-    /// lowest index of that identity stamped one entry twice and made the order check read the
-    /// same `sortId` for both, which is what convinced the pass to rewrite an inventory that was
-    /// already in the build's order.
+    /// The Raptor Talons Keen/Lightning pair of build `b36964c2314bc5`.
     #[test]
     fn two_affinities_of_one_armament_claim_two_entries() {
         let keen = 0x0150_2791;
@@ -268,8 +230,8 @@ mod tests {
 
     /// The build lists the affinities in one order and the inventory holds them in another.
     ///
-    /// The exact-affinity preference is what keeps this from degenerating into first-come: a
-    /// Lightning listing must not be handed the Keen entry merely because it sorts lower.
+    ///
+    /// A Lightning listing must not be handed the Keen entry because it sorts lower.
     #[test]
     fn an_affinity_claims_its_own_copy_whatever_the_inventory_order() {
         let keen = 0x0150_2791;
@@ -285,8 +247,8 @@ mod tests {
         );
     }
 
-    /// Claiming a whole build hands out distinct entries, which is the property the order check
-    /// rests on: two grants reading one entry read one `sortId` twice and can never increase.
+    /// Claiming a whole build hands out distinct entries; two grants on one entry would read one
+    /// `sortId` twice.
     #[test]
     fn no_two_grants_are_given_the_same_entry() {
         let sword_of_night = 2_150_000;

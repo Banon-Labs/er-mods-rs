@@ -72,8 +72,7 @@ DOWNLOAD = (
 # `scripts/check-no-timeouts.py` caps every non-game subprocess at 30 seconds and a 65 MB download
 # does not fit in one. It does not have to: the fetch below resumes (`curl -C -`), so the cap costs
 # a reconnect rather than the download, and progress is measured in bytes on disk instead of in
-# elapsed time. The previous 600-second bound was the opposite trade -- a stalled mirror held the
-# terminal for ten minutes and then reported nothing but a timeout.
+# elapsed time.
 DOWNLOAD_ATTEMPT_SECONDS = 25
 DOWNLOAD_SUBPROCESS_TIMEOUT_SECONDS = 30
 # `-C -` is what makes the cap affordable: an attempt cut short by `--max-time` is resumed from the
@@ -313,8 +312,7 @@ def world_is_up() -> tuple[bool, str]:
     it.
     """
     # No game is the clearest not-ready there is, and it has to be checked before the files: a
-    # previous run's telemetry keeps saying a player was present long after that process died, so
-    # reading it first let the gate pass with nothing running at all.
+    # previous run's telemetry keeps saying a player was present long after that process died.
     pid = game_pid()
     if pid is None:
         return False, "no eldenring.exe is running"
@@ -325,9 +323,7 @@ def world_is_up() -> tuple[bool, str]:
     )
     for run in runs[:2]:
         # A run whose `run.json` is gone has ended (the reaper removes it when the game exits), so
-        # its telemetry describes a process that no longer exists. Measured 2026-10-22: a game
-        # launched straight from an me3 profile, in a world and searching, was refused on
-        # br-20261022-145638-305c's `WaitBoot4`, a run that had ended hours before.
+        # its telemetry describes a process that no longer exists.
         if not (run / "run.json").exists():
             continue
         telemetry = run / "er-quickload-telemetry.json"
@@ -362,11 +358,8 @@ def start(
 ) -> int:
     # Refuse to start while the game is still booting.
     #
-    # 2026-09-16: a server was started seconds after a launch, the drive that followed reported
-    # "input is not reaching the game", and the process was gone by the next check -- user's
-    # reading, "you definitely crashed the game by attaching frida too early". Injecting into a
-    # process that is still mapping its own modules is the one attach this repo never had a reason
-    # to make: every question these agents ask is about a world that does not exist yet.
+    # Injecting into a process that is still mapping its own modules can crash it (2026-09-16), and
+    # every question these agents ask is about a world that does not exist yet.
     #
     # `--allow-early` exists for the boot itself being the subject.
     if not allow_early:
@@ -390,10 +383,8 @@ def start(
     if force:
         # `--force` has to stop the old server, not merely skip the reuse check. Without this the
         # replacement starts, fails with `Unable to start: Error binding to address 127.0.0.1:27042`
-        # because the previous one still holds the port, and dies -- leaving the stale server
-        # answering. Measured 2026-09-08: after a relaunch the old server was still alive in the
-        # previous container's namespace (mnt:[4026533261]) while the game had moved to a new one
-        # (mnt:[4026533335]), so every enumerate hung and `--force` appeared to do nothing.
+        # because the previous one still holds the port, and dies -- leaving the stale server, in the
+        # previous container's mount namespace, answering while every enumerate hangs.
         stop(pidfile=pidfile, port=port)
         if clear_staged_agent():
             print("cleared the agent DLL a previous server left staged in the prefix")
@@ -682,9 +673,7 @@ def selftest() -> int:
     # there. A check that only ever reads this file would go green on the move itself while the
     # thing it guards sat unguarded in the other one.
     shared = pathlib.Path(er_run_lib.__file__).read_text(encoding="utf-8")
-    # The `--force` branch, read structurally rather than by quoting the comment inside it. The
-    # quoted form asserted on prose and broke the day the prose was reworded, which is the one thing
-    # a check on a file that is already correct must not do.
+    # The `--force` branch, read structurally rather than by quoting the comment inside it.
     force_branch = source.split("\n    if force:", 1)[-1].split("elif listening():", 1)[0]
     # What `world_is_up` does once the telemetry witness has nothing to say, read the same
     # structural way rather than by quoting prose that a rewording would break.
@@ -701,8 +690,7 @@ def selftest() -> int:
         ),
         (
             "the server is stopped by comm, never a broad pkill -f pattern",
-            # Built from pieces so the check does not match its own source text -- a literal here
-            # made the assertion fail against a file that was already correct.
+            # Built from pieces so the check does not match its own source text.
             ("sub" + "process.run([\"pk" + "ill\"")
             not in pathlib.Path(__file__).read_text(encoding="utf-8"),
         ),
@@ -738,9 +726,8 @@ def selftest() -> int:
         (
             "the world gate never passes on how long the process has been alive",
             # Both files, because the walk lives in one and the gate in the other. Built from
-            # pieces so the assertion does not match its own source text. The age fallback that
-            # used to sit in `world_is_up` passed a process that had been up five minutes, which a
-            # crashed modal satisfies as readily as a world does.
+            # pieces so the assertion does not match its own source text. An uptime fallback would
+            # pass a crashed modal as readily as a world.
             ("/proc/" + "uptime") not in source + shared
             and ("BOOT_" + "SETTLE_SECONDS") not in source + shared,
         ),

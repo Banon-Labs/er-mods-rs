@@ -1,18 +1,9 @@
 //! The `[camera.cNNNN]` block of `er-npc-possess.derived.toml`.
 //!
-//! Same contract as [`crate::moveset::derived`], which owns the rest of that file: it is output,
-//! it is rewritten on every possession, and nothing reads it back. Corrections go in
-//! `er-npc-possess.toml` under `[camera]` and `[chr.cNNNN].camera_distance_scale`.
-//!
-//! # Why the camera gets a block at all
-//!
-//! "The camera did not change" has half a dozen causes -- the feature is off, the build is one
-//! nobody measured, the creature's `hitHeight` is zero, the getter could not be hooked -- and from
-//! the chair they are indistinguishable. Every one of them is a [`Refusal`] with a sentence next to
-//! it here. When it did change, the block prints the height it read, the id the copy was served
-//! under, the row it copied the untouched fields from, the two numbers it set, and -- the part a
-//! player can actually check against what they can see -- where that puts the top of the creature
-//! on screen and how much room is above it.
+//! Output only, as [`crate::moveset::derived`]; corrections go under `[camera]` and
+//! `[chr.cNNNN].camera_distance_scale`. Each cause of an unchanged camera is a [`Refusal`]; a
+//! change prints the height read, the served id, the source row, the two numbers set, and where
+//! the creature's top lands on screen.
 
 // Pure text generation; ungated so `cargo test` proves it on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -66,10 +57,8 @@ pub(crate) fn render(chr_id: u32, report: &Report) -> String {
             }
             let _ = writeln!(out, "cam_dist_target = {}", shape.distance);
             let _ = writeln!(out, "chr_org_offset_y = {}", shape.pivot_height);
-            // Where that puts the creature. Two metres and a pivot height are not something
-            // anybody can check against what they can see; "the top of your body sits here on
-            // screen" is. The player's own body sits at +0.0296 with 1.0946 body-heights of sky
-            // above it, and anything at or past 1.0 is cropped off the top edge.
+            // The player's own body sits at +0.0296 with 1.0946 body-heights above it; at or past
+            // 1.0 is cropped off the top edge.
             if let Some(height) = report.hit_height {
                 let framing = geometry::framing(shape, height, 0.0);
                 let _ = writeln!(out, "head_screen_y = {:.4}", framing.head_screen_y);

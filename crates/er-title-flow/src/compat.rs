@@ -1,15 +1,9 @@
-// Compat seam: everything the moved cluster used to reach through the root
-// crate's globs (`crate::*`, `crashlog::*`, `ffi::*`, `hooks::*`,
-// `telemetry::*`, `experiments::*`) resolves here instead:
+// Compat seam: the flat include! modules import everything through here:
 //  * `host::*` -- product functions crossing the seam as installed fn pointers;
-//  * `constants_moved::*` -- the constants/statics/plain-data types moved
-//    verbatim out of the root crate (the root re-imports them from us);
-//  * `er_telemetry_core::counters::*` -- the shared telemetry statics (the root's
-//    re-export lines were never definitions, so they are imports here too);
-//  * `er_game_base` -- fault-safe RAM readers + game base/rva resolution and
-//    the cross-cutting singleton RVA table (er-loading-portrait-core precedent);
-//  * `er_loading_portrait_core` -- the portrait crate's published layout facts and
-//    capture entry point the title flow already consumed pre-split.
+//  * `constants_moved::*` -- the constants/statics/plain-data types (er-quickload re-imports them);
+//  * `er_telemetry_core::counters::*` -- the shared telemetry statics;
+//  * `er_game_base` -- fault-safe RAM readers, game base/rva resolution and the singleton RVA table;
+//  * `er_loading_portrait_core` -- the portrait crate's layout facts and capture entry point.
 pub use crate::constants_moved::*;
 pub use crate::host::*;
 pub use er_game_base::mem::*;
@@ -25,8 +19,7 @@ pub use er_loading_portrait_core::{
 };
 pub use er_telemetry_core::counters::*;
 
-// The moved cluster addresses a few product fns by their old submodule paths
-// (`crate::compat::gating::...` etc. after the Stage A path rewrite). These
+// A few product fns are addressed by submodule path (`crate::compat::gating::...` etc.); these
 // shim modules forward to the same host fn-pointer seam as the flat names.
 pub mod gating {
     pub(crate) use crate::host::{
@@ -43,10 +36,7 @@ pub mod trace {
     };
 }
 
-// Raw USER32/KERNEL32 externs the moved code calls directly. Declarations copied
-// from the root crate's `ffi.rs` (same names, same signatures, same link
-// attribute); an extern declaration carries no logic, so the two crates simply
-// bind the same OS imports (er-game-base `mem.rs` precedent).
+// Raw USER32/KERNEL32 externs, the same declarations as er-quickload's `ffi.rs`.
 #[cfg(windows)]
 #[link(name = "user32")]
 unsafe extern "system" {

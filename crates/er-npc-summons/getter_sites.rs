@@ -1,9 +1,7 @@
 // The two typed param getters this DLL serves row copies through, declared exactly once.
 //
-// `include!`d by both `build.rs`, which assembles each pinned window against the 2.7.2.0 image at
-// `GAME_IMAGE_BASE + rva + offset`, and `src/mimic_hooks.rs`, which compares the same windows at
-// the same offsets on the running build before it trusts a getter's out struct. Neither spells an
-// offset of its own, so a corrected one moves every window with it.
+// `include!`d by `build.rs` (assembles each window against the 2.7.2.0 image) and
+// `src/mimic_hooks.rs` (compares them on the running build).
 //
 // Both getters are the same template instantiated for two tables: `(out, id)`, a binary search of
 // the table `GetParamResCap` returns, then `out = {id @+0, row* @+8}` with a null row on a miss.

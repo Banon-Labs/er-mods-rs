@@ -4,9 +4,7 @@
 //! A child module of `save_picker_menu` rather than a sibling, because every formatter here reads
 //! the picker state its parent owns (`active_save_picker_lock`, the drive-strip focus, the path
 //! editor). Rust privacy is by subtree, so the child sees those without any of them becoming
-//! `pub(crate)` -- the extraction moves lines, not visibility.
-//!
-//! Split out of `save_picker_menu.rs` on 2026-09-14 under `scripts/check-rust-file-sizes.py`.
+//! `pub(crate)`.
 
 use super::*;
 

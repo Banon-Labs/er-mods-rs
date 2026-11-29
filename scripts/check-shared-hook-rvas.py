@@ -191,13 +191,11 @@ INSTALLS = re.compile(
 # A crate also claims an address by ALIASING it into its own hook-target constant, which is how
 # `er-armament-icons` claims the Scaleform file-open wrapper:
 #     const FILE_OPEN_RVA: usize = er_game_base::rva::TITLE_SCALEFORM_FILE_OPEN_RVA;
-# There is no `mh_install` on that line, so an install-only rule misses the one pair this gate
-# was written for -- a false green of exactly the kind that already cost this project a day.
+# There is no `mh_install` on that line, so an install-only rule would miss the pair.
 ALIAS = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+[A-Z][A-Z0-9_]*\s*:")
 
 # Names that are read, never detoured: singleton pointers, vtables, data blobs. Any number of
-# DLLs may read the same global; only a shared prologue corrupts anything. Without this the gate
-# reported 14 collisions of which 13 were harmless, and a gate that cries wolf gets muted.
+# DLLs may read the same global; only a shared prologue corrupts anything.
 READ_ONLY = re.compile(r"GLOBAL|SINGLETON|VTABLE|_DATA_|REPOSITORY")
 
 
@@ -246,14 +244,7 @@ def hook_targets(crate_dir: Path) -> dict[str, str]:
                     continue
                 if RVA_BAND[0] <= normalise(value) <= RVA_BAND[1]:
                     targets.setdefault(literal.lower(), where)
-            # A claim is an install, not a mention.
-            #
-            # The first version counted every `*_RVA` name anywhere in a crate, and reported 14
-            # collisions of which 13 were harmless: `GAME_DATA_MAN_GLOBAL_RVA`,
-            # `CS_MENU_MAN_GLOBAL_RVA`, `SCALEFORM_MEMORY_FILE_VTABLE_RVA` and friends are
-            # singleton pointers and vtables that DLLs merely read. Any number of DLLs can read
-            # the same global; only detouring the same prologue corrupts anything. A gate that
-            # cries wolf 13 times out of 14 gets muted, which would cost more than it saves.
+            # A claim is an install, not a mention (see `READ_ONLY`).
             if not (INSTALLS.search(line) or ALIAS.match(line)):
                 continue
             for name in RVA_NAME.findall(line):
@@ -766,7 +757,7 @@ def collide(per_crate: dict) -> list:
 #
 # Written out, not calling `collide`. A frozen control that delegates to the live function is not
 # frozen: it inherits every future change, and "the old key does not join these" silently becomes
-# a claim about the new one. `check-stale-rva-calls.py` was nearly caught by exactly that.
+# a claim about the new one.
 def LEGACY_COLLIDE(per_crate: dict) -> list:  # noqa: N802 - a frozen artefact, named as one
     """The pre-2026-08-30 key: two crates collide only if they spell the address identically."""
     owners: dict = {}
@@ -792,7 +783,7 @@ def selftest() -> int:
     case("short hex ignored", RVA_LITERAL.findall("let mask = 0x1f;") == [])
     case("install line detected", INSTALLS.search("mh_install_hook_once(&FLAG, 0, 1, addr)") is not None)
     case("plain mention is not an install", INSTALLS.search("let base = 0x1411ced80;") is None)
-    # Reading a singleton is not claiming it: 13 of the first run's 14 reports were this.
+    # Reading a singleton is not claiming it.
     case(
         "a read of a global is not a claim",
         INSTALLS.search("let gdm = read(base + GAME_DATA_MAN_GLOBAL_RVA);") is None,
@@ -829,17 +820,15 @@ def selftest() -> int:
         unioned, bare = handler_sites(fixture, "my_detour")
         case("a multi-line union registration passes", unioned and not bare)
 
-    # The table-driven REGISTRANT (2026-08-30). `er-reload-trace` names its handlers only in
+    # The table-driven registrant. `er-reload-trace` names its handlers only in
     # `HookSpec { .., detour: hook_map_request_do, .. }` rows and installs them in one generic loop
-    # that says `spec.detour`, so the proximity rule finds such a handler neither unioned nor bare.
-    # A [[shared]] row naming it then fails with "never reaches a union registrar" for code that
-    # plainly does -- a false red, which pushes the next agent toward declaring a conflict that is
-    # not true or deleting a working observer.
+    # that says `spec.detour`, so the proximity rule finds such a handler neither unioned nor bare;
+    # a [[shared]] row naming it must not fail with "never reaches a union registrar".
     with tempfile.TemporaryDirectory() as raw:
         fixture = Path(raw)
         (fixture / "src").mkdir()
         # The table and the registrar live in different files, so the ±5-line window genuinely
-        # cannot join them -- otherwise this control would pass on the old code and prove nothing.
+        # cannot join them, or this control would prove nothing.
         (fixture / "src" / "table.rs").write_text(
             "static SPECS: &[HookSpec] = &[\n"
             '    HookSpec { name: "x", rva: 0x836f30, detour: my_detour, original: &ORIG },\n'
@@ -1002,14 +991,12 @@ def selftest() -> int:
         case("a handler installed through a bare wrapper fails", bool(bare) and not unioned)
 
     # ------------------------------------------------------------------ The value key
-    # the control this fix exists for, and the one address in this tree that proves it. 0xb0efd0
-    # (0xb0d400 before the 2.7.2.0 port) is declared only as an enum discriminant --
-    # `MenuJobWait = 0x00b0efd0` inside `#[repr(u32)] pub enum MenuTraceRva` -- and reached as
+    # 0xb0efd0 is declared only as an enum discriminant -- `MenuJobWait = 0x00b0efd0` inside
+    # `#[repr(u32)] pub enum MenuTraceRva` -- and reached as
     # `pub const TITLE_MENU_JOB_WAIT_RVA: usize = MenuTraceRva::MenuJobWait as usize;`. So a crate
     # that claims it by name and a crate that claims it as a bare `rva:` table field share one
-    # address and no spelling, which is exactly the pair the old key could not join. Note the
-    # literal form is `0x00b0efd0`: `RVA_LITERAL` requires the leading digit to be `1`, so the
-    # old matcher did not even record it as a target.
+    # address and no spelling. The literal form `0x00b0efd0` is not an `RVA_LITERAL`, whose leading
+    # digit must be `1`.
     values = constant_values()
     case(
         "the resolver reads an enum-discriminant address (0xb0efd0 via TITLE_MENU_JOB_WAIT_RVA)",
@@ -1039,8 +1026,7 @@ def selftest() -> int:
     case("an unresolvable name keeps its spelling as the key",
          list(unknown) == ["NEVER_DECLARED_ANYWHERE_RVA"])
 
-    # The bare table field, on the scan rather than on the key. `er-reload-trace` writes 40-odd of
-    # these and the old scan recorded none of them.
+    # The bare table field, on the scan rather than on the key (`er-reload-trace` writes 40-odd).
     with tempfile.TemporaryDirectory() as raw:
         fixture = Path(raw)
         (fixture / "src").mkdir()
@@ -1070,8 +1056,7 @@ def selftest() -> int:
 
     # ------------------------------------------------------------------ The real tree
     # the regression this gate is named for -- and a negative control for the gate itself.
-    # Asserting only that the table lists the pair would pass even if the scan stopped finding
-    # it, which is precisely how the first narrowing shipped green while detecting nothing.
+    # Asserting only that the table lists the pair would pass even if the scan stopped finding it.
     measured = frozenset({"er-quickload", "er-armament-icons"})
     case("the measured pair is declared", measured in declared_pairs())
     crates = cdylib_crates()
@@ -1102,22 +1087,9 @@ def selftest() -> int:
          "was written, so a jump means the resolver stopped reading declarations",
          len(unresolved) < 60)
     # The value key is load-bearing, asserted as a relation between the two sets of addresses
-    # rather than between two counts.
-    #
-    # It used to be `shared_now > legacy_shared`, comparing how many keys each produced, and that
-    # comparison died the moment `er-quit-rows` and `er-quit-load-character` landed -- two shells
-    # carved out of `er-quickload` that inherited its constant spellings verbatim. Both packages
-    # are gone now (merged 2026-09-20, the fork deleted the same day) and the comparison stays
-    # replaced: what broke it was one crate's spellings being copied into another, which is a
-    # thing any extraction does. Measured while both existed: the name key went from 2 shared tokens to 198, the value key from 36 addresses to 163,
-    # and 198 > 163. Nothing regressed. The two numbers count different things: 37 of those 198
-    # tokens are extra spellings of an address another token already names (four of them --
-    # `SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_RVA`, `PROFILE_LOAD_JOB_RUN_RVA`, `LOAD_JOB_RUN_RVA`,
-    # `CAP_LOAD_JOB_RUN_RVA` -- are one prologue at 0x826d50), so the name key inflates as copies
-    # multiply while the value key stays a count of prologues. Comparing them was only ever a proxy
-    # for the property below, and it was a proxy that a second copy of a crate could invert.
-    #
-    # So assert the property itself, which no amount of copying can make vacuous:
+    # rather than between two counts: the name key inflates as one crate's spellings are copied
+    # into another (four spellings, `SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_RVA` to
+    # `CAP_LOAD_JOB_RUN_RVA`, are one prologue at 0x826d50), while the value key counts prologues.
     #
     #   Nothing is lost -- every collision the name key finds is still a collision after
     #   resolution. What this catches is resolution ceasing to be global: were a name to resolve
@@ -1130,13 +1102,10 @@ def selftest() -> int:
     #   two crates share key on their spelling on both sides here, so they cannot move the
     #   difference either way.)
     #
-    #   Nothing short of the value key finds the rest -- the difference is non-empty. The two
-    #   addresses in it when this was written (1.16.2 0x836f30 and 0x7acb00, now 0x8383d0 and
-    #   0x7ade30; it held 32 after the 2.7.2.0 port, mostly er-reload-trace's bare `rva:` fields
-    #   meeting the product's constants) are each claimed by a named constant in one crate and a
-    #   bare `rva:` table field in another, which is the blind spot that cost this project a day
-    #   and which the name key cannot close by construction. Blinding the scan to bare `rva:`
-    #   fields, or reverting the key to the spelling, empties the difference and fails this.
+    #   Nothing short of the value key finds the rest -- the difference is non-empty: addresses
+    #   claimed by a named constant in one crate and a bare `rva:` table field in another (mostly
+    #   er-reload-trace's), which the name key cannot join by construction. Blinding the scan to
+    #   bare `rva:` fields, or reverting the key to the spelling, empties the difference and fails this.
     shared_by_value = {key for key, owners in resolved.items() if len(owners) > 1}
     legacy_tokens = {token for token, _ in LEGACY_COLLIDE(spellings)}
     legacy_addresses = set(resolve_targets(dict.fromkeys(legacy_tokens, ""), values))
@@ -1223,9 +1192,8 @@ def main() -> int:
             file=sys.stderr,
         )
         for target, (a, b), owners in undeclared:
-            # The SPELLINGS are part of the finding. Both sides naming one address under one
-            # constant is the easy case; the pairs this gate could not see until 2026-08-30 are
-            # the ones where the two names differ, or where one side has no name at all.
+            # The spellings are part of the finding: the hard pairs are the ones where the two
+            # names differ, or where one side has no name at all.
             spell_a, where_a = owners[a]
             spell_b, where_b = owners[b]
             print(

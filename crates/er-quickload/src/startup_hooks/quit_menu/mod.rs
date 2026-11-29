@@ -1,5 +1,4 @@
-// Product (B) System>Quit modules.
-// Shared imports preserved from the former flat startup-hook namespace for child modules.
+// Product (B) System>Quit modules; the imports below are shared by the children.
 use crate::mh::{MH_ApplyQueued, MH_Initialize, MH_STATUS, MhHook, mh_install_hook_once};
 use crate::*;
 use crate::{crashlog::*, telemetry::*};

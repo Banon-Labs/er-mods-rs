@@ -2,8 +2,7 @@
 //! SIMULTANEITY -- the single highest-value missing signal for the switch-reload
 //! dip.
 //!
-//! STEP4 root cause (bd STEP4-reload-dip-is-not-GPU-bound-renderdoc-proven): the
-//! mod own_load reload loads in-place, so the character becomes movable while
+//! The mod own_load reload loads in-place, so the character becomes movable while
 //! CSWorldGeomMan block streaming is still running -> the streaming pipeline
 //! OVERLAPS the playable window = the per-frame CPU dip. The native reload settles
 //! streaming before movability (no dip). This oracle reads, in the same tick,
@@ -91,7 +90,7 @@ fn world_chr_man_base() -> usize {
 }
 
 /// `WorldChrMan.main_player.is_some()` via the typed singleton (matches the
-/// product idiom write_oracle.rs:311). Passive field read; the world is torn down
+/// product idiom in er-quickload's write_oracle.rs). Passive field read; the world is torn down
 /// -> Err/None -> false.
 fn player_present() -> bool {
     matches!(unsafe { eldenring::cs::WorldChrMan::instance() }, Ok(wcm) if wcm.main_player.is_some())

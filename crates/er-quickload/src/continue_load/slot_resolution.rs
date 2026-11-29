@@ -1,12 +1,8 @@
 use super::*;
 
-/// Crash-on-not-loaded watchdog (privacy-policy-gated-on-character-presence-confirmed-2026-06-23):
-/// the Bandai-Namco privacy policy / new-game state shows only when the active profile has no
-/// character (profile_slot_active == 0). When a load is expected (not telemetry-only) and the profile
-/// summary has been present but reports zero active slots for a settle window, the selected save did
-/// not load -> abort instantly so the failure is loud + fast (no stall on the policy).
-/// profile_slot_active != 0 is the single "save loaded" semaphore (explicit redirect/default save read
-/// and char present and policy never builds).
+/// Abort when the profile summary reports zero active slots for a settle window: the selected save
+/// did not load, and the game would otherwise stall on the new-game privacy policy, which shows only
+/// when the active profile has no character. `profile_slot_active != 0` means the save loaded.
 pub(crate) unsafe fn save_load_watchdog() {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     if save_override_telemetry_only() {
@@ -19,14 +15,13 @@ pub(crate) unsafe fn save_load_watchdog() {
     let summary =
         unsafe { safe_read_usize(gdm + crate::SLOT_MANAGER_CONTAINER_OFFSET) }.unwrap_or(NULL);
     if summary == NULL {
-        return; // profile summary not loaded yet -> still booting, do not count
+        return; // still booting
     }
-    // Profile-summary slot-active array offset == size_of::<usize>() (matches telemetry's read).
+    // Slot-active array at summary + size_of::<usize>() (same read as telemetry).
     let active = unsafe { safe_read_usize(summary + core::mem::size_of::<usize>()) }.unwrap_or(0);
     if active != 0 {
-        SAVE_WATCHDOG_ZERO_FRAMES.store(0, Ordering::SeqCst); // char present -> save loaded
-        // First gold load done: stop redirecting %APPDATA% so writes + later loads go to the real
-        // default C: dir (the Z: write fails + would mutate the gold). One-shot.
+        SAVE_WATCHDOG_ZERO_FRAMES.store(0, Ordering::SeqCst);
+        // First load done: writes and later loads go to the real default dir, not the redirect.
         if !SAVE_FIRST_LOAD_DONE.swap(true, Ordering::SeqCst) {
             append_autoload_debug(format_args!(
                 "save-override: FIRST-LOAD-DONE (profile_slot_active=0x{active:x}) -- reverting %APPDATA% redirect to the real default dir for writes + subsequent loads"
@@ -50,10 +45,9 @@ pub(crate) unsafe fn save_load_watchdog() {
         std::process::abort();
     }
 }
-/// Resolve the full-read target slot: a configured OWN_STEPPER_SLOT (>=0, from the trigger-file
-/// "slot=N"), else DLL config/env autoload slot (>=0), else FULLREAD_DEFAULT_SLOT (Banon = 0).
+/// Resolve the full-read target slot: the missing-save picker's choice, else OWN_STEPPER_SLOT
+/// (trigger-file "slot=N"), else the configured autoload slot, else FULLREAD_DEFAULT_SLOT.
 pub(crate) fn native_fullread_slot() -> i32 {
-    // Missing-save picker: the user explicitly chose this slot; it wins over any configured default.
     if let Some(slot) = missing_save_picker_selected_slot() {
         return slot;
     }
@@ -68,16 +62,11 @@ pub(crate) fn native_fullread_slot() -> i32 {
     }
     FULLREAD_DEFAULT_SLOT
 }
-/// Terminal non-commit disarm for the full-read chain. Submit arms the
-/// native slot-request register (`GameMan::requestedSaveSlotLoadIndex`) so the native chain resolves
-/// our slot. On every done exit, including the commit handoff, the register must be
-/// returned to the no-request sentinel: the in-game save manager services any >=0 request on the
-/// first frames after world arrival, which runs a second full deserialize into the already-live
-/// world and exhausts the CSGaitemImp free queue -- the gaitemInsTable[-1] AV at 1.16.2 0x67141a
-/// (6/6 picker-boot crashes 2026-07-07; explicit save_file repro 2026-07-08, ~25s in, immediately
-/// after save_state 1->2). Earlier code assumed continue_confirm consumed the pending request, but
-/// runtime gm-snap proved requestedSaveSlotLoadIndex survived as 0 until the crash, so commit must
-/// disarm too.
+/// Return `GameMan::requestedSaveSlotLoadIndex` to the no-request sentinel. Every done exit needs
+/// this, the commit handoff included: the in-game save manager services any >=0 request in the
+/// first frames after world arrival, running a second full deserialize into the live world that
+/// exhausts the CSGaitemImp free queue (gaitemInsTable[-1] AV, 1.16.2 0x67141a; 6/6 picker-boot
+/// crashes 2026-07-07). gm-snap showed continue_confirm leaves the request at 0 until the crash.
 unsafe fn fullread_disarm_slot_request(gm: usize, reason: &str) {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     if gm == NULL {
@@ -98,39 +87,9 @@ unsafe fn fullread_disarm_slot_request(gm: usize, reason: &str) {
         "native-fullread: DISARM requestedSaveSlotLoadIndex {prev} -> {OWN_STEPPER_SLOT_NONE} ({reason}) -- no pending native load request may survive a non-commit exit"
     ));
 }
-/// Observe-only native full-save-read tick, reached through the er-title-flow seam. Runs
-/// each frame instead of the own_stepper forcing logic (no SetState forcing for boot); the caller
-/// pass-throughs to OWN_STEPPER_ORIG_IDX10 so the native title machine advances untouched. Once the
-/// live TitleTopDialog menu action is semantically validated (TitleTopDialog vtable,
-/// [dialog+0xa48] registry, Load-Game node/action chain),
-/// it runs the full-save-read load chain as a per-frame phase
-/// machine at the live menu (where the FD4 IO worker pool 0x14485a178 is live so the submit drains)
-/// (2.7.2.0 addresses):
-///   SUBMIT: set `GameMan::requestedSaveSlotLoadIndex` (step 1), set_save_slot 0x14067bb10
-///           (step 2 -> `GameMan::saveSlot`), submit full read 0x14067c4a0 (step 3, type-0xa).
-///   DRAIN:  tick lane 0x14067a810 + poll 0x14067a480 each frame until `GameMan::saveState==3`
-///           (step 4).
-///   DESER:  deserialize 0x14067c590(slot) once at resident saveState (step 5 ->
-///           `GameMan::stayInMultipleAreaBlockId` = real map).
-///   GUARD:  loaded map != 0xa010000 (m10 default) and char fingerprint present (level>=10 + name) (step 6).
-///   Confirm (step 7, the sole save write): Only if the guard passes and native_fullread_commit_enabled():
-///           continue_confirm 0x140b0fd50(rcx=shim{[owner]=live_title_owner});
-///           it takes the non-NewGame branch when owner+0x284!=1, sets owner+0xbc=c30 + SetState5
-///           (AUTOSAVES). Without the
-///           commit sub-gate, stops at guard (verify-ONLY: log only, no continue_confirm/NO SetState5).
-/// Reuses cold_char_mount_drive's submit/lane/poll/deser calls (exact RVAs) but builds/pumps no
-/// selector step (probe-12 crash) and forces no SetState for boot. Logs saveState/loaded-map/level
-/// each frame.
-/// Record that the title-time save deserialize `0x14067c590` is about to be called.
-///
-/// `0x14067c590` has exactly one caller in the image -- `CS::MoveMapStep::DoSaveStuff`, reachable
-/// only from `MoveMapStep::Update`, the in-world step. Calling it from the boot title is calling it
-/// outside every precondition that caller establishes, and a picked save died there. The routing
-/// fix (`er_title_flow::autoload_route`) sends a picked save down the native Continue row instead,
-/// so this must never fire on a correct run; the counter exists so a regression is loud in
-/// `oracle_title_time_deser_calls` rather than silent until the next crash.
-///
-/// It is bumped before the call, so a run that dies inside the deserialize still leaves the count.
+/// Count a title-time call of the save deserialize `0x14067c590`, before the call so a run that dies
+/// inside it still leaves the count. Its only caller in the image is `CS::MoveMapStep::DoSaveStuff`
+/// (in-world, from `MoveMapStep::Update`); a correct run reports `oracle_title_time_deser_calls=0`.
 fn note_title_time_deser(slot: i32, reason: &str) {
     let total =
         er_telemetry_core::counters::TITLE_TIME_DESER_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
@@ -140,6 +99,16 @@ fn note_title_time_deser(slot: i32, reason: &str) {
         "native-fullread: TITLE-TIME DESER about to call 0x{DESERIALIZE_SLOT_RVA:x}(slot={slot}) reason={reason} -- call #{total}; a correct product run reports oracle_title_time_deser_calls=0, so this is either the narrow loose-save fallback or a routing regression"
     ));
 }
+/// Native full-save-read chain, one phase per frame at the live title menu (where the FD4 IO worker
+/// pool 0x14485a178 drains the submit), reached through the er-title-flow seam. 2.7.2.0 addresses:
+///   SUBMIT: set `GameMan::requestedSaveSlotLoadIndex`, set_save_slot 0x14067bb10
+///           (`GameMan::saveSlot`), submit full read 0x14067c4a0 (type-0xa).
+///   DRAIN:  tick lane 0x14067a810 + poll 0x14067a480 until `GameMan::saveState==3`.
+///   DESER:  deserialize 0x14067c590(slot) (`GameMan::stayInMultipleAreaBlockId` = real map).
+///   GUARD:  real loaded map and character fingerprint.
+///   then, only if the guard passes and native_fullread_commit_enabled(): continue_confirm
+///           0x140b0fd50(rcx=shim{[owner]=live_title_owner}); non-NewGame branch when
+///           owner+0x284!=1, sets owner+0xbc=c30 + SetState5 (autosaves; the sole save write).
 pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     const WAIT_INC: usize = 1;
@@ -155,26 +124,12 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
         }
         return;
     }
-    // A save committed through the missing-save picker is loaded by the game, and this chain must
-    // not touch it.
-    //
-    // On 1.17.1 the commit is the whole loader: `complete_missing_save_selection_from_picker`
-    // releases the held save-data `ShowProgressJob`, that job re-reads the container, and the game
-    // calls its own LoadGame builder (bd `dead-boot-picker-is-the-only-loader-on-1171-2026-09-13`,
-    // which reached a live character with no Continue row and no `native-fullread` anywhere in the
-    // run). Submitting a second, hand-built full read into that is not a belt-and-braces: the two
-    // race, the game's save IO refuses ours, and refusing it runs `FUN_140e6f200`, which unloads
-    // the file cap and frees the request object the native job was still using. Every poll after
-    // that answers 4 -- "no save IO object" -- so our submit does not merely fail, it takes the
-    // native load down with it.
-    //
-    // Measured 2026-09-13 11:23 and 11:28, both on a picked save the picker had read a level-150
-    // character out of: submit at +18122 ms returned `b80=2`, the poll answered 5 then 4 inside
-    // 20 ms, `b80` was 0 by the first drain tick, and the boot sat on `PREPARING SAVE 6/11` with
-    // `c30=0xa010000` for the rest of the run.
-    //
-    // Same shape and same remedy as the `System->Quit` stand-down directly above: when a native
-    // owner is driving the load, this chain observes and does not steer.
+    // A save committed through the missing-save picker is loaded by the game: the commit releases
+    // the held save-data `ShowProgressJob`, which re-reads the container and calls the game's own
+    // LoadGame builder (bd `dead-boot-picker-is-the-only-loader-on-1171-2026-09-13`). A second full
+    // read races it; the game refuses ours via `FUN_140e6f200`, which frees the request object the
+    // native job still uses, and every later poll answers 4 (runs 2026-09-13 11:23 and 11:28: stuck
+    // on `PREPARING SAVE 6/11`, `c30=0xa010000`).
     let picker_committed =
         er_telemetry_core::counters::SAVE_PICKER_OVERLAY_PICK_COUNT.load(Ordering::SeqCst) != 0;
     if picker_committed {
@@ -186,8 +141,6 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
         }
         return;
     }
-    // Already finished: keep observing (the golden oracle is written by the caller's telemetry once
-    // the native pump streams the world).
     if phase == FULLREAD_PHASE_DONE {
         if n % FULLREAD_LOG_INTERVAL == NULL as u64 {
             let loaded_map = if gm != NULL {
@@ -204,19 +157,10 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
         }
         return;
     }
-    // The Load-Game action-node scan is a readiness gate (and log provenance) only -- the load chain
-    // below uses slot/gm/base, never the node. For direct-file save sources (missing-save picker or
-    // explicit loose save_file) the product tick has already confirmed the live menu is open and the IO
-    // pool is up, so skip the scan there: it can be over-strict and would otherwise stall on a menu with
-    // no separate Load-Game node / stale profile summary.
-    // The default boot save reaches here for the same reason a picked one does: the native Continue
-    // row cannot be identified on this build, and the node this scan looks for does not live in the
-    // dialog at all -- the title's rows are ref-counted CS::MenuMemberFuncJob nodes chained into a
-    // FixOrderJobSequence by the registrar 0x1409b3be0 and owned by the menu manager, so the bounded
-    // flat scan of the dialog object reports hits=0 every tick by construction (measured 2026-09-06,
-    // 1280 qwords). Gating the chain on it would stall a default boot forever. The summary
-    // fingerprint is the real precondition -- the chain loads what the record describes -- and the
-    // boot container repair now satisfies it.
+    // The Load-Game node scan is only a readiness gate; the chain never uses the node. Skipped for
+    // direct-file sources and a real boot summary record: the title's rows are ref-counted
+    // CS::MenuMemberFuncJob nodes chained into a FixOrderJobSequence by the registrar 0x1409b3be0 and
+    // owned by the menu manager, so a flat scan of the dialog finds none (2026-09-06, 1280 qwords).
     let direct_file_source =
         direct_save_file_source_active() || er_profile_summary_core::boot_slot_summary_real();
     let action = unsafe { title_menu_action_ready(owner, base) };
@@ -243,12 +187,9 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
     let read_i32 = |off: usize| unsafe { *((gm + off) as *const i32) };
 
     if phase == FULLREAD_PHASE_SUBMIT {
-        // Step 0: mark the target slot occupied so the native save-load gate (0x14067c500, which reads
-        // ProfileSummary->saveSlotsStates[slot]) accepts it. At a missing-save boot the boot save-check
-        // has not populated ProfileSummary, so saveSlotsStates[slot]==0 and the load is refused. The
-        // full-read below reads the character data itself, but the gate still needs the occupancy flag.
-        // MarkProfileIndexAsUsed 0x262260(profileSummary, slot) sets it with no other side effect;
-        // idempotent. Skip if ProfileSummary is not resolvable yet.
+        // Mark the slot occupied: the native save-load gate (0x14067c500) reads
+        // ProfileSummary->saveSlotsStates[slot], which a missing-save boot leaves 0.
+        // MarkProfileIndexAsUsed 0x262260(profileSummary, slot) has no other side effect.
         let gdm_for_mark = game_data_man_ptr_or_null();
         let summary = if gdm_for_mark != NULL {
             unsafe { safe_read_usize(gdm_for_mark + SLOT_MANAGER_CONTAINER_OFFSET) }.unwrap_or(NULL)
@@ -269,10 +210,8 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
             };
             let _ = unsafe { mark(summary, slot) };
         }
-        // Step 1: set `GameMan::requestedSaveSlotLoadIndex`; resolver (1.16.2 0x1406793c0) returns this
-        // field so the native chain resolves our slot. Save-safe (an in-memory selector).
+        // The resolver (1.16.2 0x1406793c0) returns this field, so the native chain uses our slot.
         unsafe { *((gm + GAME_MAN_REQUESTED_SAVE_SLOT_LOAD_INDEX_B78_OFFSET) as *mut i32) = slot };
-        // Step 2: set_save_slot 0x14067bb10(slot) -> `GameMan::saveSlot=slot`.
         let set_save_slot: unsafe extern "system" fn(i32) = unsafe {
             std::mem::transmute(
                 match crate::gated_game_fn(
@@ -285,8 +224,7 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
             )
         };
         unsafe { set_save_slot(slot) };
-        // Step 3: submit the full read 0x14067c4a0 (type-0xa; sets `GameMan::saveState=2`,
-        // the deserialize arm). At the live menu the FD4 IO worker pool is live so this drains.
+        // Sets `GameMan::saveState=2`, the deserialize arm.
         let submit: unsafe extern "system" fn(i32) -> i32 = unsafe {
             std::mem::transmute(
                 match crate::gated_game_fn(
@@ -330,9 +268,7 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
     }
 
     if phase == FULLREAD_PHASE_DRAIN {
-        // Step 4: tick lane 0x14067a810 (saveState==1/2 IO tick) + poll 0x14067a480 each frame
-        // until `GameMan::saveState==3` (resident, the 0x280000 buffer drained). Reuses
-        // cold_char_mount's calls.
+        // Lane = the saveState 1/2 IO tick; 3 = resident (the 0x280000 buffer drained).
         let lane: unsafe extern "system" fn() -> i32 = unsafe {
             std::mem::transmute(
                 match crate::gated_game_fn(B80_LANE1_DRIVER_RVA, "B80_LANE1_DRIVER_RVA") {
@@ -370,15 +306,8 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
             ));
             unsafe { fullread_disarm_slot_request(gm, "drain-timeout") };
             FULLREAD_PHASE.store(FULLREAD_PHASE_DONE, Ordering::SeqCst);
-            // The read did not stall on us -- the game refused it. Its own load poll says so, one
-            // answer per branch, and those answers are the only thing that can tell the player
-            // what went wrong: the game raises a message box with the same news and this mod
-            // suppresses every pre-world message box, so nothing else reaches the screen.
-            //
-            // Before this, the boot simply parked. The label sat on `PREPARING SAVE 6/11` for the
-            // rest of the run with no banner, no picker and no way forward -- measured 2026-09-13
-            // 11:23, where the poll answered 5 then 4 within 20 ms of the submit and the run then
-            // logged nothing but drain ticks for 20 seconds.
+            // The game refused the read. Its load-poll answers go to the picker's reason text: the
+            // game's own message box saying so is suppressed with every pre-world message box.
             let answers = er_save_suppress::load_poll_answers_seen();
             let measured = answers
                 .iter()
@@ -406,52 +335,32 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
     }
 
     if phase == FULLREAD_PHASE_DESER {
-        // Switch feed + stale-table fix (1.16.2 0x67141a + soft-lock, 2026-07-16, workflow wf_0a1d790f). Two bugs on a
-        // 2nd+ consecutive System->Quit->Load-Profile switch, both here:
-        //  (a) CRASH: the native deser's inner CSGaitemImp::Deserialize (2.7.2.0 game+0x672430) runs on the prior
-        //      character's stale gaitem table -> AV at (1.16.2) game+0x67141a. Fix: reset the singleton to pristine
-        //      first (own_load_reset_gaitem_singleton, the same native per-item release continue_confirm uses).
-        //  (b) soft-LOCK: the native deser(slot) reads the game's resident IO buffer, which on switch 2 comes
-        //      back m10-null (c30=0xa010000, a level-9 shell) and never populates -> guard never passes ->
-        //      the commit block's continue_confirm/SetState5 never fires -> done observe-loops forever.
-        // Fix (b): instead of the un-gated native deser, feed our own on-disk slot bytes through the same
-        // native parser (own_load_feed_deserialize arms OWN_LOAD_GATE) so c30 becomes deterministically real
-        // -> guard passes -> commit fires the native continue_confirm (our hook forwards it, no re-feed) ->
-        // SetState5 streams the character. Latch FRESH_DESER_DONE=1 so switch-1's own clean-title continue_confirm
-        // and this path never both feed -- exactly one deserialize per switch. Boot / non-switch (picked==max,
-        // or continue_confirm already fed) falls back to the native deser unchanged.
+        // Two failures on a 2nd+ consecutive switch (2026-07-16):
+        //  (a) the native deser's inner CSGaitemImp::Deserialize (2.7.2.0 game+0x672430) runs on the
+        //      previous character's gaitem table -> AV at 1.16.2 game+0x67141a. Reset the singleton
+        //      first (own_load_reset_gaitem_singleton, the release continue_confirm uses).
+        //  (b) the native deser reads the game's resident IO buffer, which on switch 2 is an m10-null
+        //      level-9 shell (c30=0xa010000), so the guard never passes. Feed our on-disk slot bytes
+        //      through the same native parser instead (own_load_feed_deserialize arms OWN_LOAD_GATE),
+        //      latching FRESH_DESER_DONE=1 so exactly one deserialize happens per switch.
         let picked = SYSTEM_QUIT_QUICKLOAD_SELECTED_SLOT.load(Ordering::SeqCst);
         let switch_feed_case = picked < TITLE_PROFILE_SLOT_COUNT
             && gm != TITLE_OWNER_SCAN_START_ADDRESS
             && unsafe { PlayerIns::local_player_mut() }.is_err()
             && SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_DONE.load(Ordering::SeqCst) == 0;
-        // The boot default save, with a real live summary record for the target slot and no player
-        // in the world yet: the same feed the switch case uses, for the same measured reason.
+        // The boot default save with a real live summary record and no player yet: the same feed.
+        // A title-time deserialize on boot is also a known hazard (runs 2026-09-06 09:59/10:04:
+        // playable, then ~2.2s after world entry `WORLD LOST: c30 0xe000000 -> 0xa010000`); the
+        // deserialize belongs in-world, from `CS::MoveMapStep::DoSaveStuff`.
         let boot_feed_case = !switch_feed_case
             && gm != TITLE_OWNER_SCAN_START_ADDRESS
             && unsafe { PlayerIns::local_player_mut() }.is_err()
             && er_profile_summary_core::boot_slot_summary_real();
-        // Do not DESERIALIZE at the title on the boot path. Measured 2026-09-06 (two runs, 09:59
-        // and 10:04): feeding the slot here makes `c30` real before `continue_confirm`, the world
-        // then loads and is playable (`LOAD-CORRECTNESS name="Banon" level=150`,
-        // `T_controllable player=1`), and ~2.2 s after world entry the MoveMap child finishes, the
-        // advancer raises `menuData+0x5e`, `InGameStep+0xd8` drains through its session-end arm and
-        // `WORLD LOST: c30 0xe000000 -> 0xa010000` fires -- the user's black screen and the looping
-        // "at the end of the previous session" MessageBox. The same shape the System->Quit switch
-        // hit, and bd `step-requestwait-d8-2-to-1-conversion...` records why the d8 2->1 rewrite is
-        // not the answer: it re-drives a load the game had already finished and trades the black
-        // screen for a permanent stall in STEP_WorldResWait.
-        //
-        // The repo's own routing design already says where the deserialize belongs -- In-world,
-        // from `CS::MoveMapStep::DoSaveStuff`, the only native caller `0x14067c590` has. Doing it
-        // at the title is what `note_title_time_deser` exists to make loud, and a correct product
-        // run reports `oracle_title_time_deser_calls = 0`.
         let dret = if switch_feed_case {
             unsafe { own_load_reset_gaitem_singleton(base) };
             if unsafe { own_load_feed_deserialize(base, gm, picked as i32) } {
                 SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_DONE.store(1, Ordering::SeqCst);
-                // Which slot's deserialize completed (slot+1) -- ground truth for the
-                // published-vs-loaded portrait oracle. See er_telemetry_core counters.
+                // slot+1: ground truth for the published-vs-loaded portrait oracle.
                 er_telemetry_core::counters::SYSTEM_QUIT_FRESH_DESER_DONE_SLOT
                     .store(picked + 1, Ordering::SeqCst);
                 append_autoload_debug(format_args!(
@@ -474,17 +383,9 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
                 unsafe { deser(slot) }
             }
         } else if boot_feed_case {
-            // The boot path hits the identical failure (b) described above, so it takes the identical
-            // fix. Measured run 2026-09-06 09:46:35: the drain reached resident(3) after 17 ticks --
-            // the read itself is fine -- and then the native deser returned 0 with
-            // `c30=0xa010000 level=9`, the m10-null level-9 shell, so guard failed and the boot went
-            // to done without a character. That is the same "reads the game's resident IO buffer and
-            // gets a shell" symptom the switch case above already solves by feeding our on-disk slot
-            // bytes through the same native parser.
-            //
-            // Gated on the slot's live `CS::ProfileSummary` record being real, which the boot
-            // container repair establishes before the title menu is built -- so this feeds a slot we
-            // have already decoded, never a guess.
+            // Failure (b) on boot too (run 2026-09-06 09:46:35: resident after 17 ticks, then the
+            // native deser gave `c30=0xa010000 level=9`). The slot's live `CS::ProfileSummary`
+            // record is real (boot container repair), so this feeds an already-decoded slot.
             unsafe { own_load_reset_gaitem_singleton(base) };
             if unsafe { own_load_feed_deserialize(base, gm, slot) } {
                 append_autoload_debug(format_args!(
@@ -498,8 +399,6 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
                 0
             }
         } else {
-            // Step 5: deserialize 0x14067c590(slot) once at resident saveState -> writes
-            // `GameMan::stayInMultipleAreaBlockId` = real map.
             let deser: unsafe extern "system" fn(i32) -> i32 = unsafe {
                 std::mem::transmute(
                     match crate::gated_game_fn(DESERIALIZE_SLOT_RVA, "DESERIALIZE_SLOT_RVA") {
@@ -511,25 +410,13 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
             note_title_time_deser(slot, "boot-fullread");
             unsafe { deser(slot) }
         };
-        // Clear the warp request the DESERIALIZE just raised. `0x14067c590` ends with
-        // `SetMoveMapStepBlockId(GameMan+0xc30)` and `warpRequested = true` -- correct for the
-        // native flow, where this runs in-world from `CS::MoveMapStep::DoSaveStuff` and the map
-        // move consumes the request on the same pass. We run it at the title, so nothing consumes
-        // it, and it is still set when `CS::MoveMapStep`'s ending-request evaluator makes its first
-        // call after the world arrives.
-        //
-        // Measured, run 2026-09-06 10:38:51, sampled at that evaluator's own entry rather than
-        // downstream of it: `rt5d=0 warp=1 b7c=0 b7d=0 force=0 session_proto=6 dead_reset=0`.
-        // `GameManIsWarpRequested()` is term 7 of the nine, one true term is all `cVar10` needs,
-        // and the call it was read on is the one that raised `menuData+0x5e`. Everything after is
-        // the documented chain: the MoveMap child leaves resident step 18, `InGameStep` drains
-        // `+0xd8` through its session-end arm, `STEP_GameStepWait` does
-        // `SetMapId(0xff,0xff,0xff,0xff)` -- `WORLD LOST`, the black screen, and the looping
-        // "at the end of the previous session" MessageBox.
-        //
-        // The destination the world actually needs is not this flag: it is
-        // `GameMan+0x14` (moveMapStepBlockId), which the same deserialize sets and which
-        // `movemap-init-block #1` measured as the correct `0xe000000` on these runs.
+        // Clear the warp request the deserialize raised. `0x14067c590` ends with
+        // `SetMoveMapStepBlockId(GameMan+0xc30)` and `warpRequested = true`; in-world the map move
+        // consumes it, but at the title nothing does, and the ending-request evaluator's first
+        // in-world call sees it (run 2026-09-06 10:38:51, at evaluator entry: `rt5d=0 warp=1 b7c=0
+        // b7d=0`; `GameManIsWarpRequested()` is term 7 of nine, one true term sets `cVar10`), raising
+        // `menuData+0x5e` and ending in `WORLD LOST`. The destination is `GameMan+0x14`
+        // (moveMapStepBlockId), which the same deserialize sets (`0xe000000` on those runs).
         if gm != TITLE_OWNER_SCAN_START_ADDRESS {
             let warp_before = unsafe {
                 er_game_base::mem::safe_read_u8(
@@ -562,18 +449,8 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
         return;
     }
 
-    /// A full-read exit that refused to load anything must hand the user the save picker, not a dead
-    /// title.
-    ///
-    /// Every caller has just decided "this save cannot be loaded" and disarmed the pending native slot
-    /// request, so the boot has no remaining path to a character: no Continue row was fired, no
-    /// `SetState5`, nothing further is queued. Before 2026-09-06 all three such exits simply stored
-    /// `FULLREAD_PHASE_DONE` and returned, and the title then sat forever -- measured on the product
-    /// path with slot 0 = "Hero" RL7, `GUARD FAIL ... -> DONE` at +16243ms and no further progress.
-    ///
-    /// One-shot by construction: `arm_missing_save_picker_after_boot` returns whether this call armed
-    /// it, so a phase that is polled every frame cannot re-arm or spam. The refusal itself is logged by
-    /// the caller; this only reports what recourse the user was given.
+    /// A full-read exit that loaded nothing offers the save picker; otherwise the title has no path
+    /// to a character. One-shot (`arm_missing_save_picker_after_boot` reports whether it armed).
     fn fullread_offer_save_picker(reason: er_save_picker_core::reason::MissingSaveReason) {
         let armed = crate::offer_missing_save_picker(reason);
         append_autoload_debug(format_args!(
@@ -584,79 +461,33 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
     }
 
     if phase == FULLREAD_PHASE_GUARD {
-        // Step 6: Guard. The loaded map must not be the m10 default shell unless the selected slot
-        // really saved there, and the character fingerprint must be present. This is the hard gate
-        // for the only save write.
+        // The hard gate for the only save write: a real loaded map and the character fingerprint.
         let loaded_map = read_i32(GAME_MAN_STAY_IN_MULTIPLE_AREA_BLOCK_ID_C30_OFFSET);
         let (fp_real, level, name_len) = unsafe { char_fingerprint(base) };
-        // `FULLREAD_C30_M10_DEFAULT` (0xa010000, `m10_01_00_00`) is the map the title-time
-        // deserialize leaves behind when it hands back an empty shell instead of a character, which
-        // is why it reads as "nothing loaded" here. It is also the Chapel of Anticipation, where
-        // every character in the game begins, so a character who has not yet left it saves on that
-        // exact map and is byte-identical to the sentinel.
-        //
-        // Measured 2026-09-21 on a character the user created minutes earlier: the container's
-        // slot 0 body carries saved map `10 01 00 00`, the full read reached
-        // `DESER slot=0 ret=0 c30=0xa010000 level=10` with the character's real 8-unit name, and
-        // the guard still refused on `c30_real=false` alone with `fp_real=true level_real=true`.
-        // The autoload armed the missing-save picker for a save that had loaded correctly.
-        //
-        // So ask the slot itself. The live `CS::ProfileSummary` record carries the map its
-        // character is saved on, and when that map is the one the deserialize produced, the value
-        // is this character's own position rather than the shell's default. Fails closed twice
-        // over: `profile_slot_fingerprint` answers `(false, -1, 0, 0)` on any unreadable record, and
-        // `slot_is_real` requires that record to hold a real character, so an empty or torn slot
-        // leaves the sentinel test exactly as it was.
-        //
-        // This is narrower than the weakening reverted below. `fp_real` and `level_real` stay
-        // required and unchanged, and the 2026-09-06 incident is still rejected: its c30 was the
-        // m10 default while the requested slot held a level-150 character whose recorded map was
-        // not m10, so the two would not agree and `c30_real` would still be false.
+        // `FULLREAD_C30_M10_DEFAULT` (0xa010000, `m10_01_00_00`) is what an empty-shell deserialize
+        // leaves, but also the Chapel of Anticipation, where every character starts (a fresh
+        // character measured 2026-09-21: `c30=0xa010000 level=10`, real name). So m10 counts as real
+        // when the slot's live `CS::ProfileSummary` record is real and saved on that same map.
+        // `profile_slot_fingerprint` answers `(false, -1, 0, 0)` on an unreadable record.
         let fullread_slot = native_fullread_slot();
         let (slot_is_real, slot_map, _slot_level, _slot_name_len) =
             unsafe { profile_slot_fingerprint(fullread_slot) };
         let loaded_map_is_this_slots_own_map = slot_is_real && slot_map == loaded_map;
         let loaded_map_real = loaded_map != GAME_MAN_C30_UNSET
             && (loaded_map != FULLREAD_C30_M10_DEFAULT || loaded_map_is_this_slots_own_map);
-        // Accepted concrete source -> any real level. `loaded_map_real` + `fp_real` are the hard
-        // new-game/null blockers; the `>= 10` floor is only a heuristic for the diagnostic path
-        // where nothing preselected a source, and it must not outrank a source the boot check
-        // already validated.
-        //
-        // The default user save is such a source, and leaving it out cost a working autoload
-        // (2026-09-06). The product path -- `~/Elden/launch.sh`, no `save_file` configured -- logs
-        // `save-override: DEFAULT-USER-SAVE` after `active_default_save_file()` finds a readable
-        // container of the expected size for the live SteamID64, which is every bit as concrete as
-        // a configured file; it simply needs no staging because the game already reads that path.
-        // But only `direct_save_file_source_active()` counted, so the floor stayed at 10 and slot 0
-        // = "Hero" RL7 was refused: `guard c30_real=true fp_real=true level=7 level_real=false ->
-        // guard_pass=false`, `GUARD FAIL -- NO continue_confirm`, character never entered the world.
-        //
-        // This is not the weakening that was reverted below. That one dropped `c30_real && fp_real`
-        // themselves; both stay required here and both were true in the measurement above. The
-        // level-9 new-game sentinel the floor was aimed at is refused independently by those two --
-        // the 10:26:57 incident logged `c30_real=false fp_real=false level_real=false`, so the
-        // conjunction already rejected it three times over and the floor added nothing.
+        // A concrete source (direct file, or the default user save) accepts any real level; the
+        // `>= 10` floor is a heuristic for the diagnostic path only (a level-7 default save was
+        // refused by it, 2026-09-06). The map and fingerprint tests stay required either way.
         let min_level = if direct_save_file_source_active() || default_user_save_source_active() {
             1
         } else {
             FULLREAD_MIN_REAL_LEVEL
         };
         let level_real = level >= min_level;
-        // Reverted 2026-09-06, and the reason is written here so nobody re-derives it. This
-        // briefly accepted "the live `CS::ProfileSummary` record for the slot is real" instead of
-        // `c30_real && fp_real && level_real`, on the reasoning that `c30` is written by the
-        // deserialize and so cannot be a precondition for the commit that causes it. The reasoning
-        // was sound and the change was still wrong: `continue_confirm` + SetState5 with no loaded
-        // character does not deserialize later, it starts a new game. Measured, run 2026-09-06
-        // 10:26:57 on the user's own default save: `guard ... c30_real=false fp_real=false
-        // level_real=false -> guard_pass=true`, then `load-correctness name="_" level=9
-        // c30=0xa010000` and the character-creation intro cutscene on screen, one autosave away
-        // from overwriting slot 0 (Banon, RL150). The run was torn down and the container verified
-        // intact.
-        //
-        // This guard is the hard gate for the only save write in the chain. It does not get
-        // weakened to make a path pass; a path that cannot satisfy it has not loaded a character.
+        // Do not weaken this guard. `continue_confirm` + SetState5 with no loaded character starts a
+        // new game: run 2026-09-06 10:26:57 passed a summary-record-only guard and reached the
+        // character-creation intro (`name="_" level=9 c30=0xa010000`), one autosave from
+        // overwriting slot 0.
         let guard_pass = loaded_map_real && fp_real && level_real;
         let commit = native_fullread_commit_enabled();
         let guard_waits = FULLREAD_DRAIN_WAITS.fetch_add(WAIT_INC, Ordering::SeqCst) as u64;
@@ -678,22 +509,11 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
             ));
             unsafe { fullread_disarm_slot_request(gm, "guard-fail") };
             FULLREAD_PHASE.store(FULLREAD_PHASE_DONE, Ordering::SeqCst);
-            // And give the user somewhere to go (user, 2026-09-06: "that guard definitely should
-            // not have soft locked the load, if anything it should have prompted the save picker").
-            //
-            // Refusing the commit is correct -- this guard is the hard gate on the only save write
-            // and does not get weakened. But refusing it and then doing nothing leaves the title
-            // sitting there with no Continue, no picker and no explanation, which is the softlock
-            // the user hit: `GUARD FAIL ... -> DONE` at +16243ms and the run never moved again.
-            // "This save cannot be loaded" is exactly the condition the missing-save picker exists
-            // for, and the empty-profile path one screen earlier already answers it that way.
             fullread_offer_save_picker(
                 er_save_picker_core::reason::MissingSaveReason::FullReadGuardFailed,
             );
             return;
         }
-        // Step 7 is hard-gated behind both the guard above and the commit sub-gate (default off):
-        // Verify-only by default -- stop here (log only, no continue_confirm/NO SetState5).
         if !commit {
             append_autoload_debug(format_args!(
                 "native-fullread: GUARD PASS (stayInMultipleAreaBlockId=0x{loaded_map:x} level={level}) but VERIFY-ONLY (commit sub-gate OFF) -- NO continue_confirm, NO SetState5 -> DONE (save-safe). Set ER_QUICKLOAD_FULLREAD_COMMIT=1 / er-quickload-fullread-commit.txt to commit."
@@ -702,11 +522,10 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
             FULLREAD_PHASE.store(FULLREAD_PHASE_DONE, Ordering::SeqCst);
             return;
         }
-        // COMMIT: continue_confirm 0x140b0fd50(rcx=&shim{[owner]=title_owner}). Disasm shows it
-        // reads shim+8, only takes the NewGame branch when owner+0x284 == 1, otherwise writes
-        // owner+0xbc, calls SetState5, then touches owner+0x138/+0x300. The product Continue path uses
-        // this live title owner; using the stale GameDataMan+8 owner here can crash at owner+0x300
-        // after the direct-file fullread succeeds.
+        // continue_confirm 0x140b0fd50(rcx=&shim{[owner]=title_owner}) (disasm): reads shim+8, takes
+        // the NewGame branch only when owner+0x284 == 1, else writes owner+0xbc, calls SetState5,
+        // then touches owner+0x138/+0x300. Use the live title owner; the stale GameDataMan+8 owner
+        // can crash at owner+0x300.
         let owner_obj = owner;
         if owner_obj == NULL {
             append_autoload_debug(format_args!(
@@ -755,10 +574,8 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
         );
         unsafe { confirm(shim_ptr) };
         // continue_confirm starts the native world stream but does not reliably consume
-        // `GameMan::requestedSaveSlotLoadIndex`. If the requested slot survives into the first post-world save state, DoSaveStuff runs a second
-        // full-deserialize into the already-live PlayerGameData and crashes in CSGaitemImp::Deserialize
-        // (1.16.2 0x14067141a, gaitemInsTable[-1]). Disarm immediately after the confirmed handoff;
-        // `GameMan::saveSlot` still carries the selected save slot for the normal loaded-world state.
+        // `GameMan::requestedSaveSlotLoadIndex` (see `fullread_disarm_slot_request`);
+        // `GameMan::saveSlot` still carries the selected slot.
         unsafe { fullread_disarm_slot_request(gm, "commit-after-confirm") };
         append_autoload_debug(format_args!(
             "native-fullread: continue_confirm returned + requestedSaveSlotLoadIndex disarmed -- native pump now streams the real world (#{n}) -> DONE"
@@ -766,13 +583,9 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
         FULLREAD_PHASE.store(FULLREAD_PHASE_DONE, Ordering::SeqCst);
     }
 }
-/// The save slot to auto-load: the active slot holding the most-progressed real character (highest level;
-/// lowest index on a tie). "Active/real" is judged by the record-based `profile_slot_fingerprint`
-/// (level>=1 && non-empty name) -- Not the `profile_summary+0x8` active byte, which the DLL writes itself
-/// (PROFILE_SLOT_ACTIVATE / seed) and so reads all-active even for a NULL slot. Returns
-/// `OWN_STEPPER_SLOT_NONE` (-1) when no slot holds a real character (or the profile summary is not yet
-/// populated); callers must refuse to load on the sentinel -- never load a null slot (which spawns the
-/// new-game intro cutscene + a null character).
+/// The slot holding the highest-level real character (lowest index on a tie), judged by
+/// `profile_slot_fingerprint`, not the `profile_summary+0x8` active byte (the DLL writes that itself).
+/// `OWN_STEPPER_SLOT_NONE` when none; callers must not load it (a null slot starts a new game).
 pub(crate) unsafe fn best_active_slot() -> i32 {
     let mut best_slot = OWN_STEPPER_SLOT_NONE;
     let mut best_level: u32 = 0;
@@ -787,9 +600,7 @@ pub(crate) unsafe fn best_active_slot() -> i32 {
     }
     best_slot
 }
-/// Resolve the slot to actually load under the user's guards: honor a configured slot only if it holds a
-/// real character; otherwise fall back to `best_active_slot()` ("whatever is indicated as an active slot on
-/// disk"). Returns `OWN_STEPPER_SLOT_NONE` when nothing is loadable so the caller refuses to load.
+/// The configured slot if it holds a real character, else `best_active_slot()`.
 pub(crate) unsafe fn resolve_active_load_slot(configured: i32) -> i32 {
     if configured >= OWN_STEPPER_SLOT_ZERO && unsafe { profile_slot_fingerprint(configured).0 } {
         return configured;
@@ -852,15 +663,10 @@ pub(crate) unsafe fn requested_slot_identity(slot: i32, loaded_map: i32) -> Requ
         && utf16_names_equal(&profile_name, &pgd_name, pgd_name_len);
     result
 }
-// Character identity now belongs to the loading-portrait feature crate, which already owns the
-// PlayerGameData layout and GameDataMan host seam. Preserve the historical flat product name.
 pub(crate) use er_loading_portrait_core::char_fingerprint;
-/// Read the load-correctness invariants at the in-world transition and log a single greppable
-/// `LOAD-CORRECTNESS` record: GameMan loaded-map/save-slot/name-is-empty + the CS::PlayerGameData
-/// (`[base+0x4588268]` on 1.16.2) character fingerprint (name, level, runes, rune-memory, chr_type,
-/// 8-stat block). A native-menu load and a DLL-driven load produce comparable records;
-/// correctness == field-for-field match (name non-empty, level/runes/stats equal). Pure reads,
-/// fault-tolerant; safe to call once at the first in-world frame.
+/// Log one `LOAD-CORRECTNESS` record at the first in-world frame: GameMan loaded map, save slot and
+/// name-is-empty, plus the CS::PlayerGameData fingerprint (name, level, runes, rune memory,
+/// chr_type, 8 stats), comparable field for field between a native and a DLL-driven load.
 pub(crate) unsafe fn dump_load_correctness(_base: usize, frame: u64) {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     const BAD_I32: i32 = -1;
@@ -936,10 +742,8 @@ pub(crate) unsafe fn dump_load_correctness(_base: usize, frame: u64) {
     append_autoload_debug(format_args!(
         "LOAD-CORRECTNESS frame={frame} gm_stayInMultipleAreaBlockId=0x{loaded_map:x} gm_saveSlot={save_slot} name_empty={name_empty} pgd=0x{pgd:x} chr_type={chr_type} name={name:?} level={level} runes={runes} rune_mem={rune_mem} stats={stats:?}"
     ));
-    // Latch the peak-load semaphore: a real character (present PlayerGameData, level>=1, non-empty
-    // name) confirmed in the world. Latched so a later quit-to-title -- which tears the char down and
-    // resets the live oracle_char_* fields -- cannot erase the proof that the load succeeded this run.
-    // Peak = highest level seen (keeps the identifying fields for that character).
+    // Latched so a later quit-to-title, which resets the live oracle_char_* fields, cannot erase
+    // the proof of this run's load. Keeps the highest-level character seen.
     if (level as usize) >= MIN_REAL_LATCH_LEVEL && nlen > NAME_LEN_EMPTY {
         LOADED_PEAK_SEEN_COUNT.fetch_add(1, Ordering::SeqCst);
         if (level as usize) >= LOADED_PEAK_LEVEL.load(Ordering::SeqCst) {

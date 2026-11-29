@@ -1,29 +1,22 @@
 // ================================================================================================
-// render-HANDOFF freeze -- reverse-engineered addresses & struct offsets (2.7.2.0)
+// Render-handoff freeze -- reverse-engineered addresses & struct offsets (2.7.2.0)
 // ================================================================================================
 //
-// Provenance: static RE via the 1.16.2 Ghidra runtime dump + deobf ground-truthing, 2026-07-18;
-// the addresses below are the 2.7.2.0 rvas the running game uses.
-//
-// See bd memories:
+// Static RE via the 1.16.2 Ghidra runtime dump + deobf. `_RVA` constants are 2.7.2.0 RVAs
+// (VA - 0x140000000). Anything flagged region-estimate must be re-verified with disasm before it
+// is called or patched. bd memories:
 //   - render-handoff-freeze-worldreswait-loadlist-root-2026-07-18   (gate 1: loadlist / WorldResWait)
 //   - render-handoff-freeze-second-gate-requestcode-2026-07-18       (gate 2: STEP_Finish / requestCode)
 //   - re-correction-second-gate-requestcode-stepfinish-2026-07-18    (the polarity correction)
 //
-// Address CONVENTION: constants ending `_RVA` are 2.7.2.0 RVAs (VA - 0x140000000), i.e. usable as
-// `game_module_base() + RVA` to call or patch the live binary. Anything flagged region-estimate was
-// not exactly ground-truthed and must be re-verified with disasm before being called/patched.
-//
-// The freeze has two independent gates on the in-memory redirect load path:
-//   Gate 1 (fixed for the -1 case): the world-res loadlist virtual path is never built, so the dest
-//           WorldBlockRes is never created and STEP_WorldResWait (mms child step 3) stalls.
-//   Gate 2 (open): even after the MoveMap chain reaches its finish label, `requestCode`
-//           (InGameStep+0xd8) is stuck at 1 and never advances to 2, because MoveMapStep::STEP_Finish
-//           cannot pass its completion sub-gate (2-tick warmup / testNetStep finish / CSRemo-idle).
-//           requestCode==2 is what STEP_MoveMap_Update needs to hand off; while it stays 1 the
-//           per-frame ChrIns omission update keeps `draw_group` off and the loading cover stays.
-//           NOTE (polarity): CSMenuMan+0x798 != 0 is the healthy stable-in-world marker -- draining it
-//           bounces to title. Do not drain +0x798 and do not force requestCode=2.
+// Two gates on the in-memory redirect load path:
+//   Gate 1: without the world-res loadlist virtual path the dest WorldBlockRes is never created and
+//           STEP_WorldResWait (mms child step 3) stalls.
+//   Gate 2: `requestCode` (InGameStep+0xd8) must advance 1 -> 2 for STEP_MoveMap_Update to hand off,
+//           which needs MoveMapStep::STEP_Finish's sub-gate (2-tick warmup / testNetStep finish /
+//           CSRemo-idle). While it is 1 the per-frame ChrIns omission update keeps `draw_group` off.
+//           CSMenuMan+0x798 != 0 is the healthy stable-in-world marker: draining it bounces to
+//           title. Do not drain +0x798 and do not force requestCode=2.
 
 // ---- Gate 1: loadlist / WorldResWait chain (2.7.2.0 RVAs, ground-truthed) ----
 // InGameStep::RequestMoveMap is REQUEST_MOVE_MAP_RVA (0xaed590) in constants/gaitem_restore.rs.
@@ -47,9 +40,8 @@ pub(crate) const WORLDRESWAIT_FIELDAREA_GATE_RVA: usize = 0x625ed0;
 /// `WorldBlockRes::Update` -- drives the block's FD4FileCap loadState 2->3->9->0xa (resident).
 #[allow(dead_code)]
 pub(crate) const WORLDBLOCKRES_UPDATE_RE_RVA: usize = 0x615b70;
-/// `GameMan::SetMoveMapStepBlockId(out, in)` -- writes GameMan+0x14 (moveMapStepBlockId). NOTE: the
-/// initial load's RequestMoveMap param_2 does not read +0x14; it traces to GameMan+0xc30. So this is
-/// not the initial-load fix (only later transitions). Kept for completeness.
+/// `GameMan::SetMoveMapStepBlockId(out, in)` -- writes GameMan+0x14 (moveMapStepBlockId). The
+/// initial load's RequestMoveMap param_2 traces to GameMan+0xc30, not +0x14.
 #[allow(dead_code)]
 pub(crate) const SET_MOVEMAP_STEP_BLOCKID_RVA: usize =
     er_game_base::rva::SET_MOVE_MAP_STEP_BLOCK_ID_RVA;
@@ -73,9 +65,6 @@ pub(crate) const STEP_MOVEMAP_FINISH_RVA: usize = 0xaf71f0;
 /// the MoveMap child (by STEP_MoveMap_Update) and on `testNetStep` (by STEP_Finish).
 #[allow(dead_code)]
 pub(crate) const MOVEMAP_CHILD_FINISHED_POLL_RVA: usize = 0xeb8a90;
-// "PINNED" in EZ_CHILDSTEP_RESET_PINNED_RVA below marks a corrected function entry (an earlier
-// constant pointed 0x20 bytes into the function); it is not the dedupe suffix it looks like
-// (unlike EZ_CHILDSTEP_REQUEST_FINISH{,_PINNED}_RVA, which really are two names for one address).
 /// `EzChildStepBase::RequestFinish` -- forces a child stepper toward finish. Last-resort lever on the
 /// MoveMap child wrapper (`InGameStep+0xe0`) after WorldRes is resident; may skip STEP_Finish teardown,
 /// so prefer satisfying the real sub-gate. Verify state before use.
@@ -162,8 +151,8 @@ pub(crate) const MOVEMAPSTEP_TESTNETSTEP_STEPPER_110_OFFSET: usize = 0x110;
 /// `EzChildStepBase::RequestFinish` (2.7.2.0 0x140eb8ad0). On the wrapper at `MoveMapStep+0x108` it
 /// sets the TestNetStep's `+0xb4` finish flag, which ends the in-world network step for the rest of
 /// that map stay. The game does that only from the map-leave teardown (finalize case 8). A running
-/// TestNetStep with `requestCode == 1, mms == 18` is the normal in-world state, not a hang -- calling
-/// this there is what left summon signs dead after every boot autoload until 2026-10-06.
+/// TestNetStep with `requestCode == 1, mms == 18` is the normal in-world state; calling this there
+/// leaves summon signs dead.
 #[allow(dead_code)]
 pub(crate) const EZ_CHILDSTEP_REQUEST_FINISH_PINNED_RVA: usize = EZ_CHILDSTEP_REQUEST_FINISH_RVA;
 /// `CS::TestNetStep` (the stepper at `MoveMapStep+0x110`) `FD4StepTemplateBase` current state:

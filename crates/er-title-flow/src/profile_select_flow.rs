@@ -233,14 +233,10 @@ pub unsafe fn title_live_dialog_fire_ready(
 }
 /// True if `vt` is a startup MessageBoxDialog the auto-accept should drive: the base MessageBoxDialog
 /// vtable or the CS::SaveRetryDialog subclass vtable (the wrapper, 1.16.1 dump 0x1407af9a0, overrides base ->
-/// SaveRetryDialog after the builder, so a base-only check bails once the override lands). bd
-/// offline-title-modal-is-saveretrydialog.
+/// SaveRetryDialog after the builder, so a base-only check bails once the override lands).
 pub fn is_startup_msgbox_vtable(vt: usize, base: usize) -> bool {
-    // Both halves of the `||` resolve through `er-game-base`. The first used to be a raw
-    // `base + <1.16.2 RVA>` written next to a gated one: on 1.17 `MSGBOX_DIALOG_VTABLE_RVA` moved
-    // 0x2b03550 -> 0x2b065d0, so the base-MessageBoxDialog half of this test silently stopped
-    // matching while the SaveRetryDialog half kept working. `vt != 0` is required because a refused
-    // RVA resolves to 0, which would otherwise make a null vtable read as a startup message box.
+    // Both vtables resolve through `er-game-base` (they move between builds). `vt != 0` is
+    // required because a refused RVA resolves to 0, which would make a null vtable match.
     vt != 0
         && (vt
             == er_game_base::mem::game_data_addr(
@@ -355,11 +351,8 @@ pub unsafe fn profile_dialog_select_save_slot(base: usize, dialog: usize, slot: 
     // Fail closed on anything that is not the dialog this call expects: it dereferences
     // `[dialog+0xb08]` and two vtables before touching anything.
     //
-    // Zero is not a match, so the expected vtable is required to be non-zero before the comparison
-    // decides anything. `safe_read_usize(dialog)` falls back to `null` (= `usize::MIN`) and
-    // `game_data_addr` answers 0 for a refusal, so `0 != 0` was false and an unreadable dialog
-    // paired with a refused RVA fell straight through this "fail closed" guard into the native call
-    // below.
+    // The expected vtable must be non-zero: `safe_read_usize(dialog)` falls back to 0 and
+    // `game_data_addr` answers 0 for a refusal, so an unreadable dialog would otherwise match.
     let expected_vt = er_game_base::mem::game_data_addr(
         base,
         PROFILE_LOAD_DIALOG_VTABLE_RVA,
@@ -373,16 +366,10 @@ pub unsafe fn profile_dialog_select_save_slot(base: usize, dialog: usize, slot: 
     if bound <= 0 {
         return false;
     }
-    // Broken on 1.17 until 2026-08-30: this was `transmute(base + ProfileLoadSelectSaveSlot)`, a
-    // raw `base + RVA` that never asked the resolver where the function lives on the running build.
-    // `CS::ProfileLoadDialog::SelectSaveSlot` MOVED: the 1.17 ledger mapped 1.16.2 0x1409a5f20 ->
-    // 1.17 0x1409a70c0 (identical-whole, 38 insns, both `.pdata` entries agree), and
-    // byte-checking both images confirms it -- 1.16.2 @0x9a5f20 and 1.17 @0x9a70c0 are the same
-    // prologue `48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 33`, while 1.17 @0x9a5f20 reads
-    // `78 b5 01 48 83 c4 38 c3 ...`, which is mid-instruction and not a function entry. The vtable
-    // guard above does not save it: PROFILE_LOAD_DIALOG_VTABLE_RVA is mapped, so that guard
-    // resolves, passes, and this fires into unrelated code. `title_fn` is the crate's refusal-
-    // checked spelling and is what every other native title call already uses.
+    // Resolved through `title_fn`, not `base + RVA`: `CS::ProfileLoadDialog::SelectSaveSlot` moves
+    // between builds (1.16.2 0x1409a5f20 -> 1.17 0x1409a70c0, prologue
+    // `48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 33` on both), and the vtable guard above does
+    // not catch a moved function.
     let Some(select_addr) = title_fn(
         ProfileLoadMenuRva::ProfileLoadSelectSaveSlot as usize,
         "ProfileLoadMenuRva::ProfileLoadSelectSaveSlot",
@@ -521,8 +508,7 @@ pub unsafe fn profile_load_dialog_ready(
 /// transition. Logs a full snapshot every OBSERVE_INTERVAL ticks so we can capture
 /// exactly what the real button press does: the title state sequence, when CSFeMan /
 /// session build, when the save mounts (GameMan+0xc30 changes from the default), the
-/// InGameStep/MoveMapStep appearance. Ground-truths the menu-build the static RE
-/// kept mis-identifying.
+/// InGameStep/MoveMapStep appearance.
 pub unsafe fn title_observe_tick(module_base: usize, tick: u64) {
     let _ = OBSERVE_INTERVAL;
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
@@ -612,8 +598,7 @@ pub unsafe fn title_observe_tick(module_base: usize, tick: u64) {
     let ac0 = read_gm(FORCE_PLAY_GAME_GM_SLOT_AC0_OFFSET);
     let b80 = read_gm(GAME_MAN_SAVE_STATE_B80_OFFSET);
     let b78 = read_gm(GAME_MAN_REQUESTED_SLOT_B78_OFFSET);
-    // Frame-level save-IO orchestration capture (menu-b80-mount-orchestration-sequence):
-    // the iodev request handle pair [iodev+0x18]/[iodev+0x20] + [iodev+0x10] inflight.
+    // Frame-level save-IO orchestration capture: the iodev request handle pair [iodev+0x18]/[iodev+0x20] + [iodev+0x10] inflight.
     // Only 0x14067c7e0's preview read (1.16.2 0x14067b4e0) populates these; logging them across a real
     // load pins exactly when the read goes in-flight/resident vs when b80 flips.
     let iodev = read_global_ptr(module_base, IODEV_GLOBAL_RVA, "IODEV_GLOBAL_RVA");
@@ -671,11 +656,6 @@ pub unsafe fn title_observe_tick(module_base: usize, tick: u64) {
     // Change-detection: only log when the signature changes (full granularity, no
     // per-frame file I/O). Captures every transition incl. the mms_state 3 -> resolve.
     let csf_nz = (csfeman != null) as i64;
-    // A `sess_nz = (session != null)` term used to sit here. That global is
-    // `g_GxDrawContext` (a render draw context), not a session singleton, and it is
-    // non-null from render-system setup onward -- so the term was a constant 1 and could
-    // never mark the transition it appeared to watch. Dropped rather than left in looking
-    // like a signal. See `GX_DRAW_CONTEXT_SINGLETON_RVA` for why it is never null.
     let ingame_nz = (ingame != null) as i64;
     let driver_nz = (driver != null) as i64;
     let mut sig = state as i64;
@@ -719,9 +699,9 @@ pub fn apply_online_disable() {
         append_autoload_debug(format_args!("online-disable: module base unavailable"));
         return;
     };
-    // Patch the IsOnlineMode getter (consumers read offline). NOTE: the login-readiness predicate
-    // patch (1.16.2 0x140cab230) was reverted -- it did not prevent the modal (the offline fork shows it
-    // too) and it broke the OnDecide OK-dispatch (the modal stuck instead of proceeding).
+    // Patch the IsOnlineMode getter (consumers read offline). Do not also patch the
+    // login-readiness predicate (1.16.2 0x140cab230): the offline fork shows the modal too, and
+    // the patch breaks the OnDecide OK-dispatch.
     er_hook::apply_xor_ret_stub(
         base,
         ONLINE_DISABLE_RVA,
@@ -733,8 +713,7 @@ pub fn apply_online_disable() {
     // TitleFlowContext->notReleaseFlag55 = !Menu_IsEnableOnlineMode(). Force that getter false so the
     // game's own ctx-init (1.16.2 0x14082d0d0) writes notReleaseFlag55=1 each time, the title-flow
     // offline step (1.16.2 0x14082fda0) takes the clean no-popup branch, and the Continue/Load/NewGame rows build with zero
-    // MessageBoxDialog builds. Race-free + offline-gated (Seamless online unaffected). bd
-    // menu-open-3rd-popup-offline-mode-notice-2026-06-23.
+    // MessageBoxDialog builds. Race-free + offline-gated (Seamless online unaffected).
     let menu_online_off = er_hook::patch_3byte_stub(
         base,
         MENU_ONLINE_MODE_DISABLE_RVA,
@@ -752,44 +731,19 @@ pub fn apply_online_disable() {
     ));
     let _ = ONLINE_PREDICATE_DISABLE_RVA;
 }
-// What the deleted restore was undoing. Kept because the measurement in it is still true, and
-// written as `//` rather than `///` because it documents a function that no longer exists -- a doc
-// comment with no item under it attaches to whatever declaration comes next, which here was
-// `apply_signin_force`, and `clippy::empty_line_after_doc_comments` failed the build over it.
+// The IsOnlineMode stub is never lifted: a client that answers online can reach official
+// FromSoftware matchmaking, where the player can be banned. Its cost is the vanilla multiplayer
+// items, whose use action the offline branch refuses (Bloody Finger, Festering Bloody Finger,
+// Recusant Finger, effigies, cipher rings; `ersc.dll` registers handlers only for its own seven
+// goods, 8380001-6 and 8380012, measured 2026-09-15). They are made usable by overriding
+// `CanUseGoods`' return for goods rows 102/111/112 (confirmed live 2026-09-16); the narrower
+// gates `CanUseBreakInItem` / `CanStartMultiplay` cannot do it because `IsInOnlineMode` is inlined
+// into the final `and`.
 //
-// `apply_online_disable` stubs `GameMan::IsOnlineMode` to `xor eax,eax; ret` for the boot, which is
-// how an autoload reaches the title with no login attempt and no `Unable to start in online mode`
-// modal in the way. That getter's own doc comment already noted the cost: it is the one lever in
-// that set which changes what the player can *do* rather than what they see.
-//
-// The concrete cost is the vanilla multiplayer items. `IsOnlineMode` false puts the game on the
-// same branch a player takes when they pick `Play Offline`, and on that branch the *use* action is
-// refused for the Bloody Finger, the Festering Bloody Finger, the Recusant Finger, the effigies
-// and the cipher rings alike. Nothing in `ersc.dll` does that to them -- measured 2026-09-15, it
-// registers goods handlers for its own seven items only (8380001-6, 8380012) and its module
-// contains no reference to this getter's address and no instruction touching `GameMan+0xbc8`.
-// The offline state those items see is ours.
-//
-// restore_online_mode removed (user directive 2026-09-17). It used to hand
-// `GameMan::IsOnlineMode` its real bytes back the first frame a local player existed, which turned
-// online mode on for the whole process for the rest of the session. The objection is not cosmetic:
-// a modded client that answers online can reach official FromSoftware matchmaking, and the player
-// can be banned from official services without ever being told this mod did it. There is no
-// narrower version worth keeping -- a presence-gated or boot-scoped restore is still a restore, and
-// the window it opens is exactly the window in which someone is playing.
-//
-// What it existed to buy was the vanilla multiplayer items, which are refused on the offline
-// branch. They are bought instead by overriding `CanUseGoods`' return for goods rows 102/111/112,
-// which writes no param byte and touches no global: confirmed on the user's live session
-// 2026-09-16 with the item menu opening and an invasion landing. See bd
-// `vanilla-fingers-usable-by-canusegoods-return-override-2026-09-16`, which also carries the
-// Arxan-stub follow the hook needs and the reason the two narrow gates below the return
-// (`CanUseBreakInItem`, `CanStartMultiplay`) cannot settle it -- `IsInOnlineMode` is inlined into
-// the final `and`, so only the return value answers all four terms at once.
+// Do not patch `IsGameInForeground` to always-true: the game then grabs the OS cursor on
+// world-entry.
 
-// apply_foreground_force removed (user directive 2026-07-16): patching IsGameInForeground to always-true
-// made the game grab the OS cursor on world-entry; the product must use real focus state. See bootstrap.rs.
-/// Force the SaveLoad2 storage-select op gate to pass cold (bd b80-ROOTCAUSE-cold-no-user-signin):
+/// Force the SaveLoad2 storage-select op gate to pass cold:
 /// patch the sign-in check to always return true and the user-index resolver to return 0, so the
 /// select-op ctor (1.16.1 dump 0x14240f1b0) builds the runnable and the load proceeds to SLLoadSession -> read
 /// -> b80 resident. Save-safe (in-memory code patch; no save write). Called once from the cold-mount
@@ -909,10 +863,9 @@ pub unsafe fn title_accept_tick(module_base: usize, tick: u64, do_write: bool) {
         ));
     }
 }
-/// Per-frame native autoload arm. Recipe A set the slot once and the title reset
-/// it to -1 before the save-mgr update could arm, so the latch fired Finish with
-/// nothing armed -> null deref. This re-sets the slot every frame (against the
-/// title's reset) and sets the latch, giving the native update (1.16.2 0x14067f5d0) a
+/// Per-frame native autoload arm. The title resets the slot to -1 before the save-mgr update can
+/// arm (setting it once lets the latch fire Finish with nothing armed -> null deref), so this
+/// re-sets the slot every frame and sets the latch, giving the native update (1.16.2 0x14067f5d0) a
 /// chance to arm GameMan+0xb72 before Finish. Observes b72 / b80 / CSFeMan to see
 /// if the arm + bootstrap take. Crash logger should run alongside.
 pub unsafe fn native_arm_loop_tick(module_base: usize, slot: i32, tick: u64) {
@@ -975,9 +928,8 @@ pub unsafe fn arm_precondition_probe(module_base: usize, tick: u64) {
     {
         return;
     }
-    // Takes the constant's name as well as its value: a closure that hides the constant is how a
-    // stale address escapes an audit, since a grep for `base + SOMETHING_RVA` sees `base + rva`
-    // and moves on. Naming it also makes any refusal attributable in the log.
+    // Takes the constant's name as well as its value, so audits can find the address and a refusal
+    // names it in the log.
     let read_ptr = |rva: usize, what: &'static str| read_global_ptr(module_base, rva, what);
     let game_man = game_man_ptr_or_null();
     let slot_mgr = game_data_man_ptr_or_null();
@@ -1039,12 +991,9 @@ pub unsafe fn find_title_owner_by_vtable(module_base: usize) -> Option<*mut u8> 
         INNER_TITLE_STATE_TABLE_RVA,
         "INNER_TITLE_STATE_TABLE_RVA",
     );
-    // A refused RVA resolves to 0. Safe to dereference, inverted as a search needle: `vtable == 0`
-    // matches every zeroed qword in the address space, and neither cross-check rejects it -- the
-    // `+0x10` table needle is built from the same refusal (also 0), and `TITLE_OWNER_MIN_STATE`
-    // is `TitleStepState::Min = 0`, so a zeroed block passes the state range too. The result
-    // would be a confident owner pointer into blank memory, driving the product's own title/load
-    // stepper. Refuse instead; `is_startup_msgbox_vtable` above carries the same guard.
+    // A refused RVA resolves to 0, and a 0 needle matches every zeroed block (the `+0x10` table
+    // needle is 0 too and `TITLE_OWNER_MIN_STATE` is 0), which would yield an owner pointer into
+    // blank memory. Refuse instead.
     if target_vtable == 0 || target_table == 0 {
         if !TITLE_OWNER_NEEDLE_REFUSAL_LOGGED.swap(true, Ordering::SeqCst) {
             append_autoload_debug(format_args!(

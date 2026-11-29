@@ -1,20 +1,13 @@
 //! Native-Windows loading-experience overlay: a SEPARATE top-level window with our OWN D3D12 device and
 //! swapchain, layered on top of the game to own what the user sees during boot + every loading screen.
 //!
-//! Why: on the strict native AMD D3D12 driver, compositing on
-//! the game's shared device (creating resources + submitting command lists that race the game's own async
-//! rendering) crashes at every phase -- proven across 17 native-Windows runs. vkd3d/Proton isolates the
-//! shared-device work; native Windows does not. So on native Windows we do not touch the game's device.
-//! Instead we render the loading bar / static portrait / stats / save picker on our own device+swapchain,
-//! in a topmost borderless window covering the game. Fully isolated -> nothing we do can corrupt the game.
+//! On the native AMD D3D12 driver, compositing on the game's shared device (resources and command
+//! lists racing the game's async rendering) crashed at every phase across 17 native-Windows runs;
+//! vkd3d/Proton isolates that work, native Windows does not. So the bar, portrait, stats and save
+//! picker render on our own device in a topmost borderless window.
 //!
-//! Ownership cycle (user 2026-07-15): this is not a one-shot boot cover. Because we can no longer paint
-//! onto the game's native loading screen, the window must replace it every time -- Show whenever a loading
-//! sequence is active (boot + every subsequent native loading screen), hide during gameplay, re-own on the
-//! next load. The window is persistent (created once, toggled), never destroyed per load.
-//!
-//! This file is the minimal proof stage: create the window + device + swapchain, clear to a visible color
-//! while shown, and honor the SHOW/HIDE flag. Content (bar/portrait/stats/picker) is layered on next.
+//! The window is created once and toggled: shown whenever a loading sequence is active (boot and
+//! every later native loading screen), hidden during gameplay.
 
 use crate::prelude::*;
 
@@ -73,11 +66,9 @@ pub use er_telemetry_core::counters::NATIVE_OVERLAY_STAGE;
 /// gates it to native Windows.
 pub fn install_native_overlay() {
     // Under a RenderDoc capture, this overlay's OWN D3D12 device + swapchain + Present loop are hooked by
-    // renderdoc.dll's D3D12/DXGI resource tracker, which null-derefs on our separate present path and takes
-    // ER down in boot before char-load (bd; crash: renderdoc.dll+0x83db51 read of 0x18 on the native-overlay
-    // present). This mirrors the present-overlay gate at install_present_overlay_hook. Skip the overlay
-    // entirely so RenderDoc captures the game's real present -- the overlay is not needed to capture the
-    // render state, and the passive gxdc/distview/mapitem oracle reads (no D3D12 calls) are unaffected.
+    // renderdoc.dll's D3D12/DXGI resource tracker, which null-derefs on our separate present path
+    // (renderdoc.dll+0x83db51, read of 0x18) and crashes boot. Skipped, as install_present_overlay_hook
+    // does.
     if crate::renderdoc_active() {
         append_autoload_debug(format_args!(
             "native-overlay: SKIPPED -- renderdoc.dll loaded (own device/swapchain/present would crash RenderDoc's D3D12 tracker)"
@@ -409,8 +400,8 @@ unsafe fn native_overlay_run() {
         "native-overlay: D3D12 ready (own device); entering render loop (upload={have_upload})"
     ));
 
-    // Pacing primitive (thread::sleep is banned; a held-but-never-sent channel + recv_timeout is the
-    // sanctioned bounded wait used elsewhere). Present(sync=1) vsync-paces while shown; this paces hidden.
+    // A held-but-never-sent channel's recv_timeout paces the hidden loop (thread::sleep is banned);
+    // Present(sync=1) paces while shown.
     let (_tick_tx, tick_rx) = std::sync::mpsc::channel::<()>();
     let hidden_poll = std::time::Duration::from_millis(16);
     let mut shown = false;
@@ -444,7 +435,7 @@ unsafe fn native_overlay_run() {
             continue;
         }
 
-        // --- render a frame on our device (minimal proof: clear to a visible color) ---
+        // --- render a frame on our device ---
         let idx = unsafe { swapchain.GetCurrentBackBufferIndex() } as usize;
         let bb = &backbuffers[idx];
         if unsafe { allocator.Reset() }.is_err() || unsafe { list.Reset(&allocator, None) }.is_err()
@@ -466,9 +457,8 @@ unsafe fn native_overlay_run() {
         // Black cover (matches the game's black boot and the bar frame's own black background).
         unsafe { list.ClearRenderTargetView(handle, &[0.0, 0.0, 0.0, 1.0], None) };
 
-        // Shared rasterizer: the exact same loading bar (milestone label, ticks, text scaling, progress)
-        // and save-picker panel as the Wine in-swapchain path -- rendered once, here uploaded + copied onto
-        // our backbuffer at its placement.
+        // The shared rasterizer's frame (the same bar and save-picker panel as the Wine path), copied
+        // onto our backbuffer at its placement.
         let frame = boot_view_render_frame(win_w as usize, win_h as usize);
         let mut drew = false;
         if let Some(up) = upload.as_ref()

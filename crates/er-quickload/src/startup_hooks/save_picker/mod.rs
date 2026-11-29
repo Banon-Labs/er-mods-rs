@@ -1,5 +1,4 @@
-// Product (A) boot missing-save picker modules.
-// Shared imports preserved from the former flat startup-hook namespace for child modules.
+// Product (A) boot missing-save picker modules; the imports below are shared by the children.
 use crate::telemetry::*;
 use crate::*;
 use er_save_picker_core::os_dialog::{no_picker_cover, os_pick_validated};

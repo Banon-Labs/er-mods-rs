@@ -1,15 +1,10 @@
 //! Passive controller-input trace (`er-quickload-input-trace.txt` / `ER_QUICKLOAD_INPUT_TRACE`).
 //!
-//! Diagnostic recorder for user-driven runs: capture every real XInput slot-0 pad state the game
-//! polls (buttons + triggers + sticks), edge-detect it into discrete "press"/"release" events, and
-//! stamp every event with a snapshot of the same RAM semaphores the self-drive harness gates on
-//! (menu window latches, GameMan save/load fields, InGameStep request code, loading-screen triple,
-//! switch oracle). An offline analyzer can then derive "the user waited for semaphore X before
-//! pressing Y" and the zero-input driver can adopt those gates verbatim.
-//!
-//! Strictly read-only: never blocks, never fabricates, never confines the cursor. The only side
-//! effect is installing the existing XInput detour in pure pass-through mode (no harness gate
-//! armed, `BLOCK_INPUT_ACTIVE` clear) so the real pad bytes become observable at the poll source.
+//! Records every real XInput slot-0 pad state the game polls as press/release edges, each stamped
+//! with the RAM semaphores the self-drive harness gates on (menu window latches, GameMan save/load
+//! fields, InGameStep request code, loading-screen triple, switch oracle), so a user-driven run
+//! shows which semaphore the user waited for before each press. Read-only; installs the XInput
+//! detour in pass-through mode.
 //!
 //! Output: `er-quickload-input-trace.jsonl` next to eldenring.exe, one JSON object per line:
 //!   {"t":"hdr", ...}  once, when the trace arms
@@ -23,8 +18,7 @@ use er_game_base::fnv1a::{fnv1a64, fnv1a64_mix};
 use std::io::Write as _;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-// ENV-gate RATIONALE: ER_QUICKLOAD_INPUT_TRACE is an explicit diagnostic/runtime probe switch; default
-// behavior remains off unless the operator intentionally stages the gate (marker file or env).
+// Diagnostic switch (env or marker file), off by default.
 pub(crate) fn input_trace_enabled() -> bool {
     matches!(
         std::env::var("ER_QUICKLOAD_INPUT_TRACE").as_deref(),
@@ -35,11 +29,8 @@ pub(crate) fn input_trace_enabled() -> bool {
         .exists()
 }
 
-/// Trace output path: explicitly the game dir (exe dir) like the profiler JSONL, not CWD-relative --
-/// launch wrappers set me3's CWD to arbitrary Windows dirs, and the trace must land where the
-/// markers/telemetry live so one artifact dir holds the whole run.
-// ENV-gate RATIONALE: ER_QUICKLOAD_INPUT_TRACE_PATH is a diagnostic output-path override only; it
-// never changes behavior, and the default path is used on every normal run.
+/// Trace output path: the game dir, not CWD-relative (launchers give me3 arbitrary CWDs).
+/// `ER_QUICKLOAD_INPUT_TRACE_PATH` overrides the path only.
 fn input_trace_path() -> PathBuf {
     std::env::var_os("ER_QUICKLOAD_INPUT_TRACE_PATH")
         .map(PathBuf::from)
@@ -72,11 +63,9 @@ pub(crate) use er_telemetry_core::counters::TRACE_DRAIN_PREV;
 pub(crate) use er_telemetry_core::counters::TRACE_DROPPED;
 /// Trace-local frame counter (ticks only while armed) and one-shot header latch.
 pub(crate) use er_telemetry_core::counters::TRACE_FRAME;
-/// 1 while the game is accepting input this frame (the DLUID+0x88d input-accept byte ER clears
-/// each frame it is not the active window; stay-active forces it 1). Published per frame by the
-/// tick, read by the hook: XInput polling is focus-agnostic, so without this gate the trace
-/// records pad presses the game itself discards while unfocused (observed session 4: two start
-/// presses before the user focused the window).
+/// 1 while the game accepts input this frame (DLUID+0x88d, cleared each frame the game is not the
+/// active window). XInput polling ignores focus, so without this the trace records presses the game
+/// discards.
 pub(crate) use er_telemetry_core::counters::TRACE_GAME_INPUT_ACCEPT;
 pub(crate) use er_telemetry_core::counters::TRACE_HDR_WRITTEN;
 /// Last heartbeat emission, ms since the shared process-log epoch.
@@ -93,17 +82,13 @@ pub(crate) use er_telemetry_core::counters::TRACE_SEM_SEQ;
 pub(crate) use er_telemetry_core::counters::TRACE_UNFOCUSED_EDGES;
 const TRACE_HB_INTERVAL_MS: u64 = 2000;
 
-/// World-clock-live semaphore (user-directed 2026-07-19): GameDataMan::play_time (ms) advances only
-/// while the world simulation steps. Tracking how far it has risen beyond the value first seen this
-/// load epoch proves the world is genuinely ticking -- a distinct, earlier readiness stage than
-/// `can_move` (which needs control) and than "loading complete". Per load epoch (fresh_deser) the
-/// baseline resets, so `play_time_advanced_ms` is the clock's rise within this load; emitting it in the
-/// sem trace lets loadcmp-diff show exactly which checkpoint each load first has a live clock -- so the
-/// reload can be compared to where it occurs in the boot's chain.
+/// World-clock-live semaphore: GameDataMan::play_time (ms) advances only while the world simulation
+/// steps, a readiness stage earlier than `can_move`. The baseline resets per load epoch, so
+/// `play_time_advanced_ms` is the rise within this load.
 pub(crate) use er_telemetry_core::counters::PLAY_TIME_TRACE_EPOCH;
 static PLAY_TIME_TRACE_FIRST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
-/// Rise (ms) past the epoch baseline at which the clock counts as genuinely live (>= 1s, matching the
-/// loading-screen playtime stat the user observed incrementing one second at a time).
+/// Rise (ms) past the epoch baseline at which the clock counts as live (the playtime stat ticks in
+/// whole seconds).
 const PLAY_TIME_LIVE_THRESHOLD_MS: i64 = 1000;
 
 /// Stick deflection past which a stick counts as a synthesized nav "press" (menu nav semantics;
@@ -200,10 +185,8 @@ fn synth_button_names(mask: u32) -> String {
     out
 }
 
-/// Hook-side capture, called from `xinput_get_state_hook` on every real successful slot-0 poll,
-/// immediately after the trampoline returns and before any keepalive/fabrication can overwrite the
-/// caller's buffer. Runs on the game's input-poll thread: allocation-free, lock-free, a single
-/// Relaxed load when the trace is off. Never mutates the pad buffer.
+/// Hook-side capture of each real successful slot-0 poll, before anything overwrites the caller's
+/// buffer. On the input-poll thread: allocation-free, lock-free, one Relaxed load when off.
 #[inline]
 pub(crate) fn input_trace_record_real_poll(state: *const u8) {
     if INPUT_TRACE_ARMED.load(Ordering::Relaxed) == 0 {
@@ -247,17 +230,12 @@ pub(crate) fn input_trace_record_real_poll(state: *const u8) {
     }
 }
 
-/// True while the game is routing input: the DLUID input-accept byte (+0x88d) that ER clears each
-/// frame it is not the active window (and stay-active forces to 1) -- the game's own gate, so the
-/// trace records exactly the presses the game would act on. Falls back to a foreground-window
-/// process check until the DLUID singleton resolves. Read chain mirrors the stay-active write
-/// (lifecycle.rs), fault-guarded.
+/// True while the game routes input: its own DLUID+0x88d input-accept byte, or a foreground-window
+/// check until the DLUID singleton resolves.
 fn game_input_accept_now() -> bool {
     const DLUID_INPUT_ACTIVE_FLAG_OFFSET: usize = 0x88d;
     if let Ok(base) = game_module_base() {
-        // Resolved for the running build (2.7.2.0 DLUID global 0x4864d48): a raw read on another
-        // build would succeed against whatever lives at that slot and take the input-accept byte
-        // from +0x88d into it.
+        // 2.7.2.0 DLUID global 0x4864d48, resolved for the running build.
         let dluid = er_game_base::mem::read_global_ptr(
             base,
             RuntimeGlobalRva::DluidInputManager as usize,
@@ -489,11 +467,9 @@ fn input_trace_semaphores() -> TraceSem {
     } else {
         (-1, -1, -1, -1, -1, -1, -1, -1)
     };
-    // Finalize substate (MoveMapStep+0x12a): the inner sub-progression of the move map (18) step,
-    // driven by the advancer (0x140afbeb0; 1.16.1 dump FUN_140afa7c0). The warm reload parks at 7 (REMO/SAVE-drain wait). Read the
-    // game-task-published switch-oracle atomic, not input_trace's own mms_ptr: at mms18 (in-world) the
-    // title-owner-based mms_ptr resolution here goes stale and misreads 0x12a as 0, disagreeing with
-    // the loading-bar/telemetry value (proven 2026-07-19). The atomic is the live MoveMapStep read.
+    // Finalize substate (MoveMapStep+0x12a) of step 18, driven by the advancer (0x140afbeb0; 1.16.1
+    // dump FUN_140afa7c0); the warm reload parks at 7 (REMO/SAVE-drain wait). From the switch-oracle
+    // atomic: in-world, the title-owner-based mms_ptr here goes stale and reads 0x12a as 0.
     let mms_finalize12a = SWITCH_ORACLE_FINALIZE_12A.load(Ordering::SeqCst);
     let (world_chr_man, main_player) =
         if let Ok(world_chr_man) = unsafe { eldenring::cs::WorldChrMan::instance_mut() } {
@@ -541,9 +517,7 @@ fn input_trace_semaphores() -> TraceSem {
     };
     let mms_raw = SWITCH_ORACLE_MMS_STEP.load(Ordering::SeqCst);
     let msgbox_raw = MSGBOX_TOTAL_BUILDS.load(Ordering::SeqCst);
-    // World-clock-LIVE: GameDataMan::play_time (ms). Reset the per-epoch baseline when the load epoch
-    // changes, then measure the rise past it. Only baseline on a real (>=0) reading so a paused/-1 read
-    // never fixes a bogus origin.
+    // Reset the baseline when the load epoch changes, then measure the rise past it.
     let gdm_for_pt = game_data_man_ptr_or_null();
     let play_time_ms: i64 = if gdm_for_pt == null {
         -1
@@ -555,10 +529,8 @@ fn input_trace_semaphores() -> TraceSem {
     if PLAY_TIME_TRACE_EPOCH.swap(pt_epoch, Ordering::SeqCst) != pt_epoch {
         PLAY_TIME_TRACE_FIRST.store(-1, Ordering::SeqCst);
     }
-    // Baseline only on a loaded-character playtime (> 0). A pre-load frame reads play_time == 0
-    // (no character resident yet); baselining there makes the delta explode to the whole save's
-    // playtime once the character loads (observed on boot). Requiring > 0 latches the baseline at the
-    // character's real loaded playtime, so advanced_ms is the clock's rise within this load.
+    // Baseline only on a loaded character's playtime (> 0): pre-load frames read 0, which would make
+    // the delta the whole save's playtime.
     if play_time_ms > 0
         && PLAY_TIME_TRACE_FIRST
             .compare_exchange(-1, play_time_ms, Ordering::SeqCst, Ordering::SeqCst)
@@ -799,12 +771,8 @@ impl TraceSem {
     }
 }
 
-/// Append one already-formatted JSONL line (with trailing newline). Cached handle, single
-/// `write_all` per line; errors ignored like every other telemetry writer (never fault the game).
-///
-/// Fresh per RUN: the handle is opened through `er_game_base::log`, which truncates the file on
-/// this process's first line (previous run kept one generation as `.prev`). A trace is read by
-/// counting and diffing frames, so two runs concatenated is not a longer trace -- it is a wrong one.
+/// Append one formatted JSONL line; errors ignored. Opened through `er_game_base::log`, which
+/// truncates on the process's first line (previous run kept as `.prev`), so each trace is one run.
 fn input_trace_append(line: &str) {
     static FILE: OnceLock<Option<Mutex<fs::File>>> = OnceLock::new();
     let slot = FILE.get_or_init(|| {
@@ -819,9 +787,8 @@ fn input_trace_append(line: &str) {
     }
 }
 
-/// Per-frame trace tick, called from `tick_before_player_lookup` on the recurring FrameBegin game
-/// task. Self-gated; a marker/env `.exists()` check per frame is the established gate convention
-/// (live arm/disarm). All file IO happens here, never in the hook.
+/// Per-frame trace tick from `tick_before_player_lookup`. Self-gated per frame (live arm/disarm);
+/// all file IO happens here, never in the hook.
 pub(crate) fn input_trace_tick() {
     let enabled = input_trace_enabled();
     INPUT_TRACE_ARMED.store(usize::from(enabled), Ordering::Relaxed);
@@ -829,8 +796,6 @@ pub(crate) fn input_trace_tick() {
         return;
     }
     let frame = TRACE_FRAME.fetch_add(1, Ordering::Relaxed);
-    // The XInput detour normally only installs while an input-block probe is armed; install it here
-    // in pure pass-through mode so there is something to record. Retries until the xinput DLL loads.
     ensure_xinput_hook_installed_for_trace();
     let ms = process_log_elapsed_ms() as u64;
     if TRACE_HDR_WRITTEN.swap(1, Ordering::SeqCst) == 0 {
@@ -843,7 +808,6 @@ pub(crate) fn input_trace_tick() {
         ));
     }
     let sem = input_trace_semaphores();
-    // Publish the game's input-accept state for the hook's focus gate (see TRACE_GAME_INPUT_ACCEPT).
     TRACE_GAME_INPUT_ACCEPT.store(usize::from(sem.focused), Ordering::Relaxed);
     let sem_fields = sem.json_fields();
     let load_kind = if sem.fresh_deser == 0 && sem.profile_load_activate == 0 {
@@ -860,7 +824,6 @@ pub(crate) fn input_trace_tick() {
     } else {
         "TITLE"
     };
-    // Semaphore-transition row (change-detected on the stable gate fields).
     let key = sem.key();
     if TRACE_SEM_LAST_KEY.swap(key, Ordering::SeqCst) != key {
         let seq = TRACE_SEM_SEQ.fetch_add(1, Ordering::SeqCst) + 1;

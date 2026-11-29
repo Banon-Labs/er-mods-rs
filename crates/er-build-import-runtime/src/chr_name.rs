@@ -1,10 +1,7 @@
 //! Adopting the imported build's name as the character's name.
 //!
-//! # What "inherit the name" can and cannot mean in this game
-//!
-//! Elden Ring has no rename UI. A character is named once, at creation, and the name then lives in
-//! three places inside `PlayerGameData` plus two places on disk. The complete map, established by
-//! static RE of the 1.16.2 image on 2026-08-30; the addresses below are the 2.7.2.0 ones:
+//! Elden Ring has no rename UI. The name lives in three places inside `PlayerGameData` and two on
+//! disk (static RE of the 1.16.2 image, 2026-08-30; addresses are 2.7.2.0):
 //!
 //! | where | who reads it | how it is written |
 //! |---|---|---|
@@ -14,17 +11,13 @@
 //! | `CS::ProfileSummary` record `+0x00`, `0x22` bytes | the save-slot list, the title Continue row, the loading-screen portrait | `wcsncpy`'d out of `0x14025f8f0` by the game, at every save |
 //! | `.sl2` slot body `+0x94`, and `USER_DATA010` record `+0x02` | a container's slot list, including a foreign one | serialized by the game, at every save |
 //!
-//! Only the first three are ours to touch, and only through the one native below. The last two are
-//! the game's to write, and it writes them out of the first three -- which is exactly why this
-//! module does not go near them. Storing a name straight into a `ProfileSummary` record is the
-//! mistake that nearly persisted the save picker's `[ new ]` row label into a user's container.
 //!
-//! # So what actually sticks
+//! Only the first three are touched, through the one native below; the game writes the last two
+//! from them at every save. Storing a name straight into a `ProfileSummary` record is a mistake
+//! that can persist into a user's container.
 //!
-//! Every surface agrees the moment the name is applied, except the two on-disk ones, which agree at
-//! the next save the game performs. Under the product DLL that save is the System>Quit **Save
-//! Game** row and nothing else (`er-save-suppress` swallows the rest), so a player who renames and
-//! quits without saving comes back to the old name -- correctly, because nothing was saved.
+//! The on-disk copies agree at the next save, which under the product DLL is only the System>Quit
+//! **Save Game** row (`er-save-suppress` swallows the rest).
 
 use crate::read_character::{pgd, read_character_name};
 use er_build_import_core::chr_name::{CHR_NAME_MAX_UNITS, clamp_to_field};
@@ -33,15 +26,11 @@ use er_game_base::rva::PLAYER_GAME_DATA_COPY_CHR_NAME_RVA;
 /// `CS::PlayerGameData::CopyChrName(PlayerGameData*, const wchar_t*)`. RCX/RDX, no return.
 type CopyChrNameFn = unsafe extern "system" fn(usize, *const u16);
 
-// The clamp lives in `er-build-import-core` because it is pure and testable; the field it clamps to
-// is here, bound to the upstream `PlayerGameData` layout. Pinning them to each other is what stops
-// the core's plain `16` from becoming a number nobody re-checks: if the name window ever moves or
-// resizes, this fails the build instead of silently writing a name the native refuses.
+// The core's clamp is pinned to the upstream name field, so a resized name window fails the build
+// instead of writing a name the native refuses.
 const _: () = assert!(CHR_NAME_MAX_UNITS == pgd::NAME_LEN_U16 - 1);
 
-/// What the name pass did. Every variant is reported, because "the build had no name", "the name
-/// was applied" and "the native is missing on this build" are three different events that all leave
-/// the character looking untouched if nothing says which one happened.
+/// What the name pass did. Every variant is distinct: several leave the character untouched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NameOutcome {
     /// The name changed, and the read-back confirms it.
@@ -60,9 +49,7 @@ pub enum NameOutcome {
     /// `CopyChrName` is refused on the running build (only 2.7.2.0 is measured). The character
     /// keeps its name.
     Refused,
-    /// The call was made and the field does not hold what was asked for. Never reported as a
-    /// success: this crate derives no result from a call having returned, and a name is the one
-    /// field where a wrong answer is visible to other players.
+    /// The call was made and the field does not hold what was asked for.
     ReadBackDisagreed {
         /// What was asked for.
         wanted: String,
@@ -115,16 +102,12 @@ impl NameOutcome {
 
 /// Give the live character the build's name, as far as the game allows.
 ///
-/// Goes through the native writer rather than storing into `PGD+0x9c`, because the raw array is
-/// only one of the three places the name lives (see the module header) and the other two are what
-/// the save-slot list and the overhead nameplate read. A `memcpy` would rename the HUD and leave
-/// every other surface showing the old name.
+/// The native writer, not a store into `PGD+0x9c`: the array is one of three places (see the
+/// module header), and the save-slot list and nameplate read the other two.
 ///
-/// The read-back is `PGD+0x9c`, and that is sufficient for all three: the native's copy loop is the
-/// only thing that writes it, and the same function refreshes both string objects from it,
-/// unconditionally, after the loop. So a correct `+0x9c` means the same bytes reached `+0x8e8` and
-/// `+0x8f8`. It is also the discriminating read -- the copy loop is inside the `wcslen < 0x11`
-/// branch, so a refused-for-length name is exactly the case where `+0x9c` still holds the old one.
+/// Reading back `PGD+0x9c` suffices: the copy loop is its only writer and the same function then
+/// refreshes `+0x8e8` and `+0x8f8` from it unconditionally. The loop is inside `wcslen < 0x11`,
+/// so a name refused for length leaves the old one there.
 ///
 /// # Safety
 ///
@@ -148,8 +131,8 @@ pub unsafe fn adopt_build_name(module_base: usize, pgd: usize, build_name: &str)
     // Safety: the address was resolved for the running build immediately above.
     let copy_chr_name: CopyChrNameFn = unsafe { core::mem::transmute(address) };
     // Safety: `pgd` is live per the caller's contract, and `buffer` is a NUL-terminated UTF-16
-    // string of at most CHR_NAME_MAX_UNITS text units -- the two things the native requires and
-    // neither of which it checks. It borrows the buffer only for the duration of the call.
+    // string of at most CHR_NAME_MAX_UNITS units, neither of which the native checks. Borrowed for
+    // the call only.
     unsafe { copy_chr_name(pgd, clamped.buffer.as_ptr()) };
 
     // Safety: as above.

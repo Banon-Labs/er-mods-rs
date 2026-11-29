@@ -2997,8 +2997,9 @@ selftest that passes each append one JSON line to `~/.cache/er-build-planner/att
 holds when the run started, its scope (`full`, `only` with the names, `selftest`), the cache stamp
 and whether the profiles were computed or read from the cache, the workers and the CPUs the run
 could use, the load average at the start and the end, git's branch and head and whether `scripts/`
-differs from it, the sha256 of every loaded script (`code_stamp`, what a dirty tree's head does
-not say), taken once the scripts are loaded, with the files edited on disk while the run ran
+differs from it, the sha256 of every loaded script's tokens with comments and blank lines left out
+(`code_stamp` through `scripts/er_source_stamp.py`, so a comment-only edit moves no stamp; what a
+dirty tree's head does not say), taken once the scripts are loaded, with the files edited on disk while the run ran
 (`code_moved`), the wall and CPU seconds of each stage (`context`, `stamp`, `cache read`, `candidates`,
 `inputs`, `objective inputs`, `attacks`, `results`, `analyze`, `cache write`, `json`, `page`), and
 the wall and CPU seconds of every pooled item, timed in the worker that ran it: an input by its job

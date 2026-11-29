@@ -1,14 +1,10 @@
-//! The companions' overhead tags: a friendly name and HP plate, a friendly name colour, and no
-//! red enemy damage bar.
-//!
-//! The Mimic Tear companions are built from enemy `NpcParam` rows and are not party members, so
-//! the game gives them nothing a summoned friend gets. Prototyped and proven live in
+//! The companions' overhead tags: a friendly name and HP plate, a friendly name color, and no red
+//! enemy damage bar (companions are enemy `NpcParam` rows, not party members). Prototyped live in
 //! `scripts/frida/spawn-npc.js` (`tagHooks`); static RE in bd
 //! `npc-summons-in-friendly-tag-list-via-producer-probes-1171-2026-10-06`,
 //! `npc-summon-tag-name-colour-is-rolenamecolor-1171-2026-10-06` and
-//! `npc-summon-enemy-damage-tag-producer-1171-2026-10-06`. Nothing here writes game state outside
-//! the two functions' own registers and stack locals: no party entry is added, no character field
-//! changes.
+//! `npc-summon-enemy-damage-tag-producer-1171-2026-10-06`. Only the two functions' registers and
+//! stack locals are written.
 //!
 //! # The friendly tag list
 //!
@@ -27,11 +23,9 @@
 //!   writes only `[rdx]` and returns `rdx`, so the routine sets `RAX` to the same address.
 //!   `RCX`, `RDX` and `R8` are reloaded before they are read again (`+0x31c`, `+0x356`), and the
 //!   flags are rewritten by the `test rcx,rcx` at `+0x323`. Every other slot runs the moved test
-//!   unchanged. This is the Frida probe pair (raise the count at `+0x92`, write the handle at
-//!   `+0x31c`) folded into one decision at the one place the count is read: `[rsp+0x50]` has no
-//!   other reader in the function.
-//! * **`+0x607`, the name colour** ([`TAG_COLOUR`]). The colour is `RoleParam.roleNameColor` of
-//!   row `vowType*10000 + chrType`, and a companion is `chrType` 5, whose row says 2 (hostile).
+//!   unchanged. `[rsp+0x50]` has no other reader in the function.
+//! * **`+0x607`, the name color** ([`TAG_COLOUR`]): `RoleParam.roleNameColor` of row
+//!   `vowType*10000 + chrType`; a companion is `chrType` 5, whose row says 2 (hostile).
 //!   `GetRoleNameColor` returned in `AL` and `mov [rsp+0x33],al` is the first moved instruction,
 //!   so for a companion (`R15` is the slot's `ChrIns*` from `+0x35f`) the routine sets `AL` to 1
 //!   and the store writes that.
@@ -46,28 +40,25 @@
 //! list at `CSFeManImp+0x59f0` through `SetEntityHealthBarDamage` (`call` at `+0x363`, then
 //! `jmp +0x375`). The selection starts at `+0x26e` ([`ENEMY_BAR`]); `RDI` is the module, its
 //! owner at `[rdi+8]`. For a companion the routine resumes at `+0x375`, the tail that call and
-//! every no-bar branch share (`+0x119`, `+0x25f`, `+0x268`, `+0x273` and `+0x368` jump there),
-//! so the hit is processed as for any character that gets no bar. The state is exactly what the
-//! moved `jne` at `+0x273` would carry there when it is taken: the only instruction skipped is a
-//! `cmp`, and `+0x375` begins with `test bpl,bpl`, which rewrites the flags.
+//! every no-bar branch share (`+0x119`, `+0x25f`, `+0x268`, `+0x273` and `+0x368` jump there).
+//! The state matches the moved `jne` at `+0x273` taken: only a `cmp` is skipped, and `+0x375`
+//! begins with `test bpl,bpl`, which rewrites the flags.
 //!
 //! # Windows, relocation, branches
 //!
-//! Read in `eldenring-deobf-1.17.2.bin` (2.7.2.0; first read on 2026-10-19 in the 1.16.2, 1.17.0
-//! and 1.17.1 images, where both functions had the same `.pdata` extents). The resume pin at
-//! `+0x31c` has its RIP displacement masked.
+//! Read in `eldenring-deobf-1.17.2.bin` (2.7.2.0; same `.pdata` extents in 1.16.2, 1.17.0 and
+//! 1.17.1, 2026-10-19). The resume pin at `+0x31c` has its RIP displacement masked.
 //!
 //! | hook | window | bytes | relocated |
 //! |---|---|---|---|
 //! | slot | `test r15d,r15d; js +0xa7a; cmp r15d,[rsp+0x50]` | 14 | `js rel32` |
-//! | colour | `mov [rsp+0x33],al; lea rdx,[rbp+0x30]; mov r12,[rbp-0x70]; mov rcx,r12` | 15 | - |
+//! | color | `mov [rsp+0x33],al; lea rdx,[rbp+0x30]; mov r12,[rbp-0x70]; mov rcx,r12` | 15 | - |
 //! | enemy bar | `cmp [rsp+0x31],r12b; jne +0x375; cmp [rsp+0x32],r12b` | 16 | `jne rel32` |
 //!
 //! ilhook 2.3 relocates a `jcc rel32` as an inverted short `jcc` over `jmp [rip+table]`
-//! (`move_inst.rs`, `FlowControl::ConditionalBranch`), so the moved test still reaches the
-//! original target. No window holds a `call`, a RIP-relative operand or a branch target: every
-//! direct `jmp`, `jcc` and `call` target of both functions was collected and none lands inside a
-//! window, and neither function has an indirect jump. Neither function keeps `XMM4`/`XMM5` live
+//! (`move_inst.rs`, `FlowControl::ConditionalBranch`). No window holds a `call`, a RIP-relative
+//! operand or any direct branch target of either function, and neither has an indirect jump.
+//! Neither function keeps `XMM4`/`XMM5` live
 //! across a site (ilhook saves only `XMM0`-`XMM3`): the producer first writes `XMM4` at `+0x648`,
 //! after the call at `+0x616`, and `UpdateUI` never names either.
 
@@ -82,8 +73,7 @@ include!(concat!(env!("OUT_DIR"), "/generated_tag_windows.rs"));
 
 /// The live companions' `FieldInsHandle`s, at most one per tag row.
 static HANDLES: [AtomicU64; tags::SLOTS as usize] = [const { AtomicU64::new(0) }; 7];
-/// How many of [`HANDLES`] are current. Zero keeps every routine on the original path without a
-/// single read of game memory.
+/// How many of [`HANDLES`] are current; zero means no routine reads game memory.
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 static TAG_SLOT_RESUME: AtomicUsize = AtomicUsize::new(0);
@@ -93,12 +83,10 @@ static TAG_COLOUR_ACTED: AtomicU64 = AtomicU64::new(0);
 static ENEMY_BAR_RESUME: AtomicUsize = AtomicUsize::new(0);
 static ENEMY_BAR_ACTED: AtomicU64 = AtomicU64::new(0);
 
-/// Replace the companion set. Called from the game task with the handles of the companions that
-/// are alive; anything past the seventh is dropped, since the list has seven rows.
+/// Replace the live companion set; past the seventh is dropped (seven rows).
 pub(crate) fn publish(handles: &[u64]) {
     let n = handles.len().min(HANDLES.len());
-    // Shrink the count before the slots change and grow it after, so a reader on another thread
-    // sees either the old or the new set of slots, never an unwritten one.
+    // Shrink before the slots change and grow after, so no reader sees an unwritten slot.
     if n < COUNT.load(Ordering::Acquire) {
         COUNT.store(n, Ordering::Release);
     }
@@ -337,8 +325,7 @@ mod game {
         unsafe { original(this, out, player) }
     }
 
-    /// Detour the voice-chat lookup. Called once, from the install thread, before the mid hooks
-    /// are armed: a companion must never reach it with its own `PlayerIns`.
+    /// Detour the voice-chat lookup, once, before the mid hooks are armed.
     pub(crate) fn install_voice_chat_guard() -> bool {
         // SAFETY: MinHook init is idempotent across DLLs.
         match unsafe { er_hook::MH_Initialize() } {
@@ -384,9 +371,8 @@ mod game {
         unsafe { safe_read_i32(data + lab::DATA_HP) }
     }
 
-    /// Publish the living companions for the tag hooks, and log the set when it changes. A
-    /// companion at 0 HP is left out: it still resolves from its handle (measured in the Frida
-    /// prototype), and its row would show an empty bar over a body.
+    /// Publish the living companions and log the set when it changes. A companion at 0 HP still
+    /// resolves from its handle (measured in the Frida prototype), so it is left out.
     pub(crate) fn tick() {
         let handles: Vec<u64> = crate::team::companions()
             .into_iter()
@@ -442,8 +428,6 @@ mod tests {
             TAG_SLOT_HANDLE_READY_WINDOW_MASK,
             [0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00]
         );
-        // The 2.7.2.0 bytes at that offset match, and so does the same instruction with another
-        // displacement.
         let live = [0x48, 0x8b, 0x0d, 0x45, 0x46, 0x5f, 0x03];
         let other_displacement = [0x48, 0x8b, 0x0d, 0xd5, 0x1a, 0x5f, 0x03];
         let window = Window {

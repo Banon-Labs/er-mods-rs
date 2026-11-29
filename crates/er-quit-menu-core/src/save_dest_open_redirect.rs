@@ -1,16 +1,12 @@
 //! The `CreateFileW` write-open detour the destination commit's redirect window is read by.
 //!
-//! # Why the armed window was not enough
+//! # Why the armed window is not enough
 //!
 //! `save_dest_arm_redirect` snapshots the loaded save, seeds the destination with those bytes and
 //! arms a window; `save_dest_redirect_for_open` then answers, for one incoming write-open, whether
-//! it is the loaded save's own container and what to open instead. Nothing in a standalone shell
-//! ever asked it that question: the only caller was `er-quickload`'s save-redirect path hook, so
-//! the native writer opened the loaded save, wrote the player's save into it, and the commit's own
-//! verification reported the truth afterwards: `changed_from_seed=false`, and a line reading "live
-//! save mutated during a destination commit -- the redirect leaked" (br-20260913-000002-47f1). The
-//! pre-fire snapshot was restored over the live save, so that run cost nothing but the save the
-//! player asked for.
+//! it is the loaded save's own container and what to open instead. Something has to ask it per
+//! open: in the product that is `er-quickload`'s save-redirect path hook, and in a shell it is
+//! this detour (without it the writer writes into the loaded save; run br-20260913-000002-47f1).
 //!
 //! # What this diverts
 //!
@@ -174,9 +170,7 @@ pub fn install_save_dest_open_redirect() {
 /// The question is about the process, not about this module. `er-quickload`'s save-redirect path
 /// hook detours the same `kernel32!CreateFileW` and its body asks `save_dest_redirect_for_open` the
 /// same question, so when the product holds the detour an armed window is read and this must say
-/// so. Asking `INSTALL_STATE` alone said no, and the commit refused a save the redirect would have
-/// carried -- see `er_save_redirect::core_createfilew_installed_in_process`, which carries the
-/// measurement.
+/// so -- not `INSTALL_STATE` alone. See `er_save_redirect::core_createfilew_installed_in_process`.
 pub fn save_dest_open_redirect_installed() -> bool {
     INSTALL_STATE.core_createfilew_installed()
         || er_save_redirect::core_createfilew_installed_in_process()

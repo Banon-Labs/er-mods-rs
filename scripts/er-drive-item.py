@@ -206,8 +206,7 @@ def drive_loop(args, session, drive) -> int:
         pad.exports_sync.release()
         # The proof is `ChrIns+0x160` taking the pinned id -- that is the character accepting the
         # item. The use-state byte is not usable as the criterion here: it steps 0 -> 2 -> 0 inside
-        # a frame or two, so a one-second poll misses it almost every time, and an earlier version
-        # of this loop called a working drive a failure for exactly that reason.
+        # a frame or two, so a one-second poll misses it almost every time.
         want = pinned["itemId"]
         seen = set()
         for _ in range(10):

@@ -889,6 +889,44 @@ test_deny_conflict_verdict_from_a_failure_record if {
 	denied(edit_event(CONFLICTED, {"error": "x", "exit_code": 1, "output": conflict_verdict("rebase", CONFLICTED), "success": false}))
 }
 
+# --- an edit that changes only comments (2026-11-28) -----------------------------------
+#
+# The reader answers `COMMENT-ONLY path=<file_path>` when lexing the file before and after
+# finds every code word unchanged; the policy admits it for that path and the write tools only.
+
+COMMENTED := "crates/er-hook/src/lib.rs"
+
+comment_verdict(path) := concat("", ["COMMENT-ONLY path=", path])
+
+test_allow_edit_with_a_comment_only_verdict if {
+	not denied(edit_event(COMMENTED, comment_verdict(COMMENTED)))
+}
+
+test_allow_multiedit_with_a_comment_only_verdict if {
+	not denied({
+		"hook_event_name": "PreToolUse",
+		"tool_name": "MultiEdit",
+		"tool_input": {"file_path": COMMENTED},
+		"signals": {"frida_evidence": concat("", [comment_verdict(COMMENTED), "\n"])},
+	})
+}
+
+test_deny_comment_only_verdict_naming_a_different_file if {
+	denied(edit_event("crates/er-hook/src/mem.rs", comment_verdict(COMMENTED)))
+}
+
+test_deny_comment_only_verdict_carrying_a_second_line if {
+	denied(edit_event(COMMENTED, concat("", [comment_verdict(COMMENTED), "\nPROVEN"])))
+}
+
+test_deny_bash_write_with_a_comment_only_verdict if {
+	denied(bash_event(concat("", ["sed -i '/^\\s*\\/\\//d' ", COMMENTED]), comment_verdict(COMMENTED)))
+}
+
+test_deny_comment_only_verdict_from_a_failure_record if {
+	denied(edit_event(COMMENTED, {"error": "x", "exit_code": 1, "output": comment_verdict(COMMENTED), "success": false}))
+}
+
 # --- the user's waiver (2026-10-22) ------------------------------------------------------------
 #
 # Copied from `scripts/er-frida-evidence.py`'s format string, which its selftest asserts.

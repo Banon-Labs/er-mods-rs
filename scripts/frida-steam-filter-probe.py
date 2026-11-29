@@ -343,10 +343,8 @@ def _selftest() -> int:
     check(v["implied_min_results"] == 15 and v["verdict"] == "CONFIRMED-missing-key-excludes",
           "ersc picking index 14 proves >=15 results even when polling missed them")
 
-    # The contamination this tool shipped with on its first run: our own counting walk went through
-    # the same hook and every iteration logged as an 'ersc-pick', so a run with one real pick looked
-    # like hundreds and the implied minimum was read off our own out-of-range probe. The agent now
-    # suppresses its own calls; this pins the arithmetic that consumes them.
+    # Our own counting walk goes through the same hook, so the agent suppresses its own calls (else
+    # each logs as an 'ersc-pick'); this pins the arithmetic that consumes them.
     v = verdict([{"type": "ersc-pick", "index": 7}, count(13, False)])
     check(v["implied_min_results"] == 8 and v["baseline_best"] == 13,
           "one genuine pick at index 7 implies >=8, and the counted 13 is the better baseline")

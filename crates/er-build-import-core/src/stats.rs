@@ -3,98 +3,48 @@
 //!
 //! # The eight attributes are the build
 //!
-//! The payload's `rl` is not. Nothing downstream reads it, every stat the importer applies comes
-//! from the attributes themselves, and for every starting class the eight sum to `level + 79` --
-//! so the level is derived here rather than trusted, and a planner that disagrees with its own
-//! numbers is reported, not obeyed.
-//!
-//! That derivation used to be a hard refusal, and it rejected a real build over one point: a
-//! payload carrying `rl: 150` beside attributes summing to 228 (= level 149) failed with
-//! "internally inconsistent" and imported nothing at all. The observation was correct and the
-//! response was not -- the gear, spells, talismans and the attributes were all perfectly
-//! well-formed.
-//!
-//! # And the claim is overwritten, not merely reported
-//!
-//! `character::apply_stats` fills `stats[STAT_LEVEL]` from `rl`. So a planner link claiming
-//! `rl: 150` beside attributes summing to 226 stamped a character with `level == 150` and a stat
-//! block implying 147. That is not cosmetic: `er_save_loader::stats` locates a save slot's
-//! serialized `PlayerGameData` by the identity `level == sum(attrs) - 79`, so a character minted
-//! with a contradictory level was one the mod's own save reader could no longer find -- on the
-//! live default container it decoded 9 of 10 slots, and the Load Character row for the missing one
-//! rendered a name with an empty attribute line and no `WL` (user-reported 2026-09-01).
-//!
-//! Normalising here rather than in the applier keeps one derivation: everything downstream -- the
-//! applier, the read-back check, the report -- reads a [`BuildDoc`] whose `rl` and attributes
-//! agree, and no second copy of `- 79` can drift from this one.
+//! For every starting class the eight sum to `level + 79`, so the level is derived here and the
+//! payload's `rl` is overwritten, never trusted. A mismatch is reported, not refused (a one-point
+//! mismatch once rejected a whole well-formed build). Overwriting matters: `character::apply_stats`
+//! stamps `stats[STAT_LEVEL]` from `rl`, and `er_save_loader::stats` finds a save slot's
+//! `PlayerGameData` by `level == sum(attrs) - 79`, so a contradictory level made a character the
+//! mod's own save reader could not find (user-reported 2026-09-01). This is the one `- 79`.
 //!
 //! # The class floor (user-reported 2026-09-06)
 //!
-//! > *"Its possible for nyasu builds to have stats set below their level, or below their base
-//! > class. Vagabond has base 14 str, a build with 12 str saved, even at level 150 will set the Str
-//! > to 12 and the level to 148, making the base class invalid."*
+//! `USER-STATED`: *"Vagabond has base 14 str, a build with 12 str saved, even at level 150 will set
+//! the Str to 12 and the level to 148, making the base class invalid."* Verified:
+//! [`class::STARTING_STATS`] (`CharaInitParam` `3000 + archetype`, from the installed
+//! `regulation.bin`) has Vagabond strength 14. Raising each attribute to its class base restores
+//! the total to 229, and `229 - 79` is the payload's `rl: 150`; every unspent attribute in the
+//! three archived payloads in `tests/fixtures/` sits exactly on its class base.
 //!
-//! Vagabond's strength base really is 14. [`class::STARTING_STATS`] is `CharaInitParam` row
-//! `3000 + archetype`, re-read out of the installed `regulation.bin` rather than transcribed.
+//! On the 1.16.2 Ghidra image (addresses are 2.7.2.0):
 //!
-//! A payload naming Vagabond with `str: 12` therefore describes a character no ordinary play
-//! session could produce. Taken literally its eight attributes summed two short, the level came
-//! out 148 instead of the 150 the payload claimed, and the importer stamped a character two levels
-//! poorer than the build asked for, holding a strength its own class contradicts.
+//! * `ArchetypeToInitParamId` @ `0x140d37a60` is `return archetype + 3000`.
+//! * `0x1407c7890` reads `PlayerGameData::archetype` and `GetCharaInitParam` into a ten-slot array
+//!   (`soulLv`, `baseVit`, `baseEnd`, `baseWil`, `baseStr`, `baseDex`, `baseDurability`, `baseMag`,
+//!   `baseFai`, `baseLuc`), the layout `GetMainPlayerStats`/`ApplyMainPlayerStats` use.
+//! * `CS::PlayerLevelUpDialog::PlayerLevelUpDialog` @ `0x14096f0f0` builds a **second**
+//!   `CS::LevelPlayerStatusSimulator` from it, beside the live one `0x1407c7770` fills.
 //!
-//! Raising each attribute to its class base before the sum fixes both at once, and the arithmetic
-//! is the evidence that this is the planner's own intent rather than a guess: putting the two
-//! missing points back restores the total to 229, and `229 - 79` is exactly the `rl: 150` the
-//! payload claimed. The planner computes its level with the floor applied while exporting the raw
-//! stat; the two agree again the moment the importer applies the same floor. All three archived
-//! payloads in `tests/fixtures/` corroborate it from the other side -- every attribute the author
-//! never spent sits *exactly* on its class base (the Vagabond build's `int 9, fth 9, arc 7, mnd
-//! 10` are Vagabond's bases to the point), which is what a planner enforcing a floor produces.
-//!
-//! ## What the binary shows, and what it does not
-//!
-//! Read on the 1.16.2 named Ghidra image; the addresses below are the same functions on 2.7.2.0,
-//! the build the DLL runs on:
-//!
-//! * `ArchetypeToInitParamId` @ `0x140d37a60` is literally `return archetype + 3000`, so the row
-//!   this table indexes is the row the game indexes.
-//! * `0x1407c7890` reads `PlayerGameData::archetype`, calls `ArchetypeToInitParamId` and
-//!   `GetCharaInitParam`, and fills a ten-slot array from the row -- `soulLv`, `baseVit`,
-//!   `baseEnd`, `baseWil`, `baseStr`, `baseDex`, `baseDurability`, `baseMag`, `baseFai`,
-//!   `baseLuc`. That is the same ten-slot layout `GetMainPlayerStats`/`ApplyMainPlayerStats` use.
-//! * `CS::PlayerLevelUpDialog::PlayerLevelUpDialog` @ `0x14096f0f0` keeps that array and builds a
-//!   **second** `CS::LevelPlayerStatusSimulator` from it, held separately from the live-stats
-//!   simulator that `0x1407c7770` populates from `GetMainPlayerStats`. A dedicated base-stats
-//!   object beside the live one is the shape a floor has.
-//!
-//! **Not confirmed**: the literal compare-and-reject instruction. It is presumably in a virtual
-//! Update/input method of that dialog class, which was not reached. So the floor is evidenced
-//! structurally and by the planner's arithmetic, not by a decompiled clamp.
-//!
-//! **Confirmed, and it is why this module has to do the work**: `ApplyMainPlayerStats` @
-//! `0x14078a020` -- the native the importer calls -- does **not** clamp. It writes all ten ints
-//! straight into `PlayerGameData` with no comparison against `CharaInitParam` or anything else;
-//! its only clamps are on the derived HP/FP/stamina deltas. Whatever the level-up UI enforces, it
-//! is a UI-layer restriction that this code path goes around. Nothing downstream will catch a
-//! sub-base attribute, so the floor is applied here or not at all.
+//! Not confirmed: the level-up UI's compare-and-reject instruction (presumably in an unvisited
+//! virtual Update/input method), so the floor is evidenced structurally and by the planner's
+//! arithmetic. Confirmed: `ApplyMainPlayerStats` @ `0x14078a020`, the native the importer calls,
+//! writes all ten ints with no comparison (it clamps only derived HP/FP/stamina deltas), so the
+//! floor is applied here or not at all.
 //!
 //! # When the build names no class
 //!
-//! Then there is no floor, and none is invented. [`Floor::Unnamed`] is reported and the attributes
-//! are taken exactly as given. Substituting a default class would be a guess that silently adds
-//! levels to a build, and the failure it causes -- a Wretch build quietly raised to Vagabond
-//! bases -- is worse and harder to see than the one it would paper over. The same applies to a
-//! class name this table does not recognise ([`Floor::Unrecognised`]), which on past evidence
-//! means the game grew a class and `class::STARTING_CLASSES` has not caught up.
+//! No floor is invented ([`Floor::Unnamed`]); a default class would silently add levels. The same
+//! for an unrecognised name ([`Floor::Unrecognised`]), which has meant the game grew a class.
 
 use crate::class;
 use crate::model::BuildDoc;
 
-/// Every starting class satisfies `stat_sum - level == 79`; it is a property of the game, not of
-/// any one class, so the level follows from the attributes alone.
-///
-/// `class::tests::every_starting_level_is_the_attribute_total_less_seventy_nine` checks that
-/// against all twelve `CharaInitParam` rows, and this is the constant it checks.
+/// Every starting class satisfies `stat_sum - level == 79`, so the level follows from the
+/// attributes alone. Checked against all twelve `CharaInitParam` rows by
+/// `class::tests::every_starting_level_is_the_attribute_total_less_seventy_nine`.
 pub const CLASS_INVARIANT: i64 = 79;
 
 /// All eight attributes at 99.
@@ -111,11 +61,9 @@ pub enum Floor {
         /// Its `PlayerGameData::archetype` byte.
         archetype: u8,
     },
-    /// The build names no class at all, so there is no floor to apply. The attributes stand as
-    /// the payload gave them; see the module docs for why no default is substituted.
+    /// The build names no class, so the attributes stand as given (see the module docs).
     Unnamed,
-    /// The build names a class, and it is not one this table lists -- which has historically meant
-    /// the game grew a class rather than that the payload is junk. No floor is applied.
+    /// The build names a class this table does not list (historically a new game class). No floor.
     Unrecognised(String),
 }
 
@@ -152,15 +100,14 @@ pub struct Normalised {
     pub total: i64,
     /// Which floor applied.
     pub floor: Floor,
-    /// Every attribute the floor raised, in [`class::ATTRIBUTE_KEYS`] order. Empty is the normal
-    /// case.
+    /// Every attribute the floor raised, in [`class::ATTRIBUTE_KEYS`] order. Usually empty.
     pub raised: Vec<Raised>,
 }
 
 impl Normalised {
     /// Whether the payload's own `rl` agrees with the level its attributes imply.
     ///
-    /// A payload with no `rl` at all counts as agreeing: it claimed nothing to disagree with.
+    /// A payload with no `rl` counts as agreeing.
     #[must_use]
     pub fn claim_agrees(&self) -> bool {
         self.claimed.is_none_or(|claimed| claimed == self.level)
@@ -172,9 +119,7 @@ impl Normalised {
 pub enum StatError {
     /// The payload is missing one of the eight attributes.
     ///
-    /// This is the failure that actually matters, and it used to be invisible: a `filter_map`
-    /// skipped absent keys, so a payload short one attribute summed low, derived a lower level,
-    /// and imported a character quietly missing points nobody would notice.
+    /// Checked rather than skipped: a missing key would sum low and silently cost levels.
     MissingAttribute(&'static str),
     /// The attributes sum to something no character could hold.
     LevelOutOfRange {
@@ -206,17 +151,15 @@ impl core::error::Error for StatError {}
 
 /// Raise every attribute to its class base, derive the level from the result, and write both back.
 ///
-/// The single derivation of a character's level from its attributes. On success `doc.stats` holds
-/// eight attributes at or above the named class's base and an `rl` that is exactly their sum less
-/// [`CLASS_INVARIANT`] -- the identity `er_save_loader::stats` uses to find a save slot, so a
-/// character this produces is one the mod's own reader can locate.
+/// The single derivation of a level from attributes: on success `doc.stats` holds eight attributes
+/// at or above the class base and `rl` equal to their sum less [`CLASS_INVARIANT`], the identity
+/// `er_save_loader::stats` uses to find a save slot.
 ///
 /// # Errors
 ///
 /// [`StatError::MissingAttribute`] when the payload does not carry all eight, and
 /// [`StatError::LevelOutOfRange`] when they sum to a level outside `1..=`[`MAX_LEVEL`]. On either,
-/// `doc` is left exactly as it was: a rejected stat block must not leave a half-normalised
-/// document behind for a caller that logs the error and carries on.
+/// `doc` is left unchanged.
 ///
 /// ```
 /// use er_build_import_core::{model, stats};
@@ -239,9 +182,7 @@ pub fn normalise(doc: &mut BuildDoc) -> Result<Normalised, StatError> {
     let floor = match doc.character_class.as_deref() {
         None => Floor::Unnamed,
         Some(named) => match class::archetype_for_class(named) {
-            // The name as the game spells it, not as the payload did: `archetype_for_class` is
-            // case-insensitive, so a build saying "vagabond" should not make every log line say
-            // "vagabond" either.
+            // The game's spelling of the name (`archetype_for_class` is case-insensitive).
             Some(archetype) => match class::class_for_archetype(archetype) {
                 Some(name) => Floor::Class { name, archetype },
                 None => Floor::Unrecognised(named.to_owned()),
@@ -251,9 +192,8 @@ pub fn normalise(doc: &mut BuildDoc) -> Result<Normalised, StatError> {
     };
     let base = floor.attributes();
 
-    // Summed from the CLAMPED values, so the level below is the level of the character that
-    // actually gets applied -- which is the whole point. Reading all eight before writing any of
-    // them is what lets a missing attribute leave `doc` untouched.
+    // Summed from the clamped values. All eight are read before any is written, so a missing one
+    // leaves `doc` untouched.
     let mut total: i64 = 0;
     let mut raised: Vec<Raised> = Vec::new();
     for (index, key) in class::ATTRIBUTE_KEYS.into_iter().enumerate() {
@@ -270,8 +210,7 @@ pub fn normalise(doc: &mut BuildDoc) -> Result<Normalised, StatError> {
         total += now;
     }
 
-    // The one `- 79`. Every other level in this importer is read from `stats["rl"]`, which is the
-    // line below it.
+    // The one `- 79`; every other level is read from `stats["rl"]`, set below.
     let level = total - CLASS_INVARIANT;
     if !(1..=MAX_LEVEL).contains(&level) {
         return Err(StatError::LevelOutOfRange { total, level });
@@ -313,20 +252,14 @@ mod tests {
 
     /// The reported build, in ATTRIBUTE_KEYS order: vig, mnd, vit, str, dex, int, fth, arc.
     ///
-    /// A Vagabond claiming RL 150 whose strength sits at 12, two below the class base of 14 -- so
-    /// the eight sum to 227 and imply 148, which is the number the user reported seeing. Every
-    /// other attribute is at or above its Vagabond base, so strength is the only thing the floor
-    /// has to move, and it moves the total by exactly the two points that separate 148 from 150.
+    /// A Vagabond claiming RL 150 with strength 12, two below its base of 14: the eight sum to 227
+    /// (level 148). Every other attribute is at or above its base.
     const VAGABOND_STR_12: [i64; 8] = [60, 10, 45, 12, 75, 9, 9, 7];
 
     #[test]
     fn the_reported_vagabond_keeps_the_level_it_claimed() {
-        // User-reported 2026-09-06, verbatim: "Vagabond has base 14 str, a build with 12 str
-        // saved, even at level 150 will set the Str to 12 and the level to 148".
-        //
-        // Un-clamped these eight sum to 227, which is level 148 -- the exact number reported.
-        // Vagabond's strength base is 14, so the floor puts back the two missing points, and 229
-        // less 79 is the 150 the payload claimed all along.
+        // Un-clamped these sum to 227 (level 148); the floor restores two points of strength, and
+        // 229 less 79 is the claimed 150.
         let raw: i64 = VAGABOND_STR_12.iter().sum();
         assert_eq!(raw - CLASS_INVARIANT, 148, "the bug, before the floor");
 
@@ -368,8 +301,7 @@ mod tests {
 
     #[test]
     fn a_build_that_names_no_class_gets_no_floor_and_no_invented_one() {
-        // There is no class, so there is no base to raise to, and guessing one would silently add
-        // levels to the build. The attributes stand and the level follows them -- 148, not 150.
+        // No class, no base: the attributes stand and the level follows them (148, not 150).
         let mut doc = doc_with(None, Some(150), VAGABOND_STR_12);
         let normalised = normalise(&mut doc).expect("a real stat block");
 
@@ -378,7 +310,7 @@ mod tests {
         assert_eq!(normalised.level, 148);
         assert_eq!(normalised.total, 227);
         assert_eq!(doc.stats["str"], 12, "nothing was raised");
-        // The disagreement is reported rather than obeyed, exactly as before the floor existed.
+        // The disagreement is reported rather than obeyed.
         assert_eq!(normalised.claimed, Some(150));
         assert!(!normalised.claim_agrees());
         assert_eq!(doc.stats["rl"], 148);
@@ -386,9 +318,7 @@ mod tests {
 
     #[test]
     fn an_unrecognised_class_gets_no_floor_either() {
-        // Historically this has meant the game grew a class, not that the payload is junk. Either
-        // way there is no row to read a base from, so nothing is raised and the caller is told
-        // which name it was.
+        // No row to read a base from, so nothing is raised and the name is reported.
         let mut doc = doc_with(Some("Ronin"), Some(150), VAGABOND_STR_12);
         let normalised = normalise(&mut doc).expect("a real stat block");
 
@@ -412,9 +342,7 @@ mod tests {
 
     #[test]
     fn a_build_already_above_its_class_base_is_left_alone() {
-        // The archived Vagabond fixture, unmodified: str 17, and every unspent attribute sitting
-        // exactly on its class base. Nothing to raise, and the level it derives is the one it
-        // claims -- which is what says the floor does not disturb a well-formed build.
+        // The archived Vagabond fixture: str 17, every unspent attribute exactly on its base.
         let fixture = [60, 10, 45, 17, 72, 9, 9, 7];
         let mut doc = doc_with(Some("Vagabond"), Some(150), fixture);
         let normalised = normalise(&mut doc).expect("a real stat block");
@@ -426,8 +354,7 @@ mod tests {
 
     #[test]
     fn a_floor_can_raise_more_than_one_attribute() {
-        // Wretch is the useful case: every base is 10, so an under-spent build trips several at
-        // once and the report has to name each.
+        // Every Wretch base is 10, so several attributes trip at once.
         let mut doc = doc_with(Some("Wretch"), None, [8, 10, 9, 10, 10, 10, 10, 7]);
         let normalised = normalise(&mut doc).expect("a real stat block");
 
@@ -457,12 +384,11 @@ mod tests {
 
     #[test]
     fn every_class_at_its_own_base_derives_its_own_starting_level() {
-        // The floor and the level agree for all twelve classes, so the clamp can never produce a
-        // character below the level the game would have dealt them.
+        // For all twelve classes the floor agrees with the starting level.
         for (archetype, (level, base)) in class::STARTING_STATS.iter().copied().enumerate() {
             let archetype = u8::try_from(archetype).expect("the classes fit in a byte");
             let name = class::class_for_archetype(archetype).expect("a listed class");
-            // One point below the base in every attribute: the floor has to put all eight back.
+            // One below the base everywhere: the floor must restore all eight.
             let starved = base.map(|value| i64::from(value) - 1);
             let mut doc = doc_with(Some(name), None, starved);
             let normalised = normalise(&mut doc).expect("a real stat block");
@@ -540,9 +466,8 @@ mod tests {
 
     #[test]
     fn the_archived_payloads_still_normalise_to_the_level_they_claim() {
-        // The three real planner payloads in tests/fixtures/. None of them trips the floor -- each
-        // already sits at or above its class base -- and that is the point: the floor is not
-        // allowed to move a build the planner exported cleanly.
+        // The three real payloads in tests/fixtures/ sit at or above their bases: the floor must
+        // not move a cleanly exported build.
         for raw in [
             include_str!("../tests/fixtures/build-82086df03c4b8e.json"),
             include_str!("../tests/fixtures/build-94252a868b4f2a.json"),

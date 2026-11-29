@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Run .github/workflows/check.yml locally, in containers, with `act`.
 #
-# Why a wrapper rather than a line in a README: `act` needs five flags here and four of them are
-# not guessable. Getting one wrong does not fail loudly -- it runs a different workflow than GitHub
-# will, which is the one outcome a local CI runner must never produce quietly.
+# A wrong `act` flag runs a different workflow than GitHub will, silently. The flags:
 #
 #   -W .github/workflows/check.yml   there are four workflows in this repo; the default runs them all
 #   -P ubuntu-latest=...             act prompts for an image size on first use and there is no
@@ -22,15 +20,12 @@
 #   bash scripts/act-check.sh --job plan             one job
 #   bash scripts/act-check.sh --dry-run --stage lint plan it without starting a container
 #
-# `--dry-run` has one limit worth knowing before you chase it: act does not execute `run:` steps in
-# a dry run, so `choose-runner` produces no outputs, and every job whose `runs-on` is
-# `fromJSON(needs.choose-runner.outputs.runs_on_json)` dies with "Invalid JSON: unexpected end of
-# JSON input". That is the dry run, not the workflow -- the same jobs run normally without it.
+# A dry run executes no `run:` steps, so `choose-runner` has no outputs and every job with
+# `runs-on: fromJSON(needs.choose-runner.outputs.runs_on_json)` dies with "Invalid JSON"; that is
+# the dry run, not the workflow.
 #
-# A container runtime has to be reachable. On this machine that is Docker Desktop's user service
-# (`systemctl --user start docker-desktop`), which exposes its socket at
-# ~/.docker/desktop/docker.sock under the `desktop-linux` context -- `/var/run/docker.sock` does
-# not exist here and act's default would fail on it, so DOCKER_HOST is resolved below.
+# The container runtime here is Docker Desktop's user service (`systemctl --user start
+# docker-desktop`), socket ~/.docker/desktop/docker.sock under the `desktop-linux` context.
 set -uo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -51,9 +46,7 @@ EOF
 	exit 2
 fi
 
-# act talks to the daemon over DOCKER_HOST. Resolve it from the docker context rather than
-# assuming /var/run/docker.sock: a rootless or Desktop install has no socket there, and act's
-# error for that case names the socket rather than the reason.
+# DOCKER_HOST from the docker context: a rootless or Desktop install has no /var/run/docker.sock.
 if [[ -z ${DOCKER_HOST:-} ]]; then
 	for candidate in "$HOME/.docker/desktop/docker.sock" "$HOME/.docker/run/docker.sock" \
 		"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock" /var/run/docker.sock; do
@@ -102,20 +95,10 @@ argv+=("${extra[@]+"${extra[@]}"}")
 
 mkdir -p "$artifacts"
 
-# A linked worktree cannot be the source, and the failure is not obvious when it happens. act does
-# not run `actions/checkout` against a remote; it copies the local tree into the container. In a
-# `git worktree` checkout `.git` is a one-line pointer file naming a directory under the main
-# checkout's `.git/worktrees/`, and that directory is not copied -- so every `git` command inside
-# the container exits 128. Measured on `--stage lint`: check-comment-caps.py died with
-# `CalledProcessError ... 'git' 'ls-files' '-z' ... exit status 128`, and so would every other gate
-# that reads the index. Stages whose gates never shell out to git (docs, for one) are unaffected,
-# which is what makes this confusing rather than obvious.
-#
-# So clone `HEAD` into a scratch directory and point act at that. A clone has a real `.git`, and
-# it is also closer to what CI does -- `actions/checkout` produces exactly this shape:
-# tracked files only, no gitignored game images, no vendor/. The cost is the thing to say out loud:
-# this runs the committed `HEAD`, not the working tree. Commit first, or set `ACT_SOURCE` to a
-# path of your own.
+# act copies the local tree into the container, and a linked worktree's `.git` pointer file names a
+# directory that is not copied, so every `git` inside exits 128. So `HEAD` is cloned into a scratch
+# directory, the shape `actions/checkout` produces. This runs committed `HEAD`, not the working
+# tree; `ACT_SOURCE` overrides.
 source_dir=${ACT_SOURCE:-$repo_root}
 if [[ -z ${ACT_SOURCE:-} && -f "$repo_root/.git" ]]; then
 	source_dir=${ACT_CLONE_DIR:-${TMPDIR:-/tmp}/er-act-source}

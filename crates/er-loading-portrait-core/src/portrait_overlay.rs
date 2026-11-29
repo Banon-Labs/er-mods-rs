@@ -1,93 +1,45 @@
 use crate::prelude::*;
 
-// Character-portrait compositor for the native-Windows isolated overlay.
-//
-// The portrait pipeline (build + engine idle-animation render + our safe readback) publishes the rendered,
-// alpha-keyed character head into LOADING_BG_PORTRAIT_RGBA -- proven live on native (run35: 224 clean
-// readbacks, 203 publishes, motion_metric_max=4482 == a moving head, zero AVs). On Wine that buffer is
-// displayed by the in-swapchain Present composite; on native the composite is suppressed (it crashes the
-// game device), so nothing drew it. This is the missing display half: a pure-CPU alpha-scale-blit of that
-// already-captured buffer onto the isolated overlay's own backbuffer -- Zero game-device work (mirrors
-// overlay_save_picker_onto / overlay_stats_onto). Included into gpu_readback.rs, so LOADING_BG_PORTRAIT_RGBA
-// and the boot helpers are in-namespace.
+// Character-portrait compositor: a pure-CPU alpha-over scale blit of the published
+// LOADING_BG_PORTRAIT_RGBA onto the overlay's own backbuffer, with no game-device work (on native
+// Windows the in-swapchain composite crashes the game device).
 
-/// Cumulative count of overlay frames where the portrait actually blended onto the backbuffer (telemetry
-/// `oracle_portrait_onto_draw_hits`). RAM proof the captured head reached the isolated overlay; distinct
-/// from the readback/publish counters (which prove the head was captured, not displayed).
+/// Overlay frames where the portrait blended onto the backbuffer (`oracle_portrait_onto_draw_hits`):
+/// proof it was displayed, not just captured.
 pub use er_telemetry_core::counters::PORTRAIT_ONTO_DRAW_HITS;
 
 /// Per-window twin of [`PORTRAIT_ONTO_DRAW_HITS`], incremented at the same site so the two can never
 /// disagree about what "displayed" means.
-///
-/// The dead counter (run br-20260831-160354-2513). This static had no writer anywhere in the
-/// workspace -- only a `.load()` in `portrait_worker` and a `.swap(0)` in the window reset -- so it
-/// read 0 unconditionally, and three separate outputs reported that 0 as fact:
-///   1. `present-overlay: loading-portrait window reset ... displayed {display} frames`, which said
-///      `displayed 0` for a window whose `PORTRAIT-LOADWIN VERDICT` said `displayed=270`;
-///   2. `oracle_portrait_display_frames_last_window`, 0 in every telemetry snapshot ever archived
-///      under `save-files/` -- the corroboration that this was structural, not a one-run fluke;
-///   3. `first_keyed=` (and `oracle_portrait_first_keyed_display_last_window`), which
-///      `portrait_worker` stamps from this counter, so every window claimed its first keyed publish
-///      landed on display frame 0 -- i.e. instantly -- while `oracle_portrait_confirm_to_publish_ms`
-///      measured 3609 ms for the same window.
-///
-/// Incrementing it here repairs all three at once, because all three ultimately want the number this
-/// line produces: overlay frames on which a portrait was actually blended.
 pub use er_telemetry_core::counters::PROFILE_DISPLAY_FRAMES_WINDOW;
 
-/// Last measured alpha-coverage of the captured portrait, in percent of the full source area (telemetry
-/// `oracle_portrait_alpha_cover_pct`). The captured head sits in a central region of the square source with
-/// transparent padding around it; this is how much of that square the head's bounding box actually fills, so
-/// a low value confirms most of the source is margin (why scaling the padded square did not enlarge the head).
+/// Percent of the source area the crop envelope covers (`oracle_portrait_alpha_cover_pct`).
 pub use er_telemetry_core::counters::PORTRAIT_ALPHA_COVER_PCT;
 
-/// How many seeding frames actually moved one of the four bounds below -- i.e. how many visible size
-/// steps the head took while the envelope settled. Its companion `PORTRAIT_CROP_SEED_FRAMES` counts the
-/// folds; this counts the ones that changed anything. The per-event detail (which bound, by how much,
-/// resulting `crop_h`) goes to the autoload debug log as the `portrait-crop[..]` lines below.
+/// Seeding frames that moved one of the four bounds below (each a visible size step);
+/// `PORTRAIT_CROP_SEED_FRAMES` counts all folds. Details go to the `portrait-crop[..]` log lines.
 pub use er_telemetry_core::counters::PORTRAIT_CROP_GROWTH_EVENTS;
 pub use er_telemetry_core::counters::PORTRAIT_CROP_MAXX;
 pub use er_telemetry_core::counters::PORTRAIT_CROP_MAXY;
-/// Stable crop envelope: the union of the head's alpha bounding box over the first `PORTRAIT_CROP_SEED_N`
-/// frames, then frozen. Re-cropping to a fresh per-frame bounding box made the rect chase the swaying head,
-/// which showed as horizontal jitter and cancelled the real idle animation. Freezing the envelope lets the
-/// head's actual sway play within a fixed rect. Single render thread, so plain atomics need no ordering care.
+/// Crop envelope: the union of the head's alpha bounding box over the first `PORTRAIT_CROP_SEED_N`
+/// frames, then frozen, so the head sways inside a fixed rect instead of the rect chasing it.
+/// Render thread only.
 pub use er_telemetry_core::counters::PORTRAIT_CROP_MINX;
 pub use er_telemetry_core::counters::PORTRAIT_CROP_MINY;
 pub use er_telemetry_core::counters::PORTRAIT_CROP_SEED_FRAMES;
 
-/// Unmasked-frame refusal counters. Incremented by the mask gate in `portrait_onto` below and by the
-/// two publish-side gates (`save_swap_profile_table.rs`, `dlstring_lookat_math.rs`), and read by
-/// `oracle_portrait_draw_refused_unmasked` / `oracle_portrait_bake_publish_refused_unmasked`. See the
-/// counters' own docs in er-telemetry-core for what each refusal means.
+/// Unmasked-frame refusals: the mask gate in `portrait_onto` and the two publish-side gates
+/// (`save_swap_profile_table.rs`, `dlstring_lookat_math.rs`).
 pub use er_telemetry_core::counters::PORTRAIT_BAKE_PUBLISH_REFUSED_UNMASKED;
 pub use er_telemetry_core::counters::PORTRAIT_DRAW_REFUSED_UNMASKED;
 const PORTRAIT_CROP_SEED_N: usize = 40;
 
 /// True when the overlay should composite the captured character portrait: a published head exists and the
-/// save picker is not owning the screen (the picker has no character context). Cheap -- just the lock +
-/// presence check -- so it is safe to poll every frame from boot_view_render_frame to drive full_frame.
+/// save picker is not owning the screen. A lock and a presence check, polled at least twice a frame
+/// to decide `full_frame`.
 ///
-/// Deliberately does not test the mask, and this is not the gate (2026-08-21). The authoritative
-/// unmasked-frame refusal is inside `portrait_onto`, for two reasons.
-///
-/// First, cost: answering "is this buffer masked" needs a walk of the alpha channel. `portrait_onto`
-/// already walks it -- it has to, to find the head's bounding box -- so the gate rides that existing
-/// pass for free, whereas this function is polled at least twice per frame (`boot_view_render_frame`
-/// and the Present path both call it to decide `full_frame`) and is documented as a lock plus a
-/// presence check. Putting the walk here would add two full alpha scans per frame to buy nothing.
-///
-/// Second, and the reason it would be wrong even if it were free: this predicate decides the overlay's
-/// geometry, not its content. A true answer forces the full-screen canvas instead of the tight progress
-/// strip. If it flipped with the mask, the overlay would start as a strip, then jump to full-screen the
-/// instant the first keyed frame landed -- a visible layout snap in the middle of the loading screen,
-/// caused by the fix rather than by the defect. Reporting "a portrait is published, lay out for it" and
-/// then declining to draw an unmasked one keeps the canvas stable and simply leaves the head absent
-/// until it is ready, which is exactly the requested behaviour.
-///
-/// Both display hosts reach the refusal because both go through `portrait_onto`: the product boot view
-/// (`boot_progress.rs` -> `boot_view_rasterize`, which also feeds the native isolated overlay and the
-/// Wine in-swapchain compositor) and the standalone `er-loading-portrait` compositor.
+/// It does not test the mask; `portrait_onto` refuses unmasked frames. The mask needs an alpha walk
+/// that `portrait_onto` already makes, and this answer decides the overlay's geometry: flipping it
+/// with the mask would snap the canvas from strip to full screen mid-load.
 pub fn portrait_overlay_active() -> bool {
     if save_picker_overlay_active() {
         return false;
@@ -102,11 +54,8 @@ pub fn portrait_overlay_active() -> bool {
         .unwrap_or(false)
 }
 
-/// The alpha bounding box and transparency census of one published capture, held so the strided scan
-/// that derives them runs once per capture rather than once per composited frame.
-///
-/// `version` is the value [`LOADING_BG_PORTRAIT_RGBA_VERSION`] had when the scan was taken; the dims
-/// are carried beside it so a capture published at a new size can never match on the counter alone.
+/// The alpha bounding box and transparency census of one published capture, scanned once per
+/// capture. Keyed by [`LOADING_BG_PORTRAIT_RGBA_VERSION`] and the dims.
 #[derive(Clone, Copy)]
 struct PortraitAlphaScan {
     version: usize,
@@ -125,19 +74,14 @@ static PORTRAIT_ALPHA_SCAN: std::sync::Mutex<Option<PortraitAlphaScan>> =
     std::sync::Mutex::new(None);
 
 /// Composite the captured character portrait onto the overlay's full-frame RGBA buffer (`w`x`h`). Reads the
-/// alpha-keyed head from LOADING_BG_PORTRAIT_RGBA and nearest-neighbour scale-blits it (alpha-over) into an
-/// upper-left rect sized to the screen, so the background/black shows through the keyed-out head silhouette.
-/// Returns false when no portrait is published. Pure CPU; render-thread safe; no game-device calls.
+/// alpha-keyed head from LOADING_BG_PORTRAIT_RGBA and nearest-neighbor scale-blits it (alpha-over)
+/// into the cover rect. Returns false when nothing is published or the frame is unmasked. Pure CPU.
 pub fn portrait_onto(buf: &mut [u8], w: usize, h: usize) -> bool {
     if w == 0 || h == 0 {
         return false;
     }
-    // Borrowed, never cloned. This used to `.clone()` the published capture out of the mutex so the
-    // lock could be dropped before the blit -- a full copy of the source buffer on the game's own
-    // main thread, once per composited frame. Sampled at 25ms across one run, `memcpy` held that
-    // thread for 129 of the 144 ticks it spent anywhere in this DLL: 3.23s of 3.60s. Everything
-    // below only reads the pixels, and the publisher is the portrait worker, so holding the guard
-    // for the composite costs that worker a wait it can afford and costs the frame nothing.
+    // Borrowed, never cloned: cloning cost 3.23s of the DLL's 3.60s on the main thread in one run.
+    // The guard only delays the portrait worker.
     let Ok(guard) = LOADING_BG_PORTRAIT_RGBA.lock() else {
         return false;
     };
@@ -148,23 +92,11 @@ pub fn portrait_onto(buf: &mut [u8], w: usize, h: usize) -> bool {
     if sw == 0 || sh == 0 || spx.len() < sw * sh * 4 {
         return false;
     }
-    // The head occupies only a central region of the square source; the rest is transparent padding. Find
-    // the alpha bounding box (strided scan, alpha > 8) so we scale the head to the target rect instead of the
-    // padded square -- otherwise a bigger box just enlarges empty margin and the head looks unchanged.
-    //
-    // The same pass also counts how much of the frame is transparent, which is the mask-gate evidence
-    // below. It is folded in here rather than measured separately because the loop already reads every
-    // sampled texel's alpha byte: the count costs an add, a second pass would cost another ~264k reads
-    // per frame on a 1542x1542 source. Counting on the strided sample rather than every texel is fine --
-    // the decision is a 5%-vs-100% question, not a boundary one, and a uniform 1-in-9 sample answers it
-    // to well within that margin.
+    // Strided scan (1 in 9, alpha > 8) for the head's bounding box, which also counts transparent
+    // texels for the mask gate: a 5%-vs-100% question a uniform sample answers well.
     const ATHRESH: u8 = 8;
     const STRIDE: usize = 3;
-    // Once per published capture, not once per frame. The scan is a pure function of the buffer,
-    // and the buffer is only ever replaced whole -- `LOADING_BG_PORTRAIT_RGBA_VERSION` is bumped at
-    // every replacement -- so its answer cannot change between two frames that see the same version.
-    // Re-deriving it per frame walked a 1-in-9 sample across every cache line of the source, which
-    // on a 1542x1542 capture reads the whole 9.5 MB again to recompute numbers already in hand.
+    // The buffer is replaced whole and the version bumped each time, so scan once per version.
     let version = LOADING_BG_PORTRAIT_RGBA_VERSION.load(Ordering::SeqCst);
     let cached = PORTRAIT_ALPHA_SCAN
         .lock()
@@ -237,56 +169,22 @@ pub fn portrait_onto(buf: &mut [u8], w: usize, h: usize) -> bool {
     if !any || maxx < minx || maxy < miny {
         return false;
     }
-    // The mask gate (user 2026-08-21: "do not render the portrait until we mask out the background").
-    //
-    // This is the authoritative refusal for both display hosts, and it sits here -- ahead of the crop
-    // fold and the blit -- because it has to stop two distinct kinds of damage, and only this position
-    // stops the second one.
-    //
-    //   1. The frame itself. An unmasked buffer is alpha-255 everywhere, so the alpha-over blit below
-    //      copies the character's entire scene background onto the loading screen. That is the visible
-    //      defect: the first composited portrait frame showed the render including its backdrop.
-    //   2. The crop envelope, which outlives the frame. The `PORTRAIT_CROP_*` union is seeded from the
-    //      first PORTRAIT_CROP_SEED_N frames and then frozen forever. An unmasked frame's bounding box
-    //      is the whole square, so folding even one in pins the envelope at maximum and every later
-    //      masked head is scaled down inside that oversized rect for the rest of the loading screen.
-    //      A live run measured `oracle_portrait_alpha_cover_pct = 99` against a
-    //      `oracle_depth_key_bg_pct` of 76 -- those cannot both describe a keyed frame. Returning
-    //      before the fold is what makes a refused frame cost nothing beyond the frame it was in.
-    //
-    // The predicate is the bridge's, so it is the same floor the capture side publishes against; see
-    // `portrait_mask_share_ok` for why it is a binary "was anything cut at all" and never a quality
-    // score, and why it is judged per-buffer rather than from the per-window PROFILE_HAVE_KEYED_FRAME
-    // flag (which re-arms wrong on switch loads).
-    //
-    // Consequence, accepted deliberately: until a masked frame exists, nothing draws. The overlay's own
-    // canvas -- background, progress bar, phase label, stats -- is rasterized before and after this call
-    // and is untouched by the refusal; the loading screen simply has no head on it yet. The worker
-    // publishes a keyed frame moments later and it appears then, which is the requested behaviour.
+    // Mask gate, before the crop fold and the blit. An unmasked frame is alpha 255 everywhere: the
+    // blit would draw its scene background, and its full-square bounding box would pin the frozen
+    // crop envelope at maximum for the rest of the screen. Until a masked frame exists, no head is
+    // drawn; the rest of the canvas is unaffected. See `portrait_mask_share_ok` for the predicate.
     if !portrait_mask_share_ok(transparent, counted) {
         PORTRAIT_DRAW_REFUSED_UNMASKED.fetch_add(1, Ordering::SeqCst);
         return false;
     }
-    // Fold this frame's extent into the crop envelope during the seed window, then read the frozen envelope
-    // (the sway union). After seeding, the crop rect never moves, so the head animates inside a fixed rect
-    // instead of the rect jittering to track it.
-    //
-    // Count only the frames actually folded in. This was a plain `fetch_add` on every call, which made
-    // `PORTRAIT_CROP_SEED_FRAMES` count composited frames rather than seeding ones: a live run reported 324
-    // against a seed window of 40, so the counter could not say whether the envelope was still moving --
-    // the single thing its name promises. Saturating at the window makes `== PORTRAIT_CROP_SEED_N` mean
-    // frozen. `try_update` rather than a load/compare/store so the clamp is one indivisible step; this is
-    // the render thread alone, but a counter whose whole point is to be trusted should not need that caveat.
+    // Fold this frame into the envelope during the seed window. The counter saturates, so
+    // `== PORTRAIT_CROP_SEED_N` means frozen.
     let seeded = PORTRAIT_CROP_SEED_FRAMES
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
             (n < PORTRAIT_CROP_SEED_N).then_some(n + 1)
         })
         .unwrap_or_else(|frozen| frozen);
-    // The previous bound values come back from the fold itself (`fetch_min`/`fetch_max` return the prior
-    // value), so detecting growth costs four comparisons on numbers already in hand -- no extra loads, no
-    // second pass, nothing on the frames that do not grow. That is what keeps this affordable on the render
-    // path: the diagnostic below runs at most PORTRAIT_CROP_SEED_N times per loading window, and in practice
-    // a handful, because a frame that folds in without moving a bound is silent.
+    // `fetch_min`/`fetch_max` return the prior bounds, so growth detection costs four comparisons.
     let grew = (seeded < PORTRAIT_CROP_SEED_N).then(|| {
         (
             PORTRAIT_CROP_MINX.fetch_min(minx, Ordering::SeqCst),
@@ -312,43 +210,22 @@ pub fn portrait_onto(buf: &mut [u8], w: usize, h: usize) -> bool {
     let crop_h = (cmaxy - cminy + 1).max(1);
     let cover_pct = crop_w * crop_h * 100 / (sw * sh);
     PORTRAIT_ALPHA_COVER_PCT.store(cover_pct, Ordering::SeqCst);
-    // Target rect: the cropped head fills ~80% of screen height (aspect from the crop, not the square),
-    // horizontally centered and bottom-anchored to the true screen bottom so the render clips exactly at the
-    // monitor edge. The bar is drawn after this (see boot_view_rasterize), so the bar sits in front.
+    // The whole render covers the screen; the bar is drawn after this (boot_view_rasterize).
     let (src_x, src_y, src_w, src_h) = (0usize, 0usize, sw, sh);
     let (dst_w, dst_h, x0, y0) = portrait_cover_rect(w, h, src_w, src_h);
-    // The settle, written down (2026-08-22). The user sees the portrait "make micro adjustments for a few
-    // frames before settling on a camera position". It is not the camera: it is this envelope growing. The
-    // blit above scales by `dst_h / crop_h` in both axes (`dst_w = dst_h * crop_w / crop_h`, so `crop_w`
-    // cancels out of the scale entirely), which means every frame that pushes a bound outward makes the head
-    // one step smaller on screen, and the last such frame is where it appears to settle.
-    //
-    // Nothing outside the DLL can measure that. The seed window is PORTRAIT_CROP_SEED_N frames -- under a
-    // second at 60fps -- and the oracles are a point-in-time latch in a JSON file with no history, so an
-    // external sampler aliases the whole event and finds only the final rect once the window has closed.
-    // Two runs of the same character settled at crop_h 1108 and 979 (a ~13% difference in apparent head
-    // size) with nothing on record to say which frames moved which bound, or why.
-    //
-    // These lines are that record, and they are cheap for the same reason they are useful: `grew` is Some
-    // only on a frame that actually moved a bound during seeding, so a steady envelope logs nothing, and the
-    // ceiling is PORTRAIT_CROP_SEED_N lines per loading window. Both hosts reach it (product boot view and
-    // the standalone compositor) because both blit through this function.
+    // Log each envelope growth: the seed window is under a second, too short for an external
+    // sampler, and each growth is a visible size step. A steady envelope logs nothing.
     if let Some((pminx, pminy, pmaxx, pmaxy)) = grew {
         let events = PORTRAIT_CROP_GROWTH_EVENTS.fetch_add(1, Ordering::SeqCst) + 1;
         let scale = dst_h as f64 / crop_h as f64;
         if seeded == 0 {
-            // First fold: the previous bounds are the per-window reset sentinels (usize::MAX / 0), an
-            // absence rather than a rect, so this event prints where the envelope started instead of a
-            // delta against a number that never described anything.
+            // First fold: the previous bounds are reset sentinels, so print the starting rect.
             append_autoload_debug(format_args!(
                 "portrait-crop[s{seeded}/{PORTRAIT_CROP_SEED_N}]: seed#{events} box=({cminx},{cminy})-({cmaxx},{cmaxy}) crop={crop_w}x{crop_h} crop_h={crop_h} cover={cover_pct}% dst={dst_w}x{dst_h} scale={scale:.4} src={sw}x{sh}"
             ));
         } else {
-            // Signed deltas: a MIN bound falling is the envelope growing (dminy < 0 == the top of the head
-            // rose), a max bound rising is the same. Both are printed for all four bounds so a past window
-            // can be reconstructed line by line, and `moved=` names the bound(s) responsible -- `miny` alone
-            // is the shape both observed runs took, because `maxy` saturates at the frame bottom (the last
-            // stride-sampled row) on the very first frame and can never move again.
+            // Signed deltas: a min bound falling or a max bound rising is growth (dminy < 0 = the
+            // top of the head rose). `maxy` saturates at the bottom row on the first frame.
             let prev_h = (pmaxy + 1).saturating_sub(pminy).max(1);
             let d = |prev: usize, now: usize| now as isize - prev as isize;
             let named = |moved: bool, name: &'static str| if moved { name } else { "" };
@@ -367,12 +244,7 @@ pub fn portrait_onto(buf: &mut [u8], w: usize, h: usize) -> bool {
             ));
         }
     }
-    // The freeze. One line, and the only one that makes a window diagnosable after the fact: it fires on the
-    // frame that exhausts the seed budget, after which the rect -- and so the apparent size of the head for
-    // the whole rest of the loading screen -- can no longer change. `seeded + 1 == PORTRAIT_CROP_SEED_N` is
-    // reachable only through the folding branch above (the counter saturates), so it fires exactly once per
-    // portrait window and never on a frozen frame. A window that ends before the budget is spent has no
-    // freeze line, and its growth lines plus `oracle_portrait_crop_seed_frames < 40` say exactly that.
+    // Once per window, on the frame that freezes the envelope.
     if seeded + 1 == PORTRAIT_CROP_SEED_N {
         append_autoload_debug(format_args!(
             "portrait-crop[s{}/{PORTRAIT_CROP_SEED_N}]: FROZEN box=({cminx},{cminy})-({cmaxx},{cmaxy}) crop={crop_w}x{crop_h} crop_h={crop_h} growths={} cover={cover_pct}% dst={dst_w}x{dst_h} scale={:.4} src={sw}x{sh} -- envelope final for this window; apparent head size is dst_h/crop_h from here on",
@@ -413,36 +285,17 @@ pub fn portrait_onto(buf: &mut [u8], w: usize, h: usize) -> bool {
         }
     }
     PORTRAIT_ONTO_DRAW_HITS.fetch_add(1, Ordering::SeqCst);
-    // Same event, per-window. Kept adjacent on purpose: the window reset's `displayed` and the
-    // `PORTRAIT-LOADWIN VERDICT`'s `displayed=` must be the same measurement, and the only way to
-    // guarantee that is to count them at one site. See PROFILE_DISPLAY_FRAMES_WINDOW's doc above.
     PROFILE_DISPLAY_FRAMES_WINDOW.fetch_add(1, Ordering::SeqCst);
     true
 }
 
 /// Destination rect for the render, scaled to cover the viewport and centred: `(w, h, x0, y0)`.
 ///
-/// # Why cover, and why the whole render rather than the head's crop box
-///
-/// The render is now the same shape as the display (`profile_offscreen_size_target`), so the usual
-/// case here is an exact fit: `dst == (w, h)` at the origin, every edge of the render on the
-/// matching edge of the screen. A silhouette that still runs off the side runs off the screen's own
-/// edge, which reads as a character continuing past the frame rather than as a slice -- so there is
-/// nothing left for an edge-anchor to hide, and the composite can simply be centred.
-///
-/// It scales the entire render, not the head's alpha bounding box. Scaling the box was what made
-/// apparent size character-dependent: the box grows to whatever the silhouette reaches, so a
-/// two-hander held overhead rendered visibly smaller than the character beside them in the next
-/// load, and the box's own growth during the seed window was the "micro adjustments before it
-/// settles" the user reported. Against the full render the scale is fixed by the display alone, and
-/// the orbit camera is already identical for all ten slots (bd
-/// `portrait-orbit-camera-already-standard-param-row-20-all-slots-2026-08-22`), so every character
-/// is framed the same.
-///
-/// Cover rather than contain handles the case the aspects disagree -- the player moved the game to
-/// another monitor, or resized it, after the size row was patched. Contain would letterbox, which
-/// puts black bars on a loading screen; cover crops the overflowing axis instead, which is why the
-/// origin is signed.
+/// The render has the display's shape (`profile_offscreen_size_target`), so this is usually an exact
+/// fit at the origin. It scales the whole render, not the head's bounding box, so the scale depends
+/// on the display alone and every character is framed the same (the box grows with the silhouette).
+/// When the aspects disagree (the game moved monitors after the size row was patched) it covers and
+/// crops rather than letterboxing, which is why the origin is signed.
 #[must_use]
 pub fn portrait_cover_rect(
     screen_w: usize,
@@ -453,11 +306,8 @@ pub fn portrait_cover_rect(
     if src_w == 0 || src_h == 0 {
         return (screen_w, screen_h, 0, 0);
     }
-    // Scale by whichever axis needs the larger factor, so neither ends up short of the viewport.
-    // Compared as a cross-multiplication to keep it in integers: no rounding to argue about, and no
-    // float in a per-frame path.
+    // The larger scale factor wins, compared by cross-multiplication to stay in integers.
     let (dst_w, dst_h) = if src_w * screen_h >= src_h * screen_w {
-        // Wider than the screen: match heights and let the width overflow.
         ((screen_h * src_w / src_h).max(1), screen_h)
     } else {
         (screen_w, (screen_w * src_h / src_w).max(1))
@@ -472,8 +322,6 @@ mod tests {
 
     #[test]
     fn a_render_shaped_like_the_screen_fills_it_exactly() {
-        // The ordinary case once the size row follows the display: every edge of the render lands on
-        // the matching edge of the screen, so nothing is cropped and nothing is anchored.
         for (w, h) in [(3840usize, 2160usize), (2560, 1440), (1920, 1080)] {
             let (dst_w, dst_h, x0, y0) = super::portrait_cover_rect(w, h, w, h);
             assert_eq!((dst_w, dst_h, x0, y0), (w, h, 0, 0), "{w}x{h}");
@@ -482,9 +330,7 @@ mod tests {
 
     #[test]
     fn a_mismatched_render_covers_and_centres_rather_than_letterboxing() {
-        // The player moved the game to another monitor after the row was patched, so a square render
-        // meets a 16:9 screen. Black bars on a loading screen are worse than a crop, so the square is
-        // scaled until it covers the width and the overflow hangs off the top and bottom evenly.
+        // A square render on a 16:9 screen covers the width and overflows top and bottom evenly.
         let (dst_w, dst_h, x0, y0) = super::portrait_cover_rect(3840, 2160, 1542, 1542);
         assert_eq!(dst_w, 3840, "the wide axis is filled exactly");
         assert_eq!(
@@ -517,16 +363,12 @@ mod tests {
     }
     use super::*;
 
-    /// Serializes the tests that drive `portrait_onto`. They share the process-global frame bridge and the
-    /// process-global crop envelope, and cargo runs tests in one binary on many threads, so without this
-    /// they would interleave folds into the same envelope and each would read the other's counter moves.
-    /// Poison is recovered rather than propagated: a panic in one test must fail that test, not convert
-    /// every other test in the file into a mutex error that hides the real assertion.
+    /// Serializes the tests that drive `portrait_onto`: they share the global frame bridge and crop
+    /// envelope. Poison is recovered so one failing test does not fail the others.
     static PORTRAIT_GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// The per-window reset (`loading_portrait_drop_published_bridge`, which is `#[cfg(windows)]` and so
-    /// unreachable from a host test) applied to the envelope alone, so each test starts from the state a
-    /// fresh loading window would.
+    /// The envelope part of the per-window reset (`loading_portrait_drop_published_bridge` is
+    /// Windows-only).
     fn reset_crop_envelope() {
         PORTRAIT_CROP_MINX.store(usize::MAX, Ordering::SeqCst);
         PORTRAIT_CROP_MINY.store(usize::MAX, Ordering::SeqCst);
@@ -537,7 +379,7 @@ mod tests {
     }
 
     /// Build an 8x8 red RGBA8 source. `keyed` gives it a transparent 1px border (28 of 64 texels
-    /// cut, ~44%); otherwise every texel is opaque, which is what a colour-only readback produces.
+    /// cut, ~44%); otherwise every texel is opaque, as a color-only readback produces.
     fn red_source(keyed: bool) -> (u32, u32, Vec<u8>) {
         let (sw, sh) = (8usize, 8usize);
         let mut px = vec![0u8; sw * sh * 4];
@@ -551,9 +393,8 @@ mod tests {
     }
 
     /// The same 8x8 head with a taller opaque region: only column x=0 is cut, so the strided scan
-    /// (`STRIDE = 3`, samples at 0/3/6) sees an opaque texel at y=0 and reports `miny = 0` instead of 3.
-    /// That is the exact motion the user's "micro adjustments" are made of -- the top of the head rising --
-    /// and it is what a growth line has to describe.
+    /// (`STRIDE = 3`, samples at 0/3/6) sees an opaque texel at y=0 and reports `miny = 0` instead of 3:
+    /// the top of the head rising.
     fn tall_source() -> (u32, u32, Vec<u8>) {
         let (sw, sh) = (8usize, 8usize);
         let mut px = vec![0u8; sw * sh * 4];
@@ -578,8 +419,7 @@ mod tests {
         }
     }
 
-    /// Install the capturing logger (idempotent: the host is a process-wide `OnceLock`, and every other
-    /// field keeps its default, so this changes nothing but where log lines go) and drain the buffer.
+    /// Install the capturing logger (idempotent) and drain the buffer.
     fn take_crop_log() -> Vec<String> {
         install_host(PortraitHost {
             append_autoload_debug: capture_crop_log,
@@ -588,14 +428,8 @@ mod tests {
         std::mem::take(&mut *CROP_LOG.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// The mask gate, both verdicts, in one test because they share the process-global bridge and
-    /// crop envelope and must not race each other.
-    ///
-    /// The unmasked half asserts more than "returned false": it asserts the destination buffer was
-    /// not touched and the crop seed counter did not move. Those are the two damage paths -- the
-    /// frame drawn with its background, and the frozen crop envelope permanently widened by an
-    /// opaque frame's full-square bounding box -- and a gate that returned false after folding the
-    /// envelope would still have caused the second one while looking correct from the outside.
+    /// The mask gate, both verdicts. The unmasked half also asserts the buffer and the crop seed
+    /// counter were untouched: both damage paths.
     #[test]
     fn portrait_onto_refuses_unmasked_frame_and_draws_keyed_one() {
         let _serial = PORTRAIT_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
@@ -660,30 +494,8 @@ mod tests {
         }
     }
 
-    /// The two crop counters mean what their names say, which is the whole reason they are worth reading.
-    ///
-    /// `PORTRAIT_CROP_SEED_FRAMES` used to increment on every composited frame: a live run read 324 with a
-    /// seed window of 40, so it could not answer "is the envelope frozen?" and its name actively misled.
-    /// Feeding one UNCHANGING source more times than the window is long is the exact shape of that bug --
-    /// the old code kept counting past 40, and it also had no way to distinguish the one frame that
-    /// established the envelope from the many that folded in and changed nothing.
-    /// One size for every character. The cut-source branch used to return the full screen height,
-    /// so the same screen framed a two-hander at 1.40x and their neighbour at 1.12x. Both numbers
-    /// are measured (`dst=1259x2160` on the live run vs the 88%-of-2160 this now returns).
-    ///
-    /// One framing for every character, bottom-anchored, whole crop drawn. A pan-up lift and
-    /// fades on the cut edges were tried and reverted: a fade reads as a fade, and neither was
-    /// asked for. What was actually wanted -- more of the legs -- is unreachable from the blit:
-    /// the crop envelope already spans 1540 of the offscreen render's 1542 rows, so every pixel
-    /// the RT holds is on screen. More body needs a different offscreen camera.
-    ///
-    /// A side cut is anchored to that display edge; an uncut portrait still centres. Numbers are the
-    /// measured ones: a right-cut crop composited to 2792 wide on a 3840 display sat 524px short.
-    ///
-    /// A rect wider than the display saturates to 0 in every case rather than wrapping.
-    ///
-    /// Never zero, at any screen size -- the blit divides by it.
-    ///
+    /// Feeding one unchanging source past the seed window: the seed counter saturates, and only the
+    /// frame that established the envelope counts as growth.
     #[test]
     fn crop_seed_counter_saturates_and_growth_counts_only_real_moves() {
         let _serial = PORTRAIT_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
@@ -707,9 +519,7 @@ mod tests {
             1,
             "an unchanging source moves the envelope exactly once, on the frame that establishes it"
         );
-        // The density requirement, asserted. 45 composited frames, 44 of which folded in without moving a
-        // bound, must produce exactly two lines: the one that established the envelope and the one that
-        // froze it. A per-frame log here would be 45 lines of noise on the render path.
+        // 45 frames log exactly two lines: the seed and the freeze.
         let log = take_crop_log();
         assert_eq!(
             log.len(),
@@ -727,9 +537,7 @@ mod tests {
             log[1]
         );
 
-        // A real growth, in a fresh window: the taller source raises the top of the head, which is the
-        // one bound that actually moves in the observed runs. The line must name it and quantify the
-        // size step, because `crop_h` alone decides how large the head renders.
+        // A real growth in a fresh window: the taller source raises the top of the head.
         reset_crop_envelope();
         let _ = take_crop_log();
         assert!(portrait_onto(&mut buf, w, h), "keyed source must composite");

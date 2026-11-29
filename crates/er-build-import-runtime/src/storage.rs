@@ -1,57 +1,38 @@
 //! Moving items between the player's pockets and their storage box, through the game's own calls.
 //!
-//! # Why the importer needs the storage box at all
+//! # Why the importer needs the box
 //!
-//! Two reasons, and only the second one is about pots.
-//!
-//! **The build is a statement about the character, not about the backpack.** A grant reconciles
-//! to a target -- "this character has three Fire Pots" -- by measuring what is held and adding the
-//! shortfall. Until now "what is held" meant the carried inventory alone, so an item sitting in
-//! the player's storage box was invisible and a second copy was minted beside it. Asking the box
-//! first, and pulling from it when it has one, is the same reconcile with the whole inventory in
-//! view.
-//!
-//! **The box has no pot cap, and the pockets do.** A consumable with an `EquipParamGoods`
-//! `potGroupId >= 0` can be carried only up to the number of Cracked Pots sharing that group (see
-//! [`crate::catalog::PotGroups`]). The box is exempt, and the exemption is a construction flag
-//! rather than a special case in the transfer code:
-//! `EquipInventoryData::EquipInventoryData(this, size, keySize, limitedPots, unlimitedConsumables)`
-//! (2.7.2.0 `0x14024bbf0`) has exactly two callers -- the `EquipGameData` constructor at
-//! `0x140245485` passes `unlimitedConsumables = 0`, the `PlayerGameData` constructor at
-//! `0x14025d856` passes `1`. That flag makes `UpdatePotsStates` return immediately and routes
-//! `GetMaxAmountForItem` to `GetMaxItemCountForUnlimitedConsumables` (`0x140675bc0`), which
-//! answers `EquipParamGoods.maxRepositoryNum` instead of the group's
-//! remaining headroom.
-//!
-//! So depositing a pot the build does not want DECREMENTS the carried `potItemsCount` for its
-//! group and raises the ceiling for the one the build does want. Nothing is destroyed: the
-//! displaced pot is in the box, where the player can take it back.
+//! * A grant reconciles to a target by measuring what is held, and an item in the box counts as
+//!   held: it is pulled from the box rather than minted a second time.
+//! * The box has no pot cap. A consumable with `EquipParamGoods.potGroupId >= 0` is carried only
+//!   up to the Cracked Pots in its group ([`crate::catalog::PotGroups`]).
+//!   `EquipInventoryData::EquipInventoryData(this, size, keySize, limitedPots,
+//!   unlimitedConsumables)` (2.7.2.0 `0x14024bbf0`) has two callers: the `EquipGameData`
+//!   constructor at `0x140245485`
+//!   passes `unlimitedConsumables = 0`, the `PlayerGameData` constructor at `0x14025d856` passes
+//!   `1`, which makes `UpdatePotsStates` return immediately and routes `GetMaxAmountForItem` to
+//!   `GetMaxItemCountForUnlimitedConsumables` (`0x140675bc0`, answering
+//!   `EquipParamGoods.maxRepositoryNum`). So depositing an unwanted pot lowers the carried
+//!   `potItemsCount` of its group without destroying it.
 //!
 //! # Resolve everything, then act
 //!
-//! Every native this module needs is resolved in [`Storage::open`], before a single one runs. A
-//! transfer that gets half way -- source decremented, destination never credited -- is worse than
-//! a transfer that never started, and "the fifth address had no mapping for this build" is
-//! exactly the way that happens on a patched game.
+//! Every native is resolved in [`Storage::open`] before any runs: a transfer that decrements the
+//! source and never credits the destination is worse than none.
 //!
-//! # The two ways this corrupts a save if it is written carelessly
+//! # Save-corruption hazards
 //!
-//! 1. **`reassignQuickSlot` is directional.** When set, the tail of
-//!    `TransferItemBetweenInventoryDatas` writes the destination index into the main player's
-//!    quick-slot table. Setting it while depositing points the player's quickbar at a
-//!    storage-box index, and that dangling reference persists into the save. It is `false` for
-//!    [`Storage::deposit`] and `true` for [`Storage::pull`], and the two are separate functions
-//!    partly so the flag cannot be passed by a caller who has to remember which way it goes.
+//! 1. **`reassignQuickSlot` is directional.** When set, `TransferItemBetweenInventoryDatas` writes
+//!    the destination index into the main player's quick-slot table; set while depositing, the
+//!    quickbar points at a box index and that persists into the save. It is `false` for
+//!    [`Storage::deposit`] and `true` for [`Storage::pull`].
 //! 2. **An index is only valid until the next transfer.** The call ends in `AdjustQuantityBy` and
-//!    then `RemoveItem` once the stack empties, which reindexes the source inventory. Every
-//!    method here re-resolves `GetItemInventoryIdx` immediately before its own transfer and never
-//!    accepts an index from a caller.
+//!    `RemoveItem` once the stack empties, which reindexes the source, so every method re-resolves
+//!    `GetItemInventoryIdx` right before its own transfer.
 //!
-//! And one that does not corrupt a save but does lose an item's slot: an equipped entry is never
-//! deposited. `EquipGameData.equipmentItemIdxList` (`+0x8`, `int[22]`) holds inventory indices,
-//! so removing an entry a ChrAsm slot still names leaves that slot pointing at a shifted or freed
-//! one. `Storage::is_equipped_index` is the same scan `er-better-refills` runs before its own
-//! deposit.
+//! An equipped entry is never deposited: `EquipGameData.equipmentItemIdxList` (`+0x8`, `int[22]`)
+//! holds inventory indices, so removing a worn entry leaves the slot naming a shifted or freed one.
+//! `Storage::is_equipped_index` is the scan `er-better-refills` runs before its own deposit.
 
 use er_game_base::rva::{
     ADJUST_QUANTITY_BY_RVA, CHANGE_AMOUNT_IN_BOX_RVA, CS_MENU_MAN_GLOBAL_RVA,
@@ -62,51 +43,34 @@ use er_game_base::rva::{
     TRANSFER_ITEM_BETWEEN_INVENTORY_DATAS_RVA, UPDATE_TROPHY_STATS_RVA,
 };
 
-/// `GameDataMan::main_player_game_data`, read as a raw pointer rather than the typed `OwnedPtr`
-/// upstream declares, because before a character is loaded the slot really is null.
+/// `GameDataMan::main_player_game_data`, read raw because before a character is loaded the slot is
+/// null.
 ///
-/// Measured, not taken from that declaration. `CS::GameDataMan::GetMainPlayerGameData`
-/// (2.7.2.0 `0x140ea3190`) is a twelve-byte leaf whose whole body is
-/// `mov rax,[rip+GLOBAL_GameDataMan] ; mov rax,[rax+0x8] ; ret` -- the field's identity in one
-/// instruction. It has not moved: `CS::GameData::GameData(GameDataMan*)`, the constructor
-/// (2.7.2.0 `0x140254650`), aligned 351/351 instructions between the 1.16.2 and 1.17 images
-/// with 45 `this`-relative offsets and zero moved, `0x8` among them; `~GameDataMan`
-/// (2.7.2.0 `0x140254d10`) aligned 359/359 and agrees. Re-measured every run by
-/// `scripts/check-object-field-offsets.py`.
-///
-/// Same value and same reason as `grant::GAME_DATA_MAN_PLAYER_OFFSET`; it is repeated here rather
-/// than shared because this module's use of it is a NULL check on the engine's behalf --
-/// `GetMainPlayerStorageBoxInventory` dereferences the slot without checking it -- not a walk to
-/// `EquipGameData`.
+/// `CS::GameDataMan::GetMainPlayerGameData` (2.7.2.0 `0x140ea3190`) is the leaf
+/// `mov rax,[rip+GLOBAL_GameDataMan] ; mov rax,[rax+0x8] ; ret`. Unmoved on 1.17:
+/// `CS::GameData::GameData(GameDataMan*)` (2.7.2.0 `0x140254650`) aligned 351/351 instructions
+/// with 45 `this`-relative offsets and none moved, and `~GameDataMan` (`0x140254d10`) 359/359.
+/// Re-measured by `scripts/check-object-field-offsets.py`. Same value as
+/// `grant::GAME_DATA_MAN_PLAYER_OFFSET`; used here as a null check, since
+/// `GetMainPlayerStorageBoxInventory` dereferences the slot unchecked.
 const GAME_DATA_MAN_PLAYER_OFFSET: usize = 0x08;
 
-/// `EquipGameData.equipmentItemIdxList: int[22]` -- Inventory indices of the worn loadout.
-///
-/// Confirmed in the 1.16.2 dump's `EquipGameData` structure (`equipmentItemIdxList int[22]` at
-/// offset 8, in a 0x4b0-byte object). `er-better-refills` has shipped the same constant since its
-/// deposit-back path landed.
+/// `EquipGameData.equipmentItemIdxList: int[22]` -- inventory indices of the worn loadout, at
+/// offset 8 of the 0x4b0-byte 1.16.2 `EquipGameData`. `er-better-refills` uses the same constant.
 const EQUIPMENT_ITEM_IDX_LIST_OFFSET: usize = 0x8;
-/// `EquipInventoryData.itemEntriesCount`, the highest index the entry walk has to reach.
-///
-/// From the same 1.16.2 structure as [`er_game_base::rva::INVENTORY_ITEM_ENTRY_SORT_ID_OFFSET`]:
-/// `itemsData` at `+0x8`, this at `+0x80`, `nextSortId` at `+0x84`. Every function that indexes
-/// the inventory bounds-checks against `count + 1`, which is why the walk is inclusive.
+/// `EquipInventoryData.itemEntriesCount` (1.16.2 layout: `itemsData` `+0x8`, this `+0x80`,
+/// `nextSortId` `+0x84`). Every function that indexes the inventory bounds-checks against
+/// `count + 1`, so the walk is inclusive.
 const EQUIP_INVENTORY_ITEM_ENTRIES_COUNT: usize = 0x80;
 /// Length of the list above.
 const EQUIPMENT_ITEM_IDX_LIST_LEN: usize = 22;
 /// `EquipInventoryData.nextSortId`, the counter `InsertItem` stamps an entry from.
-///
-/// Directly after [`EQUIP_INVENTORY_ITEM_ENTRIES_COUNT`] in the same 1.16.2 structure.
 const EQUIP_INVENTORY_NEXT_SORT_ID: usize = 0x84;
-/// `EquipInventoryData.itemsData.normalItems.capacity`: how many ordinary entries fit.
-///
-/// From the same 1.16.2 structure: `itemsData` at `+0x8`, `normalItems` at `itemsData+0x4`, and
-/// `InventoryItemList.capacity` at its own `+0x0`.
+/// `EquipInventoryData.itemsData.normalItems.capacity`: `itemsData` `+0x8`, `normalItems`
+/// `itemsData+0x4`, `InventoryItemList.capacity` at its `+0x0`.
 const INVENTORY_NORMAL_ITEMS_CAPACITY_OFFSET: usize = 0xc;
-/// `EquipInventoryData.itemsData.normalItemsAccessor.count`, which is a pointer to the count.
-///
-/// `normalItemsAccessor` at `itemsData+0x38`, and `InventoryItemListAccessor.count` is an `int*`
-/// at its own `+0x8`, so this is a pointer field and needs two reads.
+/// `EquipInventoryData.itemsData.normalItemsAccessor.count`, an `int*`: `normalItemsAccessor` at
+/// `itemsData+0x38`, `count` at its `+0x8`. Two reads.
 const INVENTORY_NORMAL_ITEMS_COUNT_PTR_OFFSET: usize = 0x48;
 
 type GetQuantityFn = unsafe extern "system" fn(usize, *mut i32) -> i32;
@@ -125,10 +89,9 @@ type FillDropFromGaitemFn = unsafe extern "system" fn(*mut ItemDropData, *mut u3
 
 /// The request `CS::MapItemManImpl::DropItem` takes: sixteen bytes, four `i32`, no vtable.
 ///
-/// `DropItem` reads the whole thing with one `movups` and copies the four fields into its own
-/// one-entry list, so this layout is the entire input contract. `-1` in `reinforce` or `gemId`
-/// means "nothing known", which is what the filler writes before it looks anything up -- a
-/// hand-built request left at those defaults drops a bare item.
+/// `DropItem` reads it with one `movups`, so this layout is the whole input contract. `-1` in
+/// `reinforce` or `gemId` means "nothing known", the filler's starting state; left there, a bare
+/// item drops.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemDropData {
@@ -143,8 +106,7 @@ pub struct ItemDropData {
 }
 
 impl ItemDropData {
-    /// The state the engine's own filler starts from, and what it leaves for an item it cannot
-    /// look up.
+    /// The engine filler's starting state, and what it leaves for an item it cannot look up.
     pub const EMPTY: Self = Self {
         item_id: -1,
         quantity: 0,
@@ -163,10 +125,7 @@ struct DropNatives {
 
 /// Resolve the drop trio, or `None` when any part has no mapping for the running build.
 ///
-/// Optional for the same reason the discard pair is: its absence costs one rung and the pass says
-/// so. It is deliberately all-or-nothing -- a filler without a drop fills a struct nobody uses,
-/// and a drop without a filler would put bare items on the ground, which is the failure this rung
-/// exists to avoid.
+/// All-or-nothing: a drop without the filler puts a bare item on the ground.
 ///
 /// # Safety
 ///
@@ -186,9 +145,7 @@ unsafe fn drop_natives(module_base: usize) -> Option<DropNatives> {
         ],
     )
     .ok()?;
-    // The singleton, read the way every one of the engine's own call sites reads it. Zero is the
-    // answer both for "no mapping" and for "not in the world yet", and both mean the same thing
-    // here: do not call.
+    // Zero means "no mapping" or "not in the world yet"; either way, do not call.
     // Safety: a fault-checked read of one pointer-sized slot in the loaded image.
     let map_item_man = er_game_base::mem::read_global_ptr(
         module_base,
@@ -210,9 +167,8 @@ unsafe fn drop_natives(module_base: usize) -> Option<DropNatives> {
 
 /// What one [`Storage::recycle`] did, measured by reading the entry back.
 ///
-/// Every field is a measurement rather than a count of calls: `deposited` and `retrieved` are
-/// carried-quantity differences taken either side of a transfer, and the two sort ids are read
-/// out of the inventory entry itself.
+/// `deposited` and `retrieved` are carried-quantity differences either side of a transfer; the
+/// sort ids are read out of the entry itself.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Recycled {
     /// How many were carried before any of this.
@@ -232,9 +188,8 @@ pub struct Recycled {
 impl Recycled {
     /// Whether the game re-acquired the item, proved by a strictly larger acquisition order.
     ///
-    /// Not `deposited == retrieved`: an item can make the whole round trip and keep its old order
-    /// when the deposit was partial, because the retrieve then merges into the stack still in the
-    /// pockets through `AdjustQuantityBy`, which re-stamps nothing.
+    /// Not `deposited == retrieved`: after a partial deposit the retrieve merges into the stack
+    /// still carried through `AdjustQuantityBy`, which re-stamps nothing.
     pub fn restamped(&self) -> bool {
         matches!(
             (self.sort_id_before, self.sort_id_after),
@@ -244,7 +199,7 @@ impl Recycled {
 
     /// Whether the player ends up holding as many as they started with.
     ///
-    /// The one property a reorder must never break. A false here is an item left in the box.
+    /// The one property a reorder must never break: false means an item was left in the box.
     pub fn count_preserved(&self) -> bool {
         self.declined.is_some() || self.deposited == self.retrieved
     }
@@ -252,10 +207,8 @@ impl Recycled {
 
 /// One live row of an inventory, as the entry walk reads it.
 ///
-/// `handle` is the only field that names one specific copy. Several armaments differing only by
-/// their ash share an item id, and an index is valid only until the next transfer reindexes the
-/// inventory -- so anything that has to still mean the same copy after a deposit must carry the
-/// handle, not the index.
+/// `handle` is the only field naming one copy: armaments differing only by ash share an item id,
+/// and the index goes stale at the next reindex.
 #[derive(Clone, Copy, Debug)]
 pub struct InventoryEntry {
     /// Index at the moment of the walk. Stale as soon as anything is removed.
@@ -270,8 +223,7 @@ pub struct InventoryEntry {
 
 /// The player's two inventories and the calls that move items between them.
 ///
-/// Constructed only by [`Storage::open`], which is where the "resolve everything first" rule and
-/// the singleton null checks live.
+/// Constructed only by [`Storage::open`].
 pub struct Storage {
     /// `EquipGameData*` -- the trophy update and the equipped-index scan both need it.
     egd: usize,
@@ -289,25 +241,19 @@ pub struct Storage {
     get_entry: GetEntryFn,
     /// The world-drop trio, resolved together and `None` unless all three resolved.
     ///
-    /// One `Option` for filler, drop and singleton because the drop is only worth taking with the
-    /// filler: the filler is what carries an armament's upgrade level and its mounted Ash of War
-    /// onto the ground, and a drop without it puts a bare item there and reports success.
+    /// One `Option` for filler, drop and singleton: the filler carries the upgrade level and Ash
+    /// of War onto the ground, and a drop without it puts a bare item there.
     drop: Option<DropNatives>,
     /// The discard pair, resolved together and `None` unless both resolved.
     ///
-    /// One `Option` for the two because a partial discard needs both -- decrement, and then remove
-    /// the entry if it emptied -- and half a discard leaves a zero-quantity entry that the
-    /// quickbar may still name. This is the only field in this module whose calls destroy
-    /// something, which is why it is also the only one allowed to be absent without the whole
-    /// `Storage` refusing to open: everything else here degrades to "the item was not moved",
-    /// and losing the ability to destroy an item is not a degradation worth refusing over.
+    /// One `Option` for both: a partial discard decrements and then removes an emptied entry, and
+    /// half of that leaves a zero-quantity entry the quickbar may name. The only destructive field,
+    /// and the only one allowed to be absent without `Storage` refusing to open.
     discard: Option<DiscardNatives>,
     /// The remove-Ash-of-War action, `None` when it has no mapping for the running build.
     ///
-    /// Optional for the same reason as `discard`: without it an armament is destroyed with its ash
-    /// still on it, which loses the ash. That is a worse outcome, so [`Storage::strip_ash`]
-    /// reports the absence rather than hiding it -- but it is not a reason for the whole
-    /// `Storage` to refuse to open.
+    /// Optional like `discard`; without it an armament is destroyed with its ash, which
+    /// [`Storage::strip_ash`] reports.
     remove_gem: Option<RemoveGemFn>,
 }
 
@@ -320,9 +266,8 @@ struct DiscardNatives {
 
 /// Resolve the discard pair, or `None` if either half has no mapping for the running build.
 ///
-/// Separate from `Storage::open`'s all-or-nothing group on purpose. That group is all-or-nothing
-/// because a half-finished transfer loses an item; this pair is optional because its absence
-/// costs only the ability to destroy one, which is a rung the importer can simply not climb.
+/// Optional, unlike `Storage::open`'s all-or-nothing group: its absence costs only the ability to
+/// destroy an item.
 fn discard_natives(module_base: usize) -> Option<DiscardNatives> {
     let [remove_item, adjust_quantity] = crate::native::resolve_all(
         module_base,
@@ -355,24 +300,20 @@ impl Storage {
 
     /// Whether this session can put an item on the ground. See [`Storage::drop_to_ground`].
     ///
-    /// `false` also when the world is not up: the `MapItemManImpl` singleton is null at the title
-    /// screen and is freed again by `CS::InGameStep::_Common_Finalize` on the way back to it.
+    /// `false` also when the world is not up: `MapItemManImpl` is null at the title screen and is
+    /// freed by `CS::InGameStep::_Common_Finalize` on the way back to it.
     pub fn can_drop(&self) -> bool {
         self.drop.is_some()
     }
 
     /// Resolve every native and both inventory pointers, or refuse.
     ///
-    /// `None` means the storage rungs are inert for this session and the caller should say so
-    /// rather than guessing -- it does not mean the grant cannot proceed.
+    /// `None` means the storage rungs are inert this session, not that the grant cannot proceed.
     ///
-    /// # Two DLPanics this rules out before calling, rather than after
-    ///
-    /// `GetMainPlayerStorageBoxInventory` reads `GLOBAL_CSMenuMan` and takes the FD4Singleton
-    /// `DLPanic` path when it is null, which does not return. It then reads
-    /// `GLOBAL_GameDataMan->mainPlayerGameData->storageInventory` with no null check on the
-    /// middle pointer. Both are checked here. The importer runs on the game thread after a
-    /// character is in the world, so both should hold -- "should" is why they are checked.
+    /// `GetMainPlayerStorageBoxInventory` takes the non-returning FD4Singleton `DLPanic` path when
+    /// `GLOBAL_CSMenuMan` is null, and reads
+    /// `GLOBAL_GameDataMan->mainPlayerGameData->storageInventory` without checking the middle
+    /// pointer. Both are checked here first.
     ///
     /// # Safety
     ///
@@ -383,8 +324,7 @@ impl Storage {
             return None;
         }
 
-        // All seven before any of them runs. This module moves items between two inventories, and
-        // a half-finished move is worse than none: the source has already been decremented.
+        // All seven before any runs: a half-finished move has already decremented the source.
         let resolved = crate::native::resolve_all(
             module_base,
             [
@@ -432,8 +372,8 @@ impl Storage {
             return None;
         };
 
-        // Safety: a fault-checked read of one pointer-sized slot in the loaded image. A null here
-        // is the DLPanic the getter would take, so it is a refusal rather than a call.
+        // Safety: a fault-checked read of one pointer-sized slot in the loaded image. Null is the
+        // getter's DLPanic, so it refuses rather than calls.
         let menu_man = er_game_base::mem::read_global_ptr(
             module_base,
             CS_MENU_MAN_GLOBAL_RVA,
@@ -517,10 +457,9 @@ impl Storage {
 
     /// How many of `item_id` the carried inventory would actually accept right now.
     ///
-    /// This is the question a pot cap answers `0` to while every other signal says the add will
-    /// work. `EquipInventoryDat::GetAddOrRemoveAmount` is a pure query -- it reads the entry and
-    /// asks `HasSpaceForItem` / `GetMaxAmountForItem` / `GetMaxQuantityForItemEntry` -- so asking
-    /// it costs nothing and is the only cheap way to see the clamp coming.
+    /// A pot cap answers `0` here while every other signal says the add will work.
+    /// `EquipInventoryDat::GetAddOrRemoveAmount` is a pure query (`HasSpaceForItem` /
+    /// `GetMaxAmountForItem` / `GetMaxQuantityForItemEntry`).
     ///
     /// # Safety
     ///
@@ -544,8 +483,7 @@ impl Storage {
 
     /// How many of `item_id` the storage box holds.
     ///
-    /// The same `GetQuantityByItemId` the carried inventory uses: it takes an
-    /// `EquipInventoryData*` and does not care which one.
+    /// `GetQuantityByItemId` takes any `EquipInventoryData*`.
     ///
     /// # Safety
     ///
@@ -558,30 +496,17 @@ impl Storage {
 
     /// Destroy up to `wanted` of `item_id`, and answer with how many really went.
     ///
-    /// # The only thing in this module that cannot be undone
+    /// The only irreversible call here. `grant.rs` checks the preconditions: the item is not one
+    /// the build asks for, the box already refused it, and it is a pot-group member blocking the
+    /// build's own pot.
     ///
-    /// Every other rung moves an item somewhere the player can walk to. This one deletes it, so
-    /// the caller owes three things before it may be reached, and `grant.rs` is where they are
-    /// checked rather than here: the item must be one the build does not ask for, the storage box
-    /// must have already refused it, and it must be a pot-group member whose presence is the thing
-    /// stopping the build's own pot from being carried. Outside that shape a discard is destroying
-    /// a player's belongings to satisfy a preference.
+    /// No unequip is needed first: `CS::EquipGameData::RemoveItem` asks `GetSlotIndexByItemIndex`
+    /// and unequips, clears the quickbar and pouch references, then removes the entry.
     ///
-    /// # Why the caller does not have to unequip first
-    ///
-    /// `CS::EquipGameData::RemoveItem` starts by asking `GetSlotIndexByItemIndex` which slot names
-    /// the entry and calling the engine's own unequip on it, then clears the quickbar and pouch
-    /// references, then removes the entry. That is what the inventory menu is expressing when it
-    /// offers to discard ten of eleven Hefty Rock Pots: the eleventh is on the quickbar, and
-    /// discarding it is a two-step the menu makes the player do and the native does for itself.
-    ///
-    /// # Whole entry versus part of one
-    ///
-    /// `RemoveItem`'s third argument is a flag, not a count -- it reaches
-    /// `EquipInventoryData::RemoveItem`, which only tests it against zero -- so it always destroys
-    /// the entire entry. A partial discard is therefore `AdjustQuantityBy(-n)`, which clamps at
-    /// zero and answers with the new quantity; an entry that reaches zero is then removed properly
-    /// so no quickbar slot is left naming a zero-quantity entry.
+    /// `RemoveItem`'s third argument is a flag tested against zero (in
+    /// `EquipInventoryData::RemoveItem`), so it always destroys the whole entry. A partial discard
+    /// is `AdjustQuantityBy(-n)` (clamps at zero, answers the new quantity), and an entry reaching
+    /// zero is then removed so no quickbar slot names it.
     ///
     /// # Safety
     ///
@@ -599,8 +524,7 @@ impl Storage {
         if wanted <= 0 {
             return 0;
         }
-        // Re-resolved immediately before the destructive call, for the same reason every other
-        // method here re-resolves: an index is only valid until the next thing that reindexes.
+        // Re-resolved immediately before the destructive call.
         // Safety: game thread, read only.
         let index = unsafe { self.carried_index(item_id) };
         if index < 0 {
@@ -608,8 +532,8 @@ impl Storage {
         }
 
         if wanted >= before {
-            // The whole entry, through the call that also takes it off the character and off the
-            // quickbar. `true` is the equip refresh the menu's own discard passes.
+            // The whole entry, also taken off the character and the quickbar. `true` is the equip
+            // refresh the menu's own discard passes.
             // Safety: game thread, `egd` live, index resolved on the line above.
             unsafe { (discard.remove_item)(self.egd, index, 1, true) };
         } else {
@@ -620,58 +544,38 @@ impl Storage {
                 (discard.adjust_quantity)(self.carried, index as u32, -wanted, &raw mut clamped)
             };
             if left == 0 {
-                // A zero-quantity entry still exists and the quickbar may still name it. Finish
-                // the job the way `TransferItemBetweenInventoryDatas` does when a move empties a
-                // stack -- through the `EquipGameData` call, so the references go too.
-                // Safety: as above; the index has not been invalidated by `AdjustQuantityBy`,
-                // which changes a quantity and does not reindex.
+                // A zero-quantity entry still exists and the quickbar may name it; remove it
+                // through the `EquipGameData` call, as `TransferItemBetweenInventoryDatas` does.
+                // Safety: as above; `AdjustQuantityBy` changes a quantity and does not reindex.
                 unsafe { (discard.remove_item)(self.egd, index, 1, true) };
             }
         }
 
         let mut id = item_id as i32;
-        // Safety: keeps achievement state in step with what the inventory now holds, as every
-        // other mutation here does.
+        // Safety: keeps achievement state in step with the inventory, as every mutation here does.
         unsafe { (self.update_trophy_stats)(self.egd, &raw mut id) };
-        // Measured, not assumed: the answer is the difference the inventory reports.
+        // The difference the inventory reports.
         // Safety: game thread, read only.
         (before - unsafe { self.carried_quantity(item_id) }).max(0)
     }
 
     /// Put up to `quantity` of the entry at `index` on the ground and take it out of the
-    /// inventory. Returns how many actually left, measured rather than assumed.
+    /// inventory. Returns how many actually left.
     ///
-    /// # Why this and not [`Storage::discard`]
+    /// Unlike [`Storage::discard`] this spawns a world object: the filler reads the gaitem
+    /// instance, so an armament keeps its upgrade level and Ash of War.
     ///
-    /// The discard destroys the entry and everything invested in it. This spawns a world object
-    /// the player can walk back to: the engine's filler reads the item's own gaitem instance, so
-    /// an armament arrives on the ground at the upgrade level it was carried at and with its Ash
-    /// of War still on it. For gear an import is evicting because the storage box is full, that is
-    /// the whole difference between tidying up and taking something away.
+    /// # Order: fill, remove, drop
     ///
-    /// # The order is fill, remove, drop -- and each step is where it is for a reason
+    /// * **Fill first**: the filler reads the instance through its handle, and `RemoveItem` may
+    ///   destroy that instance.
+    /// * **Remove second**: the inner drop reaches `SaveRequest_Profile`, so dropping first can
+    ///   save the item in both places. The spawn is queued anyway: `DropItem` pushes onto
+    ///   `MapItemManImpl.broadcastQueue` and `STEP_MoveMap` drains it on the next world step.
+    /// * **Drop last, for exactly what left**: the measured carried difference, so a removal that
+    ///   took nothing drops nothing.
     ///
-    /// **Fill first**, because the filler reads the gaitem instance through its handle and
-    /// `RemoveItem` is entitled to destroy that instance. Once filled, the request is sixteen
-    /// bytes of plain data that nothing can invalidate.
-    ///
-    /// **Remove second**, before the drop rather than after it. The inner drop reaches
-    /// `SaveRequest_Profile` on the ordinary path, so dropping first can raise a save while the
-    /// item is still in the inventory and persist it in both places at once -- a duplicate the
-    /// player keeps. Removing first makes the only window "out of the pockets, not yet on the
-    /// ground", and the spawn is queued rather than immediate anyway: `DropItem` pushes onto
-    /// `MapItemManImpl.broadcastQueue` and `STEP_MoveMap` drains it on the next world step.
-    ///
-    /// **Drop last, for exactly what left.** The quantity handed to the drop is the measured
-    /// difference in the carried inventory, not the quantity asked for. A removal that took less
-    /// than expected therefore drops less, and a removal that took nothing drops nothing -- which
-    /// is what stops this creating items out of a failed discard.
-    ///
-    /// # What it refuses
-    ///
-    /// A handle the filler cannot look up. `0x14055f6d0` leaves `itemId` at `-1` when it cannot
-    /// resolve the instance, and going on from there would remove the entry and spawn nothing --
-    /// a silent destruction wearing this method's name. The `-1` is checked before anything moves.
+    /// Refuses a handle the filler (`0x14055f6d0`) cannot resolve, which leaves `itemId` at `-1`.
     ///
     /// # Safety
     ///
@@ -691,9 +595,7 @@ impl Storage {
         if entry == 0 {
             return 0;
         }
-        // The gaitem handle is the entry's first field, the same read `entries_of` does. It has to
-        // be the handle rather than the item id: the upgrade level and the ash live on the
-        // instance, and an id names a row rather than a copy.
+        // The gaitem handle is the entry's first field; the level and ash live on the instance.
         // Safety: two fault-checked reads at confirmed offsets in a live 24-byte entry.
         let handle = unsafe { er_game_base::mem::safe_read_i32(entry) };
         let item_id = unsafe { er_game_base::mem::safe_read_i32(entry + 4) };
@@ -710,13 +612,11 @@ impl Storage {
         // request, and both it and the handle are ours and outlive the call.
         unsafe { (natives.fill_from_gaitem)(&raw mut request, &raw mut handle) };
         if request.item_id == -1 {
-            // The filler could not resolve the instance, so there is nothing to put on the ground
-            // and the entry stays where it is.
+            // The filler could not resolve the instance; the entry stays.
             return 0;
         }
 
-        // Out of the pockets, and measured either side -- the only number worth acting on is the
-        // one the inventory agrees with.
+        // Out of the pockets, measured either side.
         // Safety: game thread, read only.
         let before = unsafe { self.carried_quantity(item_id as u32) };
         // Safety: delegated -- `discard` re-resolves the index immediately before its own call and
@@ -726,20 +626,16 @@ impl Storage {
         let after = unsafe { self.carried_quantity(item_id as u32) };
         let removed = (before - after).max(0);
         if removed <= 0 {
-            // Nothing left the inventory, so nothing goes on the ground. Dropping here would hand
-            // the player a second copy of something they still have.
+            // Nothing left the inventory, so nothing goes on the ground.
             return 0;
         }
         request.quantity = removed;
 
-        // `FALSE, false`, which is what four of the five vanilla callers pass, `AddOrRemoveItem`
-        // -- the engine's own inventory-overflow drop -- among them. `isNetworked` does not choose
-        // between the network spawn and the local one: that is a different flag bit, set from the
-        // item's own param row, so the game decides it whatever is passed here. All this argument
-        // does is set a bit on the drop record that nothing in the local path reads, and leaving
-        // it clear is the choice that adds no unexamined state to a co-op session.
-        // `spawnInRadiusAroundPlayer` is false, so several evicted items land on one point instead
-        // of scattering over a 0.8-unit disc.
+        // `FALSE, false`, as four of the five vanilla callers pass (`AddOrRemoveItem`, the
+        // overflow drop, among them). `isNetworked` only sets a bit on the drop record the local
+        // path does not read; network versus local spawn comes from the item's param row.
+        // `spawnInRadiusAroundPlayer` false lands every item on one point rather than a 0.8-unit
+        // disc.
         // Safety: resolved for the running build, called on the game thread with the player in the
         // world, and `map_item_man` was null-checked when it was resolved.
         unsafe { (natives.drop_item)(natives.map_item_man, &raw mut request, 0, false) };
@@ -748,14 +644,9 @@ impl Storage {
 
     /// Every live entry the carried inventory holds, as `(inventory index, item id, quantity)`.
     ///
-    /// The only way to ask "what is this character carrying that the build did not ask for". Every
-    /// other reader here starts from an item id the caller already has, which cannot answer a
-    /// question about items the caller has never heard of.
-    ///
-    /// `GetInventoryItemEntryByIndex` bounds-checks the index against `itemEntriesCount` itself
-    /// and answers null for a freed slot, so the walk is over a dense range with holes rather than
-    /// a list -- an entry removed by `RemoveItem` leaves its index on a free list and the count is
-    /// not decremented for it.
+    /// The only way to find items the build did not ask for. `GetInventoryItemEntryByIndex`
+    /// bounds-checks against `itemEntriesCount` and answers null for a freed slot: `RemoveItem`
+    /// puts the index on a free list without decrementing the count, so the range has holes.
     ///
     /// # Safety
     ///
@@ -767,9 +658,7 @@ impl Storage {
 
     /// The same walk over the storage box.
     ///
-    /// Taken once and reused, never per item: the box on a well-played character holds close to
-    /// two thousand entries and each one costs a call, so asking it a hundred and thirty times --
-    /// once per refused deposit -- is a quarter of a million calls on the game thread.
+    /// Take it once and reuse it: a full box is close to two thousand entries, one call each.
     ///
     /// # Safety
     ///
@@ -781,9 +670,7 @@ impl Storage {
 
     /// How many entries the carried inventory holds right now.
     ///
-    /// The measurement behind [`Storage::strip_ash`]: an ash coming off a weapon is inserted into
-    /// this inventory as its own entry, so a rise of one is the evidence that a gem actually came
-    /// back rather than an assumption that the call did something.
+    /// Behind [`Storage::strip_ash`]: a removed ash is inserted as its own entry.
     ///
     /// # Safety
     ///
@@ -863,17 +750,10 @@ impl Storage {
 
     /// Stamp one carried entry's acquisition order directly.
     ///
-    /// # Why this is written rather than earned
-    ///
-    /// The order an item sorts in is `InventoryItemEntry.sortId`, and the game's own way to earn a
-    /// new one is to acquire the item again -- which [`Storage::recycle`] did by depositing into
-    /// the storage box and taking it straight back. That needs a free entry in the box, and a
-    /// player whose box is full has none: measured 2026-09-10 on a box at `1920 of 1920`, the
-    /// reorder pass re-acquired 6 items of 137 and declined the other 131 with "the box would not
-    /// take it", so the inventory kept whatever order it had.
-    ///
-    /// The field is a sort key and nothing else. Writing it is what `InsertItem` does, minus the
-    /// two transfers, and it cannot strand an item in the box because no item moves.
+    /// `InventoryItemEntry.sortId` is the order key; [`Storage::recycle`] earns a new one through a
+    /// box round trip, which needs a free box entry. Measured 2026-09-10 on a box at
+    /// `1920 of 1920`: 131 of 137 items declined. Writing the field is what `InsertItem` does minus
+    /// the transfers, and no item moves.
     ///
     /// # Safety
     ///
@@ -895,9 +775,8 @@ impl Storage {
 
     /// The item id filed at one carried index, or `None` when nothing is there.
     ///
-    /// Needed because an item id is not stable across [`Storage::strip_ash`]: taking the ash off
-    /// an infused armament resets its affinity, and the affinity is part of the id. An index
-    /// survives that; the id does not.
+    /// An item id is not stable across [`Storage::strip_ash`]: removing the ash resets the
+    /// affinity, which is part of the id. The index survives.
     ///
     /// # Safety
     ///
@@ -917,15 +796,8 @@ impl Storage {
     /// Take the Ash of War off the carried entry at `index`, so destroying it does not destroy the
     /// ash with it.
     ///
-    /// An ash is not a property of a weapon. It is an item that was consumed into one specific
-    /// instance, and it comes back out only through the engine's own action -- which is what this
-    /// calls. Discarding a weapon with the ash still mounted destroys both, and the ash is
-    /// routinely the more valuable half.
-    ///
-    /// Answers whether a gem actually came back, measured rather than assumed: the native inserts
-    /// the gem into the carried inventory as a new entry, so the entry count rises by one. It is a
-    /// no-op on a weapon with no ash, which is why it can be called on any armament without
-    /// asking first.
+    /// The ash comes back out only through the engine's own action, which this calls. Answers
+    /// whether it came off, measured; a no-op on a weapon with no ash.
     ///
     /// # Safety
     ///
@@ -943,8 +815,7 @@ impl Storage {
         if entry == 0 {
             return false;
         }
-        // `InventoryItemEntry.gaItemHandle` is the entry's first field -- the same layout that
-        // puts `itemId` at `+0x4` and `quantity` at `+0x8` for the walk above.
+        // `InventoryItemEntry.gaItemHandle` is the first field (`itemId` `+0x4`, `quantity` `+0x8`)
         // Safety: a fault-checked read of one int at the start of a live 24-byte entry.
         let Some(handle) = (unsafe { er_game_base::mem::safe_read_i32(entry) }) else {
             return false;
@@ -953,18 +824,15 @@ impl Storage {
         if handle == 0 {
             return false;
         }
-        // Measured by what the entry becomes, not by the inventory growing. The returned gem can
-        // merge into a stack the player already owns, so an entry count that does not rise proves
-        // nothing -- it read `0 Ash(es) of War` on a run that demonstrably stripped one. The
-        // armament's own id is the direct observation: `FUN_140249310` resets the affinity as
-        // part of the removal, and the affinity is part of the id, so a Magic armament comes back
-        // as the Standard one.
+        // Measured by the armament's own id, not the entry count: the gem may merge into an
+        // existing stack. `FUN_140249310` resets the affinity during removal, so a Magic armament
+        // comes back Standard.
         // Safety: game thread, read only.
         let before_id = unsafe { self.carried_item_id_at(index) };
         // Safety: game thread, read only.
         let before_count = unsafe { self.carried_entry_count() };
-        // Safety: game thread, `egd` live, and the handle outlives the call. The native returns
-        // immediately when the weapon has no gem, so this is safe to call unconditionally.
+        // Safety: game thread, `egd` live, the handle outlives the call; the native returns
+        // immediately on a weapon with no gem.
         unsafe { remove_gem(self.egd, &raw mut handle) };
         // Safety: game thread, read only.
         let after_id = unsafe { self.carried_item_id_at(index) };
@@ -974,11 +842,10 @@ impl Storage {
     }
 
     /// Take up to `wanted` of `item_id` out of the box. Returns how many actually arrived,
-    /// measured from the carried quantity before and after rather than from the call's return.
+    /// measured from the carried quantity before and after.
     ///
-    /// `reassignQuickSlot` is `true` here: the item is moving into the pockets, so pointing the
-    /// player's quickbar at its new carried index is the correct thing for the engine to do (and
-    /// is what it skips anyway when the destination already holds a stack of the same id).
+    /// `reassignQuickSlot` is `true`: the item moves into the pockets (the engine skips it when the
+    /// destination already holds a stack of the id).
     ///
     /// # Safety
     ///
@@ -996,8 +863,7 @@ impl Storage {
             return 0;
         }
         let mut id = item_id as i32;
-        // RE-resolved here, not earlier. Any transfer since the last lookup could have reindexed
-        // the box: the call ends in `AdjustQuantityBy` and then `RemoveItem`.
+        // Re-resolved here: any transfer since the last lookup may have reindexed the box.
         // Safety: engine-owned inventory pointer, read only.
         let index = unsafe { (self.get_item_idx)(self.box_inventory, &raw mut id) };
         if index < 0 {
@@ -1014,18 +880,10 @@ impl Storage {
     /// Put up to `wanted` of `item_id` into the box. Returns how many actually moved, measured
     /// from the carried quantity before and after.
     ///
-    /// Three refusals, in the order they matter:
-    ///
-    /// * the box is asked first, with `ChangeAmountInBox` -- a pure query that applies both the
-    ///   `CanDepositItemToStorageBox` eligibility gate and the box's own `maxRepositoryNum`
-    ///   capacity, and answers with a number that may be smaller than `wanted`. That number is
-    ///   honoured exactly; transferring more than the box said it would take is how an item goes
-    ///   missing;
-    /// * an equipped entry is left alone entirely. Its index is named by
-    ///   `EquipGameData.equipmentItemIdxList`, and removing it leaves that slot pointing at a
-    ///   shifted or freed entry;
-    /// * `reassignQuickSlot` is `false`. Setting it here would write the box's index into the
-    ///   player's quickbar, and that dangling reference survives into the save.
+    /// * The box is asked first with `ChangeAmountInBox`, a pure query applying the
+    ///   `CanDepositItemToStorageBox` gate and `maxRepositoryNum`; its answer is honoured exactly.
+    /// * An equipped entry is left alone (see the module header).
+    /// * `reassignQuickSlot` is `false`, or the quickbar would name a box index in the save.
     ///
     /// # Safety
     ///
@@ -1047,7 +905,7 @@ impl Storage {
         if accepted <= 0 {
             return 0;
         }
-        // RE-resolved immediately before the transfer, for the same reason as in `pull`.
+        // Re-resolved immediately before the transfer, as in `pull`.
         // Safety: engine-owned inventory pointer, read only.
         let index = unsafe { (self.get_item_idx)(self.carried, &raw mut id) };
         if index < 0 {
@@ -1057,11 +915,10 @@ impl Storage {
         if unsafe { self.is_equipped_index(index) } {
             return 0;
         }
-        // Safety: game thread, both inventories engine-owned, index resolved two lines above,
-        // and `false` because the destination is the box (see the doc comment).
+        // Safety: game thread, both inventories engine-owned, index resolved two lines above;
+        // `false` because the destination is the box.
         unsafe { (self.transfer)(index, self.carried, self.box_inventory, accepted, false) };
-        // Safety: keeps achievement state in step with what the inventory now holds, exactly as
-        // `er-better-refills` does after its own deposit.
+        // Safety: keeps achievement state in step, as `er-better-refills` does after its deposit.
         unsafe { (self.update_trophy_stats)(self.egd, &raw mut id) };
         // Safety: game thread, read only.
         (before - unsafe { self.carried_quantity(item_id) }).max(0)
@@ -1069,10 +926,8 @@ impl Storage {
 
     /// The inventory index of the carried `item_id`, or a negative number when it is not held.
     ///
-    /// The same ambiguity `EquipInventoryData::GetItemInventoryIdx` always has: several copies of
-    /// one armament differing only by their ash share an item id, and
-    /// `InsertItemIntoLookupMap` keeps the lowest index for a repeated one, so this names a copy
-    /// rather than the copy.
+    /// Ambiguous like `EquipInventoryData::GetItemInventoryIdx`: copies differing only by ash share
+    /// an id and `InsertItemIntoLookupMap` keeps the lowest index, so this names a copy.
     ///
     /// # Safety
     ///
@@ -1085,11 +940,9 @@ impl Storage {
 
     /// The acquisition order stamped on the carried `item_id`, or `None` when it is not held.
     ///
-    /// This is the number the equipment menu's `Order of Acquisition` sort reads, and the only
-    /// evidence that a [`Storage::recycle`] actually re-acquired something rather than merely
-    /// moving it twice. `InsertItem` stamps it from the inventory's own `nextSortId` counter and
-    /// increments, so a re-acquired entry comes back with a strictly larger one -- which is what
-    /// [`Recycled::restamped`] checks. Counting the two transfers would prove neither.
+    /// The number the menu's `Order of Acquisition` sort reads. `InsertItem` stamps it from
+    /// `nextSortId` and increments, so a re-acquired entry has a strictly larger one
+    /// ([`Recycled::restamped`]).
     ///
     /// # Safety
     ///
@@ -1103,10 +956,8 @@ impl Storage {
 
     /// The acquisition order stamped on one inventory entry, by index.
     ///
-    /// The half of [`Storage::carried_sort_id`] that does not have to ask an item id question
-    /// first. A caller that already knows which entry it means -- because it walked
-    /// [`Storage::carried_entries`] -- must not go back through the id, which names the lowest
-    /// copy of a repeated id and for an armament cannot express an upgrade level at all.
+    /// For a caller that already walked [`Storage::carried_entries`]: the id names the lowest copy
+    /// and cannot express an armament's upgrade level.
     ///
     /// # Safety
     ///
@@ -1126,34 +977,20 @@ impl Storage {
     /// Put the whole carried stack of `item_id` in the box and take it straight back out, so the
     /// game re-acquires it and stamps it at the top of the acquisition order.
     ///
-    /// # Why a round trip rather than writing the field
+    /// Not a direct write of `InventoryItemEntry.sortId`: a real acquisition (`InsertItem`) also
+    /// advances `nextSortId`, updates the lookup map, pushes the recent-item index and runs
+    /// `SpecialItemUpdate`.
     ///
-    /// `InventoryItemEntry.sortId` is four bytes at a known offset and could be assigned directly.
-    /// It is not, because what an assignment would be trying to imitate is an acquisition, and an
-    /// acquisition is more than that field: `InsertItem` also advances `nextSortId`, updates the
-    /// lookup map, pushes the recent-item index, and runs `SpecialItemUpdate`. Doing the thing
-    /// the player does at a storage box gets all of that for free and stays correct even where
-    /// this module's reading of the sort is wrong.
+    /// # Declines, all reported
     ///
-    /// # The three ways it declines, all of them reported rather than silent
-    ///
-    /// * `available` is false when the entry is worn. `EquipGameData.equipmentItemIdxList` holds
-    ///   inventory indices, so removing an entry a `ChrAsm` slot still names leaves that slot
-    ///   pointing at a freed one. The caller unequips first or does not reorder that item;
-    /// * `deposited < held_before` means the box would not take the whole stack -- it was full,
-    ///   or `CanDepositItemToStorageBox` refused the item. What is left behind stays in the
-    ///   pockets, so the retrieve merges into it through `AdjustQuantityBy` and no re-stamp
-    ///   happens. The count is restored either way, and [`Recycled::restamped`] answers false;
-    /// * `distinct_instances` is the armament case, and it declines twice. Copies of one armament
-    ///   that differ only by their ash share an item id, and every question this module can ask --
-    ///   `GetItemInventoryIdx`, the retrieve path, `GetQuantityByItemId` -- is asked by id. So
-    ///   retrieving from a box that already holds that id can hand back the box's copy and strand
-    ///   the player's, and a character holding more than one copy cannot say which copy is being
-    ///   moved. The second case would otherwise arrive disguised: `GetQuantityByItemId` counts
-    ///   matching entries for a non-stackable rather than reading a quantity, so four Misericordes
-    ///   answer `4` while each entry holds one, and a deposit of four against an entry of one is
-    ///   refused by `TransferItemBetweenInventoryDatas`'s own `quantity <= entry quantity` guard --
-    ///   reported as "the box would not take it" rather than as the ambiguity it really is.
+    /// * The entry is worn (see the module header).
+    /// * `deposited < held_before`: the box was full or `CanDepositItemToStorageBox` refused. The
+    ///   remainder stays carried, the retrieve merges into it and nothing re-stamps.
+    /// * `distinct_instances`: copies of one armament share an id and every question here is by id,
+    ///   so a retrieve can hand back the box's copy, and with several carried copies it cannot say
+    ///   which moves. `GetQuantityByItemId` counts entries for a non-stackable (four Misericordes
+    ///   answer `4`, each entry holding one), and `TransferItemBetweenInventoryDatas` refuses a
+    ///   quantity above the entry's.
     ///
     /// # Safety
     ///
@@ -1201,8 +1038,8 @@ impl Storage {
             }
         }
 
-        // Safety: game thread; deposits the whole stack, so the entry is removed rather than
-        // decremented and the retrieve below is a fresh insert.
+        // Safety: game thread; deposits the whole stack, so the entry is removed and the retrieve
+        // is a fresh insert.
         out.deposited = unsafe { self.deposit(item_id, held_before) };
         if out.deposited <= 0 {
             out.declined = Some("the box would not take it");
@@ -1217,9 +1054,7 @@ impl Storage {
 
     /// Whether a ChrAsm slot names this inventory index.
     ///
-    /// The same scan `er-better-refills::is_equipped_item_idx` runs, and for the same reason: the
-    /// list holds indices, not item ids, so an entry removed from under one leaves the slot
-    /// naming whatever slid into its place.
+    /// The scan `er-better-refills::is_equipped_item_idx` runs.
     ///
     /// # Safety
     ///
@@ -1231,18 +1066,11 @@ impl Storage {
 
     /// Whether the storage box has a free entry slot, and the two numbers behind the answer.
     ///
-    /// The only thing that stops a piece of gear reaching the box, once it is off the character.
-    /// `GetAddOrRemoveAmount` splits on `IsStackable`, and for a non-stackable item being added it
-    /// does not consult the box's holdings of that id at all -- it answers the single boolean
-    /// `*normalItemsAccessor.count < normalItems.capacity`. So a full box and a box that refuses
-    /// the item are the same zero out of `ChangeAmountInBox`, and only this tells them apart.
-    ///
-    /// Read from the 1.16.2 decompilation of `CS::EquipInventoryDat::GetAddOrRemoveAmount`
-    /// (`0x14024c630`), whose key-item branch reads `keyItemsAccessor`/`keyItems` instead. Gear is
-    /// never a key item, so the ordinary list is the one that matters here.
-    ///
-    /// `None` when either read faults, which is not the same as a full box and must not be
-    /// reported as one.
+    /// For a non-stackable add, `CS::EquipInventoryDat::GetAddOrRemoveAmount` (1.16.2
+    /// `0x14024c630`) answers only `*normalItemsAccessor.count < normalItems.capacity`, so a full
+    /// box and a refusing box are the same zero out of `ChangeAmountInBox`. Gear is never a key
+    /// item, so the ordinary list is the one read. `None` when a read faults, which is not a full
+    /// box.
     ///
     /// # Safety
     ///
@@ -1269,14 +1097,9 @@ impl Storage {
 
     /// Which `ChrAsmSlot` names this inventory index, if any.
     ///
-    /// The scan, rather than `CS::EquipGameData::GetSlotIndexByItemIndex` (`0x140248440`), which
-    /// answers the same question and cannot express one of its answers: it returns `ChrAsmSlot`,
-    /// its not-found value is `None`, and `None` and `WeaponLeft1` are both zero -- so an item in
-    /// the left hand's first slot is indistinguishable from an item that is not worn at all. That
-    /// slot is `armament_slot(3)`, an ordinary off-hand, so the ambiguity would land on a common
-    /// case and read as "not worn", which is the answer that lets a worn entry be deposited.
-    ///
-    /// Reading `equipmentItemIdxList` directly has no such gap: the index is the slot.
+    /// A scan rather than `CS::EquipGameData::GetSlotIndexByItemIndex` (`0x140248440`), whose
+    /// not-found `None` and `WeaponLeft1` are both zero, so a worn first off-hand
+    /// (`armament_slot(3)`) would read as not worn.
     ///
     /// # Safety
     ///
@@ -1297,8 +1120,7 @@ mod tests {
 
     /// The addresses this module calls, pinned to their 2.7.2.0 values.
     ///
-    /// They live in `er-game-base::rva` now, shared with `er-better-refills`, so this is the check
-    /// that the shared declaration did not move under this crate.
+    /// Declared in `er-game-base::rva`, shared with `er-better-refills`.
     #[test]
     fn rvas_match_the_2720_static_re() {
         assert_eq!(GET_MAIN_PLAYER_STORAGE_BOX_INVENTORY_RVA, 0x787b40);
@@ -1315,10 +1137,8 @@ mod tests {
 
     /// The world-drop trio, pinned to its 2.7.2.0 values.
     ///
-    /// These are the addresses the 1.16.2 static RE (`0x14055aba0`, `0x14055e3d0`, `0x3d67a50`)
-    /// resolved to on 2.7.2.0 through the verified ledger before the workspace went native. If one
-    /// of these constants is edited, the address lands on a function that is not this one, so the
-    /// shared declaration is pinned here as well.
+    /// 1.16.2 static RE `0x14055aba0`, `0x14055e3d0`, `0x3d67a50`, mapped to 2.7.2.0 through the
+    /// verified ledger.
     #[test]
     fn the_drop_trio_matches_the_2720_static_re() {
         assert_eq!(er_game_base::rva::MAP_ITEM_MAN_DROP_ITEM_RVA, 0x55bea0);
@@ -1328,15 +1148,12 @@ mod tests {
 
     /// The request is sixteen bytes of four ints, which is the whole input contract.
     ///
-    /// `DropItem` reads it with a single `movups` and copies all sixteen bytes into its own list,
-    /// so a struct that is not exactly this shape hands the engine four fields it did not mean.
+    /// `DropItem` copies all sixteen bytes with a single `movups`.
     #[test]
     fn the_drop_request_is_four_ints_and_nothing_else() {
         assert_eq!(core::mem::size_of::<ItemDropData>(), 16);
         assert_eq!(core::mem::align_of::<ItemDropData>(), 4);
-        // `-1` is "nothing known", which is what the engine's own per-entry constructor writes and
-        // what the filler leaves behind when it cannot resolve an instance. A request still
-        // holding it in `item_id` must never be dropped.
+        // `-1` is the engine's own "nothing known"; an `item_id` still holding it is never dropped.
         assert_eq!(ItemDropData::EMPTY.item_id, -1);
         assert_eq!(ItemDropData::EMPTY.quantity, 0);
         assert_eq!(ItemDropData::EMPTY.reinforce, -1);
@@ -1345,15 +1162,10 @@ mod tests {
 
     /// The discard pair is the only optional group here, and the two halves move together.
     ///
-    /// Half a discard is a decrement with no removal, which leaves a zero-quantity entry that a
-    /// quickbar slot may still name -- so `discard_natives` returns `None` unless both resolved,
-    /// and `Storage::discard` returns 0 rather than doing half the job.
+    /// A decrement without a removal leaves a zero-quantity entry a quickbar slot may name.
     #[test]
     fn the_discard_pair_is_all_or_nothing() {
-        // `resolve_all` is what enforces it, and its contract is `Err` naming every missing name
-        // rather than a partial array. The `.ok()?` in `discard_natives` turns that into `None`.
-        // Asserted here as the shape the two addresses above are wired through, so a future edit
-        // that resolves them separately fails a test instead of shipping a half discard.
+        // `resolve_all` returns `Err` rather than a partial array, and `.ok()?` makes it `None`.
         let source = include_str!("storage.rs");
         assert!(
             source.contains("fn discard_natives(module_base: usize) -> Option<DiscardNatives>"),
@@ -1386,9 +1198,7 @@ mod tests {
         assert!(moved.restamped());
         assert!(moved.count_preserved());
 
-        // The partial deposit. Everything came back, the counts balance, and the retrieve merged
-        // into the stack still in the pockets through `AdjustQuantityBy` -- which re-stamps
-        // nothing, so the item is exactly where it was in the order.
+        // The partial deposit: the retrieve merged into the carried stack, which re-stamps nothing.
         let merged = Recycled {
             sort_id_after: Some(12),
             ..moved

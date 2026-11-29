@@ -28,14 +28,10 @@
 //! The search itself runs on the AI world's job, not on our thread -- which is why this is a
 //! two-phase state machine rather than a function that returns a path.
 //!
-//! # Honest status
-//!
-//! Every address and every structure offset below is derived from static RE and cross-checked
-//! against two independent call sites. None of it has been executed against a live game yet, so
-//! the container walk in [`read_waypoints`] validates everything it reads (capacity is a power of
-//! two, count is bounded, every element pointer is non-null, every coordinate is finite and
-//! plausible) and refuses rather than trusting. A refusal degrades to the direction arrow, which
-//! is the same thing the feature does for a genuinely unreachable player.
+//! Every address and structure offset below is from static RE, cross-checked against two
+//! independent call sites. The container walk in [`read_waypoints`] still validates everything it
+//! reads and refuses rather than trusting; a refusal degrades to the direction arrow, the same
+//! thing the feature does for a genuinely unreachable player.
 
 #![cfg(windows)]
 
@@ -102,44 +98,51 @@ const PARAMS_BYTES: usize = 0x40;
 /// Size of the route container. `FUN_140be4880` writes six qwords (`0x30`); over-allocated for
 /// the same reason.
 const CONTAINER_BYTES: usize = 0x40;
+/// Route-container fields; see [`read_waypoints`].
+const CONTAINER_ALLOCATOR: usize = 0x00;
+const CONTAINER_NODE: usize = 0x08;
+/// An array of element pointers.
+const CONTAINER_CHUNK_TABLE: usize = 0x10;
+/// A power of two.
+const CONTAINER_CAPACITY: usize = 0x18;
+const CONTAINER_HEAD: usize = 0x20;
+const CONTAINER_COUNT: usize = 0x28;
 
-/// Multiplier the engine applies to the agent radius when filling `params+0x00`, from
+/// Multiplier the engine applies to the agent radius when filling [`PARAM_AGENT_WIDTH`], from
 /// `140c38fe0: MULSS XMM0, dword ptr [0x14329e684]` (2.0).
 const AGENT_RADIUS_MULTIPLIER: f32 = 2.0;
-/// How hard the engine is allowed to look. Both values come from the config, already clamped.
-///
-/// `params+0x20` is the range, where a negative value is the engine's own "unlimited", and
-/// `params+0x24` is the iteration budget.
-///
-/// Both used to be hard-coded here as `150.0` and `800`, copied from `CS::CSAiFunc` -- and
-/// copying from `CSAiFunc` was the mistake. That is an NPC working out how to walk at something
-/// it can already see, budgeted to run once per character per frame. This runs once per target
-/// every half second, for a player who wants an answer. The engine's own initialiser
-/// `FUN_140be4840` sets `-1.0f` and `100000`.
-///
-/// The difference is the whole bug behind "it fails on downward corkscrews": a spiral descent has
-/// an enormous path length inside a tiny footprint, built from many small navmesh faces, so an
-/// NPC-sized iteration budget is spent going round and round before it reaches the bottom. The
-/// search then reports no route, which is indistinguishable from there being none.
-///
-/// Measured live 2026-08-25 at the old values: the boot self-check returned "no route" to a map
-/// character **28 m** away -- a fifth of the supposed 150 m range -- while `routes_found` sat
-/// frozen at 19 and `arrows` climbed past 970. Range was never the binding constraint.
 
+/// Request-parameter fields, as `FUN_140be4840` and `CS::CSAiFunc` fill them.
+const PARAM_AGENT_WIDTH: usize = 0x00;
+/// Pointer to the [`AgentDescriptor`].
+const PARAM_AGENT_DESCRIPTOR: usize = 0x08;
+const PARAM_COST_TABLE: usize = 0x18;
+/// Search range; a negative value is the engine's own "unlimited".
+const PARAM_RANGE: usize = 0x20;
+/// Iteration budget.
+const PARAM_BUDGET: usize = 0x24;
+/// Enables the descriptor at [`PARAM_AGENT_DESCRIPTOR`]; the engine only ever sets the two
+/// together, and `FUN_1402ec2f0` tests them as a pair.
+const PARAM_AGENT_DESCRIPTOR_ENABLED: usize = 0x2e;
+const PARAM_TRAILING_DWORD: usize = 0x30;
+
+/// How hard the engine is allowed to look, from the config, already clamped.
+///
+/// The engine's own initialiser `FUN_140be4840` sets `-1.0f` and `100000`. `CS::CSAiFunc`'s
+/// `150.0` / `800` are an NPC budget, run once per character per frame, and too small for a
+/// spiral descent: its long path over many small navmesh faces spends the iterations before the
+/// bottom, and the search reports "no route". Measured live 2026-08-25 at those values: the boot
+/// self-check returned "no route" to a map character 28 m away while `routes_found` sat at 19 and
+/// `arrows` climbed past 970.
 #[derive(Clone, Copy)]
 pub(crate) struct SearchLimits {
-    /// `params+0x20`. Negative is the engine's own "unlimited".
     pub(crate) range: f32,
-    /// `params+0x24`, iterations.
     pub(crate) budget: i32,
 }
 
 impl SearchLimits {
-    /// Carry an already-sanitised pair from the config.
-    ///
-    /// The clamping lives in [`crate::config`], not here: this module is `#[cfg(windows)]` and so
-    /// is never compiled by `cargo test`, and a rule about which values are safe to hand the
-    /// engine is exactly the kind of thing that must be tested on the host.
+    /// Carry an already-sanitised pair from the config. The clamping lives in [`crate::config`]
+    /// because this module is `#[cfg(windows)]` and never compiled by `cargo test`.
     pub(crate) fn new(range: f32, budget: i32) -> Self {
         Self { range, budget }
     }
@@ -301,15 +304,17 @@ unsafe fn build_params(
     agent.reserved = 0.0;
     agent.flags = 0;
 
-    write_f32(params, 0x00, radius * AGENT_RADIUS_MULTIPLIER);
-    write_usize(params, 0x08, std::ptr::from_mut(agent) as usize);
-    write_usize(params, 0x18, cost_table);
-    write_f32(params, 0x20, limits.range);
-    write_i32(params, 0x24, limits.budget);
-    // `+0x2e` enables the agent descriptor at `+0x08`; the engine only ever sets the two
-    // together, and `FUN_1402ec2f0` tests them as a pair.
-    params[0x2e] = 1;
-    write_i32(params, 0x30, 0);
+    write_f32(params, PARAM_AGENT_WIDTH, radius * AGENT_RADIUS_MULTIPLIER);
+    write_usize(
+        params,
+        PARAM_AGENT_DESCRIPTOR,
+        std::ptr::from_mut(agent) as usize,
+    );
+    write_usize(params, PARAM_COST_TABLE, cost_table);
+    write_f32(params, PARAM_RANGE, limits.range);
+    write_i32(params, PARAM_BUDGET, limits.budget);
+    params[PARAM_AGENT_DESCRIPTOR_ENABLED] = 1;
+    write_i32(params, PARAM_TRAILING_DWORD, 0);
     Some(())
 }
 
@@ -329,21 +334,19 @@ fn write_usize(block: &mut [u8; PARAMS_BYTES], offset: usize, value: usize) {
 ///
 /// # Dropping one is not free
 ///
-/// This type looks like a plain handle and is not. Each request occupies a slot in a
-/// **fixed-size ring that belongs to the world, shared with every NPC in the map** --
-/// `world+0x130` is the slot array (stride `0x68`), `world+0x138` its capacity, `world+0x13c` the
-/// round-robin cursor, and `slot+0x40` holds the request id, doubling as the busy flag.
-/// `FUN_140be1bb0` walks that ring for a slot whose `+0x40` is zero and **returns 0 when every
-/// slot is taken**.
+/// Each request occupies a slot in a fixed-size ring that belongs to the world, shared with every
+/// NPC in the map: `world+0x130` is the slot array (stride `0x68`), `world+0x138` its capacity,
+/// `world+0x13c` the round-robin cursor, and `slot+0x40` holds the request id, doubling as the
+/// busy flag. `FUN_140be1bb0` walks that ring for a slot whose `+0x40` is zero and returns 0 when
+/// every slot is taken.
 ///
-/// Exactly one function clears a slot: `FUN_140bf3320`, reachable only from the fetch in
-/// [`PendingRequest::fetch`]. It `hkUnref`s the Havok path at `slot+0x38`, deallocates the two
-/// heap buffers at `slot+0x50` and `slot+0x58`, and zeroes `slot+0x40`. **There is no cancel.**
+/// Only `FUN_140bf3320` clears a slot, reachable only from [`PendingRequest::fetch`]: it
+/// `hkUnref`s the Havok path at `slot+0x38`, deallocates the heap buffers at `slot+0x50` and
+/// `slot+0x58`, and zeroes `slot+0x40`. There is no cancel.
 ///
-/// So dropping a `PendingRequest` without polling it to an answer holds its slot, its Havok
-/// reference and its allocations for the rest of the process -- and because the ring is the
-/// world's, filling it stops the game'S own characters pathfinding. Giving up on the answer is
-/// fine; giving up on the request is not. `crate::abandon` is how the caller does the former.
+/// So a `PendingRequest` dropped unpolled holds its slot for the rest of the process, and a full
+/// ring stops the game's own characters pathfinding. `crate::abandon` gives up on the answer while
+/// still polling the request.
 pub(crate) struct PendingRequest {
     world: usize,
     request_id: i32,
@@ -564,8 +567,8 @@ unsafe fn release_container_node(container: *const u8) {
     // SAFETY: reads of two qwords inside a constructed container.
     let (allocator, node) = unsafe {
         (
-            safe_read_usize(base).unwrap_or(0),
-            safe_read_usize(base + 0x08).unwrap_or(0),
+            safe_read_usize(base + CONTAINER_ALLOCATOR).unwrap_or(0),
+            safe_read_usize(base + CONTAINER_NODE).unwrap_or(0),
         )
     };
     if allocator == 0 || node == 0 {
@@ -590,22 +593,10 @@ unsafe fn release_container_node(container: *const u8) {
 ///
 /// # The container, and how its shape was established
 ///
-/// It is a power-of-two ring of element pointers, not a flat array. From the push
-/// (`FUN_1402ecad0`, `0x1402ecad0`):
-///
-/// | offset | field |
-/// |--------|-------|
-/// | `0x00` | allocator |
-/// | `0x08` | node |
-/// | `0x10` | chunk table -- an array of element pointers |
-/// | `0x18` | capacity, a power of two |
-/// | `0x20` | head index |
-/// | `0x28` | element count |
-///
-/// with `slot = (capacity - 1) & (head + index)` and an element of 0x20 bytes whose first four
-/// floats are the position. The independent read path (`FUN_1402e6340`, used by
-/// `FUN_1402ebd70`) walks the same three fields and applies the same mask, which is what makes
-/// this a cross-checked layout rather than one reading of one function.
+/// It is a power-of-two ring of element pointers, not a flat array: the `CONTAINER_*` offsets,
+/// from the push (`FUN_1402ecad0`, `0x1402ecad0`), with `slot = (capacity - 1) & (head + index)`
+/// and an element of 0x20 bytes whose first floats are the position. The independent read path
+/// (`FUN_1402e6340`, used by `FUN_1402ebd70`) walks the same three fields with the same mask.
 ///
 /// # Safety
 ///
@@ -615,10 +606,10 @@ unsafe fn read_waypoints(container: *const u8) -> Option<Vec<[f32; 3]>> {
     // SAFETY: four qword reads inside a constructed container.
     let (table, capacity, head, count) = unsafe {
         (
-            safe_read_usize(base + 0x10)?,
-            safe_read_usize(base + 0x18)?,
-            safe_read_usize(base + 0x20)?,
-            safe_read_usize(base + 0x28)?,
+            safe_read_usize(base + CONTAINER_CHUNK_TABLE)?,
+            safe_read_usize(base + CONTAINER_CAPACITY)?,
+            safe_read_usize(base + CONTAINER_HEAD)?,
+            safe_read_usize(base + CONTAINER_COUNT)?,
         )
     };
     // Every one of these is a structural invariant of the container, so a violation means the
@@ -693,9 +684,9 @@ mod tests {
     #[test]
     fn writing_a_param_field_lands_where_the_engine_reads_it() {
         let mut params = [0u8; PARAMS_BYTES];
-        write_f32(&mut params, 0x20, ENGINE_DEFAULT_RANGE);
-        write_i32(&mut params, 0x24, ENGINE_DEFAULT_BUDGET);
-        write_usize(&mut params, 0x18, 0x1234_5678_9abc_def0);
+        write_f32(&mut params, PARAM_RANGE, ENGINE_DEFAULT_RANGE);
+        write_i32(&mut params, PARAM_BUDGET, ENGINE_DEFAULT_BUDGET);
+        write_usize(&mut params, PARAM_COST_TABLE, 0x1234_5678_9abc_def0);
         assert_eq!(
             f32::from_le_bytes(params[0x20..0x24].try_into().expect("four bytes")),
             ENGINE_DEFAULT_RANGE
@@ -708,9 +699,7 @@ mod tests {
             u64::from_le_bytes(params[0x18..0x20].try_into().expect("eight bytes")),
             0x1234_5678_9abc_def0
         );
-        // `0x43160000` is the literal `CS::CSAiFunc` stores in this field.
-        // 0x43160000 is 150.0f -- what CS::CSAiFunc writes, and what this crate used to copy
-        // from it before a live run showed an NPC-sized budget failing at 28 m.
+        // `0x43160000` (150.0f) is the literal `CS::CSAiFunc` stores in the range field.
         assert_eq!(150.0f32.to_bits(), 0x4316_0000);
     }
 }

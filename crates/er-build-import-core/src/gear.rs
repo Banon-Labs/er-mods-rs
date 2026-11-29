@@ -1,31 +1,17 @@
 //! The gear a build wears, as the param ids a character's `ChrAsm` holds.
 //!
-//! # Who this is for
+//! For a character a lab tool spawns (`scripts/frida/spawn-npc.js`), dressed by writing param ids
+//! into its `ChrAsm` rather than through equip calls. Uses the same [`equip_plan`] and armament
+//! arithmetic ([`armament_grant`], [`game_level`], [`armament_item_id`]) as the importer, so both
+//! wear the same thing from the same link.
 //!
-//! The importer dresses the player through the game's own equip calls, item by item, out of an
-//! inventory it has just granted. A character a lab tool spawns has no such inventory: it is
-//! dressed by writing param ids straight into its `ChrAsm` and minting a gaitem for each hand
-//! (`scripts/frida/spawn-npc.js`). What that needs is one id per slot, and this module answers it
-//! from the same [`equip_plan`] and the same armament arithmetic -- [`armament_grant`],
-//! [`game_level`], [`armament_item_id`] -- the importer uses, so a spawned character and a player
-//! imported from the same link wear the same talisman in slot 2 and carry the armament at the same
-//! level.
+//! Every slot gets a value: an empty one gets what the engine writes for empty
+//! ([`UNARMED_ITEM_ID`], [`EMPTY_PROTECTOR_ITEM_IDS`], [`EMPTY_TALISMAN_ID`]), so a caller
+//! overwriting a character's own gear leaves nothing behind.
 //!
-//! # Every slot gets a value
-//!
-//! A slot the build leaves empty is not left out. It gets the value the engine itself writes for an
-//! empty position: the Unarmed fist in a hand and the slot's bare piece for armour
-//! ([`UNARMED_ITEM_ID`], [`EMPTY_PROTECTOR_ITEM_IDS`]), and [`EMPTY_TALISMAN_ID`] for a talisman. A
-//! caller layering this over a character's own gear has to overwrite every slot, or the character
-//! keeps whatever its own param row gave it wherever the build has nothing.
-//!
-//! # The catalog
-//!
-//! Names still have to become ids, and on the host there is no message repository to ask. A host
-//! tool reads the tables the runtime asks the game for -- the item-name message files and the
-//! regulation's param rows -- and hands them over as [`CatalogRow`]s. [`catalog_from_rows`] turns
-//! them into the [`MapCatalog`] every lookup in this crate goes through, so name folding, kind
-//! scoping and collision handling stay here rather than being written a second time by the tool.
+//! On the host there is no message repository, so a tool reads the item-name message files and the
+//! regulation's param rows into [`CatalogRow`]s, and [`catalog_from_rows`] builds the
+//! [`MapCatalog`] so folding, kind scoping and collisions stay in this crate.
 
 use serde::{Deserialize, Serialize};
 
@@ -38,9 +24,8 @@ use crate::model::{BuildDoc, Items, Slot, SlotList};
 use crate::plan::{NO_SKILL, armament_grant, armament_item_id, game_level};
 use crate::sweep::{EMPTY_PROTECTOR_ITEM_IDS, ITEM_ID_ROW_MASK, UNARMED_ITEM_ID};
 
-/// What an empty talisman slot holds. The engine has no bare piece for an accessory, so the slot
-/// reads `-1`, which is also what `er-build-import-runtime` expects a vacated talisman to read back
-/// as.
+/// What an empty talisman slot holds: `-1` (no bare accessory piece), as the runtime expects a
+/// vacated talisman to read back.
 pub const EMPTY_TALISMAN_ID: i64 = -1;
 
 /// `spawn-npc.js`'s names for the four armour slots, in [`crate::equip::PROTECTOR_PARTS`] order:
@@ -51,8 +36,7 @@ pub const PROTECTOR_SLOT_NAMES: [&str; 4] = ["head", "chest", "hands", "legs"];
 pub const TALISMAN_SLOT_NAMES: [&str; 4] = ["talisman1", "talisman2", "talisman3", "talisman4"];
 
 /// `spawn-npc.js`'s name for an armament `ChrAsmSlot`. The slots interleave the hands
-/// (`0 = WeaponLeft1`, `1 = WeaponRight1`, ...), which [`armament_slot`] already maps the planner's
-/// positions onto, so the name is read off the slot rather than off the planner position.
+/// (`0 = WeaponLeft1`, `1 = WeaponRight1`, ...), as [`armament_slot`] maps them.
 fn armament_slot_name(chr_asm_slot: i32) -> Option<&'static str> {
     match chr_asm_slot {
         0 => Some("left1"),
@@ -68,10 +52,9 @@ fn armament_slot_name(chr_asm_slot: i32) -> Option<&'static str> {
 /// One row of a host-built item catalog: a param row of `kind`'s table and the name the game's
 /// message files give it.
 ///
-/// Rows are inserted in the order given, and [`MapCatalog::insert`] keeps the first row under a
-/// name, so a tool should list each kind's rows in ascending row id -- the order the runtime
-/// enumerates the live param table in -- for a name shared by several rows to resolve the same way
-/// on both sides.
+///
+/// [`MapCatalog::insert`] keeps the first row under a name, so list each kind's rows in ascending
+/// row id, the runtime's enumeration order.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CatalogRow {
     /// Which table the row is from.
@@ -163,12 +146,11 @@ impl WornGear {
 
 /// Resolve what `doc` wears in every armament, armour and talisman slot.
 ///
-/// Only the active set of each category counts, a contested position goes to the row the planner
-/// shows, and a talisman with no equip position is carried, not worn -- all decided by
-/// [`equip_plan`], not here.
+///
+/// Active set only, contested positions to the planner's winner, unpositioned talismans carried:
+/// all decided by [`equip_plan`].
 pub fn worn_gear(doc: &BuildDoc, catalog: &dyn Catalog) -> WornGear {
-    // Only what a `ChrAsm` wears. Spells, consumables and the great rune are left out so the
-    // plan's rejections are about gear alone, not about a host catalog that never listed goods.
+    // Gear only, so the plan's rejections are not about goods a host catalog never listed.
     let worn = BuildDoc {
         spells: SlotList::default(),
         items: Items::default(),
@@ -263,8 +245,8 @@ struct Armament {
 
 /// The id, ash and level of the armament worn at planner position `index`.
 ///
-/// Computed by [`armament_grant`] from the worn row, so it is the grant list's own answer, with the
-/// level put on the game's scale by [`game_level`] and folded into the id by [`armament_item_id`].
+///
+/// [`armament_grant`] over the worn row, with [`game_level`] and [`armament_item_id`].
 fn armament(
     doc: &BuildDoc,
     catalog: &dyn Catalog,
@@ -308,10 +290,10 @@ fn armament(
 
 /// The build row that won armament position `index` in the active set.
 ///
-/// The equip plan keeps only the winner's name, while the level and the ash live on the row, and a
-/// build often lists one armament several times -- once per ash. So the row is found the way the
-/// plan chose it: among the rows of the active set claiming this position under the winner's name,
-/// the last in `order`, which is the planner's last-wins fold (see [`crate::equip`]).
+///
+/// The plan keeps only the winner's name and a build may list one armament once per ash, so the
+/// row is found as the plan chose it: the last in `order` among active-set rows claiming this
+/// position under that name (the planner's last-wins fold, see [`crate::equip`]).
 fn worn_row<'a>(doc: &'a BuildDoc, active: usize, index: usize, name: &str) -> Option<&'a Slot> {
     let index = u32::try_from(index).ok()?;
     doc.inventory

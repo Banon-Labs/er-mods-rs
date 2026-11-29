@@ -73,24 +73,18 @@ SCRIPTS = REPO_ROOT / "scripts"
 LAUNCHER = Path.home() / "Elden" / "launch.sh"
 PROFILE_DIR = Path.home() / "Elden"
 AUTOLOAD_LOG_NAME = "er-quickload-autoload-debug.log"
-# me3's own stdout/stderr for the run, kept beside the run state. See the comment at the Popen
-# that writes it: this used to be DEVNULL, which cost a diagnosis.
+# me3's own stdout/stderr for the run, kept beside the run state (see the Popen that writes it).
 LAUNCHER_LOG_NAME = "me3-launcher.log"
 
 # Every per-run artifact goes into this run'S own directory, keyed by the run id this tool already
 # mints. A game-directory artifact is single-slot, not a log that accumulates: `er_game_base::log::
 # begin_fresh_run` renames `<name>` to `<name>.prev` and truncates on the DLL's first write, one
-# generation only. Two launches and the run before last is gone -- and several sessions launch
-# concurrently here, so that is the normal case, not a race. Measured 2026-08-31: an 11:09 launch
-# destroyed the 5.4 MB `er-quickload-continue-trace.log` belonging to the 09:07 run, whose evidence
-# nobody had read.
+# generation only, so two launches lose the run before last (several sessions launch concurrently
+# here). Copying the files out at teardown would not fix that: by teardown this run has already
+# clobbered the previous one's file, and a crashed or killed run never reaches teardown.
 #
-# Copying the files out at teardown does not fix that, which is why this is a redirect: by teardown
-# this run has already clobbered the previous one's file, and a run that crashes or is killed never
-# reaches a teardown step at all -- exactly the run whose evidence matters most.
-#
-# The table itself lives in `scripts/er_artifact_env.py`, shared with every other Python launcher,
-# because the original bug was a table with one line missing. Add a new artifact there, once;
+# The table lives in `scripts/er_artifact_env.py`, shared with every Python launcher. Add a new
+# artifact there, once;
 # `scripts/er-artifact-redirect-audit.py` fails when a knob the DLLs honour is missing from it, and
 # this tool's own selftest asserts `ARTIFACT_ENV` covers every knob the audit finds in the Rust.
 
@@ -105,29 +99,12 @@ EXIT_NO_TESTIMONY = 4
 # Each wait is one bounded slice, re-armed until a wall-clock deadline, so no single call
 # approaches the 30s shell ceiling.
 #
-# The budget is wall-clock and not a count of slices. A slice ends on any inotify event in the
-# game directory, and during boot that directory sees dozens of writes a second (every co-loaded
-# DLL has its own log). Counting slices therefore burned a nominal 24-second budget in
-# milliseconds and reported a perfectly healthy run as "silent" -- measured on a live launch
-# where the DLL logged its config 9 seconds in, well inside the window that was supposed to be
-# open.
+# The budget is wall-clock and not a count of slices: a slice ends on any inotify event in the
+# game directory, which sees dozens of writes a second during boot.
 TESTIMONY_SLICE_SECONDS = 4.0
-# 90s, not 25s -- and the reason is not what an earlier version of this comment claimed.
-#
-# That version said "measured: a cold Proton start took 62 seconds from launch.sh to the first DLL
-# log line". No such measurement was ever taken. What existed were two runs that printed
-# `ELDEN RING DID NOT START` after waiting 25s while the game went on to boot normally, and a
-# 25-second timeout bounds the start from below -- it says ">25s" and nothing whatsoever about 62.
-# A number invented to justify a change was written down as evidence, which is worse than leaving
-# the constant unexplained.
-#
-# Measured 2026-09-04, properly, over 11 runs: launch -> DLL attach is 3.3-4.1s, median 3.7s (the
-# run id is the launch time and the crash-logging breadcrumb's mtime is the attach). So the boot is
-# an order of magnitude faster than the retracted figure, and 25s was not too short for attach.
-# What the two condemned runs actually hit was the witness looking in the wrong place: they loaded
-# only shells that write `.txt`, and the glob was `*.log` (see `testimony_candidates`). The budget
-# stays generous anyway because a slow first-run shader compile is real and a false
-# `DID NOT START` is expensive, but it is a margin, not a measurement of the typical case.
+# Launch -> DLL attach is 3.3-4.1s, median 3.7s (measured 2026-09-04 over 11 runs: the run id is
+# the launch time and the crash-logging breadcrumb's mtime is the attach). 90s is a margin for a
+# slow first-run shader compile, because a false `DID NOT START` is expensive.
 # This budget is the wait for the first sign of life, not a runtime cap -- the run's own idle/stall
 # backstop is `.auto/runtime_timeout_cap_seconds` (300s) and is untouched by this. It is also not a
 # subprocess timeout, so it is outside `scripts/check-no-timeouts.py`'s 30s ceiling; `SUBPROCESS_TIMEOUT`
@@ -137,10 +114,8 @@ TESTIMONY_BUDGET_SECONDS = 90.0
 SUBPROCESS_TIMEOUT = 28
 
 # `--stamp-only`: a run launched only so `scripts/check-runtime-evidence.sh` can pass for the tip
-# before a push. Nothing closed such a run, so on 2026-10-27 an er-npc-summons stamp landed within
-# seconds and the game stayed up for minutes until the user pointed out it was being held for
-# nothing. The budget is the wait for the stamp, measured from the launch block; the game is closed
-# when it lands or when the budget runs out, whichever is first.
+# before a push. The budget is the wait for the stamp, measured from the launch block; the game is
+# closed when it lands or when the budget runs out, whichever is first.
 STAMP_BUDGET_SECONDS = 120.0
 # One wait between evidence checks, re-armed until the budget is spent. It returns early on any
 # write in the watched directories, which is when a stamp can have appeared.
@@ -352,7 +327,7 @@ class LogTail:
             stat = self.path.stat()
         except OSError:
             return ""
-        # Two distinct rotations to survive, and missing the second one cost a live run:
+        # Two distinct rotations to survive:
         #  * replaced -- new inode, so read the whole new file;
         #  * truncated in place -- same inode, size drops below our offset. Seeking to the old
         #    offset then lands past EOF and reads nothing, so the DLL's startup lines are
@@ -365,13 +340,10 @@ class LogTail:
                 data = handle.read()
         except OSError:
             return ""
-        # A line is evidence only once it is terminated, and this cost a live run. The DLL's
-        # `runtime-config: loaded` line is ~540 bytes and is not written atomically, so a read
-        # landing mid-write returns a prefix -- "runtime-config: loaded '<game toml>'" with the
-        # `sidecar=` field still unwritten. The caller cannot tell that from a DLL that genuinely
-        # named no sidecar, so it declared a perfectly good run "the DLL ignored this run's
-        # overlay" and told the reader not to cite it. Hand back only whole lines; the fragment
-        # arrives complete on the next poll, milliseconds later.
+        # A line is evidence only once it is terminated. The DLL's `runtime-config: loaded` line
+        # is ~540 bytes and is not written atomically, so a read landing mid-write returns a prefix
+        # with the `sidecar=` field still unwritten, which reads like a DLL that named no sidecar.
+        # Hand back only whole lines; the fragment arrives complete on the next poll.
         end = data.rfind(b"\n")
         if end < 0:
             return ""
@@ -572,10 +544,8 @@ def running_block(context: dict) -> str:
             ),
         ]
     else:
-        # UNREACHABLE by construction: every save path is decoded now (see `--save`). Kept as a
-        # refusal rather than deleted, because the thing this block used to print --
-        # "<active Steam user's default save>" -- was a PLACEHOLDER standing where the Autoload
-        # Identity Launch Gate requires a real name and slot, and it read like a value.
+        # Unreachable by construction: every save path is decoded (see `--save`). A refusal, not
+        # a placeholder, because the Autoload Identity Launch Gate requires a real name and slot.
         raise RuntimeError(
             "launch block has no decoded character -- refusing to print an identity placeholder"
         )
@@ -625,8 +595,7 @@ def failed_block(run_id: str, reason: str, detail: list[str]) -> str:
         f"  reason  {reason}",
     ]
     # No trailing "staged files were removed" line here: whether they were removed depends on
-    # whether the process is still alive, and the caller states which. A block that always
-    # claimed removal contradicted itself the first time the keep-alive path fired.
+    # whether the process is still alive, and the caller states which.
     lines.extend(f"  {line}" for line in detail)
     lines += ["==================================================", "```"]
     return "\n".join(lines)
@@ -760,12 +729,9 @@ def preflight(args) -> tuple[dict, dict | None]:
         raise RuntimeError(f"closure failed: {err.strip() or out.strip()}")
     closure = json.loads(out)
 
-    # `--harness-drive` without the harness in the profile is a run that drives nothing, and it
-    # says so nowhere. Measured on br-20260911-163835-032f: the mode was accepted, both marker
-    # files were written, and the block then listed `EXCLUDED er_input_harness.dll drives-input`
-    # -- so the phases never ran and the log is indistinguishable from a passive run that happened
-    # to load the same DLLs. The declaration and the artifact are separate things (see the marker
-    # comment below), and only the artifact can actually press a button.
+    # `--harness-drive` without the harness in the profile is a run that drives nothing and whose
+    # log reads like a passive run. The declaration and the artifact are separate things (see the
+    # marker comment below), and only the artifact can press a button.
     #
     # Refused rather than implied. `--agent-driven` is a claim about who is at the keyboard and
     # AGENTS.md requires it to be deliberate, so this names the invocation instead of assembling
@@ -885,10 +851,9 @@ def resolve_configured_save() -> dict:
     default_user_save = save_file is None
     search_dir = save_file.parent if save_file else default_user_save_dir()
 
-    # `--slot`, not `--all`. This gate needs one character's identity and used to decode every
-    # occupied slot of every eligible file to get it: 20 decodes and 67s of CPU against a 28s step
-    # bound on 2026-09-17, so the launch was refused before the game was reached. The occupancy
-    # rule is unchanged -- the bitmap still decides -- only the number of slots decoded is.
+    # `--slot`, not `--all`: this gate needs one character's identity, and decoding every occupied
+    # slot of every eligible file took 67s of CPU against a 28s step bound (2026-09-17). The
+    # bitmap still decides occupancy.
     code, out, err = run_script(
         "er-pick-save.py", "--json", "--slot", str(slot), "--root", str(search_dir)
     )
@@ -984,8 +949,8 @@ def launch(args) -> int:
         print(f"  python3 scripts/er-run-reaper.py --run-id {run_id}")
         return EXIT_OK
 
-    # This run's own artifact directory: the same per-run directory that already holds run.json,
-    # closure.json and me3-launcher.log, now also the destination for every DLL artifact.
+    # This run's own artifact directory: the per-run directory that holds run.json, closure.json,
+    # me3-launcher.log and every DLL artifact.
     artifact_dir = er_run_lib.RUN_STATE_ROOT / run_id
     artifact_dir.mkdir(parents=True, exist_ok=True)
     harness_drive = getattr(args, "harness_drive", None)
@@ -998,15 +963,13 @@ def launch(args) -> int:
         (artifact_dir / "er-harness-drive-mode.txt").write_text(harness_drive, encoding="utf-8")
         (artifact_dir / "er-harness-force-drive.txt").write_text("1", encoding="utf-8")
     artifact_env = {env: str(artifact_dir / name) for env, name in ARTIFACT_ENV.items()}
-    # Named once, for the watchers. `scripts/er-user-session-watch.py` and the other observers used
-    # to look in the game directory unconditionally; with the redirect in place that directory holds
-    # nothing for this run, and a watcher that finds nothing reports a healthy session as silent.
+    # Named once, for the watchers (`scripts/er-user-session-watch.py` and the other observers): with
+    # the redirect the game directory holds nothing for this run.
     artifact_env["ER_RUN_ARTIFACT_DIR"] = str(artifact_dir)
 
     # The markers must be named, not just written. `redirected_artifact_path` falls back to the game
     # directory when its env var is unset, so markers dropped in this run's directory are invisible
-    # unless the variable points at them -- measured on br-20260905-040013-1038, where both files were
-    # present in the artifact directory and the harness still logged `drive: mode='passive' phases=0`.
+    # unless the variable points at them (the harness then logs `drive: mode='passive' phases=0`).
     # These two are deliberately not in ARTIFACT_ENV: that set is the DLL's output redirect and its
     # selftest asserts an exact match against what the DLLs honour, while these are inputs.
     if harness_drive:
@@ -1016,10 +979,8 @@ def launch(args) -> int:
         artifact_env["ER_HARNESS_FORCE_DRIVE_PATH"] = str(
             artifact_dir / "er-harness-force-drive.txt"
         )
-        # The live command file (crates/er-input-harness/src/repl.rs). Same reason as the two above,
-        # and it bites harder here: the whole point of the command loop is to interrogate a session
-        # that is already up, so a command written into this run's directory that the harness reads
-        # from the game directory instead is a question that silently never gets asked.
+        # The live command file (crates/er-input-harness/src/repl.rs), named for the same reason as
+        # the two above.
         artifact_env["ER_HARNESS_CMD_PATH"] = str(artifact_dir / "er-harness-cmd.txt")
 
     # Both candidate homes for the DLL's testimony -- the redirect, and the game directory it falls
@@ -1033,19 +994,14 @@ def launch(args) -> int:
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     # Monotonic-free on purpose: compared against file mtimes, which are wall clock.
     launched_at = time.time()
-    # Keep me3's output. It used to go to DEVNULL, and on 2026-08-29 that was the difference
-    # between diagnosing a run and guessing at it: the game exited ~2.2s in with no coredump, no
-    # OOM, no fatal record and no exit-hook stamp -- meaning nothing faulted and something asked
-    # the process to stop. The only witness to that is me3's own stdout/stderr, and it was being
-    # thrown away. Discarding the loader's output on a probe whose entire purpose is evidence is
-    # a contradiction; this file is small, per-run, and reaped with the rest.
+    # Keep me3's output: when the game exits with no coredump, OOM, fatal record or exit-hook
+    # stamp, me3's own stdout/stderr is the only witness. Small, per-run, reaped with the rest.
     launcher_log = er_run_lib.RUN_STATE_ROOT / run_id / LAUNCHER_LOG_NAME
     launcher_log.parent.mkdir(parents=True, exist_ok=True)
     launcher_out = launcher_log.open("wb")
     process = subprocess.Popen(
-        # `-o`: offline/solo, no Seamless. launch.sh now includes ersc.dll by default
-        # (2026-08-24); this probe predates that and wants the plain quicksave profile
-        # with ER_QUICKLOAD_SAVE_MODE_HINT=vanilla, so it asks for it explicitly.
+        # `-o`: offline/solo, no Seamless. launch.sh includes ersc.dll by default; this probe
+        # wants the plain quicksave profile with ER_QUICKLOAD_SAVE_MODE_HINT=vanilla.
         ["bash", str(LAUNCHER), "-o"],
         env={**os.environ, "ME3_PROFILE": staged["profile"], **artifact_env},
         stdout=launcher_out,
@@ -1349,9 +1305,8 @@ def stamp_and_close(run_id: str, launcher_pid: int, watch_dirs: list[Path]) -> i
 def status(run_id: str) -> int:
     state = er_run_lib.RunState.load(er_run_lib.RUN_STATE_ROOT / run_id / "run.json")
     if state is None:
-        # `run.json` is removed by cleanup; the artifacts are not. Reporting "no such run" over a
-        # directory full of a finished run's evidence would hide exactly what the redirect exists to
-        # keep -- and a finished run is the normal case when someone comes back to read it.
+        # `run.json` is removed by cleanup; the artifacts are not, so a finished run still reports
+        # its evidence rather than "no such run".
         finished = er_run_lib.RUN_STATE_ROOT / run_id
         if finished.is_dir():
             print(
@@ -1462,9 +1417,8 @@ def selftest() -> int:
         "the game-directory place matches where er_cel_shade.dll looks (COMPILER_DIRECTORY)",
     )
 
-    # The silent no-op this refusal closes, measured on br-20260911-163835-032f: the mode was
-    # accepted, the marker files were written, and the harness was excluded by the closure, so the
-    # phases never ran and the block read like a passive run.
+    # The silent no-op this refusal closes: the mode accepted and the marker files written while the
+    # closure excludes the harness.
     check(
         harness_drive_refusal(None, []) is None,
         "a run that asked for no drive is never refused",
@@ -1498,9 +1452,8 @@ def selftest() -> int:
             "after a log rotation the tail reads the new file from the start",
         )
 
-        # The rotation that actually bit: TRUNCATION in place. Same inode, size back to ~0, so
-        # the recorded offset now sits past EOF. Seeking there reads nothing and the run gets
-        # reported "silent" while the DLL is logging normally.
+        # Truncation in place: same inode, size back to ~0, so the recorded offset sits past EOF.
+        # Seeking there reads nothing and the run gets reported "silent" while the DLL logs.
         big = Path(raw) / "trunc.log"
         big.write_text("x" * 5000 + "\n", encoding="utf-8")
         trunc_tail = LogTail(big)
@@ -1590,9 +1543,7 @@ def selftest() -> int:
     )
     check("ELDEN RING IS RUNNING" not in failure, "the failure block never contains the running banner")
 
-    # The distinction the first live run exposed: a DLL that loaded and ignored the overlay is
-    # not the same failure as a DLL that never spoke, and treating them alike sends you hunting
-    # a launch failure that did not happen.
+    # A DLL that loaded and ignored the overlay is not the same failure as a DLL that never spoke.
     with tempfile.TemporaryDirectory() as raw:
         log = Path(raw) / "auto.log"
         log.write_text("", encoding="utf-8")
@@ -1622,7 +1573,7 @@ def selftest() -> int:
         verdict2 = await_testimony([tail2], Path("/t/er_quickload.toml"), os.getpid())
         check(verdict2["status"] == "confirmed", "a matching sidecar line confirms the run")
 
-        # The redirect'S own failure mode. The artifacts now go to this run's directory via
+        # The redirect's own failure mode. The artifacts go to this run's directory via
         # ER_QUICKLOAD_*_PATH, which has to survive launch.sh -> me3 -> the compat tool -> the game.
         # If any link drops the environment the DLL falls back to the game directory, and a gate
         # watching only the redirected path would call a healthy run silent. Both are watched, and
@@ -1649,11 +1600,8 @@ def selftest() -> int:
                 f"testimony written to the {which} path confirms, and the verdict names that path",
             )
 
-        # The false negative that condemned a running game, br-20260817-184836-d6a7. Once the
-        # launcher/watchdog/guard commits merged to main, the closure legitimately stopped
-        # selecting er_quickload.dll -- the only shell that writes a `runtime-config: loaded`
-        # line. The gate kept waiting for it and printed ELDEN RING did not start while
-        # eldenring.exe was up and the invasion DLL was heartbeating into its own log.
+        # A closure without er_quickload.dll (the only shell that writes a `runtime-config: loaded`
+        # line): the weak witness, another shell's own log, must show the game is up.
         weak_dir = Path(raw) / "weakwitness"
         weak_dir.mkdir()
         launched = time.time()
@@ -1689,9 +1637,8 @@ def selftest() -> int:
                 "head": "a" * 40, "merge_base": "b" * 40, "base_ref": "origin/main",
                 "dirty": False, "dlls": [("er_invasion_warp.dll", "c" * 64)],
                 "ersc": None, "excluded": [],
-                # A decoded save is now mandatory in every block (`--save default`, the one mode
-                # that had none, was removed 2026-09-04). This case is about the witness being
-                # weak, not the identity being unknown, so it carries a real decoded character.
+                # A decoded save is mandatory in every block; this case is about the witness being
+                # weak, not the identity being unknown.
                 "save": {
                     "name": "Selftest", "level": 1, "slot": 0, "container": "sl2",
                     "save_file": "/corpus/ER0000.sl2", "seed": 1, "source_writable": False,
@@ -1706,13 +1653,9 @@ def selftest() -> int:
             "the weak-witness block says outright that the sidecar was not verified",
         )
 
-        # The false negative this costs a run over, observed live on br-20260816-183410-949e:
-        # the real loaded line is ~540 bytes and does not land in one write. Reading the first
-        # write yields `runtime-config: loaded '<game toml>'` with no `sidecar=` yet, which is
-        # indistinguishable from a DLL that named no sidecar -- so the launcher condemned a run
-        # that was loading exactly the character it had picked. `wrong-sidecar` is terminal by
-        # design (the DLL reads its config once), which is precisely why the input must be a
-        # whole line before it is judged.
+        # The loaded line is ~540 bytes and does not land in one write; its first write has no
+        # `sidecar=` yet. `wrong-sidecar` is terminal (the DLL reads its config once), so the input
+        # must be a whole line before it is judged.
         split_log = Path(raw) / "split.log"
         split_log.write_text("", encoding="utf-8")
         observed_partial = threading.Event()
@@ -1749,10 +1692,8 @@ def selftest() -> int:
             f"(got {verdict_split['status']})",
         )
 
-    # The regression that cost a live run. The game directory is written to constantly during
-    # boot, so every inotify slice returns instantly. When the budget was a count of slices it
-    # was consumed in milliseconds and a healthy run was declared silent. The budget must be
-    # wall-clock: a directory churning with events must not shorten it.
+    # The game directory is written to constantly during boot, so every inotify slice returns
+    # instantly. The budget must be wall-clock: a directory churning with events must not shorten it.
     with tempfile.TemporaryDirectory() as raw:
         busy_dir = Path(raw)
         quiet_log = busy_dir / "never-written.log"
@@ -1897,8 +1838,7 @@ def selftest() -> int:
             "run_id": "r3", "pid": 1, "started": "now", "branch": "b", "head": "a" * 40,
             "merge_base": "b" * 40, "base_ref": "origin/main", "dirty": False,
             "dlls": [("er_quickload.dll", "c" * 64)], "ersc": None, "excluded": [],
-            # Every block carries a decoded character now; `--save default`, the one mode that
-            # produced a block without one, was removed 2026-09-04.
+            # Every block carries a decoded character.
             "save": {
                 "name": "Selftest", "level": 1, "slot": 0, "container": "sl2",
                 "save_file": "/corpus/ER0000.sl2", "seed": 1, "source_writable": False,
@@ -1917,11 +1857,10 @@ def selftest() -> int:
         "the block states that cleanup does NOT remove the artifacts, so they can be relied on",
     )
 
-    # The save gate's refusals must name what actually happened. On 2026-10-23 a read of a save on
-    # an autofs CIFS share failed and the launch was refused as "no occupied character" for a slot
-    # that decoded as "Vagabond" a minute later. er-pick-save now exits non-zero with the cause;
-    # these pin that the cause reaches the refusal, and that "no occupied character" is left for the
-    # one case it describes.
+    # The save gate's refusals must name what happened (a failed read of a save on an autofs CIFS
+    # share is not an empty slot): er-pick-save exits non-zero with the cause; these pin that the
+    # cause reaches the refusal, and that "no occupied character" is left for the one case it
+    # describes.
     gate_save = Path("/selftest/corpus/ER0000.sl2")
     pick_cause = (
         f"er-pick-save: cannot decode slot 0: read 4096 bytes of {gate_save}, expected 28967888"
@@ -2039,8 +1978,8 @@ def selftest() -> int:
     closed, _detail = stamp_teardown("stamped-br-x", fake)
     check(not closed and fake.reasons == [], "an unwalked WEDGED game is left up, as er-teardown would")
 
-    # The false "1 prefix process(es) survived" of both 2026-11-23 stamp-only closes, reproduced
-    # with a real launcher child: this interpreter run under the name `me3`, spawned by this
+    # A false "1 prefix process(es) survived" on a stamp-only close, reproduced with a real launcher
+    # child: this interpreter run under the name `me3`, spawned by this
     # process and not reaped, as `launch.sh`'s exec'd `me3` is. The fake teardown asks it to exit
     # the way SIGTERM does; the verdict comes from the real er-teardown, judging only that pid's
     # rows, so a real `me3` running beside the selftest is never touched or counted.

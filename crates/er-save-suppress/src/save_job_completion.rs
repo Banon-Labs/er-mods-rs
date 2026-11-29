@@ -1,14 +1,8 @@
-// The write-completion event for a bypassed save.
+// The write-completion event for a bypassed save. `include!`d into `lib.rs`.
 //
-// `include!`d into `lib.rs` so it shares the crate's flat module namespace (same pattern
-// the product's telemetry writers use) while keeping each file under the size gate.
-//
-// `FUN_142413d20` == `SaveLoad2::SLSaveSession`'s job body, the function the SL worker
-// thread runs to perform one save. Its return is the moment the bypassed save has finished
-// writing, and it is the only completion signal in this chain that does not require
-// somebody to poll.
-//
-// Why a poll cannot be relied on (1.16.2 decompile; the names are the 2.7.2.0 functions):
+// `FUN_142413d20` is `SaveLoad2::SLSaveSession`'s job body, which the SL worker thread runs to
+// perform one save. Its return is the moment the save finished writing, the only completion signal
+// here that needs nobody to poll. A poll cannot be relied on (1.16.2 decompile; names are 2.7.2.0):
 //
 //   * `FUN_140e71990` (the status poll) reports "terminal" as case `0x14`, and 0x14 is
 //     produced by `FUN_14240e1a0` only when `FUN_142410220(queue, id)` fails to find the
@@ -18,20 +12,17 @@
 //     `break -> return 1` ("still in flight") arm.
 //   * The poll has exactly two consumers: `CS::MoveMapStep::DoSaveStuff`, gated on
 //     `GameMan::IsSaveState1()`, and `FUN_14082b8e0`, the "saving..." MenuJob. The Save Game
-//     commit closes the menus before it fires (deliberately -- it is what stops the b73-only
-//     lane stealing the bypass token), so the MenuJob consumer may not exist at all for our
-//     commit.
+//     commit closes the menus before it fires (which stops the b73-only lane stealing the
+//     bypass token), so the MenuJob consumer may not exist for our commit.
 //
-// A measured switch-then-save commit confirmed the consequence: the file was rewritten in
-// place and verified, and `bypass_final_status` was still unset 900 ticks later.
+// Measured: a switch-then-save commit rewrote the file in place and verified it, with
+// `bypass_final_status` still unset 900 ticks later.
 //
-// The body's own result is right there when it returns. `SLSession` (base ctor
-// `FUN_1424110c0`) holds a refcounted `SaveLoad2::detail::SLSessionResultInfo*` at `+0xa0`;
-// `FUN_142412b80` initialises its `+0x10` code to 0, every failure path in the body writes a
-// non-zero code there through `FUN_142411bf0`, and `FUN_14240e130` -- the getter the poll
-// itself uses on the terminal arm -- reads that exact field. Reading it at the body's return
-// therefore yields the same verdict the poll would eventually report, one queue-drain
-// earlier and with nobody having to ask.
+// `SLSession` (base ctor `FUN_1424110c0`) holds a refcounted
+// `SaveLoad2::detail::SLSessionResultInfo*` at `+0xa0`; `FUN_142412b80` initialises its `+0x10`
+// code to 0, every failure path in the body writes a non-zero code there through `FUN_142411bf0`,
+// and `FUN_14240e130` (the getter the poll's terminal arm uses) reads that field. Read at the
+// body's return, it is the poll's verdict one queue-drain earlier.
 
 /// `FUN_142413d20` -- `SaveLoad2::SLSaveSession`'s job body (worker thread), reached only
 /// through the vtable the save-job constructor `FUN_142413a00` installs. That constructor
@@ -63,15 +54,13 @@ const SL_STATUS_SUBMIT_FAILED: u32 = 9;
 #[cfg(windows)]
 type SaveJobBodyFn = unsafe extern "system" fn(usize);
 
-/// Which observation produced the latched `BYPASS_FINAL_STATUS`. A commit that had to wait
-/// for the product-side watchdog leaves this at [`BYPASS_STATUS_SOURCE_NONE`], so "the save
-/// completed" and "we never found out" can never read the same.
+/// Which observation produced the latched `BYPASS_FINAL_STATUS`. A commit ended by the
+/// product-side watchdog leaves it at [`BYPASS_STATUS_SOURCE_NONE`].
 static BYPASS_FINAL_STATUS_SOURCE: AtomicUsize = AtomicUsize::new(BYPASS_STATUS_SOURCE_NONE);
-/// Commits whose terminal status came from a native poll consumer (the pre-existing path:
-/// `DoSaveStuff` or the "saving..." MenuJob happened to be polling).
+/// Commits whose terminal status came from a native poll consumer (`DoSaveStuff` or the
+/// "saving..." MenuJob).
 static BYPASS_COMPLETED_VIA_POLL_TOTAL: AtomicU64 = AtomicU64::new(0);
-/// Commits whose terminal status came from the SL save-job body returning on the worker
-/// thread -- the path that does not need anybody to poll.
+/// Commits whose terminal status came from the SL save-job body returning on the worker thread.
 static BYPASS_COMPLETED_VIA_JOB_TOTAL: AtomicU64 = AtomicU64::new(0);
 
 /// No terminal status has been observed for the current commit.
@@ -87,25 +76,21 @@ pub const BYPASS_STATUS_SOURCE_SUBMIT_FAILED: usize = 3;
 /// Trampoline for `FUN_142413d20` (0 = the observer is not installed).
 #[cfg(windows)]
 static ORIG_SAVE_JOB_BODY: AtomicUsize = AtomicUsize::new(0);
-/// Times the SL worker picked up a save job and entered its body. Under armed suppression
-/// the only enqueue that ever reaches the worker is a bypassed one, so this is "times a
-/// sanctioned save actually started writing".
+/// Times the SL worker entered a save job body. Under armed suppression only a bypassed enqueue
+/// reaches the worker, so this counts sanctioned saves that started writing.
 static SAVE_JOB_STARTS: AtomicU64 = AtomicU64::new(0);
-/// Times a save job body returned. This is the write-completion event.
+/// Times a save job body returned: the write-completion event.
 static SAVE_JOB_COMPLETIONS: AtomicU64 = AtomicU64::new(0);
 /// `SLSessionResultInfo+0x10` read at the last body return, or
 /// [`SAVE_JOB_RESULT_UNREADABLE`].
 static SAVE_JOB_LAST_RESULT: AtomicU32 = AtomicU32::new(SAVE_JOB_RESULT_UNREADABLE);
-/// [`SAVE_JOB_COMPLETIONS`] sampled immediately before the bypassed enqueue was forwarded.
-/// The adoption below requires a completion strictly after this, so a job that finished
-/// before our submit can never be mistaken for ours.
+/// [`SAVE_JOB_COMPLETIONS`] sampled just before the bypassed enqueue was forwarded; adoption
+/// requires a completion strictly after it.
 static SAVE_JOB_COMPLETIONS_AT_ALLOW: AtomicU64 = AtomicU64::new(0);
-/// 1 once the job-body observer is bound. Zero means every commit must fall back to the
-/// product-side watchdog, which is a degraded run and has to be visible as one.
+/// 1 once the job-body observer is bound. Zero means every commit falls back to the watchdog.
 static SAVE_JOB_OBSERVER_INSTALLED: AtomicUsize = AtomicUsize::new(0);
-/// Body entries that found no trampoline. Structurally unreachable (the trampoline is stored
-/// before the hook is enabled) and counted rather than assumed away, because on this path the
-/// user's save would not be written at all.
+/// Body entries that found no trampoline (unreachable: it is stored before the hook is enabled;
+/// counted because the save would not be written).
 static SAVE_JOB_NO_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
 
 /// Human label for [`bypass_final_status_source`].
@@ -145,17 +130,13 @@ pub fn save_job_completions() -> u64 {
 
 /// True when no SL save job body is executing at this instant.
 ///
-/// The read order is load-bearing. The observer increments `STARTS` before the body and
-/// `COMPLETIONS` after it, so `starts >= completions` always. Sampling COMPLETIONS first and
-/// starts second means that if the two are equal, they were equal at the later of the two
-/// reads: `completions` can only have grown since its read, and it is bounded above by
-/// `starts`, which we read afterwards. Sampling in the other order admits a job that started
-/// between the reads and reports it as quiescent.
+/// The read order matters. `STARTS` is bumped before the body and `COMPLETIONS` after it, so
+/// `starts >= completions`. Reading completions first means equal values were equal at the later
+/// read; the other order admits a job that started between the reads.
 ///
-/// This is the writer-side interlock the destination redirect needs. The native in-place
-/// writer `FUN_142418290` opens the container once per dirty block, so a redirect window that
-/// closes mid-body patches the remaining blocks into whatever the unredirected path resolves
-/// to -- the very file the user chose not to overwrite.
+/// The destination redirect's writer interlock: the in-place writer `FUN_142418290` opens the
+/// container once per dirty block, so a redirect window closing mid-body would patch the remaining
+/// blocks into the file the user chose not to overwrite.
 pub fn save_job_writer_idle() -> bool {
     let completions = SAVE_JOB_COMPLETIONS.load(Ordering::SeqCst);
     let starts = SAVE_JOB_STARTS.load(Ordering::SeqCst);
@@ -167,8 +148,8 @@ pub fn save_job_last_result() -> u32 {
     SAVE_JOB_LAST_RESULT.load(Ordering::SeqCst)
 }
 
-/// Whether the job-body completion observer is bound. False means completion detection is
-/// back to "whatever happens to poll", i.e. the watchdog.
+/// Whether the job-body completion observer is bound. False leaves completion to whatever polls,
+/// or the watchdog.
 pub fn save_job_observer_installed() -> bool {
     SAVE_JOB_OBSERVER_INSTALLED.load(Ordering::SeqCst) != 0
 }
@@ -183,12 +164,8 @@ pub fn save_job_no_trampoline() -> u64 {
 ///
 /// This is `FUN_140e71990`'s terminal (`case 0x14`) arm verbatim: it calls `FUN_14240e130`,
 /// which returns exactly this field, and then maps `0 -> 0`, `3 -> 7`, `2|4 -> 8`, `7 -> 2`,
-/// everything else `-> 9`. Reproducing the mapping rather than the side effects is
-/// deliberate -- the native arm also releases the request and sets the `DAT_14459041d`
-/// save-error flag, and an observer must not do either.
-///
-/// Note what this cannot do: turn an unknown code into a success. Only the literal 0 the
-/// constructor writes and no failure path overwrites maps to 0.
+/// everything else `-> 9`. Only the mapping: the native arm also releases the request and sets
+/// the `DAT_14459041d` save-error flag. Only the constructor's literal 0 maps to success.
 pub fn save_job_result_to_status(result: u32) -> u32 {
     match result {
         0 => SL_STATUS_SUCCESS,
@@ -201,9 +178,8 @@ pub fn save_job_result_to_status(result: u32) -> u32 {
 
 /// Latch the current commit as failed because the submit itself did not happen.
 ///
-/// Uses the same one-winner CAS as the two success paths, so a failure can never overwrite
-/// an outcome that was already observed. The status is the poll's generic "finished, not
-/// successful" code -- there is no native result object to read, because no job exists.
+/// Same one-winner CAS as the success paths, so it never overwrites an observed outcome. The
+/// status is the poll's generic "finished, not successful" code; no job exists to read.
 #[cfg(windows)]
 fn latch_submit_failure_as_final_status(why: &str) {
     if BYPASS_COMPLETION_WATCH
@@ -224,9 +200,8 @@ fn latch_submit_failure_as_final_status(why: &str) {
 
 /// Record the worker's completion counter at the instant a bypassed submit is forwarded.
 ///
-/// Sampled before the native enqueue call, not after: the worker can pick the job up and
-/// finish it before the enqueue even returns, and a later sample would then be unable to
-/// tell our own completion from a pre-existing one.
+/// Sampled before the native enqueue call: the worker can finish the job before the enqueue
+/// returns.
 #[cfg(windows)]
 fn arm_save_job_completion_watch() {
     SAVE_JOB_COMPLETIONS_AT_ALLOW.store(SAVE_JOB_COMPLETIONS.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -234,8 +209,7 @@ fn arm_save_job_completion_watch() {
 
 /// Adopt a completed SL save job as the current commit's terminal status.
 ///
-/// Called from the product's commit tick. Does nothing unless all of these hold, which is
-/// what makes it positive evidence rather than an absence of failure:
+/// Called from the product's commit tick. Does nothing unless all of these hold:
 ///
 ///   1. a completion watch is live -- our one-shot token was consumed by an enqueue, so a
 ///      real submit happened and no terminal status has been latched for it yet;
@@ -257,8 +231,7 @@ pub fn adopt_completed_save_job_as_final_status() -> Option<u32> {
         .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        // A poll consumer answered in the same frame. Its value is the same field read
-        // through the game's own getter, so there is nothing to reconcile -- leave it.
+        // A poll consumer answered in the same frame, reading the same field.
         return None;
     }
     let result = SAVE_JOB_LAST_RESULT.load(Ordering::SeqCst);
@@ -279,24 +252,19 @@ pub fn adopt_completed_save_job_as_final_status() -> Option<u32> {
 /// Observer on `FUN_142413d20`, `SaveLoad2::SLSaveSession`'s job body. **Runs on the SL
 /// worker thread**, not the game thread.
 ///
-/// Pure observation: it calls the body and records two atomics around it. It deliberately
-/// does not log and does not publish. The body is the code that opens the save file, copies
-/// `ER0000.sl2.bak` and writes every block, and this host DLL detours file APIs of its own
-/// -- emitting a log line or serializing a telemetry snapshot from inside that call would
-/// re-enter those detours on the writer's own thread. The counters are read (and the human
-/// line emitted) by the product's commit tick on the game thread instead.
+/// Records two atomics around the body; never logs or publishes. The body opens the save file,
+/// copies `ER0000.sl2.bak` and writes every block, and the host DLL detours file APIs, so logging
+/// here would re-enter those detours on the writer's thread. The product's commit tick reads the
+/// counters on the game thread.
 ///
-/// The result is read after the body returns, from `SLSession+0xa0 -> +0x10`, which is the
-/// same field `FUN_14240e130` returns and the poll's terminal arm maps. The job object is
-/// still owned by the queue at that point, so the read is against live memory.
+/// The result is read after the body returns, from `SLSession+0xa0 -> +0x10` (the field
+/// `FUN_14240e130` returns); the queue still owns the job object then.
 #[cfg(windows)]
 unsafe extern "system" fn save_job_body_hook(job: usize) {
     SAVE_JOB_STARTS.fetch_add(1, Ordering::SeqCst);
     let orig = ORIG_SAVE_JOB_BODY.load(Ordering::SeqCst);
     if orig == 0 {
-        // Unreachable: the trampoline is stored before the hook is enabled, so nothing can
-        // enter this detour first. Counted anyway -- on this path the write would simply not
-        // happen, and a silent no-op is the worst possible way to lose a user's save.
+        // Unreachable (stored before enabling); counted, since the write would not happen.
         SAVE_JOB_NO_TRAMPOLINE.fetch_add(1, Ordering::SeqCst);
         return;
     }
@@ -326,13 +294,8 @@ fn read_save_job_result(job: usize) -> Option<u32> {
     unsafe { safe_read_i32(info + SL_JOB_RESULT_CODE_OFFSET) }.map(|code| code as u32)
 }
 
-/// Bind the write-completion observer. Its own `MhHook`: nothing else in the process detours
-/// `FUN_142413d20`, and it is a one-argument void target the union's four-argument shape does
-/// not describe.
-///
-/// Non-fatal like every other observer -- losing it costs the prompt completion signal and
-/// falls the commit back on the product-side watchdog, which is a degraded outcome the
-/// telemetry names rather than a broken save path.
+/// Bind the write-completion observer. Its own `MhHook`: nothing else detours `FUN_142413d20`, a
+/// one-argument void target. Non-fatal: without it the commit falls back on the watchdog.
 #[cfg(windows)]
 fn install_save_job_body_observer() -> bool {
     let bound = match verify(

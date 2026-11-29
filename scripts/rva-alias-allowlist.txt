@@ -8,8 +8,6 @@
 #   todo:*    -- real debt. This set must only ever SHRINK. Each is adjudicated against the
 #                1.16.2 Ghidra dump, then the value is declared once and the aliases derived.
 #
-# See docs/plans/experiments-module-split-audit.md section 2.
-#
 # Re-keyed 2026-10-23, when every address in crates/ became a native 2.7.2.0 rva. Each row's
 # value is the 2.7.2.0 address its declarations now hold; `(was 0x..)` keeps the value the row
 # was adjudicated under (1.16.2 unless the note says 1.17), so the adjudication is traceable. The
@@ -85,8 +83,8 @@
 0x4fb790    exempt:role-alias             # APPLY_RVA, APPLY_VA (was 0x4fa8e0)  || er-seamless-bugfixes: build.rs VA assembles APPLY_PROLOGUE; src RVA is the tail-jump detour on CS::SpecialEffect::Apply.
 0x5618b0    exempt:role-alias             # GIVE_ITEMS_RVA, GIVE_ITEMS_VA (was 0x5605b0)  || er-seamless-bugfixes: build.rs VA assembles GIVE_ITEMS_PROLOGUE; src RVA is the null-main-player guard on CS::MapItemManImpl::GiveItems.
 0xecca90    exempt:role-alias             # DESCRIPTOR_ADVANCE_VA, SCALEFORM_DESC_ADVANCE_RVA (was 0xec9530)  || er-scaleform-hooks: build.rs VA assembles the page-roll and epilogue-join windows of the descriptor-ring advance; src RVA is the containing function resolve_call_site_rva places the two sites in.
-0x67c870    exempt:role-alias             # SAVE_DISPATCH_SYSTEM_RVA, SAVE_DISPATCH_SYSTEM_VA, SUBMIT_LANE_SYSTEM_RVA (was 0x67b570)  || build.rs (er-save-suppress) assembles SAVE_DISPATCH_SYSTEM_SIG; the runtime side is ALREADY centralised in er-game-base and re-derived at lib.rs:783.
-0x67cc40    exempt:role-alias             # SAVE_DISPATCH_COMBINED_RVA, SAVE_DISPATCH_COMBINED_VA, SUBMIT_LANE_COMBINED_RVA (was 0x67b940)  || build.rs (er-save-suppress) assembles SAVE_DISPATCH_COMBINED_SIG; runtime side centralised in er-game-base/src/rva.rs:28.
+0x67c870    exempt:role-alias             # SAVE_DISPATCH_SYSTEM_RVA, SAVE_DISPATCH_SYSTEM_VA, SUBMIT_LANE_SYSTEM_RVA (was 0x67b570)  || build.rs (er-save-suppress) assembles SAVE_DISPATCH_SYSTEM_SIG; the runtime side is ALREADY centralised in er-game-base and re-derived at lib.rs:689.
+0x67cc40    exempt:role-alias             # SAVE_DISPATCH_COMBINED_RVA, SAVE_DISPATCH_COMBINED_VA, SUBMIT_LANE_COMBINED_RVA (was 0x67b940)  || build.rs (er-save-suppress) assembles SAVE_DISPATCH_COMBINED_SIG; runtime side centralised in er-game-base/src/rva.rs:64.
 0x67ef00    exempt:role-alias             # SAVE_SERIALIZE_CHAR_RVA, SAVE_SERIALIZE_CHAR_VA (was 0x67dc00)  || er-save-suppress: build.rs VA assembles SAVE_SERIALIZE_CHAR_SIG; src RVA is the observed call target.
 0x748180    exempt:role-alias             # MENU_JOB_EMIT_RESULT_RVA, MENU_JOB_EMIT_RESULT_VA (was 0x746e80)  || er-quickload/build.rs assembles MENU_JOB_EMIT_RESULT_SIG; er-title-flow declares the RVA; save_flow_boxes.rs:628-630 consumes RVA+SIG+MASK together.
 0x760b00    exempt:role-alias             # GET_PLAYER_CHR_NAME_RVA, GET_PLAYER_CHR_NAME_VA (was 0x75f800)  || er-player-name-filter: build.rs VA assembles GET_PLAYER_CHR_NAME_PROLOGUE (the `48 8b c4` encoding case); src RVA is the detour target.
@@ -103,7 +101,7 @@
 0xd13990    exempt:role-alias             # PLACE_NAME_LOOKUP_RVA, PLACE_NAME_LOOKUP_VA (was 0xd10b60)  || er-invasion-warp: build.rs VA assembles PLACE_NAME_LOOKUP_PROLOGUE; place_name.rs:40 is the call target it guards.
 0xd404a0    exempt:role-alias             # LOAD_BALANCER_PARAM_RVA, LOAD_BALANCER_PARAM_VA (was 0xd3d5f0)  || er-seamless-bugfixes: build.rs VA assembles LOAD_BALANCER_PARAM_PROLOGUE; src RVA is the guarded detour.
 0xe71990    exempt:role-alias             # SL_POLL_SAVE_STATUS_RVA, SL_POLL_SAVE_STATUS_VA (was 0xe6e430)  || er-save-suppress: build.rs VA assembles SL_POLL_SAVE_STATUS_SIG; src RVA is the runtime target.
-0xe72760    exempt:role-alias             # SL_RELEASE_REQUEST_RVA, SL_RELEASE_REQUEST_VA (was 0xe6f200)  || build.rs (er-save-suppress) assembles SL_RELEASE_REQUEST_SIG; the runtime side is centralised in er-game-base and re-derived at lib.rs:191.
+0xe72760    exempt:role-alias             # SL_RELEASE_REQUEST_RVA, SL_RELEASE_REQUEST_VA (was 0xe6f200)  || build.rs (er-save-suppress) assembles SL_RELEASE_REQUEST_SIG; the runtime side is centralised in er-game-base and re-derived at lib.rs:177.
 0xe730b0    exempt:role-alias             # SL_ENQUEUE_SAVE_JOB_RVA, SL_ENQUEUE_SAVE_JOB_VA (was 0xe6fb50)  || er-save-suppress: build.rs VA assembles SL_ENQUEUE_SAVE_JOB_SIG; src RVA is the runtime target.
 0xe73e80    exempt:role-alias             # SOFTWARE_KEYBOARD_VALIDATOR_INIT_RVA, SOFTWARE_KEYBOARD_VALIDATOR_INIT_VA (was 0xe70920)  || same SoftwareKeyboard recipe: build-time SIG generator vs runtime call target.
 0xe73ec0    exempt:role-alias             # SOFTWARE_KEYBOARD_VALIDATOR_DTOR_RVA, SOFTWARE_KEYBOARD_VALIDATOR_DTOR_VA (was 0xe70960)  || same SoftwareKeyboard recipe: build-time SIG generator vs runtime call target.

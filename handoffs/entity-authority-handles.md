@@ -14,10 +14,10 @@ Task: determine what entity identity and network authority constraints block or 
 
 ### Spawn path and current invalid-handle blocker
 
-- `crates/er-npc-possess/src/spawn/game.rs:97` defines `SPAWN_DYNAMIC_CHR_RVA = 0x0050_6f30`, documented as `WorldChrManImp::SpawnDynamicChr`.
-- `crates/er-npc-possess/src/spawn/game.rs:151-236` calls that function after capacity checks, then locates the creature in the buddy `ChrSet`.
-- `crates/er-npc-possess/src/possess/layout.rs:197-245` documents the dynamic spawn band: `FUN_140492a90` scans buddy `ChrSet` entries `6..0x14` without capacity checks; constants are `BAND_FIRST = 6`, `BAND_END = 0x14`.
-- `crates/er-npc-possess/src/possess/netdamage.rs:62-76` states the decisive blocker: dynamic spawn builds `P2PEntityHandle(&handle, blockId = -1, chrSetIndex, index)`, so `GetChrInsByP2PEntityHandle` on another machine has nothing to return.
+- `crates/er-npc-possess/src/spawn/game.rs:76` defines `SPAWN_DYNAMIC_CHR_RVA = 0x0050_6f30`, documented as `WorldChrManImp::SpawnDynamicChr`.
+- `crates/er-npc-possess/src/spawn/game.rs:121-194` calls that function after capacity checks, then locates the creature in the buddy `ChrSet`.
+- `crates/er-npc-possess/src/possess/layout.rs:159-203` documents the dynamic spawn band: `FUN_140492a90` scans buddy `ChrSet` entries `6..0x14` without capacity checks; constants are `BAND_FIRST = 6`, `BAND_END = 0x14`.
+- `crates/er-npc-possess/src/possess/netdamage.rs:59-74` states the decisive blocker: dynamic spawn builds `P2PEntityHandle(&handle, blockId = -1, chrSetIndex, index)`, so `GetChrInsByP2PEntityHandle` on another machine has nothing to return.
 
 Ghidra 1.16.2 decompilation confirms the source of that invalid handle:
 
@@ -68,18 +68,18 @@ Current dynamic spawns land in slots `6..0x13`, explicitly outside that summon-b
 
 ### Current possession keeps player identity separate
 
-- `crates/er-npc-possess/src/possess/game.rs:1216-1223`: `main_player()` returns the actual `PlayerIns`/`ChrIns` from `WorldChrMan.main_player`.
-- `crates/er-npc-possess/src/possess/game.rs:1225-1246`: `set_camera_override` writes only `WorldChrManDbg+0xb8`; docs say `GetMainPlayerIns` camera/lock-on consumers follow it, while `PlayerIns::IsMainPlayerIns` and damage/save identity consumers keep using the raw main player.
-- `crates/er-npc-possess/src/possess/game.rs:710-748`: `request_move` co-locates the player's real body by writing the same `ChrCtrl` proxy fields drained by `ChrCtrl::UpdatePositions`; docs note unmodded clients see the possessing player standing at the creature. This is player-body transform visibility, not creature model visibility.
-- `crates/er-npc-possess/src/possess/game.rs:1318-1418`: target search excludes `player`, `ghost`, `summon_buddy`, and `debug` ChrSets and walks open-field/map NPC ChrSets. This already supports a map-placed-NPC-only mode if product wants to avoid dynamic spawns.
+- `crates/er-npc-possess/src/possess/game.rs:940-947`: `main_player()` returns the actual `PlayerIns`/`ChrIns` from `WorldChrMan.main_player`.
+- `crates/er-npc-possess/src/possess/game.rs:949-969`: `set_camera_override` writes only `WorldChrManDbg+0xb8`; docs say `GetMainPlayerIns` camera/lock-on consumers follow it, while `PlayerIns::IsMainPlayerIns` and damage/save identity consumers keep using the raw main player.
+- `crates/er-npc-possess/src/possess/game.rs:558-590`: `request_move` co-locates the player's real body by writing the same `ChrCtrl` proxy fields drained by `ChrCtrl::UpdatePositions`; docs note unmodded clients see the possessing player standing at the creature. This is player-body transform visibility, not creature model visibility.
+- `crates/er-npc-possess/src/possess/game.rs:1030-1114`: target search excludes `player`, `ghost`, `summon_buddy`, and `debug` ChrSets and walks open-field/map NPC ChrSets. This already supports a map-placed-NPC-only mode if product wants to avoid dynamic spawns.
 
 ### Damage routing evidence
 
-- `crates/er-npc-possess/src/possess/netdamage.rs:1-127` has the static damage-model write-up. Important cells:
+- `crates/er-npc-possess/src/possess/netdamage.rs:1-101` has the static damage-model write-up. Important cells:
   - victim = remote player, attacker = NPC local/remote => mode `0`, compute-only, no `HitChr`, no packet.
   - only attacker category `MainPlayer` can send PvP damage to a remote player.
-- `crates/er-npc-possess/src/possess/netdamage.rs:62-76` explains why a forged `Packet15` still fails for current dynamic spawn: receive resolves both victim and dealer with `GetChrInsByP2PEntityHandle` before applying HP changes.
-- `crates/er-npc-possess/src/possess/layout.rs:1141-1172` records the Packet15 receive buffer fields and the exact `GetChrInsByP2PEntityHandle` reads for victim/dealer handles.
+- `crates/er-npc-possess/src/possess/netdamage.rs:59-74` explains why a forged `Packet15` still fails for current dynamic spawn: receive resolves both victim and dealer with `GetChrInsByP2PEntityHandle` before applying HP changes.
+- `crates/er-npc-possess/src/possess/layout.rs:922-952` records the Packet15 receive buffer fields and the exact `GetChrInsByP2PEntityHandle` reads for victim/dealer handles.
 
 ## Static RE evidence gathered in this pass
 

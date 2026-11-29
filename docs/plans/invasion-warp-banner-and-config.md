@@ -199,16 +199,15 @@ Three crates in this workspace have both an overlay and a hot config -- `er-inva
 prior art for live config *editing*. There is prior art for the half that matters:
 
 * **The game thread owns the state and the logic; the render thread only reads a snapshot.**
-  `crates/er-npc-possess/src/picker/mod.rs:271` `tick(settings, pad_buttons)` runs on the game task, reads
-  the keys, moves the cursor and **republishes** a `View`. `picker/mod.rs:243` `view()` hands the renderer a
-  `clone()` of that snapshot; `crates/er-npc-possess/src/picker/render.rs:57` `draw(ui)` does nothing else.
-* **A lock-free fast path guards the common frame.** `picker/mod.rs:249` `is_drawing()` is an `AtomicBool`
-  read, so the closed case -- almost every frame -- never touches the mutex. `render.rs`'s own comment says
-  why: taking the picker mutex 60-144 times a second to be told "closed" would contend with the game
-  thread's per-frame tick for nothing.
-* **A generation counter tells a reader when to re-snapshot.** `crates/er-npc-possess/src/config.rs:831`
-  `GENERATION`, bumped at `:968` on every reload.
-* **The renderer must not run the logic.** `picker/mod.rs:262-266` is explicit: the panel is drawn from a
+  `crates/er-npc-possess/src/picker/mod.rs:192` `tick(settings, pad_buttons)` runs on the game task, reads
+  the keys, moves the cursor and **republishes** a `View`. `picker/mod.rs:169` `view()` hands the renderer a
+  `clone()` of that snapshot; `crates/er-npc-possess/src/picker/render.rs:55` `draw(ui)` does nothing else.
+* **A lock-free fast path guards the common frame.** `picker/mod.rs:175` `is_drawing()` is an `AtomicBool`
+  read, so the closed case -- almost every frame -- never touches the mutex. Taking the picker mutex 60-144
+  times a second to be told "closed" would contend with the game thread's per-frame tick for nothing.
+* **A generation counter tells a reader when to re-snapshot.** `crates/er-npc-possess/src/config.rs:762`
+  `GENERATION`, bumped at `:881` on every reload.
+* **The renderer must not run the logic.** `picker/mod.rs:186-187` is explicit: the panel is drawn from a
   snapshot the game-thread tick republishes, and a frame that does not run the tick leaves the last
   snapshot on screen.
 
@@ -687,10 +686,10 @@ what the plan recommends.
 
 ## Claim 3 -- copy `er-npc-possess`'s picker; no overlay edits config -- **CONFIRMED**
 
-Every cite checks out: `picker/mod.rs:271` `tick(settings, pad_buttons)` republishes the snapshot,
-`:243` `view()` hands back a `clone()`, `:249` `is_drawing()` is the relaxed `AtomicBool`,
-`:262-266` is the explicit "drawn from a snapshot the tick republishes" comment, `render.rs:57`
-`draw(ui)` does nothing else, `config.rs:831` `GENERATION` bumped at `:968`. Every
+Every cite checks out: `picker/mod.rs:192` `tick(settings, pad_buttons)` republishes the snapshot,
+`:169` `view()` hands back a `clone()`, `:175` `is_drawing()` is the relaxed `AtomicBool`,
+`:186-187` is the explicit "a skipped frame leaves the last snapshot on screen" comment, `render.rs:55`
+`draw(ui)` does nothing else, `config.rs:762` `GENERATION` bumped at `:881`. Every
 `er_build_watermark_core::overlay_host` cite is exact (`:70-82`, `:90`, `:94`, `:121`, `:126`,
 `:132`, `:161`, `:186`, `:229`, `:268`, `:287`, `:322`), including `:98-104` for the loader-lock
 rule. `er-invasion-path/src/render.rs` `:155` / `:168` / `~:233` are right.

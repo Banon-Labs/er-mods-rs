@@ -1,4 +1,4 @@
-//! Split from lib.rs (pure code reorganization, no behavior change).
+//! Diagnostic trace hooks on the title menu, save-load and world-load paths.
 
 mod menu_trace_hooks;
 pub(crate) use menu_trace_hooks::*;

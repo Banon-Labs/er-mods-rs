@@ -182,8 +182,7 @@ L1_INPUT_IDS, L1_CANCEL_IDS = (9, 87), (16, 117)
 #: 31, large axe 32, hammer 33, flail 34, large hammer 35, spear 36, large spear 37, halberd 38,
 #: large rapier 39, large curved sword 40, fist 42, whip 43, large scythe 50, throwing dagger 53,
 #: hand-to-hand arts 55, perfume bottle 56, dueling shield 57, backhand blade 58, light greatsword
-#: 60, great katana 61, beast claw 62. The Smithbox decompile this used to come from had 59 in
-#: place of 60-62, so no light greatsword, great katana or beast claw powerstanced here.
+#: 60, great katana 61, beast claw 62 (the Smithbox decompile has 59 in place of 60-62).
 POWERSTANCE_CATEGORIES = frozenset(
     {20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 43,
      50, 53, 55, 56, 57, 58, 60, 61, 62})

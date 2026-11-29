@@ -280,7 +280,7 @@ mod tests {
 
 use er_game_base::fnv1a::fnv1a64_mix;
 
-// The Save Game flow's one native confirm box (save-game-flow WP2; reduced to one 2026-07-31).
+// The Save Game flow's one native confirm box.
 //
 // Clicking Save Game writes nothing on its own and asks nothing on its own: it opens the
 // destination list. The single question this module builds is asked later, and only about a
@@ -293,14 +293,6 @@ use er_game_base::fnv1a::fnv1a64_mix;
 // hosted by whichever dialog owns the screen when it is asked: the picker's own `05_010` dialog
 // for the in-game browser, the System/Quit dialog for the OS Save-As (whose own dialog is already
 // gone by then). See `save_flow_box_host_dialog`.
-//
-// Two boxes were deleted here, and the reason is the whole point of the change. The flow used to
-// open "Are you sure you want to save?" and then "Overwrite your loaded save?" before showing any
-// destination, so the user had to predict what they wanted before seeing what was there -- and the
-// destructive answer was the default on the second box. Reviewer report: "Prompting to overwrite
-// the current file or not every time up front seems like it will lead to more mistakes." An
-// overwrite confirm attached to a file the user just pointed at cannot be answered by reflex about
-// some other file.
 //
 // Recipe (disassembled from the 1.16.2 image `eldenring-deobf.bin` 2026-07-28; the rvas below
 // are the 2.7.2.0 ones `build.rs` pins. The native Yes/No confirm wrapper is `0x1407b8700`,
@@ -317,10 +309,9 @@ use er_game_base::fnv1a::fnv1a64_mix;
 //
 // then the resulting MenuJob is submitted to a dialog's own queue (dialog+0x10) with
 // `MENU_JOB_SUBMIT_RVA`, exactly like the profile-load route. The one place we differ from the
-// native wrapper is the add ORDER: `default_last` selects the last button added, so a box that
+// native wrapper is the add order: `default_last` selects the last button added, so a box that
 // must default to No adds [Yes, No]. That keeps the default under native control (no raw
-// builder-field pokes). Nothing here needs the reversed [No, Yes] order any more -- the only box
-// that wanted a Yes default was the up-front "Overwrite your loaded save?", and it is gone.
+// builder-field pokes).
 //
 // The chosen button comes back as the add-order index in `dialog+0x25e0` (-1 = cancel/B), so the
 // box records its order and maps the index through it.
@@ -354,8 +345,7 @@ pub static SAVE_FLOW_BOX_RECIPE: OnceLock<Option<SaveFlowBoxRecipe>> = OnceLock:
 /// `mask` is the generated companion of `expected` (`<NAME>_MASK`): 0xff = compare exactly,
 /// 0x00 = a RIP-relative displacement. Those four bytes re-encode on every game build -- both
 /// the instruction and the global it names move -- so pinning them fails a target that is
-/// byte-for-byte the right function. `SAVE_REQUEST_RETRACT_B72_SIG` / `..._B73_SIG` disarmed
-/// exactly that way on 1.17. Nothing else is ever ignored; see
+/// byte-for-byte the right function. Nothing else is ever ignored; see
 /// `er_game_base::prologue::matches_masked`.
 pub fn save_flow_verify_rva(rva: u32, expected: &[u8], mask: &[u8], name: &str) -> Option<usize> {
     let address = match game_rva(rva) {
@@ -386,21 +376,10 @@ pub fn save_flow_verify_rva(rva: u32, expected: &[u8], mask: &[u8], name: &str) 
     Some(address)
 }
 
-/// [`save_flow_verify_rva`] for an address about to be DETOURED: same verification, but what comes
-/// back is the unresolved `base + rva`.
-///
-/// # Why the two cannot be one function
-///
-/// Most callers of [`save_flow_verify_rva`] are building a recipe of function pointers to call, and
-/// a call needs the resolved address. A detour does not: `er_hook::MhHook::new` and
-/// `register_union_hook` resolve what they are given, and they must be the one resolve that decides
-/// where the five bytes land.
-///
-/// Resolving the same 2.7.2.0 rva twice is harmless -- that is what happens here, once to read the
-/// prologue and once inside the hook API, both reaching the same address. Handing the hook API an
-/// already-resolved address is the shape that went wrong while a 1.16.2-to-1.17 translation layer
-/// existed (three live detours measured landing on unrelated functions on 2026-08-30); with no
-/// translation left, a second check of a native address returns the same address.
+/// [`save_flow_verify_rva`] for an address about to be detoured: same verification, but what comes
+/// back is the unresolved `base + rva`, because `er_hook::MhHook::new` and `register_union_hook`
+/// resolve what they are given and must be the one resolve that decides where the five bytes land.
+/// Resolving the same 2.7.2.0 rva twice (prologue read, then hook API) reaches the same address.
 pub fn save_flow_verify_rva_for_hook(
     rva: u32,
     expected: &[u8],
@@ -479,7 +458,7 @@ pub fn save_flow_box_recipe_available() -> bool {
 /// Why the override exists (RE on the 1.16.2 dump of the native ProfileLoadDialog slot activation,
 /// 2.7.2.0 `0x1409a5cc0`): the game submits its own "load this profile?" confirm to
 /// `profile_load_dialog + 0x10` with the context `profile_load_dialog + 0x50` -- i.e. a confirm
-/// raised over the picker belongs to the PICKER's job queue, not the System dialog's, whose queue
+/// raised over the picker belongs to the picker's job queue, not the System dialog's, whose queue
 /// is still busy with the open picker window job.
 pub fn save_flow_box_host_dialog() -> usize {
     match SAVE_FLOW_BOX_HOST_DIALOG.load(Ordering::SeqCst) {
@@ -495,7 +474,7 @@ pub fn save_flow_box_set_host_dialog(dialog: usize) {
 
 /// Build and submit one confirm box against the flow's current host dialog.
 ///
-/// Menu-thread ONLY: this calls the native MessageBoxBuilder + MenuJob submit helpers, so it
+/// Menu thread only: this calls the native MessageBoxBuilder + MenuJob submit helpers, so it
 /// must run in the same ownership context `system_quit_open_profile_load_dialog` does -- the
 /// picker activation hook when a destination is picked inline, and
 /// `system_quit_menu_window_run_post` when that submit had to be deferred to the pump.
@@ -629,8 +608,7 @@ pub unsafe fn save_flow_submit_box(box_id: usize) -> bool {
 /// `FUN_140927d30` in slot 2 -- the base class (rva 0x2b03550), `CS::SaveRetryDialog`
 /// (0x2aaabf8, whose wrapper `FUN_1407af9a0` swaps the vtable after the builder runs) and the
 /// three subclasses at 0x2ae5ae0 / 0x2b06780 / 0x2b220d0. A single hard-coded vtable equality
-/// rejects every one of those but the base, which is exactly the failure mode this project has
-/// already hit once (bd offline-title-modal-is-saveretrydialog). Comparing the slot accepts
+/// rejects every one of those but the base. Comparing the slot accepts
 /// every legitimate class while still rejecting a freed or reused block, because a stale
 /// object's first qword almost never points at a game-image vtable whose slot 2 is this one
 /// function.
@@ -666,14 +644,10 @@ pub struct SaveFlowBoxSnapshot {
 
 /// Poll the captured confirm-box dialog. Pure reads -- safe from the game task.
 ///
-/// The answer is the native `MenuJobResult`, not a cursor index (defect fixed 2026-07-28).
-/// The previous implementation read `+0x25e8` as a "decided" state and `+0x25e0` as the chosen
-/// button. RE of the 1.16.2 ctor `FUN_1409275b0` shows both are written at CONSTRUCTION:
-/// `+0x25e8` is the button count (2 for a Yes/No confirm) and `+0x25e0` is the default cursor
-/// index (1 for a default-No box's `[Yes, No]` + `default_last`). So the old poll saw "state 2 >=
-/// decided" on its very first frame and mapped index 1 to `No` -- it answered the user's own dialog
-/// for them, with no input, and aborted their save. That exactly reproduced the measured
-/// `open=1, no=1, abort=1` with the box never touched.
+/// The answer is the native `MenuJobResult`, not a cursor index. RE of the 1.16.2 ctor
+/// `FUN_1409275b0`: `+0x25e8` (button count, 2 for a Yes/No confirm) and `+0x25e0` (default cursor
+/// index, 1 for a default-No box's `[Yes, No]` + `default_last`) are both written at construction,
+/// so reading them as "decided" / "chosen button" answers the box with No on its first frame.
 ///
 /// What actually carries the answer:
 ///   * each button gets a `MenuJobResult` from the builder -- `add_yes` -> `Success` (2),
@@ -689,9 +663,7 @@ pub struct SaveFlowBoxSnapshot {
 ///
 /// And we do not trust a value that was already there. `+0x1e8` is only believed once it has
 /// changed away from the baseline sampled when the box was built, and it is refused outright
-/// if that baseline was already terminal. That is precisely the discipline the old code
-/// lacked: it read fields that a freshly constructed dialog already carried and called them
-/// the user's answer.
+/// if that baseline was already terminal.
 ///
 /// Returns `None` while the box is still up -- with no decision timeout, because there is no
 /// legitimate way to guess an answer the user has not given.
@@ -876,7 +848,7 @@ pub static SAVE_FLOW_BOX_LAST_POLL: AtomicUsize = AtomicUsize::new(0);
 pub static SAVE_FLOW_BOX_SUBMIT_DEFERRED: AtomicUsize = AtomicUsize::new(SAVE_FLOW_BOX_NONE);
 
 /// Observer detour on `CS::MenuJob::EmitResult` (`MENU_JOB_EMIT_RESULT_RVA`, vtable slot
-/// `+0x60`). Pure OBSERVATION: it records the emitted `MenuJobResult` when `this` is the live
+/// `+0x60`). Pure observation: it records the emitted `MenuJobResult` when `this` is the live
 /// confirm box and always forwards, so no other MenuJob in the game is affected.
 ///
 /// Why it exists: `0x140790150` -- the lambda a pressed button runs -- branches on
@@ -963,9 +935,8 @@ pub fn save_flow_box_clear() {
 ///
 /// Samples the as-built `MenuJobResult` state here, at the one moment we know for certain the
 /// user has not answered yet, so the poll can require a change rather than trusting a value
-/// that construction left behind. Also logs the two construction-time fields the old poll
-/// mistook for an answer (button count, default cursor), so a trace shows them being what they
-/// are instead of what they were read as.
+/// that construction left behind. Also logs the two construction-time fields that look like an
+/// answer (button count, default cursor).
 pub fn save_flow_box_note_build(box_id: usize, dialog: usize) {
     let baseline =
         unsafe { safe_read_i32(dialog + MSGBOX_JOB_RESULT_STATE_1E8_OFFSET) }.unwrap_or(0);
@@ -994,12 +965,9 @@ pub fn save_flow_box_note_build(box_id: usize, dialog: usize) {
 /// the first branch of it: when [`save_flow_submit_box`] has tagged a box id, forward the build and
 /// record the dialog it produced. Everything that branch reads is in this module already.
 ///
-/// Without it a shell reports `builder_capture_live=false` and the overwrite confirm cannot be
-/// built, so picking an existing destination file is refused rather than confirmed -- measured on
-/// runs br-20260912-194412-7743 through br-20260912-201935-ad27.
-///
-/// Forwarding untagged builds unchanged is the point: this handler must never suppress a dialog,
-/// because the one it would eat is the player's own.
+/// Without it a shell reports `builder_capture_live=false` and picking an existing destination
+/// file is refused rather than confirmed. Untagged builds are forwarded unchanged: this handler
+/// never suppresses a dialog.
 ///
 /// # Safety
 ///

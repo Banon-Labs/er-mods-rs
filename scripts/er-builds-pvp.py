@@ -1003,7 +1003,7 @@ def slot_score(s: dict, entry: float = 0.0) -> dict | None:
     # part multiplies the whole score either way. Both the contest and the reaction dodge reward a
     # fast startup, so they split the defenders instead of multiplying: the committed share
     # (1 - react_share) meets the contest, the waiting share the dodge. Without a reaction term
-    # the contest multiplies the whole score, as before.
+    # the contest multiplies the whole score.
     ex = s.get("exchange") or {}
     it = s.get("interrupt")
     f_contest = it["f_interrupt"] if it is not None else ex.get("f_exchange", 1.0)

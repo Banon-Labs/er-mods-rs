@@ -1,9 +1,7 @@
 //! Undo the two mutilations the native profile feed performs on the ChrAsm it is handed.
 //!
-//! `FUN_140bbfda0` -- what `PROFILE_RENDERER_SET_MODEL_SOURCE_RVA` names and what the loading
-//! portrait's per-slot build kick calls -- is not a plain "install this character's equipment".
-//! Decompiled from the 1.16.2 named dump (whose names the listing keeps; the 2.7.2.0 body matches
-//! it mnemonic for mnemonic over all 119 instructions), it does exactly three things:
+//! `FUN_140bbfda0` (`PROFILE_RENDERER_SET_MODEL_SOURCE_RVA`, called by the per-slot build kick),
+//! decompiled from the 1.16.2 named dump (the 2.7.2.0 body matches over all 119 instructions):
 //!
 //! ```text
 //!   FUN_140bb9850(renderer, source)   -> ChrAsm::Copy(renderer+0x548, source)   // our record
@@ -22,29 +20,22 @@
 //! is `EquipItem(chrAsm, slot + ProtectorHead, h)`, so the last two overwrite the character's own
 //! gauntlets and greaves with the bare-body rows 10200/10300.
 //!
-//! That is the whole bug, both halves of it. The portrait shows no arm or leg armour because the
-//! feed replaced them, and it shows no weapon -- and therefore no handedness -- because the feed
-//! erased them. Neither is a limitation of the render path: the per-frame model-resource request
-//! `FUN_1409e86f0` resolves armaments as thoroughly as armour (`EquipParamWeapon::GetEntry`,
-//! `weaponCategory` tests) and reads handedness straight out of the ChrAsm
-//! (`getSelectedWeaponSlotIndex(&param_2->equipment.armStyle, 0|1)` -> `selectedWeaponSlotIndex`).
-//! Hand it a ChrAsm that still has its weapons and it draws them.
+//! The render path itself draws weapons and handedness: the per-frame model-resource request
+//! `FUN_1409e86f0` resolves armaments (`EquipParamWeapon::GetEntry`, `weaponCategory` tests) and
+//! reads handedness from the ChrAsm (`getSelectedWeaponSlotIndex(&param_2->equipment.armStyle,
+//! 0|1)` -> `selectedWeaponSlotIndex`).
 //!
-//! So the repair is to write the record's own `equipment_param_ids` back over the fed array after
-//! the feed returns and before the build is kicked. PARAM IDS only, never the gaitem handles: the
-//! render path resolves equipment from the id array alone (`GetProtectorParamIdBySlot` is
-//! `mov 0x7c(%rcx,%rdx,4),%eax`), while the handle array is refcounted state this process owns --
-//! the feed put two real default-protector handles in it, and stealing or overwriting those is how
-//! an earlier attempt broke refcounts without fixing the picture.
+//! The repair writes the record's own `equipment_param_ids` back after the feed returns and before
+//! the kick. Param ids only, never the gaitem handles: equipment resolves from the id array alone
+//! (`GetProtectorParamIdBySlot` is `mov 0x7c(%rcx,%rdx,4),%eax`), while the handles are refcounted
+//! state the feed populated.
 //!
-//! This module is the deterministic half: which indices differ, and what to report about them. The
-//! unsafe read/write of live renderer memory stays with the caller.
+//! This module is the deterministic half; the unsafe read/write stays with the caller.
 
 use crate::portrait_equip::{PORTRAIT_EQUIP_SLOT_HANDS, PORTRAIT_EQUIP_SLOT_LEGS};
 
 /// Entries in `ChrAsm::equipment_param_ids`, pinned by the ctor's `mov $0x16,%ecx ; rep stos`.
-/// Spelled here rather than imported from `chr_asm_layout` because that module is Windows-gated
-/// (it derives offsets from the `eldenring` binding) and this logic is host-testable.
+/// Not imported from `chr_asm_layout`, which is Windows-gated.
 pub const PORTRAIT_EQUIP_ENTRY_COUNT: usize = 22;
 
 /// First `equipment_param_ids` index of the six armament slots -- left/right x primary/secondary/
@@ -66,9 +57,8 @@ pub const PORTRAIT_EQUIP_EMPTY_ID: i32 = -1;
 
 /// What the feed did to one character's equipment, and what putting it back changes.
 ///
-/// Every count is "indices where the fed array disagrees with the record", so a character who
-/// genuinely wears nothing on their arms and carries nothing in either hand produces a report of
-/// all zeroes -- the repair is a no-op for them, and the oracle must not read that as a failure.
+/// Every count is "indices where the fed array disagrees with the record", so a bare-handed,
+/// bare-armed character reports all zeroes, which is not a failure.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PortraitEquipRestore {
     /// Armament indices the feed erased that the record fills.
@@ -89,8 +79,7 @@ pub struct PortraitEquipRestore {
 
 /// Compare the record's `equipment_param_ids` against the array the native feed left behind.
 ///
-/// Both slices are the full 22-entry arrays. Returns `None` when either is the wrong length, so a
-/// short read at the call site cannot be mistaken for "nothing to restore".
+/// Both slices are the full 22-entry arrays; `None` when either is the wrong length.
 pub fn portrait_equip_restore_report(record: &[i32], fed: &[i32]) -> Option<PortraitEquipRestore> {
     if record.len() != PORTRAIT_EQUIP_ENTRY_COUNT || fed.len() != PORTRAIT_EQUIP_ENTRY_COUNT {
         return None;
@@ -116,9 +105,8 @@ pub fn portrait_equip_restore_report(record: &[i32], fed: &[i32]) -> Option<Port
     })
 }
 
-/// True when the repair has anything to do. A character in bare hands and bare arms legitimately
-/// yields `false`; the caller still writes the array (writing identical values costs nothing and
-/// keeps one code path), but the semaphores can tell the two situations apart.
+/// True when the repair has anything to do. The caller writes the array either way; this only
+/// feeds the semaphores.
 pub fn portrait_equip_restore_is_material(report: &PortraitEquipRestore) -> bool {
     report.weapon_slots_restored > 0
         || report.ammo_slots_restored > 0
@@ -138,24 +126,21 @@ pub const PORTRAIT_IDLE_ANIM_IDS: [i32; 3] = [3000000, 100022, 99900];
 
 /// The same list for a character who is two-handing, with the two-handed standing idle in front.
 ///
-/// 12000000 is grounded exactly the way 3000000 above was -- off our own in-world telemetry, not
-/// from a table. Measured 2026-09-07 on Onyx Lord: `current_animation_id` held at 12000000 across
-/// nine samples over 22 seconds while the user reported he was standing still and two-handing,
-/// where the one-handed standing idle reads 3000000. The rest of the list is unchanged, so a build
-/// where 12000000 does not resolve falls through to the one-handed idle rather than to no pose.
+/// 12000000 from in-world telemetry, 2026-09-07: `current_animation_id` held it over nine samples in
+/// 22 s of standing still two-handing, where the one-handed idle reads 3000000. If it does not
+/// resolve, the rest of the list is the one-handed fallback.
 pub const PORTRAIT_IDLE_ANIM_IDS_TWO_HANDED: [i32; 4] = [12000000, 3000000, 100022, 99900];
 
-/// `ChrAsmArmStyle` values that mean two-handing. Not a guess and not a name: `CS::ChrIns::
-/// IsTwoHanding` (0x1403f4b60) is the whole function `add EAX,-0x2 ; CMP EAX,0x1 ; SETBE`,
-/// so exactly `{2, 3}` -- `LeftBothHands` and `RightBothHands` -- answer true.
+/// `ChrAsmArmStyle` values that mean two-handing: `CS::ChrIns::IsTwoHanding` (0x1403f4b60) is the
+/// whole function `add EAX,-0x2 ; CMP EAX,0x1 ; SETBE`, so exactly `{2, 3}` (`LeftBothHands`,
+/// `RightBothHands`).
 pub const CHR_ASM_ARM_STYLE_TWO_HANDED: [i32; 2] = [2, 3];
 
 /// Which idle to try on the portrait, given the arm style of the `ChrAsm` it is being built from.
 ///
-/// The stance is not something the model build derives: `FUN_1409e86f0` reads the equipment array
-/// and `selectedSlots`, and the only caller of `PlayerIns::GetArmStyle` in the whole image is
-/// `UpdatePlayerComponents` -- the live player. So a two-handed portrait has to come from the
-/// animation, which is why this is a list of anim ids and not a flag.
+/// The model build does not derive the stance: `FUN_1409e86f0` reads the equipment array and
+/// `selectedSlots`, and the only caller of `PlayerIns::GetArmStyle` is `UpdatePlayerComponents`
+/// (the live player). So two-handing comes from the animation.
 pub fn portrait_idle_anim_ids(arm_style: i32) -> &'static [i32] {
     if CHR_ASM_ARM_STYLE_TWO_HANDED.contains(&arm_style) {
         &PORTRAIT_IDLE_ANIM_IDS_TWO_HANDED
@@ -175,10 +160,8 @@ mod idle_anim_tests {
         }
     }
 
-    /// A DUAL-WIELDER must not inherit the previous character'S GRIP. The arm style is an input to
-    /// the next build, so it is stored per kick rather than latched; this pins the values, since the
-    /// selector is the only thing that reads it and a stale 3 here drew a one-handed-each character
-    /// with the two-handed idle and both weapons still attached.
+    /// A dual-wielder must not inherit the previous character's grip: a stale 3 drew a
+    /// one-handed-each character with the two-handed idle.
     #[test]
     fn a_one_handed_arm_style_after_a_two_handed_one_selects_the_one_handed_idle() {
         assert_eq!(portrait_idle_anim_ids(3)[0], 12000000);
@@ -190,7 +173,7 @@ mod idle_anim_tests {
         assert_eq!(portrait_idle_anim_ids(0)[0], 3000000);
     }
 
-    /// One-handed, and the ctor-fresh/unknown values, keep the list that has been shipping.
+    /// One-handed, and the ctor-fresh/unknown values, get the one-handed list.
     #[test]
     fn everything_else_keeps_the_one_handed_idle() {
         for arm_style in [-1, 0, 1, 4, 99] {
@@ -261,9 +244,7 @@ mod tests {
         assert!(portrait_equip_restore_is_material(&report));
     }
 
-    /// The case that must not read as a failure: a character who really is bare-handed and
-    /// bare-armed. The feed's clear and its default-protector write both land on values the record
-    /// already holds, so there is nothing to restore and the semaphores say so.
+    /// A bare-handed, bare-armed character: the feed's writes match the record, nothing to restore.
     #[test]
     fn a_genuinely_bare_character_needs_no_repair() {
         let mut record = empty_array();
@@ -276,8 +257,7 @@ mod tests {
         assert!(!portrait_equip_restore_is_material(&report));
     }
 
-    /// Handedness reporting reads the record, not the fed array -- the fed array has no weapons
-    /// left to read. Odd indices are the right hand, even the left.
+    /// Handedness reads the record (the fed array has no weapons). Odd = right, even = left.
     #[test]
     fn the_hands_are_read_off_the_odd_even_split() {
         let mut record = empty_array();

@@ -33,17 +33,14 @@
 set -uo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-# Where the drive stops. Empty means "at the open pause menu", which is the handoff point for a
-# caller that wants to drive something else from there.
+# Empty stops at the open pause menu.
 DESTINATION=""
 DRIVE="$REPO_ROOT/scripts/er-harness-drive.sh"
 
 game_dir() {
 	printf '%s\n' "${ER_GAME_DIR:-$HOME/.local/share/Steam/steamapps/common/ELDEN RING/Game}"
 }
-# Same resolution as `scripts/er-harness-drive.sh`, and for the same reason: the fork whose log
-# this used to name was deleted on 2026-09-20, and a missing log file makes every `wait_for` below
-# time out against a run that was writing its lines somewhere else the whole time.
+# Same resolution as `scripts/er-harness-drive.sh`: the newest product log.
 product_log() {
 	if [ -n "${ER_PRODUCT_LOG:-}" ]; then
 		printf '%s\n' "$ER_PRODUCT_LOG"
@@ -56,26 +53,16 @@ product_log() {
 }
 harness_log() { printf '%s/er-input-harness.log\n' "$(game_dir)"; }
 
-# Native signals, each one a line the product already writes. Kept together because they are the
-# whole contract between this script and the DLL: change a log string and the drive goes blind.
+# The whole contract with the DLL: lines the product writes.
 EULA_BUILT='policy-oracle: TosTitle ctor'
 TITLE_MOVIE='title-resource-observer:.*label=05_000_title'
 MENU_OPEN='title-open-menu: PASS-THROUGH native open_menu'
-# Reaching the world is read from the harness log, not the product's. `STEP_MoveMap_Update` and
-# `EVENT T_controllable` were the obvious choices and are the wrong ones here: both are written by
-# autoload-path telemetry, so in a build with the `autoload` feature compiled out they never appear
-# and a watcher keyed on them waits out its cap on a world that is already up. Measured
-# 2026-09-11 -- zero of either line in a run whose harness reported `world_sim=1`.
-#
-# The harness's phase log has no such dependency: it is the thing doing the driving, and it says
-# `world_sim=1` when the simulation is running, which is also when the pause menu will open.
+# From the harness log: `STEP_MoveMap_Update` and `EVENT T_controllable` come from autoload-path
+# telemetry and never appear with `autoload` compiled out (measured 2026-09-11).
 WORLD_REACHED='phase\[3\] wait_load_in ADVANCED'
 CONTROLLABLE='world_sim=1'
-# Every system message box the game builds, by id. The product logs one line per box, so the
-# "unknown number of dialogs" is auditable after the fact instead of inferred from how many
-# keys were sent -- a press that landed on nothing and a box that needed two are otherwise
-# indistinguishable. Seamless Co-op contributes at least one; a profile without it may build
-# none at all, which is not a failure.
+# One product line per system message box, so the dialogs on the way in are auditable. A profile
+# without Seamless Co-op may build none.
 MSGBOX='grsysmsg #[0-9]+: id='
 
 # DirectInput scancodes, every one measured on a live session (see scripts/er-harness-drive.sh).
@@ -86,18 +73,14 @@ KEY_DOWN=0xd0
 KEY_LEFT=0xcb
 KEY_RIGHT=0xcd
 KEY_TAB_LEFT=0x2c # Z -- and not Q, which is back
-# The System menu is up: the game acquires its own menu resource, once, when it opens.
+# The game acquires this resource once, when the System menu opens.
 OPTION_MENU="AcquireMenuResource.*02_040_Option"
-# The Quit tab is up and carries our rows. This is the one that matters -- it is written by the
-# row cloner as the tab builds, so it proves the destination and the feature in the same line.
+# Written by the row cloner as the Quit tab builds.
 QUIT_ROWS='system-quit-dup: cloned Quit rows'
 
-# How many confirms to spend clearing dialogs. A bound, not an expectation: the loop stops the
-# moment the menu opens, and a run that needs more than this has something wrong that pressing
-# again will not fix.
+# A bound on dialog confirms, not an expected count.
 MAX_DIALOG_PRESSES=${ER_MAX_DIALOG_PRESSES:-12}
 
-# Whether `pattern` appears in the product log at or after line `from`.
 seen_since() {
 	local pattern="$1" from="$2"
 	tail -n "+$from" "$(product_log)" 2>/dev/null | grep -qE "$pattern"
@@ -105,16 +88,13 @@ seen_since() {
 
 log_lines() { wc -l < "$(product_log)" 2>/dev/null || echo 0; }
 
-# Block until `pattern` appears, or the cap expires. The cap is a safety backstop; the readiness is
-# the line itself.
+# Block until `pattern` appears, or the cap expires.
 wait_for() { wait_in "$(product_log)" "$@"; }
 
 wait_in() {
 	local file="$1" pattern="$2" cap="$3" from="$4"
-	# `grep -q` exits the moment it matches, which kills `tail -f` with SIGPIPE (141). Under
-	# `pipefail` that becomes the pipeline's status, so a successful match reported failure and the
-	# first live drive sat out its whole 180s cap on a milestone that was already in the log.
-	# grep's own verdict is the only one that means anything here.
+	# grep's own verdict: under `pipefail` the SIGPIPE that kills `tail -f` after a match would
+	# make the pipeline fail.
 	local verdict
 	verdict=$(timeout "$cap" tail -n "+$from" -f "$file" 2>/dev/null |
 		{ grep -qE -m1 "$pattern" && echo matched || echo missed; })
@@ -125,16 +105,13 @@ press() { bash "$DRIVE" send "key $1 10" >/dev/null 2>&1; }
 
 mode_flag() { printf '%s/er-harness-drive-mode.txt\n' "$(game_dir)"; }
 
-# Arm the harness's boot drive. Separate from the watch because the harness reads this file once, at
-# attach: armed after launch it does nothing, and the run looks like broken input rather than a flag
-# that arrived late.
+# Separate from the watch: the harness reads this file once, at attach.
 arm() {
 	printf 'boot\n' > "$(mode_flag)"
 	echo "er-drive-to-continue: armed $(mode_flag) = boot -- launch the game now, then run this with no argument"
 }
 
-# The terms-of-service check, run after every press. Fails the whole drive rather than returning,
-# because every later step would be operating on a game that is creating a character.
+# Exits the whole drive: every later step would act on a game creating a character.
 abort_if_eula() {
 	local from="$1"
 	if seen_since "$EULA_BUILT" "$from"; then
@@ -149,10 +126,7 @@ abort_if_eula() {
 }
 
 drive() {
-	# The whole log, not the tail of it. The product opens a fresh log per process (its second line
-	# says so), so every line in the file belongs to this run -- and the title is usually up before
-	# a caller gets here. Starting from "wherever the log has reached now" made the first version
-	# wait 180 seconds for a milestone that had been written a minute earlier.
+	# The whole log: the product opens a fresh one per process, and the title is usually up already.
 	local start=1
 	[ "$(log_lines)" -eq 0 ] && {
 		echo "er-drive-to-continue: no product log at $(product_log) -- is the game running?" >&2
@@ -166,16 +140,10 @@ drive() {
 	fi
 	abort_if_eula "$start"
 
-	# The title is not driven from here, and the first version of this script spent two live boots
-	# learning that. `er-input-harness`'s own `drive.rs` says it, from bd
-	# `title-continue-is-accept-byte-not-keystate`: press any button -> menu -> Continue is the
-	# global accept byte, not the `inputmgr+0x90` keystate bitmap that the repl's `key` verb writes.
-	# Twelve confirms at the title moved nothing because none of them was ever read.
-	#
-	# So the harness drives it, through the mode flag armed before launch: `boot` is
-	# `DriveMode::BootContinueOnly`, whose phases are Startup -> PressAnyButton -> Continue ->
-	# WaitLoadIn, and whose popup-accept cadence answers dialog-OK every frame -- which is what makes
-	# "an unknown number of dialogs" a non-problem rather than a counting exercise.
+	# The title reads the global accept byte, not the `inputmgr+0x90` keystate the repl's `key` verb
+	# writes (`er-input-harness` `drive.rs`), so the harness drives it: mode `boot` is
+	# `DriveMode::BootContinueOnly` (Startup -> PressAnyButton -> Continue -> WaitLoadIn), which
+	# answers dialog-OK every frame.
 	echo "er-drive-to-continue: harness is driving the title (mode flag 'boot')"
 	if ! wait_in "$(harness_log)" "$WORLD_REACHED" 300 1; then
 		echo "er-drive-to-continue: the harness never reached a world within 300s" >&2
@@ -192,21 +160,15 @@ drive() {
 
 	echo "er-drive-to-continue: world is stepping -- Continue loaded"
 
-	# Continue is the trigger, not the destination. What a caller actually wants is a session it can
-	# open the menu on, and the wait for that is the whole reason this step exists: the game enables
-	# input some seconds after the map is up, so a menu key pressed on the strength of
-	# `STEP_MoveMap_Update` alone is swallowed and the drive reads as broken input.
+	# The game takes input some seconds after the map is up; a menu key pressed before is swallowed.
 	if ! wait_in "$(harness_log)" "$WORLD_REACHED.*$CONTROLLABLE" 60 1; then
 		echo "er-drive-to-continue: the world loaded but the simulation never started running" >&2
 		exit 2
 	fi
 	echo "er-drive-to-continue: simulation running -- the menu will take input"
 
-	# The menu is read from the game's own controls, not from a log line. `MenuWindowJob::Run
-	# resource='02_000_IngameTop'` looked like the obvious signal and is not written at all in a
-	# build with the `autoload` feature off, so a watcher keyed on it declares a menu that is open on
-	# screen to be shut. The harness's `grid` verb enumerates every live `CS::GridControl`, and the
-	# pause menu brings its own -- so the count rising is the menu opening, whatever the log says.
+	# `MenuWindowJob::Run resource='02_000_IngameTop'` is not written with `autoload` off; the pause
+	# menu adds a `CS::GridControl`, which the harness's `grid` verb counts.
 	local grids_before grids_after
 	grids_before=$(grid_count)
 	press "$KEY_MENU"
@@ -225,9 +187,8 @@ drive() {
 	return 0
 }
 
-# The System menu's active tab, for reporting only. Quit is tab 8, Game Options is tab 0. This is
-# deliberately not used as a gate: the line is written when rows build, not when a tab opens, so
-# it reads `none` for a menu that is plainly on screen.
+# The System menu's active tab (Quit is 8, Game Options 0), for reporting only: the line is
+# written when rows build, not when a tab opens.
 tab() {
 	local line
 	line=$(grep -oE 'optionsetting-rows: active tab=[0-9]+' "$(product_log)" | tail -1 || true)
@@ -235,11 +196,9 @@ tab() {
 	printf '%s\n' "${line##*=}"
 }
 
-# Pause menu -> System -> the Quit tab. Every key here was measured on a live session; two of them
-# are not what they look like, which is why each step reads its result back.
+# Pause menu -> System -> the Quit tab, each step read back. Keys measured on a live session.
 to_quit_tab() {
-	# The pause menu opens on Equipment. System is the last entry in the column, so one Up wraps to
-	# it -- six Downs reach the same place and are six more chances to stop on the wrong row.
+	# The menu opens on Equipment; one Up wraps to System, the last entry.
 	local before
 	before=$(log_lines)
 	press "$KEY_UP"
@@ -248,8 +207,7 @@ to_quit_tab() {
 		echo "er-drive-to-continue: the System menu did not open" >&2
 		return 1
 	fi
-	# `Z`, not `Q`. Q is back/cancel and closes the menu outright. The tab strip wraps, so one Z
-	# from tab 0 lands on the Quit tab.
+	# `Z`, not `Q` (back). The strip wraps, so one Z from tab 0 lands on Quit.
 	before=$(log_lines)
 	press "$KEY_TAB_LEFT"
 	if ! wait_for "$QUIT_ROWS" 20 "$before"; then
@@ -259,16 +217,10 @@ to_quit_tab() {
 	echo "er-drive-to-continue: on the Quit tab, rows cloned"
 }
 
-# Move to one of the Quit tab's four rows and confirm it.
-#
-# The tab is a 2x2 grid, not a list, and the cell numbers match the row table the product logs:
+# The Quit tab is a 2x2 grid, cells numbered as the product's row table, opening on Save Game:
 #
 #     0 Save Game          1 Return to Desktop
 #     2 Load Character     3 Load Character from File
-#
-# Save Game is highlighted when the tab opens, so Down reaches Load Character and Return to Desktop
-# is one Right -- the mistake worth spelling out, because Down is the intuitive guess for the row
-# printed second.
 take_row() {
 	case "$1" in
 	save-game) ;;
@@ -287,22 +239,17 @@ take_row() {
 	press "$KEY_CONFIRM"
 }
 
-# How many `CS::GridControl` instances the game currently has. The pause menu adds its own, so this
-# is a menu-open oracle that needs no log line and no screenshot.
+# How many `CS::GridControl` instances the game has.
 grid_count() {
 	local before
 	before=$(wc -l < "$(harness_log)")
 	bash "$DRIVE" send "grid" >/dev/null 2>&1
-	# `grid vtable=0x... -> N instance(s)` carries the count, and it is written with the header
-	# rather than after the per-instance lines. Counting `GridControl` lines instead reads whatever
-	# has arrived by the time the command is acknowledged, which is none of them -- the result trails
-	# the acknowledgement by a few hundred milliseconds, and a pause menu that was open on screen
-	# read as zero grids twice because of it.
+	# The header line carries the count; the per-instance lines trail the acknowledgement by a few
+	# hundred milliseconds.
 	local line
 	line=$(timeout 8 tail -n "+$((before + 1))" -f "$(harness_log)" 2>/dev/null |
 		{ grep -m1 -oE 'grid vtable=0x[0-9a-f]+ -> [0-9]+ instance' || true; })
-	# Exactly one integer on stdout, whatever happened. An earlier version ended the pipeline with
-	# `|| echo 0`, which fired alongside a successful match and handed the caller two lines.
+	# Exactly one integer on stdout.
 	line=${line##* -> }
 	line=${line%% *}
 	case "$line" in
@@ -311,9 +258,7 @@ grid_count() {
 	esac
 }
 
-# Check the matching logic against text rather than against a game: every one of these patterns is
-# a promise about a line the DLL writes, and a typo in one is invisible until a live run wastes a
-# boot discovering it.
+# Each pattern against a fixture copy of the line the DLL writes.
 selftest() {
 	local tmp
 	tmp=$(mktemp)
@@ -335,7 +280,6 @@ FIXTURE
 			failures=$((failures + 1))
 		fi
 	done
-	# A clean boot must not read as an end-user licence prompt.
 	if grep -vE "$EULA_BUILT" "$tmp" | grep -qE "$EULA_BUILT"; then
 		echo "  FAIL  eula pattern matches a line it should not" >&2
 		failures=$((failures + 1))

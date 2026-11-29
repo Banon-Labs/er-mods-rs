@@ -458,10 +458,7 @@ def main() -> int:
         dict(stalled_state),
         {**stalled_state, "oracle_own_load_stream_io_inflight": "0x4"},          # IO dispatched
         {**stalled_state, "oracle_own_load_stream_io_inflight": "0x4", "oracle_own_load_wbr_max_phase": "0x3"},
-        # mms_state advancing past its stalled 3 -- this step used to assert progress via
-        # `oracle_own_m28_dispatch_fired` going 0 -> 1, a transition that could never happen at
-        # runtime because the counter had no write site. A test whose "working" case is impossible
-        # proves nothing about a working stream. (2026-08-31 counter census.)
+        # mms_state advancing past its stalled 3.
         {**stalled_state, "oracle_own_load_stream_mms_state": 4, "oracle_own_load_wbr_max_phase": "0x4"},
         {**stalled_state, "oracle_player_present": True},                          # terminal progress
     ]
@@ -479,10 +476,8 @@ def main() -> int:
     assert watcher.world_stream_progress_watermark(no_block) is None
     assert drive_stall([dict(no_block) for _ in range(int(STALL_WINDOW) + 5)]) is None
 
-    # Flag OFF: the loop never calls the step when --no-world-stream-stall-exit is passed, so the
-    # same flat sequence yields no early exit. Confirm the flag wiring + default.
-    # The decision step itself is unconditional; the loop gates it on args.world_stream_stall_exit.
-    # Mirror "flag off" by simply not invoking the step (gate False) and asserting no stall reason.
+    # Flag OFF: the loop gates the unconditional step on args.world_stream_stall_exit, so "off" is
+    # the step not invoked.
     def drive_stall_gated(states, enabled, window=STALL_WINDOW):
         if not enabled:
             return None

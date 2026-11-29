@@ -1,22 +1,10 @@
 //! Drawing the creature list.
 //!
-//! The present hook is not here. This module used to own the host-join as well, back when the
-//! picker was the only thing this DLL drew; that half moved to [`crate::overlay`] when the
-//! attack-set panel arrived, because two surfaces must share one `Present` hook and neither of
-//! them should own the other's install. What is left here is the panel itself: given a live imgui
-//! frame, paint the list if it is open.
+//! Given a live imgui frame from [`crate::overlay`], paint the list if it is open, in the shared
+//! theme (`er-overlay-theme`), rows in JetBrains Mono because columns align with spaces.
 //!
-//! It draws in the workspace's shared theme (`er-overlay-theme`), which [`crate::overlay`] enters
-//! for the frame: a header bar with the title and the cursor's place in the list, then the rows in
-//! JetBrains Mono, because a row lines its columns up with spaces.
-//!
-//! # `PANEL_DRAWS` and the reading it exists to prevent
-//!
-//! [`draw`] is called on every frame and returns immediately when the list is closed, which is
-//! almost all of them. The counter therefore has to be incremented after that early return, or it
-//! measures the swapchain rather than the picker -- which is exactly the confusion that made a
-//! working picker look broken for a day. See the module docs of [`crate::overlay`] for the log
-//! evidence.
+//! `PANEL_DRAWS` is incremented after [`draw`]'s closed-list early return, so it counts panel
+//! builds, not frames.
 
 #![cfg(windows)]
 
@@ -65,10 +53,7 @@ pub(crate) fn last_rows() -> usize {
 /// Draw the current view onto a live imgui frame, in the theme [`crate::overlay`] entered. A no-op
 /// while the list is closed.
 pub(crate) fn draw(ui: &Ui) {
-    // Lock-free fast path, and this is the common one: once the overlay is installed this runs on
-    // every `Present` for the rest of the process, and the list is closed for almost all of them.
-    // Taking the picker mutex 60-144 times a second to be told "closed" would contend with the
-    // game thread's own per-frame tick for nothing.
+    // Lock-free: runs on every `Present`, and the list is almost always closed.
     if !crate::picker::is_drawing() {
         LAST_ROWS.store(0, Ordering::Relaxed);
         return;
@@ -178,10 +163,7 @@ fn draw_rows(ui: &Ui, view: &View) {
     }
     theme::divider(ui);
     let summary = match &view.selected {
-        // A mute creature in the shipped table has zero moves and zero denials -- it is a variant
-        // that owns a model but declares no animations of its own, so nothing was classified
-        // rather than everything being withheld. Saying "0 animations were considered and all
-        // withheld" was both self-contradictory and backwards.
+        // A mute creature declares no animations, so nothing was classified or withheld.
         Some(creature) if creature.is_mute() => format!(
             "c{:04} has no fireable move -- this variant declares no animations of its own",
             creature.chr_id

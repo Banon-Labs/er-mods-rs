@@ -33,10 +33,8 @@ pub const RGBA8_BPP: usize = 4;
 
 /// Pack one straight (non-premultiplied) RGBA8 texel into a little-endian `DXGI_FORMAT_R10G10B10A2_UNORM`
 /// u32: bits 0-9 = R, 10-19 = G, 20-29 = B, 30-31 = A. Widens each 8-bit channel to 10 bits by
-/// `v*1023/255` (rounded) so full-scale white stays full-scale; alpha 8->2 bits by `a*3/255`. This is a
-/// plain UNORM widen -- it does not apply scRGB/PQ, so on an HDR display the result reads slightly dim
-/// but is fully visible (the accepted first step for the native-Windows 10-bit backbuffer; the composite
-/// paths that render through a GPU PSO don't need this because the ROP float-converts to the RTV format).
+/// `v*1023/255` (rounded) so full-scale white stays full-scale; alpha 8->2 bits by `a*3/255`. A plain
+/// UNORM widen without scRGB/PQ, so on an HDR display it reads slightly dim.
 #[inline]
 pub fn pack_rgba8_to_r10g10b10a2(r: u8, g: u8, b: u8, a: u8) -> u32 {
     let w10 = |v: u8| ((v as u32 * 1023 + 127) / 255) & 0x3ff;
@@ -74,14 +72,13 @@ pub fn boot_view_backbuffer_encoding(format: DXGI_FORMAT) -> Option<BackbufferEn
 
 /// Reject absurd render-target dimensions (corrupt/unexpected desc -> bail).
 pub const MAX_RT_DIM: u32 = 16384;
-/// Bounded fence wait: a small offscreen-RT copy completes in well under this, and a finite wait
-/// guarantees we never hang the game thread if the GPU stalls (timeout -> `None`, no garbage read).
+/// Bounded fence wait, so a GPU stall never hangs the game thread (timeout -> `None`).
 pub const READBACK_FENCE_WAIT_MS: u32 = 2000;
 /// The fence value our single command-list submission signals.
 pub const READBACK_FENCE_TARGET: u64 = 1;
 
-// Monotonic fence value for the shared execute_and_wait submit helper (gpu_draw_shared.rs).
-pub static OVERLAY_FENCE_VAL: AtomicU64 = AtomicU64::new(0); // monotonically incremented per submit
+/// Monotonic fence value for the shared `execute_and_wait` submit helper (gpu_draw_shared.rs).
+pub static OVERLAY_FENCE_VAL: AtomicU64 = AtomicU64::new(0);
 /// PE image range `[base, base+SizeOfImage)` read from the in-memory PE headers at `base`.
 unsafe fn pe_image_range(base: usize) -> Option<(usize, usize)> {
     if base == 0 {
@@ -99,12 +96,8 @@ unsafe fn pe_image_range(base: usize) -> Option<(usize, usize)> {
 ///
 /// # Safety
 ///
-/// `name` must be NUL-terminated -- it is passed straight to `GetModuleHandleA` as a
-/// `PCSTR`, which reads until it finds a zero byte. A slice without a terminator reads off
-/// the end of the allocation. Pass a `b"...\0"` literal.
-///
-/// Everything after that is safe against a bad handle: the PE header walk is done with
-/// fault-tolerant reads and returns `None` rather than faulting.
+/// `name` must be NUL-terminated (a `b"...\0"` literal): `GetModuleHandleA` reads to the first
+/// zero byte. The PE header walk uses fault-tolerant reads.
 pub unsafe fn module_range(name: &[u8]) -> Option<(usize, usize)> {
     let h = unsafe { GetModuleHandleA(PCSTR(name.as_ptr())) }.ok()?;
     unsafe { pe_image_range(h.0 as usize) }
@@ -118,17 +111,12 @@ unsafe fn try_texture2d(ptr: usize) -> Option<(ID3D12Resource, u64)> {
     let unk = unsafe { IUnknown::from_raw_borrowed(&raw) }?;
     let res: ID3D12Resource = match unk.cast() {
         Ok(r) => r,
-        // Per-candidate "QI failed" / "IS resource" logs removed 2026-07-18: they fired for every
-        // scanned d3d object (~1.4M lines = 90% of the debug log), crowding out the load/freeze state
-        // the user needs to read. The scan's useful result is still logged by the found / no-TEXTURE2D
-        // summary lines below.
+        // No per-candidate log: one line per scanned object was 90% of the debug log.
         Err(_) => return None,
     };
     let desc = unsafe { res.GetDesc() };
-    // Color ONLY: the offscreen has a color render target and a same-size depth-stencil sibling
-    // (observed: 256x256 fmt=28 color next to 256x256 fmt=19 R32G8X24 depth). Accept only the 8bpp
-    // RGBA/BGRA formats our de-swizzle handles; reject depth/typeless-depth so "largest" can't pick
-    // the depth buffer over the head color RT.
+    // Color formats only: the color RT has a same-size depth sibling (256x256 fmt=28 next to
+    // fmt=19 R32G8X24), which "largest" must not pick.
     let is_color = matches!(
         desc.Format,
         DXGI_FORMAT_R8G8B8A8_UNORM
@@ -150,49 +138,36 @@ unsafe fn try_texture2d(ptr: usize) -> Option<(ID3D12Resource, u64)> {
 }
 
 /// Find the VKD3D `ID3D12Resource` (a TEXTURE2D whose vtable lives in d3d12core/d3d12/dxgi) by a
-/// bounded BFS over the eldenring-wrapper object nest reachable from `start` (the CSGxTexture's GPU
-/// child). The real resource is several wrappers deep and at run-varying offsets, so we scan by
-/// vtable-module rather than hard-code a fragile offset chain (see bd
-/// `live-portrait-d3d12-resource-buried-in-gx-wrapper-nest-2026-06-29`). Returns the validated,
-/// QI-owned resource. Pure read-only pointer-walking until the QI on a confirmed-d3d12 candidate.
+/// bounded BFS over the wrapper nest reachable from `start` (the CSGxTexture's GPU child). The
+/// resource sits several wrappers deep at run-varying offsets, so the scan matches by vtable module.
+/// Returns the QI-owned resource.
 ///
 /// # Safety
 ///
-/// The address argument carries no precondition: every pointer hop is a fault-tolerant
-/// `safe_read_*`, so 0, garbage, or a freed address yields `None` instead of a fault.
-///
-/// The caller owns lifetime. The walk finishes with a real `QueryInterface` on a
-/// candidate whose vtable lives in a d3d12 module, and a QI against an object the game
-/// has already freed is an access violation this crate cannot catch. Call only while the
-/// renderer that owns this nest is still live (the draw tick's model/vtable gate), never
-/// across menu->world teardown. Render thread only: the resolve caches and the shared
-/// `RB_*` D3D12 objects are used without locking.
+/// Every pointer hop is a fault-tolerant `safe_read_*`, but the walk ends in a real
+/// `QueryInterface`, and a QI on an object the game already freed is an access violation. Call only
+/// while the renderer owning the nest is live (the draw tick's model/vtable gate), never across
+/// menu->world teardown, and only on the render thread: the resolve caches and the `RB_*` D3D12
+/// objects are unlocked.
 pub unsafe fn find_d3d12_resource(start: usize) -> Option<ID3D12Resource> {
     unsafe { find_d3d12_resource_ex(start, 0, false, 0) }.map(|(r, _)| r)
 }
 
-// Candidate pins (fix for the cross-slot portrait swap, run strip-default-drive-20260702-194018): the
-// offscreen nest BFS reaches every profile slot's same-size 1024x1024 RT through shared GX structures, so
-// "largest texture, first found" flips to a foreign slot's RT the moment a late slot's model finishes
-// building mid-load -> the displayed portrait swapped to another save character between two frames. Once a
-// readback of candidate `v` publishes a confirmed non-checker head, `v` is pinned and preferred by every
-// subsequent scan while it remains reachable; only its disappearance (RT recreation/teardown) falls back to
-// the largest-candidate heuristic. Pinning the candidate pointer (re-QI'd each frame) -- not the resource
-// handle -- avoids the stale-cache dangling-handle bug that killed `readback_cached_content_rgba8`.
+// Candidate pins. The nest BFS reaches every profile slot's same-size 1024x1024 RT through shared
+// GX structures, so "largest, first found" can flip to a foreign slot's RT mid-load. Once candidate
+// `v` publishes a confirmed head it is pinned and preferred while reachable. The pin is the
+// candidate pointer, re-QI'd each frame, never a cached resource handle (which dangles when the RT
+// is recreated).
 /// Pinned depth-sibling candidate pointer (0 = unpinned); latched when a depth readback yields a mask
 /// with clean bg/head separation, so the alpha cutout can't sample a foreign slot's depth buffer.
 pub use er_telemetry_core::counters::PROFILE_DEPTH_PIN;
 /// Pinned content-RT candidate object pointer (0 = unpinned). `oracle_portrait_rt_pin`.
 pub use er_telemetry_core::counters::PROFILE_RT_PIN;
-/// Times the pin moved to a different candidate after first latch (`oracle_portrait_rt_pin_switches`).
-/// >0 on a single load window means the content source was unstable -- the swap-bug tripwire.
+/// Times the pin moved after first latch; > 0 in one window means the content source was unstable.
 pub use er_telemetry_core::counters::PROFILE_RT_PIN_SWITCHES;
-// COLOR/DEPTH source provenance (green-face wrong-buffer fix, 2026-07-03). The offscreen nest holds
-// same-size same-format non-final render targets (material/G-buffer: flat-green face, saturated
-// orange emissive -- user screenshot), and the whole-nest "largest texture" scan can pick one when
-// the deterministic scene-bundle chain misses; keyed+tear gates cannot tell buffers apart. Track
-// where each tick's color/depth came from; the strict publish gate displays only bundle-provenance
-// color (identity-proven by construction), and scan-resolved frames hold the bridge instead.
+// Color/depth provenance. The nest holds same-size same-format intermediate targets (G-buffer: a
+// flat-green face, orange emissive) that the scan fallback can pick and the keyed/tear gates cannot
+// tell apart, so only scene-bundle color is published; scan-resolved frames hold the bridge.
 /// Cumulative ticks whose color resolved from the scene bundle vs the scan fallback.
 pub use er_telemetry_core::counters::PROFILE_COLOR_FROM_BUNDLE;
 pub use er_telemetry_core::counters::PROFILE_COLOR_FROM_SCAN;
@@ -205,9 +180,8 @@ pub use er_telemetry_core::counters::PROFILE_DEPTH_FROM_CHAIN;
 /// Keyed+clean frames not displayed because their color was scan-resolved (no bundle provenance).
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_UNPAIRED;
 
-// Static-RE'd offscreen scene-target member chain (1.16.1 Ghidra dump decompiles, 2026-07-03 -- the
-// black-background-on-reload root fix; the addresses are the 2.7.2.0 functions except the one
-// labelled 1.16.1). The CSEzOffscreenRend stores its GXSgCompositeScene facade
+// Offscreen scene-target member chain (1.16.1 Ghidra dump decompiles, 2026-07-03; addresses are
+// 2.7.2.0 except the one labelled 1.16.1). The CSEzOffscreenRend stores its GXSgCompositeScene facade
 // at +0x48 (0x140bb8f30 wraps the GXSgSceneFactory product into `field9_0x48`); the facade's
 // vt+0x18 getter (1.16.1 dump FUN_141b64640) is the trivial member read `*(facade+0x38)` = the
 // 0xc4b0-byte GXSceneContext; the context's render-target bundle sits at +0x248 (0x140bb8e90 clears
@@ -221,42 +195,24 @@ const SCENE_FACADE_CONTEXT_OFFSET: usize = 0x38;
 const SCENE_CONTEXT_TARGET_BUNDLE_OFFSET: usize = 0x248;
 const TARGET_BUNDLE_REDIRECT_FLAG_OFFSET: usize = 0x548;
 const TARGET_BUNDLE_DSV_VIEW_OFFSET: usize = 0x40;
-/// The color RTV view sits at bundle+0x30 (paired with the depth DSV at bundle+0x40 in the same bundle) --
-/// resolving both from one bundle guarantees the color and depth are the same render pass's siblings.
+/// Color RTV view; resolving it and the DSV from one bundle makes them the same pass's siblings.
 const TARGET_BUNDLE_RTV_VIEW_OFFSET: usize = 0x30;
 /// One-shot diagnostic latch for the deterministic depth-view chain (first resolve + first miss).
 pub use er_telemetry_core::counters::DEPTH_CHAIN_DIAG;
 
 /// Find the offscreen scene's depth-STENCIL resource (same-size sibling of the color RT, observed
-/// format 19 = R32G8X24_TYPELESS). Used for the depth-key transparent background: background =
-/// pixels the character geometry never wrote (cleared/far depth).
+/// format 19 = R32G8X24_TYPELESS) for the depth key: background = pixels the character never wrote.
 ///
-/// Resolution order (run anim-bind21 root cause): the whole-nest heuristic BFS only reached the
-/// depth buffer when the GX allocator happened to place it within the bounded scan window -- true
-/// for boot-era renderers (load 1 keyed fine), false for every renderer built mid-load, which made
-/// window 2+ fail open to the opaque black background (dk find-fails climbed 1:1 with no-mask
-/// frames). So: first walk the static-RE'd member chain straight to our scene's DSV view object
-/// and QI the resource out of that tiny nest (deterministic, slot-local by construction); only if
-/// a chain link is null/redirected fall back to the historical BFS from the offscreen object.
+/// The member chain to our scene's DSV view comes first: the nest BFS reaches the depth buffer only
+/// when the allocator places it inside the scan window, which fails for renderers built mid-load.
+/// The BFS is the fallback when a chain link is null or redirected.
 ///
 /// # Safety
 ///
-/// The address argument carries no precondition: every pointer hop is a fault-tolerant
-/// `safe_read_*`, so 0, garbage, or a freed address yields `None` instead of a fault.
-///
-/// The caller owns lifetime. The walk finishes with a real `QueryInterface` on a
-/// candidate whose vtable lives in a d3d12 module, and a QI against an object the game
-/// has already freed is an access violation this crate cannot catch. Call only while the
-/// renderer that owns this nest is still live (the draw tick's model/vtable gate), never
-/// across menu->world teardown. Render thread only: the resolve caches and the shared
-/// `RB_*` D3D12 objects are used without locking.
+/// Same contract as [`find_d3d12_resource`].
 pub unsafe fn find_depth_resource(start: usize) -> Option<(ID3D12Resource, usize)> {
-    // Deterministic bundle-paired DSV first, walked with no pin (prefer=0): the color RTV (bundle+0x30)
-    // and depth DSV (bundle+0x40) are the same render-target bundle, so this view already points at the
-    // scene's own depth sibling -- letting the drifting DEPTH_PIN win here would override that correct
-    // pointer with a foreign larger buffer (user 2026-07-03: share the paired pointer, don't heuristically
-    // re-pin). The pin is kept only in the BFS fallback below, for mid-load renderers whose DSV chain is
-    // null/redirected.
+    // The bundle's DSV is walked with no pin: it is the scene's own depth sibling, and a drifting
+    // DEPTH_PIN could override it with a foreign larger buffer. The pin applies only to the BFS.
     if let Some(dsv_view) = unsafe { offscreen_depth_view(start) }
         && let Some(found) = unsafe { find_d3d12_resource_ex(dsv_view, 0, true, 0) }
     {
@@ -282,31 +238,15 @@ pub unsafe fn find_depth_resource(start: usize) -> Option<(ID3D12Resource, usize
     r
 }
 
-/// Native alpha-0 clear of the offscreen scene's color RT (scene-alpha keying, strategy pivot
-/// 2026-07-03). Replicates the engine's own per-slot offscreen clear (0x140bb8e90) with
-/// clear color {0,0,0,0} instead of the shared opaque-black constant: pop a GX frame context,
-/// ClearRTV the scene bundle's own RTV through the frame's subcontext, release the frame context.
-/// Called by the pump on the render thread immediately before the model update+draw, so each
-/// frame's RT is subject-only with alpha == model coverage (the backdrop box was never redrawn --
-/// it was stale pixels the old skip-the-clear behavior preserved). Fail-closed on every link
-/// (missing bundle/RTV/frame -> no clear, the frame simply keeps its previous content); the
-/// redirect-to-global-target case fails closed inside `offscreen_target_bundle` so the swapchain
-/// can never be cleared by mistake.
+/// Alpha-0 clear of the offscreen scene's color RT: the engine's per-slot clear (0x140bb8e90) with
+/// clear color {0,0,0,0}, so alpha == model coverage. Every link fails closed, and a bundle
+/// redirected to the global target is refused, so the swapchain is never cleared.
 ///
 /// # Safety
 ///
-/// This transmutes three `base + RVA` addresses into function pointers and calls them
-/// (GX frame-context pop, ClearRTV wrapper, frame-context release). The caller must
-/// guarantee:
-///
-/// * `base` is the running `eldenring.exe` image base and that image is the version these
-///   RVAs were reverse-engineered against -- otherwise this calls into arbitrary code;
-/// * `off` is the offscreen render object of a live renderer, so the bundle/RTV it resolves
-///   still belongs to a scene that exists (the bundle walk itself is guarded and fails
-///   closed, including the redirect-to-global-target case, so the swapchain cannot be
-///   cleared by mistake);
-/// * the call is made on the render thread immediately before this frame's model update and
-///   draw, which is the only point where popping a GX frame context is balanced correctly.
+/// Calls three `base + RVA` game functions (frame-context pop, ClearRTV wrapper, release). The
+/// caller guarantees `base` is the running 2.7.2.0 image base, `off` is a live renderer's offscreen
+/// object, and the call is on the render thread just before this frame's model update and draw.
 pub unsafe fn portrait_alpha0_clear(base: usize, off: usize) -> bool {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let valid = |p: usize| p != 0 && p != null;
@@ -328,8 +268,7 @@ pub unsafe fn portrait_alpha0_clear(base: usize, off: usize) -> bool {
     if !valid(gx) {
         return false;
     }
-    // All three through the build gate, resolved before the pop: pop and release must balance
-    // exactly like the engine's own body, so refusing halfway would leak a frame context.
+    // Resolve all three before the pop: refusing halfway would leak a frame context.
     let (Ok(pop_addr), Ok(clear_addr), Ok(release_addr)) = (
         er_game_base::mem::game_rva_named(GX_FRAME_CTX_POP_RVA as u32, "GX_FRAME_CTX_POP_RVA"),
         er_game_base::mem::game_rva_named(
@@ -358,28 +297,23 @@ pub unsafe fn portrait_alpha0_clear(base: usize, off: usize) -> bool {
     } else {
         false
     };
-    // Release the popped frame context even when the subcontext was missing -- the pop/release
-    // pair must balance exactly like the engine's own body.
+    // Release even when the subcontext was missing: pop and release must balance.
     let release: unsafe extern "system" fn(usize, usize) =
         unsafe { core::mem::transmute(release_addr) };
     unsafe { release(gx, frame) };
     ok
 }
 
-/// Resolve the offscreen scene's DSV view object via the static-RE'd member chain above. All reads
-/// fault-guarded; `None` when any link is null/implausible or the bundle is redirected to the
-/// global target (fail closed -- the local view would not be what the scene renders into).
+/// The offscreen scene's DSV view object, or `None` when a link is implausible or the bundle is
+/// redirected.
 unsafe fn offscreen_depth_view(off: usize) -> Option<usize> {
     let bundle = unsafe { offscreen_target_bundle(off) }?;
     let dsv = unsafe { safe_read_usize(bundle + TARGET_BUNDLE_DSV_VIEW_OFFSET) }?;
     (dsv > 0x10000 && dsv < 0x8000_0000_0000).then_some(dsv)
 }
 
-/// Resolve the offscreen scene's render-target bundle via the static-RE'd member chain (facade -> ctx ->
-/// bundle), redirect-checked so a bundle pointing at the global target fails closed. The color RTV view is
-/// at `bundle+0x30` and the depth DSV at `bundle+0x40` -- resolving both from this one bundle is what makes
-/// the coherent readback's color and depth the same render pass's paired siblings (no cross-bundle drift,
-/// the 2nd-character desync). All reads fault-guarded.
+/// The offscreen scene's render-target bundle (facade -> ctx -> bundle); a bundle redirected to the
+/// global target fails closed.
 unsafe fn offscreen_target_bundle(off: usize) -> Option<usize> {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let plausible = |v: usize| v > 0x10000 && v < 0x8000_0000_0000 && v != null;
@@ -401,17 +335,14 @@ unsafe fn offscreen_target_bundle(off: usize) -> Option<usize> {
     Some(bundle)
 }
 
-/// The offscreen scene's color RTV view object (`bundle+0x30`) -- the paired sibling of
-/// `offscreen_depth_view`'s DSV. Resolving the coherent readback's color from this (same bundle as the
-/// depth) guarantees they are the same render pass, so the depth-derived mask matches the color head.
+/// The offscreen scene's color RTV view object, the sibling of `offscreen_depth_view`'s DSV.
 unsafe fn offscreen_color_view(off: usize) -> Option<usize> {
     let bundle = unsafe { offscreen_target_bundle(off) }?;
     let rtv = unsafe { safe_read_usize(bundle + TARGET_BUNDLE_RTV_VIEW_OFFSET) }?;
     (rtv > 0x10000 && rtv < 0x8000_0000_0000).then_some(rtv)
 }
 
-/// Depth-stencil TEXTURE2D acceptor (mirror of `try_texture2d` for depth formats): accept the common
-/// depth/typeless-depth formats so the nest scan can pick the depth buffer instead of the color RT.
+/// `try_texture2d` for depth and typeless-depth formats.
 unsafe fn try_depth_texture2d(ptr: usize) -> Option<(ID3D12Resource, u64)> {
     let raw = ptr as *mut c_void;
     let unk = unsafe { IUnknown::from_raw_borrowed(&raw) }?;
@@ -434,11 +365,8 @@ unsafe fn try_depth_texture2d(ptr: usize) -> Option<(ID3D12Resource, u64)> {
     }
 }
 
-/// What a resolve was asked for. Two callers asking different questions of the same nest -- the
-/// colour texture and its depth sibling, or a walk that excludes the SRV and one that does not --
-/// must not share an answer, so every argument that steers the walk is part of the key. `window` is
-/// [`crate::portrait_load_windows::LOADWIN_INDEX`], which makes an entry expire with the loading
-/// window it was resolved in.
+/// What a resolve was asked for: every argument that steers the walk. `window` is
+/// [`crate::portrait_load_windows::LOADWIN_INDEX`], so an entry expires with its loading window.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ResolveKey {
     window: usize,
@@ -447,9 +375,8 @@ struct ResolveKey {
     want_depth: bool,
 }
 
-/// Where a resolved candidate was found, not merely what it was. `obj + off` is the pointer slot the
-/// walk read `v` out of; re-reading it is what lets a cached answer prove the candidate is still
-/// reachable from the nest before anything is dereferenced.
+/// Where a candidate was found: `obj + off` is the slot `v` was read from, so a cached answer can
+/// prove the candidate is still reachable before anything is dereferenced.
 #[derive(Clone, Copy)]
 struct ResolveSite {
     obj: usize,
@@ -457,20 +384,15 @@ struct ResolveSite {
     v: usize,
 }
 
-/// Resolutions from earlier walks. Small and linear on purpose: there are a handful of distinct
-/// nests in flight during a loading window, and a fixed array cannot grow without bound across a
-/// session the way a map keyed on live addresses would.
+/// Resolutions from earlier walks: a handful of nests are in flight, so a small bounded list.
 static RESOLVE_CACHE: std::sync::Mutex<Vec<(ResolveKey, ResolveSite)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Cached resolves served, and walks actually performed. Both ride the `portrait-scan` log line, so
-/// a run says outright whether the cache is working rather than leaving it to be inferred. Local
-/// rather than telemetry counters: the pair is a property of this one function, and the log line it
-/// annotates is emitted from here.
+/// Cached resolves served and walks performed, printed on the `portrait-scan` line.
 static RESOLVE_CACHE_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static RESOLVE_CACHE_WALKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Entries retained. One per (nest, question) pair in flight; older ones are evicted from the front.
+/// Entries retained; the oldest are evicted first.
 const RESOLVE_CACHE_MAX: usize = 16;
 
 fn resolve_cache_get(key: ResolveKey) -> Option<ResolveSite> {
@@ -489,28 +411,14 @@ fn resolve_cache_put(key: ResolveKey, site: ResolveSite) {
     }
 }
 
-/// Like `find_d3d12_resource` but (a) returns the candidate object pointer alongside the resource, and
-/// (b) skips any candidate whose pointer == `exclude_v`. Lets the RT->SRV copy pick the SRV from its own
-/// single-texture nest, then the largest other texture in the offscreen nest as the content source --
-/// deterministic where plain "largest texture" is ambiguous between two same-size textures.
-/// `prefer_v` (0 = none): a previously pinned candidate -- if the scan reaches it and it still QIs as a
-/// valid texture, it wins immediately over the largest-candidate heuristic, so the resolved content source
-/// cannot flip between same-size RTs frame-to-frame (the cross-slot portrait-swap bug).
+/// `find_d3d12_resource` that also returns the candidate pointer and skips `exclude_v`, so the
+/// RT->SRV copy can take the largest texture other than the SRV. `prefer_v` (0 = none) is a pinned
+/// candidate that wins over "largest" when reached and still a valid texture.
 ///
 /// # Safety
 ///
-/// The address argument carries no precondition: every pointer hop is a fault-tolerant
-/// `safe_read_*`, so 0, garbage, or a freed address yields `None` instead of a fault.
-///
-/// The caller owns lifetime. The walk finishes with a real `QueryInterface` on a
-/// candidate whose vtable lives in a d3d12 module, and a QI against an object the game
-/// has already freed is an access violation this crate cannot catch. Call only while the
-/// renderer that owns this nest is still live (the draw tick's model/vtable gate), never
-/// across menu->world teardown. Render thread only: the resolve caches and the shared
-/// `RB_*` D3D12 objects are used without locking.
-///
-/// `exclude_v` and `prefer_v` are compared as raw candidate pointers only and are never
-/// dereferenced without the same QI validation, so a stale pin is a miss, not a fault.
+/// Same contract as [`find_d3d12_resource`]. `exclude_v` and `prefer_v` are compared as raw
+/// pointers and validated by the same QI, so a stale pin is a miss, not a fault.
 pub unsafe fn find_d3d12_resource_ex(
     start: usize,
     exclude_v: usize,
@@ -521,18 +429,9 @@ pub unsafe fn find_d3d12_resource_ex(
     if start == 0 || start == null {
         return None;
     }
-    // FPS parity root (bd FPS-root-perframe-find_d3d12_resource_ex-...-2026-07-22): this process-wide
-    // "largest TEXTURE2D" walk is a LOADING/portrait/boot-view readback helper. A per-frame caller was
-    // running it ~3400x in-world on reloads (load2/load3) vs 8x on load1, burning ~30ms/frame -- the
-    // 20fps reload root (present fast, composite skipped, focused, flip targets 60; the cost was here).
-    // Once the current fresh_deser epoch is genuinely in-world (world-clock live), there is no loading RT
-    // to find, so skip the scan -- the same per-epoch gate the composite (present_overlay.rs:277) and the
-    // lookat draw-tick (lookat_bone_hooks.rs:366) already use. Loading-time scans (world not yet live)
-    // still run. Boot-epoch exemption: `cur != 0`, matching the composite and
-    // the draw tick -- on epoch 0 the world clock can go live mid boot loading screen, and this gate
-    // then starved the staged readback (gx samples 0 all cover). Boot in-world stays cheap because the
-    // draw-tick callers idle via portrait_pipeline_idle_in_gameplay (load1 in-world measured 8 scans,
-    // bd FPS-root-...-2026-07-22); the reload fps protection (cur != 0) is unchanged.
+    // No scan once a switch epoch's world is live: an in-world caller ran it ~3400x on reloads at
+    // ~30ms/frame. Epoch 0 is exempt because its world clock goes live mid boot screen; its callers
+    // idle through `portrait_pipeline_idle_in_gameplay`.
     {
         use std::sync::atomic::Ordering as RbOrd;
         let cur = er_telemetry_core::counters::SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT
@@ -567,33 +466,21 @@ pub unsafe fn find_d3d12_resource_ex(
         return None;
     }
     let in_ranges = |v: usize, r: &[(usize, usize)]| r.iter().any(|&(lo, hi)| lo <= v && v < hi);
-    // VTABLE HARDENING (crash root fix 2026-07-03, runs +154662ms/+170480ms, previously
-    // misattributed to another crash). A real COM vtable lies past the PE header page of its
-    // module (.rdata), and its slot 0 (QueryInterface) points back into a d3d module's code. The
-    // plain `in_ranges(vt, &d3d)` check also accepted vt == module BASE: a freed heap chunk reused
-    // to store a d3d module handle (a base address) passed it, and the QI vcall then executed the
-    // PE header as code -- the crash RIP 0x300905a4d is literally the 'MZ\x90' signature bytes.
-    // Require both the vtable and its QI slot to sit >= 0x1000 into a d3d module before any vcall.
+    // A COM vtable lies past its module's PE header page, and its slot 0 (QueryInterface) points
+    // into d3d code. A freed chunk holding a module base passed a plain range check, and the QI
+    // vcall executed the PE header (crash RIP 0x300905a4d, the 'MZ\x90' bytes). Require both the
+    // vtable and its QI slot to sit >= 0x1000 into a d3d module.
     let d3d_vtable_ok = |vt: usize, r: &[(usize, usize)]| {
         r.iter().any(|&(lo, hi)| lo + 0x1000 <= vt && vt < hi)
             && unsafe { safe_read_usize(vt) }
                 .is_some_and(|qi| r.iter().any(|&(lo, hi)| lo + 0x1000 <= qi && qi < hi))
     };
 
-    // Answer from the previous walk's result when it still holds, because the walk is expensive in
-    // a way its shape does not show. Every `safe_read_usize` below is a `ReadProcessMemory`, which
-    // is an ntdll syscall per eight bytes, and the walk makes one per pointer slot of up to 256
-    // objects -- six to nine thousand syscalls. Measured 2026-09-21 on an autoload boot: this
-    // function logged 1702 times between +13663ms and +28342ms, once every 8.6ms, about twice per
-    // frame, and 77 of 127 sampled main-thread rips outside the game image landed in a 10KB window
-    // of `ntdll.dll` while the main thread ran at 85-98 percent of a core.
-    //
-    // The revalidation is three reads and one `QueryInterface`: the slot the candidate was found in
-    // must still hold it (reachability, which a bare pointer cache would not have), its vtable must
-    // still be a d3d12 module's, and it must still answer as the texture kind that was asked for. A
-    // resource that was freed, recreated, or resized out of range fails and falls through to the
-    // full walk. Entries are scoped to the loading window they were resolved in, so a new window
-    // resolves afresh rather than inheriting the previous character's render target.
+    // Reuse the previous walk's answer while it holds. Each `safe_read_usize` is a
+    // `ReadProcessMemory` syscall and a walk makes six to nine thousand; measured 2026-09-21 on an
+    // autoload boot, it ran every 8.6ms and 77 of 127 sampled main-thread rips outside the game
+    // landed in `ntdll.dll`. Revalidation is three reads and one QI: the slot still holds the
+    // candidate, its vtable is still a d3d12 module's, and it is still the asked-for texture kind.
     let key = ResolveKey {
         window: crate::portrait_load_windows::LOADWIN_INDEX.load(Ordering::SeqCst),
         start,
@@ -630,8 +517,7 @@ pub unsafe fn find_d3d12_resource_ex(
     let mut budget = 0u32;
     let mut d3d_hits = 0u32; // pointers whose vtable is in a d3d module
     let mut qi_fails = 0u32; // d3d candidates that failed the ID3D12Resource TEXTURE2D QI
-    // Collect the largest TEXTURE2D in the nest -- the offscreen RT, not the 1x1 null/dummy textures
-    // vkd3d leaves bound on unused descriptor slots (observed: the gx sub-nest is all 1x1).
+    // The largest TEXTURE2D: vkd3d leaves 1x1 dummies bound on unused descriptor slots.
     let mut best: Option<(ID3D12Resource, u64, usize, ResolveSite)> = None;
     while let Some((obj, depth)) = queue.pop() {
         if budget >= 256 {
@@ -650,10 +536,9 @@ pub unsafe fn find_d3d12_resource_ex(
                 && let Some(vt) = unsafe { safe_read_usize(v) }
             {
                 if d3d_vtable_ok(vt, &d3d) {
-                    // Confirmed d3d12-module vtable -> safe to QI for ID3D12Resource.
                     d3d_hits += 1;
                     if v == exclude_v {
-                        // Caller-excluded texture (e.g. the SRV) -- skip so we pick a different one.
+                        // Excluded by the caller (the SRV).
                     } else if let Some((res, area)) = unsafe {
                         if want_depth {
                             try_depth_texture2d(v)
@@ -663,7 +548,6 @@ pub unsafe fn find_d3d12_resource_ex(
                     } {
                         let site = ResolveSite { obj, off, v };
                         if prefer_v != 0 && v == prefer_v {
-                            // Pinned candidate still reachable + valid: it wins outright.
                             resolve_cache_put(key, site);
                             return Some((res, v));
                         }
@@ -698,14 +582,8 @@ pub unsafe fn find_d3d12_resource_ex(
 ///
 /// # Safety
 ///
-/// `list` must be a command list in the recording state, and `before` must be the
-/// resource's actual current state on the GPU timeline. A wrong `before` is not caught
-/// here -- the driver acts on it, which is a device-removal-class error, and the debug
-/// layer would flag it.
-///
-/// `res` is borrowed: the clone placed in the barrier is explicitly dropped afterwards, so
-/// the caller's reference count is left unchanged. It must stay alive until the recorded
-/// list has finished executing.
+/// `list` must be recording, and `before` must be the resource's actual state on the GPU timeline
+/// (a wrong one is a device-removal-class error). `res` must stay alive until the list has executed.
 pub unsafe fn record_transition(
     list: &ID3D12GraphicsCommandList,
     res: &ID3D12Resource,
@@ -725,28 +603,17 @@ pub unsafe fn record_transition(
         },
     };
     unsafe { list.ResourceBarrier(std::slice::from_ref(&barrier)) };
-    // Release the clone we put into the barrier so `res` (the borrowed game resource) is untouched.
-    // Explicit deref of the ManuallyDrop union field (`Transition`) is required; only `pResource`
-    // owns a COM ref, so dropping it alone fully balances the clone (other fields are Copy).
+    // Only `pResource` owns a COM ref, so dropping it balances the clone.
     unsafe { ManuallyDrop::drop(&mut (*barrier.Anonymous.Transition).pResource) };
 }
 
 /// D3D12 readback of the offscreen render target behind `gpu_child` into tightly-packed RGBA8.
 ///
-/// Returns `(width, height, rgba8)` on success, `None` on any failure. Never panics, never crashes,
-/// never Releases the game's resource, never touches the game's command queue.
+/// `None` on any failure. Never releases the game's resource or touches the game's command queue.
 ///
 /// # Safety
 ///
-/// The address argument carries no precondition: every pointer hop is a fault-tolerant
-/// `safe_read_*`, so 0, garbage, or a freed address yields `None` instead of a fault.
-///
-/// The caller owns lifetime. The walk finishes with a real `QueryInterface` on a
-/// candidate whose vtable lives in a d3d12 module, and a QI against an object the game
-/// has already freed is an access violation this crate cannot catch. Call only while the
-/// renderer that owns this nest is still live (the draw tick's model/vtable gate), never
-/// across menu->world teardown. Render thread only: the resolve caches and the shared
-/// `RB_*` D3D12 objects are used without locking.
+/// Same contract as [`find_d3d12_resource`].
 pub unsafe fn readback_offscreen_rgba8(gpu_child: usize) -> Option<(u32, u32, Vec<u8>)> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         readback_offscreen_rgba8_inner(gpu_child)
@@ -755,30 +622,13 @@ pub unsafe fn readback_offscreen_rgba8(gpu_child: usize) -> Option<(u32, u32, Ve
     .flatten()
 }
 
-/// Per-frame display readback: re-resolve the offscreen nest's content RT fresh each frame -- but prefer
-/// the pinned candidate (`PROFILE_RT_PIN`) when it is still reachable, so the resolved source cannot flip
-/// to another profile slot's same-size RT mid-load (the cross-slot swap bug). Falls back to the largest-
-/// texture heuristic only while unpinned or after the pinned RT was recreated/torn down. Copies with the
-/// CACHED `RB_FAST_*` objects so it succeeds every frame (vs the per-call object creation that only
-/// published ~4x). Returns the candidate pointer alongside the pixels; the caller pins it once the frame
-/// is confirmed to be a real (non-checker) head. Fault-guarded; caller must gate on a live renderer/model
-/// so the scan can't race a teardown free.
-/// (Step 2: no longer called -- it was the coherent read's scan fallback, dropped with the staged split.
-/// Kept as the proven standalone color readback for reference.)
+/// Standalone color readback (uncalled): resolves the content RT fresh, preferring the pinned
+/// `PROFILE_RT_PIN`, and copies with the cached `RB_FAST_*` objects. Returns the candidate pointer
+/// for the caller to pin.
 ///
 /// # Safety
 ///
-/// The address argument carries no precondition: every pointer hop is a fault-tolerant
-/// `safe_read_*`, so 0, garbage, or a freed address yields `None` instead of a fault.
-///
-/// The caller owns lifetime. The walk finishes with a real `QueryInterface` on a
-/// candidate whose vtable lives in a d3d12 module, and a QI against an object the game
-/// has already freed is an access violation this crate cannot catch. Call only while the
-/// renderer that owns this nest is still live (the draw tick's model/vtable gate), never
-/// across menu->world teardown. Render thread only: the resolve caches and the shared
-/// `RB_*` D3D12 objects are used without locking.
-///
-/// Also inherits the single-thread rule of the cached `RB_FAST_*` objects it copies with.
+/// Same contract as [`find_d3d12_resource`].
 #[allow(dead_code)]
 pub unsafe fn readback_offscreen_fast(gpu_child: usize) -> Option<(u32, u32, Vec<u8>, usize)> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
@@ -790,25 +640,15 @@ pub unsafe fn readback_offscreen_fast(gpu_child: usize) -> Option<(u32, u32, Vec
     .flatten()
 }
 
-/// Consume the coherently-captured depth for this tick (clears it so it is used exactly once and never
-/// carried to a later frame). `None` -> the caller reads depth fresh (the legacy separate path).
-/// (Step 2: no longer on the live path -- the worker reads depth from the staging slot directly. Left per
-/// the design note; the writer was removed with `readback_offscreen_fast_coherent`.)
+/// Take the coherently-captured depth, once (uncalled: nothing writes `COHERENT_DEPTH`).
 #[allow(dead_code)]
 pub fn take_coherent_depth() -> Option<(u32, u32, Vec<f32>, usize)> {
     COHERENT_DEPTH.lock().ok().and_then(|mut g| g.take())
 }
 
-// (The old Vec-returning `readback_offscreen_fast_coherent` wrapper + its COHERENT_DEPTH stash were
-// removed in Step 2: the render thread no longer de-swizzles into Vecs, so there is nothing to stash --
-// it hands the worker a staging-buffer slot instead. See `readback_offscreen_color_depth_staged` below.
-// `take_coherent_depth`/`COHERENT_DEPTH` are left as dead code per the Step-2 design note.)
-
-/// A staged readback (Step 2 worker offload): the render thread resolved the offscreen color RT + its
-/// depth sibling, recorded both copies into one command list, executed + waited on one fence (so the game
-/// RT is released synchronously and the staging buffers hold the data), but did not map or de-swizzle. The
-/// worker maps `slot`'s staging buffers and de-swizzles from the footprint metadata below. Carries no game
-/// pointer and no D3D12 object -- only the ring `slot` index + plain scalars.
+/// A staged readback: color and depth were copied into ring `slot`'s staging buffers and waited on,
+/// but not mapped or de-swizzled; the worker does that from this footprint metadata. Holds no game
+/// pointer and no D3D12 object.
 pub struct StagedReadback {
     pub slot: usize,
     pub cw: u32,
@@ -826,9 +666,8 @@ pub struct StagedReadback {
     pub color_from_bundle: bool,
 }
 
-/// RAII guard for a claimed ring slot: on drop it frees the slot (state -> free) unless committed. On the
-/// render thread a claimed slot must be released on any failure (`?` early-return or panic); on success the
-/// guard is committed and the worker frees the slot after it finishes de-swizzling + publishing.
+/// Frees a claimed ring slot on drop unless committed; a committed slot is freed by the worker after
+/// it publishes.
 struct SlotGuard {
     slot: usize,
     committed: bool,
@@ -841,35 +680,16 @@ impl Drop for SlotGuard {
     }
 }
 
-/// Coherent staged readback of the offscreen color RT and its depth sibling (Step 2). Picks the next ring
-/// slot; if it is still busy (worker behind) drops the frame (bumps `RB_COH_SLOT_BUSY_DROPS`, returns
-/// `None` -- mirror the existing skip path; `copy_offscreen_rt_to_srv` and the rest of the draw tick still
-/// run). Otherwise claims it, does resolve + record-copy + execute + wait on the single shared queue/fence
-/// (keeping the wait on the render thread so the game RT is released here), and returns the slot + footprint
-/// metadata. Does not map or de-swizzle -- the worker does that from the staging buffers. `None` on any
-/// resolve/copy failure (caller skips). Never touches the game's queues; catch_unwind; fault-guarded.
+/// Staged readback of the offscreen color RT and its depth sibling into the next ring slot, waited
+/// on here so the game RT is released on the render thread. A busy slot drops the frame
+/// (`RB_COH_SLOT_BUSY_DROPS`); the render thread never blocks.
 ///
 /// # Safety
 ///
-/// The address argument carries no precondition: every pointer hop is a fault-tolerant
-/// `safe_read_*`, so 0, garbage, or a freed address yields `None` instead of a fault.
-///
-/// The caller owns lifetime. The walk finishes with a real `QueryInterface` on a
-/// candidate whose vtable lives in a d3d12 module, and a QI against an object the game
-/// has already freed is an access violation this crate cannot catch. Call only while the
-/// renderer that owns this nest is still live (the draw tick's model/vtable gate), never
-/// across menu->world teardown. Render thread only: the resolve caches and the shared
-/// `RB_*` D3D12 objects are used without locking.
-///
-/// This one claims a ring slot and hands its staging buffers to the consume worker. The
-/// returned `StagedReadback` names a slot the worker will map; the caller must publish it
-/// to the worker (or release it) exactly once, or that slot stays busy and every later
-/// frame is dropped.
+/// Same contract as [`find_d3d12_resource`]. The returned slot must be handed to the worker exactly
+/// once, or it stays busy and every later frame is dropped.
 pub unsafe fn readback_offscreen_color_depth_staged(gpu_child: usize) -> Option<StagedReadback> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // Pick + claim the next ring slot (round-robin). If it is still busy the worker has not finished
-        // consuming it, so drop this frame's readback (the render thread never blocks -- intended
-        // backpressure).
         let slot = RB_COH_FRAME.fetch_add(1, Ordering::SeqCst) % RB_COH_RING;
         if RB_COH_SLOT_STATE[slot]
             .compare_exchange(
@@ -883,8 +703,6 @@ pub unsafe fn readback_offscreen_color_depth_staged(gpu_child: usize) -> Option<
             RB_COH_SLOT_BUSY_DROPS.fetch_add(1, Ordering::SeqCst);
             return None;
         }
-        // The slot is now busy (claimed). The guard frees it on any `?`-failure or panic below; on success
-        // it is committed and the worker frees it after de-swizzle + publish.
         let mut guard = SlotGuard {
             slot,
             committed: false,
@@ -905,19 +723,12 @@ pub unsafe fn readback_offscreen_color_depth_staged(gpu_child: usize) -> Option<
     .flatten()
 }
 
-/// Render-thread half of the staged readback: resolve color + its depth sibling, record both
-/// CopyTextureRegion into ring `slot`'s staging buffers on the single shared queue/list, execute + Signal +
-/// wait (one fence), and return the slot + footprint metadata. No map, no de-swizzle (the worker does
-/// those). The game RT owned refs (`color_res`/`depth_res`) drop at end of scope -- safe: the wait
-/// guarantees the GPU copy finished, so the staging buffers hold the data and the game RT is no longer
-/// needed. `None` on any COM/resolve failure (the caller frees the slot via the guard).
+/// Render-thread half of the staged readback: record both copies into `slot`'s staging buffers on
+/// one list, execute, and wait on one fence. The game RT refs drop at the end, after the wait.
 unsafe fn readback_resolve_copy_wait(gpu_child: usize, slot: usize) -> Option<StagedReadback> {
     unsafe {
-        // Resolve the color from the same render-target bundle as the depth (bundle+0x30 RTV), so the two
-        // are the same render pass's paired siblings -- the fix for the 2nd-character desync, where the
-        // pinned color and the bundle depth came from different bundles (temporally coherent via the one
-        // fence, but not identity-coherent). Fall back to the RT-pin scan only if the bundle RTV view is
-        // unavailable (mid-load renderers whose scene chain is null/redirected).
+        // Color from the depth's own bundle, so they are one pass's pair; the pin scan only when the
+        // bundle chain is unavailable.
         let bundle_color = offscreen_color_view(gpu_child)
             .and_then(|rtv| find_d3d12_resource_ex(rtv, 0, false, 0));
         let (color_res, color_cand, color_identity_proven) = match bundle_color {
@@ -925,11 +736,8 @@ unsafe fn readback_resolve_copy_wait(gpu_child: usize, slot: usize) -> Option<St
             None => {
                 let prefer_c = PROFILE_RT_PIN.load(Ordering::SeqCst);
                 let (r, c) = find_d3d12_resource_ex(gpu_child, 0, false, prefer_c)?;
-                // The strict green/wrong-buffer gate must reject arbitrary scan fallback frames, but a
-                // scan fallback that returns the previously bundle-proven pin is still identity-proven:
-                // the candidate pointer was latched only after a non-checker bundle frame published.
-                // This covers mid-load windows where the bundle chain temporarily misses even though the
-                // same RT remains reachable through the wrapper nest.
+                // A scan that returns the pin is still identity-proven: the pin is latched only
+                // after a bundle frame published.
                 (r, c, prefer_c != 0 && c == prefer_c)
             }
         };
@@ -948,8 +756,6 @@ unsafe fn readback_resolve_copy_wait(gpu_child: usize, slot: usize) -> Option<St
         }
         LOADING_BG_PORTRAIT_FORMAT.store(cformat.0 as usize, Ordering::SeqCst);
 
-        // Depth sibling via the deterministic bundle-paired chain (find_depth_resource now walks the
-        // scene's own DSV with no pin), so it is this scene's depth, not a drifted foreign buffer.
         let (depth_res, _depth_cand) = find_depth_resource(gpu_child)?;
         let mut cfoot = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
         let mut ctotal: u64 = 0;
@@ -974,10 +780,7 @@ unsafe fn readback_resolve_copy_wait(gpu_child: usize, slot: usize) -> Option<St
         if dw == 0 || dh == 0 || dw > MAX_RT_DIM || dh > MAX_RT_DIM {
             return None;
         }
-        // Coherence GUARD: color and its depth sibling must share dimensions -- a mismatch means the
-        // depth is not this color's pair (the drift bug), so reject the frame rather than copy a bad pair
-        // (the caller falls back). This is a sanity check on the deterministic pointer, not a size-based
-        // resolution heuristic.
+        // A pair must share dimensions; a mismatch means the depth is not this color's sibling.
         if dw != cw || dh != ch {
             return None;
         }
@@ -1019,7 +822,7 @@ unsafe fn readback_resolve_copy_wait(gpu_child: usize, slot: usize) -> Option<St
             RB_COH_LIST.store(list.into_raw() as usize, Ordering::SeqCst);
             RB_COH_FENCE.store(fence.into_raw() as usize, Ordering::SeqCst);
         }
-        // (Re)create the readback buffers on footprint-size change (won't change for a fixed RT/depth).
+        // (Re)create the readback buffers when the footprint size changes.
         let heap_props = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_READBACK,
             CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -1169,8 +972,6 @@ unsafe fn readback_resolve_copy_wait(gpu_child: usize, slot: usize) -> Option<St
             return None;
         }
         let base_list: ID3D12CommandList = list.cast().ok()?;
-        // Stall-split diagnostic: time the GPU-wait (removable by an async ring buffer) separately from
-        // the CPU de-swizzle below (which stays on the render thread even async).
         let rb_wait_t0 = std::time::Instant::now();
         queue.ExecuteCommandLists(&[Some(base_list)]);
         let val = RB_COH_FENCEVAL.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1188,8 +989,7 @@ unsafe fn readback_resolve_copy_wait(gpu_child: usize, slot: usize) -> Option<St
             .fetch_add(rb_wait_t0.elapsed().as_micros() as usize, Ordering::SeqCst);
         PORTRAIT_RB_COUNT.fetch_add(1, Ordering::SeqCst);
 
-        // Success: record this frame's color provenance for the strict publish gate (a de-swizzle failure
-        // later in the worker just skips the publish; it does not un-prove the color source here).
+        // Color provenance for the strict publish gate.
         PROFILE_COLOR_SRC_BUNDLE_LAST.store(color_identity_proven as usize, Ordering::SeqCst);
         if color_identity_proven {
             PROFILE_COLOR_FROM_BUNDLE.fetch_add(1, Ordering::SeqCst);

@@ -1,8 +1,5 @@
-//! Every game address this DLL uses, as a 2.7.2.0 RVA.
-//!
-//! The repo convention: an RVA in Rust is measured on 2.7.2.0 (`eldenring-deobf-1.17.2.bin`) and
-//! is refused at runtime on any other build, so the feature that needed it logs that it is off.
-//! How each address was first found is in `docs/recon/npc-summons-addresses.tsv`.
+//! Every game address this DLL uses, as a 2.7.2.0 RVA (`eldenring-deobf-1.17.2.bin`), refused at
+//! runtime on any other build. Provenance: `docs/recon/npc-summons-addresses.tsv`.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -423,6 +420,4 @@ pub(crate) mod tree {
 /// `SummonBuddyManager+0x20`: the requested summon SpEffect, `207000 + level` for the Mimic Tear.
 pub(crate) const BUDDY_MANAGER_REQUEST: usize = 0x20;
 
-// `BUDDY_PARAM_ST` and `CHARACTER_INIT_PARAM` field offsets live in `er_npc_summons_core::mimic`
-// and `er_npc_summons_core::dress`, which lay a companion's values into a copy of the row; the two
-// getters the copies are served through are in `getter_sites.rs`.
+// Row field offsets: `er_npc_summons_core::mimic` and `::dress`; getters: `getter_sites.rs`.

@@ -1,19 +1,12 @@
-//! The two STRUCTS the HUD RETARGET touches, and the build gate in front of them.
-//!
-//! # Why this is a second offset table and not more rows in `possess::layout`
-//!
-//! `possess::layout` describes what the possession engine writes: `ChrCtrl`, the manipulator
-//! override, the neuter flags. This describes what the HUD post-pass reads and where it puts the
-//! answer. They are separate questions with separate evidence, and the one field they have in
-//! common -- `CSChrDataModule.hp` -- is asserted equal to its counterpart there by a test below,
-//! so the duplication cannot drift into a disagreement without failing.
+//! The two structs the HUD retarget touches, and the build gate in front of them. Separate from
+//! `possess::layout` (separate evidence); the shared `CSChrDataModule.hp` is asserted equal by a
+//! test below.
 //!
 //! # Where the offsets were read
 //!
-//! Every constant here was read out of `eldenring-deobf-1.17.2.bin` (2.7.2.0) at its site inside
-//! `CSFeManImp::UpdatePlayerComponents` (`0x140773db0`, a `.pdata` start of length `0x16c2`); the
-//! same span was read on 1.16.2, 1.17.0 and 1.17.1 before, and agreed instruction for instruction
-//! each time. The vitals span:
+//! From `eldenring-deobf-1.17.2.bin` (2.7.2.0) inside `CSFeManImp::UpdatePlayerComponents`
+//! (`0x140773db0`, `.pdata` length `0x16c2`); the span agreed instruction for instruction on
+//! 1.16.2, 1.17.0 and 1.17.1:
 //!
 //! | field | 2.7.2.0 | instruction |
 //! |---|---|---|
@@ -37,66 +30,39 @@
 //! start agreed with 1.17.1 instruction for instruction once rip-relative displacements were
 //! masked.
 //!
-//! A second, independent witness agreed for 1.16.2 and 1.17:
-//! `scripts/re117_module_field_scan.py` sweeps every `componentContainer+0x190` ->
-//! `module+0x00` -> `[module+disp]` chain in both flat images and finds the same six
-//! data-module offsets in both with identical site counts -- `+0x138` 47/47, `+0x13c` 15/15,
-//! `+0x148` 11/11, `+0x14c` 11/11, `+0x154` 11/11, `+0x158` 8/8.
+//! Corroboration for 1.16.2 and 1.17 (not per-site proof): `scripts/re117_module_field_scan.py`
+//! sweeps every `componentContainer+0x190` -> `module+0x00` -> `[module+disp]` chain in both flat
+//! images and finds the same six data-module offsets with identical site counts -- `+0x138` 47/47,
+//! `+0x13c` 15/15, `+0x148` 11/11, `+0x14c` 11/11, `+0x154` 11/11, `+0x158` 8/8. Per-site proof is
+//! the vitals span above plus the `offset_of!` cross-check in `crate::hud::detour`.
 //!
-//! Read that for what it is: corroboration that the layout did not shift, not proof of any
-//! individual site. Identical counts would also survive a renumbering that happened to preserve
-//! them. The per-site proof is the disassembly of the vitals span above, plus the compile-time
-//! `offset_of!` cross-check in `crate::hud::detour` against `fromsoftware-rs`'s separately
-//! derived `CSChrDataModule`.
+//! `ChrIns` grew eight bytes at `+0x3b8` on 1.17 with its size unchanged, so a stale offset reads
+//! a neighbour without faulting; [`Layout::for_build`] answers `None` on an unmeasured build.
 //!
-//! **That is not a licence to skip the gate.** `ChrIns` grew eight bytes at `+0x3b8` on 1.17 with
-//! its size unchanged, so a stale offset on this game reads the neighbouring field instead of
-//! faulting -- there is no crash to notice. [`Layout::for_build`] therefore answers `None` on any
-//! build nobody has measured, and the detour is not installed at all rather than installed with
-//! offsets whose provenance is "they were the same last time".
+//! # Names
 //!
-//! # Provenance of the names
-//!
-//! Not inferred from position. Both structures are curated in the 1.16.2 named Ghidra dump and
-//! every field below was taken from `getStructure` by NAME:
+//! Taken by name from `getStructure` in the 1.16.2 named Ghidra dump:
 //! `FrontEndViewValues` (`playerHp`, `maxRecoverableHp`, `hpMax`, `hpMaxUncapped`, `fp`, `fpMax`,
 //! `stamina`, `staminaMax`) and `CSChrDataModule` (`hp`, `hpMax`, `hpMaxUncapped`, `fp`, `fpMax`,
 //! `stamina`, `staminaMax`, `recoverableHpLeft`). `CSChrDataModule`'s names independently agree
 //! with `fromsoftware-rs`'s model of the same struct, which is asserted in `hud::detour`.
 
-// Pure arithmetic and constants; ungated so the tests below run on the host.
+// Pure constants, ungated so the tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use er_game_base::game_build::{FileVersion, SUPPORTED_FILE_VERSION};
 
-/// `CSFeManImp+0x80`, where the `FrontEndViewValues` sub-object begins.
-///
-/// Test-only, and deliberately not a term in any calculation: every offset in [`ViewOffsets`] is
-/// quoted from the game's own disassembly as `[rsi+0xNN]` with `rsi` the `CSFeManImp`, so nothing
-/// adds this to anything. It exists so a reader checking those numbers against the curated
-/// `FrontEndViewValues` struct -- where the same fields are named at `0xNN - 0x80` -- can
-/// reconcile the two numbering schemes, and so the test below can assert the offsets really do
-/// land inside that sub-object rather than merely somewhere in the manager.
+/// `CSFeManImp+0x80`, where `FrontEndViewValues` begins. Test-only: [`ViewOffsets`] are quoted as
+/// `[rsi+0xNN]` from the `CSFeManImp`, and the curated struct names the same fields at
+/// `0xNN - 0x80`.
 #[cfg(test)]
 const FRONT_END_VIEW_VALUES: usize = 0x80;
 
-/// What the HUD reads, as offsets from the `CSFeManImp`.
+/// What the HUD reads, as offsets from the `CSFeManImp`; only these eight are overwritten.
 ///
-/// # These eight are the whole claim
-///
-/// `UpdatePlayerComponents` writes far more than eight fields; the post-pass overwrites only
-/// these, which is precisely why runes, equipment, the great rune and the spell slots keep
-/// reading the real player. Those come from `PlayerGameData` (vtable `+0x168`) and
-/// `GetWeaponGaitemHandleBySlot` (vtable `+0x230`) and are never touched here.
-///
-/// # `HP_MAX` is not the maximum
-///
-/// The trap in this struct, and the one a reader will otherwise assume away. The game computes
-/// `view.hpMax = data.hpMaxUncapped - data.hpMax`, so the field named `hpMax` holds the
-/// difference -- the amount of maximum HP currently lost, i.e. the darkened right-hand segment of
-/// the bar. The bar's full width is [`ViewOffsets::hp_max_uncapped`]. For a character with no
-/// max-HP reduction the two source fields are equal and this field is zero, which is what looks
-/// like a max that happens to be broken. See [`crate::hud::vitals::Source::view`].
+/// `hpMax` is not the maximum: the game computes `view.hpMax = data.hpMaxUncapped - data.hpMax`,
+/// the lost max (the bar's darkened right-hand segment, zero with no reduction). The full width is
+/// [`ViewOffsets::hp_max_uncapped`]. See [`crate::hud::vitals::Source::view`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ViewOffsets {
     /// `FrontEndViewValues.playerHp`, `int`. Current HP.
@@ -119,10 +85,8 @@ pub(crate) struct ViewOffsets {
 
 /// Where the values come from, as offsets from the `CSChrDataModule`.
 ///
-/// The module is reached the same way the game reaches it: `ChrIns+0x190` `componentContainer`,
-/// then the container's first slot (`+0x00`). This is the generic data module every `ChrIns` has,
-/// which is the entire reason a creature can feed the player's HUD at all -- nothing here is
-/// `PlayerIns`-shaped.
+/// Reached as the game does (`ChrIns+0x190` `componentContainer`, slot `+0x00`): the generic data
+/// module every `ChrIns` has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SourceOffsets {
     /// `CSChrDataModule.hp`.
@@ -136,7 +100,7 @@ pub(crate) struct SourceOffsets {
     pub(crate) recoverable_hp: usize,
     /// `fp`.
     pub(crate) fp: usize,
-    /// `fpMax`. **Zero on essentially every creature**; see [`crate::hud::vitals`].
+    /// `fpMax`. Zero on essentially every creature; see [`crate::hud::vitals`].
     pub(crate) fp_max: usize,
     /// `stamina`.
     pub(crate) stamina: usize,
@@ -223,9 +187,7 @@ mod tests {
         assert_eq!(Layout::for_build(None), None, "the host has no game image");
     }
 
-    /// The cross-check against the possession engine's own table. `CSChrDataModule.hp` is the one
-    /// field both modules name, and two tables disagreeing about it would mean one of them is
-    /// reading a different struct than it thinks.
+    /// `CSChrDataModule.hp` agrees with the possession engine's table.
     #[test]
     fn the_shared_data_module_offset_agrees_with_the_possession_table() {
         assert_eq!(
@@ -234,9 +196,7 @@ mod tests {
         );
     }
 
-    /// Every view field must be a distinct 4-byte slot inside `FrontEndViewValues`, and none may
-    /// alias another. A transposed pair here would write stamina into the FP bar -- visible, but
-    /// only to someone playing, and only after a build.
+    /// Every view field is a distinct 4-byte slot inside `FrontEndViewValues`.
     #[test]
     fn the_eight_view_offsets_are_distinct_and_do_not_overlap() {
         let all = [
@@ -259,8 +219,7 @@ mod tests {
                 pair[1]
             );
         }
-        // ...and all of them sit inside the sub-object the struct docs name, past its 4-byte
-        // leading flag.
+        // Past the sub-object's 4-byte leading flag.
         for offset in all {
             assert!(
                 offset > FRONT_END_VIEW_VALUES,
@@ -269,29 +228,21 @@ mod tests {
         }
     }
 
-    /// Same for the source side, and additionally that the vitals are the one contiguous
-    /// `hp/hpMax/hpMaxUncapped ... fp/fpMax ... stamina/staminaMax` block the dump describes:
-    /// each triple ascends by exactly four bytes.
+    /// The source vitals form the dump's contiguous block.
     #[test]
     fn the_source_offsets_form_the_contiguous_vitals_block() {
         assert_eq!(MEASURED.source.hp_max - MEASURED.source.hp, 4);
         assert_eq!(MEASURED.source.hp_max_uncapped - MEASURED.source.hp_max, 4);
         assert_eq!(MEASURED.source.fp_max - MEASURED.source.fp, 4);
         assert_eq!(MEASURED.source.stamina_max - MEASURED.source.stamina, 4);
-        // `hpBase` sits between hpMaxUncapped and fp, and `fpBase` between fpMax and stamina;
-        // both are skipped, so those gaps are 8 rather than 4.
+        // `hpBase` and `fpBase` sit in the 8-byte gaps.
         assert_eq!(MEASURED.source.fp - MEASURED.source.hp_max_uncapped, 8);
         assert_eq!(MEASURED.source.stamina - MEASURED.source.fp_max, 8);
     }
 
-    /// The rally source is the only float among the reads. Pinning it separately is cheap and
-    /// stops a future edit from folding it into the int list, where it would be read as garbage.
+    /// The rally source, the only float, sits past the integer block.
     #[test]
     fn the_rally_source_sits_past_the_integer_block() {
-        // A `const` block rather than a plain `assert!`: both sides are constants, so this is
-        // decidable at compile time and clippy's `assertions_on_constants` rightly refuses to let
-        // it masquerade as a runtime check. Promoting it means a bad edit fails the build rather
-        // than one test run.
         const {
             assert!(MEASURED.source.recoverable_hp > MEASURED.source.stamina_max);
             // `staminaBase` is the field between them.

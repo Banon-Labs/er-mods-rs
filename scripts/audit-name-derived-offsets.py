@@ -196,11 +196,8 @@ def rust_files():
     for p in sorted(REPO.rglob("*.rs")):
         rel = p.relative_to(REPO).as_posix()
         # Relative parts, not absolute ones. `REPO` is this script's own checkout, and a
-        # `git worktree` checkout lives at `<repo>/.worktrees/<name>` -- so every absolute path
-        # under it contains `.worktrees` and the old test excluded the entire corpus. The audit
-        # then found zero constants and `--selftest` failed with "kinds table names constants
-        # that no longer exist", listing all 200-odd of them: a gate that is vacuous in exactly
-        # the place a closure gets verified, reporting it as a mass deletion.
+        # `git worktree` checkout lives at `<repo>/.worktrees/<name>`, so every absolute path
+        # under it contains `.worktrees` and an absolute test would exclude the entire corpus.
         if any(part in EXCLUDED_DIRS for part in Path(rel).parts):
             continue
         yield rel, p
@@ -337,9 +334,8 @@ def covering_accesses(capstone, md, blob, va, end, bases, bytes_wanted):
         #     field is there, and usually the strongest one available for an embedded object:
         #     `lea rcx,[rbx+0x2b0]` is the PlayerGameData constructor taking the address of the
         #     `equipment` sub-object to construct it in place, which is exactly what the gate's
-        #     `equipment` row at 0x2b0 rests on. Dropping `lea` entirely (the first version of
-        #     this change) silently took the only covering access away from PGD 0x2b0 and 0x960
-        #     and reported a coverage drop as if it were a correction.
+        #     `equipment` row at 0x2b0 rests on (dropping `lea` leaves PGD 0x2b0 and 0x960 with no
+        #     covering access).
         #
         #     A `lea`'s operand size is meaningless -- capstone reports the addressed type, not a
         #     transfer width -- so an address-of witness covers exactly its own byte.
@@ -483,10 +479,9 @@ def collect():
 # real compiler does with a real embedded sub-object.
 #
 #   0xba0  the upper half of the DLDateTime at 0xb98, written `and %r12,0x8(%rbx)` after
-#          `lea 0xb98(%rsi),%rbx`. It was called a LOAD_HANDLE until it was measured.
+#          `lea 0xb98(%rsi),%rbx`.
 #   0xdf0  the length of the DLString inside the FD4FilePathBase at 0xdd0, three `lea`s deep
-#          (rsi -> 0xdd0 -> 0xdd8 -> 0xde0), so it also proves the alias chains. It was called a
-#          "resident device" pointer until it was measured.
+#          (rsi -> 0xdd0 -> 0xdd8 -> 0xde0), so it also proves the alias chains.
 #
 # Both must be invisible to a `this`-relative reading and visible once the `lea` is followed; the
 # first half is what makes this a regression test rather than a tautology.

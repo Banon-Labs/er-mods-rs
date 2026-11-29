@@ -36,15 +36,8 @@
 //! * [`preview_cursor_slot`] -- after a foreign save is previewed, which slot the cursor should be
 //!   parked on.
 //!
-//! # The bug this closes
-//!
-//! `system_quit_profile_load_activate_hook` fed the raw cursor to `profile_slot_has_character` and
-//! to the foreign-preview commit as though it were a slot. A save whose only character sits in slot
-//! 3 previews as a one-row list, the user presses A on row 0, and the mod asked "does slot 0 hold a
-//! character" -- it does not, so the pick was refused with `slot holds no character`, six times in a
-//! row, while the native `load_activate` in the very same frame built the load job for slot 3
-//! (`loadgame-builder: 0x140826510 built for slot=3`, measured 2026-08-25 on 1.16.2). Any
-//! container whose characters are not dense from slot 0 was unloadable through the menu.
+//! A save whose only character sits in slot 3 previews as a one-row list: row 0 is slot 3
+//! (measured 2026-08-25 on 1.16.2, `loadgame-builder: 0x140826510 built for slot=3`).
 
 /// Character slots in one `ER0000.{sl2,co2}` container, and rows in a full ProfileSelect list.
 pub const PROFILE_SLOT_COUNT: usize = 10;

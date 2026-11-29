@@ -1,4 +1,4 @@
-//! Split from lib.rs (pure code reorganization, no behavior change).
+//! Own-stepper: drives the title menu and save mount from a patched title step.
 
 use super::*;
 

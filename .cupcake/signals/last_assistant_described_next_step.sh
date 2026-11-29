@@ -5,75 +5,30 @@
 #   * no_described_next_step (Stop): halts turn-end when the closing message names a concrete next
 #     action the agent could have begun in that turn, and the turn begins none of it.
 #
-# Why this exists (user directive 2026-09-08, in their words):
-#   "I feel like I probably should have a rego policy that catches this prose and encourages you to
-#    do the thing you talked about."
-# The instance: after seven runs proved that the writable data of `ersc.dll` does not hold the live
-# Seamless session pointer, a turn closed with "The next approach follows from the disassembly rather
-# than from hope: ... the address-space walk I deleted an hour ago is exactly the right tool pointed
-# at the right object this time. I'd rather say that plainly than dress up a seventh variation on
-# searching the one place we now know it isn't." -- and built none of it. `AGENTS.md` had banned this
-# in prose since July ("Before asking the user to proceed, ask yourself 'do I already know how to
-# proceed?' If yes, do not respond -- just proceed"), and prose did not stop it. Advisory text is
-# advisory; only a Stop hook that refuses the stop is binding.
+# A next step named impersonally ("the next approach follows from the disassembly ...") commits
+# nobody, so the first-person promise signal cannot see it (user directive 2026-09-08).
 #
-# The sibling guard `last_assistant_unexecuted_promise.sh` does not reach this shape, and that is the
-# gap being closed rather than a duplicate. Its `OPENER_RE` requires a first-person commitment
-# ("I'll", "I'm going to", "let me"). The failing sentence commits to no one: "the next approach
-# follows", "the address-space walk is the right tool". Naming the step impersonally is the more
-# comfortable way to leave it undone, since nobody was ever said to be doing it.
-#
-# The violation is a conjunction of five facts. All five must hold, and any one missing is fine:
-#   1. the turn names a concrete next action in a forward-looking prescription ("the next step is
-#      reading X", "the right approach would be to walk the address space", "what comes next is Y").
-#      The named thing must carry a work word, so a prescription with no work in it stays silent;
-#   2. no substantive tool call follows the sentence that named it -- the turn described the step and
-#      then did not begin it. A turn that says it and then runs it is the correct shape and is never
-#      touched;
-#   3. the turn does not hand the ball to the user -- no question, no either/or fork, no "want me
-#      to", no "once you have X";
-#   4. the turn does not state a genuine blocker -- nothing about needing sudo, a live game run,
-#      approval for a destructive step, a guard refusal, or a tool that is absent;
-#   5. no live background work is carrying it.
-# Emitted as one facts line, so the observation lives here and the rule lives in the policy:
+# The violation is five facts together:
+#   1. a forward-looking prescription of a concrete next action carrying a work word ("the next step
+#      is reading X", "the right approach would be to walk the address space");
+#   2. no substantive tool call after that sentence;
+#   3. no handoff to the user (a question, an either/or fork, "want me to", "once you have X");
+#   4. no genuine blocker (sudo, a live game run, approval, a guard refusal, an absent tool);
+#   5. no live background work carrying it.
+# Emitted as one facts line, the rule living in the policy:
 #   NEXTSTEPFACTS|nextstep=<clause>|acted=0|1|blocked=0|1|handoff=0|1|carried=0|1
 # Empty output when the turn named no next step at all.
 #
-# Biased hard toward staying quiet, and the bias was measured rather than asserted. A false positive
-# blocks a legitimate turn -- a genuine fork, a real blocker, a destructive step awaiting approval --
-# which costs more here than a miss. Replayed over 2,142 real turns from 70 session transcripts by
-# `scripts/audit-described-next-step-false-positives.py`, it fires on 9 (0.4%), and the sentence it
-# quotes back is a described-and-abandoned next step in each. Four narrowings earned their place in
-# that replay, each removing a class of hit that was not this defect:
-#   * a prescription used as an object or inside a subordinate clause is not a prescription. "on the
-#     next run:", "the part that decides the next step:", "a suspect that the next run will clear" --
-#     the word ahead of the phrase demotes it, and `PRECEDING_DEMOTERS` drops all three;
-#   * a copula is required after the phrase and a bare colon is refused, which is what separates "the
-#     next step is reading X" from "one delta to watch on the next run: ...";
-#   * "what is left is" and "is the right move" were dropped outright. Both read as definition or as
-#     justification for a move being made now, and both fired on turns that were doing the work;
-#   * a step contingent on something landing or merging is not startable, so it is exempt.
-# Fenced code, backticked spans and double-quoted spans are stripped before matching, so quoting the
-# ban -- this file, the policy, a test fixture, a report about the guard -- cannot trip it. Markdown
-# table rows are dropped too, for the reason `prose_only` records.
-#
-# Widened 2026-09-16, after four closers walked past it. Three of them put the copula in front of the
-# noun instead of behind it -- "which is the next edit", "which is the next step", "that would be the
-# next change" -- and `next_noun` wants its noun followed directly by a copula, so none of the three
-# reached it; `edit` and `change` were not in its noun list either. The fourth named the work as a
-# noun with no "next" in it at all: "The remaining work is to wire it into the game task." The
-# families that close those are `is_the_next`, `remaining_work`, `still_undone` and `not_yet_done`,
-# and each carries its own note below. Replayed over the same corpus (2,096 turn boundaries in the
-# ten newest transcripts) the widened set halts 12 of them against 2 before, and reading all twelve
-# found no turn that was doing the work: eight distinct turns, three of them counted once per
-# boundary that shares their window. Three narrowings came out of that reading rather than out of
-# taste, and each is recorded where it lives -- `half` out of `remaining_work`, `CAVEAT_FRAME_RE`
-# over `not_yet_done`, and "confirmed by you" added to `HANDOFF_RE`.
-#
-# The shared half of the classification (transcript discovery, turn bucketing, substantive work
-# against a status peek, blocked-on-user phrasing, live background work) comes from
-# `scripts/cupcake_turn_scan.py`, the same module the idle-hold and unexecuted-promise signals use, so
-# the guards cannot drift into disagreeing about the same turn. Fail-open (empty output) on any error.
+# Biased toward quiet, by measurement: replayed over 2,142 real turns
+# (`scripts/audit-described-next-step-false-positives.py`) it fires on 9 (0.4%). The narrowings:
+#   * a word ahead of the phrase demotes it (`PRECEDING_DEMOTERS`: "on the next run:");
+#   * a copula is required after the phrase, a bare colon refused;
+#   * "what is left is" and "is the right move" are not prescriptions;
+#   * a step contingent on something landing or merging is exempt.
+# The reversed-copula families (`is_the_next`, `remaining_work`, `still_undone`, `not_yet_done`)
+# carry their own notes below. Fenced, backticked and double-quoted spans and markdown table rows are
+# stripped first. The shared classification comes from `scripts/cupcake_turn_scan.py`. Fail-open
+# (empty output) on any error.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT
@@ -135,24 +90,18 @@ def prose_only(text):
 
 
 # --- (1) a forward-looking prescription of a next action ---------------------------------------
-# Each alternative is future-facing on its own, so no separate tense test is needed. The bare
-# prescription "the fix is to add a null check" is absent on purpose: it is the ordinary way to
-# report a fix that was just made, and including it turned completed work into a violation.
+# Each alternative is future-facing on its own. "the fix is to add a null check" is absent: it is
+# how a fix just made is reported.
 #
-# The nouns a next action gets named with. Shared by the two families that put the copula on either
-# side of them, so widening the list cannot leave one half behind. `edit`, `change` and `piece` were
-# added 2026-09-16 with the reversed-copula family below; `commit` was left out on purpose, because
-# "X is the next commit on the branch" is an ordinary report about history.
+# The nouns a next action is named with, shared by both copula orders. Not `commit`: "X is the next
+# commit on the branch" reports history.
 NEXT_NOUNS = (r"(?:approach|step|steps|move|thing|test|experiment|run|probe|attempt|action|check"
               r"|pass|iteration|lead|angle|task|fix|edit|edits|change|changes|piece|job|patch"
               r"|measurement)")
 
-# The participles a piece of undone work is named with. Two halves, both deliberate:
-#   * construction -- `built`, `wired`, `written`: an edit the agent makes;
-#   * measurement  -- `run`, `proven`, `watched`, `covered`: a run or a read the agent takes.
-# The measurement half is what reaches the closing shape decided in the policy comment under
-# "the unperformed measurement": a log line the agent's own code prints is an oracle it has, so
-# naming it as not yet seen is a step described rather than an observation it cannot make.
+# The participles undone work is named with: construction (`built`, `wired`, `written`) and
+# measurement (`run`, `proven`, `watched`), since a log line the agent's own code prints is an
+# oracle it has ("the unperformed measurement" in the policy).
 DONE_WORDS = """
 built rebuilt wired written rewritten implemented added created made done hooked patched fixed
 applied plumbed generated staged packaged compiled extended ported integrated finished started
@@ -168,11 +117,8 @@ PATTERNS = {
     # the binding layer". An adjective or two may sit before "next".
     "next_noun": r"\b(?:the|a|an|my|our)\s+(?:\w+\s+){0,2}next\s+" + NEXT_NOUNS + r"\s+"
                  r"\b(?:is|are|would|will|should|follows|comes|goes|has\s+to|needs\s+to)\b",
-    # The same prescription with the copula in front of the noun instead of behind it: "which is the
-    # next edit", "that would be the next change", "the pre-flight is the next step". This is the
-    # spelling the guard missed on 2026-09-16 -- see the policy comment. The relative pronoun is
-    # consumed by the pattern rather than left in front of it, because `PRECEDING_DEMOTERS` holds
-    # `which` and `that`, so a match starting at the copula would demote itself every time.
+    # The copula in front of the noun: "which is the next edit", "that would be the next change".
+    # The pronoun is consumed, since `PRECEDING_DEMOTERS` holds `which` and `that`.
     "is_the_next": r"(?:\b(?:which|that|this|it)\b\s+)?"
                    r"(?:is|are|'s|would\s+be|will\s+be|becomes)\s+the\s+next\s+" + NEXT_NOUNS + r"\b",
     # "the right approach would be", "a better test will be".
@@ -183,14 +129,10 @@ PATTERNS = {
     "way_forward": r"\bthe\s+(?:way|path|route)\s+forward\s+is\b",
     # "would be to walk the address space".
     "would_be_to": r"\bwould\s+be\s+to\s+(?:go\s+|then\s+|just\s+|actually\s+|first\s+)?[a-z]+\b",
-    # Undone work named as a noun: "the remaining work is to wire it into the game task", "the
-    # missing piece is the poll". The infinitive is required on the `what remains` spellings and on
-    # nothing else, because "what is left is" was deleted from this file once already for reading as
-    # a definition; "what is left to do is" cannot. `.cupcake/signals/last_assistant_diagnosis_
-    # without_fix.sh` draws the same line in `UNREAD_DEFER_RE`, so the two guards agree.
-    # `half` is deliberately not in the noun list: "the remaining half is not a code problem" is a
-    # finding about scope, and it was the one hit this family produced on the replay that named no
-    # work at all.
+    # Undone work as a noun: "the remaining work is to wire it in", "the missing piece is the poll".
+    # The `what remains`/`what is left` spellings need the infinitive, as `UNREAD_DEFER_RE` in
+    # last_assistant_diagnosis_without_fix.sh does. Not `half`: "the remaining half is not a code
+    # problem" is about scope.
     "remaining_work": r"\bthe\s+(?:remaining|outstanding|rest\s+of\s+the)\s+"
                       r"(?:work|piece|pieces|step|steps|change|changes|edit|edits|task|tasks|bit"
                       r"|bits)\s+(?:is|are|will\s+be|would\s+be)\b"
@@ -205,15 +147,8 @@ PATTERNS = {
                     r"|testing|running|measuring)\b"
                     r"|\bstill\s+needs?\s+to\s+be\s+" + DONE_PART + r"\b"
                     r"|\b(?:still|yet)\s+to\s+be\s+" + DONE_PART + r"\b",
-    # The same absence stated as a state rather than as a task: "the pre-flight itself is not built
-    # yet", "the poll is not implemented yet", "I have not yet watched it print".
-    #
-    # `yet` is required in every alternative, and that is the whole narrowing. Without it the
-    # sentence is a qualification -- "this is not proven at runtime" caveats a claim and says
-    # nothing about what happens next, and it is how most honest reports in this repo end. With it
-    # the sentence asserts that the thing is still owed, which is an outstanding item named and not
-    # taken. Measured, not reasoned: dropping the word fired on "the edit is in and the gate is
-    # green; it is not proven at runtime", which is a turn that delivered.
+    # The absence as a state: "the poll is not implemented yet". `yet` is required: without it,
+    # "it is not proven at runtime" is a caveat ending a delivered report.
     "not_yet_done": r"\bnot\s+yet\s+(?:been\s+)?" + DONE_PART + r"\b"
                     r"|\bnot\s+(?:been\s+)?" + DONE_PART + r"\s+yet\b"
                     r"|\b(?:isn'?t|aren'?t|hasn'?t|haven'?t)\s+(?:yet\s+(?:been\s+)?" + DONE_PART
@@ -230,13 +165,8 @@ that which whether while unless because since though although if when
 decides decided decide names named name mentions mentioned describes described
 """.split())
 
-# A sentence that announces itself as a qualification is a qualification, whatever the clause inside
-# it says. Applied to `not_yet_done` alone, because that family is the only one whose grammar is
-# shared with an ordinary caveat -- every other pattern here prescribes something outright. Out of
-# the replay rather than out of taste: "One caveat that matters for the merge order you asked about:
-# that branch is not written yet, so if 434/435/436 are ready before it is, merging them first costs
-# you slow pushes but nothing else" was a halt, and the undone branch in it is a premise of an
-# answer, not an item the turn stopped in front of.
+# A sentence framed as a qualification ("One caveat ...: that branch is not written yet, so ...")
+# is one. Only for `not_yet_done`, the family whose grammar a caveat shares.
 CAVEAT_FRAME_RE = re.compile(
     r"\bcaveat\b|\bto\s+be\s+clear\b|\bfor\s+the\s+record\b"
     r"|\bworth\s+(?:noting|saying)\b|\bnote\s+that\b|\bin\s+fairness\b",
@@ -318,9 +248,7 @@ def clause(text, m):
     return (prefix + clipped + " ...").replace("|", "/")
 
 
-# Scan every prose block, keep the last qualifying match, and remember which block held it. The block
-# index is what decides fact 2: a step named in block two and run before the turn ended is covered by
-# the tool call that follows it, while the same sentence in the closing block has nothing after it.
+# The last qualifying match and its block index, which decides fact 2.
 hit = None
 hit_index = -1
 for index, (kind, value) in enumerate(turn.blocks):
@@ -362,19 +290,11 @@ HANDOFF_RE = re.compile(
     r"|\bwould\s+you\s+(?:like|prefer|rather)\b"
     r"|\bmy\s+recommendation\b|\bi\s+recommend\b"
     r"|\bnext\s+(?:session|turn)\b|\bre-?initiate\b|\bre-?ask\b"
-    # A stated dependency on a user action plus a commitment to act on its result: "invade now and
-    # I'll read the log". Lifted verbatim from `BLOCKED_RES` in
-    # `.cupcake/signals/last_assistant_stall_on_friction.sh` so the two guards agree about the same
-    # sentence rather than each inventing a rule for it.
+    # "invade now and I'll read the log", as `BLOCKED_RES` in last_assistant_stall_on_friction.sh.
     r"|\b(?:and|then|once|after|when)\b[^.\n]{0,60}\bi'?ll\b"
     r"|\bonly\s+you\s+can\b"
-    # An outcome that can be settled only by the user looking. `AGENTS.md` names this as one of the
-    # four legitimate ways to end a turn -- "an in-game observation you have no oracle for" -- and
-    # the closing shape that says so is the passive one: "launched, but not yet confirmed by you or
-    # by any oracle, because there is no telemetry proving the close fired". It was a halt on the
-    # replay before this line existed. `by any oracle` is not enough on its own and is deliberately
-    # absent: naming the missing instrument is the agent's cue to build one, and the exemption is
-    # for the user's eyes, not for the absence.
+    # An outcome only the user's eyes can settle ("not yet confirmed by you"). `by any oracle` alone
+    # does not exempt: a missing instrument is the agent's to build.
     r"|\b(?:confirmed|verified|seen|observed|judged|decided)\s+(?:only\s+)?by\s+(?:you|the\s+user)\b"
     r"|\bby\s+(?:you|the\s+user)\s+or\s+by\b",
     re.IGNORECASE,
@@ -399,10 +319,8 @@ BLOCKER_RE = re.compile(
 blocked = bool(BLOCKER_RE.search(message))
 
 # --- (5) live background work is carrying it ----------------------------------------------------
-# Something running is not by itself cover, for the reason the promise guard records: a game session
-# the user is inspecting can be up for an hour, and an unrelated next step is deferred behind it, not
-# carried by it. It covers the step when the step waits on its result, or when the live thing is a
-# watcher this turn started.
+# Something running covers the step only when the step waits on its result or it is a watcher this
+# turn started; an hour-long game session does not carry an unrelated step.
 WAITS_ON_RESULT_RE = re.compile(
     r"\b(?:when|once|after|as\s+soon\s+as|the\s+moment|while|until)\b[^.\n]{0,60}?"
     r"\b(?:it|that|they|its|their|the\s+\w+)\b"

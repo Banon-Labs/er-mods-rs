@@ -1,48 +1,39 @@
 //! Save-write suppression: swallow the SL submit, report the save as succeeded.
 //!
-//! # What this does, in one sentence
-//!
-//! It stops ELDEN RING from ever *enqueueing* a save-write job, and then answers the
-//! game's own "did my save finish?" question with the code that means success -- so no
-//! byte is ever written, no backup is copied or deleted, and every native observer of
-//! the save lifecycle sees exactly the state a real successful save leaves behind.
+//! The game never enqueues a save-write job, and its own "did my save finish?" poll gets the
+//! success code, so no byte is written, no backup is copied or deleted, and every native
+//! observer of the save lifecycle sees the state a successful save leaves.
 //!
 //! # Shared core, one host DLL per process
 //!
-//! This crate is the suppression core linked by both the standalone
-//! `er-save-disable` (census/proof DLL) and the product `er-quickload` cdylib
-//! (save-game-flow WP1). The host DLL wires the seams before `install`:
+//! Linked by the standalone `er-save-disable` (census/proof DLL) and the product `er-quickload`.
+//! The host wires the seams before `install`:
 //!
-//! - [`set_log_sink`]: where human-readable lines go (the standalone's
-//!   `er-save-disable.log`, the product's autoload debug log).
-//! - [`set_publish_sink`]: called on the telemetry-publish schedule (install,
-//!   first-of-each-counter, milestones, every failure path). The standalone wires its
-//!   census snapshot writer through the witness reentrancy guard; the product wires a
-//!   no-op because its periodic telemetry writer exports the counters on its own cadence.
+//! - [`set_log_sink`]: where human-readable lines go.
+//! - [`set_publish_sink`]: called on the telemetry-publish schedule (install, first of each
+//!   counter, milestones, every failure path). The standalone wires its census snapshot writer
+//!   through the witness reentrancy guard; the product wires a no-op, since its periodic writer
+//!   exports the counters.
 //!
-//! Never load `er_save_disable.dll` alongside `er_quickload.dll` in one me3 profile:
-//! each carries its own MinHook instance and both would detour `0x140e730b0` /
-//! `0x140e71990`, corrupting each other's trampolines.
+//! Never load `er_save_disable.dll` beside `er_quickload.dll`: each carries its own MinHook
+//! instance and both detour `0x140e730b0` / `0x140e71990`.
 //!
-//! # The one-shot bypass (save-game-flow WP1)
+//! # The one-shot bypass
 //!
-//! With suppression global, the product needs exactly one sanctioned writer: the
-//! System->Quit "Save Game" row. [`arm_one_save_bypass`] arms a single-use token; the
-//! next SL save enqueue consumes it and is forwarded to the real trampoline (real
-//! submit, real write). Everything else keeps being swallowed.
+//! The product's one sanctioned writer is the System->Quit "Save Game" row.
+//! [`arm_one_save_bypass`] arms a single-use token; the next SL save enqueue consumes it and is
+//! forwarded to the real trampoline. Everything else is swallowed. The bypassed save can end
+//! three ways, all latched where [`take_bypass_final_status`] reads:
 //!
-//! That bypassed save then has to be observed to completion, and there are three ways it
-//! can end, all of them funnelled into the one latch [`take_bypass_final_status`] reads:
-//!
-//!   * the SL worker's job body returns -- [`adopt_completed_save_job_as_final_status`],
-//!     the signal that needs nobody to poll and therefore always exists;
+//!   * the SL worker's job body returns ([`adopt_completed_save_job_as_final_status`], which
+//!     needs nobody to poll);
 //!   * a native poll consumer answers first (`DoSaveStuff` / the "saving..." MenuJob);
-//!   * the native enqueue refuses the submit, which is terminal on the spot.
+//!   * the native enqueue refuses the submit, terminal on the spot.
 //!
-//! [`bypass_final_status_source`] says which of them it was, so a commit that only ended
-//! because the caller's watchdog expired stays distinguishable from one that was observed.
+//! [`bypass_final_status_source`] says which, so a commit ended only by the caller's watchdog
+//! stays distinguishable from an observed one.
 //!
-//! # Why this layer and not another (2.7.2.0, all addresses byte-verified)
+//! # Why this layer (2.7.2.0, all addresses byte-verified)
 //!
 //! Every save in the game is request-based and asynchronous. A trigger sets
 //! `GameMan+0xb72`/`+0xb73`; a per-frame dispatcher serializes the data and hands it to
@@ -59,9 +50,8 @@
 //!
 //! `FUN_140e730b0` has exactly five callers image-wide (the five above) and is the
 //! *only* caller of `FUN_14240edc0`, which is in turn the only caller of the write
-//! enqueue `FUN_1424126a0`. So `FUN_140e730b0` is not "a good place to intercept" --
-//! it is the unique, provable choke point for every save write the game can perform,
-//! including the boot-time system-slot save that no trigger-level hook would have seen.
+//! enqueue `FUN_1424126a0`: the unique choke point for every save write, including the
+//! boot-time system-slot save no trigger-level hook sees.
 //!
 //! It is also strictly *above* the thread hand-off: `CopyFileW` of `ER0000.sl2.bak`
 //! (`FUN_1424147e0`), the `.bak` delete, the BND4 rebuild (`FUN_142417810`), the
@@ -84,27 +74,21 @@
 //! place: an early-out taken when `iodev+0x10 == 0`, i.e. when *no save request object
 //! exists at all*. Every other return path goes through the job-state jump table and
 //! can only produce 0,1,2,7,8,9. So the detour calls the original first and only
-//! rewrites a `4`. A `4` observed by the original is proof that there is no in-flight
-//! save to lie about -- the guard is structural, not a heuristic, and needs no struct
-//! offsets, no game-state reads and no timing window.
+//! rewrites a `4`, which proves no save is in flight: a structural guard needing no struct
+//! offsets, game-state reads or timing window.
 //!
 //! Natively a `4` means "nothing was submitted", which `DoSaveStuff` maps to a silent
-//! no-op that never advances `GameMan+0xbc4` -- and the System->Quit menu chain
-//! *spins forever waiting for `bc4 == 3`*. Rewriting it to `0` is what closes that
-//! deadlock: `0` is the full-success arm.
+//! no-op that never advances `GameMan+0xbc4`, and the System->Quit menu chain
+//! *spins forever waiting for `bc4 == 3`*. `0` is the full-success arm that closes it.
 //!
-//! # What the status lie can and cannot do (a hypothesis this file had to kill)
+//! # The status lie cannot block a save
 //!
-//! It is tempting to blame a Save Game that never wrote on the lie -- "we told the game a
-//! save is in progress, so it declined to start another". The decompile rules that out.
-//! The lie only ever rewrites `4` (no request) to `0` (success); it never produces `1`
-//! (in flight). The gate that decides whether a new save may be dispatched is
-//! `FUN_14067b380`, which is exactly `GameMan.saveState == 0` -- and the only writers of
-//! `saveState` on the poll path, `FUN_14067a810` and `FUN_14067a7b0`, set it to **0**
-//! whenever the status is not `1`. So the lie can only ever open that gate, never close
-//! it. When a fired request sits latched with `saveState == 0` and no submit appears, the
-//! refusal is downstream of the gate and upstream of the enqueue -- see the save-dispatch
-//! observers below, which exist to name which link it was.
+//! It only rewrites `4` (no request) to `0` (success), never `1` (in flight). The dispatch
+//! gate `FUN_14067b380` is exactly `GameMan.saveState == 0`, and the poll path's only
+//! `saveState` writers, `FUN_14067a810` and `FUN_14067a7b0`, set it to 0 whenever the status
+//! is not `1`. So the lie can only open that gate. A fired request latched with
+//! `saveState == 0` and no submit is refused between the gate and the enqueue; the
+//! save-dispatch observers below name which link.
 //!
 //! # The state a swallowed save leaves behind
 //!
@@ -117,12 +101,9 @@
 //! "saving..." MenuJob reads `0` and reports Success, and the autosave spinner retires
 //! within one `CSFeManImp::Update`. No field is forged and no state is poked.
 
-// Windows-only items are dead code on the host, and the workspace denies warnings -- so
-// `cargo test -p er-save-suppress` did not compile here and every `#[cfg(test)]` test in this
-// crate had never once run, including the pure classifiers that exist so that the device logic
-// can be checked with no game attached. Scoped to non-Windows, so the shipping build keeps full
-// strictness; an inner attribute rather than per-item gates because one unused constant
-// (`QUIT_PHASE_SETTLE_SIG`) lives in a generated file that cannot carry a `cfg`.
+// Windows-only items are dead code on the host, and the workspace denies warnings, so without
+// this the host tests do not compile. An inner attribute because `QUIT_PHASE_SETTLE_SIG` lives in
+// a generated file that cannot carry a `cfg`.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -135,15 +116,9 @@ use er_game_base::mem::{game_rva, read_bytes};
 #[cfg(windows)]
 use er_hook::{MH_ApplyQueued, MH_Initialize, MH_STATUS, MhHook, UnionFn, register_union_hook};
 
-// ============================================================================
-// host-DLL seams. The core has no log file, no telemetry file and no clock of its own;
-// the one DLL that links it installs the sinks before `install`. Same fn-pointer-in-atomic
-// pattern as `er_hook::set_hook_logger`. Uninstalled sinks are silent no-ops so the
-// pure decision logic stays host-testable with no wiring.
-//
-// A fourth seam, the clock, lives in `save_wedge_birth.rs` beside its only consumer; a
-// fifth, the caller-RVA stack walk, in `save_state_witness.rs` beside its.
-// ============================================================================
+// Host-DLL seams: the core has no log file, telemetry file or clock of its own. Uninstalled sinks
+// are no-ops, so the pure logic is host-testable. The clock seam lives in `save_wedge_birth.rs`,
+// the caller-RVA stack walk in `save_state_witness.rs`.
 
 /// Signature of the human-log sink: receives `format_args!` output, one line per call.
 pub type LogSinkFn = fn(std::fmt::Arguments<'_>);
@@ -218,20 +193,16 @@ const SL_STATUS_IN_FLIGHT: u32 = 1;
 #[cfg(windows)]
 const QUIT_PHASE_SETTLE_RVA: usize = 0x67bc80;
 
-// Opening bytes of every hooked target as they appear in the 2.7.2.0 image, checked at install
-// time: if the bytes do not match, the address means something else in this build and the hook
-// is refused rather than crash-installed. Every one is assembled from named instructions by this
-// crate's `build.rs` -- which also compares them against `eldenring-deobf-1.17.2.bin` when a copy
-// is present -- because a hand-typed prologue that is one byte wrong disarms its own hook silently.
+// Opening bytes of every hooked target in the 2.7.2.0 image, checked at install time; a mismatch
+// refuses the hook. Assembled from named instructions by `build.rs`, which also compares them
+// against `eldenring-deobf-1.17.2.bin` when a copy is present.
 include!(concat!(
     env!("OUT_DIR"),
     "/generated_save_suppress_prologues.rs"
 ));
 
-// ============================================================================
-// the SL request slot. The one set of numbers that decides whether a save that never
-// reached the enqueue was refused by the submit builder's precondition, and if so by
-// which operand.
+// The SL request slot: whether a save that never reached the enqueue was refused by the submit
+// builder's precondition, and by which operand.
 //
 // `FUN_140e724c0` -- the submit builder the combined lane `FUN_14067cc40` calls -- opens
 // with a single conjunction (1.16.2 decompile; the names are the 2.7.2.0 functions):
@@ -252,33 +223,28 @@ include!(concat!(
 //                                                       so the builder only ever sees < 10
 //   * `kind`                                         -- the literal 10 at the call site
 //
-// So when that lane declines after a successful serialization, the guard can only have
-// failed on `iodev+0x10` or `iodev+0x20`. There is no third possibility, and the two are
-// different bugs. `FUN_140e721d0` (the char-only and system-only lanes' builder) gates on
+// So when that lane declines after a successful serialization, the guard failed on
+// `iodev+0x10` or `iodev+0x20`, two different bugs. `FUN_140e721d0` (the char-only and system-only lanes' builder) gates on
 // the same two fields plus `buf != 0`.
 //
 // The remaining non-guard exit is the `HeapAlloc(0x298)`/`SLSaveContent::SLSaveContent`
 // pair; it stores its result into `iodev+0x10` before testing it, so a failure there
-// leaves the slot clear and is distinguishable from a guard bail by exactly this sample.
+// leaves the slot clear and is distinguishable from a guard bail by this sample.
 //
-// Why both fields and not just `+0x10`: `iodev+0x20` is a shared job slot. The load
-// builders `FUN_140e72990`/`FUN_140e72b10` write `param_1[4]`, which is `iodev+0x20`, and
-// gate on `iodev+0x18 == 0 && iodev+0x20 == 0`. A load that completed but was never
-// consumed therefore blocks every subsequent save through the same conjunction -- and
-// `FUN_140e715e0` case 0x14 deliberately does not release on a successful load, deferring
-// that to the consumer `FUN_14067c400` -> `FUN_140e718e0` -> `FUN_140e72760`. Sampling
-// `+0x18` alongside `+0x20` separates "a stale save request" from "a stale load request",
-// which the guard itself cannot.
-// ============================================================================
+// `iodev+0x20` is a shared job slot. The load builders `FUN_140e72990`/`FUN_140e72b10` write
+// `param_1[4]` (`iodev+0x20`) and gate on `iodev+0x18 == 0 && iodev+0x20 == 0`. A load that
+// completed but was never consumed blocks every later save through the same conjunction:
+// `FUN_140e715e0` case 0x14 does not release on a successful load, deferring that to the consumer
+// `FUN_14067c400` -> `FUN_140e718e0` -> `FUN_140e72760`. Sampling `+0x18` beside `+0x20` tells a
+// stale save request from a stale load request.
 
 /// `DAT_144590430` -- the process-wide SL IO device singleton, the `iodev` every save and
 /// load request lives in.
 ///
-/// Read directly rather than by calling `FUN_140e715c0`: the getter lazily constructs the
-/// device under a global mutex, and an instrument must never be able to allocate. Proven
-/// to be the whole story by xref -- the global has exactly five references image-wide, all
-/// inside `FUN_140e715c0` (the getter) and `FUN_140e72c50` (the destructor), so every
-/// consumer in the game reaches the same object through the getter.
+/// Read directly rather than through `FUN_140e715c0`, which lazily constructs the device under
+/// a global mutex; an instrument must not allocate. The global has exactly five references
+/// image-wide, all in `FUN_140e715c0` (the getter) and `FUN_140e72c50` (the destructor), so every
+/// consumer reaches this object.
 #[cfg(windows)]
 const SL_IODEV_GLOBAL_RVA: usize = er_game_base::rva::SL_IODEV_GLOBAL_RVA;
 
@@ -331,18 +297,15 @@ impl SlRequestSlot {
     /// `if (param_1[3] == 0 && param_1[4] == 0) { ...build... }`; `param_1[3]`/`[4]` are
     /// `iodev+0x18`/`+0x20`.
     ///
-    /// The save side needs this too, because `+0x20` is SHARED: a load that holds the job
-    /// fails the save builders' second operand just as surely as a stale save would.
+    /// The save side needs this too: `+0x20` is shared, so a load holding the job fails the
+    /// save builders' second operand.
     pub fn admits_a_load(&self) -> bool {
         self.load_content == 0 && self.job == 0
     }
 }
 
-/// Render a slot sample for a log line: every guard operand, by name, with its value.
-///
-/// The values matter as much as the verdict. "The precondition failed" is a conclusion; a
-/// reader needs the pointers to tell a stale save request from a stale load request, and
-/// to compare the same address across two lines.
+/// Render a slot sample for a log line: every guard operand, by name, with its value, so a
+/// reader can tell a stale save request from a stale load and compare addresses across lines.
 pub fn describe_slot(slot: Option<SlRequestSlot>) -> String {
     match slot {
         None => "iodev UNREADABLE".to_owned(),
@@ -361,9 +324,8 @@ pub fn describe_slot(slot: Option<SlRequestSlot>) -> String {
 
 /// Read the SL device's request slot, or `None` when the device is not resolvable.
 ///
-/// Two `ReadProcessMemory` calls total (the singleton pointer, then one window over the
-/// fields) so it is cheap enough to run on every decline, which repeats every frame while
-/// a request stays latched.
+/// Two `ReadProcessMemory` calls (the singleton pointer, then one window over the fields), cheap
+/// enough for every decline, which repeats each frame while a request stays latched.
 #[cfg(windows)]
 fn read_sl_slot() -> Option<SlRequestSlot> {
     use er_game_base::mem::safe_read_usize;
@@ -476,14 +438,12 @@ static SWALLOW_IODEV_MISMATCH: AtomicU64 = AtomicU64::new(0);
 /// Slot samples that could not be read at all.
 static SLOT_READ_FAILURES: AtomicU64 = AtomicU64::new(0);
 
-// ============================================================================
-// the load consumer. The other half of the shared `iodev+0x20` job slot, and the reason a
-// save can be refused forever by something that is not a save at all.
+// The load consumer: the other half of the shared `iodev+0x20` job slot, and why a load can
+// refuse every save.
 //
 // A completed load is not released where it completes. `FUN_140e715e0` case 0x14 with a
 // zero `param_2` reads the job's result, finds success, and returns 0 having called
-// nothing -- deliberately, because the payload has not been handed to anyone yet. The
-// release is owed by the CONSUMER:
+// nothing, because the payload has not been handed over yet. The consumer owes the release:
 //
 // ```text
 //   FUN_14067c400(out_buf, size)          // gate: saveState == 3 && GameMan+0xdf0 == 0
@@ -492,19 +452,13 @@ static SLOT_READ_FAILURES: AtomicU64 = AtomicU64::new(0);
 //          FUN_140e72760(iodev)           // <-- the release, and its only unconditional site
 // ```
 //
-// So the load's job survives exactly as long as its consumer is not run. And the submit
-// builders gate on `iodev+0x10 == 0 && iodev+0x20 == 0`, which the surviving job fails --
-// permanently, for every save in the process. That is the shape of a save refusal whose
-// cause is a load: [`SL_BAIL_LOAD_JOB_LATCHED`].
+// So the load's job survives until its consumer runs, and the submit builders' `iodev+0x10 == 0
+// && iodev+0x20 == 0` fails for every save in the process: [`SL_BAIL_LOAD_JOB_LATCHED`].
 //
-// Anything that stands in for `FUN_14067c400` therefore inherits its debt to the device.
-// The helpers below let such a substitution prove that the debt was paid, by sampling the
-// slot on both sides of whatever it did and classifying the transition. They deliberately
-// do not release anything themselves: releasing from here would mean re-deriving the
-// native guard (`FUN_14240e130`/`FUN_14240e1a0` on the job) in our own code, and a guard
-// we re-derive is a guard that can disagree with the game about whether a load is still
-// in flight. Running the game's own consumer and measuring it cannot disagree.
-// ============================================================================
+// Anything that stands in for `FUN_14067c400` inherits that debt. The helpers below sample the
+// slot on both sides of the substitution and classify the transition. They release nothing:
+// that would re-derive the native guard (`FUN_14240e130`/`FUN_14240e1a0` on the job), which could
+// disagree with the game about whether a load is still in flight.
 
 /// No load-consumer call has been classified yet.
 pub const LOAD_CONSUMER_UNSAMPLED: usize = 0;
@@ -515,8 +469,8 @@ pub const LOAD_CONSUMER_NOTHING_HELD: usize = 2;
 /// A load request was held and the slot came back clear: the consumer ran and released it.
 pub const LOAD_CONSUMER_RELEASED: usize = 3;
 /// A load request was held and is still held: the native guard declined, which is what it
-/// does while the job has not reached its terminal state. Nothing was taken from a live
-/// load -- but if the caller now swallows the read, this request is stranded.
+/// does while the job is not terminal. If the caller now swallows the read, the request is
+/// stranded.
 pub const LOAD_CONSUMER_STILL_HELD: usize = 4;
 
 /// Name a [`classify_load_consumer`] outcome.
@@ -530,11 +484,8 @@ pub fn load_consumer_outcome_label(code: usize) -> &'static str {
     }
 }
 
-/// Classify what a load-consumer call did to the device, from the slot on each side.
-///
-/// Pure and total so the mapping is unit-testable on the host: this is the oracle that
-/// says whether the shared job slot was freed, and an oracle only exercised at runtime
-/// cannot be trusted to say so.
+/// Classify what a load-consumer call did to the device, from the slot on each side. Pure and
+/// total, so the oracle is unit-tested on the host.
 pub fn classify_load_consumer(
     before: Option<SlRequestSlot>,
     after: Option<SlRequestSlot>,
@@ -554,17 +505,14 @@ pub fn classify_load_consumer(
 
 /// Load-consumer calls observed (one per substituted `FUN_14067c400`).
 static LOAD_CONSUMER_CALLS: AtomicU64 = AtomicU64::new(0);
-/// Calls after which the shared job slot was free. This is the "the slot was freed, and by
-/// the native consumer we invoked" oracle.
+/// Calls after which the shared job slot was free, released by the native consumer.
 static LOAD_CONSUMER_RELEASES: AtomicU64 = AtomicU64::new(0);
-/// Calls where the native guard kept the request because the load had not finished. This
-/// is the race oracle: it counts the times the guard refused to take a live load away.
+/// Calls where the native guard kept the request because the load had not finished.
 static LOAD_CONSUMER_STILL_HELD_COUNT: AtomicU64 = AtomicU64::new(0);
 /// Calls where the device could not be sampled.
 static LOAD_CONSUMER_UNREADABLE_COUNT: AtomicU64 = AtomicU64::new(0);
-/// Calls that ended with a load request still latched and the caller going on to substitute
-/// the payload -- i.e. a request this process has now stranded. Non-zero is the regression
-/// signature of the post-switch save refusal: every later save fails `iodev+0x20 == 0`.
+/// Calls that ended with a load request still latched while the caller substituted the payload:
+/// a stranded request. Non-zero means every later save fails `iodev+0x20 == 0`.
 static LOAD_CONSUMER_STRANDED: AtomicU64 = AtomicU64::new(0);
 /// Outcome code of the most recent load-consumer call.
 static LOAD_CONSUMER_LAST_OUTCOME: AtomicUsize = AtomicUsize::new(LOAD_CONSUMER_UNSAMPLED);
@@ -573,10 +521,8 @@ static LOAD_CONSUMER_SLOT_BEFORE: SlotSampleCell = SlotSampleCell::new();
 /// The slot as it stood immediately after it.
 static LOAD_CONSUMER_SLOT_AFTER: SlotSampleCell = SlotSampleCell::new();
 
-/// Sample the SL device's request slot for a caller outside this crate.
-///
-/// Exposed so the one place that substitutes `FUN_14067c400` can bracket its call without
-/// re-deriving the device pointer, the field offsets, or the fault-safe read.
+/// Sample the SL device's request slot, for the one place that substitutes `FUN_14067c400` to
+/// bracket its call.
 #[cfg(windows)]
 pub fn sample_sl_request_slot() -> Option<SlRequestSlot> {
     read_sl_slot()
@@ -584,10 +530,9 @@ pub fn sample_sl_request_slot() -> Option<SlRequestSlot> {
 
 /// Record what running the native load consumer did to the device, and return the outcome.
 ///
-/// `origin` names the substitution site for the log. `payload_substituted` says whether the
-/// caller is about to hand the engine different bytes -- when it is, an outcome of
-/// [`LOAD_CONSUMER_STILL_HELD`] means a request has just been stranded, which is worth a
-/// line every time because from that point on no save in the process can be built.
+/// `origin` names the substitution site for the log. With `payload_substituted`, an outcome of
+/// [`LOAD_CONSUMER_STILL_HELD`] means a request was just stranded and no later save can be built,
+/// so it is logged every time.
 #[cfg(windows)]
 pub fn note_load_consumer(
     before: Option<SlRequestSlot>,
@@ -617,8 +562,7 @@ pub fn note_load_consumer(
         LOAD_CONSUMER_STILL_HELD => {
             LOAD_CONSUMER_STILL_HELD_COUNT.fetch_add(1, Ordering::SeqCst);
             if payload_substituted {
-                // Unthrottled: this is a latch, not a rate. From here on every save in the
-                // process is refused by a job we left in the shared slot.
+                // Unthrottled: a latch, not a rate.
                 let stranded = LOAD_CONSUMER_STRANDED.fetch_add(1, Ordering::SeqCst) + 1;
                 log_message(format_args!(
                     "suppress: BUG -- load consumer at {origin} did NOT release the shared job \
@@ -655,8 +599,7 @@ pub fn load_consumer_releases() -> u64 {
     LOAD_CONSUMER_RELEASES.load(Ordering::SeqCst)
 }
 
-/// Calls where the native guard kept a not-yet-finished load. Non-zero proves the guard is
-/// load-bearing rather than vacuous; it is the signal to check whether a release raced one.
+/// Calls where the native guard kept a not-yet-finished load.
 pub fn load_consumer_still_held() -> u64 {
     LOAD_CONSUMER_STILL_HELD_COUNT.load(Ordering::SeqCst)
 }
@@ -694,15 +637,13 @@ include!("save_wedge_birth.rs");
 include!("save_state_writers.rs");
 include!("save_submit_latch.rs");
 
-// ============================================================================
-// save-dispatch observers. Pure observation of the three native save-dispatch lanes and
-// the character serializer that gates two of them. They change nothing; they exist so a
-// save that never reaches the enqueue can be attributed in one run instead of three.
+// Save-dispatch observers: read-only, on the three native save-dispatch lanes and the
+// character serializer that gates two of them, so a save that never reaches the enqueue can be
+// attributed.
 //
-// Why they are needed (1.16.2 decompile with the 2.7.2.0 names, `FUN_140b01000` = MoveMapStep
-// step 18, the steady in-world step -- its step-table entry sits at MoveMapStep+0x378, and the
-// table base 0xa8 with 0x28-byte entries puts that at index 18, the `STEP_MoveMap` index this
-// repo already tracks; the array ends at +0x4b8, which the same function reads):
+// 1.16.2 decompile with the 2.7.2.0 names. `FUN_140b01000` is MoveMapStep step 18, the steady
+// in-world step: its step-table entry is at MoveMapStep+0x378 (table base 0xa8, 0x28-byte
+// entries, index 18 = `STEP_MoveMap`; the array ends at +0x4b8, which the same function reads):
 //
 //   FUN_140b01000 (every in-world frame)
 //     -> DoSaveStuff              polls the SL status while GameMan.saveState == 1
@@ -721,32 +662,25 @@ include!("save_submit_latch.rs");
 //   if (cVar2 != '\0') { cVar3 = FUN_140e724c0(iodev, buf, slot, ...); }   // -> the enqueue
 //   if (cVar3 != '\0') { bc4 1->2; bb8 = 1; saveState = 1; b72 = b73 = 0; }
 //
-// So a serializer that returns 0 makes the lane return 0 having touched NOTHING: b72/b73
-// stay set, saveState stays 0, the dispatcher re-enters next frame, and no SL enqueue is
-// ever created. From the outside that is indistinguishable from "the dispatcher never
-// ran" -- and both look identical to a one-shot bypass token, which simply expires.
-// These observers make the three cases distinguishable.
+// So a serializer that returns 0 makes the lane return 0 having touched nothing: b72/b73 stay
+// set, saveState stays 0, the dispatcher re-enters next frame, and no SL enqueue is created. To
+// a one-shot bypass token that looks the same as "the dispatcher never ran"; these observers
+// tell the cases apart.
 //
 // The serializer's own first gate is
 //   `buf == 0 || GameMan+0xcb1 != 0 || GameMan+0xcb2 != 0 || [0x143d6f108] == 0`
-// and it is the one exit that returns without writing the byte counter `_DAT_143d709b0`.
-// That gate is PROVEN UNREACHABLE in this scenario, so the byte counter is written on
-// every exit we can actually observe -- see `SAVE_SERIALIZE_BYTES_RVA` for the proof and
-// `serialize_fail_step_label` for the decode.
-// ============================================================================
+// and it is the one exit that returns without writing the byte counter `_DAT_143d709b0`. That
+// gate is unreachable here (proof on `SAVE_SERIALIZE_BYTES_RVA`; decode in
+// `serialize_fail_step_label`).
 
 /// `FUN_14067cc40` -- combined save dispatcher, taken when b72 and b73 are set. This is
 /// the lane the Save Game commit deliberately produces (it fires both request setters).
 #[cfg(windows)]
 const SAVE_DISPATCH_COMBINED_RVA: usize = er_game_base::rva::SAVE_DISPATCH_COMBINED_RVA;
-/// `FUN_14067ca50` -- character-slot-only dispatcher (b72 set, b73 clear).
-///
-/// Same address as `SAVE_WRITE_TO_SLOT_RVA` in er-quickload and er-save-loader, where it
-/// was called `CONTINUE_LOAD_RVA` until 2026-08-01. This crate's name was the correct one:
-/// the 1.16.2 dump shows it writes a save (serializes via `SAVE_SERIALIZE_CHAR_RVA` below,
-/// then submits through the IO device and sets `saveState = 1`). Deliberately not renamed to
-/// match the others -- the `_COMBINED` / `_CHAR` / `_SYSTEM` family here encodes the b72/b73
-/// lane distinction, which a generic "write to slot" name would lose.
+/// `FUN_14067ca50` -- character-slot-only dispatcher (b72 set, b73 clear). Same address as
+/// `SAVE_WRITE_TO_SLOT_RVA` in er-quickload and er-save-loader: the 1.16.2 dump shows it
+/// serializes via `SAVE_SERIALIZE_CHAR_RVA`, submits through the IO device and sets
+/// `saveState = 1`. Named for its b72/b73 lane, like `_COMBINED` / `_SYSTEM`.
 #[cfg(windows)]
 const SAVE_DISPATCH_CHAR_RVA: usize = 0x67ca50;
 /// `FUN_14067c870` -- system-slot-only dispatcher (b73 set, b72 clear). Unlike the two
@@ -778,9 +712,8 @@ const SAVE_SERIALIZE_CHAR_RVA: usize = 0x67ef00;
 /// (`GLOBAL_CSEventState`) is a process-lifetime singleton allocated once at save-subsystem
 /// boot. Every exit this instrument can observe therefore leaves a fresh count.
 ///
-/// The 12 identical `CALL 0x141ee1df0; CALL 0x141ee1d30` pairs sprinkled between the steps
-/// discard both results (no `MOV`/`SUB` follows them) -- they are vestigial, not a per-step
-/// counter, so there is no finer-grained global to read.
+/// The 12 identical `CALL 0x141ee1df0; CALL 0x141ee1d30` pairs between the steps discard both
+/// results (no `MOV`/`SUB` follows), so there is no finer-grained per-step counter to read.
 #[cfg(windows)]
 const SAVE_SERIALIZE_BYTES_RVA: usize = 0x3d709b0;
 
@@ -798,18 +731,9 @@ pub const SAVE_LANE_COMBINED: usize = 3;
 
 /// [`serialize_last_fail_bytes`] when the byte counter could not be read -- its address
 /// never resolved, or the read faulted. It is not a game-state outcome.
-///
-/// This used to mean "the counter did not move across the failing call, so the serializer
-/// was rejected by its first gate". That reading was wrong twice over. The gate is
-/// unreachable (see `SAVE_SERIALIZE_BYTES_RVA`), so it was a predicted-impossible outcome;
-/// and the before/after comparison that produced it fired on the ordinary case instead --
-/// a serializer that aborts at the same step every frame stores the same count every
-/// frame, so "unmoved" was the reading for nearly every real failure. The counter is now
-/// read once, after the call, and decoded by [`serialize_fail_step_label`].
 pub const SAVE_SERIALIZE_BYTES_UNREADABLE: u64 = u64::MAX;
 
-/// Short, telemetry-facing labels for [`serialize_fail_step_label`]. Kept as constants so
-/// a harness can match on them and a test can assert them without restating a literal.
+/// Telemetry-facing labels for [`serialize_fail_step_label`].
 pub const SAVE_SERIALIZE_STEP_UNREADABLE: &str = "byte-counter-unreadable";
 /// Step 1 -- the 0x10-byte header write produced nothing.
 pub const SAVE_SERIALIZE_STEP_HEADER_NONE: &str = "step1-header-write-nothing";
@@ -826,10 +750,9 @@ pub const SAVE_SERIALIZE_STEP_AFTER_OUTPUT: &str = "step3plus-after-output";
 
 /// Decode `_DAT_143d709b0` into the name of the `FUN_14067ef00` step that refused.
 ///
-/// The serializer is a straight-line cascade -- each step runs only if the previous one
-/// returned true -- and the byte counter is stored once, at the merge point, so the count
-/// is the stream position where the cascade stopped. Cumulative boundaries therefore name
-/// the failing step, but only as far as the steps have statically fixed sizes:
+/// The serializer is a straight-line cascade (each step runs only if the previous one returned
+/// true) and the byte counter is stored once, at the merge point, so the count is the stream
+/// position where it stopped. Cumulative boundaries name the step as far as sizes are fixed:
 ///
 /// | bytes | exit |
 /// |-------|------|
@@ -925,9 +848,8 @@ static ORIG_SAVE_DISPATCH_SYSTEM: AtomicUsize = AtomicUsize::new(0);
 #[cfg(windows)]
 static ORIG_SAVE_SERIALIZE_CHAR: AtomicUsize = AtomicUsize::new(0);
 
-/// The two detours that actually suppress: the submit swallow and the status rewrite.
-/// The quit-settle observer is deliberately not one of them -- it changes nothing and a
-/// failure to install it must not read as a partial suppression.
+/// The two detours that suppress: the submit swallow and the status rewrite. The quit-settle
+/// observer changes nothing, so its failure must not read as a partial suppression.
 pub const SUPPRESSOR_HOOKS: usize = 2;
 
 static ARMED: AtomicUsize = AtomicUsize::new(0);
@@ -948,9 +870,8 @@ static RELEASE_UNAVAILABLE: AtomicU64 = AtomicU64::new(0);
 static DISPATCH_CALLS: AtomicU64 = AtomicU64::new(0);
 static DISPATCH_DECLINES: AtomicU64 = AtomicU64::new(0);
 static DISPATCH_LAST_LANE: AtomicUsize = AtomicUsize::new(SAVE_LANE_NONE);
-/// Declines observed while a one-shot bypass token was pending. Non-zero is the decisive
-/// answer to "did the dispatcher never run, or did it run and refuse?" -- it ran and
-/// refused, and no amount of waiting at the enqueue will change that.
+/// Declines observed while a one-shot bypass token was pending. Non-zero: the dispatcher ran
+/// and refused.
 static DISPATCH_DECLINES_WITH_BYPASS: AtomicU64 = AtomicU64::new(0);
 static SERIALIZE_CALLS: AtomicU64 = AtomicU64::new(0);
 static SERIALIZE_FAILURES: AtomicU64 = AtomicU64::new(0);
@@ -964,13 +885,10 @@ static SERIALIZE_BYTES_ADDR: AtomicUsize = AtomicUsize::new(0);
 /// re-entered every frame while the request stays latched.
 static BYPASS_DECLINE_REPORTED: AtomicUsize = AtomicUsize::new(0);
 
-// ============================================================================
-// one-shot bypass (save-game-flow WP1). A single-use token that lets exactly one SL
-// save enqueue through to the real trampoline. Armed by the product's Save Game commit
-// path immediately before it fires the forced native request pair; consumed by the
-// first enqueue that arrives afterwards; expired by the product's watchdog if that
-// enqueue never comes, so a stranded token can never leak onto some later native save.
-// ============================================================================
+// One-shot bypass: a single-use token that lets one SL save enqueue through to the real
+// trampoline. Armed by the product's Save Game commit just before it fires the native request
+// pair, consumed by the next enqueue, and expired by the product's watchdog if none comes, so a
+// stranded token never leaks onto a later native save.
 
 /// 0 = no token, 1 = armed. CAS-only transitions.
 static BYPASS_TOKEN: AtomicUsize = AtomicUsize::new(0);
@@ -994,10 +912,9 @@ static BYPASS_FINAL_STATUS_FRESH: AtomicUsize = AtomicUsize::new(0);
 pub const BYPASS_FINAL_STATUS_NONE: u32 = 0xffff_ffff;
 
 /// Arm the one-shot bypass: the next SL save enqueue is forwarded for real instead of
-/// swallowed. Returns false (and arms nothing) when suppression is not armed -- with no
-/// swallow in place every save already writes, so a token would be meaningless -- or
-/// when a token is already pending. Logged and published unconditionally: arming is a
-/// rare, user-initiated event.
+/// swallowed. Returns false (and arms nothing) when suppression is not armed, since every save
+/// already writes, or when a token is already pending. Logged and published unconditionally:
+/// arming is rare and user-initiated.
 pub fn arm_one_save_bypass() -> bool {
     if !is_armed() {
         log_message(format_args!(
@@ -1033,9 +950,8 @@ pub fn bypass_pending() -> bool {
     BYPASS_TOKEN.load(Ordering::SeqCst) != 0
 }
 
-/// Expire a still-pending token (watchdog path). True if a token was actually revoked.
-/// This is a FAILURE: the user's explicit save request never produced an enqueue, so it
-/// is logged and published unconditionally (noise rule 3).
+/// Expire a still-pending token (watchdog path). True if a token was revoked. A failure (the
+/// user's save request never produced an enqueue), so logged and published unconditionally.
 pub fn expire_bypass_if_pending() -> bool {
     if BYPASS_TOKEN
         .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst)
@@ -1053,12 +969,9 @@ pub fn expire_bypass_if_pending() -> bool {
     }
 }
 
-/// Peek at the freshness handshake without consuming it.
-///
-/// A caller that must do something fallible before it may consume the outcome -- the save flow
-/// has to score the destination file first, and that scoring can be deferred while the native
-/// writer is still inside a job body -- needs to know a status is waiting without taking it. A
-/// consumed status that is then dropped on a deferral would be an outcome nobody ever reports.
+/// Peek at the freshness handshake without consuming it, for a caller that must do something
+/// fallible first (the save flow scores the destination file, which can be deferred while the
+/// native writer is inside a job body); a status consumed and then dropped is never reported.
 pub fn bypass_final_status_fresh() -> bool {
     BYPASS_FINAL_STATUS_FRESH.load(Ordering::SeqCst) != 0
 }
@@ -1132,17 +1045,14 @@ pub fn bypass_expired_total() -> u64 {
 /// still spinning. This is the only state from which `FUN_14067bc80` does anything.
 #[cfg(windows)]
 const QUIT_PHASE_SAVE_SUBMITTED: usize = 2;
-/// Highest return-to-title phase ever observed. A secondary diagnostic only: it says
-/// how far the quit got (1 = requested, 2 = save submitted), which is useful for
-/// locating a hang, but it cannot certify success -- see `QUIT_PHASE_SETTLE_EVENTS`.
+/// Highest return-to-title phase observed (1 = requested, 2 = save submitted). Locates a hang;
+/// cannot certify success (see `QUIT_PHASE_SETTLE_EVENTS`).
 static QUIT_PHASE_MAX_SEEN: AtomicUsize = AtomicUsize::new(0);
-/// Times the 2 -> 3 transition actually executed, counted as an event at the only
-/// function that performs it.
+/// Times the 2 -> 3 transition executed, counted at the only function that performs it.
 ///
-/// Sampling the field could never prove this. `bc4 == 3` is TRANSIENT: `FUN_14067bc80`
-/// sets it, the quit chain's wait job consumes it, and `FUN_14067bc70(0)` resets it to
-/// 0. Two runs with a user-confirmed working quit both ended with the sampled maximum
-/// at 2, because the value simply never existed at a moment anything sampled it.
+/// Sampling cannot see it: `FUN_14067bc80` sets 3, the quit chain's wait job consumes it, and
+/// `FUN_14067bc70(0)` resets it to 0. Two runs with a confirmed working quit both sampled a
+/// maximum of 2.
 static QUIT_PHASE_SETTLE_EVENTS: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 static ORIG_QUIT_PHASE_SETTLE: AtomicUsize = AtomicUsize::new(0);
@@ -1247,13 +1157,10 @@ pub fn counters() -> [(&'static str, u64); 44] {
             "save_dispatch_last_decline_bail_reason",
             DECLINE_BAIL_REASON.load(Ordering::SeqCst) as u64,
         ),
-        // The load consumer. `load_consumer_stranded` is the regression oracle for the
-        // post-switch save refusal: non-zero means a completed load kept the shared
-        // `iodev+0x20` job and no save can be built again. `load_consumer_releases` is its
-        // positive counterpart -- proof the slot was freed, by the native consumer, at the
-        // substitution site. `load_consumer_still_held` counts the times the native guard
-        // refused to take a load that had not finished, which is what makes the release
-        // incapable of racing one.
+        // The load consumer. `load_consumer_stranded` non-zero: a completed load kept the shared
+        // `iodev+0x20` job and no save can be built again; `load_consumer_releases` counts the
+        // native consumer freeing it; `load_consumer_still_held` counts the guard keeping an
+        // unfinished load.
         (
             "save_load_consumer_calls",
             LOAD_CONSUMER_CALLS.load(Ordering::SeqCst),
@@ -1305,9 +1212,8 @@ pub fn counters() -> [(&'static str, u64); 44] {
             "save_bypass_completed_via_poll",
             BYPASS_COMPLETED_VIA_POLL_TOTAL.load(Ordering::SeqCst),
         ),
-        // Which write branch ran. Read the installed count FIRST: at 0 the two call counters
-        // can only be 0 and that is "nothing was watching", not "nothing was written". At 2,
-        // both reading 0 means no save was written at all during the run.
+        // Which write branch ran. Read the installed count first: at 0 the call counters mean
+        // "nothing was watching"; at 2, both 0 means no save was written during the run.
         (
             "save_write_branch_observers_installed",
             WRITE_BRANCH_OBSERVERS_INSTALLED.load(Ordering::SeqCst) as u64,
@@ -1351,10 +1257,9 @@ pub fn counters() -> [(&'static str, u64); 44] {
             "save_orphan_poll_unavailable",
             SAVE_ORPHAN_POLL_UNAVAILABLE_COUNT.load(Ordering::SeqCst),
         ),
-        // The load lane'S half of the same shared device. `refusals` counts the times a load
-        // submit was about to be offered a device that would have refused it -- the state that
-        // arms an unsatisfiable drain -- and `repairs` counts the times the game's own poll
-        // opened it again. refusals > 0 with repairs == 0 is a load the device blocked and
+        // The load lane's half of the shared device. `refusals` counts load submits about to meet
+        // a device that would refuse them (the state that arms an unsatisfiable drain); `repairs`
+        // counts the game's own poll opening it again. refusals > 0 with repairs == 0 is a load
         // nothing could unblock.
         (
             "load_gate_refusals",
@@ -1386,22 +1291,16 @@ pub fn status_faked() -> u64 {
 /// Of [`status_faked`], the rewrites that answered a poll made while the game had no save
 /// in flight (`GameMan.saveState == 0`).
 ///
-/// Read the pair, never `status_faked` alone. The rewrite is what retires a swallowed save
-/// (`saveState == 1`), and only those rewrites did anything; an idle rewrite is a no-op for
-/// every consumer that matters, because `FUN_14067a810`/`FUN_14067a7b0` treat 4 and 0
-/// identically (both are "not 1") and the only callers that distinguish them --
-/// `DoSaveStuff` and the "saving..." MenuJob `FUN_14082b8e0` -- are not running when there
-/// is nothing to retire. A large `status_faked` with `status_faked_idle` almost equal to it
-/// therefore says the suppressor did nothing that run, which is exactly the reading a bare
-/// `status_faked = 207` against 2 swallows failed to give.
+/// Read the pair, never `status_faked` alone. Only rewrites while a swallowed save is in flight
+/// (`saveState == 1`) retire anything; an idle rewrite is a no-op, because
+/// `FUN_14067a810`/`FUN_14067a7b0` treat 4 and 0 alike (both "not 1") and the callers that
+/// distinguish them (`DoSaveStuff`, the "saving..." MenuJob `FUN_14082b8e0`) are not running.
+/// `status_faked_idle` close to `status_faked` means the suppressor did nothing that run.
 ///
-/// The lie itself is deliberately not narrowed to an outstanding swallow. Narrowing it
-/// risks answering a poll with the raw 4, and 4 is catastrophic in the other direction:
-/// `FUN_14082b8e0` maps it to `MenuJobResult::Failed` and `DoSaveStuff` maps it to a silent
-/// no-op that never calls `FUN_14067bc80`, so `GameMan+0xbc4` never reaches 3 and
-/// System->Quit spins forever. Two different pollers can run in the same frame, so any
-/// consume-once scheme under-lies on the second one. Over-lying is inert; under-lying
-/// deadlocks the quit.
+/// The lie is not narrowed to an outstanding swallow: a raw 4 makes `FUN_14082b8e0` report
+/// `MenuJobResult::Failed` and `DoSaveStuff` skip `FUN_14067bc80`, so `GameMan+0xbc4` never
+/// reaches 3 and System->Quit spins forever. Two pollers can run in one frame, so a
+/// consume-once scheme under-lies on the second. Over-lying is inert; under-lying deadlocks.
 pub fn status_faked_idle() -> u64 {
     STATUS_FAKED_IDLE.load(Ordering::SeqCst)
 }
@@ -1444,10 +1343,8 @@ pub fn serialize_failures() -> u64 {
 /// straight after the failing call -- or [`SAVE_SERIALIZE_BYTES_UNREADABLE`] when the
 /// counter could not be read at all.
 ///
-/// Raw on purpose; [`serialize_last_fail_step`] turns it into a step name. Note the count
-/// repeats across frames: the serializer aborts at the same step on every re-entry while
-/// the request stays latched, so an unchanging value is the expected shape of a stuck save,
-/// not a sign the instrument stopped working.
+/// [`serialize_last_fail_step`] names the step. An unchanging value is the expected shape of a
+/// stuck save: the serializer aborts at the same step on every re-entry.
 pub fn serialize_last_fail_bytes() -> u64 {
     SERIALIZE_LAST_FAIL_BYTES.load(Ordering::SeqCst)
 }
@@ -1475,12 +1372,8 @@ pub fn settle_events() -> u64 {
 }
 
 /// Swallows that ran with no resolved `FUN_140e72760` address and were therefore passed
-/// through to the real enqueue -- each one is a save that was written.
-///
-/// `install` refuses to arm without that address, so this should be structurally
-/// unreachable; it is exported because "unreachable" is a claim about code that has never
-/// been measured, and the failure it would represent (a real write plus a leaked request)
-/// is the exact shape of the bug this instrument exists to find.
+/// through to the real enqueue, each one a save that was written. `install` refuses to arm
+/// without that address, so this should stay 0; it is measured anyway.
 pub fn release_unavailable() -> u64 {
     RELEASE_UNAVAILABLE.load(Ordering::SeqCst)
 }
@@ -1488,9 +1381,8 @@ pub fn release_unavailable() -> u64 {
 /// Swallows whose `FUN_140e72760` release did not restore the submit builders'
 /// `iodev+0x10 == 0 && iodev+0x20 == 0` precondition.
 ///
-/// This is the direct test of "does our swallow leave the request slot dirty". Zero with
-/// a non-zero swallow count DISPROVES it; any non-zero value proves it, and
-/// [`swallow_slot_after`] names the field that stayed populated.
+/// Zero with a non-zero swallow count shows the swallow leaves the slot clean; any non-zero
+/// value shows it does not, and [`swallow_slot_after`] names the field left populated.
 pub fn swallow_release_left_dirty() -> u64 {
     SWALLOW_RELEASE_LEFT_DIRTY.load(Ordering::SeqCst)
 }
@@ -1526,9 +1418,9 @@ pub fn swallow_slot_after() -> Option<SlRequestSlot> {
     SWALLOW_SLOT_AFTER.snapshot()
 }
 
-/// Reason code (`SL_BAIL_*`) for the most recent dispatch decline. Pair it with
-/// [`sl_bail_reason_label`] for the name. Read [`decline_save_state`] FIRST: this code only names
-/// the cause when the refusing `saveState` was idle.
+/// Reason code (`SL_BAIL_*`) for the most recent dispatch decline ([`sl_bail_reason_label`]
+/// names it). Read [`decline_save_state`] first: this names the cause only when the refusing
+/// `saveState` was idle.
 pub fn decline_bail_reason() -> usize {
     DECLINE_BAIL_REASON.load(Ordering::SeqCst)
 }
@@ -1538,11 +1430,8 @@ pub fn decline_bail_reason_label() -> &'static str {
     sl_bail_reason_label(DECLINE_BAIL_REASON.load(Ordering::SeqCst))
 }
 
-/// Decide what a poll should report.
-///
-/// Split out as a pure function so the one rule that matters -- *only ever rewrite the
-/// "no request" code, and only after we have actually swallowed something* -- is unit
-/// testable on the host, with no game and no hooking involved.
+/// Decide what a poll should report: rewrite only the "no request" code, and only after a
+/// swallow. Pure, so it is unit-tested on the host.
 fn decide_status(raw: u32, armed: bool, swallowed: u64) -> u32 {
     if armed && swallowed > 0 && raw == SL_STATUS_NO_REQUEST {
         SL_STATUS_SUCCESS
@@ -1553,47 +1442,28 @@ fn decide_status(raw: u32, armed: bool, swallowed: u64) -> u32 {
 
 /// True when `actual` starts with `expected` at every byte `mask` marks compared.
 ///
-/// Delegates to [`er_game_base::prologue::matches_masked`] -- the rule about which operand bytes
-/// a game patch is allowed to re-encode has one implementation, shared with the other crate that
-/// byte-checks generated prologues. `QUIT_PHASE_SETTLE_SIG` is why: it opens with
-/// `mov rax,[rip+disp32]`, a displacement that re-encodes whenever the function or the singleton
-/// moves; when it did on 1.17 the gate disarmed a hook whose function had not changed at all.
-///
-/// Kept as a named function for the same reason it always was: an address guard that is itself
-/// unverified would be decoration, and this one has unit tests.
+/// Delegates to [`er_game_base::prologue::matches_masked`], the one implementation of which
+/// operand bytes a patch may re-encode. `QUIT_PHASE_SETTLE_SIG` opens with
+/// `mov rax,[rip+disp32]`, whose displacement re-encoded on 1.17 for an unchanged function.
 fn prologue_matches(actual: &[u8], expected: &[u8], mask: &[u8]) -> bool {
     er_game_base::prologue::matches_masked(actual, expected, mask)
 }
 
-/// Whether occurrence `count` of a repeating event earns a log line.
+/// Whether occurrence `count` of a repeating event earns a log line: the first, then powers of
+/// two, so N repeats cost O(log N) lines. A repeat carries no information (the count is in the
+/// JSON a harness reads); `novel` (a new kind of event) always gets a line.
 ///
-/// The justification is that a repeat carries no information, not that saves are
-/// enormously frequent. Measured rate is 7-25 swallowed submits per session, so the
-/// throttle saves tens of lines, not thousands. (An earlier version of this comment
-/// claimed the rune-counter widget drives a save on every rune change and implied
-/// thousands per session. The save site is real -- `FUN_1408d6080` calls
-/// `CSMenuManImp::RequestSave(.., 7)` when the rune total changes -- but it is gated by
-/// the widget's own state machine at `+0x2a0` and the requests coalesce through the
-/// `GameMan+0xb72`/`+0xb73` flags, so the rate is nothing like that.)
-///
-/// What stands on its own: the 2nd and the 400th line are character-for-character
-/// identical apart from the counter, each costs an open/append/close, and the count is
-/// already in the JSON where a harness actually reads it.
-///
-/// The rule keeps the first occurrence, then only exponentially spaced milestones, so N
-/// repeats cost O(log N) lines while the magnitude stays visible. `novel` overrides it --
-/// a genuinely new *kind* of event is always worth a line however late it shows up.
+/// Measured rate is 7-25 swallowed submits per session. `FUN_1408d6080` calls
+/// `CSMenuManImp::RequestSave(.., 7)` when the rune total changes, but it is gated by the
+/// widget's state machine at `+0x2a0` and the requests coalesce through `GameMan+0xb72`/`+0xb73`.
 fn should_report(count: u64, novel: bool) -> bool {
     novel || count.is_power_of_two()
 }
 
 /// Opcodes already seen at the choke point, as a bitmask.
 ///
-/// A save opcode never seen before means a different *kind* of save funnelled through,
-/// which is exactly the sort of thing this crate exists to discover -- so it is reported
-/// however many identical saves preceded it. Bit 63 is a catch-all for opcode >= 63:
-/// every opcode observed so far is 0, and a dense high opcode space would otherwise
-/// need a wider structure for no benefit.
+/// A new save opcode is a different kind of save, reported however many preceded it. Bit 63 is a
+/// catch-all for opcode >= 63; every opcode observed so far is 0.
 static SEEN_OPCODES: AtomicU64 = AtomicU64::new(0);
 
 /// Record `opcode` and report whether it had never been seen before.
@@ -1638,19 +1508,10 @@ fn verify(rva: usize, expected: &[u8], mask: &[u8], name: &str) -> Option<usize>
     Some(address)
 }
 
-/// [`verify`] for an address about to be DETOURED: same prologue verification, but what comes back
-/// is the unresolved `base + rva`.
-///
-/// # Why this is not just [`verify`]
-///
-/// Most callers of [`verify`] `transmute` the result into a function pointer and call it, and a
-/// call needs the resolved address. A detour does not: `er_hook::MhHook::new` and
-/// `register_union_hook` check what they are handed against the 2.7.2.0 detour allowlist, and
-/// they must be the one check that decides where MinHook writes.
-///
-/// The two also answer different questions: [`verify`] only needs the build to be 2.7.2.0, while
-/// the hook API also needs the rva on the detour allowlist. An address good enough to call that
-/// has not been audited as a detour target is refused by the hook API with a log line.
+/// [`verify`] for an address about to be detoured: same prologue check, but it returns the
+/// unresolved `base + rva`, because the hook API's detour-allowlist check must be the one that
+/// decides where MinHook writes. [`verify`] needs only the 2.7.2.0 build; the hook API also needs
+/// the rva on the allowlist.
 #[cfg(windows)]
 fn verify_for_hook(rva: usize, expected: &[u8], mask: &[u8], name: &str) -> Option<usize> {
     verify(rva, expected, mask, name)?;
@@ -1659,20 +1520,15 @@ fn verify_for_hook(rva: usize, expected: &[u8], mask: &[u8], name: &str) -> Opti
 
 /// Install the suppression detours. Returns the number bound.
 ///
-/// `disarm_for_census` is the standalone DLL's positive-control lever: true skips the
-/// install entirely (saves write normally so the census can observe them). The env-var
-/// consultation that used to live here moved out to that caller -- the product passes
-/// `false` unconditionally, so no env var can alter product behavior.
+/// `disarm_for_census` is the standalone DLL's positive control: true skips the install so saves
+/// write normally for the census. The product passes `false`.
 ///
-/// All-or-nothing on purpose. Binding only the submit detour would leave every save
-/// stuck reporting "no request" and hang System->Quit on the `bc4 == 3` wait; binding
-/// only the status detour would rewrite statuses for saves that really happened. A
-/// partial install is worse than none, so a failure of either backs the whole thing out.
+/// All-or-nothing: only the submit detour would leave every save reporting "no request" and hang
+/// System->Quit on the `bc4 == 3` wait; only the status detour would rewrite statuses of real
+/// saves. A failure of either backs the whole thing out.
 #[cfg(windows)]
 pub fn install(disarm_for_census: bool) -> usize {
-    // One sink for this DLL's hook + address lines, installed here rather than in a DllMain
-    // because a host calls this. Without it a refused address is silent HERE: every cdylib links
-    // its own copy of er-hook/er-game-base, so the logger is a per-DLL static.
+    // The hook logger is a per-DLL static (each cdylib links its own er-hook/er-game-base).
     er_hook::set_hook_logger(log_message);
     if disarm_for_census {
         log_message(format_args!(
@@ -1715,15 +1571,12 @@ pub fn install(disarm_for_census: bool) -> usize {
         return 0;
     };
     SL_RELEASE_REQUEST.store(release, Ordering::SeqCst);
-    // The forgotten-save-request drain calls this address when nothing has detoured it, and
-    // the trampoline when something has. Stored from the same prologue-verified resolution
-    // the suppressor uses, so the repair can never be pointed at a different function than
-    // the one the signature proved.
+    // The forgotten-save-request drain calls this address when nothing has detoured it, and the
+    // trampoline when something has; stored from the same prologue-verified resolution.
     SL_POLL_SAVE_STATUS_ADDR.store(poll, Ordering::SeqCst);
 
-    // The quit-settle observer. Not a suppressor -- it calls the original and only
-    // counts. It exists because sampling GameMan+0xbc4 provably cannot see the 2 -> 3
-    // transition: the value is consumed and reset within the same quit sequence.
+    // The quit-settle observer: calls the original and counts the bc4 2 -> 3 transition, which
+    // sampling cannot see.
     let settle = verify(
         QUIT_PHASE_SETTLE_RVA,
         QUIT_PHASE_SETTLE_SIG,
@@ -1770,10 +1623,7 @@ pub fn install(disarm_for_census: bool) -> usize {
 
     match unsafe { MH_ApplyQueued() } {
         MH_STATUS::MH_OK => {
-            // Count the SUPPRESSORS only. Folding the optional observers into this total
-            // made a healthy install report "suppression hooks=3/2", which reads like a
-            // broken invariant on a run where everything worked. The observers are a
-            // separate, independently-optional fact and are reported as such.
+            // Suppressors only; the optional observers are reported separately.
             INSTALLED.store(SUPPRESSOR_HOOKS, Ordering::SeqCst);
             ARMED.store(1, Ordering::SeqCst);
             log_message(format_args!(
@@ -1788,15 +1638,10 @@ pub fn install(disarm_for_census: bool) -> usize {
         }
     }
 
-    // Observers, applied as a second batch so none of them can abort suppression. They
-    // call their originals and only count; losing one costs evidence, whereas losing a
-    // suppressor would hang System->Quit. (The quit-settle observer used to ride the
-    // suppressor batch, where an `MhHook::new` failure on it returned 0 and disarmed
-    // everything -- the opposite of what its own comment promised.)
+    // Observers go in a second batch so none can abort suppression: losing one costs evidence,
+    // losing a suppressor hangs System->Quit.
     install_observers(settle);
-    // Also on the armed path, and not only in `install_observers_only`: that function early-returns
-    // when `is_armed()`, so a run that arms suppression first would otherwise have no witness at all
-    // -- exactly the configuration in which an abandoned save is hardest to attribute.
+    // Here too, because `install_observers_only` returns early when `is_armed()`.
     install_save_state_witness();
     install_save_state_writers();
     install_save_submit_latch();
@@ -1805,27 +1650,15 @@ pub fn install(disarm_for_census: bool) -> usize {
 
 /// Bind only the read-only observers, leaving suppression disarmed.
 ///
-/// Why this exists (2026-08-04). The observers are pure diagnostics -- every one of them calls its
-/// original and only counts -- but they were reachable solely from [`install`], which arms
-/// suppression. Suppression is default-off in product (`save_suppression_enabled` in
-/// `er-quickload.toml`), so in every normal run `dispatch_observers_installed()` reported 0 and
-/// `oracle_save_dispatch_last_decline_reason` reported `unsampled`. That is the one field that names
-/// why the save lane refused, and it was unavailable in exactly the configuration users run.
+/// Suppression is default-off in the product (`save_suppression_enabled` in `er-quickload.toml`),
+/// and the observers (for example `oracle_save_dispatch_last_decline_reason`, which names why the
+/// save lane refused) must work there too. `GameMan+0xb72`/`+0xb73` are the `FUN_140afbeb0` case-7
+/// gate; an epoch-1 reload was measured parking with them latched (`[+195245ms] gm-snap:
+/// save_requested=true ... b73=1`, still set at `+196171ms`) while epoch 0 drained the same
+/// request in 24-55ms.
 ///
-/// It cost a wasted launch. The epoch-1 reload parks with `GameMan+0xb72`/`+0xb73` latched -- measured
-/// `[+195245ms] gm-snap: save_requested=true ... b73=1`, still set at `+196171ms`, the last change-
-/// detected snapshot in a log running to `+384590ms`, while epoch 0 drained the identical request in
-/// 24-55ms -- and those two bytes are the `FUN_140afbeb0` case-7 gate. Without the decline reason the
-/// only way to find out why is to guess, and guessing is what produced a fix that would have turned a
-/// silent no-op warp into a permanent black screen.
-///
-/// Binds no suppressor, never sets `ARMED`, and returns the observer count so a caller can log it.
-/// `MH_Initialize` is idempotent (`MH_ERROR_ALREADY_INITIALIZED` is accepted), so this composes with
-/// any other MinHook user in the process.
-///
-/// `#[cfg(windows)]` like [`install`] beside it: without the gate this referenced MinHook and the
-/// prologue constants unconditionally, which is what stopped the crate compiling for `cargo test`.
-/// Its one caller is the Windows DLL bootstrap.
+/// Binds no suppressor, never sets `ARMED`, and returns the observer count. `MH_Initialize` is
+/// idempotent (`MH_ERROR_ALREADY_INITIALIZED` is accepted).
 #[cfg(windows)]
 pub fn install_observers_only() -> usize {
     if is_armed() {
@@ -1842,8 +1675,7 @@ pub fn install_observers_only() -> usize {
             return 0;
         }
     }
-    // The release address is what the decline sampler reads the SL request slot through; without it
-    // the slot fields report null rather than a wrong number.
+    // Without the release address the slot fields report null rather than a wrong number.
     if let Some(release) = verify(
         SL_RELEASE_REQUEST_RVA,
         SL_RELEASE_REQUEST_SIG,
@@ -1852,10 +1684,9 @@ pub fn install_observers_only() -> usize {
     ) {
         SL_RELEASE_REQUEST.store(release, Ordering::SeqCst);
     }
-    // Observers-only is the product configuration, so this is the resolution that matters:
-    // without it `save_orphan_poll_unavailable` climbs and a forgotten save request stays
-    // forgotten. Nothing detours `FUN_140e71990` on this path, so the address is called
-    // directly.
+    // The product configuration: without this, `save_orphan_poll_unavailable` climbs and a
+    // forgotten save request stays forgotten. Nothing detours `FUN_140e71990` here, so the
+    // address is called directly.
     if let Some(poll) = verify(
         SL_POLL_SAVE_STATUS_RVA,
         SL_POLL_SAVE_STATUS_SIG,
@@ -1871,13 +1702,11 @@ pub fn install_observers_only() -> usize {
         "QuitPhaseSettle",
     );
     install_observers(settle);
-    // Default-on in the product configuration, because that is the only one that can be running
-    // when a save is abandoned. It forwards every call unchanged and writes no game memory; the
-    // cost is two device samples per wrapper call, and the stack walk happens only on a finding.
+    // Forward every call unchanged and write no game memory; two device samples per wrapper
+    // call, and the stack walk only on a finding.
     install_save_state_witness();
     install_save_state_writers();
-    // The vantage point the writer witnesses cannot reach: which submit latched the device, and
-    // whether its lane accepted. Observer-only and non-fatal, like the two above.
+    // Which submit latched the device, and whether its lane accepted.
     install_save_submit_latch();
     dispatch_observers_installed()
 }
@@ -1886,9 +1715,7 @@ pub fn install_observers_only() -> usize {
 /// independently and a failure is logged and counted out.
 #[cfg(windows)]
 fn install_observers(settle: Option<usize>) {
-    // The quit-settle observer keeps its private `MhHook` (nothing else contends on
-    // `FUN_14067bc80`, and it is a zero-argument target the union's 4-argument shape does
-    // not describe). Every failure path here is non-fatal.
+    // A private `MhHook`: nothing else contends on `FUN_14067bc80`, and it takes zero arguments.
     let settle_queued = match settle {
         Some(address) => match unsafe {
             MhHook::new(
@@ -1941,13 +1768,8 @@ fn install_observers(settle: Option<usize>) {
     };
     SETTLE_OBSERVER_INSTALLED.store(usize::from(settle_queued), Ordering::SeqCst);
 
-    // Dispatch attribution goes through the shared hook union, not a private `MhHook`.
-    // The product DLL already detours all three lanes for its menu/continue trace, and a
-    // second `MhHook::new` on an address the same MinHook instance already owns returns
-    // ALREADY_CREATED -- whichever install thread lost the race would silently have no
-    // hook. The union chains handlers on one dispatcher per address, which is exactly the
-    // contract that exists for this. `FUN_14067ef00` currently has no other registrant;
-    // going through the union anyway costs nothing and makes a future one safe.
+    // Through the hook union: the product DLL already detours all three lanes for its
+    // menu/continue trace, and a second `MhHook::new` would lose with `MH_ERROR_ALREADY_CREATED`.
     let mut dispatch_bound = 0_usize;
     for (name, rva, sig, mask, handler, orig_slot) in [
         (
@@ -2003,9 +1825,7 @@ fn install_observers(settle: Option<usize>) {
     // bypassed save finished writing, without anything having to poll for it.
     let job_body_bound = install_save_job_body_observer();
 
-    // Which write branch ran. Deliberately not folded into `dispatch_bound` above: that
-    // count is exported as `dispatch_observers_installed()` and documented as 0..=4, and
-    // widening it would silently change what an existing oracle means.
+    // Kept out of `dispatch_bound`, which `dispatch_observers_installed()` exports as 0..=4.
     let write_branch_bound = install_write_branch_observers();
 
     log_message(format_args!(
@@ -2036,10 +1856,8 @@ fn install_observers(settle: Option<usize>) {
 #[cfg(windows)]
 unsafe extern "system" fn enqueue_save_job_hook(iodev: usize, opcode: u32) -> u8 {
     if !is_armed() {
-        // Expected in a disarmed positive-control run, and a hard failure in any other:
-        // this submit writes a real save. Reported on the same throttle as a swallow --
-        // loudly on the first, then at milestones -- because the first occurrence is
-        // what flips `suppress_submits_passed_through` off zero, and that is the gate.
+        // Expected in a disarmed positive-control run, a hard failure otherwise: this submit
+        // writes a real save.
         let count = SUBMITS_PASSED_THROUGH.fetch_add(1, Ordering::SeqCst) + 1;
         if should_report(count, false) {
             log_message(format_args!(
@@ -2056,10 +1874,8 @@ unsafe extern "system" fn enqueue_save_job_hook(iodev: usize, opcode: u32) -> u8
         return unsafe { original(iodev, opcode) };
     }
 
-    // One-shot BYPASS: consume a pending token and forward this submit for real. This
-    // is the sanctioned Save Game write -- the only save that is allowed to reach disk.
-    // Logged and published unconditionally: it is a rare, user-initiated event, and
-    // its failure modes must never be quieter than its success (noise rule 3).
+    // One-shot bypass: consume a pending token and forward this submit for real, the one save
+    // allowed to reach disk. Logged and published unconditionally, failures included.
     if BYPASS_TOKEN
         .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
@@ -2090,10 +1906,8 @@ unsafe extern "system" fn enqueue_save_job_hook(iodev: usize, opcode: u32) -> u8
         let submitted = unsafe { original(iodev, opcode) };
         if submitted == 0 {
             let failed = BYPASS_ALLOWED_FAILED_TOTAL.fetch_add(1, Ordering::SeqCst) + 1;
-            // No job was queued, so no body will ever run and no poll will ever go
-            // terminal: this commit's outcome is already decided and waiting out a watchdog
-            // would only delay reporting it. Latch the failure here, at the one place that
-            // saw it, instead of inferring it later from silence.
+            // No job was queued, so no body runs and no poll goes terminal: latch the failure
+            // here rather than wait out the watchdog.
             latch_submit_failure_as_final_status("native enqueue returned 0");
             log_message(format_args!(
                 "suppress: bypass allow #{count} FAILED -- native enqueue returned 0 \
@@ -2106,12 +1920,8 @@ unsafe extern "system" fn enqueue_save_job_hook(iodev: usize, opcode: u32) -> u8
 
     let release = SL_RELEASE_REQUEST.load(Ordering::SeqCst);
     if release == 0 {
-        // Never reachable via `install`, which refuses to arm without the release
-        // address. Counted rather than assumed away: passing the submit through here
-        // writes the save, which is a louder failure than a silent leak.
-        // Unthrottled: this writes a real save, and `install` refuses to arm without the
-        // release address so it is unreachable anyway. Throttling a bug path is the wrong
-        // default even when the throttle would never engage.
+        // Unreachable via `install`, which refuses to arm without the release address. Counted
+        // and logged unthrottled: passing through writes the save, louder than a silent leak.
         let count = RELEASE_UNAVAILABLE.fetch_add(1, Ordering::SeqCst) + 1;
         log_message(format_args!(
             "suppress: BUG -- armed with no release address, save submit #{count} \
@@ -2126,12 +1936,9 @@ unsafe extern "system" fn enqueue_save_job_hook(iodev: usize, opcode: u32) -> u8
         return unsafe { original(iodev, opcode) };
     }
 
-    // Sample the request slot on both sides of the release. The swallow's whole contract
-    // is "leave the device exactly as the native enqueue-failure path would", and the
-    // consequence of getting that wrong is not a lost save but a permanent one: the submit
-    // builders gate on `iodev+0x10 == 0 && iodev+0x20 == 0`, so a field left populated
-    // refuses every later save forever. Measuring it is two `ReadProcessMemory` calls per
-    // swallow, and swallows are rare.
+    // Sample the slot on both sides of the release: the swallow must leave the device as the
+    // native enqueue-failure path does, or `iodev+0x10 == 0 && iodev+0x20 == 0` refuses every
+    // later save.
     let before = read_sl_slot();
     store_slot_sample(before, &SWALLOW_SLOT_BEFORE);
     if let Some(singleton) = read_sl_iodev()
@@ -2153,8 +1960,7 @@ unsafe extern "system" fn enqueue_save_job_hook(iodev: usize, opcode: u32) -> u8
     let left_dirty = after.is_some_and(|slot| !slot.admits_a_save());
     if left_dirty {
         let dirty = SWALLOW_RELEASE_LEFT_DIRTY.fetch_add(1, Ordering::SeqCst) + 1;
-        // Unthrottled on purpose. This is not a rate, it is a latch: from here on every
-        // save in the process is refused by a precondition we left failing.
+        // Unthrottled: a latch, not a rate.
         log_message(format_args!(
             "suppress: BUG -- FUN_140e72760 did not clear the request slot (#{dirty}); \
              before {}, after {} -- the submit precondition `iodev+0x10 == 0 && \
@@ -2166,26 +1972,18 @@ unsafe extern "system" fn enqueue_save_job_hook(iodev: usize, opcode: u32) -> u8
     }
 
     let count = SUBMITS_SWALLOWED.fetch_add(1, Ordering::SeqCst) + 1;
-    // Swallowing is the expected steady state, not an event. It is counted in telemetry
-    // (`suppress_submits_swallowed`), which is what a harness reads; the log only needs
-    // to show that it started, that it kept happening, and any new kind of save.
+    // Swallowing is the steady state; telemetry counts it (`suppress_submits_swallowed`), and the
+    // log shows that it started, kept happening, and any new kind of save.
     let novel = note_opcode(opcode);
     if should_report(count, novel) {
-        // The old form of this line asserted "request released" as a fixed string, which
-        // read like evidence and was not: it printed identically whether the slot had been
-        // cleared or left populated. Print the measured post-release state instead -- a
-        // reader chasing a permanently-refusing save needs to know which it was.
         log_message(format_args!(
             "suppress: swallowed save submit #{count} (iodev=0x{iodev:x}, opcode={opcode}) \
              -- no job enqueued, reporting submitted; slot after release: {}",
             describe_slot(after)
         ));
-        // Publish on the same schedule. A snapshot per swallow meant a full JSON
-        // re-serialize, `fs::write` and `fs::rename` on the game thread for every save
-        // request -- this detours `FUN_140e730b0`, whose callers are the per-frame
-        // dispatchers, strictly above the `FUN_14240edc0` worker boundary -- and each of
-        // those can re-enter the host DLL's own file-API detours. Every counter a
-        // harness gates on is a threshold, and a threshold is crossed on the first
+        // Same schedule: a snapshot is a JSON write and rename on the game thread (the callers
+        // are the per-frame dispatchers, above the `FUN_14240edc0` worker boundary), and can
+        // re-enter the host DLL's file-API detours. Harness thresholds cross on the first
         // occurrence, which is always published.
         publish_snapshot();
     }
@@ -2237,13 +2035,9 @@ unsafe extern "system" fn poll_save_status_hook(iodev: usize) -> u32 {
         STATUS_PASSED_THROUGH.fetch_add(1, Ordering::SeqCst);
     } else {
         STATUS_FAKED.fetch_add(1, Ordering::SeqCst);
-        // Split off the rewrites that retired nothing. The rewrite only does something
-        // when the game believes a save is in flight (`saveState != 0`, which only the
-        // dispatcher's commit tail sets, i.e. only after a swallow); every other rewrite
-        // answers an idle poll where 4 and 0 are equivalent to the caller. Without this
-        // split `suppress_status_faked` is dominated by idle polls and reads as activity
-        // when there was none. Failing to read the field counts as idle: it is the
-        // conservative side (it never inflates the "this mattered" number).
+        // Split off the rewrites that retired nothing: only `saveState != 0` (set by the
+        // dispatcher's commit tail, so only after a swallow) makes a rewrite matter. An
+        // unreadable field counts as idle, which never inflates the "mattered" count.
         if read_save_state().unwrap_or(0) == 0 {
             STATUS_FAKED_IDLE.fetch_add(1, Ordering::SeqCst);
         }
@@ -2281,18 +2075,14 @@ unsafe extern "system" fn save_dispatch_system_hook(
     unsafe { observe_dispatch(&ORIG_SAVE_DISPATCH_SYSTEM, SAVE_LANE_SYSTEM, a, b, c, d) }
 }
 
-/// Shared body of the three dispatch observers: forward verbatim, count, and say once per
-/// armed bypass when the lane refuses.
+/// Shared body of the three dispatch observers: forward verbatim, count, and report a refusal.
 ///
-/// A refusal (`AL == 0`) is the failure this instrument exists for. The lane touches
-/// nothing on that path -- `GameMan+0xb72`/`+0xb73` stay set and `saveState` stays 0 -- so
-/// the dispatcher re-enters it on the very next frame and the refusal repeats for as long
-/// as the request is latched. That is why the "the dispatcher refused the user's save" line
-/// is emitted once per arm rather than per call, and why the aggregate uses `should_report`.
+/// On a refusal (`AL == 0`) the lane touches nothing (`GameMan+0xb72`/`+0xb73` stay set,
+/// `saveState` stays 0), so the dispatcher re-enters it every frame while the request is
+/// latched: the bypass line is emitted once per arm, the aggregate through `should_report`.
 ///
-/// All four register arguments are forwarded verbatim (the lanes take three; the fourth is
-/// the union's shared shape and the callee ignores it), and the return is forwarded whole:
-/// the game only tests AL, but preserving RAX keeps the detour a true no-op.
+/// All four registers are forwarded (the lanes take three) and RAX is returned whole, though
+/// the game tests only AL.
 #[cfg(windows)]
 unsafe fn observe_dispatch(
     orig_slot: &AtomicUsize,
@@ -2304,8 +2094,7 @@ unsafe fn observe_dispatch(
 ) -> usize {
     let orig = orig_slot.load(Ordering::SeqCst);
     if orig == 0 {
-        // Unreachable once bound. Refusing here would silently kill every save in the
-        // game, so say so rather than inventing a return value.
+        // Unreachable once bound; logged, since returning 0 refuses the save.
         log_message(format_args!(
             "suppress: BUG -- save dispatch lane {lane} observer ran with no trampoline; \
              reporting 'not dispatched' to the game"
@@ -2313,10 +2102,9 @@ unsafe fn observe_dispatch(
         return 0;
     }
     let original: UnionFn = unsafe { core::mem::transmute(orig) };
-    // Taken on the way in, because a latch is closed by the lane call that produced it: if
-    // `SUBMIT_LATCHES` moves across this call, the submit the builder observers just recorded is
-    // this lane's, and its return plus the `saveState` it leaves behind are the accept. See
-    // `save_submit_latch.rs`; no extra hook and no extra read on the frames where nothing latched.
+    // If the latch count moves across this call, the submit the builder observers recorded is
+    // this lane's, and its return plus the `saveState` it leaves are the accept
+    // (`save_submit_latch.rs`).
     let latches_before = submit_latches();
     let ret = unsafe { original(a, b, c, d) };
     if submit_latches() != latches_before {
@@ -2328,19 +2116,15 @@ unsafe fn observe_dispatch(
         return ret;
     }
     let declines = DISPATCH_DECLINES.fetch_add(1, Ordering::SeqCst) + 1;
-    // Sample the SL request slot at the decline. The lane touched nothing on this path, so
-    // what we read here is what the submit builder's precondition saw -- and since the
-    // builder's other four operands are statically guaranteed by the call site (see the
-    // SL request slot block), `iodev+0x10` and `iodev+0x20` are the only two operands that
-    // can have failed. One decline therefore names the culprit outright.
+    // The lane touched nothing, so this is what the builder's precondition saw; its other four
+    // operands are guaranteed by the call site, so `iodev+0x10` / `iodev+0x20` name the culprit.
     let slot = read_sl_slot();
     store_slot_sample(slot, &DECLINE_SLOT);
     let refusing_state = read_save_state();
     DECLINE_SAVE_STATE.store(refusing_state.unwrap_or(u32::MAX), Ordering::SeqCst);
     let reason = classify_sl_bail(slot);
     DECLINE_BAIL_REASON.store(reason, Ordering::SeqCst);
-    // First occurrence, not last -- see the birth of the wedge block on the statics. Same sample,
-    // no extra read, no extra hook.
+    // First occurrence, not last (see `save_wedge_birth.rs`).
     if dispatch_sample_is_wedged(slot, refusing_state) {
         note_wedged_dispatch(slot, lane, calls);
     }
@@ -2381,12 +2165,9 @@ unsafe fn observe_dispatch(
             describe_slot(slot)
         ));
     }
-    // The one place this crate changes anything, and it changes it by asking the game to.
-    // A decline is the only moment a forgotten save request can be observed from inside the
-    // process and still be worth repairing: the request that was just refused is still
-    // latched in `GameMan+0xb72`/`+0xb73`, so the dispatcher re-enters this lane next frame
-    // and the user's save is built one frame late instead of never. See the orphaned save
-    // request block for why the poll is safe to run here and what it refuses to touch.
+    // The one change this crate makes, by asking the game: the refused request is still latched
+    // in `GameMan+0xb72`/`+0xb73`, so after a drain the dispatcher re-enters next frame and the
+    // save is built one frame late instead of never (`save_orphan_drain.rs`).
     drain_orphaned_save_request("save dispatch decline");
     ret
 }
@@ -2394,14 +2175,11 @@ unsafe fn observe_dispatch(
 /// Observer on `FUN_14067ef00`, the character serializer.
 ///
 /// Its return value is the sole gate on the submit call in both character lanes, so a zero
-/// here is a character save that produced no submit at all.
+/// here is a character save that produced no submit.
 ///
-/// The byte counter `_DAT_143d709b0` is read once, after the call, and decoded into a step
-/// name. It is not compared against a pre-call sample: the serializer's only exit that
-/// leaves the counter untouched is a first gate proven unreachable here, and a pre/post
-/// comparison actively misreads the normal case -- the lane is re-entered every frame while
-/// the request stays latched, aborts at the same step each time, and therefore stores an
-/// identical count, which a delta test reports as "did not move".
+/// The byte counter `_DAT_143d709b0` is read once, after the call, and decoded into a step name.
+/// No pre/post comparison: the only exit that skips the store is unreachable here, and a stuck
+/// save stores an identical count every frame.
 #[cfg(windows)]
 unsafe extern "system" fn save_serialize_char_hook(
     game_man: usize,
@@ -2456,25 +2234,17 @@ fn read_serialize_bytes() -> Option<usize> {
 
 /// Observer on `FUN_14067bc80`, the sole performer of the `bc4` 2 -> 3 transition.
 ///
-/// Pure observation: the original runs unmodified and its effect is untouched. Verified
-/// against the 1.16.2 dump -- `undefined FUN_14067a980(void)`, 27 bytes, no parameters,
-/// body exactly `if (bc4 == 2) bc4 = 3;` -- so the zero-argument detour signature is
-/// correct and the original is called before any of our code can clobber a register.
+/// Read-only: the original runs unmodified. 1.16.2 dump: `undefined FUN_14067a980(void)`, 27
+/// bytes, no parameters, body exactly `if (bc4 == 2) bc4 = 3;`, so the zero-argument detour
+/// signature is correct.
 ///
-/// It counts the transition, not the call, and that distinction is the whole value of
-/// the instrument. `DoSaveStuff` calls this function from case 0 and from cases 3, 7 and
-/// 9 of its switch on the *save status* -- nothing there tests `bc4` -- and the menu job
-/// `FUN_1407ee250` calls it from *its own* state 3. So it runs on every ordinary save
-/// completion, when `bc4` is 0 and the body is a no-op.
+/// It counts the transition, not the call: `DoSaveStuff` calls it from cases 0, 3, 7 and 9 of its
+/// switch on the save status, and the menu job `FUN_1407ee250` from its own state 3, so it runs on
+/// every ordinary save completion with `bc4 == 0`. Counting entries would make
+/// `quit_phase_settle_events` non-zero on a run with no quit.
 ///
-/// Counting entries would therefore make `quit_phase_settle_events` non-zero from the
-/// first rune the player picked up, on a run where no quit ever happened -- a false pass
-/// on the one oracle that exists to catch the quit deadlock. That is the same "the
-/// instrument does not measure what it claims" failure as sampling the transient value,
-/// one level further in, and in the more dangerous direction.
-///
-/// A failed read fails closed (no count): under-counting yields a loud false fail that
-/// gets investigated, while over-counting would ship a hang as a pass.
+/// A failed read fails closed (no count): under-counting is a loud false fail; over-counting
+/// would ship a hang as a pass.
 #[cfg(windows)]
 unsafe extern "system" fn quit_phase_settle_hook() {
     // Read before the original runs: afterwards the 2 is gone and the transition is
@@ -2494,22 +2264,14 @@ unsafe extern "system" fn quit_phase_settle_hook() {
             "suppress: quit-to-title wait job released (bc4 2 -> 3), settle event #{count}"
         ));
     }
-    // Flush on every settle, not on the milestone schedule. This is the moment the
-    // acceptance test is about -- the player quit to title and the game did not hang --
-    // so the on-disk telemetry must be current here even if the process is killed
-    // immediately afterwards. It is inherently rare: once per quit, not once per save.
+    // Flush on every settle (once per quit): the telemetry must be current even if the process is
+    // killed right after.
     publish_snapshot();
 }
 
-/// Sample `GameMan+0xbc4` from the save-status poll detour.
-///
-/// Driven only from the poll, which is rare and already save-related. It was once
-/// driven from the census `CreateFileW` detour as well, on the theory that sampling
-/// more often would eventually catch `bc4 == 3`. That was wrong twice over: each call
-/// costs a `GetModuleHandleA` plus two `ReadProcessMemory` syscalls, paid on *every
-/// file open in the process*, and it still could not catch the transition, because
-/// `FUN_14067bc80` sets 3 and the quit chain consumes and resets it within the same
-/// sequence. The transition is counted as an event instead.
+/// Sample `GameMan+0xbc4` from the save-status poll detour only (each sample costs a
+/// `GetModuleHandleA` and two `ReadProcessMemory` calls, and no sampling rate can catch the
+/// transient 3; that is counted as an event instead).
 #[cfg(windows)]
 fn sample_quit_phase() {
     if let Some(phase) = read_quit_phase() {
@@ -2518,10 +2280,6 @@ fn sample_quit_phase() {
 }
 
 /// Read `GameMan+0xbc4`, the return-to-title phase, or `None` if it is not reachable.
-///
-/// Split out from `sample_quit_phase` because the settle observer needs the *value*
-/// rather than the running maximum: it has to know whether the call it is intercepting
-/// will actually perform the 2 -> 3 transition.
 #[cfg(windows)]
 fn read_quit_phase() -> Option<usize> {
     use er_game_base::{mem::safe_read_usize, rva::GAME_MAN_SINGLETON_RVA};
@@ -2560,8 +2318,7 @@ mod tests {
 
     #[test]
     fn nothing_is_rewritten_before_the_first_swallow() {
-        // Until we have actually suppressed something there is no fake success to
-        // report, and the suppression must be inert.
+        // Inert until something was actually suppressed.
         assert_eq!(
             decide_status(SL_STATUS_NO_REQUEST, true, 0),
             SL_STATUS_NO_REQUEST
@@ -2592,10 +2349,8 @@ mod tests {
 
     #[test]
     fn a_job_result_only_maps_to_success_when_it_is_literally_zero() {
-        // 0 is the value `FUN_142412b80` writes at construction and no failure path
-        // overwrites. Everything else -- including the "we could not read it" stand-in --
-        // has to come out as a non-success status, or a save that did not land could be
-        // reported as one that did.
+        // 0 is what `FUN_142412b80` writes at construction and no failure path overwrites;
+        // everything else, the unreadable stand-in included, is non-success.
         assert_eq!(save_job_result_to_status(0), SL_STATUS_SUCCESS);
         for result in [
             1_u32,
@@ -2630,9 +2385,7 @@ mod tests {
 
     #[test]
     fn adoption_does_nothing_without_a_live_completion_watch() {
-        // The watch is only set when our one-shot token was consumed by a real enqueue.
-        // Without it there is no commit to complete, so a job completion from anywhere
-        // else must not be able to latch a status.
+        // Without a consumed token there is no commit, so no job completion may latch a status.
         BYPASS_COMPLETION_WATCH.store(0, Ordering::SeqCst);
         SAVE_JOB_COMPLETIONS.store(99, Ordering::SeqCst);
         SAVE_JOB_COMPLETIONS_AT_ALLOW.store(0, Ordering::SeqCst);
@@ -2640,8 +2393,7 @@ mod tests {
     }
 
     /// Every byte compared -- the mask every prologue with no RIP-relative operand gets.
-    // Not a prologue: a comparison mask, not machine code. 0xff means "this byte must match";
-    // it is never assembled, written, or byte-checked against the game.
+    // Not a prologue: a comparison mask, never assembled, written, or checked against the game.
     const EXACT_3: &[u8] = &[0xff, 0xff, 0xff];
 
     #[test]
@@ -2688,9 +2440,7 @@ mod tests {
 
     #[test]
     fn the_first_occurrence_is_always_reported() {
-        // The threshold every harness gate depends on: a counter crossing 0 -> 1 must
-        // reach both the log and a published snapshot, or a gate could read a stale
-        // zero for something that did happen.
+        // A counter crossing 0 -> 1 must reach the log and a published snapshot.
         assert!(should_report(1, false));
     }
 
@@ -2702,17 +2452,14 @@ mod tests {
 
     #[test]
     fn a_novel_event_is_reported_however_late_it_appears() {
-        // A save opcode never seen before is a different kind of save reaching the
-        // choke point -- exactly what the census exists to discover. Throttling must
-        // never be able to hide one.
+        // A new save opcode is a new kind of save; throttling never hides one.
         assert!(should_report(9_999, true));
         assert!(!should_report(9_999, false));
     }
 
     #[test]
     fn throttling_stays_sublinear_at_measured_save_volumes() {
-        // Calibrated on the measured rate: live runs report 7-25 swallowed submits per
-        // session. Anchored at the top of that range rather than an invented one.
+        // Measured: live runs report 7-25 swallowed submits per session.
         let lines = (1..=25_u64).filter(|n| should_report(*n, false)).count();
         assert_eq!(lines, 5, "25 swallows should cost 5 lines, not 25");
         // Still sublinear if a session ever runs far longer than any measured so far.
@@ -2740,8 +2487,7 @@ mod tests {
 
     #[test]
     fn recorded_signatures_are_the_verified_prologues() {
-        // Guards against an edit that silently shortens or reorders a signature: these
-        // exact bytes were read out of `eldenring-deobf-1.17.2.bin` at the hook addresses.
+        // Read out of `eldenring-deobf-1.17.2.bin` at the hook addresses.
         assert_eq!(&SL_ENQUEUE_SAVE_JOB_SIG[..4], &[0x40, 0x53, 0x56, 0x57]);
         assert_eq!(&SL_POLL_SAVE_STATUS_SIG[..4], &[0x40, 0x57, 0x48, 0x83]);
         assert_eq!(&SL_RELEASE_REQUEST_SIG[..4], &[0x48, 0x89, 0x6C, 0x24]);
@@ -2788,9 +2534,8 @@ mod tests {
 
     #[test]
     fn write_branch_observer_signatures_are_the_verified_prologues() {
-        // Both open with the same seven-instruction multi-push prologue -- asserted against
-        // each other rather than against a transcription, because `build.rs` already pins the
-        // bytes themselves and checks them against `eldenring-deobf-1.17.2.bin` at 0x142417810 /
+        // Both open with the same seven-instruction multi-push prologue. `build.rs` pins the
+        // bytes and checks them against `eldenring-deobf-1.17.2.bin` at 0x142417810 /
         // 0x142418290 (file offset == RVA) when a copy is present.
         const SHARED_PUSH_BYTES: usize = 12;
         assert_eq!(
@@ -2818,9 +2563,8 @@ mod tests {
 
     #[test]
     fn a_missing_write_trampoline_reports_failure_not_success() {
-        // The whole point of `SAVE_WRITE_FAILED_RESULT`: the job body treats 0 as success
-        // (`FUN_142411880(job) == 0` is its continue condition), so a degraded observer must
-        // never return 0 -- that would certify a write that never happened.
+        // The job body treats 0 as success (`FUN_142411880(job) == 0` is its continue
+        // condition), so a degraded observer must never return 0.
         assert_ne!(SAVE_WRITE_FAILED_RESULT, 0);
         assert_eq!(SAVE_WRITE_FAILED_RESULT, 6);
     }
@@ -2902,9 +2646,7 @@ mod tests {
 
     #[test]
     fn bypass_token_lifecycle() {
-        // One serial test on purpose: the bypass statics are process-global and the
-        // test harness runs tests concurrently; splitting these assertions across
-        // tests would race. No other test touches armed or the bypass statics.
+        // One serial test: the bypass statics are process-global and tests run concurrently.
         ARMED.store(1, Ordering::SeqCst);
         assert!(!bypass_pending());
 

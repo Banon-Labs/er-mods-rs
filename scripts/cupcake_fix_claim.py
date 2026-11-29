@@ -1,22 +1,12 @@
 #!/usr/bin/env python3
 """Detect a closing message that calls a change a fix when no run showed the change working.
 
-User, 2026-09-11: "If someone ever says real fix to me and doesn't put it in airquotes, I look at
-them like this" -- and then, when nothing stopped it: "We are supposed to have a rego policy that
-stops you from saying 'fix' without runtime evidence". The turn that prompted it had edited a crate
-that ships inside the game, never run the game, and closed on "the real fix". It failed live on the
-next launch.
+User directive 2026-09-11: no "fix" without runtime evidence.
 
-Kept as an importable module rather than an inline heredoc so it is unit-testable without a live
-transcript, the way `cupcake_narrated_action.py` and `cupcake_unbacked_claim.py` are.
-`.cupcake/signals/last_assistant_fix_claim_without_runtime_evidence.sh` imports it, and so does
-`scripts/test-fix-claim-classifier.py`, so the test cannot pass against a classifier production
-does not run.
+Imported by `.cupcake/signals/last_assistant_fix_claim_without_runtime_evidence.sh` and by
+`scripts/test-fix-claim-classifier.py`, so the test runs the classifier production runs.
 
-The vocabulary this module owns, and the boundary it must not cross: the present participle
-"fixing" belongs to `ER-EFFECTS-NO-PROMISSORY-CLOSER`, which already halts on "Fixing both: ...".
-Charging one sentence twice with two different corrections is how a guard layer becomes noise, so
-no pattern here matches it.
+The participle "fixing" belongs to `ER-EFFECTS-NO-PROMISSORY-CLOSER`; no pattern here matches it.
 """
 
 from __future__ import annotations
@@ -26,13 +16,8 @@ import re
 from pathlib import Path
 
 # --- (1) the closing prose called a change a fix ------------------------------------------------
-# An explicit alternation rather than the bare stem. A turn that edits a runtime crate and mentions
-# the word at all is not the failure: "this needs a fix in the loader too" names remaining work and
-# "the fix for the other bug is unrelated" is ordinary reference. What the directive is about is a
-# change being asserted to be the fix, so every branch below carries that assertion in its grammar.
-#
-# `real fix` stands alone because it is the phrase the user quoted, twice, and it is the one that
-# cannot be said honestly about an unrun change.
+# Each branch asserts that a change is the fix; "this needs a fix in the loader too" is remaining
+# work. `real fix` stands alone: it cannot be said honestly about an unrun change.
 _FIX_CLAIM = re.compile(
     r"\breal\s+fix\b"
     r"|\b(?:this|that|it|here)(?:'s|\s+is|\s+was)\s+(?:the|a|my|our)\s+"
@@ -40,10 +25,8 @@ _FIX_CLAIM = re.compile(
     r"|\b(?:the|a|my|our)\s+"
     r"(?:real\s+|actual\s+|genuine\s+|proper\s+|right\s+|correct\s+|only\s+|true\s+|whole\s+)?"
     r"fix\s+(?:works|worked|holds|holds\s+up|landed|is\s+in\b|is\s+live\b|is\s+done\b)"
-    # Naming the mechanism as the answer: "the fix is `CloseAsFailed`". The lookahead is what keeps
-    # the honest plan out of it -- "the fix is to gate it, which I have not done yet" is remaining
-    # work, and so is "the fix is needed in the loader too". The difference between a plan and a
-    # claim is the infinitive, so that is what the pattern reads.
+    # "the fix is `CloseAsFailed`". The lookahead keeps out a plan ("the fix is to gate it") and
+    # "the fix is needed in the loader too".
     r"|\b(?:the|this|that|my|our)\s+"
     r"(?:real\s+|actual\s+|genuine\s+|proper\s+|right\s+|correct\s+|only\s+|true\s+|whole\s+)?"
     r"fix\s+is\b(?!\s+(?:to|needed|required|still|pending|not|going|unclear|unknown|coming"
@@ -53,10 +36,7 @@ _FIX_CLAIM = re.compile(
     r"|\bI(?:'ve|\s+have)?\s+(?:just\s+|now\s+|already\s+)?fixed\b"
     r"|\b(?:is|are|was|were|now)\s+fixed\b"
     r"|^\s*fixed\b"
-    # The synonyms the 2026-09-13 escape used, added because the vocabulary was the narrow half of
-    # that miss: "Solved and user-confirmed" said the same thing as "Fixed." and no branch read it.
-    # A user confirming something is still not a measurement this turn read, so it is a claim like
-    # any other; the honest form of it cites what was measured, or hedges.
+    # Synonyms ("Solved and user-confirmed"): a user's confirmation is not a measurement this turn read.
     r"|^\s*(?:solved|resolved)\b"
     r"|\b(?:is|are|was|were|now)\s+(?:solved|resolved)\b"
     r"|\b(?:this|that|it)\s+(?:solves|resolves)\b"
@@ -74,18 +54,12 @@ _FIX_CLAIM = re.compile(
     re.IGNORECASE,
 )
 
-# The stems that are names rather than claims. `\b` already excludes `prefix`, `suffix`, `bugfix`
-# and `hotfix`, because a word character sits in front of the stem in each; these are the ones it
-# does not exclude on its own. A branch (`fix/<topic>`), a slug (`fix-the-loader`), a file
-# (`fix.md`) and `fixture` all read as "fix" to a word-boundary match and none of them is a claim
-# about anything.
+# Stems that are names, which `\b` alone does not exclude: `fix/<topic>`, `fix-the-loader`,
+# `fix.md`, `fixture`.
 _NAME_STEM = re.compile(r"\bfix(?:ture|/|-[A-Za-z0-9]|\.[A-Za-z0-9])")
 
-# An honest hedge suppresses the hit outright, and that is the whole point: saying a change is
-# unverified is the behaviour being asked for and must never be punished. Scanned over the entire
-# closing prose run rather than the matched sentence, so a claim in one paragraph and its hedge in
-# the next still passes -- a guard that demanded the two sit in one sentence would teach people to
-# stop hedging rather than to hedge better.
+# An honest hedge suppresses the hit, read over the whole closing prose run, so a claim in one
+# paragraph and its hedge in the next still pass.
 _HEDGE = re.compile(
     r"\bunverified\b|\bunproven\b|\buntested\b|\bunconfirmed\b"
     r"|\bnot\s+(?:yet\s+)?(?:proven|verified|confirmed|tested|run|launched|validated|observed)\b"
@@ -96,10 +70,7 @@ _HEDGE = re.compile(
     r"|\byet\s+to\s+(?:be\s+)?(?:run|prove|proven|verify|verified)\b"
     r"|\bawaiting\s+(?:a\s+)?run\b|\buntil\s+(?:a\s+|the\s+)?(?:run|launch)\b"
     r"|\battempt(?:s|ed)?\b|\bcandidate\b|\bnot\s+a\s+fix\b|\bmay\s+not\b"
-    # Denying the fix outright. Measured, not guessed: one corpus turn closed on "This build
-    # doesn't fix that case -- it makes it legible", and the earlier sentence "either route I've
-    # fixed" convicted it. A message that says plainly what it does not fix is the behaviour being
-    # asked for.
+    # Denying the fix outright ("This build doesn't fix that case").
     r"|\b(?:does|do|did|will|would|can|could)(?:n'?t|\s+not)\s+fix\b"
     r"|\bshould\s+fix\b|\bmight\s+fix\b|\bmay\s+fix\b|\bwould\s+fix\b|\bif\s+it\s+works\b"
     # Measured, not guessed: this spelling closed the one 2026-08 turn in the corpus whose closing
@@ -123,25 +94,16 @@ _BLOCKED = re.compile(
     r"|\bblocked\s+on\s+(?:the\s+)?(?:user|you)\b"
     r"|\btell\s+me\s+what\s+you\s+(?:saw|see)\b"
     r"|\bonce\s+you\b|\bover\s+to\s+you\b"
-    # A decision handed to the user is a dependency like any other, and the corpus turn that forced
-    # this branch names a real fix it deliberately did not make: "... which I've left for you to
-    # call since it changes behaviour". Charging that sentence would punish the handback the rest of
-    # this guard layer asks for.
+    # A decision handed to the user ("... which I've left for you to call").
     r"|\bleft\s+(?:it\s+|that\s+|them\s+|this\s+)?(?:for|to)\s+you\b"
     r"|\bfor\s+you\s+to\s+call\b|\byour\s+call\b",
     re.IGNORECASE,
 )
 
 # --- the claim is about host work, which a run cannot show either way ---------------------------
-# Two of the five real turns this classifier convicted on a first pass had fixed a GATE: "Two gates
-# broke on the way and I fixed them rather than shaving around them", and "The integration gate came
-# back red and I've fixed all four failures". Both are honest reports of host work whose proof is the
-# gate going green, and demanding a game launch for a clippy lint is how a guard earns a reputation
-# for being wrong.
-#
-# The exemption needs both halves. A host noun on its own would swallow "the fix works and the tests
-# pass", which is the exact substitution the directive is about -- a passing test is not a run. So it
-# applies only when the sentence names host machinery and names nothing that lives inside the game.
+# A fixed gate ("I've fixed all four failures") is host work proven by the gate going green. Only
+# when the sentence names host machinery and nothing inside the game: "the fix works and the tests
+# pass" is not exempt, since a passing test is not a run.
 _HOST_OBJECT = re.compile(
     r"\b(?:gate|gates|check|checks|selftest|selftests|test|tests|suite|suites|lint|lints"
     r"|clippy|rustfmt|fmt|compile|compiles|compiler|warning|warnings|workflow|ci|typo|docstring"
@@ -153,11 +115,8 @@ _HOST_OBJECT = re.compile(
     re.IGNORECASE,
 )
 
-# Host machinery a run cannot speak about at all, however many game nouns share the sentence. The
-# ordinary `_HOST_OBJECT` test below is deliberately defeated by a game noun, which is right for
-# "the fix works and the tests pass" -- but "resolved the merge conflict in rows.rs" names a file
-# and is not a claim about the row it holds, and the stem match reads `rows.rs` as the game noun
-# `row`. These few phrases are unambiguous enough to settle the sentence on their own.
+# Host machinery that settles the sentence even beside a game noun: "resolved the merge conflict
+# in rows.rs" is not about a `row`.
 _HOST_ONLY = re.compile(
     r"\bmerge\s+conflicts?\b|\bconflicts?\s+in\b|\brebase\b|\bclippy\b|\brustfmt\b"
     r"|\bcargo\s+fmt\b|\btypo\b|\bdocstrings?\b|\bcomment-caps\b|\bimport\s+order\b",
@@ -173,11 +132,8 @@ _RUNTIME_NOUN = re.compile(
 )
 
 # --- (2) what a run leaves behind ---------------------------------------------------------------
-# Deliberately an allowlist of artifact shapes rather than a loose notion of "ran something". The
-# distinction the directive turns on is that a build is not a run and a launch is not a run: only
-# something a run wrote, read back afterwards, says the change behaved.
+# Artifact shapes only a run writes, read back afterwards. A build is not a run, nor is a launch.
 #
-# What is in it:
 #   er-<name>.log        the per-module log a loaded DLL writes, the `er-*.log` family the
 #                        runtime-evidence push guard already reads: er-quit-menu.log,
 #                        er-quickload-autoload-debug.log, er-invasion-warp.log, and the rest;
@@ -191,10 +147,8 @@ _RUNTIME_NOUN = re.compile(
 #   er-readiness-watch.py     the watcher that collects the semaphores during a run;
 #   er-frida-watch.py         an attached agent reading the running game.
 #
-# What is deliberately absent, because each of them was offered as proof in the turn that prompted
-# this rule: `cargo build`, `cargo xwin build`, `cargo test`, `cargo check`, `scripts/er-build-dlls.sh`,
-# `scripts/check-rust-build.sh`, a `sha256sum` of the artifact, `scripts/er-run-branch.py`, and
-# `~/Elden/launch.sh`. Building proves it compiles. Launching proves the game starts.
+# Absent on purpose: cargo builds, tests and checks, `scripts/er-build-dlls.sh`,
+# `scripts/check-rust-build.sh`, a `sha256sum`, `scripts/er-run-branch.py`, `~/Elden/launch.sh`.
 _RUNTIME_ARTIFACT = re.compile(
     r"\ber-[a-z0-9-]+\.log\b"
     r"|\ber-[a-z0-9-]*telemetry[a-z0-9-]*\.json\b"
@@ -214,15 +168,7 @@ _RUNTIME_ARTIFACT = re.compile(
 # one -- so only the status form counts.
 _STATUS_READ = re.compile(r"er-(?:teardown|run-branch)\.py[^\n]*--status")
 
-# Arming a watch is not reading a measurement, and this is the gap that let the 2026-09-13 escape
-# through. That turn edited three gate predicates, cross-compiled, launched, and armed a `Monitor`
-# on `tail -F er-quickload-autoload-debug.log` -- a file the process it had just started had not
-# written a line of yet. The filename sat in the tool input, `reads_run_artifact` matched it, and
-# `evidence` came back 1 on a log nobody had read. The rule the guard exists to state, one level
-# further down than it was written: a launch is not proof, and neither is subscribing to what a
-# launch might later write.
-#
-# Three shapes, all of them a promise of future output rather than a record of past output:
+# Arming a watch on a log is not reading it. Three shapes promise future output:
 #   * the `Monitor` tool, whose entire purpose is text that has not arrived;
 #   * `run_in_background`, which returns an id rather than output;
 #   * a follow/detach in the command itself -- `tail -f`, `tail -F`, `--follow`, `nohup`, `setsid`.
@@ -242,12 +188,8 @@ _BUILD_CMD = re.compile(
     r"|check-rust-build\.sh"
 )
 
-# A Bash write whose target is a crate path, matched as one span so the target is what decides.
-# Narrower than the list the diagnosis signal carries, and narrowed on purpose: there a heredoc
-# counting as an edit exonerates a turn, here it would convict one, and `python3 - <<'PY'` reading
-# three files under `crates/` is how most of the reading in this repo is done. A bare heredoc is
-# therefore not a write here -- only a redirect, `tee`, `patch` or an in-place `sed` that names a
-# crate path.
+# A Bash write whose target is a crate path: a redirect, `tee`, `patch` or in-place `sed`. Not a
+# bare heredoc, which here would convict `python3 - <<'PY'` reading crate files.
 _BASH_WRITE_TARGET = re.compile(
     r">>?\s*[^\s|&;<>]*crates/[A-Za-z0-9_-]+/[^\s|&;<>]*"
     r"|\b(?:tee|patch)\b[^|;]*?crates/[A-Za-z0-9_-]+/[^\s|&;<>\'\"]*"
@@ -426,10 +368,7 @@ def reads_run_artifact(block: dict) -> bool:
     return bool(_RUNTIME_ARTIFACT.search(payload) or _STATUS_READ.search(payload))
 
 
-# A sentence that names an artifact in the future tense is the prose half of the same substitution
-# `arms_watch` refuses: "the monitor will tell me if `muted=true` appears" has read nothing. The
-# 2026-09-13 escape said exactly that and was saved from this branch only by the accident that the
-# filename stayed in the tool input; a sentence away from silence is not a margin worth keeping.
+# The prose half of `arms_watch`: "the monitor will tell me if `muted=true` appears" has read nothing.
 _WATCH_FRAMING = re.compile(
     r"\bwill\s+(?:tell|show|say|report|confirm|land|appear|print|carry)\b"
     r"|\bshould\s+(?:tell|show|say|report|confirm|land|appear|print)\b"

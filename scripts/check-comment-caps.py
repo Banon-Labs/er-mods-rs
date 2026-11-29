@@ -136,9 +136,8 @@ def comment_spans(text: str, dialect: str) -> list[tuple[int, str]]:
         if dialect == "rust":
             if c == '"':
                 j = _skip_rust_string(text, i)
-                # Count the newlines inside the literal. Missing them desynchronises every line
-                # number after the first multi-line string in the file, which made `--fix` refuse
-                # the rewrite (the span was not on the line it named) and silently do nothing.
+                # Count the newlines inside the literal, or every line number after the first
+                # multi-line string in the file is off and `--fix` cannot find its spans.
                 line += text.count("\n", i, j)
                 i = j
                 continue
@@ -911,9 +910,8 @@ def selftest() -> int:
     check("fix keeps backticks", fix_comment("// `NOT` and NOT", words), "// `NOT` and not")
     check("fix keeps symbols", fix_comment("// SAVE_OWNS is NOT set", words), "// SAVE_OWNS is not set")
 
-    # End-to-end on real files, because every earlier `--fix` defect was in the file-level path
-    # (a line-number desync, then a docstring span that is not a substring of its line) and not
-    # in the per-span rewrite the checks above exercise.
+    # End-to-end on real files: the file-level path (line numbers, a docstring span that is not a
+    # substring of its line) is not exercised by the per-span checks above.
     import tempfile
 
     fixtures = {

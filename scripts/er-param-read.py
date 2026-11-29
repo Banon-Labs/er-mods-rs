@@ -235,9 +235,7 @@ def _smithbox_names(stem):
             i = e.get('ID', e.get('id'))
             # The Smithbox row-name schema nests a second 'Entries' inside each row:
             #   {"Name": "NpcParam", "Entries": [{"ID": 40700000, "Entries": ["Wolf"]}]}
-            # This used to read e['Name'], which that shape does not have, so --names
-            # printed `'name': None` for all 6864 named NpcParam rows and looked like
-            # a missing checkout rather than a wrong key.
+            # so a row has no 'Name' of its own.
             nm = e.get('Name', e.get('name'))
             if nm is None:
                 inner = e.get('Entries', e.get('entries'))

@@ -834,9 +834,8 @@ def no_match_note(
     if not entries:
         return "no log in either the run root or the game directory carries a build line"
     newest = entries[0]
-    # The dirt is named but not blamed: what refused this log is the sha, and an earlier version
-    # of this sentence said only "was built from a DIRTY tree", which reads as the reason and
-    # sent the agent looking for uncommitted files instead of for a run at the right commit.
+    # The dirt is named but not blamed: what refused this log is the sha, so the sentence points
+    # at a run at the right commit, not at uncommitted files.
     aside = " (with work uncommitted at the time)" if newest.dirty else ""
     return (
         f"the newest log {newest.described()} was built from {newest.sha[:8]}{aside}, not {head}"
@@ -880,8 +879,7 @@ def selftest() -> int:  # noqa: C901 -- a list of cases reads better than a tabl
         os.environ["ER_ME3_RUN_ROOT"] = str(runs)
         os.environ["ER_GAME_DIR"] = str(game)
 
-        # The gap this file was written for: a run launched the way the user launches writes
-        # into the game directory, and only the run root used to be read.
+        # A run launched the way the user launches writes into the game directory, not the run root.
         (game / "er-quit-menu.log").write_text(
             identity.format(sha="deadbeef1234", dirty="", module="er_quit_menu.dll", pe="6aa4c5a9"),
             encoding="utf-8",

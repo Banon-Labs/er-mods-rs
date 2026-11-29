@@ -94,11 +94,9 @@ ACTIONS_STRUCT = "QuitRowActions"
 # What makes a crate a row-arming host. A crate that only links `er-quit-menu-core` without
 # arming -- er-input-harness does -- is not one, which is why this looks for the call.
 #
-# There are two entry points, and the first cut of this gate knew only one. It reported three
-# arming shells when there were five: the standalone shells reach the row cloner through
-# `arm::arm_standalone`, so they were invisible and so were the pairs they formed. A gate that
-# under-detects passes while the thing it guards is broken, which is worse than not having it --
-# hence `MIN_ARMING_SHELLS` below.
+# There are two entry points: standalone shells reach the row cloner through `arm::arm_standalone`.
+# A gate that under-detects passes while the thing it guards is broken -- hence
+# `MIN_ARMING_SHELLS` below.
 ARM_CALLS = (
     re.compile(r"\brow_cloner::arm\s*\("),
     re.compile(r"\barm::arm_standalone\s*\("),
@@ -106,13 +104,9 @@ ARM_CALLS = (
 
 # The two shells known to arm as of 2026-09-20. A scanner that finds fewer has stopped matching
 # something rather than found a simpler workspace, and says so instead of passing. Raise this when
-# a new row shell lands; lowering it is only correct alongside a deleted crate.
-#
-# It was five until 2026-09-20 and came down twice that day, both times with packages rather than
-# with detection. Phase 2 merged `er-quit-load-character` and `er-save-game-row` into
-# `er-quit-menu`; phase 3 deleted the `er-quit-rows` fork. What is left is the product and the
-# merged shell, which is the end state `docs/plans/menus-and-saves-consolidation.md` is for -- so
-# this number should not fall again, and a scanner reporting one has found a defect.
+# a new row shell lands; lowering it is only correct alongside a deleted crate. The product and
+# `er-quit-menu` are the end state of `docs/plans/menus-and-saves-consolidation.md`, so a scanner
+# reporting one has found a defect.
 MIN_ARMING_SHELLS = 2
 
 # Bare `cfg` idents this file decides for itself. Every shell here is a cdylib built for
@@ -431,9 +425,8 @@ def check(hosts: dict[str, set[str]], declared: set[frozenset[str]]) -> list[str
 # --- selftest ----------------------------------------------------------------------------
 
 # An abridged `er-save-game-row/src/lib.rs`: one crate, one flow slot, two spellings of it
-# behind opposite `cfg`s. This is the case the gate was blind to on 2026-09-19 -- it matched the
-# `hijack-quit-row` spelling, which `default = []` means no shipped artifact contains, and
-# missed both flows the default build actually supplies.
+# behind opposite `cfg`s. The `hijack-quit-row` spelling is in no shipped artifact (`default = []`);
+# the default build supplies both other flows.
 TWO_SPELLINGS_RS = """
 #[cfg(all(windows, not(feature = "hijack-quit-row")))]
 unsafe fn arm_rows() -> Result<(), ArmError> {
@@ -537,8 +530,7 @@ def selftest() -> int:
         problems = check(hosts, declared)
         expect(bool(problems) == should_fail, f"{name}: problems={problems}")
 
-    # The flow names are the type's, so the two names the old literal list was missing have to
-    # be among them and the three it invented must not be.
+    # The flow names are the type's own.
     fields = flow_fields()
     for name in ("save_game_as_start_flow", "save_game_request_save_only"):
         expect(
@@ -572,8 +564,8 @@ def selftest() -> int:
         refused = True
     expect(refused, "a missing struct passed silently instead of failing the run")
 
-    # The case the gate was blind to. Each build of one crate supplies what its own `cfg` arm
-    # writes, and nothing from the arm that did not compile.
+    # Each build of one crate supplies what its own `cfg` arm writes, and nothing from the arm
+    # that did not compile.
     default_build = flows_supplied(TWO_SPELLINGS_RS, frozenset(), fields)
     expect(
         default_build == {"save_game_as_start_flow", "save_game_request_save_only"},
@@ -651,9 +643,8 @@ def selftest() -> int:
         f"er-quickload's default closure came back as {sorted(quickload)}",
     )
     # A crate with no `[features]` table at all reads as an empty closure, which is what the
-    # `cfg` reader needs in order to strip a feature-gated block. `er-save-game-row` used to be
-    # the example here and was deleted with the merge on 2026-09-20; `er-quit-menu` is the shell
-    # that took its rows and declares no features of its own.
+    # `cfg` reader needs in order to strip a feature-gated block (`er-quit-menu` declares no
+    # features of its own).
     expect(
         not default_features("er-quit-menu"),
         "er-quit-menu declares no features and its closure was read as non-empty",

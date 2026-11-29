@@ -1,13 +1,6 @@
-# Cupcake Base Configuration Template
-# This template demonstrates all available builtin abstractions and configuration options.
-# Copy this file to .cupcake/rulebook.yml and uncomment/modify as needed.
-
-# ============================================================================
-# SIGNALS - External data providers
-# ============================================================================
-# Signals are commands that provide data to policies. They can return strings
-# or JSON structures. Convention: place scripts in .cupcake/signals/ directory
-# for auto-discovery, or define explicitly here.
+# Signals in .cupcake/signals/<name>.sh are discovered automatically and get 5 s, and a dropped
+# signal is read as an allow; an entry here with the same name replaces the discovered one and
+# carries its own timeout (measured against cupcake 0.5.2, 2026-10-16). Signals run concurrently.
 
 signals:
   # Active branch signal used by policies that must fail closed on branch-specific operations.
@@ -15,80 +8,51 @@ signals:
     command: 'printf "%s" "${CUPCAKE_CURRENT_BRANCH_OVERRIDE:-$(git branch --show-current)}"'
     timeout_seconds: 2
 
-  # Registered worktrees and their branches (git worktree list --porcelain).
-  # Lets the main-commit/main-push guards recognize `git -C <worktree>` commands
-  # that explicitly target a registered non-main worktree even when the session
-  # checkout (which current_branch reads) sits on main. The override mirrors
-  # CUPCAKE_CURRENT_BRANCH_OVERRIDE and exists for the policy regression tests.
+  # Registered worktrees and their branches, so the main-commit/main-push guards recognize
+  # `git -C <non-main worktree>` from a session on main. The override is for the regression tests.
   #
-  # `cat >/dev/null` first: cupcake writes the whole event to a signal's stdin before it reads
-  # the signal's stdout. With a long command (a 288 KB event) and many worktrees (32 KB of
-  # porcelain with 196 of them), both pipes fill and the two block on each other until the
-  # caller gives up; measured 2026-10-05, cupcake at 1 s of CPU in 26 s, this signal in
-  # anon_pipe_write. Draining stdin lets cupcake finish writing and start reading.
+  # `cat >/dev/null` first: cupcake writes the whole event to stdin before reading stdout, and a
+  # 288 KB event with 32 KB of porcelain filled both pipes and deadlocked (measured 2026-10-05).
   worktree_branches:
     command: 'cat >/dev/null; printf "%s" "${CUPCAKE_WORKTREE_BRANCHES_OVERRIDE:-$(git worktree list --porcelain)}"'
     timeout_seconds: 2
   
-  # WHERE EVERY `.cupcake/signals/<name>.sh` ENTRY BELOW RUNS FROM (2026-10-28). Each one takes
-  # `$CLAUDE_PROJECT_DIR` only when that directory holds the script, and otherwise the top of the
-  # checkout cupcake runs in. The two choices mirror the hook's: the global wrapper passes
-  # `--policy-dir $CLAUDE_PROJECT_DIR/.cupcake` when that exists, and otherwise cupcake reads this
-  # rulebook from the cwd. A session started in /home/banon has `CLAUDE_PROJECT_DIR=/home/banon`,
-  # which is set, so the old `${CLAUDE_PROJECT_DIR:-...}` fallback never fired and every entry ran
-  # `/home/banon/.cupcake/signals/<name>.sh`: exit 127, no output. That denied
-  # `er-teardown.py --reason=stamped-a5a9a5f8` and `--reason=push-a5a9a5f8` with no signal answer
-  # quoted, and silently dropped `runtime_evidence_for_head` and `live_er_run`, which fail open.
-  # Neither directory having the script still prints nothing, so each policy keeps the direction it
-  # fails in. `scripts/test-cupcake-policies.py` runs the stamped and push forms under a project
-  # dir with no `.cupcake`.
+  # Each `.cupcake/signals/<name>.sh` entry below runs from `$CLAUDE_PROJECT_DIR` only when that
+  # directory holds the script, and otherwise from the top of the checkout cupcake runs in, as the
+  # global hook does. A session started in the home directory sets `CLAUDE_PROJECT_DIR` to a
+  # directory with no `.cupcake`. `scripts/test-cupcake-policies.py` covers that case.
   #
-  # Is an Elden Ring run live? Read by no_source_edit_during_live_run, which refuses a
-  # source edit that the PostToolUse stale-run sentinel would then tear that run down for.
-  # The script fails open (prints nothing) so a broken signal leaves editing permissive.
+  # Is an Elden Ring run live? Read by no_source_edit_during_live_run, which refuses a source
+  # edit the stale-run sentinel would tear the run down for. Fails open.
   live_er_run:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/live_er_run.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/live_er_run.sh"'
     timeout_seconds: 8
 
-  # Does the closing message ask for `authorize <sha>` on a commit the runtime-evidence gate will
-  # refuse? Read by no_authorize_without_run_stamp on Stop. Registered here rather than left to
-  # discovery because the refusing answer is the slow one: check-runtime-evidence.sh tries to
-  # carry every older run forward before it says no, about 4 s on 2026-10-16, and cupcake drops a
-  # discovered signal at 5 s (the drop is an allow). The script caps its own evidence run at 25 s.
-  # Measured 2026-10-16 against cupcake 0.5.2: an entry here with the name of a script in
-  # signals/ replaces the discovered one and carries this timeout, and signals run concurrently,
-  # so only a turn whose closer names `authorize <sha>` waits for it.
+  # Does the closer ask for `authorize <sha>` on a commit the runtime-evidence gate refuses? Read
+  # by no_authorize_without_run_stamp. Registered for the timeout: the refusing answer tries every
+  # older run for carry-forward first (about 4 s on 2026-10-16). The script caps itself at 25 s.
   last_assistant_authorize_without_run_stamp:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_authorize_without_run_stamp.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_authorize_without_run_stamp.sh"'
     timeout_seconds: 30
 
-  # The verdict behind ER-EFFECTS-REQUIRE-RUNTIME-EVIDENCE. On a push it runs
-  # scripts/check-runtime-evidence.sh, the pre-push hook's own script, so the two cannot disagree;
-  # the refusing answer tries every older run for carry-forward first and can take longer than the
-  # 5 s a discovered signal gets, and a dropped signal is an allow. The script caps itself at 25 s.
-  # Every other Bash call answers in three git reads. The fallback to the checkout's own top is for
-  # `cupcake eval` outside a Claude hook (scripts/test-cupcake-policies.py), where
-  # CLAUDE_PROJECT_DIR is unset and the bare spelling names `/.cupcake/...`, a failed signal.
+  # The verdict behind ER-EFFECTS-REQUIRE-RUNTIME-EVIDENCE: on a push it runs
+  # scripts/check-runtime-evidence.sh, the pre-push hook's own script. Registered for the timeout,
+  # like the entry above; every other Bash call answers in three git reads.
   runtime_evidence_for_head:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/runtime_evidence_for_head.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/runtime_evidence_for_head.sh"'
     timeout_seconds: 30
 
-  # Has the run that is up stamped the commit its branch will push? Read by teardown_must_relaunch,
-  # which admits `er-teardown.py --reason=stamped-<token>` as a whole command only on `PROVEN`.
-  # Registered for the same reason as the entry above: its last step is
-  # scripts/check-runtime-evidence.sh, whose carry-forward answer can take longer than the 5 s a
-  # discovered signal gets, and a dropped signal here is a refusal the agent cannot get past. The
-  # script answers nothing, at once, for every command that does not name that form, and caps its
-  # evidence run at 22 s.
+  # Has the run that is up stamped the commit its branch will push? Read by teardown_must_relaunch
+  # for `er-teardown.py --reason=stamped-<token>`. Registered for the timeout (its last step is
+  # scripts/check-runtime-evidence.sh, capped at 22 s); any other command answers nothing at once.
   stamped_run:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/stamped_run.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/stamped_run.sh"'
     timeout_seconds: 30
 
-  # Is the user's last message an `authorize <sha>` that still has a push waiting on it? Read by
-  # teardown_must_relaunch, which admits `er-teardown.py --reason=push-<token>` as a whole command
-  # only on `AUTHORIZED` (user directive 2026-10-22: "to authorize a push sha is to authorize a
-  # teardown"). Registered so it gets 8 s rather than a discovered signal's 5: the reader waits up
-  # to 3 s for the tool call's own transcript line, as the push guard's reader does.
+  # Is the user's last message an `authorize <sha>` with a push still waiting? Read by
+  # teardown_must_relaunch for `er-teardown.py --reason=push-<token>` (user directive 2026-10-22:
+  # authorizing a push authorizes its teardown). 8 s: the reader waits up to 3 s for the tool
+  # call's own transcript line.
   push_teardown:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/push_teardown.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/push_teardown.sh"'
     timeout_seconds: 8
@@ -97,231 +61,41 @@ signals:
     command: 'if [ -n "${CUPCAKE_ORIGIN_MAIN_OIDS_OVERRIDE:-}" ]; then printf "%s" "$CUPCAKE_ORIGIN_MAIN_OIDS_OVERRIDE"; else local_oid="$(git rev-parse --verify refs/remotes/origin/main 2>/dev/null || true)"; remote_oid="$(git ls-remote --exit-code origin refs/heads/main 2>/dev/null | cut -f1)"; printf "%s %s" "$local_oid" "$remote_oid"; fi'
     timeout_seconds: 8
 
-  # Example: Structured JSON signal
-  # system_info:
-  #   command: 'echo "{\"os\": \"$(uname)\", \"user\": \"$(whoami)\"}"'
-  #   timeout_seconds: 5
-
-  # Note: Signals in .cupcake/signals/ directory are auto-discovered
-  # File signals/foo.sh becomes signal "foo" automatically
-
-# ============================================================================
-# BUILTINS - Higher-level policy abstractions
-# ============================================================================
-# Builtins provide common security patterns without writing Rego policies.
-# Each builtin can be enabled/disabled and configured independently.
-#
-# IMPORTANT -- AND THE UPSTREAM TEMPLATE'S OWN CLAIM HERE WAS FALSE. This block
-# used to read "Builtins are ENABLED BY DEFAULT when configured. Simply
-# configuring a builtin (even with just empty settings) enables it." Measured
-# against cupcake 0.5.2 on 2026-08-31, that is not what happens: a builtin is
-# DISABLED unless its config block carries an explicit `enabled: true`, however
-# fully it is otherwise configured. `rulebook_security_guardrails` below had a
-# message and a protected_paths list and no `enabled:` key, and the engine logged
-#
-#     Skipping disabled builtin policy: .../rulebook_security_guardrails.rego
-#     Enabled builtins: ["git_pre_check", "protected_paths", "git_block_no_verify"]
-#
-# -- the three that DO carry the key. The policy was never compiled, never
-# routed and never evaluated, for the whole life of this file, while the comment
-# above said it was in force. Proof is a one-line diff: adding `enabled: true` to
-# a copy of `.cupcake/` turns a Write into `.cupcake/policies/` from ALLOW into
-# DENY. The same rule holds machine-wide -- ~/.config/cupcake/rulebook.yml has
-# `builtins: {}`, and none of its three builtin policies fire either.
-#
-# So: to enable a builtin, write `enabled: true`. Reading a configured block as
-# an active one is exactly how a guard layer ends up self-protecting on paper.
-#
-# FILE PROTECTION BUILTINS (Two-Tier System):
-# 1. protected_paths: Makes specific paths read-only (read allowed, write blocked)
-# 2. rulebook_security_guardrails: Total lockdown of paths (no read OR write).
-#    NOT ENABLED HERE, deliberately -- see the block at the bottom of this file
-#    for the reasoning and for what protects those paths instead.
-
-# ============================================================================
-# USAGE NOTES
-# ============================================================================
-# 1. Builtins are processed BEFORE custom policies, allowing you to set
-#    foundational rules that custom policies can build upon.
-#
-# 2. Signal commands are executed with 'sh -c' and should output valid JSON
-#    for structured data, or plain text for simple strings.
-#
-# 3. All paths are relative to the project root (parent of .cupcake/)
-#
-# 4. Builtin policies are located in .cupcake/policies/builtins/ and are
-#    only compiled when their corresponding builtin is enabled.
-#
-# 5. For debugging, use --log-level debug when running Cupcake to see detailed
-#    information about builtin activation and signal execution.
-#
-# 6. LIMITATION: Due to Claude Code hook limitations, context can only be
-#    injected on UserPromptSubmit and SessionStart events. PreToolUse events
-#    do not support context injection.
-
+# A builtin runs only when its block says `enabled: true`, however fully it is otherwise
+# configured (measured against cupcake 0.5.2 on 2026-08-31: "Skipping disabled builtin policy").
+# Builtin policies live in .cupcake/policies/builtins/.
 builtins:
-  # ---------------------------------------------------------------------------
-  # CLAUDE_CODE_ALWAYS_INJECT_ON_PROMPT - Add context to every user prompt (Claude Code only)
-  # ---------------------------------------------------------------------------
-  # Inject additional context with every user interaction. Useful for project
-  # guidelines, current state awareness, or team conventions.
-  # Note: Builtins are enabled by default when configured. Use 'enabled: false' to disable.
-  # Note: This builtin only works with Claude Code due to context injection support.
-
-  # claude_code_always_inject_on_prompt:
-  #   # enabled: true  # Optional - defaults to true when configured
-  #   context:
-  #     # Static text context
-  #     - "Follow SOLID principles and write comprehensive tests"
-  #     - "This is a production system - be careful with database changes"
-  #     
-  #     # Dynamic context from command
-  #     - command: "git status --short"
-  #     - command: "date '+Today is %A, %B %d'"
-  #     
-  #     # Context from file
-  #     - file: ".cupcake/coding-standards.md"
-  #     - file: "docs/current-sprint-goals.md"
-
-  # ---------------------------------------------------------------------------
-  # GIT_PRE_CHECK - Enforce checks before git operations
-  # ---------------------------------------------------------------------------
-  # Run validation before allowing git commits, pushes, or merges. Ensures
-  # code quality and prevents broken commits from entering the repository.
-  
   git_pre_check:
     enabled: true
     checks:
       - command: "echo Validation passed"
         message: "Basic validation check"
-        
-    # Optional: only apply to certain operations
-    # operations: ["commit", "push"]  # skip for merge
 
-  # ---------------------------------------------------------------------------
-  # POST_EDIT_CHECK - Validate files after modification
-  # ---------------------------------------------------------------------------
-  # Run language-specific validation after files are edited. Provides immediate
-  # feedback about syntax errors, type issues, or style violations.
-  
-  # post_edit_check:
-  #   # enabled: true  # Optional - defaults to true when configured
-  #   # Checks by file extension
-  #   by_extension:
-  #     "rs":
-  #       command: "cargo check --message-format short"
-  #       message: "Rust compilation check"
-  #     
-  #     "py":
-  #       command: "python -m py_compile"
-  #       message: "Python syntax validation"
-  #     
-  #     "tsx":
-  #       command: "npx tsc --noEmit"
-  #       message: "TypeScript type checking"
-  #     
-  #     "jsx":
-  #       command: "npx eslint --quiet"
-  #       message: "ESLint validation"
-  #     
-  #     "go":
-  #       command: "go fmt && go vet"
-  #       message: "Go format and vet check"
-  #   
-  #   # Checks by glob pattern (future enhancement)
-  #   # by_pattern:
-  #   #   "src/**/*.test.ts":
-  #   #     command: "npm test -- --findRelatedTests"
-  #   #     message: "Running related tests"
 
-  # ---------------------------------------------------------------------------
-  # GIT_BLOCK_NO_VERIFY - Prevent bypassing git commit hooks
-  # ---------------------------------------------------------------------------
-  # Blocks git commands that use --no-verify flag to bypass pre-commit hooks.
-  # This ensures code quality checks, linting, and security scans always run.
-  
   git_block_no_verify:
     enabled: true
     message: "Git operations with --no-verify are not permitted"
-    # Optional: Add exceptions for specific environments
-    # exceptions:
-    #   - "CI_ENVIRONMENT"
-  
-  # ---------------------------------------------------------------------------
-  # CLAUDE_CODE_ENFORCE_FULL_FILE_READ - Require complete file reads (Claude Code only)
-  # ---------------------------------------------------------------------------
-  # Ensures Claude reads entire files (up to a configurable limit) before
-  # processing. Prevents partial reads that might miss important context.
-  # Files larger than max_lines can still use offset/limit parameters.
-  # Note: This builtin only works with Claude Code.
 
-  # claude_code_enforce_full_file_read:
-  #   enabled: true
-  #   max_lines: 2000  # Files under this size must be read completely
-  #   message: "Please read the entire file first (files under 2000 lines must be read completely)"
-
-  # ---------------------------------------------------------------------------
-  # PROTECTED_PATHS - User-defined read-only paths
-  # ---------------------------------------------------------------------------
-  # Declare specific files or directories as read-only while still allowing
-  # Claude to read and analyze them. Supports glob patterns. Uses a WHITELIST
-  # approach for bash commands - only known-safe read operations are allowed.
-  
+  # Read-only paths: reads allowed, writes blocked.
   protected_paths:
     enabled: true
     message: "System path modification blocked by policy"
     paths:
       - "/etc/"
-      - "/System/"  
+      - "/System/"
       - "~/.ssh/"
-      
-    # Note: Read operations (cat, grep, less, etc.) are allowed
-    # Write operations (edit, rm, mv, sed -i, etc.) are blocked
 
-  # ---------------------------------------------------------------------------
-  # RULEBOOK_SECURITY_GUARDRAILS - OFF ON PURPOSE (decided 2026-08-31)
-  # ---------------------------------------------------------------------------
-  # Upstream's highest security level: a TOTAL LOCKDOWN of the listed paths, no
-  # read and no write, for Edit/Write/MultiEdit/NotebookEdit/Read/Grep/Glob/
-  # Bash/Task/WebFetch alike.
-  #
-  # IT HAS NEVER RUN IN THIS REPO. Not "it was turned off" -- it was written as
-  # if enabled and silently skipped, because the block carried no `enabled: true`
-  # (see the measurement in the IMPORTANT note near the top of this file). An
-  # agent reading this file would have believed `.cupcake/` was locked down while
-  # editing it freely all session. That gap between claim and behaviour is the
-  # defect; `enabled: false` below closes it by saying the true thing out loud.
-  #
-  # AND IT STAYS OFF, which is a judgement rather than an omission:
-  #
-  #   * it blocks Read/Grep/Glob, so the policy layer becomes unauditable. Every
-  #     repair to these guards started by reading them.
-  #   * its Bash arm is a raw substring test for ".cupcake" over the whole
-  #     command: it denies `opa test .cupcake/`, `git commit -- .cupcake/...` and
-  #     every `python3 -c` inspection one-liner, while `.cup"cake"` or `.cup*`
-  #     walks past it untouched. It stops maintenance, not tampering.
-  #   * its Task arm denies any subagent prompt mentioning `.cupcake`.
-  #   * `.git/hooks/` is not the live hook directory here anyway: `core.hooksPath`
-  #     is `scripts/hooks`.
-  #   * a policy file stored in the repo cannot defend against an agent editing
-  #     the repo. What actually defends it: `opa test .cupcake/`, the
-  #     delivered-shape gate, and a reviewed diff.
-  #
-  # WHAT REPLACES IT, narrowly and honestly:
-  #   .cupcake/policies/claude/guard_layer_destructive_guard.rego -- denies
-  #   DESTRUCTIVE shell operations (rm/rmdir/mv/shred/truncate, `find -delete`,
-  #   `git checkout|restore|clean`, symlink swaps) against `.cupcake` and
-  #   `.git/hooks`, while leaving reads, edits and tests alone. A guard change
-  #   should arrive as a diff someone can read, not as a deletion.
-  #
-  # Do not flip this to true without re-reading the above; the previous state was
-  # not a bug to fix but a claim to retract.
+
+  # Off on purpose (decided 2026-08-31). It locks the paths against reads too, so the policy layer
+  # could not be audited; its Bash arm is a raw ".cupcake" substring test that denies
+  # `opa test .cupcake/` while `.cup"cake"` walks past; and `.git/hooks/` is not the hook directory
+  # here (`core.hooksPath` is `scripts/hooks`). guard_layer_destructive_guard.rego denies
+  # destructive shell operations on `.cupcake` and `.git/hooks` instead, leaving reads, edits and
+  # tests alone.
   rulebook_security_guardrails:
     enabled: false
     message: "Cupcake configuration files are protected from modification"
-    # Protected paths (defaults to [".cupcake/"] if not specified)
     protected_paths:
       - ".cupcake/"
       - ".git/hooks/"
-      # - "secrets/"  # Add your own sensitive directories
 

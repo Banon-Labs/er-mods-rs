@@ -116,11 +116,9 @@ R1_SLOTS = ("r1_1", "r1_2", "r1_3", "r1_4", "r1_5", "r1_6")
 #: which buffs run in that state is not traced.
 FOLLOW_UP_SLOTS = ("r1_1", "roll_r1")
 STEP_FOLLOW_UP_SLOTS = ("roll_r1",)
-#: A buff ash is also worth the damage its buff adds on its own carrier (user, 2026-10-10:
-#: "Determination is worse than RKR, but that's scales off AR which is poor on claws?";
-#: `Table.buff_gain`). The rows are the skill's own SpEffects (`er-mechanics-ashes.skill_buffs`,
-#: walked through `er-mechanics-buffs.Buffs.skill_rows`), each read through
-#: `Buffs.attack_context` with the follow-up's hand, grip, physical type and AtkParam
+#: A buff ash is also worth the damage its buff adds on its own carrier (`Table.buff_gain`). The
+#: rows are the skill's own SpEffects (`er-mechanics-ashes.skill_buffs`, walked through
+#: `er-mechanics-buffs.Buffs.skill_rows`), each read through `Buffs.attack_context` with the follow-up's hand, grip, physical type and AtkParam
 #: `spEffectAtkPowerCorrectRate_by*`, so a rate, a flat add, a scaling-rate add and a post-defense
 #: rate all go through the carrier's own AR and the RL150 defender. Measured in the 1.17.1
 #: regulation (`MEASURED`): Determination 1691 and Royal Knight's Resolve 1701 are
@@ -153,7 +151,7 @@ STEP_FOLLOW_UP_SLOTS = ("roll_r1",)
 #: damage-taken cuts (Golden Vow 0.985, Braggart's Roar 0.9), `staminaAttackRate` (guard
 #: stamina damage) and poise rates.
 #:
-#: buff-v3 (user, 2026-10-19: "War Cry changes the R2"): while a `HEAVY_SPECIAL_SPEFFECTS` row is
+#: buff-v3: while a `HEAVY_SPECIAL_SPEFFECTS` row is
 #: on, the R2 is the skill's own heavy (`Table.special_r2`), so a timed buff's window is the
 #: better of the buffed R1 chain and that R2 string, each on its own frames and hits
 #: (`Table.special_string`), against the plain R1 chain. Interrupt enters through
@@ -184,8 +182,7 @@ BUFF_WINDOW_S = 5.0
 ROLLING_ARTS = (155, 156, 273, 276, 313)
 #: Skills that deal no damage, are not a step and add no buff the buff model measures, and still
 #: do something to a player. Every other skill like that does nothing in PvP and gets no row
-#: (`pvp_utility`): user, 2026-10-18, after White Shadow's Lure, which only draws enemy attention,
-#: was picked into a duel build as a fast "utility" ash on the strength of the R1 after it.
+#: (`pvp_utility`, user 2026-10-18: White Shadow's Lure only draws enemy attention).
 NO_HIT_KEEP = {
     "Parry": "deflects a hit; valued by the parry model (er-mechanics-parry.py), not as a buff",
     "Lifesteal Fist": "a grab whose hit and heal are not timed as hits here, so it reads as no-hit",

@@ -10,15 +10,12 @@
 //!    that lives solely in the inventory can be used at all.
 //! 2. **Making the use actually do something.** `ChrIns+0x168` is the repeat count TAE event 65
 //!    loops on: `for (n = chrIns->field49_0x168; n != 0; n--)`. At zero the event fires and its
-//!    whole body is skipped, so the animation plays, nothing is consumed, no effect applies and
-//!    Seamless never hears about it. Five live drives died on exactly that and read as a broken
-//!    item.
+//!    whole body is skipped: the animation plays, nothing is consumed and Seamless never hears.
 //! 3. **Shortening the animation.** `EquipParamGoods.goodsUseAnim`, the `u8` at row `+0x42`.
 //!
-//! # The animation lengths are measured, not chosen
+//! # Measured animation lengths
 //!
-//! Each candidate was driven once and its clip read out of the TimeAct ring, where `animLength` is
-//! the clip's length in the character's own seconds:
+//! Each candidate driven once, its clip's `animLength` read out of the TimeAct ring:
 //!
 //! | `goodsUseAnim` | TimeAct | seconds |
 //! | --- | --- | --- |
@@ -27,29 +24,20 @@
 //! | 6 (Tiny Great Pot) | 50230 | 3.167 |
 //! | 17 (Throwing Dagger) | 55000 | 1.433 |
 //!
-//! `CSChrBehaviorModule::animSpeedGradientMultiplier` was tried first and is not the lever: the
-//! field takes the write, reads back changed, and the animation still runs its full length.
+//! `CSChrBehaviorModule::animSpeedGradientMultiplier` is not the lever: it takes the write and the
+//! animation still runs its full length.
 //!
-//! # Why the row is written at runtime rather than in `regulation.bin`
-//!
-//! The Lynchpin's row is not in the regulation at all. `ersc.dll` allocates 0xb0 bytes at init and
-//! stamps `goodsUseAnim = 0x42` into it, so the only place the value exists is the live row that
-//! `EquipParamGoods::GetEntry` hands back (bd
-//! `goods-use-anim-is-equipparamgoods-0x42-lynchpin-is-runtime-synthesised-2026-09-09`). One byte,
-//! once, after Seamless has registered its rows.
+//! The Lynchpin's row is not in `regulation.bin`: `ersc.dll` allocates 0xb0 bytes at init and
+//! stamps `goodsUseAnim = 0x42`, so only the live row `EquipParamGoods::GetEntry` returns holds it
+//! (bd `goods-use-anim-is-equipparamgoods-0x42-lynchpin-is-runtime-synthesised-2026-09-09`).
 //!
 //! # The popup is skipped, not accepted and dismissed
 //!
-//! The first working version took Seamless's option and then called
-//! `CSMenuManImp::CloseMenu(CSMenuMan, -1)`. That dismissed *every* dialog the game opened,
-//! including the one the same item raises to leave an invasion, which has an activation window --
-//! and it trapped the player in an invasion with no way out. See
-//! `bd auto-dismiss-must-be-scoped-not-every-dialog-2026-09-09`.
-//!
-//! So the dialog is never built into view instead: the detour on `OpenConversationChoicesMenu`
-//! declines to call the original only when Seamless's session reads idle, which is true when the
-//! item is offering to start a search and never true once an invasion is live. Every other dialog,
-//! the leave prompt included, falls through untouched.
+//! `CSMenuManImp::CloseMenu(CSMenuMan, -1)` dismisses every dialog, including the item's
+//! leave-invasion prompt (bd `auto-dismiss-must-be-scoped-not-every-dialog-2026-09-09`). Instead
+//! the `OpenConversationChoicesMenu` detour declines to call the original only when Seamless's
+//! session reads idle (offering to start a search, never during a live invasion); every other
+//! dialog falls through untouched.
 
 #[cfg(windows)]
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -77,14 +65,9 @@ const USE_ARG_OFFSET: usize = 0x14;
 #[cfg(windows)]
 const CHR_INS_CONSUME_COUNT_OFFSET: usize = 0x168;
 
-/// What a driven use stores into [`CHR_INS_CONSUME_COUNT_OFFSET`], and therefore the level a
-/// completed use has to read below.
-///
-/// TAE event 65 opens `for (n = chrIns->field49_0x168; n != 0; n--) { consume, apply, summon }`,
-/// so at zero the event fires and does nothing -- which is why the drive writes this at all. It is
-/// named rather than spelled `1` in two places because those two places were the whole defect: the
-/// drive wrote the value and the press then read it back as proof the use had happened, an oracle
-/// that could not return anything but success.
+/// What a driven use stores into [`CHR_INS_CONSUME_COUNT_OFFSET`] (TAE event 65 does nothing at
+/// zero), and therefore the level a completed use has to read below; reading back the written
+/// value is no proof of a use.
 #[cfg(windows)]
 const DRIVEN_CONSUME_COUNT: i32 = 1;
 /// `PlayerGameData+0x2b0` -> `EquipGameData`.
@@ -105,33 +88,14 @@ const GOODS_REF_ID_DEFAULT_OFFSET: usize = 0x04;
 #[cfg(windows)]
 const REF_ID_USABLE: i32 = 0;
 
-/// Whether the module rewrites the Lynchpin's `refId_default`.
-///
-/// Off since 2026-09-16, with the press it existed for.
-///
-/// It was on because without it the engine refuses a use this module was about to drive, and it
-/// was held off once to test whether the write was what stopped Seamless opening its dialog --
-/// run br-20260916-145958-aad2, row left pristine at -8: still no dialog. So it was kept, since
-/// turning it off only cost the drive.
-///
-/// The drive is gone. `request_lynchpin_use_offthread` no longer presses anything, so nothing in
-/// this module needs the guard relaxed, and what remains is a param row mutated for a player who
-/// is using the item themselves. The user's report is the cost of that: "it doesn't allow me to
-/// use the lynchpin to do seamless invades. Its in some bugged state." A row this module rewrites
-/// is a row Seamless reads differently from the one its author shipped, and the mod has no
-/// business changing an item the player uses by hand.
+/// Whether the module rewrites the Lynchpin's `refId_default`. Off: nothing here drives a press any
+/// more, and a rewritten row left the player's own Lynchpin use broken.
 #[cfg(windows)]
 const WRITE_REF_ID_DEFAULT: bool = false;
 
-/// Whether the module rewrites the Lynchpin's use animation.
-///
-/// Off for the same reason, and this one was never A/B'd while it was on -- unlike
-/// `WRITE_REF_ID_DEFAULT`, which was. It replaced TimeAct 50530 (5.000s) with 55000 (1.433s) to
-/// make the retired auto-press finish sooner, and swapping an item's animation swaps the TAE
-/// events inside it. Seamless's own handler for this item runs off the consume event in the
-/// animation the item actually ships with, so a shorter one is a plausible way to lose it
-/// entirely; that was never measured, and with the press retired there is no reason left to find
-/// out the hard way.
+/// Whether the module rewrites the Lynchpin's use animation (50530 at 5.000s to 55000 at 1.433s).
+/// Off: swapping an animation swaps its TAE events, which `INFERRED` could lose Seamless's own
+/// consume handler; never measured.
 #[cfg(windows)]
 const WRITE_USE_ANIMATION: bool = false;
 /// The Challenger's Lynchpin, as the menu spells it: goods `8380003` with the goods category
@@ -179,24 +143,19 @@ static ORIG_OPEN_CHOICES: AtomicUsize = AtomicUsize::new(0);
 /// Whether the animation byte has been written this session.
 #[cfg(windows)]
 static ANIM_SHORTENED: AtomicUsize = AtomicUsize::new(0);
-/// Whether the row lookup has already said it could not resolve. Without this the tick says so
-/// once a frame: the first build of this module wrote 2,685 identical refusal lines into one
-/// session's log, which is the shape that makes a log unreadable rather than informative.
+/// Whether the row lookup has already said it could not resolve (the tick retries every frame).
 #[cfg(windows)]
 static ROW_REFUSAL_SAID: AtomicUsize = AtomicUsize::new(0);
-/// The same latch for the popup skip, for the same reason.
+/// The same latch for the popup skip.
 #[cfg(windows)]
 static SKIP_REFUSAL_SAID: AtomicUsize = AtomicUsize::new(0);
 /// Frames of use-state override still owed.
 #[cfg(windows)]
 static PIN_FRAMES_LEFT: AtomicUsize = AtomicUsize::new(0);
-/// `GameMan->isInOnlineMode`, the single byte `IsInOnlineMode()` returns.
-///
-/// The whole function is `return GLOBAL_GameMan->isInOnlineMode` -- 15 bytes, `mov rax,[rip+d]` /
-/// `movzx eax,byte [rax+0xbc8]` / `ret` -- so the flag can be written directly and no detour has to
-/// go anywhere near it. The offset is `0xbc8` on 1.16.2, 1.17.1 and 2.7.2.0 (`0x14067b330`),
-/// read out of the de-Arxan'd images; the singleton itself is
-/// [`er_game_base::rva::GAME_MAN_SINGLETON_RVA`], a 2.7.2.0 rva like every other here.
+/// `GameMan->isInOnlineMode`, the single byte `IsInOnlineMode()` returns: the whole function is
+/// `mov rax,[rip+d]` / `movzx eax,byte [rax+0xbc8]` / `ret` (15 bytes), so the flag is written
+/// directly with no detour. `0xbc8` on 1.16.2, 1.17.1 and 2.7.2.0 (`0x14067b330`), from the
+/// de-Arxan'd images; the singleton is [`er_game_base::rva::GAME_MAN_SINGLETON_RVA`].
 #[cfg(windows)]
 const GAME_MAN_IS_IN_ONLINE_MODE: usize = 0xbc8;
 /// `menuGaitemUseState+0x8` once the engine has taken the request: 0 idle, 1 requested, 2 latched.
@@ -211,9 +170,8 @@ const CHR_INS_QUEUED_USE_ITEM: usize = 0x160;
 /// What [`CHR_INS_QUEUED_USE_ITEM`] reads when the character is using nothing.
 #[cfg(windows)]
 const QUEUED_USE_ITEM_IDLE: i32 = -1;
-/// The hard ceiling on a keep-alive, in frames. The longest use animation measured is the vanilla
-/// invasion fingers' own, TimeAct 50030 at 3.900s, so ten seconds is generous without being open
-/// ended if the field ever sticks.
+/// The hard ceiling on a keep-alive, in frames; the longest measured use animation is the vanilla
+/// fingers' TimeAct 50030 at 3.900s.
 #[cfg(windows)]
 const PIN_FRAMES_MAX: usize = 600;
 /// Frames spent on the use in flight, against [`PIN_FRAMES_MAX`].
@@ -234,13 +192,8 @@ const HANDOFF_PRESSING: usize = 2;
 #[cfg(windows)]
 const HANDOFF_AWAITING_IDLE: usize = 3;
 /// How long to wait between the Lynchpin being pinned and the use action being pressed, and how
-/// long to hold it, in milliseconds rather than ticks.
-///
-/// Ticks are not frames here and that is the whole reason this did not work. This task runs far
-/// faster than the display: a 90-tick pin window expired before a 20ms sampler could catch the
-/// online flag it sets, measured on 2026-09-16, so a "150 frame" settle and a "30 frame" hold were
-/// a small fraction of the 2.5s and 0.5s the drive that works uses. Counting ticks was me assuming
-/// a tick rate I had already measured to be wrong.
+/// long to hold it, in milliseconds: this task ticks far faster than the display (a 90-tick pin
+/// window expired before a 20ms sampler saw the flag, 2026-09-16).
 #[cfg(windows)]
 const HANDOFF_SETTLE_BEFORE_PRESS_MS: u64 = 2500;
 #[cfg(windows)]
@@ -251,11 +204,8 @@ static HANDOFF_PINNED_AT_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 static HANDOFF_PRESSED_AT_MS: AtomicU64 = AtomicU64::new(0);
 
-/// One field of `CSMenuMan->menuData->menuGaitemUseState`, or `None` when it cannot be reached.
-///
-/// `width` is 0 for the single state byte and 1 for a dword. Read for the press log, so the silent
-/// handoff and the external drive that works can be compared on the struct the engine reads rather
-/// than on the timings around it, which are already known to match.
+/// One field of `CSMenuMan->menuData->menuGaitemUseState` for the press log, or `None` when it
+/// cannot be reached. `width` is 0 for the single state byte and 1 for a dword.
 #[cfg(windows)]
 fn use_state_field(width: usize, offset: usize) -> Option<i64> {
     let base = er_game_base::mem::game_module_base().ok()?;
@@ -304,24 +254,18 @@ static ONLINE_MODE_RESTORE: AtomicUsize = AtomicUsize::new(0);
 /// The inventory index the current override is pinning.
 #[cfg(windows)]
 static PINNED_ITEM_IDX: AtomicUsize = AtomicUsize::new(0);
-/// The item id the current override is pinning. The four stores used to name
-/// [`LYNCHPIN_ITEM_ID`] directly, which made the whole driver a Lynchpin driver; the mechanism is
-/// the same for any goods row, and the vanilla invasion fingers need it too.
+/// The item id the current override is pinning (any goods row; the vanilla fingers use it too).
 #[cfg(windows)]
 static PINNED_ITEM_ID: AtomicUsize = AtomicUsize::new(0);
 /// An item id asked for from outside the game thread, resolved to an inventory index on the next
-/// tick. [`request_use`] reads the inventory itself, so it may only be called from the game task;
-/// an export cannot honour that, and a thread that reads a moving inventory list is the kind of
-/// bug that shows up as a wrong item being used rather than as a fault.
+/// tick: [`request_use`] reads the inventory and may only run on the game task.
 #[cfg(windows)]
 static REQUESTED_ITEM_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Latched once the first non-Lynchpin menu is let through, so the line prints once.
 #[cfg(windows)]
 static FOREIGN_MENU_REPORTED: AtomicUsize = AtomicUsize::new(0);
-/// Whether the pass-through branch has said so once. It was entirely silent until 2026-09-09,
-/// which is how a log showing one skip and nothing else read as the feature working while every
-/// use after the first showed the dialog.
+/// Whether the pass-through branch has said so once.
 #[cfg(windows)]
 static PASS_REPORTED: AtomicUsize = AtomicUsize::new(0);
 /// Dialogs this module declined to open, and dialogs it let through.
@@ -338,12 +282,9 @@ static POPUPS_PASSED: AtomicUsize = AtomicUsize::new(0);
 #[cfg(windows)]
 pub(crate) unsafe fn goods_row(goods_id: u32) -> Option<usize> {
     let base = er_game_base::mem::game_module_base().ok()?;
-    // The engine's own precondition, and the reason the first build of this module killed the
-    // process 1140ms into boot. `EquipParamGoods::GetEntry` opens by loading
-    // `GLOBAL_SoloParamRepository` and, when it is null, calls the assert at 1.17.1
-    // `0x141ebb610` with file `0x1429caaa0` line 0xb4 -- and that assert path itself faults on a
-    // null `rcx` this early, so the refusal is a `0xc0000005`, not a returned error. Reading the
-    // slot first turns the engine's fatal precondition into this function's `None`.
+    // `EquipParamGoods::GetEntry` asserts `GLOBAL_SoloParamRepository` non-null (1.17.1 assert
+    // `0x141ebb610`, file `0x1429caaa0` line 0xb4), and that assert path itself faults on a null
+    // `rcx` this early (`0xc0000005`, 1140ms into boot). Checking the slot first returns `None`.
     if er_game_base::mem::read_global_ptr(
         base,
         er_game_base::rva::SOLO_PARAM_REPOSITORY_GLOBAL_RVA,
@@ -369,10 +310,8 @@ pub(crate) unsafe fn goods_row(goods_id: u32) -> Option<usize> {
     (row != 0).then_some(row)
 }
 
-/// Write the shorter use animation onto the live row, once per session.
-///
-/// Returns whether the row was found and written. A row that is not there yet is not a failure:
-/// `ersc.dll` registers it during its own init, so an early tick simply tries again next frame.
+/// Write the shorter use animation onto the live row, once per session. Returns whether the row
+/// was found; `ersc.dll` registers it during its own init, so an early tick retries next frame.
 ///
 /// # Safety
 ///
@@ -400,24 +339,13 @@ pub unsafe fn shorten_use_animation() -> bool {
         // SAFETY: same byte, inside the same row.
         unsafe { core::ptr::write_volatile(field as *mut u8, SHORT_USE_ANIM) };
     }
-    // The same row's `refId_default`, which is what actually decides whether the item can be used
-    // at all. Seamless ships `-8` and the engine guards on `if (-1 < refId)`, so every press was
-    // dropped after the quick-slot reader was asked exactly once -- an accepted item is asked
-    // four times. Measured on run br-20260916-120114-ab03, with the row checked pristine first
-    // (`ref -8, anim 66`) and both oracles zeroed before every press: writing 0 here makes the
-    // character queue the item, on three presses out of four, where before it never did.
-    //
-    // It does not get the item consumed. `ChrIns+0x168`, the TAE event 65 count that Seamless's
-    // own handler runs off, stayed 0 across all four presses. An earlier run appeared to show
-    // consumption and did not: that counter had not been zeroed and was reading residue. So this
-    // write clears the request gate and no more -- the consumption gate is still unidentified.
-    // Held off: writing this may be what stopped Seamless seeing the item at all.
-    //
-    // With the row pristine at -8 the engine refuses the use, and run br-20260916-100817-3fe0 --
-    // the only run that ever reached `RequestLobbyList` -- had it pristine, opened Seamless's own
-    // dialog, and searched from the skip path. With 0 the engine accepts and consumes the item as
-    // an ordinary one, and no run since has opened that dialog. Consuming the item was never the
-    // thing that reaches Seamless; being refused by the engine may be.
+    // `refId_default` decides whether the item can be used at all: Seamless ships `-8` and the
+    // engine guards on `if (-1 < refId)`, so a press is dropped after one quick-slot read (an
+    // accepted item is read four times). Run br-20260916-120114-ab03 (row pristine `ref -8, anim
+    // 66`, oracles zeroed): writing 0 queued the item on three presses of four, but `ChrIns+0x168`
+    // stayed 0, so the consumption gate is still unidentified. With the row pristine, run
+    // br-20260916-100817-3fe0 opened Seamless's own dialog and reached `RequestLobbyList`; no run
+    // with 0 written has opened it.
     if !WRITE_REF_ID_DEFAULT {
         ANIM_SHORTENED.store(1, Ordering::SeqCst);
         crate::standalone_log(format_args!(
@@ -451,38 +379,26 @@ pub unsafe fn shorten_use_animation() -> bool {
 }
 
 /// `r14` as it stood when `OpenConversationChoicesMenu` was entered. The option-menu object is
-/// `r14 - 0x120`.
-///
-/// # Measured, on the live game, not derived
-///
-/// A read-only Frida agent (`scripts/frida/ersc-owner-truth.js`) watched `ersc+0x241a0` and the
-/// dialog opener in the same use of the item, on run `br-20260910-003108-c109`:
+/// `r14 - 0x120`. Measured with a read-only Frida agent (`scripts/frida/ersc-owner-truth.js`)
+/// watching `ersc+0x241a0` and the dialog opener in one use of the item, run
+/// `br-20260910-003108-c109`:
 ///
 /// ```text
 ///   show:        osm=0x466ad518  session=0x466ac930  state=0x1  r12=0x7fde63
 ///   open_dialog: r12=0x45eae1c8  r14=0x466ad638  ret=0x18002438e
 /// ```
 ///
-/// `0x466ad638 - 0x120 == 0x466ad518`, exactly the object `show` was called with, and the return
-/// address `0x18002438e` is inside `show` itself, so the opener is called from there directly. The
-/// `0x120` is not a fitted constant either -- it is the third instruction of `show`:
+/// `0x466ad638 - 0x120 == 0x466ad518`, the object `show` was called with, and the return address
+/// `0x18002438e` is inside `show`. The `0x120` is `show`'s third instruction:
 ///
 /// ```text
 ///   ersc+0x241c8: mov  r12, rcx            <- rcx is the menu object
 ///   ersc+0x241cb: lea  r14, [rcx + 0x120]  <- and r14 keeps a fixed interior pointer to it
 /// ```
 ///
-/// Two earlier builds read `r12` instead, on the reasoning that `mov r12, rcx` makes it the menu
-/// object. The register dump above is why that failed twice: at the opener `r12` is `0x45eae1c8`,
-/// something else entirely, and at `show`'s own entry it is `0x7fde63` -- the Lynchpin's goods id,
-/// arriving from show's caller. `r12` is only the menu object between `+0x241c8` and whatever
-/// reuses it, which does not include this frame.
-///
-/// Nothing is written into `ersc.dll` for this: it is a register read in our own frame, so the
-/// MinHook patch that faults a Themida-protected module at `0x140010043` is not involved.
-///
-/// A wrong read still cannot be believed -- `adopt_menu_object` requires `+0x58` to lead to an
-/// object carrying a live session state before it stores anything.
+/// `r12` is not usable: at the opener it is `0x45eae1c8`, and at `show`'s entry `0x7fde63` (the
+/// Lynchpin's goods id). Nothing is written into `ersc.dll` for this, and `adopt_menu_object` still
+/// requires `+0x58` to lead to a live session state before storing anything.
 #[cfg(windows)]
 static SHOW_R14: AtomicUsize = AtomicUsize::new(0);
 
@@ -491,10 +407,7 @@ static SHOW_R14: AtomicUsize = AtomicUsize::new(0);
 const SHOW_R14_INTERIOR_OFFSET: usize = 0x120;
 
 /// The registered detour: capture `r14`, then tail-jump to the real handler with the arguments
-/// untouched.
-///
-/// It has to be naked. A plain Rust function may spill or reuse `r14` in its own prologue, so the
-/// capture must be the very first instruction executed at the detour address.
+/// untouched. Naked, because a Rust prologue may spill or reuse `r14`.
 ///
 /// # Safety
 ///
@@ -511,20 +424,10 @@ unsafe extern "system" fn open_choices_entry(a: usize, b: usize, c: usize, d: us
     )
 }
 
-/// The item id `CSMenuGaitemUseState` currently holds, or `None` when it cannot be read.
-///
-/// The detour this gates is on `CS::CSMenuMan::OpenConversationChoicesMenu`, a game function that
-/// knows nothing about which item opened the menu. Without this check the skip fired for any
-/// conversation-choices menu at all and drove an invasion from it.
-///
-/// Reported live 2026-09-10: "I used an item to open my world for other people to join and co-op,
-/// and it started invading". Seamless builds several menus through that one function -- menu 0 is
-/// `OPTIONSELECT_OPENWORLD`, menu 2 is the invasion menu -- and the old gate could not tell them
-/// apart, because the only thing it asked was whether the session read idle, which is true for
-/// both.
-///
-/// `CSMenuGaitemUseState+0xc` is the item id the game itself wrote for the use in flight, so it
-/// names the item without this module having to guess from the menu.
+/// The item id `CSMenuGaitemUseState+0xc` holds (written by the game for the use in flight), or
+/// `None` when it cannot be read. `OpenConversationChoicesMenu` does not know which item opened the
+/// menu, and Seamless builds several menus through it (menu 0 `OPTIONSELECT_OPENWORLD`, menu 2 the
+/// invasion menu), both with the session idle.
 #[cfg(windows)]
 pub(crate) unsafe fn item_in_use() -> Option<u32> {
     let base = er_game_base::mem::game_module_base().ok()?;
@@ -555,22 +458,11 @@ pub(crate) unsafe fn item_in_use() -> Option<u32> {
 }
 
 /// Whether this module may decline Seamless's own start-a-search dialog and call the invade action
-/// in its place.
-///
-/// # Why this is false
-///
-/// The substitution cannot be equivalent, and that is now a static fact rather than a judgement.
-/// `ersc+0x25850` read end to end out of the loaded image is nine instructions: take the session
-/// from `owner+0x58`, return unless `+0x150` reads idle, lock `+0x100`, write `0xe` to `+0x150`,
-/// unlock. No Steam call, no query, no candidate list. Nothing anywhere in `ersc.dll` compares
-/// `+0x150` against `0xe` either, so the pump that turns searching into matchmaking is not reached
-/// by writing the state.
-///
-/// That same function is the dialog row's own callback -- the option menu is built at
-/// `ersc+0x30eea` as a closure over `{captured object, fn = 0x25850}`, with cancel beside it at
-/// `ersc+0x30fdf`. So choosing the row runs exactly what the skip path called. Declining the
-/// dialog therefore never bought a shortcut to the same work: it removed the dialog and kept only
-/// the state write, which is the user's report -- "there is no dialog to accept".
+/// in its place. False: `ersc+0x25850` read end to end is nine instructions (session from
+/// `owner+0x58`, return unless `+0x150` is idle, lock `+0x100`, write `0xe` to `+0x150`, unlock),
+/// nothing in `ersc.dll` compares `+0x150` against `0xe`, and it is the dialog row's own callback
+/// (closure built at `ersc+0x30eea`, cancel beside it at `ersc+0x30fdf`). Skipping the dialog only
+/// removes the dialog.
 const SKIP_SEAMLESS_DIALOG: bool = false;
 
 /// The detour on `OpenConversationChoicesMenu`.
@@ -580,23 +472,14 @@ const SKIP_SEAMLESS_DIALOG: bool = false;
 /// Installed by the union on a byte-verified prologue; the ABI is `(dialog)`.
 #[cfg(windows)]
 unsafe extern "system" fn open_choices_hook(dialog: usize, b: usize, c: usize, d: usize) -> usize {
-    // The Frida agent's `Interceptor.attach(ersc+0x241a0)` did this; the register read replaces it.
-    // `adopt_menu_object` validates before storing, so a frame whose `r12` is not the menu object
-    // is refused and the gate simply falls back.
+    // `adopt_menu_object` validates before storing, so a bad capture is refused.
     let menu_object = SHOW_R14
         .load(Ordering::SeqCst)
         .wrapping_sub(SHOW_R14_INTERIOR_OFFSET);
     let adopted = crate::local_invasion_filter::menu_object::adopt_menu_object(menu_object);
-    // A hunt in flight means this menu is the player reaching for cancel, so it must be shown.
-    //
-    // Measured complaint, run br-20260910-012230-666e: the same item both starts and cancels a
-    // search, and with the auto-loop running the session reads `0x01` idle for the instant between
-    // our cancel and our re-invade. The gate saw idle, declined the dialog, and drove yet another
-    // search -- so every attempt to cancel started one instead, and there was no point at which
-    // the player could stop.
-    //
-    // Standing the loop down here is the same rule `show_observer` already applies to Seamless's
-    // own menu: opening it is a deliberate act and it hands control back.
+    // A hunt in flight means the player is reaching for cancel: show it and stand the loop down
+    // (the session reads idle for an instant between our cancel and re-invade, run
+    // br-20260910-012230-666e).
     if crate::local_invasion_filter::auto_search_armed() {
         crate::local_invasion_filter::stand_down_auto_search();
         POPUPS_PASSED.fetch_add(1, Ordering::SeqCst);
@@ -626,45 +509,18 @@ unsafe extern "system" fn open_choices_hook(dialog: usize, b: usize, c: usize, d
         // SAFETY: the union stored the trampoline for this exact target.
         return unsafe { core::mem::transmute::<usize, er_hook::UnionFn>(orig)(dialog, b, c, d) };
     }
-    // The handoff's dialog is no longer passed through, and this reverses f20f2485.
-    //
-    // That commit let Seamless's own dialog through during a near+far handoff, on the grounds that
-    // swallowing it turned the use back into a direct `ersc+0x25850` call that does not search.
-    // Two things were wrong with it.
-    //
-    // Its evidence was a hit count on `ersc+0xa96e0`, read as Seamless's handler for goods
-    // `0x7fde63`. That address is a thunk -- `e9` into the packed section followed by non-code --
-    // so the `+3` against `+0` it reported is not a measurement of anything.
-    //
-    // And the direct call that does not search is the one made with a SYNTHESISED owner. The skip
-    // path does not do that: it captures Seamless's own option-menu object from the dialog and
-    // drives the action through the real one. Run br-20260916-100817-3fe0 is the only run that
-    // ever reached `RequestLobbyList`, and its log is that sequence in order -- the Lynchpin
-    // pinned, `captured Seamless's option-menu object OSM=0x469ad518`, `drove ERSC invade through
-    // the real menu object ... no synthesized owner`, `started the search inline`, session state
-    // to `0x0e SEARCHING`, and the query. Every run after the pass-through landed captures
-    // nothing, drives nothing, and is silent on all 38 matchmaking slots.
+    // `ersc+0xa96e0` is a thunk (`e9` into the packed section), not Seamless's goods handler, so
+    // hit counts on it measure nothing. Run br-20260916-100817-3fe0, the only run that reached
+    // `RequestLobbyList`, drove invade through the real menu object captured here
+    // (`OSM=0x469ad518`), not a synthesized owner.
     let (idle, source) = crate::local_invasion_filter::popup_skip_gate_is_idle();
     if idle && SKIP_SEAMLESS_DIALOG {
         POPUPS_SKIPPED.fetch_add(1, Ordering::SeqCst);
-        // Inline, on this thread, which is the whole difference between this and the version that
-        // hard-locked the game.
-        //
-        // Declining the dialog means the option is never chosen, so if nothing calls the invade
-        // action no search starts at all -- the popup vanishes and the item does nothing. The
-        // Frida prototype called `invadeAction(menuObject)` right here, from the replacement
-        // itself, on the thread Seamless had already driven into: one entrant, no contention.
-        //
-        // `request_invade()` was used instead and it deadlocked, because arming moves the call to
-        // the game task tick, and the player's next item use puts the game's own goods path inside
-        // `ersc.dll` holding the session mutex at the same moment (run `br-20260909-234803-535c`:
-        // `about to drive ERSC invade` with no successor line, 122 threads, 9 cpu ticks in 3s).
-        //
-        // `inside_ersc_callback()` does not refuse this: that guard is set by the ersc observers,
-        // and this detour is on a game function and never enters it.
-        // Through the real menu object when we have it, which is what Frida passed. The
-        // synthesized-owner path is the fallback and it is the one that wedged the game, so it is
-        // only reached when the register capture was refused.
+        // Inline, on this thread Seamless already drove into: arming `request_invade()` moved the
+        // call to the game task, where it deadlocked against the game's goods path holding the
+        // session mutex inside `ersc.dll` (run `br-20260909-234803-535c`, 122 threads, 9 cpu ticks
+        // in 3s). `inside_ersc_callback()` is not set here (a game function). The real menu object
+        // first; the synthesized owner is the fallback that wedged the game.
         let started = if adopted {
             crate::local_invasion_filter::drive_invade_with_owner(
                 menu_object,
@@ -680,18 +536,7 @@ unsafe extern "system" fn open_choices_hook(dialog: usize, b: usize, c: usize, d
             POPUPS_PASSED.load(Ordering::SeqCst)
         ));
         if !started {
-            // Give the player their dialog back.
-            //
-            // Declining it and then failing to drive anything is the worst outcome this module can
-            // produce: the press is eaten, no dialog opens, no search runs, and the item reads as
-            // broken. That is the state the user reported as "it doesn't allow me to use the
-            // lynchpin to do seamless invades. Its in some bugged state", and it is entirely ours
-            // -- without this DLL the same press opens Seamless's own dialog and invades the way
-            // it always has.
-            //
-            // So the skip is now conditional on the drive actually starting a search. When it does
-            // not, the original runs and the player gets stock Seamless. The floor this sets is
-            // the one that matters for a mod: the worst it can do to an item is nothing.
+            // Give the player their dialog back rather than eat the press.
             POPUPS_SKIPPED.fetch_sub(1, Ordering::SeqCst);
             let passed = POPUPS_PASSED.fetch_add(1, Ordering::SeqCst) + 1;
             crate::standalone_log(format_args!(
@@ -755,20 +600,10 @@ pub unsafe fn install_popup_skip() -> bool {
             return false;
         }
     };
-    // A bare `MhHook`, deliberately not `register_union_hook`, and the reason is the register
-    // capture above.
-    //
-    // The union does not put `open_choices_entry` at the detour address -- it installs
-    // `union_dispatch`, an ordinary Rust function that loads its head handler and calls it. That
-    // prologue runs before the naked shim does, and it does not preserve `r12` for a callee: on
-    // run `br-20260910-000334-453e` the capture came back `0x1` and the log said `refused an
-    // option-menu object handed in at 0x1`. A bare hook puts the shim's first instruction at the
-    // detour address, which is the only place the register is still Seamless's.
-    //
-    // The cost is the union's one guarantee: if another feature ever hooks this same function,
-    // MinHook binds one detour per address and one of the two is silently dropped. Nothing else
-    // in this DLL touches `OpenConversationChoicesMenu` today, and a capture that reads `1` is
-    // worth nothing at all, so the trade is made here and written down rather than assumed.
+    // A bare `MhHook`, not `register_union_hook`: the union's `union_dispatch` prologue runs before
+    // the naked shim and clobbers the register (run `br-20260910-000334-453e` captured `0x1`). The
+    // cost: MinHook binds one detour per address, so a second hook on this function would drop
+    // one; nothing else in this DLL hooks `OpenConversationChoicesMenu`.
     let hook = match unsafe {
         er_hook::MhHook::new(
             address as *mut core::ffi::c_void,
@@ -815,26 +650,14 @@ pub unsafe fn install_popup_skip() -> bool {
 }
 
 /// `CS::PlayerIns::GetSelectedQuickSlotItemId(PlayerIns*, int *out)` -- what the character asks
-/// when the use action fires, to find out which item it is using.
+/// when the use action fires, to find out which item it is using. Answered here because
+/// re-stamping `menuGaitemUseState+0xc` from a game task is unordered against this reader: run
+/// br-20260916-070713-aabd saw the request accepted (`+0x8` stepping `0 -> 2` under an 8ms sampler)
+/// and nothing in `ChrIns+0x150..0x180` move, for the Lynchpin (index 1701) and a finger (429).
 ///
-/// # Why the answer is given here rather than stamped into the struct
-///
-/// The engine's own override reads `menuGaitemUseState+0xc`, so the documented way to drive an
-/// inventory-only item is to re-stamp that field for the length of the use. This module did that
-/// from its `CSTaskImp` task and it never once produced a use -- measured on run
-/// br-20260916-070713-aabd with a control: the Challenger's Lynchpin, pinned at inventory index
-/// 1701, behaved exactly like the finger at 429, and nothing in `ChrIns+0x150..0x180` moved for
-/// either. The request itself was accepted every time, `menuGaitemUseState+0x8` stepping `0 -> 2`
-/// under an 8ms sampler, so the press was reaching the player and only the item was missing.
-///
-/// Nothing orders a game task against this reader, and a store that lands after its reader has run
-/// is invisible to it however many frames it is repeated. Answering the question directly removes
-/// the ordering from the problem: while a use of ours is in flight, this is the item.
-///
-/// The seam is `verify_seam`-gated like the others. Its prologue is identical on every build
-/// (`48 89 5c 24 10 57 48 83 ec 20 c7 02 ff ff ff ff` -- the `*out = -1` is right there in it), and
-/// it is byte-identical to the shipped image in live memory, unlike `CanUseGoods`. 2.7.2.0
-/// `0x1406578c0` (1.16.2 `0x1406565c0`).
+/// Prologue identical on every build (`48 89 5c 24 10 57 48 83 ec 20 c7 02 ff ff ff ff`, with
+/// `*out = -1`) and byte-identical in live memory, unlike `CanUseGoods`. 2.7.2.0 `0x1406578c0`
+/// (1.16.2 `0x1406565c0`).
 #[cfg(windows)]
 const SELECTED_QUICK_SLOT_ITEM: crate::map_seams::MapSeam = crate::map_seams::MapSeam {
     name: "CS::PlayerIns::GetSelectedQuickSlotItemId",
@@ -962,11 +785,9 @@ pub unsafe fn request_use() -> bool {
     unsafe { request_use_item(LYNCHPIN_ITEM_ID) }
 }
 
-/// Use one held item by id, starting on the next tick.
-///
-/// Returns whether the item was found in the inventory to use. The id is the one the menu spells,
-/// goods id with the category nibble -- `crate::vanilla_invasion_items::with_category` builds it
-/// from a param row id.
+/// Use one held item by id (goods id with the category nibble, see
+/// `crate::vanilla_invasion_items::with_category`), starting on the next tick. Returns whether the
+/// item was found in the inventory.
 ///
 /// # Safety
 ///
@@ -986,13 +807,8 @@ pub unsafe fn request_use_item(item_id: u32) -> bool {
     USE_ACKNOWLEDGED.store(0, Ordering::SeqCst);
     PIN_FRAMES_SPENT.store(0, Ordering::SeqCst);
     PIN_FRAMES_LEFT.store(PIN_FRAMES, Ordering::SeqCst);
-    // Put the item in the slot the equip system owns, not just in the answer one reader gets.
-    //
-    // The detour on `GetSelectedQuickSlotItemId` tells that reader the pinned id while the equip
-    // entries still hold whatever the player left there, and the consume follows the entries: on
-    // run br-20260916-130933-5b28 the Lynchpin queued and `ChrIns+0x168` stayed at zero every
-    // time, and consumed on the first press once the slot itself held it. The player's own slots
-    // are read first and put back when the use is over.
+    // Also equip the item in a real quick slot: the consume follows the equip entries, not the
+    // detoured reader (run br-20260916-130933-5b28). The player's slots are restored afterwards.
     // SAFETY: game task thread; every read is fault-closed.
     if DRIVE_MAY_WRITE_EQUIP_STATE && let Some(saved) = unsafe { read_quick_slots() } {
         if let Ok(mut guard) = SAVED_QUICK_SLOTS.lock()
@@ -1016,30 +832,17 @@ pub unsafe fn request_use_item(item_id: u32) -> bool {
     true
 }
 
-/// Which row this module has borrowed, and what to put back in it.
-///
-/// Zero in the row slot means nothing is borrowed and [`restore_goods_row`] is a no-op.
+/// Which row this module has borrowed (zero: none), and what to put back in it.
 #[cfg(windows)]
 static RELAXED_ROW: AtomicUsize = AtomicUsize::new(0);
 #[cfg(windows)]
 static RELAXED_REF_ID_WAS: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
 
-/// Let the engine start a use this module is driving, for exactly as long as it is driving it.
-///
-/// # Why this is scoped rather than written once at boot
-///
-/// The engine guards a use with `if (-1 < refId_default)` and the Lynchpin ships `-8`, so an
-/// injected use is dropped after the quick-slot reader is asked once. That is precisely what run
-/// br-20260917-005836-0d46 recorded: `ChrIns+0x160` took the item, the reader answered 21 times,
-/// and the use-state never left 0.
-///
-/// This module used to answer that by rewriting the row at boot and leaving it rewritten. That is
-/// a param row the player's own presses read too, and the cost was the user's report: "it doesn't
-/// allow me to use the lynchpin to do seamless invades. Its in some bugged state." A permanent
-/// rewrite makes Seamless read an item its author did not ship.
-///
-/// So the relaxation lives exactly as long as the pin does. Outside a driven use the row holds what
-/// `ersc.dll` allocated, which is what [`restore_goods_row`] guarantees when the pin runs out.
+/// Let the engine start a use this module is driving, for exactly as long as it is driving it. The
+/// engine drops a use while `refId_default` is negative (the Lynchpin ships `-8`; run
+/// br-20260917-005836-0d46: `ChrIns+0x160` took the item, the reader answered 21 times, use-state
+/// stayed 0). Scoped to the pin because the player's own presses read the same row;
+/// [`restore_goods_row`] puts it back.
 #[cfg(windows)]
 unsafe fn relax_goods_row_for_this_use(item_id: u32) {
     if RELAXED_ROW.load(Ordering::SeqCst) != 0 {
@@ -1089,21 +892,12 @@ unsafe fn restore_goods_row() {
 #[cfg(windows)]
 const DRIVEN_QUICK_SLOT: u32 = 5;
 
-/// Whether the handoff may change the player's quick slot and clear a stale queued use.
-///
-/// Held off since 2026-09-16 on a coincidence -- the only three runs that ever produced a search
-/// predated both writes -- and that coincidence is now tested and dead. Run br-20260917-021644-7b1d
-/// pressed four times with this off: `ChrIns+0x160` took the Lynchpin on every press and
-/// `ChrIns+0x168` never moved off the `1` the drive wrote, so the item was never consumed and
-/// Seamless was never told. Four for four is not the 3-in-5 chance the retry was built for.
-///
-/// The equip write is what makes it consume, measured on run br-20260916-130933-5b28 and recorded
-/// in bd `equip-the-item-natively-and-the-lynchpin-consumes-2026-09-16`: the consume path follows
-/// the equip entries, not the reader this module detours, so lying to `GetSelectedQuickSlotItemId`
-/// while the slot still holds the player's own item gets the request taken and the use dropped.
-/// With `SetQuickSlotItem` writing the slot, `ChrIns+0x168` went 0 -> 1 on the first press.
-///
-/// The player's slots are read before the borrow and put back when the use ends.
+/// Whether the handoff may change the player's quick slot and clear a stale queued use. On: with
+/// it off (run br-20260917-021644-7b1d) four presses queued the Lynchpin and none consumed it; the
+/// consume path follows the equip entries, and with `SetQuickSlotItem` writing the slot
+/// `ChrIns+0x168` went 0 -> 1 on the first press (run br-20260916-130933-5b28, bd
+/// `equip-the-item-natively-and-the-lynchpin-consumes-2026-09-16`). The player's slots are restored
+/// when the use ends.
 #[cfg(windows)]
 const DRIVE_MAY_WRITE_EQUIP_STATE: bool = true;
 
@@ -1133,20 +927,9 @@ unsafe fn release_borrowed_quick_slot() {
 
 /// Whether Seamless has a session object this run, and so whether a handoff can reach it at all.
 ///
-/// # Why the handoff says this before it starts
-///
-/// The near+far row hands off to the Challenger's Lynchpin so that Seamless's own matchmaking
-/// runs. That only ever happened once, on run br-20260916-100817-3fe0, and its log is a sequence
-/// with a precondition at the front: Seamless's option-menu object was captured
-/// (`OSM=0x469ad518`, `session=0x469ac930`), the action was driven through the real object, and
-/// `RequestLobbyList` followed. The object is found by walking ersc's writable data for a qword
-/// whose `+0x58` is session-shaped, so with no session there is no object, nothing to drive, and
-/// no query.
-///
-/// Every silent run since has been in that state, and said nothing about it until the item had
-/// been pinned, pressed and consumed -- which reads as a working handoff right up to the moment
-/// nothing happens. Reporting the precondition at the top turns those runs from silent into
-/// explained.
+/// The one run whose handoff reached `RequestLobbyList` (br-20260916-100817-3fe0) captured the
+/// option-menu object first (`OSM=0x469ad518`, `session=0x469ac930`); with no session there is no
+/// object to drive through, so the handoff says so up front.
 #[cfg(windows)]
 fn seamless_session_is_known() -> bool {
     crate::local_invasion_filter::session_is_resolvable()
@@ -1165,48 +948,20 @@ fn seamless_session_is_known() -> bool {
 /// | `ersc+0x25850` called directly | 0 | 0 |
 /// | the Lynchpin used as an item | 2 | 10 |
 ///
-/// The direct call still moves `session+0x150` to `0x0e`, so it looks like a search and never
-/// becomes one -- the state is a symptom of Seamless searching, not the cause of it. That is why
-/// every search driven that way sat at `SEARCHING` and matched nobody.
+/// The direct call still moves `session+0x150` to `0x0e`: the state is a symptom of Seamless
+/// searching, not the cause.
 #[cfg(windows)]
 pub fn request_lynchpin_use_offthread() {
-    // Ask, and let the tick decide when: the character has to finish the finger first.
-    //
-    // Everything else about the two drives is now known to be identical: same item, a live pin with
-    // 90 ticks left, a 2500ms settle, a 500ms hold, the same export confirmed reached, and the same
-    // XInput detour that demonstrably moves the character. Run br-20260916-093054-8135 measured the
-    // pin at the moment of the press and it was alive, which refuted the last suspect.
-    //
-    // What differs is the character. Driving the Lynchpin by hand starts from an idle character;
-    // this handoff runs from the finger's own popup answer, with the finger's use still playing,
-    // and an item use cannot begin on top of another. So the pin is deferred until
-    // `tae_queued_use_item` reads -1 again -- the character saying it is done -- which is an
-    // acknowledgement rather than another delay. Every step that worked in this investigation came
-    // from waiting on a state the game reports; every one that failed came from picking a duration.
     // Say at the top whether this handoff can reach Seamless at all.
-    //
-    // Without a session object there is nothing to capture and nothing to drive, so the item is
-    // pinned, pressed and consumed and then nothing follows -- which reads as a working handoff
-    // until the silence at the end. Six runs on 2026-09-16 were exactly that.
     if !seamless_session_is_known() && HANDOFF_NO_SESSION_SAID.swap(1, Ordering::SeqCst) == 0 {
         crate::standalone_log(format_args!(
             "lynchpin: handing off with no Seamless session in this process -- the item will be used and nothing will follow. The option-menu object is found by walking ersc's writable data for a qword whose `+0x58` is session-shaped, so with no session there is nothing to drive the search through. A silent run after this line is this, not `no hosts were found`. Printed once."
         ));
     }
-    // Nothing is armed, and that is the fix rather than an omission.
-    //
-    // The stages below pin the Lynchpin and then hold pad `A` for 500ms. `A` is jump. The player
-    // reported it on run br-20260916-233426-b38b -- "attempting to search near and far makes me
-    // jump after I accept the item to use it" -- and the same run's log shows the press bought
-    // nothing: `the press was dropped -- ChrIns+0x160 reads Some(1073741936), not the pinned
-    // 0x407fde63`. `DRIVE_MAY_WRITE_EQUIP_STATE` is false, so the stale queued use is never
-    // retired and the press cannot land. A jump was the whole observable effect.
-    //
-    // The near+far row now drives `ersc+0x25850` through the real option-menu object instead --
-    // see `vanilla_invasion_items` -- which is the call the frida prototype made when it landed
-    // an invasion in another host's world. The machinery below is left intact and reachable from
-    // `request_use_item_offthread`, because a player using the Lynchpin themselves still goes
-    // through it; what is removed is this module pressing a button on the player's behalf.
+    // Nothing is armed: the press stage held pad `A` (jump) and the use was dropped anyway (run
+    // br-20260916-233426-b38b). The near+far row drives `ersc+0x25850` through the real
+    // option-menu object instead (`vanilla_invasion_items`); the stages below stay reachable from
+    // `request_use_item_offthread`.
     if HANDOFF_RETIRED_SAID.swap(1, Ordering::SeqCst) == 0 {
         crate::standalone_log(format_args!(
             "lynchpin: the near+far handoff no longer presses anything. It used to hold pad `A` \
@@ -1238,19 +993,10 @@ unsafe fn drive_handoff_pin() {
     if HANDOFF_STAGE.load(Ordering::SeqCst) != HANDOFF_AWAITING_IDLE {
         return;
     }
-    // No idle gate here, and that is a correction rather than an omission.
-    //
-    // This waited for `tae_queued_use_item` to read -1 again -- the character reporting it had
-    // finished the finger. That signal never arrives: `ChrIns+0x160` stays latched at the used item
-    // after a drive, observed stuck for 24 seconds with the character alive and ticking. So the
-    // stage parked here forever and `drive_handoff_press` never ran at all.
-    //
-    // Measured rather than reasoned: a trace of every call into `er_quickload_hold_xinput_pad`
-    // during three handoffs recorded six calls, all on one thread, which were exactly the driver's
-    // own three press/release pairs. The product's press was absent from that list entirely, so
-    // every timing theory tested against it was being tested against a press that never happened.
-    // The finger is done, so its pin can go. Set to 1 rather than 0 so the next tick still runs
-    // `drive_pinned_use`'s `left == 1` arm and restores `menuGaitemUseState` and `GameMan+0xbc8`.
+    // No idle gate: `ChrIns+0x160` stays latched at the used item after a drive (observed stuck
+    // for 24 s), so waiting for -1 parked this stage forever. Set to 1 rather than 0 so the next
+    // tick still runs `drive_pinned_use`'s `left == 1` arm and restores `menuGaitemUseState` and
+    // `GameMan+0xbc8`.
     if PIN_FRAMES_LEFT.load(Ordering::SeqCst) > 1 {
         PINNED_ITEM_ID.store(0, Ordering::SeqCst);
         PIN_FRAMES_LEFT.store(1, Ordering::SeqCst);
@@ -1262,10 +1008,8 @@ unsafe fn drive_handoff_pin() {
     ));
 }
 
-/// `er_quickload.dll`'s pad-injection export, or 0 when that DLL is not in the profile.
-///
-/// Resolved once and cached. A miss is inert: the handoff then pins the Lynchpin and waits for a
-/// press that never comes, which is exactly what it did before this existed and is no worse.
+/// `er_quickload.dll`'s pad-injection export, or 0 when that DLL is not in the profile. Resolved
+/// once and cached; a miss is inert.
 #[cfg(windows)]
 fn hold_pad() -> usize {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
@@ -1299,25 +1043,12 @@ fn hold_pad() -> usize {
     resolved
 }
 
-/// Drive the use action for a handed-off Lynchpin, once its pin has latched.
+/// Drive the use action for a handed-off Lynchpin, once its pin is live and settled. Pinning only
+/// answers "which item"; nobody presses Use for a handed-off item (run br-20260916-085320-768e: 38
+/// of 38 matchmaking slots at zero, while a hand-driven Lynchpin produced `RequestLobbyList`).
 ///
-/// # Why the handoff has to press at all
-///
-/// Pinning only answers the question "which item"; something still has to press Use. For the
-/// finger that press is the player's own. The Lynchpin this hands off to has nobody pressing it,
-/// and run br-20260916-085320-768e measured the consequence: the handoff logged, and then 38 of 38
-/// matchmaking slots stayed at zero across two attempts, while driving the same Lynchpin by hand on
-/// the same run produced `RequestLobbyList` and five filter calls.
-///
-/// # Why it waits for the latch instead of counting frames
-///
-/// `ChrIns+0x160` taking the item is the character saying it has accepted it. Pressing in the same
-/// breath as the pin does not work -- four attempts that way produced nothing -- and a fixed delay
-/// would be a guess at a frame budget dressed up as synchronisation.
-///
-/// The press is a single edge held for a few frames and then released. Holding it every frame is
-/// what stopped the finger working: `GetSelectedGoodsUseAnim` lives in `HksEnv`, and a behaviour
-/// script watching for a press sees one rising edge and then a level that never rises again.
+/// The press is one edge held and then released: a behaviour script in `HksEnv` watching for a
+/// press sees a held level as one rising edge.
 ///
 /// # Safety
 ///
@@ -1325,59 +1056,23 @@ fn hold_pad() -> usize {
 #[cfg(windows)]
 unsafe fn drive_handoff_press() {
     type HoldPadFn = unsafe extern "system" fn(u16, i16, i16) -> ();
-    /// The button the handoff presses.
-    ///
-    /// `A`, not `X`, and the evidence points opposite ways depending on which outcome is measured:
-    ///
-    /// | measured | `A` 0x1000 | `X` 0x4000 |
-    /// | --- | --- | --- |
-    /// | a search reaching `RequestLobbyList` | 3 runs | never |
-    /// | the Lynchpin consumed, one process | 0/5 | 3/5 |
-    ///
-    /// Those two rows were taken while the handoff pressed into a use that could not start:
-    /// `DRIVE_MAY_WRITE_EQUIP_STATE` is false, so `ChrIns+0x160` still held the finger and the
-    /// engine refuses a second use while it does. Both arms were therefore measuring a dropped
-    /// press, and "`A` reached a search three times" is three runs of a search that the finger's
-    /// own `arm_invade_request` could equally have started.
-    ///
-    /// `X` is the use-item binding, and it is the one that makes the character take the item --
-    /// the only outcome that can precede a use at all. Proved outside this DLL on 2026-09-16, same
-    /// process, same pin: `scripts/er-drive-item.py --goods 8380003` reported "`ACCEPTED` --
-    /// ChrIns+0x160 went 0x40000be0 -> 0x407fde63`, pressing `X`.
-    ///
-    /// The stage below already reads `ChrIns+0x160` after the release and says whether the item
-    /// was taken, so this choice reports on itself rather than needing another argument.
+    /// The button the handoff presses: `X` (0x4000), the use-item binding.
+    /// `scripts/er-drive-item.py --goods 8380003` pressing `X` reported `ACCEPTED -- ChrIns+0x160
+    /// went 0x40000be0 -> 0x407fde63` (2026-09-16). The earlier `A` (0x1000) measurements pressed
+    /// into a use that could not start, so they measured a dropped press.
     const PAD_USE_ITEM: u16 = 0x4000;
 
     match HANDOFF_STAGE.load(Ordering::SeqCst) {
         HANDOFF_WAITING_FOR_LATCH => {
-            // Wait for the pin, not for the latch.
-            //
-            // Waiting on `ChrIns+0x160` was circular and mine: that field only takes the item once
-            // the use has started, and the use starts because of this press. Run
-            // br-20260916-090943-0e7e sat there forever -- the handoff logged, the decline was
-            // gone, and the press line never printed because the condition could not become true.
-            //
-            // The pin being live is the right precondition: `drive_pinned_use` has by then written
-            // the request and is answering the quick-slot question, so the press has something to
-            // land on.
+            // Wait for the pin, not the latch: `ChrIns+0x160` only takes the item after this press
+            // starts the use (run br-20260916-090943-0e7e waited forever).
             let pinned_is_lynchpin =
                 PINNED_ITEM_ID.load(Ordering::SeqCst) == LYNCHPIN_ITEM_ID as usize;
             if !pinned_is_lynchpin {
                 return;
             }
-            // Press a while after the pin, not the moment it appears.
-            //
-            // The recipe that works for the finger is pin, wait about two and a half seconds, then
-            // one press -- pressing in the same breath as the pin produced nothing across four
-            // attempts. This waited only for the pin to be live and pressed immediately, and run
-            // br-20260916-091408-8820 shows the result: the Lynchpin pinned at inventory index
-            // 1701, "the use action is pressed for 6 frame(s)" logged, and 38 of 38 matchmaking
-            // slots still at zero.
-            //
-            // Measured on a clock rather than counted in ticks, for the reason on
-            // `HANDOFF_SETTLE_BEFORE_PRESS_MS`. Read rather than slept on, because this runs on the
-            // game task and a sleep here would stall the very frames it is waiting for.
+            // Press a settle time after the pin (pressing at once did nothing, run
+            // br-20260916-091408-8820), timed on a clock and read, never slept on the game task.
             let pinned_at = HANDOFF_PINNED_AT_MS.load(Ordering::SeqCst);
             let now = now_ms();
             if pinned_at == 0 {
@@ -1392,18 +1087,10 @@ unsafe fn drive_handoff_press() {
                 HANDOFF_STAGE.store(HANDOFF_IDLE, Ordering::SeqCst);
                 return;
             }
-            // Retire the finger's own queued use before pressing, or the press is refused.
-            //
-            // `ChrIns+0x160` does not clear when a use finishes -- it keeps the last item -- so by
-            // the time the handoff presses, the field still reads the finger that started it. The
-            // engine will not begin a second use while it holds one, and it drops the request
-            // without ever reaching Seamless. Measured on run br-20260916-113129-edaa: two
-            // presses, both reporting `ChrIns+0x160` at `0x4000006f`, the Festering Bloody Finger,
-            // against a pinned `0x407fde63`, and zero calls on all 38 matchmaking slots.
-            //
-            // Writing the field's own idle value is what the engine does when a use completes, and
-            // the character is genuinely finished here -- `HANDOFF_WAITING_FOR_LATCH` is only
-            // reached after the finger's animation has ended.
+            // Retire the finger's stale queued use first: `ChrIns+0x160` keeps the last item, and the
+            // engine refuses a second use while it holds one (run br-20260916-113129-edaa:
+            // `0x4000006f`, the Festering Bloody Finger, against a pinned `0x407fde63`). The idle
+            // value is what the engine writes when a use completes.
             let pinned_now = PINNED_ITEM_ID.load(Ordering::SeqCst) as i32;
             // SAFETY: fault-closed; `None` before there is a player.
             if let Some(player) = unsafe { main_player_chr_ins() } {
@@ -1454,11 +1141,8 @@ unsafe fn drive_handoff_press() {
                 unsafe { core::mem::transmute::<usize, HoldPadFn>(hold)(0, 0, 0) };
             }
             HANDOFF_STAGE.store(HANDOFF_IDLE, Ordering::SeqCst);
-            // Say whether the engine actually took the item, because without it a run cannot be
-            // read. `ChrIns+0x160` holding the pinned id is the character accepting the Lynchpin;
-            // anything else means the press was consumed and dropped, and the two want opposite
-            // fixes. Run br-20260916-112839-ef59 pressed twice, produced no lobby call, and had
-            // no way to say which of those had happened.
+            // Say whether the engine took the item: `ChrIns+0x160` holding the pinned id is the
+            // character accepting it.
             let pinned = PINNED_ITEM_ID.load(Ordering::SeqCst) as i32;
             // SAFETY: fault-closed; `None` before there is a player.
             let queued = unsafe { main_player_chr_ins() }.and_then(|player| unsafe {
@@ -1466,20 +1150,9 @@ unsafe fn drive_handoff_press() {
             });
             // SAFETY: game task thread.
             unsafe { release_borrowed_quick_slot() };
-            // `ChrIns+0x168` decides, but only as a rise, never as a level.
-            //
-            // The level is our own write. `drive_pinned_use` stores `1` into this field every
-            // tick it holds the pin, because TAE event 65 loops `for (n = field; n != 0; n--)`
-            // and at zero the event fires and does nothing. So reading the field back after the
-            // press and calling a nonzero value a completed use reads our own store and reports
-            // success unconditionally -- it cannot produce any other verdict, and it did not:
-            // run br-20260916-193045-979a logged "the use completed" on all four handoffs while
-            // `ChrIns+0x160` held the finger's id (`0x40000066` / `0x40000070`) and never the
-            // Lynchpin's `0x407fde63`, and no query reached Steam on any of them.
-            //
-            // The event DECREMENTS the count, so a use that actually ran leaves the field lower
-            // than the pin put it, not higher. What is compared is therefore the value against
-            // the one this drive wrote: unchanged means the event never ran.
+            // `ChrIns+0x168` decides by falling below the value `drive_pinned_use` wrote: TAE
+            // event 65 counts it down. A nonzero level is our own store (run
+            // br-20260916-193045-979a reported four false completions that way).
             // SAFETY: fault-closed; `None` before there is a player.
             let consumed = unsafe { main_player_chr_ins() }.and_then(|player| unsafe {
                 er_game_base::mem::safe_read_i32(player + CHR_INS_CONSUME_COUNT_OFFSET)
@@ -1491,23 +1164,10 @@ unsafe fn drive_handoff_press() {
                     "lynchpin: the use completed -- `ChrIns+0x168` reads {consumed:?}, below the {DRIVEN_CONSUME_COUNT} this drive wrote, and TAE event 65 is what counts it down. `ChrIns+0x160` reads {queued:?}."
                 )),
                 (_, Some(id)) if id == pinned => {
-                    // Press again, because this failure is stochastic and there is an oracle for it.
-                    //
-                    // One activation, and that is the whole budget.
-                    //
-                    // This used to press up to four times, on a 3-in-5 consume rate measured
-                    // within a single process (bd `use-item-is-pad-x-0x4000-not-a-1000`). That
-                    // rate did not survive a relaunch -- 0/5 in a fresh one, bd
-                    // `pad-x-did-not-reproduce-in-a-fresh-process` -- so the retry was a
-                    // probability argument built on a number that only held for the process it was
-                    // taken in, and every run since has agreed with the fresh measurement: run
-                    // br-20260917-025609-d24a logged `queued but not consumed after 4 press(es)`
-                    // twice, eight presses and zero consumes.
-                    //
-                    // The Lynchpin is a toggle, so repeating it is not merely wasted either: a
-                    // press that does land while an earlier one is still in flight is a press that
-                    // can undo it. The user's rule, 2026-09-16: "We don't need to activate the
-                    // lynchpin more than once."
+                    // One activation is the budget: the Lynchpin is a toggle, so a second press can
+                    // undo the first, and the 3-in-5 retry rate (bd
+                    // `use-item-is-pad-x-0x4000-not-a-1000`) was 0/5 in a fresh process (bd
+                    // `pad-x-did-not-reproduce-in-a-fresh-process`).
                     crate::standalone_log(format_args!(
                         "lynchpin: queued but not consumed -- `ChrIns+0x160` holds {id:#x} and the consume count still reads {consumed:?}, the value this drive wrote. The engine took the request and did not carry it through, so Seamless was never told. One activation is the budget; this handoff is over rather than pressing again."
                     ));
@@ -1521,26 +1181,10 @@ unsafe fn drive_handoff_press() {
     }
 }
 
-/// Start Seamless's own invasion, by using the Challenger's Lynchpin the way the player does.
-///
-/// This is the far half of `Both near and far`, and it is an item use rather than an action call
-/// for the reason the table on [`request_lynchpin_use_offthread`] records: driving `ersc+0x25850`
-/// directly produced `RequestLobbyList 0` and `AddRequestLobbyListStringFilter 0`, while the same
-/// item used through the engine produced 2 and 10. The direct call moves `session+0x150` to
-/// `0x0e` and stops there -- a search that looks started and never asks anybody.
-///
-/// Nothing is pressed. [`request_use_item_offthread`] stores the id and the next game tick runs
-/// the engine's own `request_use_item`, which is the path a player's hand takes.
-/// # A pin is not a use
-///
-/// The first version of this asked [`request_use_item_offthread`] and stopped there. Run
-/// br-20260917-020824-793d is what that does: `pinned item 0x407fde63 at inventory index 1701 for
-/// 90 frame(s)`, then `refId_default put back to -8 -- the driven use is over`, and no consume, no
-/// `ersc+0x25850`, no search. The pin makes the item available to a press; it is not a press.
-///
-/// So this arms the handoff stage machine as well, and [`drive_handoff_press`] supplies the press
-/// once the pin is live and settled. The user's report of the half-version, watching the banner
-/// say the search had widened: "'Looking everywhere instead' except..you aren't".
+/// Start Seamless's own invasion by using the Challenger's Lynchpin as an item (see the table on
+/// [`request_lynchpin_use_offthread`] for why not the action call). A pin alone is not a use (run
+/// br-20260917-020824-793d: pinned, released, no consume), so this also arms the handoff stages
+/// and [`drive_handoff_press`] supplies the press.
 #[cfg(windows)]
 pub fn request_lynchpin_invasion() {
     request_use_item_offthread(LYNCHPIN_ITEM_ID);
@@ -1549,10 +1193,8 @@ pub fn request_lynchpin_invasion() {
     HANDOFF_STAGE.store(HANDOFF_AWAITING_IDLE, Ordering::SeqCst);
 }
 
-/// Ask for an item to be used from a thread the game does not own.
-///
-/// Stores the id only. The next [`tick`] resolves it against the inventory and arms the pin, so
-/// every read of the game's own lists still happens on the game task.
+/// Ask for an item to be used from a thread the game does not own: stores the id only, and the
+/// next [`tick`] resolves it on the game task.
 #[cfg(windows)]
 pub fn request_use_item_offthread(item_id: u32) {
     REQUESTED_ITEM_ID.store(item_id as usize, Ordering::SeqCst);
@@ -1565,14 +1207,7 @@ pub fn request_use_item_offthread(item_id: u32) {
 /// Game task thread.
 #[cfg(windows)]
 unsafe fn drain_requested_use() {
-    // A use already in flight makes this wait, rather than dropping the request.
-    //
-    // The order matters and the old order was a bug of mine: it took the request out first and then
-    // refused it, so the id was gone. The near+far handoff asks for the Challenger's Lynchpin from
-    // inside the finger's own popup, while the finger's use is still running, and run
-    // br-20260916-090746-199e logged exactly that -- "declined to use 0x407fde63 -- a use is
-    // already in flight" -- after which nothing latched and 38 of 38 matchmaking slots stayed at
-    // zero. Leaving the id in place costs one atomic load a tick and the next tick picks it up.
+    // A use in flight makes the request wait: check before taking the id out, or it is lost.
     if PIN_FRAMES_LEFT.load(Ordering::SeqCst) != 0 {
         return;
     }
@@ -1625,23 +1260,15 @@ unsafe fn inventory_index(item_id: u32) -> Option<usize> {
     (index >= 0).then_some(index as usize)
 }
 
-/// `CS::EquipGameData::SetQuickSlotItem(EquipGameData*, slot, _, inventoryIndex)`.
-///
-/// The fourth argument is an inventory index, not the `0x4`-tagged item id.
-/// `CS::EquipItemData::GetQuickSlotIndexByInventoryIndex` walks `quickSlotEntries[i].index`
-/// comparing against an inventory index, which is what says so; feeding it a param id empties the
-/// slot instead of filling it.
+/// `CS::EquipGameData::SetQuickSlotItem(EquipGameData*, slot, _, inventoryIndex)`. The fourth
+/// argument is an inventory index (`GetQuickSlotIndexByInventoryIndex` compares
+/// `quickSlotEntries[i].index` against one); a param id empties the slot.
 #[cfg(windows)]
 const SET_QUICK_SLOT_ITEM_RVA: u32 = 0x0024_9a30;
 
-/// `CS::EquipGameData::GetItemIdByQuickSlotIndex(EquipGameData*, int *out, uint slot)`.
-///
-/// Reports item ids through an out pointer while the setter above takes inventory indices, so
-/// putting a slot back means converting the saved id with [`inventory_index`].
-///
-/// Derived from `er-game-base` rather than written out again: `er-build-import-runtime` reaches the
-/// same function to read the quickbar back after an import, and a second literal is what
-/// `scripts/check-rva-alias-drift.py` counts as drift.
+/// `CS::EquipGameData::GetItemIdByQuickSlotIndex(EquipGameData*, int *out, uint slot)`. Reports
+/// item ids, so restoring a slot converts with [`inventory_index`]. Shared through `er-game-base`
+/// (`scripts/check-rva-alias-drift.py`).
 #[cfg(windows)]
 const GET_ITEM_ID_BY_QUICK_SLOT_INDEX_RVA: u32 =
     er_game_base::rva::GET_ITEM_ID_BY_QUICK_SLOT_INDEX_RVA as u32;
@@ -1667,10 +1294,7 @@ unsafe fn equip_game_data() -> Option<usize> {
     (player_game_data != 0).then_some(player_game_data + PLAYER_GAME_DATA_EQUIP_GAME_DATA_OFFSET)
 }
 
-/// Every quick slot, read through the game's own getter.
-///
-/// Read all of them before writing any: this module once wrote ten slots having saved one value,
-/// and there was nothing to put back.
+/// Every quick slot, read through the game's own getter, before any is written.
 ///
 /// # Safety
 ///
@@ -1697,13 +1321,8 @@ unsafe fn read_quick_slots() -> Option<[i32; QUICK_SLOT_COUNT]> {
     Some(slots)
 }
 
-/// Put an item into a quick slot the way the menu does.
-///
-/// This is what makes a driven use reach the character. Answering
-/// [`SELECTED_QUICK_SLOT_ITEM`] instead only tells one reader a different story while the equip
-/// system still holds whatever the player left in the slot, and the consume follows the equip
-/// system: measured on run br-20260916-130933-5b28, the item queued and `ChrIns+0x168` stayed at
-/// zero every time until the slot itself held it, and then it consumed on the first press.
+/// Put an item into a quick slot the way the menu does; the consume follows the equip system (see
+/// `DRIVE_MAY_WRITE_EQUIP_STATE`).
 ///
 /// # Safety
 ///
@@ -1727,10 +1346,7 @@ unsafe fn equip_quick_slot(slot: u32, inventory_index: u32) -> bool {
     true
 }
 
-/// Why [`equip_quick_slot`] refused, for a log line that can be acted on.
-///
-/// A bare `equipped=false` says nothing: the address lookup and the `EquipGameData` chain fail for
-/// different reasons and want different fixes.
+/// Why [`equip_quick_slot`] refused, for the log line.
 #[cfg(windows)]
 unsafe fn equip_refusal() -> &'static str {
     if er_game_base::mem::game_rva_named(SET_QUICK_SLOT_ITEM_RVA, "SET_QUICK_SLOT_ITEM_RVA")
@@ -1772,9 +1388,7 @@ unsafe fn restore_quick_slots(saved: &[i32; QUICK_SLOT_COUNT]) {
 #[cfg(windows)]
 unsafe fn main_player_chr_ins() -> Option<usize> {
     let base = er_game_base::mem::game_module_base().ok()?;
-    // Null until the world is up. Resolved for the running build rather than read raw: every
-    // `.data` global moved on 1.17, so a raw read succeeds and hands back whatever now occupies
-    // the 1.16.2 slot -- and this pointer is written through.
+    // Null until the world is up.
     let world_chr_man = er_game_base::mem::read_global_ptr(
         base,
         er_game_base::rva::WORLD_CHR_MAN_GLOBAL_RVA,
@@ -1794,24 +1408,13 @@ unsafe fn main_player_chr_ins() -> Option<usize> {
 
 /// Say the game is online for exactly as long as one of our finger uses is in flight.
 ///
-/// # Why this is necessary, and why it is this narrow
-///
-/// `CanUseGoods` refuses an invasion finger before the animation, and reading it showed why: the
-/// verdict is one large `AND`, and `IsInOnlineMode()` is in it twice -- read at decompiled line 104
-/// into `local_21f`, copied into `local_188` at line 300, and both terms appear in the condition at
-/// lines 865-877. A false there refuses the item whatever else passes. Seamless keeps that flag
-/// clear on purpose, so under Seamless every vanilla multiplayer item is permanently greyed out,
-/// which is exactly the behaviour these three rows are being taken back from.
-///
-/// Detouring `CanUseGoods` is not available: Arxan stubs it in the live process, where its entry
-/// reads `e9 ee 15 96 ff` against the image's `44 89 4c 24 20` -- 17 of 60 verified entries are
-/// stubbed the same way, so the prologue gate refusing it is the protection working.
-///
-/// So the flag is written, not the code, and only inside the window this module already owns:
-/// raised on the first frame of a pinned finger use and put back on the last, about 90 frames
-/// later. The Challenger's Lynchpin does not get it, because that path already works without it and
-/// a widening that changes a working path is a regression waiting to happen. Outside those frames
-/// Seamless sees the flag exactly as it left it.
+/// `CanUseGoods` refuses an invasion finger before the animation: its verdict is one large `AND`
+/// with `IsInOnlineMode()` in it twice (decompiled line 104 into `local_21f`, copied to
+/// `local_188` at line 300, both in the condition at lines 865-877), and Seamless keeps that flag
+/// clear. `CanUseGoods` cannot be detoured: Arxan stubs it live (`e9 ee 15 96 ff` against the
+/// image's `44 89 4c 24 20`; 17 of 60 verified entries are stubbed so). So the flag is written,
+/// only inside a pinned finger use (about 90 frames), and never for the Lynchpin, whose path works
+/// without it.
 ///
 /// # Safety
 ///
@@ -1828,15 +1431,9 @@ unsafe fn hold_online_mode(base: usize, raise: bool) {
     }
     let flag = (game_man + GAME_MAN_IS_IN_ONLINE_MODE) as *mut u8;
     if raise {
-        // Re-asserted every frame of the window rather than written once on the first.
-        //
-        // Writing it once was not enough, and the reason is measured rather than assumed: a 20ms
-        // sampler reading the byte out of `/proc` never once caught it set, across two drives that
-        // both logged the raise. Something puts it back faster than the 90-frame window suggests.
-        // Re-asserting costs one store per frame and removes the question of who else writes it.
-        //
-        // The value to put back is recorded on the first frame only, so a later frame cannot
-        // record the 1 this function itself wrote and turn the restore into a no-op.
+        // Re-asserted every frame: written once, a 20ms `/proc` sampler never caught it set across
+        // two drives, so something else puts it back. The restore value is recorded on the first
+        // frame only, so it is never our own 1.
         if ONLINE_MODE_RESTORE.load(Ordering::SeqCst) == 0 {
             // SAFETY: fault-closed read of a singleton the game keeps for its whole life.
             let Some(before) =
@@ -1885,8 +1482,6 @@ unsafe fn drive_pinned_use() {
     let Ok(base) = er_game_base::mem::game_module_base() else {
         return;
     };
-    // Resolved rather than read raw, for the reason in `main_player_chr_ins`: this pointer is
-    // written through, and a stale global would put those writes on whatever moved into the slot.
     let menu_man = er_game_base::mem::read_global_ptr(
         base,
         er_game_base::rva::CS_MENU_MAN_GLOBAL_RVA,
@@ -1933,29 +1528,9 @@ unsafe fn drive_pinned_use() {
         // SAFETY: game task thread; fails closed when the singleton is not up.
         unsafe { hold_online_mode(base, true) };
     }
-    // The request is re-raised until the engine acknowledges it, rather than written once.
-    //
-    // `+0x8` is a three-value state -- 0 idle, 1 requested, 2 latched -- and the player's own
-    // per-frame action update is what reads the 1, drives the `USE_ITEM` action and latches it to
-    // 2. Writing the 1 on a single frame only works if this task runs before that update in the
-    // same frame, and nothing here guarantees the order: on run br-20260916-065936-0bb0 all four
-    // stores were read back out of `/proc` while `ChrIns+0x164` never left `0xffffffff`, which is
-    // what a request that was overwritten before anybody read it looks like.
-    //
-    // So: keep asking while the state reads idle, and stop the moment it reads latched. That is an
-    // acknowledgement from the engine rather than a frame budget, and it cannot re-press the action
-    // once the use is under way, because 2 is not 0.
-    // Kept alive while the character is actually using the item, rather than for a fixed 90 frames.
-    //
-    // 90 frames is 1.5s and the vanilla fingers' own use animation is 3.900s (TimeAct 50030), so
-    // the window expired well before the consume event at the end of the clip -- and expiring is
-    // not passive here, it writes `-1` back over the item id and stops answering the quick-slot
-    // question, which cancels the use it just started. Measured on run br-20260916-072232-b1cf:
-    // `ChrIns+0x160` took the id and the popup never opened.
-    //
-    // `tae_queued_use_item` reading our id is the character saying it is still busy with it, so
-    // that is what extends the window, bounded by `PIN_FRAMES_MAX` so a stuck field cannot hold the
-    // override open for the rest of the session.
+    // Kept alive while `tae_queued_use_item` reads our id, bounded by `PIN_FRAMES_MAX`: expiring
+    // writes `-1` over the item id and cancels the use (run br-20260916-072232-b1cf, a 3.900s
+    // animation against a 90-frame window).
     if spent < PIN_FRAMES_MAX {
         let pinned = PINNED_ITEM_ID.load(Ordering::SeqCst) as i32;
         // SAFETY: fault-closed; `None` before there is a player.
@@ -1965,14 +1540,8 @@ unsafe fn drive_pinned_use() {
                 unsafe { er_game_base::mem::safe_read_i32(player + CHR_INS_QUEUED_USE_ITEM) };
             queued == Some(pinned)
         });
-        // A handoff in flight keeps its own pin alive, because the press comes 2500ms later and
-        // `PIN_FRAMES` counts 90 ticks -- a fraction of a second here, not a second and a half.
-        //
-        // Without this the pin expires long before the settle ends, `drive_pinned_use` returns
-        // early, the quick-slot answer stops being given, and the press then uses whatever the real
-        // quick slot holds rather than the Lynchpin. Run br-20260916-092608-2780 shows both halves
-        // in one breath -- "pinned item 0x407fde63 ... for 90 frame(s)" next to "settled for
-        // 2500ms" -- and four attempts produced no lobby calls at all.
+        // A handoff keeps its own pin alive through the 2500ms settle (90 ticks is a fraction of
+        // a second here; run br-20260916-092608-2780).
         let handoff_in_flight = HANDOFF_STAGE.load(Ordering::SeqCst) != HANDOFF_IDLE
             && pinned == LYNCHPIN_ITEM_ID as i32;
         if still_using || handoff_in_flight {
@@ -1987,20 +1556,15 @@ unsafe fn drive_pinned_use() {
              {USE_STATE_LATCHED}, so the player's action update has taken it"
         ));
     }
-    // Raised on the first frame of the window and never again: the action is an edge, not a level.
-    //
-    // Counting the action path settled this. Across one drive on 1.17.1, whose addresses these
-    // are, with a control proving the hooks fire (`EquipParamGoods::GetEntry` 435333 -> 1521325):
+    // `+0x8` is 0 idle, 1 requested, 2 latched (the player's action update latches it). Raised on
+    // the first frame only: the action is an edge. Re-raising whenever it read idle pressed it 232
+    // times in one drive on 1.17.1 (control `EquipParamGoods::GetEntry` 435333 -> 1521325):
     //
     //   action update 0x1403daa90      93 ->  325
     //   use-state latch 0x140768c60     0 ->  232
-    //   FUN_140407fd0(pad, 7, 1)        0 ->  232, and the id really is 7, `USE_ITEM`
+    //   FUN_140407fd0(pad, 7, 1)        0 ->  232, id 7 is `USE_ITEM`
     //
-    // So the press was reaching the character 232 times, once a frame for about four seconds,
-    // because re-asking whenever the state read idle re-pressed it every frame after the engine
-    // reset it. `GetSelectedGoodsUseAnim` is called from `HksEnv` -- the behaviour script picks the
-    // animation -- and a script watching for a press sees one rising edge and then a level that
-    // never rises again. Holding the button down forever is not pressing it.
+    // and `GetSelectedGoodsUseAnim`, called from `HksEnv`, sees only one rising edge.
     if left == PIN_FRAMES {
         // SAFETY: the request itself, into the struct the engine's own `Request` writes.
         unsafe {
@@ -2021,9 +1585,7 @@ unsafe fn drive_pinned_use() {
 }
 
 /// One frame of this module's work: shorten the animation, arm the skip, hold any pinned use.
-///
-/// Every part is idempotent and every part fails closed, so a tick before the world exists costs
-/// nothing and is retried.
+/// Every part is idempotent and fails closed.
 ///
 /// # Safety
 ///
@@ -2033,9 +1595,7 @@ pub unsafe fn tick() {
     // SAFETY: game task thread; each is fault-closed and idempotent.
     unsafe {
         shorten_use_animation();
-        // Before the goods gate, because it is what makes the goods gate's own region term pass.
-        // Installed the other way round the item would open on a frame the engine still refuses,
-        // which is the split that had the game cancelling invasions the player had just started.
+        // Before the goods gate, whose region term it makes pass.
         crate::break_in_region_gate::install();
         crate::can_use_goods_gate::install();
         crate::vanilla_invasion_items::install_bounds_popup_takeover();
@@ -2048,22 +1608,10 @@ pub unsafe fn tick() {
         drive_handoff_pin();
         drive_handoff_press();
     }
-    // No `install_menu_object_observer()` call here, and this is not an omission.
-    //
-    // Detouring `ersc.dll` to capture the menu object is what the local-invasion filter already
-    // gates off, and installing it from here reproduced that crash exactly, measured on run
-    // `br-20260909-234159-0a54`: `observing ersc show @0x1800241a0` at boot, then at +29493ms a
-    // read fault at `game+0x11f42` -- the `0x140010043` page MinHook's ersc patch faults on --
-    // followed by 215
-    // recursive access violations with `rsp` marching down 0x1260 a frame until the thread was
-    // gone. On screen that is a loading screen that never finishes. The filter's comment says
-    // "~50s and 30.6s"; this was 29.5s.
-    //
-    // So the menu object has to arrive without a detour inside Seamless. `resolve_session` already
-    // reaches the session that way -- "via a pointer in ersc's own writable data at 0x1806088f0"
-    // -- and `er_invasion_warp_adopt_menu_object` takes one from outside the DLL. Until one of
-    // those supplies `OSM`, `menu_object_session_is_idle` answers false and every dialog is let
-    // through, which shows the popup rather than swallowing the prompt that leaves an invasion.
+    // No menu-object observer inside `ersc.dll`: installing it crashed run `br-20260909-234159-0a54`
+    // at +29493ms (read fault at `game+0x11f42`, then 215 recursive access violations, `rsp`
+    // falling 0x1260 a frame). The object arrives through `resolve_session` or
+    // `er_invasion_warp_adopt_menu_object`; until then every dialog is let through.
 }
 
 /// How many popups this module declined and how many it let through.
@@ -2078,9 +1626,7 @@ pub fn popup_tally() -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    /// The measured animation lengths, kept where a reader of the module can check the claim
-    /// without a game: the value written must be the shortest row in the table the doc comment
-    /// records.
+    /// The value written must be the shortest row in the module doc's measured table.
     #[test]
     fn seventeen_is_the_shortest_measured_animation() {
         let measured = [(66_u8, 5.000_f32), (8, 3.900), (6, 3.167), (17, 1.433)];

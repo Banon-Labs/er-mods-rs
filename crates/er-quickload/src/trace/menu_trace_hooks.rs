@@ -222,9 +222,8 @@ pub(crate) unsafe fn append_menu_semaphore_trace(
 }
 
 pub(crate) fn game_man_trace_summary() -> String {
-    // Named GameMan fields bound to the upstream typed layout (self-validating, dedups the
-    // crate-level consts). The b73/b74/b75/bb8/bbc/bc0/bc4 flags read upstream-unnamed regions,
-    // so they stay hand-decoded.
+    // Named fields come from the upstream typed layout; b73/b74/b75/bb8/bbc/bc0/bc4 are
+    // upstream-unnamed, so they stay hand-decoded.
     const GAME_MAN_SAVE_SLOT_OFFSET: usize = core::mem::offset_of!(GameMan, save_slot);
     const GAME_MAN_REQUESTED_SAVE_SLOT_LOAD_INDEX_OFFSET: usize =
         core::mem::offset_of!(GameMan, requested_save_slot_load_index);
@@ -278,16 +277,13 @@ pub(crate) unsafe fn create_continue_trace_hook(
     original: &'static AtomicUsize,
 ) {
     // Unresolved, so `register_union_hook` owns the single build check (the 2.7.2.0 detour
-    // allowlist). When the hook API still translated, resolving here as well once unioned a hot
-    // Scaleform function by mistake (2026-08-30, `native_submit`).
+    // allowlist); resolving twice once unioned a hot Scaleform function (2026-08-30).
     let Ok(addr) = game_rva_for_hook(rva) else {
         append_continue_trace(format_args!("hook {name}: failed to resolve rva=0x{rva:x}"));
         return;
     };
-    // Union (2026-07-16): these diagnostic trace observers hook the same menu functions as product
-    // hooks (e.g. cap_load_activate on 0x9a5cc0). Register through the union so the trace chains with
-    // the product handler instead of racing it for the single MinHook slot -- the trace no longer
-    // silently steals (or loses) the address depending on install order.
+    // These trace observers hook the same functions as product hooks (e.g. cap_load_activate on
+    // 0x9a5cc0), so they register through the union and chain rather than race for the MinHook slot.
     let handler_fn: crate::mh::UnionFn =
         unsafe { std::mem::transmute::<*mut c_void, crate::mh::UnionFn>(hook_impl) };
     match unsafe { crate::mh::register_union_hook(addr, handler_fn, original) } {
@@ -303,11 +299,9 @@ pub(crate) fn install_continue_trace_hooks() {
         BOOTSTRAP_EVENT_CONTINUE_TRACE_STARTED,
         BOOTSTRAP_DETAIL_START,
     );
-    // ELDEN RING 2.7.2.0 RVAs. A label names the hooked function; until the port many carried the
-    // function's 1.16.2 address as a suffix. The save-path labels match er-reload-trace's spelling
-    // (`save_dispatch_*`, `save_write_to_slot`); the other functions both DLLs observe are labelled
-    // independently, and `check-autoload-happy-path.py` pins several of the names here. Labels
-    // nothing else reads still end in the 2.7.2.0 address they hook.
+    // ELDEN RING 2.7.2.0 RVAs. The save-path labels match er-reload-trace's spelling
+    // (`save_dispatch_*`, `save_write_to_slot`), and `check-autoload-happy-path.py` pins several
+    // names here. Labels nothing else reads end in the 2.7.2.0 address they hook.
     const MENU_CONTINUE_WRAPPER_RVA: u32 = TRACE_MENU_CONTINUE_WRAPPER_RVA;
     const MENU_NEW_OR_LOAD_WRAPPER_RVA: u32 = TRACE_MENU_NEW_OR_LOAD_WRAPPER_RVA;
     const MENU_OTHER_LOAD_WRAPPER_RVA: u32 = er_save_loader::MENU_OTHER_LOAD_WRAPPER_RVA;
@@ -315,10 +309,8 @@ pub(crate) fn install_continue_trace_hooks() {
     const SAVE_REQUEST_PROFILE_RVA: u32 = er_save_loader::SAVE_REQUEST_PROFILE_RVA;
     const REQUEST_SAVE_RVA: u32 = er_save_loader::REQUEST_SAVE_RVA;
     const SAVE_DISPATCH_SYSTEM_RVA: u32 = er_game_base::rva::SAVE_DISPATCH_SYSTEM_RVA as u32;
-    // 0x67ca50 writes a save, it does not load one -- see the decompile evidence on
-    // `SAVE_WRITE_TO_SLOT_RVA` (constants/stats_panel_text.rs). Its trace label is
-    // "save_write_to_slot" here and in er-reload-trace alike (it was "continue_load_67b750"
-    // before the port), so the two DLLs' logs still correlate.
+    // 0x67ca50 writes a save, it does not load one (decompile evidence on `SAVE_WRITE_TO_SLOT_RVA`,
+    // constants/stats_panel_text.rs). Labelled "save_write_to_slot" here and in er-reload-trace.
     const SAVE_WRITE_TO_SLOT_RVA: u32 = 0x0067ca50;
     const SAVE_DISPATCH_COMBINED_RVA: u32 = er_game_base::rva::SAVE_DISPATCH_COMBINED_RVA as u32;
     const SAVE_DISPATCH_ENTRY0B_RVA: u32 = 0x0067cf10;
@@ -451,10 +443,8 @@ pub(crate) fn install_continue_trace_hooks() {
             save_load_state_init_hook as *mut c_void,
             &SAVE_LOAD_STATE_INIT_ORIG,
         );
-        // b80 save-mount capture: the 5 functions that drive the slot deserialize. A real
-        // user-driven .co2 load through these pins the exact call order + args + which fn
-        // populates io18/io20 + which transitions b80 + which applies the character, so we
-        // can replicate it with slot-int primitives (no synthetic-owner save-write).
+        // b80 save-mount capture: the functions that drive the slot deserialize (call order, args,
+        // which populates io18/io20, which transitions b80, which applies the character).
         create_continue_trace_hook(
             &mut hooks,
             "b80_preview",
@@ -497,15 +487,11 @@ pub(crate) fn install_continue_trace_hooks() {
             b80_dispatcher2_observe_hook as *mut c_void,
             &B80_DISPATCHER2_OBSERVE_ORIG,
         );
-        // NOTE: the c30_writer 0x67d070 hook is not installed here. It is installed
-        // unconditionally at process attach via install_c30_writer_hook (mirroring the
-        // MenuWindow-latch precedent) so the save-safe c30-write diagnostic is always
-        // armed without requiring the continue-trace path. Installing it twice on the
-        // same address would make the second MhHook::new fail, so it lives only there.
-        // Menu-UI capture (Path B state-stepper). One real navigation through these pins the
-        // this-pointers + construction order + call sequence for the 4 user interactions:
-        // SetState (state machine), Continue confirm, ProfileLoadDialog activate (both
-        // variants), the enter-Load-Game builder, the selector-step tick, and the mount.
+        // The c30_writer 0x67d070 hook is installed at attach by install_c30_writer_hook; a second
+        // MhHook::new on the same address would fail.
+        // Menu-UI capture: this-pointers, construction order and call sequence for SetState,
+        // Continue confirm, ProfileLoadDialog activate (both variants), the Load-Game builder, the
+        // selector-step tick, and the mount.
         const CAP_SETSTATE_RVA: u32 = 0x00b0f530;
         const CAP_LOAD_ACTIVATE_RVA: u32 = 0x009a5cc0;
         const CAP_LOAD_ACTIVATE2_RVA: u32 = 0x009ade60;
@@ -520,12 +506,9 @@ pub(crate) fn install_continue_trace_hooks() {
             cap_setstate_hook as *mut c_void,
             &CAP_SETSTATE_ORIG,
         );
-        // NOTE: the continue_confirm 0x140b0fd50 hook is not installed here. It is installed
-        // unconditionally at process attach via install_system_quit_continue_confirm_hook
-        // (mirroring the c30_writer precedent): the System->Quit switch needs it in every product
-        // run, and installing a second MhHook on the same address would fail. That hook reproduces
-        // this trace set's "CAP continue_confirm" line + OWN_STEPPER_CONFIRMED latch when tracing
-        // is enabled, so trace runs see identical output.
+        // The continue_confirm 0x140b0fd50 hook is installed at attach by
+        // install_system_quit_continue_confirm_hook (the System->Quit switch needs it in every run),
+        // which also emits this trace set's "CAP continue_confirm" line.
         create_continue_trace_hook(
             &mut hooks,
             "cap_load_activate",
@@ -597,9 +580,7 @@ pub(crate) fn install_continue_trace_hooks() {
             &MENU_WINDOW_JOB_IDLE_CTOR_ORIG,
         );
         // Title native-ready predicate 0x140734450: the native title builder calls this on
-        // title_dialog+0x2610 before constructing native-accept rows. Observe the exact result
-        // and state flags so product-core can wait for the native condition instead of promoting
-        // idle rows.
+        // title_dialog+0x2610 before constructing native-accept rows.
         create_continue_trace_hook(
             &mut hooks,
             "cap_title_native_ready",
@@ -652,12 +633,10 @@ pub(crate) fn install_continue_trace_hooks() {
             cap_append_one_hook as *mut c_void,
             &CAP_APPEND_ONE_ORIG,
         );
-        // MoveMapStep child edge hooks (3rd-load root, 2026-07-16). InGameStep step 6
-        // STEP_MoveMap_Init creates the MoveMapStep child; step 8 STEP_MoveMap_Finish fires when its
-        // load completes. On the softlock Init fires but Finish never does -- that absence is the
-        // semaphore. These fire once per world load (edge, not per-frame) so they add no timing
-        // perturbation to the Windows-native race (unlike detouring the hot Execute pump, 1.16.2
-        // 0x140b0bd60, which froze the title machine, submit.rs run 305).
+        // MoveMapStep child edges: InGameStep step 6 STEP_MoveMap_Init creates the child, step 8
+        // STEP_MoveMap_Finish fires when its load completes (on the softlock Finish never fires).
+        // Once per world load, so no timing perturbation (detouring the hot Execute pump, 1.16.2
+        // 0x140b0bd60, froze the title machine, submit.rs run 305).
         create_continue_trace_hook(
             &mut hooks,
             "mms_step_init_aed8f0",
@@ -672,10 +651,8 @@ pub(crate) fn install_continue_trace_hooks() {
             mms_step_finish_hook as *mut c_void,
             &MMS_STEP_FINISH_ORIG,
         );
-        // The child's own STEP_Cleanup (MoveMapStep step 18->19 exit). Fires the instant a MoveMapStep child leaves the STEP_MoveMap resident
-        // step toward Finish. Logs the GameMan load-in signals at that exact moment so a successful load
-        // reveals which input drives the advance -- on the re-load lock the incoming child never reaches
-        // this hook (parks at 18), so its absence (with a matching MMS-INIT ptr) is itself the signal.
+        // The child's STEP_Cleanup (MoveMapStep step 18->19 exit), logging the GameMan load-in
+        // signals; on the re-load lock the incoming child parks at 18 and never reaches it.
         create_continue_trace_hook(
             &mut hooks,
             "mms_child_cleanup_af6f20",
@@ -683,10 +660,9 @@ pub(crate) fn install_continue_trace_hooks() {
             mms_child_cleanup_hook as *mut c_void,
             &MMS_CHILD_CLEANUP_ORIG,
         );
-        // World-RES POPULATE source-builder (2.7.2.0 0x66ce10): the one function that (re)creates the
-        // +0xce0 per-block res the WorldResWait stall waits on. It early-outs when its input MSB-list
-        // count (arg2+0x10) is 0. Logging that count per load is the decisive divergence semaphore --
-        // full on the fresh boot (load 1), 0 for the dest on the in-game reload (load 2). Read-only.
+        // World-RES populate source-builder (2.7.2.0 0x66ce10): the one function that (re)creates
+        // the +0xce0 per-block res WorldResWait waits on; it early-outs when its MSB-list count
+        // (arg2+0x10) is 0 (full on load 1, 0 for the dest on the in-game reload). Read-only.
         create_continue_trace_hook(
             &mut hooks,
             "populate_blocks_lists_66ce10",
@@ -694,12 +670,10 @@ pub(crate) fn install_continue_trace_hooks() {
             populate_blocks_lists_hook as *mut c_void,
             &POPULATE_BLOCKS_LISTS_ORIG,
         );
-        // Load-state entry ctor (0x6623e0): decisive load1-vs-load2 probe for whether the destination
-        // area-0x1c load-state entry is re-created on the reload (absence on load 2 == the resident-reuse
-        // root). Read-only, 2 register args (rcx=entry, rdx=descNode) so 4-arg forwarding is safe.
-        // NOTE: we deliberately do not hook the world block ctor (1.16.2 0x62ec00) -- it takes its count/base as
-        // stack args (0x68/0x70(%rsp)); a 4-register forwarding hook loses them and corrupts every block's
-        // load-state slice -> AV (runtime-proven 2026-07-17, crash in the 0x61-0x62 worldres region).
+        // Load-state entry ctor (0x6623e0): whether the destination area-0x1c entry is re-created on
+        // the reload. 2 register args (rcx=entry, rdx=descNode), so 4-arg forwarding is safe.
+        // Do not hook the world block ctor (1.16.2 0x62ec00): its count/base are stack args
+        // (0x68/0x70(%rsp)), which a 4-register forwarder loses (AV, 2026-07-17).
         create_continue_trace_hook(
             &mut hooks,
             "worldres_entry_ctor_6623e0",
@@ -707,8 +681,7 @@ pub(crate) fn install_continue_trace_hooks() {
             worldres_entry_ctor_hook as *mut c_void,
             &WORLDRES_ENTRY_CTOR_ORIG,
         );
-        // The real block-res getter (with the search key) -- the determining measurement the keyless
-        // oracle blk_ls could not give. Change-detected so the hot path is not flooded.
+        // The block-res getter, with its search key. Change-detected; it is a hot path.
         create_continue_trace_hook(
             &mut hooks,
             "worldres_blockres_getter_630770",
@@ -716,8 +689,8 @@ pub(crate) fn install_continue_trace_hooks() {
             worldres_blockres_getter_hook as *mut c_void,
             &WORLDRES_BLOCKRES_GETTER_ORIG,
         );
-        // FIX: WorldBlockRes phase-2 handler -- force a bounded teardown/reload retry when the block's
-        // file cap is loaded but its data +0x90 is null (the determined reload stall). Inert unless armed.
+        // WorldBlockRes phase-2 handler: bounded teardown/reload retry when the file cap is loaded but
+        // its data +0x90 is null. Inert unless armed.
         create_continue_trace_hook(
             &mut hooks,
             "worldres_blockres_phase2_616af0",
@@ -725,13 +698,11 @@ pub(crate) fn install_continue_trace_hooks() {
             blockres_phase2_hook as *mut c_void,
             &BLOCKRES_PHASE2_ORIG,
         );
-        // NOTE: do not detour MountEblArchive (0x1efc00) for a mount census -- me3 already hooks the
-        // mount_ebl path (asset override), so a second detour collides and corrupts control flow ->
-        // boot crash (RIP-outside-.text stack overflow, DLL ec09cb30 2026-07-17). Use the read-only
-        // CAPSTATE-SUBSYS globals (repo gate / CSEblFileManager) below, or a sw-breakpoint, instead.
-        // INSTRUMENT: the map-mount change-detector 0x14082ea50 (clean leaf compare fn). Read-only
-        // forwarding hook to see each gate's controller/descriptor/al on load1 vs load2 and identify the
-        // m28 map-mount gate (al 1->0). This is also where the precise fix will force the m28 result.
+        // Do not detour MountEblArchive (0x1efc00): me3 already hooks mount_ebl, and a second
+        // detour crashed boot (RIP-outside-.text stack overflow, 2026-07-17). Use the read-only
+        // CAPSTATE-SUBSYS globals or a sw-breakpoint.
+        // Map-mount change-detector 0x14082ea50 (clean leaf compare fn): each gate's
+        // controller/descriptor/al, to find the m28 map-mount gate (al 1->0).
         create_continue_trace_hook(
             &mut hooks,
             "mount_guard_detector_82ea50",
@@ -739,10 +710,9 @@ pub(crate) fn install_continue_trace_hooks() {
             mount_guard_detector_hook as *mut c_void,
             &MOUNT_GUARD_DETECTOR_ORIG,
         );
-        // NOTE: do not detour the map-load orchestrator 0x82f090 to observe it -- it is a load-critical,
-        // step-dispatched in-game fn and a forwarding detour stalls the first autoload at "Preparing Save"
-        // (DLL 99a12f98, 2026-07-17). Observe it via a sw-breakpoint on MountEblArchive 0x1efc00 (deep
-        // stack shows the (1.16.2 0x82dc1c) orchestrator caller chain + the archive descriptor) instead.
+        // Do not detour the map-load orchestrator 0x82f090: a forwarding detour stalls the first
+        // autoload at "Preparing Save" (2026-07-17). Observe it via a sw-breakpoint on
+        // MountEblArchive 0x1efc00 (the stack shows the 1.16.2 0x82dc1c caller chain).
     }
 
     match unsafe { MH_ApplyQueued() } {
@@ -772,9 +742,7 @@ pub(crate) fn install_continue_trace_hooks() {
 const MMS_CHILD_CLEANUP_RVA: u32 = 0xaf6f20;
 pub(crate) use er_telemetry_core::counters::MMS_CHILD_CLEANUP_ORIG;
 
-/// Logs the GameMan load-in signals at the moment a MoveMapStep child advances out of STEP_MoveMap. On a
-/// successful switch-load this names the input that drives the incoming child to Finish; on the re-load
-/// lock the incoming child (matching the MMS-INIT ptr) never reaches this hook. `this` = the MoveMapStep.
+/// Logs the GameMan load-in signals as a MoveMapStep child (`this`) advances out of STEP_MoveMap.
 pub(crate) unsafe extern "system" fn mms_child_cleanup_hook(
     this: usize,
     b: usize,
@@ -792,8 +760,8 @@ pub(crate) unsafe extern "system" fn mms_child_cleanup_hook(
                 -1
             }
         };
-        // Also read the return-title byte (menuData+0x5d) + force latch (0x3d8c740) at the advance edge --
-        // warp/b7c/b7d proved 0 even on a successful advance, so the driver is one of these (or session).
+        // Return-title byte (menuData+0x5d) and force latch (0x3d8c740); warp/b7c/b7d read 0 even
+        // on a successful advance.
         let menudata = game_rva(CS_MENU_MAN_GLOBAL_RVA as u32)
             .ok()
             .and_then(|p| unsafe { safe_read_usize(p) })
@@ -809,14 +777,10 @@ pub(crate) unsafe extern "system" fn mms_child_cleanup_hook(
             .and_then(|p| unsafe { safe_read_u8(p) })
             .map(|v| v as i32)
             .unwrap_or(-1);
-        // The two inputs this line used to omit. The five above are only five of the nine terms
-        // the ending evaluator ORs into `cVar10` (the table is in `constants_return_title.rs`),
-        // and all five read 0 at the black-screen advance in three separate runs -- which was
-        // read as "the evaluator advanced on nothing" when it actually means we were blind to
-        // the rest of it. Two of the remaining four are statically dead (1.16.2 `FUN_140e2aa70` and
-        // `FUN_140e62aa0` are both `return 0;`), so these are the only candidates left. `-1` is
-        // "could not resolve or read", not a zero: a refusal must stay distinguishable from a
-        // measurement, because the whole point of this line is which term was non-zero.
+        // Two more of the nine terms the ending evaluator ORs into `cVar10` (table in
+        // `constants_return_title.rs`); the five above read 0 at the black-screen advance in three
+        // runs, and two others are statically dead (1.16.2 `FUN_140e2aa70`, `FUN_140e62aa0`:
+        // `return 0;`). `-1` means "could not resolve or read", not zero.
         let base = game_module_base().unwrap_or(0);
         let session_proto = if base == 0 {
             -1
@@ -864,8 +828,8 @@ pub(crate) unsafe extern "system" fn mms_child_cleanup_hook(
 
 /// STEP_MoveMap_Init, 2.7.2.0 RVA. Creates the child.
 const MMS_STEP_INIT_RVA: u32 = 0xaed8f0;
-/// STEP_MoveMap_Finish, 2.7.2.0 RVA. Load complete. (Its value equals 1.16.2 `REQUEST_SUBMIT_RVA`;
-/// the two were each ported from their own 1.16.2 value.)
+/// STEP_MoveMap_Finish, 2.7.2.0 RVA. Load complete. (Numerically equal to 1.16.2
+/// `REQUEST_SUBMIT_RVA`; unrelated.)
 const MMS_STEP_FINISH_RVA: u32 = 0xaed820;
 pub(crate) use er_telemetry_core::counters::MMS_STEP_FINISH_ORIG;
 pub(crate) use er_telemetry_core::counters::MMS_STEP_INIT_ORIG;
@@ -893,18 +857,11 @@ pub(crate) unsafe extern "system" fn mms_step_init_hook(
     c: usize,
     d: usize,
 ) -> usize {
-    // Report the destination block this init is about to consume; do not supply one.
-    //
-    // `STEP_MoveMap_Init` reads `GameMan+0x14` into the MoveMapStep's `mapId` (+0xdc) and then clears
-    // the field. An earlier version of this line wrote the block here, on the theory that nothing on
-    // the switch path set it. That theory is false and the decompile says so: the slot deserialize
-    // `DESERIALIZE_SLOT_RVA` (0x14067c590; 1.16.2 `FUN_14067b290`) -- the function our own-load
-    // already calls -- ends with
-    // `SetMoveMapStepBlockId(GameMan+0xc30)` and `warpRequested = true`, so the native flow we are
-    // already inside sets it for us. Writing it again was a second, redundant store of a field the
-    // game owns, which is the shape of fix this repo keeps having to undo. Logging the value instead
-    // turns the question into evidence: if it is 0xffffffff at an init that should be loading a
-    // picked slot, the deserialize did not run or something cleared it, and that is the defect.
+    // Report the destination block this init consumes; do not supply one. `STEP_MoveMap_Init`
+    // reads `GameMan+0x14` into the MoveMapStep's `mapId` (+0xdc) and clears it, and the slot
+    // deserialize `DESERIALIZE_SLOT_RVA` (0x14067c590; 1.16.2 `FUN_14067b290`) already ends with
+    // `SetMoveMapStepBlockId(GameMan+0xc30)` and `warpRequested = true`. 0xffffffff at an init that
+    // should load a picked slot means the deserialize did not run or something cleared it.
     crate::own_load::report_destination_block_at_init();
     let ret = unsafe { mms_call_original(&MMS_STEP_INIT_ORIG, this, b, c, d) };
     let n = SWITCH_ORACLE_MMS_INIT_HITS.fetch_add(1, Ordering::SeqCst) + 1;
@@ -914,24 +871,18 @@ pub(crate) unsafe extern "system" fn mms_step_init_hook(
             "MMS-INIT #{n}: InGameStep=0x{this:x} child(mms)=0x{mms:x} -- MoveMapStep child created+registered (step 6)"
         ));
     }
-    // Step-3 world-RES rebuild (init-point fix): on a subsequent load (the autoload->reload of the
-    // same save), the per-block world-res load-state for the destination block is never created, so
-    // STEP_WorldResWait (child step 3) stalls with blk_ls=0. The reactive rebuild at the stall AVs
-    // (ResetAreaResLists mid-stream), so the candidate fix was to run the game's own
-    // ProcessMsbLoadLists here -- right after STEP_MoveMap_Init created the child, before the world
-    // streams -- where _Common_Initialize legitimately calls it. That call was never runtime-validated
-    // and is gone; what remains instruments the arguments unconditionally on a reload.
+    // On a reload of the same save the destination block's world-res load-state is never created,
+    // so STEP_WorldResWait (child step 3) stalls with blk_ls=0; a reactive rebuild at the stall AVs
+    // (ResetAreaResLists mid-stream). This instruments the ProcessMsbLoadLists arguments on a reload.
     unsafe { step3_init_worldres_rebuild(this) };
     ret
 }
 
 pub(crate) use er_telemetry_core::counters::POPULATE_BLOCKS_LISTS_ORIG;
 
-/// Decisive divergence PROBE: log the input MSB-list block count `*(rdx+0x10)` every time PopulateLists'
-/// source-builder runs, tagged with IN_WORLD (load 1 = false, subsequent reloads = true). Hypothesis: the
-/// fresh boot passes a non-zero count (rebuilds all block-res incl the dest); the in-game reload passes 0
-/// (the source list is empty for the dest -> +0xce0 never rebuilt -> world RES wait stall). Read-only,
-/// forwards to the original. `this` (rcx) = builder receiver, `list` (rdx) = the input MSB block list.
+/// Log the input MSB-list block count `*(rdx+0x10)` each time PopulateLists' source-builder runs,
+/// tagged with IN_WORLD (load 1 = false). A count of 0 builds no +0xce0 block-res. Read-only.
+/// `this` (rcx) = builder receiver, `list` (rdx) = the input MSB block list.
 pub(crate) unsafe extern "system" fn populate_blocks_lists_hook(
     this: usize,
     list: usize,
@@ -945,8 +896,7 @@ pub(crate) unsafe extern "system" fn populate_blocks_lists_hook(
         -2
     };
     let n = POPULATE_BLOCKS_LISTS_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
-    // Log every call while an own-menu load is active, plus the first several always, so both the
-    // fresh-boot populate (load 1) and the reload populate (load 2) are captured for comparison.
+    // Every call during an own-menu load, plus the first 40 always (covers load 1).
     if BOOT_VIEW_OWN_MENU_LOAD_ACTIVE.load(Ordering::SeqCst) != 0 || n <= 40 {
         append_autoload_debug(format_args!(
             "POPULATE-BLOCKS #{n}: input_block_count={count} in_world={in_world} this=0x{this:x} list=0x{list:x} -- (count==0 => builds NO +0xce0 block-res; the WORLD RES WAIT root)"
@@ -959,11 +909,9 @@ pub(crate) use er_telemetry_core::counters::POPULATE_BLOCKS_LISTS_CALLS;
 pub(crate) use er_telemetry_core::counters::WORLDRES_ENTRY_CTOR_1C_HITS;
 pub(crate) use er_telemetry_core::counters::WORLDRES_ENTRY_CTOR_ORIG;
 
-/// DECISIVE: the load-state entry constructor. `entry`=rcx, `desc`=rdx (descriptor node whose first
-/// dword is the BlockId key written to entry+0x8). Logs when an entry is created for an area-0x1c block,
-/// tagged with IN_WORLD -- so load 1 (in_world=false) vs load 2 (in_world=true) shows whether the
-/// 0x1c000000 load-state entry is (re)created on the reload. If it fires on load 1 but not load 2, the
-/// reconcile skips creating the destination entry on the resident-block reload == the stall's root.
+/// The load-state entry constructor. `entry`=rcx, `desc`=rdx (descriptor node whose first dword is
+/// the BlockId key written to entry+0x8). Logs entries created for area-0x1c blocks, tagged with
+/// IN_WORLD, to show whether the 0x1c000000 entry is re-created on the reload.
 pub(crate) unsafe extern "system" fn worldres_entry_ctor_hook(
     entry: usize,
     desc: usize,
@@ -987,44 +935,28 @@ pub(crate) unsafe extern "system" fn worldres_entry_ctor_hook(
 
 pub(crate) use er_telemetry_core::counters::WORLDRES_BLOCKRES_GETTER_ORIG;
 pub(crate) use er_telemetry_core::counters::WORLDRES_GETTER_LAST_1C;
-// One-shot: dump the pristine full FD4FileCap state for the stalled 0x1c block's two caps the first
-// time the resident-null stall (status 0x04 + data +0x90 null) is observed. The refcount +0x58 is the
-// missing semaphore for the teardown refcount-leak root: it tells whether one release would evict the
-// cap (leak == 1) or more, and +0x8c (resident bit) / +0x78 (read-job) / +0x80 (pending) reveal why a
-// re-issued read did not recreate the content child. Read-only. Disable the corrective action for a
-// pristine reading by dropping `er-quickload-blockres-stalecap-fix-DISABLE.txt` in the game dir.
+// One-shot dump of the stalled 0x1c block's two FD4FileCaps at the first resident-null stall
+// (status 0x04, data +0x90 null): refcount +0x58 (would one release evict?), +0x8c resident bit,
+// +0x78 read-job, +0x80 pending. `er-quickload-blockres-stalecap-fix-DISABLE.txt` in the game dir
+// disables the corrective action for a pristine reading.
 pub(crate) use er_telemetry_core::counters::WORLDRES_CAPSTATE_DUMPED;
 
 pub(crate) use er_telemetry_core::counters::BLOCKRES_PHASE2_ORIG;
-// Retry accounting is per block-res, not global: BLOCKRES_STALECAP_LAST_BRES pins the block we are
-// currently retrying; when a different block-res stalls (or the same block re-enters after a fresh
-// second load) the counter resets, so one exhausted block can never starve later loads (the old single
-// global counter capped the whole session at 6 and never re-armed). Bound is per block; a genuinely
-// un-evictable file trips the cap in << 1s of frames and the block is left to the game.
+// Retry accounting is per block-res: BLOCKRES_STALECAP_LAST_BRES pins the block being retried, and a
+// different block resets the counter, so one exhausted block cannot starve later loads.
 pub(crate) use er_telemetry_core::counters::BLOCKRES_STALECAP_LAST_BRES;
 pub(crate) use er_telemetry_core::counters::BLOCKRES_STALECAP_LAST_DEAD_CAP;
 pub(crate) use er_telemetry_core::counters::BLOCKRES_STALECAP_RETRIES;
 pub(crate) use er_telemetry_core::counters::BLOCKRES_STALECAP_UNRECOVERABLE;
-// One attempt, not a loop (2026-07-30). This was 32, and the 2026-07-30 msb-parse capture showed
-// exactly what those 32 extra attempts bought: nothing. The re-enqueue mechanically works -- the
-// sole `msbResCap` writer fired once per re-issue, 33 times, each with a fresh `FD4FileLoadProcess`
-// -- and every one of those genuine reads returned zero bytes for `mapstudio_dlc2:/m28_00_00_00.msb`
-// and its `_99` sibling. Attempt 1 already establishes that the bytes are absent from the archive
-// layer; nothing changes between frames that could make attempt 2..32 read differently.
-//
-// Retrying a corrective action with no plausible second-attempt case is worse than not retrying: it
-// spends ~2.6s, floods the log, and disguises a DETERMINISTIC failure as a flaky one. So: act once,
-// and if the condition survives that single re-issue, treat it as an identified failure and say so
-// plainly rather than spinning.
+// One attempt. The 2026-07-30 msb-parse capture: the re-enqueue works (the sole `msbResCap` writer
+// fired once per re-issue, 33 times, each with a fresh `FD4FileLoadProcess`), and every read returned
+// zero bytes for `mapstudio_dlc2:/m28_00_00_00.msb` and its `_99` sibling. The failure is
+// deterministic, so a condition that survives one re-issue is reported as unrecoverable.
 const BLOCKRES_STALECAP_MAX_RETRIES: usize = 1;
 
-// Product default (2026-07-17): the stale-file-cap reload fix is on by default so it runs on the plain
-// me3 product path with no env vars and no marker (goal: the second-load fix must not depend on
-// agent-only arming). A single diagnostic kill-switch remains -- the marker file
-// `er-quickload-blockres-stalecap-fix-DISABLE.txt` in the game dir makes the corrective action inert so
-// the raw pristine stall can still be observed (for the refcount CAPSTATE-dump measurement). No env var
-// is read here on purpose (env-gate policy prefers no per-lever env knob). The scoping guard
-// (IN_WORLD_REACHED==yes + exact stuck condition) means the first autoload and normal play are untouched.
+// On by default. The marker `er-quickload-blockres-stalecap-fix-DISABLE.txt` in the game dir makes
+// the corrective action inert so the pristine stall can be observed. The hook's scope
+// (IN_WORLD_REACHED==yes + the exact stuck condition) leaves the first autoload and normal play alone.
 pub(crate) fn blockres_stalecap_fix_enabled() -> bool {
     !game_directory_path()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -1032,18 +964,10 @@ pub(crate) fn blockres_stalecap_fix_enabled() -> bool {
         .exists()
 }
 
-/// Fix (determined-root): the WorldBlockRes phase-2 handler parks at phase 2 on the reload when the
-/// block's primary file cap reports loaded (status 0x04) but its data ptr +0x90 is null (file resident
-/// from load 1, re-load short-circuits without re-attaching data). Detect that exact condition after the
-/// original handler runs and, only on a subsequent load (IN_WORLD_REACHED==yes, so the first autoload is
-/// never touched), re-enqueue the stale cap onto its own CSFile load queue so the read is re-issued and
-/// `+0x90` re-attaches. Bounded retries so a genuinely un-evictable file cannot spin forever.
-/// `bres`=rcx (block-res).
-///
-/// This sentence used to say the fix "forces the block's phase +0x35 to 5". It does not, and has not
-/// since the re-issue replaced the phase-force -- see the body's own comment and bd
-/// `blockres-hook-reissues-cap-not-phase-force-and-reissue-works-2026-07-30`, which caught the stale
-/// description being carried forward into a memory. The phase is deliberately left alone.
+/// The WorldBlockRes phase-2 handler parks at phase 2 on the reload when the primary file cap reports
+/// loaded (status 0x04) but its data ptr +0x90 is null. After the original runs, on a later load only
+/// (IN_WORLD_REACHED==yes), re-enqueue the stale cap on its CSFile load queue so the read is re-issued
+/// and `+0x90` re-attaches. The block phase is not touched. `bres`=rcx (block-res).
 pub(crate) unsafe extern "system" fn blockres_phase2_hook(
     bres: usize,
     b: usize,
@@ -1070,26 +994,19 @@ pub(crate) unsafe extern "system" fn blockres_phase2_hook(
         .map(|v| v as i32)
         .unwrap_or(-1);
     let data = unsafe { safe_read_usize(fc + FILECAP_DATA_90_OFFSET) }.unwrap_or(0);
-    // The determined stall: the primary cap reports loaded (0x88==0x04) but its data (+0x90) is null.
-    // World teardown released the cap's content child (refcount->0, freed) but left the parent cap
-    // registered in CSFile's name map with status still 0x04, so the reload's find-or-insert
-    // (1.16.2 0x142651bb0) just refcount-bumps the same stale cap and re-reads nothing. RE-proven (2026-07-17):
-    // clearing +0x88 alone or resetting the block phase does not re-issue -- loading is enqueue-driven
-    // and nothing polls a registered cap's status. The only native re-issue is to put the cap back on
-    // its own CSFile load queue (blockres_reissue_filecap), which the per-frame update loop then reads
-    // and re-attaches +0x90 to, letting the phase-2 handler advance 2->3 on a later frame. We do not
-    // touch the block phase: leaving +0x35 at 2 lets the untouched original handler re-check and advance
-    // the instant the read completes. Root: step3-run6-fix-was-envgated-off-static-gates-confirmed.
+    // World teardown frees the cap's content child but leaves the parent cap registered in CSFile's
+    // name map with status 0x04, so the reload's find-or-insert (1.16.2 0x142651bb0) refcount-bumps
+    // the stale cap and reads nothing. RE (2026-07-17): loading is enqueue-driven and nothing polls a
+    // registered cap's status, so clearing +0x88 or the block phase alone does not re-issue; putting
+    // the cap back on its CSFile load queue does, and the original handler then advances 2->3.
     if status == FILECAP_STATUS_LOADED && data == 0 {
-        // Per-block retry accounting: a newly-stalled block-res resets the counter so one exhausted
-        // block can never starve a later load, and the same block re-arms across a fresh second load.
         if BLOCKRES_STALECAP_LAST_BRES.swap(bres, Ordering::SeqCst) != bres {
             BLOCKRES_STALECAP_RETRIES.store(0, Ordering::SeqCst);
         }
         let n = BLOCKRES_STALECAP_RETRIES.fetch_add(1, Ordering::SeqCst) + 1;
         if n <= BLOCKRES_STALECAP_MAX_RETRIES {
-            // Re-enqueue every block file cap that is resident-but-dataless (both +0x40 and +0x48; the
-            // handler requires both status==4 and only advances when the primary's +0x90 re-attaches).
+            // Both caps (+0x40, +0x48): the handler requires both status==4 and advances when the
+            // primary's +0x90 re-attaches.
             let mut issued = 0u32;
             for coff in [
                 BLOCKRES_PRIMARY_FILECAP_40_OFFSET,
@@ -1113,10 +1030,7 @@ pub(crate) unsafe extern "system" fn blockres_phase2_hook(
                 "BLOCKRES-STALECAP-FIX #{n}: block-res=0x{bres:x} primary-cap=0x{fc:x} status=0x04 data=null -> re-enqueued {issued} stale file cap(s) onto the CSFile load queue (native 0x{CSFILE_ENQUEUE_RVA:x}) to re-attach +0x90"
             ));
         } else if n == BLOCKRES_STALECAP_MAX_RETRIES + 1 {
-            // Identified failure, not a hedge. One native re-issue already ran and the read came back
-            // with nothing, so the file is not retrievable through this path and the block will sit at
-            // phase 2 forever (it has no timeout). Name it once, raise a semaphore a caller can act on,
-            // and stop -- do not keep re-issuing.
+            // The re-issued read returned nothing; the phase-2 handler has no timeout. Report once.
             BLOCKRES_STALECAP_UNRECOVERABLE.fetch_add(1, Ordering::SeqCst);
             BLOCKRES_STALECAP_LAST_DEAD_CAP.store(fc, Ordering::SeqCst);
             append_autoload_debug(format_args!(
@@ -1127,12 +1041,11 @@ pub(crate) unsafe extern "system" fn blockres_phase2_hook(
     ret
 }
 
-/// Re-issue the FD4 read for a resident-but-dataless file cap by putting it back on its own CSFile load
-/// queue exactly the way the game's new-insert load path does (1.16.2 0x142651c42 in 0x142651bb0). The stale
-/// cap keeps its name-map identity (path/name intact), so the dispatched read re-attaches its content
-/// child at +0x90. Every derived pointer is validated before the status write or the native call, so a
-/// missing/unexpected layout fails closed (returns false) rather than faulting. Returns true iff the
-/// enqueue was issued. See CSFILE_* / FILECAP_QUEUEFLAGS_89_OFFSET in constants/return_title.rs.
+/// Re-issue the FD4 read for a resident-but-dataless file cap by putting it back on its CSFile load
+/// queue as the game's new-insert path does (1.16.2 0x142651c42 in 0x142651bb0); the cap keeps its
+/// name-map identity, so the read re-attaches +0x90. Every derived pointer is validated first; returns
+/// true iff the enqueue was issued. See CSFILE_* / FILECAP_QUEUEFLAGS_89_OFFSET in
+/// constants/return_title.rs.
 unsafe fn blockres_reissue_filecap(cap: usize) -> bool {
     if cap <= 0x10000 {
         return false;
@@ -1166,14 +1079,12 @@ unsafe fn blockres_reissue_filecap(cap: usize) -> bool {
     true
 }
 
-/// Determining MEASUREMENT: the real WorldResWait block-res getter, called with the search key (rdx),
-/// unlike the switch-oracle's keyless call. `area_res`=rcx (WorldAreaRes), `key_ptr`=rdx (int* BlockId).
-/// For area-0x1c keys, log (on change) whether the getter finds the 0x1c000000 entry and, if so, the
-/// found WorldBlockRes's +0x2d(ready)/+0x35(phase). This splits the stall's true cause deterministically:
-///   found=0            -> the 0x1c000000 WorldBlockRes is not in this area's +0xce0 (key-miss / wrong area);
-///   found=1, 2d==0/35!=0xa -> entry found but the block load never completes (ready/phase never advance).
-/// Comparing in_world=false (load 1, works) vs in_world=true (load 2, stall) isolates the determining
-/// difference. Read-only, forwards to the original; change-detected so it does not flood the hot path.
+/// The WorldResWait block-res getter, with its search key. `area_res`=rcx (WorldAreaRes),
+/// `key_ptr`=rdx (int* BlockId). For area-0x1c keys, logs on change whether the 0x1c000000 entry is
+/// found and its +0x2d(ready)/+0x35(phase):
+///   found=0                -> not in this area's +0xce0 (key miss / wrong area);
+///   found=1, 2d==0/35!=0xa -> found, but the block load never completes.
+/// Read-only.
 pub(crate) unsafe extern "system" fn worldres_blockres_getter_hook(
     area_res: usize,
     key_ptr: usize,
@@ -1192,11 +1103,8 @@ pub(crate) unsafe extern "system" fn worldres_blockres_getter_hook(
         } else {
             -1
         };
-        // Read the block-res load-state (getter return) + the exact phase-2->3 gate inputs from the
-        // decompiled 1.16.1 dump FUN_1406158d0: gate byte +0x2f; the block's two FD4FileCap slots at +0x40 (blockres[8])
-        // and +0x48 (blockres[9]); for the primary cap +0x88 load-status (0x04=loaded) and +0x90 data ptr.
-        // HYPOTHESIS: on the reload the primary cap is loaded (0x88==0x04) but its data +0x90 is NULL, so
-        // the phase-2 handler cannot advance and parks at 2 (the determined stall cause).
+        // Phase-2->3 gate inputs (1.16.1 dump FUN_1406158d0): gate byte +0x2f; FD4FileCaps at +0x40
+        // (blockres[8]) and +0x48 (blockres[9]); per cap +0x88 load-status (0x04=loaded), +0x90 data.
         let (d2d, d35, g2f, fc8, fc8_88, fc8_90, fc9, fc9_88) = if ret > 0x10000 {
             let fc8 = unsafe { safe_read_usize(ret + 0x40) }.unwrap_or(0);
             let fc9 = unsafe { safe_read_usize(ret + 0x48) }.unwrap_or(0);
@@ -1248,13 +1156,9 @@ pub(crate) unsafe extern "system" fn worldres_blockres_getter_hook(
                 "WORLDRES-GETTER 0x1c: key=0x{key:x} count={count} found={found} ret=0x{ret:x} +0x2d(ready)={d2d} +0x35(phase)={d35} +0x2f(gate)={g2f} fc8=0x{fc8:x} fc8_88(status)={fc8_88} fc8_90(data)=0x{fc8_90:x} fc9=0x{fc9:x} fc9_88={fc9_88} in_world={in_world} -- phase-2 stalls if gate set + status 0x04 but data +0x90 null"
             ));
         }
-        // Missing semaphore: the parent-cap REFCOUNT (+0x58) and flag state at the pristine stall. One
-        // shot when the resident-null condition holds (status 4, data null, phase 2). This measures the
-        // teardown refcount leak so the eviction/teardown fix can release exactly the leaked ref(s).
-        // Defect-1 fix (run8 latch bug): gate on IN_WORLD_REACHED==yes so the one-shot fires only on the
-        // second load (load 2). Without it, load 1 briefly passes through the identical (phase 2, status 4,
-        // data 0) transient during boot before the data attaches, latching the dump on the healthy load-1
-        // state and never capturing the real second-load stall. See bd step3-run8-repo-gate-refuted-*.
+        // One-shot cap refcount (+0x58) and flag dump at the resident-null stall. Gated on
+        // IN_WORLD_REACHED==yes: load 1 passes through the same (phase 2, status 4, data 0) transient
+        // before its data attaches.
         if found == 1
             && d35 == 2
             && fc8_88 == FILECAP_STATUS_LOADED
@@ -1286,12 +1190,10 @@ pub(crate) unsafe extern "system" fn worldres_blockres_getter_hook(
                     "CAPSTATE-DUMP {tag} cap=0x{cap:x} name='{name}': refcount+0x58={rc58} +0x5c={r5c} status+0x88={s88} qflags+0x89=0x{f89:x} +0x8a=0x{f8a:x} +0x8c=0x{w8c:x} readjob+0x78=0x{job78:x} pending+0x80=0x{pend80:x} data+0x90=0x{data90:x} -- refcount is the leak-count semaphore (1 => single release evicts); name is the map file whose read yields empty on load 2"
                 ));
             }
-            // Which mechanism starves the load-2 read? (RE step3-run7-re-result-*): read the
-            // resource-repository gate byte (0 => repo fast-path off, NameLookup returns
-            // null and AddDefaultFileLoadProcess skips the repo attach) and the FD4 subsystem singletons
-            // (repo, CSEblFileManager + its lazy slot, CSFile). 2.7.2.0 data rvas below.
-            // A gate==0 at the stall points at repository-path loss; gate==1 with a live EBL manager
-            // points at an EBL unmount (0x1401efc00 reads empty). Read-only globals via game_rva.
+            // Resource-repository gate byte (0 => repo fast-path off: NameLookup returns null and
+            // AddDefaultFileLoadProcess skips the repo attach) and the FD4 subsystem singletons
+            // (repo, CSEblFileManager + its lazy slot, CSFile); 2.7.2.0 data rvas. gate==1 with a live
+            // EBL manager points at an EBL unmount (0x1401efc00 reads empty).
             const REPO_GATE_BYTE_RVA: u32 = 0x04863d1c;
             const REPO_SINGLETON_RVA: u32 = 0x04864218;
             const CSEBL_FILE_MANAGER_RVA: u32 = 0x03d620f8;
@@ -1316,8 +1218,7 @@ pub(crate) unsafe extern "system" fn worldres_blockres_getter_hook(
             append_autoload_debug(format_args!(
                 "CAPSTATE-SUBSYS: repo_gate(*rva 0x{REPO_GATE_BYTE_RVA:x})={repo_gate} repo_singleton=0x{repo_singleton:x} csebl_mgr=0x{ebl_mgr:x} csebl_lazy=0x{ebl_mgr_lazy:x} csfile=0x{csfile:x} -- gate==0 => repo-path loss; gate==1 + live mgr => EBL unmount (read yields empty)"
             ));
-            // Census only in measurement mode (fix disabled via marker); off when the guard-flip fix is
-            // active so its done line does not trigger a premature census-teardown of a fix/instrument run.
+            // Census only with the fix disabled: its done line triggers the monitor's teardown.
             if !blockres_stalecap_fix_enabled() {
                 run_ebl_mount_census("getter");
             }
@@ -1328,35 +1229,19 @@ pub(crate) unsafe extern "system" fn worldres_blockres_getter_hook(
 
 pub(crate) use er_telemetry_core::counters::EBL_CENSUS_DONE;
 
-/// EBL-mount-census (RE 2026-07-17): one-shot read-only walk of the mounted-archive registry
-/// `R = *(EBL_REGISTRY_GLOBAL_RVA)` container B `[R+0x90 .. R+0x98)` stride 0x40 (per entry: archive name =
-/// MSVC wstring @ `+0x08`, `Archive*` @ `+0x30`). Lock-free bounded read (the world is parked at the stall,
-/// so the registry is stable), every pointer validated. Emits the `EBL-MOUNT-CENSUS DONE` measurement
-/// semaphore (the monitor tears down 1s after it). If the m28 (area 0x1c) player-map archive is absent
-/// here but present on load 1, the mount-skip is the stall root; the m28 archive name is captured for the
-/// re-mount driver. Callable from any reliable stall path (the getter is silent some loads) -- e.g. the
-/// switch-oracle mms_step=3 tick -- so the measurement fires whenever world RES wait is reached.
+/// EBL mount census: one-shot read-only walk of the mounted-archive registry
+/// `R = *(EBL_REGISTRY_GLOBAL_RVA)`, `[R+0x90 .. R+0x98)` stride 0x40. Lock-free (the world is parked
+/// at the stall), every pointer validated. Emits `EBL-MOUNT-CENSUS DONE` (the monitor tears down 1s
+/// after it). Callable from any stall path, e.g. the switch-oracle mms_step=3 tick.
 ///
-/// It has never CENSUSED anything. Until 2026-08-30 `EBL_REGISTRY_GLOBAL_RVA` was 38.5 MiB outside the
-/// image, so this took the `registry null` early return on every run and the walk below is unexecuted
-/// code. The `EBL-MOUNT-CENSUS DONE: registry null` line the monitor tore down on was the read failing,
-/// not a finding -- and bd `step3-census-registry-null-on-load2-mount-skip-confirmed-2026-07-17` recorded
-/// it as "R is GENUINELY 0", which is refuted: the same global read through the uncorrupted
-/// `DL_FILE_DEVICE_MANAGER_SINGLETON_RVA` is non-null mid-reload (the DLC root self-heal walks it).
+/// Layout (Ghidra 1.16.2): `GetFileDeviceManager` returns `DLFileDeviceManager*` with `virtualRoots` @
+/// `+0x48`, `bnd4FileEntries: BND4MountVector` @ `+0x88` (start `+0x90`, end `+0x98`) and `mutex` @
+/// `+0xB8`. Each `DLFileDeviceManagerBNDMount` is `0x40` bytes: `name: DLString<wchar_t>` @ `+0x00`
+/// (allocator, then the MSVC `wstring` body at `+0x08`) and `fileDevice: DlFileDevice*` @ `+0x30`
+/// (the `archive=0x..` column).
 ///
-/// The OFFSETS above are right, though -- checked before assuming otherwise. `GetFileDeviceManager`
-/// returns `DLFileDeviceManager*` (Ghidra 1.16.2), whose layout is `virtualRoots` @ `+0x48`,
-/// `bnd4FileEntries: BND4MountVector` @ `+0x88` and `mutex: DLPlainLightMutex` @ `+0xB8`. A 32-byte
-/// vector at `+0x88` puts start at `+0x90` and end at `+0x98`, and the lock lands exactly where this
-/// comment already said. The entry type checks out too: `DLFileDeviceManagerBNDMount` is `0x40` bytes
-/// (the stride), holding `name: DLString<wchar_t>` @ `+0x00` and `fileDevice` @ `+0x30`; and
-/// `DLString<wchar_t>` is `allocator` @ `+0x00` then the string body at `+0x08`, whose own
-/// `_Bx`/`_Mysize`/`_Myres` sit at `+0x00`/`+0x10`/`+0x18` -- i.e. exactly the MSVC `wstring` shape
-/// `read_msvc_wstring_ascii(entry + 0x8)` already assumes.
-///
-/// So every offset in this function is corroborated and only the address was ever wrong: the walk
-/// should be structurally sound the first time it runs. The one correction is the label -- `+0x30` is
-/// a `DlFileDevice*`, not an `Archive*`, so the `archive=0x..` column names the mounted device.
+/// Until 2026-08-30 `EBL_REGISTRY_GLOBAL_RVA` pointed outside the image, so this always returned at
+/// `registry null`; the walk has not run yet. The global is non-null mid-reload.
 pub(crate) fn run_ebl_mount_census(src: &str) {
     if EBL_CENSUS_DONE.swap(1, Ordering::SeqCst) != 0 {
         return;
@@ -1402,11 +1287,10 @@ pub(crate) use er_telemetry_core::counters::MOUNT_GUARD_DET_LOGS_L1;
 pub(crate) use er_telemetry_core::counters::MOUNT_GUARD_DET_LOGS_L2;
 pub(crate) use er_telemetry_core::counters::MOUNT_GUARD_DETECTOR_ORIG;
 
-/// Read-only instrument of the map-mount change-detector 0x14082ea50 (rcx=controller, rdx=descriptor -> al
-/// in rax; al=1 changed->mount runs, al=0 unchanged->mount skipped). Logs controller id/bits (+0x120 id,
-/// +0x128/+0x130/+0x131/+0x132/+0x133 bits) + descriptor id/bits (+0x08 id, +0x04 bits) + al, tagged by
-/// load phase, so the m28 gate is the one whose al is 1 on load1 (in_world=false) and 0 on load2
-/// (in_world=true). Separate bounded counters per phase guarantee load-2 coverage. Forwards unchanged.
+/// Read-only instrument of the map-mount change-detector 0x14082ea50 (rcx=controller, rdx=descriptor;
+/// al=1 changed -> mount runs, al=0 unchanged -> mount skipped). Logs controller id/bits (+0x120 id,
+/// +0x128/+0x130/+0x131/+0x132/+0x133 bits), descriptor id/bits (+0x08 id, +0x04 bits) and al, with a
+/// separate log budget per load phase.
 pub(crate) unsafe extern "system" fn mount_guard_detector_hook(
     controller: usize,
     descriptor: usize,
@@ -1451,32 +1335,17 @@ pub(crate) use er_telemetry_core::counters::MOUNT_GUARD_TICK;
 /// Decline-reason log budget: enough to cover a whole stall window without flooding.
 const MOUNT_GUARD_DECLINE_LOG_CAP: usize = 40;
 pub(crate) use er_telemetry_core::counters::MOUNT_GUARD_DECLINE_BOOT_LOGS;
-/// Token budget for the expected boot-phase declines -- enough to prove the driver ticks, small
-/// enough that it cannot crowd out the reload-phase reasons that actually matter.
+/// Log budget for the expected boot-phase declines (proves the driver ticks).
 const MOUNT_GUARD_DECLINE_BOOT_LOG_CAP: usize = 3;
 
-/// True when `R = *(EBL_REGISTRY_GLOBAL_RVA)` is null or UNREADABLE. Used to gate the guard-flip: keep
-/// flipping only until the map mounts (R becomes non-null), so the fix self-limits.
+/// True when `R = *(EBL_REGISTRY_GLOBAL_RVA)` is null or unreadable. Gates the guard-flip, so it stops
+/// once the map mounts.
 ///
-/// UNEXERCISED until 2026-08-30, and the `false` branch has never run. The constant was `0x84864a8`
-/// from the day this was written until then -- 38.5 MiB outside the image (see the alias's own doc in
-/// `er-title-flow`). `game_rva` passes an out-of-image address straight through rather than refusing it,
-/// so the failure arrived here only as a failed `ReadProcessMemory`, which this chain folds into
-/// `is_none()` -- the same answer a genuinely null registry gives. Every observed run reported null.
-///
-/// Two live conclusions rested on the opposite reading and are wrong. bd
-/// `correction-33-retries-are-our-own-fix-and-mount-flip-never-fires-2026-07-30` and
-/// `blockres-hook-reissues-cap-not-phase-force-and-reissue-works-2026-07-30` both name this function as
-/// the "prime suspect" for the flip never firing, on the theory that resident m61 tiles keep R non-null
-/// so the gate declines. It cannot have been: this returned `true`, so `!ebl_registry_is_null()` never
-/// declined anything. Whatever stopped the flip is upstream of here, or is
-/// `force_map_mount_guard_flip()` returning `ok == false`, which logs nothing at all.
-///
-/// The registry is also not null in reality. The same global, read through the uncorrupted
-/// `DL_FILE_DEVICE_MANAGER_SINGLETON_RVA`, is what `dlc_roots_self_heal` walks to find
-/// `mapstudio_dlc2` among ~100 entries -- and it healed the root mid-reload twice in two processes
-/// (bd `FIXED-CONFIRMED-2x-dlc-root-self-heal-resolves-reload-softlock-2026-07-30`). A null manager
-/// would have made that impossible.
+/// The `false` branch has never run: until 2026-08-30 the constant was `0x84864a8`, outside the image
+/// (see the alias's doc in `er-title-flow`), and `game_rva` passes such an address through, so the read
+/// failed and folded into `is_none()`. The registry is non-null mid-reload in reality: the same global,
+/// via `DL_FILE_DEVICE_MANAGER_SINGLETON_RVA`, is what `dlc_roots_self_heal` walks to find
+/// `mapstudio_dlc2` among ~100 entries.
 pub(crate) fn ebl_registry_is_null() -> bool {
     game_rva(EBL_REGISTRY_GLOBAL_RVA)
         .ok()
@@ -1485,7 +1354,7 @@ pub(crate) fn ebl_registry_is_null() -> bool {
         .is_none()
 }
 
-/// Fix (RE 2026-07-17): clobber the map-mount guard's cached descriptor so the change-detector 0x14082ea50
+/// RE 2026-07-17: clobber the map-mount guard's cached descriptor so the change-detector 0x14082ea50
 /// sees "changed" on its next check and enqueues the map-mount MenuJob (mount + bind) on the warm reload,
 /// repopulating the block cap's +0x90. `desc = *(*(MOUNT_GUARD_STATE_ROOT_RVA)+0x60)+0x1200`; write id
 /// (+0x08)=0 and clear bits (+0x04 &= ~0x79). One clobber -> exactly one extra mount (the detector
@@ -1523,24 +1392,9 @@ pub(crate) fn map_mount_guard_flip_tick(in_world: bool, mms_step: i32, sf: i64) 
     const COOLDOWN_TICKS: usize = 20;
     const MAX_FLIPS: usize = 60;
     let tick = MOUNT_GUARD_TICK.fetch_add(1, Ordering::SeqCst) + 1;
-    // Why this declined (2026-07-30). The 16:44 capture froze at phase 2 with zero
-    // map-mount-guard-flip lines, so this driver silently declined on every tick of a stall it exists
-    // to fix -- and with five ANDed conditions the log said nothing about which one. Name the first
-    // failing condition, bounded, so the next run identifies it instead of leaving it to inference.
-    //
-    // That suspicion is killed (2026-08-30). It read: `ebl_registry_is_null()` asks "is any map
-    // archive mounted", so with the m61 tiles resident the registry is non-null, this returns false,
-    // and the last condition declines the flip. The opposite was true. Its constant was 38.5 MiB
-    // outside the image, so the read always failed and the function always returned `true` -- the
-    // `!ebl_registry_is_null()` arm below has never declined anything, on any run, ever. Whatever
-    // stopped the flip is one of the four conditions above it, or `force_map_mount_guard_flip()`
-    // answering `ok == false`, which takes the `if ok` branch below and logs nothing -- a third
-    // outcome that is invisible in the log and looks identical to a decline that was never printed.
-    //
-    // The constant is fixed now, so the arm is about to evaluate for the first time. Read the next
-    // run's map-mount-guard-declined[reload] lines as new evidence, not as confirmation of the old
-    // theory; and if the flip still shows zero lines with zero declines, the silent `ok == false`
-    // path is the remaining explanation and needs a log line before another run is worth spending.
+    // Name the first failing condition (a 2026-07-30 stall froze at phase 2 with no flip line). The
+    // registry arm has never evaluated false before 2026-08-30 (see `ebl_registry_is_null`). A
+    // `force_map_mount_guard_flip()` returning `ok == false` logs nothing.
     let decline = if !blockres_stalecap_fix_enabled() {
         Some("kill-switch file present")
     } else if !in_world {
@@ -1557,12 +1411,8 @@ pub(crate) fn map_mount_guard_flip_tick(in_world: bool, mms_step: i32, sf: i64) 
         None
     };
     if let Some(reason) = decline {
-        // Split budgets (2026-07-30, fixing this instrumentation's own first run). A single shared
-        // budget was useless: the driver ticks throughout boot, where `!in_world` declines are
-        // expected and uninteresting, and they burned all 40 slots between +12.8s and +14.0s -- 35
-        // seconds before the stall at +49.2s this was built to explain. The boot-phase reason gets a
-        // token budget just to prove the driver is ticking; every other reason (the ones that can
-        // only occur once the reload is actually in progress) keeps the full budget.
+        // Separate budgets: expected boot-phase `!in_world` declines would otherwise use up the log
+        // budget long before a reload stall.
         let boot_phase = !in_world;
         let (n, cap) = if boot_phase {
             (
@@ -1606,16 +1456,15 @@ pub(crate) fn map_mount_guard_flip_tick(in_world: bool, mms_step: i32, sf: i64) 
 /// rcx = the cap saved in r14) does `lea 0x18(%rcx),%rdx; cmpq $0x8,0x18(%rdx); jb .; mov (%rdx),%rdx`
 /// -- i.e. the resource path is an MSVC `std::basic_string<wchar_t>` embedded at cap+0x18: `_Bx` (inline
 /// buffer / heap ptr) at +0x18, `_Mysize` (length in wchars) at +0x28, `_Myres` (capacity) at +0x30.
-/// Heap when capacity >= 8, inline buffer otherwise. Read as UTF-16 low byte to respect the no-lossy lint.
+/// Heap when capacity >= 8, inline buffer otherwise.
 const FD4FILECAP_NAME_WSTRING_OFFSET: usize = 0x18;
 const FD4FILECAP_NAME_SIZE_OFFSET: usize = 0x28;
 const FD4FILECAP_NAME_CAPACITY_OFFSET: usize = 0x30;
 /// MSVC wstring SSO capacity threshold: capacity >= this uses the heap pointer, else the inline buffer.
 const MSVC_WSTRING_SSO_HEAP_THRESHOLD: usize = 8;
 
-/// Best-effort read of a FD4FileCap's stored resource path (`std::wstring` at cap+0x18). Returns the
-/// printable ASCII low byte of each wchar (non-printable -> '?'), so we can see exactly which map file's
-/// read returns empty on load 2. Never uses `from_utf8_lossy`; builds the String from validated bytes.
+/// Best-effort read of a FD4FileCap's resource path (`std::wstring` at cap+0x18) as the printable
+/// ASCII low byte of each wchar (non-printable -> '?').
 fn read_fd4filecap_name(cap: usize) -> String {
     if cap <= 0x10000 {
         return String::new();
@@ -1651,8 +1500,8 @@ fn read_fd4filecap_name(cap: usize) -> String {
 
 /// Read a generic MSVC `std::wstring` at `obj` as printable ASCII (low byte of each wchar). Layout:
 /// data ptr/inline-buf at `obj+0x00`, `_Mysize` at `obj+0x10`, `_Myres`(cap) at `obj+0x18`; heap when
-/// cap >= 8 else inline. Used to read the EBL registry entry's archive-name wstring (`entry+0x08`). Lint
-/// -safe: built from validated printable bytes only (non-printable -> '?').
+/// cap >= 8 else inline. Reads the EBL registry entry's archive name (`entry+0x08`); non-printable
+/// -> '?'.
 fn read_msvc_wstring_ascii(obj: usize) -> String {
     if obj <= 0x10000 {
         return String::new();
@@ -1686,9 +1535,8 @@ fn read_msvc_wstring_ascii(obj: usize) -> String {
     s
 }
 
-/// Read the loadlist virtual-path (DLString wchar, ASCII low byte) at `InGameStep+0x210/0x220` so the
-/// log reveals which map the loadlist points at (the DEST m28 vs a stale m60) -- the decisive datum for
-/// whether `fcap` is correct at init time.
+/// Read the loadlist virtual path (DLString wchar, ASCII low byte) at `InGameStep+0x210/0x220`: which
+/// map the loadlist points at (the destination m28 vs a stale m60).
 fn read_ingamestep_vpath(this: usize) -> (usize, usize, String) {
     let base = unsafe { safe_read_usize(this + INGAMESTEP_WORLDLOADLIST_VPATH_BASE_210_OFFSET) }
         .unwrap_or(0);
@@ -1711,15 +1559,12 @@ fn read_ingamestep_vpath(this: usize) -> (usize, usize, String) {
     (base, size, s)
 }
 
-/// The init-point world-res probe. `this` = InGameStep (the STEP_MoveMap_Init executor's arg). Runs
-/// only on a subsequent load (IN_WORLD_REACHED==yes, so the first autoload's init is untouched).
-/// Read-ONLY: it logs the exact arguments `_Common_Initialize` would pass to
-/// ProcessMsbLoadLists(&worldInfoOwner @ this+0x250, fcap @ *(this+0x238), dlc02 @ *(this+0x240)),
-/// so a stale fcap is diagnosable from the log, and makes no call itself. The corrective call this
-/// probe was built to gate was never runtime-validated and was deleted rather than defaulted on.
+/// Init-point world-res probe, on a later load only (IN_WORLD_REACHED==yes). `this` = InGameStep.
+/// Read-only: logs the arguments `_Common_Initialize` would pass to
+/// ProcessMsbLoadLists(&worldInfoOwner @ this+0x250, fcap @ *(this+0x238), dlc02 @ *(this+0x240)).
 unsafe fn step3_init_worldres_rebuild(this: usize) {
     if IN_WORLD_REACHED.load(Ordering::SeqCst) != IN_WORLD_REACHED_YES {
-        return; // first autoload -- never touch it
+        return;
     }
     if this < 0x10000 {
         return;
@@ -1730,8 +1575,7 @@ unsafe fn step3_init_worldres_rebuild(this: usize) {
     let dlc02 =
         unsafe { safe_read_usize(this + INGAMESTEP_LOADLISTLIST_DLC02_240_OFFSET) }.unwrap_or(0);
     let (vbase, vsize, vpath) = read_ingamestep_vpath(this);
-    // Cross-check: the WorldInfoOwner reached via the child chain (MoveMapStep->FieldArea->+0x10),
-    // which the switch-oracle uses -- log both so we can confirm the embedded +0x250 is the right arg.
+    // Cross-check against the WorldInfoOwner via MoveMapStep->FieldArea->+0x10 (the switch oracle's).
     let mms = unsafe { safe_read_usize(this + INGAMESTEP_MOVEMAPSTEP_PTR_OFFSET) }.unwrap_or(0);
     let fa = if mms > 0x10000 {
         unsafe { safe_read_usize(mms + MOVEMAPSTEP_WORLDRES_F0_OFFSET) }.unwrap_or(0)
@@ -1773,18 +1617,11 @@ pub(crate) unsafe extern "system" fn mms_step_finish_hook(
 
 /// Call whatever a union handler's `orig` slot holds, through the union's own shape.
 ///
-/// Every trace hook here rides the four-argument union, so its `orig` slot holds the next handler
-/// on the address as often as it holds the game trampoline -- `register_union_hook_resolved`
-/// stores the new handler's address into the previous handler's slot. A narrower call through it
-/// therefore leaves `r8`/`r9` unset for a chained handler that reads them, and returns nothing for
-/// one whose return the game uses. `er_hook::register_shared_hook`'s safety contract already says
-/// the value "may be the next handler in the chain rather than the game trampoline, so the handler
-/// must call it through the 4-argument `UnionFn` signature, not the game's narrower one" -- this
-/// is that call, in one place, so no hook has to remember.
-///
-/// A game function that genuinely takes fewer arguments is unharmed: the extra integer registers
-/// are the ones the caller already had live, passed on verbatim rather than left as this DLL's
-/// scratch. `scripts/check-union-hook-abi.py` is the gate that keeps a narrower one out.
+/// The `orig` slot may hold the next union handler rather than the game trampoline
+/// (`register_union_hook_resolved` chains them), so it must be called through the 4-argument
+/// `UnionFn` (the `er_hook::register_shared_hook` safety contract). A game function taking fewer
+/// arguments receives the caller's live registers verbatim. `scripts/check-union-hook-abi.py` keeps
+/// narrower calls out.
 pub(crate) unsafe fn call_union_original(
     original: &AtomicUsize,
     a: usize,
@@ -1800,11 +1637,9 @@ pub(crate) unsafe fn call_union_original(
     unsafe { original(a, b, c, d) }
 }
 
-/// State snapshot for the b80 save-mount capture: the GameMan load-phase fields plus the
-/// iodev request-handle pair the poll keys on. Logged at enter and leave of each hooked
-/// b80 function so a real user-driven load pins which fn populates io18/io20, transitions
-/// b80 0->1/2->3, and writes c30/ac0 (the character-apply). io18 && io20 set == the
-/// deserialize-ready signature (real-load-c30-mount-write-confirmed-seamless-2026).
+/// State snapshot for the b80 save-mount capture: GameMan load-phase fields plus the iodev
+/// request-handle pair the poll keys on, logged at enter and leave of each hooked b80 function.
+/// io18 && io20 set is the deserialize-ready signature.
 pub(crate) fn b80_mount_trace_summary() -> String {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let Ok(base) = game_module_base() else {

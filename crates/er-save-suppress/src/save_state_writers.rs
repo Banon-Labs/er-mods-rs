@@ -1,21 +1,15 @@
-// The rest of the `saveState` writer set -- the three writes `save_state_witness.rs` could not see,
-// and the counter that says when the answer is "none of them".
+// The rest of the `saveState` writer set: the three writes `save_state_witness.rs` does not see,
+// and the counter that says when the answer is "none of them". Same mechanism as that file: a
+// union-chained observer that samples `saveState` and the SL device either side of the call,
+// forwards every argument and changes no return value.
 //
-// `include!`d into `lib.rs` like the blocks around it. `save_state_witness.rs` chains observers onto
-// the two wrappers that were reachable when it was written; this file completes the set, using the
-// same mechanism (a union-chained observer that samples `saveState` and the SL device either side of
-// the call, forwards every argument and changes no return value). It adds no new kind of instrument.
-//
-// Why it exists. The 2026-08-31 wedge is not a stranded save: at the instant `saveState` went 1 -> 0
-// the game's own poll `FUN_140e71990` answered status 1 on the latched request, and 250 ms later the
-// same poll answered 0 and released the device. So the write landed while the SL worker was still
-// writing, and the two witnessed wrappers reported `abandoning_writes = 0` in the very run that
-// wedged. The remaining writes had to be enumerated from the image rather than guessed at.
+// In the 2026-08-31 wedge, at the instant `saveState` went 1 -> 0 the game's poll `FUN_140e71990`
+// answered status 1 on the latched request, and 250 ms later answered 0 and released the device;
+// the two witnessed wrappers reported `abandoning_writes = 0` in that run.
 //
 // The complete writer set, byte-scanned on the 1.16.2 and 2.7.2.0 images and paired
-// (`mov [reg+0xb80], imm/reg`, every store form including the register one an immediate-only scan
-// misses). Every store in `0x660000..0x6a0000` pairs at exactly +0x1300 with no 2.7.2.0-only writer
-// and none missing -- so the 2.7.2.0 game has the same writers as the 1.16.2 decompiles below
+// (`mov [reg+0xb80], imm/reg`, register stores included). Every store in `0x660000..0x6a0000` pairs
+// at exactly +0x1300, none added or missing, so 2.7.2.0 has the writers the 1.16.2 decompiles
 // describe. Addresses and names are 2.7.2.0:
 //
 //   store       function                who can reach it                       witnessed
@@ -30,10 +24,8 @@
 //
 //   (*) `FUN_140679240` writes `saveState = 0` unconditionally, but `CS::MoveMapStep::DoSaveStuff`
 //       reaches it only through `IsSaveState7`, and the wedge forms out of `saveState == 1`, where
-//       `DoSaveStuff` takes the `IsSaveState1` arm instead. The three arms are mutually exclusive
-//       in one `if/else if/else`, so this is exclusion by the caller's own structure.
+//       `DoSaveStuff` takes the `IsSaveState1` arm instead (one `if/else if/else`).
 //
-// The one that is not a poll wrapper, and the reason this file is worth the hooks:
 // `FUN_14067bf90` is `GameMan::SetSaveState(int)` -- 14 bytes, `MOV RAX,[0x143d709a8];
 // MOV [RAX+0xb80],ECX; RET`. It is the only store to the field that writes a register rather than an
 // immediate, and its one caller in the whole image is `FUN_140b01000`, the per-frame in-map
@@ -49,47 +41,37 @@
 //     MOV    [RBX+0x130],ESI           ; acc = 0
 //     call   0x14067bf90               ; SetSaveState(0)   <-- releases nothing
 //
-// That is a WATCHDOG: 210 seconds of continuously non-idle `saveState` and the field is forced to 0
-// with the SL device untouched, which is the wedge signature exactly. The accumulator at
-// `MoveMapStep+0x130` is zeroed only inside `FUN_140afd060`, which returns early at its own
-// `IsSaveStateIdle` gate -- so nothing can reset it while a transaction is in flight and the deadline
-// is unconditional once the clock starts.
+// A watchdog: 210 seconds of continuously non-idle `saveState` forces the field to 0 with the SL
+// device untouched, the wedge signature. The accumulator at `MoveMapStep+0x130` is zeroed only
+// inside `FUN_140afd060`, which returns early at its own `IsSaveStateIdle` gate, so nothing resets
+// it while a transaction is in flight.
 //
-// It is not the 2026-08-31 writer, and saying so is the point of measuring rather than assuming: that
-// run reached the world at +59230 ms and the wedge was first visible at +84123 ms, so at most ~25 s
-// could have accumulated against a 210 s threshold. The hook is here because a writer nobody had
-// named is worth an oracle whatever this run says, and because a run that does exceed 210 s (a long
-// session, a stalled worker) has no other way to tell this apart from every other cause.
+// It was not the 2026-08-31 writer: that run reached the world at +59230 ms and the wedge was first
+// visible at +84123 ms, at most ~25 s against a 210 s threshold.
 //
-// And the counter that makes a negative worth something. With these three the witnessed set covers
-// every store in the image that can take `saveState` off 1. `writer_state_exits` counts, across all
-// witnessed sites, the calls that observed `saveState` leave `SAVE_OWNS` -- device irrelevant, so it
-// cannot be argued away by the device sample. If a wedge is born with that count at zero and the
-// sites installed, the write did not come through any of them, and the next thing to doubt is the
-// model (the field, the singleton, our own writers) rather than another arm of another poll.
+// With these three, the witnessed set covers every store that can take `saveState` off 1.
+// `writer_state_exits` counts the witnessed calls that saw `saveState` leave `SAVE_OWNS`, device
+// irrelevant. A wedge born with that count at zero and the sites installed was not written by any
+// of them; the model (the field, the singleton, our own writers) is what to doubt next.
 
 /// `FUN_14067a100` -- the MenuJob load-save-data wait step's poll wrapper. Calls
 /// `FUN_140e71370` on the SL device and writes `saveState = 0` for any answer that is not 1. Its one
-/// caller is `FUN_14082b720`, a `MenuJobResult` step, which is exactly the pipeline the 2026-08-31
-/// wedge window contains.
+/// caller is `FUN_14082b720`, a `MenuJobResult` step (the pipeline in the 2026-08-31 wedge window).
 const SAVE_STATE_MENUJOB_LOADWAIT_RVA: usize = 0x67a100;
 
-/// `FUN_14067a7b0` -- the alternate save-wait wrapper, and the reason the original witness
-/// could miss a save-side write entirely. Its one caller `FUN_14082b8e0` picks between it and
-/// `FUN_14067a810` on a float at `MenuJob+0x8`:
+/// `FUN_14067a7b0` -- the alternate save-wait wrapper. Its one caller `FUN_14082b8e0` picks between
+/// it and `FUN_14067a810` on a float at `MenuJob+0x8`:
 ///
 /// ```text
 /// if (*(float *)(param_1 + 8) <= 0.0)  FUN_14067a810();  else  FUN_14067a7b0();
 /// ```
 ///
 /// Both poll `FUN_140e71990` and both write `saveState = 0` on a non-1 answer; only the second also
-/// clears `GameMan+0xbb8` and increments `GameMan+0xbc0`. The witness hooks the first, so on any
-/// frame the float is positive the save-side write happened where nothing was looking.
+/// clears `GameMan+0xbb8` and increments `GameMan+0xbc0`.
 const SAVE_STATE_SAVE_LANE_ALT_RVA: usize = 0x67a7b0;
 
-/// `FUN_14067bf90` -- `GameMan::SetSaveState(int)`, the watchdog's setter. See the header:
-/// the only register store to the field, one caller, and the caller is a 210-second deadline.
-/// A 0xe-byte leaf that `.pdata` does not declare.
+/// `FUN_14067bf90` -- `GameMan::SetSaveState(int)`, the 210-second watchdog's setter (see the
+/// header). A 0xe-byte leaf that `.pdata` does not declare.
 const SAVE_STATE_SETTER_RVA: usize = 0x67bf90;
 
 /// The MenuJob load-save-data wait step `FUN_14067a100` was the writer.
@@ -113,21 +95,16 @@ static SAVE_STATE_SETTER_FIRST_ARG: AtomicU32 = AtomicU32::new(SAVE_STATE_ARG_UN
 /// Host-epoch milliseconds of that first `SetSaveState` call, or [`ELAPSED_MS_UNAVAILABLE`].
 static SAVE_STATE_SETTER_FIRST_MS: AtomicU64 = AtomicU64::new(ELAPSED_MS_UNAVAILABLE);
 
-/// No `SetSaveState` argument has been observed. `u32::MAX` is not a state the field ever holds, so
-/// it cannot be mistaken for a measured 0 -- the distinction the whole instrument turns on.
+/// No `SetSaveState` argument has been observed. `u32::MAX` is not a state the field holds.
 pub const SAVE_STATE_ARG_UNOBSERVED: u32 = u32::MAX;
 
-/// Witnessed writer sites that actually installed. Zero means none of them did, which is a different
-/// verdict from every counter reading zero because nothing happened.
+/// Witnessed writer sites that installed.
 static SAVE_STATE_WRITER_SITES_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 /// Calls forwarded through any witnessed writer site, all five wrappers and the setter.
 static SAVE_STATE_WRITER_CALLS: AtomicU64 = AtomicU64::new(0);
-/// Witnessed calls that observed `saveState` leave `SAVE_OWNS` across themselves.
-///
-/// Deliberately blind to the device, unlike [`poll_abandoned_a_save`]. A healthy completion also
-/// leaves `SAVE_OWNS` and is counted here, which is what makes a zero meaningful: it says no
-/// witnessed writer moved the field off 1 at all, so a wedge that exists anyway was not written by
-/// one of them.
+/// Witnessed calls that observed `saveState` leave `SAVE_OWNS` across themselves. Blind to the
+/// device, unlike [`poll_abandoned_a_save`], and counting healthy completions too, so a zero means
+/// no witnessed writer moved the field off 1 at all.
 static SAVE_STATE_WRITER_STATE_EXITS: AtomicU64 = AtomicU64::new(0);
 /// [`SAVE_STATE_WRITER_CALLS`] as it stood when the wedge was first seen from the dispatch
 /// ([`u64::MAX`] = the wedge was never seen).
@@ -140,8 +117,7 @@ pub const WEDGE_SNAPSHOT_UNRECORDED: u64 = u64::MAX;
 
 /// Record that one witnessed writer site ran, and whether `saveState` left `SAVE_OWNS` across it.
 ///
-/// Called from every witnessed site, including the two in `save_state_witness.rs`, so the counters
-/// describe the whole set rather than the half this file adds.
+/// Called from every witnessed site, including the two in `save_state_witness.rs`.
 fn note_writer_call(before_state: Option<u32>, after_state: Option<u32>) {
     SAVE_STATE_WRITER_CALLS.fetch_add(1, Ordering::Relaxed);
     if before_state == Some(GAME_MAN_SAVE_STATE_SAVE_OWNS) && after_state != before_state {
@@ -151,8 +127,7 @@ fn note_writer_call(before_state: Option<u32>, after_state: Option<u32>) {
 
 /// Freeze the writer counters at the first dispatch sample that shows the wedge.
 ///
-/// Called from [`note_wedged_dispatch`], on the first occurrence only, so the pair describes the
-/// birth rather than the plateau -- the same reason every other field in that block is first-wins.
+/// Called from [`note_wedged_dispatch`] on the first occurrence only, so it describes the birth.
 fn snapshot_writers_at_wedge() {
     SAVE_STATE_WRITER_CALLS_AT_WEDGE.store(
         SAVE_STATE_WRITER_CALLS.load(Ordering::SeqCst),
@@ -166,13 +141,9 @@ fn snapshot_writers_at_wedge() {
 
 /// Did the wedge's `saveState` write come from outside every witnessed site?
 ///
-/// `None` when the question cannot be asked: no site installed (so silence proves nothing), or no
-/// wedge was seen (so there is nothing to attribute). `Some(true)` is the decisive negative -- the
-/// sites were installed, a wedge was born, and not one witnessed call had moved `saveState` off
-/// `SAVE_OWNS` by then, so the write is not any of the six stores this crate watches.
-///
-/// Pure and total: it is the rule that turns two counters into a verdict, and a rule that can only
-/// be exercised with a game attached is a rule nobody has checked.
+/// `None` when no site installed or no wedge was seen. `Some(true)`: sites installed, a wedge was
+/// born, and no witnessed call had moved `saveState` off `SAVE_OWNS` by then, so the write is none
+/// of the six watched stores.
 pub fn wedge_writer_is_outside_the_witnessed_set(
     sites_installed: usize,
     exits_at_wedge: u64,
@@ -194,8 +165,8 @@ pub fn save_state_save_lane_alt_calls() -> u64 {
     SAVE_STATE_SAVE_LANE_ALT_CALLS.load(Ordering::SeqCst)
 }
 
-/// Calls forwarded through `GameMan::SetSaveState`. **Non-zero means the 210-second watchdog fired**,
-/// because it is the only caller in the image.
+/// Calls forwarded through `GameMan::SetSaveState`. Non-zero means the 210-second watchdog fired
+/// (its only caller).
 pub fn save_state_setter_calls() -> u64 {
     SAVE_STATE_SETTER_CALLS.load(Ordering::SeqCst)
 }
@@ -212,8 +183,7 @@ pub fn save_state_setter_first_ms() -> u64 {
     SAVE_STATE_SETTER_FIRST_MS.load(Ordering::SeqCst)
 }
 
-/// How many of the six witnessed writer sites installed. **Zero means nothing was watching**, and
-/// every other counter in this block reads zero for that reason rather than for a measured one.
+/// How many of the six witnessed writer sites installed. Zero means nothing was watching.
 pub fn save_state_writer_sites_installed() -> usize {
     SAVE_STATE_WRITER_SITES_INSTALLED.load(Ordering::SeqCst)
 }
@@ -234,13 +204,12 @@ pub fn save_state_writer_calls_at_wedge() -> u64 {
 }
 
 /// [`save_state_writer_state_exits`] frozen at the wedge's birth ([`WEDGE_SNAPSHOT_UNRECORDED`] = no
-/// wedge). **Zero, with sites installed, is the decisive negative** -- see
-/// [`wedge_writer_is_outside_the_witnessed_set`].
+/// wedge); see [`wedge_writer_is_outside_the_witnessed_set`].
 pub fn save_state_writer_exits_at_wedge() -> u64 {
     SAVE_STATE_WRITER_EXITS_AT_WEDGE.load(Ordering::SeqCst)
 }
 
-/// The one-sentence reading of the pair above, so a probe and a log line cannot disagree about it.
+/// The one-sentence reading of the pair above.
 pub fn wedge_writer_verdict() -> &'static str {
     match wedge_writer_is_outside_the_witnessed_set(
         save_state_writer_sites_installed(),
@@ -308,10 +277,8 @@ unsafe extern "system" fn save_state_save_lane_alt_witness(
 
 /// Forward `GameMan::SetSaveState(int)`, recording the value it was asked to write.
 ///
-/// Not `witness_call`: that one exists for a poll wrapper, whose answer is its return value and
-/// whose write is a consequence. This is the write itself, so the argument in `ECX` is the finding
-/// and there is no answer to report. Everything else is the same shape -- forward unchanged, sample
-/// either side, never write the field.
+/// Not `witness_call`, which is for poll wrappers: this is the write itself, so the argument in
+/// `ECX` is the finding. Otherwise the same shape: forward unchanged, sample either side.
 ///
 /// # Safety
 /// Installed only on the audited `SAVE_STATE_SETTER_RVA`, whose single parameter is an integer.
@@ -325,8 +292,7 @@ unsafe extern "system" fn save_state_setter_witness(
     let calls = SAVE_STATE_SETTER_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
     let raw = ORIG_SAVE_STATE_SETTER.load(Ordering::SeqCst);
     if raw == 0 {
-        // Unreachable: the union publishes `orig` before enabling the detour. Swallowing the write
-        // would be a behaviour change, so there is nothing safe to invent -- say so and return.
+        // Unreachable: the union publishes `orig` before enabling the detour.
         log_message(format_args!(
             "suppress: BUG -- SetSaveState witness ran with no trampoline; the game's write to \
              GameMan.saveState was DROPPED (call #{calls}, value {a})"
@@ -350,8 +316,7 @@ unsafe extern "system" fn save_state_setter_witness(
         .is_ok()
     {
         SAVE_STATE_SETTER_FIRST_MS.store(stamp, Ordering::SeqCst);
-        // Always on the first call. The only caller in the image is a 210-second deadline that
-        // releases nothing, so its first firing is the most consequential line this crate can emit.
+        // Always logged on the first call: the watchdog firing.
         log_message(format_args!(
             "suppress: GameMan::SetSaveState({requested}) CALLED (#{calls}) -- the only caller in \
              the image is the MoveMapStep 210-second watchdog at FUN_140b01000, which forces \
@@ -372,9 +337,7 @@ unsafe extern "system" fn save_state_setter_witness(
         ));
         publish_snapshot();
     }
-    // The device read is the expensive half and the predicate cannot be true unless `saveState`
-    // left SAVE_OWNS, so it is taken only then -- the same shape, and the same reason, as
-    // `witness_call`.
+    // The device is read only when `saveState` left `SAVE_OWNS`, as in `witness_call`.
     let after = (before_state == Some(GAME_MAN_SAVE_STATE_SAVE_OWNS) && after_state != before_state)
         .then(read_sl_slot)
         .flatten();
@@ -386,9 +349,7 @@ unsafe extern "system" fn save_state_setter_witness(
 
 /// Chain the three remaining writer observers. Never fatal: a failure costs attribution, not saving.
 ///
-/// Registered through [`register_union_hook`] exactly like `install_save_state_witness`, so the
-/// product's existing detours on these addresses (there are none today) would chain rather than
-/// compete, and so the single detour-allowlist check stays inside the union.
+/// Registered through [`register_union_hook`], like `install_save_state_witness`.
 #[cfg(windows)]
 pub fn install_save_state_writers() {
     for (rva, handler, orig, name) in [
@@ -411,9 +372,7 @@ pub fn install_save_state_writers() {
             "GameMan::SetSaveState 0x67bf90",
         ),
     ] {
-        // Non-resolving on purpose (`game_rva_for_hook`), like `install_save_state_witness`:
-        // `register_union_hook` owns the single resolve, and resolving twice can land the detour on
-        // a third function in silence.
+        // Unresolved (`game_rva_for_hook`): `register_union_hook` owns the single resolve.
         let Ok(address) = er_game_base::mem::game_rva_for_hook(rva as u32) else {
             log_message(format_args!(
                 "suppress: save-state writer witness could not resolve {name}; a saveState write \
@@ -437,9 +396,6 @@ pub fn install_save_state_writers() {
     }
 }
 
-// The rules this file adds are decisions about what a pair of counters means, not readings of a
-// runtime value, so they are exercised with no game attached -- the same reason
-// `poll_abandoned_a_save` and `dispatch_sample_is_wedged` are.
 #[cfg(test)]
 mod save_state_writers_tests {
     use super::*;
@@ -447,23 +403,19 @@ mod save_state_writers_tests {
     /// The decisive negative, and the two ways of refusing to draw it.
     #[test]
     fn a_wedge_with_no_witnessed_state_exit_indicts_the_model_not_a_site() {
-        // The FINDING: sites installed, a wedge recorded, and not one witnessed call moved
-        // `saveState` off 1 before it.
+        // Sites installed, a wedge recorded, and no witnessed call moved `saveState` off 1.
         assert_eq!(
             wedge_writer_is_outside_the_witnessed_set(6, 0),
             Some(true)
         );
-        // A witnessed writer did move it: the attribution fields say which, and this verdict must
-        // not claim otherwise.
+        // A witnessed writer did move it.
         assert_eq!(
             wedge_writer_is_outside_the_witnessed_set(6, 3),
             Some(false)
         );
-        // Nothing installed: every counter is zero for that reason. Reporting `true` here would be
-        // the exact "zero means proved" confusion the sentinels exist to prevent.
+        // Nothing installed.
         assert_eq!(wedge_writer_is_outside_the_witnessed_set(0, 0), None);
-        // No wedge seen: there is nothing to attribute, and a run that simply behaved must not read
-        // as a finding.
+        // No wedge seen.
         assert_eq!(
             wedge_writer_is_outside_the_witnessed_set(6, WEDGE_SNAPSHOT_UNRECORDED),
             None
@@ -475,9 +427,7 @@ mod save_state_writers_tests {
         );
     }
 
-    /// Every one of the counters this file adds must read as absent before anything runs, never as a
-    /// measured zero -- the property `_load_poll_calls`/`_save_lane_calls` carry for the original
-    /// witness, restated for the fields that have no counter of their own.
+    /// Every field this file adds reads as absent before anything runs, never as a measured zero.
     #[test]
     fn an_unobserved_writer_set_reads_as_absent_not_as_zero() {
         assert_eq!(save_state_writer_sites_installed(), 0);
@@ -485,18 +435,16 @@ mod save_state_writers_tests {
         assert_eq!(save_state_setter_first_ms(), ELAPSED_MS_UNAVAILABLE);
         assert_eq!(save_state_writer_calls_at_wedge(), WEDGE_SNAPSHOT_UNRECORDED);
         assert_eq!(save_state_writer_exits_at_wedge(), WEDGE_SNAPSHOT_UNRECORDED);
-        // And the sentinel is not a value the field can hold: `saveState` is a small enum, so
-        // `u32::MAX` can never be mistaken for a state the game actually wrote.
+        // The sentinel is not a value the field can hold.
         assert_ne!(SAVE_STATE_ARG_UNOBSERVED, GAME_MAN_SAVE_STATE_IDLE);
         assert_ne!(SAVE_STATE_ARG_UNOBSERVED, GAME_MAN_SAVE_STATE_SAVE_OWNS);
         assert_ne!(SAVE_STATE_ARG_UNOBSERVED, GAME_MAN_SAVE_STATE_LOAD_OWNS);
         assert_ne!(SAVE_STATE_ARG_UNOBSERVED, GAME_MAN_SAVE_STATE_LOAD_RESIDENT);
-        // The verdict must say it is silent for lack of an instrument, not report a clean run.
+        // Silent for lack of an instrument, not a clean run.
         assert!(wedge_writer_verdict().contains("no writer site installed"));
     }
 
-    /// `note_writer_call` counts an exit from `SAVE_OWNS` and nothing else, because a count that
-    /// also fired on healthy polling could never make a zero mean anything.
+    /// `note_writer_call` counts an exit from `SAVE_OWNS` and nothing else.
     #[test]
     fn only_leaving_save_owns_counts_as_a_writer_state_exit() {
         let before = save_state_writer_state_exits();
@@ -514,8 +462,7 @@ mod save_state_writers_tests {
         note_writer_call(None, Some(GAME_MAN_SAVE_STATE_IDLE));
         note_writer_call(Some(GAME_MAN_SAVE_STATE_SAVE_OWNS), None);
         assert_eq!(save_state_writer_state_exits(), before + 1);
-        // ...and that last one was an exit: 1 -> unreadable is still a departure from SAVE_OWNS,
-        // and pretending otherwise would let an unreadable sample hide the write.
+        // The last one above was an exit: 1 -> unreadable still leaves `SAVE_OWNS`.
         note_writer_call(
             Some(GAME_MAN_SAVE_STATE_SAVE_OWNS),
             Some(GAME_MAN_SAVE_STATE_IDLE),
@@ -524,8 +471,7 @@ mod save_state_writers_tests {
         assert!(save_state_writer_calls() >= 5);
     }
 
-    /// The three new sites must be distinguishable from each other and from the two that existed,
-    /// or the one thing the instrument produces -- a name -- is wasted.
+    /// Every writer site has its own label.
     #[test]
     fn every_writer_site_has_its_own_label() {
         let labels: Vec<&str> = [
@@ -540,8 +486,7 @@ mod save_state_writers_tests {
         .map(save_state_site_label)
         .collect();
         for (i, label) in labels.iter().enumerate() {
-            // Index 0 is the unknown site and is named "none" on purpose; every other index must
-            // have earned a name of its own rather than falling through to it.
+            // Index 0 is the unknown site, "none".
             if i > 0 {
                 assert_ne!(*label, "none", "site {i} fell through to the unknown label");
             }
@@ -549,8 +494,7 @@ mod save_state_writers_tests {
         }
     }
 
-    /// None of the three new sites may write the field. Only the load poll repairs, and that
-    /// decision is about which native branch is being undone -- adding sites must not widen it.
+    /// None of these three sites writes the field; only the load poll repairs.
     #[test]
     fn no_new_writer_site_touches_game_memory() {
         assert!(!save_state_site_takes_the_repair(

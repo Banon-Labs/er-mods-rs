@@ -1,10 +1,9 @@
 //! Everything read out of the live game: who else is in the session, where they are, whether you
 //! can see them, and where the camera is looking.
 //!
-//! Read-only throughout. This DLL never writes a byte of game memory, never patches a param
-//! (which is what breaks Seamless invasions -- bd `param-patching-dlls-break-seamless-invasions`)
-//! and installs no detour. The only game functions it calls are the navmesh query in
-//! [`crate::navpath`] and the physics raycast below, both of which the engine treats as queries.
+//! Read-only throughout: no game memory writes, no param patches (which break Seamless
+//! invasions), no detours. The only game functions it calls are the navmesh query in
+//! [`crate::navpath`] and the physics raycast below, both queries to the engine.
 
 #![cfg(windows)]
 
@@ -19,19 +18,12 @@ use crate::geometry::{self, Camera};
 /// from the character rather than from the dirt they are standing on.
 const ARROW_ORIGIN_HEIGHT_METERS: f32 = 1.1;
 
-/// How far above a waypoint the drawn line floats.
-///
-/// The navmesh sits on the collision surface, and a line drawn exactly on it z-fights with the
-/// ground it is describing. A few centimetres reads as painted on the ground; more reads as
-/// hovering above it.
+/// How far above a waypoint the drawn line floats; the navmesh sits on the collision surface, and
+/// a line exactly on it z-fights with the ground.
 const PATH_LIFT_METERS: f32 = 0.06;
 
-/// One other player in the session, reduced to what the overlay needs.
-///
-/// There is deliberately no `ChrIns` pointer here. The route is planned for a body the size of
-/// yours -- you are the one who has to walk it -- so the navmesh agent is always the local
-/// player, and keeping a remote pointer around would only invite planning the route for the wrong
-/// body.
+/// One other player in the session, reduced to what the overlay needs. No `ChrIns` pointer: the
+/// navmesh agent is always the local player, who has to walk the route.
 pub(crate) struct RemotePlayer {
     /// The engine's own name for this character, used to keep a path's colour stable across
     /// frames even as players enter and leave.
@@ -60,17 +52,14 @@ fn to_array(position: HavokPosition) -> [f32; 3] {
 ///
 /// `FieldInsHandle` is `repr(C, align(8))` over a `u32` selector and an `i32` block id, so the
 /// little-endian qword the engine copies is `selector | (block_id << 32)`. The block id is cast
-/// through `u32` rather than sign-extended: `-1` is a legitimate "no block" value, and
-/// sign-extending it would set the whole upper half and make two different handles compare equal.
+/// through `u32`, not sign-extended: a `-1` "no block" would otherwise fill the upper half.
 fn handle_bits(chr_ins: &ChrIns) -> u64 {
     let handle = chr_ins.field_ins_handle;
     u64::from(handle.selector.0) | (u64::from(handle.block_id.0 as u32) << 32)
 }
 
-/// A character's physics position, or `None` when its physics module is not built yet.
-///
-/// A character mid-spawn has a module whose position is still the origin, and drawing a path to
-/// `(0, 0, 0)` is a line across the entire map -- far more misleading than drawing nothing.
+/// A character's physics position, or `None` when its physics module is not built yet (a
+/// character mid-spawn still sits at the origin).
 fn physics_position(chr_ins: &ChrIns) -> Option<[f32; 3]> {
     let position = to_array(chr_ins.modules.physics.position);
     position
@@ -80,19 +69,14 @@ fn physics_position(chr_ins: &ChrIns) -> Option<[f32; 3]> {
         .filter(|position| geometry::length(*position) > f32::EPSILON)
 }
 
-/// Is this character loaded far enough to have a real position and a real body?
+/// Dead players stay in the ChrSet with a valid position.
 fn is_live(chr_ins: &ChrIns) -> bool {
-    // Dead players are still in the ChrSet with a valid position; a path to a corpse is noise.
     chr_ins.modules.data.hp > 0
 }
 
-/// `ChrIns::chr_type`, read as the raw `i32` the field actually holds.
-///
-/// Deliberately not read as the `ChrType` enum. That enum names 0..=22 and `-1`, and constructing
-/// one from a value outside that set is undefined behaviour -- which is exactly the risk here,
-/// because the whole reason this function exists is that a Seamless session may type a character
-/// in a way the vanilla enum never anticipated. Reading the raw integer can be surprised; it
-/// cannot be unsound.
+/// `ChrIns::chr_type`, read as the raw `i32` the field holds rather than the `ChrType` enum, which
+/// names only 0..=22 and `-1`: a Seamless session may hold a value outside that set, and building
+/// the enum from it would be undefined behaviour.
 fn chr_type_raw(chr_ins: &ChrIns) -> i32 {
     // SAFETY: reads one `i32` field through a pointer to that same field.
     unsafe { *((&raw const chr_ins.chr_type).cast::<i32>()) }
@@ -100,16 +84,9 @@ fn chr_type_raw(chr_ins: &ChrIns) -> i32 {
 
 /// The live local player, or `None` until one really exists.
 ///
-/// `WorldChrMan::instance()` returning `Ok` does not mean there is a player: during boot the
-/// singleton is up long before the world is, and `main_player` holds a non-null pointer to
-/// nothing. Dereferencing it is an access violation on the game thread, every frame, from the
-/// first tick -- which is exactly how this DLL killed the game at ~100ms on 2026-08-25, before
-/// its overlay had rendered a single frame (`draws=0` in its own log, so the render path was
-/// never even reached).
-///
-/// So the pointer is screened before any field of it is read: plausibly heap-aligned, and its
-/// vtable inside the game image. That is the same discipline the product DLL uses for early-boot
-/// reads, and it is not optional here.
+/// During boot `WorldChrMan` is up long before the world, and `main_player` holds a non-null
+/// pointer to nothing; dereferencing it killed the game at ~100ms on 2026-08-25 (`draws=0` in the
+/// log). So the pointer is screened first: heap-aligned, with its vtable inside the game image.
 ///
 /// # Safety
 ///
@@ -179,7 +156,6 @@ pub(crate) unsafe fn roster(max_targets: usize) -> Option<Roster> {
     let mut census = Census::default();
     let mut remotes = Vec::new();
 
-    // The documented home of the players, and where a vanilla session keeps them.
     census.sets += 1;
     for player in world_chr_man.player_chr_set.characters() {
         let player: &PlayerIns = player;
@@ -193,15 +169,9 @@ pub(crate) unsafe fn roster(max_targets: usize) -> Option<Roster> {
         );
     }
 
-    // ...but "documented" is not "verified for a session Seamless is running". This workspace's
-    // own enemy sweep already hedges that a co-op session may put other players in a set that is
-    // not `player_chr_set` (`er-enemynpc-effects`), and a roster that trusts one set and finds
-    // nobody looks exactly like a navmesh that found no route. So when the player set comes back
-    // empty, walk every ChrSet the world holds and pick characters by kind instead.
-    //
-    // The wide walk is the fallback rather than the default because it is the expensive one: the
-    // per-block sets are where the map's hundreds of enemies live, and paying for that sweep six
-    // times a second to re-derive an answer the player set already gave would be waste.
+    // A Seamless session may put other players in a set other than `player_chr_set` (the same
+    // hedge `er-enemynpc-effects` makes), so an empty player set widens to every ChrSet, picking
+    // by kind. Only as a fallback: the per-block sets hold the map's hundreds of enemies.
     if remotes.is_empty() {
         census.widened = true;
         let inline_sets = [
@@ -234,8 +204,7 @@ pub(crate) unsafe fn roster(max_targets: usize) -> Option<Roster> {
         }
     }
 
-    // Nearest first, so the cap keeps the players who matter rather than whichever slot the
-    // ChrSet happened to hand back first.
+    // Nearest first, so the cap keeps the closest players.
     remotes.sort_by(|a, b| {
         a.distance_meters
             .partial_cmp(&b.distance_meters)
@@ -252,12 +221,8 @@ pub(crate) unsafe fn roster(max_targets: usize) -> Option<Roster> {
     })
 }
 
-/// Where a character was found, which decides how much its `chr_type` is trusted.
-///
-/// The two are deliberately asymmetric. See [`crate::census::is_named_player_kind`] for the live
-/// measurement that forced the split: a single `ChrType 7` sitting among the map's NPCs was drawn
-/// a permanent arrow outside any invasion, while the actual people in the session turned up in
-/// `player_chr_set` exactly where the engine documents.
+/// Where a character was found, which decides how much its `chr_type` is trusted (see
+/// [`crate::census::is_named_player_kind`] for the measurement behind the asymmetry).
 #[derive(Clone, Copy)]
 enum Origin {
     /// `WorldChrMan::player_chr_set`. Membership is the evidence; an unfamiliar type here is
@@ -277,10 +242,7 @@ impl Origin {
     }
 }
 
-/// Consider one character for the roster, counting it either way.
-///
-/// Every rejection is counted before it is made, which is the point: the census is what turns "no
-/// line appeared" into "there were eleven characters and all eleven were type 5".
+/// Consider one character for the roster, counting it in the census either way.
 fn collect(
     chr_ins: &ChrIns,
     local_chr_ins: usize,
@@ -291,7 +253,6 @@ fn collect(
 ) {
     let chr_type = chr_type_raw(chr_ins);
     census.count(chr_type);
-    // The local player is in the player ChrSet too, and a path from yourself to yourself is a dot.
     if std::ptr::from_ref(chr_ins) as usize == local_chr_ins {
         return;
     }
@@ -308,18 +269,9 @@ fn collect(
     });
 }
 
-/// The nearest ordinary map character, as a destination to ask the navmesh about.
-///
-/// This exists so the navmesh call chain can be proven without a second player. Every address in
-/// [`crate::navpath`] is byte-verified static RE, and none of it had ever executed: the request is
-/// only ever issued for a remote player, so the first time eleven raw function pointers and a
-/// container walk ran for real would have been in the middle of an invasion, where an access
-/// violation costs the session it was meant to prove.
-///
-/// An `Npc` is the right destination precisely because it is not a player: the map authored it
-/// standing on the navmesh, so a route to one exercises the whole chain -- resolve, refine,
-/// enqueue, poll, fetch, walk the returned container, release it -- rather than stopping at a
-/// refusal. Nothing is drawn from it; the result goes to the log and nowhere else.
+/// The nearest ordinary map character, as the self-check's navmesh destination. The map authored
+/// an `Npc` standing on the navmesh, so a route to one exercises the whole chain rather than
+/// stopping at a refusal.
 ///
 /// # Safety
 ///
@@ -336,8 +288,6 @@ pub(crate) unsafe fn npc_probe_target(local_position: [f32; 3]) -> Option<([f32;
             return;
         };
         let distance = geometry::length(geometry::sub(position, local_position));
-        // Far enough that the route has to be planned rather than answered by the two endpoints
-        // landing in the same navmesh face, which would exercise none of the search.
         if distance < MIN_PROBE_DISTANCE_METERS {
             return;
         }
@@ -358,7 +308,8 @@ pub(crate) unsafe fn npc_probe_target(local_position: [f32; 3]) -> Option<([f32;
     best
 }
 
-/// Closest an NPC may be and still be worth asking the navmesh to route to.
+/// Closest an NPC may be and still be a probe target: nearer, both endpoints may land in the same
+/// navmesh face and exercise none of the search.
 const MIN_PROBE_DISTANCE_METERS: f32 = 8.0;
 
 /// The live camera, in the form [`crate::geometry`] projects with.
@@ -392,11 +343,9 @@ pub(crate) unsafe fn camera() -> Option<Camera> {
     {
         return None;
     }
-    // Normalised, because the projection inverts this basis by TRANSPOSING it -- exact for an
-    // orthonormal basis and silently wrong for a scaled one. The engine's own tag path calls a
-    // general `Invert` instead; three square roots a frame buys the same guarantee. A zero-length
-    // axis is the struct before the first real frame, and projecting through it would put every
-    // path at the centre of the screen rather than nowhere.
+    // Normalised, because the projection inverts this basis by transposing it, which is exact only
+    // for an orthonormal basis (the engine's own tag path calls a general `Invert`). A zero-length
+    // axis is the struct before the first real frame.
     let (Some(right), Some(up), Some(forward)) = (
         geometry::normalize(raw[0]),
         geometry::normalize(raw[1]),

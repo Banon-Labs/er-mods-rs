@@ -1,15 +1,8 @@
-//! er-telemetry-core: the telemetry subsystem lifted out of the product DLL.
+//! er-telemetry-core: the telemetry subsystem, shared log/oracle scaffolding and the read-side
+//! tick. Depends only on er-game-base and upstream game libs, never on er-quickload (product).
 //!
-//! STATUS: skeleton + shared log/oracle scaffolding. The full body of the 8
-//! telemetry source files (write_telemetry / write_game_module_oracles /
-//! write_oracle / game_man_snapshot / bootstrap / save_policy_logs) is migrated
-//! here file-group by file-group as the ~900-symbol ownership inversion described
-//! in the extraction plan is completed. This crate depends only on er-game-base +
-//! upstream game libs, never on er-quickload (product).
-//!
-//! Per-tick product data enters via [`TelemetryFrameInput`] rather than a direct
-//! read of the product's `EffectsState` behind its `Arc<Mutex<>>` lock, so
-//! telemetry never needs the product lock type.
+//! Per-tick product data enters via [`TelemetryFrameInput`], so telemetry never takes the
+//! product's `Arc<Mutex<EffectsState>>` lock.
 
 pub mod boot_view_clock;
 pub mod counters;
@@ -20,10 +13,8 @@ mod read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The handful of per-frame product-owned values telemetry actually reads,
-/// built by the product before calling into telemetry (so telemetry never
-/// touches the product's `Arc<Mutex<EffectsState>>`). Extended as write_telemetry
-/// migrates over.
+/// The per-frame product-owned values telemetry reads, built by the product before calling into
+/// telemetry.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TelemetryFrameInput {
     /// Whether the local player pointer resolved this frame (product-observed).
@@ -38,23 +29,18 @@ const STANDALONE_JSON: &str = "er-telemetry-timeseries.jsonl";
 
 /// This run's timeseries: the launcher's redirect if it set one, else beside `eldenring.exe`.
 ///
-/// Without the knob the file was single-slot in the game directory, so two launches lost the run
-/// before last — and the tick stamps are per-run, which makes a stale timeseries worse than a
-/// missing one. Resolution lives in `er_game_base::log`, shared with every other per-run artifact.
+/// Resolution lives in `er_game_base::log`, shared with every other per-run artifact.
 fn standalone_json_path() -> PathBuf {
     er_game_base::log::redirected_artifact_path("ER_QUICKLOAD_TIMESERIES_PATH", STANDALONE_JSON)
 }
 
 /// Read-side-only telemetry tick for the standalone `er-telemetry`.
 ///
-/// Emits exactly the subset of oracle_* fields derivable from game RAM/PE alone
-/// (no product hooks, no `EffectsState`): the game module base and the three
-/// stable singleton pointers. As the real oracle bodies migrate here, this grows
-/// to call `write_game_module_oracles` / `write_oracle_telemetry` with an absent
-/// [`TelemetryFrameInput`] and default (product-unwritten) counters.
+/// Emits the oracle_* fields derivable from game RAM/PE alone (no product hooks, no
+/// `EffectsState`): the game module base and the stable singleton pointers.
 /// Wall-clock ms since boot (GetTickCount64), 0 off-windows. Same clock the input-harness stamps into
 /// `er-input-harness-phases.jsonl` (`start_tick_ms`/`end_tick_ms`), so the oracle can align an fps sample
-/// to the harness phase it falls inside and compute per-phase fps. bd oracle-dll-decides-reports-2026-07-22.
+/// to the harness phase it falls inside and compute per-phase fps.
 fn tick_ms() -> u64 {
     #[cfg(windows)]
     {
@@ -71,7 +57,7 @@ fn tick_ms() -> u64 {
 }
 
 /// Per-core CPU + this-process CPU sampler, to test whether single-core contention (H-B) is a factor in
-/// the load2 20fps (bd next-telemetry-capture-per-core-cpu). Returns (max_core_busy%, cores_over_85,
+/// the load2 20fps. Returns (max_core_busy%, cores_over_85,
 /// ncores, proc_cpu_core_equivalents). Delta-based vs the previous call. -1 until it has two samples.
 #[cfg(windows)]
 mod cpu {
@@ -186,7 +172,7 @@ mod cpu {
     }
 }
 
-/// Programmatic RenderDoc frame trigger (bd RENDERDOC-inject-via-me3-native). When `renderdoc.dll` is
+/// Programmatic RenderDoc frame trigger. When `renderdoc.dll` is
 /// loaded into ER (as the first me3 native -- native Windows D3D12, not a Vulkan layer), fire
 /// `TriggerCapture` at the reload's playable window so we capture the 20fps product-reload frame -- and,
 /// with `ER_RENDERDOC_SLOW_MS=0`, the fast vanilla-reload frame -- agent-driven, no F12 timing. No-op
@@ -242,11 +228,9 @@ mod renderdoc {
     pub fn trigger_capture() -> bool {
         let mut api = API_PTR.load(Ordering::SeqCst);
         if api == 0 {
-            // RE-check each call until found (do not permanently cache "absent"): RenderDoc may be injected
-            // after boot via `renderdoccmd inject --PID` (the native-Windows capture path -- injecting at
-            // boot/device-creation stalls ER, bd STEP4-me3-native-renderdoc-dll-stalls-boot). trigger_capture
-            // only runs on slow steady frames, so the GetModuleHandle re-check is negligible. Cache only the
-            // positive result.
+            // Re-check each call until found: RenderDoc may be injected after boot via
+            // `renderdoccmd inject --PID` (injecting at boot/device-creation stalls ER). trigger_capture
+            // runs only on slow steady frames, so the re-check is negligible. Cache only the positive.
             api = resolve();
             if api != 0 {
                 API_PTR.store(api, Ordering::SeqCst);
@@ -286,8 +270,8 @@ fn renderdoc_slow_ms() -> f32 {
     if c != u32::MAX {
         return f32::from_bits(c);
     }
-    // Prefer a game-DIR marker file (er-quickload-rdoc-slow-ms.txt): env does not propagate through
-    // me3/Proton to the game process (bd correction-RenderDoc...), so a marker is the reliable way to set a
+    // Prefer a game-dir marker file (er-quickload-rdoc-slow-ms.txt): env does not propagate through
+    // me3/Proton to the game process, so a marker is the reliable way to set a
     // low threshold that captures the fast vanilla/mod reload (16-18ms) for the per-pass GPU A/B diff.
     let v = std::fs::read_to_string("er-quickload-rdoc-slow-ms.txt")
         .ok()
@@ -320,8 +304,8 @@ fn maybe_trigger_renderdoc(play_time_ms: i64, task_delta: f32, _tick_n: u64) -> 
         return caps;
     }
     let prev = PREV_PT.swap(play_time_ms, Ordering::SeqCst);
-    // One capture per in-world window (fixes "4x load1, 0x reload" -- MAX_CAPS was burned inside load1's
-    // window before the quit->reload). play_time not advancing = a load/loading pause; a sustained flat
+    // One capture per in-world window (so load1 cannot burn MAX_CAPS before the quit->reload).
+    // play_time not advancing = a load/loading pause; a sustained flat
     // window (>= LOADING_GAP_TICKS) is a load boundary that RE-arms the next window's single capture, so
     // we get load1 and each reload (a single in-world hiccup does not re-arm).
     if play_time_ms <= 0 || !(prev >= 0 && play_time_ms > prev) {
@@ -345,7 +329,7 @@ fn maybe_trigger_renderdoc(play_time_ms: i64, task_delta: f32, _tick_n: u64) -> 
     caps
 }
 
-/// Game-thread sampling profiler (bd: reload 29ms is CPU-bound, present=0.2ms). A separate thread
+/// Game-thread sampling profiler (reload 29ms is CPU-bound, present=0.2ms). A separate thread
 /// suspends the game/main thread during slow frames (`task_delta` >= threshold) and records its RIP as an
 /// RVA (rip - game_base); the histogram's top RVAs name the native function eating the reload's per-frame
 /// cost. No RenderDoc / no admin needed. Dumps `er-cpu-profile.txt` to the game dir.
@@ -403,20 +387,11 @@ mod profiler {
 
     /// Whether the sampler may run. Off unless `ER_QUICKLOAD_PROFILE_RIP=1`.
     ///
-    /// # Why a diagnostic that suspends the game thread cannot be on by default
-    ///
-    /// `sample_rip` calls `SuspendThread` on the game thread roughly once a millisecond for as
-    /// long as frames are slow, and boot is the longest run of slow frames there is. Meanwhile
-    /// every one of the twenty-one shells installs its detours through its own statically linked
-    /// MinHook, whose `Freeze()` suspends every other thread and rewrites their `RIP` through
-    /// `Get`/`SetThreadContext`. Two suspenders that do not know about each other, one of them
-    /// firing continuously, is the shape of the boot wedge: three measured boots have wedged
-    /// with the last log line being er-hook's `HOOK TRANSLATED`, which is the statement
-    /// immediately before `MH_CreateHook`.
-    ///
-    /// `er-boot-profiler` already treats exactly this mechanism as opt-in and names the switch;
-    /// this reuses it rather than inventing a second one, so one variable turns off every
-    /// thread-suspending diagnostic this workspace has.
+    /// `sample_rip` suspends the game thread about once a millisecond while frames are slow (all of
+    /// boot), while each shell's MinHook `Freeze()` suspends every other thread: two unaware
+    /// suspenders, the shape of the boot wedge (three measured boots wedged with the last log line
+    /// er-hook's `HOOK TRANSLATED`, just before `MH_CreateHook`). Same switch as
+    /// `er-boot-profiler`, so one variable governs every thread-suspending diagnostic.
     fn rip_sampling_enabled() -> bool {
         matches!(
             std::env::var("ER_QUICKLOAD_PROFILE_RIP").as_deref(),
@@ -499,9 +474,7 @@ mod profiler {
                 100.0 * *c as f64 / total as f64
             ));
         }
-        // Redirectable like every other per-run artifact, and it needs it more than most: this
-        // one is a bare `fs::write`, so it keeps zero previous generations — the run before this
-        // one is gone the instant this one dumps, with no `.prev` to fall back on.
+        // Redirectable like every per-run artifact: a bare `fs::write` keeps no `.prev`.
         let path = er_game_base::log::redirected_artifact_path(
             "ER_QUICKLOAD_CPU_PROFILE_PATH",
             "er-cpu-profile.txt",
@@ -533,10 +506,8 @@ fn render_sample(fields: &[(&str, String)]) -> String {
     render_sample_against(fields, &mut previous)
 }
 
-/// The whole of [`render_sample`] except for where the previous record is kept. Split out so the
-/// tests own their `previous` instead of racing each other through one process-wide static -- the
-/// elision is a function of the last record, and a test that cannot choose the last record is
-/// testing whichever test got there first.
+/// [`render_sample`] with the previous record passed in, so tests own their `previous` instead of
+/// racing through one process-wide static.
 fn render_sample_against(fields: &[(&str, String)], previous: &mut Option<Vec<String>>) -> String {
     // Length mismatch means the field list changed under a running process (it cannot, but a
     // stale vector would silently mis-pair names to values, which is worse than a fat record).
@@ -565,23 +536,14 @@ fn render_sample_against(fields: &[(&str, String)], previous: &mut Option<Vec<St
 /// worth separating.
 const UNRESOLVED_F32: f32 = -2.0;
 /// `oracle_play_time_ms` for "GameDataMan has no mapping on this build", as against `-1` for
-/// "resolved, no character loaded". Both are non-positive, so every existing reader treats them
-/// alike; only a human or a future gate reading the series can tell them apart, which is the point.
+/// "resolved, no character loaded". Both are non-positive, so existing readers treat them alike.
 const UNRESOLVED_I64: i64 = -2;
 /// Render a singleton pointer oracle: its address, or `"unmapped"` when the RVA has no mapping for
 /// the running build.
 ///
-/// # Why not just print `0x0`
-///
-/// Because that is what happened, and it hid for a whole run. `oracle_game_man_ptr` and
-/// `oracle_cs_menu_man_ptr` were `"0x0"` in all 4,350 records of `br-20260831-160354-2513` -- not
-/// because the game had no GameMan or CSMenuMan, but because the reads were aimed at 1.16.2
-/// addresses that 1.17 leaves blank. `"0x0"` is also the honest answer for a global the game has
-/// not built yet, so nothing downstream could tell a dead address from an early sample, and the
-/// two fields sat there looking like ordinary boot noise for the length of the file.
-///
-/// A distinct token cannot be mistaken for either. It is a string, and every reader of these two
-/// fields today is a human reading the series, so it costs no parser.
+/// `"0x0"` is the answer for a global the game has not built yet, so an unmapped address gets a
+/// distinct token (in run `br-20260831-160354-2513` stale-build reads printed `"0x0"` in all 4,350
+/// records).
 fn singleton_field(pointer: Option<usize>) -> String {
     match pointer {
         None => "\"unmapped\"".to_string(),
@@ -595,13 +557,7 @@ pub fn standalone_tick() {
     // Throttle disk writes so the series stays dense enough to sample the game frame time across a
     // ~3s vanilla-reload playable window -- ~0.2s between writes -- but no denser.
     //
-    // The floor is in time, not in ticks. This used to be `every 4th tick`, a frame-count proxy for
-    // that 0.2s which tightens exactly when the game is healthy: 0.2s at 20fps, 0.067s at 60fps. So
-    // the file grew three times denser than its own stated requirement precisely when nothing
-    // interesting was happening. Measured on run `br-20260831-160354-2513`: 4,350 records at a
-    // 115ms median -- already denser than the design target -- for 4.43 MB across 514s (31 MB/h),
-    // plus a 29 MB `.prev` beside it. A wall-clock floor delivers the documented spacing at any
-    // framerate.
+    // A wall-clock floor, not a tick count, so the spacing holds at any framerate.
     const MIN_SAMPLE_SPACING_MS: u64 = 200;
     let tick_ms = tick_ms();
     {
@@ -616,22 +572,12 @@ pub fn standalone_tick() {
     }
 
     let base = er_game_base::mem::game_module_base().unwrap_or(0);
-    // Every singleton read asks where the global lives on this build. This closure was
-    // `safe_read_usize(base + rva)` until 2026-08-31, and that one line is why four of the fields
-    // below were byte-identical in all 4,350 records of run `br-20260831-160354-2513`.
-    //
-    // That run read 1.16.2 slots on 1.17, where every `.data` global had moved. The reads did not
-    // FAIL -- they succeeded against whatever occupied the stale address, and the series recorded
-    // exactly what that was: `oracle_game_data_man_ptr` was `0x6e614d6e6f697463` in every single
-    // record, which is little-endian ASCII `"ctionMan"` -- eight bytes out of the middle of the
-    // RTTI type name `.?AVNWSteamConnectionManager@DLNW3@@`, which 1.17 parked where GameDataMan
-    // used to be. The other three stale slots landed in still-blank `.data` and read `0x0`, which
-    // is indistinguishable from a global the game has not created yet. That is the whole hazard: a
-    // wrong pointer oracle does not go quiet, it goes constant, and a constant is invisible.
-    //
-    // Every rva here is a 2.7.2.0 rva. `game_data_addr` answers `0` on any other build, which
-    // `safe_read_usize` then fails on -- so a wrong build reaches the UNMAPPED sentinels below
-    // instead of a plausible number.
+    // Every singleton read asks where the global lives on this build. A stale-build read succeeds
+    // against whatever occupies the address and goes constant (run `br-20260831-160354-2513`, 1.16.2
+    // slots on 1.17: `oracle_game_data_man_ptr` read `0x6e614d6e6f697463`, ASCII `"ctionMan"` out of
+    // the RTTI name `.?AVNWSteamConnectionManager@DLNW3@@`, in every record). Every rva here is a
+    // 2.7.2.0 rva; `game_data_addr` answers `0` on any other build, which `safe_read_usize` fails
+    // on, so a wrong build reaches the unmapped sentinels below.
     let read_singleton = |rva: usize, what: &'static str| -> Option<usize> {
         if base == 0 {
             return None;
@@ -657,12 +603,10 @@ pub fn standalone_tick() {
         "CS_MENU_MAN_GLOBAL_RVA",
     );
 
-    // Vanilla-reload FPS comparison (2026-07-22): read the game's own frame timer. CSFlipperImp
-    // singleton at 2.7.2.0 base+0x4590b78; task_delta (+0x268) = the game loop frame time
-    // (1/task_delta = fps), fixed_spf (+0x1c) = the flip target (0.0167=60). play_time
-    // (GameDataMan+0xa0, u32 ms) rises only while the world simulates -> the in-world/playable
-    // gate. Lets a telemetry-only run measure a user-driven native reload's playable fps to
-    // compare against our reload path. bd user-chose-vanilla-reload-comparison-2026-07-22.
+    // The game's own frame timer, so a telemetry-only run can measure a native reload's playable
+    // fps. CSFlipperImp singleton at 2.7.2.0 base+0x4590b78; task_delta (+0x268) = the game loop
+    // frame time (1/task_delta = fps), fixed_spf (+0x1c) = the flip target (0.0167=60). play_time
+    // (GameDataMan+0xa0, u32 ms) rises only while the world simulates -> the in-world/playable gate.
     //
     // The play-time offset is read off 2.7.2.0's own getter: `GetPlayTime` (`0x1402565a0`) is
     // `mov rax,[GameDataMan]; ...; mov eax,[rax+0xa0]`, byte-identical to the 1.16.2 body apart
@@ -673,8 +617,7 @@ pub fn standalone_tick() {
     // `-2.0` = the CSFlipperImp global could not be resolved for this build; `-1.0` = it resolved
     // and the object is not there (or the field read faulted). Every reader of these fields
     // (`analyze-core-contention.py`, `report-harness-phases.py`, `analyze-vanilla-reload-fps.py`)
-    // filters on a positive value, so the second sentinel costs them nothing and buys a run's
-    // telemetry the ability to say which of the two happened.
+    // filters on a positive value.
     let read_f32 = |ptr: Option<usize>, off: usize| -> f32 {
         match ptr {
             None => UNRESOLVED_F32,
@@ -724,16 +667,12 @@ pub fn standalone_tick() {
     let winreconfig_early_apply_ms = counters::WINRECONFIG_EARLY_APPLY_MS.load(Ordering::SeqCst);
     let winreconfig_early_apply_rect =
         counters::WINRECONFIG_EARLY_APPLY_RECT.load(Ordering::SeqCst);
-    // One field per row, so a field that did not move costs nothing. `render_sample` omits any
-    // field whose rendered value is byte-identical to the previously written record. Measured on
-    // run `br-20260831-160354-2513`: of 27 fields across 4,350 records, 18 never changed once and
-    // the 13 `oracle_winreconfig_*` counters alone were 58% of every line's bytes while changing
-    // at most twice all run. Every reader in the repo reaches these through `dict.get(...)` with a
-    // filter (`scripts/analyze-core-contention.py`, `analyze-vanilla-reload-fps.py`,
-    // `report-harness-phases.py`), so an absent field reads as "no new sample", which is exactly
-    // what it means. A field that genuinely varies per sample is never elided, so this tightens
-    // itself now that the singleton reads below go through the resolver: six of those 18 frozen
-    // fields were frozen because the reads were unresolved, not because nothing was happening.
+    // One field per row; `render_sample` omits any field byte-identical to the previous record
+    // (run `br-20260831-160354-2513`: 18 of 27 fields never changed in 4,350 records, and the 13
+    // `oracle_winreconfig_*` counters were 58% of every line's bytes). Every reader
+    // (`scripts/analyze-core-contention.py`, `analyze-vanilla-reload-fps.py`,
+    // `report-harness-phases.py`) uses `dict.get(...)` with a filter, so an absent field reads as
+    // "no new sample".
     let fields = [
         ("oracle_standalone_ticks", n.to_string()),
         ("oracle_game_module_base", format!("\"0x{base:x}\"")),

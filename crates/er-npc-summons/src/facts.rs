@@ -1,17 +1,10 @@
 //! World facts for the Lua brains: `LAB_WORLD.<key> = <value>` in the AI state.
 //!
-//! The lab's `spawn-npc.js` measured things a brain cannot ask the game for (is the player on a
-//! lift, which turtle is stuck, was the player hit) and pushed each one into `LAB_WORLD` when it
-//! changed. This is the DLL's side of that: a producer on the game task calls [`set`], and the
-//! `lua_pcall` detour in `brains` runs [`take_chunk`]'s chunk on the AI thread whenever the store
-//! has moved on since the last injection. Producers never touch Lua, and `brains` never needs to
-//! know which facts exist.
+//! A producer on the game task calls [`set`]; the `lua_pcall` detour in `brains` runs
+//! [`take_chunk`]'s chunk on the AI thread whenever the store changed. Producers never touch Lua.
 //!
-//! A value is a bool, a number or a list of numbers, the shapes every fact the turtles' brain reads
-//! has (strings broke the lab, so none are offered). A fact set with [`Notify::Replan`] also asks
-//! every AI the brain registered in `LAB_AI` to replan, as the lab's `lab_world_set` did for a fact
-//! that was not quiet, so a change such as stepping onto a lift is acted on now and not when the
-//! current goal runs out.
+//! A value is a bool, a number or a list of numbers (strings broke the lab). A fact set with
+//! [`Notify::Replan`] also makes every AI in `LAB_AI` replan, as the lab's `lab_world_set` did.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 

@@ -4,76 +4,44 @@ mod fallback_drives;
 use fallback_drives::own_stepper_idx10_fallbacks;
 
 pub(crate) use er_telemetry_core::counters::COLD_CHAR_MOUNT_FILE_ARMED;
-/// Module-level mirror of cold_char_mount_drive's internal MOUNT_PHASE, stored as `phase + 1`
-/// (0 = the cold mount never ran; 5 = PHASE_DONE = terminal, evidence collected). Exposed in
-/// telemetry as `oracle_cold_char_mount_phase` so the readiness watcher can tear the game down the
-/// instant the b80 outcome is observed instead of idling to the wall-clock cap.
+/// cold_char_mount_drive's MOUNT_PHASE + 1 (0 = never ran; 5 = PHASE_DONE), exported as
+/// `oracle_cold_char_mount_phase` so the readiness watcher can tear down on the outcome.
 pub(crate) use er_telemetry_core::counters::COLD_CHAR_MOUNT_PHASE_PUB;
-/// Armed from the reliable autoload-file channel (`own_dispatch=1` in er-quickload-autoload.txt) so the
-/// own-load m28 direct-enqueue lever (`AddDefaultFileLoadProcess`) runs without depending on env-var
-/// propagation through Proton. Defaults off; the lever also requires `OWN_LOAD_CONTINUE_FIRED` at fire
-/// time, so arming this alone cannot dispatch on a vanilla native menu load. Touches only world-asset
-/// file-load streaming -- no save IO, cannot autosave.
+/// Armed by `own_dispatch=1` in er-quickload-autoload.txt; see `own_dispatch_enabled`. (The
+/// autoload file reaches the DLL under Proton where env vars may not.)
 pub(crate) use er_telemetry_core::counters::OWN_DISPATCH_FILE_ARMED;
-/// Armed from the reliable autoload-file channel (`own_load_continue=1` in er-quickload-autoload.txt)
-/// so the final guarded `continue_confirm`/`SetState5` world-stream step (after the verify-only
-/// `own_load_drive` parse) runs without depending on env-var propagation through Proton.
-/// Save-writing when it fires -- gated hard on a real c30 + char fingerprint inside `own_load_drive`.
+/// Armed by `own_load_continue=1`; see `own_load_continue_enabled`.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_CONTINUE_FILE_ARMED;
-/// Armed from the reliable autoload-file channel (`own_load=1` in er-quickload-autoload.txt) so the
-/// save-safe verify-only own-load buffer-feed probe (`own_load_drive`) runs without depending on
-/// env-var propagation through Proton.
+/// Armed by `own_load=1`; see `own_load_enabled`.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_FILE_ARMED;
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_FORCED_CONTINUE_HANDOFF_MS;
-/// Armed from the reliable autoload-file channel (`own_load_install_job=1` in er-quickload-autoload.txt)
-/// so the menu-free LoadGame-job install lever runs without depending on env-var propagation through
-/// Proton. Defaults off. When armed (and `own_load` is armed so `own_load_drive` runs), the verify-only
-/// parse is followed by build (0x1408279b0; 1.16.2 `FUN_140826510`) + install (0x1407aa890; 1.16.2
-/// `FUN_1407a9560`) of the LoadGame
-/// MenuJobWithContext into `owner+0x130` -- Instead of the guarded continue_confirm/SetState5. Save-safe
-/// (build + first-tick deser only read the save; no SetState5, no autosave, no save write).
+/// Armed by `own_load_install_job=1`; see `own_load_install_job_enabled`.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_INSTALL_JOB_FILE_ARMED;
-/// Monotonic count of LoadGame-job install-lever fires (build + install into owner+0x130). Exposed in
-/// telemetry as `oracle_own_load_install_job_fired` so a probe can confirm the lever actually ran.
+/// Count of LoadGame-job install fires, exported as `oracle_own_load_install_job_fired`.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_INSTALL_JOB_FIRED;
-/// Module-level mirror of `own_load_drive`'s internal phase, stored as `phase + 1` (0 = the probe
-/// never ran; PHASE_DONE+1 = terminal, evidence collected). Exposed in telemetry as
-/// `oracle_own_load_phase` so the readiness watcher can tear the game down the instant the verify
-/// outcome is observed instead of idling to the wall-clock cap.
+/// `own_load_drive`'s phase + 1 (0 = never ran), exported as `oracle_own_load_phase` so the
+/// readiness watcher can tear down on the outcome.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_PHASE_PUB;
-/// Armed from the reliable autoload-file channel (`own_stepper=1` / `cold_char_mount=1` in
-/// er-quickload-autoload.txt) so the menu-free own-stepper + cold-char-mount paths can be enabled
-/// without depending on env-var propagation through Proton or game_directory_path() trigger files.
+/// Armed by `own_stepper=1` / `cold_char_mount=1` in er-quickload-autoload.txt.
 pub(crate) use er_telemetry_core::counters::OWN_STEPPER_FILE_ARMED;
 pub(crate) use er_telemetry_core::counters::PRODUCT_AUTOLOAD_ARMED;
 pub(crate) use er_telemetry_core::counters::TFC_FORCED_CONTINUE_HANDOFF_MS;
-/// Sentinel for an unreadable / not-yet-sampled world-load telemetry field (distinguishes
-/// "the chain pointer was null / RPM faulted" from a genuine 0). Chosen well outside any real
-/// state/count value so the readiness watcher and the agent can tell "frozen at a real value"
-/// from "never sampled".
+/// Sentinel for an unreadable or not-yet-sampled world-load telemetry field, distinct from a real 0.
 pub(crate) const OWN_LOAD_STREAM_FIELD_UNREAD: i64 = i64::MIN;
-/// Per-frame own-load world-stream stall telemetry (own-load-reaches-loading-screen-2026-06-22 /
-/// full-pipeline-traced-to-worldreswait-map-block-streaming). After own_load_continue fires the
-/// guarded continue_confirm/SetState5, the engine reaches the real-char loading screen but stalls
-/// (player never spawns). These mirror the deepest world-load pump values each frame so a probe log
-/// shows whether any of them advance over time (progress) vs are frozen (genuine stall). All are
-/// pure fault-tolerant reads (safe_read_*); they never change load behavior.
-/// Title owner committed/live state field (owner+0x48, == TITLE_OWNER_STATE_COMMITTED_OFFSET). 5 ==
-/// PlayGame/streaming after SetState5.
+/// Per-frame own-load world-stream telemetry (fault-tolerant reads): after own_load_continue's
+/// SetState5 the loading screen stalled with no spawn, and these show which pump values advance.
+/// Title owner committed state (owner+0x48, == TITLE_OWNER_STATE_COMMITTED_OFFSET); 5 = PlayGame.
 pub(crate) static OWN_LOAD_STREAM_OWNER_STATE: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(OWN_LOAD_STREAM_FIELD_UNREAD);
-/// Title owner requested/next state field (owner+0x4c, == TITLE_OWNER_STATE_OFFSET; the value the
-/// continue_confirm disasm context writes). Logged alongside +0x48 to disambiguate committed vs next.
+/// Title owner requested state (owner+0x4c, == TITLE_OWNER_STATE_OFFSET; written by continue_confirm).
 pub(crate) static OWN_LOAD_STREAM_OWNER_REQ_STATE: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(OWN_LOAD_STREAM_FIELD_UNREAD);
-/// MoveMapStep step-machine state (mms_state) = [[InGameStep(owner+0x2e8)+0xe8]+0x48]. The known
-/// stall floor is step 3 = STEP_WorldResWait. UNREAD if the InGameStep/MoveMapStep chain is null
-/// (e.g. before SetState5 builds it). This is the key world-load pump state.
+/// MoveMapStep state = [[InGameStep(owner+0x2e8)+0xe8]+0x48]; the stall floor is 3 =
+/// STEP_WorldResWait. UNREAD while the chain is null (before SetState5 builds it).
 pub(crate) static OWN_LOAD_STREAM_MMS_STATE: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(OWN_LOAD_STREAM_FIELD_UNREAD);
-/// Loaded-block count read by STEP_WorldResWait residency: [[[MoveMapStep+0xf0]+0x10]+0xb3140].
-/// 0 == no map-block registered yet (setup gap); >0 == streaming in progress (the count/phase
-/// is the real progress signal). UNREAD if the resmgr chain is null.
+/// Loaded-block count STEP_WorldResWait reads: [[[MoveMapStep+0xf0]+0x10]+0xb3140]. 0 = no block
+/// registered yet; >0 = streaming. UNREAD if the resmgr chain is null.
 pub(crate) static OWN_LOAD_STREAM_BLOCK_COUNT: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(OWN_LOAD_STREAM_FIELD_UNREAD);
 /// The world coord/map-id MoveMapStep requests in STEP_WorldResWait ([[MoveMapStep+0xf0]+0x2c]).
@@ -94,31 +62,24 @@ pub(crate) static OWN_LOAD_STREAM_C30: std::sync::atomic::AtomicI64 =
 /// Monotonic count of frames the per-frame stall telemetry has sampled (since own_load armed). Pairs
 /// with the values above: if frames climb but every value is frozen, that is a genuine stall.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_STREAM_FRAMES;
-/// Whether the local player (WorldChrMan/PlayerIns) has resolved during the world-stream observe
-/// window. 1 == present (the world spawned), 0 == absent (still on the loading screen), UNREAD
-/// (i64::MIN) == not yet observed. The recurring observer publishes this so a probe can see the
-/// loading screen -> spawn transition (or its absence) alongside mms_state/block_count.
+/// Local player resolved during the observe window: 1 = spawned, 0 = still loading, UNREAD = not
+/// yet observed.
 pub(crate) static OWN_LOAD_STREAM_PLAYER_PRESENT: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(OWN_LOAD_STREAM_FIELD_UNREAD);
-/// InGameStep+0xd8 pending phase byte, read purely by the recurring observer (no call). Together with
-/// the requested BlockId below it discriminates whether play_game_submit's handoff ran. UNREAD if the
-/// InGameStep handle is null. (own-load-worldreswait-is-block-registration-not-coord-2026-06-22)
+/// InGameStep+0xd8 pending phase byte; with the requested BlockId below, tells whether
+/// play_game_submit's handoff ran. UNREAD if InGameStep is null.
 pub(crate) static OWN_LOAD_STREAM_INGAME_PHASE: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(OWN_LOAD_STREAM_FIELD_UNREAD);
 /// InGameStep+0x100 requested BlockId (u32), read purely. == the saved BlockId (e.g. 0x1c000000) when
 /// play_game_submit primed the request; 0/unset when it did not. UNREAD if InGameStep is null.
 pub(crate) static OWN_LOAD_STREAM_REQ_BLOCKID: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(OWN_LOAD_STREAM_FIELD_UNREAD);
-/// 1 == a block whose areaId equals the coord-derived target area (e.g. 0x1c for m28) is registered
-/// in [resmgr+0xb3030]; 0 == absent (registration gap). UNREAD if the resmgr/scan chain is null. The
-/// presence/absence of this block is the discriminator (registration gap vs streaming gap).
+/// 1 = a block whose areaId equals the coord-derived target area (e.g. 0x1c for m28) is registered
+/// in [resmgr+0xb3030]; 0 = registration gap (vs a streaming gap). UNREAD if the chain is null.
 pub(crate) static OWN_LOAD_STREAM_TARGET_BLOCK_PRESENT: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(OWN_LOAD_STREAM_FIELD_UNREAD);
-/// Set true the instant `own_load_continue_fire` returns from the native continue_confirm (SetState5
-/// started the title->ingame transition). The recurring game task gates its world-stream observer on
-/// this flag so it keeps logging through the loading screen -- own_stepper_idx10 (a title-phase task)
-/// stops ticking once SetState5 starts the transition, so the observer must live in the per-frame
-/// game task instead. (own-load-stream-observer-must-be-recurring-task-2026-06-22)
+/// Set when `own_load_continue_fire` returns from continue_confirm. Gates the world-stream observer
+/// in the per-frame game task, because own_stepper_idx10 stops ticking once SetState5 runs.
 pub(crate) static OWN_LOAD_CONTINUE_FIRED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -142,30 +103,18 @@ pub(crate) fn mark_tfc_forced_continue_handoff() {
     );
     mark_own_load_forced_continue_handoff();
 }
-/// InGameStep = *(owner+TITLE_OWNER_JOB_OFFSET), cached at fire time. It was already non-null at
-/// frame 0 (observed 0x7fff21e09a40) so caching it then captures a stable handle the recurring
-/// observer can walk to MoveMapStep even after the title task stops running. 0 == not cached.
+/// InGameStep = *(owner+TITLE_OWNER_JOB_OFFSET), cached at fire time (already non-null then) for
+/// the observer after the title task stops. 0 = not cached.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_INGAMESTEP_CACHED;
-/// The SetState-able title owner threaded into continue_confirm, cached at fire time so the recurring
-/// observer reads the world-stream from the same object the load was kicked on (not a fresh
-/// own_stepper owner, which stops being supplied once the title task dies). 0 == not cached.
+/// The title owner passed to continue_confirm, cached at fire time for the observer. 0 = not cached.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_OWNER_CACHED;
-/// Path B (own_load_pump). Armed from the reliable autoload-file channel (`own_load_pump=1` in
-/// er-quickload-autoload.txt). Defaults off. When armed (and `own_load` is armed so `own_load_drive`
-/// runs the verify-only parse), the parse is followed by build of the LoadGame `MenuJobWithContext`
-/// with real mss-derived ctx; the job ptr is then privately pumped (its `Run` ticked every frame from
-/// the recurring game task) to completion -- Without installing into owner+0x130 / any queue / the
-/// CSMenuMan dialog stack. After the pumped job reaches `state==Success`, the guarded SetState5
-/// transition fires once to drive title->ingame. Takes precedence over own_load_install_job /
-/// own_load_continue. (autoload-world-load-coupled-to-csmenuman-dialog-verdict-2026-06-22)
+/// Armed by `own_load_pump=1`; see `own_load_pump_enabled`. Takes precedence over
+/// own_load_install_job and own_load_continue.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_PUMP_FILE_ARMED;
-/// The built LoadGame job pointer the recurring task pumps each frame. 0 == not built / not armed.
-/// Set once by `own_load_pump_fire`; read+ticked by the recurring observer's sibling pump.
+/// The LoadGame job the game task pumps each frame (set by `own_load_pump_fire`). 0 = not built.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_PUMP_JOB;
-/// Monotonic frame counter for the recurring world-stream observer (advances every game-task frame
-/// the observer is active). Distinct from OWN_LOAD_STREAM_FRAMES (which the old own_stepper-sited
-/// telemetry also bumps): this is the "frame=N" the recurring observer's debug line prints so the
-/// trend across the loading screen is visible.
+/// Frames the recurring world-stream observer has run (the "frame=N" in its log line); separate
+/// from OWN_LOAD_STREAM_FRAMES.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_STREAM_RECUR_FRAMES;
 /// The MenuJobState the last `Run` pump returned (result+0x0): 1=Continue (still working), 2=Success
 /// (done OK), 3=Failed. `i64::MIN` (UNREAD) before the first pump. Exposed as `oracle_own_load_pump_state`.
@@ -175,11 +124,10 @@ pub(crate) static OWN_LOAD_PUMP_STATE: std::sync::atomic::AtomicI64 =
 /// the first pump. Exposed as `oracle_own_load_pump_subcode` for the 5/2/6 streaming-stage discriminator.
 pub(crate) static OWN_LOAD_PUMP_SUBCODE: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(OWN_LOAD_STREAM_FIELD_UNREAD);
-/// Monotonic count of `Run` pumps fired (each frame the job is ticked). 0 == the pump never ran.
-/// Exposed as `oracle_own_load_pump_fired` so a probe can confirm the per-frame pump is actually ticking.
+/// Count of `Run` pumps, exported as `oracle_own_load_pump_fired`.
 pub(crate) use er_telemetry_core::counters::OWN_LOAD_PUMP_FIRED;
-/// Set true once the pumped job reached a terminal state (Success/Failed) and the one-shot transition
-/// was handled, so we never re-pump or re-transition. Exposed as `oracle_own_load_pump_done`.
+/// Set once the pumped job reached Success/Failed and the one-shot transition ran. Exported as
+/// `oracle_own_load_pump_done`.
 pub(crate) static OWN_LOAD_PUMP_DONE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 pub(crate) use er_telemetry_core::counters::PRODUCT_CORE_AUTOLOAD_TICKS;
@@ -368,22 +316,18 @@ pub(crate) use er_telemetry_core::counters::TFC_AUTO_MENU_OPENED;
 /// One-shot guard for `maybe_fire_tfc_continue` (0 = not yet fired).
 pub(crate) use er_telemetry_core::counters::TFC_CONTINUE_FIRED;
 #[cfg(feature = "quit-rows")]
-/// Throttle counter for the dialog+0x50 load-vector readiness gate in `maybe_fire_tfc_continue`
-/// (logs the count value occasionally while waiting for it to become a valid has-room vector).
+/// Log throttle for the dialog+0x50 load-vector readiness gate in `maybe_fire_tfc_continue`.
 pub(crate) use er_telemetry_core::counters::TFC_LOAD_VEC_WAIT_TICKS;
 /// Trampoline for the hooked TitleTopDialog::update (`title_update_detour` -> original). 0 = not hooked.
 pub(crate) use er_telemetry_core::counters::TITLE_UPDATE_ORIG;
 
-/// Detour for CS::TitleTopDialog::update (2.7.2.0 0x1409ac260, vtable slot 2). Runs in the pump'S frame with
-/// the live dialog (rcx) -- the in-context timing our recurring-game-task build lacked. Calls the
-/// original first (the pump sets up the live dialog state + drains the menu jobs), then runs the gated
-/// one-shot Continue build (`maybe_fire_tfc_continue`), so it builds with the now-live dialog fields
-/// (dialog+0x50 valid -> no mis-context overflow). Build is catch_unwind-wrapped so the pump always
-/// proceeds. bd hook-design-titletopdialog-update-0x1409aac10-incontext-build-2026-06-23.
+/// Detour for CS::TitleTopDialog::update (2.7.2.0 0x1409ac260, vtable slot 2): runs in the pump's
+/// frame with the live dialog (rcx). The original first (sets up dialog state, drains menu jobs),
+/// then the one-shot Continue build (`maybe_fire_tfc_continue`) with dialog+0x50 valid.
+/// catch_unwind-wrapped so the pump always proceeds.
 pub(crate) unsafe extern "system" fn title_update_detour(dialog: usize, delta: f32, input: usize) {
-    // TitleTopDialog::update reads the global accept byte and invokes open_menu at the tail of this
-    // exact frame. Delivering it from the recurring game task races menu handlers that clear the
-    // byte before that read; product autoload therefore arms it immediately before the original.
+    // update reads the global accept byte and calls open_menu at the end of this frame; set from the
+    // game task it races handlers that clear it, so arm it right before the original.
     if product_autoload_enabled()
         && let Ok(base) = game_module_base()
     {
@@ -397,7 +341,6 @@ pub(crate) unsafe extern "system" fn title_update_detour(dialog: usize, delta: f
             unsafe { std::mem::transmute(orig_addr) };
         unsafe { orig(dialog, delta, input) };
     }
-    // In-context now (pump frame, live dialog). Run the gated one-shot Continue build.
     if let Ok(base) = game_module_base() {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             maybe_fire_tfc_continue(base)
@@ -405,15 +348,12 @@ pub(crate) unsafe extern "system" fn title_update_detour(dialog: usize, delta: f
     }
 }
 
-// ===== readiness-gated press-any-button advance (golden path, zero-input) =====
-// The press-any-button gate is code, not a packed asset: the per-frame node-update/builder
-// 0x1407ae4f0 (2.7.2.0) builds the MenuJobWait job into [step+0x130]; the job completes when predicate
-// (1.16.2 0x1407a9200, `*rcx>=2`) sees [job+0x1e8]>=2 (the press-count the native node bumps on the bound
-// keycode [job+0x180]). We readiness-gate the existing job zero-input: hook the node-update, and once
-// the job is built+valid (we are at press-any-button) and settled, write [job+0x1e8]=2 so the job's
-// own predicate passes and it completes via its normal path (bootstrap cascade intact). No new job (no
-// cap-8 overflow), no replace, no file mod, no input. Distinct from the dead latch-force 0x143d8c740
-// (skipped bookkeeping -> crash). bd press-any-button-golden-lever-job1e8-readiness-2026-06-23.
+// ===== press-any-button advance (zero-input) =====
+// The node-update/builder 0x1407ae4f0 (2.7.2.0) builds the MenuJobWait job into [step+0x130]; it
+// completes when its predicate (1.16.2 0x1407a9200, `*rcx>=2`) sees [job+0x1e8]>=2, the press count
+// the node bumps on the bound keycode [job+0x180]. Once the job is built and settled, write
+// [job+0x1e8]=2 so it completes on its normal path. (Forcing the latch 0x143d8c740 instead skipped
+// bookkeeping and crashed.)
 
 /// Trampoline to the original PAB node-update. 0 = not hooked.
 pub(crate) use er_telemetry_core::counters::PAB_ADVANCE_ORIG;
@@ -437,18 +377,11 @@ pub(crate) unsafe extern "system" fn pab_node_update_detour(
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         pab_advance_try(step)
     }));
-    // PAB deterministically wins the shared MinHook slot at 0x7ae4f0 (MENU_WINDOW_JOB_RUN_RVA ==
-    // PAB_NODE_UPDATE_RVA), so it must also run the System->Quit post-original work here. Root cause
-    // (2026-07-15): Three detours target 0x7ae4f0 (PAB, System->Quit MenuWindowJob::Run, and the dead
-    // title-cover hook); MinHook binds only one. On native Windows the inline/early PAB install wins and
-    // the background-thread System->Quit install fails ALREADY_CREATED, so `system_quit_menu_window_run_post`
-    // -- the sole writer of the hide latch (SYSTEM_QUIT_REAL_WINDOWS_HIDDEN) and the slot-activation gate
-    // latch (SYSTEM_QUIT_PROFILE_SELECT_WINDOW) -- never ran, giving both the ghosting and the
-    // non-interactive ProfileSelect. Under Wine the scheduler happened to let System->Quit win. Making the
-    // guaranteed winner (PAB) call run_post removes the race on both platforms. `step`==rcx==the
-    // MenuWindowJob `this`; `ret`==the Run return; run_post early-returns for non-System/ProfileSelect jobs
-    // so this is cheap on every other Run pass. Recursion-guarded: a Run re-entered from run_post's own
-    // return-title submit must not re-run run_post.
+    // This detour is the one MinHook binding on 0x7ae4f0 (MENU_WINDOW_JOB_RUN_RVA ==
+    // PAB_NODE_UPDATE_RVA), so it runs the System->Quit post-original work too:
+    // `system_quit_menu_window_run_post` is the only writer of SYSTEM_QUIT_REAL_WINDOWS_HIDDEN and
+    // SYSTEM_QUIT_PROFILE_SELECT_WINDOW. `step` is the MenuWindowJob `this`, `ret` the Run return.
+    // Recursion-guarded: a Run re-entered from run_post's return-title submit must not re-run it.
     if crate::constants::TITLE_CUSTOM_COVER_RUN_RECURSION.load(Ordering::SeqCst) == 0 {
         crate::constants::TITLE_CUSTOM_COVER_RUN_RECURSION.store(1, Ordering::SeqCst);
         let n = crate::constants::PAB_RUN_POST_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
@@ -457,24 +390,15 @@ pub(crate) unsafe extern "system" fn pab_node_update_detour(
                 "pab-run-post: PAB detour (deterministic 0x7ae4f0 winner) drove system_quit_menu_window_run_post #{n}"
             ));
         }
-        // The Save Game row's destination browser, on every build. It used to be one block inside
-        // `run_post`, which is `quit-rows` only, so a build without the cloned rows staged a browser
-        // request that nothing consumed and the row read as a no-op (run br-20260912-190345-54bb).
-        // Save Game is a vanilla row and its browser is not one of the cloned rows, so its pump runs
-        // here, unconditionally, and `run_post` no longer carries a second copy.
-        //
-        // Reaching this line at all was the second half of the same defect: this detour used to be
-        // installed only when the boot autoload wanted it, so a `quit-rows` build without
-        // `autoload` ran no pump either (run br-20260913-154820-c63f). Its install gate is
-        // `crate::menu_window_run_gate` now, which counts the rows as their own consumer.
+        // The Save Game row's destination browser pump, on every build with the row (Save Game is a
+        // vanilla row, not one of the cloned `quit-rows`). `crate::menu_window_run_gate` installs
+        // this detour for it.
         #[cfg(feature = "save-game-row")]
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             er_quit_menu_core::save_picker_menu::save_flow_menu_pump()
         }));
-        // Still `quit-rows`: this body lives in the `quit-rows` directory, so it cannot be
-        // widened here. A `save-game-row` build gets the equivalent pump from
-        // `er_quit_menu_core::menu_pump::install_quit_menu_window_run_hook`, armed beside the row
-        // in `layout_global_hooks`, which is the same pump the standalone shell uses.
+        // Its body lives under `quit-rows`; a `save-game-row` build gets the equivalent pump from
+        // `er_quit_menu_core::menu_pump::install_quit_menu_window_run_hook` (`layout_global_hooks`).
         #[cfg(feature = "quit-rows")]
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             crate::startup_hooks::system_quit_menu_window_run_post(step, ret)
@@ -506,25 +430,13 @@ pub(crate) struct NativeContinueItemAction {
 
 pub(crate) use er_title_flow::StartupModalBlockingState;
 
-/// Own-the-STEPPER step 2 (the load driver): runs in-context at idx10 (STEP_MenuJobWait,
-/// rcx=owner, rdx=FD4Time) as a real FD4 step. After letting the boot settle to the
-/// stable press-any-button state, it drives the game's own load: SetState(3=BeginTitle)
-/// builds the Continue/Load menu + sets GameMan+0xc30 to the most-recent saved map, then
-/// the native Continue confirm 0x140b0fd50 (via a {[+8]=owner} shim) does slot-select +
-/// child-request + SetState(5=PlayGame). The native pump then loads the world, skipping
-/// the entire variable UI -- no input, no menu traversal.
+/// The own-stepper load driver, run in-context at idx10 (STEP_MenuJobWait, rcx=owner,
+/// rdx=FD4Time) as a real FD4 step. See `own_stepper_idx10_fallbacks` for the phases.
 pub(crate) unsafe extern "system" fn own_stepper_idx10(owner: usize, framectx: usize) {
     let n = OWN_STEPPER_CALLS.fetch_add(OWN_STEPPER_CALL_INC, Ordering::SeqCst) as u64;
     let base = OWN_STEPPER_BASE.load(Ordering::SeqCst);
     let phase = OWN_STEPPER_PHASE.load(Ordering::SeqCst);
     let gm = game_man_ptr_or_null();
-    // A golden baseline branch used to cache the live title owner into OWN_LOAD_OWNER_CACHED here so
-    // the recurring world-stream observer could follow a user-driven vanilla load. Its gate,
-    // `golden_observe_enabled()`, has returned a literal `false` since it was introduced, so the
-    // cache never happened and the observer's golden entry condition (deleted with it in
-    // own_load/drive.rs) could never be met either. OWN_LOAD_OWNER_CACHED keeps its one real
-    // writer: the own-load continue_confirm fire site, which caches the exact owner/InGameStep it
-    // kicked the load on.
     let read_gm = |off: usize| {
         if gm != TITLE_OWNER_SCAN_START_ADDRESS {
             unsafe { *((gm + off) as *const i32) }
@@ -547,17 +459,6 @@ pub(crate) unsafe extern "system" fn own_stepper_idx10(owner: usize, framectx: u
         }
     };
     let want_slot = OWN_STEPPER_SLOT.load(Ordering::SeqCst);
-    // Observe-only native-load mode (gated off by default). Takes precedence over all the
-    // own_stepper forcing logic below: it does not force the title machine -- the native boot
-    // advances naturally via pass-through, and once the live menu is rendered + settled we fire
-    // the native Load-Game node's run exactly once, then keep observing so the golden oracle is
-    // written as the native pump loads the char. Pure read-only until the one-shot fire.
-    // An observe-only native full-save-read mode used to take precedence over everything below:
-    // `if native_fullread_enabled() { native_fullread_tick(owner, base, n); pass_through(false);
-    // return; }`. That gate has returned a literal `false` since it was introduced, so idx10 has
-    // always fallen straight through to the fallbacks macro. `native_fullread_tick` itself still
-    // lives in continue_load/slot_resolution.rs and is still installed as a `TitleFlowHost` field
-    // by bootstrap.rs; only this unreachable dispatch is gone.
     own_stepper_idx10_fallbacks!(
         owner,
         framectx,

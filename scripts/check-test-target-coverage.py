@@ -122,20 +122,14 @@ import test_target_inventory as tti  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# The exemption list lives in a file, not here (2026-09-01). Both lists below used to be
-# Python dict literals at this spot, which is the wrong place for them twice over: an addition
-# reads as a code change and slides past review in a diff full of them, and nothing enforced
-# the other direction, so an entry stayed after the thing it excused was fixed. They are now
-# scripts/unexecuted-tests-allowlist.txt, in the shape this repo already uses for
-# oracle-writers-allowlist.txt / counter-writers-allowlist.txt / rva-alias-allowlist.txt: an
-# unlisted offender is red, and a listed non-offender is red, so the list can only shrink.
+# The exemption list is scripts/unexecuted-tests-allowlist.txt, in the shape of the repo's other
+# allowlists: an unlisted offender is red, and a listed non-offender is red, so the list can only
+# shrink.
 ALLOWLIST_NAME = "unexecuted-tests-allowlist.txt"
 
 # The exemption kinds the file may use. `no-host-runner` is the one with teeth: its ceiling is
-# zero and it is not a number to bump, because "this crate's tests cannot run on a host" is the
-# exact sentence the 251 unrun tests would have been filed under if anyone had bothered to file
-# them. A windows-only cdylib does not qualify -- its tests belong in the `cargo xwin test
-# --lib` list in check-rust-build.sh, which runs them under wine.
+# zero and it is not a number to bump. A windows-only cdylib does not qualify -- its tests
+# belong in the `cargo xwin test --lib` list in check-rust-build.sh, which runs them under wine.
 ALLOWLIST_KINDS = ("feature-gated", "orphaned-file", "no-host-runner")
 
 
@@ -212,9 +206,8 @@ def load_allowlist(root: Path) -> Allowlist:
 
 # Measured properties, not frozen totals. `cargo test -- --list` counts were measured for
 # each of these on 2026-08-31 and are recorded in --verify-against-cargo below, but they are
-# not asserted as literals here: three agents are editing this workspace concurrently and a
-# frozen total goes red on somebody else's new test, which trains people to bump the number
-# instead of reading it. What is asserted is the mechanism each crate demonstrates -- the
+# not asserted as literals here: a frozen total goes red on somebody else's new test. What is
+# asserted is the mechanism each crate demonstrates -- the
 # thing a blinded matcher destroys. Exact-number calibration lives in
 # `--verify-against-cargo`, which runs the real cargo commands and is deliberately not in
 # check.sh (it costs a windows cross-compile and a wine run).
@@ -229,25 +222,11 @@ def load_allowlist(root: Path) -> Allowlist:
 #   er-gfx                    `include!` + integration targets         host 162
 #   er-build-import-runtime   whole crate `#![cfg(windows)]`           host - / win 2
 LIVE_PROPERTIES: list[tuple[str, str, str]] = [
-    # The bound was `> 50` until 2026-09-11, when this crate measured 45. Nothing broke: the
-    # count falls as the extraction roadmap moves modules into crates, and it had gone 91 -> 45
-    # in eleven days. What the property is watching is the mechanism -- a crate whose every test
-    # is invisible to the host -- so the floor is set well under the current count rather than
-    # re-pinned to it, because a bound that tracks the census has to be edited by whoever shrinks
-    # the crate, which is the "bump the number" habit these properties were written to avoid.
-    # `host_runnable == 0` was the second half of this until 2026-09-14, and by then it described
-    # a crate that no longer existed. Four modules are now declared above the `#[cfg(windows)]`
-    # block on purpose -- profile_select_chrome_gate, orphan_title_window, autoload_cover_gates
-    # and menu_window_run_gate -- each carrying a "Deliberately outside" comment saying why: they
-    # are pure composition predicates with no game in them, so their 26 tests run on the host
-    # under the `-p er-quickload --lib` line in check.sh. That is the extraction roadmap working,
-    # not a gate slipping, and pinning `== 0` would have made host-testable logic a gate failure.
-    #
-    # The replacement is a relation rather than a floor, for the reason the header gives: a bound
-    # that tracks the census has to be edited by whoever changes the crate, which is the "bump the
-    # number" habit these properties exist to avoid. `windows_only > host_runnable` says the thing
-    # that is still true and still worth proving -- per-`mod` gating hides the BULK of this
-    # crate's tests from a host run -- and a blinded windows matcher destroys it just as
+    # The count falls as the extraction roadmap moves modules into crates, so the floor sits well
+    # under it, and the rest is a relation rather than a floor: some modules are declared above
+    # the `#[cfg(windows)]` block on purpose (each with a "Deliberately outside" comment) and their
+    # tests run on the host. `windows_only > host_runnable` says per-`mod` gating hides the bulk of
+    # this crate's tests from a host run, and a blinded windows matcher destroys it just as
     # thoroughly as it destroyed `== 0`, because blinding moves every windows-only test onto the
     # host side and flips the inequality.
     ("er-quickload", "lib.windows_only > 10 and lib.windows_only > lib.host_runnable",
@@ -747,8 +726,7 @@ def selftest(blind_windows: bool) -> int:
             problems.append(f"integration target not reported: {failures}")
         # ...and the headline must count both clauses of that one finding. `plain` loses 2 lib
         # tests and 1 integration test in the same message; a summariser that reads only the
-        # first clause reports 2. That is the exact bug that made the live gate announce 251
-        # when the number was 288 -- caught here rather than in a message nobody re-derives.
+        # first clause reports 2.
         if count_unrun_tests(failures) != 3:
             problems.append(
                 "the headline undercounts a multi-clause finding: "
@@ -785,8 +763,7 @@ def selftest(blind_windows: bool) -> int:
 
     with tempfile.TemporaryDirectory() as td:
         # (d) a test behind a feature no runner enables must be a finding, and naming that
-        #     feature on the runner must silence it. This is er-game-base's `game-types`
-        #     shape: 2 tests that no command in the repo built until the feature was passed.
+        #     feature on the runner must silence it (er-game-base's `game-types` shape).
         root = _write_fixture(
             Path(td),
             "cargo test -p plain\ncargo test -p nativey --lib\n",
@@ -896,9 +873,8 @@ def prove_selftest_catches_regression() -> int:
         print(proc.stdout, file=sys.stderr)
         return 1
     # ...and it must go red for the right reason. A selftest that was already failing on an
-    # unrelated assertion satisfies "returncode != 0" while proving nothing about the matcher,
-    # which is exactly the shape of instrument this repo keeps getting bitten by. Demand the
-    # specific windows findings.
+    # unrelated assertion satisfies "returncode != 0" while proving nothing about the matcher.
+    # Demand the specific windows findings.
     combined = proc.stdout + proc.stderr
     required = [
         "windows_only = 0",  # the synthetic fixture stopped seeing every windows mechanism

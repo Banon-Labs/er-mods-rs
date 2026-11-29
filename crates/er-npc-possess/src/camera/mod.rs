@@ -1,87 +1,40 @@
-//! The camera layer -- stack layer 5. Framing the thing you are wearing.
+//! The camera layer: framing the body being worn.
 //!
-//! # The problem
+//! The possession seam (`WorldChrManDbg+0xb8 camOverrideChrIns`) makes the camera and lock-on
+//! follow the creature, but the follow camera's distance and pivot height come from a
+//! `LockCamParam` row sized for a 1.5 m capsule. [`geometry`] derives both for the worn body from
+//! the framing the vanilla row gives the player.
 //!
-//! Layer 2's seam (`WorldChrManDbg+0xb8 camOverrideChrIns`) already makes the camera and lock-on
-//! follow the possessed creature for free. What it does not do is change the camera's SHAPE: the
-//! follow camera's distance and pivot height come from a `LockCamParam` row sized for a 1.5 m
-//! capsule, so wearing an Ancient Dragon puts the camera inside the model. This layer solves those
-//! two numbers for the body actually being worn -- see [`geometry`], which derives them rather
-//! than tuning them, from the framing the vanilla row gives the player.
+//! At possession start the creature's `CSChrPhysicsModule+0x340 hitHeight` (what
+//! `CS::ChrIns::GetPhysicsHitHeight` returns) becomes two numbers in this DLL's own copy of the
+//! camera's `LockCamParam` row, and `ChrExFollowCam+0x468` (the highest-precedence input to
+//! `ApplyZoomLerp`, written by nothing in the game) is pointed at an id the table lacks. A detour
+//! on `LookupLockCamParam` (2.7.2.0 `0x140d40ba0`, [`getter`]) answers that id with the copy. On
+//! release `+0x468` goes back. See [`game`], [`served`] and [`layout`].
 //!
-//! # How, in one paragraph
+//! No param row is written: Seamless Co-op's `lobby_key` fingerprints the loaded tables. The
+//! detour is a 2.7.2.0 rva, so other builds keep the vanilla framing.
 //!
-//! At possession start it reads the creature's own physics capsule -- `CSChrPhysicsModule+0x340
-//! hitHeight`, the value `CS::ChrIns::GetPhysicsHitHeight` returns -- turns it into two camera
-//! numbers ([`geometry`]), puts them into this DLL's own copy of the `LockCamParam` row the camera
-//! was using, and points `ChrExFollowCam+0x468` at an id the table does not contain. That field is
-//! the highest-precedence input to the engine's own per-frame `ApplyZoomLerp`, and nothing in the
-//! game ever writes it. `ApplyZoomLerp` looks the id up through `LookupLockCamParam`, and a detour
-//! there ([`getter`]) answers that one id with the copy. On release `+0x468` goes back and the
-//! copy stops being served. See [`game`] for the sequence, [`served`] for why the id is one the
-//! table lacks, and [`layout`] for the offsets and their proof.
+//! # Not done
 //!
-//! # What it costs, and what it does not
-//!
-//! It writes **no param row**. Seamless Co-op's `lobby_key` is a fingerprint of the param tables as
-//! loaded, so a resident row patched for the length of a possession -- which is what this layer
-//! used to do -- put the player in a matchmaking pool of one for that long. The resident tables are
-//! only ever read here.
-//!
-//! It costs **one detour**, on `LookupLockCamParam` (2.7.2.0 `0x140d40ba0`), installed the first
-//! time a possession wants an adapted camera. Its address is a 2.7.2.0 rva, so it exists on 2.7.2.0
-//! only; every other build keeps the vanilla framing and the derived file says why. Both
-//! singletons still come from `fromsoftware-rs`'s DLRF name resolution and everything else is a
-//! struct field.
-//!
-//! # What it deliberately does not do, named so nobody goes looking
-//!
-//! * **The dummy-poly anchor.** `GameMan+0x50 cameraFollowDummyPoly` makes the camera pivot on a
-//!   named bone (220 is the chest on 401 of 422 chr FLVERs) instead of on the character transform,
-//!   and it would frame a quadruped better than a height offset can. It is not used, for two
-//!   reasons that compound: `GameMan::_Update` resets that field to -1 every frame so it would
-//!   need a per-frame write, and `GetDmypolyPosition` pre-fills an identity matrix and ignores its
-//!   own found-count, so a creature without dummy 220 gets pivoted on the world origin rather than
-//!   on itself. Guarding that needs `CS::ChrIns::ChrHasDmypolyId`, which is a game address this
-//!   layer would otherwise not spend. The `chrOrgOffset_Y` path costs neither, and the two are
-//!   alternatives rather than additions -- the offset cancels out on the dummy path.
-//! * **Either pitch limit.** `ChrExFollowCam.anglesEuler.x` is clamped in `applyControlMovement`
-//!   (1.16.2 `0x1403b7be0`) between `+0x258`, which `ApplyZoomLerp` fills from the row's
-//!   `rotRangeMinX` (-40 degrees for the player), and `+0x25c`, which the constructor fixes at
-//!   `0x3f9c61aa` = +70 degrees and which nothing else in the image writes. Positive is the camera
-//!   above the subject looking down -- see [`geometry`] for how that sign was established -- so
-//!   `+0x25c` is the overhead limit and `rotRangeMinX` is the limit on dropping below.
-//!
-//!   Neither is touched. The framing this layer holds is pitch-invariant (similarity preserves
-//!   angles), so no amount of subject size makes 70 degrees of overhead insufficient; and writing
-//!   `rotRangeMinX` would override a narrowing some map region asked for, in exchange for nothing.
-//!   `+0x2d4 verticalAngleLimit` (60 degrees, also ctor-fixed) is a third field and is not the
-//!   pitch clamp at all -- `applyControlMovement` uses `cos(it)` as a threshold on a normalised
-//!   direction, in the auto-rotation branch.
-//! * **The mount blend.** `ApplyZoomLerp` has a second branch, taken when
-//!   `ChrExFollowCam+0x488` is set, which adds the delta between two `LockCamParamLookupResult`s
-//!   the CONSTRUCTOR cached (rows 1000 and 1001 at `+0x478`/`+0x480`, against row 0 at `+0x470`)
-//!   to every value it just derived from our row. That is the Torrent zoom blend, and it is left
-//!   alone: the deltas are the game's own and the engine clamps the result (distance to 100, pivot
-//!   to 10, FOV to pi), so possessing while mounted gets a camera that is blended rather than
-//!   wrong. Nobody has measured how it looks. Those three cached lookups are also why the copy is
-//!   not served under row 1000 -- see [`served`].
-//! * **Body scale.** If a later layer ever applies a visual scale (`ChrCtrl::SetScaleSize`), the
-//!   hurtbox does not follow it -- that function writes `ChrCtrl+0x2d4` and mirrors to
-//!   `CSChrDataModule+0x54`, and never touches `CSChrPhysicsModule` where `hitHeight` lives. The
-//!   camera would then have to be driven from the same scalar the scale used, not from
-//!   `hitHeight`.
-//!
-//!   [`crate::possess::body_size`] now does apply one -- and this layer is still correct, which is
-//!   the part worth reading rather than the part worth panicking about. It scales the possessing
-//!   player's own invisible body, to lift its lock-on dummy to the creature's height. The camera's
-//!   subject is the creature, whose scale is untouched, so `hitHeight` remains the right scalar
-//!   here. The warning above still stands for the case it was written about: a scale applied to
-//!   the subject.
+//! * The dummy-poly anchor (`GameMan+0x50 cameraFollowDummyPoly`, 220 the chest on 401 of 422 chr
+//!   FLVERs): `GameMan::_Update` resets it to -1 every frame, and `GetDmypolyPosition` pre-fills an
+//!   identity matrix and ignores its found-count, so a creature without dummy 220 pivots on the
+//!   world origin unless guarded with `CS::ChrIns::ChrHasDmypolyId`.
+//! * Pitch limits: `anglesEuler.x` is clamped in `applyControlMovement` (1.16.2 `0x1403b7be0`)
+//!   between `+0x258` (from `rotRangeMinX`, -40 degrees for the player) and `+0x25c` (ctor-fixed
+//!   `0x3f9c61aa` = +70 degrees, the overhead limit). The framing is pitch-invariant, and writing
+//!   `rotRangeMinX` would override a map region's narrowing. `+0x2d4 verticalAngleLimit` is not a
+//!   pitch clamp: `applyControlMovement` uses `cos(it)` as an auto-rotation threshold.
+//! * The mount blend: with `ChrExFollowCam+0x488` set, `ApplyZoomLerp` adds the delta between the
+//!   ctor-cached rows 1000 and 1001 (`+0x478`/`+0x480`) and row 0 (`+0x470`), clamped (distance
+//!   100, pivot 10, FOV pi). Left alone, unmeasured; also why the copy is not served as row 1000
+//!   ([`served`]).
+//! * Body scale: `ChrCtrl::SetScaleSize` writes `ChrCtrl+0x2d4` and `CSChrDataModule+0x54`, never
+//!   `CSChrPhysicsModule`, so a scaled subject would need the scale's scalar, not `hitHeight`.
+//!   [`crate::possess::body_size`] scales only the player's invisible body, not the subject.
 
-// The size law, the offset table, the derived-file renderer and the served-copy state are pure, so
-// `cargo test` proves them on the host with no game running. Only `game` and `getter` touch live
-// memory.
+// Only `game` and `getter` touch live memory.
 pub(crate) mod derived;
 pub(crate) mod geometry;
 pub(crate) mod layout;

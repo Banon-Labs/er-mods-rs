@@ -48,14 +48,10 @@ pub(crate) struct AnimationObservation {
 
 /// Reads the player's TimeAct animation state.
 ///
-/// The TimeAct module keeps a 10-slot circular buffer of animations:
-/// `read_idx` is the last animation played or updated and `write_idx` is the
-/// slot the next animation will be written to. The current animation is the
-/// `read_idx` slot; additionally, every slot written since the previous tick
-/// (`last_write_idx..write_idx`) is checked for the appear animation. A
-/// re-application can occur when a queued appear animation is seen both as
-/// newly queued and later as current — SpEffect application is idempotent, so
-/// missing a trigger is the worse failure mode.
+/// TimeAct keeps a 10-slot circular buffer: `read_idx` is the last animation played or updated
+/// (the current one), `write_idx` the next slot to write. Every slot written since the previous
+/// tick (`last_write_idx..write_idx`) is also checked for the appear animation; seeing it twice is
+/// harmless (SpEffect application is idempotent), missing it is not.
 pub(crate) fn observe_animation(
     player: &PlayerIns,
     last_write_idx: Option<u32>,

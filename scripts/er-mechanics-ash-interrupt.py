@@ -191,30 +191,28 @@ EXCHANGE_DISTANCE_M = EXCH.STRIKE_DISTANCE_M
 # --------------------------------------------------------------------------------------------
 # The duel distance spread (`duel_spread`)
 #
-# User, 2026-10-19: "We need to consider real duel distances as a spread not as fixed gaps between
-# players over the duration. Its like a sin wave in terms of distance where they start the
-# furthest possible distance." And: "near the end of the duel, the characters rarely get into
-# melee distance because they are avoiding death." So the distance between the two duelists is
+# Duel distance is a spread, not a fixed gap: a wave that starts at the furthest distance, and late
+# in the duel the players rarely close to melee (user, 2026-10-19). So the distance between the
+# two duelists is
 #
 #     d(tau, phi) = lo(tau) + (hi - lo(tau)) x (1 + cos phi) / 2
 #
 # with `phi` the phase of one approach-and-separate cycle (phi = 0 the start, at `hi`) and `tau`
 # in [0, 1] how far the duel has gone. `hi` is the starting separation (`--arena-m`, the duel's
-# 16.9 m, `er-weapon-build.DUEL_ARENA_M`: user, 2026-10-18, "Lets assume that in duels, the arena
-# sizes are 16.9m", so `INFERRED`, not measured: the duel rules crate, the ladder rules and the
+# 16.9 m, `er-weapon-build.DUEL_ARENA_M`, the user's assumption of 2026-10-18, so `INFERRED`, not
+# measured: the duel rules crate, the ladder rules and the
 # PvP corpus carry no player positions, and the Royal Colosseum's spawn points are in
 # m45_00_00_00.msb.dcx, an Oodle stream no script here decodes). `lo(0)` is contact, two push
 # capsules (`contact_m`, `VERIFIED` radius). `lo` rises with the HP the duel has taken, to melee
 # range at its end (`late_floor_m`: the opponent pool's weighted median R1 #1 world reach,
 # `pool_melee_m`, measured 3.73 m on the RL 140-160 pool on 2026-10-19). The rise is linear in HP
-# lost and HP is lost linearly in time (`INFERRED`, the quote above: a duel drinks no crimson flask,
+# lost and HP is lost linearly in time (`INFERRED`: a duel drinks no crimson flask,
 # `er-mechanics-buffs.FIGHT_KINDS`, and its landed hits are an even schedule,
 # `ENGAGEMENT_SECONDS` apart), so lo(tau) = lo(0) + (late_floor - lo(0)) x tau.
 #
 # Uniform phi is the arcsine distribution of distance, heavy at both ends; uniform tau mixes those
 # arcsines over the rising floor. A player presses an ash only at distances where it reaches
-# (user, 2026-10-19, after uniform casting threw Unsheathe at 10-17 m: "Aren't there occasions when
-# its more useful than storm blade?"), so its value is the wave's time share at distances where any
+# (user, 2026-10-19), so its value is the wave's time share at distances where any
 # of its hits touches a standing opponent, times its value cast there with those distances weighted
 # by the wave's time (`Rows.spread_profile`). Within that range the press is uniform in time:
 # nothing in these scripts gates when a player may press in neutral.
@@ -400,9 +398,8 @@ REACT_POINTS = 41
 B_HIT_HP = EXCH.OPPONENT_HP_FALLBACK
 #: Hits of mine simulated, earliest first.
 MAX_MY_HITS = 12
-#: The break model, in the profile cache's settings (`profiles`), so a cache made before B's
-#: follow-up out of a stagger was charged (`simulate`, the stagger section) is recomputed. 1: none;
-#: 2: the follow-up charged, 2026-10-19.
+#: The break model, in the profile cache's settings (`profiles`): bump it when `simulate`'s
+#: stagger section changes, so older caches are recomputed.
 STAGGER_MODEL = 2
 #: Hits of B's R1 follow-up kept after his string ends (`stagger_arrays`).
 MAX_FOLLOW_HITS = 4
@@ -459,8 +456,8 @@ SIMS_STALE_S = 86400.0
 # `STAMP_DEPS` as its syntax tree with comments and docstrings dropped (`_stamp_units`), plus the
 # module-level statements (the constants) of every script named there. An edit to a comment, a
 # docstring, a selftest or a function the profiles never call leaves the stamp as it was; an edit
-# to code they run changes it. Until 2026-10-20 it hashed nine whole scripts, so any edit to any of
-# them re-simulated every profile (2274 s locally) and the class-roles strings (6-12 min).
+# to code they run changes it (a whole-file hash re-simulated every profile, 2274 s locally, on
+# any edit).
 #
 # Two scopes. `stamp("sim")` keys the kept simulations (`SIMS_DIR`, the ash rows' and
 # `ChainTrades`' alike): a simulation depends on `simulate`, what it calls and the opponent's
@@ -554,26 +551,28 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
         'window_defender'
     ),
     'er-mechanics-ashes.py': (
-        '<class>CaughtModel', '<class>FollowupModel', '<class>Opponents', '<class>_GroupAims',
-        '<class>_LazyWorth', '<class>_PoseClip', '<class>_TouchTable', 'AshTables.__init__',
-        'AshTables._mode', 'AshTables.arts_name', 'AshTables.effect_kind', 'AshTables.find_arts',
-        'AshTables.find_weapon', 'AshTables.fp_cost', 'AshTables.is_buff', 'AshTables.marker_ids',
-        'AshTables.speffect_summary', 'WeaponContext.__init__', 'WeaponContext.multiplier',
-        '_Entries.__init__', '_ar_module', '_baim', '_bchild_frame', '_bcross', '_bdot', '_blevel', '_blook',
-        '_bmix', '_bnorm', '_brotate', '_bshot', '_bspread', '_bullet_damages_self', '_carrier_touch',
-        '_dedup_weights', '_dummy_axes', '_first_axes', '_flight_frame', '_fly_loop', '_fly_loop_one',
-        '_fly_rows', '_frames', '_frames_at', '_hit_contacts', '_hit_contacts_raw', '_jt8_unconditional',
-        '_launch_key', '_launch_start', '_lay_rows', '_load', '_lock_at', '_opening', '_place_dummy',
-        '_plain_cdf', '_pose', '_profile', '_skill_profile', '_speed_profile', '_standing', '_touch_samples',
-        '_unit', '_vcross', '_vdot', '_vnorm', '_vscale', 'anim_actions', 'anim_recovery', 'bullet_buffs',
-        'bullet_damages', 'bullet_harms', 'bullet_launch', 'bullet_tree', 'carrier', 'cast_mask',
-        'contact_geometry', 'ctx_grip', 'diff_category', 'disc_radii', 'draw_quantile', 'evasion_motion',
-        'flight_moves', 'fly_members', 'fly_shots', 'fly_tree', 'held_models', 'hit_attack', 'homes',
-        'improves', 'interval_frames', 'is_two_handed', 'launches', 'lead_in', 'lead_in_hyperarmor',
-        'lock_point', 'look_frame', 'main_anim', 'no_fp_twins', 'phys_type', 'plain', 'pvp_damage',
-        'reaction_delays', 'record_mask', 'record_time', 'resolve_judge', 'roll_motion', 'root_offset',
-        'row_shots', 'shot_draws', 'skill_bullet_launch', 'skill_hits', 'skill_profile', 'skill_tae',
-        'stance_buttons', 'stance_windup', 'sword_arts_categories', 'weapon_diff_category', 'yaw_frame'
+        '<class>CaughtModel', '<class>FollowupModel', '<class>Opponents', '<class>PressGain', '<class>_Ahead',
+        '<class>_AimTable', '<class>_CaughtRows', '<class>_ChainMemo', '<class>_ExchangeGain',
+        '<class>_LazyWorth', '<class>_PoseClip', '<class>_RowsTable', '<class>_StillTable',
+        '<class>_TouchTable', '<class>_TrackGain', 'AshTables.__init__', 'AshTables._mode',
+        'AshTables.arts_name', 'AshTables.effect_kind', 'AshTables.find_arts', 'AshTables.find_weapon',
+        'AshTables.fp_cost', 'AshTables.is_buff', 'AshTables.marker_ids', 'AshTables.speffect_summary',
+        'WeaponContext.__init__', 'WeaponContext.multiplier', '_Entries.__init__', '_ar_module', '_baim',
+        '_bchild_frame', '_bcross', '_bdot', '_blevel', '_blook', '_bmix', '_bnorm', '_brotate', '_bshot',
+        '_bspread', '_bullet_damages_self', '_carrier_touch', '_dedup_weights', '_dummy_axes', '_first_axes',
+        '_flight_frame', '_fly_loop', '_fly_loop_one', '_fly_rows', '_frames', '_frames_at', '_hit_contacts',
+        '_hit_contacts_raw', '_jt8_unconditional', '_launch_key', '_launch_start', '_lay_rows', '_load',
+        '_lock_at', '_opening', '_place_dummy', '_pose', '_profile', '_skill_profile', '_speed_profile',
+        '_standing', '_timing_errors', '_touch_samples', '_unit', '_vcross', '_vdot', '_vnorm', '_vscale',
+        'anim_actions', 'anim_recovery', 'bullet_buffs', 'bullet_damages', 'bullet_harms', 'bullet_launch',
+        'bullet_tree', 'carrier', 'cast_mask', 'clip_advance', 'clip_turn', 'contact_geometry', 'ctx_grip',
+        'diff_category', 'disc_radii', 'draw_quantile', 'evasion_motion', 'flight_moves', 'fly_members',
+        'fly_shots', 'fly_tree', 'held_models', 'hit_attack', 'homes', 'improves', 'interval_frames',
+        'is_two_handed', 'launches', 'lead_in', 'lead_in_hyperarmor', 'lock_point', 'look_frame', 'main_anim',
+        'no_fp_twins', 'phys_type', 'plain', 'pvp_damage', 'reaction_delays', 'record_mask', 'record_time',
+        'resolve_judge', 'roll_motion', 'root_offset', 'row_shots', 'search_cues', 'search_launched',
+        'shot_draws', 'skill_bullet_launch', 'skill_hits', 'skill_profile', 'skill_tae', 'stance_buttons',
+        'stance_windup', 'sword_arts_categories', 'tree_cue', 'weapon_diff_category', 'yaw_frame'
     ),
     'er-mechanics-attacks.py': (
         'Regulation.__init__', 'Regulation.find_weapon', 'Regulation.resolve_behavior_id', '_bound',
@@ -663,6 +662,9 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
     ),
     'er_corpus.py': (
         'iter_rows', 'kept'
+    ),
+    'er_source_stamp.py': (
+        'code_digest', 'source_sha256', 'sources_sha256'
     ),
     'hkx-tagfile.py': (
         'Tagfile.__init__', 'Tagfile._items', 'Tagfile._patches', 'Tagfile._strs', 'Tagfile._types',
@@ -2600,8 +2602,8 @@ def throttle(cpus) -> None:
     """Pin this process to `cpus` and cap it at `THROTTLE_SHARE` of a core. A forked child keeps
     the handler but not the timer, so each worker calls this again for its own core."""
     os.sched_setaffinity(0, set(cpus))
-    # `SCHED_IDLE`: run only on cycles nothing else wants (user, 2026-10-08: a game dropped to
-    # 6 fps under 14 workers at 90%).
+    # `SCHED_IDLE`: run only on cycles nothing else wants (a game dropped to 6 fps under 14
+    # workers at 90%, 2026-10-08).
     os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
     signal.signal(signal.SIGPROF, _throttle_tick)
     signal.setitimer(signal.ITIMER_PROF, THROTTLE_SLICE_S, THROTTLE_SLICE_S)
@@ -2992,8 +2994,8 @@ def stagger_selftest(check, f) -> None:
     def esc(*e):
         return np.array([[list(e) + [0.0] * (4 - len(e))] * f.bt.shape[1]])
 
-    # Gate 40 holds both of B's hits in the old model; the stagger decides now: escape 20 (free at
-    # 35) charges his 30, escape 10 (free at 25) does not.
+    # The stagger, not gate 40, decides: escape 20 (free at 35) charges his 30, escape 10 (free at
+    # 25) does not.
     inside = simulate(toy(be=esc(20.0, 10.0)), [(20.0, 100.0)], [], 2.5, 40.0, 40.0)
     outside = simulate(toy(be=esc(10.0, 5.0)), [(20.0, 100.0)], [], 2.5, 40.0, 40.0)
     check(inside["taken"] == 2 * B_HIT_HP and inside["follow_hp"] == B_HIT_HP

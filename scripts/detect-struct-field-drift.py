@@ -96,10 +96,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BASE = 0x140000000
 IMAGE_1162 = ROOT / "eldenring-deobf.bin"
 IMAGE_1170 = ROOT / "eldenring-deobf-1.17.bin"
-# The pair ledgers this tool used to default to -- the whole-image 1.16.2 -> 1.17 function map,
-# its hand-verified rows and the selected needed rows -- were deleted with the address carry on
-# 2026-10-23. Every mode that compares pairs now reads them from `--pairs`, and refuses without it
-# rather than reading a file that is no longer there.
+# Every mode that compares pairs reads them from `--pairs`, and refuses without it: there is no
+# default pair ledger.
 
 
 def pair_files(args, mode: str) -> list[Path]:
@@ -113,9 +111,8 @@ def pair_files(args, mode: str) -> list[Path]:
     )
 
 
-# Resolved by scripts/struct_drift_out.py, not spelled here: this used to be a literal
-# containing an agent session UUID, which is correct for exactly one session and wrong for
-# every other one. `$ER_STRUCT_DRIFT_OUT` still overrides, and so does `--out-dir`.
+# The output directory comes from scripts/struct_drift_out.py; `$ER_STRUCT_DRIFT_OUT` overrides
+# it, and so does `--out-dir`.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import struct_drift_out  # noqa: E402 -- the path is set up on the line above
 
@@ -291,8 +288,8 @@ STABLE = "STABLE"
 DRIFT = "DRIFT"
 MIXED = "MIXED"
 # Neither `.pdata` nor a decoded terminator could say where the function ends. Reported instead
-# of comparing, because the alternative -- guess an extent and compare anyway -- is what
-# manufactured six false "this hooked function changed" reports on 2026-08-30. See `extent_of`.
+# of comparing: a guessed extent manufactures false "this hooked function changed" reports
+# (`FALSE_POSITIVES`). See `extent_of`.
 NO_EXTENT = "NO-EXTENT"
 
 
@@ -714,9 +711,7 @@ def check_extents(args) -> int:
     # Ghidra can only be asked about the few dozen leaves in the pair tables. `.pdata` declares
     # 200k+ extents that were written by the linker rather than inferred by anyone, and the rule
     # under test is not allowed to know which functions have a record. So run the decoder on the
-    # functions that do have one and require it to reproduce the declared end. This is the check
-    # that would have caught the old fallback immediately: "next .pdata start, capped at 0x400"
-    # overruns nearly every one of these.
+    # functions that do have one and require it to reproduce the declared end.
     # Two records must be filtered out first, or the check measures its own sample rather than
     # the rule. `.pdata` emits one RUNTIME_FUNCTION per chunk, so a chunked function contributes
     # records whose `begin` is a mid-function address and whose `end` is a chunk end, not a
@@ -915,13 +910,9 @@ EXCLUSIONS: list[tuple[str, re.Pattern, str]] = [
         re.compile(
             r"^(CONTEXT_|PEB_|LDR_ENTRY_|UNICODE_STRING_|TEB_|PE_|DOS_|NT_HEADER|SECTION_HEADER"
             r"|IMAGE_|EXCEPTION_RECORD)"
-            # NOTE: the other non-game ABI structures this repo reads -- XINPUT_STATE /
-            # XINPUT_GAMEPAD / XINPUT_CAPABILITIES, DEVMODEW, the PE optional header's data
-            # directory, the MSVC `basic_string` members -- are not listed here. They are recorded
-            # once, as `None`, in `scripts/adjudicate-autoload-offsets.py::OWNERS`, which is the
-            # table both this tool's consumers and check-singleton-field-offsets.py already
-            # import. Naming them in two places is a second claim about the same fact, and this
-            # repo has already been bitten by exactly that.
+            # The other non-game ABI structures (XINPUT_*, DEVMODEW, the PE data directory, MSVC
+            # `basic_string`) are recorded once, as `None`, in
+            # `scripts/adjudicate-autoload-offsets.py::OWNERS`, not here.
         ),
         "Windows/PE/loader structure, owned by the OS and unaffected by a game patch",
     ),
@@ -1249,14 +1240,9 @@ def inventory() -> list[dict]:
             name, ty, value = match.group(1), match.group(2), " ".join(match.group(3).split())
             included, why = classify(name, crate, rel)
             offset_of_type = None
-            # Shape only. Computing the value here is what this loop used to do and is exactly the
-            # defect: it took the first `offset_of!` in the initialiser, added any `size_of::<X>()`
-            # it could find (as a `+`, whatever the source's actual operator), and dropped every
-            # other term -- then labelled the result `offset_of(resolved)`, the most confident kind
-            # this inventory has. `GAME_MAN_FLAG_B73_PROBE_OFFSET = GAME_MAN_ARM_FLAG_B72_OFFSET +
-            # offset_of!(GameManAutoloadFlagCluster, probe_b73)` came out as 0x1 instead of 0xb73,
-            # because 0xb72 is not spelled as an `offset_of!` or a `size_of`. Values now come from
-            # pass 3, which evaluates the whole expression or refuses out loud.
+            # Shape only: values come from pass 3, which evaluates the whole expression or
+            # refuses. A partial read here drops named terms (`GAME_MAN_FLAG_B73_PROBE_OFFSET =
+            # GAME_MAN_ARM_FLAG_B72_OFFSET + offset_of!(...)` would come out 0x1, not 0xb73).
             if LITERAL_RE.match(value):
                 kind, resolved = "literal", int(value.replace("_", ""), 0)
             elif OFFSET_OF_RE.search(value):
@@ -1320,13 +1306,8 @@ def inventory() -> list[dict]:
                     row["unresolved"] = folded.reason
                 continue
             row["folded"] = folded.value
-            # The fold wins, and a disagreement is a finding rather than a tie to break. Both
-            # earlier passes read only part of an expression: the name-hint reads the name, and the
-            # `offset_of!` pass reads the macro and any `+ size_of::<X>()` tail while silently
-            # dropping every named term. That is how `GAME_MAN_FLAG_B73_PROBE_OFFSET =
-            # GAME_MAN_ARM_FLAG_B72_OFFSET + offset_of!(cluster, probe_b73)` was filed as 0x1
-            # instead of 0xb73, under the label `offset_of(resolved)`. Whole-expression evaluation
-            # is the only one of the three that read the whole thing.
+            # The fold wins, and a disagreement is a finding rather than a tie to break: both
+            # earlier passes read only part of an expression, and the fold reads all of it.
             if row["resolved"] is not None and row["resolved"] != folded.value:
                 row["hint_conflict"] = (
                     f"{row['kind']} says {row['resolved']:#x}, "
@@ -1540,7 +1521,6 @@ def report(args) -> int:
 # witnessed only inside these is a move already accounted for, not a new one.
 MOVED_STRUCTS = {
     "MoWwiseManImp", "AkSoundEngine", "AkPlayingMgr", "CAkAudioMgr", "CAkURenderer",
-    # Added 2026-08-30 after reading the witness that generates most of the noise below.
     # `FUN_1422232b0` is `bool(undefined8, MOSoundManager *, AkPlatformInitSettings *)` -- one
     # Wwise init function -- and 1.17 shifted its settings block by a uniform +0x38, so it alone
     # "moves" 0x50, 0x88, 0x90, 0xb8, 0xd4 and 0xe0. Those are the commonest small offsets in the
@@ -1867,13 +1847,10 @@ def resolve_unknown(args) -> int:
         offset = r["resolved"]
         held = stable.get(offset, 0)
         moved = moves.get(offset, [])
-        # Not a verdict, deliberately. Promoting "some hooked function holds this number" to a
-        # clearance re-commits the exact error this tool exists to avoid, only inverted: `0x8`,
-        # `0x10` and `0x18` are read by nearly every hooked function, so the join lit up 484 of
-        # the 553 -- confidence manufactured out of a coincidence, which is worse than a
-        # coincidental accusation because nobody goes back to check a clearance. It is carried as
-        # an annotation and is decisive only where the hooked function plausibly operates on the
-        # object the constant names, which is a judgement a human makes per constant.
+        # Not a verdict: `0x8`, `0x10` and `0x18` are read by nearly every hooked function (484
+        # of the 553 would clear), so "some hooked function holds this number" is an annotation,
+        # decisive only where that function operates on the object the constant names (a human
+        # judgement per constant).
         if offset == 0:
             # The first member sits at 0 in both builds by construction, and this measurement
             # skips zero displacements (`[rcx]` carries no byte to compare), so these would

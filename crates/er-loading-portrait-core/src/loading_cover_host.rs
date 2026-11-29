@@ -1,22 +1,9 @@
-//! The second dependency-injection seam between this crate and its host DLL, added by the
-//! loading-cover extraction.
-//!
-//! [`super::host::PortraitHost`] carries the portrait/stats pipeline's product callbacks and is
-//! installed from the root DLL's `DllMain`. The loading-cover modules moved here later need a
-//! different and larger set of product functions (Win32 hook plumbing, crash-log call
-//! attribution, product gates, save-source state), and the `PortraitHost` literal in
-//! `lib_parts/dll_entry_parts/bootstrap.rs` is the spine several parallel extractions hang off:
-//! adding fields to it would edit that file. So this seam is separate, and the root installs it
-//! from `experiments/startup_hooks/loading_cover/mod.rs`'s `ensure_loading_cover_host()`, which
-//! every facade entry point into the moved code calls first. Installation is therefore
-//! guaranteed-before-first-use without touching `DllMain`.
-//!
-//! Until a host installs, every seam answers a neutral default (logging is a no-op, gates are
-//! off, lookups report "nothing"), so the crate is inert rather than wrong.
-// The `pub(crate)` seam wrappers exist for the feature modules, every one of which is
-// `#[cfg(windows)]`. On a host build those modules are compiled out, so the wrappers are unused by
-// construction rather than by neglect. Scoped to `not(windows)` deliberately: the shipping target
-// keeps full dead-code enforcement over this file.
+//! The second dependency-injection seam, for the loading-cover modules (Win32 hook plumbing,
+//! crash-log call attribution, product gates, save-source state). Separate from
+//! [`super::host::PortraitHost`]; the root installs it from `ensure_loading_cover_host()`, which
+//! every facade entry point calls first. Until then every seam answers a neutral default.
+// The `pub(crate)` wrappers serve the `#[cfg(windows)]` feature modules, so they are dead only on
+// host builds; the shipping target keeps full dead-code enforcement.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::ffi::c_void;
@@ -46,9 +33,8 @@ pub struct LoadingCoverHost {
     /// Milliseconds since the DLL debug log's own epoch (its first line, near DLL_PROCESS_ATTACH).
     /// This is a different epoch from `boot_view_epoch_ms`; the clock map states the offset.
     pub process_log_elapsed_ms: fn() -> u128,
-    /// Milliseconds since the boot-view epoch, but only if that clock has already been anchored --
-    /// `None` rather than starting it, so a caller that merely wants to stamp an event cannot move
-    /// the origin of the whole run's timeline.
+    /// Milliseconds since the boot-view epoch if that clock is already anchored; `None` rather than
+    /// starting it (which would move the run's timeline origin).
     pub boot_view_epoch_ms_if_anchored: fn() -> Option<u64>,
     /// The game's own `CSFakeLoadingScreenImp` cover plate, read out of the live singleton.
     pub fake_loading_screen_visible: unsafe fn(usize) -> bool,
@@ -108,8 +94,7 @@ static DEFAULT_HOST: LoadingCoverHost = LoadingCoverHost::defaults();
 static HOST: OnceLock<LoadingCoverHost> = OnceLock::new();
 
 /// Install the loading-cover seam. Idempotent: returns false (and changes nothing) when a host is
-/// already installed, which is what makes the root's `ensure_loading_cover_host()` cheap to call
-/// from every facade entry point.
+/// already installed.
 pub fn install_loading_cover_host(host: LoadingCoverHost) -> bool {
     HOST.set(host).is_ok()
 }
@@ -118,11 +103,9 @@ fn host() -> &'static LoadingCoverHost {
     HOST.get().unwrap_or(&DEFAULT_HOST)
 }
 
-// --- crate-internal wrappers bearing the exact original product names/signatures ------
+// --- crate-internal wrappers ---------------------------------------------------------
 
-/// Kept as a crate-internal name so the observer's call sites read unchanged, but it is no
-/// longer a seam: the reader is pure and lives in `er-game-base`, so there is nothing for a host
-/// to install and nothing a shell can get wrong by leaving it at a neutral default.
+/// Not a seam: the reader is pure and lives in `er-game-base`.
 pub(crate) fn trace_first_game_caller_rva() -> usize {
     er_game_base::stack::trace_first_game_caller_rva()
 }

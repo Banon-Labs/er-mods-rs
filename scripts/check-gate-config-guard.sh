@@ -1,31 +1,12 @@
 #!/usr/bin/env bash
-# The gate must not damage the thing it gates, and on 2026-08-31 it did -- Twice.
+# The gate suite must not damage the config it gates. A pre-push hook in a linked worktree inherits
+# GIT_DIR (measured on git 2.55 by scripts/measure-git-hook-env.sh), which `git -C <fixture>` does
+# not override, so a gate's fixture commands land on the shared config: on 2026-08-31 that wrote
+# core.bare = true and unset core.hooksPath. This catches any gate that does it.
 #
-# Route, end to end (bd hooks-selftest-under-git-hook-blanks-the-live-config-2026-08-31): a push
-# from a linked WORKTREE runs the gate suite from its pre-push hook, and git exports GIT_DIR to a
-# linked worktree's hooks -- measured on git 2.55 by scripts/measure-git-hook-env.sh, which also
-# measures that a main checkout's hooks get no GIT_DIR at all, which is why this looked unreachable
-# for a day. `git -C <fixture>` does not override GIT_DIR, so every fixture command in a downstream
-# gate lands on the shared config instead: `git init` saw a git dir not named `.git`, wrote
-# core.bare = true, and every later `git status` in the main checkout died with "fatal: this
-# operation must be run in a work tree"; `git config --unset core.hooksPath` disarmed the hooks for
-# ninety minutes and a push reached origin ungated.
-#
-# scripts/check-git-hooks-installed.sh now scrubs its own environment, which closes the one gate
-# that was caught. This closes the CLASS: any gate, today's or tomorrow's, that builds a git
-# fixture without scrubbing gets caught here instead of in the next person's checkout.
-#
-# Why a sourced file rather than lines inside check.sh: scripts/test-check-config-guard.sh drives
-# this logic against fixture repositories, and it must drive the real text, not a copy that can
-# drift. A file both of them read is the only shape where that is structurally true. It used to be
-# the opening trap of scripts/ci-local-check.sh, which was deleted on 2026-09-03 when the pre-push
-# hook moved to parity with CI (both now run scripts/check.sh).
-#
-# Scoped to the two keys the damage lands on, deliberately. Comparing the whole config file would
-# go red on an unrelated `[branch]` write from another agent working in this tree, and a gate that
-# cries wolf gets its check deleted. Read through an explicit --git-dir, which outranks an
-# inherited GIT_DIR and keeps working after core.bare has already gone true -- the state in which
-# most other git commands stop working.
+# A sourced file, so scripts/test-check-config-guard.sh drives the real text. Scoped to the two
+# keys the damage lands on (a whole-file comparison would trip on other agents' writes), read
+# through an explicit --git-dir, which outranks GIT_DIR and works after core.bare went true.
 #
 # Usage (sourced, never executed):
 #   source scripts/check-gate-config-guard.sh
@@ -41,17 +22,9 @@ gate_config_key() {
 # The hooks directory a configured value names, so that `scripts/hooks` and
 # `<root>/scripts/hooks` compare equal.
 #
-# beads rewrites this key from the first spelling to the second -- its changelog carries `FIX:
-# Worktree hooks use absolute core.hooksPath (GH#2414)` and its binary carries
-# `main.configureSharedHooksPath` -- and every agent here runs `bd` many times an hour. Compared as
-# strings, that rewrite reads as damage: measured twice on 2026-09-14, it turned a push red after
-# 344 seconds and again after 148, both times with every gate of the stage already passed. It is
-# not damage. It is the same directory spelled the other way, and the spelling is a separate
-# question that scripts/check-git-hooks-installed.sh owns and repairs.
-#
-# What still goes red: an unset key (empty here, and the ninety-minute ungated window of
-# 2026-08-31), and a redirect at another directory such as `.beads/hooks` or `.githooks`, which
-# resolves somewhere else and compares unequal.
+# beads rewrites the first spelling to the second (`main.configureSharedHooksPath`); that is not
+# damage, and scripts/check-git-hooks-installed.sh owns the spelling. An unset key or a redirect at
+# another directory (`.beads/hooks`, `.githooks`) still compares unequal.
 gate_config_hookdir() {
 	local value=$1
 	[[ -n "$value" ]] || return 0
@@ -79,8 +52,7 @@ gate_config_report() {
 	hookdir_after=$(gate_config_hookdir "$hookspath_after")
 	if [[ "$GATE_CONFIG_BARE_BEFORE" == "$bare_after" &&
 		"$GATE_CONFIG_HOOKDIR_BEFORE" == "$hookdir_after" ]]; then
-		# Same directory, and possibly not the same spelling. Say so when the text moved, because
-		# a re-spelling that nothing reports reads afterwards as a checkout that was never touched.
+		# Same directory; report a re-spelling anyway.
 		[[ "$GATE_CONFIG_HOOKSPATH_BEFORE" == "$hookspath_after" ]] ||
 			printf 'note: core.hooksPath was re-spelled %s -> %s during this run; same directory (%s), so not a config change. beads writes the absolute form.\n' \
 				"$GATE_CONFIG_HOOKSPATH_BEFORE" "$hookspath_after" "$hookdir_after" >&2
@@ -94,10 +66,7 @@ gate_config_report() {
 	echo "  LINKED WORKTREE, its hooks inherit GIT_DIR and 'git -C <fixture>' does not override it," >&2
 	echo "  so fixture-only work lands on the shared config. Confirm with:" >&2
 	echo "      bash scripts/measure-git-hook-env.sh" >&2
-	# Which stage did it. Every `--stage` child runs this same guard over the same shared config,
-	# so the culprit stage has already printed this block into its own log -- the parent's copy
-	# only repeats it. Without this line the reader has the class of cause and no way to the
-	# culprit, which on 2026-09-14 cost two confident and wrong accusations of innocent gates.
+	# Every `--stage` child runs this guard too, so the culprit stage's own log has this block.
 	echo "  WHICH stage did it: the same block is in that stage's own log, because every --stage" >&2
 	echo "  child runs this guard too. Look there first:" >&2
 	echo "      grep -l 'CHANGED the repository configuration' /run/user/1000/er-mods-rs-check-stages/*.log" >&2

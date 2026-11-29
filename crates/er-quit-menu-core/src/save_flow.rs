@@ -1,20 +1,14 @@
 //! Save Game destination, commit, and deadline state machine.
 
-// === save-flow state machine (save-game-flow WP1 + WP2 + WP3, 2026-07-28) ===
+// === Save-flow state machine ===
 // Drives the System->Quit "Save Game" row's destination pick and close-then-fire commit.
 // Stage map lives on `er_telemetry_core::counters::SAVE_FLOW_STAGE` (oracle_save_flow_stage):
 // 0 idle, 3 DEST_BROWSE, 4 OVERWRITE_CONFIRM, 5 CLOSING_ABORT, 6 CLOSING_COMMIT,
-// 7 FIRE_GATE_WAIT, 8 COMMIT_WAIT. Ids 1 and 2 are retired (see `autoload_state.rs`).
+// 7 FIRE_GATE_WAIT, 8 COMMIT_WAIT. Ids 1 and 2 are retired (see `constants_autoload_state.rs`).
 //
-// The row press opens the list (stage 3) and asks nothing. It used to open two confirms
-// first -- "Are you sure you want to save?" then "Overwrite your loaded save?" (which
-// DEFAULTED to Yes) -- which made the user commit to a destination before seeing one.
-// Reviewer report, 2026-07-31: "I'd prefer it if when you clicked Save game it took you
-// straight to a list of save files ... Prompting to overwrite the current file or not
-// every time up front seems like it will lead to more mistakes."
-//
-// So there is exactly one question left, stage 4, and it is asked about a file the user
-// has already pointed at: "Are you sure you want to overwrite this file?", default No. A
+// The row press opens the list (stage 3) and asks nothing. The one question, stage 4, is
+// asked about a file the user has already pointed at: "Are you sure you want to overwrite this
+// file?", default No. A
 // destination whose name is free is written with no question at all. `[ new ]` is not
 // exempt: it computes a leaf, and if that leaf is already taken the pick is an overwrite
 // and confirms like any other.
@@ -30,9 +24,8 @@
 // A chosen destination is committed by arming a scoped write-open redirect just before the
 // fire, so the native writer's own container write lands on the destination while the
 // loaded save is only read; stage 8 verifies both files before returning to idle. A pick
-// that resolves back to the loaded save takes the sanctioned in-place overwrite instead --
-// the only remaining way to overwrite your own save, so that identity check now carries
-// the whole "overwrite my current file" use case.
+// that resolves back to the loaded save takes the in-place overwrite instead -- the only way
+// to overwrite your own save, so that identity check carries the whole use case.
 
 use crate::host::append_autoload_debug;
 use crate::host::os_native_picker_active;
@@ -103,7 +96,7 @@ use er_telemetry_core::counters::SAVE_PICKER_DEST_MODE;
 use er_telemetry_core::counters::SAVE_PICKER_OS_DIALOG_OPEN;
 use er_telemetry_core::counters::SAVE_PICKER_OS_TICKS_FROZEN;
 use er_telemetry_core::counters::SYSTEM_QUIT_PROFILE_SELECT_WINDOW;
-/// This stage's next tick count -- Frozen while a modal OS file dialog is up.
+/// This stage's next tick count -- frozen while a modal OS file dialog is up.
 ///
 /// Every save-flow deadline derives from `SAVE_FLOW_STAGE_TICKS`, which the game task increments
 /// once per frame at exactly one site. The game task runs concurrently with the menu/Scaleform
@@ -115,10 +108,9 @@ use er_telemetry_core::counters::SYSTEM_QUIT_PROFILE_SELECT_WINDOW;
 /// The counter is frozen, not the handlers. An early `return` from `save_flow_tick` would also
 /// suspend the event-driven work that must keep running while a dialog is open (a box decision
 /// arriving, the writer-idle teardown interlock, the idle-tick deferred-teardown sweep); a frozen
-/// `ticks` value suspends only the deadlines. That is why this is a frozen read and not a skipped
-/// tick.
+/// `ticks` value suspends only the deadlines.
 ///
-/// Freezing is necessary but not SUFFICIENT: stage 3's "abandoned" branch has no tick bound at all,
+/// Freezing is necessary but not sufficient: stage 3's "abandoned" branch has no tick bound at all,
 /// so it needs the separate liveness term in [`dest_browse_verdict`].
 use er_telemetry_core::counters::SYSTEM_QUIT_REAL_WINDOWS_HIDDEN;
 use er_telemetry_core::counters::SYSTEM_QUIT_SAVE_GAME_DEFER_TOP_FRAMES;
@@ -149,11 +141,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-/// The save-job body observer the destination-commit window reads through.
-///
-/// It used to be assembled in `er-quickload`'s facade and handed across, because this crate did not
-/// link `er-save-suppress`. It does now (see the Cargo.toml note), so the three counters are read
-/// where they are used rather than passed as pointers.
+/// The save-job body observer the destination-commit window reads through (`er-save-suppress`).
 const SAVE_JOB_OBSERVER: crate::save_dest_commit_runtime::SaveJobObserver =
     crate::save_dest_commit_runtime::SaveJobObserver {
         writer_idle: er_save_suppress::save_job_writer_idle,
@@ -161,11 +149,8 @@ const SAVE_JOB_OBSERVER: crate::save_dest_commit_runtime::SaveJobObserver =
         completions: er_save_suppress::save_job_completions,
     };
 
-/// The commit-window calls, with the two inputs this crate answers for itself.
-///
-/// They were wrappers in `er-quickload` while the flow lived there: the observer came from
-/// `er-save-suppress`, which this crate now links, and the redirect directory comes through the
-/// host seam. Keeping the same names means the call sites below read as they always did.
+/// The commit-window calls, with the observer from `er-save-suppress` and the redirect directory
+/// from the host seam.
 fn save_dest_arm_redirect(live_path: &std::path::Path, target_path: &std::path::Path) -> bool {
     crate::save_dest_commit_runtime::save_dest_arm_redirect(
         live_path,
@@ -240,12 +225,10 @@ fn dest_browse_abandoned_action(_os_surface: bool) -> DestBrowseAbandonedAction 
 
 /// Stage 3's decision, as a pure function of the latches it reads.
 ///
-/// `os_dialog_open` is the term the OS surface adds, and it is not cosmetic. In OS mode, once the
-/// menu pump has consumed `SAVE_DEST_OPEN_PICKER_PENDING` and blocked inside comdlg32, this tick
-/// would see no commit pending, no `05_010` browser and no pending open -- and end the flow as
-/// "abandoned" on the very next frame, a millisecond after the dialog appeared. No amount of tick
-/// freezing prevents that, because that branch never looked at `ticks`. "A browser is live" simply
-/// has two spellings now.
+/// `os_dialog_open` is the OS surface's liveness term: once the menu pump has consumed
+/// `SAVE_DEST_OPEN_PICKER_PENDING` and blocked inside comdlg32, this tick sees no commit pending,
+/// no `05_010` browser and no pending open, and would otherwise end the flow as "abandoned" on the
+/// next frame (that branch does not look at `ticks`).
 ///
 /// `confirm_pending` is checked ahead of every liveness term for the same reason: by the time an OS
 /// Save-As has named an existing file its dialog is already gone, so a verdict that consulted
@@ -300,13 +283,8 @@ fn save_flow_enter_stage(stage: usize, reason: &str) {
 /// Per-frame save-flow driver.
 ///
 /// It drains the deferred `IngameTop` close itself, as its first act, so the frame that close
-/// drains is the same frame stage 6 observes "menus closed". That used to be the caller's job, and
-/// only the product was doing it: a standalone shell registers this tick and nothing else, so
-/// `SYSTEM_QUIT_SAVE_GAME_DEFER_TOP_FRAMES` was set to 2 by the row press and never decremented,
-/// stage 6 waited on a counter with no writer, and a picked destination sat staged forever with
-/// nothing written. Measured on run br-20260912-234311-3ccb: `dest_commit -> staged
-/// CLOSING_COMMIT` with no `menus closed` line after it, and the next Return to Desktop refused
-/// because the flow was still in flight.
+/// drains is the same frame stage 6 observes "menus closed", and a shell that registers only this
+/// tick still decrements `SYSTEM_QUIT_SAVE_GAME_DEFER_TOP_FRAMES`.
 /// # Safety
 ///
 /// Game thread only, once per frame from the registered task. It reads live `CS` singletons and
@@ -317,7 +295,7 @@ pub unsafe fn save_flow_tick() {
     unsafe { crate::save_game_row::system_quit_save_game_deferred_close_tick() };
     let stage = SAVE_FLOW_STAGE.load(Ordering::SeqCst);
     if stage == SAVE_FLOW_STAGE_IDLE {
-        // Deferred TEARDOWN sweep. A commit window is never taken out from under an executing
+        // Deferred teardown sweep. A commit window is never taken out from under an executing
         // writer -- `save_dest_verify_and_disarm` refuses -- so a flow that returned to idle while
         // the SL worker was still inside a save-job body leaves the window behind on purpose. It
         // has to be closed the moment the writer finishes: an armed redirect that outlives its
@@ -412,7 +390,7 @@ unsafe fn save_flow_overwrite_confirm_tick(ticks: usize) {
         return;
     };
     match decision {
-        // UNDECIDABLE is a failure of ours, not a user "No": the box was freed/reused, or it
+        // Undecidable is a failure of ours, not a user "No": the box was freed/reused, or it
         // reported an answer we could not map. It never advances toward a write, and it is
         // counted separately so a run can tell "the user declined" from "we could not read the
         // user's answer".
@@ -444,7 +422,7 @@ unsafe fn save_flow_overwrite_confirm_tick(ticks: usize) {
             // Declining the overwrite drops only the target, never the flow: the user is picking a
             // different destination, not abandoning the save. In-game the browser window was never
             // closed, so they are simply back in it. In OS mode the dialog is gone by the time the
-            // confirm is answered, so "back to the picker" means RE-open it, through the same
+            // confirm is answered, so "back to the picker" means re-open it, through the same
             // menu-pump consumer the row press uses.
             save_dest_clear_target("overwrite declined");
             if os_native_picker_active() {
@@ -572,8 +550,7 @@ unsafe fn save_flow_close_dest_picker_from_tick(picker_window: usize, reason: &s
 
 /// Run the close-all sequence for a decision reached on the game task. The native
 /// MenuWindow close this performs is the same primitive `system_quit_save_game_deferred_close_tick`
-/// already calls from this task every time the shipping Save Game row runs, so the context is
-/// proven. `system_quit_save_game_close_menus` sets the destination stage itself.
+/// already calls from this task. `system_quit_save_game_close_menus` sets the destination stage itself.
 unsafe fn save_flow_close_menus_from_tick(source: &str, commit: bool) {
     save_flow_box_clear();
     let dialog = SAVE_FLOW_DIALOG.load(Ordering::SeqCst);
@@ -604,12 +581,8 @@ unsafe fn save_flow_close_menus_from_tick(source: &str, commit: bool) {
 enum SaveFlowCommitPlan {
     /// The loaded save is the target: a browsed pick (or `[ new ]` in the loaded save's own folder)
     /// that the filesystem says is the loaded save, or a commit that never named a destination at
-    /// all. The native writer rewrites it in place and nothing is redirected.
-    ///
-    /// Since 2026-07-31 the BROWSED-pick arm is the only way a user reaches this. The up-front
-    /// "Overwrite your loaded save?" box that used to land here directly is gone, so overwriting
-    /// your own save means finding its row in the destination list -- which is exactly what makes
-    /// the filesystem-identity check below load-bearing rather than a corner case.
+    /// all. The native writer rewrites it in place and nothing is redirected. A user reaches this
+    /// only by picking the loaded save's own row, so the filesystem-identity check is load-bearing.
     LiveOverwrite { live: PathBuf, reason: &'static str },
     /// A browsed destination proven to be a different file from the loaded save.
     Redirect { live: PathBuf, target: PathBuf },
@@ -621,8 +594,8 @@ enum SaveFlowCommitPlan {
 /// Decide what this commit will write, and refuse rather than guess.
 ///
 /// Performs no writes. Everything that can turn this commit down happens here, while the
-/// destination is still exactly as the user left it. Two refusals are new, and both exist because
-/// the alternative was a save written over the wrong file:
+/// destination is still exactly as the user left it. Two refusals guard against a save written
+/// over the wrong file:
 ///
 /// * **Identity that cannot be established.** `Unknown` from the handle probe means the commit
 ///   cannot tell whether the destination is the loaded save. Guessing "different" seeds and
@@ -636,10 +609,9 @@ enum SaveFlowCommitPlan {
 ///   unaffected.)
 fn save_flow_resolve_commit_plan() -> Result<SaveFlowCommitPlan, String> {
     let Some(target) = save_dest_target() else {
-        // No destination was ever named. The product path always names one now (the row press
-        // opens the list and nothing commits without a pick), so this is the dormant
-        // return-title safety net in `system_quit_save_game_return_title_request_hook`, which
-        // fires a plain save with no redirect. Writing the loaded save in place is what a save
+        // No destination was ever named: the dormant return-title safety net in
+        // `system_quit_save_game_return_title_request_hook`, which fires a plain save with no
+        // redirect. Writing the loaded save in place is what a save
         // with no chosen destination means.
         return Ok(match save_dest_live_save_path() {
             Some(live) => SaveFlowCommitPlan::LiveOverwrite {
@@ -677,10 +649,8 @@ fn save_flow_resolve_commit_plan() -> Result<SaveFlowCommitPlan, String> {
         SaveDestIdentity::Distinct => {
             // Both halves of a redirect, checked before a byte is written. The observer half says
             // when the native writer finished; this half says the write-open will be diverted at
-            // all. Only the first was ever checked, so a shell whose `CreateFileW` detour was
-            // absent armed a window nobody read, fired, and wrote the player's save into the
-            // loaded container -- caught afterwards by the verification and undone from the
-            // pre-fire snapshot (run br-20260913-000002-47f1), which is a repair, not a refusal.
+            // all. Without the `CreateFileW` detour the save would land in the loaded container
+            // (run br-20260913-000002-47f1).
             if !crate::save_dest_open_redirect::save_dest_open_redirect_installed() {
                 SAVE_DEST_NO_WRITER_OBSERVER_ABORT.fetch_add(1, Ordering::SeqCst);
                 SAVE_DEST_COMMIT_FAIL.fetch_add(1, Ordering::SeqCst);
@@ -780,13 +750,11 @@ unsafe fn save_flow_fire_gate_tick(ticks: usize) {
     let gates_green =
         dsm == 0 && b80 == 0 && bc4 != GAME_MAN_RETURN_TITLE_JOB_PREDICATE_READY as i32;
     if gates_green {
-        // Destination commit (save-game-flow WP3). Decide first, write last (2026-07-29): the plan
-        // below performs no I/O on the destination, so every refusal -- an unprovable identity, a
-        // missing writer observer, a token already pending -- happens while the user's chosen file
-        // is still untouched. The seed, which is the first byte this flow writes anywhere, is only
-        // laid down afterwards, once nothing is left that can abort. The old order seeded ~29 MB
-        // over the destination and could then still bail out and report that the save did not
-        // happen, having already overwritten the file it was reporting about.
+        // Destination commit. Decide first, write last: the plan below performs no I/O on the
+        // destination, so every refusal -- an unprovable identity, a missing writer observer, a
+        // token already pending -- happens while the user's chosen file is still untouched. The
+        // seed, the first byte this flow writes anywhere, is laid down only once nothing is left
+        // that can abort.
         let plan = match save_flow_resolve_commit_plan() {
             Ok(plan) => plan,
             Err(why) => {
@@ -932,8 +900,8 @@ unsafe fn save_flow_fire_gate_tick(ticks: usize) {
 
 /// Name the link that broke when a fired Save Game commit produced no write.
 ///
-/// This exists because "no save enqueue arrived" is the same observation for every failure
-/// along the chain, and telling them apart used to take a run each. The native chain a fired
+/// "No save enqueue arrived" is the same observation for every failure along the chain. The
+/// native chain a fired
 /// request has to walk (read from the 1.16.2 decompile; the addresses are the 2.7.2.0 functions)
 /// is:
 ///
@@ -949,8 +917,7 @@ unsafe fn save_flow_fire_gate_tick(ticks: usize) {
 ///
 /// Only the last link is ours. A lane that returns 0 touches nothing (the request flags stay
 /// set, `saveState` stays 0), so the dispatcher re-enters it every frame and the failure is
-/// invisible from the enqueue: exactly the shape that made a real run read as "the fire went
-/// nowhere" with no way to tell whether anything downstream had even been attempted.
+/// invisible from the enqueue.
 ///
 /// Deltas, not totals: the counters are process-lifetime and a session has already swallowed
 /// boot saves before the row is ever pressed.
@@ -1064,11 +1031,8 @@ fn save_flow_fire_failure_reason() -> String {
 /// A save lane that refuses touches nothing: `GameMan+0xb72`/`+0xb73` stay set, `saveState`
 /// stays 0, so the dispatcher `0x140afd060` re-enters the refusing lane on the very next frame
 /// and does it again forever. Every entry runs the full character serializer into a 0x280000 (2.6 MB)
-/// buffer and throws the result away. Measured on a stuck run: 27,824 declines with zero
-/// serializer failures over 854 s -- about 33 complete character serializations per second,
-/// ~73 GB produced and discarded in fourteen minutes, on the game thread, for the rest of
-/// the session. That is not a stalled UI row; it is a permanent CPU burn in a build someone
-/// is playing.
+/// buffer and throws the result away (a stuck run measured 27,824 declines over 854 s, ~33
+/// serializations per second on the game thread).
 ///
 /// # Why it is safe, and how it stays scoped
 ///
@@ -1182,15 +1146,10 @@ fn save_flow_retract_stuck_request(reason: &str) {
 /// Stage 8 COMMIT_WAIT: the forced request is in flight through the native pump with the
 /// bypass token armed.
 ///
-/// Completion is an event, not a timeout (2026-07-28). This used to wait exclusively on the
-/// status poll's terminal answer, and a measured commit that wrote and verified the user's
-/// save reported `bypass_final_status = null` and `commit_complete = 0` twenty-one seconds
-/// later, ending on the watchdog: the Save Game row is gated on the flow being idle, so a
-/// successful save froze the row for the whole watchdog and under-reported itself as a
-/// non-completion. The poll cannot be the primary signal here -- see the write-completion
-/// section in `er-save-suppress` for why (its "terminal" needs the worker to have DEQUEUED
-/// the job, and its only two consumers are a MenuJob this flow deliberately closes before
-/// firing and a `MoveMapStep` branch gated on the game still thinking a save is in flight).
+/// Completion is an event, not a timeout. The status poll cannot be the primary signal -- see
+/// the write-completion section in `er-save-suppress` (its "terminal" needs the worker to have
+/// dequeued the job, and its only two consumers are a MenuJob this flow closes before firing and
+/// a `MoveMapStep` branch gated on the game still thinking a save is in flight).
 ///
 /// The ordering below is deliberate and load-bearing:
 ///
@@ -1226,7 +1185,7 @@ fn save_flow_commit_wait_tick(ticks: usize) {
     let _ = er_save_suppress::adopt_completed_save_job_as_final_status();
     // Nothing below may run while the writer is inside a job body. Every exit from this stage
     // disarms the commit window, and the native in-place writer opens the save container once
-    // per dirty BLOCK: a window closed between block k and k+1 sends blocks k+1..N to the
+    // per dirty block: a window closed between block k and k+1 sends blocks k+1..N to the
     // loaded save with `OPEN_ALWAYS` (no truncate), after the leak check has already run, so
     // nothing detects or undoes it. A latched terminal status keeps its freshness flag and is
     // taken on a later tick instead.
@@ -1234,13 +1193,11 @@ fn save_flow_commit_wait_tick(ticks: usize) {
         return;
     }
     if er_save_suppress::bypass_final_status_fresh() {
-        // The file check runs first and has the last word (2026-07-28). `status` is the game's SL
-        // job result -- its opinion of its own bookkeeping, which run 4 reported as 0 (success) for
-        // a commit that produced a sparse, headerless fragment. Announcing that status and then
-        // contradicting it a line later made the log say "COMMIT COMPLETE" above "the user's save
-        // did not land". Score the bytes, then emit one verdict that folds both in.
+        // The file check runs first and has the last word. `status` is the game's SL job result,
+        // which has reported 0 (success) for a commit that produced a sparse, headerless fragment.
+        // Score the bytes, then emit one verdict that folds both in.
         //
-        // The status is PEEKED, not taken, until the file check has actually run: the disarm has
+        // The status is peeked, not taken, until the file check has actually run: the disarm has
         // its own hard interlock against an executing writer, and a status consumed and then
         // dropped on that deferral would be an outcome nobody ever reports.
         let window_was_armed = save_dest_commit_window_armed();
@@ -1296,10 +1253,9 @@ fn save_flow_commit_wait_tick(ticks: usize) {
         );
         return;
     }
-    // Dead-fire bailout (user-reported 2026-07-28): the Save Game row is gated on the flow being
-    // idle, so a stage 8 that can never complete freezes the row for the whole watchdog -- ~15-30 s
-    // of "the menus don't work any more" after a single save. Distinguish the two cases by whether
-    // the one-shot token was ever CONSUMED:
+    // Dead-fire bailout: the Save Game row is gated on the flow being idle, so a stage 8 that can
+    // never complete would freeze the row for the whole watchdog. Distinguish the two cases by
+    // whether the one-shot token was ever consumed:
     //   * consumed  -> a real write is in flight; keep the full watchdog and protect it.
     //   * unconsumed -> the fire set the native request flags but no save enqueue ever reached the
     //     suppressor, so nothing is in flight, the flow is already dead, and holding the row
@@ -1310,7 +1266,7 @@ fn save_flow_commit_wait_tick(ticks: usize) {
     };
     let consumed = allowed_since_fire();
     if !consumed && ticks >= SAVE_FLOW_ENQUEUE_GRACE_TICKS {
-        // The token is the INTERLOCK (2026-07-28). The read above and this call are not
+        // The token is the interlock. The read above and this call are not
         // atomic together: an enqueue can arrive between them and take the token, and this
         // branch would then retract the request flags and free the row while a genuine write
         // was starting -- the one outcome worse than waiting. Both sides take the token with
@@ -1363,11 +1319,8 @@ fn save_flow_commit_wait_tick(ticks: usize) {
             ));
         }
         let expired = er_save_suppress::expire_bypass_if_pending();
-        // A BACKSTOP reached is a degraded outcome, and it is counted. Every other exit from
-        // this stage knows what happened; this one is defined by never having found out, and
-        // the file check below cannot repair that (it scores bytes, not the write's own
-        // verdict). Counting it is what stops "we never observed the save" from looking like
-        // silence in the telemetry.
+        // Reaching the backstop is a degraded outcome, and it is counted: it is the one exit that
+        // never learned what happened (the file check scores bytes, not the write's own verdict).
         SAVE_FLOW_COMMIT_WATCHDOG_COUNT.fetch_add(1, Ordering::SeqCst);
         append_autoload_debug(format_args!(
             "save-flow: COMMIT WATCHDOG after {ticks} ticks -- {}; the user's save did NOT happen. Write-completion observer installed={}, save jobs started/completed since boot={}/{}. {}",
@@ -1396,19 +1349,14 @@ fn save_flow_commit_wait_tick(ticks: usize) {
 /// Stage 8 for a commit fired on the degraded fail-open path: suppression never armed, so no
 /// bypass token exists and the save the request produces is an ordinary native write.
 ///
-/// This exists because the token-based stage 8 cannot describe this path at all. Its
-/// completion test reads `bypass_allowed_total`, which only moves when a token is consumed;
-/// with no token armed it is frozen by construction, so the "was the fire dead?" predicate was
-/// permanently true. Every degraded commit therefore ran to the 3 s enqueue-grace bailout,
-/// disarmed the commit window and reported "the user's save did NOT happen" -- including the
-/// ones where the native write had already succeeded. And `take_bypass_final_status` can never
-/// return `Some` here either, so that bailout was the only exit the path had.
+/// The token-based stage 8 cannot describe this path: `bypass_allowed_total` only moves when a
+/// token is consumed, and `take_bypass_final_status` never returns `Some` here.
 ///
 /// The signal that does exist on this path is the writer's own: `0x142413d20`, the SL save-job
 /// body, runs for every save the worker performs, bypassed or not. A completion past the value
 /// sampled at the fire is positive evidence that a save finished writing, and its result code is
 /// the game's own verdict on it. When the observer is not installed there is no such evidence,
-/// and the outcome is reported as UNOBSERVED -- which is the truth -- rather than as a failure.
+/// and the outcome is reported as unobserved rather than as a failure.
 fn save_flow_degraded_commit_wait_tick(ticks: usize, completions_at_fire: u64) {
     let completed = er_save_suppress::save_job_completions() > completions_at_fire;
     if !completed && ticks < SAVE_BYPASS_WATCHDOG_TICKS {
@@ -1479,9 +1427,8 @@ fn save_flow_degraded_commit_wait_tick(ticks: usize, completions_at_fire: u64) {
 /// Register the `FrameBegin` task that advances the Save Game flow's stage machine.
 ///
 /// The press only latches a request; `save_flow_tick` is what opens the browser's window, watches
-/// the commit and times the flow out. The product drives it from its own recurring task, so this is
-/// for a host that has none: on run br-20260912-194149-11e9 the standalone shell parked in the
-/// browse stage forever and every later press read the stage as busy, because nothing ticked.
+/// the commit and times the flow out. The product drives it from its own recurring task; this is
+/// for a host that has none.
 ///
 /// Latched once per process. A second registration would put two recurring tasks on one stage
 /// machine, which double-counts every tick budget it keeps.
@@ -1502,10 +1449,7 @@ pub fn install_save_flow_game_task() -> bool {
     // `save_flow_resolve_commit_plan` refuses a redirect outright unless the SL save-job-body
     // observer is installed: the in-place writer opens the container once per dirty block, so a
     // redirect window closed on a tick count would patch the rest of the save into the loaded
-    // file. Only `er-quickload` ever bound that observer, so in a shell every browsed destination
-    // was refused after the menus had already closed -- run br-20260912-235056-6136 aborted the
-    // fire with "destination '...' needs the write-open redirect, but the SL save-job-body
-    // observer is not installed".
+    // file.
     //
     // Observers only: nothing is suppressed and no save is intercepted. The flow then commits on
     // its documented degraded fail-open path, where the native write happens for real and its
@@ -1596,10 +1540,8 @@ mod save_flow_deadline_tests {
         );
     }
 
-    /// Freezing is not enough. Stage 3's abandon branch never consulted `ticks`, so with the dialog
-    /// term missing it would end the flow one frame after the dialog opened no matter how frozen
-    /// the counter was. Both halves are asserted here: with the term, every tick count waits; with
-    /// it removed, the same state is abandoned.
+    /// Freezing is not enough: stage 3's abandon branch does not consult `ticks`. With the dialog
+    /// term every tick count waits; without it the same state is abandoned.
     #[test]
     fn an_open_os_dialog_is_never_read_as_an_abandoned_browser() {
         for ticks in [
@@ -1640,15 +1582,9 @@ mod save_flow_deadline_tests {
     /// `surface=save-as`: Opened -> `result=cancelled` -> opened again 57 ms later, over and over,
     /// each cancel logging "nothing staged" while the next pump re-asked).
     ///
-    /// Nothing in the verdict function was wrong -- the defect sat one actor earlier, in who owns
-    /// `SAVE_DEST_OPEN_PICKER_PENDING`. So the model here is the two actors, not one predicate: the
-    /// menu pump opens a dialog whenever the request is armed, and the save-flow tick then judges
-    /// the latches. Counting the dialogs a cancelling user is shown is the whole bug report as a
-    /// number.
-    ///
-    /// The old behaviour is not literally infinite -- `OpenTimeout` fires once the stage has accrued
-    /// its budget -- but ~60 dialogs is indistinguishable from a trap, and it is a floor, because
-    /// every overwrite-confirm round-trip re-enters stage 3 and resets the budget to zero.
+    /// The model is the two actors that share `SAVE_DEST_OPEN_PICKER_PENDING`: the menu pump opens a
+    /// dialog whenever the request is armed, and the save-flow tick then judges the latches. The
+    /// assertion counts the dialogs a cancelling user is shown.
     #[test]
     fn a_cancelling_user_is_shown_one_destination_dialog_not_a_reopen_loop() {
         /// One run of the pump+tick pair against a user who cancels every dialog. Returns how many

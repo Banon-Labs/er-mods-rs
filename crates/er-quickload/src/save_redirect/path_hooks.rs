@@ -37,46 +37,30 @@ use crate::{crashlog::*, ffi::*, hooks::*, telemetry::*};
 use super::*;
 
 // ===========================================================================
-// save-source override / default-save FALLBACK
+// save-source override / default-save fallback
 // ===========================================================================
 //
 // An explicit save source comes from `save_file = "..."` in the game-directory
-// `er-quickload.toml`, optionally overridden by the per-run DLL-adjacent sidecar
-// (`<dll-stem>.toml`, `config.rs::apply_sidecar_overlay`) -- whose `save_file_default = true`
-// deliberately clears it. `ER_QUICKLOAD_SAVE_FILE` used to be a third route and was removed, not
-// deprecated; do not reintroduce it in prose or in a log line, because naming it tells a reader
-// to go set a variable that does nothing. If no source survives, the product path
-// intentionally falls back to the active Steam user's default save file at
-// `%APPDATA%/EldenRing/<SteamID64>/ER0000.sl2`; if that default save does not exist,
-// the DLL prompts with the missing-save picker (OK -> choose a save, Cancel -> exit)
-// instead of drifting into a no-character menu. Pure telemetry/observe-only mode
-// remains the only no-load exemption.
+// `er-quickload.toml`, optionally overridden by the per-run sidecar (`<dll-stem>.toml`,
+// `config.rs::apply_sidecar_overlay`), whose `save_file_default = true` clears it. With no source
+// the product path falls back to `%APPDATA%/EldenRing/<SteamID64>/ER0000.sl2`; if that is missing
+// the missing-save picker opens. Telemetry/observe-only mode is the only no-load exemption.
 //
-// Which PICKER that is comes from `er-quickload.toml`'s `os_native_save_picker`, resolved -- like
-// every other picker open -- in `save_picker_surface.rs`. Default off: the DLL-drawn overlay
-// browser (`gpu_readback/save_picker_overlay.rs`), which has no cancel; Back is navigation and the
-// user chooses a save or closes the game themselves. On: the OS common file dialog, opened by
-// `startup_hooks/save_picker_boot.rs` on a thread of ours, whose Cancel button is where the
-// "Cancel -> exit" half of the contract above is actually implemented (`ExitProcess(0)`, the same
-// clean kill the in-world Return to Desktop performs).
+// The picker surface comes from `os_native_save_picker`, resolved in `save_picker_surface.rs`:
+// off, the DLL-drawn overlay (`gpu_readback/save_picker_overlay.rs`, no cancel); on, the OS file
+// dialog (`startup_hooks/save_picker_boot.rs`), whose Cancel calls `ExitProcess(0)`.
 //
-// Explicit-source mechanism: a scoped MinHook on the Win32 `CreateFileW` (and `CopyFileW`) chokepoint
-// through which the game opens every save artifact (verified RE: vanilla `.sl2`,
-// Seamless `.co2`, `.bak`, all funnel `MicrosoftDiskFileOperator::OpenFile` ->
-// `CreateFileW`; reads/writes reuse the returned handle so redirecting the open covers
-// both). The configured source can be any readable `.sl2`/`.co2` path. Save-file opens
-// redirect to that exact file, and directory/existence probes redirect to a private
-// staged tree so the native save-discovery flow can still see an `EldenRing/<SteamID>`
-// shape internally. Non-save opens pass through unchanged. Stable Win32 ABI; no fixed-
-// offset code poke; mod-compatible (ERSC does not replace this open).
+// Mechanism: a MinHook on Win32 `CreateFileW` (and `CopyFileW`), through which the game opens every
+// save artifact (verified RE: `.sl2`, Seamless `.co2`, `.bak` all funnel
+// `MicrosoftDiskFileOperator::OpenFile` -> `CreateFileW`; reads/writes reuse the handle). Save-file
+// opens redirect to the configured file, and directory/existence probes to a private staged tree
+// with an `EldenRing/<SteamID>` shape. Non-save opens pass through. ERSC does not replace this open.
 
-/// Exact byte length of a real ER0000.sl2/.co2. The shared save-redirect core owns this invariant
-/// so product and standalone planning reject the same impossible files.
+/// Exact byte length of a real ER0000.sl2/.co2 (owned by the shared save-redirect core).
 pub(crate) const SAVE_OVERRIDE_EXPECTED_BYTES: u64 = er_save_redirect::EXPECTED_SAVE_FILE_BYTES;
 
 /// Telemetry/observe-only exemption: env `ER_QUICKLOAD_TELEMETRY_ONLY=1` or GAME_DIR file
-/// `er-quickload-telemetry-only.txt`. The sole case the DLL may run without an env-provided
-/// save source, because it loads no character (pure observation).
+/// `er-quickload-telemetry-only.txt`. Loads no character.
 pub(crate) fn save_override_telemetry_only() -> bool {
     matches!(
         std::env::var("ER_QUICKLOAD_TELEMETRY_ONLY").as_deref(),
@@ -87,10 +71,8 @@ pub(crate) fn save_override_telemetry_only() -> bool {
         .exists()
 }
 
-/// Save-IO trace gate (ER_QUICKLOAD_SAVE_TRACE=1 / er-quickload-save-trace.txt). When set, install the
-/// save-redirect hooks for their diagnostics only (CreateFileW + NtCreateFile path logging) even with
-/// no redirect dir set -- so we can trace how the working vanilla case (a char-present save in the
-/// real appdata, no redirect) opens ER0000.sl2. No redirect, no abort; pure observation.
+/// Save-IO trace gate (ER_QUICKLOAD_SAVE_TRACE=1 / er-quickload-save-trace.txt): install the
+/// save-redirect hooks for CreateFileW + NtCreateFile path logging only, with no redirect.
 pub(crate) fn save_trace_enabled() -> bool {
     matches!(std::env::var("ER_QUICKLOAD_SAVE_TRACE").as_deref(), Ok("1"))
         || game_directory_path()
@@ -174,11 +156,9 @@ fn log_failed_open_after_world(path: &[u16]) {
 
 /// Learn the active account from a save path the game opened, and stage its save.
 ///
-/// The latch is never overwritten by a different account. Every open of any `EldenRing\<id>` path
-/// passes through here, ours included, and on 2026-10-13 the quit menu's stat of a second account's
-/// folder replaced the latch with that account for about 5 ms -- a save picked inside that window
-/// would have been stamped with the wrong SteamID. SteamAPI is the truth when it answers; before it
-/// does, the first account seen is kept.
+/// The latch is never overwritten by a different account: every `EldenRing\<id>` open passes here,
+/// ours included (the quit menu stats other accounts' folders). SteamAPI is the truth when it
+/// answers; before that, the first account seen is kept.
 pub(super) fn observe_steam_id64_from_save_path(path: &[u16]) {
     if let Some(steam_id) = steam_id64_from_wide_save_path(path) {
         let accepted = match steam_api_active_steam_id64_cached() {
@@ -204,13 +184,9 @@ pub(super) fn observe_steam_id64_from_save_path(path: &[u16]) {
             return;
         }
         OBSERVED_ACTIVE_STEAM_ID64.store(steam_id, Ordering::SeqCst);
-        // Latching the observed id is a pure store and always safe. The two calls below are NOT:
-        // both open files, which re-enters the detour this observation was made from. They are
-        // individually guarded (`save_detour_disk_io_allowed`), so a nested observation records
-        // the id and does nothing else -- and the outer one, once it unwinds, still performs the
-        // work. This is the seed half of the 2026-07-30 recursion: this call site is reached from
-        // the CreateFileW detour before its own diagnostics, which is why the seeding open never
-        // appeared in the log.
+        // Both calls below open files, re-entering the CreateFileW detour this was called from.
+        // Each is guarded by `save_detour_disk_io_allowed`, so a nested observation only records
+        // the id and the outer one does the work.
         if let Ok(base) = game_module_base() {
             normalize_env_save_file_to_active_steam_id_once(base, "observed-steamid-before-stage");
         }
@@ -337,7 +313,7 @@ fn normalize_env_save_file_to_known_steam_id(path: &Path, steam_id: u64, reason:
     }
 }
 
-/// One-shot latch for the "no configured save file" line above (see its comment).
+/// One-shot latch for the "no configured save file" log line.
 pub(crate) static SAVE_STEAM_ID_NORMALIZE_NO_SOURCE_LOGGED: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn normalize_env_save_file_to_active_steam_id_once(base: usize, reason: &str) {
@@ -346,17 +322,13 @@ pub(crate) fn normalize_env_save_file_to_active_steam_id_once(base: usize, reaso
     {
         return;
     }
-    // This one-shot reads a save container off disk, and both of its call sites are inside a
-    // `CreateFileW`/`NtCreateFile` detour -- so the read re-enters the caller. Refuse from a nested
-    // context; the outer detour entry performs it once its own I/O has unwound.
+    // Both call sites are inside a `CreateFileW`/`NtCreateFile` detour; refuse from a nested
+    // context and let the outer entry do the read.
     if !save_detour_disk_io_allowed() {
         return;
     }
     let Some(path) = configured_save_file() else {
-        // First occurrence only. There is no configured save file in default (game-owned APPDATA)
-        // mode, and since save-game-flow WP3 the CreateFileW detour is installed in every mode --
-        // so this call site now runs on every save-container open. One line says everything; a
-        // line per open is the unbounded-repetition noise the log policy forbids.
+        // Logged once: in default mode this runs on every save-container open.
         if SAVE_STEAM_ID_NORMALIZE_NO_SOURCE_LOGGED.swap(1, Ordering::SeqCst) == 0 {
             append_autoload_debug(format_args!(
                 "save-steamid-normalize: no configured save file for one-shot disk normalize reason={reason} (logged once)"
@@ -364,13 +336,8 @@ pub(crate) fn normalize_env_save_file_to_active_steam_id_once(base: usize, reaso
         }
         return;
     };
-    // Claim the one-shot before the read, not after it succeeds. The old order left the latch at 0
-    // for the whole duration of `fs::read`, so the open that read re-entered this function with the
-    // one-shot still unclaimed -- the recursion edge itself. Claiming first also means a read that
-    // fails disables the normalize permanently, which is the honest semantic: the configured path is
-    // fixed for the process (env/TOML, never rewritten at runtime), so a path that cannot be read now
-    // cannot be read later, and retrying it on every save-container open is pure re-entrant waste.
-    // `compare_exchange` rather than a store so two threads cannot both run the body.
+    // Claim the one-shot before the read: the read's own open re-enters this function. A failed
+    // read is not retried, since the configured path is fixed for the process.
     if SAVE_STEAM_ID_ENV_NORMALIZE_DONE
         .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -412,16 +379,15 @@ pub(crate) fn normalize_env_save_file_to_active_steam_id_once(base: usize, reaso
     }
 }
 
-/// Redirect directory (UTF-16, NUL-free, no trailing separator) computed from the parent of
-/// `ER_QUICKLOAD_SAVE_FILE`. Set once at init, before the CreateFileW hook is armed.
+/// Redirect directory (UTF-16, NUL-free, no trailing separator) computed from the configured save
+/// file's parent. Set once at init, before the CreateFileW hook is armed.
 pub(super) static SAVE_REDIRECT_DIR_W: OnceLock<Vec<u16>> = OnceLock::new();
-/// Configured save file may be an arbitrary loose `.sl2`/`.co2` file, not staged under
-/// `EldenRing/<steamid>`. It is a read-only source copied into the private native save tree; save opens
-/// are redirected to that staged tree, never back to this source path.
+/// A loose `.sl2`/`.co2` source: read-only, copied into the private save tree, which save opens are
+/// redirected to (never back to this path).
 static SAVE_DIRECT_SOURCE_FILE: OnceLock<PathBuf> = OnceLock::new();
 static SAVE_DIRECT_STAGE_ROOT: OnceLock<PathBuf> = OnceLock::new();
-/// 1 once a save the user picked has been staged over the active stage tree. From then on the
-/// boot-time source must never be staged again: it is the save the picker was armed to replace.
+/// 1 once a picked save has been staged over the active stage tree; the boot-time source is never
+/// staged again after that.
 static SAVE_STAGE_OWNED_BY_PICK: AtomicUsize = AtomicUsize::new(0);
 pub(crate) use er_telemetry_core::counters::SAVE_DIRECT_STAGE_DIAG_HITS;
 pub(crate) use er_telemetry_core::counters::SAVE_DIRECT_STAGE_DONE_STEAM_ID;
@@ -435,10 +401,6 @@ const SAVE_REDIRECT_MODE_STAGED_ROOT: usize = 1;
 const SAVE_REDIRECT_MODE_DIRECT_FILE: usize = 2;
 const SAVE_REDIRECT_MODE_DEFAULT_USER: usize = 3;
 
-/// Terminal own-load save-resolution rejection. Once the picker gate has released, a missing active
-/// container cannot become valid without replacing the staged source, which this process cannot do
-/// (`SAVE_DIRECT_SOURCE_FILE` is deliberately write-once). The first rejection therefore fails
-/// closed; a second identical observation is a recurrence bug and sets a nonzero semaphore.
 /// Return value of `CreateFileW` when the open failed (`INVALID_HANDLE_VALUE`).
 const INVALID_HANDLE_RETURN: isize = -1;
 
@@ -446,6 +408,9 @@ const INVALID_HANDLE_RETURN: isize = -1;
 static SAVE_REDIRECT_FAILED_PICKER: er_save_redirect::FailedRedirectPicker =
     er_save_redirect::FailedRedirectPicker::new();
 
+/// Terminal own-load save-resolution rejection. After the picker gate released, a missing active
+/// container cannot become valid (`SAVE_DIRECT_SOURCE_FILE` is write-once), so the first rejection
+/// fails closed and a second identical one sets a nonzero recurrence semaphore.
 static OWN_LOAD_SAVE_REJECTION: TerminalRejectionGuard = TerminalRejectionGuard::new();
 static OWN_LOAD_SAVE_REJECTION_GUARD_CHECKS: AtomicU64 = AtomicU64::new(0);
 static OWN_LOAD_SAVE_REJECTION_PROBE_ARMED: AtomicUsize = AtomicUsize::new(0);
@@ -481,16 +446,13 @@ pub(crate) fn own_load_save_rejection_signature(dir: &Path, candidates: &[&str])
 
 /// Arm and fire the deterministic YK0J runtime proof seam exactly once.
 ///
-/// This is diagnostic-only: it makes the Rust-side own-load resolver reject the configured source
-/// while the game's native save path continues reading the private staged copy. The configured/user
-/// source remains read-only, the active target remains the only write target, and the run can still
-/// prove a live player after exercising the fail-closed transition.
+/// Diagnostic only: the Rust-side own-load resolver rejects the configured source while the game's
+/// native save path keeps reading the staged copy, so a run can still prove a live player.
 pub(crate) fn own_load_save_rejection_probe(
     source: &Path,
     candidates: &[&str],
 ) -> Option<(u64, TerminalRejectionObservation)> {
-    // ENV-gate RATIONALE: targeted runtime proof must deterministically exercise the otherwise
-    // invariant-violation-only rejection without corrupting/removing a real save or adding sleeps.
+    // Env-gated so a runtime proof can exercise the rejection without damaging a real save.
     if !matches!(
         std::env::var(OWN_LOAD_UNRESOLVABLE_PROBE_ENV).as_deref(),
         Ok("1")
@@ -554,9 +516,8 @@ pub(crate) fn write_save_redirect_telemetry(body: &mut String) {
         SAVE_FIRST_LOAD_DONE.load(Ordering::SeqCst),
         SAVE_CREATEFILEW_CALLS.load(Ordering::SeqCst),
         SAVE_CREATEFILEW_DIAG_HITS.load(Ordering::SeqCst),
-        // The stack-overflow semaphore. > 2 means a save-redirect detour re-entered itself without
-        // being passed through -- the unbounded recursion of 2026-07-30, which manifests as the
-        // game's main thread simply exiting with an empty crash log. See `reentry.rs`.
+        // Stack-overflow semaphore: > 2 means a detour re-entered itself without passing through
+        // (shows as the main thread exiting with an empty crash log). See `reentry.rs`.
         SAVE_REDIRECT_DETOUR_MAX_DEPTH.load(Ordering::SeqCst),
         SAVE_REDIRECT_DETOUR_REENTRANT_PASSTHROUGHS.load(Ordering::SeqCst),
         SAVE_CREATEFILEW_STAGE_STEAMID_DIR_HITS.load(Ordering::SeqCst),
@@ -584,9 +545,8 @@ pub(crate) fn write_save_redirect_telemetry(body: &mut String) {
         OWN_LOAD_SAVE_REJECTION_PROBE_ARMED.load(Ordering::SeqCst),
         OWN_LOAD_SAVE_REJECTION_PROBE_FIRED.load(Ordering::SeqCst),
         OWN_LOAD_SAVE_REJECTION_PROBE_EXPECTED_FINGERPRINT.load(Ordering::SeqCst),
-        // Both recurrence fields must remain zero. The first valid fail-closed transition publishes
-        // state=1, a nonzero fingerprint and attempts=1; any later resolver entry makes the defect
-        // machine-readable instead of silently churning.
+        // Both recurrence fields must stay zero; the first fail-closed transition publishes state=1,
+        // a nonzero fingerprint and attempts=1.
         OWN_LOAD_SAVE_REJECTION.repeated_identical(),
         OWN_LOAD_SAVE_REJECTION.repeated_different()
     ));
@@ -634,9 +594,8 @@ fn direct_stage_no_steamid_kind_label(kind: usize) -> &'static str {
     DirectStageNoSteamIdKind::from_usize(kind).label()
 }
 
-/// Report the staged container the runtime will actually load, resolved from the active mode's
-/// candidate list. Probing by the source file's extension made this oracle confirm a staging that
-/// had in fact written a different container (2026-08-11).
+/// Report the staged container the runtime will load, resolved from the active mode's candidate
+/// list (not the source file's extension, which can differ from what was staged).
 fn direct_stage_file_status(steam_id: u64) -> (bool, Option<u64>) {
     let status = probe_direct_stage_file_status(
         SAVE_DIRECT_STAGE_ROOT.get().map(PathBuf::as_path),
@@ -648,59 +607,46 @@ fn direct_stage_file_status(steam_id: u64) -> (bool, Option<u64>) {
 /// Save-existence-check redirects: the game stats/enumerates the save file before opening it; if
 /// these hit the (wiped) default dir the game concludes "no save" and never CreateFileW's it.
 ///
-/// Primary redirect: the save-dir builder (`SAVE_DIR_BUILDER_RVA`, 0x140e11be0; 1.16.2 FUN_140e0e680) calls SHGetFolderPathW(CSIDL_APPDATA) to
-/// get %APPDATA%, then formats `%APPDATA%/EldenRing/<steamid>/`. Returning our staged root here makes
-/// the game build and open the full save path under our tree NATIVELY (Wine does case-insensitive
-/// resolution), so the character is read without depending on intercepting each handle-relative open.
+/// Primary redirect: the save-dir builder (`SAVE_DIR_BUILDER_RVA`, 0x140e11be0; 1.16.2 FUN_140e0e680)
+/// calls SHGetFolderPathW(CSIDL_APPDATA), then formats `%APPDATA%/EldenRing/<steamid>/`. Returning our
+/// staged root makes the game build and open the save path under our tree natively (Wine resolves
+/// case-insensitively).
 pub(crate) use er_telemetry_core::counters::SAVE_REDIRECT_SHGFP_APPDATA_REQUESTS;
 pub(crate) use er_telemetry_core::counters::SAVE_REDIRECT_SHGFP_DIRECT_FILE_BLOCKS;
 pub(crate) use er_telemetry_core::counters::SAVE_REDIRECT_SHGFP_FIRST_LOAD_DONE_BLOCKS;
 pub(crate) use er_telemetry_core::counters::SAVE_REDIRECT_SHGFP_LOGGED;
 pub(crate) use er_telemetry_core::counters::SAVE_REDIRECT_SHGFP_NO_ROOT_BLOCKS;
-/// One-shot redirect latch (user design 2026-06-23): the gold is provided via the Z: staged dir for
-/// the first load (reading from Z: works), but writing to Z: fails (Wine free-space) and would mutate
-/// the user's save. So once the gold profile is loaded (profile_slot_active != 0), we stop redirecting
-/// -- SHGetFolderPathW reverts to the real %APPDATA% so the system-save write and all subsequent
-/// load/save paths land on the proper default C: dir (write works, gold never touched).
+/// One-shot redirect latch: the staged Z: dir serves the first load, but writes to Z: fail (Wine
+/// free-space). Once the profile is loaded (profile_slot_active != 0), SHGetFolderPathW reverts to
+/// the real %APPDATA% for every later load/save.
 pub(crate) static SAVE_FIRST_LOAD_DONE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-/// ntdll NtCreateFile diagnostic: the boot save read happens below Win32 (no CreateFileW/
-/// GetFileAttributesW/FindFirstFileW hit the save), so hook the ntdll chokepoint to see the actual
-/// open of ER0000.sl2 -- its NT path form and whether it is relative to a RootDirectory handle.
+/// ntdll NtCreateFile diagnostic: the boot save read happens below Win32, so this logs the
+/// ER0000.sl2 open's NT path form and whether it is relative to a RootDirectory handle.
 pub(crate) use er_telemetry_core::counters::SAVE_NTCREATE_DIAG_LOGGED;
 pub(super) const SAVE_NTCREATE_DIAG_MAX: usize = 120;
-/// The corruption fix (corrupted-save-re-findings): the save commit prechecks free space via
-/// GetDiskFreeSpaceExW(saveDir), which on the Wine Z:->/home drive mapping returns bogus/ZERO free
-/// space -> `free < needed` -> the write aborts before any byte ("Failed to save game / corrupted").
-/// We hook it to report ample free space for the save dir so the game's own save flow writes our
-/// staged save (no hardcoded paths, no Steam Cloud).
+/// The save commit prechecks free space via GetDiskFreeSpaceExW(saveDir), which on the Wine
+/// Z:->/home mapping reports zero, aborting the write ("Failed to save game / corrupted"). The hook
+/// reports ample free space for the save dir.
 pub(crate) use er_telemetry_core::counters::SAVE_DISKFREE_LOGGED;
-/// The game doesn't call kernel32!GetDiskFreeSpaceExW from our hook (no fire) -- under Wine all
-/// free-space queries funnel to ntdll!NtQueryVolumeInformationFile. Override the available allocation
-/// units for FileFsSizeInformation(3)/FileFsFullSizeInformation(7) so the save-commit free-space
-/// precheck sees ample space regardless of the bogus Z:-drive report. The corruption fix, robust.
+/// Under Wine the free-space queries funnel to ntdll!NtQueryVolumeInformationFile instead, so the
+/// available allocation units for FileFsSizeInformation(3)/FileFsFullSizeInformation(7) are
+/// overridden there too.
 pub(crate) use er_telemetry_core::counters::SAVE_VOLINFO_LOGGED;
-/// One-shot/idempotency state for the core and redirect save-hook installers. The shared
-/// `er-save-redirect` type owns this contract so later standalone hook-owner code does not invent a
-/// second install state machine.
+/// One-shot/idempotency state for the core and redirect save-hook installers.
 pub(super) static SAVE_HOOK_INSTALL_STATE: SaveHookInstallState = SaveHookInstallState::new();
-/// Count of save-path opens we have redirected, logged for the first few so a probe can confirm the
-/// game actually opened our staged save through the redirect (not the default dir). Capped so a
-/// busy IO loop cannot spam the debug log.
+/// Count of redirected save-path opens; the first `SAVE_REDIRECT_LOG_MAX` are logged.
 pub(crate) use er_telemetry_core::counters::SAVE_REDIRECT_HITS;
 pub(crate) use er_telemetry_core::counters::SAVE_STEAM_API_STEAM_ID_LOGGED;
 pub(crate) use er_telemetry_core::counters::SAVE_STEAM_ID_ENV_NORMALIZE_DONE;
 const SAVE_REDIRECT_LOG_MAX: usize = 8;
-/// Diagnostic: total CreateFileW calls our detour observed (proves the hook is live at all under
-/// Wine's kernel32->kernelbase forwarding), and a bounded log of save-like paths so we can see the
-/// exact path form the game opens the save with (to fix the filter or confirm a missed hook).
+/// Total CreateFileW calls the detour observed (proves the hook is live under Wine's
+/// kernel32->kernelbase forwarding), plus a bounded log of save-like paths.
 pub(crate) use er_telemetry_core::counters::SAVE_CREATEFILEW_CALLS;
 pub(crate) use er_telemetry_core::counters::SAVE_CREATEFILEW_DIAG_LOGGED;
 const SAVE_CREATEFILEW_DIAG_MAX: usize = 200;
-/// Sparse-sampling counter for the save-like CreateFileW diag line (the `save_like` opens churn
-/// thousands of identical lines per run). Logs the first 8 hits then only at power-of-two intervals
-/// (16/32/64/...) -- same rate-limit pattern as `now_loading_helper_update_hook` -- so the diagnostic
-/// keeps its early window and a sparse tail without flooding the debug log.
+/// Sparse-sampling counter for the save-like CreateFileW diag line: logs the first 8 hits, then at
+/// power-of-two counts.
 pub(crate) use er_telemetry_core::counters::SAVE_CREATEFILEW_DIAG_HITS;
 static SAVE_CREATEFILEW_LAST_SAVE_LIKE_KIND: AtomicUsize =
     AtomicUsize::new(SavePathKind::None.as_usize());
@@ -724,56 +670,28 @@ pub(crate) fn missing_save_selection_pending() -> bool {
 /// Arm the missing-save picker after boot, when a save the boot check accepted turns out to be
 /// unloadable.
 ///
-/// The boot arm (`enforce_save_override_or_abort`) answers one question -- "is there a save source
-/// at all?" -- and answers it from the filesystem, before the game exists. It cannot answer the
-/// only question that finally matters: whether the game can actually load what it was handed. When
-/// those two answers disagree the autoload used to have nowhere to go; this is where it goes. The
-/// reason is deliberately open-ended, because the recovery must not care why the load turned out
-/// impossible -- an empty slot, a container the runtime does not own, a save that reads but does
-/// not deserialize -- only that it did.
+/// The boot arm (`enforce_save_override_or_abort`) only checks that a save source exists on disk;
+/// this covers a source the game then cannot load, whatever the reason.
 ///
-/// Everything downstream of the gate already follows it live and needs no help: the picker overlay
-/// arms itself off `missing_save_selection_pending()` from the Present hook and the game task
-/// (`boot_open_missing_save_picker_if_pending`), the title `SetState` detour starts denying world
-/// entry, and `TitleTopDialog::open_menu` starts being suppressed. All three are installed
-/// unconditionally and read the flag per call, so setting it here is the whole arm.
+/// The picker overlay (via `boot_open_missing_save_picker_if_pending`), the title `SetState` detour
+/// and the `TitleTopDialog::open_menu` suppression all read `missing_save_selection_pending()` per
+/// call, so setting the gate is the whole arm.
 ///
-/// IDEMPOTENT by construction -- `MissingSaveGate::try_arm` is a compare-exchange from `Idle`, so a
-/// second call (later tick, other thread) neither restarts a browse already `Pending` nor revokes a
-/// save already `Ready`. Returns whether this call did the arming.
+/// Idempotent: `MissingSaveGate::try_arm` is a compare-exchange from `Idle`, so a browse already
+/// `Pending` or a save already `Ready` is untouched. Returns whether this call armed.
 pub(crate) fn arm_missing_save_picker_after_boot(
     reason: er_save_picker_core::reason::MissingSaveReason,
 ) -> bool {
     let tag = reason.log_tag();
-    // SUPERSEDE first, arm second. Every reset below has to be in place before the gate opens,
-    // because the gate is what other threads watch: the Present hook and the game task both call
-    // `boot_open_missing_save_picker_if_pending` every frame, and either can be inside it the
-    // instant `try_arm` returns. Clearing a latch after that point would clobber a picker that had
-    // already opened on it.
-    //
-    // The rejected selection must leave nothing behind that could still steer the retry at the save
-    // we just gave up on:
-    //   * MISSING_SAVE_PICKER_SELECTED_SLOT is what `native_fullread_slot` and the product-core
-    //     callsite both consult first, so any stale value here would outrank the user's new pick.
-    //     Cleared to the "none yet" sentinel so the picker's own character stage is the only thing
-    //     that can set it.
-    //   * OWN_STEPPER_EXPECTED_SLOT is the guard phase's identity check for a load already in
-    //     flight. The rejected attempt never got far enough to arm it -- the empty-profile branch
-    //     returns before it writes any slot register, so GameMan+0xb78/+0xac0 are untouched too --
-    //     but a retry must not inherit one from any earlier attempt either.
-    //   * SAVE_PICKER_OS_BOOT_STATE is the boot picker's one-shot open latch. Idle is its "nobody
-    //     owns this pick" value and `boot_open_missing_save_picker_if_pending` compare-exchanges
-    //     out of it; if an earlier arm had already moved it, the picker would never open for this
-    //     one.
-    //
-    // Refuse before RESETTING, though. The resets below are destructive to a selection that
-    // already exists, and `try_arm`'s compare-exchange refuses after they would have run --
-    // too late to protect anything. The reachable case is not hypothetical: a user who picked
-    // a save at the boot picker leaves the gate `Ready` with their slot in
-    // MISSING_SAVE_PICKER_SELECTED_SLOT, and if that save is the one that fingerprints
-    // empty-like, this very branch escalates. Resetting first would wipe the pick and then
-    // decline to re-arm -- strictly worse than the dead end it replaces, and silent. So the
-    // gate is read first and a non-`Idle` gate leaves every latch untouched.
+    // Order: refuse, then reset, then arm. The Present hook and the game task can be inside
+    // `boot_open_missing_save_picker_if_pending` the instant `try_arm` returns, so every reset
+    // precedes it. The resets clear what could steer a retry at the rejected save:
+    //   * MISSING_SAVE_PICKER_SELECTED_SLOT, consulted first by `native_fullread_slot` and the
+    //     product-core callsite;
+    //   * OWN_STEPPER_EXPECTED_SLOT, the guard phase's identity check for a load in flight;
+    //   * SAVE_PICKER_OS_BOOT_STATE, the boot picker's one-shot open latch (Idle = unowned).
+    // A non-`Idle` gate (e.g. `Ready` with a boot pick in MISSING_SAVE_PICKER_SELECTED_SLOT) is
+    // refused before any reset, or the resets would wipe that pick.
     let state_before = MISSING_SAVE_DIALOG_GATE.state();
     if state_before != er_save_redirect::MissingSaveState::Idle {
         append_autoload_debug(format_args!(
@@ -785,10 +703,7 @@ pub(crate) fn arm_missing_save_picker_after_boot(
         .store(usize::MAX, Ordering::SeqCst);
     OWN_STEPPER_EXPECTED_SLOT.store(OWN_STEPPER_SLOT_NONE, Ordering::SeqCst);
     SAVE_PICKER_OS_BOOT_STATE.store(er_save_picker_core::BOOT_PICKER_IDLE, Ordering::SeqCst);
-    // Before the gate, with the other resets, and for the same reason: the overlay reads the
-    // recorded reason to seed its banner, and both the Present hook and the game task can be
-    // inside `boot_open_missing_save_picker_if_pending` the instant `try_arm` returns. Recorded
-    // after that point it would be a banner the user never sees.
+    // Before the gate: the overlay seeds its banner from the recorded reason.
     er_save_picker_core::reason::record_missing_save_reason(reason);
     if !MISSING_SAVE_DIALOG_GATE.try_arm() {
         append_autoload_debug(format_args!(
@@ -806,8 +721,7 @@ pub(crate) fn arm_missing_save_picker_after_boot(
 
 /// Hand the user the picker for `reason`, whatever state the selection is already in.
 ///
-/// The one entry point every give-up site calls, because "arm the picker" has three different
-/// correct answers and each site was picking one by accident:
+/// The entry point every give-up site calls:
 ///
 /// | gate state | what it means | what happens |
 /// |---|---|---|
@@ -815,23 +729,17 @@ pub(crate) fn arm_missing_save_picker_after_boot(
 /// | `Pending` | the picker is already up | nothing; a browse is never restarted |
 /// | `Ready` | the user picked, and that pick has now failed | revoke and re-arm, banner names the file |
 ///
-/// The `Ready` row is the one that did not exist before. A pick that passed every validation and
-/// still did not load left the gate released and every give-up site declining, which is a dead
-/// title with no way forward -- the exact soft lock the late arm was added to remove, reappearing
-/// one selection later. The reason recorded for that re-arm is
+/// The `Ready` re-arm records
 /// [`MissingSaveReason::PickedSaveDidNotLoad`](er_save_picker_core::reason::MissingSaveReason::PickedSaveDidNotLoad),
-/// not `reason`: the mechanical symptom is whatever the caller measured, but the fact the user
-/// needs is that the save they chose is the one that did not work. The caller's own reason still
-/// reaches the log line.
+/// with the caller's `reason` as its detail and in the log.
 ///
 /// Returns whether this call put the picker up.
 pub(crate) fn offer_missing_save_picker(
     reason: er_save_picker_core::reason::MissingSaveReason,
 ) -> bool {
     use er_save_picker_core::reason::MissingSaveReason;
-    // The table above is `MissingSaveGate::offer`, which is host-tested; this function only
-    // carries out what it decides. `AlreadyUp` still goes through the arm so the decline is
-    // logged with the reason that wanted it, rather than disappearing here.
+    // The table above is `MissingSaveGate::offer` (host-tested). `AlreadyUp` still goes through
+    // the arm so the decline is logged with its reason.
     if er_save_redirect::MissingSaveOffer::RearmAfterFailedPick != MISSING_SAVE_DIALOG_GATE.offer()
     {
         return arm_missing_save_picker_after_boot(reason);
@@ -845,28 +753,22 @@ pub(crate) fn offer_missing_save_picker(
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "<unrecorded>".to_owned())
     ));
-    // Carry the caller's measurement into the banner before the reason is replaced. Without this
-    // the player is told their save "passed every check and still did not load", which names no
-    // step and suggests nothing to do, while the step that actually failed sits one line above in a
-    // log they cannot see. `PickedSaveDidNotLoad` is still the reason armed -- the fact they need
-    // first is that the save they chose is the one that stopped -- but it now says what stopped.
+    // Carry the caller's measurement into the banner before the reason is replaced.
     er_save_picker_core::reason::record_reason_detail(format!(
         "What failed: {} ({}).",
         reason.banner().detail(),
         reason.log_tag()
     ));
     er_telemetry_core::counters::MISSING_SAVE_PICKER_REPICK_COUNT.fetch_add(1, Ordering::SeqCst);
-    // Back to `Idle` so the arm's own compare-exchange is still the thing that opens the gate --
-    // one writer, one primitive. Everything the arm resets is reset by the arm.
+    // Back to `Idle` so the arm's own compare-exchange opens the gate.
     set_missing_save_dialog_state(er_save_redirect::MissingSaveState::Idle);
     arm_missing_save_picker_after_boot(MissingSaveReason::PickedSaveDidNotLoad)
 }
 
-/// True after an explicit loose save source (`er-quickload.toml save_file` / ER_QUICKLOAD_SAVE_FILE) or
-/// the in-game picker has activated direct-file staging. In this mode the user's original save is a
-/// read-only source and native reads/writes target our private staged `%APPDATA%` tree. The load path
-/// must use the full-read chain that reads the staged file directly instead of waiting on the native
-/// Continue row/profile-summary path, which can be stale/empty for loose saves.
+/// True after an explicit loose save source (`er-quickload.toml save_file`) or the in-game picker
+/// activated direct-file staging: the user's save is read-only and native reads/writes target our
+/// staged `%APPDATA%` tree. The load path then uses the full-read chain, since the native Continue
+/// row/profile summary can be stale or empty for loose saves.
 pub(crate) fn direct_save_file_source_active() -> bool {
     SAVE_DIRECT_SOURCE_FILE.get().is_some()
 }
@@ -874,41 +776,27 @@ pub(crate) fn direct_save_file_source_active() -> bool {
 /// True once the boot check accepted the active Steam user's default save as this run's source --
 /// the `save-override: DEFAULT-USER-SAVE` line, i.e. the product path with no `save_file` configured.
 ///
-/// This is a concrete, already-validated source in exactly the sense
-/// [`direct_save_file_source_active`] is: `active_default_save_file()` found a readable container of
-/// the expected size for the live SteamID64 and the run committed to it. The only difference is that
-/// nothing had to be staged, because the game already reads that path.
-///
-/// It exists because the full-read guard's level floor was keyed on the other predicate alone, so a
-/// genuine low-level character on the product path was refused. Measured 2026-09-06 on
-/// `~/Elden/launch.sh` with slot 0 = "Hero" RL7: `guard c30_real=true fp_real=true level=7
-/// level_real=false -> guard_pass=false`, `GUARD FAIL -- NO continue_confirm`, and the autoload
-/// parked with the character never entering the world.
+/// A validated source like [`direct_save_file_source_active`]'s (`active_default_save_file()` found a
+/// readable container of the expected size for the live SteamID64), with nothing staged. The
+/// full-read guard's level floor needs it: without it an RL7 character on the product path failed
+/// the guard (2026-09-06, `~/Elden/launch.sh`: `level=7 level_real=false -> guard_pass=false`).
 pub(crate) fn default_user_save_source_active() -> bool {
     SAVE_REDIRECT_MODE.load(Ordering::SeqCst) == SAVE_REDIRECT_MODE_DEFAULT_USER
 }
 pub(crate) use er_telemetry_core::counters::SAVE_QUERY_CONFIGURED_FILE_HITS;
 pub(crate) use er_telemetry_core::counters::SAVE_QUERY_STAGE_SAVE_FILE_HITS;
 pub(crate) use er_telemetry_core::counters::SAVE_QUERY_STAGE_STEAMID_DIR_HITS;
-/// Dedicated budget for save-file queries (paths ending .sl2 / .co2 or containing ER0000): the shared
-/// CreateFileW/existence-check diag cap above is exhausted by early-boot `eldenring\` dir churn
-/// (GraphicsConfig.xml etc.) before the actual save read, hiding whether/with-what-steamid the game
-/// ever queries ER0000.sl2. This separate counter guarantees those queries are always logged. Reveals
-/// the exact `EldenRing\<steamid>\ER0000.sl2` path the game builds (steamid match vs the staged 766).
+/// Separate log budget for save-file queries (.sl2 / .co2 / ER0000): the shared diag cap is used up
+/// by early-boot `eldenring\` churn (GraphicsConfig.xml etc.) before the save read.
 pub(crate) use er_telemetry_core::counters::SAVE_SL2_QUERY_LOGGED;
 const SAVE_SL2_QUERY_MAX: usize = 40;
 
 /// Frames of "profile summary present but ZERO active slots" tolerated before the save-load watchdog
-/// aborts. ~15s at 60fps -- long enough to ignore the boot transient before the summary is parsed,
-/// short enough to fast-fail well under the runtime cap instead of stalling on the privacy policy.
+/// aborts: ~15s at 60fps, past the boot transient and well under the runtime cap.
 pub(crate) use er_telemetry_core::counters::SAVE_WATCHDOG_ZERO_FRAMES;
 pub(crate) const SAVE_WATCHDOG_ZERO_BUDGET: usize = 900;
 
-/// Resolve configured save file -> the staged save root (the ancestor directory that contains the
-/// `EldenRing` folder) in Wine `Z:\...` wide form, or None if config/env is unset/blank/not a readable
-/// plausibly-sized save / not staged under an `EldenRing` directory component. The redirect rewrites
-/// the game's `...\Roaming\EldenRing\<rest>` to `<root>\EldenRing\<rest>`, so the staged save must
-/// live at `<root>/EldenRing/<steamid>/ER0000.sl2`.
+/// The configured save file, if any.
 fn env_save_file_path() -> Option<PathBuf> {
     configured_save_file()
 }
@@ -916,9 +804,6 @@ fn env_save_file_path() -> Option<PathBuf> {
 type SaveRedirectSource = er_save_redirect::SaveSourcePlan;
 
 fn validated_save_file_path(path: PathBuf) -> Option<PathBuf> {
-    // The path is named, and the reason is spelled out. The `{err:?}` this replaced printed
-    // `MissingOrNotFile` for a save on a dropped network mount -- accurate about the variant,
-    // wrong about the world, and it named neither the file nor the OS error.
     let shown = path.display().to_string();
     match er_save_redirect::validate_save_file_path(path) {
         Ok(path) => Some(path),
@@ -935,32 +820,18 @@ fn validated_save_file_path(path: PathBuf) -> Option<PathBuf> {
 fn picker_status_for_save_source_rejection(
     err: er_save_redirect::SaveSourceRejection,
 ) -> er_save_picker_core::PickerStatusMessage {
-    // Wording lives on the rejection itself; both picker surfaces had their own copy of this
-    // match, and two copies of a user-facing explanation is two chances to describe the same
-    // failure differently.
+    // Wording lives on the rejection itself, shared by both picker surfaces.
     let (title, message) = err.picker_status();
     er_save_picker_core::PickerStatusMessage::new(title, message)
 }
 
-/// Read-only is never a reason to refuse a save, at any surface. Loading is a pure read and succeeds
-/// on a `0444` file; the bit can only bite later, at the first write.
+/// Read-only never refuses a save: loading is a pure read. Picked and configured saves are staged
+/// (reads and writes go to the copy) and call `validated_save_file_path` directly.
 ///
-/// For a picked or configured save it cannot bite at all: those are staged into a private native tree
-/// and `save_redirect_target_for_path` sends reads *and writes* to the staged copy, so the source is
-/// never a write target (the repo corpus is `0444` and loads fine). Those paths call
-/// `validated_save_file_path` directly and never reach this function.
-///
-/// For the default save the bit is worth repairing, because `DEFAULT-USER-SAVE` mode writes the active
-/// Steam user's APPDATA save in place, and Elden Ring owns that file and requires it writable -- a
-/// stray read-only bit (botched copy/restore, bd `er-save-files-readonly-staging-2026-06-26`) makes the
-/// title-flow "Updating save data" write fail with "Failed to save game. Save data is corrupted.". So
-/// clear it when we can, exactly as staging does for its own copies.
-///
-/// When we cannot clear it, still load. Refusing repairs nothing: the APPDATA save stays unwritable
-/// either way, and the only alternative on offer -- bouncing to the picker -- is strictly worse,
-/// because any save picked there is staged, so the user's progress would silently land in the staged
-/// tree instead of the save they meant to play. The game's own save-failure popup, on the save they
-/// actually asked for, beats a silent substitution.
+/// The default save is written in place in `DEFAULT-USER-SAVE` mode, and a stray read-only bit makes
+/// the title-flow "Updating save data" write fail ("Failed to save game. Save data is corrupted."),
+/// so clear it when possible. When it cannot be cleared, still load: the picker would stage a copy
+/// and silently divert the user's progress away from the save they meant to play.
 fn validated_default_save_file(path: PathBuf, source_label: &str) -> Option<PathBuf> {
     let validated = validated_save_file_path(path)?;
     if save_file_is_readonly(&validated) {
@@ -1043,11 +914,9 @@ fn configured_active_steam_id64() -> Option<(u64, &'static str)> {
 /// the staged tree, or `None` when no general redirect is installed (the default game-owned
 /// APPDATA mode, where the game already opens the live save directly).
 ///
-/// The save-destination commit needs this to match write-opens by their full path. In staged /
-/// direct-file mode the loaded save lives under the staged root, but the native writer still
-/// opens `...\Roaming\EldenRing\<steamid>\ER0000.sl2`, and that open is the loaded save's --
-/// `save_redirect_path` rewrites it a moment later. Matching only the leaf caught it by
-/// accident; matching the full path has to know about the mapping.
+/// The save-destination commit matches write-opens by full path: in staged/direct-file mode the
+/// native writer still opens `...\Roaming\EldenRing\<steamid>\ER0000.sl2`, which
+/// `save_redirect_path` then rewrites.
 pub(crate) fn save_redirect_native_source_dir() -> Option<PathBuf> {
     SAVE_REDIRECT_DIR_W.get()?;
     let steam_id = plausible_steam_id64(OBSERVED_ACTIVE_STEAM_ID64.load(Ordering::SeqCst))?;
@@ -1064,23 +933,12 @@ pub(crate) fn default_save_root() -> Option<PathBuf> {
         .map(|appdata| appdata.join("EldenRing"))
 }
 
-/// The container name the active runtime writes to. Seamless Co-op (ERSC) keeps co-op progress in
-/// `ER0000.co2` -- a separate container from the vanilla `ER0000.sl2`. This is the single native
-/// write target: it names the staged copy and the `%APPDATA%` path our hook redirects, so the
-/// container that gets loaded and the container that gets written are always the same file.
+/// The Seamless co-op container ERSC is configured with, read from its `ersc_settings.ini`.
+/// `ER0000.co2` is only ERSC's default: the ini's save file extension is user-configurable.
 ///
-/// The Seamless co-op container ERSC is configured with, read from its own `ersc_settings.ini`.
-///
-/// `ER0000.co2` is ERSC's shipped default, not a fixed name: the ini says "Your save file extension
-/// (in the vanilla game this is .sl2). Use any alphanumeric characters (limit = 120)". A user who
-/// changes it gets a differently-named container, and every hard-coded `.co2` in a save path would
-/// then name a file the runtime never opens -- the same failure as staging under the wrong name.
-///
-/// Resolved once and cached, because unlike the ERSC module latch this answer is available
-/// immediately: the ini is on disk before the process starts, so staging can use it at
-/// DllMain+~190ms while `seamless_coop_loaded()` is still false. The settings file sits beside
-/// `ersc.dll`; when that module is not resident yet we fall back to the game's own
-/// `SeamlessCoop/` directory, then to ERSC's default extension.
+/// Resolved once: the ini is on disk before the process starts, so staging can use it at
+/// DllMain+~190ms while `seamless_coop_loaded()` is still false. Looked up beside `ersc.dll`, then
+/// in the game's `SeamlessCoop/`, then ERSC's default extension.
 pub(crate) fn seamless_save_container_name() -> &'static str {
     static NAME: OnceLock<&'static str> = OnceLock::new();
     NAME.get_or_init(|| {
@@ -1137,11 +995,9 @@ fn ersc_settings_path() -> Option<PathBuf> {
     })
 }
 
-/// This is not the acceptance predicate -- see [`active_default_save_file_names`] -- and it is not
-/// the staging name either. Staging cannot use it: it runs at DllMain+~190ms, before me3 has loaded
-/// `ersc.dll`, so the ERSC latch below still answers "vanilla" on a Seamless launch. Staging writes
-/// every container name instead (`staged_save_container_names`); this one names the write target,
-/// which is resolved later, once the latch has settled.
+/// The container the active runtime writes to. Not the acceptance list
+/// ([`active_default_save_file_names`]) and not the staging names: staging runs at DllMain+~190ms,
+/// before me3 loads `ersc.dll`, so it writes every name (`staged_save_container_names`).
 pub(crate) fn active_default_save_file_name() -> &'static str {
     if save_picker_seamless_mode_after_settle("active-default-save-file-name") {
         seamless_save_container_name()
@@ -1163,20 +1019,13 @@ pub(crate) fn staged_save_container_names() -> &'static [&'static str] {
 
 /// Container names the active runtime will load, in priority order.
 ///
-/// The mode lock is deliberately asymmetric (user spec 2026-08-02), matching what every picker
-/// surface already offers (`save_picker_boot.rs`, `save_picker_menu.rs`,
-/// `system_quit_dialog_handlers.rs` all use `if seamless { ["co2","sl2"] } else { ["sl2"] }`):
+/// Asymmetric, matching every picker surface (`if seamless { ["co2","sl2"] } else { ["sl2"] }`):
 ///
-/// * **Seamless** takes both the co-op container and `ER0000.sl2`, preferring the co-op one when
-///   both exist. Refusing a vanilla `.sl2` here is what softlocked the loading screen on
-///   2026-08-02: the picker legitimately accepted one and nothing
-///   downstream would load it. The co-op container is whatever ERSC is configured with -- see
-///   [`seamless_save_container_name`] -- not a fixed `ER0000.co2`.
-/// * **Vanilla** takes only `ER0000.sl2`. A vanilla launch must never silently load the Seamless
-///   container, because that would advance co-op progress in an offline session.
+/// * **Seamless** takes the co-op container ([`seamless_save_container_name`]) and `ER0000.sl2`,
+///   preferring the co-op one; the picker can accept a vanilla `.sl2` there.
+/// * **Vanilla** takes only `ER0000.sl2`, so an offline session never advances co-op progress.
 ///
-/// If none of these is present, default-save discovery returns "no save" and the missing-save
-/// picker asks the user for a file.
+/// With none present, discovery returns "no save" and the missing-save picker opens.
 pub(crate) fn active_default_save_file_names() -> &'static [&'static str] {
     static VANILLA_ONLY: [&str; 1] = [er_save_redirect::VANILLA_SAVE_CONTAINER_NAME];
     static SEAMLESS: OnceLock<Vec<&'static str>> = OnceLock::new();
@@ -1191,10 +1040,8 @@ pub(crate) fn active_default_save_file_names() -> &'static [&'static str] {
     })
 }
 
-/// Accept a default-save candidate only when it holds at least one readable character. The game
-/// natively creates a full-size empty container on a no-save boot (28 MB, passes the size floor),
-/// which must read as "no save" so the missing-save picker re-arms instead of silently entering
-/// default-user-save on a characterless file.
+/// Accept a default-save candidate only when it holds a readable character: the game creates a
+/// full-size (28 MB) empty container on a no-save boot, which must read as "no save".
 fn default_save_with_character(path: PathBuf) -> Option<PathBuf> {
     let bytes = fs::read(&path).ok()?;
     if save_bytes_have_any_character(&bytes) {
@@ -1216,22 +1063,9 @@ const BOOT_SAVE_CONTAINER_MATCH_MISMATCH: usize = 2;
 
 /// Container names the boot default-save check may accept, cached for the process.
 ///
-/// Not [`active_default_save_file_names`], and the difference is the fix for the 2026-08-26
-/// softlock. That list is the load candidate set and its `.sl2` fallback under Seamless is right
-/// wherever staging rewrites the name (a save the user picks is written under every container
-/// name). The boot check has no redirect at all: it accepts a container and then the runtime opens
-/// the one it wants by name. Under Seamless that is ERSC's container, so accepting `.sl2` there
-/// validates a file the runtime never reads -- which is exactly what happened:
-///
-/// ```text
-/// [+59ms]  Seamless save container resolved to 'ER0000.co2'
-/// [+84ms]  default save '...\ER0000.co2' has ZERO readable character slots; treating as no save
-/// [+98ms]  DEFAULT-USER-SAVE -- ... default save '...\ER0000.sl2' with no redirect
-/// ```
-///
-/// `missing_save_selection_pending()` therefore stayed false, the boot save-data `ShowProgressJob`
-/// was never held, and the title built its menu against an empty `ProfileSummary`. Accepting
-/// nothing instead arms the picker at boot, which is the designed path.
+/// Not [`active_default_save_file_names`]: the boot check has no redirect, and the runtime then
+/// opens its own container by name, so under Seamless accepting `.sl2` would validate a file the
+/// runtime never reads (and the title built its menu against an empty `ProfileSummary`).
 /// See `er_save_redirect::default_save_container_names_for` (host-tested).
 pub(crate) fn default_save_boot_container_names() -> &'static [&'static str] {
     static VANILLA_ONLY: [&str; 1] = [er_save_redirect::VANILLA_SAVE_CONTAINER_NAME];
@@ -1250,9 +1084,8 @@ pub(crate) fn default_save_boot_container_names() -> &'static [&'static str] {
 /// Publish whether the boot check's answer names the container the runtime opens.
 ///
 /// `accepted` is the container the check took, or `None` when it took nothing (picker armed --
-/// correct, not a mismatch). With [`default_save_boot_container_names`] in place a mismatch is
-/// unreachable; the oracle stays because it is the only thing that would have shown the 2026-08-26
-/// failure from RAM instead of costing another run.
+/// correct, not a mismatch). A mismatch is unreachable with [`default_save_boot_container_names`];
+/// the oracle makes a regression visible from RAM.
 fn record_boot_save_container_match(accepted: Option<&str>) {
     let runtime = active_default_save_file_name();
     let matches = er_save_redirect::boot_save_container_matches_runtime(accepted, runtime);
@@ -1274,8 +1107,7 @@ fn record_boot_save_container_match(accepted: Option<&str>) {
 
 fn default_save_file_for_steam_id64(steam_id: u64) -> Option<PathBuf> {
     let root = default_save_root()?;
-    // Boot acceptance is container-EXACT: only the container this runtime opens can satisfy a
-    // no-redirect default save. See `default_save_boot_container_names`.
+    // Boot acceptance is container-exact; see `default_save_boot_container_names`.
     let found = default_save_boot_container_names().iter().find_map(|name| {
         validated_default_save_file(
             default_save_file_path(&root, steam_id, name),
@@ -1302,8 +1134,7 @@ fn default_save_file_candidates() -> Vec<(PathBuf, u64)> {
                 .file_name()
                 .to_str()
                 .and_then(steam_id64_from_dir_name)?;
-            // Same container-exact rule as `default_save_file_for_steam_id64`: this discovery
-            // also ends in a no-redirect default-user-save.
+            // Container-exact, as in `default_save_file_for_steam_id64`.
             default_save_boot_container_names()
                 .iter()
                 .find_map(|name| {
@@ -1358,10 +1189,9 @@ fn direct_mode_native_active_save_file() -> Option<PathBuf> {
     ))
 }
 
-/// Runtime-active save file for System->Quit character switching. A direct/picked save is a read-only
-/// source: it is copied into the private redirected native save tree, and all writes must target the
-/// native `%APPDATA%/EldenRing/<steamid>/ER0000.{co2|sl2}` path (which our hook redirects to that staged
-/// copy). Never return `SAVE_DIRECT_SOURCE_FILE` here; that would overwrite user-provided saves.
+/// Runtime-active save file for System->Quit character switching. For a direct/picked save this is
+/// the native `%APPDATA%/EldenRing/<steamid>/ER0000.{co2|sl2}` path (redirected to the staged copy),
+/// never `SAVE_DIRECT_SOURCE_FILE`, which would overwrite the user's save.
 pub(crate) fn active_save_file_for_system_quit() -> Option<PathBuf> {
     if SAVE_DIRECT_SOURCE_FILE.get().is_some() {
         return direct_mode_native_active_save_file();
@@ -1370,9 +1200,8 @@ pub(crate) fn active_save_file_for_system_quit() -> Option<PathBuf> {
 }
 
 fn save_redirect_source_for_validated_file(path: PathBuf) -> SaveRedirectSource {
-    // Explicit/user-picked non-default saves are read-only sources, even if they already live under an
-    // `EldenRing/<steamid>/ER0000.*` layout. The game writes only to our private staged copy unless
-    // the shared planner proves this is the current game-owned default-save root and writeback is safe.
+    // Explicit/picked saves are read-only sources even under an `EldenRing/<steamid>/ER0000.*`
+    // layout, unless the planner proves this is the game-owned default-save root.
     let writeback_allowed = save_file_writeback_allowed(&path);
     er_save_redirect::plan_validated_save_source(path, writeback_allowed)
 }
@@ -1389,9 +1218,8 @@ pub(crate) enum SaveOverrideMode {
     Redirect,
     /// No explicit source was supplied; the active Steam user's default save exists and is used in place.
     DefaultUserSave,
-    /// The container this run will use is not KNOWABLE yet, so nothing has been accepted and the
-    /// picker has not been armed. Resolved on the first game-task tick by
-    /// [`resolve_deferred_save_override`]; see its doc for why that instant is the settle point.
+    /// The container is not knowable yet: nothing accepted, no picker armed. Resolved on the first
+    /// game-task tick by [`resolve_deferred_save_override`].
     Deferred,
 }
 
@@ -1463,23 +1291,10 @@ pub(crate) fn enforce_save_override_or_abort() -> SaveOverrideMode {
         ));
         return SaveOverrideMode::TelemetryOnly;
     }
-    // The container is not KNOWABLE here. This function runs early in
-    // DllMain, and me3 loads `ersc.dll` after us -- so `seamless_coop_loaded()` answers a false
-    // negative at this instant, and `active_default_save_file_name()` turns that into
-    // `ER0000.sl2`. On a Seamless launch that is the container the runtime never opens: measured
-    // 2026-09-05, save-override accepted `.sl2` at +51ms while the game and our own
-    // `own_load_read_sl2_bytes` both used `.co2`, the game's ProfileSummary came up empty, the
-    // native Continue row was built disabled (7267 of 7267 rows carried the constant-false idle
-    // accept predicate) and the boot parked at the title forever. `er_save_redirect`'s
-    // `default_save_container_names_for` already documents the same chain end to end for the
-    // 2026-08-26 case: "everything after that ... was downstream of this one line".
-    //
-    // So do not guess. DEFER: accept nothing, arm nothing, and answer on the first game-task tick,
-    // where the latch is settled by construction -- me3 loads every `[[natives]]` entry long before
-    // `CSTaskImp` exists, which is the same guarantee `register_shared_hook_with_budget` relies on
-    // for its one-probe budget. Deferring costs nothing: no save IO happens between DllMain and
-    // that tick that depends on this answer, and the redirect hooks install either way as
-    // pass-throughs until a destination is armed.
+    // In DllMain, before me3 loads `ersc.dll`, `seamless_coop_loaded()` is a false negative and
+    // would name `ER0000.sl2` on a Seamless run (2026-09-05: `.sl2` accepted at +51ms while the game
+    // used `.co2`, and the boot parked at the title). Defer to the first game-task tick: me3 loads
+    // every `[[natives]]` entry before `CSTaskImp` exists, and no save IO in between depends on it.
     if configured_save_file().is_none() && !crate::telemetry::seamless_coop_loaded() {
         SAVE_OVERRIDE_DECISION_DEFERRED.store(1, Ordering::SeqCst);
         append_autoload_debug(format_args!(
@@ -1519,14 +1334,9 @@ pub(crate) fn enforce_save_override_or_abort() -> SaveOverrideMode {
 /// Answer the decision [`enforce_save_override_or_abort`] deferred. Called from the first game-task
 /// tick and idempotent after it.
 ///
-/// Why this instant is the settle point: me3 loads every `[[natives]]` entry, `ersc.dll` included,
-/// before `CSTaskImp` exists, so by the time a game task runs `seamless_coop_loaded()` is telling
-/// the truth in both directions -- true means Seamless, and false now means genuinely vanilla
-/// rather than "too early to say".
-///
-/// The picker is the backstop, not the first answer: if the settled container holds no readable
-/// default save, this arms the missing-save picker exactly as the DllMain path would have. Nothing
-/// here guesses a container, so no run can silently proceed against a file the runtime never opens.
+/// me3 loads every `[[natives]]` entry, `ersc.dll` included, before `CSTaskImp` exists, so here
+/// `seamless_coop_loaded()` is settled. With no readable default save in the settled container,
+/// the missing-save picker is armed.
 pub(crate) fn resolve_deferred_save_override() {
     if SAVE_OVERRIDE_DECISION_DEFERRED.swap(0, Ordering::SeqCst) == 0 {
         return;
@@ -1546,48 +1356,31 @@ pub(crate) fn resolve_deferred_save_override() {
         default_save_boot_container_names(),
         SAVE_OVERRIDE_EXPECTED_BYTES
     ));
-    // The arm does the state transition, so the plain `set` that used to run first is gone: it
-    // put the gate in `Pending` and the arm then declined its own call, which logged a refusal on
-    // the one path where arming is exactly right and left no reason recorded for the banner.
+    // The arm does the state transition and records the banner reason.
     arm_missing_save_picker_after_boot(
         er_save_picker_core::reason::MissingSaveReason::SettledNoUsableSave,
     );
 }
 
-/// Picker-mode helper for user-facing save selection. ERSC can register after our DllMain, so picker
-/// mode first honors an explicit launcher/profile hint for known Seamless launches, then falls back to
-/// the sticky runtime module latch. No sleep/polling: picker mode must come from a concrete signal.
-// ENV-gate RATIONALE: ER_QUICKLOAD_SAVE_MODE_HINT is set by the user-facing launcher/profile wrapper
-// to disambiguate Seamless `.co2` vs vanilla `.sl2` before `ersc.dll` is guaranteed to be
-// PEB-registered; without that concrete launch-mode signal, the pre-save missing-save picker can
-// expose the wrong save flavor and stage a file the active runtime will never own.
+/// Seamless vs vanilla for save selection, from the ERSC runtime module latch
+/// (`seamless_coop_loaded()`). Only correct once ERSC has PEB-registered, which it may do after our
+/// DllMain.
 pub(crate) fn save_picker_seamless_mode_after_settle(reason: &str) -> bool {
-    // De-gated (deprecate-env-marker-gate-allowlists-2026-07-19): the ER_QUICKLOAD_SAVE_MODE_HINT env
-    // override that forced Seamless `.co2` vs vanilla `.sl2` is removed -- env feature gates are
-    // forbidden. Picker flavor now comes solely from the real ERSC runtime module latch
-    // (`seamless_coop_loaded()`), which this `_after_settle` path reads once ERSC has had time to
-    // PEB-register. (Compatibility flag: early-Seamless disambiguation now depends on the latch
-    // being populated by settle time -- see deprecate report; verify on a Seamless launch.)
     let seamless = crate::telemetry::seamless_coop_loaded();
     // Logged on change with an occurrence count -- this is re-derived per call from hot paths.
     crate::telemetry::log_save_picker_mode(seamless, reason);
     seamless
 }
 
-/// Complete the missing-save selection from the in-game title picker (menu thread). Validates the
-/// picked container (size floor + BND4 parse -- stronger than the old OS flow's size-only check),
-/// persists the picked directory, activates the save-redirect source, installs the Win32 redirect
-/// hooks synchronously (idempotent -- the install is Once-guarded), and releases every waiter on
-/// the missing-save gate. A rejection carries the user-facing reason and leaves state unchanged so
-/// the picker stays up.
+/// Complete the missing-save selection from the in-game title picker (menu thread): validate the
+/// container, persist the picked directory, activate the redirect source, install the redirect hooks
+/// (Once-guarded) and release the missing-save gate. A rejection carries the user-facing reason and
+/// leaves state unchanged so the picker stays up.
 pub(crate) fn complete_missing_save_selection_from_picker(
     path: &Path,
 ) -> er_save_picker_core::MissingSaveSelectionOutcome {
     use er_save_picker_core::MissingSaveSelectionOutcome;
-    // No writability check: the pick is staged into a private native tree and the source is never a
-    // write target, so a read-only save (the norm for the `0444` repo corpus) loads exactly like a
-    // writable one. Rejecting those was a false negative that looked to the user like the picker
-    // simply refusing to open the save.
+    // No writability check: the pick is staged and the source is never a write target.
     let validated = match er_save_redirect::validate_save_file_path(path.to_path_buf()) {
         Ok(path) => path,
         Err(err) => {
@@ -1601,13 +1394,8 @@ pub(crate) fn complete_missing_save_selection_from_picker(
             return MissingSaveSelectionOutcome::Rejected(message);
         }
     };
-    // One owner for "is this loadable", and it is the same predicate the listing filters on.
-    // This block used to be a hand-rolled `fs::read` plus a BND4 parse, which is strictly weaker:
-    // it accepts a well-formed container whose every slot is empty, so a pick could pass here and
-    // then dead-end at the autoload's own real-character fingerprint with the picker already
-    // gone. `save_picker_accepts` adds exactly that missing check (`NoLoadableCharacter`), so a
-    // container the browser would refuse to list cannot be committed by any other route -- the
-    // path editor and the OS dialog both arrive here.
+    // The same predicate the listing filters on (it also refuses `NoLoadableCharacter`), so the path
+    // editor and the OS dialog cannot commit a container the browser would not list.
     let extensions: &[&str] = if save_picker_seamless_mode_after_settle("missing-save-completion") {
         &["co2", "sl2"]
     } else {
@@ -1635,10 +1423,8 @@ pub(crate) fn complete_missing_save_selection_from_picker(
     {
         remember_preferred_save_picker_dir(dir);
     }
-    // A second selection in one process cannot re-point the redirect: the three pointers it would
-    // have to move are write-once (see `restage_picked_save_over_active_stage`). Moving the staged
-    // bytes is what makes the pick real, and a run that can do neither must say so on screen
-    // rather than release the gate onto the previous save.
+    // A second selection cannot re-point the write-once redirect; it restages the bytes, or the
+    // pick is refused on screen.
     if redirect_source_already_locked_in() {
         if !restage_picked_save_over_active_stage(&validated) {
             let message = er_save_picker_core::reason::redirect_already_committed_banner();
@@ -1651,14 +1437,9 @@ pub(crate) fn complete_missing_save_selection_from_picker(
     } else {
         let source = save_redirect_source_for_validated_file(validated.clone());
         let _ = activate_save_redirect_source(source, "title-picker-selection");
-        // A direct-file pick is only real once its bytes are in the private tree: the game opens
-        // the staged container, never the file the user chose. `SAVE_DIRECT_STAGE_DONE_STEAM_ID`
-        // is stored by `stage_save_source_into_root` and only on a complete copy, so a mismatch
-        // here means the copy failed and the boot would read whatever was already staged.
-        //
-        // Releasing the gate anyway is what put the player on `PREPARING SAVE 6/11` with no
-        // message at all (measured 2026-09-13 11:08): the stage read failed `Path not found`,
-        // logged `nothing was staged`, and the next line released the gate.
+        // The game opens the staged container, and `SAVE_DIRECT_STAGE_DONE_STEAM_ID` is stored
+        // only on a complete copy, so a mismatch means staging failed: refuse rather than release
+        // the gate onto whatever was already staged.
         let staged_for = SAVE_DIRECT_STAGE_DONE_STEAM_ID.load(Ordering::SeqCst);
         let active = OBSERVED_ACTIVE_STEAM_ID64.load(Ordering::SeqCst);
         if SAVE_REDIRECT_MODE.load(Ordering::SeqCst) == SAVE_REDIRECT_MODE_DIRECT_FILE
@@ -1692,19 +1473,15 @@ pub(crate) fn complete_missing_save_selection_from_picker(
 
 /// Whether this process has already committed the redirect to a save source.
 ///
-/// All three pointers a commit sets are `OnceLock`s written through `let _ = ...set(...)`, so a
-/// second commit is a silent no-op that logs success. Any second selection has to read this first
-/// and take the restage route instead.
+/// The pointers a commit sets are `OnceLock`s, so a second commit would be a silent no-op; a second
+/// selection reads this and restages instead.
 fn redirect_source_already_locked_in() -> bool {
     SAVE_DIRECT_SOURCE_FILE.get().is_some() || SAVE_REDIRECT_DIR_W.get().is_some()
 }
 
-/// Diagnostic-only observer for save-like IO while the missing-save selection is pending. The
-/// in-game picker flow requires this IO to proceed: the title must complete its natural no-save
-/// boot (empty ProfileSummary, interactive menu) for the 05_010 file browser to present itself --
-/// blocking here re-creates the input-dead title the old OS dialog existed to paper over. The
-/// pick later installs/activates the redirect and fires a title reload, so nothing read during
-/// the pending window is ever committed.
+/// Diagnostic-only observer for save-like IO while the missing-save selection is pending. The IO
+/// must proceed: the title has to finish its no-save boot for the 05_010 file browser to present
+/// itself, and the pick later fires a title reload, so nothing read now is committed.
 pub(super) fn wait_for_missing_save_dialog_if_pending(path: &[u16]) {
     if !MISSING_SAVE_DIALOG_GATE.is_pending() {
         return;
@@ -1736,7 +1513,7 @@ pub(super) unsafe fn wide_len(ptr: *const u16) -> usize {
     len
 }
 
-/// Index just after the last path separator in `path` (0 if none) -- the basename start.
+/// Stage for the SteamID64 a requested save path names, or create the stage dirs when it names none.
 fn ensure_direct_stage_for_requested_path(path: &[u16]) {
     let Some(root) = SAVE_DIRECT_STAGE_ROOT.get() else {
         return;
@@ -1766,8 +1543,7 @@ fn make_file_writable(path: &Path) {
     if let Ok(meta) = std::fs::metadata(path) {
         let mut perms = meta.permissions();
         if perms.readonly() {
-            // Windows-only DLL: this clears FILE_ATTRIBUTE_READONLY, the one bit we mean. The
-            // lint is about the UNIX behaviour (0o666 for everyone), which cannot occur here.
+            // Windows-only DLL: this clears FILE_ATTRIBUTE_READONLY; the lint is about Unix 0o666.
             #[allow(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
             let _ = std::fs::set_permissions(path, perms);
@@ -1786,9 +1562,7 @@ fn remove_file_for_overwrite(path: &Path) -> std::io::Result<()> {
 
 /// Read the configured source once and stamp the active account's SteamID into it.
 ///
-/// One read for the whole staging pass: the same bytes go to every container name, and re-reading
-/// and re-normalizing a 28 MB save per target would multiply the DllMain staging cost by the size
-/// of the name set.
+/// One read per staging pass; the same bytes go to every container name.
 fn read_normalized_save_for_stage(source: &Path, steam_id: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = std::fs::read(source)?;
     match er_save_loader::bnd4::normalize_steam_id_in_place(&mut bytes, steam_id) {
@@ -1816,17 +1590,13 @@ fn write_staged_save(bytes: &[u8], target: &Path) -> std::io::Result<u64> {
 }
 
 fn ensure_direct_stage_for_steam_id(steam_id: u64) {
-    // Staging is a read of the source plus two writes of the staged copies -- three opens that
-    // re-enter whichever detour asked for the staging. The `SAVE_DIRECT_STAGE_IN_PROGRESS_STEAM_ID`
-    // latch below happens to swallow a re-entry for the same id, but not for a different one, and
-    // relying on that accident is how this file grew a stack overflow. Refuse outright from a
-    // nested context: the outer detour entry stages it once its own I/O has unwound.
+    // Staging opens files that re-enter the calling detour; the in-progress latch below only
+    // catches the same id. Refuse from a nested context; the outer entry stages.
     if !save_detour_disk_io_allowed() {
         return;
     }
-    // A pick owns the staged tree from the moment it restages it. `SAVE_DIRECT_SOURCE_FILE` still
-    // holds the boot-time source -- it is write-once -- so without this the next save-path
-    // observation would stage that source back over the save the user just chose.
+    // A pick owns the staged tree once it restages it; `SAVE_DIRECT_SOURCE_FILE` still holds the
+    // write-once boot-time source.
     if SAVE_STAGE_OWNED_BY_PICK.load(Ordering::SeqCst) != 0 {
         return;
     }
@@ -1868,9 +1638,7 @@ fn ensure_direct_stage_for_steam_id(steam_id: u64) {
 
 /// Take the staging lock for `steam_id`, or report that somebody else has it.
 ///
-/// Split out of [`ensure_direct_stage_for_steam_id`] when the picker gained a second stage
-/// writer: a re-pick restages the same root for the same id, so the two must contend through one
-/// latch rather than each having its own idea of what "already staging" means.
+/// Shared by the boot stage and the picker's re-pick so both contend through one latch.
 fn claim_stage_in_progress(steam_id: u64) -> bool {
     match SAVE_DIRECT_STAGE_IN_PROGRESS_STEAM_ID.compare_exchange(
         0,
@@ -1894,38 +1662,16 @@ fn claim_stage_in_progress(steam_id: u64) -> bool {
 /// Write `source`'s bytes over every staged container under `root` for `steam_id`, and release
 /// the staging latch on every exit.
 ///
-/// The caller has already taken that latch through [`claim_stage_in_progress`]. Two callers now
-/// reach this: the boot stage, which runs once per Steam id, and the picker's re-pick, which runs
-/// over a root that was already staged and must therefore not be gated on the done-latch.
+/// The caller holds the latch from [`claim_stage_in_progress`]. A re-pick restages an already-staged
+/// root, so this is not gated on the done-latch.
 fn stage_save_source_into_root(source: &Path, root: &Path, steam_id: u64) -> bool {
-    // Every path this function touches is one we computed, so none of them may go back through the
-    // redirect. Holding a `SaveDetourDepth` token for the whole body is that statement: the reads
-    // and writes below re-enter `CreateFileW` at depth 2 and are passed through with the caller's
-    // own arguments, which is the contract the token already documents.
-    //
-    // Staging reached here from inside the detour anyway, so the token changed nothing for the boot
-    // path -- and that is why the gap survived. The missing-save picker completes on the game-task
-    // thread, at depth 0, so its stage read was the first entry into the detour and got rewritten.
-    // Measured 2026-09-13 11:08 on a pick of a save that itself lived inside our stage tree:
-    // `REDIRECT #0 ... ok=false ret=0xffffffffffffffff` rewrote
-    // `<stage>\eldenring\<id>\ER0000.sl2` into that prefix three times over, the read failed
-    // `Path not found. (os error 3)`, nothing was staged, and the boot parked on
-    // `PREPARING SAVE 6/11` reading an empty container.
+    // Every path here is one we computed and must not be redirected. The picker completes on the
+    // game-task thread at depth 0, so without this token its stage read was rewritten into the
+    // stage prefix and failed `Path not found` (2026-09-13).
     let _own_io = SaveDetourDepth::enter();
-    // Stage the source under every container name (`STAGED_SAVE_CONTAINER_NAMES`), never under a
-    // name derived from the source's own extension and never under one derived from the Seamless
-    // mode. This code runs inside the `CreateFileW` detour at DllMain+~190ms, and me3 loads
-    // `ersc.dll` after that, so `active_default_save_file_name()` here still answers "vanilla" on a
-    // Seamless launch -- measured 2026-08-11, the same run that logged
-    // `seamless=false reason=active-default-save-file-name` at +191ms reported
-    // `seamless_coop_loaded=true` in its telemetry. Naming the staged copy from that unsettled
-    // latch put the save at `ER0000.sl2` while `own_load::drive` and the native writer later asked
-    // for `ER0000.co2`; the two never met and the boot cover parked forever.
-    //
-    // Restamping the name is byte-safe: `.sl2` and `.co2` are the same 28 MB BND4 container and
-    // the copy below rewrites the embedded Steam ID either way. `active_default_save_file_name()`
-    // keeps its job of naming the write target, which is resolved later, once the latch has
-    // settled.
+    // Stage under every container name: at DllMain+~190ms, before me3 loads `ersc.dll`, the
+    // Seamless latch still reads vanilla (2026-08-11: staged `.sl2`, runtime asked for `.co2`).
+    // `.sl2` and `.co2` are the same 28 MB BND4 container, so the name is byte-safe.
     let stage_dirs: Vec<PathBuf> = direct_stage_case_dirs(root)
         .into_iter()
         .map(|dir| dir.join(steam_id.to_string()))
@@ -1940,16 +1686,13 @@ fn stage_save_source_into_root(source: &Path, root: &Path, steam_id: u64) -> boo
             return false;
         }
     }
-    // Under Wine the two case spellings resolve to one directory, so writing each 28 MB container
-    // once per spelling would double the DllMain staging cost for no extra coverage.
+    // Under Wine the two case spellings resolve to one directory.
     let stage_dirs = dedupe_dirs_by_identity(stage_dirs, |dir| std::fs::canonicalize(dir).ok());
 
     let bytes = match read_normalized_save_for_stage(source, steam_id) {
         Ok(bytes) => bytes,
         Err(err) => {
-            // The caller may be the picker, which has a screen to put this on. Record the measured
-            // error before returning false: a pick whose bytes never moved must name the step that
-            // failed, not park the player on a loading label.
+            // Recorded for the picker's banner.
             er_save_picker_core::reason::record_reason_detail(format!(
                 "The file could not be read: {err}."
             ));
@@ -1977,8 +1720,7 @@ fn stage_save_source_into_root(source: &Path, root: &Path, steam_id: u64) -> boo
                     staged.push(target);
                 }
                 Err(err) => {
-                    // LOUD: a container the runtime may open does not hold the configured source.
-                    // Leaving the done-latch unset lets a later save-path observation retry.
+                    // The done-latch stays unset so a later save-path observation retries.
                     append_autoload_debug(format_args!(
                         "save-override: direct-file stage copy FAILED for SteamID64 {steam_id}: '{}' -> '{}': {err} -- the runtime may open a container that is NOT the configured save",
                         source.display(),
@@ -2012,25 +1754,12 @@ fn stage_save_source_into_root(source: &Path, root: &Path, steam_id: u64) -> boo
 /// Replace the staged container bytes with a save the user picked, when the redirect has already
 /// been activated and therefore cannot be re-pointed.
 ///
-/// # The write-once pointers this exists to work around
+/// `SAVE_DIRECT_SOURCE_FILE`, `SAVE_DIRECT_STAGE_ROOT` and `SAVE_REDIRECT_DIR_W` are write-once
+/// `OnceLock`s, so a second `activate_save_redirect_source` keeps the first source. The redirect dir
+/// names our stage tree and stays; only the bytes underneath change.
 ///
-/// `SAVE_DIRECT_SOURCE_FILE`, `SAVE_DIRECT_STAGE_ROOT` and `SAVE_REDIRECT_DIR_W` are `OnceLock`s
-/// set through `let _ = ...set(...)`, which discards the failure. So a second
-/// `activate_save_redirect_source` in one process keeps the first source it was ever given, and
-/// logs a line saying it
-/// enforced the second -- and `ensure_direct_stage_for_steam_id` then returns early on its
-/// done-latch, so not one byte moves. Measured by reading the code on 2026-09-12 after a run where
-/// a configured `save_file` dead-booted and the picker was armed: every pick that picker could
-/// accept would have loaded the dead save it was armed to replace.
-///
-/// The redirect dir is deliberately left alone. It names our private stage tree, the game reads
-/// its containers by path, and swapping the bytes underneath is the whole change -- no hot-path
-/// read moves, and the `CreateFileW` detour keeps its lock-free `OnceLock` load.
-///
-/// Returns false when there is no private stage tree to write into, which is the case when the
-/// first selection was the game's own default save and the plan was `StagedRoot`. The caller must
-/// surface that as a visible rejection: loading the wrong character silently is the failure this
-/// function exists to prevent, and a quiet false would recreate it one layer up.
+/// Returns false when there is no private stage tree (the first selection was the game's own default
+/// save, plan `StagedRoot`); the caller must surface that as a visible rejection.
 fn restage_picked_save_over_active_stage(picked: &Path) -> bool {
     let Some(root) = SAVE_DIRECT_STAGE_ROOT.get() else {
         append_autoload_debug(format_args!(
@@ -2057,9 +1786,7 @@ fn restage_picked_save_over_active_stage(picked: &Path) -> bool {
     ));
     let staged = stage_save_source_into_root(picked, root, steam_id);
     if staged {
-        // From here the staged tree belongs to the user's pick. The boot-time source is still in
-        // `SAVE_DIRECT_SOURCE_FILE` and a later `ensure_direct_stage_for_steam_id` would happily
-        // write it back over the pick, so that path is closed for the rest of the process.
+        // Stop `ensure_direct_stage_for_steam_id` writing the boot-time source back over the pick.
         SAVE_STAGE_OWNED_BY_PICK.store(1, Ordering::SeqCst);
     }
     staged
@@ -2067,16 +1794,10 @@ fn restage_picked_save_over_active_stage(picked: &Path) -> bool {
 
 /// Delete every save artifact in a staged SteamID directory that this pass did not just write.
 ///
-/// A staged `.co2` from an earlier run, or a `.bak` companion the game left behind, is a save the
-/// user did not configure -- and the loader prefers whichever container the active mode names, not
-/// whichever is newest. Measured 2026-08-11: a `100-Lilbro` run was served an `ER0000.co2` written
-/// 33 minutes earlier from a different source ('angrE' level 120 vs the configured level 100), the
-/// slot read back blank, and the autoload guard refused to continue -- a silent soft lock at the
-/// boot cover with nothing in the log naming the file actually loaded.
-///
-/// Only the private stage tree is ever touched: the configured source lives one directory above
-/// the stage root and is read-only by contract, and `is_inside_direct_stage_root` fails the whole
-/// sweep closed if a caller ever hands over a directory outside it.
+/// A staged container from an earlier run, or a `.bak` the game left, is not the configured save,
+/// and the loader picks by the active mode's container name, not by age (2026-08-11: a run was
+/// served a 33-minute-old `ER0000.co2` from another source). `is_inside_direct_stage_root` fails the
+/// sweep closed outside the private stage tree.
 fn remove_stale_staged_saves(dir: &Path, source: &Path, container_names: &[&str]) {
     if !is_inside_direct_stage_root(dir) {
         append_autoload_debug(format_args!(
@@ -2106,7 +1827,6 @@ fn remove_stale_staged_saves(dir: &Path, source: &Path, container_names: &[&str]
                 ));
             }
             Err(err) => {
-                // LOUD: the leftover is still on disk and the game can still open it.
                 SAVE_DIRECT_STAGE_STALE_REMOVE_FAILED.fetch_add(1, Ordering::SeqCst);
                 append_autoload_debug(format_args!(
                     "save-override: FAILED to remove STALE staged save '{}': {err} -- the game may load THIS file instead of the configured source '{}'",
@@ -2121,15 +1841,10 @@ fn remove_stale_staged_saves(dir: &Path, source: &Path, container_names: &[&str]
 /// If `path` is anywhere under the game's `%APPDATA%\Roaming\EldenRing` save root, return a
 /// redirected (NUL-terminated) wide path. None = not the save root.
 ///
-/// Configured saves may be arbitrary loose files. For full save-discovery compatibility, directory
-/// opens/existence checks still redirect to our private staged `EldenRing\<steamid>` tree, populated
-/// from the configured file when the native path reveals the active SteamID. Actual `.sl2`/`.co2`
-/// opens redirect to the configured file itself so users do not need to stage their path under
-/// `EldenRing` or include a SteamID folder.
+/// Directory opens and existence checks redirect to the private staged `EldenRing\<steamid>` tree,
+/// populated from the configured file once the native path reveals the SteamID. Save-file and `.bak`
+/// opens hit the staged copy too, never `SAVE_DIRECT_SOURCE_FILE`.
 fn save_redirect_path(path: &[u16]) -> Option<Vec<u16>> {
-    // Direct-file mode stages the selected source into the private native save tree. Do not redirect
-    // save-file or .bak opens to `SAVE_DIRECT_SOURCE_FILE`; reads and writes must hit the staged copy
-    // so readonly/user-provided source saves are never modified by gameplay or profile switching.
     redirect_wide_save_path_with_side_effects(
         path,
         SAVE_REDIRECT_DIR_W.get().map(Vec::as_slice),
@@ -2143,7 +1858,7 @@ type CreateFileWFn =
     unsafe extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, isize) -> isize;
 type CopyFileWFn = unsafe extern "system" fn(*const u16, *const u16, i32) -> i32;
 
-/// CreateFileW detour: redirect save-file opens to the env dir; pass everything else through.
+/// CreateFileW detour: redirect save-file opens to the staged tree; pass everything else through.
 /// Covers both read and write (the returned handle is reused by ReadFile/WriteFile).
 pub(super) unsafe extern "system" fn save_redirect_createfilew_hook(
     lp_file_name: *const u16,
@@ -2156,14 +1871,10 @@ pub(super) unsafe extern "system" fn save_redirect_createfilew_hook(
 ) -> isize {
     let orig = SAVE_REDIRECT_ORIG_CREATEFILEW.load(Ordering::SeqCst);
     let call: CreateFileWFn = unsafe { std::mem::transmute::<usize, CreateFileWFn>(orig) };
-    // RE-ENTRANCY (see `reentry.rs`): this detour body does its own file I/O -- the SteamID
-    // normalize's `fs::read`, direct-file staging's read+writes, the debug log's own open -- and
-    // every one of those comes back through `CreateFileW`, i.e. right back here on this thread.
-    // A nested entry is our open of a path we computed, so it wants the original API untouched and
-    // none of the observation/redirect/staging/diagnostic work. Doing that work again is what
-    // recursed 510 frames deep into the guard page on 2026-07-30.
-    // `SAVE_CREATEFILEW_CALLS` counts every entry, nested ones included: its job is to prove the
-    // hook is live at all, and a run whose nested count runs away is itself evidence.
+    // Re-entrancy (see `reentry.rs`): the body's own file I/O (normalize read, staging, the debug
+    // log) comes back through `CreateFileW` on this thread. A nested entry is our own open and gets
+    // the original API untouched (doing the work again recursed 510 frames on 2026-07-30).
+    // `SAVE_CREATEFILEW_CALLS` counts nested entries too.
     let calls = SAVE_CREATEFILEW_CALLS.fetch_add(1, Ordering::SeqCst);
     let depth = SaveDetourDepth::enter();
     if depth.is_reentrant() {
@@ -2182,11 +1893,9 @@ pub(super) unsafe extern "system" fn save_redirect_createfilew_hook(
     let len = unsafe { wide_len(lp_file_name) };
     if len != 0 {
         let path = unsafe { std::slice::from_raw_parts(lp_file_name, len) };
-        // SAVE-DESTINATION WRITE-OPEN REDIRECT (save-game-flow WP3), checked FIRST and only inside
-        // the armed commit window: the native BND4 writer emits the whole rebuilt container in one
-        // write-open, so diverting exactly that open writes the current save state to the folder
-        // the user chose while the loaded save is never opened for write. Read-opens (the writer's
-        // own read-modify-write base) and the `.bak` CopyFileW deliberately pass through.
+        // Save-destination write-open redirect, checked first and only inside the armed commit
+        // window: the native BND4 writer emits the whole container in one write-open, so diverting
+        // it writes to the chosen folder. Read-opens and the `.bak` CopyFileW pass through.
         if let Some(destination) = save_dest_redirect_for_open(path, access) {
             let ret = unsafe {
                 call(
@@ -2202,24 +1911,17 @@ pub(super) unsafe extern "system" fn save_redirect_createfilew_hook(
             save_dest_note_redirect_hit(ret != -1);
             return ret;
         }
-        // Observe/stage before any redirect decision. Direct-file mode needs the native path builder's
-        // `<steamid>` component to populate the private discovery tree, and some paths are diagnostic
-        // only (not redirected) but still carry the account id.
+        // Observe before any redirect decision: the `<steamid>` component populates the stage tree,
+        // and unredirected paths still carry the account id.
         observe_steam_id64_from_save_path(path);
-        // Diagnostic: confirm the hook is live (log the very first call), then log save-like paths
-        // (contain "eldenring" or end .sl2/.co2/.bak) so we can see the exact save path form even when
-        // the redirect filter does not match -- distinguishes "hook never fires" from "filter misses".
+        // Save-like paths (contain "eldenring" or end .sl2/.co2/.bak) are logged even when the
+        // redirect filter misses.
         let plan = plan_create_file_open(path, save_redirect_path);
         let diag = plan.diag;
         if diag.save_like {
             record_save_like_createfile_path_kind(path);
-            // Attribution, not a gate. A modal OS file dialog enumerates folders on this thread, so
-            // its shell traffic re-enters this detour and any path containing "eldenring" or ending
-            // .sl2/.co2/.bak counts as save-like -- polluting the save CreateFileW diagnostics with
-            // browsing. Counting the ones seen while a dialog was open makes that noise
-            // attributable instead of indistinguishable from the game's own save I/O. These are
-            // read opens that pass through unredirected; the shell does not write the loaded save,
-            // so this is a reporting concern, not a corruption one -- but it must be visible.
+            // Attribution, not a gate: a modal OS file dialog's shell traffic passes through this
+            // detour as save-like read opens; count the ones seen while a dialog was open.
             if er_telemetry_core::counters::SAVE_PICKER_OS_DIALOG_OPEN.load(Ordering::SeqCst) != 0 {
                 er_telemetry_core::counters::SAVE_PICKER_OS_SAVELIKE_OPENS
                     .fetch_add(1, Ordering::SeqCst);
@@ -2303,9 +2005,8 @@ pub(super) unsafe extern "system" fn save_redirect_createfilew_hook(
     }
 }
 
-/// CopyFileW detour: redirect either endpoint that is a save artifact (the `.bak` backup routine
-/// copies ER0000.sl2 -> ER0000.sl2.bak), so backups follow the save into the env dir and never
-/// touch the default user directory.
+/// CopyFileW detour: redirect either save-artifact endpoint (the `.bak` routine copies ER0000.sl2 ->
+/// ER0000.sl2.bak), so backups follow the save into the staged tree.
 pub(super) unsafe extern "system" fn save_redirect_copyfilew_hook(
     existing: *const u16,
     new_file: *const u16,
@@ -2313,8 +2014,7 @@ pub(super) unsafe extern "system" fn save_redirect_copyfilew_hook(
 ) -> i32 {
     let orig = SAVE_REDIRECT_ORIG_COPYFILEW.load(Ordering::SeqCst);
     let call: CopyFileWFn = unsafe { std::mem::transmute::<usize, CopyFileWFn>(orig) };
-    // RE-ENTRANCY (see `reentry.rs`): `save_redirect_path` observes, stages and normalizes, all of
-    // which open files. Nested entries pass straight through with the caller's own endpoints.
+    // Re-entrancy (see `reentry.rs`): nested entries pass straight through.
     let depth = SaveDetourDepth::enter();
     if depth.is_reentrant() {
         return unsafe { call(existing, new_file, fail_if_exists) };
@@ -2349,13 +2049,11 @@ pub(super) unsafe extern "system" fn save_redirect_copyfilew_hook(
 }
 
 /// Shared diag + redirect decision for a save-existence-check API taking a wide path arg1. Logs
-/// "eldenring"-containing paths (capped, shared budget) so we see the exact existence-check path
-/// form, and returns the redirected NUL-terminated path when the save filter matches (else None).
+/// "eldenring"-containing paths (capped) and returns the redirected NUL-terminated path when the
+/// save filter matches.
 fn save_path_api_redirect(api: &str, path: &[u16]) -> Option<Vec<u16>> {
     let plan = plan_save_query_path(path, save_redirect_path);
     let diag = plan.diag;
-    // Dedicated save-file query log (own budget; immune to the early-boot churn that exhausts the
-    // shared cap below) -- captures the exact ER0000.sl2 existence/enum path + its <steamid> component.
     if diag.should_record_path_kind() {
         record_save_like_query_path_kind(path);
     }
@@ -2395,13 +2093,12 @@ fn save_path_api_redirect(api: &str, path: &[u16]) -> Option<Vec<u16>> {
     plan.redirected
 }
 
-/// GetFileAttributesW detour: redirect save-path existence checks to the env dir.
+/// GetFileAttributesW detour: redirect save-path existence checks to the staged tree.
 pub(super) unsafe extern "system" fn save_redirect_getattrw_hook(lp_file_name: *const u16) -> u32 {
     let orig = SAVE_REDIRECT_ORIG_GETATTRW.load(Ordering::SeqCst);
     let call: unsafe extern "system" fn(*const u16) -> u32 =
         unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(*const u16) -> u32>(orig) };
-    // RE-ENTRANCY (see `reentry.rs`): `save_path_api_redirect` -> `save_redirect_path` observes,
-    // stages and normalizes, all of which open files and land back in this detour family.
+    // Re-entrancy (see `reentry.rs`): the redirect decision opens files in this detour family.
     let depth = SaveDetourDepth::enter();
     let len = unsafe { wide_len(lp_file_name) };
     if len != 0 && !depth.is_reentrant() {
@@ -2437,7 +2134,7 @@ pub(super) unsafe extern "system" fn save_redirect_getattrexw_hook(
     unsafe { call(lp_file_name, info_level, info) }
 }
 
-/// FindFirstFileW detour: redirect save-path enumeration/existence checks to the env dir.
+/// FindFirstFileW detour: redirect save-path enumeration/existence checks to the staged tree.
 pub(super) unsafe extern "system" fn save_redirect_findfirstw_hook(
     lp_file_name: *const u16,
     find_data: *mut c_void,
@@ -2465,14 +2162,8 @@ mod save_container_mode_lock_tests {
     use super::*;
     use er_save_redirect::is_staged_save_container_name;
 
-    /// The mode lock is asymmetric and must stay that way (user spec 2026-08-02). A symmetric
-    /// one-container-per-mode rule is what softlocked the loading screen for 46s on 2026-08-02:
-    /// a picked `.sl2` staged under a Seamless run that then refused
-    /// to load anything but `.co2`.
-    ///
-    /// Under test there is no live ERSC module, so `save_picker_seamless_mode_after_settle` is
-    /// false and this pins the vanilla half -- the half where a wrong answer is dangerous, because
-    /// loading a Seamless `.co2` offline would advance co-op progress in the wrong container.
+    /// The mode lock is asymmetric. With no live ERSC module under test this pins the vanilla half:
+    /// a Seamless `.co2` loaded offline would advance co-op progress.
     #[test]
     fn vanilla_loads_only_sl2_and_never_a_seamless_co2() {
         let names = active_default_save_file_names();
@@ -2487,10 +2178,8 @@ mod save_container_mode_lock_tests {
         );
     }
 
-    /// The write target is a single container, always drawn from the same mode decision as the
-    /// load candidates, and it must be the first (preferred) candidate. That equality is what
-    /// guarantees the staged copy, the loaded container and the native write path are one file --
-    /// the invariant whose violation caused the softlock.
+    /// The write target is the preferred load candidate, so the loaded and written container are
+    /// one file.
     #[test]
     fn the_write_target_is_the_preferred_load_candidate() {
         let names = active_default_save_file_names();
@@ -2505,9 +2194,8 @@ mod save_container_mode_lock_tests {
         );
     }
 
-    /// Staging cannot read the mode -- it runs before `ersc.dll` is resident -- so it writes every
-    /// container name instead. Whatever this run's mode resolves to, the staged set must already
-    /// cover it, or the runtime opens a container staging never wrote (the 2026-08-11 soft lock).
+    /// Staging runs before `ersc.dll` is resident and writes every container name; that set must
+    /// cover whatever the mode resolves to.
     #[test]
     fn staging_covers_every_container_the_active_mode_can_ask_for() {
         let staged = staged_save_container_names();
@@ -2538,15 +2226,12 @@ mod save_redirect_product_reentry_tests {
     #[test]
     fn normalize_one_shot_bails_before_resolving_a_path_inside_a_detour() {
         if configured_save_file().is_some() {
-            // A save file is configured in this environment, so the one-shot would take the
-            // read-the-file arm and the latch this test reads is not the observable. Skip rather
-            // than assert against a different code path.
+            // A configured save takes the read-the-file arm; this latch is not the observable.
             return;
         }
         let prior_steam_id = OBSERVED_ACTIVE_STEAM_ID64.load(Ordering::SeqCst);
         let prior_done = SAVE_STEAM_ID_ENV_NORMALIZE_DONE.load(Ordering::SeqCst);
         let prior_logged = SAVE_STEAM_ID_NORMALIZE_NO_SOURCE_LOGGED.load(Ordering::SeqCst);
-        // The preconditions the one-shot needs before it does anything at all.
         OBSERVED_ACTIVE_STEAM_ID64.store(76_561_197_960_265_729, Ordering::SeqCst);
         SAVE_STEAM_ID_ENV_NORMALIZE_DONE.store(0, Ordering::SeqCst);
         SAVE_STEAM_ID_NORMALIZE_NO_SOURCE_LOGGED.store(0, Ordering::SeqCst);

@@ -28,7 +28,7 @@ For `er_npc_possess`, the current possession mechanism is mostly local memory su
 - writes movement intent into the creature's `AiIns`;
 - fires attacks by writing `CSChrEventModule+0x18 requestAnimationId`.
 
-The same file explicitly says identity, damage, and save still point at the real `PlayerIns` (`possess/mod.rs:12-14`). That is good for local play, but it also means remote peers still know the player as the normal player unless some existing networked path carries the new state.
+The same file explicitly says identity, damage, and save still point at the real `PlayerIns` (`possess/mod.rs:5-7`). That is good for local play, but it also means remote peers still know the player as the normal player unless some existing networked path carries the new state.
 
 ### 2. Possessed NPC damage to remote players is blocked by the game's routing table
 
@@ -44,7 +44,7 @@ Implication: Seamless does not alter this for unmodded peers unless it adds its 
 
 ### 3. Possession animation is local, not a known replicated event
 
-`possess/mod.rs:20-24` says attack firing is a local write to `CSChrEventModule+0x18 requestAnimationId`. `netdamage.rs:79-85` states the same in networking terms: possessing a map-placed creature does not change the verdict because the attack exists on one machine; the other client's copy animates whatever its own owner drives it to.
+`possess/mod.rs:11-12` says attack firing is a local write to `CSChrEventModule+0x18 requestAnimationId`. `netdamage.rs:72-74` states the same in networking terms: possessing a map-placed creature does not change the verdict because the attack exists on one machine; the other client's copy animates whatever its own owner drives it to.
 
 Follow-up could still look for a native ER path that *does* replicate NPC animation commands, but the current product path is not proven to use one.
 
@@ -200,7 +200,7 @@ Success criteria:
 Goal: Find whether a map NPC's animation can be driven through a vanilla/network-owned path that unmodded peers render.
 
 Context/evidence:
-- Current possession fires attacks with local `CSChrEventModule+0x18 requestAnimationId` (`possess/mod.rs:20-24`), which `netdamage.rs:79-85` says is not published.
+- Current possession fires attacks with local `CSChrEventModule+0x18 requestAnimationId` (`possess/mod.rs:11-12`), which `netdamage.rs:72-74` says is not published.
 - Ghidra named dump is available; use 1.16.2 names, and find each address on `eldenring-deobf-1.17.2.bin` by its bytes before using it (`docs/game-build.md`).
 
 Suggested approach:
@@ -249,7 +249,7 @@ Goal: Determine who owns map NPCs during Seamless co-op/invasion and which owner
 Context/evidence:
 - Possession may target map-placed NPCs as well as spawned ones.
 - Dynamic spawned handles are local/invalid for peers (`netdamage.rs:64-78`).
-- Map-placed NPCs have real handles, but the current attack write is still local (`netdamage.rs:79-85`).
+- Map-placed NPCs have real handles, but the current attack write is still local (`netdamage.rs:72-74`).
 
 Suggested approach:
 - Static RE of `FUN_1403f3e30`, `WorldChrMan` ownership checks, `GetChrInsByP2PEntityHandle`, and NPC network owner update send/receive paths.

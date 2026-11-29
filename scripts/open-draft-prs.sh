@@ -4,23 +4,12 @@
 #     scripts/open-draft-prs.sh --base <ref> [options] [<branch>...]
 #     scripts/open-draft-prs.sh --selftest
 #
-# The agent cannot run this: `.cupcake/policies/claude/git_block_any_push.rego` refuses every agent
-# push except one plain `git push <remote> <branch>` the user authorized with an exact
-# `authorize <sha>` reply, and a pull request needs the branch on the remote first. A script that
-# pushes several branches is never that shape. It exists to be handed over, which
-# is why it is worth generalising rather than writing a fresh one-off each time.
+# For the user to run: `.cupcake/policies/claude/git_block_any_push.rego` allows the agent only one
+# plain authorized `git push <remote> <branch>`.
 #
-# Two things it knows that a hand-typed loop does not:
-#
-# 1. Where to push from. `scripts/hooks/pre-push` skips `scripts/check.sh` when the pushing
-#    checkout matches `*/.claude/worktrees/agent-*`, and runs the whole suite otherwise -- ten
-#    minutes with every core pinned. Branch refs live in the shared object store, so any checkout
-#    can push any branch; this picks an agent worktree when one exists and says so when it has to
-#    fall back to a checkout that will pay the full suite.
-# 2. How many pushes to make: one, carrying every ref. Git hands the hook a single stdin listing
-#    them all, so the compile gate runs once for five branches instead of five times. A ref can be
-#    pushed from any checkout whether or not another worktree has it checked out, so there is never
-#    a reason to split the push per branch.
+# 1. It pushes from an agent worktree when one exists: `scripts/hooks/pre-push` skips
+#    `scripts/check.sh` in `*/.claude/worktrees/agent-*`. Any checkout can push any branch.
+# 2. One push carries every ref, so the hook's compile gate runs once.
 #
 # Title comes from the commit subject. Body comes from `<body-dir>/<branch with / as ->.md` when
 # that file exists, and from the commit body otherwise -- so a long review narrative lives in a
@@ -59,13 +48,9 @@ body_file_for() {
 
 # The one checkout every branch is pushed from, and whether it pays for the full suite.
 #
-# Prints "<path>\t<skips_check>". Deliberately one answer for the whole run rather than one per
-# branch: a push names refs, and a ref can be pushed from any checkout in the repository whether or
-# not some other worktree has it checked out. Choosing each branch's own holder looked tidier and
-# was measured doing the opposite of what this script is for -- five branches each held in their
-# own agent worktree became five pushes, so the pre-push compile gate ran five times.
-#
-# An agent worktree is preferred because `scripts/hooks/pre-push` skips `scripts/check.sh` there.
+# Prints "<path>\t<skips_check>": one answer for the whole run (per-branch holders meant one push
+# each). An agent worktree is preferred because `scripts/hooks/pre-push` skips `scripts/check.sh`
+# there.
 push_checkout() {
 	local line path agentish=""
 	while IFS= read -r line; do
@@ -116,20 +101,14 @@ selftest() {
 		"$(body_file_for thing)" "/tmp/bodies/thing.md"
 	BODY_DIR=""
 
-	# The worktree choice, read off this repository's real worktree list rather than a fixture,
-	# because the property under test is about this repository's actual shape.
-	#
-	# The agent count is taken with `awk` rather than `grep -q`, which exits on the first match and
-	# leaves `git worktree list` holding a closed pipe. Under `set -o pipefail` that SIGPIPE becomes
-	# the pipeline's status, so the probe answered "no agent worktree" in a checkout that had 108 of
-	# them, and this branch of the selftest skipped silently instead of running.
+	# Against this repository's real worktree list. `awk`, not `grep -q`: under `pipefail` the
+	# SIGPIPE to `git worktree list` read as "no agent worktree".
 	local chosen skips agent_count
 	IFS=$'\t' read -r chosen skips < <(push_checkout)
 	agent_count=$(git worktree list --porcelain |
 		awk '/^worktree .*\/\.claude\/worktrees\/agent-/ { n++ } END { print n + 0 }')
 
-	# Matched as a shape, not compared to a literal: which of the 108 agent worktrees is first is
-	# not a property worth pinning, but that the answer is one of them is the whole point.
+	# Matched as a shape: any agent worktree will do.
 	local is_agent=no
 	case "$chosen" in */.claude/worktrees/agent-*) is_agent=yes ;; esac
 

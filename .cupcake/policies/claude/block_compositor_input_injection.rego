@@ -18,42 +18,26 @@ package cupcake.policies.claude.block_compositor_input_injection
 
 import rego.v1
 
-# The defect is UNTARGETED input, not input.
+# Untargeted input goes wherever focus is. Measured 2026-09-09 with `scripts/frida/keystate-probe.js`
+# while the game polled `GetAsyncKeyState` ~46 times a second: `wtype -k F3`, `xdotool key F3` and
+# `ydotool key 61:1 61:0` produced zero down events in Elden Ring, and two reached another
+# application. Checking focus first is no fix: `hyprctl activewindow` and `xdotool getwindowfocus`
+# disagreed within the same minute, and focus can move between check and press.
 #
-# Measured 2026-09-09 with `scripts/frida/keystate-probe.js` while the game polled
-# `GetAsyncKeyState` ~46 times a second and `GetForegroundWindow` was never null: `wtype -k F3`,
-# `xdotool key F3` and `ydotool key 61:1 61:0` produced zero down events in Elden Ring. Two of
-# them were delivered to an unrelated application instead, because a focus-addressed press goes
-# wherever focus is -- and Elden Ring was mapped, fullscreen and unfocused on another workspace.
-#
-# "Check focus first, then press" is not the fix and must not be offered as one: `hyprctl
-# activewindow` reported `steam_app_1245620` in the same minute `xdotool getwindowfocus` reported
-# a different application, and focus can move between the check and the press regardless.
-#
-# So the rule is that the press must NAME what it is aimed at. Three forms do:
+# A press must name what it is aimed at. Three forms do:
 #   * `xdotool key --window <id> ...`, which addresses one X window;
 #   * a Frida `Interceptor` on `user32!GetAsyncKeyState` returning 0x8001 for the vkey, which
 #     addresses the process and drives the DLL's real poll, edge latch and handler;
 #   * the input harness's `inputmgr+0x90+eventId` keystate write, for a native game binding.
 #
-# `wtype` and `ydotool` have no target parameter at all -- wtype speaks the Wayland
-# virtual-keyboard protocol and ydotool writes a uinput device, and both land on the focused
-# surface by construction -- so there is no targeted form of them to allow.
-#
-# See bd never-inject-keys-at-the-compositor-it-hits-the-focused-app-2026-09-09.
+# `wtype` (Wayland virtual keyboard) and `ydotool` (uinput) have no target parameter at all.
 
 command := object.get(input.tool_input, "command", "")
 
-# `wtype` and `ydotool` exist only to synthesise focus-addressed input, so the bare tool name is
-# the token. `xdotool` also answers read-only questions, so only its input-generating verbs are
-# named -- `xdotool search`, `getactivewindow` and `getwindowclassname` are how a window is
-# identified in the first place and stay allowed.
-#
-# The token must sit at command start or after a shell separator, and quotes count as separators,
-# so a `bash -c '...'` wrapper is caught. An optional path prefix covers `/usr/bin/<tool>`.
-#
-# A hyphen or dot AFTER the token ends it too, so a script whose file name merely begins with the
-# tool's name is not an invocation of it -- the same reasoning as the leading identifier char.
+# The bare `wtype`/`ydotool` name is the token; for `xdotool` only its input verbs (`search`,
+# `getactivewindow`, `getwindowclassname` identify a window and stay allowed). After a separator or
+# quote (so `bash -c '...'` is caught), optionally path-prefixed; a following hyphen or dot ends
+# it, so a script merely named after the tool is not it.
 untargeted_tool_pattern := `(^|[[:space:];|&('"\x60])/?([[:alnum:]_.-]+/)*(wtype|ydotool)($|[^[:alnum:]_.-])`
 
 xdotool_input_pattern := `(^|[[:space:];|&('"\x60])/?([[:alnum:]_.-]+/)*xdotool[[:space:]]+(key|keydown|keyup|type|click|mousedown|mouseup|mousemove|mousemove_relative)($|[^[:alnum:]_.-])`
@@ -71,10 +55,7 @@ injection_detected if {
 
 # --- text exemptions ---------------------------------------------------------
 #
-# The same shape the pgrep guard uses, and needed for the same reason: the memory recording this
-# lesson names all three tools, and a raw scan would refuse the sentence that documents the rule.
-# Fail-closed -- a single, non-chained text-recording command whose token appears only inside
-# quotes.
+# As in the pgrep guard: a single unchained text-recording command whose token is only in quotes.
 
 text_mention_only if {
 	bd_text_command

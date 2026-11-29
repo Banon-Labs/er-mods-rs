@@ -1,19 +1,11 @@
 //! Tier A: fault-safe readers for `FD4FileCap`, `DLString<wchar_t>` and the DLIO virtual-root
 //! table.
 //!
-//! These moved down here from `er-title-flow` on 2026-08-25 because a second image now needs
-//! them: `er-diag-harness` carries the msb-parse / DLC-root / loadlist-wait traces that used to
-//! be compiled into the product DLL, and every one of those traces names a file cap or a virtual
-//! root in its log line. Copying the walkers into the harness would have put two literal
-//! declarations on one address, which `scripts/check-rva-alias-drift.py` refuses -- and rightly:
-//! divergent copies of a struct walk are divergent claims about the layout.
+//! Shared by `er-title-flow` (which re-exports the module) and `er-diag-harness`'s msb-parse /
+//! DLC-root / loadlist-wait traces.
 //!
-//! They belong at this tier by construction. Every function below is a bounded `safe_read_*`
-//! walk: no writes, no native calls, no vtable dispatch, no locks, and no allocation beyond the
-//! returned `String`. They run on the game thread during a stall, so a fault or an unbounded
-//! walk would be worse than the stall they are measuring. `er-title-flow` re-exports the whole
-//! module, so its own call sites and the product's `constants/gaitem_restore.rs` re-export chain
-//! are unchanged.
+//! Every function is a bounded `safe_read_*` walk: no writes, native calls, vtable dispatch, locks,
+//! or allocation beyond the returned `String`, because they run on the game thread during a stall.
 
 use crate::mem::{safe_read_u8, safe_read_usize};
 
@@ -24,12 +16,11 @@ const PTR_SANITY_MIN: usize = 0x10000;
 /// FD4FileCap load status; `0x04` == load complete. Paired with a non-null bytes pointer.
 pub const FD4_FILECAP_STATUS_88_OFFSET: usize = 0x88;
 
-/// `MsbFileCap::msbResCap` -- the PARSED MSB resource, not the raw file buffer. `FD4FileCap` is
+/// `MsbFileCap::msbResCap` -- the parsed MSB resource, not the raw file buffer. `FD4FileCap` is
 /// exactly 0x90 bytes, so this is the first field of the `MsbFileCap` subclass.
 ///
-/// It has exactly one assignment site (1.16.2 static RE, bd
-/// `msbrescap-single-assignment-site-and-null-content-shortcircuit-2026-07-30`): the load-complete
-/// callback `FUN_14021bbf0`, which does
+/// It has exactly one assignment site (1.16.2 static RE, 2026-07-30): the load-complete callback
+/// `FUN_14021bbf0`, which does
 /// `content = AcquireContent(cap); if (content != 0 && header_ok) { msbResCap = MsbRepository::
 /// GetOrCreate(name, content, size); } ReleaseContent(cap);`
 /// -- and returns normally when `content` is null. `loadState` is already `4` by then, nothing
@@ -40,7 +31,7 @@ pub const FD4_FILECAP_STATUS_88_OFFSET: usize = 0x88;
 ///
 /// `0` and `0xDEADBEEF` mean different things and the distinction is the key discriminator:
 /// `MsbFileCap::MsbFileCap` (1.16.2 0x14021b880) inits it to `0`, while `~MsbFileCap` (0x14021b940)
-/// releases through the repository and then stores `0xDEADBEEF`. So `0` == never PARSED, never
+/// releases through the repository and then stores `0xDEADBEEF`. So `0` == never parsed, not
 /// "freed after use".
 pub const FD4_FILECAP_BYTES_90_OFFSET: usize = 0x90;
 
@@ -69,10 +60,8 @@ pub const FD4_FILECAP_LOADPROCESS_78_OFFSET: usize = 0x78;
 /// `DLIO::DLFileDeviceManager` singleton. `GetFileDeviceManager` (2.7.2.0 0x141f4c0a0) is literally
 /// `MOV RAX,[0x14484d548]` plus a null-check branch, so this global is the manager pointer.
 ///
-/// NOTE this corrects bd `step3-census-registry-null-on-load2-mount-skip-confirmed-2026-07-17`,
-/// which called the same address "the mounted-archive registry". It is not: a genuinely null
-/// manager would break every file read in the process, so that census reading `null` was a
-/// deref-depth/timing artifact and the conclusion drawn from it does not follow.
+/// It is not "the mounted-archive registry": a genuinely null manager would break every file read
+/// in the process, so a census reading null is a deref-depth/timing artifact.
 pub const DL_FILE_DEVICE_MANAGER_SINGLETON_RVA: usize =
     crate::rva::DL_FILE_DEVICE_MANAGER_SINGLETON_RVA;
 
@@ -221,9 +210,6 @@ pub unsafe fn dlstring_wide_ascii(string_base: usize) -> String {
 
 /// The shared tail of both string readers: `length` UTF-16 units from `chars_addr`, clamped to
 /// `FD4_FILECAP_NAME_MAX_CHARS`, byte-at-a-time through `safe_read_u8`, non-ASCII collapsed to `?`.
-///
-/// Written once rather than twice: the two callers differ only in how they locate `chars_addr`,
-/// and a duplicated character loop is a duplicated chance to get the clamp wrong on one side.
 ///
 /// # Safety
 /// `chars_addr` is an arbitrary integer; every read is fault-tolerant and the walk is bounded.

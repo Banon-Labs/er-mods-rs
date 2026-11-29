@@ -26,10 +26,8 @@ pub(crate) unsafe fn own_load_drive(base: usize, gm: usize, owner: usize, want_s
         OWN_LOAD_PHASE.store(PHASE_DONE, Ordering::SeqCst);
         return;
     }
-    // (1) Read + slice the plaintext slot body. er_save_loader::bnd4 is the only glue: the engine's
-    // read path is FSM-gated, so own-load must hand it the buffer itself (bd reuse-native-fns).
-    // A prior unresolvable staged-source verdict is terminal for the process. Consume this driver's
-    // phase exactly once instead of calling the resolver again and recreating the per-frame loop.
+    // (1) Read + slice the plaintext slot body: the engine's read path is FSM-gated, so own-load hands
+    // it the buffer. A prior staged-source rejection is terminal; finish the phase without retrying.
     if own_load_save_rejection_terminal() {
         append_autoload_debug(format_args!(
             "own-load: terminal save rejection already published (fingerprint=0x{:016x}) -- probe transitions to PHASE_DONE without a resolver retry",
@@ -53,8 +51,7 @@ pub(crate) unsafe fn own_load_drive(base: usize, gm: usize, owner: usize, want_s
             return;
         }
     };
-    // Leak the sliced body so it outlives this frame and stays valid for the detour to memcpy. One
-    // copy of the (small fraction of the) save -- never the whole file -- kept for the session.
+    // Leaked so it stays valid for the detour's memcpy; one slot body per session.
     let leaked: &'static [u8] = Box::leak(body.to_vec().into_boxed_slice());
     OWN_LOAD_BODY_PTR.store(leaked.as_ptr() as usize, Ordering::SeqCst);
     OWN_LOAD_BODY_LEN.store(leaked.len(), Ordering::SeqCst);
@@ -101,10 +98,8 @@ pub(crate) unsafe fn own_load_drive(base: usize, gm: usize, owner: usize, want_s
         er_game_base::mem::game_data_addr(base, DESERIALIZE_SLOT_RVA, "DESERIALIZE_SLOT_RVA")
     ));
     unsafe { dump_load_correctness(base, n) };
-    // Owner diagnostic (save-safe pure reads): the prior continue crash used the
-    // wrong owner (*(GameDataMan+0x8)). Log every continue_confirm owner candidate + each one's
-    // +0x284 (new-game flag) byte so a verify-only run reveals which is the SetState-able title
-    // owner before we ever fire continue_confirm. This is independent of the gated continue step.
+    // Owner diagnostic (pure reads): every continue_confirm owner candidate and its +0x284 (new-game
+    // flag). *(GameDataMan+0x8) as owner crashed continue_confirm.
     //   title  = the threaded SetState-able title owner the caller validated (own_stepper_idx10),
     //   recipe = *(base + CONTINUE_MANAGER_GLOBAL_RVA + 8)  (the native-fullread commit recipe's literal),
     //   mgr_vt = *(base + CONTINUE_MANAGER_GLOBAL_RVA)      (the manager object's vtable ptr),
@@ -118,9 +113,7 @@ pub(crate) unsafe fn own_load_drive(base: usize, gm: usize, owner: usize, want_s
                 .unwrap_or(0)
         }
     };
-    // Resolved, through the indexed form: a raw read on another build would succeed and hand back
-    // whatever sits at that address + 8 as the recipe owner. `game_data_addr_offset` keeps a refusal
-    // a refusal: plain `+ FULLREAD_OWNER_GDM_08` would turn 0 into the address 8.
+    // `game_data_addr_offset`, not `+ FULLREAD_OWNER_GDM_08`, so a refused (0) address stays 0.
     let recipe_owner = unsafe {
         safe_read_usize(er_game_base::mem::game_data_addr_offset(
             base,
@@ -150,16 +143,13 @@ pub(crate) unsafe fn own_load_drive(base: usize, gm: usize, owner: usize, want_s
         read284(recipe_owner),
         read284(gdm8)
     ));
-    // (5) final step. Two mutually-exclusive armed levers (both off by default; verify-only is the
-    // default). The LoadGame-job install lever (own_load_install_job) takes precedence: it is the
-    // save-safe, non-SetState5 path (build + install the LoadGame MenuJob into owner+0x130 so
-    // STEP_MenuJobWait ticks it -> self-build -> deser -> world stream; no SetState5, no save write).
-    // Only if it is not armed do we fall back to the legacy guarded continue_confirm/SetState5 lever
-    // (own_load_continue), which is save-writing (SetState5 autosaves) behind the hard c30/fp guard.
-    // Path B (own_load_pump) takes precedence: Build the LoadGame job with real mss-derived ctx, then
-    // privately pump its Run every frame from the recurring game task to completion (deser -> m28 stream)
-    // and drive the transition on Success. No owner+0x130 install, no queue, no dialog -- the proven
-    // menu-free "own the load". Save-safe at build (only the final SetState5 transition writes, gated).
+    // (5) Final step: armed levers in precedence order (verify-only is the default).
+    //   * own_load_pump: build the LoadGame job with mss-derived ctx and pump its Run each frame from
+    //     the recurring game task (deser -> m28 stream), transitioning on Success. Only the final
+    //     SetState5 writes a save.
+    //   * own_load_install_job: install the LoadGame MenuJob into owner+0x130 for STEP_MenuJobWait to
+    //     tick; no SetState5, no save write.
+    //   * own_load_continue: guarded continue_confirm/SetState5 (SetState5 autosaves).
     if own_load_pump_enabled() {
         unsafe { own_load_pump_fire(base, owner, c30, c30_real, fp_real, fp_level, n) };
     } else if own_load_install_job_enabled() {
@@ -186,10 +176,8 @@ fn defer_own_load_continue(base: usize, title_owner: usize, c30: i32, fp_level: 
 /// Call `own_load_continue_fire` again for a commit that was held back waiting on the title
 /// teardown. Does nothing unless a commit is actually deferred.
 ///
-/// The flag is taken, not read: only another hold re-arms it. That is what bounds the retry. Every
-/// other way out of `own_load_continue_fire` -- it commits, or one of its save-safety guards refuses
-/// -- leaves the flag down, so a commit that has become ungrantable stops after a single retry
-/// instead of re-entering, and re-logging its entry line, on every frame for the rest of the run.
+/// The flag is taken, not read: only another hold re-arms it, so a commit that became ungrantable
+/// stops after one retry.
 ///
 /// # Safety
 ///
@@ -202,10 +190,8 @@ pub(crate) unsafe fn own_load_continue_retry_deferred(n: u64) {
     let base = OWN_LOAD_CONTINUE_DEFER_BASE.load(Ordering::SeqCst);
     let owner = OWN_LOAD_CONTINUE_DEFER_OWNER.load(Ordering::SeqCst);
     let deferred_c30 = OWN_LOAD_CONTINUE_DEFER_C30.load(Ordering::SeqCst) as i32;
-    // Judge the live map, not the one recorded when the commit was held. `continue_confirm` copies
-    // the live `GameMan+0xc30` into the title owner, so a title that restarted during the hold and
-    // reset it to the m10 default would stream the character into the wrong map if the guard below
-    // were handed the stale value. The live read makes the guard refuse that case instead.
+    // Judge the live map: `continue_confirm` copies the live `GameMan+0xc30` into the title owner,
+    // and a title that restarted during the hold resets it to the m10 default.
     let gm = crate::constants::game_man_ptr_or_null();
     let c30 = if gm > TITLE_OWNER_SCAN_START_ADDRESS {
         unsafe { safe_read_i32(gm + GAME_MAN_SAVED_MAP_C30_OFFSET) }.unwrap_or(GAME_MAN_C30_UNSET)
@@ -232,21 +218,13 @@ static OWN_LOAD_CONTINUE_DEFER_LEVEL: AtomicUsize = AtomicUsize::new(0);
 
 /// Ask the title to close the menu the switch made it rebuild, and answer whether it is gone.
 ///
-/// Which window may be asked is `crate::orphan_title_window`'s judgement plus one check that cannot
-/// be made there: `MENU_WINDOW_CLOSE_WITH_FAILED_RVA` closes any `MenuWindow`, including a
-/// `CS::MessageBoxDialog`, so the pointer read out of the title owner's holder slot is identified by
-/// its vtable before it is asked anything. A slot holding something this crate cannot name is left
-/// alone and the commit runs, which is the behaviour that shipped before.
+/// Which window may be asked is `crate::orphan_title_window`'s judgement, plus a vtable check:
+/// `MENU_WINDOW_CLOSE_WITH_FAILED_RVA` closes any `MenuWindow`, including a `CS::MessageBoxDialog`.
+/// A slot holding something this crate cannot name is left alone and the commit runs.
 ///
-/// Returns `true` when the commit may proceed: either the owner's `DLFixedVector<MenuWindow*>` at
-/// `owner+0xe0` has drained to zero elements, or the budget below is spent. Returns `false` while
-/// the engine is still working, which leaves the caller's phase where it was so the next tick asks
-/// again -- a commit must not be counted on a tick that did not commit.
-///
-/// The budget exists because a load must never be hostage to a teardown. If the count has not
-/// drained within `TITLE_MENU_DRAIN_BUDGET_TICKS`, this gives up, says so, and lets the commit run:
-/// a title window over a loaded world is the defect this is trying to remove, and it is still far
-/// better than a character that never loads.
+/// Returns `true` when the commit may proceed: the owner's `DLFixedVector<MenuWindow*>` at
+/// `owner+0xe0` has drained to zero, or `TITLE_MENU_DRAIN_BUDGET_TICKS` is spent (a load is never
+/// held hostage to a teardown). `false` while the engine is still working.
 ///
 /// # Safety
 ///
@@ -255,18 +233,14 @@ static OWN_LOAD_CONTINUE_DEFER_LEVEL: AtomicUsize = AtomicUsize::new(0);
 unsafe fn title_menu_drained_for_commit(base: usize, owner: usize, n: u64) -> bool {
     /// Ticks the commit will wait for the engine to finish its own teardown before giving up.
     ///
-    /// Measured, not chosen. At 240 the hold outlived the teardown it was waiting inside: the
-    /// 2026-09-11 20:21 run asked for the close at `+36960ms` and the log carried a second
-    /// world-loss line at `+37488ms`, 528 ms later, so holding that long let the switch's teardown
-    /// run to completion and drop the player on a real title screen -- a view this flow is never
-    /// meant to reach. The budget is now well inside that window, so the engine gets frames to reap
-    /// and the hold can never be what takes the world down.
+    /// Measured: at 240 the hold outlived the teardown (2026-09-11 20:21 run: close asked at
+    /// `+36960ms`, a second world-loss line at `+37488ms`, then a real title screen). 12 stays well
+    /// inside that 528 ms window.
     const TITLE_MENU_DRAIN_BUDGET_TICKS: usize = 12;
     static DRAIN_WAITED_TICKS: AtomicUsize = AtomicUsize::new(0);
     static CLOSE_REQUESTED_FOR_WINDOW: AtomicUsize = AtomicUsize::new(0);
     static CLOSE_REQUESTS_SPENT: AtomicUsize = AtomicUsize::new(0);
-    /// One line per run for an unrecognised holder slot, so a refusal is visible without turning the
-    /// commit into a log loop.
+    /// One log line per run for an unrecognised holder slot.
     static DRAIN_WRONG_VTABLE_LOGGED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
@@ -276,7 +250,6 @@ unsafe fn title_menu_drained_for_commit(base: usize, owner: usize, n: u64) -> bo
     let Some(count) =
         (unsafe { safe_read_usize(owner + TITLE_OWNER_MENU_WINDOW_COUNT_128_OFFSET) })
     else {
-        // The count is unreadable, so there is nothing to wait on and nothing to prove. Commit.
         return true;
     };
     if count == 0 {
@@ -300,12 +273,10 @@ unsafe fn title_menu_drained_for_commit(base: usize, owner: usize, n: u64) -> bo
     {
         return true;
     }
-    // Identify the window before asking it anything. `owner+0xe0` is element 0 of the title's own
-    // `DLFixedVector<MenuWindow*>` (the base is 8-aligned, so the vector's `-(int)base & 7` index
-    // fixup is 0 and element 0 sits exactly here), and on every switch measured so far it holds the
-    // `CS::TitleTopDialog` the title rebuilt. A slot holding anything else is someone's window and
-    // the close is refused: the pump-side gate in `system_quit_close_orphaned_title_window` judges by
-    // the game's own resource name and is the path that can still take it.
+    // `owner+0xe0` is element 0 of the title's `DLFixedVector<MenuWindow*>` (the base is 8-aligned,
+    // so the vector's `-(int)base & 7` index fixup is 0); on every switch measured it holds the
+    // rebuilt `CS::TitleTopDialog`. Anything else is refused here; the pump-side gate in
+    // `system_quit_close_orphaned_title_window` judges by resource name.
     let window_vtable = if window == null {
         null
     } else {
@@ -324,9 +295,7 @@ unsafe fn title_menu_drained_for_commit(base: usize, owner: usize, n: u64) -> bo
         }
         return true;
     }
-    // Re-armed on the window pointer, not latched once per process. A switch rebuilds the title, so
-    // the second load gets a different `MenuWindow*` than the first; a process-wide one-shot is
-    // exactly why the first load used to look clean and every later one did not.
+    // Re-armed per window pointer: each switch rebuilds the title with a new `MenuWindow*`.
     if window != null && CLOSE_REQUESTED_FOR_WINDOW.swap(window, Ordering::SeqCst) != window {
         CLOSE_REQUESTS_SPENT.fetch_add(1, Ordering::SeqCst);
         er_telemetry_core::counters::ORPHAN_TITLE_WINDOW_CLOSE_REQUESTS
@@ -336,9 +305,8 @@ unsafe fn title_menu_drained_for_commit(base: usize, owner: usize, n: u64) -> bo
             "MENU_WINDOW_CLOSE_WITH_FAILED_RVA",
         ) {
             Some(close_addr) => {
-                // Justify the transmute: the address is resolved through the same build-checked
-                // resolver every other direct call here uses, and the signature matches the
-                // static decompile of (1.16.2) `FUN_1407ac890` -- one `MenuWindow*` in rcx, no return.
+                // Build-checked address; signature from the 1.16.2 decompile of `FUN_1407ac890`
+                // (one `MenuWindow*` in rcx, no return).
                 let close: unsafe extern "system" fn(usize) =
                     unsafe { std::mem::transmute(close_addr) };
                 unsafe { close(window) };
@@ -367,27 +335,19 @@ unsafe fn title_menu_drained_for_commit(base: usize, owner: usize, n: u64) -> bo
     false
 }
 
-/// Own-load final step: after the proven verify-only parse mounted a real c30 +
-/// real character, fire the guarded native `continue_confirm` 0x140b0fd50 -> `SetState5` 0x140b0f530
-/// to stream the character into the playable world. `continue_confirm` reads owner = [rcx+8] off
-/// the shim, reads GameMan+0xc30 (already real from our parse) into owner+0xbc, then
-/// SetState(owner, 5) -> the per-frame title-flow step machine streams the world.
+/// Own-load final step: after the verify-only parse mounted a real c30 and character, fire the
+/// guarded native `continue_confirm` 0x140b0fd50 -> `SetState5` 0x140b0f530. `continue_confirm` reads
+/// owner = [rcx+8] off the shim, copies GameMan+0xc30 into owner+0xbc, then SetState(owner, 5).
 ///
-/// Owner (fix): the owner must be the SetState-able title owner threaded in from
-/// `own_stepper_idx10` (the validated title-flow object), not *(GameDataMan+0x8). The prior crash
-/// passed *(GameDataMan+0x8) (a different object) into continue_confirm and crashed inside
-/// SetState5. The owner diagnostic in the verify path logs all candidates for cross-checking.
+/// The owner is the SetState-able title owner threaded in from `own_stepper_idx10`, not
+/// *(GameDataMan+0x8), which crashed inside SetState5.
 ///
-/// Save-SAFETY absolute (SetState5 AUTOSAVES). Hard guard before firing -- Abort with a logged
-/// no-write if any fails:
-///   * `c30_real` (c30 != 0xa010000 m10-default and != 0xffffffff unset and != 0): same flag the
-///     verify path computed -- never fire SetState5 on an unverified/default c30 (the prior crash
-///     cause -- real char streamed to the wrong map then autosaved over).
-///   * `fp_real`: the PlayerGameData char fingerprint is real (level/stats non-default).
-///   * `title_owner` non-null and title_owner+0x284 (new-game flag) == 0 (continue_confirm's load
-///     branch; non-zero would take the NewGame path -- fail closed).
+/// SetState5 autosaves, so any failed guard aborts with a logged no-write:
+///   * `c30_real` (c30 != 0xa010000 m10-default, != 0xffffffff unset, != 0);
+///   * `fp_real`: the PlayerGameData fingerprint is real;
+///   * `title_owner` non-null and title_owner+0x284 (new-game flag) == 0 (the load branch).
 ///
-/// Keeps `simulated_button_presses_total = 0`: this is a pure in-process native call, no input.
+/// A pure in-process native call: `simulated_button_presses_total` stays 0.
 pub(crate) unsafe fn own_load_continue_fire(
     base: usize,
     title_owner: usize,
@@ -397,30 +357,22 @@ pub(crate) unsafe fn own_load_continue_fire(
     fp_level: u32,
     n: u64,
 ) {
-    // Caller-trace DIAG (2026-07-23, bd trace own_load arming): log the full runtime caller chain each
-    // time the continue actually fires, so the actual entry/arming path is captured from evidence (static
-    // tracing was repeatedly wrong -- own_load fired in run71 despite no autoload file + DIAG_NO_AUTOLOAD).
+    // Log the runtime caller chain on every fire (static tracing of the arming path was wrong before).
     append_autoload_debug(format_args!(
         "OWN_LOAD_CONTINUE_FIRE ENTRY c30_real={c30_real} fp_real={fp_real} own_load_continue_enabled={} CALLERS: {}",
         own_load_continue_enabled(),
         crate::crashlog::trace_callers_summary(),
     ));
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // Hard c30 + fingerprint guard (absolute save-safety backstop). NOTE: unlike the native-fullread
-    // commit path (which needs a level>=10 floor to reject the level-9 new-game preview), own-load has
-    // a stronger per-slot signal: `c30_real` means GameMan+0xc30 became the slot's real map
-    // (0x1c000000 etc.), not the new-game default 0xa010000 -- so a real save is proven directly.
-    // `fp_real` already requires level>=1 and a non-empty name (see char_fingerprint), so it admits
-    // legitimate low-level real characters (e.g. a level-7 Hero-class save) that a >=10 floor would
-    // wrongly reject. c30_real + fp_real is the correct, save-safe gate here.
+    // c30 + fingerprint guard. No level>=10 floor (the native-fullread path needs one against the
+    // level-9 new-game preview): `c30_real` proves the slot's real map, and `fp_real` requires
+    // level>=1 and a name, so low-level real characters pass.
     if !(c30_real && fp_real) {
         append_autoload_debug(format_args!(
             "own-load-continue: GUARD FAIL (c30=0x{c30:x} c30_real={c30_real} fp_real={fp_real} level={fp_level}) -- NO continue_confirm, NO SetState5, NO save write -> ABORT (save-safe)"
         ));
         return;
     }
-    // Owner = the SetState-able title owner threaded in from own_stepper_idx10 (not *(GameDataMan+0x8),
-    // which caused the prior crash). It is the validated title-flow object the DLL already SetState's.
     if title_owner == null {
         append_autoload_debug(format_args!(
             "own-load-continue: ABORT -- threaded title_owner is null -> no write"
@@ -444,33 +396,21 @@ pub(crate) unsafe fn own_load_continue_fire(
         ));
         return;
     }
-    // Hold the commit until the engine has taken down the title menu this switch made it rebuild.
+    // Hold the commit until the engine takes down the title menu the switch rebuilt. The game
+    // acquires `05_000_Title`/`05_001_Title_Logo` after the teardown, and `continue_confirm` then
+    // takes `CS::TitleStep` to `STEP_PlayGame` mid job chain, so `STEP_MenuJobWait` never runs the
+    // finalize (0x1407aed70; 1.16.2 `FUN_1407ada40`) that deregisters the window from
+    // `CSMenuMan+0x90` (`br-20260913-162421-3421`: `owner_window_count=1` at `T_controllable`).
     //
-    // The switch tears the world down (`c30 0xe000000 -> 0xa010000`), the game acquires
-    // `05_000_Title` and `05_001_Title_Logo` a few milliseconds later, and `continue_confirm` then
-    // takes `CS::TitleStep` to `STEP_PlayGame` -- while the title's own job chain is still
-    // mid-flight. `STEP_MenuJobWait` never runs again, so `ExecuteMenuJob` never asks the job for a
-    // result and the finalize (0x1407aed70; 1.16.2 `FUN_1407ada40`), the only thing that
-    // deregisters the window from `CSMenuMan+0x90`
-    // and erases it from the owner's vector, never runs. The world then arrives underneath a title
-    // menu nothing will take down: `br-20260913-162421-3421` logged
-    // `title-dialog-orphan: ... owner_window_count=1` on the same frame as `T_controllable`.
-    //
-    // The check sits here rather than at a caller because this is the function every path provably
-    // reaches: its own `GUARD PASS` line is in the log of every switch, including the
-    // `own-load-switch-reload` path that has `own_load_continue_enabled=false`.
-    //
-    // Re-entry belongs to the game task, not to whoever called here: `defer_own_load_continue`
-    // publishes the arguments and the recurring task calls `own_load_continue_retry_deferred` each
-    // frame until the count drains or the budget is spent. Nothing is pumped and no field is
-    // written -- the close is the engine's own `CloseAsFailed`, and the wait is on the engine's own
-    // count.
+    // Checked here because every path reaches this function, including `own-load-switch-reload`.
+    // The recurring game task retries via `own_load_continue_retry_deferred`; the close is the
+    // engine's own `CloseAsFailed`.
     if !unsafe { title_menu_drained_for_commit(base, title_owner, n) } {
         defer_own_load_continue(base, title_owner, c30, fp_level);
         return;
     }
     OWN_LOAD_CONTINUE_DEFERRED.store(false, Ordering::SeqCst);
-    // Guard passed. Build the {[OWNER_IDX]=title_owner} shim and fire the native continue_confirm.
+    // Build the {[OWNER_IDX]=title_owner} shim and fire the native continue_confirm.
     let shim = &raw mut OWN_STEPPER_SHIM;
     unsafe { (*shim)[OWN_STEPPER_SHIM_OWNER_IDX] = title_owner };
     let shim_ptr = shim as usize;
@@ -492,11 +432,8 @@ pub(crate) unsafe fn own_load_continue_fire(
         format_args!("c30=0x{c30:x} level={fp_level}"),
     );
     unsafe { confirm(shim_ptr) };
-    // Cache the pointers the recurring world-stream observer needs, then arm it. own_stepper_idx10 (a
-    // title-phase task) stops ticking once SetState5 starts this transition, so the title `owner` and
-    // its InGameStep (owner+0x2e8) will no longer be threaded in. Snapshot them here (InGameStep was
-    // already non-null at frame 0) so the recurring game task can keep walking owner->InGameStep->
-    // MoveMapStep through the whole loading screen. (own-load-stream-observer-must-be-recurring-task-2026-06-22)
+    // own_stepper_idx10 stops ticking once SetState5 starts, so snapshot the owner and its InGameStep
+    // (owner+0x2e8, non-null at frame 0) for the recurring world-stream observer.
     OWN_LOAD_OWNER_CACHED.store(title_owner, Ordering::SeqCst);
     let ingame_cached = unsafe { safe_read_usize(title_owner + TITLE_OWNER_JOB_OFFSET) }
         .filter(|&v| v != null)
@@ -508,11 +445,10 @@ pub(crate) unsafe fn own_load_continue_fire(
     ));
 }
 
-/// Snapshot of the `owner+0x130` MenuJob slot for the before/after vtable-flip + self-build evidence.
-/// All pure fault-tolerant reads -- never changes load behavior.
+/// Snapshot of the `owner+0x130` MenuJob slot (job, vtable, +0x70 seq, +0x68 built, +0x10 index).
+/// Pure fault-tolerant reads.
 fn own_load_install_job_slot_snapshot(slot_addr: usize) -> (usize, usize, usize, u8, usize) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // The job pointer currently in the slot.
     let job = unsafe { safe_read_usize(slot_addr) }.unwrap_or(null);
     if job == null {
         return (null, null, null, 0, null);
@@ -527,27 +463,21 @@ fn own_load_install_job_slot_snapshot(slot_addr: usize) -> (usize, usize, usize,
     (job, vtable, inner_seq, built_flag, current_job_index)
 }
 
-/// Own-load final step -- LoadGame-job install lever (`own_load_install_job`). The save-safe,
-/// non-SetState5 alternative to `own_load_continue_fire`: after the proven verify-only parse mounted a
-/// real c30 + real character, build the native LoadGame `CS::MenuJobWithContext<LoadJobContext>` and
-/// install it into the title owner's `+0x130` MenuJob slot, replacing the idle `IfElseJob`.
-/// `CS::TitleStep::STEP_MenuJobWait` already ticks `ExecuteMenuJob(&owner->+0x130)` every frame, so the
-/// installed job then self-builds (its `Run` builds the inner FixOrderJobSequence on the first tick:
-/// `+0x68`/`+0x70` flip), deserializes the save, and streams the world -- Without `SetState5`.
+/// LoadGame-job install lever (`own_load_install_job`): build the native LoadGame
+/// `CS::MenuJobWithContext<LoadJobContext>` and push it into the title owner's `+0x130` MenuJob
+/// queue. `CS::TitleStep::STEP_MenuJobWait` ticks `ExecuteMenuJob(&owner->+0x130)` every frame, so
+/// the job self-builds (its `Run` builds the inner FixOrderJobSequence on the first tick: `+0x68`/
+/// `+0x70` flip), deserializes the save and streams the world, without `SetState5`.
 ///
-/// Save-SAFETY ABSOLUTE: No `SetState5`, no autosave, no save write. The build factory only allocates +
-/// copies a template; the first-tick deser step (`FUN_14082c330`) only reads the save
-/// (`AllocateAligned` -> read -> `SetSaveSlot` -> decrypt -> `ReadBytes` -> dealloc) up to world-stream.
-/// Static-verified against the runtime dump. Same hard c30/fp guard as the continue lever is kept as a
-/// belt-and-braces precondition even though no write occurs. Keeps `simulated_button_presses_total = 0`.
+/// No save write: the factory allocates and copies a template, and the first-tick deser step
+/// (`FUN_14082c330`) only reads the save (`AllocateAligned` -> read -> `SetSaveSlot` -> decrypt ->
+/// `ReadBytes` -> dealloc). Static-verified against the runtime dump.
 ///
-/// ARG sourcing (static RE, 2026-06-22): the build factory `FUN_140826510(out, ctx_parent, slot,
-/// owner_ctx)` needs only `out` (our local) + `slot` (the int slot) for the deser/map self-build; the
-/// `ctx_parent`/`owner_ctx` args are the outer profile-selection UI context, stored as lambda captures
-/// whose every build-path deref is null-guarded -- so we pass them as 0. Residual RISK: if the engine's
-/// `EnableProfileSelection` release flag is set and the outer sequence ticks the profile-selection
-/// sub-job, a captured-null deref could fault -- watch the install-fire log for that. The two native
-/// calls are wrapped in `catch_unwind` (catches a Rust-unwinding panic; a hardware AV is not caught).
+/// Static RE (2026-06-22): the factory `FUN_140826510(out, ctx_parent, slot, owner_ctx)` needs only
+/// `out` and `slot` for the self-build; `ctx_parent`/`owner_ctx` are the outer profile-selection
+/// context, captured by lambdas whose build-path derefs are null-guarded, so 0 is passed. If
+/// `EnableProfileSelection` is set and the outer sequence ticks that sub-job, a captured-null deref
+/// could fault. `catch_unwind` does not catch a hardware AV.
 unsafe fn own_load_install_job_fire(
     base: usize,
     title_owner: usize,
@@ -559,7 +489,7 @@ unsafe fn own_load_install_job_fire(
 ) {
     const NO_CTX: usize = 0;
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // Belt-and-braces guard (no write occurs, but never act on an unverified parse).
+    // Never act on an unverified parse.
     if !(c30_real && fp_real) {
         append_autoload_debug(format_args!(
             "own-load-install-job: GUARD FAIL (c30=0x{c30:x} c30_real={c30_real} fp_real={fp_real} level={fp_level}) -- NO build/install -> ABORT (save-safe)"
@@ -574,17 +504,15 @@ unsafe fn own_load_install_job_fire(
     }
     let want_slot = OWN_STEPPER_SLOT.load(Ordering::SeqCst);
     let slot_addr = title_owner + TITLE_OWNER_MENUJOB_SLOT_130_OFFSET;
-    // BEFORE: dump owner+0x130 (the idle IfElseJob it replaces). Pure reads.
     let (b_job, b_vt, b_seq, b_built, b_idx) = own_load_install_job_slot_snapshot(slot_addr);
     append_autoload_debug(format_args!(
         "own-load-install-job: BEFORE slot=owner+0x130=0x{slot_addr:x} job=0x{b_job:x} vt=0x{b_vt:x} (expect IfElseJob 0x{:x}) +0x68_built={b_built} +0x70_seq=0x{b_seq:x} +0x10_idx=0x{b_idx:x} -- BUILD 0x{:x}(out,ctx=0,slot={want_slot},owner_ctx=0) presses=0",
         MENUJOB_IFELSE_VTABLE_VA,
         er_game_base::mem::game_data_addr(base, LOADGAME_JOB_BUILD_RVA, "LOADGAME_JOB_BUILD_RVA"),
     ));
-    // (a) build the LoadGame MenuJobWithContext into a local DLRefCountPtr (the factory writes the job
-    //     ptr into *out with refcount 1). Win64 fastcall (out, ctx_parent, save_slot, owner_ctx).
-    // Justify the transmute: LOADGAME_JOB_BUILD_RVA is the prologue-grounded live entry of the menu-heap
-    // LoadGame-job factory; the signature matches the static decompile of 1.16.2 FUN_140826510.
+    // (a) Build into a local DLRefCountPtr (the factory writes the job ptr into *out, refcount 1).
+    // LOADGAME_JOB_BUILD_RVA is the prologue-grounded entry of the menu-heap LoadGame-job factory;
+    // signature from the 1.16.2 FUN_140826510 decompile (out, ctx_parent, save_slot, owner_ctx).
     let build: unsafe extern "system" fn(*mut usize, usize, i32, usize) -> *mut usize = unsafe {
         std::mem::transmute(
             match crate::gated_game_fn(LOADGAME_JOB_BUILD_RVA, "LOADGAME_JOB_BUILD_RVA") {
@@ -618,15 +546,12 @@ unsafe fn own_load_install_job_fire(
         MENUJOB_LOADGAME_VTABLE_VA,
         er_game_base::mem::game_data_addr(base, MENUJOB_ASSIGN_RVA, "MENUJOB_ASSIGN_RVA"),
     ));
-    // (b) APPEND our built job into the owner+0x130 MenuJobQueue via PushBackJob (not a slot-overwrite).
-    //     owner+0x130 is a CS::MenuJobQueue (active job +0x130, ring +0x138, count +0x178). The prior
-    //     move-assign overwrite orphaned the title IfElseJob's sibling CS::MenuWindowJobs -> AV at
-    //     CS::DLFixedVector::push_back (1.16.2 0x140733fea). PushBackJob(queue_base=&owner+0x130, src=&built_job)
-    //     appends behind the still-active IfElseJob (no tear, AtomicIncrements the job, does not zero
-    //     src); STEP_MenuJobWait's ExecuteMenuJob then pops + ticks our queued job.
-    // Justify the transmute: MENUJOB_PUSHBACK_RVA is the prologue-grounded live entry of
-    // CS::MenuJobQueue::PushBackJob (0x1407aa580; 1.16.2 0x1407a9250 -- the `FUN_1407a9254` this
-    // note used to cite is +4 into that function).
+    // (b) Append via PushBackJob, not a slot overwrite. owner+0x130 is a CS::MenuJobQueue (active
+    // job +0x130, ring +0x138, count +0x178); a move-assign overwrite orphaned the IfElseJob's sibling
+    // CS::MenuWindowJobs -> AV at CS::DLFixedVector::push_back (1.16.2 0x140733fea).
+    // PushBackJob(queue_base=&owner+0x130, src=&built_job) appends behind the active IfElseJob
+    // (AtomicIncrements the job, does not zero src). MENUJOB_PUSHBACK_RVA is the prologue-grounded
+    // entry of CS::MenuJobQueue::PushBackJob (0x1407aa580; 1.16.2 0x1407a9250).
     let queue_count_before =
         unsafe { safe_read_i32(slot_addr + MENUJOB_QUEUE_COUNT_178_OFFSET) }.unwrap_or(-1);
     let pushback: unsafe extern "system" fn(*mut usize, *mut usize) -> *mut usize = unsafe {
@@ -646,14 +571,12 @@ unsafe fn own_load_install_job_fire(
         ));
         return;
     }
-    // AFTER: the active job at owner+0x130 should be unchanged (still the IfElseJob) -- our job is in the
-    // ring; the queue count at +0x178 should have grown by 1. Pure reads.
+    // Expected after: active job unchanged (IfElseJob), queue count +0x178 grown by 1.
     let (a_job, a_vt, a_seq, a_built, a_idx) = own_load_install_job_slot_snapshot(slot_addr);
     let queue_count_after =
         unsafe { safe_read_i32(slot_addr + MENUJOB_QUEUE_COUNT_178_OFFSET) }.unwrap_or(-1);
     OWN_LOAD_INSTALL_JOB_FIRED.fetch_add(1, Ordering::SeqCst);
-    // Cache the owner so the recurring world-stream observer keeps logging through the loading screen
-    // (own_stepper_idx10 stops once the title transitions). Mirror own_load_continue_fire's caching.
+    // Cached for the recurring world-stream observer, as in own_load_continue_fire.
     OWN_LOAD_OWNER_CACHED.store(title_owner, Ordering::SeqCst);
     let ingame_cached = unsafe { safe_read_usize(title_owner + TITLE_OWNER_JOB_OFFSET) }
         .filter(|&v| v != null)
@@ -672,23 +595,17 @@ unsafe fn own_load_install_job_fire(
     let _ = (b_seq, b_idx, b_built, b_vt, b_job);
 }
 
-/// Path B "OWN THE LOAD" -- Build the LoadGame job with real mss-derived ctx, store its pointer for the
-/// recurring per-frame private pump. The menu-free alternative to both the owner+0x130 install (a
-/// proven dead end) and the SetState5-only continue (reached the loading screen but never mounted m28).
+/// Path B: build the LoadGame job with dialog-derived ctx and store it for the recurring per-frame
+/// private pump (`own_load_pump_tick`), which ticks its `Run` until it self-builds, deserializes,
+/// map-streams (m28 mount) and reaches `state==Success`, then drives the title->ingame transition
+/// once. Nothing is installed (no owner+0x130, no MenuJobQueue, no CSMenuMan dialog).
 ///
-/// We build via `LOADGAME_JOB_BUILD_RVA(out, ctx_parent=mss+0x50, save_slot, owner_ctx=*(mss+0xa38))`
-/// (0x1408279b0; 1.16.2 `FUN_140826510`) -- the real
-/// non-null ctx from the golden Continue trace (the prior ctx=0 build AV'd when the outer
-/// profile-selection sub-job dereffed the captured null). We do not install the job anywhere (no
-/// owner+0x130, no MenuJobQueue, no CSMenuMan dialog). Instead the recurring game task ticks its `Run`
-/// privately every frame (see `own_load_pump_tick`) until it self-builds + deserializes + map-streams
-/// (m28 mount) and reaches `state==Success`, then drives the title->ingame transition once.
+/// Build via `LOADGAME_JOB_BUILD_RVA(out, ctx_parent, save_slot, owner_ctx)` (0x1408279b0; 1.16.2
+/// `FUN_140826510`) with the non-null ctx of the golden Continue trace: a ctx=0 build AV'd when the
+/// outer profile-selection sub-job dereferenced the captured null.
 ///
-/// Save-SAFETY ABSOLUTE: Build only allocates + copies a template (no save write); the first-tick deser
-/// step (1.16.1 dump `FUN_14082c330`) only reads the save up to world-stream. No SetState5 here. The same hard
-/// c30/fp guard as the other levers is kept as a belt-and-braces precondition even though no write
-/// occurs at build time. The transition (the only save-writing step) is separately gated in
-/// `own_load_pump_tick`. Keeps `simulated_button_presses_total = 0`.
+/// No save write here: the build copies a template and the first-tick deser step (1.16.1 dump
+/// `FUN_14082c330`) only reads the save. The transition is separately gated in `own_load_pump_tick`.
 unsafe fn own_load_pump_fire(
     base: usize,
     title_owner: usize,
@@ -699,7 +616,7 @@ unsafe fn own_load_pump_fire(
     n: u64,
 ) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // Belt-and-braces guard (no write occurs at build, but never act on an unverified parse).
+    // Never act on an unverified parse.
     if !(c30_real && fp_real) {
         append_autoload_debug(format_args!(
             "own-load-pump: GUARD FAIL (c30=0x{c30:x} c30_real={c30_real} fp_real={fp_real} level={fp_level}) -- NO build -> ABORT (save-safe)"
@@ -713,14 +630,12 @@ unsafe fn own_load_pump_fire(
         return;
     }
     if OWN_LOAD_PUMP_JOB.load(Ordering::SeqCst) != 0 {
-        // Already built+armed (own_load_drive is one-shot, but guard against a re-entrant fire).
+        // Already built and armed.
         return;
     }
-    // Corrected ctx source (bd loadgame-owner-ctx-is-dialog-a38-not-mss-correction-2026-06-22): the
-    // LoadGame factory's owner_ctx (r9) and ctx_parent (rdx) come from the live CS::TitleTopDialog,
-    // not from CSMenuSystemSaveLoad. The golden factory site reads `mov 0xa38(%r13),%r9` where r13 is
-    // the dialog (the prior mss+0xa38 reading misidentified r13 as mss and read back garbage -> the AV).
-    // Locate the live dialog at owner+0xe0 (vtable-gated, same recipe as locate_live_loadgame_node).
+    // The factory's owner_ctx (r9) and ctx_parent (rdx) come from the live CS::TitleTopDialog, not
+    // CSMenuSystemSaveLoad: the golden factory site reads `mov 0xa38(%r13),%r9` with r13 = the dialog.
+    // The dialog is at owner+0xe0 (vtable-gated, as in locate_live_loadgame_node).
     let dialog = unsafe { safe_read_usize(title_owner + TITLE_OWNER_MENU_HOLDER_E0_OFFSET) }
         .filter(|&v| v != null && v != 0)
         .unwrap_or(0);
@@ -749,10 +664,8 @@ unsafe fn own_load_pump_fire(
         return;
     }
     let ctx_parent = dialog + DIALOG_CTX_PARENT_50_OFFSET;
-    // owner_ctx = *(dialog+0xa38) = CS::TitleFlowContext (written unconditionally by the dialog ctor
-    // (1.16.1 dump 0x1409a82d0), so it is valid at the settled press-any-button title -- unlike mss+0xa38 which read
-    // back uninitialized garbage). Fail closed (no build) if it is not a plausible heap pointer:
-    // passing NULL is exactly what AV'd before, and a real ctx is the whole point of the correction.
+    // owner_ctx = *(dialog+0xa38) = CS::TitleFlowContext, written unconditionally by the dialog ctor
+    // (1.16.1 dump 0x1409a82d0). Fail closed if it is not a plausible heap pointer (NULL AV'd).
     let raw_owner_ctx =
         unsafe { safe_read_usize(dialog + DIALOG_OWNER_CTX_A38_OFFSET) }.unwrap_or(0);
     if !(raw_owner_ctx > OWNER_CTX_MIN_PLAUSIBLE_PTR && raw_owner_ctx < OWNER_CTX_MAX_PLAUSIBLE_PTR)
@@ -771,10 +684,7 @@ unsafe fn own_load_pump_fire(
         DIALOG_CTX_PARENT_50_OFFSET,
         DIALOG_OWNER_CTX_A38_OFFSET,
     ));
-    // Build the LoadGame MenuJobWithContext into a local DLRefCountPtr (factory writes the job ptr into
-    // *out with refcount 1). Win64 fastcall (out, ctx_parent, save_slot:i32, owner_ctx).
-    // Justify the transmute: LOADGAME_JOB_BUILD_RVA is the prologue-grounded live entry of the menu-heap
-    // LoadGame-job factory; the signature matches the static decompile of 1.16.2 FUN_140826510.
+    // Same factory and signature as in `own_load_install_job_fire`.
     let build: unsafe extern "system" fn(*mut usize, usize, i32, usize) -> *mut usize = unsafe {
         std::mem::transmute(
             match crate::gated_game_fn(LOADGAME_JOB_BUILD_RVA, "LOADGAME_JOB_BUILD_RVA") {
@@ -803,10 +713,7 @@ unsafe fn own_load_pump_fire(
     let built_flag = unsafe { safe_read_usize(built_job + MENUJOB_BUILT_FLAG_68_OFFSET) }
         .map(|v| v as u8)
         .unwrap_or(0);
-    // Arm the recurring private pump: publish the job ptr + cache owner/InGameStep (mirror the other
-    // levers) so the recurring observer keeps logging through the loading screen, and set
-    // OWN_LOAD_CONTINUE_FIRED so own_load_stream_observe_recurring runs each frame. Do not install the
-    // job anywhere -- the recurring task pumps Run directly.
+    // Arm the private pump and cache owner/InGameStep for the recurring observer.
     OWN_LOAD_PUMP_JOB.store(built_job, Ordering::SeqCst);
     OWN_LOAD_OWNER_CACHED.store(title_owner, Ordering::SeqCst);
     let ingame_cached = unsafe { safe_read_usize(title_owner + TITLE_OWNER_JOB_OFFSET) }
@@ -825,20 +732,11 @@ unsafe fn own_load_pump_fire(
     ));
 }
 
-/// Path B per-frame private pump (runs from the recurring game task each frame, gated). If a LoadGame
-/// job was built+armed by `own_load_pump_fire`, tick its `Run` exactly the way the native
-/// `ExecuteMenuJob` does -- a zero-init `MenuJobResult` and an `FD4Time` carrying the frame delta -- so
-/// the job self-builds, deserializes, and map-streams the world without the menu system. When the job
-/// reaches `state==Success` (deser+map done, m28 mounted), drive the title->ingame transition once via
-/// the guarded `continue_confirm`/SetState5 (the same save-safe guard as `own_load_continue_fire`), then
-/// latch `OWN_LOAD_PUMP_DONE` so we never re-pump or re-transition.
-///
-/// Save-SAFETY: the pump itself (build+deser+map-stream) is read-only up to world-stream. The only
-/// save-writing step is the final SetState5 transition, which stays hard-gated on the verified parse
-/// (`c30_real && fp_real`, re-checked from the live GameMan+0xc30 and char fingerprint) + the title
-/// owner's new-game flag clear -- mirroring `own_load_continue_fire`. No save write before the world is
-/// confirmed loading. Every native call is wrapped in `catch_unwind` (a Rust panic is caught; a hardware
-/// AV is not). Keeps `simulated_button_presses_total = 0`.
+/// Path B per-frame private pump (recurring game task). Ticks the armed LoadGame job's `Run` as
+/// native `ExecuteMenuJob` does (zero-init `MenuJobResult`, `FD4Time` carrying the frame delta).
+/// On `state==Success` (deser + map done, m28 mounted) it drives the transition once through
+/// `own_load_continue_fire`, re-checking `c30_real && fp_real` from live state, then latches
+/// `OWN_LOAD_PUMP_DONE`. The pump itself writes no save.
 pub(crate) unsafe fn own_load_pump_tick(base: usize, gm: usize, frame_delta: f32) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let job = OWN_LOAD_PUMP_JOB.load(Ordering::SeqCst);
@@ -848,20 +746,18 @@ pub(crate) unsafe fn own_load_pump_tick(base: usize, gm: usize, frame_delta: f32
     if OWN_LOAD_PUMP_DONE.load(Ordering::SeqCst) {
         return;
     }
-    // Build the call buffers exactly as native ExecuteMenuJob/STEP_MenuJobWait do: a zero-init
-    // MenuJobResult (8 bytes) and an FD4Time (16 bytes) whose +0x8 f32 holds the frame delta (Run only
-    // reads time+8; it writes the FD4Time vtable into time+0 itself). We over-size both buffers to a
-    // qword to keep them aligned and writable.
+    // As native ExecuteMenuJob/STEP_MenuJobWait: a zero-init MenuJobResult (8 bytes) and an FD4Time
+    // (16 bytes) whose +0x8 f32 is the frame delta (Run reads time+8 and writes the FD4Time vtable
+    // into time+0 itself). Both buffers are FD4_TIME_SIZE.
     let mut result: [u8; FD4_TIME_SIZE] = [0u8; FD4_TIME_SIZE]; // >= MENUJOB_RESULT_SIZE; zero state.
     let mut time: [u8; FD4_TIME_SIZE] = [0u8; FD4_TIME_SIZE];
-    // Write the f32 frame delta at time+0x8 (Run advances the map-stream sub-job on this).
     time[FD4_TIME_DELTA_8_OFFSET..FD4_TIME_DELTA_8_OFFSET + core::mem::size_of::<f32>()]
         .copy_from_slice(&frame_delta.to_le_bytes());
     let result_ptr = result.as_mut_ptr() as usize;
     let time_ptr = time.as_mut_ptr() as usize;
     // Run(this /*rcx*/, result /*rdx*/, time /*r8*/, param4 /*r9*/) -> *MenuJobResult.
-    // Justify the transmute: LOADGAME_JOB_RUN_RVA is the prologue-grounded live entry of the LoadGame
-    // MenuJobWithContext::Run (vtable+0x10), signature per the static decompile of FUN_140826e40.
+    // LOADGAME_JOB_RUN_RVA is the prologue-grounded entry of the LoadGame MenuJobWithContext::Run
+    // (vtable+0x10); signature from the decompile of FUN_140826e40.
     let run: unsafe extern "system" fn(usize, usize, usize, usize) -> usize = unsafe {
         std::mem::transmute(
             match crate::gated_game_fn(LOADGAME_JOB_RUN_RVA, "LOADGAME_JOB_RUN_RVA") {
@@ -875,14 +771,13 @@ pub(crate) unsafe fn own_load_pump_tick(base: usize, gm: usize, frame_delta: f32
     }));
     let fired = OWN_LOAD_PUMP_FIRED.fetch_add(1, Ordering::SeqCst) + 1;
     if run_ret.is_err() {
-        // A Rust-level panic in Run -> stop pumping (latch done) so we do not re-fault every frame.
         OWN_LOAD_PUMP_DONE.store(true, Ordering::SeqCst);
         append_autoload_debug(format_args!(
             "own-load-pump: Run PANICKED (caught) at pump #{fired} (job=0x{job:x}) -> latch DONE, no transition (save-safe)"
         ));
         return;
     }
-    // Read back the result state (+0x0) and the inner deser sub-code (+0x4).
+    // Result state (+0x0) and inner deser sub-code (+0x4).
     let state = i32::from_le_bytes([
         result[MENUJOB_RESULT_STATE_0_OFFSET],
         result[MENUJOB_RESULT_STATE_0_OFFSET + 1],
@@ -902,20 +797,16 @@ pub(crate) unsafe fn own_load_pump_tick(base: usize, gm: usize, frame_delta: f32
         .map(|v| v as u8)
         .unwrap_or(0);
     let inner_seq = unsafe { safe_read_usize(job + MENUJOB_INNER_SEQ_70_OFFSET) }.unwrap_or(null);
-    // Throttled log (every OWN_LOAD_STREAM_LOG_INTERVAL pumps), plus the first pump.
     if fired == 1 || fired.is_multiple_of(OWN_LOAD_STREAM_LOG_INTERVAL) {
         append_autoload_debug(format_args!(
             "own-load-pump: pump #{fired} Run(job=0x{job:x}) state={state} (1=Continue 2=Success 3=Failed) subcode={subcode} (deser 5/2/6) +0x68_built={built_flag} +0x70_seq=0x{inner_seq:x} delta={frame_delta}"
         ));
     }
     if state <= MENUJOB_STATE_CONTINUE {
-        // Still working (Continue) -- keep pumping next frame.
         return;
     }
-    // Terminal: Success (2) or Failed (3). Latch done so we stop pumping regardless of the
-    // transition. Latching here is still right when `own_load_continue_fire` below holds the commit
-    // for the title-menu drain: the hold re-enters through `own_load_continue_retry_deferred` on the
-    // recurring game task, not through this pump, and the job must not be run a second time.
+    // Terminal: Success (2) or Failed (3). A drain hold in `own_load_continue_fire` retries through
+    // `own_load_continue_retry_deferred`, not this pump, so latching here is right.
     OWN_LOAD_PUMP_DONE.store(true, Ordering::SeqCst);
     if state == MENUJOB_STATE_FAILED {
         append_autoload_debug(format_args!(
@@ -923,9 +814,8 @@ pub(crate) unsafe fn own_load_pump_tick(base: usize, gm: usize, frame_delta: f32
         ));
         return;
     }
-    // state == Success: the job deserialized + map-streamed (m28). Drive the title->ingame transition
-    // once via the guarded SetState5. RE-verify the parse from live state (the build+pump can change
-    // GameMan+0xc30) so the save-write transition is gated exactly like own_load_continue_fire.
+    // Success: re-verify from live state (the pump can change GameMan+0xc30) before the guarded
+    // SetState5 transition.
     let owner = OWN_LOAD_OWNER_CACHED.load(Ordering::SeqCst);
     let c30_live = if gm != null && gm != 0 {
         unsafe { safe_read_i32(gm + GAME_MAN_SAVED_MAP_C30_OFFSET) }.unwrap_or(0)
@@ -938,14 +828,8 @@ pub(crate) unsafe fn own_load_pump_tick(base: usize, gm: usize, frame_delta: f32
     append_autoload_debug(format_args!(
         "own-load-pump: *** pump #{fired} reached state=Success(2) subcode={subcode} -- deser+map-stream DONE (m28 mounted); driving title->ingame transition ONCE (owner=0x{owner:x} c30_live=0x{c30_live:x} c30_real={c30_real} fp_real={fp_real} level={fp_level}) ***"
     ));
-    // A `own_load_pump_verify_only()` early return used to sit here: a save-safe probe that stopped
-    // at Success(2) without the save-writing SetState5. Its gate has returned a literal `false`
-    // since it was introduced, so the branch never ran; it was deleted rather than left reading as
-    // a live save-safety lever, which is the one thing a reader must not get wrong here.
-    //
-    // The transition is the same guarded continue_confirm/SetState5 path the legacy lever uses; it
-    // re-checks c30_real && fp_real + the owner new-game flag internally and ABORTs (no write) on any
-    // failure. Pass the live-re-verified c30 so the guard reflects the post-pump state.
+    // `own_load_continue_fire` re-checks c30_real && fp_real and the new-game flag and aborts with
+    // no write on any failure.
     unsafe {
         own_load_continue_fire(base, owner, c30_live, c30_real, fp_real, fp_level, fired);
     }

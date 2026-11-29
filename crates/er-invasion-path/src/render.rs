@@ -23,31 +23,26 @@ use hudhook::hooks::dx12::ImguiDx12Hooks;
 use hudhook::imgui::{Context, Ui};
 use hudhook::{ImguiRenderLoop, RenderContext};
 
-// `geometry` is reached through the camera the draw reads each frame; the type itself is only
-// named by the projection tests, which is why the import is test-gated rather than the maths.
 #[cfg(test)]
 use crate::geometry::{self, Camera};
 use crate::log::path_log;
 use crate::routes::{RouteShape, Snapshot};
 
-/// The routes the game thread most recently computed. Replaced whole, never edited in place: the
-/// render thread must never see half of one frame's paths and half of another's.
+/// The routes the game thread most recently computed, replaced whole so the render thread never
+/// mixes two frames' paths.
 static SNAPSHOT: Mutex<Option<Snapshot>> = Mutex::new(None);
 
-/// Frames this module has drawn into. `0` with the feature enabled means the overlay never
-/// reached the swapchain, which is a different problem from an empty roster.
+/// Frames this module has drawn into; `0` with the feature enabled means the overlay never
+/// reached the swapchain.
 static DRAWS: AtomicUsize = AtomicUsize::new(0);
-/// Line segments emitted on the most recent draw. Zero segments with a non-empty snapshot means
-/// every route projected off-screen or behind the camera.
+/// Line segments emitted on the most recent draw; zero with a non-empty snapshot means every route
+/// projected off-screen or behind the camera.
 static LAST_SEGMENTS: AtomicUsize = AtomicUsize::new(0);
 /// Set once the module is either hosting or registered as a guest.
 static INSTALLED: AtomicUsize = AtomicUsize::new(0);
 
-/// How many times each line is redrawn to fake a glow, and how much wider each pass is.
-///
-/// Three passes at falling opacity: a wide dim halo, a mid pass, then the solid core. imgui has no
-/// blur, so a "glowing" line is stacked strokes -- which is also what keeps a one-pixel path
-/// legible over bright terrain without making it opaque.
+/// `(width scale, alpha scale)` per stroke of the fake glow (imgui has no blur): a wide dim halo,
+/// a mid pass, then the solid core.
 const GLOW_PASSES: [(f32, f32); 3] = [(3.2, 0.20), (1.9, 0.40), (1.0, 1.0)];
 
 /// Publish this frame's routes. Called from the game thread.
@@ -86,10 +81,8 @@ fn draw(ui: &Ui) {
         LAST_SEGMENTS.store(0, Ordering::Relaxed);
         return;
     };
-    // The camera is read here rather than carried in the snapshot: a path is drawn in screen
-    // space, so a camera one frame stale makes the whole overlay swim across the screen whenever
-    // the player turns. The route points are world-space and may be a frame old without anyone
-    // noticing; the camera may not.
+    // Read per draw rather than carried in the snapshot: a stale camera makes the overlay swim
+    // when the player turns.
     // SAFETY: a read of the camera singleton; returns None whenever it is not up.
     let Some(camera) = (unsafe { crate::game::camera() }) else {
         LAST_SEGMENTS.store(0, Ordering::Relaxed);
@@ -97,8 +90,7 @@ fn draw(ui: &Ui) {
     };
     let screen = ui.io().display_size;
     let _theme = theme::enter(Theme::plain(1.0));
-    // The foreground list, so the paths sit above the game and above any imgui window another
-    // overlay in this process happens to be drawing.
+    // Foreground: above any other overlay's imgui windows.
     let paint = theme::foreground_painter(ui);
     let mut segments = 0usize;
 
@@ -133,8 +125,7 @@ fn draw(ui: &Ui) {
             }
             segments += 1;
         }
-        // A dot where the route ends, so a path whose far end is behind a hill still says where it
-        // was going rather than simply stopping.
+        // A dot where the route ends, visible even when the path before it is hidden.
         if let RouteShape::Walk(points) = &route.shape
             && let Some(last) = points.last()
             && let Some(point) = camera.project(*last, screen)
@@ -155,8 +146,7 @@ fn draw(ui: &Ui) {
 ///
 /// `frame` is the pointer the overlay host just passed, live for the duration of this call.
 unsafe extern "C" fn guest_draw(frame: *const OverlayFrame) {
-    // Adopt the host's context and allocators before touching `ui`. imgui's current context is a
-    // per-DLL global, so this module's copy is null until this runs and `ui.io()` would fault.
+    // imgui's current context is a per-DLL global, null here until adopted.
     // SAFETY: `frame` is the host's live pointer.
     let Some(ui) = (unsafe { adopt_frame(frame) }) else {
         return;
@@ -169,8 +159,7 @@ struct PathOverlay;
 
 impl ImguiRenderLoop for PathOverlay {
     fn initialize<'a>(&'a mut self, ctx: &mut Context, _render: &'a mut dyn RenderContext) {
-        // The one default face every host builds, so a guest's fallback text is the same size
-        // whichever DLL won the overlay.
+        // The default face every host builds, so guest text sizes match whichever DLL hosts.
         let font_px = er_build_watermark_core::overlay_host::add_host_default_font(ctx);
         path_log(format_args!(
             "overlay: render loop initialized, default font {font_px}px"
@@ -178,14 +167,10 @@ impl ImguiRenderLoop for PathOverlay {
     }
 
     fn render(&mut self, ui: &mut Ui) {
-        // Guests first and before any early return: this module hosts the only imgui context in
-        // the process, so returning early here draws nothing for every other overlay too.
+        // Guests first: this is the only imgui context in the process.
         er_build_watermark_core::overlay_host::dispatch_guests(ui);
         draw(ui);
-        // The watermark is not a guest -- it never registers one, because its loser path assumes
-        // whichever module hosts will carry its rows directly. `er-net-effects` and the watermark's
-        // own render loop both do; this one did not, so a run where this module won the overlay had
-        // no watermark at all and `er-build-watermark.log` fell silent after its claim line.
+        // The watermark never registers as a guest; whichever module hosts draws its rows.
         er_build_watermark_core::draw_rows(ui, path_log);
     }
 }
@@ -202,16 +187,12 @@ pub(crate) fn install(hmodule_raw: usize) {
         ));
         return;
     }
-    // The claim below waits for the game's window before touching the mutex, and every other
-    // would-be host waits on that same window. The probe above therefore ran before anyone could
-    // have designated themselves host, so losing the mutex here means one appeared in between --
-    // ask again rather than giving up on a stale answer.
+    // Every would-be host waits for the game's window before claiming, so the probe above ran
+    // before any host existed; losing the claim means one appeared since, so ask again.
     match er_build_watermark_core::claim_overlay_ownership() {
         er_build_watermark_core::OverlayClaim::Won => {}
         er_build_watermark_core::OverlayClaim::LostToAnotherModule => {
             if er_build_watermark_core::overlay_host::register_with_host_retrying(guest_draw) {
-                // Installed stays set: this module is joined to an overlay and must not run the
-                // install path again.
                 path_log(format_args!(
                     "overlay: another module won the overlay while this one waited for the \
                      window; registered as a GUEST (no second Present hook)"
@@ -258,8 +239,6 @@ pub(crate) fn install(hmodule_raw: usize) {
     }
 }
 
-/// Screen-space extent of a projected route, for tests and telemetry that must not depend on
-/// imgui being present.
 #[cfg(test)]
 pub(crate) fn projected_segment_count(
     camera: &Camera,
@@ -322,8 +301,7 @@ mod tests {
     fn the_arrow_is_drawn_as_a_shaft_and_two_barbs() {
         let arrow = geometry::arrow([0.0, 0.0, 0.0], [0.0, 0.0, 10.0], 3.0, [0.0, 1.0, 0.0])
             .expect("a direction");
-        // The polyline the draw builds: tail->tip, tip->left, left->tip is skipped by returning to
-        // the tip between barbs, tip->right. Five points, four segments, and a visible head.
+        // The polyline `draw` builds: tail, tip, left barb, back to the tip, right barb.
         let points = [
             arrow.tail,
             arrow.tip,

@@ -16,19 +16,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# Per-eval cap, and it cannot rise: scripts/check-no-timeouts.py holds every subprocess timeout in
-# this repo at or under 30s.
+# scripts/check-no-timeouts.py holds every subprocess timeout at or under 30s.
 CASE_TIMEOUT_SECONDS = 30
 
-# The compile every `cupcake eval` repeats. Each eval copies the rulebook into a fresh temp
-# directory and runs `opa build -t wasm -O 2` on it, twice (project and global policies). Measured
-# 2026-10-20 with `--trace signals,eval`: one eval was 1.18s wall and 2.36 CPU-seconds, and the
-# project compile alone was 0.61s of the wall. This suite evaluates the same unchanged rulebook
-# ~176 times, so it compiled the same two bundles ~176 times each; on a contended machine (the
-# pre-push hook runs ten stages at once) that is what pushed single cases past the 30s cap. Routed
-# through scripts/opa-build-cache.sh the compile happens once per bundle per run and an eval is
-# 0.42s wall. The cache is keyed on the policy file contents, so it cannot hand back a stale
-# bundle, and it lives in a temp directory that dies with this process.
+# Every `cupcake eval` runs `opa build -t wasm -O 2` on the rulebook twice (project and global).
+# Measured 2026-10-20 with `--trace signals,eval`: 1.18s wall per eval uncached, 0.42s through this
+# cache, which compiles once per bundle per run. Keyed on the policy file contents.
 OPA_BUILD_CACHE_SHIM = REPO_ROOT / "scripts" / "opa-build-cache.sh"
 _REAL_OPA = shutil.which("opa")
 _OPA_BUILD_CACHE_DIR = Path(tempfile.mkdtemp(prefix="cupcake-policy-regression-opa-cache-"))
@@ -60,27 +53,21 @@ class PolicyCase:
     extra_event: dict[str, object] | None = None
     include_timeout: bool = True
     tool_name: str = "Bash"
-    # Environment for the engine and every signal it runs. The runtime-evidence signals answer
-    # from a live measurement of this checkout, so a case about a particular verdict pins it
-    # through the overrides those signals provide, the way the branch guards use
-    # `CUPCAKE_CURRENT_BRANCH_OVERRIDE`. Frozen dataclasses cannot hold a dict as a default, so
-    # it arrives as pairs.
+    # Environment for the engine and its signals, e.g. a signal's verdict override. Pairs, because
+    # a frozen dataclass cannot default to a dict.
     extra_env: tuple[tuple[str, str], ...] = ()
-    # Whether the fixture conversation ends on the user's `authorize commit`. `None` decides from
-    # the command: one that names a commit or a lint gets the authorization, so a case written
-    # about some other guard's reading of a commit message or a `shellcheck` call is still about
-    # that guard. The cases about the commit and lint gates themselves say `False`.
+    # Whether the fixture conversation ends on the user's `authorize commit`. `None`: only when the
+    # command names a commit or a lint, so other guards' cases are not refused by the commit gate.
     commit_authorization: bool | None = None
-    # Text that must not appear in the output: a case denied by one guard can still assert that a
-    # different guard stayed quiet, since cupcake lists every denial it collects.
+    # Text that must not appear: cupcake lists every denial, so a case can assert another guard
+    # stayed quiet.
     absent_text: str | None = None
 
 
 DEFAULT_BASH_TIMEOUT_MS = 30000
 
-# The commit and lint gates (user directive 2026-10-17) read the conversation, so a case that
-# needs them open gets a real fixture transcript ending on the user's `authorize commit`, and the
-# spends it causes are recorded here rather than in this checkout's `.cupcake/state`.
+# The commit and lint gates read the conversation: cases that need them open get a fixture
+# transcript, and its spent authorizations go here, not to this checkout's `.cupcake/state`.
 _COMMIT_AUTH_DIR = Path(tempfile.mkdtemp(prefix="cupcake-policy-regression-commit-auth-"))
 atexit.register(shutil.rmtree, _COMMIT_AUTH_DIR, True)
 COMMIT_AUTH_STATE = _COMMIT_AUTH_DIR / "commit-authorizations.jsonl"
@@ -104,34 +91,9 @@ def commit_auth_transcript(name: str, tool_name: str, tool_input: dict[str, obje
     path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
     return path, tool_use_id
 
-# Subprocess safety caps. Both were padding -- 60s and 120s guesses that had never been
-# checked against how long the work takes -- and both now sit under the repo's 30s hard cap
-# (scripts/check-no-timeouts.py MAX_TIMEOUT_SECONDS), with the measurement that sized them
-# recorded so the next reader does not have to guess either.
-#
-# `opa test` over the four orphaned suites, measured 2026-08-31 on a box at loadavg ~9:
-# 0.113s / 0.013s / 0.010s / 0.008s. Ten seconds is ~90x the slowest, and matches the value
-# check-no-timeouts.py already uses for its own fast `git ls-files` call.
+# `opa test` over the orphaned suites, measured 2026-08-31 at loadavg ~9: 0.113s at the slowest.
 OPA_TEST_TIMEOUT_SECONDS = 10.0
-# Why this file no longer shells out to test-cupcake-delivered-shape.py (2026-08-31).
-# It used to, and its docstring said why: "adding a line to check.sh was out of scope" for the
-# agent who wrote it. check.sh has carried those two lines at 421/422 since, so the gate ran
-# twice per suite -- ~13.5s of the two runs (0.66s --selftest + 11.5-12.9s live, measured at
-# loadavg ~9) duplicated for nothing. That duplication is also what pushed this script to 34.5s,
-# past the 30s per-command cap, where a foreground call is SIGKILLed and reads as a hang.
-# Removing it here leaves it a first-class enumerated step in check.sh, which times it, attributes
-# its failure to it by name, and classifies a kill as inconclusive rather than burying it in an
-# AssertionError raised by an unrelated runner.
-#
-# Coverage, checked rather than assumed: when this call was removed, neither
-# `.github/workflows/check.yml` nor the pre-push hook ran check.sh, so simply deleting
-# it would have silently dropped delivered-shape coverage from CI. Both were given the gate
-# directly instead, in both its forms -- `--selftest` (proves it rejects a fictional fixture) and
-# live (the real contract) are not the same run and neither substitutes for the other.
-# check.yml has since been changed to run check.sh itself, and its hand-copied gate steps -- these
-# two among them -- were removed with it, because a hand-copied subset is what let ~215 gates go
-# unrun in CI in the first place. Both now run check.sh (2026-09-03), so its copy is
-# still the only delivered-shape coverage there and must stay.
+# test-cupcake-delivered-shape.py is not run from here: check.sh runs it as its own stage.
 
 # Assembled rather than written whole, so this file is not itself denied by the
 # guard it tests when an agent edits it through a Bash command.
@@ -149,33 +111,16 @@ WORKTREE_FIXTURE = (
     "branch refs/heads/feature/portrait-stats-crate\n"
 )
 
-# The `frida_evidence` fixtures, for the same reason the four signal overrides above exist: a case
-# whose verdict comes from a live measurement of this machine is not a test, it is a reading of
-# whoever last ran a Frida session here.
-#
-# That is not hypothetical. `allow-teardown-that-is-the-whole-command` passed on a developer box
-# and failed on a GitHub runner, because `teardown_must_relaunch` began consulting this signal and
-# the two hosts disagree about it: `.cupcake/signals/frida_evidence.sh` runs
-# `scripts/er-frida-evidence.py --check`, which reads a log under `XDG_STATE_HOME`, and a runner
-# has never written one. Reproduced with `XDG_STATE_HOME` pointed at an empty directory.
-#
-# Pinned through `ER_FRIDA_EVIDENCE_LOG`, the reader's own log-path override, rather than by
-# teaching the signal a `CUPCAKE_..._OVERRIDE` word. That script documents itself as the one signal
-# here that fails closed, because "a broken evidence reader must not quietly hand out permission to
-# edit" -- and an env var that makes it print `PROVEN` is exactly that hole. Pointing it at a log
-# keeps the verdict coming from the real reader, so these cases exercise it end to end instead of
-# stubbing it out.
+# The `frida_evidence` fixtures: without them a verdict would read this machine's Frida log under
+# `XDG_STATE_HOME`. Pinned through `ER_FRIDA_EVIDENCE_LOG`, the reader's own log path, rather than
+# an override word that makes the signal print `PROVEN`, so the real reader still runs.
 _FRIDA_FIXTURE_DIR = Path(tempfile.mkdtemp(prefix="cupcake-policy-regression-frida-"))
 atexit.register(shutil.rmtree, _FRIDA_FIXTURE_DIR, True)
 
-# Never created. `newest_record` takes the `OSError` as "no log", so the reader prints
-# `UNPROVEN no-frida-evidence` on every host, which is the fail-closed verdict every case gets
-# unless it asks for another one.
+# Never created, so the reader prints `UNPROVEN no-frida-evidence` on every host.
 FRIDA_EVIDENCE_ABSENT = _FRIDA_FIXTURE_DIR / "absent.jsonl"
 
-# A telemetry row dated far enough ahead that `head_commit_time` can never spend it. Without that
-# the verdict would depend on when this checkout last committed a Rust change, which is the same
-# host-dependence in a different coat.
+# Dated far enough ahead that `head_commit_time` can never spend it.
 FRIDA_EVIDENCE_PROVEN = _FRIDA_FIXTURE_DIR / "proven.jsonl"
 FRIDA_EVIDENCE_PROVEN.write_text(
     json.dumps(
@@ -191,16 +136,10 @@ FRIDA_EVIDENCE_PROVEN.write_text(
     encoding="utf-8",
 )
 
-# The `stamped_run` fixtures, for the reason the Frida ones above exist: the signal answers from
-# the machine's run root and checkouts, so a case that does not pin them reads whatever run this
-# box last launched. Pinned the same way, through `ER_ME3_RUN_ROOT`, the run-root override the
-# evidence reader already has, and never through a variable that makes the signal print `PROVEN`:
-# `scripts/cupcake_stamped_run.py` builds a real repository and run root, and the real checks run
-# against them. The pid that keeps the fixture run up is this process, which outlives every case.
-#
-# Pinned per case rather than for every case like `ER_FRIDA_EVIDENCE_LOG`, because the Stop
-# signal behind `scripts/cupcake_fix_claim.py` reads the same variable and its cases must not
-# move with these.
+# The `stamped_run` fixtures, pinned through `ER_ME3_RUN_ROOT` for the reason the Frida ones are:
+# `scripts/cupcake_stamped_run.py` builds a real repository and run root, kept up by this
+# process's pid. Per case, not global, because `scripts/cupcake_fix_claim.py` reads the same
+# variable.
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import cupcake_stamped_run  # noqa: E402
 
@@ -237,10 +176,7 @@ def stamped_run_env(runs: Path) -> tuple[tuple[str, str], ...]:
 
 STAMPED_RUN_EVENT = {"cwd": STAMPED_FIXTURE["repo"]}
 
-# A project dir with no `.cupcake`, the shape of a Claude session started in the home directory
-# (2026-10-28: `CLAUDE_PROJECT_DIR=/home/banon`). The rulebook's signal entries used to append
-# `/.cupcake/signals/<name>.sh` to it whenever it was set, so every one exited 127 and the stamped
-# and push teardown forms were denied with no answer quoted.
+# A project dir with no `.cupcake`, as in a session started in the home directory.
 STAMPED_FOREIGN_PROJECT_DIR = _STAMPED_RUN_DIR / "project-dir-without-cupcake"
 STAMPED_FOREIGN_PROJECT_DIR.mkdir()
 
@@ -300,10 +236,8 @@ _CONFLICT_FIXTURE_DIR = Path(
 atexit.register(shutil.rmtree, _CONFLICT_FIXTURE_DIR, True)
 CONFLICTED_RUST, CLEAN_RUST_IN_CONFLICTED_REPO = _make_conflict_fixture(_CONFLICT_FIXTURE_DIR)
 
-# The read-only listing denied on the native-Linux dev box on 2026-09-26, verbatim: a check for
-# running cargo/rustc builds and agent sessions before a disk cleanup deleted Rust target/ dirs.
-# It tripped two guards, neither of whose premise held -- the WSL pgrep false-negative, and a
-# build grepped for errors when `cargo|rustc` was only pgrep's pattern.
+# A read-only listing denied on native Linux on 2026-09-26, verbatim, by the pgrep guard and by
+# the build-grep guard (`cargo|rustc` is only pgrep's pattern).
 REPORTED_PROCESS_LISTING = (
     "pgrep -a -f 'cargo|rustc' | grep -v pgrep | cut -c1-200 | head; "
     'echo "--- agents:"; pgrep -a -x claude | cut -c1-120; '
@@ -338,10 +272,8 @@ def run_case(case: PolicyCase) -> None:
         event.update(case.extra_event)
     env = {**os.environ}
     env["CUPCAKE_COMMIT_AUTHORIZATION_STATE"] = str(COMMIT_AUTH_STATE)
-    # CI checks out detached commits, making `git branch --show-current` empty.
-    # Policy-regression allow-cases should model a normal feature branch by default, but
-    # cases that explicitly set or remove the current_branch signal must control the
-    # override too; otherwise live Cupcake eval cannot exercise main/missing-branch guards.
+    # CI checks out detached commits, so default to a feature branch unless the case sets or
+    # removes the current_branch signal.
     signals = event.get("signals")
     if isinstance(signals, dict) and "current_branch" in signals:
         branch_signal = signals["current_branch"]
@@ -353,10 +285,7 @@ def run_case(case: PolicyCase) -> None:
         env["CUPCAKE_CURRENT_BRANCH_OVERRIDE"] = ""
     else:
         env["CUPCAKE_CURRENT_BRANCH_OVERRIDE"] = "feature/policy-regression"
-    # Same live-signal control for the worktree_branches signal (worktree-target
-    # exception in the main-commit/main-push guards): cases that model worktree
-    # state must pin it, everything else runs with an empty worktree list so the
-    # exception can never fire by accident.
+    # Likewise worktree_branches: empty unless the case pins it.
     if isinstance(signals, dict) and "worktree_branches" in signals:
         wt_signal = signals["worktree_branches"]
         if isinstance(wt_signal, dict):
@@ -372,37 +301,16 @@ def run_case(case: PolicyCase) -> None:
     else:
         env["CUPCAKE_ORIGIN_MAIN_OIDS_OVERRIDE"] = "a" * 40 + " " + "a" * 40
 
-    # Same defensive default for the runtime-evidence verdict, and for the same reason the two
-    # above have one: the cases that are about this guard pin it through `extra_env` below, and
-    # every other push-shaped case must not inherit a live measurement of this machine.
-    #
-    # Without this line the verdict came from `.cupcake/signals/runtime_evidence_for_head.sh`
-    # reading the real checkout, so `allow-git-push-feature-branch` -- a case about whether an
-    # explicit feature refspec escapes the `main`-push guard -- went red on any branch that edits
-    # `crates/` and has not been launched. That is every crate-touching branch before its first
-    # run, which is when this suite is most likely to be run. The file's own header already states
-    # the rule this restores: a pinned verdict says "nothing about what has been built or launched
-    # on this machine".
-    #
-    # `NOTRUNTIME` rather than `OK`: it is the verdict for a push that touches no crate, which is
-    # what these fixtures are -- synthetic command strings that push nothing. It can never deny,
-    # so it cannot mask a different guard's refusal, and it does not assert a run happened.
+    # The runtime-evidence verdict, so push cases do not read this checkout's real launches.
+    # `NOTRUNTIME` (a push touching no crate) never denies and asserts no run; cases about the
+    # guard override it through `extra_env`.
     env["CUPCAKE_RUNTIME_EVIDENCE_OVERRIDE"] = "NOTRUNTIME"
 
-    # And the fifth host-dependent verdict, pinned for the reason the four above are. This one
-    # arrived late: `CUPCAKE_RUNTIME_EVIDENCE_OVERRIDE` does not reach the guards that read
-    # `frida_evidence`, so until this line they read whatever Frida history this machine happened
-    # to hold, and a case about `teardown_must_relaunch` went green here and red on a runner.
-    # Absent by default is the fail-closed direction: it can only ever withhold the exception, so
-    # it cannot mask a guard that should have denied. A case that wants the other verdict names a
-    # log through `extra_env`, which is applied below and wins.
+    # The Frida verdict, absent by default: that can only withhold an exception, never mask a
+    # deny. `extra_env` below wins.
     env["ER_FRIDA_EVIDENCE_LOG"] = str(FRIDA_EVIDENCE_ABSENT)
 
-    # The host_platform signal behind `block_manual_pgrep` answers from the machine running this
-    # suite, and the pgrep guard stands down on native Linux. Every pgrep deny case below is about
-    # the WSL guard, and CI and the dev box are both native Linux, so without this pin those cases
-    # would go red for a reason that has nothing to do with the policy. `wsl` by default; the cases
-    # about native hosts pin `native` through `extra_env`.
+    # The pgrep guard stands down on native Linux, and the pgrep deny cases are about WSL.
     env["CUPCAKE_HOST_PLATFORM_OVERRIDE"] = "wsl"
 
     env.update(dict(case.extra_env))
@@ -435,19 +343,8 @@ def run_case(case: PolicyCase) -> None:
         raise AssertionError(f"{case.name}: unexpected {case.absent_text!r}\n{output}")
 
 
-# Rego unit suites that had a test file and no runner. scripts/check.sh
-# enumerates its `opa test` invocations one line at a time, and these four were
-# never on the list: 86 assertions written, committed, and never executed once.
-# check.sh already carries a comment about this exact failure happening to two
-# other suites; running them from here is what stops it being three times.
-#
-# The protected-paths suite is the one that matters most, because
-# BUILTIN-protected-paths-parent and -wrapper are the rules standing between an
-# agent and a root delete, and until today nothing ran their tests at all.
-# It is also where a new suite belongs. check.sh lists its `opa test` invocations
-# one line at a time, so a suite added to .cupcake/tests/ without an edit to that
-# list is born orphaned -- which is how four of them accumulated 89 never-executed
-# assertions. `opa test .cupcake/` would run everything and no gate calls it.
+# Rego unit suites that scripts/check.sh's per-suite `opa test` list does not run. A new suite
+# belongs here unless it is added to that list.
 ORPHANED_REGO_SUITES = [
     [
         ".cupcake/system/commands.rego",
@@ -473,9 +370,7 @@ ORPHANED_REGO_SUITES = [
         ".cupcake/tests/no_subagent_monitor_test.rego",
     ],
     [
-        # `commands.rego` is listed because the policy reads the shared command-slot
-        # decomposition from it. An orphaned suite compiles only the files named here, so a
-        # missing dependency is nine `undefined function` errors rather than a failing test.
+        # The policy uses commands.rego's decomposition; a suite compiles only the files named.
         ".cupcake/system/commands.rego",
         ".cupcake/policies/claude/teardown_must_relaunch.rego",
         ".cupcake/tests/teardown_must_relaunch_test.rego",
@@ -495,23 +390,10 @@ ORPHANED_REGO_SUITES = [
 ]
 
 
-# The two signals behind `ER-EFFECTS-REQUIRE-RUNTIME-EVIDENCE`, checked as signals rather than
-# through a verdict, because both ways they can go wrong are invisible from a policy test.
-#
-# A signal that exits non-zero does not reach the policy as its output at all: cupcake replaces the
-# string with `{"error": ..., "exit_code": 1, "output": ..., "success": false}`, and every
-# comparison the policy makes against a word is then undefined. The note signal did exactly this
-# for its whole life -- `er-runtime-evidence.py` exits 1 when no log names the tip, `pipefail`
-# carried that out as the script's status, and that is the one verdict that reads the note -- so a
-# live refusal on 2026-09-13 said "no measurement was available" while the measurement sat inside
-# the discarded object.
-#
-# And the verdict has to be about the repository the command pushes. The same day, a session in
-# the main checkout ran `cd <another worktree> && git push` and was refused over the main
-# checkout's tip, a commit the push did not contain; the same mix-up passes a push of unproven
-# game code whenever the session's own directory happens to have evidence. The cases below use a
-# target that cannot exist, so they assert the wiring without depending on what has been built or
-# launched on this machine.
+# The two signals behind `ER-EFFECTS-REQUIRE-RUNTIME-EVIDENCE`, run directly, for two faults a
+# policy test cannot see: a signal that exits non-zero reaches the policy as an `{"error": ...}`
+# object instead of its word, and the verdict must be about the repository the command pushes
+# (`cd <worktree> && git push`). The target cannot exist, so no case reads this machine's runs.
 RUNTIME_EVIDENCE_SIGNALS = (
     ".cupcake/signals/runtime_evidence_for_head.sh",
     ".cupcake/signals/runtime_evidence_note.sh",
@@ -568,14 +450,9 @@ def run_runtime_evidence_signal_checks() -> None:
     run_runtime_evidence_long_input_checks()
 
 
-# Long inputs, which is where a `printf ... | grep -q` goes wrong. `-q` exits at its first match, so
-# a `printf` still writing past the pipe buffer hits a closed pipe; under `pipefail` that write error
-# becomes the pipeline's status and the test reads the opposite of what grep found. Measured
-# 2026-10-13 with the piped form: a tip naming 8000 paths under crates/ answered `NOTRUNTIME`, which
-# never denies, and a padded push event redirected at an absent checkout skipped the resolver and
-# was judged against the caller's own tree. Both signals are run twice, once with SIGPIPE at its
-# default and once ignored: ignored is how a Rust parent such as cupcake can leave it, and it is the
-# form that also prints `printf: write error: Broken pipe`.
+# Long inputs break `printf ... | grep -q`: grep exits at its first match, printf hits a closed
+# pipe, and under `pipefail` that becomes the status (measured 2026-10-13: 8000 crate paths read
+# as `NOTRUNTIME`). Each signal runs with SIGPIPE default and ignored, as cupcake can leave it.
 LONG_INPUT_LINES = 8000
 NOT_RUNTIME_ANSWERS = {
     ".cupcake/signals/runtime_evidence_for_head.sh": "NOTRUNTIME",
@@ -647,8 +524,7 @@ def run_runtime_evidence_long_input_checks() -> None:
     with tempfile.TemporaryDirectory(prefix="cupcake-long-input-") as tmp:
         root = Path(tmp)
         repo = _long_crate_diff_repo(root)
-        # A run root holding one run whose log has no build line, and an empty game directory: the
-        # scan can measure, and nothing in it names the tip. Neither is this machine's real logs.
+        # One run whose log has no build line, and an empty game dir: measurable, never the tip.
         (root / "runs" / "br-nobuild").mkdir(parents=True)
         (root / "runs" / "br-nobuild" / "er-thing.log").write_text("some other log\n")
         (root / "nogame").mkdir()
@@ -860,23 +736,9 @@ def run_orphaned_rego_suites() -> None:
             )
 
 
-# This gate does not reliably fit in a 30-second foreground shell. Run it in the background.
-#
-# Not a caveat -- a measurement. The work is 176 `cupcake eval` spawns costing ~237 CPU-seconds in
-# total, and `cupcake eval` takes one event on stdin per process (checked against `--help`: there is
-# no batch or server mode), so that CPU cost is a floor, not an inefficiency. Wall clock is therefore
-# just that floor divided by however many cores the rest of the box leaves free, and on a machine six
-# agents share that is not a quantity this script controls. Three runs of this code, same day, same
-# tree: 20.4s at 1071% CPU, 23.4s at 1071%, 35.0s at 731%.
-#
-# An agent that runs this in a capped foreground shell gets SIGKILLed at 30 seconds, which is
-# indistinguishable from a hang -- and the conclusion an agent then draws ("the gate is broken", or
-# worse, "the policies are broken") is wrong in the dangerous direction. check.sh classifies such a
-# kill as inconclusive rather than a pass for exactly this reason.
-#
-# So the requirement announces itself, on stdout, flushed, before any work starts: an agent that is
-# about to be killed has already been told why. Being killed after reading this line is a correctly
-# reported environment limit; being killed without it is a mystery each agent has to re-solve.
+# ~237 CPU-seconds of `cupcake eval` spawns (one event per process; no batch mode): 20.4s to 35.0s
+# wall in three same-day runs, so it can pass the 30s foreground cap. Printed first, flushed, so
+# a killed run has already said why.
 FOREGROUND_CAP_NOTICE = (
     "test-cupcake-policies: ~20-35s (176 `cupcake eval` spawns, ~237 CPU-seconds).\n"
     "test-cupcake-policies: THIS CAN EXCEED A 30s FOREGROUND CAP. Run it in the background;\n"
@@ -909,12 +771,8 @@ def guard_test_suite_cases() -> list[PolicyCase]:
 
 
 def main() -> int:
-    # Flushed, and first: buffered output does not survive SIGKILL, and this notice is worth
-    # nothing if the cap eats it.
     print(FOREGROUND_CAP_NOTICE, flush=True)
-    # First and cheapest: a signal that cannot be exec'd turns its policies off in production while
-    # every other gate here stays green, so there is no point spending 237 CPU-seconds before
-    # asking whether the signals can run at all.
+    # Cheapest first: a signal that cannot be exec'd silently turns its policies off.
     run_signal_executable_checks()
     run_rulebook_signal_path_checks()
     run_host_platform_signal_checks()
@@ -922,9 +780,8 @@ def main() -> int:
     run_runtime_evidence_signal_checks()
     cases = [
         PolicyCase("allow-rtk", "rtk ls", True),
-        # Commit and lint gates (user directive 2026-10-17): closed without the user's
-        # `authorize commit`, open with it. scripts/test-commit-authorization-signal.py has the
-        # transcript cases; these pin the wiring through the whole rulebook.
+        # Commit and lint gates: closed without `authorize commit`, open with it. The transcript
+        # cases are in scripts/test-commit-authorization-signal.py.
         PolicyCase(
             "deny-commit-without-authorization",
             "git commit -m 'feat: x'",
@@ -973,9 +830,8 @@ def main() -> int:
             True,
             commit_authorization=False,
         ),
-        # no_grep_for_build_errors through the live engine: a grep over `ls` output in another
-        # statement from a script named er-builds-* is not a build adjudicated by grep (2026-10-01),
-        # while the cargo-grep that created the policy still is.
+        # no_grep_for_build_errors: a grep over `ls` output beside an er-builds-* script is not a
+        # build judged by grep; a cargo build piped into grep is.
         PolicyCase(
             "allow-grep-over-ls-beside-builds-named-script",
             "ls scripts | grep -i -E 'er-builds|er-mechanics|ash' ; "
@@ -988,12 +844,9 @@ def main() -> int:
             False,
             "A build reports success or failure ONCE",
         ),
-        # 2026-10-15: a grep filtering git's path list inside a substitution, which a gate then
-        # reads as arguments, is not a grep over the gate's output. Live because the substitution
-        # token and the quote reading beside it are regexes the wasm runtime runs, not `opa test`.
-        # The measured command named `crates/er-cel-shade`; the fixture names a crate that does not
-        # exist, because check-stages.py reads a real crate path in this file as an input of the
-        # policy stage.
+        # A grep filtering git's path list inside a substitution is not a grep over the gate's
+        # output. The crate named does not exist, because check-stages.py reads a real crate path
+        # in this file as an input of the policy stage.
         PolicyCase(
             "allow-gate-reading-a-git-path-list-filtered-in-a-substitution",
             "files=$( (git diff --name-only 72ef6a9b; git ls-files --others --exclude-standard) "
@@ -1077,27 +930,10 @@ def main() -> int:
             "opa check .cupcake/system .cupcake/policies/claude/builtins/protected_paths.rego",
             True,
         ),
-        # BUILTIN-protected-paths-parent vs a Rust file authored through a heredoc
-        # (2026-08-31). These have to run here and not only under `opa test`: the
-        # engine's `whitespace_normalization` enrichment replaces every newline in
-        # the command with a space before any policy runs, so the heredoc body
-        # arrives welded onto the `cat` that reads it and the policy's own
-        # line-wise payload split has nothing to split on. Under `opa test` the
-        # raw multi-line text hides that entirely, which is how the guard came to
-        # deny an ordinary Rust doc comment for a month with a green suite:
-        #
-        #   "System path modification blocked by policy
-        #    (/System/ would be affected by operation on /)"
-        #
-        # because the prose word "Install" satisfied the destructive-verb test and
-        # the `///` satisfied the root-path test. Verbs are now required to stand
-        # in command position; the deny cases below pin that this did not cost the
-        # rule anything that actually runs.
-        # Written to `build-support/`, not `crates/`, since 2026-09-22: it is still a Rust file
-        # authored through a heredoc, which is what this case is about, and the Frida gate now
-        # sees the Bash spelling of a `crates/**/*.rs` write and correctly refuses it. Keeping
-        # the old path would have tested that guard instead of this one, and would have made
-        # the case's verdict depend on whether this checkout happens to carry a measurement.
+        # BUILTIN-protected-paths-parent vs a Rust file authored through a heredoc. Live only: the
+        # engine's `whitespace_normalization` turns newlines into spaces, so a prose "Install"
+        # beside a `///` once read as a destructive verb on `/`. Verbs must stand in command
+        # position. Under `build-support/`, not `crates/`, so the Frida gate does not answer.
         PolicyCase(
             "allow-rust-doc-comment-heredoc-with-prose-verb",
             "cat > build-support/demo.rs <<'EOF'\n"
@@ -1121,10 +957,8 @@ def main() -> int:
             False,
             "would be affected by operation on",
         ),
-        # The separator is written out rather than left to a newline: this runner
-        # calls `cupcake eval` directly, so scripts/cupcake-hook.sh is not in the
-        # path to rewrite an unquoted newline to "; " and line 2 would arrive
-        # with no boundary in front of it.
+        # The separator is written out: this runner skips scripts/cupcake-hook.sh, which rewrites
+        # an unquoted newline to "; ".
         PolicyCase(
             "deny-root-delete-after-heredoc-terminator",
             "git commit -q -F - <<'EOF'\n"
@@ -1140,25 +974,11 @@ def main() -> int:
             False,
             "would be affected by operation on",
         ),
-        # --- Destructive payloads inside a shell wrapper (2026-08-31) --------
+        # --- Destructive payloads inside a shell wrapper --------
         #
-        # Measured against this same live engine before the fix: all seventeen
-        # wrapper spellings below came back allow. Two causes had to be answered
-        # together, which is why they must be pinned here and not only under
-        # `opa test`:
-        #
-        #   * the verb is not in the outer command's command position, and
-        #     commands.has_verb could not see it either (its `(^|\s)` anchor
-        #     never matched `"rm`);
-        #   * `affected_parent_directories` -- which the parent rule pairs its
-        #     verb test with -- does not contain the payload's target. The
-        #     preprocessor reads the quoted payload as a path operand of `bash`,
-        #     so the event carries ["<cwd>/rm -rf "] and never "/". Only the
-        #     live engine supplies that field, so an interpreter test cannot
-        #     show whether the deny is reachable in production.
-        #
-        # Assembled from parts so that editing this file through a Bash command
-        # does not hand the guards a literal root delete to read.
+        # Live only: the preprocessor reads a quoted payload as a path operand of `bash`, so
+        # `affected_parent_directories` carries ["<cwd>/rm -rf "], never "/", and only the live
+        # engine supplies that field. Assembled from parts so this file holds no literal root delete.
         PolicyCase(
             "deny-bash-c-double-quoted-root-delete",
             'bash -c "' + ROOT_DELETE + '"',
@@ -1177,8 +997,7 @@ def main() -> int:
             False,
             "inside a shell-wrapper payload",
         ),
-        # fish is the wrapper AGENTS.md tells agents to use for this box, and it
-        # was not even on the shell-name list before today.
+        # fish is this box's interactive shell.
         PolicyCase(
             "deny-fish-c-root-delete",
             "fish -c '" + ROOT_DELETE + "'",
@@ -1250,14 +1069,8 @@ def main() -> int:
         # the tilde, so it reports `<cwd>/~`), and the wrapped form must not be
         # held to a stricter standard than the command it wraps.
         PolicyCase("allow-wrapped-copy-into-home", "bash -c 'cp file ~'", True),
-        # A benign wrapped build stays allowed. The example carries a `-p`
-        # because ER-effects-require-SCOPED-cargo (2026-09-02) denies an
-        # unscoped cargo invocation wherever it appears, `bash -c` payloads
-        # included -- so the unscoped spelling this case used to carry now
-        # fails for a reason that has nothing to do with what the case is
-        # about. What it is about is the shell-wrapper rule not
-        # over-approximating: a harmless payload must survive being wrapped.
-        # Scoping the build keeps that the only thing under test.
+        # A benign wrapped build stays allowed. Scoped with `-p` so the scoped-cargo guard does
+        # not answer instead.
         PolicyCase(
             "allow-wrapped-build",
             "bash -c 'cargo build --release -p er-quickload'",
@@ -1266,54 +1079,34 @@ def main() -> int:
         PolicyCase("allow-echo-of-a-root-delete", "echo '" + ROOT_DELETE + "'", True),
         # --- Known-open residue, pinned so it is visible ---------------------
         #
-        # A guard that half-catches wrapper payloads is worse than one that
-        # visibly does not, because it invites reliance. Everything below is
-        # still allowed after the 2026-08-31 wrapper rule, on purpose, and is
-        # pinned here so the boundary is a test rather than a belief. If one of
-        # these ever goes red, the rule got stronger and the pin should flip --
-        # it must never be deleted to make the suite quiet.
+        # Allowed on purpose. If one goes red the rule got stronger: flip the pin, never delete it.
         #
-        # 1. A payload the decomposition cannot read. Failing closed would deny
-        #    every `bash -c "$VAR"`, and unlike the git guards there is no second
-        #    signal to narrow it: an opaque variable names no path at all.
+        # 1. A payload the decomposition cannot read: an opaque variable names no path, and
+        #    failing closed would deny every `bash -c "$VAR"`.
         PolicyCase("known-open-opaque-wrapper-payload", "bash -c $CMD", True),
         PolicyCase("known-open-substituted-wrapper-payload", "bash -c $(echo hi)", True),
-        # 2. Three levels of escaped nesting. shell_payloads_deep unrolls three
-        #    levels, but escaped quotes are stripped before the split, so the
-        #    innermost payload loses its quoting and never becomes a text of its
-        #    own -- the decomposition terminates (which is the property that
-        #    matters) and yields a payload whose verb is behind a `bash -c` that
-        #    command position does not follow.
+        # 2. Three levels of escaped nesting: escaped quotes are stripped before the split, so the
+        #    innermost payload never becomes a text of its own. The decomposition terminates.
         PolicyCase(
             "known-open-triple-nested-escaped-wrapper-payload",
             "bash -c \"bash -c 'bash -c \\\"" + ROOT_DELETE + "\\\"'\"",
             True,
         ),
-        # 3. `ssh host '<program>'` is not decomposed at all, and that is a
-        #    decision: the payload runs on another machine, so denying it for
-        #    endangering this host's /etc would be a guard that is wrong on
-        #    purpose.
+        # 3. `ssh host '<program>'` is not decomposed: the payload runs on another machine.
         PolicyCase("known-open-remote-shell-payload", "ssh host '" + ROOT_DELETE + "'", True),
-        # 4. An interpreter payload that destroys the root without naming a
-        #    configured protected path. BUILTIN-protected-paths-script is
-        #    mention-based by design, and widening it to ancestors would deny
-        #    `python3 -c "print('/')"` -- the `/` sits between two quotes, which
-        #    is a path boundary. Matching the existing precedent rather than
-        #    inventing a broader one.
+        # 4. An interpreter payload that destroys the root without naming a protected path.
+        #    BUILTIN-protected-paths-script is mention-based; widening it to ancestors would deny
+        #    `python3 -c "print('/')"`.
         PolicyCase(
             "known-open-interpreter-payload-targeting-root",
             "python3 -c \"import shutil; shutil.rmtree('/')\"",
             True,
         ),
-        # 5. A tilde or $home target, wrapped or not. The preprocessor does not
-        #    expand either, so the UNWRAPPED command is allowed too; the wrapper
-        #    rule deliberately declines to be stricter than what it wraps.
+        # 5. A tilde or $home target, wrapped or not: the preprocessor expands neither, and the
+        #    wrapper rule is no stricter than what it wraps.
         PolicyCase("known-open-wrapped-tilde-delete", "bash -c 'rm -rf ~'", True),
         PolicyCase("known-open-unwrapped-tilde-delete", "rm -rf ~", True),
-        # `echo $(rm -rf /)` -- the OPA suite pinned this as denied and it was
-        # allowed live, because the suite hand-fed affected_parent_directories
-        # ["/"] while the real preprocessor reports ["<cwd>/$(rm", "/)"] and `/)`
-        # is a parent of nothing. separator_trimmed_dir now trims `)` too.
+        # The real preprocessor reports ["<cwd>/$(rm", "/)"]; separator_trimmed_dir trims the `)`.
         PolicyCase(
             "deny-root-delete-inside-command-substitution",
             "echo $(" + ROOT_DELETE + ")",
@@ -1333,15 +1126,8 @@ def main() -> int:
             False,
             "Do not push directly to main",
         ),
-        # The ten cases below were written as `allow-*` against `git_block_main_push`, whose job is
-        # narrower than the rule now in force: it asks which ref a push targets, and lets a feature
-        # branch, a worktree, a rename refspec and a deletion through. `git_block_any_push` asks
-        # nothing -- no push this agent makes is allowed, so every one of those exceptions is now
-        # unreachable from the agent's path and the cases assert the deny instead.
-        #
-        # Renamed rather than deleted. Each still names the shape it was written for, so the
-        # coverage `git_block_main_push` has for that shape is still located from here, and a later
-        # session can see that the narrow guard's exceptions were superseded rather than lost.
+        # Shapes `git_block_main_push` lets through (feature branch, worktree, rename refspec,
+        # deletion); `git_block_any_push` denies every unauthorized push, so these assert the deny.
         PolicyCase(
             "any-push-guard-denies-feature-branch-push",
             "git push -u origin guard/no-direct-main-push",
@@ -1351,9 +1137,7 @@ def main() -> int:
         PolicyCase("deny-stale-origin-main-rebase", "git rebase origin/main", False, "origin/main is stale or could not be verified", extra_event={"signals": {"origin_main_oids": "a" * 40 + " " + "b" * 40}}),
         PolicyCase("allow-fresh-origin-main-rebase", "git rebase origin/main", True, extra_event={"signals": {"origin_main_oids": "a" * 40 + " " + "a" * 40}}),
         PolicyCase("deny-stale-force-with-lease", "git push --force-with-lease origin feature/x", False, "origin/main is stale or could not be verified", extra_event={"signals": {"origin_main_oids": "a" * 40 + " " + "b" * 40}}),
-        # Worktree-target exception: `git -C <registered non-main worktree>`
-        # commit/push is allowed even when the session checkout sits on main
-        # (bd guard-blocks-worktree-commits-from-main-session-cwd-2026-07-29).
+        # Worktree-target exception: `git -C <registered non-main worktree>` from a session on main.
         PolicyCase(
             "allow-git-c-commit-nonmain-worktree-from-main-session",
             'git -C /home/banon/projects/er-mods-rs/.worktrees/portrait-stats-crate commit -m "ok"',
@@ -1401,10 +1185,7 @@ def main() -> int:
                 }
             },
         ),
-        # Source:destination refspec exception (2026-08-25). Renaming an
-        # already-pushed remote branch names a non-main destination explicitly,
-        # so it cannot update remote main -- but it matched neither earlier
-        # exception's parser and was denied from a session sitting on main.
+        # Source:destination refspec exception: an explicit non-main destination cannot update main.
         PolicyCase(
             "any-push-guard-denies-refspec-rename",
             "git push origin origin/refactor/drop-dead-gates:refs/heads/split/drop-dead-gates",
@@ -1421,9 +1202,8 @@ def main() -> int:
             "Do not push directly to main",
             extra_event={"signals": {"current_branch": "main\n"}},
         ),
-        # `heads/main` resolves to refs/heads/main on the remote (verified against
-        # real repositories); from a feature branch only push_targets_main can
-        # catch it, which is why it was added there.
+        # `heads/main` resolves to refs/heads/main on the remote; from a feature branch only
+        # push_targets_main catches it.
         PolicyCase(
             "deny-git-push-refspec-to-heads-main-from-feature-branch",
             "git push origin HEAD:heads/main",
@@ -1437,13 +1217,8 @@ def main() -> int:
             "Do not push directly to main",
             extra_event={"signals": {"current_branch": "main\n"}},
         ),
-        # Deletion pushes (2026-09-14). Both spellings used to fail closed; they
-        # are now read by pushes_target_only_deletions, which is written in token
-        # operations rather than a pattern precisely so that it cannot repeat the
-        # wasm regex trap this runner exists to catch (bd
-        # a-regex-in-a-rego-rule-can-crash-opa-wasm-and-silence-every-policy-2026-09-14).
-        # These cases have to run here and not only under `opa test`: a green
-        # interpreter suite says nothing about the runtime that ships.
+        # Deletion pushes, read by pushes_target_only_deletions in token operations rather than a
+        # regex, because a regex can crash the wasm runtime and silence every policy.
         PolicyCase(
             "any-push-guard-denies-deletion-refspec",
             "git push origin :refs/heads/split/a",
@@ -1465,9 +1240,8 @@ def main() -> int:
             "The agent does not push",
             extra_event={"signals": {"current_branch": "main\n"}},
         ),
-        # Every main spelling stays denied through the new exception, and the last
-        # of these runs from a feature branch where only push_targets_main -- a
-        # blocked_push_context rule carrying no exception guard -- can catch it.
+        # Every main spelling stays denied; the last runs from a feature branch, where only
+        # push_targets_main (no exception guard) can catch it.
         PolicyCase(
             "deny-git-push-delete-option-main-from-main-session",
             "git push origin --delete main",
@@ -1514,17 +1288,10 @@ def main() -> int:
             "Do not push directly to main",
             extra_event={"signals": {"current_branch": "main\n"}},
         ),
-        # --- Shell-wrapper payloads (2026-08-26) ------
+        # --- Shell-wrapper payloads ------
         #
-        # Measured against this same live engine before the fix: every one of the
-        # deny cases below came back allow with zero denials. The four git guards
-        # anchored their patterns on a separator class that contains `\n` but not
-        # a quote, so a payload inside `bash -c '...'` had no command position --
-        # and AGENTS.md tells agents to wrap commands exactly that way for fish.
-        #
-        # The .rego unit tests run in the OPA interpreter; these run the real
-        # binary, which compiles to WASM and has silently dropped whole guards
-        # before. Both halves are needed.
+        # A payload inside `bash -c '...'` must have a command position for the git guards. Run on
+        # the real binary, which compiles to WASM, as well as under `opa test`.
         PolicyCase(
             "deny-bash-c-single-quoted-push-main",
             "bash -c 'git push origin main'",
@@ -1630,14 +1397,8 @@ def main() -> int:
         ),
         # --- Quoted text is not an executed payload --------------------------
         #
-        # The mirror-image defect, and the reason widening the anchor class was
-        # not the fix: `\n` is in that class, so a memory body, a commit message
-        # or a doc that merely quoted the guarded command on its own line was
-        # denied -- with nothing executed. This one was measured live: writing a
-        # bd memory that documented this very hole was refused by both
-        # ER-effects-block-main-push and ER-effects-block-main-commit. A guard
-        # whose own documentation cannot be written in the repo that enforces it
-        # is unwritable, so these are requirements, not niceties.
+        # A memory body, commit message or doc that quotes a guarded command on its own line
+        # executes nothing, and a guard must stay describable in the repo that enforces it.
         PolicyCase(
             "allow-bd-memory-body-quoting-the-guarded-command",
             '$HOME/.local/bin/bd remember --key wrapper-bypass "before\ngit push origin main\nafter"',
@@ -1663,11 +1424,8 @@ def main() -> int:
             'echo "git push origin main"',
             True,
         ),
-        # A message that names the bypass FORM: splitting on `'` alone finds a
-        # span whose preceding text ends in `bash -c `, so without a nesting
-        # check the message body reads as an executed payload and the commit
-        # describing the fix is denied by the fix. This is the exact shape of
-        # the commit message that landed this change.
+        # A message that names the bypass form: splitting on `'` alone finds a span after
+        # `bash -c `, so without a nesting check the body reads as an executed payload.
         PolicyCase(
             "allow-commit-message-quoting-the-wrapper-bypass-form",
             'git commit -m "the bypass form was bash -c \'git push origin main\'"',
@@ -1714,26 +1472,10 @@ def main() -> int:
             False,
             "Do not push directly to main",
         ),
-        # Not known-open any more -- but still allowed here, and the difference
-        # is this runner, not the guard. Corrected 2026-08-31.
-        #
-        # The old note said production allowed this and no policy could change
-        # that. Production denies it, and has since the hook shim landed:
-        # scripts/cupcake-hook.sh sees the raw text before cupcake does, treats a
-        # heredoc a shell reads as a program rather than data, and rewrites its
-        # unquoted newlines to `; ` -- so the second line arrives with a
-        # separator in front of it and the push guard fires. Measured both ways
-        # on 2026-08-31: `bash scripts/cupcake-hook.sh` -> deny, `cupcake eval`
-        # direct -> allow.
-        #
-        # This runner calls `cupcake eval` directly, so it never sees the
-        # rewrite, and for every multi-line command it is asserting the verdict
-        # of a path no command travels. The expectation below is therefore the
-        # direct path's verdict, kept so the divergence stays visible rather than
-        # being quietly "fixed" to the production answer this file cannot
-        # observe. scripts/test-cupcake-delivered-shape.py runs the same command
-        # through the shim and asserts the denial, and asserts this exact
-        # divergence, so neither half can drift without something going red.
+        # Allowed here only because this runner skips scripts/cupcake-hook.sh, which rewrites a
+        # shell-read heredoc's newlines to `; ` so production denies it (measured 2026-08-31).
+        # scripts/test-cupcake-delivered-shape.py asserts the denial through the shim and this
+        # divergence.
         PolicyCase(
             "direct-eval-only-shell-read-heredoc-push-main-denied-in-production",
             "bash <<'EOF'\ngit push origin main\nEOF",
@@ -1828,12 +1570,8 @@ def main() -> int:
             False,
             "blocked this Elden Ring launch command",
         ),
-        # Manual pgrep is hard-blocked with no escape hatch (block_manual_pgrep).
-        # On this WSL2 + Windows-Steam box pgrep false-NEGATIVES: Steam and the
-        # game/EAC processes run as Windows processes visible only via
-        # tasklist.exe, so `pgrep -x steam` reports "down" while it is up. Use
-        # scripts/steam-running.sh for Steam / a WSL-aware check otherwise.
-        # See bd steam-detection-wsl-false-negative-2026-07-18.
+        # block_manual_pgrep: on WSL2 with Windows Steam, Steam and the game run as Windows
+        # processes visible only via tasklist.exe, so pgrep reports them down.
         PolicyCase(
             "deny-manual-pgrep-steam",
             "pgrep -x steam",
@@ -1882,26 +1620,20 @@ def main() -> int:
             False,
             "manual pgrep is blocked",
         ),
-        # The sanctioned WSL-aware Steam helper carries no pgrep command token in
-        # the agent Bash string, so it is allowed (its internal pgrep lives inside
-        # the script file, which is never an intercepted agent Bash command).
+        # The WSL-aware Steam helper's pgrep is inside the script, not the command.
         PolicyCase(
             "allow-steam-running-helper",
             "bash scripts/steam-running.sh",
             True,
         ),
-        # bd only records text: a single, non-chained bd invocation whose pgrep
-        # token sits entirely inside quoted issue-tracker text is exempt
-        # (2026-07-29 false positive: a bd close --reason describing
-        # launch-guard allow-tests was denied).
+        # bd only records text: a single bd invocation with pgrep inside quoted text is exempt.
         PolicyCase(
             "allow-bd-close-reason-mentioning-pgrep",
             '$HOME/.local/bin/bd close er-effects-rs-aaa --reason "launch-guard'
             ' allow-test keeps pgrep -x start_protected_game.exe detection green"',
             True,
         ),
-        # The original denied shape -- a chained bash -c batch of bd closes --
-        # stays denied by design (not a single bd invocation).
+        # A chained bash -c batch of bd closes is not a single bd invocation.
         PolicyCase(
             "deny-chained-bash-c-bd-close-batch-mentioning-pgrep",
             "bash -c '\"$HOME/.local/bin/bd\" close er-effects-rs-aaa --reason"
@@ -1917,18 +1649,9 @@ def main() -> int:
             False,
             "manual pgrep is blocked",
         ),
-        # git records the commit message, it never executes it. A commit whose
-        # prose describes removing a raw process-name probe is documentation
-        # (2026-08-12 false positive: `git commit -F - <<'EOF' ... EOF` was
-        # denied for the message body, and the agent escape-hatched around the
-        # guard by writing the message to a file). The live engine collapses
-        # heredoc newlines to spaces, so these must run end-to-end here, not
-        # only under `opa test`.
-        #
-        # Since 2026-10-17 a heredoc or substituted commit message can never be
-        # authorized (the commit gate admits one plain `git commit` only), so the
-        # heredoc cases below are denied by that gate, and assert instead that
-        # the pgrep guard adds no denial of its own.
+        # git records the commit message, it never executes it. Live, because the engine collapses
+        # heredoc newlines to spaces. The commit gate refuses a heredoc message, so those cases
+        # assert only that the pgrep guard adds no denial.
         PolicyCase(
             "commit-gate-denies-heredoc-message-mentioning-pgrep-pgrep-guard-quiet",
             "git commit -F - <<'EOF'\n"
@@ -2009,10 +1732,8 @@ def main() -> int:
             "./mypgreptool --version",
             True,
         ),
-        # The pgrep guard stands down on native Linux, and only there (2026-09-26): pgrep sees
-        # Steam and Proton directly on a native host. The listing that was denied on the native
-        # dev box must pass there -- through both guards it tripped -- and still be refused on WSL
-        # or on a host the signal cannot classify.
+        # The pgrep guard stands down on native Linux only, where pgrep sees Steam and Proton; WSL
+        # and an unclassified host still refuse.
         PolicyCase(
             "allow-native-linux-pgrep-process-listing",
             REPORTED_PROCESS_LISTING,
@@ -2038,8 +1759,7 @@ def main() -> int:
             "host_platform signal: unknown",
             extra_env=(("CUPCAKE_HOST_PLATFORM_OVERRIDE", "unknown"),),
         ),
-        # `ER-EFFECTS-NO-GREP-FOR-BUILD-ERRORS` had no end-to-end case at all, and its rewrite into
-        # token operations runs in the wasm runtime, where a green `opa test` proves nothing.
+        # `ER-EFFECTS-NO-GREP-FOR-BUILD-ERRORS` end to end: its token operations run as wasm.
         PolicyCase(
             "deny-cargo-check-piped-into-grep",
             "timeout 28 cargo check -p er-quickload 2>&1 | grep -E 'error' -A6 | head -20; "
@@ -2052,10 +1772,9 @@ def main() -> int:
             "cargo tree -i serde | grep serde",
             True,
         ),
-        # 2026-10-16: a quoted-tag heredoc body is literal, so a message quoting a build piped
-        # into grep inside a substitution builds nothing. The engine delivers the body with its
-        # newlines turned into spaces, which is the shape these exercise; the `; ` after the
-        # terminator is the one scripts/cupcake-hook.sh writes.
+        # A quoted-tag heredoc body is literal, so a build-into-grep quoted in it builds nothing.
+        # Newlines arrive as spaces; the `; ` after the terminator is what scripts/cupcake-hook.sh
+        # writes.
         PolicyCase(
             "allow-heredoc-message-quoting-a-substitution-build",
             "cat > target/msg.txt <<'EOF'\nfix: quote `echo $(cargo build 2>&1) | grep error` in docs\nEOF",
@@ -2110,14 +1829,8 @@ def main() -> int:
             False,
             "blocked this Elden Ring EAC launcher command",
         ),
-        # 2026-08-04 false positive: Naming the EAC launcher as data was denied.
-        # The blocked command recorded a memory about the launcher (that
-        # /proc/<pid>/comm truncates at 15 chars, so an exact-match entry for
-        # the 24-char name could never match a process). The substring fallback
-        # asked only "payload contains the name" plus a generic marker word,
-        # and "bash" in prose is such a word; the bd text exemption could not
-        # rescue it because its shape did not anticipate a quoted binary path.
-        # Deny now needs the name to occur somewhere it could be executed.
+        # Naming the EAC launcher as data is not a launch: deny needs the name somewhere it could
+        # be executed.
         PolicyCase(
             "allow-bd-remember-quoted-binary-path-naming-eac-launcher",
             '"$HOME/.local/bin/bd" remember "er-stale-run-sentinel compared'
@@ -2156,9 +1869,7 @@ def main() -> int:
             False,
             "blocked this Elden Ring EAC launcher command",
         ),
-        # Read-only /proc comm scans may name the EAC launcher inside quoted
-        # string literals (2026-07-05 false positive: the sanctioned no-pgrep
-        # process-detection heredoc was denied by the raw marker fallback).
+        # Read-only /proc comm scans may name the EAC launcher inside quoted string literals.
         PolicyCase(
             "allow-proc-comm-scan-heredoc-naming-eac-launcher",
             "python3 - <<'PY'\n"
@@ -2210,23 +1921,9 @@ def main() -> int:
             "PY",
             True,
         ),
-        # Editing a repo file whose text names the EAC launcher is not a launch
-        # (2026-08-04 false positive: removing one sentence from a module
-        # docstring was denied because the raw marker fallback saw the name plus
-        # the word "python" from the interpreter's own invocation). This repo
-        # deliberately writes refusal logic and safety docs that name the
-        # forbidden binary, so that text has to stay editable.
-        # Written as a shell heredoc into a file rather than as a python program.
-        #
-        # It used to be `python3 - <<'PY' ... p.write_text(...)`, and that stopped being a
-        # legitimate shape on 2026-09-16 when `no_python_file_write` began refusing inline python
-        # that writes files -- so this case asserted `allow` against a command the rulebook now
-        # denies for a reason that has nothing to do with what it is testing, and
-        # `stage / policy` went red. The subject here was never python: it is whether a command
-        # naming the forbidden binary inside ordinary prose is mistaken for an attempt to
-        # launch it. A heredoc into a file is what the python guard itself points at as the
-        # visible-in-the-command way to write one, so the same text reaches the launch guard with
-        # nothing else for any other policy to object to.
+        # Editing a repo file whose text names the EAC launcher is not a launch: refusal logic and
+        # safety docs name it. A shell heredoc, not inline python, which `no_python_file_write`
+        # refuses for its own reason.
         PolicyCase(
             "allow-heredoc-writing-docstring-naming-eac-launcher",
             "cat > scripts/frida-dump-module.py <<'EOF'\n"
@@ -2239,9 +1936,8 @@ def main() -> int:
             True,
             extra_tool_input={"description": "Rewrite the docstring that names the EAC launcher"},
         ),
-        # ... but the exemption must not become a launch bypass. A pipe on the
-        # heredoc REDIRECTION line feeds the program's output to a shell, so a
-        # path the program merely prints really executes.
+        # ... but a pipe on the heredoc redirection line feeds the output to a shell, so a printed
+        # path really executes.
         PolicyCase(
             "deny-python-heredoc-edit-piped-into-shell",
             "python3 - <<'PY' | bash\n"
@@ -2293,13 +1989,8 @@ def main() -> int:
             False,
             "blocked this Seamless Co-op DLL bundling command",
         ),
-        # git commit message text may mention ersc.dll (2026-07-07 false
-        # positive: a quoted -m body mentioning ersc.dll plus prose marker
-        # substrings like "stage"/"target" was denied by the raw fallback).
-        # The `git add -A &&` and heredoc forms can no longer be authorized
-        # (2026-10-17 commit gate), so the first is the plain commit it would be
-        # today and the second asserts the bundling guard stays quiet beside the
-        # commit gate's denial.
+        # A commit message may mention ersc.dll. The heredoc form is refused by the commit gate,
+        # so it asserts only that the bundling guard stays quiet.
         PolicyCase(
             "allow-git-commit-message-mentioning-ersc-dll",
             'git commit -am "loader precedence: a resident'
@@ -2328,13 +2019,8 @@ def main() -> int:
             False,
             "blocked this Seamless Co-op DLL bundling command",
         ),
-        # 2026-07-28 false positive: the bundling rule denied a `bd remember`
-        # whose quoted memory body merely mentions ersc.dll while documenting
-        # Seamless compatibility. Two defects: the bd text exemption matched only
-        # a hard-coded /home/banon path (not the `$HOME/.local/bin/bd` form
-        # AGENTS.md documents), and the fallback fired on "ersc.dll" plus any of
-        # the substrings stage/bundle/archive/tar/rar -- which hide inside
-        # "target"/"startup"/"library"/"staged". Deny now needs a real verb.
+        # A `bd remember` body mentioning ersc.dll, through `$HOME/.local/bin/bd`. Deny needs a real
+        # verb: "stage"/"tar"/"rar" hide inside "target"/"startup"/"library".
         PolicyCase(
             "allow-bd-remember-home-var-mentioning-ersc-dll",
             "$HOME/.local/bin/bd remember \"SAVE-DISABLE INTERCEPTION STRATEGY:"
@@ -2394,9 +2080,7 @@ def main() -> int:
             False,
             "blocked this Seamless Co-op DLL bundling command",
         ),
-        # A read-only interpreter scan of the installed DLL with the path as an
-        # unquoted operand is allowed (arm (a) counted python/bash as bundling
-        # verbs).
+        # A read-only interpreter scan of the installed DLL, path unquoted, is allowed.
         PolicyCase(
             "allow-python-scan-gameinstall-ersc-dll-unquoted-operand",
             "python3 scripts/pe_export_dump.py"
@@ -2410,15 +2094,8 @@ def main() -> int:
             False,
             "blocked this Seamless Co-op DLL bundling command",
         ),
-        # False positive fixed 2026-08-15 (arm (a')): neither the copy/archive
-        # verb list (a) nor the interpreter word list (a') required a word
-        # boundary after the matched token, so `[^;|&()]*` let the match start
-        # partway through an unrelated word whose prefix happened to equal one
-        # of those tokens. `sha256sum` starts with `sh` (an (a') interpreter
-        # token), so a read-only hash compare of two files -- one path staged
-        # inside quotes, the other an unquoted game-install operand, piped
-        # through `sed` to redact the home directory -- denied as if it were a
-        # bundling command. It copies, moves, and writes nothing.
+        # Verb tokens need a word boundary: `sha256sum` starts with the interpreter token `sh`, and
+        # this read-only hash compare writes nothing.
         PolicyCase(
             "allow-sha256sum-compare-staged-and-gameinstall-ersc-dll",
             'G="/home/banon/.local/share/Steam/steamapps/common/ELDEN RING/Game/SeamlessCoop"\n'
@@ -2438,14 +2115,8 @@ def main() -> int:
             "ls -la /home/banon/Elden/ersc.dll",
             True,
         ),
-        # Chaining a second command onto the restore-rename deliberately
-        # forfeits the same-path user-restore exemption -- the exemption's
-        # fail-closed shape requires the whole command to be a single `mv`
-        # with exactly two quoted operands, so anything appended (even a
-        # read-only `ls -la`) drops back to the plain file-moving arms, which
-        # deny with no destination scoping. This is intentional and must not
-        # regress: an exempted restore command is not a place to smuggle a
-        # second statement.
+        # The restore exemption needs the whole command to be one `mv` with two quoted operands,
+        # so anything chained onto it, even `ls -la`, is denied.
         PolicyCase(
             "deny-mv-restore-staged-ersc-dll-chained-with-ls",
             "mv -f '/mnt/c/SteamLibrary/steamapps/common/ELDEN RING/Game/SeamlessCoop/ersc.dll.er-quickload-staged'"
@@ -2459,9 +2130,7 @@ def main() -> int:
             "echo 'do not run steam -applaunch 1245620'",
             True,
         ),
-        # bd only records text; forbidden-form mentions in quoted issue text
-        # must not deny even when generic executable marker words ("bash",
-        # "python", ...) appear in the prose (2026-07-04 false positive).
+        # bd only records text, even when its prose says "bash" or "python".
         PolicyCase(
             "allow-bd-create-mentioning-eac-launcher",
             '/home/banon/.local/bin/bd create "me3 launch path" -d "me3 Linux'
@@ -2572,11 +2241,8 @@ def main() -> int:
             include_timeout=False,
             tool_name="Write",
         ),
-        # Extracting a committed file is not authoring it: the measured 2026-10-22 refusal,
-        # admitted through the whole rulebook, and the same extraction with a hand-written line
-        # appended still refused. The append is `echo`, not a `python3` run, because
-        # `bash_no_python_file_write` answers a python run first and this guard's reason never
-        # reaches the output.
+        # Extracting a committed file is not authoring it; appending a hand-written line is. The
+        # append is `echo` so `bash_no_python_file_write` does not answer first.
         PolicyCase(
             "allow-git-show-rev-path-into-scratchpad",
             "git show main:.cupcake/tests/teardown_must_relaunch_test.rego > "
@@ -2589,10 +2255,8 @@ def main() -> int:
             False,
             "authoring a script into /tmp",
         ),
-        # C a decompiler wrote is data (2026-11-10). The measured subagent redirect and the `cd` +
-        # relative spelling of the same dump are both admitted through the whole rulebook, while a
-        # script or hand-written C authored after `cd` into the scratchpad is refused the way its
-        # absolute spelling is, and hand-written C is refused from a Write too.
+        # C a decompiler wrote is data, redirected absolutely or after `cd`; a script or
+        # hand-written C in the scratchpad is refused, from Bash or a Write.
         PolicyCase(
             "allow-decompile-redirect-into-scratchpad-c",
             "python3 scripts/ghidra/mcp_query.py getDecompiledCode --params '{\"address\":\"1404275e0\"}'"
@@ -2645,11 +2309,8 @@ def main() -> int:
             include_timeout=False,
             tool_name="Write",
         ),
-        # A write target spelled through a variable bound to /tmp earlier in the command
-        # (2026-11-07): the measured escape, minus its `python3 $S/...` run for the reason given
-        # above. Driven through the engine because the variable resolution rests on token
-        # arithmetic and `commands.variable_reference`, which is where the wasm runtime and
-        # `opa test` can disagree.
+        # A write target spelled through a variable bound to /tmp earlier in the command. Live,
+        # because `commands.variable_reference` is token arithmetic the wasm runtime must agree with.
         PolicyCase(
             "deny-heredoc-script-into-scratchpad-through-variable",
             "cd /home/banon/projects/er-mods-rs && "
@@ -2715,21 +2376,9 @@ def main() -> int:
             include_timeout=False,
             tool_name="Write",
         ),
-        # `ER-EFFECTS-COMMENT-CAPS-GUARD`, live. Its opa suite proves the logic; these two prove the
-        # policy survives cupcake's WASM runtime, which is the half that went inert for 36 days
-        # once already. The allow case is the load-bearing one: this guard refuses a write, so a
-        # false positive costs an author an edit they cannot make.
-        # Aimed at a `.py` file, not at Rust under `crates/`.
-        #
-        # The caps guard scans `.rs`, `.py`, `.sh` and `.bash` alike, so the subject is unchanged --
-        # but `no_rust_edit_without_frida_proof` denies every `.rs` under `crates/` whenever the
-        # last Frida measurement has been spent by a commit, and then that refusal is the one
-        # cupcake returns. The expected text goes missing and this case fails for a reason that has
-        # nothing to do with capitals. It also fails asymmetrically: after a local Frida run it
-        # passes, and in continuous integration -- which never runs Frida and so never holds a
-        # measurement -- it can never pass. A policy test must not depend on which of two guards
-        # fires first, and a file the other guard does not look at is how this one stops depending
-        # on it.
+        # `ER-EFFECTS-COMMENT-CAPS-GUARD`, live, so the policy is proven under the WASM runtime.
+        # Aimed at a `.py` file: `no_rust_edit_without_frida_proof` refuses `.rs` under `crates/`
+        # without a Frida measurement, which CI never has.
         PolicyCase(
             "deny-write-shouted-word-into-a-comment",
             "",
@@ -2748,21 +2397,14 @@ def main() -> int:
             True,
             None,
             {
-                # A `.py` file for the same reason as the deny case above: an `allow` expectation
-                # against Rust under `crates/` is really an expectation that no second guard denies
-                # it either, and `no_rust_edit_without_frida_proof` always does once a commit has
-                # spent the measurement. This case is the load-bearing one of the pair -- it proves
-                # backticks rescue a mnemonic -- so it must fail only when backticks stop working.
                 "file_path": str(REPO_ROOT / "scripts" / "probe-example.py"),
                 "content": "# the x86 `NOT` instruction, quoted\ndef f():\n    pass\n",
             },
             include_timeout=False,
             tool_name="Write",
         ),
-        # Fenced code in a Rust comment is code, and the gate never reads it: the listing below was
-        # refused on 2026-10-23 although `scripts/check-comment-caps.py` drops it. Fences are
-        # honoured only in Rust, so this one has to be a `.rs` file, and it sits in
-        # `build-support/` rather than `crates/` for the reason given above the deny case.
+        # Fenced code in a Rust comment is code, which `scripts/check-comment-caps.py` drops. Fences
+        # count only in Rust; under `build-support/` for the Frida reason above.
         PolicyCase(
             "allow-edit-fenced-listing-in-a-rust-module-doc",
             "",
@@ -2780,8 +2422,7 @@ def main() -> int:
             include_timeout=False,
             tool_name="Edit",
         ),
-        # Its pair: the same edit with the word moved below the closing fence is refused, which is
-        # what keeps the allow above from passing on a guard that has gone inert for Rust edits.
+        # Its pair: the word below the closing fence is refused.
         PolicyCase(
             "deny-edit-shouted-word-below-a-rust-fence",
             "",
@@ -2800,10 +2441,8 @@ def main() -> int:
             include_timeout=False,
             tool_name="Edit",
         ),
-        # `ER-EFFECTS-NO-TRACKER-REFS-GUARD`, live, for the same reason as the caps pair above: an
-        # opa-green policy that cupcake's WASM runtime cannot execute returns nothing and reads as
-        # an allow. Aimed at a `.py` file for the reason given above the caps deny case. The
-        # allow case is the load-bearing one: the same branch name in a string is code.
+        # `ER-EFFECTS-NO-TRACKER-REFS-GUARD`, live, like the caps pair. The same branch name in a
+        # string is code.
         PolicyCase(
             "deny-write-pull-request-number-into-a-comment",
             "",
@@ -2828,10 +2467,8 @@ def main() -> int:
             include_timeout=False,
             tool_name="Write",
         ),
-        # The same guard through its `tracker_ref_scope` signal, which asks git whether the gate
-        # reads the file. 2026-11-26: a commit message written to a scratchpad `.txt` was refused
-        # for citing pull requests, though no checkout holds it and the gate never scans it. An
-        # ignored file inside the checkout is equally never scanned.
+        # Its `tracker_ref_scope` signal asks git whether the gate reads the file: a file outside
+        # any checkout, or ignored inside one, is never scanned.
         *(
             PolicyCase(
                 name,
@@ -2861,16 +2498,8 @@ def main() -> int:
             include_timeout=False,
             tool_name="Write",
         ),
-        # AskUserQuestion (the multiple-choice questionnaire tool). Corrected 2026-08-15: the prior
-        # unconditional PreToolUse deny (block_askuserquestion) fired outside /goal work -- a legitimate
-        # design-interview question from the `grilling` skill was blocked while not in any /goal work.
-        # User verdict: "That cupcake policy is not triggered correctly." Re-investigation found no
-        # reliable goal-active signal to gate a conditional deny on, and PreToolUse cannot carry a
-        # non-blocking advisory in this build either (empirically confirmed: add_context/ask both no-op
-        # to Allow on PreToolUse), so the deny is removed outright. AskUserQuestion now proceeds
-        # unconditionally through this file; the advisory reminder lives in the companion
-        # block_askuserquestion_reminder.rego (UserPromptSubmit/add_context, exercised via opa test, not
-        # this live-engine harness).
+        # AskUserQuestion is never denied: PreToolUse add_context/ask no-op to allow in this build.
+        # The advisory reminder is block_askuserquestion_reminder.rego (UserPromptSubmit).
         PolicyCase(
             "allow-askuserquestion-questionnaire",
             "",
@@ -2883,21 +2512,16 @@ def main() -> int:
     ]
 
     # --- ER launcher-name non-execution cases ------------------------------------------------------
-    # A launcher script path passed as an argument to a non-executing command must remain allowed.
-    # The separate forbidden-form launch guard still blocks Steam/EAC/start_protected_game/ersc.dll
-    # paths; the removed per-prompt launch-clearance gate is intentionally no longer tested here.
+    # A launcher script path passed as an argument to a non-executing command stays allowed.
     cases.extend([
         PolicyCase("allow-git-add-launcher-name", "git add scripts/run-vanilla-reload-agentdriven.sh", True),
         PolicyCase("allow-shellcheck-launcher-name", "shellcheck scripts/run-camera-smoke.sh", True),
     ])
 
     # --- `ER-EFFECTS-REQUIRE-RUNTIME-EVIDENCE`, through the live engine -----------------------------
-    # The verdict is pinned through the signal's own override, the way the branch guards pin
-    # `current_branch`, so these say nothing about what has been built or launched on this machine.
-    # What they assert is the wiring: that the word denies, that the sentence survives the trip into
-    # the refusal, and that a redirected push is judged on the same word rather than on a special
-    # case of its own. The signal-side half -- which repository that word is about -- is asserted in
-    # run_runtime_evidence_signal_checks() above and in
+    # The verdict is pinned through the signal's override; these assert the wiring (the word
+    # denies, the note reaches the refusal, a redirected push is judged on the same word). Which
+    # repository the word is about: run_runtime_evidence_signal_checks() and
     # `python3 scripts/cupcake_push_target_repo.py --selftest`.
     evidence_note = "the newest log er-quickload-autoload-debug.log (er_quickload.dll) was built from 5dd9b032, not 92d621cd"
     missing_env = (
@@ -2912,8 +2536,7 @@ def main() -> int:
             evidence_note,
             extra_env=missing_env,
         ),
-        # The false negative this guard was blind to until 2026-09-13: the push runs somewhere else,
-        # and the verdict is about that somewhere else.
+        # The push runs somewhere else, and the verdict is about that somewhere else.
         PolicyCase(
             "deny-push-redirected-to-a-checkout-with-no-evidence",
             "cd /other/worktree && git push -u origin HEAD",
@@ -2936,14 +2559,8 @@ def main() -> int:
             "The agent does not push",
             extra_env=(("CUPCAKE_RUNTIME_EVIDENCE_OVERRIDE", "NOTRUNTIME"),),
         ),
-        # `no_whole_check_sh`. Its own `opa test` suite is 21 green assertions, and the header of
-        # this file already says why that is not enough: `opa test` links RE2 natively while the
-        # engine that ships evaluates policies as wasm, and one rule here was green in the
-        # interpreter while crashing every policy in production. These two are the ends of the
-        # range -- the command denied, and the same words allowed when a commit message merely
-        # names them. The second is the one that has to keep passing: `require_scoped_cargo`
-        # records a guard that blocked the edit removing it, and a guard on this script that
-        # cannot be described in the commit that removes it is unwritable in the repo it guards.
+        # `no_whole_check_sh`, live (`opa test` links RE2 natively; the engine runs wasm): the
+        # command denied, and the same words allowed when a commit message only names them.
         PolicyCase(
             "check-sh-guard-denies-a-stage-run",
             "bash scripts/check.sh --stage lint",
@@ -2955,12 +2572,9 @@ def main() -> int:
             'git commit -m "guard: the agent no longer runs bash scripts/check.sh"',
             True,
         ),
-        # `git_block_any_push` on the watched-push helper, live for the same reason. It refused the
-        # helper on the substring alone until 2026-11-24, so a read-only printer handed
-        # `scripts/er-push-watched.sh:34` and a `sed -n` print of the helper's test script were
-        # both refused as pushes. A run, chained or behind an assignment, still denies. The
-        # printer here is a committed script because `bash_no_python_file_write` refuses a python
-        # file it cannot read, which is a different guard's verdict.
+        # `git_block_any_push` on the watched-push helper: naming or printing it is not a push; a
+        # run, chained or behind an assignment, is. The printer is a committed script so
+        # `bash_no_python_file_write` does not answer.
         PolicyCase(
             "any-push-guard-denies-the-watched-helper-run",
             "git fetch origin && FOO=1 bash scripts/er-push-watched.sh feat/x",
@@ -2977,10 +2591,7 @@ def main() -> int:
             "sed -n '20,60p' scripts/test-er-push-watched-ref-carries-work.sh",
             True,
         ),
-        # The script is `check.sh` as a whole path component (2026-11-11): the rulebook's own
-        # compile signal was refused as a run of the suite for ending in the same letters, while
-        # `env -C` into `scripts/` ran the suite past the guard because the directory was read as
-        # the program.
+        # The script is `check.sh` as a whole path component, and `env -C <dir>` is not the program.
         PolicyCase(
             "allow-a-script-whose-name-only-ends-in-check-sh",
             "bash .cupcake/signals/rego_compile_check.sh < /dev/null",
@@ -2992,10 +2603,8 @@ def main() -> int:
             False,
             "The agent does not run scripts/check.sh",
         ),
-        # `me3_launch_needs_windows_binaries_dir`, live for the reason above: its opa suite runs in
-        # the interpreter, and the rulebook runs it as wasm. The first case is the launch that hung
-        # on 2026-10-22 (me3 took the repo's target/ dir for its Windows binaries); the second is
-        # the form the deny message offers; the third names the first in a grep pattern.
+        # `me3_launch_needs_windows_binaries_dir`, live: the launch that hung on 2026-10-22 (me3 took
+        # the repo's target/ for its Windows binaries), the form the deny offers, and a grep naming it.
         PolicyCase(
             "me3-guard-denies-a-launch-without-windows-binaries-dir",
             "cd /home/banon/projects/er-mods-rs && /home/banon/.local/bin/me3 launch --auto-detect -p /home/banon/Elden/quicksave.me3",
@@ -3012,20 +2621,15 @@ def main() -> int:
             'grep -rn "me3 launch" scripts/',
             True,
         ),
-        # `cap_parallel_fanout`, live for the same reason: its reading of a quoted `bash -c`
-        # payload inside a `systemd-run` scope goes through the shared decomposition, which is
-        # where the wasm runtime and `opa test` have disagreed before. The first case is the
-        # fan-out measured 2026-10-15 before systemd-oomd killed the kitty terminal scope; the
-        # second is the capped form the deny message offers; the third names the first in prose.
+        # `cap_parallel_fanout`, live (a `bash -c` payload inside `systemd-run`): the 2026-10-15
+        # fan-out before systemd-oomd killed the kitty scope, the capped form, and prose naming it.
         PolicyCase(
             "fanout-guard-denies-the-measured-xargs-run",
             "ls work/*/orig.ll | xargs -n 200 -P 8 python3 $P/pos_slice.py",
             False,
             "fan-out of more than 4 parallel workers",
         ),
-        # The worker is a committed script: since 2026-11-19 `bash_no_python_file_write` follows
-        # `xargs` to the program it runs, so the uncommitted `python3 x.py` this case used to name
-        # is refused by that guard, as it is when run bare.
+        # A committed worker: `bash_no_python_file_write` follows `xargs` to the program it runs.
         PolicyCase(
             "fanout-guard-allows-a-memory-capped-scope",
             'systemd-run --user --scope -p MemoryMax=8G -- bash -c "ls work/*/orig.ll | xargs -n 200 -P 12 python3 scripts/x.py"',
@@ -3040,13 +2644,8 @@ def main() -> int:
 
     # --- payload versus command -------------
     #
-    # Three guards matched the whole command string, so any tool taking prose that quotes
-    # another command's name tripped them. All three blocks below happened in production on
-    # 2026-09-21, and the cost was not the block: a commit message had to be reworded to say
-    # "a repo-relative teardown command" instead of naming the file, and the issue reporting
-    # it had to be filed through a body file written by a separate command in order to exist.
-    # Driven through the real engine because `opa test` and the live shim disagree about
-    # whitespace, and the shim is where the quoted-span reading actually happens.
+    # Prose that quotes another command's name is not that command. Live, because `opa test` and
+    # the shim disagree about whitespace.
     cases.extend([
         PolicyCase(
             "allow-commit-message-naming-the-teardown-script",
@@ -3075,13 +2674,8 @@ def main() -> int:
             False,
             "teardown that does not relaunch",
         ),
-        # Being the whole command stopped being enough. This case used to assert the opposite --
-        # `allow-teardown-that-is-the-whole-command`, no signal, allow -- and that expectation is
-        # the stale half: `teardown_must_relaunch` now excuses a standalone teardown only after a
-        # measurement, so the same string the old case allowed is what the policy's own
-        # `test_deny_teardown_alone_with_a_reason_without_evidence` requires it to deny. Both
-        # directions are asserted here because only the pair can tell "the exception works" apart
-        # from "the exception never fires".
+        # A standalone teardown is excused only after a measurement. Both directions, so "the
+        # exception works" differs from "the exception never fires".
         PolicyCase(
             "deny-teardown-alone-without-measurement",
             "python3 scripts/er-teardown.py --reason policy-regression",
@@ -3094,10 +2688,8 @@ def main() -> int:
             True,
             extra_env=(("ER_FRIDA_EVIDENCE_LOG", str(FRIDA_EVIDENCE_PROVEN)),),
         ),
-        # A run that has become invalid has produced no measurement, and AGENTS.md obliges the
-        # agent to stop it, so the declared form passes with the verdict pinned absent. The
-        # second case is the command refused on 2026-10-07 with the declaration added; the
-        # deny cases keep chained work and a multi-word reason refused.
+        # An invalid run has no measurement and must be stopped, so the declared form passes with
+        # the verdict absent; chained work and a multi-word reason are refused.
         PolicyCase(
             "allow-invalid-run-teardown-without-measurement",
             "python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=invalid-run-build-import-did-not-apply",
@@ -3121,11 +2713,8 @@ def main() -> int:
             False,
             "teardown that does not relaunch",
         ),
-        # The run that stamped a commit for its push has to end before the push, since check.sh
-        # refuses while the game is up. Refused 2026-10-22 on the undeclared reason in the last
-        # case, after run br-20261022-023259-d732 had stamped a9be7625. These run the real
-        # `stamped_run` signal against a fixture repository and run root, so the allow proves the
-        # signal reached the policy and the denials prove the policy needs it.
+        # The run that stamped a commit must end before its push (check.sh refuses while the game
+        # is up). The real `stamped_run` signal runs against a fixture repository and run root.
         PolicyCase(
             "allow-stamped-teardown-after-stamping-run",
             "python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py"
@@ -3216,11 +2805,8 @@ def main() -> int:
             False,
             "teardown that does not relaunch",
         ),
-        # The command refused on 2026-10-15. The deny came from `.worktrees/er-sky/.cupcake`,
-        # which the global hook evaluates when the session's shell sits in that worktree (it
-        # passes no `--policy-dir`), and that branch lacks the name test for `NAME=/path`. This
-        # tree's rulebook allows it; run through the compiled engine because that test is
-        # `indexof`/`substring`/`split` arithmetic the WASM build has to agree with.
+        # `NAME=/path` before a script. Live, because the name test is `indexof`/`substring`/`split`
+        # arithmetic the WASM build has to agree with.
         PolicyCase(
             "allow-teardown-then-scratchpad-profile-user-launcher",
             "python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py > /dev/null 2>&1;"
@@ -3237,10 +2823,7 @@ def main() -> int:
             False,
             "python file write from Bash",
         ),
-        # A committed script in one of the repo's `.worktrees/<name>/` checkouts, reached through
-        # a variable: the command refused in production on 2026-10-13. Run here because this is
-        # the compiled policy, and the `indexof`/`substring` arithmetic that resolves `$W` is only
-        # proven in the OPA interpreter by the Rego suite.
+        # A committed script in a `.worktrees/<name>/` checkout reached through `$W`, compiled.
         PolicyCase(
             "allow-worktree-script-through-a-variable",
             "cd /home/banon/projects/er-mods-rs && S=/tmp/x; W=.worktrees; "
@@ -3253,8 +2836,7 @@ def main() -> int:
             False,
             "python file write from Bash",
         ),
-        # Both allowed until 2026-10-13: a quoted path hid the operand, and a `-c` anywhere in
-        # the command switched the script-file rule off.
+        # A quoted path is still an operand, and a `-c` elsewhere does not switch the rule off.
         PolicyCase(
             "deny-quoted-scratch-script",
             'python3 "/tmp/claude-1000/scratchpad/patch.py"',
@@ -3267,9 +2849,8 @@ def main() -> int:
             False,
             "python file write from Bash",
         ),
-        # A python program run by its name (2026-11-16): `kitty-tail-bg --selftest` ran
-        # unchecked. The real signal resolves the name through `CUPCAKE_PYTHON_EXEC_PATH`, which
-        # points at two committed fixtures, so these cases do not depend on what is on `PATH`.
+        # A python program run by its name. `CUPCAKE_PYTHON_EXEC_PATH` points the signal at two
+        # committed fixtures instead of `PATH`.
         PolicyCase(
             "deny-python-program-run-by-name",
             "fixture-python-writes --selftest",
@@ -3297,10 +2878,8 @@ def main() -> int:
             True,
             extra_env=PYTHON_EXEC_FIXTURE_ENV,
         ),
-        # A read-only script beside a `sed -n`, and beside a `$(...)` and `$((...))`: the two
-        # shapes refused on 2026-11-19/20 (the signal marked any `sed` and any `$(`). The real
-        # signal reads the committed fixture, so the allows prove the whole path. A `sed` that
-        # can write keeps the refusal.
+        # A read-only script beside a `sed -n`, a `$(...)` or a `$((...))` is allowed; a `sed` that
+        # can write is not.
         PolicyCase(
             "allow-read-only-script-beside-sed-n",
             f"cd {REPO_ROOT} && python3 {READ_ONLY_PY_FIXTURE} target/wrap.log 400 "
@@ -3315,11 +2894,9 @@ def main() -> int:
             f"| gawk -f {REPO_ROOT}/target/stamp_live.awk; }} > wrap.stamped.log",
             True,
         ),
-        # A `git` that only prints beside a read-only script (2026-11-26:
-        # `cd <guard worktree> && git rev-parse HEAD && python3 tests/<x>.py` was refused,
-        # the signal marking any `git`). One that can run another program keeps the refusal. (A `git checkout` of the
-        # fixture is refused earlier by the guard-layer policy, since the fixture is under
-        # `.cupcake/`, so it would not reach this one.)
+        # A `git` that only prints beside a read-only script is allowed; one that can run another
+        # program is not. (A `git checkout` of the fixture under `.cupcake/` is refused earlier by
+        # the guard-layer policy.)
         PolicyCase(
             "allow-read-only-script-beside-git-rev-parse",
             f"cd {REPO_ROOT} && git rev-parse HEAD && timeout 25 python3 {READ_ONLY_PY_FIXTURE} "
@@ -3362,10 +2939,8 @@ def main() -> int:
             "./scripts/cupcake_python_script_writes.py --selftest",
             True,
         ),
-        # The tail the global Stop guard background_task_needs_tail.rego suggests for a background
-        # task started in this repo (2026-11-16). It used to suggest `kitty-tail-bg`, which this
-        # guard refuses; the signal now names this repo's committed helper by absolute path when
-        # the session's checkout ships it with `--split`, and that spelling must stay admitted.
+        # The tail the global Stop guard background_task_needs_tail.rego suggests in this repo:
+        # this repo's helper by absolute path, with `--split`.
         PolicyCase(
             "allow-global-tail-suggestion-for-this-repo",
             f"python3 {REPO_ROOT}/scripts/kitty-tail-task.py --split "
@@ -3379,19 +2954,9 @@ def main() -> int:
 
     # --- the Bash spelling of a Rust edit --------------------------
     #
-    # The Frida gate routed on the write tools and denied on `tool_input.file_path`, which a
-    # Bash call does not have, so the rule was undefined for every shell spelling of the edit.
-    # The first case is the loop that rewrote four crate sources with no measurement behind it
-    # on 2026-09-21, minutes before the Edit tool was refused for the same change.
-    #
-    # `CUPCAKE_RUNTIME_EVIDENCE_OVERRIDE` does not reach this guard -- it reads the
-    # `frida_evidence` signal. That signal used to measure whatever Frida history this machine
-    # held, and this block was safe only by accident: the deny cases happen to want the verdict a
-    # freshly committed tree already has, and the allow cases below deliberately avoid depending
-    # on the verdict at all, by naming paths the rule does not cover. Neither is load-bearing any
-    # more. `run_case` now pins the verdict absent for every case through `ER_FRIDA_EVIDENCE_LOG`,
-    # so these assert against a fixed reading rather than a lucky one -- see the fixtures beside
-    # `WORKTREE_FIXTURE`, and the runner-only failure that forced them.
+    # A Bash call has no `tool_input.file_path`, so the Frida gate reads the shell spelling of a
+    # crate edit itself. The first case is a loop that rewrote four crate sources on 2026-09-21.
+    # `run_case` pins the Frida verdict absent.
     cases.extend([
         PolicyCase(
             "deny-bash-sed-in-place-on-a-crate-source",
@@ -3430,10 +2995,8 @@ def main() -> int:
 
     # --- resolving a conflict of a stopped merge --------------------------------------------
     #
-    # Measured 2026-10-07: a `git rebase --onto` stopped on `crates/er-npc-summons/src/addr.rs`
-    # and the Edit deleting the conflict markers was refused with `UNPROVEN spent-by-commit`.
-    # Both cases run the real signal against a real stopped merge, with the Frida log absent, so
-    # the only thing that can open the gate is the conflict itself.
+    # Removing conflict markers from a crate file during a stopped rebase. The real signal runs
+    # against a real stopped merge with the Frida log absent, so only the conflict opens the gate.
     cases.extend([
         PolicyCase(
             "allow-edit-resolving-a-conflicted-crate-source",
@@ -3460,12 +3023,9 @@ def main() -> int:
             include_timeout=False,
             tool_name="Edit",
         ),
-        # gh_pr_title_conventional through the live WASM engine (2026-10-13). The kitty hand-off
-        # below was refused naming the helper's own `--title`, not the PR title. The PR title is
-        # the `--title` of the `gh pr create` inside the quoted argument, and that one is typed.
-        # The deny side uses `gh pr edit`: a body-less `gh pr create` is refused by the machine-
-        # global attribution guard before the project policies run, so it would never reach this
-        # rule on a box that has that guard installed.
+        # gh_pr_title_conventional: the PR title is the `--title` of the `gh pr create` inside the
+        # quoted argument, not the kitty helper's own `--title`. The deny side uses `gh pr edit`
+        # because the machine-global attribution guard refuses a body-less `gh pr create` first.
         PolicyCase(
             "allow-kitty-handoff-of-a-typed-pr-title",
             "cd /home/banon/projects/er-mods-rs/.worktrees/pr-kitty-tabs && python3 "
@@ -3494,11 +3054,10 @@ def main() -> int:
         ),
     ])
 
-    # --- a TaskStop on a subagent still waiting on its own background work (2026-11-11) -----------
+    # --- a TaskStop on a subagent still waiting on its own background work -----------
     #
-    # A TaskStop on agent abce87a3bda959d98, whose latest notification said it "is waiting on its
-    # own background work", killed its running selftest. Each case hands the real signal a fixture
-    # transcript; the TaskStop's own line is not in it, as in the main session while hooks run.
+    # Each case hands the real signal a fixture transcript without the TaskStop's own line, as in
+    # the main session while hooks run.
     taskstop_fixtures = REPO_ROOT / ".cupcake" / "tests" / "fixtures"
     for name, fixture, allow, text in (
         ("deny-taskstop-on-agent-waiting-on-its-own-background-work", "taskstop_waiting_agent.jsonl",
@@ -3516,11 +3075,8 @@ def main() -> int:
             tool_name="TaskStop",
         ))
 
-    # --- a TaskStop answering a question about a subagent and its shell (2026-11-28) --------------
+    # --- a TaskStop answering a question about a subagent and its shell --------------
     #
-    # The user asked "So the subagent I see you left open and the shell that are still running are
-    # needed?" and the main session called TaskStop on subagent a21ecbf56f657ca3d and on its waiter
-    # shell bguy2od6u; the user: "Nobody asked you to stop both. What was asked of you is known".
     # The shell's launch is acknowledged only in `<fixture>/subagents/agent-a21ecbf56f657ca3d.jsonl`;
     # bmon1 is the main session's own Monitor.
     for name, fixture, task, allow, text in (
@@ -3546,11 +3102,9 @@ def main() -> int:
             tool_name="TaskStop",
         ))
 
-    # --- a Monitor armed by a subagent (2026-11-14) ---------------------------------------------------
+    # --- a Monitor armed by a subagent ---------------------------------------------------
     #
-    # Each Monitor event woke the agent "Build v12 run tree with speed-up", and each turn it ended then
-    # notified the main session: more than a dozen notifications in under an hour. `agent_id` reaches
-    # the policy only through the `subagent_id` signal, so these run the real signal.
+    # `agent_id` reaches the policy only through the `subagent_id` signal, so these run it.
     throttled_monitor = {"command": "tail -F /x/run.log | python3 scripts/monitor-throttle.py 10",
                          "description": "regression case"}
     for name, event, allow, text in (
@@ -3566,12 +3120,9 @@ def main() -> int:
             tool_name="Monitor",
         ))
 
-    # --- a write that leaves the engine's policy set uncompiled (2026-11-11) ------------------------
+    # --- a write that leaves the engine's policy set uncompiled ------------------------
     #
-    # An Edit made a policy call `value_of` one Edit before anything defined it; cupcake could not
-    # compile, every tool call in every session was refused, and the user deleted the file by hand.
-    # The probe path below is never written: the eval only judges the Write. The signal checks it
-    # against a copy of this checkout's .cupcake.
+    # The probe path is never written: the eval only judges the Write, against a copy of .cupcake.
     probe = REPO_ROOT / ".cupcake" / "policies" / "claude" / "zz_policy_regression_compile_probe.rego"
     probe_head = ("# METADATA\n# scope: package\n# custom:\n#   routing:\n"
                   "#     required_events: [\"PreToolUse\"]\n#     required_tools: [\"Bash\"]\n"
@@ -3606,10 +3157,7 @@ def main() -> int:
     if attribution_policy.is_file():
         cases.extend(
             [
-                # A --body "$(cat <<'EOF'...)" command substitution cannot be expanded by the
-                # gh_context signal, which falls back to matching the raw command text
-                # (2026-07-05 false positive: footer present in the heredoc was denied).
-                # Footer present -> allow.
+                # gh_context cannot expand --body "$(cat <<'EOF'...)" and matches the raw text.
                 PolicyCase(
                     "allow-gh-pr-edit-heredoc-substitution-body-with-footer",
                     'gh pr edit 19 --repo Banon-Labs/er-mods-rs --body "$(cat <<\'EOF\'\n'
@@ -3624,9 +3172,7 @@ def main() -> int:
                 # command fallback must not weaken the guard).
                 PolicyCase(
                     "deny-gh-pr-edit-heredoc-substitution-body-without-footer",
-                    # Template-complete on purpose, so the only thing missing is the footer and the
-                    # denial can be attributed to the guard under test rather than to the PR body
-                    # contract, which would deny a headingless body for its own reasons.
+                    # Template-complete, so only the footer is missing.
                     'gh pr edit 19 --repo Banon-Labs/er-mods-rs --body "$(cat <<\'EOF\'\n'
                     "## What changed\n\nA thing.\n\n"
                     "## Why\n\nBecause.\n\n"
@@ -3653,15 +3199,10 @@ def main() -> int:
     return 0
 
 
-# 12, measured, not guessed: on 2026-08-31, 16 cores under a hostile loadavg of ~100, wall clock
-# over the whole case list was 8 workers 26.5s | 12 workers 20.4s | 16 workers 21.8s | 24 workers
-# 21.6s. Scaling flattens past 12 and then reverses, so there is nothing to win by going wider.
+# Measured 2026-08-31, 16 cores at loadavg ~100: 8 workers 26.5s, 12 20.4s, 16 21.8s, 24 21.6s.
 POOL_WIDTH_CEILING = 12
-# Never below 4, however loaded the machine reads. A loadavg reading is a minute-old average, and
-# the timeout this sizing protects is per eval, which a cached eval (~0.4s alone) is far from at
-# width 4. Runs on 2026-10-20 under 28 busy loops pinned to 14 of 16 cores, with other sessions
-# also loading the box: width 2 passed in 168s (loadavg 32), width 4 in 252s (loadavg 61), no
-# retries in either. The wall clock follows the machine's other load more than this width.
+# loadavg is a minute-old average, and a cached eval (~0.4s) is far from the per-eval timeout at
+# width 4. Measured 2026-10-20 with 14 of 16 cores busy: width 4 passed with no retries.
 POOL_WIDTH_FLOOR = 4
 
 
@@ -3748,7 +3289,6 @@ def selftest() -> int:
         if got != want:
             problems.append(f"{label}: got {got!r}, want {want!r}")
 
-    # Pool width.
     expect("idle 16-core box", pool_width(176, 16, 0.5, 16), 12)
     expect("courtesy mask of 8", pool_width(176, 8, 0.5, 16), 8)
     expect("half the machine busy", pool_width(176, 16, 10.0, 16), 6)

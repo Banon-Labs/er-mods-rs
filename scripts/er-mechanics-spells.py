@@ -481,6 +481,8 @@ import tomllib
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
 
 
 def _mod(name, fname):
@@ -777,8 +779,8 @@ def launch_text(lcs):
 #: some incantations: Briars of Punishment.
 SCHOOL_FLAG = {'[Sorcery]': 'enableMagic', '[Incantation]': 'enableMiracle'}
 #: Links followed below a fired bullet. A timer chain is long, not a loop: Stars of Ruin's twelve
-#: 0.1 s timers put its last star 12 links down and that star's second leg 13 (8 used to cut off
-#: four of the twelve stars), the deepest spell tree is 15 (Blades of Stone, Litany of Proper
+#: 0.1 s timers put its last star 12 links down and that star's second leg 13, the deepest spell
+#: tree is 15 (Blades of Stone, Litany of Proper
 #: Death, the Light Spears) and the deepest Bullet chain 59 (Wave of Gold, 4000). No Bullet row
 #: reaches itself again except two that name themselves (20002202, 200002827); `bullet_lists`
 #: skips a row already on its path (`REGULATION`, scanned 2026-11-12).
@@ -843,7 +845,7 @@ class SpellModel:
         self._records = {}
         #: AtkParam_Pc ids a hit with no flat damage still counts by (`_damaging`): the rows only
         #: status-building bullets hit with, which attack-similarity sets (`status_hit_atks`,
-        #: version 30) so a status-only spell is flown and scored. Empty, the spell rule as before.
+        #: version 30) so a status-only spell is flown and scored. Empty, only damaging hits count.
         self.status_atks = frozenset()
 
     # -- the catalyst ------------------------------------------------------------------------
@@ -2732,9 +2734,9 @@ class SpellModel:
         # The press the attacker times to start the skill (a stance's button, or a hand-over he
         # times: `er-mechanics-ashes.skill_commit` 'cue', part 0's), on every geometry: the defender
         # reads the attack's timing from it (`er-mechanics-ashes.burst_cue`), as
-        # `er-mechanics-ashes.skill_reaction` reads it from that part's cue (version 23; before, the
-        # reaction here ran from frame 0). A follow-up's own press is left to the model that plays
-        # its timing (`FollowupModel`'s press delays, an early release's `Lookalikes` group).
+        # `er-mechanics-ashes.skill_reaction` reads it from that part's cue. A follow-up's own press
+        # is left to the model that plays its timing (`FollowupModel`'s press delays, an early
+        # release's `Lookalikes` group).
         cue0 = float((o['parts'][0] if o.get('parts') else {}).get('cue') or 0.0)
         for g, _ in geo if cue0 > 0 else ():
             g['PRESS_CUE'] = cue0
@@ -3112,7 +3114,7 @@ class SpellModel:
 DYNAMIC_STEP = 2.0
 DYNAMIC_DIST_M = 0.25
 #: Rolls a defender makes against one re-aiming cast (`CastThreats._rolled`): three, the user's
-#: in-game observation (2026-11-09: three rolls clear three different nails of one Glintstone Nails).
+#: in-game observation (2026-11-09) that three rolls clear three nails of one Glintstone Nails.
 DYNAMIC_ROLLS = 3
 #: Sampled shot paths `CastThreats._touches` keeps before it starts over (memory, not numbers).
 PTS_CACHE = 4000
@@ -3497,7 +3499,7 @@ class CastThreats:
             oks.append(np.array([not rows[i] for i in idx], bool))
         # His first roll is timed from where the first burst that reaches him standing shows its
         # timing (`er-mechanics-ashes.burst_cue`: a search launch), as `volley_outcome` and
-        # `sequence_outcome` time theirs (version 23; it was frame 0 whatever the burst carried).
+        # `sequence_outcome` time theirs.
         if (key, 'cue') not in self._dyn:
             cue = 0.0
             for gs, _ in self.bursts(key)[0]:
@@ -3643,15 +3645,10 @@ SITUATIONS_SOURCES = ('er-mechanics-neutral.py', 'er-hkx-pose.py', 'er-mechanics
                       'er-mechanics-armor-targets.py')
 
 
-def situations_source_stamp():
-    """sha256 of `SITUATIONS_SOURCES`' bytes, 16 hex digits (`er-mechanics-exchange._source_stamp`'s
-    form)."""
-    import hashlib
-    h = hashlib.sha256()
-    for name in SITUATIONS_SOURCES:
-        with open(os.path.join(HERE, name), 'rb') as f:
-            h.update(f.read())
-    return h.hexdigest()[:16]
+def situations_source_stamp(root=HERE):
+    """16 hex digits over `SITUATIONS_SOURCES` under `root`, each as `er_source_stamp.source_sha256`
+    (`er-mechanics-exchange._source_stamp`'s form): a comment-only edit keeps the situations."""
+    return er_source_stamp.sources_sha256([os.path.join(root, name) for name in SITUATIONS_SOURCES])[:16]
 
 
 #: Gaps an attacker may run in to before he presses (`net_values`; `INFERRED`: a 1 m grid from
@@ -3908,7 +3905,7 @@ def _oks_tag(oks):
 #: turns it on and empties it per item): a geometry list's escaping starts per distance and family
 #: (`first_oks`, keyed by `_geo_digest`: equal geometry reads equal) and the plans' memos of groups
 #: whose members, splits, weights and events are equal (`lookalike_plan` keys every entry by what
-#: it read). Off, each group keeps its own, as before; either way the reads are the same.
+#: it read). Off, each group keeps its own; either way the reads are the same.
 _SHARED = {'on': False, 'oks': {}, 'memos': {}, 'gen': 0}
 
 
@@ -4196,13 +4193,11 @@ def spell_lookalikes(sm, A, casts):
 # Where a play is read with the stun, the proc HP of bleed and frost is counted on that same walk
 # (version 33, `gauge_procs` over the landings the play logged): one proc per time the gauge empties,
 # so the HP and the stun agree on every proc, and a geometry the attack never launches
-# (`StrikeReach.kept`) adds nothing to the gauge. Until then the HP kept the reading of the whole play
-# above (`play_buildup`), which takes the refill over the longest list alone and ignores the lock
-# window and the gaps between geometries, so a play could stun with no proc HP or the reverse near a
-# threshold. The reading above still prices a status the stun does not read (poison, rot, sleep,
-# madness, death blight) and a model with no stun play (`stun_sig` None), where no stun can disagree
-# with it (`INFERRED`, as before). A play therefore depends on his resistance as well as his poise:
-# per pool build of (poise, robustness) the play is read once per box of poises and resistances that
+# (`StrikeReach.kept`) adds nothing to the gauge. The whole-play reading above (`play_buildup`, the
+# refill over the longest list alone, no lock window) still prices a status the stun does not read
+# (poison, rot, sleep, madness, death blight) and a model with no stun play (`stun_sig` None), where
+# no stun can disagree with it (`INFERRED`). A play therefore depends on his resistance as well as
+# his poise: per pool build of (poise, robustness) the play is read once per box of poises and resistances that
 # play alike (`StatusCaught._stun_best`). Bleed and frost share the robustness gauge's starting value
 # (`er-mechanics-status.STATUSES`), each with its own gauge.
 #
@@ -4222,8 +4217,8 @@ def spell_lookalikes(sm, A, casts):
 # model prices a hit by its frame's worth and has no damage-taken multiplier to read), a network
 # delay on the stun's escape (the caught model adds none to any stagger), sleep and madness's forced
 # clips, death blight's kill by state (its row's 0 HP does not carry it), a carrier's bolus (one
-# engagement: `er-mechanics-status.status_expected` cures between engagements), and a catch by the
-# old rule (a geometry with no `CAUGHT` record: no hit counts are known there).
+# engagement: `er-mechanics-status.status_expected` cures between engagements), and a catch of a
+# geometry with no `CAUGHT` record (no hit counts are known there).
 
 #: What a catch that lands no damage and no proc is worth to `StatusCaught`, HP: a status-only
 #: attack's touching burst keeps a worth above 0, which the burst chain reads as a touch
@@ -4871,7 +4866,7 @@ def _bursts(geo, value):
 # R1 at the attacker, and an attacker whose poise breaks under it loses whatever of the attack has
 # not left him yet. The strike is read with the punish's own pieces (`er-mechanics-ashes`
 # `reaction_outcome`): he presses at his reaction to the attack (cue 0) plus his timing error, no
-# sooner than his recovery floor (`dodge_presses`' rule since version 28, `er-mechanics-ashes.pressed`),
+# sooner than his recovery floor (`dodge_presses`' rule, `er-mechanics-ashes.pressed`),
 # runs at run speed to `PUNISH_REACH_M` and lands the pool's R1 #1 its strike frames later
 # (`punish_strikes`), when that is before the attack first touches him (standing where he is, or
 # where his run ends) and before the attacker can roll (`my_roll`). Whether the attacker's poise
@@ -4885,8 +4880,8 @@ def _bursts(geo, value):
 # picks the roll or the jump (`net_parts`).
 #
 # An attack that holds its own guard up (TAE JumpTable 3, `tae_guard`, carried as `GUARD`) meets a
-# strike that lands inside a guard window with that guard (2026-11-13, the user: "Thrusting shields
-# can block and attack at the same time"). The R1 is blocked by the guard model's rules
+# strike that lands inside a guard window with that guard (a thrusting shield blocks and attacks at
+# once, user 2026-11-13). The R1 is blocked by the guard model's rules
 # (`er-mechanics-powerstance-guard.block_hit` against `shield_guard` of the guarding weapon at the
 # window's judge, PvP): the attacker takes the guarded chip, `PUNISH_HP` times the share of the R1's
 # raw damage the guard passes, instead of `PUNISH_HP`, and pays its guarded stamina. A guarded hit
@@ -5144,9 +5139,8 @@ def strike_segments(A, strikes, dist, floor, touch, my_roll, cuts, windows, guar
     start = run if close > 0 and run is not None else floor
     out = []
     for delay, wd in A.reaction_delays():
-        # Version 28: his press carries his timing error as a dodge's does (`er-mechanics-ashes.pressed`:
-        # his reaction plus each error, a press before his floor coming out at it); until then the
-        # strike was pressed exactly at the later of the two.
+        # His press carries his timing error as a dodge's does (`er-mechanics-ashes.pressed`: his
+        # reaction plus each error, a press before his floor coming out at it).
         for press, w in A.pressed(delay, start, wd):
             base = press + close
             x = late - base
@@ -5485,8 +5479,8 @@ def net_parts(A, geo, value, situations, my_roll, strikes=None, value_one=None, 
                 # less; a tie keeps the roll.
                 s = strike_at(key, which)
                 # A tie keeps the roll, read with a hair of room: a strike that lands nothing before
-                # the attack lands whole is the roll's own worth summed in another order (version 21:
-                # the pool's health cap made Stars of Ruin's two differ by 2e-13).
+                # the attack lands whole is the roll's own worth summed in another order (Stars of
+                # Ruin's two differ by 2e-13 under the pool's health cap).
                 rn = o['value'] - o['punish_hp']
                 if s['value'] - s['punish_hp'] < rn - 1e-9 * max(1.0, abs(rn)):
                     o = s
@@ -5590,6 +5584,9 @@ def selftest():
         if not ok:
             sys.exit(f'FAIL {name}')
 
+    # The situations file's name (`situations_source_stamp`) ignores a comment and moves on code.
+    er_source_stamp.stamp_selftest_check(lambda ok, msg: check(msg, ok), situations_source_stamp,
+                                         SITUATIONS_SOURCES, HERE, "the situations' stamp")
     # The branch argument: the weapon branch would put no element on a spell.
     cats = [w for w in m.ar.weapons.values() if w.get('enableMagic') or w.get('enableMiracle')]
     check('catalysts exist', len(cats) > 20)
@@ -5729,8 +5726,8 @@ def selftest():
           round(late['p_punish'], 6) == round(late['p_evade'], 6) > 0 and soon['p_punish'] == 0.0)
     moons = m.by_name["rellana's twin moons"]
     # Per spell, whether a ref's hit lists are all, some or none `isInvalidatedByNoDamageInAir`.
-    # Since each of a record's hits is priced at its own member's AtkParam (2026-11-14), the lists
-    # show the ground members the strongest member used to hide: Magma Breath's and Theodorix's
+    # Each of a record's hits is priced at its own member's AtkParam, so the lists show the ground
+    # members beside the strongest one: Magma Breath's and Theodorix's
     # Magma's pools (70101, 70111) and one of Bayle's Flame Lightning's ref-2 lists (210701001). A
     # flight is jumpable only when every damaging node is (`flight` 'air'), so those three stay not.
     air = {}
@@ -5798,9 +5795,9 @@ def selftest():
     # A record's hits are its members' landed touches, each flown against him from its own spawn,
     # one per record lifetime (`record_hits`); a member that never reaches him adds none.
     es, ss = m.record_hits(10672000), m.record_hits(10403000)
-    # Round 4: the stars (10672001, shootAngleXMaxRandom 90, shootAngleYMaxRandom 360) are flown as
-    # their draws spread them (`er-mechanics-ashes.draw_quantile`), not all at the nominal heading
-    # (34 then), and the chain's interval timers start from their drawn first intervals.
+    # The stars (10672001, shootAngleXMaxRandom 90, shootAngleYMaxRandom 360) are flown as their
+    # draws spread them (`er-mechanics-ashes.draw_quantile`), not all at the nominal heading, and
+    # the chain's interval timers start from their drawn first intervals.
     check("a record's hits are its members' touches flown at him, one per lifetime: Elden Stars' 0.15 s record "
           "lands 27 on a defender 20 m out (4 by its longest member's touch, 66 with every star touching at its "
           "spawn, 34 with every star at its nominal heading), Shard Spiral's 0.3 s record 3 (its trail shards "
@@ -5821,7 +5818,7 @@ def selftest():
            sorted((li['atk'], li['bullet'], li['mult'], li['ticks'], li['rec']) for li in m.bullet_lists(2292)))
           == ([11], [{(303401310, 2292): 1, (303401305, 2294): 10}],
               [(303401305, 2294, 1, 10, m.bullet[2292]['dmgHitRecordLifeTime']), (303401310, 2292, 1, 1, 0.0)]))
-    # Version 22: a searching attached row (`er-mechanics-ashes.search_launched`) flies its
+    # A searching attached row (`er-mechanics-ashes.search_launched`) flies its
     # `HitBulletID` row in the same bullet (FUN_14039ee00, module doc), so a Phalanx blade is one
     # list over its hover and flight, one hit, not two: the pouch's `full` and the volley's worth
     # agree with what attack-similarity's caught defender lands (378.3, not 756.5).
@@ -5845,9 +5842,9 @@ def selftest():
     rec = {rid: m.record_hits(rid) for rid in (10421007, 10470005, 10470000, 210670000, 10670000, 10504000,
                                                 10451010)}
     lom6 = m._fly_records(210670000, m._damaging, 6.0)
-    # Round 4 (the random draws flown as their expected layout): Founding Rain's 17 clouds are laid
-    # around the full turn by their shootAngleYMaxRandom 360 rather than on one point, so their stars
-    # fall on a ring about the caster; the best spot is 1 m out and still lands 9 (it was 9 at 6 m).
+    # The random draws flown as their expected layout: Founding Rain's 17 clouds are laid around the
+    # full turn by their shootAngleYMaxRandom 360 rather than on one point, so their stars fall on a
+    # ring about the caster; the best spot is 1 m out and still lands 9.
     # Meteorite ref 1's drawn life (lifeRandomRange) moves its best spot off the axis to 10 m.
     check('flight gaps closed: Founding Rain ref 3 lands 9 at 1 m; Meteorite ref 2 1 on the axis, ref 1 1 off it '
           '(10 m, -30 deg); Light of Miquella 7 at 10 m and 1 at 6 m (was 5, the seeker overshooting); '
@@ -5859,15 +5856,12 @@ def selftest():
            rec[10670000]['records'][10670000][1], rec[10504000]['records'][10504000][1],
            (rec[10451010]['d'], rec[10451010]['records'][10451010][1]))
           == ((1.0, [9]), ([1], {}), ([1], {10470000: (10.0, -30)}), (10.0, [7], [1]), [2], [1], (2.0, [7])))
-    # Round 4: the punish geometry flies the record flight's bullets (`er-mechanics-ashes.fly_members`).
+    # The punish geometry flies the record flight's bullets (`er-mechanics-ashes.fly_members`).
     # A carrier (no damage of its own, targets opponents, stops on a character) dies on the defender
     # and makes its child at the contact. Cannon of Haima's ball (AtkParam_Pc 40800, no flat attack)
     # aimed at a defender 10 m (6 m) out meets him at 9.4 m (5.1 m) and its blast catches him 9.5
-    # (4.5) real frames after the cast; the old punish flight flew it through him to the ground at
-    # 21.1 m, made the blast there, and caught no one standing (inf at both, `MEASURED` on the round 3
-    # code). Light of Miquella's 999 m/s seeker dies on its first move and its child starts 0.4 m in
-    # front of him; its pillar catches him 58.5 real frames after the cast (round 3: its child was made
-    # 66 m out and caught no one).
+    # (4.5) real frames after the cast. Light of Miquella's 999 m/s seeker dies on its first move and
+    # its child starts 0.4 m in front of him; its pillar catches him 58.5 real frames after the cast.
     Aa, ta = m.ash()
     coh, lomt = Aa.bullet_tree(ta, 10408000), Aa.bullet_tree(ta, 210670000)
     caught = []
@@ -5993,8 +5987,7 @@ def selftest():
     check('flown straight one nail of the fan passes a defender 6 m ahead; aimed, all six reach him',
           (len(near.get(None, ())), len(near.get((0.0, 6.0), ()))) == (1, 6))
     no = ct.outcome(A, 6.0, 10.0, nv['roll'], [15.0], {})
-    # Version 22: he picks his roll's direction (`er-mechanics-ashes.dodge_families`). Pressed a
-    # quarter each, the four directions avoided some nails but not all of them.
+    # He picks his roll's direction (`er-mechanics-ashes.dodge_families`).
     check('at 6 m the defender picks a roll direction that avoids every nail (MEASURED 2026-11-16: '
           f"{no['moves']}, value {no['value']:.1f} of {no['base']:.1f})",
           round(no['base'], 6) == round(sum(nw.values()), 6) and no['value'] == 0.0 and no['p_evade'] > 0.999
@@ -6054,9 +6047,9 @@ def selftest():
           f"({[(x['src'], round(x['pitch'], 1)) for x in ml]}); Dragonmaw's byte 1 skips the lock-on turn",
           all(x['src'] == 'dummy axis' and x['aim'] for x in ml) and dl is not None and not dl['aim'])
     cm = A.CaughtModel.of(mgeo, dfn['poise'], mval)
-    # The pool's list by its place: since each of a record's hits is priced at its own member's
-    # AtkParam (2026-11-14) the breath's geometry holds the ball (70100, 1 hit, poise 324.7) and,
-    # second, the pool (70101, 12 ticks, no poise damage); until then one list of 13 hits at 70100.
+    # The pool's list by its place: each of a record's hits is priced at its own member's AtkParam,
+    # so the breath's geometry holds the ball (70100, 1 hit, poise 324.7) and, second, the pool
+    # (70101, 12 ticks, no poise damage).
     pools = [(gi, li, x) for gi, (g, _) in enumerate(mgeo) for li, x in enumerate(g['CAUGHT']['lists']) if x['n'] > 1]
     ticks = [round(cm.landed(d)[0][pools[0][0]][pools[0][1]] * pools[0][2]['n'], 2) for d in (4.0, 6.0)] if pools else None
     check(f"Magma Breath: a defender the breath catches takes {ticks} of its pool's {pools and pools[0][2]['n']} "
@@ -6067,27 +6060,24 @@ def selftest():
     sit = [(2.6, 14.0), (6.0, 14.0)]
     old = m.punish_values(mb, seal99, st99, sit, defender=plain, strikes=[15.0])[0]
     new = m.punish_values(mb, seal99, st99, sit, defender=dfn, strikes=[15.0])[0]
-    # Round 4: at 2.6 m the ball (10701000, aimed at the lock-on point in 3D, then 10 deg up) now
-    # misses a defender who rolls away at f60-66, so every roll direction has an escape and the
-    # breath lands nothing there (1430.5 / 184.0 before, -291 both now): the caught model has no
-    # landed tick to take off at 2.6 m, and takes them off at 6 m.
-    # Version 22: he picks his roll's direction (`er-mechanics-ashes.dodge_families`), and at 6 m too
-    # one direction escapes the breath, so both nets are his whole punish (-388, `MEASURED`
-    # 2026-11-16) and the caught model's ticks (the check above) take nothing off here.
+    # At 2.6 m the ball (10701000, aimed at the lock-on point in 3D, then 10 deg up) misses a
+    # defender who rolls away at f60-66, and he picks his roll's direction
+    # (`er-mechanics-ashes.dodge_families`): at 2.6 and 6 m one direction escapes the breath, so both
+    # nets are his whole punish (-388, `MEASURED` 2026-11-16) and the caught model's ticks take
+    # nothing off here.
     check(f"Magma Breath's punish at 2.6 / 6 m: {[round(x) for x in old]} with every tick credited -> "
           f"{[round(x) for x in new]}, at most the pool's largest health {top_hp} HP (each build's own cap)",
           all(b <= top_hp + 1e-6 and b <= a for a, b in zip(old, new)))
-    # Version 21: his whiff's recovery holds a caught defender. Savage Claws (Beast Claw, Magic, INT
+    # His whiff's recovery holds a caught defender. Savage Claws (Beast Claw, Magic, INT
     # 80): six claws at f17-71, menu poise with saRate 108, 108, 54, 54, 54, 216 (AtkParam_Pc
     # 700000290-295). A 62-poise defender is broken by the first claw and held by its stagger, so
     # the floors do not move him: hits 1-3. A 120-poise one is only flinched by the first: free at
     # once he rolls out under it (hit 1 alone); still in his recovery to f36 he stands, the second
     # claw breaks him (216 >= 120), its stagger ends the recovery and holds him to its roll cancel
     # (f24.5 + 25): hits 1-4.
-    # Version 27: free at once he rolls aside (the least of his escapes), but the attacker tracks him
+    # Free at once he rolls aside (the least of his escapes), but the attacker tracks him
     # at the clip's 600 deg/s (`TAE` 224 f15-63) with his lunge bending toward him, so claws 3-5 find
-    # him too; the sixth (f71-75) comes under JumpTable 7 (from f70) and misses (`MEASURED` 2026-11-16;
-    # until then the attacker never turned and the side roll left after claw 1).
+    # him too; the sixth (f71-75) comes under JumpTable 7 (from f70) and misses (`MEASURED` 2026-11-16).
     claws = m.skill_attack('Beast Claw', {'str': 16, 'dex': 18, 'int': 80}, affinity='Magic', defender=dfn)
     cpo = [round(l['poise'], 1) for g, _ in sorted(claws['geo'], key=lambda e: e[0]['T'].min())
            for l in g['CAUGHT']['lists']]
@@ -6128,11 +6118,9 @@ def selftest():
     m.attach_caught(ast_, ageo, av['hits'], aval)
     acm = A.CaughtModel.of(ageo, 62.0, aval)
     aplain = A.CaughtModel.of([({k: v for k, v in g.items() if k != 'HPR'}, fr) for g, fr in ageo], 62.0, aval)
-    # Round 4: the f11 cast's marker (10470151, life 0.1 s, lifeRandomRange 0.5) flies its mean
-    # drawn life, 0.35 s, and its meteor no longer meets him on the axis at any distance 0.5-14 m
-    # (`MEASURED`; that the longer rise is why is `INFERRED`). Until then it landed after the f6
-    # catch at 2 m without the record and nothing with it; now the record has nothing to hold back
-    # here, and this spell no longer exercises the caught model's record (still open).
+    # The f11 cast's marker (10470151, life 0.1 s, lifeRandomRange 0.5) flies its mean drawn life,
+    # 0.35 s, and its meteor does not meet him on the axis at any distance 0.5-14 m (`MEASURED`; that
+    # the longer rise is why is `INFERRED`), so the record has nothing to hold back here.
     check(f"Meteorite of Astel at 2 m: caught by the f6 meteor; the f11 one of its record misses him on the axis, "
           f"record or not ({acm.row(2.0, 0)[1]}; without the record {aplain.row(2.0, 0)[1]}), {acm.worth_of(2.0, 0):.0f} "
           f"lands either way",
@@ -6205,11 +6193,10 @@ def selftest():
         bval[h['frame']] = bval.get(h['frame'], 0.0) + h['damage'] * h['count']
     bparts = net_parts_aims(A, blevel, [('floor 4 m', bfloor)], bval, [(4.0, 30.0), (4.0, 0.0)], bv['roll'], [15.0],
                             defender=m.defender(150))
-    # Round 4: the bubble (10511000: no damage, targets opponents, stops on a character) is a carrier.
-    # Aimed at him it homes in (50 deg/s), stops on him at 3.2 m and bursts there, so it catches him
-    # (82.3 real frames; round 3 flew it through him and it never did), sooner than the free aim at
-    # the ground (89.8), and the outcome takes the aim at him in both recoveries (it took the floor
-    # aim in the long one).
+    # The bubble (10511000: no damage, targets opponents, stops on a character) is a carrier. Aimed
+    # at him it homes in (50 deg/s), stops on him at 3.2 m and bursts there, so it catches him (82.3
+    # real frames), sooner than the free aim at the ground (89.8), and the outcome takes the aim at
+    # him in both recoveries.
     blt = float(A._catches([g for g, _ in blevel], 4.0, None, [0.0])[1][0])
     bft = float(A._catches([g for g, _ in bfloor], 4.0, None, [0.0])[1][0])
     check(f"Great Oracular Bubble at 4 m: aimed at him the bubble stops on him and its burst catches him "
@@ -6218,9 +6205,9 @@ def selftest():
           m.floor_aims(gob, bspec) and math.isfinite(blt) and math.isfinite(bft) and blt < bft
           and any('HOMING' in g for g, _ in blevel) and not any('HOMING' in g for g, _ in bfloor)
           and [p['aim'] for p in bparts] == ['target', 'target'] and bparts[0]['net'] == 0.0)
-    # Version 22: that net is 0. Only the back roll is caught by the homing bubble at 4 m (587.8 of
-    # 587.8); forward and both sides escape it, aimed or free-aimed, and he now picks his direction
-    # (`er-mechanics-ashes.dodge_families`), where a quarter of his presses were caught before.
+    # That net is 0. Only the back roll is caught by the homing bubble at 4 m (587.8 of 587.8);
+    # forward and both sides escape it, aimed or free-aimed, and he picks his direction
+    # (`er-mechanics-ashes.dodge_families`).
     # The tap path (c0000.hks MagicFireRight_Upper_onUpdate): 045010 up to the release, then 045011.
     cs_, rb_, az_ = (m.by_name[x] for x in ('glintstone cometshard', 'rock blaster', 'comet azur'))
     check(f"Glintstone Cometshard's 045010 opens SpEffect {TAP_SPEFFECT} at its first frame "
@@ -6324,7 +6311,7 @@ def selftest():
         got = ctt.outcome(A, d, f, cs_tap['roll'], lstrike, {}, hp=dfn['hp'], poise=dfn['poise'], plan=cs_look.plan(d))
         cue = A.sequence_outcome(ctt.bursts(d), d, cue=cs_seen, floor=f, my_roll=cs_tap['roll'], strikes=lstrike,
                                  run=True, catches={}, caught=ctt._caught[round(d, 2)], hp=dfn['hp'])
-        # Since version 22 each roll direction is its own family with its own plan: he either waits
+        # Each roll direction is its own family with its own plan: he either waits
         # for the release (the cast read from there, exactly) or commits earlier in a direction that
         # escapes both casts.
         same.append(all(abs(got[x] - cue[x]) < 1e-9 for x in ('value', 'p_evade', 'p_punish'))
@@ -6466,11 +6453,11 @@ def selftest():
           and [round(x, 6) for x in dsp] == [float(k + s) for k, s in zip(range(13), dshow)]
           and dg.splits[2][3] == min(dg.splits[0][2], dg.splits[0][3]) and dg.splits[1][3] == min(dg.splits[0][1],
                                                                                                  dg.splits[0][3]))
-    # Version 28: the strike's press carries the dodge's timing error. One R1 landing 10 frames after
+    # The strike's press carries the dodge's timing error. One R1 landing 10 frames after
     # its press, in reach (1 m), against a first touch at f21: it lands when pressed before f11. His
     # reactions f8.45, 9.18, 9.67, 10.09, 10.50, 10.94, 11.44, 12.10, 13.31 plus the errors -2.20,
     # -1.19, -0.55, 0, +0.55, +1.19, +2.20 come before f11 in 7, 6, 6, 5, 4, 4, 3, 2 and 0 of 7: 37 of
-    # 63. Version 27 pressed at the reaction exactly: the first six, 42 of 63.
+    # 63 (pressed at the reaction exactly it would be 42).
     tstr = Strikes([10.0], [500.0])
     tsegs = strike_segments(A, tstr, 1.0, 0.0, 21.0, None, [], ())
     check(f"v28: the strike is pressed at each reaction plus each timing error (er-mechanics-ashes.pressed): an R1 "
@@ -6522,7 +6509,7 @@ def selftest():
           and sr_run[0]['net'] == sr_new[0]['net'] and sr_run[0]['strike']
           and sr_run[1] == sr_run[2] and sr_run[1]['strike'] and not sr_run[3]['strike']
           and not sr_run[3]['now']['strike'])
-    # Version 23: the strike prices what lands where it timed the first touch (`StrikeReach.where`).
+    # The strike prices what lands where it timed the first touch (`StrikeReach.where`).
     # From 8 m he runs in to `PUNISH_REACH_M`, where Stars of Ruin's charged stars meet him sooner
     # than at 8 m, so the touch and the price are both read there; up close nothing moves. A cast's
     # threats (`CastThreats.strike_reach`, the Nails) read their base by the same rule.
@@ -6538,7 +6525,7 @@ def selftest():
           srr.where(1.5) == 1.5 and sr_cl < sr_far and srr.touch(8.0) == sr_cl and srr.where(8.0) == sr_near
           and ct.strike_reach(A, 8.0)[3] == ct.strike_reach(A, sr_near if n_cl < n_far else 8.0)[3]
           and ct.strike_reach(A, 8.0)[1] == min(n_far, n_cl))
-    # Version 23: a re-aimed cast's first roll is timed from where its first reaching burst shows its
+    # A re-aimed cast's first roll is timed from where its first reaching burst shows its
     # timing (`er-mechanics-ashes.burst_cue`), as a volley's is. Glintstone Nail at 6 m read from the
     # cast rolls some of it away; its geometries given a search launch long after the flight, he
     # cannot roll before it lands and takes it whole.
@@ -6553,7 +6540,7 @@ def selftest():
           f"{oa_['base']:.1f}; read from a launch at f10000 it lands whole ({ob_['value']:.1f})",
           na_._dyn[(nk, 'cue')] == 0.0 and nb_._dyn[(nk, 'cue')] == 1e4 and oa_['value'] < oa_['base']
           and ob_['base'] > 0 and abs(ob_['value'] - ob_['base']) <= 1e-9 * ob_['base'])
-    # Version 23: a stance skill's geometries carry the stance press (`PRESS_CUE`, part 0's cue, the
+    # A stance skill's geometries carry the stance press (`PRESS_CUE`, part 0's cue, the
     # one `er-mechanics-ashes.skill_reaction` reads), so `net_parts` reads the dodge from it too; a
     # skill with no timed press carries none.
     us_ = m.skill_attack('Uchigatana', {'str': 20, 'dex': 20}, defender=dfn, stance='r1')
@@ -6588,8 +6575,8 @@ def selftest():
           and tg['spear'] == (((0.0, 65.0),), 460) and tg['sword'] == ((), None))
     # The same Stars of Ruin cast with a guard up over it (a synthetic `GUARD`: the Carian Thrusting
     # Shield two-handed at +25, judge 470), two pool R1s (a Dagger's and a Claymore's) breaking any
-    # poise. Guarded, they break nothing: in a state that goes on the cast lands whole and he rolls it
-    # as before, since striking now costs the caster only the guarded chip; in a state the guard
+    # poise. Guarded, they break nothing: in a state that goes on the cast lands whole and he rolls it,
+    # since striking costs the caster only the guarded chip; in a state the guard
     # reaction ends, the strike stops it and costs him the chip (the guard model's pass share of the
     # R1 times `PUNISH_HP`), not the R1; with no stamina left the guard breaks, it stops and costs the
     # chip and one more R1.

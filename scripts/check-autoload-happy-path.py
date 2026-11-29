@@ -17,9 +17,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_SRC = REPO_ROOT / "crates" / "er-quickload" / "src"
 # Read into the `lib` blob instead (see `main`).
 LIB_BLOB_PATHS = ("lib.rs", "lib_parts/", "constants.rs", "constants/")
-# The title/autoload/switch cluster moved into the er-title-flow crate
-# (docs/plans/title-flow-crate-extraction.md). It is the same logical module the
-# checks below were written against, so it stays part of the concatenated source.
+# The title/autoload/switch cluster moved into the er-title-flow crate. It is the same
+# logical module the checks below were written against, so it stays part of the
+# concatenated source.
 TITLE_FLOW_DIR = REPO_ROOT / "crates" / "er-title-flow" / "src"
 QUIT_MENU_CORE_DIR = REPO_ROOT / "crates" / "er-quit-menu-core" / "src"
 LIB = RUNTIME_SRC / "lib.rs"

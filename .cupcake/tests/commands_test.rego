@@ -57,13 +57,7 @@ test_nested_wrapper_payload_two_levels if {
 	push_main in commands.executed_texts(concat("", ["bash -c 'bash -c \"", push_main, "\"'"]))
 }
 
-# --- shells that were NOT on the list (2026-08-31) -----------------------------
-#
-# `(ba|z|k|da|a)?sh` covered eight names and missed three. fish is the one that
-# mattered: this repo's own AGENTS.md instructs agents to wrap commands for fish,
-# so `fish -c '<guarded command>'` was a bypass the instructions recommend.
-# Measured before the fix -- all three decomposed to the EMPTY set, which every
-# caller reads as "no payload here", i.e. an allow.
+# --- fish, csh and tcsh decompose like the other shells -----------------------
 
 test_fish_payload if {
 	push_main in commands.executed_texts(concat("", ["fish -c '", push_main, "'"]))
@@ -77,10 +71,7 @@ test_tcsh_payload if {
 	push_main in commands.executed_texts(concat("", ["tcsh -c '", push_main, "'"]))
 }
 
-# ... and the alternation must still consume the token WHOLE from its boundary,
-# so a longer word merely ENDING in a shell name is not a wrapper. Without this
-# the widening would be a licence to read any `*sh`-suffixed program's quoted
-# argument as shell.
+# ... and a longer word merely ending in a shell name is not a wrapper.
 test_longer_word_ending_in_a_shell_name_is_not_a_wrapper if {
 	not push_main in commands.executed_texts(concat("", ["mycsh -c '", push_main, "'"]))
 }
@@ -118,10 +109,7 @@ test_inner_quote_of_other_style_is_not_a_payload if {
 	}
 }
 
-# The false positive the nesting check exists for: a commit message DESCRIBING
-# the bypass names `bash -c '...'`, and splitting on `'` alone finds a span whose
-# preceding text ends in a wrapper. It is literal text inside the double-quoted
-# message, so it must not become an executed text.
+# A commit message naming `bash -c '...'` is literal text inside the double-quoted message.
 test_wrapper_named_inside_a_double_quoted_message_is_not_a_payload if {
 	text := concat("", [`git commit -m "the bypass form was bash -c '`, push_main, `'"`])
 	count(commands.executed_texts(text)) == 1
@@ -249,11 +237,9 @@ test_unbalanced_quotes_leave_text_raw if {
 	commands.executed_texts(text) == {text}
 }
 
-# --- single quotes beside a substitution (2026-10-15) --------------------------
+# --- single quotes beside a substitution --------------------------
 #
-# Nothing escapes single quotes, so a substitution elsewhere in the text is no reason to keep
-# them raw. Before this, `\.(go|rs)$` below kept its `(` and `|`, and `go` read as the Go
-# toolchain in command position.
+# Nothing escapes single quotes, so `\.(go|rs)$` below is blanked and `go` is no program.
 
 test_single_quoted_span_beside_a_substitution_is_neutralised if {
 	commands.executed_texts(`F=$(git diff --name-only | grep -E '\.(go|rs)$' | grep -v vendor)`) == {
@@ -315,12 +301,9 @@ test_unquoted_view_keeps_wrapper_payloads if {
 	push_main in commands.executed_unquoted_texts(concat("", ["bash -c '", push_main, "'"]))
 }
 
-# --- COMMAND POSITION ---------------------------------------------------------
+# --- command position ---------------------------------------------------------
 #
-# has_command_verb answers "is this word the program a shell would run", which is
-# what a destructive-verb test actually means. Assembled from parts, like
-# push_main above, so editing this file through a Bash command does not hand the
-# guards a literal root delete to read.
+# Assembled from parts, like push_main above, so this file holds no literal root delete.
 
 root_delete := concat(" ", ["rm", "-rf", "/"])
 
@@ -378,10 +361,7 @@ test_command_verb_after_then if {
 	commands.has_command_verb(concat("", ["if true; then ", root_delete, "; fi"]), "rm")
 }
 
-# The whole point: prose is not a program. Written in LOWER CASE deliberately --
-# callers fold case before testing verbs, and a capitalised "Install" would make
-# these pass on the case mismatch instead of on command position, which is not
-# the property under test.
+# Prose is not a program. Lower case, as callers fold case, so a pass is not a case mismatch.
 
 test_prose_word_in_rust_doc_comment_is_not_a_command_verb if {
 	not commands.has_command_verb("cat > src/lib.rs <<'EOF' /// install the detour EOF", "install")
@@ -404,14 +384,9 @@ test_has_verb_still_matches_prose_so_the_two_are_not_interchangeable if {
 	commands.has_verb("echo the installer will install things", "install")
 }
 
-# --- ABSOLUTE/RELATIVE PATH INVOCATION (2026-08-31) ----
+# --- absolute and relative path invocation ----
 #
-# command_position_prefix_pattern's anchor class is `(^|[;&|(){}\n])` -- a
-# leading path component (`/bin/`, `/usr/bin/`, `./`) is none of those
-# characters, and the character immediately before the verb is `/`, so before
-# this fix the anchor never lined up and `/bin/rm -rf .cupcake` was allowed
-# outright by CLAUDE-GUARD-LAYER-DESTRUCTIVE and BUILTIN-GIT-BLOCK-NO-VERIFY
-# alike (measured against the live policies, not just this helper).
+# A path prefix (`/bin/`, `./`) before the verb still resolves to a real anchor.
 
 abs_root_delete := concat(" ", ["/bin/rm", "-rf", "/"])
 
@@ -442,11 +417,8 @@ test_command_verb_behind_absolute_path_after_semicolon if {
 	commands.has_command_verb(concat("", ["echo hi; ", abs_root_delete]), "rm")
 }
 
-# THE NEGATIVE HALF, and the reason the group requires a trailing slash rather
-# than being a bare optional prefix: a word merely ENDING in the verb must not
-# match just because there happens to be a slash earlier in the same operand,
-# and a verb-shaped suffix with no preceding path component at all must not
-# match either.
+# The negative half: a word merely ending in the verb does not match, with or without an
+# earlier slash.
 
 test_word_ending_in_verb_with_path_prefix_is_not_a_command_verb if {
 	not commands.has_command_verb("scripts/confirm foo", "rm")
@@ -456,22 +428,15 @@ test_word_ending_in_verb_with_no_path_prefix_is_not_a_command_verb if {
 	not commands.has_command_verb("xmv foo bar", "mv")
 }
 
-# A slash-terminated substring deep inside an unrelated operand must not
-# manufacture a match either: there is no real anchor (string start or a
-# separator character) immediately before it, only a plain space, which
-# command_position_prefix_pattern does not treat as an anchor on its own.
+# A path operand mid-command has only a space before it, which is no anchor.
 test_path_operand_mid_command_is_not_a_command_verb if {
 	not commands.has_command_verb("cp foo /path/to/rm-similar-file", "rm")
 	not commands.has_command_verb("chmod +x /path/to/rm", "rm")
 }
 
-# --- shell segmentation (2026-08-31) -------------------
+# --- shell segmentation -------------------
 #
-# shell_segments moved here from guard_layer_destructive_guard.rego so the
-# vendored git_block_no_verify builtin could close the same co-presence defect
-# without a second copy. shell_statements is the coarser cut it is now built on:
-# statements only, pipelines kept whole, because a pipe carries data between the
-# commands it joins and a co-presence guard has to see that.
+# shell_statements keeps pipelines whole; shell_segments also cuts at pipes.
 
 test_statements_split_on_semicolon if {
 	commands.shell_statements("a x; b y") == {"a x", "b y"}
@@ -512,10 +477,7 @@ test_segments_drop_empty_pieces if {
 	commands.shell_segments(";; a x ;;") == {"a x"}
 }
 
-# The input contract: callers pass executed_texts output, where a separator
-# inside a quoted operand has already been blanked. Under that contract a quoted
-# `;` does not split -- which matters, because splitting in the wrong place
-# separates a verb from its operand and that is the fail-OPEN direction.
+# Under the input contract (executed_texts output) a quoted `;` is already blank and does not split.
 test_quoted_separator_does_not_split_under_the_contract if {
 	some text in commands.executed_texts(`rm -rf "a;b"`)
 	commands.shell_statements(text) == {`rm -rf "a b"`}

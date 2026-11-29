@@ -1,20 +1,17 @@
 //! A companion that cannot get back to the player, or to its enemy: `LAB_WORLD.tt_stuck_p` and
 //! `LAB_WORLD.tt_stuck_e`, read by the turtles' brain to jump instead of walking.
 //!
-//! A port of the lab's `stuckCheck` (`scripts/frida/spawn-npc.js`). It
-//! judges each companion by its own movement over the last [`STUCK_MS`], which a distance alone
-//! cannot: measured 2026-10-06, one stood about 66 m away for minutes while its approach goal kept
-//! running, and on 2026-10-07 the brain's own distance-only fallback fired unstick jumps at 6-10 m
-//! while the squad was following a moving player. Stuck means either:
+//! A port of the lab's `stuckCheck` (`scripts/frida/spawn-npc.js`), judging each companion by its
+//! movement over the last [`STUCK_MS`] (measured 2026-10-06/07: distance alone missed one stuck at
+//! 66 m and fired jumps at 6-10 m while following). Stuck means either:
 //!
 //! - pinned: more than [`STUCK_GAP`] m from the player and moved less than [`STUCK_MOVE`] m;
 //! - losing: more than [`STUCK_FAR`] m away and no [`STUCK_GAIN`] m closer while the player, who
 //!   could be running off, moved less than [`STUCK_MOVE`];
 //!
 //! and, toward its enemy, more than [`STUCK_ENEMY_GAP`] m from it and either not moving or not
-//! closing while the enemy stays put. Each one is named by its distance to the player (or to its
-//! enemy), which is a number the brain can work out for itself. The thresholds are the lab's,
-//! tightened there on 2026-10-06 ("far too loose").
+//! closing while the enemy stays put. Each is named by its distance to the player (or enemy). The
+//! thresholds are the lab's, as tightened on 2026-10-06.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 

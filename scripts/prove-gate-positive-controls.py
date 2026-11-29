@@ -54,17 +54,14 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# Both bounds obey the repo's 30s cap on every non-game operation
-# (scripts/check-no-timeouts.py, MAX_TIMEOUT_SECONDS). Nothing here needs more: the subject
-# gates cap their own subprocesses below that -- check-save-disable-warnings caps cargo at
-# 25s itself -- so a longer outer bound would only delay a verdict the gate has already made.
+# The repo's 30s cap on non-game operations (scripts/check-no-timeouts.py); the subject gates
+# cap their own subprocesses below it.
 GATE_TIMEOUT = 30.0
 
 RESULTS: list[tuple[str, str, str]] = []  # (gate, direction, PASS/FAIL)
 
-# A planted defect left in the tree is the worst outcome this tool can produce, and a bare
-# `finally` does not cover it (see the module docstring). The context managers below register
-# here; atexit and the fatal signals both drain it.
+# Every planted defect registers here; atexit and the fatal signals both drain it, since SIGTERM
+# skips `finally`.
 _PENDING: "dict[Path, bytes | None]" = {}  # path -> original bytes, or None if it did not exist
 
 
@@ -97,10 +94,7 @@ for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
 
 
 def run(cmd, env=None, cwd=None):
-    # The bound is the module constant rather than a parameter: no caller ever wanted a
-    # different one, and check-no-timeouts.py can only verify a literal or a module
-    # constant -- a variable reads to it as unbounded, which is how this tool first failed
-    # the very gate it exists to prove.
+    # A module constant, not a parameter: check-no-timeouts.py reads a variable as unbounded.
     try:
         p = subprocess.run(
             cmd, cwd=str(cwd or ROOT), capture_output=True, text=True,
@@ -160,14 +154,10 @@ def inconclusive(gate: str, direction: str, why: str) -> None:
 
 
 def expect(gate: str, direction: str, rc: int, out: str, want_red: bool, mentions=()):
-    """Record one control. ``mentions`` are substrings the failure message must carry --
-    a gate that goes red without naming the defect is red for an unknown reason.
+    """Record one control. ``mentions`` are substrings the failure message must carry.
 
-    A 124 is not a red verdict: it means the gate did not finish inside the repo's 30s cap on
-    non-game operations, which several whole-tree scans here genuinely straddle
-    (check-no-timeouts ~29s, check-oracle-writers ~22s, both longer under load). Counting that
-    as red would let a gate that never ran look sensitive, which is the exact error this tool
-    exists to catch."""
+    A 124 (timeout under the 30s cap) is inconclusive, never red: several whole-tree scans
+    straddle the cap (check-no-timeouts ~29s, check-oracle-writers ~22s)."""
     if rc == 124:
         inconclusive(gate, direction, "gate did not finish inside the repo's own 30s cap")
         return False
@@ -192,14 +182,8 @@ CONTROLS: "dict[str, tuple[bool, object]]" = {}  # name -> (is_fast, fn)
 
 
 def control(name: str, fast: bool = True, baseline: "list[str] | None" = None):
-    """Register a control.
-
-    ``baseline`` is the unmutated gate command. A control can only be read off a green
-    baseline: if the gate is already red -- which happens routinely on a shared branch,
-    where another agent's in-flight edit can remove a line a gate asserts -- then both the
-    mutated and unmutated runs are red and the comparison says nothing. That is reported as
-    inconclusive with the baseline's own message, never as a failing control.
-    """
+    """Register a control. ``baseline`` is the unmutated gate command; an already-red baseline
+    makes the control inconclusive, never failing."""
     def deco(fn):
         def wrapped():
             if baseline is not None:
@@ -234,8 +218,7 @@ def _lossy():
          baseline=["python3", "scripts/check-no-thread-suspension.py"])
 def _suspend():
     g = ["python3", "scripts/check-no-thread-suspension.py"]
-    # The primitive name is assembled rather than written whole, so this control file does not
-    # itself carry an ungated call site for the gate it proves.
+    # Assembled, so this file carries no ungated call site of its own.
     primitive = "Suspend" + "Thread"
     declaration = 'unsafe extern "system" {\n    fn %s(thread: isize) -> u32;\n}\n' % primitive
     call = "    unsafe { %s(thread) };\n" % primitive
@@ -244,15 +227,13 @@ def _suspend():
         rc, out = run(g)
         expect("no-thread-suspension", "sens/ungated-call", rc, out, True,
                ["_pc_probe_suspend.rs", primitive])
-    # `profiler_rip_enabled` is the approved opt-in in the baseline's gate table. Textual: this
-    # file never compiles, and the gate reads source rather than a build.
+    # `profiler_rip_enabled` is the approved opt-in; the gate reads source, never a build.
     ok = (declaration + "fn _pc_probe_freeze(thread: isize) {\n"
           + "    if !profiler_rip_enabled() {\n        return;\n    }\n" + call + "}\n")
     with new_file("_pc_probe_suspend.rs", ok):
         rc, out = run(g)
         expect("no-thread-suspension", "spec/gated-by-opt-in", rc, out, False)
-    # The baseline is the third route, and it does not work on its own: without the in-source
-    # justification the gate still goes red, which is what keeps an exemption visible at the code.
+    # A baseline entry without the in-source justification is still red.
     with edit_file("crates/er-crash-logging-core/src/hang.rs",
                    lambda t: t.replace("/// Thread suspension: this is the one suspender",
                                        "/// This is the one suspender", 1)):
@@ -264,14 +245,11 @@ def _suspend():
 @control("no-timeouts", fast=False)
 def _timeouts():
     g = ["python3", "scripts/check-no-timeouts.py"]
-    # assembled, never written literally: check-no-timeouts.py scans .py source text, so a
-    # literal over-cap timeout in this file would make the control tool fail the gate it proves.
+    # Assembled: check-no-timeouts.py scans this file's source too.
     over_cap = "timeout=" + str(20 * 30)
     py600 = ("\n\ndef _pc_probe():\n    import subprocess\n"
              "    subprocess.run(['true'], " + over_cap + ")\n")
-    # This gate's own whole-tree scan measures 28-31s, straddling the 30s cap it enforces, so a
-    # harness that obeys the cap cannot reliably complete it. A 124 here is that collision, not a
-    # blind gate: run it standalone to see the control.
+    # This gate's own scan measures 28-31s, straddling the cap; run it standalone on a 124.
     with edit_file("scripts/detect-proc.py", lambda t: t + py600):
         rc, out = run(g)
         if rc == 124:
@@ -310,8 +288,7 @@ def _retired():
 
 @control("rust-file-sizes")
 def _sizes():
-    # Run against an isolated root: the live tree is periodically over the limit from
-    # in-flight work, and a control cannot be read off an already-red baseline.
+    # An isolated root: the live tree is sometimes over the limit from in-flight work.
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         (root / "a.rs").write_text("// x\n" * 3400)
@@ -338,8 +315,7 @@ def _md():
          baseline=["python3", "scripts/check-launch-guardrails.py", "--audit"])
 def _launch():
     g = ["python3", "scripts/check-launch-guardrails.py", "--audit"]
-    # assembled from pieces so the repo's own Cupcake launch guard does not (correctly)
-    # refuse the shell command that carries this control.
+    # Assembled, so the Cupcake launch guard does not refuse the command carrying this file.
     forbidden = "steam:" + "//" + "rungameid/" + "12456" + "20"
     with edit_file("AGENTS.md", lambda t: t.replace("Do not bundle `ersc.dll`",
                                                     "Do not bundle the co-op DLL", 1)):
@@ -359,8 +335,7 @@ def _launch():
 
 @control("native-continue-static")
 def _native_continue():
-    # The image is ground truth and must not be touched; the mutable input is the gate's
-    # own claim about where a byte window sits. A false claim must be rejected.
+    # The image is never touched; the gate's own claimed RVA is mutated.
     s = "scripts/check-native-continue-static.py"
     with edit_file(s, lambda t: t.replace("CONTINUE_LOAD = 0x14067CA50",
                                           "CONTINUE_LOAD = 0x14067CA60", 1)):
@@ -415,7 +390,7 @@ def _reload_trace():
     with new_file(p, bad):
         rc, out = run(g)
         expect("reload-trace-policy", "sens/env-gate+game-write", rc, out, True)
-    # the 2026-08-30 false positive: the same words as prose must stay green.
+    # The same words as prose must stay green.
     prose = ('// History: this crate used to call std::env::var("ER_QUICKLOAD_X") and\n'
              '// product_autoload_enabled(); both were removed.\npub fn _pc_probe() {}\n')
     with new_file(p, prose):
@@ -545,8 +520,7 @@ SIGNAL_TESTS = {
 
 @control("cupcake-signal-tests", fast=False)
 def _signals():
-    # These tests drive the real shell signal as a subprocess, so blinding the test's own
-    # regexes proves nothing -- the subject is the shell script. Stub it in both directions.
+    # The tests drive the real shell signal, so the signal is stubbed in both directions.
     silent = "#!/usr/bin/env bash\nexit 0\n"
     always = "#!/usr/bin/env bash\necho 'PROBE:always-fires'\n"
     for test, sig in SIGNAL_TESTS.items():
@@ -559,26 +533,15 @@ def _signals():
 @control("unexecuted-promise-openers",
          baseline=["python3", "scripts/test-unexecuted-promise-signal.py"])
 def _promise_openers():
-    """Two holes let one sentence through; each fix must be load-bearing on its own.
-
-    The production failure (2026-09-01) was the turn-ending "I'm closing it rather than pushing an
-    empty merge commit to make an empty PR green". Nothing ran `gh pr close`, the PR stayed open, and
-    the user had to notice and ask. It needed BOTH: OPENER_RE had no bare present continuous, and
-    `close` was missing from the concrete-action allowlist -- so fixing only the opener would have
-    left the sentence with no verb to commit to, and the regression case would have stayed green
-    while the reported failure was still live. One arm per hole, reverted independently, because a
-    single combined control cannot tell which half is actually doing the work.
-
-    The generic `cupcake-signal-tests` control stubs the whole signal out; these two mutate the exact
-    lines instead, which is the sharper question for a matcher that grew a case.
-    """
+    """Each fix that let "I'm closing it rather than pushing ..." through must be load-bearing on
+    its own: the bare present continuous in OPENER_RE, `close` in the action list, and
+    de-gerunding. One arm per fix, each reverted independently."""
     g = ["python3", "scripts/test-unexecuted-promise-signal.py"]
     s = ".cupcake/signals/last_assistant_unexecuted_promise.sh"
-    # Each arm must fail this case -- the verbatim production sentence -- not merely fail somewhere.
-    # A control that goes red for an unrelated reason proves nothing about the reported failure.
+    # Each arm must fail this verbatim production case, not merely fail somewhere.
     FROZEN_CASE = "true-positive-the-present-continuous-instance"
 
-    # Sensitivity 1: the opener set back to what it was -- no bare present continuous.
+    # Sensitivity 1: no bare present continuous.
     with edit_file(s, lambda t: t.replace(
             '    r"|i[\'\u2019]?m|i\\s+am)\\b",\n',
             '    r")\\b",\n', 1)):
@@ -586,15 +549,14 @@ def _promise_openers():
         expect("unexecuted-promise-openers", "sens/opener-lacks-present-continuous", rc, out, True,
                [FROZEN_CASE])
 
-    # Sensitivity 2: the opener kept, `close` removed from actions. The sentence still has no verb.
+    # Sensitivity 2: `close` removed from actions.
     with edit_file(s, lambda t: t.replace(
             '    "close", "archive", "retire", "withdraw", "abandon",\n', "", 1)):
         rc, out = run(g)
         expect("unexecuted-promise-openers", "sens/close-not-an-action", rc, out, True,
                [FROZEN_CASE])
 
-    # Sensitivity 3: de-gerunding removed. The opener matches and `close` is listed, but "closing"
-    # never resolves to it -- the third way this same sentence goes quiet.
+    # Sensitivity 3: de-gerunding removed, so "closing" never resolves to `close`.
     with edit_file(s, lambda t: t.replace(
             "        base = base_of_gerund(word)\n        if base:\n            return base\n",
             "        base = None\n", 1)):
@@ -602,9 +564,7 @@ def _promise_openers():
         expect("unexecuted-promise-openers", "sens/no-de-gerunding", rc, out, True,
                [FROZEN_CASE])
 
-    # SPECIFICITY: a legitimate future broadening of the allowlist. The suite is behavioural, not a
-    # checksum over the verb list, so adding a verb no case exercises must leave it green. A gate
-    # that reddened here would make every later verb addition look like a regression.
+    # Specificity: adding a verb no case exercises stays green.
     with edit_file(s, lambda t: t.replace(
             '    "close", "archive", "retire", "withdraw", "abandon",\n',
             '    "close", "archive", "retire", "withdraw", "abandon", "pcprobeverb",\n', 1)):
@@ -631,8 +591,7 @@ def _policies():
 def _watchdog():
     g = ["python3", "scripts/test-semaphore-watchdog.py"]
     s = "scripts/semaphore_watchdog.py"
-    # NOTE: emptying TEARDOWN_STALL's value is not caught -- the test imports the constant
-    # and compares against it, so both sides move together. Mutate the logic instead.
+    # Logic, not TEARDOWN_STALL's value: the test imports that constant, so both sides would move.
     with edit_file(s, lambda t: t.replace("            if prev is not None and cur > prev:",
                                           "            if prev is not None and cur >= prev:", 1)):
         rc, out = run(g)
@@ -676,7 +635,7 @@ def _single_dll():
          baseline=["python3", "scripts/check-own-load-save-rejection-guard.py"])
 def _own_load():
     g = ["python3", "scripts/check-own-load-save-rejection-guard.py"]
-    # rename by SHORTENING: appending a suffix leaves the required token present as a prefix.
+    # Rename by shortening: a suffix leaves the required token present as a prefix.
     with edit_file("crates/er-quickload/src/save_redirect/path_hooks.rs",
                    lambda t: t.replace("oracle_own_load_save_repeated_identical_rejections",
                                        "oracle_own_load_save_repeated_ident_rejections")):
@@ -717,26 +676,18 @@ def _oracle_writers():
 @control("counter-writers", fast=False,
          baseline=["python3", "scripts/check-counter-writers.py"])
 def _counter_writers():
-    """The SUPERSET gate: a counter declared with no write site anywhere, read or not.
-
-    check-oracle-writers only fires on `writes == 0 and reads > 0`, so the unread majority --
-    85 counters on 2026-08-31 -- is invisible to it by design. Both directions are proved here,
-    plus the refusal that keeps the gate from ever deleting a macro-written counter.
-    """
+    """A counter declared with no write site anywhere, read or not (check-oracle-writers covers
+    only read ones), plus the refusal on a macro-written counter."""
     g = ["python3", "scripts/check-counter-writers.py"]
     w = "crates/er-telemetry-core/src/counters.rs"
 
-    # Sensitivity 1: a counter declared and written nowhere and read nowhere -- the whole point of
-    # this gate, and the exact shape its sibling deliberately ignores.
+    # Sensitivity 1: declared, never written, never read.
     with edit_file(w, lambda t: t + "\npub static PC_PROBE_UNWRITTEN: AtomicU64 = AtomicU64::new(0);\n"):
         rc, out = run(g)
         expect("counter-writers", "sens/declared-never-written", rc, out, True,
                ["PC_PROBE_UNWRITTEN"])
 
-    # Sensitivity 2: delete a real write site. SIMULATED_INPUT_PRESSES_TOTAL feeds the
-    # `simulated_button_presses_total` telemetry field and is written at exactly one place; the
-    # mutant keeps the read so the only thing that changes is that the counter stopped moving --
-    # which is precisely the defect (a live oracle silently pinned to 0) rather than a syntax edit.
+    # Sensitivity 2: SIMULATED_INPUT_PRESSES_TOTAL's one real write site replaced by a read.
     h = "crates/er-quickload/src/hooks.rs"
     real_write = "SIMULATED_INPUT_PRESSES_TOTAL.fetch_add(count, Ordering::SeqCst);"
     lost_write = "let _ = (SIMULATED_INPUT_PRESSES_TOTAL.load(Ordering::SeqCst), count);"
@@ -745,23 +696,20 @@ def _counter_writers():
         expect("counter-writers", "sens/real-write-site-deleted", rc, out, True,
                ["SIMULATED_INPUT_PRESSES_TOTAL"])
 
-    # Specificity 1: declared and written -- must stay green, or the gate is red on everything.
+    # Specificity 1: declared and written.
     with edit_file(w, lambda t: t + "\npub static PC_PROBE_WRITTEN: AtomicU64 = AtomicU64::new(0);\n"
                                     "pub fn pc_probe_bump() { PC_PROBE_WRITTEN.fetch_add(1, Ordering::Relaxed); }\n"):
         rc, out = run(g)
         expect("counter-writers", "spec/declared-and-written", rc, out, False)
 
-    # Specificity 2: the by-reference trampoline. A MinHook original is written through the
-    # reference handed to the installer, never by name; flagging it would punish every hook.
+    # Specificity 2: a MinHook original, written through the reference handed to the installer.
     with edit_file(w, lambda t: t + "\npub static PC_PROBE_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);\n"
                                     "pub fn pc_probe_install() { register(addr, detour, &PC_PROBE_TRAMPOLINE); }\n"):
         rc, out = run(g)
         expect("counter-writers", "spec/by-reference-trampoline", rc, out, False)
 
-    # Specificity 3, the frozen negative this gate exists to respect: a counter written only
-    # through an identifier a macro constructs. The literal name is absent from the write site, so
-    # a name search calls it dead and a deletion follows. The gate must refuse (exit 2) and name
-    # the file instead -- red, but for the honest reason, and never a deletion.
+    # A counter written only through a macro-constructed identifier: the gate must refuse (exit 2)
+    # and name the file, never call it dead.
     macro = "crates/er-telemetry-core/src/_pc_probe_macro.rs"
     with new_file(macro, "macro_rules! pc_probe_bump {\n"
                          "    ($name:ident) => { $name.fetch_add(1, Ordering::SeqCst) };\n}\n"):
@@ -769,8 +717,7 @@ def _counter_writers():
         expect("counter-writers", "sens/macro-constructed-write-refused", rc, out, True,
                ["REFUSING", "_pc_probe_macro.rs"])
 
-    # ...and the opposite blind: a benign `$x:ident` macro that performs no atomic write must not
-    # make the gate refuse. A gate that refuses on every macro in the tree has no verdict at all.
+    # A benign `$x:ident` macro with no atomic write must not make it refuse.
     benign = "crates/er-telemetry-core/src/_pc_probe_benign.rs"
     with new_file(benign, "macro_rules! pc_probe_trace {\n"
                           "    ($x:ident) => { println!(\"{}\", $x) };\n}\n"):
@@ -781,58 +728,40 @@ def _counter_writers():
 @control("test-target-coverage",
          baseline=["python3", "scripts/check-test-target-coverage.py"])
 def _test_target_coverage():
-    """The UNEXECUTED-test GATE: a crate whose `#[test]`s no `cargo test` line ever selects.
-
-    `default-members = ["crates/er-quickload"]` makes a bare `cargo test` select one of 64
-    crates, so a crate is covered only by being named. On 2026-08-31 that left 251 test
-    functions across 15 crates that had never executed once; they were wired up and the gate
-    armed on 2026-09-01. The controls below plant each of the three defects it claims to
-    catch, then two lookalikes it must not call defects.
-    """
+    """A crate whose `#[test]`s no `cargo test` line selects (`default-members` makes a bare
+    `cargo test` select one crate). Three defects, then two lookalikes."""
     g = ["python3", "scripts/check-test-target-coverage.py"]
     sh = "scripts/check.sh"
     allow = "scripts/unexecuted-tests-allowlist.txt"
     drop = lambda t: t.replace("-p er-save-suppress ", "", 1)  # noqa: E731
 
-    # Sensitivity 1: the original defect, exactly. Un-name one crate on the batch line and its
-    # 53 tests stop executing -- while `cargo test` still prints "ok" for everything else, which
-    # is what made this class invisible for as long as it was.
+    # Sensitivity 1: one crate un-named on the batch line.
     with edit_file(sh, drop):
         rc, out = run(g)
         expect("test-target-coverage", "sens/crate-dropped-from-check-sh", rc, out, True,
                ["er-save-suppress", "host lib tests"])
 
-    # Sensitivity 2: The ratchet. An allowlist entry for a crate that is covered must fail as
-    # stale. Without this the file is append-only: every fix leaves behind a line claiming debt
-    # that no longer exists, and the list stops being readable as a count of what is unrun.
+    # Sensitivity 2: an allowlist entry for a covered crate fails as stale.
     with edit_file(allow, lambda t: t + "er-save-suppress  no-host-runner  # pc probe\n"):
         rc, out = run(g)
         expect("test-target-coverage", "sens/stale-allowlist-entry", rc, out, True,
                ["er-save-suppress", "no longer an offender"])
 
-    # Sensitivity 3: a test file no module tree reaches. cargo never compiles it, so these are
-    # not merely unrun -- they were never built, and a `cargo test` that passes says nothing
-    # about them.
+    # Sensitivity 3: a test file no module tree reaches, so cargo never compiles it.
     orphan = "crates/er-safe-input/src/_pc_probe_orphan.rs"
     with new_file(orphan, "#[cfg(test)]\nmod tests {\n    #[test]\n    fn pc_probe() {}\n}\n"):
         rc, out = run(g)
         expect("test-target-coverage", "sens/orphaned-test-file", rc, out, True,
                ["_pc_probe_orphan.rs", "NO module tree reaches"])
 
-    # Specificity 1: the orphan lookalike. The same file, reached by a `mod` declaration, is
-    # ordinary new code in a crate that already has a runner. A gate that cannot tell those
-    # apart makes every new file a finding and gets routed around.
+    # Specificity 1: the same file reached by a `mod` declaration in a covered crate.
     wired = "crates/er-safe-input/src/_pc_probe_wired.rs"
     with new_file(wired, "#[cfg(test)]\nmod tests {\n    #[test]\n    fn pc_probe() {}\n}\n"):
         with edit_file("crates/er-safe-input/src/lib.rs", lambda t: t + "\nmod _pc_probe_wired;\n"):
             rc, out = run(g)
             expect("test-target-coverage", "spec/new-tests-in-a-covered-crate", rc, out, False)
 
-    # Specificity 2: coverage is not check.sh's alone. Drop the crate from check.sh and name it
-    # in the CI workflow -- one of the three RUNNER_SOURCES -- and it is still covered, so the
-    # gate must go back to green. This is what stops sensitivity 1 from being satisfied by a
-    # gate that merely greps one file, and it is the parity failure that put er-soulsformats and
-    # er-param-inspect in check.yml and nowhere else.
+    # Specificity 2: dropped from check.sh but named in the CI workflow, another RUNNER_SOURCE.
     with edit_file(sh, drop):
         with edit_file(".github/workflows/check.yml",
                        lambda t: t + "\n          cargo test -p er-save-suppress\n"):
@@ -873,7 +802,7 @@ def _freshness():
         expect("dll-freshness", "sens/refusal-disabled", rc, out, True)
 
     def skip_unknown(t):
-        # accept-and-skip an artifact name the workspace does not build, instead of refusing.
+        # Skip an artifact name the workspace does not build instead of refusing.
         i = t.find('\t\tif [[ -z "$pkg" ]]; then')
         tail = "\t\t\tcontinue\n\t\tfi"
         j = t.find(tail, i)
@@ -903,18 +832,10 @@ def _prologue_masks():
 @control("hook-targets", fast=False,
          baseline=["python3", "scripts/audit-hook-targets.py", "--selftest"])
 def _hook_targets():
-    """The gate that decides where a detour may be written on the installed build.
-
-    Its two arms fail in opposite directions and both are planted here. The entry arm going
-    blind admits a hook into the middle of a function; the branch-scan arm losing its bound
-    refuses correct rows instead -- which is how it failed on 2026-08-31, manufacturing a
-    `jno` out of two bytes of inter-function padding after a 14-byte leaf's `ret`.
-
-    The specificity control is the one that matters for the bound: widening the scan cap must
-    change no verdict, because after the fix the answer is a property of the function's extent
-    and not of an arbitrary window. Under the unbounded scan it was a property of the window,
-    and how far past the `ret` it happened to read decided the verdict.
-    """
+    """Where a detour may be written. The entry arm going blind admits a mid-function hook; the
+    branch scan losing its bound refuses correct rows (a `jno` decoded from padding after a
+    14-byte leaf's `ret`). Widening the scan cap must change no verdict, since the answer is the
+    function's extent."""
     f = "scripts/audit-hook-targets.py"
     g = ["python3", f, "--selftest"]
     with edit_file(f, lambda t: t.replace("    end = body_end(blob, va)\n", "    end = None\n", 1)):
@@ -948,20 +869,9 @@ def _provenance():
 @control("expression-constants",
          baseline=["python3", "scripts/check-expression-constants.py"])
 def _expression_constants():
-    """Is a constant's value actually visible to the gates that judge values?
-
-    This gate was unwired on 2026-08-31 (red at head over SELECTOR_CTX_OFFSET_F8) and re-armed
-    on 2026-08-31 once that constant settled. Re-arming a gate is only worth anything if the
-    gate would notice something, and the specific way this one can go quiet is not a matcher
-    that stops matching -- it is a declaration that falls out of the census, which reads
-    exactly like a declaration that was checked and passed.
-
-    So the sensitivity arm plants a declaration whose value is an opaque CALL: it is in the
-    address population by name, it cannot be folded, and it is in no exception list. The gate
-    must name it. The specificity arm plants the same constant at a foldable value, where
-    staying green is the whole point -- a gate that went red on every new `*_RVA` would be red
-    on most working trees in this repo.
-    """
+    """Is a constant's value visible to the gates that judge values? This gate goes quiet when a
+    declaration falls out of the census. An unfoldable call in an unlisted `*_RVA` must be named;
+    the same constant at a foldable value stays green."""
     g = ["python3", "scripts/check-expression-constants.py"]
     probe = "crates/er-game-base/src/_pc_probe_expr.rs"
 
@@ -976,12 +886,8 @@ def _expression_constants():
         rc, out = run(g)
         expect("expression-constants", "spec/foldable-literal", rc, out, False)
 
-    # The departure arm (added 2026-08-31 with the coverage floor). The other way this gate goes
-    # quiet is a declaration leaving the census, which until the floor existed printed nothing at
-    # all: measured across the 22 minutes between d130b4ee and 4b4a9722, 28 names left the address
-    # population and 30 arrived, so the total moved by +2 and said nothing about the 28.
-    # `DLSTRING_WCHAR_SUBSTR_RVA` occurs exactly once in crates/ -- its own declaration -- so
-    # renaming it away from `*_RVA` takes it out of the population with no other site to fix.
+    # A declaration leaving the census (2026-08-31: 28 names left and 30 arrived, total +2).
+    # `DLSTRING_WCHAR_SUBSTR_RVA` occurs once in crates/, its own declaration.
     departed = "DLSTRING_WCHAR_SUBSTR_RVA"
     with edit_file(
         "crates/er-quickload/src/constants/anti_debug.rs",
@@ -991,11 +897,8 @@ def _expression_constants():
         expect("expression-constants", "sens/coverage-departure", rc, out, True,
                [departed, "coverage LEFT silently"])
 
-    # The third-state arm. A field offset whose only number comes from a `const _: () = assert!`
-    # pin is deliberately not counted as evaluated -- and it is not a failure either. Reading that
-    # double absence as "the constant left the population" is what took this gate red on
-    # 2026-08-31, demanding the deletion of five accurate `CHR_ASM_*` exceptions the day somebody
-    # pinned those offsets against the ctor disassembly. Listed + pin-valued must stay green.
+    # A field offset whose only number is a `const _: () = assert!` pin is neither evaluated nor
+    # a departure. Listed and pin-valued stays green.
     pin_probe = "crates/er-game-base/src/_pc_probe_pin.rs"
     pinned = (
         "pub const PC_PROBE_PIN_OFFSET: usize = core::mem::offset_of!(NotModelled, member);\n"
@@ -1015,20 +918,13 @@ def _expression_constants():
 @control("object-field-offsets",
          baseline=["python3", "scripts/check-object-field-offsets.py"])
 def _object_field_offsets():
-    """The gate that decides whether a declared struct-field offset is a field at all.
+    """Is a declared struct-field offset a field at all?
 
-    The defect planted first is not synthetic: it is the literal value
-    `CS_SYSTEM_STEP_CURRENT_STATE_OFFSET = 0x40` that shipped from the constant's introduction
-    until 2026-08-31. The field is at 0x48; 0x40 holds a live `DLAllocator*`, so
-    `oracle_system_step_label` read a pointer's low half, failed its `0..=20` range test and
-    printed `"?"` with `oracle_system_step_state = -95247096` on every run. Nothing faulted and
-    nothing drifted -- it was equally wrong on 1.16.2 -- so this is the one shape a
-    1.16.2-vs-1.17 drift comparison structurally cannot see, and the reason to prove this gate
-    catches it rather than assume the family does.
-
-    The two specificity arms matter as much. A gate that went red on any second definition would
-    punish the constants this tree duplicates across independently-shipped crates on purpose, and
-    one that went red on the number 0x40 anywhere would be red on a large fraction of the tree.
+    The first defect is the real one: `CS_SYSTEM_STEP_CURRENT_STATE_OFFSET = 0x40` shipped until
+    2026-08-31. The field is at 0x48; 0x40 holds a live `DLAllocator*`, so
+    `oracle_system_step_label` printed `"?"` with `oracle_system_step_state = -95247096`. It was
+    wrong on 1.16.2 too, so no drift comparison could see it. Agreeing duplicates across crates and
+    an unrelated 0x40 must stay green.
     """
     g = ["python3", "scripts/check-object-field-offsets.py"]
     home = "crates/er-game-base/src/rva.rs"
@@ -1041,21 +937,18 @@ def _object_field_offsets():
         expect("object-field-offsets", "sens/offset-never-a-field", rc, out, True,
                ["CS_SYSTEM_STEP_CURRENT_STATE_OFFSET", "0x48"])
 
-    # Sensitivity 2: a drifted copy in another file. The gate looks for the name everywhere
-    # precisely so a second crate's stale duplicate cannot hide behind a correct original.
+    # Sensitivity 2: a drifted copy in another file.
     with new_file(dup, "pub const CS_SYSTEM_STEP_CURRENT_STATE_OFFSET: usize = 0x40;\n"):
         rc, out = run(g)
         expect("object-field-offsets", "sens/drifted-duplicate", rc, out, True,
                ["CS_SYSTEM_STEP_CURRENT_STATE_OFFSET", "_pc_probe_sysstep.rs"])
 
-    # Specificity 1: the same duplicate, agreeing. Deliberate duplication across crates is how
-    # this tree ships independent DLLs; it must stay green.
+    # Specificity 1: the same duplicate, agreeing.
     with new_file(dup, "pub const CS_SYSTEM_STEP_CURRENT_STATE_OFFSET: usize = 0x48;\n"):
         rc, out = run(g)
         expect("object-field-offsets", "spec/agreeing-duplicate", rc, out, False)
 
-    # Specificity 2: an unrelated offset constant that happens to be 0x40. The gate pins names to
-    # measured fields; it has no opinion about the number.
+    # Specificity 2: an unrelated offset constant that happens to be 0x40.
     with new_file(dup, "pub const PC_PROBE_UNRELATED_OFFSET: usize = 0x40;\n"):
         rc, out = run(g)
         expect("object-field-offsets", "spec/unrelated-constant-same-value", rc, out, False)
@@ -1064,40 +957,30 @@ def _object_field_offsets():
 @control("offset-census-kinds",
          baseline=["python3", "scripts/audit-name-derived-offsets.py", "--selftest"])
 def _offset_census_kinds():
-    """The census's kinds table: does `--selftest` notice when an exclusion stops being true?
-
-    The census demotes rows out of its headline number using `scripts/offset-census-kinds.tsv`.
-    That is the number's weakest joint: an exclusion nobody re-checks is how a real game-object
-    offset gets quietly reclassified as a Windows struct and stops being counted. Two ways for
-    the table to go wrong, and the selftest must catch both.
-    """
+    """Does the census `--selftest` notice when an exclusion row in
+    `scripts/offset-census-kinds.tsv` stops being true?"""
     g = ["python3", "scripts/audit-name-derived-offsets.py", "--selftest"]
     tsv = "scripts/offset-census-kinds.tsv"
 
-    # Sensitivity 1: a ghost row. The named constant no longer exists, so the exclusion is
-    # excusing nothing and the table has started to rot into a list of dead names.
+    # Sensitivity 1: a row naming a constant that does not exist.
     with edit_file(tsv, lambda t: t + "PC_PROBE_GHOST_OFFSET\tOS-ABI\tinvented = 0x10\n"):
         rc, out = run(g)
         expect("offset-census-kinds", "sens/ghost-row", rc, out, True, ["PC_PROBE_GHOST_OFFSET"])
 
-    # Sensitivity 2: a constant that no longer matches the published layout its row cites. An
-    # OS-ABI row is only an excuse while the value is the documented one; if someone edits the
-    # literal, the row must stop covering for it.
+    # Sensitivity 2: a value that no longer matches the published layout its OS-ABI row cites.
     with edit_file("crates/er-telemetry-core/src/lib.rs",
                    lambda t: t.replace("CTX_RIP_OFF: usize = 0xf8", "CTX_RIP_OFF: usize = 0xf0", 1)):
         rc, out = run(g)
         expect("offset-census-kinds", "sens/value-vs-published-layout", rc, out, True,
                ["CTX_RIP_OFF", "0xf8"])
 
-    # Specificity 1: a comment change that does not touch a value. The table must not go red on
-    # prose, or nobody will keep the reasons readable.
+    # Specificity 1: a comment change that touches no value.
     with edit_file(tsv, lambda t: t.replace("# ---- Input APIs.",
                                             "# ---- Input APIs. (touched by a positive control)", 1)):
         rc, out = run(g)
         expect("offset-census-kinds", "spec/comment-edit", rc, out, False)
 
-    # Specificity 2: a new unprovenanced game offset. It belongs in the counted population, not
-    # in a failure: the census is a report, and a growing number is its normal output.
+    # Specificity 2: a new unprovenanced game offset is counted, not failed.
     with new_file("crates/er-game-base/src/_pc_probe_census.rs",
                   "pub const PC_PROBE_SOME_OBJECT_OFFSET: usize = 0x38;\n"):
         rc, out = run(g)
@@ -1107,27 +990,16 @@ def _offset_census_kinds():
 @control("name-derived-offsets",
          baseline=["python3", "scripts/check-object-field-offsets.py"])
 def _name_derived_offsets():
-    """The 2026-08-31 sweep's rows: offsets whose only provenance had been a name.
-
-    A separate control from `object-field-offsets` because it proves a different property. That
-    one proves the gate catches a wrong number. These prove it catches a number that is currently
-    right but unmeasured -- which is the state every constant in the sweep was in, and the state
-    0x40 was in for months before anyone noticed the value was also wrong.
-
-    Two of the three sensitivity arms perturb something that is not an offset at all: a multiplier
-    inside a layout walk, and an `assert!` that is a constant's only literal. Both are the ways a
-    name-derived value moves in practice -- nobody edits `0xd4`, they edit the array length or the
-    binding above it -- so a control that only ever flipped a hex digit would prove the gate
-    catches the one edit nobody makes.
-    """
+    """Offsets whose only provenance had been a name: the gate must catch a value that moves the
+    way such values move in practice, through a layout walk's multiplier or an `assert!` pin,
+    not only a flipped hex digit."""
     g = ["python3", "scripts/check-object-field-offsets.py"]
     chr_asm = "crates/er-loading-portrait-core/src/chr_asm_layout.rs"
     msb = "crates/er-invasion-warp-core/src/msb_invasion_points.rs"
     probe = "crates/er-game-base/src/_pc_probe_namederived.rs"
 
-    # Sensitivity 1: the layout walk's multiplier. `CHR_ASM_UNKD4_OFFSET` is
-    # `equipment_param_ids + ENTRY_COUNT * 4`, so an off-by-one in the count -- the exact shape of
-    # a miscounted `#[repr(C)]` walk -- silently moves the override field onto its neighbour.
+    # Sensitivity 1: `CHR_ASM_UNKD4_OFFSET` is `equipment_param_ids + ENTRY_COUNT * 4`; an
+    # off-by-one count moves it onto its neighbor.
     with edit_file(chr_asm, lambda t: t.replace(
             "pub const CHR_ASM_EQUIPMENT_ENTRY_COUNT: usize = 22;",
             "pub const CHR_ASM_EQUIPMENT_ENTRY_COUNT: usize = 21;", 1)):
@@ -1135,9 +1007,7 @@ def _name_derived_offsets():
         expect("name-derived-offsets", "sens/layout-walk-multiplier", rc, out, True,
                ["CHR_ASM_EQUIPMENT_ENTRY_COUNT"])
 
-    # Sensitivity 2: an `offset_of!` constant has no literal at its definition, so its
-    # `const _: () = assert!(..)` is the pin. Move the pin and the gate must notice, otherwise the
-    # whole compiler-derived half of this layout sits unwatched behind an expression.
+    # Sensitivity 2: an `offset_of!` constant's `const _: () = assert!(..)` pin moved.
     with edit_file(chr_asm, lambda t: t.replace(
             "const _: () = assert!(CHR_ASM_EQUIPMENT_PARAM_IDS_OFFSET == 0x7c);",
             "const _: () = assert!(CHR_ASM_EQUIPMENT_PARAM_IDS_OFFSET == 0x78);", 1)):
@@ -1145,10 +1015,8 @@ def _name_derived_offsets():
         expect("name-derived-offsets", "sens/offset-of-pin-moved", rc, out, True,
                ["CHR_ASM_EQUIPMENT_PARAM_IDS_OFFSET", "0x7c"])
 
-    # Sensitivity 3: the `unkNN` walk itself. `WORLD_BLOCK_INFO_MSB_RES_CAP_OFFSET` was derived by
-    # counting members down the upstream declaration (`unk3c`, `unk40`, `unk41[7]` -> 0x48). 0x50
-    # is not an arbitrary wrong number: it is the adjacent witnessed field, i.e. where that walk
-    # lands if one member is mis-sized.
+    # Sensitivity 3: `WORLD_BLOCK_INFO_MSB_RES_CAP_OFFSET` counted down the upstream members
+    # (`unk3c`, `unk40`, `unk41[7]` -> 0x48); 0x50 is where one mis-sized member lands.
     with edit_file(msb, lambda t: t.replace(
             "pub const WORLD_BLOCK_INFO_MSB_RES_CAP_OFFSET: usize = 0x48;",
             "pub const WORLD_BLOCK_INFO_MSB_RES_CAP_OFFSET: usize = 0x50;", 1)):
@@ -1156,21 +1024,17 @@ def _name_derived_offsets():
         expect("name-derived-offsets", "sens/unk-walk-off-by-one-member", rc, out, True,
                ["WORLD_BLOCK_INFO_MSB_RES_CAP_OFFSET", "0x48"])
 
-    # Specificity 1: an unrelated constant holding one of the pinned numbers. The gate pins names
-    # to measured fields and has no opinion about 0xd4 appearing anywhere else.
+    # Specificity 1: an unrelated constant holding one of the pinned numbers.
     with new_file(probe, "pub const PC_PROBE_UNRELATED_D4_OFFSET: usize = 0xd4;\n"):
         rc, out = run(g)
         expect("name-derived-offsets", "spec/unrelated-constant-same-value", rc, out, False)
 
-    # Specificity 2: a deliberate agreeing duplicate of a swept constant. Four crates already
-    # spell `GAME_DATA_MAN_PLAYER_OFFSET` by hand; a gate that punished the second copy would be
-    # punishing how this tree ships independent DLLs.
+    # Specificity 2: an agreeing duplicate (four crates spell `GAME_DATA_MAN_PLAYER_OFFSET`).
     with new_file(probe, "pub const GAME_DATA_MAN_PLAYER_OFFSET: usize = 0x08;\n"):
         rc, out = run(g)
         expect("name-derived-offsets", "spec/agreeing-duplicate", rc, out, False)
 
-    # Sensitivity 4, the same duplicate drifted -- the reason specificity 2 cannot simply be
-    # "ignore extra definitions".
+    # Sensitivity 4: the same duplicate drifted.
     with new_file(probe, "pub const GAME_DATA_MAN_PLAYER_OFFSET: usize = 0x10;\n"):
         rc, out = run(g)
         expect("name-derived-offsets", "sens/drifted-duplicate", rc, out, True,
@@ -1179,23 +1043,10 @@ def _name_derived_offsets():
 
 @control("git-hooks-content", baseline=["bash", "scripts/check-git-hooks-installed.sh"])
 def _hooks_content():
-    """Is the hook git will actually run ours, or merely present?
-
-    The defect is measured, not imagined: `bd hooks install` honours an existing
-    `core.hooksPath` and writes its own shims into that directory. In this repo that
-    directory is `scripts/hooks`, which is version-controlled -- so one `bd hooks install`
-    replaces the tracked pre-commit and pre-push, and every "is a hook installed" assertion
-    stays green afterwards, because a hook is still there and still executable.
-
-    Why this one runs against an isolated root rather than the live tree, unlike most
-    controls here. The file under mutation would be the push gate itself. Every other
-    control's mutant is inert for the duration of one subprocess; this one would disarm the
-    gate for every agent sharing this checkout during its window, and a concurrent push is
-    exactly the event it exists to stop. `check-git-hooks-installed.sh <root>` takes the
-    repository to inspect as an argument for this reason, so the real gate is still the
-    thing being run -- only the tree it judges is a fixture, built here rather than by the
-    gate's own selftest so the two cannot agree by construction.
-    """
+    """Is the hook git will run ours, or merely present (`bd hooks install` overwrites the
+    tracked hooks)? Runs the real gate against a fixture root: mutating the live push gate would
+    disarm it for every agent sharing the checkout. Built here, not by the gate's own selftest,
+    so the two cannot agree by construction."""
     g = "scripts/check-git-hooks-installed.sh"
     real_hook = (
         "#!/usr/bin/env bash\n"
@@ -1246,34 +1097,30 @@ def _hooks_content():
             inconclusive("git-hooks-content", "fixture", "could not build the fixture commit")
             return
 
-        # Specificity 1: the fixture as installed correctly. Everything below is read off this.
+        # Specificity 1: installed correctly.
         rc, out = run(["bash", g, str(repo)])
         if not expect("git-hooks-content", "spec/correctly-installed", rc, out, False):
             return
 
-        # Sensitivity 1: The hazard. The tracked hook overwritten where it stands.
+        # Sensitivity 1: the tracked hook overwritten in place.
         write(repo / "scripts/hooks/pre-push", beads_shim)
         rc, out = run(["bash", g, str(repo)])
         expect("git-hooks-content", "sens/hook-overwritten-in-place", rc, out, True, ["pre-push"])
 
-        # Sensitivity 2: the same shim, committed, so the blob comparison agrees with it and only
-        # the required-invocation floor is left. This is the state the hazard reaches as soon as
-        # the next agent commits the overwrite as an ordinary file change.
+        # Sensitivity 2: the shim committed; only the required-invocation floor is left.
         commit_hook(repo)
         rc, out = run(["bash", g, str(repo)])
         expect("git-hooks-content", "sens/overwrite-committed", rc, out, True,
                ["no longer invokes"])
 
-        # Sensitivity 3: an edit that keeps every invocation and is not committed. Invisible to
-        # the floor; only the committed blob can see it.
+        # Sensitivity 3: an uncommitted edit that keeps every invocation.
         write(repo / "scripts/hooks/pre-push", real_hook)
         commit_hook(repo)
         write(repo / "scripts/hooks/pre-push", real_hook + "# quietly appended\n")
         rc, out = run(["bash", g, str(repo)])
         expect("git-hooks-content", "sens/uncommitted-edit", rc, out, True, ["HEAD"])
 
-        # Sensitivity 4: core.hooksPath redirected. The tracked hook is untouched and simply
-        # stops being the file git runs -- the shape beads writes when the key is absent.
+        # Sensitivity 4: core.hooksPath redirected, as beads writes when the key is absent.
         write(repo / "scripts/hooks/pre-push", real_hook)
         commit_hook(repo)
         write(repo / ".beads/hooks/pre-push", beads_shim)
@@ -1281,25 +1128,19 @@ def _hooks_content():
         rc, out = run(["bash", g, str(repo)])
         expect("git-hooks-content", "sens/hookspath-redirected", rc, out, True, [".beads/hooks"])
 
-        # Specificity 2: the same relocation carrying the forwarding SHIM. That wrapper execs the
-        # tracked hook instead of replacing it, so it must stay green -- a gate red on every
-        # wrapper is a gate people route around.
+        # Specificity 2: the same relocation carrying the forwarding shim.
         write(repo / ".beads/hooks/pre-push", shim)
         rc, out = run(["bash", g, str(repo)])
         expect("git-hooks-content", "spec/relocated-forwarding-shim", rc, out, False)
 
-        # Specificity 3: the other wrapper this repo really ships. `.githooks/pre-push` is a
-        # three-line forwarder kept because clones exist configured for that directory; its bytes
-        # must differ from the hook's, so content identity is not assertable for it at all.
+        # Specificity 3: the `.githooks/pre-push` forwarder.
         write(repo / ".githooks/pre-push",
               '#!/usr/bin/env bash\nexec bash scripts/hooks/pre-push "$@"\n')
         git(repo, "config", "core.hooksPath", ".githooks")
         rc, out = run(["bash", g, str(repo)])
         expect("git-hooks-content", "spec/legacy-githooks-forwarder", rc, out, False)
 
-        # Sensitivity 5: ...and the weaker property that replaces content identity there. A
-        # wrapper that stops naming scripts/hooks/ has quietly become a second implementation of
-        # the gate, which is how a five-week-old stub happens.
+        # Sensitivity 5: a wrapper that stopped naming scripts/hooks/.
         write(repo / ".githooks/pre-push",
               "#!/usr/bin/env bash\n# no longer forwards anywhere\nexit 0\n")
         rc, out = run(["bash", g, str(repo)])
@@ -1310,26 +1151,14 @@ def _hooks_content():
 @control("decode-extent-bounds",
          baseline=["python3", "scripts/check-decode-extent-bounds.py"])
 def _decode_extent_bounds():
-    """The gate that keeps instance six of the decode-past-the-end class from being written.
-
-    Five instances so far, and the reason a gate exists rather than a note: each one produced a
-    verdict, not a crash. A phantom `jno` conjured out of two padding bytes failed a correct hook
-    target; 12 false DIVERGES deleted working addresses from the call map; a field-offset gate's
-    window had been tuned to keep a read that decodes as `sar dword ptr [rax], 0x6f` out of a
-    neighbouring function, and that phantom was its headline finding.
-
-    Narrowing a scan can only ever make a check accept more, so the sensitivity arms plant the
-    defect rather than removing a rule: a new file with a byte-budget decode, the real instance 1
-    put back into `audit-hook-targets.py`, an objdump span, and an allowlist row pointing at
-    nothing. The specificity arms are the three legitimate shapes the gate must not touch --
-    caller-supplied extent, site-anchored upper bound, and the prescribed `body_end` fix -- because
-    a gate red on every disassembly is one people delete the line for.
-    """
+    """Decoding past a function's end (a byte-budget disassembly window). Each past instance
+    produced a wrong verdict, not a crash. The sensitivity arms plant the defect; the specificity
+    arms are the legitimate shapes: caller-supplied extent, site-anchored upper bound, and the
+    `body_end` fix."""
     f = "scripts/check-decode-extent-bounds.py"
     g = ["python3", f]
 
-    # Sensitivity 1: a new byte-budget decode, exactly the shape of instance 1. This is the case
-    # the gate exists for -- an agent adding a sixth instance tomorrow.
+    # Sensitivity 1: a new byte-budget decode.
     probe = "scripts/_pc_probe_decode_span.py"
     with new_file(probe, "def scan(blob, va):\n"
                          "    off = va - 0x140000000\n"
@@ -1340,9 +1169,7 @@ def _decode_extent_bounds():
         expect("decode-extent-bounds", "sens/new-byte-budget", rc, out, True,
                ["_pc_probe_decode_span.py", "off : off + 1024"])
 
-    # Sensitivity 2: the same defect reached through a local binding, which is how it is usually
-    # written -- `body = blob[off : off + N]` and then `md.disasm(body, va)`. A scan that only
-    # looked at the call's own argument would miss every real occurrence.
+    # Sensitivity 2: the same through a local binding, `body = blob[off : off + N]`.
     with new_file(probe, "def scan(blob, va):\n"
                          "    off = va - 0x140000000\n"
                          "    body = bytes(blob[off : off + BRANCH_SCAN_BYTES])\n"
@@ -1352,10 +1179,7 @@ def _decode_extent_bounds():
         expect("decode-extent-bounds", "sens/byte-budget-via-binding", rc, out, True,
                ["_pc_probe_decode_span.py", "off + BRANCH_SCAN_BYTES"])
 
-    # Sensitivity 3: The real instance 1, put back. `patch_safe` is reverted to the flat
-    # BRANCH_SCAN_BYTES scan that manufactured a `jno` out of a padding byte on 2026-08-31. This
-    # is the arm that proves the gate would have caught the incident it was written for, rather
-    # than only catching a toy.
+    # Sensitivity 3: the real 2026-08-31 instance, `patch_safe`'s flat BRANCH_SCAN_BYTES scan.
     with edit_file("scripts/audit-hook-targets.py", lambda t: t.replace(
             "    body = blob[off : max(limit, off)]\n",
             "    body = blob[off : off + BRANCH_SCAN_BYTES]  # pc_probe: instance 1 replanted\n",
@@ -1364,12 +1188,9 @@ def _decode_extent_bounds():
         expect("decode-extent-bounds", "sens/instance-1-replanted", rc, out, True,
                ["audit-hook-targets.py", "patch_safe"])
 
-    # Sensitivity 4: the other disassembler. objdump takes its span as a start plus a count in a
-    # subprocess argument, invisible to the AST scan, so it has its own matcher and its own arm.
+    # Sensitivity 4: an objdump span, which has its own text matcher.
     shell = "scripts/_pc_probe_decode_span.sh"
-    # The flag is spelled in two pieces so that this harness's own source does not read as an
-    # objdump invocation to the gate it is testing -- the gate matches by text, deliberately, and
-    # a control that turns its subject red just by existing proves nothing about the subject.
+    # Split so this file does not itself read as an objdump invocation to the gate.
     stop_flag = "--stop-" + "address"
     with new_file(shell, "#!/usr/bin/env bash\n"
                          "objdump -D -b binary -m i386:x86-64 \\\n"
@@ -1378,9 +1199,7 @@ def _decode_extent_bounds():
         expect("decode-extent-bounds", "sens/objdump-span", rc, out, True,
                ["_pc_probe_decode_span.sh"])
 
-    # Sensitivity 5: an allowlist row that justifies nothing. A row whose key drifts out of date
-    # is how this gate would go quiet on a whole file -- the site becomes unjustified and the row
-    # becomes stale, and only the second is visible if the site was also removed.
+    # Sensitivity 5: an allowlist row that matches no live site.
     with edit_file("scripts/decode-extent-allowlist.tsv", lambda t: t.replace(
             "scripts/verify-thunk-rva-1170.py\tbody\t",
             "scripts/verify-thunk-rva-1170.py\tpc_probe_renamed\t", 1)):
@@ -1388,24 +1207,21 @@ def _decode_extent_bounds():
         expect("decode-extent-bounds", "sens/stale-allowlist-row", rc, out, True,
                ["match no live site", "pc_probe_renamed"])
 
-    # Specificity 1: an extent handed in by the caller. The commonest correct shape in the tree
-    # (31 of the 69 sites), and a gate that reddened on it would be deleted within the week.
+    # Specificity 1: a caller-supplied extent (31 of the 69 sites).
     with new_file(probe, "def scan(blob, va, end):\n"
                          "    for insn in md.disasm(blob[va - 0x140000000 : end], va):\n"
                          "        yield insn\n"):
         rc, out = run(g)
         expect("decode-extent-bounds", "spec/caller-supplied-extent", rc, out, False)
 
-    # Specificity 2: an upper bound anchored on the site being looked for rather than on the
-    # decode start (`image[func : disp_at + 16]`). It is an addition, and it is not a budget.
+    # Specificity 2: an upper bound anchored on the site (`image[func : disp_at + 16]`).
     with new_file(probe, "def scan(blob, func, disp_at):\n"
                          "    for insn in md.disasm(blob[func : disp_at + 16], func):\n"
                          "        yield insn\n"):
         rc, out = run(g)
         expect("decode-extent-bounds", "spec/site-anchored-upper-bound", rc, out, False)
 
-    # Specificity 3: the prescribed fix. If the gate reddened on `function_extent.body_end` it
-    # would be telling authors to do the one thing it refuses, which is worse than no gate.
+    # Specificity 3: the prescribed `function_extent.body_end` fix.
     with new_file(probe, "def scan(blob, va):\n"
                          "    off = va - 0x140000000\n"
                          "    end = function_extent.body_end(blob, va)\n"
@@ -1419,33 +1235,15 @@ def _decode_extent_bounds():
 
 # ==========================================================================
 def _hold_quiet_tree_lock():
-    """Take `check.sh`'s own lock for the whole run, or refuse and explain.
+    """Take `check.sh`'s own lock exclusive for the whole run, or refuse and explain.
 
-    This file's header has said "run it by hand on a quiet tree" since it was written, and a
-    sentence in a header is not a quiet tree. What it means concretely: every control here edits a
-    tracked file, runs a gate, and puts the file back. Anything that reads the working tree during
-    that window reads the mutant.
+    Anything reading the tree mid-control reads the mutant: on 2026-09-20 a background run
+    poisoned all 29 DLL provenance records `scripts/er-build-dlls.sh` was writing (which takes
+    the lock shared now). The holder record is the pid, the shape `check.sh`'s stale-descriptor
+    recovery reads.
 
-    Measured 2026-09-20, and the damage outlived the run by hours. This ran in the background while
-    `scripts/er-build-dlls.sh` was recording DLL provenance, so the records it wrote hashed a tree
-    that was mid-mutation. Later `tools/er-installer/build.rs` refused to embed any of the 29 DLLs:
-
-        `STALE  er_armament_icons.dll  (er-armament-icons)`
-          `SOURCE MOVED since this DLL was built (recorded 8c3607d9e7ee, ...; 87 -> 87 files)`
-
-    -- the same file count and a different hash, on a crate the session had never touched, which
-    killed the `cargo-build` stage of a push after every other stage had gone green. The remedy was
-    `er-build-dlls.sh --all`; the cost was the run, the diagnosis and the push.
-
-    `check.sh` already owns a machine-wide lock for exactly this class of collision, so this takes
-    that one rather than inventing a second: a whole-suite run holds it exclusive, a single stage
-    holds it shared, and both now exclude this. `scripts/er-build-dlls.sh` takes it shared for the
-    same reason. The holder record is the pid, which is the shape `check.sh`'s own
-    stale-descriptor recovery reads.
-
-    Returns the open file object, which the caller keeps alive for the run's duration -- the lock
-    is released when the process exits and the descriptor closes. Returns `None` after printing the
-    refusal, which is the caller's cue to exit non-zero.
+    Returns the open file, which the caller keeps alive for the run, or `None` after printing the
+    refusal.
     """
     import fcntl
     import os
@@ -1492,7 +1290,6 @@ def main() -> int:
             print(f"  {name:<34} {'fast' if fast else 'slow'}")
         return 0
 
-    # Listing is a read. Everything below mutates tracked files, so it takes the lock first.
     lock = _hold_quiet_tree_lock()
     if lock is None:
         return 1

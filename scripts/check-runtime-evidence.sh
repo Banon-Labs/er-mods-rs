@@ -5,42 +5,19 @@
 #
 #     bash scripts/check-runtime-evidence.sh --selftest
 #
-# The question it asks is whether a run artifact exists whose DLL says it was built from the commit
-# being pushed. The evidence is the first line every shell in this workspace writes to its own log:
+# Evidence is a run log whose first line names the pushed commit, never a file timestamp:
 #
 #     build git=b6b459560dfa module=er_invasion_warp.dll base=0x... pe=0x... (2026-09-09T02:05:18Z)
 #
-# That sha is what ties a run to code, and a file timestamp does not. The first version of this
-# check compared mtimes and answered "evidence present" for head 0e084240 on a log whose own first
-# line read `build git=b6b45956` -- a DLL two commits older, still running and still writing, so its
-# file was newer than the commit it could not possibly have executed. Reading a clock and calling it
-# provenance is the exact mistake this exists to stop.
+# Which directories hold those logs, and when a `+dirty` line counts, is decided by
+# `scripts/er-runtime-evidence.py`, which the cupcake signals also read.
 #
-# Which directories hold those logs, and when a `+dirty` line still counts, are decided by
-# `scripts/er-runtime-evidence.py` rather than here -- the same module the two cupcake signals read,
-# so the pre-push hook and the tool-call guard cannot answer differently about one push. Its header
-# carries the reasoning; the short version is that the game directory counts as well as the run root
-# (a `~/Elden/launch.sh` run writes only there), and that a `+dirty` log is evidence only when a
-# provenance record proves the shell's own dependency closure was committed.
+# Left alone: a push that changes no crate; whether the run went well; a tree it cannot measure
+# (it says so and allows).
 #
-# Three things it deliberately leaves alone:
-#   * a push that changes no crate. Docs, scripts and policies have nothing for a run to prove, and
-#     a guard that fires on everything is one the next agent overrides by reflex.
-#   * whether the run went well. A run that executed the code and went badly is a fact worth
-#     pushing with; a run that never executed it is not evidence of anything.
-#   * a tree it cannot measure. No run root, no git, no readable log -- it says so and allows,
-#     because a check that cannot see must not invent a verdict.
-#
-# Which repository it measures, checked rather than assumed (2026-09-13). The cupcake signals that
-# answer the same question got this wrong: they ran `git rev-parse HEAD` in whatever directory the
-# signal process started in, which is the session's, so `cd <another worktree> && git push` was
-# judged on the session's tip. This copy is not exposed to that, and the reason is in the hook
-# rather than here: `scripts/hooks/pre-push` takes `git rev-parse --show-toplevel`, cds to it, and
-# unsets `git rev-parse --local-env-vars` before calling anything, so every `git` below resolves
-# from the working tree being pushed. The relative `python3 scripts/er-change-scope.py` resolves
-# from that same directory, which is why it is relative and must stay so even though `$repo_root`
-# is at hand: with `core.hooksPath` pointing at the main checkout, `$repo_root` is the main
-# checkout while the push may come from any working tree.
+# `scripts/hooks/pre-push` cds to the pushed working tree and unsets the local git variables first,
+# so every `git` below resolves there. The relative `python3 scripts/er-change-scope.py` must stay
+# relative: `$repo_root` is the main checkout when core.hooksPath points at it.
 #
 # The override is `ER_ALLOW_UNPROVEN_PUSH=1`, and it prints what is being waived.
 set -uo pipefail
@@ -48,13 +25,9 @@ set -uo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # evidence_for <tip sha> [changed-paths file] -> 0 evidence, 1 no evidence, 2 unmeasurable.
-# Prints one line of prose on stdout and the carry-forward candidates on stderr, in the
-# `candidate <sha> <where>` shape `main` parses below.
-#
-# The changed-paths file is how the scan learns what this push contains, which it needs before it
-# can accept a `+dirty` log: such a log counts only when the shell that wrote it compiles every
-# crate the push changes. Without the file no `+dirty` log is ever accepted, which is the safe
-# direction for a caller that does not know its own diff.
+# Prints one line of prose on stdout and `candidate <sha> <where>` lines on stderr. A `+dirty` log
+# counts only when its shell compiles every crate in the changed-paths file, so without the file
+# none does.
 evidence_for() {
 	local tip="$1" changed_file="${2:-}"
 	local out status
@@ -73,41 +46,12 @@ evidence_for() {
 
 # A run proves the tip when the tip adds nothing cargo would compile on top of what ran.
 #
-# Without this the guard fires on its own author. The commit that added it changes only policy and
-# a probe script, so no rebuild could produce a DLL different from the one already running -- and
-# it was refused anyway, because the branch's cumulative diff touches crates/. A guard that demands
-# a fifteen-minute rebuild-and-relaunch to publish a shell script is one the next agent overrides
-# by reflex, which its own header warns against.
-#
-# The question is answered by scripts/er-change-scope.py, the same reverse-dependency walk the
-# compile gate uses, rather than by a second opinion written here: `--rust-touched` exits 3 for
-# "provably no cargo work required" and 0 otherwise, and it fails open -- a git failure, an
-# unresolvable base, or any build input outside a single crate directory all answer 0, which keeps
-# the refusal. So this can only ever forgive a diff that provably cannot change a DLL.
-#
-# One narrow exception on top of it, because that tool answers a different question than this one.
-# `er-change-scope.py` decides what CI must RE-run, so it treats `.github/` as a build input and
-# widens to everything -- correct there, since a workflow edit changes what CI compiles. It is the
-# wrong answer here: a workflow file cannot end up inside a DLL. The refusal it produced was a
-# commit that edits `.github/workflows/check.yml` and nothing else, told to rebuild and relaunch
-# Elden Ring to prove a `curl` flag.
-#
-# So a diff confined to `.github/`, `.cupcake/` and `scripts/` also carries forward. The three are
-# named explicitly rather than inferred, and the claim was checked rather than assumed: all nine
-# build scripts in the workspace were read for the paths they open and the processes they spawn,
-# and none reaches any of the three -- the only `Command::new` in any of them is `git`. The scope
-# tool already forgives the latter two on their own; this exists for the diff that also touches
-# `.github/`, which drags the whole answer to "everything".
-#
-# `docs/` is deliberately absent. Crates compile files under it in: `er-invasion-warp-core`
-# embeds its setup guide and example configs with `include_str!`. Those reads sit in test modules
-# today, but nothing here would notice one that moved into shipped code, which is why the safe set
-# is a short measured list rather than a guess at what looks harmless. A docs diff the scope tool
-# can prove compiles into nothing (every path but its exact `BUILD_INPUT_EXCEPTIONS`) already
-# carries forward through `scope_says_no_cargo_work`. (Until the 2.7.2.0 port
-# `crates/er-game-base/build.rs` also compiled `docs/recon/*.tsv` into every product DLL.)
-# Split out so the selftest can assert the two halves separately: the second case below is only
-# meaningful if the first one would have refused on its own.
+# scripts/er-change-scope.py `--rust-touched` exits 3 for "provably no cargo work" and fails
+# open (0) otherwise. It treats `.github/` as a build input, right for CI and wrong here, so a diff
+# confined to `.github/`, `.cupcake/` and `scripts/` also carries forward: none of the workspace's
+# build scripts reads those (checked; their only `Command::new` is `git`). `docs/` is absent
+# because `er-invasion-warp-core` `include_str!`s files under it.
+# Split out so the selftest can assert each half separately.
 scope_says_no_cargo_work() { # scope_says_no_cargo_work <base> <rev>
 	local rc=0
 	python3 scripts/er-change-scope.py --rust-touched --base "$1" --rev "$2" >/dev/null 2>&1 || rc=$?
@@ -120,14 +64,9 @@ carried_forward() { # carried_forward <run build sha> <tip>
 	local changed
 	changed="$(git diff --name-only "$1".."$2" 2>/dev/null)" || return 1
 	[ -n "$changed" ] || return 1
-	# Every changed path must be under one of the safe roots. `grep -qv` finds the first that is
-	# not, so its failure is what proves the diff is confined.
-	#
-	# A here-string, never `printf ... | grep -q`. `-q` exits at its first match, so a `printf` still
-	# writing a long list hits a closed pipe. Under `pipefail` that write error becomes the pipeline's
-	# status and the `!` turns it into "confined": a diff with a crate in it carried forward, and
-	# the only visible trace was `printf: write error: Broken pipe` in the push log (git runs the
-	# hook with SIGPIPE ignored, so the write fails loudly instead of killing the subshell).
+	# Confined when `grep -qv` finds no path outside the safe roots. A here-string, never
+	# `printf | grep -q`: git runs the hook with SIGPIPE ignored, so under `pipefail` the write
+	# error on the closed pipe became the status and `!` read it as "confined".
 	! grep -qv '^\(\.github/\|\.cupcake/\|scripts/\)' <<<"$changed"
 }
 
@@ -135,9 +74,7 @@ selftest() {
 	local failures=0
 	local tmp
 	tmp="$(mktemp -d)"
-	# Cleaned up explicitly at every exit below rather than with a `RETURN` trap. A `RETURN` trap
-	# set here stays armed for the caller's own return, and `main` has no `tmp` -- so the selftest
-	# passed and then killed the script with `tmp: unbound variable` on the way out.
+	# Removed explicitly, not by a `RETURN` trap, which stays armed for `main`'s return.
 
 	expect() { # expect <wanted rc> <description> ... runs evidence_for with the caller's env
 		local wanted="$1" description="$2"
@@ -152,14 +89,10 @@ selftest() {
 		fi
 	}
 
-	# Every case names both log directories. Leaving the game directory unset would let this
-	# machine's real logs into a fixture, and a test whose result depends on what someone last
-	# launched proves nothing about the logic.
+	# Every case names both log directories, so this machine's real logs stay out.
 	mkdir -p "$tmp/nogame"
 
-	# A run directory holds the logs; a file sitting loose in the run root is not a run. The
-	# three fixtures below used to write their log straight into the root, where the scan skips
-	# it, so they passed on an empty directory rather than on the case they name.
+	# Logs live in a run directory; the scan skips a file loose in the run root.
 	mkdir -p "$tmp/runs/br-good"
 	printf 'build git=deadbeef1234 module=er_invasion_warp.dll base=0x1 pe=0x2 (t)\nmore\n' \
 		>"$tmp/runs/br-good/er-invasion-warp.log"
@@ -173,9 +106,7 @@ selftest() {
 		expect 1 "a log from a different build is refused" \
 		evidence_for "0e0842402b18"
 
-	# The gap that refused a proven push on 2026-09-11: a run launched through
-	# `~/Elden/launch.sh` writes its logs into the game directory and nowhere else, and only the
-	# run root was read. Both count now, and the second case keeps the sha doing the deciding.
+	# A `~/Elden/launch.sh` run writes its logs only into the game directory.
 	mkdir -p "$tmp/game"
 	printf 'build git=cafebabe5678 module=er_quit_menu.dll base=0x1 pe=0x2 (t)\nmore\n' \
 		>"$tmp/game/er-quit-menu.log"
@@ -193,7 +124,7 @@ selftest() {
 		expect 1 "a dirty build with a matching sha is refused when nothing proves its closure" \
 		evidence_for "deadbeef1234"
 
-	# The mtime trap, as a regression: a file newer than the commit, from an older build.
+	# A file newer than the commit, from an older build.
 	mkdir -p "$tmp/mtime/br-old"
 	printf 'build git=aaaaaaaaaaaa module=er_invasion_warp.dll\n' >"$tmp/mtime/br-old/er-old.log"
 	touch -d '+1 hour' "$tmp/mtime/br-old/er-old.log" 2>/dev/null ||
@@ -212,9 +143,8 @@ selftest() {
 		expect 1 "a log with no build line is not evidence" \
 		evidence_for "deadbeef1234"
 
-	# The carry-forward, against this repository's own history rather than a fixture: the scope
-	# tool needs real commits to diff. Skipped rather than failed when the pair is not present,
-	# so a shallow clone or a rewritten branch does not turn into a red gate about nothing.
+	# Carry-forward against this repository's own history (the scope tool needs real commits);
+	# skipped when the commits are absent.
 	local ran_sha tip_sha other_sha
 	ran_sha=466e3dd4 # policy + hook only on top of it
 	tip_sha=63525d77
@@ -227,9 +157,7 @@ selftest() {
 		expect 1 "a run does NOT carry forward across a change cargo compiles" \
 			carried_forward "$other_sha" "$tip_sha"
 
-		# The `.github/` case, which the scope tool alone answers wrongly for this question: it
-		# widens to everything on a workflow edit, so a commit touching only check.yml was told
-		# to rebuild and relaunch the game to prove a `curl` flag.
+		# The `.github/` case, which the scope tool alone refuses.
 		local workflow_only_sha workflow_base_sha
 		workflow_only_sha=bd7cbc7b # ci: pin OPA -- .github/workflows/check.yml and nothing else
 		workflow_base_sha=b69c1e79 # its parent, so the diff between them is that one file
@@ -244,10 +172,7 @@ selftest() {
 		printf '  skip  carry-forward (the fixture commits are not in this clone)\n'
 	fi
 
-	# A deletion under crates/ is unprovable, not unproven: the run it would ask for is a run of
-	# the code being removed. Built as a throwaway repository rather than against this one's
-	# history, because it has to contain a commit that deletes a crate and no such fixture pair is
-	# guaranteed to be in every clone.
+	# A deletion under crates/ is unprovable, not unproven: a run would exercise the removed code.
 	local del="$tmp/deletion"
 	mkdir -p "$del/crates/er-gone"
 	(
@@ -273,10 +198,8 @@ selftest() {
 		printf '  skip  deletion (a throwaway repository could not be created)\n'
 	fi
 
-	# The gate judges the sha being pushed, never the one checked out. Two branches in a
-	# throwaway repository: `HEAD` sits on one that changes a crate, and the other changes only a
-	# script. Pushing the script-only branch from that checkout was refused for the crate it does
-	# not contain, because the old `main` read `HEAD` and dropped its arguments.
+	# The gate judges the pushed sha, not the checked-out one: `HEAD` changes a crate, the pushed
+	# branch only a script.
 	local two="$tmp/two-branches"
 	mkdir -p "$two/crates/er-thing" "$two/scripts"
 	(
@@ -298,11 +221,7 @@ selftest() {
 		judge_in() { # judge_in <sha to push>
 			(
 				cd "$two" || exit 1
-				# The override is unset rather than inherited. A push made with
-				# `ER_ALLOW_UNPROVEN_PUSH=1` runs this suite through the pre-push hook, and the
-				# refusal case then answered 0 because the caller had already waived it -- a test
-				# whose verdict comes from the ambient environment is watching nothing. Measured
-				# 2026-09-13 on the push of this branch.
+				# Unset, not inherited from a pre-push run under the override.
 				unset ER_ALLOW_UNPROVEN_PUSH
 				ER_ME3_RUN_ROOT="$tmp/nobuild" ER_GAME_DIR="$tmp/nogame" \
 					bash "$repo_root/scripts/check-runtime-evidence.sh" "$1"
@@ -316,13 +235,8 @@ selftest() {
 		printf '  skip  pushed-sha judging (a throwaway repository could not be created)\n'
 	fi
 
-	# A long diff, read the way the pre-push hook reads it. git runs the hook with SIGPIPE ignored,
-	# and the piped `printf "$changed" | grep -q` this file used to have then wrote into a pipe
-	# `grep` had already closed. Past the pipe buffer the write failed, `pipefail` made that failure
-	# the pipeline's status, and the `!` in front read it as the opposite verdict. Measured
-	# 2026-10-13 with 8000 paths under crates/: the piped form carried the diff forward, allowed the
-	# push without reading evidence, and printed `printf: write error: Broken pipe` on the way.
-	# Built with plumbing, one blob under every path, so the fixture writes no files to disk.
+	# A long diff with SIGPIPE ignored, as git runs the hook (see `carried_forward`; measured
+	# 2026-10-13 with 8000 paths). Plumbing, one blob under every path, so no files are written.
 	local many="$tmp/many-paths"
 	mkdir -p "$many"
 	(
@@ -346,9 +260,7 @@ selftest() {
 	if git -C "$many" rev-parse --verify --quiet crate-heavy >/dev/null 2>&1 &&
 		git -C "$many" rev-parse --verify --quiet script-heavy >/dev/null 2>&1; then
 		# expect_piped <wanted rc> <empty|no-broken-pipe> <description> <command...>
-		# Runs the command in the fixture with SIGPIPE ignored, as git runs the hook, and judges its
-		# stderr as well as its status: `empty` wants nothing at all, `no-broken-pipe` admits the
-		# refusal text the push judge prints but not a write error.
+		# Also judges stderr: `empty` wants nothing, `no-broken-pipe` admits refusal text only.
 		expect_piped() {
 			local wanted="$1" stderr_rule="$2" description="$3" err got
 			shift 3
@@ -382,13 +294,10 @@ selftest() {
 		printf '  skip  long diff (a throwaway repository could not be created)\n'
 	fi
 
-	# 2026-10-19, against this repository's own history: the push the cupcake signal refused and
-	# this script accepted. The newest logs are another branch's tip (`90f5bcf6`) and an unrelated
-	# commit (`1a4b82ed`); the run that proves the branch is an older directory holding `f8716805`,
-	# and the two commits from there to the tip `581fb93f` touch only docs/ and scripts/. The capped
-	# scan the signal used to read stops after the two newest build shas, so it never saw the run
-	# that carries forward. Skipped once the tip is in origin/main, because the push then changes no
-	# crate and both answers below would be a trivial allow.
+	# Against this repository's history (2026-10-19): the newest logs are another branch's tip
+	# (`90f5bcf6`) and an unrelated commit (`1a4b82ed`); the proving run is an older `f8716805`, and
+	# the commits from there to tip `581fb93f` touch only docs/ and scripts/. The capped scan stops
+	# after the two newest build shas. Skipped once the tip is in origin/main.
 	local x_tip=581fb93f x_ran=f8716805 x_other=90f5bcf6 x_third=1a4b82ed
 	local x_have=1 x_sha
 	for x_sha in "$x_tip" "$x_ran" "$x_other" "$x_third"; do
@@ -434,10 +343,8 @@ selftest() {
 		printf '  skip  cross-branch carry-forward (the fixture commits are not in this clone, or are merged)\n'
 	fi
 
-	# The cupcake signal's verdict on a push must be this script's. It calls this script now rather
-	# than carrying a copy, and this drives the signal end to end on the same shape as the case
-	# above, in a throwaway repository: newest logs from another branch, the run that proves the
-	# branch in an older directory, and only scripts/ commits between that run and the tip.
+	# The cupcake signal must agree with this script, driven end to end on the same shape as above
+	# in a throwaway repository.
 	local signal="$repo_root/.cupcake/signals/runtime_evidence_for_head.sh"
 	local sg="$tmp/signal-agrees"
 	mkdir -p "$sg/repo/crates/er-thing" "$sg/repo/scripts" "$sg/game"
@@ -516,36 +423,20 @@ selftest() {
 	return 1
 }
 
-# judge_tip <tip sha> -> 0 allow the push, 1 refuse it.
-#
-# The sha is the one being pushed, which is not always the one checked out. `scripts/hooks/pre-push`
-# reads git's stdin for the local sha of every pushed ref and passes them here; before 2026-09-13
-# this function ignored its arguments and read `git rev-parse HEAD` instead, so the gate judged
-# whatever the pushing worktree happened to have checked out. Measured that day: pushing a branch of
-# a single commit touching only `scripts/` and `.cupcake/`, was refused for unproven code under
-# `crates/` belonging to the unrelated branch in the worktree. A gate that answers about the wrong
-# commit is worse than no gate -- it refuses proven pushes and would pass unproven ones pushed from
-# a clean checkout.
+# judge_tip <tip sha> -> 0 allow the push, 1 refuse it. The sha is the pushed one, which
+# `scripts/hooks/pre-push` reads from git's stdin, not necessarily the one checked out.
 judge_tip() {
 	local tip="$1"
 	[ -n "$tip" ] || return 0
 
-	# Only code that ends up inside the game can be proven by a run.
-	#
-	# `--diff-filter=d` (lowercase, an exclusion) drops deleted paths. A deletion cannot be proven
-	# by a run, because the thing a run would exercise is the code being removed: asking for one
-	# means asking for the DLL under deletion to be built and launched. Measured 2026-09-11 on a
-	# branch that deletes crates/er-lockon-filter entirely -- every path came back as a `D`, this
-	# gate demanded runtime evidence for it, and the only way past was the override, which is meant
-	# for an unproven change rather than an unprovable one.
+	# `--diff-filter=d` drops deleted paths: a deletion cannot be proven by a run.
 	local changed
 	if git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null 2>&1; then
 		changed="$(git diff --name-only --diff-filter=d "refs/remotes/origin/main...$tip" 2>/dev/null)"
 	else
 		changed="$(git show --name-only --diff-filter=d --format= "$tip" 2>/dev/null)"
 	fi
-	# A here-string for the reason given in `carried_forward`: piped, a long diff whose first path is
-	# under crates/ made this condition true and allowed the push without reading any evidence.
+	# A here-string, for the reason in `carried_forward`.
 	if ! grep -q '^crates/' <<<"$changed"; then
 		return 0
 	fi
@@ -558,9 +449,7 @@ judge_tip() {
 	rc=$?
 	rm -f "$changed_file"
 
-	# No log names the tip, but a run may still have executed the same code. Ask the scope tool,
-	# newest run first, and take the first sha whose diff to the tip provably reaches no cargo.
-	# The candidates arrive newest first, so they are read in the order they were written.
+	# No log names the tip: take the newest candidate whose diff to the tip reaches no cargo.
 	local carried_sha="" carried_where=""
 	if [ "$rc" -eq 1 ]; then
 		local sha where
@@ -620,9 +509,7 @@ judge_tip() {
 	return 1
 }
 
-# Every pushed tip is judged, and one refusal refuses the push -- git offers no way to send some
-# refs and hold others back. With no argument the checked-out tip is judged instead, which is what
-# a direct invocation from a shell means.
+# Every pushed tip is judged; one refusal refuses the push. With no argument, the checked-out tip.
 main() {
 	if [ "${1:-}" = "--selftest" ]; then
 		selftest

@@ -32,10 +32,9 @@ KEYS = {"up": 0xC8, "down": 0xD0, "left": 0xCB, "right": 0xCD, "confirm": 0x12, 
 # and -203643). Each entry is (key, holds). The two `confirm`s that open a dialog are held one poll
 # longer because the dialog build is what the next step reads back.
 # `openmenu` leads the route because the pause menu is not opened by a keypress -- it opens when
-# `CSPopupMenu+0x121` is set, which `CSPopupMenu::Update` consumes the next frame. A route that
-# assumed the menu was already up silently did nothing at all when it was not: measured on run
-# br-20260905-210305-c6a6, eleven presses landed on a closed menu and every grid read back cell 0.
-# It is a no-op when the menu is already open (the harness refuses on the guard byte).
+# `CSPopupMenu+0x121` is set, which `CSPopupMenu::Update` consumes the next frame; presses on a
+# closed menu do nothing (every grid reads back cell 0). It is a no-op when the menu is already
+# open (the harness refuses on the guard byte).
 TO_FILE_PICKER = [
     ("openmenu", 0),
     ("up", 3),       # wrap the left column from Equipment to System (row 6 of 7)
@@ -83,10 +82,8 @@ def await_cursor(run_dir: pathlib.Path, want_bound: int, seconds: int) -> tuple[
     watch = er_run_lib.DirectoryWatch(run_dir)
     pattern = re.compile(r"PICKER dialog=0x([0-9a-f]+) grid=0x[0-9a-f]+ cursor=(-?\d+) bound=(-?\d+)")
     seen = 0
-    # A deadline, not an iteration count. `watch.wait` returns the instant the directory changes, and
-    # during a drive the harness is appending constantly -- so a `for _ in range(seconds)` loop spent
-    # its whole budget in milliseconds and reported "never appeared" while the drive was still on its
-    # second press. Measured on run br-20260905-204256-755e.
+    # A deadline, not an iteration count: `watch.wait` returns the instant the directory changes, and
+    # during a drive the harness is appending constantly.
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
@@ -139,10 +136,9 @@ def main() -> int:
         return 2
 
     if args.watch:
-        # Launched with the game, not after it. The route used to be issued by hand once the operator
-        # noticed the menu was up, which made every run a manual timing exercise. The harness's own
-        # `open_pause_menu ADVANCED` line is the event to wait on -- it is written the frame the menu
-        # opens -- so this blocks on the log rather than on a clock.
+        # Launched with the game, not after it. The harness's own `open_pause_menu ADVANCED` line
+        # is the event to wait on -- it is written the frame the menu opens -- so this blocks on the
+        # log rather than on a clock.
         if not await_log(run_dir, "open_pause_menu ADVANCED", args.watch):
             print("the pause menu never opened; read er-input-harness.log", file=sys.stderr)
             return 1

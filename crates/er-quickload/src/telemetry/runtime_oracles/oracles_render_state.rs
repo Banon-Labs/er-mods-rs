@@ -1,19 +1,14 @@
 // Render-state oracles: the CSNowLoadingHelper load-done latch, the fake-loading-screen dialog,
 // and the render-manager / CSGraphics / Scaleform singleton slot pointers behind them.
-//
-// Grouped because every field here answers the same question -- "is the game's own loading/render
-// stack up, and what is it holding" -- and because they share the `read_rend` reader and the
-// pointer formatter. Nothing defined here is read by a later subsystem.
 
 fn write_render_state_oracles(body: &mut String, base: usize) {
     const NULL_PTR: usize = 0;
     const READ_FAIL_SENTINEL: i32 = -1;
     let format_optional_ptr = format_optional_oracle_ptr;
     // World-live oracle: CSNowLoadingHelper "now loading" latch = *(u8*)([base+0x3d67f48]+0xED) (2.7.2.0).
-    // NOTE (RE-corrected 2026-07-02): this reads `CSNowLoadingHelperImp::load_done` -- a load-complete
-    // latch, not "loading screen visible." `Update` copies it from `request_load_done` (raised by the
-    // map-load system), so it reads true after the load finishes and lingers into gameplay. Kept as a
-    // telemetry field, but do not treat it as a screen-visibility signal (see CSNowLoadingHelperImp).
+    // This is `CSNowLoadingHelperImp::load_done`, a load-complete latch: `Update` copies it from
+    // `request_load_done` (raised by the map-load system), so it stays true into gameplay. Not a
+    // screen-visibility signal.
     const NOW_LOADING_SINGLETON_RVA: usize = RuntimeGlobalRva::NowLoadingSingleton as usize;
     const NOW_LOADING_FLAG_OFFSET: usize = core::mem::offset_of!(CSNowLoadingHelperImp, load_done);
     const NOW_LOADING_BYTE_MASK: usize = u8::MAX as usize;

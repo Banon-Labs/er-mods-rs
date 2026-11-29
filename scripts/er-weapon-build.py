@@ -120,9 +120,9 @@ REQUIREMENT_FIELDS = {"str": "properStrength", "dex": "properAgility", "int": "p
 
 #: The live view (the status line and the pipeline frame redrawn in place) only on a terminal.
 TTY = sys.stdout.isatty()
-#: Colour always, a redirected run included: its output file is shown in a terminal
-#: (`scripts/kitty-tail-task.py`), user 2026-10-19: "Why would I want to not force color?". Never
-#: under `NO_COLOR`; `weapon-build.log` always gets plain text.
+#: Color always, a redirected run included: its output file is shown in a terminal
+#: (`scripts/kitty-tail-task.py`, user 2026-10-19). Never under `NO_COLOR`; `weapon-build.log`
+#: always gets plain text.
 COLOR = not os.environ.get("NO_COLOR")
 RESET, BOLD = ("\033[0m", "\033[1m") if COLOR else ("", "")
 GREEN, YELLOW, RED, GREY = ("\033[32m", "\033[33m", "\033[31m", "\033[90m") if COLOR else ("",) * 4
@@ -284,7 +284,7 @@ class Ticker:
             if not TTY and PROGRESS.key and self.bar:
                 # A redirected run is still read in a terminal (`kitty-tail-task.py` tails it), and
                 # `tail` passes a carriage return through, so the bar line is redrawn in place every
-                # period instead of the run printing nothing for a whole step (user, 2026-10-19).
+                # period instead of the run printing nothing for a whole step.
                 # The terminal's width is unknown here, so the line is cut to the fallback width
                 # and never wraps (a wrapped line is not returned to by a carriage return).
                 with _OUT:
@@ -545,8 +545,7 @@ def run_pass(cmd: list[str], d: Path, prefix: str, watch) -> int:
             if not TTY:
                 # Off a terminal (a file tailed in a kitty tab) the ticker redraws one bar line in
                 # place; this keeps its share and detail current and prints each new step and
-                # loadout stage as a line of its own. The pass otherwise looked frozen for its
-                # whole length (user, 2026-10-19).
+                # loadout stage as a line of its own, so the pass does not look frozen.
                 lines = watch.read_lines(log)
                 now = dt.datetime.now()
                 _, sid, loadout, sp = update_pass(lines, read_loadout, plan, hist, now, watch)
@@ -1020,8 +1019,8 @@ def spell_rule(spell: str, weapon: str, stats: dict) -> dict:
 
 #: Weapon slots on one inventory page (`er-mechanics-combo-loadout.PAGE`).
 PAGE_SLOTS = 30
-#: An invader build's most rows of shields spread through its pages as markers (user, 2026-10-18:
-#: "1-3 rows of icon shields interspersed in the pages"); a ceiling, not a count: the loadout
+#: An invader build's most rows of shields spread through its pages as markers (user,
+#: 2026-10-18); a ceiling, not a count: the loadout
 #: places a row only where the shield beats the row it displaces over the invasion fight model
 #: (`er-mechanics-combo-loadout.icon_shield_plan`).
 ICON_SHIELD_ROWS = 3
@@ -1030,8 +1029,8 @@ ICON_SHIELD_ROWS = 3
 #: Classes, AOE and Status rows are variety, which a page has no room for, so each weapon class
 #: gets its main-hand pick instead (`class_leads`).
 DUEL_THEMES = ("Focus", "Crit", "Shields", "Ranged", "Quick", "Combos")
-#: The farthest two duelists get apart, m (user, 2026-10-18: "Lets assume that in duels, the arena
-#: sizes are 16.9m"); `er-mechanics-combo-loadout.py --arena-m`.
+#: The farthest two duelists get apart, m (the user's assumption, 2026-10-18);
+#: `er-mechanics-combo-loadout.py --arena-m`.
 DUEL_ARENA_M = 16.9
 
 
@@ -1106,9 +1105,8 @@ def duel_page(plan: dict, slots: int = PAGE_SLOTS, drop=lambda slot: False, lead
         mine = [i for i, s in enumerate(plan["slots"]) if theme(s) == t and not drop(s)]
         # A theme whose copies carry a value (Ranged, Quick, Combos) puts only its best weapon
         # on the page: one duel uses one bow at a time, so a second ranged weapon's value on top
-        # of the first is nothing it adds (user, 2026-10-19: "you have more than one bow and
-        # crossbow???? WHYYYY?"; seven ranged copies made the page). A theme without values
-        # (a shield per job) keeps one copy of each weapon as before.
+        # of the first is nothing it adds (user, 2026-10-19). A theme without values (a shield
+        # per job) keeps one copy of each weapon.
         if any(plan["slots"][i].get("value") for i in mine):
             mine = sorted(mine, key=lambda i: -(plan["slots"][i].get("value") or 0))[:1]
         for i in mine:
@@ -2018,9 +2016,9 @@ def main() -> int:
         return True
 
     if kit_mode:
-        # Not the hardest hitter (Prelate's Inferno Crozier, "a terrible weapon to build around",
-        # user 2026-10-18): the class lead the cross-class main-hand score ranks first, read from
-        # an earlier pass's roles until this run's own exist (`roles_lead` after each pass).
+        # Not the hardest hitter (Prelate's Inferno Crozier is one, user 2026-10-18): the class
+        # lead the cross-class main-hand score ranks first, read from an earlier pass's roles until
+        # this run's own exist (`roles_lead` after each pass).
         prior = max(out.glob("*-roles.json"), key=lambda p: p.stat().st_mtime, default=None)
         lead = kit_lead(affinity_kit.hits(spread["stats"]), json.loads(prior.read_text(encoding="utf-8")), cr,
                         a.affinity) if prior else None
@@ -2277,10 +2275,9 @@ def main() -> int:
         return gear_path
 
     # The first pass prices the weapon alone; the pipeline's plan then says what the build carries.
-    # Around no weapon, the gear's weapon is not carried for itself (user, 2026-10-18, of Prelate's
-    # Inferno Crozier: "what a terrible weapon to build around"), so nothing is budgeted until the
-    # plan's heaviest set says what is; a pass whose set does not fit chooses Vigor, Endurance and
-    # the armor again with it on the budget.
+    # Around no weapon, the gear's weapon is not carried for itself (user, 2026-10-18), so nothing
+    # is budgeted until the plan's heaviest set says what is; a pass whose set does not fit chooses
+    # Vigor, Endurance and the armor again with it on the budget.
     carried = 0.0 if kit_mode else tables.weapons[tables.find_weapon(a.weapon, best["affinity"])]["weight"]
     if a.carried is not None:
         carried = a.carried
@@ -2377,7 +2374,7 @@ def main() -> int:
                             _mod("er_mechanics_class_roles", "er-mechanics-class-roles.py"))
         # A seal or staff casts nothing a duel uses unless the build is made around a spell: heals
         # and body buffs are banned and the pouch carries no attack spell by default (user,
-        # 2026-10-18: "why would I need a seal on this build if I can't heal?").
+        # 2026-10-18).
         page = duel_page(full, drop=lambda s: not a.spell and class_best.kind(
             tables.weapons[tables.find_weapon(s["weapon"])]["wepType"]) == "casting",
                          leads=leads, cls=lambda w: tables.weapons[tables.find_weapon(w)]["wepType"])
@@ -2748,8 +2745,8 @@ def selftest() -> int:
               f"pass_pulse marks a counter quiet for many median gaps ({dead})")
         check(pass_pulse(watch, pu, None, None, pfx, t0) == "", "pass_pulse is empty before a step")
 
-        # The 2026-10-20 run: "set coverage" never timed, no counter, the bar at `100% ~45s left`
-        # for five minutes. Now its share is `?` until the stage's counter gives it one.
+        # A stage never timed and with no counter ("set coverage"): its share is `?` until the
+        # stage's counter gives it one, not a bar stuck at `100% ~45s left`.
         quiet = ['stages: [["rows", 10], ["partners", 3], ["set coverage", null], ["write", 4]]',
                  "stage 1/4: rows (0s in)", "stage 2/4: partners (10s in)", "stage 3/4: set coverage (13s in)"]
         log9.write_text("\n".join(quiet) + "\n", encoding="utf-8")

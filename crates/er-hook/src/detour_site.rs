@@ -1,56 +1,25 @@
-//! Is this address a legitimate place to write into the running image?
+//! Is this address a sound place to write into the running image?
 //!
-//! # The question the constant gate cannot answer
+//! `er_game_base::game_build::resolve_detour_address` answers "may a detour go at this constant"
+//! (2.7.2.0 build, rva on the detour allowlist). An address found by scanning the running image (an
+//! AOB hit, a function pointer from a live vtable) is already correct for the build and has no
+//! allowlist row, so it is checked against the running image's own `.pdata` exception directory,
+//! the table the OS binary-searches on every unwind. A wrong absolute address is as fatal as a
+//! stale one: five bytes written mid-function corrupt the image with no error.
 //!
-//! `er_game_base::game_build::resolve_detour_address` answers "may a detour go at this constant":
-//! the running build must be 2.7.2.0 and the rva must be on the detour allowlist. That is the
-//! right question for an address that came from a constant, and it has no useful answer for an
-//! address the caller found by scanning the running image -- an AOB hit, a function pointer read
-//! out of a live vtable. Those addresses are already correct for the build in front of them, and
-//! no allowlist row describes them.
+//! * `Entry`: `.pdata` declares a function start here. Hook it.
+//! * `Leaf`: no `.pdata` record covers it. The x64 ABI lets a function that allocates no stack and
+//!   calls nothing omit unwind data, so the game's small getters and `jmp` thunks have none
+//!   (`ONLINE_DISABLE_RVA`, 2.7.2.0 `0x67b330`, is one). Hook it.
+//! * `MidFunction`: inside another function's declared extent. Refuse.
 //!
-//! Measured 2026-08-30, when that gate was a 1.16.2 -> 1.17 translation table: `er-armament-icons`
-//! and `er-invasion-warp` both locate the GFx tag-parse function by a unique 30-byte `.text`
-//! signature -- *precisely because* hardcoded RVAs drift between patches -- and the scan was
-//! correct on 1.17 (1.16.2 `0x1411cf1a0` -> 1.17 `0x1411d0fa0`, byte-identical body, `.pdata`
-//! extent `0x68` in both images). Both then handed the hit to the translating installer, which
-//! refused it, and both features were off on a build where the address was right all along. The
-//! one mechanism built to survive a patch was the one the migration gate turned off.
-//!
-//! # What stands in for the allowlist, because something must
-//!
-//! Skipping the allowlist must not mean skipping validation. A wrong absolute address is exactly
-//! as fatal as a stale one: MinHook overwrites five bytes, and five bytes written into the middle
-//! of a live function corrupt the image with no error anywhere.
-//!
-//! So a runtime-derived address is checked against the running image's own function table -- the
-//! `.pdata` exception directory, which the linker wrote and which the OS itself binary-searches on
-//! every unwind. Three answers, and the middle one is the whole reason this module exists:
-//!
-//! * `Entry` -- `.pdata` declares a function start exactly here. Hook it.
-//! * `Leaf` -- no `.pdata` record covers it. The x64 ABI lets a function omit unwind data when it
-//!   allocates no stack and calls nothing, so the game's many small getters and `jmp` thunks have
-//!   no record at all. Hooking one is fine, and refusing them would throw away a large, legitimate
-//!   population -- including `ONLINE_DISABLE_RVA` (2.7.2.0 `0x67b330`, 1.16.2 `0x67a030`), a
-//!   leaf.
-//! * `MidFunction` -- the address is inside some other function's declared extent. Refuse.
-//!
-//! # Why the middle of a function is the case worth a whole module
-//!
-//! Because it verifies beautifully. A mid-function address sits in the middle of a stable
-//! neighbourhood, so every similarity metric agrees at length about the wrong thing:
-//! `scripts/classify-entry-kind.py` records six such addresses reaching or nearly reaching
-//! the 1.16.2 -> 1.17 address map of 2026-08-30, each `IDENTICAL` over 20-94 instructions. 1.16.2
-//! `0x140aec480` scored `IDENTICAL 1.000` over 56 instructions and is `+0x360` inside
-//! `0x140aec120..0x140aec567`. That
-//! script is this check's offline twin, run against the image files; this is the same question
-//! asked of the image that is actually loaded, which is the only image a runtime caller can be
-//! wrong about.
-//!
-//! The four stale stub targets are the other half of the demonstration. On 1.17, at their
-//! unchanged 1.16.2 RVAs, `0x67a030`, `0xe56310`, `0x24129b0` and `0x240f490` are all
-//! MID-FUNCTION -- and three of the four open with a byte that passes their caller's one-byte
-//! signature check, because `0x40`/`0x48`/`0x4c` are REX prefixes and the image is full of them.
+//! Mid-function addresses are the case worth catching because they pass similarity checks:
+//! `scripts/classify-entry-kind.py`, this check's offline twin, records six that scored `IDENTICAL`
+//! over 20-94 instructions in the 1.16.2 -> 1.17 address map of 2026-08-30; 1.16.2 `0x140aec480`
+//! scored `IDENTICAL 1.000` over 56 instructions and is `+0x360` inside `0x140aec120..0x140aec567`.
+//! On 1.17 at their unchanged 1.16.2 RVAs, the four stub targets `0x67a030`, `0xe56310`,
+//! `0x24129b0` and `0x240f490` were all mid-function, and three of the four opened with a byte that
+//! passed their caller's one-byte check (`0x40`/`0x48`/`0x4c` are REX prefixes).
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -67,8 +36,7 @@ const PE_SIGNATURE: [u8; 4] = *b"PE\0\0";
 const COFF_OPTIONAL_HEADER_SIZE_FIELD: usize = 20;
 /// The optional header begins at `pe + 24` (4 signature + 20 COFF).
 const OPTIONAL_HEADER_OFFSET: usize = 24;
-/// `IMAGE_NT_OPTIONAL_HDR64_MAGIC`; ELDEN RING is PE32+, but the 32-bit layout is one constant
-/// away and leaving it out would make a wrong answer look like a missing table.
+/// `IMAGE_NT_OPTIONAL_HDR64_MAGIC`. The game is PE32+; the PE32 layout is handled too.
 const PE32PLUS_MAGIC: u16 = 0x20b;
 /// Bytes from the start of a PE32+ optional header to its data directory array.
 const DATA_DIRECTORY_OFFSET_PE64: usize = 112;
@@ -80,9 +48,8 @@ const EXCEPTION_DIRECTORY_INDEX: usize = 3;
 const DATA_DIRECTORY_ENTRY_LEN: usize = 8;
 /// `RUNTIME_FUNCTION` on x64: `{ BeginAddress, EndAddress, UnwindInfoAddress }`, all `u32`.
 const RUNTIME_FUNCTION_LEN: usize = 12;
-/// A function table larger than this is not a function table -- it is a misparsed header, and
-/// binary-searching it would read wild addresses. 1.16.2 declares 235,823 functions and 1.17
-/// declares 235,863, so this is an order of magnitude of headroom.
+/// A larger function table is a misparsed header. 1.16.2 declares 235,823 functions and 1.17
+/// 235,863, so this is an order of magnitude of headroom.
 const MAX_PLAUSIBLE_FUNCTIONS: usize = 4_000_000;
 /// Alignment padding the linker writes between functions (`int3`).
 const INT3_PADDING: u8 = 0xcc;
@@ -103,14 +70,12 @@ pub enum EntryKind {
     MidFunction { begin: u32, end: u32 },
 }
 
-/// Why an address was refused as a write site. One variant per thing a reader can act on -- a
-/// single "refused" would send every one of these to the same wrong investigation.
+/// Why an address was refused as a write site, one variant per thing a reader can act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     /// The address is zero. A refused RVA resolves to `0`, and it is the caller's job to notice.
     Null,
-    /// Outside the running game image's `.text`. This module can only consult the game's function
-    /// table, so an address in a foreign module is unauditable here rather than acceptable.
+    /// Outside the running game image's `.text`, so the game's function table cannot audit it.
     OutsideText,
     /// The opening bytes could not be read, so nothing is known about them.
     Unreadable,
@@ -163,13 +128,9 @@ impl Refusal {
 
 /// Where an RVA falls in a sorted `.pdata` table.
 ///
-/// `record(i)` yields the `i`th `(begin, end)` pair and `None` if it cannot be read; the table is
-/// sorted by `begin`, which is not an assumption but a format requirement -- the OS itself binary-
-/// searches it on every unwind. Verified on both images: 235,823 / 235,863 records, zero
-/// out-of-order, zero all-zero records.
-///
-/// A pure function of a lookup so the classification can be tested on the host, where there is no
-/// running image to consult.
+/// `record(i)` yields the `i`th `(begin, end)` pair, `None` if unreadable. The table is sorted by
+/// `begin` by format requirement (the OS binary-searches it); verified on both images: 235,823 /
+/// 235,863 records, zero out-of-order, zero all-zero. Pure, so it is testable on the host.
 pub(crate) fn classify(
     rva: u32,
     records: usize,
@@ -211,9 +172,7 @@ pub(crate) fn classify(
 }
 
 /// May `needed` bytes be written at a site that classified as `kind` and opens with `opening`?
-///
-/// Pure, so the policy -- refuse mid-function, accept a leaf, require room -- is asserted on the
-/// host rather than only in a game.
+/// Pure, so the policy is asserted on the host.
 pub(crate) fn judge(kind: EntryKind, opening: &[u8], needed: u32) -> Result<(), Refusal> {
     if opening.first() == Some(&INT3_PADDING) {
         return Err(Refusal::Padding(INT3_PADDING));
@@ -252,11 +211,8 @@ fn read_u16(address: usize) -> Option<u16> {
     }
 }
 
-/// The running game image's function table as `(address of record 0, record count)`.
-///
-/// Parsed from the in-memory headers rather than from a file, for the same reason
-/// `er_game_base::mem::module_text_range` is: the only image whose layout can make a runtime
-/// caller wrong is the one that is actually mapped.
+/// The running game image's function table as `(address of record 0, record count)`, parsed from
+/// the mapped headers rather than a file.
 #[cfg(windows)]
 fn function_table() -> Option<(usize, usize)> {
     let base = er_game_base::mem::game_module_base().ok()?;
@@ -271,8 +227,7 @@ fn function_table() -> Option<(usize, usize)> {
         PE32PLUS_MAGIC => DATA_DIRECTORY_OFFSET_PE64,
         _ => DATA_DIRECTORY_OFFSET_PE32,
     };
-    // The directory array must lie inside the optional header the COFF header declares; a header
-    // this walk misparsed would otherwise be read as a table of wild addresses.
+    // The directory array must lie inside the optional header the COFF header declares.
     let entry = directories + EXCEPTION_DIRECTORY_INDEX * DATA_DIRECTORY_ENTRY_LEN;
     if entry + DATA_DIRECTORY_ENTRY_LEN > optional_size {
         return None;
@@ -305,14 +260,12 @@ fn classify_live(address: usize) -> Result<EntryKind, Refusal> {
     classify(rva, records, record).ok_or(Refusal::NoFunctionTable)
 }
 
-/// Cap on refusal lines from this module. An unbounded refusal log is not a hypothetical here:
-/// one session recorded 339,764 refusals of a single address, which is the reason
-/// `scripts/check-no-rva-zero.py` exists.
+/// Cap on refusal lines from this module (one session recorded 339,764 refusals of a single
+/// address; see `scripts/check-no-rva-zero.py`).
 const MAX_REFUSAL_LINES: usize = 12;
 static REFUSAL_LINES: AtomicUsize = AtomicUsize::new(0);
 
-/// Log a refusal, then stop -- one suppression line marks where the log went quiet, so a reader
-/// can tell "no more refusals" from "no more room".
+/// Log a refusal; after the cap, one line marks where the log went quiet.
 fn log_refusal(what: &str, address: usize, refusal: Refusal) {
     let seen = REFUSAL_LINES.fetch_add(1, Ordering::Relaxed);
     if seen < MAX_REFUSAL_LINES {
@@ -329,12 +282,8 @@ fn log_refusal(what: &str, address: usize, refusal: Refusal) {
 
 /// Is `address` a place this process may write `needed` bytes of code?
 ///
-/// The address must already be correct for the running build -- this asks nothing about versions,
-/// and answers only what the running image's own function table can say. Refusals are logged
-/// naming which check failed, bounded; `true` means the site passed every check below.
-///
-/// Windows-only because the image being audited is the running game; a host build has none, and a
-/// host caller would be asking about nothing.
+/// The address must already be correct for the running build; this asks only what the running
+/// image's function table can say. Refusals are logged (bounded) naming the failed check.
 #[cfg(windows)]
 pub(crate) fn write_site_is_sound(address: usize, needed: u32, what: &str) -> bool {
     match audit_write_site(address, needed, what) {
@@ -369,13 +318,10 @@ fn audit_write_site(address: usize, needed: u32, _what: &str) -> Result<EntryKin
     if !unsafe { er_game_base::mem::read_bytes(address, &mut opening) } {
         return Err(Refusal::Unreadable);
     }
-    // A `jmp rel32` here means the image's own code is not at this entry, and Arxan is only one
-    // of the two things that put it there: another module's MinHook detour looks byte-identical,
-    // and chaining onto one is the ordinary
-    // case -- `map_gfx` chains onto er-armament-icons' detour of the GFx tag parser on every
-    // launch. Refusing on the byte alone broke that chain on run br-20260916-193045-979a, which is
-    // why this reports and does not judge. A caller that knows its target is Arxan-stubbed asks
-    // for the body explicitly, through `detour_target_following_arxan`.
+    // A `jmp rel32` here is an Arxan stub or another module's MinHook detour, which looks
+    // byte-identical; chaining onto one is ordinary (`map_gfx` chains onto er-armament-icons' GFx
+    // tag-parser detour every launch, and refusing it broke that on run br-20260916-193045-979a).
+    // So this only reports; a caller that wants the body uses `detour_target_following_arxan`.
     if opening[0] == ARXAN_STUB_OPCODE {
         let _ = follow_arxan_stub(address);
     }
@@ -392,22 +338,15 @@ pub const ARXAN_STUB_LEN: usize = 5;
 /// Where a detour on `entry` must actually be written.
 ///
 /// Arxan rewrites the first five bytes of roughly a quarter of this game's function entries into a
-/// `jmp rel32`, leaving bytes `5..` of the original prologue in place -- which is what makes the
-/// damage subtle. Measured 2026-09-16 on 1.17.1, over 60 entries taken from the cross-build rva
-/// map of the time and read out of `/proc/<pid>/mem`: 43 byte-identical to the image, 17 opening
-/// with `0xe9`, none differing any other way.
+/// `jmp rel32`, leaving bytes `5..` of the prologue in place. Measured 2026-09-16 on 1.17.1, 60
+/// entries read from `/proc/<pid>/mem`: 43 byte-identical to the image, 17 opening with `0xe9`,
+/// none differing any other way.
 ///
-/// Both failure modes this prevents are real and neither announces itself:
+/// A detour written over the stub destroys Arxan's jump, and MinHook's trampoline becomes a copy of
+/// it. A hook left at the entry catches nothing (`scripts/frida/force-canusegoods.js`:
+/// `CanUseGoods` hooked at its entry logged zero calls).
 ///
-/// - A detour written over the stub overwrites Arxan's jump. The five bytes are gone, the healing
-///   path is gone, and MinHook's trampoline is a copy of a jump to somewhere that no longer
-///   expects to be entered.
-/// - A hook placed at the entry and left there catches nothing. `scripts/frida/force-canusegoods.js`
-///   records the session this cost: `CanUseGoods` was hooked at its entry, logged zero calls, and
-///   the address was blamed. The address was right; the entry was a jump.
-///
-/// Returns `None` when the entry holds the image's own code, which is the ordinary case and means
-/// the caller should detour `entry` itself.
+/// `None` when the entry holds the image's own code: detour `entry` itself.
 #[cfg(windows)]
 pub fn follow_arxan_stub(entry: usize) -> Option<usize> {
     let mut opcode = [0u8; 1];
@@ -431,9 +370,8 @@ pub fn follow_arxan_stub(entry: usize) -> Option<usize> {
         true => classify_landing(&opening),
         false => Landing::Other,
     };
-    // The displacement prints in decimal. `{:+#x}` on a negative `isize` prints its two's
-    // complement, so a backward jump of 6941202 read as `+0xffffffffff9615ee` on run
-    // br-20260916-193045-979a -- sixteen digits that look like an address and are not one.
+    // Decimal: `{:+#x}` prints a negative `isize` as its two's complement, which reads as an
+    // address.
     match landing {
         Landing::HookRelay { to } => hook_log(format_args!(
             "HOOKED ENTRY at 0x{entry:x}: jmp rel32 {relative} -> 0x{target:x}, a MinHook relay \
@@ -473,14 +411,11 @@ pub(crate) enum Landing {
     Other,
 }
 
-/// Classify a jump's landing from its opening bytes.
-///
-/// Pure, so the rule is asserted on the host. It exists because every jump this module reported
-/// as `ARXAN STUB` on 2026-10-22 was a hook. The cursor predicate's entry jumped to
-/// er-invasion-warp's relay at `0x13ff80fd3`, and `CanUseGoods`' entry jumped to `0x13fff0453`,
-/// whose MinHook slot at `0x13fff0440` held `CanUseGoods`' own `44 89 4c 24 20` and a jump back to
-/// the entry plus five. Following such a jump is still how a detour chains on safely; calling it
-/// anti-tamper sent readers looking for an obfuscator where there was another module's hook.
+/// Classify a jump's landing from its opening bytes, so a log line tells a hook relay from an
+/// Arxan stub. On 2026-10-22 every entry jump seen was a hook: the cursor predicate's entry jumped
+/// to er-invasion-warp's relay at `0x13ff80fd3`, and `CanUseGoods`' to `0x13fff0453`, whose
+/// MinHook slot at `0x13fff0440` held `CanUseGoods`' own `44 89 4c 24 20` and a jump back to entry
+/// plus five.
 pub(crate) fn classify_landing(opening: &[u8]) -> Landing {
     if opening.starts_with(&HOOK_RELAY_OPCODE) {
         let absolute = opening
@@ -528,8 +463,7 @@ mod tests {
         );
     }
 
-    /// The case this module exists for. Every byte inside a declared body is mid-function --
-    /// including the one just past the entry, which is where a wrong dump shift lands.
+    /// Every byte inside a declared body is mid-function, including the one just past the entry.
     #[test]
     fn every_byte_inside_a_declared_body_is_mid_function() {
         for rva in [0x1001, 0x1030, 0x1067] {
@@ -555,9 +489,8 @@ mod tests {
         assert_eq!(classify_in_table(0x107e), Some(EntryKind::Leaf { room: 2 }));
     }
 
-    /// Before the first record and after the last one there is no unwind data either. The tail has
-    /// no next entry to measure against, so its room is unbounded rather than zero -- reporting 0
-    /// there would refuse every function at the end of `.text`.
+    /// Before the first record and after the last is a leaf too; the tail's room is unbounded, or
+    /// every function at the end of `.text` would be refused.
     #[test]
     fn outside_the_table_is_a_leaf_at_both_ends() {
         assert_eq!(
@@ -570,8 +503,8 @@ mod tests {
         );
     }
 
-    /// An unreadable record refuses rather than guessing. A binary search that silently treated a
-    /// failed read as "not found" would answer leaf for a mid-function address.
+    /// An unreadable record refuses; treating it as "not found" would answer leaf for a
+    /// mid-function address.
     #[test]
     fn an_unreadable_record_refuses_instead_of_answering() {
         assert_eq!(classify(0x1000, TABLE.len(), |_| None), None);
@@ -634,8 +567,7 @@ mod tests {
         assert_eq!(judge(EntryKind::Leaf { room: 2 }, &code, 2), Ok(()));
     }
 
-    /// Alignment padding classifies as a leaf with room, so only the opening bytes tell it from a
-    /// real function. Hooking padding installs a detour nothing ever calls.
+    /// Alignment padding classifies as a leaf with room; only the opening bytes tell it apart.
     #[test]
     fn padding_is_refused_even_where_there_is_room_for_it() {
         assert_eq!(
@@ -694,8 +626,7 @@ mod tests {
         assert_eq!(classify_landing(&[]), Landing::Other);
     }
 
-    /// Every refusal says something different. One shared string would send four different
-    /// investigations to the same wrong place.
+    /// Every refusal says something different.
     #[test]
     fn each_refusal_describes_itself() {
         let described = [

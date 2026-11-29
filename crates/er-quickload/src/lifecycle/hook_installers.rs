@@ -3,21 +3,18 @@
 use super::*;
 
 pub(crate) fn install_profile_and_system_quit_hooks() {
-    // Portrait-renderer teardown spare hook: keep the loaded character's portrait renderer alive past the
-    // Continue teardown so we can drive realtime look-at + render it post-Continue (the persistent-model
-    // path -- the cycling menu can't show a stable portrait). The hook self-gates on product_autoload and
-    // only spares a renderer whose model is built (the blank-renderer misfire is guarded in the hook).
+    // Keep the loaded character's portrait renderer alive past the Continue teardown so it can be
+    // rendered post-Continue. Self-gates on product_autoload; spares only a renderer with a model.
     START_PROFILE_RENDERER_TEARDOWN_SPARE.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("er-quickload-portrait-spare".to_owned())
             .spawn(install_profile_renderer_teardown_spare_hook);
     });
 
-    // Profile-renderer table guard: before the native per-slot thumbnail
-    // builder runs, log a degraded 10-slot table, rebuild a fully-empty one via the engine's own
-    // table setup (only the TitleTopDialog ctor ever calls it natively, so nothing repopulates it
-    // across our in-world ProfileSelect reopens -- the 3rd open crashed on the empty table), and
-    // fail-soft skip the builder if a slot would still null-deref at [entry+0x754].
+    // Before the per-slot thumbnail builder runs: log a degraded 10-slot table, rebuild an empty one
+    // with the engine's own setup (only the TitleTopDialog ctor calls it, so in-world ProfileSelect
+    // reopens crashed on the empty table), and skip the builder if a slot would null-deref at
+    // [entry+0x754].
     START_PROFILE_SELECT_TABLE_DIAG.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("er-quickload-profileselect-table-diag".to_owned())
@@ -33,12 +30,9 @@ pub(crate) fn install_profile_and_system_quit_hooks() {
             .spawn(install_system_quit_duplicate_button_hook);
     });
 
-    // Title Continue confirm guard (0x140b0fd50): while a System->Quit->Load-Profile switch is
-    // active, drive one fresh feed-deserialize of the picked slot before the confirm streams, so
-    // the clean-title reload loads the picked character instead of re-streaming the stale
-    // pre-switch state (bd system-quit-cleantitle-load-is-stale-restream-not-slot-source-2026-07-02).
-    // Installed unconditionally (single MinHook per address -- this detour also carries the
-    // continue-trace cap logging); pure passthrough outside an active switch.
+    // Continue confirm guard (0x140b0fd50): during a switch, feed-deserialize the picked slot once
+    // before the confirm streams, so the reload loads the picked character rather than re-streaming
+    // the old state. Also carries the continue-trace logging; passthrough outside a switch.
     #[cfg(feature = "quit-rows")]
     START_SYSTEM_QUIT_CONTINUE_CONFIRM_HOOK.call_once(|| {
         let _ = std::thread::Builder::new()
@@ -58,10 +52,8 @@ pub(crate) fn install_profile_and_system_quit_hooks() {
 }
 
 pub(crate) fn install_boot_diagnostics_and_trace_hooks() {
-    // MenuWindow latch: install the SceneObjProxy ctor hook (0x14074ba00) as early as the
-    // splash-skip / online-disable patches, from a thread, so it lands before the title state
-    // machine builds the title dialog during boot. On each valid call it latches rdx (the engine-
-    // verified host MenuWindow*) for the live-dialog Load-Game path; pure latch + passthrough.
+    // SceneObjProxy ctor hook (0x14074ba00), early enough to precede the title dialog build: latches
+    // rdx (the host MenuWindow*) for the live-dialog Load-Game path.
     if product_autoload_enabled() {
         START_MENU_WINDOW_LATCH.call_once(|| {
             let _ = std::thread::Builder::new()
@@ -70,9 +62,8 @@ pub(crate) fn install_boot_diagnostics_and_trace_hooks() {
         });
     }
 
-    // Native/asset-backed policy-window oracle: hook the TosTitle constructor early in product
-    // autoload runs. Any hit means the Privacy/ToS surface was constructed and the runtime proof is
-    // invalid; this is detection only, never auto-accept.
+    // Policy-window oracle on the TosTitle constructor: a hit means the Privacy/ToS surface was built.
+    // Detection only.
     if product_autoload_enabled() {
         START_POLICY_TOS_TITLE_HOOK.call_once(|| {
             let _ = std::thread::Builder::new()
@@ -93,10 +84,8 @@ pub(crate) fn install_boot_diagnostics_and_trace_hooks() {
                 .spawn(install_safe_input_hooks);
         });
     }
-    // Observe-only user32 window-reconfiguration timeline: installed at
-    // attach so CreateWindowExW is covered before the game builds its startup window. Pure
-    // passthrough logging/counting; the RAM semaphore for the mid-boot fullscreen transition
-    // whose XWayland servicing blacks the presented surface for a few frames.
+    // Observe-only user32 window-reconfiguration timeline, from attach so CreateWindowExW is covered:
+    // the mid-boot fullscreen transition blacks the surface for a few frames under XWayland.
     START_WINDOW_RECONFIG_OBSERVER.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("er-quickload-winreconfig-observer".to_owned())

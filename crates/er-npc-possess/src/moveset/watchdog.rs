@@ -1,43 +1,20 @@
-//! The thing that stops a bad animation from ending the session.
+//! Stops an animation that never ends from stranding the player.
 //!
-//! # Why this exists at all
+//! The offline classifier cannot see whether an animation terminates without the AI that
+//! possession turned off (`[vt+0x48] UpdateAi`). So this catches it: non-neutral, the playhead not
+//! advancing, and no input consumed, for long enough. The animation is forced back to idle and
+//! recorded in `er-npc-possess.derived.toml` as `unusable`.
 //!
-//! The offline classifier gates on everything it can see: a transition consumes the event, the
-//! target state has a clip, the TimeAct opens a damage window, the behaviour row resolves. What it
-//! cannot see is whether the animation TERMINATES for a creature nobody is steering. Some states
-//! only exit on a condition the AI would have satisfied -- and the AI is exactly what possession
-//! turned off, because `[vt+0x48] UpdateAi` is no-oped. A state like that leaves the player stuck
-//! in a pose with no way out, which ends the session rather than merely disappointing them.
-//!
-//! So the classifier is allowed to be wrong, and this catches it: non-neutral, the playhead not
-//! advancing, no input consumed, for long enough that nothing else explains it. The animation is then forced
-//! back to idle and written into `er-npc-possess.derived.toml` as `unusable`, so the same move
-//! cannot cost the player a second session. The classifier heals from its own failures rather than
-//! needing a corpus change.
-//!
-//! # Why all three conditions, and not just the timer
-//!
-//! Each one alone has a legitimate long case. A slow wind-up is non-neutral for seconds. A clip
-//! can be paused by the engine for a frame. A player who put the pad down is consuming no input.
-//! Only the conjunction -- non-neutral, the playhead frozen, and nobody asking for anything -- has
-//! no innocent reading.
-//!
-//! # It asks whether the animation advanced, not whether the body moved
-//!
-//! It used to ask the second, and that was wrong in a way that got worse the longer a possession
-//! lasted. A stance, a charge and a wind-up all animate correctly while translating nothing; more
-//! damagingly, while locomotion is broken every attack translates nothing, so the watchdog would
-//! deny one animation every four seconds until the creature's moveset was empty. Denials are
-//! permanent for the session, so that is unrecoverable without releasing. The playhead --
-//! `animQueue[readIdx].localTime` -- answers the question actually being asked.
+//! Each condition alone has an innocent long case (a slow wind-up, an engine pause, a player who
+//! put the pad down); only the conjunction does not. The playhead
+//! (`animQueue[readIdx].localTime`) is the liveness test rather than body motion, since stances,
+//! charges and wind-ups translate nothing.
 
-// Pure state machine over observations; ungated so `cargo test` proves it on the host.
+// Pure state machine, ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-/// How far the playhead must move between two frames to count as advancing.
-///
-/// A sixtieth of a second is one frame at 60 Hz; a tenth of that is under any real advance and
-/// over the float noise of re-reading the same value.
+/// How far the playhead must move between two frames to count as advancing: a tenth of a 60 Hz
+/// frame, above float re-read noise.
 const ADVANCED_SECONDS: f32 = 1.0 / 600.0;
 
 /// What the driver saw this frame.
@@ -46,44 +23,21 @@ pub(crate) struct Sample {
     /// The animation the TimeAct queue says is playing, from
     /// `CSChrTimeActModule::anim_queue[read_idx].anim_id`.
     pub(crate) animation: i32,
-    /// Is the playing animation one of this creature's shipped moves?
-    ///
-    /// Resolved by the dispatcher against the table rather than from the id's magnitude. A
-    /// possessed Battlemage idles in animation 43000 and spawns through 3009000/3009500; the old
-    /// `animation < 3000` test read all three as "attacking", so the watchdog armed on an idle
-    /// loop and the chain gate refused every press. The ids the engine reports are raw TimeAct
-    /// ids in a per-creature space, and no threshold over them separates a swing from a stance.
+    /// Is the playing animation one of this creature's shipped moves? Resolved against the table:
+    /// TimeAct ids are per-creature, and no threshold separates a swing from a stance (a
+    /// Battlemage idles in 43000 and spawns through 3009000/3009500).
     pub(crate) is_known_move: bool,
-    /// `animQueue[readIdx].localTime` -- how far into the clip the playhead is.
-    ///
-    /// This is the LIVENESS test, and it replaced root motion on 2026-09-02 because root motion
-    /// was measuring the wrong thing. The question is whether the animation is progressing; the
-    /// old test asked whether the body was translating, and those come apart badly. A stance, a
-    /// charge and a wind-up all animate perfectly while going nowhere -- and, decisively, while
-    /// locomotion is broken every attack in the game goes nowhere, so the watchdog would work its
-    /// way through the moveset denying one animation per four seconds until the creature had
-    /// nothing left. That is a mod that gets worse the longer you wear it, and it is exactly what
-    /// the live run showed.
-    ///
-    /// `None` when the field did not read, which is treated as advancing -- failing the other way
-    /// would force idle out of a healthy attack whenever a pointer chain missed.
+    /// `animQueue[readIdx].localTime`. `None` (unread) counts as advancing, so a missed pointer
+    /// chain never forces idle out of a healthy attack.
     pub(crate) local_time: Option<f32>,
-    /// Did the engine act on the player's input this frame -- did a request actually land?
-    ///
-    /// Consumed, not held, and the distinction is the whole value of this field. Reading it as
-    /// "the player is touching the controller" hands the softlock case a free pass: somebody
-    /// stuck in a pose mashes and holds, which would reset the timer on every frame and mean the
-    /// watchdog could never fire in the one situation it exists for. Input that produced nothing
-    /// is evidence of being stuck, not evidence against it.
+    /// Did a request land this frame? Consumed, not held: mashing while stuck must not reset the
+    /// timer.
     pub(crate) input_consumed: bool,
     pub(crate) now_ms: u64,
 }
 
 impl Sample {
-    /// Is the creature doing something this crate fired?
-    ///
-    /// The positive test. It used to be `animation < NEUTRAL_ANIMATION_CEILING`, and that
-    /// threshold cannot express the question -- see [`Sample::is_known_move`].
+    /// Is the creature doing something this crate fired? See [`Sample::is_known_move`].
     const fn is_neutral(self) -> bool {
         !self.is_known_move
     }
@@ -158,9 +112,7 @@ impl Watchdog {
         self.was_busy = true;
     }
 
-    /// Test-only: the driver never asks, because [`Self::observe`] already handles the unarmed
-    /// case. It exists so the tests can assert that a verdict really disarmed rather than
-    /// inferring it from the next call's behaviour.
+    /// Test-only, so tests can assert a verdict disarmed.
     #[cfg(test)]
     pub(crate) const fn is_armed(&self) -> bool {
         self.armed.is_some()
@@ -178,9 +130,7 @@ impl Watchdog {
         }
         self.was_busy = true;
         let Some(armed) = self.armed.as_mut() else {
-            // Non-neutral without anything of ours in flight: a hit reaction, a death, a
-            // gimmick the world started. Not ours to police -- forcing idle out of a stagger
-            // would be a worse bug than the one this guards against.
+            // Non-neutral but not ours (hit reaction, death, world gimmick): not policed.
             return Verdict::Fine;
         };
         let advanced = sample.advanced_since(armed.last_local_time);
@@ -229,9 +179,7 @@ mod tests {
     #[test]
     fn a_frozen_animation_is_forced_back_to_idle_and_blamed() {
         let mut dog = watchdog();
-        // Two samples before the clock can start, and that is not slack: one reading cannot tell
-        // a frozen playhead from a moving one. The first establishes the baseline, and suspicion
-        // begins at the first frame that fails to advance past it.
+        // The first sample is the baseline; suspicion starts at the first frame not past it.
         assert_eq!(dog.observe(stuck(0)), Verdict::Fine);
         assert_eq!(dog.observe(stuck(1)), Verdict::Fine);
         assert_eq!(dog.observe(stuck(THRESHOLD_MS)), Verdict::Fine);
@@ -268,10 +216,7 @@ mod tests {
         );
     }
 
-    /// The defect this field'S definition exists to close. A player who is genuinely stuck mashes
-    /// buttons; if "input" meant "a button is down" rather than "a request landed", every one of
-    /// those presses would reset the timer and the watchdog could never fire in the exact
-    /// situation it is for.
+    /// Mashing while stuck lands no request, so it must not reset the timer.
     #[test]
     fn mashing_at_a_softlock_does_not_hold_the_watchdog_off() {
         let mut dog = watchdog();
@@ -318,10 +263,7 @@ mod tests {
         }
     }
 
-    /// The regression this test exists for. An attack that animates correctly while the body goes
-    /// nowhere is a stance, a charge, a wind-up -- or any attack at all while locomotion is
-    /// broken. The old root-motion test denied all of them, one every four seconds, permanently
-    /// for the session. The playhead advancing is what says the animation is healthy.
+    /// An attack that animates while the body goes nowhere (stance, charge, wind-up) is healthy.
     #[test]
     fn an_animation_that_advances_without_moving_the_body_is_never_denied() {
         let mut dog = watchdog();
@@ -344,9 +286,7 @@ mod tests {
         assert!(dog.is_armed(), "and it is still being watched");
     }
 
-    /// ...but a clock that cannot be read must not become a licence to never fire. It counts as
-    /// advancing, which is the safe direction for a healthy animation; the guard is that the
-    /// watchdog was always a backstop and never the primary exit.
+    /// An unreadable clock counts as advancing.
     #[test]
     fn an_unreadable_playhead_counts_as_advancing() {
         let mut dog = watchdog();
@@ -385,9 +325,7 @@ mod tests {
         // Never armed: the creature is in a hit reaction the world started.
         let mut dog = Watchdog::new(THRESHOLD_MS, IDLE);
         for step in 0..20 {
-            // A hit reaction is not in the shipped table, so the positive test already says it
-            // is not ours -- which is a stronger statement than the old "7010 is above 3000, but
-            // we never armed" and does not depend on the arming state at all.
+            // A hit reaction is not in the shipped table, so it is not ours.
             let reacting = Sample {
                 animation: 7010,
                 is_known_move: false,
@@ -401,12 +339,8 @@ mod tests {
         }
     }
 
-    /// The ids that broke the threshold, pinned so no future ceiling can reintroduce it.
-    ///
-    /// Measured on the live 2026-09-02 Battlemage run: a possessed c3704 idles in a 3-second
-    /// loop whose id is 43000 and spawns through 3009000 and 3009500. Its shipped moves top out
-    /// at 6023. Every one of those three is above any threshold that would still call 3000 an
-    /// attack, which is why the test is membership and not magnitude.
+    /// Measured live 2026-09-02: a possessed c3704 idles in 43000 and spawns through 3009000 and
+    /// 3009500, while its shipped moves top out at 6023, so the test is membership, not magnitude.
     #[test]
     fn the_battlemage_ids_that_broke_the_ceiling_are_not_mistaken_for_this_creatures_moves() {
         let moveset = crate::moveset::table::lookup(3704).expect("c3704 ships a moveset");
@@ -438,9 +372,8 @@ mod tests {
         }
     }
 
-    /// Every move this crate can fire must be recognisable when it comes back from the engine --
-    /// under its own id and under any group spelling of it. A move that fires and is then not
-    /// recognised is one the gate would let the next press cancel.
+    /// Every move this crate can fire is recognized coming back from the engine, under its own id
+    /// and any group spelling.
     #[test]
     fn every_shipped_move_is_recognised_when_it_comes_back_from_the_engine() {
         let mut checked = 0;

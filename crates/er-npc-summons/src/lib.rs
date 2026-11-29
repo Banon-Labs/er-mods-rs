@@ -1,37 +1,22 @@
 //! `er_npc_summons.dll`: NPC duel signs and a custom Mimic Tear.
 //!
-//! Design: `docs/plans/npc-duel-signs-and-custom-mimic.md`. Every decision (the config, the duel
-//! state machine, the hidden-NPC verdict, the companion plan) is in `er-npc-summons-core` and is
-//! host-tested; this crate carries it into the game.
+//! Design: `docs/plans/npc-duel-signs-and-custom-mimic.md`; decisions live host-tested in
+//! `er-npc-summons-core`.
 //!
-//! # What this DLL does to the game
+//! * Duels: the Duelist's Furled Finger ([`finger`]) opens a picker ([`picker`]). The chosen NPC is
+//!   spawned hidden, then a red NPC summon sign keyed to it is placed at the player's feet
+//!   ([`game`]); touching it is the game's own phantom join. While the picker is open the game
+//!   gets no keys, buttons ([`pad`], `er-dinput-suppress-core`) or mouse ([`cursor`]).
+//! * Mimic Tear: detours rewrite what `BuddyGenerator` summons ([`mimic_hooks`]); companions wear
+//!   their build's gear ([`dress`]), carry their name ([`names`]) and may run a Lua brain
+//!   ([`brains`]). No param row is written, so Seamless's `lobby_key` is unchanged.
+//! * In Seamless, companions are announced to peers running this DLL over Steam ([`net`],
+//!   [`steam`]).
+//! * Companions get a friendly overhead name and HP plate, and no red enemy damage bar
+//!   ([`mid_hooks`]).
 //!
-//! * Duels: the Duelist's Furled Finger ([`finger`]) opens a picker ([`picker`]) instead of placing
-//!   the player's own red sign. The chosen NPC is created through the spirit-ash spawn call and
-//!   disabled before any frame draws it; once its model is loaded a red NPC summon sign keyed to it
-//!   is placed at the player's feet ([`game`]). Touching the sign is the game's own phantom join.
-//!   The NPC is registered under its own entity id and unlinked from the player's summon group,
-//!   so neither its sign nor the spirit-ash HUD can mistake it for a companion. While the picker
-//!   is open the game gets neither its keys and buttons ([`pad`], `er-dinput-suppress-core`) nor
-//!   the mouse ([`cursor`]).
-//! * The finger is still refused where the game bars summoning ([`finger`]).
-//! * Mimic Tear: four detours and a `GetCharaInitParam` union handler rewrite what
-//!   `BuddyGenerator` summons for a Mimic Tear request ([`mimic_hooks`]), and each companion with
-//!   a `build_url` is built wearing that build's gear ([`dress`]), carries its configured name
-//!   ([`names`]) and, with `ai = { brain = "x" }`, runs a Lua brain loaded into the AI state
-//!   ([`brains`]). No param row is written: the changed BuddyParam and `CharaInitParam` rows are
-//!   copies this DLL serves through the two getters, so Seamless's `lobby_key` is unchanged.
-//! * In a Seamless session, each companion is announced to the other players running this DLL
-//!   over Steam ([`net`], [`steam`]), and their copies of it are built in the same gear and
-//!   shown under the same name. No detour is added for this: it rides the `CreateSummonChr` and
-//!   `GetChrName` detours above.
-//! * Companions get a friendly overhead name and HP plate with a friendly name colour, and no red
-//!   enemy damage bar when hit: three `ilhook` mid hooks and one detour ([`mid_hooks`]).
-//!
-//! # The log is the oracle
-//!
-//! `er-npc-summons.log` beside the game records the config as read, every hook install, every
-//! duel transition with the character's address, and every Mimic Tear summon.
+//! `er-npc-summons.log` beside the game records the config, every hook install, every duel
+//! transition and every Mimic Tear summon.
 
 mod addr;
 mod cure;

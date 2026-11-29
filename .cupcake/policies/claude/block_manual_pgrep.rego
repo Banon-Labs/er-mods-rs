@@ -36,29 +36,12 @@ import rego.v1
 command := object.get(input.tool_input, "command", "")
 
 # ---------------------------------------------------------------------------
-# WHERE THE PREMISE HOLDS (2026-09-26)
+# Where the premise holds
 #
-# Everything below assumes a WSL2 box with a native-WINDOWS Steam install, where
-# Steam and the game/EAC processes are Windows processes that pgrep cannot see.
-# This repo's dev box has not been that box since the WSL2 setup was retired
-# (AGENTS.md: "This machine now runs a NATIVE LINUX Steam install"). On native
-# Linux the premise is false and the guard's only effect was to deny read-only
-# process listings -- measured 2026-09-26, a pre-cleanup check for running
-# builds and agent sessions before deleting Rust target/ dirs:
-#
-#   pgrep -a -f 'cargo|rustc' | grep -v pgrep | cut -c1-200 | head; ...
-#   pgrep -a -x claude | cut -c1-120; ...
-#
-# So the guard now asks where it is running. `.cupcake/signals/host_platform.sh`
-# answers `wsl`, `native` or `unknown` from the kernel release and WSL's own
-# runtime markers, and the block stands down ONLY on a positive `native`.
-#
-# Fail-closed by construction, so the WSL protection cannot be lost by the
-# signal breaking: `wsl`, `unknown`, a mistyped override, an absent key (the
-# signal timed out, or `opa test` supplied no signals -- which is why every
-# pre-existing deny test here still denies unchanged), and the failure record
-# cupcake substitutes for a non-zero exit all leave the guard exactly as it was.
-# A clone of this repo on a real WSL2 box keeps the full block.
+# On WSL2 with a Windows Steam install, Steam and the game run as Windows processes pgrep cannot
+# see. On native Linux it can, so the block stands down only on a positive `native` from
+# `.cupcake/signals/host_platform.sh` (kernel release and WSL runtime markers). `wsl`, `unknown`,
+# a mistyped override, an absent key (`opa test` supplies none) and a failure record keep it.
 # ---------------------------------------------------------------------------
 
 host_platform_signal := object.get(object.get(input, "signals", {}), "host_platform", "")
@@ -73,19 +56,11 @@ host_platform_label := host_platform_signal if {
 	host_platform_signal != ""
 } else := "unavailable"
 
-# A `pgrep` command token: at command start or after a shell separator
-# (whitespace, `;`, `|`/`||`, `&`/`&&`, `(`/`$(`, a backtick, or a quote),
-# optionally preceded by an absolute/relative path prefix (`/usr/bin/pgrep`,
-# `./pgrep`), and terminated by a non-identifier char so
-# `mypgrep`/`pgreptool`/`mypgreptool` never match (the token there is preceded
-# or followed by an identifier char, not a delimiter). Quotes ARE delimiters so
-# there is NO escape hatch: `bash -c 'pgrep ...'`, `sh -c "pgrep ..."`, and even a
-# quoted subprocess arg like `subprocess.run(['pgrep', ...])` are all caught --
-# a python subprocess pgrep is still raw Linux pgrep, not a WSL-aware check. The
-# whole raw command is scanned (no quote scrubbing) so nothing can be smuggled
-# past the guard inside quotes -- with ONE narrow non-executing exception, the
-# bd issue-tracker text exemption below. The only sanctioned pgrep lives inside
-# scripts/steam-running.sh (a file on disk, not an agent Bash command).
+# A `pgrep` token after a separator, whitespace, backtick or quote, optionally path-prefixed,
+# with no identifier character either side (`mypgrep` does not match). Quotes are delimiters and
+# the raw command is scanned, so `bash -c 'pgrep ...'` and `subprocess.run(['pgrep', ...])` are
+# caught; the only exemptions are the text-only bd and git commit shapes below. The sanctioned
+# pgrep lives inside scripts/steam-running.sh.
 pgrep_token_pattern := "(^|[[:space:];|&('\"`])/?([[:alnum:]_.-]+/)*pgrep($|[^[:alnum:]_])"
 
 manual_pgrep_detected if {
@@ -94,35 +69,10 @@ manual_pgrep_detected if {
 }
 
 # ---------------------------------------------------------------------------
-# bd issue-tracker text exemption (mirrors bash_elden_ring_launch_guard's
-# bd_text_command).
-#
-# False positive fixed 2026-07-30: a `bd close` whose quoted --reason described
-# launch-guard allow-tests was denied because the reason text mentioned the tool
-# by name, e.g.
-#
-#   $HOME/.local/bin/bd close <id> --reason "launch-guard
-#   allow-test keeps pgrep -x start_protected_game.exe detection green"
-#
-# Nothing executed pgrep -- the token appeared only inside quoted
-# issue-tracker text. bd only records text, so for a single, non-chained Bash
-# invocation of the real bd binary whose pgrep token sits entirely inside
-# quoted text, the mention is documentation, not a process check.
-#
-# The exemption is deliberately narrow and fail-closed:
-#   * Bash tool only, command starting with the bd binary (current-user-
-#     agnostic path or bare `bd`) and a text-recording subcommand;
-#   * the quote-scrubbed command must contain no separators, subshells,
-#     redirects, or backticks (so no second command rides along);
-#   * the raw command must contain no `$(` or backtick anywhere (command
-#     substitution inside double quotes executes even though the quote scrub
-#     removes it); and
-#   * the pgrep token must NOT appear in the quote-scrubbed command -- an
-#     unquoted pgrep anywhere keeps the guard on.
-# A chained `bash -c '... bd close ... && bd close ...'` batch (the exact
-# shape denied on 2026-07-29) does NOT get the exemption -- it is not a single
-# bd invocation -- and stays denied by design; run bd invocations one at a
-# time. Anything that could execute pgrep still has no escape hatch.
+# bd text exemption (as bash_elden_ring_launch_guard's bd_text_command): bd only records text.
+# One unchained bd invocation (any home spelling) with a text-recording subcommand; no separator,
+# subshell, redirect or backtick outside quotes; no `$(` or backtick anywhere; and no pgrep token
+# outside quotes. A chained batch of bd calls is not one invocation.
 # ---------------------------------------------------------------------------
 
 pgrep_quoted_text_mention_only if {
@@ -143,10 +93,7 @@ bd_text_command if {
 	not contains(command, "`")
 }
 
-# Quote scrub (same shape as the launch guard's scrubbed_command): strip
-# escaped quotes, then keep only the text OUTSIDE double- and single-quoted
-# spans. Only the bd text exemption reads this; detection itself still scans
-# the raw command.
+# Text outside quoted spans, read only by the exemptions; detection scans the raw command.
 pgrep_escapes_stripped := replace(replace(command, `\"`, ""), `\'`, "")
 
 pgrep_double_parts := split(pgrep_escapes_stripped, `"`)
@@ -166,46 +113,12 @@ pgrep_unquoted_command := concat(" ", [pgrep_single_parts[idx] |
 ])
 
 # ---------------------------------------------------------------------------
-# git commit MESSAGE text exemption (mirrors bash_elden_ring_launch_guard's
-# git_commit_text_command, which exists for the same class of false positive).
-#
-# False positive fixed 2026-08-12: a commit whose message PROSE described
-# removing a raw process-name probe call from a shell script was denied --
-#
-#   git commit -F - <<'EOF'
-#   preflight: stop probing the process table by name
-#
-#   The preflight called pgrep -x steam directly, which false-negatives on
-#   this WSL2 + Windows-Steam box. It now sources scripts/steam-running.sh.
-#   EOF
-#
-# Nothing executed the probe: git reads the message from stdin and records it.
-# The agent worked around the denial by writing the message to a file and
-# passing `git commit -F <path>`, which is an escape hatch around a guard --
-# exactly the thing this repo treats as a defect rather than routine friction.
-# A guard whose own removal cannot be described in the commit that removes it
-# is unwritable in the repo that enforces it.
-#
-# Three message-carrying forms qualify, each already proven fail-closed in the
-# launch guard, and each additionally requires that the token does NOT appear
-# in the command's EXECUTABLE region (pgrep_commit_executable_region below):
-#   * plain form: no heredoc, no `$(`, no backtick anywhere; the quote-scrubbed
-#     command must be `git [-C <path>] add|commit ...` segments joined by `&&`
-#     with no separators, subshells, redirects or unquoted newlines;
-#   * `-m "$(cat <<'TAG' ... TAG )"` message substitution: exactly one `$(`,
-#     immediately a `cat` reading a single quoted-tag heredoc, and the
-#     whitespace-normalized command must end at the terminator followed by
-#     exactly `)"`, so `cat` is the only command inside the substitution and
-#     nothing rides after the message text;
-#   * `-F -` heredoc: exactly one heredoc with a QUOTED tag (an unquoted tag
-#     leaves the body subject to expansion, so its contents are not inert), the
-#     region before it must be nothing but git add/commit ending in `-F -`, and
-#     the terminator must be the LAST thing in the normalized command so no
-#     trailing shell rides along.
-# Anything chained, piped, substituted, wrapped in `bash -c`, or carrying a
-# second heredoc fails the shape and stays denied. Nothing that could EXECUTE
-# the probe gets an escape hatch: the exemption can only silence a mention that
-# sits in the message git records.
+# git commit message exemption (as bash_elden_ring_launch_guard's git_commit_text_command): git
+# records the message. Three forms, each also requiring no token in the executable region:
+#   * plain: no heredoc, `$(` or backtick; `git [-C <path>] add|commit ...` joined by `&&`;
+#   * `-m "$(cat <<'TAG' ... TAG )"`: one `$(`, a `cat` of one quoted-tag heredoc, and the
+#     command ending at the terminator plus `)"`;
+#   * `-F -`: one quoted-tag heredoc after git add/commit ending in `-F -`, the terminator last.
 # ---------------------------------------------------------------------------
 
 git_commit_text_command if {
@@ -233,10 +146,7 @@ git_commit_text_command if {
 	not contains(command, "`")
 	count(pgrep_heredoc_parts) == 2
 
-	# `git -C <path>` is accepted because AGENTS.md mandates it for worktree-scoped
-	# work; requiring a bare `git commit` would disable this exemption for the
-	# documented invocation, the same way a hard-coded home-directory literal once
-	# disabled bd_text_command for the documented `$HOME/.local/bin/bd` form.
+	# `git -C <path>` is the documented form for worktree-scoped work.
 	regex.match(`^(git( -C [^[:space:];|&()<>]+)? add [^;|&()<>]*&& )?git( -C [^[:space:];|&()<>]+)? commit [^;|&()<>]*-F - $`, pgrep_heredoc_parts[0])
 	terminator_parts := split(pgrep_norm_command, concat("", [" ", pgrep_heredoc_tag]))
 	count(terminator_parts) == 2
@@ -245,17 +155,9 @@ git_commit_text_command if {
 
 git_commit_only_pattern := `^[[:space:]]*git([[:space:]]+-C[[:space:]]+[^[:space:];|&()<>]+)?[[:space:]]+(add|commit)[^;|&()<>\n\r]*(&&[[:space:]]*git([[:space:]]+-C[[:space:]]+[^[:space:];|&()<>]+)?[[:space:]]+(add|commit)[^;|&()<>\n\r]*)*$`
 
-# The part of a git commit command the shell can EXECUTE, i.e. everything that
-# is not the recorded message. For the heredoc forms that is the text before
-# `<<` (the shape checks above already pin what follows the terminator: nothing
-# at all, or exactly the ` )"` that closes the message substitution); for the
-# plain form it is the whole quote-scrubbed command. A token here is a real
-# process probe, not prose, and keeps the guard on.
-#
-# The default is a fail-closed sentinel: it CONTAINS the token, so if the
-# region is ever undefined the match succeeds, `not` fails, and no exemption is
-# granted. (Rego's `not <undefined>` is true, so a bare undefined region would
-# otherwise hand out the exemption.)
+# What the shell can execute in a git commit command: the text before `<<` for the heredoc forms,
+# the quote-scrubbed command for the plain form. The default contains the token, so an undefined
+# region grants no exemption (`not <undefined>` is true).
 default pgrep_commit_executable_region := " pgrep "
 
 pgrep_commit_executable_region := pgrep_heredoc_parts[0] if {
@@ -266,13 +168,8 @@ pgrep_commit_executable_region := pgrep_unquoted_command if {
 	count(pgrep_heredoc_parts) == 1
 }
 
-# Whitespace-normalized command. The live cupcake engine collapses whitespace
-# before policy evaluation (heredoc newlines arrive as single spaces) while
-# `opa test` sees the raw multiline text, so normalize explicitly and the shape
-# checks behave identically in both. The engine evaluates policies as
-# `opa build -t wasm` modules whose host does NOT provide `regex.replace`,
-# `regex.find_all_string_submatch_n` or `sprintf`, so this sticks to builtins
-# the rest of this policy already proves work in-engine.
+# Whitespace normalized so the shapes read the same under `opa test` and the live engine; the
+# wasm host lacks `regex.replace`, `regex.find_all_string_submatch_n` and `sprintf`.
 pgrep_norm_command := concat(" ", [word |
 	some word in split(replace(replace(replace(command, "\t", " "), "\r", " "), "\n", " "), " ")
 	word != ""
@@ -280,10 +177,8 @@ pgrep_norm_command := concat(" ", [word |
 
 pgrep_heredoc_parts := split(pgrep_norm_command, "<<")
 
-# Heredoc tag, required to be QUOTED so the body is fully literal (no
-# $-expansion). Single- and double-quoted tags are both accepted; the
-# `^-? ?$` anchor on the text between `<<` and the first quote is what keeps a
-# stray quote later in the command from being mistaken for a tag delimiter.
+# A quoted heredoc tag, so the body is literal. `^-? ?$` before the first quote keeps a later
+# stray quote from passing as the tag delimiter.
 pgrep_heredoc_tag := tag if {
 	quote_parts := split(pgrep_heredoc_parts[1], "'")
 	count(quote_parts) >= 3

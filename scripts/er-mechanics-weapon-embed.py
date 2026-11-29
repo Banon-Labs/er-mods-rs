@@ -68,7 +68,6 @@ from __future__ import annotations
 
 import argparse
 import collections
-import hashlib
 import importlib.util
 import json
 import os
@@ -81,6 +80,8 @@ import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
 
 
 def _load(name, fname):
@@ -171,11 +172,14 @@ REACH_SOURCES = ("er-mechanics-weapon-embed.py", "er-mechanics-reach.py", "er-me
 REACH_SAVE_S = 10.0
 
 
+def reach_stamp(root: Path = HERE) -> str:
+    """16 hex digits over `REACH_SOURCES` under `root`, each as `er_source_stamp.source_sha256`:
+    a comment-only edit keeps the reach file."""
+    return er_source_stamp.sources_sha256([root / n for n in REACH_SOURCES])[:16]
+
+
 def default_reach_cache() -> Path:
-    h = hashlib.sha256()
-    for n in REACH_SOURCES:
-        h.update((HERE / n).read_bytes())
-    return OPT.CACHE / f"embed-reach-{h.hexdigest()[:16]}.json"
+    return OPT.CACHE / f"embed-reach-{reach_stamp()}.json"
 
 
 def stats_key(stats):
@@ -990,13 +994,14 @@ def stamp_path(out: Path) -> Path:
 
 
 def code_stamp() -> dict:
-    """{file name: sha256} of every module of this directory the process has loaded: the code
-    behind an embedding's weapon and powerstance records."""
+    """{file name: `er_source_stamp.source_sha256`} of every module of this directory the process
+    has loaded: the code behind an embedding's weapon and powerstance records. `reuse_refusal`
+    compares it the same way."""
     out = {}
     for m in list(sys.modules.values()):
         f = getattr(m, "__file__", None)
         if f and Path(f).resolve().parent == HERE:
-            out[Path(f).name] = hashlib.sha256(Path(f).read_bytes()).hexdigest()
+            out[Path(f).name] = er_source_stamp.source_sha256(f)
     return dict(sorted(out.items()))
 
 
@@ -1004,7 +1009,7 @@ def stamp_doc(a, stats, code) -> dict:
     return {"stats": stats_key(stats), "args": {k: getattr(a, k, None) for k in REUSE_ARGS}, "code": code}
 
 
-def reuse_refusal(a, stats, doc) -> str | None:
+def reuse_refusal(a, stats, doc, root: Path = HERE) -> str | None:
     """Why a stamp `doc` (`stamp_doc`) does not vouch for an embedding at `stats` made with `a`,
     or None when it does: the same stats, the same `REUSE_ARGS`, and every module it names
     unchanged on disk."""
@@ -1016,7 +1021,7 @@ def reuse_refusal(a, stats, doc) -> str | None:
     if doc.get("args") != want["args"]:
         return f"arguments {doc.get('args')}"
     stale = [f for f, h in doc["code"].items()
-             if not (HERE / f).exists() or hashlib.sha256((HERE / f).read_bytes()).hexdigest() != h]
+             if not (root / f).exists() or er_source_stamp.source_sha256(root / f) != h]
     return f"changed code {', '.join(stale)}" if stale else None
 
 
@@ -1144,9 +1149,7 @@ def selftest():
     e = Embed(DEFAULT_STATS, None, reach=False)
     ok = True
     # Every pool weapon's R1 #1 has a measured reach, or a data-derived reason no measurement can
-    # give one. Before the weapon-model rigs were posed, 17 whips, flails and rigged weapons (and
-    # Dancing Blade of Ranah's 1H R1, an import entry with no clip of its own) had none, and
-    # `ChainTrades` credited their strings at the default exchange distance.
+    # give one (whips, flails and rigged weapons read through the posed weapon-model rigs).
     gaps, inherent, measured = reach_coverage(e)
     good = not gaps
     print(f"{'ok' if good else 'FAIL'}: R1 #1 world reach measured for {measured} weapon grips, "
@@ -1263,6 +1266,20 @@ def selftest():
             and got[4] == got[5] == "no code recorded" and got[6])
     print(f"{'ok' if good else 'FAIL'}: reuse stamp refuses other stats, arguments and code {got}")
     ok &= good
+    # Both stamps ignore a comment and move on code: the reach file's name (`reach_stamp`), and
+    # the embedding's code stamp as `reuse_refusal` reads it back (None while it vouches).
+    fails = []
+
+    def check(cond, msg):
+        print(f"{'ok' if cond else 'FAIL'}: {msg}")
+        if not cond:
+            fails.append(msg)
+
+    er_source_stamp.stamp_selftest_check(check, reach_stamp, REACH_SOURCES, HERE, "the reach file's stamp")
+    er_source_stamp.stamp_selftest_check(check, lambda r: reuse_refusal(args, DEFAULT_STATS, doc, root=r),
+                                         [Path(__file__).name, *(f for f in code if f != Path(__file__).name)],
+                                         HERE, "the embedding's code stamp read back by reuse_refusal")
+    ok &= not fails
     print("selftest", "ok" if ok else "FAILED")
     return 0 if ok else 1
 

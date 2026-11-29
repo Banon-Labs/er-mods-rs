@@ -232,11 +232,6 @@ def evaluate(telemetry: dict[str, Any] | None, diff: dict[str, Any] | None) -> t
     # Each is a verified false-pass path if left ungated: the counter moves, the real file
     # is unchanged, `escaped_write_sites` stays empty, and the verdict reads clean for a
     # run that never actually observed anything.
-    #
-    # A `diverted_open_failures` gate used to sit here too, for a path-diversion layer that
-    # could hand the game an invalid handle and make its save genuinely fail while the
-    # verdict read clean. That layer was deleted rather than gated: suppression never opens
-    # a save file at all, so the failure it guarded cannot occur.
     blind = (telemetry.get("sites_dropped", 0) or 0) + (telemetry.get("handles_dropped", 0) or 0)
     if blind:
         reasons.append(

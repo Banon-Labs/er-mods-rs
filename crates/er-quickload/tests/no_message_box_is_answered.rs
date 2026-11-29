@@ -1,24 +1,8 @@
-//! This crate must never answer a `CS::MessageBoxDialog` for the player.
-//!
-//! The DLL is compiled several ways. The default set carries the boot autoload, which drives the
-//! front end before a player exists; `--no-default-features --features quit-rows,menu-trace`
-//! carries menu rows and nothing that loads. The pressing code did not know the difference. It
-//! hung off `!product_autoload_enabled()` -- a flag the boot autoload arms at `DllMain` -- so it
-//! was off in the build that drives the menus itself and on in the build where a person drives
-//! them.
-//!
-//! The cost was measured rather than argued. Run br-20260913-154820-c63f (game 1.17), the rows-only
-//! build:
-//! `msgbox-builder #0 ... captured=true in_world=false` at +13980ms, `auto-accept: OK-handler
-//! 0x14078eeb0 ... real OK-press` 13 ms later, the closing latch at +14010ms, and at +14502ms the
-//! message that box carried -- `GetGR_System_Message id=401106`, save data is corrupted. The
-//! player was told nothing.
-//!
-//! A deletion cannot be proven by a run -- nothing happens, and nothing happening is what every
-//! broken build also looks like. So it is pinned here instead: the source may capture a dialog,
-//! and may read its fields, and may not press anything on it. Comments are stripped before the
-//! scan, so the notes left where the deleted code used to live do not re-arm the rule they
-//! describe.
+//! This crate must never answer a `CS::MessageBoxDialog` for the player: the source may capture a
+//! dialog and read its fields, never press anything on it. (A rows-only build once pressed OK on the
+//! "save data is corrupted" box, `GetGR_System_Message id=401106`, run br-20260913-154820-c63f.)
+//! Pinned by a source scan because a deletion cannot be proven by a run. Comments are stripped
+//! before the scan.
 
 use std::path::{Path, PathBuf};
 
@@ -32,9 +16,8 @@ const DECIDE_CALLS: &[&str] = &[
     "force_dismiss_startup_dialog",
 ];
 
-/// Dialog fields whose meaning is "which button was chosen" or "how far along the decide is".
-/// Reading them is how the save flow and the blocking oracle learn the player's answer; writing
-/// them is how the deleted code manufactured one, so only a write is banned.
+/// Dialog fields meaning "which button was chosen" or "how far along the decide is". Reading them
+/// is allowed (the save flow and the blocking oracle do); only a write is banned.
 const DECIDE_FIELDS: &[&str] = &[
     "MSGBOX_BUTTON_COUNT_25E8_OFFSET",
     "MSGBOX_DEFAULT_CURSOR_25E0_OFFSET",
@@ -61,9 +44,8 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Drop `//` comments, so a note describing deleted code is not read as the code itself. Block
-/// comments are left alone: this crate does not use them, and a half-written stripper that
-/// mishandles one would fail open on the line that matters.
+/// Drop `//` comments, so a note describing deleted code is not read as code. Block comments are
+/// left alone (this crate uses none).
 fn code_only(line: &str) -> &str {
     match line.find("//") {
         Some(at) => &line[..at],

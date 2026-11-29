@@ -1,17 +1,14 @@
 use crate::prelude::*;
 use er_game_base::fnv1a::{fnv1a64, fnv1a64_mix};
 
-/// Q4 keepalive oracle: read the GX render-pass queue head/tail (non-destructively -- No pop) to detect
-/// whether a GX pass is queued this frame (the precondition the offscreen draw checks via 0x1419e8d90).
-/// g_GxDrawContext may be a pointer-global (heap ctx) or the struct itself; resolve defensively and fall
-/// back to the global address. All reads fault-guarded.
+/// Read the GX render-pass queue head/tail without popping: whether a pass is queued this frame,
+/// the precondition the offscreen draw checks via 0x1419e8d90. g_GxDrawContext may be a pointer
+/// global or the struct itself, so both are tried.
 ///
 /// # Safety
 ///
-/// `base` must be the running `eldenring.exe` image base: `GX_DRAW_CONTEXT_RVA` is added
-/// to it to locate the draw-context global. A wrong base only produces meaningless
-/// telemetry rather than a fault, because every dereference from there is a guarded
-/// `safe_read_*` and nothing is written into the game.
+/// `base` must be the running `eldenring.exe` image base; a wrong one only yields meaningless
+/// telemetry, since every read is guarded and nothing is written.
 pub unsafe fn profile_gx_queue_sample(base: usize) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let valid = |p: usize| p != 0 && p != null;
@@ -36,10 +33,8 @@ pub unsafe fn profile_gx_queue_sample(base: usize) {
     if head != tail {
         PROFILE_GX_QUEUE_NONEMPTY.fetch_add(1, Ordering::SeqCst);
     }
-    // Look-before-BUILD: directly measure the GX subcontext pool's free depth this frame to settle whether
-    // the ~4x head refresh is pool contention (pop fails 96%) or a readback/rasterize sync race. free =
-    // (top - floor)/8; >0 means a subcontext is poppable. A min-free > 0 across the whole loading screen
-    // refutes the contention theory (the pop never fails -> the black RT is a sync/rasterize problem).
+    // GX subcontext pool free depth = (top - floor) / 8; a min > 0 over the loading screen means the
+    // pop never fails.
     let floor = unsafe { safe_read_usize(ctx + GX_DRAW_CONTEXT_POOL_FLOOR_OFFSET) }.unwrap_or(0);
     let top = unsafe { safe_read_usize(ctx + GX_DRAW_CONTEXT_POOL_TOP_OFFSET) }.unwrap_or(0);
     if floor != 0 && top >= floor {
@@ -66,30 +61,22 @@ pub unsafe fn profile_gx_queue_sample(base: usize) {
     }
 }
 
-/// Pixel oracle sample: scan for the first slot whose model is currently live (model_ins present), read
-/// back its offscreen RT (after the draw step) and record nonblack + whether the content hash changed vs
-/// the previous sample of the same slot. Sampling the live slot (not a fixed one) is required because the
-/// engine keeps barely one menu model built at a time (cycling); "changed" is gated to same-slot so a
-/// slot switch (different character) is not mistaken for head motion. Only does the (costly) readback when
-/// a live model exists, so it is free when none is present. Read-only + fault-guarded.
+/// Pixel oracle sample: read back the RT of the first slot with a live model (the engine keeps about
+/// one menu model built at a time) and record nonblack and whether its hash changed since the last
+/// same-slot sample. No readback without a live model. Read-only.
 ///
 /// # Safety
 ///
-/// `base` must be the running `eldenring.exe` image base (renderer table and vtable RVAs
-/// are resolved from it; a wrong base simply matches nothing).
-///
-/// The caller owns LIFETIME: for a slot whose model reads as live this performs a full
-/// D3D12 readback, which ends in a `QueryInterface` that faults uncatchably against a
-/// freed object. Only call it while the sampled renderers can still be alive -- i.e. from
+/// `base` must be the running `eldenring.exe` image base (a wrong one matches nothing). The
+/// readback ends in a `QueryInterface` that faults uncatchably on a freed object, so call only from
 /// the render thread during the loading screen, not across teardown.
 pub unsafe fn profile_lookat_rt_sample(base: usize) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let valid = |p: usize| p != 0 && p != null;
     let mut chosen = usize::MAX;
     let mut off = 0usize;
-    // Prefer the post-Continue spared renderer (the persistent model) when it is set + live; it is not in
-    // the menu table, so the table scan below would miss it. Use a dedicated sample index (10) so the
-    // same-slot "changed" gate treats it as its own stream.
+    // The spared renderer first: it is not in the menu table. Sample index 10 keeps it its own
+    // stream for the "changed" gate.
     let spared = LOADING_BG_PORTRAIT_SPARED_RENDERER.load(Ordering::SeqCst);
     if valid(spared)
         && unsafe { safe_read_usize(spared) }.unwrap_or(0)
@@ -154,9 +141,7 @@ pub unsafe fn profile_lookat_rt_sample(base: usize) {
     if portrait_center_nonblack(w, h, &px) {
         PROFILE_LOOKAT_RT_NONBLACK.fetch_add(1, Ordering::SeqCst);
     }
-    // Alpha vs RGB: max RGB and max alpha over the same center region. If rgb_max>0 but alpha_max==0 the
-    // RT has a portrait that GFx will composite as fully transparent (the "renders black despite content"
-    // signature). Decides the color-space/alpha question without a screenshot.
+    // rgb_max > 0 with alpha_max == 0 is content GFx composites as fully transparent.
     {
         let (wq, hq) = (w as usize, h as usize);
         if wq > 0 && hq > 0 && px.len() >= wq * hq * 4 {
@@ -173,8 +158,7 @@ pub unsafe fn profile_lookat_rt_sample(base: usize) {
             }
             PROFILE_LOOKAT_RT_RGB_MAX.store(rgb_max as usize, Ordering::SeqCst);
             PROFILE_LOOKAT_RT_ALPHA_MAX.store(a_max as usize, Ordering::SeqCst);
-            // One-shot dump of the readback "content" RT (slot 100) on a frame where it actually has
-            // content, so we can visually confirm whether it is the portrait or a scratch/world RT.
+            // One-shot dump (slot 100) of the content RT on a frame where it has content.
             if rgb_max > 24 && PROFILE_RT_CONTENT_DUMPED.swap(1, Ordering::SeqCst) == 0 {
                 dump_portrait_rgba(100, w, h, &px);
             }
@@ -191,19 +175,14 @@ pub unsafe fn profile_lookat_rt_sample(base: usize) {
     let h32 = (hash as usize) & 0xffff_ffff;
     let last_slot = PROFILE_LOOKAT_RT_LASTSLOT.swap(chosen, Ordering::SeqCst);
     let last_hash = PROFILE_LOOKAT_RT_LASTHASH.swap(h32, Ordering::SeqCst);
-    // Count motion only when the same slot was sampled consecutively (so a slot switch isn't "motion").
+    // Motion counts only between consecutive samples of the same slot.
     if last_slot == chosen && h32 != last_hash {
         PROFILE_LOOKAT_RT_CHANGED.fetch_add(1, Ordering::SeqCst);
     }
 }
 
-/// Draw-phase sweep diagnostic, run from a FrameBegin task (ticks every frame). Throttled: (1) re-read
-/// the live phase selector `er-quickload-lookat-phase.txt` (a single integer index 0..LOOKAT_DRAW_PHASE_COUNT)
-/// into `PROFILE_LOOKAT_SELECTED_PHASE` so the active draw phase can be switched without recompiling; and
-/// (2) log each candidate phase's per-frame tick count + the draw count, so one run reveals which phases
-/// actually tick per-frame at the menu (the world-gated GameSceneDraw does not). No-op unless look-at is on.
-/// Walk the look-at resolution chain for a fixed probe slot (0) and bump per-stage validity counters, so
-/// the sweep log pinpoints exactly which deref drops from ~100% to ~11% (instead of guessing). Read-only.
+/// Walk the look-at resolution chain for probe slot 0 and bump the per-stage validity counters, so
+/// the sweep log shows which deref drops. Read-only.
 unsafe fn profile_lookat_stage_probe(base: usize) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let valid = |p: usize| p != 0 && p != null;
@@ -250,6 +229,9 @@ unsafe fn profile_lookat_stage_probe(base: usize) {
     }
 }
 
+/// Draw-phase sweep diagnostic, from a FrameBegin task: re-reads the phase selector file into
+/// `PROFILE_LOOKAT_SELECTED_PHASE` and logs each phase's per-frame tick count. No-op unless look-at
+/// is on.
 pub fn profile_lookat_phase_diag_tick() {
     if !portrait_overlay_enabled() {
         return;
@@ -259,7 +241,7 @@ pub fn profile_lookat_phase_diag_tick() {
     }
     let n = PROFILE_LOOKAT_PHASE_DIAG_COUNTER.fetch_add(1, Ordering::SeqCst);
     if n.is_multiple_of(60) {
-        // Live phase selector: a single integer in er-quickload-lookat-phase.txt picks the active draw phase.
+        // A single integer in er-quickload-lookat-phase.txt picks the active draw phase.
         let path = game_directory_path()
             .unwrap_or_else(|| std::path::PathBuf::from("."))
             .join("er-quickload-lookat-phase.txt");
@@ -269,7 +251,6 @@ pub fn profile_lookat_phase_diag_tick() {
         {
             PROFILE_LOOKAT_SELECTED_PHASE.store(idx, Ordering::SeqCst);
         }
-        // Cursor/head tracking self-tests are retired; keep the cached toggles false.
         PROFILE_LOOKAT_SELFTEST_ON.store(false, Ordering::SeqCst);
     }
     if n.is_multiple_of(240) {
@@ -323,32 +304,22 @@ pub fn profile_lookat_phase_diag_tick() {
             ticks.join(" ")
         ));
     }
-    // Dense post-Continue capture: the now-loading window between the teardown-spare and world-load is
-    // only ~2s on a fast gold-save load, far shorter than the 240-tick coarse sweep above. Once a renderer
-    // has actually been spared (LOADING_BG_PORTRAIT_SPARED_RENDERER != 0), emit a compact sweep every 20
-    // ticks so the post-Continue rasterization (model_ok / rt changed) is sampled inside that brief window.
+    // The now-loading window after the spare is ~2s on a fast load, so sweep every 20 ticks once a
+    // renderer is spared.
     if LOADING_BG_PORTRAIT_SPARED_RENDERER.load(Ordering::SeqCst) != 0 && n.is_multiple_of(20) {
         let spared_ptr = LOADING_BG_PORTRAIT_SPARED_RENDERER.load(Ordering::SeqCst);
-        // Raw live read of renderer+model_ins: distinguishes the field being ZEROED (renderer detached from
-        // its model) from a dangling pointer (field intact but the model object behind it freed).
+        // Zeroed field (renderer detached) vs intact field over a freed model.
         let model_raw =
             unsafe { safe_read_usize(spared_ptr + PROFILE_RENDERER_MODEL_INS_OFFSET) }.unwrap_or(0);
-        // Liveness probe of the model object captured at record-time: read its first qword (vtable). If
-        // the object is still mapped/live its vtable reads as a plausible pointer; if freed/unmapped the
-        // read fails (cap_vt=0). This decides whether re-attaching cap_model into renderer+0x778 could
-        // restore the portrait (object alive) or whether the model must be rebuilt/refcounted (freed).
+        // Liveness of the model captured at record time: its vtable, or 0 when unmapped.
         let cap_model = PROFILE_SPARE_CANDIDATE_MODEL.load(Ordering::SeqCst);
         let cap_vt = unsafe { safe_read_usize(cap_model) }.unwrap_or(0);
-        // Scan the (re)built profile table: how many of the 10 slots now hold a valid CSMenuProfModelRend
-        // (built[r]) and how many of those have a live model_ins (built[m]). This is the direct measure of
-        // whether our own builder's fresh renderers are constructing + latching their own models post-
-        // Continue -- independent of the spared (empty) renderer the rest of this line reports.
+        // built[r] = table slots holding a valid CSMenuProfModelRend, built[m] = those with a live
+        // model_ins: whether our own builder's renderers latch models.
         let null = TITLE_OWNER_SCAN_START_ADDRESS;
         let (mut built_r, mut built_m) = (0u32, 0u32);
         if let Ok(b) = game_module_base() {
-            // Resolved, not `b + <RVA>`: a raw add never reaches the build check, and when the
-            // vtable moved on 1.17 this comparison matched nothing and reported built[r]=0/built[m]=0
-            // forever without a single refusal line to say why.
+            // Resolved through the build check, not a raw `b + <RVA>`.
             let want_vt = er_game_base::mem::game_data_addr(
                 b,
                 TITLE_CUSTOM_COVER_PROFILE_RENDERER_VTABLE_RVA,
@@ -371,10 +342,9 @@ pub fn profile_lookat_phase_diag_tick() {
                 }
             }
         }
-        // Chain DIAGNOSTIC: for the autoload target slot's built renderer, walk renderer -> +0xa8
-        // (CSEzOffscreenRend) -> +0x10 (CSRuntimeTexResCap) -> +GX (CSGxTexture) -- the exact texture the
-        // forge re-bind should publish. And read the bound container's current first-TexResCap GX. If
-        // chain_gx != bound_gx, the re-bind is publishing the wrong (stale menu) texture, not our live RT.
+        // Walk renderer -> +0xa8 (CSEzOffscreenRend) -> +0x10 (CSRuntimeTexResCap) -> +GX
+        // (CSGxTexture), the texture the forge re-bind should publish, and compare it with the bound
+        // container's first TexResCap GX.
         let (mut ch_r, mut ch_off, mut ch_trc, mut ch_gx, bound_gx) =
             (0usize, 0usize, 0usize, 0usize, 0usize);
         if let Ok(b) = game_module_base() {
@@ -435,18 +405,13 @@ pub fn profile_lookat_phase_diag_tick() {
     }
 }
 
-/// One candidate draw-phase task tick (registered once per phase index). Always bumps that phase's
-/// per-frame tick counter (for the sweep), and drives the realtime look-at draw only when this phase is
-/// the selected active one -- so exactly one phase rasterizes per frame regardless of how many are registered.
+/// One candidate draw-phase task tick (one registration per phase index). Bumps that phase's tick
+/// counter, and draws only when it is the selected phase, so exactly one phase draws per frame.
 ///
 /// # Safety
 ///
-/// Same contract as `profile_lookat_realtime_draw_tick`, which it forwards to: it must run
-/// as a registered `GameSceneDraw`-phase task on the render thread, with `task_data` the
-/// live `FD4TaskData` the engine passed to that task.
-///
-/// `phase_index` is bounds-checked against `LOOKAT_DRAW_PHASE_COUNT` before it indexes the
-/// per-phase counters, so an out-of-range index only skips the counter.
+/// Same contract as `profile_lookat_realtime_draw_tick`, which it forwards to. `phase_index` is
+/// bounds-checked.
 pub unsafe fn profile_lookat_phase_draw_tick(phase_index: usize, task_data: &FD4TaskData) {
     if phase_index < LOOKAT_DRAW_PHASE_COUNT {
         PROFILE_LOOKAT_PHASE_TICKS[phase_index].fetch_add(1, Ordering::SeqCst);
@@ -455,8 +420,7 @@ pub unsafe fn profile_lookat_phase_draw_tick(phase_index: usize, task_data: &FD4
         return;
     }
     if let Ok(base) = game_module_base() {
-        // Re-engage on every loading screen (subsequent-character-load fix): pause the draw/publish tick
-        // only during active gameplay, not permanently after the first world.
+        // Idle only during gameplay, so every later loading screen re-engages.
         if unsafe { portrait_pipeline_idle_in_gameplay(base) } {
             return;
         }
@@ -464,37 +428,20 @@ pub unsafe fn profile_lookat_phase_draw_tick(phase_index: usize, task_data: &FD4
     }
 }
 
-/// Hook on the per-frame per-model push task (0x140bbc2c0). For our profile renderers, write the
-/// cursor/sinusoid Head/Neck/Spine2 rotation into the importer PoseHolder (+ recompute its model-space)
-/// before the original runs, so the original's submodel propagation (0x1409eb100) copies our pose into
-/// every submodel's modelSpaceBoneData -- the buffer the GPU actually skins from -- using the engine's
-/// own (correct) `frame` arg. This is the fix for "head doesn't move": our prior code wrote the importer
-/// PoseHolder but never propagated to the submodels. Fires per model per frame (only when the model is
-/// live), so it naturally tracks the engine's model build/teardown cycling.
+/// Detour on the per-frame per-model push task (0x140bbc2c0). For our profile renderers it writes the
+/// Head/Neck/Spine2 pose into the importer PoseHolder before the original, whose submodel
+/// propagation (0x1409eb100) copies it into every submodel's modelSpaceBoneData, which the GPU
+/// skins from, with the engine's own `frame` arg.
 ///
 /// # Safety
 ///
-/// Do not call this directly. It is the detour body MinHook installs over the game's per-frame per-
-/// model push task (`0x140bbc2c0`), so it may only be entered by that patched call site, on
-/// the game thread that made the call, with the arguments and `extern "system"` ABI the original
-/// declares.
-///
-/// It calls the saved original through a `transmute` of the trampoline address held in
-/// `PROFILE_PERFRAME_HOOK_ORIG`; that static must hold the trampoline this detour was installed
-/// with, or the call transfers to an arbitrary address.
-///
-/// `renderer` is acted on only after its vtable is confirmed to be the profile-renderer
-/// vtable in the running image; anything else is passed straight through. `frame` is the
-/// engine's own render context and is stored for our re-drives -- it is only valid for
-/// the frame the engine passed it in.
+/// MinHook detour; only the patched call site may enter it. `PROFILE_PERFRAME_HOOK_ORIG` must hold
+/// this detour's trampoline. `renderer` is acted on only after its vtable matches; `frame` is kept
+/// for our re-drives and is valid only for the frame it came with.
 pub unsafe extern "system" fn per_frame_push_hook(renderer: usize, frame: usize) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // Count this execution for the renderer the build-import refresh is watching, before any gate.
-    // `PROFILE_PERFRAME_HOOK_HITS` below cannot serve: it counts only frames on which a look-at pose
-    // was applied, so it reads zero whenever the overlay is off and says nothing about whether the
-    // model was rasterized. This is the draw task itself, so an increment here is the one proof in
-    // the process that the offscreen was redrawn after a rebuild -- registration is not execution,
-    // and ResMan has been measured under-scheduling these tasks.
+    // Count draw-task executions for the renderer the build-import refresh watches, before any
+    // gate: the proof the offscreen was redrawn after a rebuild (ResMan under-schedules the task).
     if renderer != 0
         && renderer
             == er_telemetry_core::counters::BUILD_URL_PORTRAIT_TARGET_RENDERER
@@ -503,11 +450,8 @@ pub unsafe extern "system" fn per_frame_push_hook(renderer: usize, frame: usize)
         er_telemetry_core::counters::BUILD_URL_PORTRAIT_DRAW_TASK_CALLS
             .fetch_add(1, Ordering::SeqCst);
     }
-    // The same measurement for the System>Quit panel's `CS::CSMenuFaceModelRend`, which reaches
-    // this detour because that class derives from `CSMenuAsmModelRend` and this is a detour on the
-    // function rather than on a vtable slot. Its own pair of counters, not a second consumer of the
-    // two above: both windows can be open at once, and one target field cannot answer for two
-    // renderers.
+    // The same for the System>Quit panel's `CS::CSMenuFaceModelRend`, which derives from
+    // `CSMenuAsmModelRend` and so reaches this function detour; both windows can be open at once.
     if renderer != 0
         && renderer
             == er_telemetry_core::counters::BUILD_URL_QUIT_FACE_TARGET_RENDERER
@@ -516,9 +460,7 @@ pub unsafe extern "system" fn per_frame_push_hook(renderer: usize, frame: usize)
         er_telemetry_core::counters::BUILD_URL_QUIT_FACE_DRAW_TASK_CALLS
             .fetch_add(1, Ordering::SeqCst);
     }
-    // Capture the engine's live render context (param_2/frame) on its own calls only (not our re-drives),
-    // so our per-frame draw can enqueue the model into the same offscreen pass the engine routes to. Our
-    // draw-phase task_data routes to the wrong pass -> nothing renders into the portrait RT.
+    // Capture the engine's own `frame` (not on our re-drives): our task_data routes to the wrong pass.
     if !PROFILE_IN_OUR_DRIVE.load(Ordering::SeqCst) && frame != 0 && frame != null {
         PROFILE_DRAW_TASK_CTX.store(frame, Ordering::SeqCst);
         if PROFILE_DRAW_TASK_CTX_LOGGED.fetch_add(1, Ordering::SeqCst) < 3 {
@@ -540,8 +482,7 @@ pub unsafe extern "system" fn per_frame_push_hook(renderer: usize, frame: usize)
                 "TITLE_CUSTOM_COVER_PROFILE_RENDERER_VTABLE_RVA",
             );
         if vt_ok {
-            // Map renderer -> slot index (the look-at indices/base are cached per slot by the
-            // FrameBegin apply_profile_lookat); skip if this renderer isn't in the profile table.
+            // Renderer -> slot (look-at state is cached per slot).
             let mut slot = usize::MAX;
             for s in 0..TITLE_PROFILE_SLOT_COUNT {
                 if unsafe { safe_read_usize(portrait_renderer_table_entry(base, s as i32)) }
@@ -552,8 +493,7 @@ pub unsafe extern "system" fn per_frame_push_hook(renderer: usize, frame: usize)
                     break;
                 }
             }
-            // Post-Continue the menu table is torn down, so the spared renderer isn't in it: map it to
-            // its original autoload slot, whose cached look-at indices (base re-latches) we reuse.
+            // The spared renderer is not in the torn-down table: use its autoload slot.
             if slot == usize::MAX
                 && renderer == LOADING_BG_PORTRAIT_SPARED_RENDERER.load(Ordering::SeqCst)
             {
@@ -606,9 +546,7 @@ pub fn install_per_frame_push_hook() {
                 ));
                 return;
             }
-            // The handle is deliberately dropped here without ceremony: `MhHook` is three raw
-            // pointers with no `Drop`, and MinHook owns the installed detour keyed by target
-            // address -- so letting the handle go does not uninstall the hook.
+            // Dropping the handle does not uninstall: `MhHook` has no `Drop`.
         }
         Err(status) => {
             append_autoload_debug(format_args!(
@@ -627,8 +565,7 @@ pub fn install_per_frame_push_hook() {
     }
 }
 
-/// Rotate a vector by an `(x,y,z,w)` quaternion. Used for extracting the portrait model's face direction
-/// from the Head bone's model-space orientation without depending on any screen-space visual heuristic.
+/// Rotate a vector by an `(x,y,z,w)` quaternion.
 fn quat_rotate_vec3(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let [x, y, z, w] = q;
     let [vx, vy, vz] = v;
@@ -715,9 +652,8 @@ unsafe fn profile_model_facing_yaw(renderer: usize) -> Option<f32> {
     for v in &mut q {
         *v *= inv_len;
     }
-    // Elden Ring c0000 faces local -Z in the portrait renderer: identity pose + yaw 0 already shows the
-    // character front-on. Convert the rotated face vector into the camera-orbit yaw whose target->camera
-    // vector is `(-sin(yaw), 0, -cos(yaw))`.
+    // c0000 faces local -Z (identity + yaw 0 is front-on). The orbit yaw's target->camera vector is
+    // `(-sin(yaw), 0, -cos(yaw))`.
     let face = quat_rotate_vec3(q, [0.0, 0.0, -1.0]);
     let xz2 = face[0] * face[0] + face[2] * face[2];
     if !(xz2.is_finite() && xz2 > 0.0001) {
@@ -757,31 +693,18 @@ unsafe fn latched_profile_model_facing_yaw(renderer: usize, idx: usize) -> f32 {
     yaw
 }
 
-/// Camera LEVER: override one profile renderer's orbit camera with a custom viewport (closer, model-facing
-/// framing), proving the lever on the still dump. Replicates the tail of the engine's own camera routine
-/// `0x140bbfca0` without its `MenuOffscrRendParam` read (so it never clobbers our override): latch the
-/// engine baseline once, write the orbit fields from `baseline + offsets`, rebuild the view matrix via
-/// the engine builder, copy it into the renderer's matrix slot, then push the CSPersCam into the
-/// offscreen render. Re-applied every tick so a refresh that re-runs the engine setup can't win.
-/// `renderer` must already be a validated live CSMenuProfModelRend (vtable checked by the caller).
-/// Returns true once the camera was pushed. See bd `camera-lever-RE-VERIFIED-offsets-and-call-addrs-2026-06-29`.
+/// Override one profile renderer's orbit camera. Replicates the tail of the engine's camera routine
+/// `0x140bbfca0` without its `MenuOffscrRendParam` read: latch the engine baseline once, write the
+/// orbit fields from `baseline + offsets`, rebuild the view matrix with the engine builder, copy it
+/// into the renderer's matrix slot, and push the CSPersCam into the offscreen render. Re-applied
+/// every tick so a re-run of the engine setup cannot win. Returns true once pushed.
 ///
 /// # Safety
 ///
-/// This writes camera fields into the game's renderer and calls three game functions
-/// resolved as `base + RVA`. The caller must guarantee:
-///
-/// * `base` is the running `eldenring.exe` image base and the image is the version these
-///   RVA constants were reverse-engineered against -- a mismatch calls into the middle of
-///   an unrelated function;
-/// * `renderer` is an already-validated live `CSMenuProfModelRend` (the caller checks its
-///   vtable; this function does not re-check it) whose offscreen render at `+0xa8` is
-///   populated, which it verifies before the push;
-/// * the call runs on the render thread, so the field writes and the engine's own camera
-///   setup do not interleave.
-///
-/// `slot` is range-checked against `TITLE_PROFILE_SLOT_COUNT` before it indexes the
-/// per-slot baseline.
+/// Writes the renderer's camera fields and calls three `base + RVA` game functions. The caller
+/// guarantees `base` is the running 2.7.2.0 image base, `renderer` is a vtable-validated live
+/// `CSMenuProfModelRend` (not re-checked here), and the call is on the render thread. `slot` is
+/// range-checked.
 pub unsafe fn apply_profile_camera_override(_base: usize, renderer: usize, slot: i32) -> bool {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     if renderer == 0 || renderer == null {
@@ -794,8 +717,7 @@ pub unsafe fn apply_profile_camera_override(_base: usize, renderer: usize, slot:
     let read_f32 = |off: usize| -> Option<f32> {
         unsafe { safe_read_i32(renderer + off) }.map(|b| f32::from_bits(b as u32))
     };
-    // The push dereferences the offscreen-render pointer at renderer+0xa8; if it is not populated yet
-    // (or has been torn down) skip entirely, so the engine push can never fault on a null offscreen.
+    // The push dereferences renderer+0xa8; skip while it is null.
     if unsafe {
         safe_read_usize(renderer + TITLE_CUSTOM_COVER_PROFILE_RENDERER_OFFSCREEN_REND_OFFSET)
     }
@@ -804,8 +726,8 @@ pub unsafe fn apply_profile_camera_override(_base: usize, renderer: usize, slot:
     {
         return false;
     }
-    // Latch the engine baseline once per slot, before the first override write, so all overrides derive
-    // from an immutable baseline. The lock is never held across a game call.
+    // Latch the engine baseline once per slot, before the first write. The lock is never held across
+    // a game call.
     let baseline = {
         let mut guard = match PROFILE_CAM_BASELINE.lock() {
             Ok(g) => g,
@@ -823,9 +745,7 @@ pub unsafe fn apply_profile_camera_override(_base: usize, renderer: usize, slot:
             ) else {
                 return false;
             };
-            // The engine frames the head at a real positive distance with a real fov, and the target /
-            // angles are finite. If anything is not set yet (0 / NaN), skip latching this tick and retry
-            // once the ctor camera setup has run -- so a degenerate baseline is never captured.
+            // Before the ctor's camera setup runs the fields are 0 / NaN: retry next tick.
             if !(dist.is_finite()
                 && dist > 0.001
                 && fov.is_finite()
@@ -846,12 +766,8 @@ pub unsafe fn apply_profile_camera_override(_base: usize, renderer: usize, slot:
                 fov,
             });
             PROFILE_CAM_LATCHED_MASK.fetch_or(1usize << idx, Ordering::SeqCst);
-            // The baseline is the engine's own framing for this slot, read once and then never
-            // re-read. It was latched silently until 2026-08-21 -- the mask said a baseline existed,
-            // nothing said what it was -- so a claim like "the orbit camera is the same for every
-            // character" (the `MenuOffscrRendParam` row is 20 for all ten slots) rested on a static
-            // dump alone. One line per slot per renderer makes the log itself the confirmation, and
-            // makes a slot whose engine baseline differs impossible to miss.
+            // Logged per slot, so a slot whose engine baseline differs shows (the
+            // `MenuOffscrRendParam` row is 20 for all ten slots).
             append_autoload_debug(format_args!(
                 "profile-camera: latched engine baseline slot={idx} target=({tx:.4},{ty:.4},{tz:.4}) distance={dist:.4} pitch_rad={pitch:.4} yaw_rad={yaw:.4} fov_rad={fov:.4}"
             ));
@@ -862,18 +778,12 @@ pub unsafe fn apply_profile_camera_override(_base: usize, renderer: usize, slot:
     let target = baseline.target;
     let distance = baseline.distance * PROFILE_CAM_DISTANCE_SCALE;
     let pitch = baseline.pitch + PROFILE_CAM_PITCH_DELTA_RAD;
-    // FACING: the engine baseline.yaw (latched from the engine's param-derived camera) already frames the
-    // model front-on -- the natural profile render shows the face. The detected model-facing yaw is the
-    // model's intrinsic orientation, which is redundant with that baseline: adding it (here ~-π) orbits the
-    // camera a further ~180deg to the back of the head (observed calib-6: facing latched -3.14, render = back
-    // of head at every cursor position). So do not add it to the camera yaw; keep the detection for the
-    // telemetry/log only. (If a future renderer's baseline does not face front, revisit -- but our own-built
-    // renderer inherits the engine's front-facing param camera.)
+    // The engine baseline yaw already frames the face; adding the detected model-facing yaw (~-π)
+    // orbited to the back of the head. The detection is logged only.
     let _facing_yaw = unsafe { latched_profile_model_facing_yaw(renderer, idx) };
     let yaw = baseline.yaw + PROFILE_CAM_YAW_DELTA_RAD;
     let fov = baseline.fov * PROFILE_CAM_FOV_SCALE;
-    // Write the orbit fields (mirrors `0x140bbfca0`'s field writes, minus the param read). The
-    // renderer is a validated live object spanning well past +0xa24, so direct volatile writes are safe.
+    // `0x140bbfca0`'s field writes; the validated renderer spans well past +0xa24.
     unsafe {
         core::ptr::write_volatile(
             (renderer + PROFILE_CAM_TARGET_OFFSET) as *mut f32,
@@ -896,10 +806,8 @@ pub unsafe fn apply_profile_camera_override(_base: usize, renderer: usize, slot:
         core::ptr::write_volatile((renderer + PROFILE_CAM_YAW_OFFSET) as *mut f32, yaw);
         core::ptr::write_volatile((renderer + PROFILE_CAM_FOV_OFFSET) as *mut f32, fov);
     }
-    // Rebuild the view matrix with the engine's own builder (correct handedness/basis), then copy the 16
-    // floats into the renderer's matrix slot (== the CSPersCam view matrix).
-    // Both through the build gate, resolved before the matrix is built: writing a view matrix the
-    // push can never deliver would leave the renderer half-updated.
+    // The engine's builder makes the view matrix (the CSPersCam's). Both functions resolve before
+    // it is built, so a refusal cannot leave the renderer half-updated.
     let (Ok(build_addr), Ok(push_addr)) = (
         er_game_base::mem::game_rva_named(
             PROFILE_CAM_BUILD_MATRIX_RVA as u32,
@@ -925,17 +833,13 @@ pub unsafe fn apply_profile_camera_override(_base: usize, renderer: usize, slot:
             16,
         );
     }
-    // Push the CSPersCam into the offscreen render so the next offscreen frame uses our camera.
     let push: unsafe extern "system" fn(usize, usize) = unsafe { core::mem::transmute(push_addr) };
     unsafe { push(renderer, renderer + PROFILE_CAM_PERSCAM_OFFSET) };
     PROFILE_CAM_APPLY_CALLS.fetch_add(1, Ordering::SeqCst);
     PROFILE_CAM_LAST_SLOT.store(idx, Ordering::SeqCst);
     PROFILE_CAM_LAST_MATRIX_OK.store(1, Ordering::SeqCst);
-    // Publish the applied orbit (baseline * the scale/delta transform above) for the oracle writer.
-    // Stored only on the success path, so the value always pairs with the `PROFILE_CAM_LAST_SLOT` and
-    // matrix-ok that the same apply just published -- a half-failed apply never leaves a camera value
-    // that no frame was ever rendered with. `to_bits` keeps the sign and every significand bit; the
-    // reader decodes with `f32::from_bits(v as u32)`.
+    // The applied orbit, only on success so it pairs with `PROFILE_CAM_LAST_SLOT`; read back with
+    // `f32::from_bits(v as u32)`.
     PROFILE_CAM_LAST_TARGET_X_BITS.store(target[0].to_bits() as usize, Ordering::SeqCst);
     PROFILE_CAM_LAST_TARGET_Y_BITS.store(target[1].to_bits() as usize, Ordering::SeqCst);
     PROFILE_CAM_LAST_TARGET_Z_BITS.store(target[2].to_bits() as usize, Ordering::SeqCst);

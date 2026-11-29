@@ -6,55 +6,28 @@
 //! in no more items of it than that list asks for, and every copy that is not has to appear by
 //! name in the import's own report with the reason it could not be moved.
 //!
-//! This module makes the first two thirds of that sentence a function rather than a habit.
-//! [`plan_sweep`] gives *every* entry exactly one [`Disposition`], so an entry cannot fall out of
-//! the accounting by taking an early exit, and [`survivors`] is the same function run again over
-//! the state the pass produced -- which makes the invariant a fixpoint rather than a second
-//! opinion about it:
+//! [`plan_sweep`] gives every entry exactly one [`Disposition`], so none can fall out of the
+//! accounting, and [`survivors`] is the same function run over the state a pass produced, making
+//! the invariant a fixpoint:
 //!
 //! ```text
 //! survivors(apply(plan_sweep(before, allowance)), allowance) is empty
 //! ```
 //!
-//! # Why this is not a list of cases
+//! Decisions are per entry, keyed on the `GaItemHandle` (the only name for one copy), and items
+//! differ only through named properties: [`Category`], [`is_engine_placeholder`], [`identity`].
+//! No branch names an item.
 //!
-//! The pass it serves grew one branch per reported failure: a shield that survived because the
-//! shelf count was stale, a shield that survived because the copies being kept were not counted,
-//! a shield that survived because taking its Ash of War off changed its item id. Each fix was
-//! right and none of them was a rule, so the next shape of the same failure needed a fourth.
+//! The allowance is counted in items, not entries: a stack running past what is left of its
+//! budget is kept in part and surplus for the rest.
 //!
-//! What all three have in common is that the pass was answering a question about *copies* in a
-//! vocabulary of *ids*, over a population it modelled instead of measured. So the decision here
-//! is made per entry, keyed on the one name that identifies a copy -- the `GaItemHandle` -- and
-//! every category that genuinely behaves differently does so through a named property of the
-//! item: its [`Category`], whether it is an [`is_engine_placeholder`], what [`identity`] two
-//! copies share. None of them is a branch that names the item.
+//! # Ammunition is untouchable
 //!
-//! # What the allowance is counted in
-//!
-//! Items, not entries. A build asking for one Serpent Crest Shield entitles the character to one,
-//! however many entries the inventory files them under; a build asking for ninety-nine arrows
-//! entitles it to ninety-nine, which may arrive as a single stack. An entry whose quantity runs
-//! past what is left of its budget is kept in part and surplus for the remainder, because holding
-//! six of something a build asks five of is exactly the state this module exists to forbid.
-//!
-//! # What a build cannot ask for, it cannot shed
-//!
-//! The invariant above is sound only over items the document can enumerate, and ammunition is the
-//! one gear category it cannot. The planner keeps quivers in `items.ammo`, keyed by the four equip
-//! positions, and serves them from a store beside its weapons, so a build's `inventory` never
-//! names an arrow -- the most any build can ask for is the two arrows and two bolts the character
-//! has nocked. Counted against that allowance every other quiver the player owns is surplus, and
-//! the sweep sheds a whole stock of ammunition as though it were the previous build still in the
-//! pockets.
-//!
-//! So ammunition is [`Untouchable::Ammunition`], on the same footing as a consumable: the pass has
-//! no business with a category the build has no way to speak about. The rows come from the caller
-//! ([`Allowance::with_ammunition`]) because which `EquipParamWeapon` rows are quivers is a fact
-//! about the installed regulation, not about an item id.
-//!
-//! Measured on build `b36964c2314bc5`, 2026-09-22: 68 of 68 surplus entries were quivers, and
-//! 5785 arrows and bolts went on the ground -- every stack the character was not shooting.
+//! The planner keeps quivers in `items.ammo` keyed by the four equip positions, so a build can name
+//! at most the nocked arrows and bolts; counted against that, every other quiver would be shed.
+//! So ammunition is [`Untouchable::Ammunition`], with the rows supplied by the caller
+//! ([`Allowance::with_ammunition`]) from the installed regulation. Measured on build
+//! `b36964c2314bc5`, 2026-09-22: 68 of 68 surplus entries were quivers, 5785 arrows and bolts.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,9 +41,8 @@ pub const ITEM_ID_ROW_MASK: u32 = 0x0FFF_FFFF;
 
 /// What kind of thing an item id names, read off its category nibble.
 ///
-/// The game files every item under one of these and the nibble is the whole of the answer, so a
-/// pass that wants to act on gear and leave a player's belongings alone can say which is which
-/// from the id itself rather than from a list of exceptions.
+///
+/// The nibble is the whole answer, so gear and belongings are told apart from the id itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {
     /// `EquipParamWeapon`, ammunition included -- an arrow is a weapon row.
@@ -113,13 +85,10 @@ impl Category {
     /// Whether this is gear: something a build dresses the character in, rather than something
     /// the player keeps.
     ///
-    /// A build is a statement about what the character wears and fights with, so armaments,
-    /// armour and talismans it does not name are the previous build still in the pockets.
-    /// Everything else is the player's own belongings and an import has no opinion about it.
     ///
-    /// Ammunition is the exception this nibble cannot see: an arrow is an `EquipParamWeapon` row
-    /// and answers `true` here, but a build cannot enumerate quivers. [`Allowance::is_ammunition`]
-    /// is the second test, and it needs the regulation rather than the id.
+    /// Armaments, armour and talismans a build does not name are the previous build; everything
+    /// else is the player's. Ammunition answers `true` here; [`Allowance::is_ammunition`] is the
+    /// second test.
     #[must_use]
     pub fn is_gear(self) -> bool {
         matches!(self, Self::Armament | Self::Protector | Self::Accessory)
@@ -141,27 +110,21 @@ impl Category {
 
 /// The category-tagged id of the Unarmed fist, which is what a cleared hand holds.
 ///
-/// `GetDefaultUnarmedParamId` returns `0x1ADB0`; the weapon category nibble is zero, so the
-/// tagged id is the param row itself.
+/// `GetDefaultUnarmedParamId` returns `0x1ADB0`; the weapon nibble is zero, so the tagged id is the
+/// row.
 pub const UNARMED_ITEM_ID: u32 = 0x0001_ADB0;
 
 /// The category-tagged ids of the four empty armour pieces, head first.
 ///
-/// `GetDefaultItemIdForEmptyProtectorSlot` is a four-way constant switch returning exactly these,
-/// already tagged as the game returns them.
+/// `GetDefaultItemIdForEmptyProtectorSlot` is a four-way constant switch returning exactly these.
 pub const EMPTY_PROTECTOR_ITEM_IDS: [u32; 4] = [0x1000_2710, 0x1000_2774, 0x1000_27D8, 0x1000_283C];
 
 /// Whether an item id is one the engine writes to mean "this position is empty".
 ///
-/// Clearing a hand does not leave it holding nothing: the engine puts the Unarmed fist in it, and
-/// clearing a piece of armour puts that slot's empty-piece row in it. Both are ordinary inventory
-/// entries in gear categories, so a pass that looks only at the nibble finds them, tries to move
-/// them, and is refused because they are worn. They are not possessions; they are how the engine
-/// spells an absence.
 ///
-/// A property of the id rather than an exception list each pass carries its own copy of. The two
-/// natives named above are the whole source of these five values, and this is the only place they
-/// are written down.
+/// A cleared hand holds the Unarmed fist and a cleared armour slot its empty-piece row: ordinary,
+/// worn entries in gear categories that a move would be refused on. The two natives above are the
+/// whole source of these five values.
 ///
 /// ```
 /// use er_build_import_core::sweep::{UNARMED_ITEM_ID, is_engine_placeholder};
@@ -176,14 +139,10 @@ pub fn is_engine_placeholder(item_id: u32) -> bool {
 
 /// The identity two copies share when a player reading the menu would call them the same item.
 ///
-/// An armament id carries three things: the base row, the affinity and the upgrade level. A Heavy
-/// Longsword +25 and a plain Longsword +0 are both a Longsword, and an allowance of one Longsword
-/// has to be spendable by either. [`split_armament_id`] is the arithmetic the exporter already
-/// runs for exactly this, so the affinity table stays in one place.
 ///
-/// Everything else is its own identity. Armour cannot be upgraded and a talisman's `+1` is a
-/// different item with a different name, so folding those together would spend one allowance on
-/// two things the player owns one of each.
+/// An armament id is base row, affinity and level; a Heavy Longsword +25 and a Longsword +0 are
+/// both a Longsword ([`split_armament_id`]). Everything else is its own identity: armour does not
+/// upgrade, and a talisman's `+1` is a different item.
 ///
 /// ```
 /// use er_build_import_core::sweep::identity;
@@ -203,8 +162,7 @@ pub fn identity(item_id: u32) -> u32 {
 
 /// One inventory entry, as much of it as this module needs.
 ///
-/// The handle is the only name that tells two copies of one item apart: an Ash of War lives on
-/// the instance, so the item id cannot say which shield is the one this import just made.
+/// The handle is the only name that tells two copies apart (an Ash of War lives on the instance).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held {
     /// `GaItemHandle`, or zero for an entry that has none.
@@ -246,22 +204,17 @@ impl Held {
 /// Why an entry is none of the sweep's business.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Untouchable {
-    /// Not one of the three gear categories: a consumable, a crafting material, a key item, a
-    /// spell, or an Ash of War carried as an item.
+    /// Not gear: a consumable, material, key item, spell, or an Ash of War carried as an item.
     NotGear,
     /// An arrow or a bolt.
     ///
-    /// A gear category by its nibble and a belonging in every other respect: see the module
-    /// header. A build document can name at most the four quivers the character has nocked, so
-    /// counting a player's ammunition against that allowance sheds all of it.
+    /// Gear by its nibble, a belonging otherwise; see the module header.
     Ammunition,
     /// An id the engine uses to spell an empty position. See [`is_engine_placeholder`].
     EnginePlaceholder,
     /// The entry holds nothing, so there is nothing to move and nothing to count.
     ///
-    /// Its own disposition rather than an early exit. An entry that leaves the classification
-    /// without one is exactly the shape that disappears out of a denominator, and the pass this
-    /// replaces counted such an entry as found and then recorded no outcome for it.
+    /// A disposition of its own rather than an early exit, so it stays in the denominator.
     EmptyStack,
 }
 
@@ -286,9 +239,8 @@ impl Untouchable {
 pub enum Kept {
     /// This exact instance was minted or adopted by this import, named by its handle.
     ///
-    /// Kept whatever the allowance says. An Ash of War lives on the instance, so the item id
-    /// cannot tell this copy from the one it replaces, and the copy the import produced is by
-    /// definition the one the build asked for.
+    /// Kept whatever the allowance says: the item id cannot tell it from the copy it replaces, and
+    /// it is by definition the one the build asked for.
     Pinned,
     /// The build asks for this identity and the allowance had room for the whole entry.
     WithinAllowance,
@@ -307,9 +259,8 @@ impl Kept {
 
 /// What the sweep decided about one entry.
 ///
-/// Total and disjoint by construction: [`plan_sweep`] produces exactly one of these per entry, in
-/// the same order, so `dispositions.len() == entries.len()` is the accounting identity and there
-/// is no path by which an entry has no answer.
+/// [`plan_sweep`] produces exactly one per entry, in order, so
+/// `dispositions.len() == entries.len()` is the accounting identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Disposition {
     /// The pass has no business with this entry.
@@ -318,8 +269,8 @@ pub enum Disposition {
     Kept(Kept),
     /// Some or all of the entry is more than the build asks for.
     Surplus {
-        /// How many of the entry the allowance covers. Zero for an entry the build does not name
-        /// at all; positive for a stack that runs past what is left of its budget.
+        /// How many of the entry the allowance covers: zero for an unnamed entry, positive for a
+        /// stack running past its budget.
         keep: i32,
         /// How many have to leave for the character to hold no more than the build asks for.
         shed: i32,
@@ -369,21 +320,11 @@ struct Budget {
 
 /// What the build entitles the character to keep.
 ///
-/// # Why a count and not a set of ids
+/// A count, because a set of ids cannot express "one": all copies share an id.
 ///
-/// It was a set of ids until 2026-09-10, and a set cannot express "one". A build naming one
-/// Serpent Crest Shield kept every Serpent Crest Shield in the inventory, because they all share
-/// an item id, so the copy this import had just made and the copy the previous build left behind
-/// both survived.
-///
-/// # Why the assignment is a matching and not a first fit
-///
-/// A name can resolve to more than one row ([`Grant::also_known_as`]), so one entry can satisfy
-/// several grants and one grant can be satisfied by several entries. Spending the first budget
-/// that fits leaves the build's own item without one when a different order would have covered
-/// both, and the pass then evicts the thing it was importing. [`plan_sweep`] therefore computes a
-/// maximum assignment, so an entry is surplus only when no arrangement of the allowance covers
-/// it, and "the wrong budget got spent" stops being a way for anything to survive or to vanish.
+/// A name can resolve to several rows ([`Grant::also_known_as`]), so the assignment is a maximum
+/// matching, not a first fit: an entry is surplus only when no arrangement of the allowance covers
+/// it.
 #[derive(Debug, Clone, Default)]
 pub struct Allowance {
     budgets: Vec<Budget>,
@@ -417,17 +358,12 @@ impl Allowance {
 
     /// Record which `EquipParamWeapon` rows are quivers, so the pass can leave them alone.
     ///
-    /// Row ids, untagged, as the param table numbers them -- the same values
-    /// `er_build_import_runtime::catalog::Quivers::rows` reads off `weaponCategory` 13 and 14.
-    /// [`identity`] strips the category nibble, the affinity and the upgrade level off a held
-    /// item before the lookup, and ammunition carries none of the last two, so an arrow's
-    /// identity is its row.
+    /// Untagged row ids, as `er_build_import_runtime::catalog::Quivers::rows` reads them off
+    /// `weaponCategory` 13 and 14. [`identity`] strips nibble, affinity and level, and ammunition
+    /// has neither of the last two, so an arrow's identity is its row.
     ///
-    /// Absent by default, and the default is the old behaviour: an allowance built by a caller
-    /// that cannot read the weapon table sweeps ammunition exactly as it did before. That is the
-    /// wrong answer, but it is the answer a host test with no game attached can give, and a
-    /// classification that guessed at the row set from the id alone would be a list of item
-    /// numbers in a module whose whole point is not having one.
+    /// Absent by default, which sweeps ammunition: the only answer a host test without a weapon
+    /// table can give.
     #[must_use]
     pub fn with_ammunition(mut self, rows: impl IntoIterator<Item = u32>) -> Self {
         self.ammunition = rows.into_iter().collect();
@@ -451,8 +387,7 @@ impl Allowance {
 
     /// How many ammunition rows the allowance was told about.
     ///
-    /// Zero means the caller could not read the weapon table, not that the game has no arrows --
-    /// the distinction a report has to draw before it blames a build for what it shed.
+    /// Zero means the caller could not read the weapon table, not that the game has no arrows.
     #[must_use]
     pub fn ammunition_rows(&self) -> usize {
         self.ammunition.len()
@@ -488,8 +423,7 @@ impl Allowance {
         self.budgets.is_empty()
     }
 
-    /// The grant labels whose identity set admits `item_id`, for a report that has to say which
-    /// line of the build an entry was kept against.
+    /// The grant labels whose identity set admits `item_id`.
     #[must_use]
     pub fn claimants(&self, item_id: u32) -> Vec<&str> {
         let wanted = identity(item_id);
@@ -550,8 +484,7 @@ impl SweepPlan {
 
 /// Totals over a [`SweepPlan`].
 ///
-/// [`Self::total`] is the accounting identity: it has to equal the number of entries the plan was
-/// computed over, because every entry has exactly one disposition.
+/// [`Self::total`] must equal the entry count: every entry has exactly one disposition.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SweepCounts {
     /// Entries outside the pass entirely.
@@ -582,19 +515,15 @@ impl SweepCounts {
 
 /// Decide what has to leave the character for the build to be the whole of what it holds.
 ///
-/// Every entry gets exactly one [`Disposition`]. Entries outside the gear categories, ammunition,
-/// engine placeholders and empty stacks are answered first and never reach the allowance; of the
-/// rest,
-/// the instances this import produced are pinned, and the remainder are assigned to the build's
-/// budgets by a maximum matching, so an entry is surplus only when no arrangement of the
-/// allowance covers it.
+/// Every entry gets exactly one [`Disposition`]. Non-gear, ammunition, engine placeholders and
+/// empty stacks are answered first; of the rest, the import's own instances are pinned and the
+/// remainder are assigned to the build's budgets by a maximum matching.
 #[must_use]
 pub fn plan_sweep(entries: &[Held], allowance: &Allowance) -> SweepPlan {
     let mut dispositions = vec![Disposition::Untouchable(Untouchable::NotGear); entries.len()];
 
-    // The order entries are offered a budget: the instances this import produced first, so an
-    // older twin sharing their identity cannot spend the allowance ahead of them, then everything
-    // else in inventory order.
+    // Offer order: this import's instances first, so an older twin cannot spend their allowance,
+    // then inventory order.
     let mut candidates: Vec<usize> = Vec::new();
     let mut pinned: Vec<usize> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -615,8 +544,8 @@ pub fn plan_sweep(entries: &[Held], allowance: &Allowance) -> SweepPlan {
     }
 
     let mut assignment = Assignment::new(entries, allowance);
-    // A pinned entry stays whatever happens, and still spends the allowance it fits, so the older
-    // copy it replaces cannot also be kept against the same grant.
+    // A pinned entry stays regardless, and still spends the allowance it fits so the copy it
+    // replaces cannot also be kept against that grant.
     for index in pinned {
         assignment.offer(index);
     }
@@ -639,9 +568,8 @@ pub fn plan_sweep(entries: &[Held], allowance: &Allowance) -> SweepPlan {
 /// The entries that break the invariant: gear the character holds that the build does not entitle
 /// it to.
 ///
-/// The same function as [`plan_sweep`], run again over the state a pass produced. That is what
-/// makes the invariant a fixpoint rather than a second opinion about it -- if the sweep did its
-/// job, running it again finds nothing left to do.
+///
+/// The same function as [`plan_sweep`] over the state a pass produced: the invariant as a fixpoint.
 ///
 /// ```
 /// use er_build_import_core::sweep::{Allowance, Held, survivors};
@@ -658,9 +586,9 @@ pub fn survivors(entries: &[Held], allowance: &Allowance) -> Vec<usize> {
 
 /// Apply a plan to the entries it was computed over, as the game would if every move landed.
 ///
-/// The reference the runtime is measured against, and the left-hand side of the fixpoint. A
-/// surplus entry keeps the part the allowance covers and loses the rest; an entry that keeps
-/// nothing disappears.
+///
+/// The reference the runtime is measured against. A surplus entry keeps the covered part; an entry
+/// that keeps nothing disappears.
 #[must_use]
 pub fn apply(entries: &[Held], plan: &SweepPlan) -> Vec<Held> {
     let mut out = Vec::with_capacity(entries.len());
@@ -682,29 +610,23 @@ pub fn apply(entries: &[Held], plan: &SweepPlan) -> Vec<Held> {
 
 /// What the caller is able to do with a surplus entry the storage box will not take.
 ///
-/// The sweep decides *what* has to leave the character; this says what the runtime can actually
-/// do about it, so the arithmetic lives here and the capability question stays with the code that
-/// resolves game functions. The three values are not equally good and the order says so.
+///
+/// The arithmetic lives here; the capability question stays with the code that resolves game
+/// functions. Ordered best first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overflow {
     /// Put it on the ground, where the player can pick it back up.
     ///
-    /// The preferred answer, and the one that makes the storage box's capacity stop mattering:
-    /// the ground has no limit. It also keeps the item whole -- the engine's drop carries the
-    /// upgrade level and the mounted Ash of War with it -- which is the difference between a
-    /// tidy-up the player can undo and one they cannot.
+    /// Preferred: the ground has no limit, and the engine's drop keeps the level and Ash of War.
     Ground,
     /// Destroy it. Nothing survives, the upgrade material included.
     ///
-    /// The fallback for a game build the drop is refused on. Irreversible, so a caller
-    /// choosing this owes the player a named line per item.
+    /// The fallback where the drop is refused. Irreversible, so a named line per item is owed.
     Destroy,
     /// Neither is available, so it stays on the character and is reported.
     ///
-    /// Not a route at all -- it is the absence of one, and it is the state that left five
-    /// armaments in a player's pockets on 2026-09-11 with a storage box at `1920 of 1920`. It
-    /// exists as a value so a caller that cannot act can still be held to reporting it, and so
-    /// the invariant test can show what it costs.
+    /// The absence of a route (five armaments left on 2026-09-11 with a box at `1920 of 1920`),
+    /// kept as a value so a caller that cannot act is still held to reporting it.
     Keep,
 }
 
@@ -748,15 +670,10 @@ impl Route {
 
 /// Decide where each surplus entry goes, given what the box will hold and what the caller can do.
 ///
-/// Returns one answer per entry, parallel to `entries`; `None` for anything that is not surplus.
 ///
-/// The storage box comes first for every entry it will take, because it is the only destination
-/// the player does not have to be standing next to. `box_free_entries` is the count read off the
-/// box before the pass, decremented as this hands entries to it -- the box refuses a non-stackable
-/// on a plain `count < capacity` boolean, so free entries is the whole of what it will answer.
-///
-/// Everything past that goes to `overflow`. That is the decision the storage box being full used
-/// to have no answer for.
+/// One answer per entry, parallel to `entries`; `None` for anything not surplus. The storage box
+/// comes first; `box_free_entries` is read before the pass and decremented here, since the box
+/// refuses a non-stackable on a plain `count < capacity`. The rest goes to `overflow`.
 #[must_use]
 pub fn route_surplus(
     entries: &[Held],
@@ -789,9 +706,8 @@ pub fn route_surplus(
 
 /// The entries a set of routes leaves on the character, as the game would have them afterwards.
 ///
-/// [`apply`] is the ideal case -- every move lands. This is the same thing told what actually
-/// happened, so a `Stuck` entry stays and the invariant can be checked against the real outcome
-/// rather than the intended one.
+///
+/// [`apply`] told what actually happened: a `Stuck` entry stays.
 #[must_use]
 pub fn apply_routes(entries: &[Held], plan: &SweepPlan, routes: &[Option<Route>]) -> Vec<Held> {
     let mut out = Vec::with_capacity(entries.len());
@@ -818,8 +734,8 @@ pub fn apply_routes(entries: &[Held], plan: &SweepPlan, routes: &[Option<Route>]
 
 /// How many items of each identity a set of entries holds, gear only.
 ///
-/// The other direction of the same question, for a report that has to say "the build asks for one
-/// of these and the character holds three".
+///
+/// For a report that says "the build asks for one of these and the character holds three".
 #[must_use]
 pub fn held_by_identity(entries: &[Held]) -> BTreeMap<u32, i64> {
     let mut counts: BTreeMap<u32, i64> = BTreeMap::new();
@@ -837,8 +753,9 @@ pub fn held_by_identity(entries: &[Held]) -> BTreeMap<u32, i64> {
 
 /// Assigns entries to budgets, maximally.
 ///
-/// Kuhn's augmenting-path matching with a capacity per budget. The recursion is bounded by the
-/// number of budgets, which is the number of rows in the build.
+///
+/// Kuhn's augmenting-path matching with a capacity per budget; recursion is bounded by the number
+/// of budgets.
 struct Assignment<'a> {
     entries: &'a [Held],
     budgets: &'a [Budget],
@@ -909,8 +826,7 @@ impl<'a> Assignment<'a> {
                     }
                     break;
                 }
-                // The move failed, so the occupant goes back where it was, into the space the
-                // failed augment left for it.
+                // The move failed: the occupant goes back into the space the failed augment left.
                 self.used[budget_index] += items;
                 self.occupants[budget_index].insert(position, other);
                 self.seat[other] = Some((budget_index, items));
@@ -978,8 +894,8 @@ mod tests {
         assert!(survivors(&entries, &Allowance::default()).is_empty());
     }
 
-    /// A cleared hand holds the fist and a cleared armour slot holds its empty piece. Neither is
-    /// a possession, and the sweep that tried to deposit them was refused once per copy.
+    /// A cleared hand holds the fist and a cleared armour slot its empty piece; neither is a
+    /// possession.
     #[test]
     fn the_engines_empty_slot_rows_are_not_gear_to_move() {
         let mut entries = vec![Held::one(0, UNARMED_ITEM_ID)];
@@ -989,8 +905,7 @@ mod tests {
         assert_eq!(plan.counts().untouchable, 5);
     }
 
-    /// An entry holding nothing is answered, not skipped. The pass this replaces counted it as
-    /// found and then recorded no outcome for it at all.
+    /// An entry holding nothing is answered, not skipped.
     #[test]
     fn an_empty_stack_has_its_own_answer_rather_than_no_answer() {
         let entries = [Held::stack(0, 0x2000_0BB8, 0)];
@@ -1038,8 +953,7 @@ mod tests {
         assert_eq!(plan.counts().surplus, 0);
     }
 
-    /// One entry can satisfy several grants. Spending the first that fits leaves the build's own
-    /// item without one, and the pass then evicts the thing it was importing.
+    /// One entry can satisfy several grants; a first fit would evict the build's own item.
     #[test]
     fn a_shared_alternate_does_not_starve_the_grant_that_needs_it() {
         let common = 0x2000_0BB8;
@@ -1068,9 +982,7 @@ mod tests {
 
     /// A quiver the build does not name is left alone, because no build can name it.
     ///
-    /// The regression this closes, measured on build `b36964c2314bc5` 2026-09-22: the character's
-    /// whole stock of ammunition -- 68 entries, 5785 arrows and bolts, none of them nocked -- was
-    /// classified surplus and put on the ground.
+    /// Build `b36964c2314bc5`, 2026-09-22: 68 entries, 5785 arrows and bolts went on the ground.
     #[test]
     fn a_quiver_the_build_does_not_name_is_untouchable() {
         // Bone Arrow (Fletched) and Ballista Bolt, as the inventory carries them.
@@ -1142,7 +1054,7 @@ mod tests {
 
     /// A full box is not a reason for anything to stay, once there is a ground to put it on.
     ///
-    /// The 2026-09-11 case exactly: a box at capacity and singletons the character owns one of.
+    /// The 2026-09-11 case: a box at capacity and singletons the character owns one of.
     #[test]
     fn a_full_box_leaves_nothing_behind_when_the_overflow_is_the_ground() {
         let entries = [

@@ -1,14 +1,8 @@
 //! Keep every Mimic Tear companion on the player's team.
 //!
-//! A companion body comes from the `npc_param` its config names, and the turtles name
-//! `523590024`, Moongrum's enemy row. The game builds the character on that row's team (6, an
-//! enemy), not on the Mimic Tear's, so a companion is hostile to the player from the frame it
-//! exists. The brain holds it back until something provokes it; on 2026-10-07 a duel provided
-//! that, and the three companions killed the player.
-//!
-//! The AI lab had already measured and fixed this (`scripts/frida/spawn-npc.js` `mimicTeam`,
-//! 2026-10-06): copy the player's `ChrIns+0x6c` team byte onto each companion at creation and
-//! again every frame. This is that fix, moved into the DLL that builds the companions.
+//! The game builds a companion on its `npc_param` row's team (the turtles' `523590024` is team 6,
+//! an enemy), so the player's `ChrIns+0x6c` team byte is copied onto each companion at creation and
+//! every frame (`scripts/frida/spawn-npc.js` `mimicTeam`, measured 2026-10-06).
 
 use std::sync::Mutex;
 

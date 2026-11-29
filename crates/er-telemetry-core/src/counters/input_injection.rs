@@ -6,9 +6,7 @@
 //! the game never polls is indistinguishable from no input at all unless the stamps and
 //! the reads are counted apart.
 //!
-//! Split out of `counters.rs` as a pure code move: nothing is renamed and no initial value
-//! changes. Every name here is re-exported from `er_telemetry_core::counters` with a glob, so
-//! each consumer still spells it `er_telemetry_core::counters::<name>`.
+//! Re-exported from `er_telemetry_core::counters` with a glob.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize};
 

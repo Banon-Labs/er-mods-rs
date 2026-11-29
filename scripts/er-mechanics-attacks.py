@@ -1710,9 +1710,9 @@ def selftest():
         check('Milady running R1 extras (judge, index, can hit enemy, hits)',
               [(o['judge'], o['attack_index'], o['can_hit_enemy'], o['hits'])
                for o in run['other_hitboxes']], [(998, 1, False, 0), (123, 0, True, 1)], src)
-        # Judge 120 opens a new hit record on index 0 (1 before the record rule), but both
-        # judges sit in the a060_030200 event 341 record f16-19 at priority 0: it lands nothing on
-        # a target judge 123 has hit, so max_hits went from 2 to 1 (measured 2026-11-10).
+        # Judge 120 opens a new hit record on index 0, but both judges sit in the a060_030200
+        # event 341 record f16-19 at priority 0: it lands nothing on a target judge 123 has hit,
+        # so max_hits is 1 (measured 2026-11-10).
         check('Milady running R1 judge 120 replaces 123 on index 0 inside 123\'s priority record',
               [(d['attack_index'], d['follows_judge'], d['hit_records'], d['priority_record'], d['hits'])
                for d in run['hit_window_detail']], [(0, 123, 1, 0, 0)], src)

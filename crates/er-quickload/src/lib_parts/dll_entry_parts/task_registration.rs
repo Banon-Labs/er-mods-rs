@@ -1,30 +1,15 @@
 pub(crate) use er_telemetry_core::counters::AUTOLOAD_HANDOFF_PARENT_STATE_FIX_COUNT;
 
 fn poll_cached_mms18_ending_request_advancer() {
-    // Native full deserialize owns GameMan::warp_requested and MoveMapStep::CheckReturnToTitle
-    // consumes/autoclears it at finalize case 8. Agent-side 0x5d or warp pulses finalize by tearing
-    // down the loaded world. The only post-finalize cleanup we own is menuData+0x5e: native sets it
-    // while walking 12a->case8, but leaves it true after mms leaves 18; if it remains true into the
-    // resident world, the player is torn down about a second later.
+    // Observes the post-finalize residual of menuData+0x5e. Native full deserialize owns
+    // GameMan::warp_requested, which MoveMapStep::CheckReturnToTitle consumes at finalize case 8;
+    // native sets +0x5e while walking 12a->case8 and leaves it set after mms leaves 18.
     //
-    // The phase gate is not enough, and the residual OUTLIVES it (2026-09-04, black-screen run).
-    //
-    // `SYSTEM_QUIT_QUICKLOAD_PHASE` is driven to idle the instant the native slot deserialize is
-    // proven -- `system-quit-quickload: native slot deserialize proof OK ... -> phase IDLE`, logged
-    // at +2029210ms with `world_up=false`. The world then takes another ~14s to stream in. So on a
-    // Load-Character-from-File switch this poll is already gated shut for the whole window in which
-    // the residual actually bites: measured zero `ENDING-FLAG POST-FINALIZE CLEAR` lines in a 5.9 MB
-    // log of a run that reverted at +2043697ms.
-    //
-    // `SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_DONE` is the durable "a switch reload committed"
-    // latch (set at the feed/continue_confirm commit, cleared only when a new switch arms), so it
-    // survives that phase reset and covers the same window the phase gate was meant to cover.
-    //
-    // The sibling clear in `er_title_flow::product_core_autoload_tick`
-    // (`reload-ending-latch-residual-clear`) has the RE-correct condition but is unreachable here:
-    // that tick early-returns at its `title_owner()` gate, which is None during stable in-world.
-    // Same run: `product_core_autoload_ticks=71` against `product_core_callsite_ticks=36814`, with
-    // `product_core_ready_blocks=69` -- its ending-latch code ran at most twice all session.
+    // Gated on FRESH_DESER_DONE as well as the phase: the phase goes idle as soon as the slot
+    // deserialize is proven (+2029210ms, `world_up=false`, 2026-09-04), ~14s before the world
+    // streams in, so the phase gate alone is shut for the whole window that matters. The sibling
+    // clear in `er_title_flow::product_core_autoload_tick` is unreachable in-world (its
+    // `title_owner()` gate is None there; same run: 71 ticks of 36814 callsite ticks).
     let quickload_phase = SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst);
     let switch_reload_committed =
         SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_DONE.load(Ordering::SeqCst) == 1;
@@ -67,97 +52,36 @@ fn poll_cached_mms18_ending_request_advancer() {
         .filter(|mms| *mms != TITLE_OWNER_SCAN_START_ADDRESS && *mms > 0x10000)
         .and_then(|mms| unsafe { safe_read_i32(mms + MOVEMAPSTEP_STATE_48_RE_OFFSET) })
         .unwrap_or(-1);
-    // Why `warpRequested == 0` is the right second condition, and why the mms/requestCode shape is
-    // not (RE, re-confirmed by the 2026-09-04 revert).
-    //
-    // RE-grounded on 1.17 (2026-09-04). The reading below was originally decompiled off the 1.16.2
-    // dump on :8765; the installed game was 1.17 at the time (2.7.2.0 since 2026-10-20, where the
-    // evaluator is `MOVEMAP_ADVANCER_RVA`, 0x140afbeb0). Every address here was measured on the 1.17
-    // dump (:8767, `proj1170`) and identity-checked against `eldenring-deobf-1.17.bin`
-    // (`check-dump-deobf-identity.py` -> match, shift 0). The 1.16.2 addresses are kept only as the
-    // pairing evidence, never as current.
-    //
-    // The evaluator is `FUN_140afb9f0` on 1.17 (1.16.2: `FUN_140afa6d0`; the `FUN_140afa7c0` this
-    // comment used to name is not a function entry on either build -- it lands 0xf0 inside the
-    // 1.16.2 one). Paired by the unique wide literal `L"CSEzSelectBot.MoveMapStep"` -- 1.16.2
-    // `0x142b60758`, 1.17 `0x142b637f8` -- which both functions reference at the same +0xc1 from
-    // entry, with the same body size (4491). The byte mapper could not carry this address: it
-    // reported unresolved (111 shape matches, none at the nearest anchor delta), so the literal was
-    // the proof.
-    //
-    // Measured on 1.17, at instruction level:
-    //   * `MOV byte ptr [RAX + 0x5e], BL` @ `0x140afbd0c` -- the write, unconditional and ahead of
-    //     the switch, so it happens on every call.
-    //   * `MOVZX EAX, byte ptr [RAX + 0x5d]` -- +0x5d feeds the same disjunction it always did.
-    //   * `RAX` is `*(CSMenuMan + 8)` (menuData); CSMenuMan global = `0x143d6f820` on 1.17.
-    //   * `switch (*(param_1 + 0x12a)) { case 0: if (cVar == 0) return; ... }` -- the finalize
-    //     driver, unchanged. `case 8` calls `FUN_14067bcf0(0)`, which is `*(GameMan + 0x10) = 0`:
-    //     the warp really is consumed there.
-    //   * `warpRequested` is read by `FUN_14067a660` = `return *(GameMan + 0x10)`, so
+    // RE on 1.17 (dump :8767 `proj1170`, identity-checked against `eldenring-deobf-1.17.bin`,
+    // shift 0; on 2.7.2.0 the evaluator is `MOVEMAP_ADVANCER_RVA`, 0x140afbeb0). The ending
+    // evaluator is `FUN_140afb9f0` (1.16.2 `FUN_140afa6d0`), paired by the wide literal
+    // `L"CSEzSelectBot.MoveMapStep"` (1.16.2 0x142b60758 / 1.17 0x142b637f8) at +0xc1, body 4491.
+    //   * `MOV byte ptr [RAX + 0x5e], BL` @ 0x140afbd0c, unconditional, ahead of the switch; RAX is
+    //     `*(CSMenuMan + 8)` (menuData), CSMenuMan global 0x143d6f820. +0x5d feeds the same test.
+    //   * `switch (*(param_1 + 0x12a))`: `case 8` calls `FUN_14067bcf0(0)` = `*(GameMan + 0x10) = 0`,
+    //     consuming the warp; `FUN_14067a660` returns `*(GameMan + 0x10)`, so
     //     `GAME_MAN_WARP_REQUESTED_10_OFFSET = 0x10` holds on 1.17.
+    // While warpRequested==1 the flag drives the live finalize; once case 8 consumes the warp,
+    // nothing re-evaluates it and it stays 1.
     //
-    // So while warpRequested==1 the flag is the live finalize driver and clearing it SABOTAGES the
-    // finalize. Once case 8 has consumed the warp (warpRequested 1->0) nothing re-evaluates the
-    // flag and it stays 1 residual.
+    // Single writer (2026-09-04, all 779 RIP-relative loads of the CSMenuMan global per build,
+    // 100 instructions forward each): +0x5e is written only by the evaluator (1.16.2 0x140afa9ec,
+    // 1.17 0x140afbd0c) and read only at 1.16.2 0x140844023 / 1.17 0x140845013, inside
+    // `AddEntry(SummonMsgQueue*, SummonMsgData*)` (0x140843f70 / 0x140844f60, +0xa3), which only
+    // refuses to enqueue summon messages. Callees handed menuData as an argument would be missed.
     //
-    // That makes this a residual scrub, not a suppression: if any genuine end condition still holds,
-    // the native evaluator re-asserts 0x5e on its very next frame. The residual is only reachable
-    // because the evaluator has stopped.
-    //
-    // What the scrub cannot race (measured on both builds, 2026-09-04). Scanning every RIP-relative
-    // load of the CSMenuMan global (779 sites on each build) and decoding 100 instructions forward,
-    // `menuData+0x5e` is touched by exactly two instructions per build -- one write and one read:
-    //   1.16.2  write `0x140afa9ec` (evaluator)      read `0x140844023`
-    //   1.17    write `0x140afbd0c` (evaluator)      read `0x140845013`
-    // The evaluator is the only writer, which is what makes a scrub safe: nothing else can be
-    // mid-write, and the evaluator overwrites us next frame whenever it is still running.
-    //
-    // The revert is not caused by this flag. Measured, not inferred (2026-09-04).
-    //
-    // This comment used to claim "STEP_EndFlow reads that as return-to-title -> SetState(6 -> 2)".
-    // That is false on both builds, and the real decider has now been read end to end.
-    //
-    // A `SetState(owner, 2=BeginLogo)` from committed=6 comes from `STEP_GameStepWait`
-    // (1.16.2 `0x140b0cde0` / 1.17 `FUN_140b0e480`, both size 437, delta +0x16a0; the 1.17 one
-    // identity-checked against the image, shift 0). Its entire decision is three reads:
-    //
-    //     if (InGameStep->requestCode_0xd8 == 0) {        // else: returns, no SetState at all
+    // This flag does not cause the revert to title. `SetState(owner, 2=BeginLogo)` from committed=6
+    // comes from `STEP_GameStepWait` (1.16.2 0x140b0cde0 / 1.17 `FUN_140b0e480`, size 437):
+    //     if (InGameStep->requestCode_0xd8 == 0) {        // else: returns, no SetState
     //       if (GameMan+0xb7c == 0) {                     // else: state 7
     //         if (GameMan+0xb7d == 0) -> state 2 BeginLogo // else: state 9
+    // `CS::TitleStep::STEP_EndFlow` (1.16.2 0x140b0cc00) never reads +0x5e either. The lever to
+    // hold off BeginLogo is `InGameStep+0xd8 != 0`.
     //
-    // `menuData+0x5e` does not appear. `CS::TitleStep::STEP_EndFlow` (1.16.2 `0x140b0cc00`) never
-    // references the byte either, and the only reader of it anywhere reachable through the CSMenuMan
-    // global is `AddEntry(SummonMsgQueue*, SummonMsgData*)` (1.16.2 `0x140843f70` /
-    // 1.17 `0x140844f60`, both size 398, read at the same +0xa3), which merely refuses to enqueue a
-    // summon message while the flag is set.
-    //
-    // Why the wrong suspect looked GUILTY: the `title-setstate-trace` line that motivated the theory
-    // logged `warp/b73/bc4/md5d/md5e` and not `b7c`/`b7d` -- it sampled the MoveMapStep evaluator's
-    // inputs, not GameStepWait's. md5e was simply the only logged field that was set. That line now
-    // also logs `GAMESTEPWAIT[req_d8, b7c, b7d]`, so the next run names the branch instead of us
-    // guessing.
-    //
-    // Consequence for this SCRUB: it is safe (single writer, re-asserted next frame while the
-    // evaluator runs) but it is not the fix for the revert. To hold off BeginLogo during the
-    // streaming window the lever is `InGameStep+0xd8 != 0` -- which skips the SetState branch
-    // entirely -- not this byte. Left in place rather than ripped out, because it is harmless and
-    // removing it is a behaviour change that deserves its own runtime run; do not cite it as the
-    // black-screen fix.
-    //
-    // Scan caveat, unchanged: the reader search only sees code that reaches menuData through the
-    // global, so a callee handed the pointer as an argument would be missed.
-    //
-    // The old `mms_step == -1 && request_code == MOVEMAP_PENDING` shape is exactly the class of
-    // over-gating the sibling clear already had to delete: its own comment records "run 1707: the
-    // clear fired 0 times because the mms>=18/player sub-gate excluded that frame". The 2026-09-04
-    // revert frame reported `req_code=0(NONE)` (gm-snap `ig_d8` 2 -> 0 across +2042168..+2043687),
-    // so that shape would have missed it too. Keep it only as an additional trigger, never as a
-    // requirement.
-    //
-    // `md_5d == 0` stays the SAFETY discriminator and is what makes this poll safe to run always:
-    // a genuine user/return-title request carries both flags (measured: the intended switch teardown
-    // at +2028671ms logged `md5d=1 md5e=1`, the spurious revert at +2043697ms logged `md5d=0
-    // md5e=1`), so a real return-to-title is never scrubbed.
+    // The mms==-1 && MOVEMAP_PENDING shape is only an extra trigger: the 2026-09-04 revert frame
+    // had `req_code=0(NONE)`. `md_5d == 0` is the discriminator: a genuine return-title request
+    // carries both flags (switch teardown at +2028671ms: `md5d=1 md5e=1`; spurious revert at
+    // +2043697ms: `md5d=0 md5e=1`).
     let gm = game_man_ptr_or_null();
     let warp_requested = if gm > PAB_MIN_HEAP_PTR {
         unsafe { safe_read_u8(gm + GAME_MAN_WARP_REQUESTED_10_OFFSET) }
@@ -169,24 +93,11 @@ fn poll_cached_mms18_ending_request_advancer() {
     let warp_consumed = warp_requested == 0;
     let legacy_post_finalize =
         mms_step == -1 && request_code == INGAMESTEP_REQUEST_CODE_MOVEMAP_PENDING;
-    // Observe-only since 2026-09-04 -- The write is gone, deliberately. Read the next paragraph
-    // before restoring it.
-    //
-    // The comment above concluded this scrub was "harmless" and left it in. Two live runs then
-    // measured it firing 5ms (br-20260904-231726-2f1a, +64388 -> +64393) and 6ms
-    // (br-20260904-181251-0586, +75610 -> +75616) before `MMS-CLEANUP: child leaving STEP_MoveMap ->
-    // Cleanup`, and firing exactly once per run -- only on the load that ends in the black screen,
-    // never on the stable teardown earlier in the same session. "Harmless" is not supported by that.
-    //
-    // Its own trigger is the problem: `warpRequested == 0` becomes true the instant case 8 of the
-    // ending evaluator consumes the warp, which is inside the finalize, not after it. The child
-    // still has to reach its terminal. So the scrub does not clear a settled residual -- it writes
-    // into the middle of a live finalize, on the one code path where the world is being streamed in.
-    //
-    // The counter is kept so the condition stays measurable: `ENDING_REQUEST_SET_COUNT` now means
-    // "times the scrub WOULD have fired". If the black screen still reproduces with this count
-    // non-zero, the byte is exonerated for good and the cause is elsewhere; if it stops, the write
-    // was the cause. That is the whole point of removing it rather than gating it behind a flag.
+    // Observe-only: do not restore the write. `warpRequested == 0` turns true when case 8 consumes
+    // the warp, inside the finalize, so a clear writes into a live finalize. Runs
+    // br-20260904-231726-2f1a and br-20260904-181251-0586 saw it fire once each, 5-6ms before
+    // `MMS-CLEANUP: child leaving STEP_MoveMap`, only on the load that ended black.
+    // `ENDING_REQUEST_SET_COUNT` counts times the clear would have fired.
     if warp_consumed || legacy_post_finalize {
         let n = ENDING_REQUEST_SET_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
         if n <= 8 || n.is_power_of_two() {
@@ -198,8 +109,6 @@ fn poll_cached_mms18_ending_request_advancer() {
 }
 
 fn poll_autoload_handoff_parent_state_guard() {
-    // TITLE_STEP_END_FLOW (7) / TITLE_STEP_END_FLOW_WAIT (8): enum-backed teardown-state constants
-    // (constants::stats_panel_background), shared with the product-core parent-fix.
     if SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst)
         != SYSTEM_QUIT_QUICKLOAD_PHASE_AUTOLOAD_HANDOFF
         || SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst) == 0
@@ -239,8 +148,7 @@ fn poll_autoload_handoff_parent_state_guard() {
     ));
 }
 
-/// RAII timer: records the DLL main game-task body duration (any return path) into GAME_TASK_LAST_US,
-/// to split a DLL per-frame code cost from a game-side loop cost for the playable-window fps.
+/// RAII timer: records the game-task body duration (any return path) into GAME_TASK_LAST_US.
 struct GameTaskTimer(std::time::Instant);
 impl Drop for GameTaskTimer {
     fn drop(&mut self) {
@@ -256,9 +164,7 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
             BOOTSTRAP_DETAIL_START,
         );
         let Some(cs_task) = wait_for_task_instance() else {
-            // The product without its per-frame task is a product that does nothing, which is
-            // still strictly better than the alternative this replaced: a thread spinning on
-            // `yield_now` hard enough to stop the game from ever reaching a window.
+            // Inert rather than spinning: a `yield_now` spin here kept the game from opening a window.
             append_autoload_debug(format_args!(
                 "game task: CSTaskImp never appeared -- no per-frame tick registered; the DLL \
                  stays inert rather than spinning"
@@ -269,8 +175,7 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
             BOOTSTRAP_EVENT_GAME_TASK_INSTANCE_READY,
             BOOTSTRAP_DETAIL_DONE,
         );
-        // Boot-phase marker: CSTaskImp resolved -> bounds the end of the pre-instance engine-init
-        // gap (the largest uninstrumented boot window) in the same [+Nms] timeline the renderer parses.
+        // Boot-phase marker: ends the pre-instance engine-init gap in the [+Nms] timeline.
         if er_boot_profiler::profiler_enabled() {
             append_autoload_debug(format_args!("boot-phase: cstask_instance_ready"));
         }
@@ -278,13 +183,9 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
         cs_task.run_recurring(
             move |task_data: &FD4TaskData| {
                 let _gt = GameTaskTimer(std::time::Instant::now());
-                // Free-running, lock-free liveness beat. `EffectsState::game_task_ticks` counts the
-                // same thing but only a telemetry write this task performs can publish it, so it
-                // cannot answer "is this task still running" for anyone else. Any thread can read
-                // this one, which is what lets the boot picker record whether the game was alive
-                // across a dialog that blocked for half a minute.
+                // Lock-free liveness beat any thread can read (`EffectsState::game_task_ticks` is
+                // published only by this task's telemetry writes).
                 er_telemetry_core::counters::GAME_TASK_TICKS_TOTAL.fetch_add(1, Ordering::SeqCst);
-                // Boot-phase marker: first frame our recurring task actually ticks.
                 if er_boot_profiler::profiler_enabled()
                     && BOOT_FIRST_FRAME_LOGGED
                         .swap(GAME_TASK_TICK_INCREMENT as usize, Ordering::SeqCst)
@@ -294,18 +195,11 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
                 }
                 tick_before_player_lookup(task_data);
                 poll_autoload_handoff_parent_state_guard();
-                // Startup save-picker: input/navigation runs on the render thread (the Present hook),
-                // the only thread that reads OS keys under Wine. Only the one-shot pick completion
-                // (redirect + MinHook install) runs here on the game task -- it is alive at pick time
-                // (loading starts only after the pick releases the hold).
+                // Picker input runs on the render thread (the only one that reads OS keys under
+                // Wine); only the one-shot pick completion runs here.
                 save_picker_overlay_process_completion();
-                // A commit held back waiting for the engine to take down the title menu the switch
-                // made it rebuild. Retried here, above the player split, because it is the only
-                // place every tick reaches: during a switch the player is gone and the no-player
-                // branch returns early, and once a player exists the branch below returns early
-                // too while the switch phase is past RETURN_TITLE_REQUESTED. The call used to sit
-                // after that return, so a deferred commit was never retried (2026-10-13: first
-                // fire at +63860 with no player, then nothing). A no-op unless a commit is deferred.
+                // A commit deferred until the engine tears down the rebuilt title menu. Retried
+                // above the player split: both branches below can return early during a switch.
                 unsafe {
                     crate::own_load_continue_retry_deferred(
                         er_telemetry_core::counters::GAME_TASK_TICKS_TOTAL.load(Ordering::SeqCst)
@@ -315,40 +209,19 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
                 let Ok(player) = (unsafe { PlayerIns::local_player_mut() }) else {
                     let mut state = state_or_return(&state);
                     state.game_task_ticks += GAME_TASK_TICK_INCREMENT;
-                    // Answer the container question DllMain could not.
-                    // Idempotent after the first call; a no-op on every run that did not defer.
+                    // Answer the container question DllMain could not. Idempotent.
                     resolve_deferred_save_override();
-                    // Repair the profile summary before the title builds its continue row.
-                    // The game deserializes `CS::ProfileSummary` exactly once per boot, and a boot
-                    // whose save-data read completes with no data leaves all ten records zeroed
-                    // with nothing to retry it. The title then inserts Continue through its
-                    // disabled edge and never re-arms it: measured run 2026-09-05 21:29:58, the
-                    // records were repaired at +13956ms but the row had been built at +11131ms, so
-                    // the autoload still parked on "waiting for native Continue MenuWindowJob
-                    // result" with 260/260 candidate observations carrying the idle accept
-                    // predicate. Running the same repair from here -- the pre-player boot tick --
-                    // puts real records in front of the row builder instead of behind it.
-                    // Self-throttling, and a no-op once the records and the container agree.
+                    // Repair the profile summary before the title builds its Continue row. The game
+                    // deserializes `CS::ProfileSummary` once per boot; an empty read leaves all ten
+                    // records zeroed and Continue is inserted disabled and never re-armed (run
+                    // 2026-09-05 21:29:58: repaired at +13956ms, row built at +11131ms).
+                    // Self-throttling.
                     refresh_boot_default_profile_summary();
-                    // Read-only observer on the MoveMap ending-request evaluator. Installed from the
-                    // boot tick, not from the switch path, because the black screen now reproduces on
-                    // the first autoload: the world loads and is playable, then ~2.2 s after world
-                    // entry this evaluator raises `menuData+0x5e` and the session ends. Idempotent.
+                    // Read-only observer on the MoveMap ending-request evaluator, from the boot tick
+                    // because the black screen also reproduces on the first autoload. Idempotent.
                     er_title_flow::install_movemap_advancer_probe();
-                    // Install the MessageBoxDialog builder hook. It captures each built dialog
-                    // for the startup-modal blocking oracle and the save-flow confirm poll, and it
-                    // answers none of them: every pre/post-load message box is a hard
-                    // investigation trigger whose semantic side effect must be skipped directly.
-                    //
-                    // The `!product_autoload_enabled()` branch that used to sit here called
-                    // `force_dismiss_startup_dialog()`, which pressed the first button on every
-                    // dialog this hook captured while the player did not yet exist. It read as
-                    // "probes only", but the flag is armed by the boot autoload, so any build
-                    // compiled without one -- `--no-default-features --features
-                    // quit-rows,menu-trace`, measured in run br-20260913-154820-c63f -- answered
-                    // the player's own corrupted-save box for them. Both the call and the function
-                    // are deleted; see `startup_modals_menu_cover.rs` for the log lines and for why
-                    // the default build's behaviour is unchanged by that.
+                    // MessageBoxDialog builder hook: captures each dialog for the startup-modal
+                    // oracle and the save-flow confirm poll, and answers none of them.
                     if online_disable_enabled() {
                         install_auto_accept_hook();
                     }
@@ -357,12 +230,8 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
                     }
                     #[cfg(feature = "quit-rows")]
                     unsafe { system_quit_profile_select_top_menu_tick() };
-                    // Product autoload: run the native title open-menu predicate + minimal
-                    // native save-load core from the recurring game task, before the idx10
-                    // MenuJobWait hook path is needed. This bypasses title-accept/input
-                    // injection while still advancing the data-driven PressStart/PRESS button
-                    // component through its native open-menu registrar; readiness is checked
-                    // inside product_core_autoload_tick.
+                    // Product autoload: drive the native title open-menu predicate and save-load
+                    // core from the game task, without input injection.
                     if product_autoload_enabled() {
                         PRODUCT_CORE_CALLSITE_TICKS.fetch_add(1, Ordering::SeqCst);
                         let base_result = game_module_base();
@@ -377,17 +246,10 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
                         {
                             Some(quickload_slot as i32)
                         } else {
-                            // Deliberate behavior change (Implemented but
-                            // UNPROVEN -- no live run has exercised it). The missing-save picker
-                            // cannot set a config slot; its character sub-picker records the chosen
-                            // slot here. This used to be `autoload.slot().or_else(picker)` --
-                            // "configured slots still win" -- while the other resolver for the same
-                            // question, `continue_load::slot_resolution::native_fullread_slot`,
-                            // puts the picker first. Two resolvers disagreeing about which slot the
-                            // user meant is how a portrait ends up targeting one character while
-                            // another loads. Resolved in the picker's favour on both sides: a
-                            // user's explicit on-screen pick outranks a config default, which is a
-                            // stale preference by comparison.
+                            // The on-screen pick outranks the config slot, matching
+                            // `continue_load::slot_resolution::native_fullread_slot`; two resolvers
+                            // that disagree aim the portrait at one character and load another.
+                            // UNPROVEN: no live run has exercised this order.
                             missing_save_picker_selected_slot()
                                 .or_else(|| state.autoload.slot())
                         };
@@ -399,26 +261,16 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
                             unsafe {
                                 product_core_autoload_tick(base, slot, state.game_task_ticks)
                             };
-                            // First-character portrait bake YOINKED (user 2026-07-03). This one-shot
-                            // (LOADING_BG_PORTRAIT_GX_KEPT, set once) captured the boot autoload
-                            // target's portrait CSGxTexture and baked it into the now-loading forge --
-                            // the reason the first character (and only the first) had its portrait
-                            // baked into the loading screen, distinct from the per-frame overlay path
-                            // the System->Quit switch characters use. Suppressing just this leaves the
-                            // switch portraits untouched. (The forge/checker + loading-art coupling is
-                            // a separate decouple, tracked for later.) The capture fn + its title.rs
-                            // (default-off flow) caller remain for reference.
+                            // The first-character portrait bake into the now-loading forge is off
+                            // (2026-07-03); switch portraits use the per-frame overlay instead.
                             let _ = maybe_capture_portrait_gxtexture;
                         }
                         write_telemetry_throttled(&mut state, false);
                         return;
                     }
-                    // Force live profile portrait render (diagnostic, default-off): while the user
-                    // holds the ProfileSelect/Load-Game screen (valid menu render context, no
-                    // Continue commit), mark the target slot used + kick the async character-model
-                    // build so the renderer renders the live 3D head into its offscreen. Menu-phase
-                    // only -> no Continue/teardown/world-load crash path. The capture keeps the gx
-                    // once the model latches (+0x778). Validates P1 (the build) in isolation.
+                    // Diagnostic, default-off: on ProfileSelect, mark the target slot used and kick
+                    // the async character-model build so the live head renders offscreen (the
+                    // capture keeps the gx once the model latches +0x778). Menu phase only.
                     if force_profile_render_enabled() {
                         if let Ok(base) = game_module_base() {
                             unsafe {
@@ -428,10 +280,7 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
                         write_telemetry_throttled(&mut state, false);
                         return;
                     }
-                    // Own-the-STEPPER: patch the idx10 step-fn slot to our handler so
-                    // the FD4 scheduler runs our code in-context (step 1: verify the
-                    // control point with a logging pass-through).
-                    // Own-STEPPER installs the idx10 patch so our handler runs each frame.
+                    // Patch the idx10 step-fn slot so the FD4 scheduler runs our handler each frame.
                     if own_stepper_enabled() || native_continue_enabled() || own_load_enabled() {
                         if let Ok(base) = game_module_base() {
                             unsafe { own_stepper_patch_once(base) };
@@ -448,75 +297,30 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
 
                 let mut state = state_or_return(&state);
                 state.game_task_ticks += GAME_TASK_TICK_INCREMENT;
-                // In-world: latch off the startup popup auto-accept (in-game dialogs need real
-                // choices), optionally clean stale title-dialog render resources, then run the
-                // one-shot correctness dump.
                 IN_WORLD_REACHED.store(IN_WORLD_REACHED_YES, Ordering::SeqCst);
-                // Can-move probe (2026-07-18, user-directed): in-world, inject a forward stick and prove
-                // the character actually moves for >=60 consecutive frames. Movement is the only signal
-                // that distinguished a playable load from a frozen one (the render/draw_group oracles read
-                // false even for a visibly-rendered, controllable load). Frozen loads never accumulate.
-                // Game-thread only, so driving input here is safe.
-                // The old OPEN_MENU..CONFIRM menu-nav exclusion is GONE: those autopilot states no longer
-                // exist. `system_quit_repro_tick` now runs WAIT_WORLD -> WAIT_RELOAD -> done only, and all
-                // three are in-world settle states where the probe must run (that is where load1 and each
-                // reload prove movement). Nothing injects a menu cursor any more, so there is nothing to
-                // exclude.
-                // Only inject once the char is actually rendered in-world (render_group 1c4 + enable_render
-                // 1c5), not merely present. `player present` goes true mid-load (mms=13, ~14s before
-                // render_group), and injecting there latched an invalid DISPROVEN before the char could be
-                // controllable -- then the verdict was frozen and never re-tested (run 092119: verdict at
-                // t=79.9s during loading; render_group did not fire until t=86s). Gating on the rendered
-                // state makes the probe test movability at the stable in-world point, so a DISPROVEN verdict
-                // means the char genuinely did not move, not that we injected before the world was up.
+                // Can-move probe: inject a forward stick and prove the character moves for >=60
+                // frames, the only signal that separates a playable load from a frozen one. Only
+                // once rendered (render_group 1c4 + enable_render 1c5): the player is present from
+                // mms=13, ~14s earlier, and probing then latched a false DISPROVEN (run 092119).
                 let char_rendered = player.chr_ins.chr_flags1c4.is_render_group_enabled()
                     && player.chr_ins.chr_flags1c5.enable_render();
                 if char_rendered {
                     let p = player.chr_ins.modules.physics.position;
                     crate::can_move_probe::tick((p.0, p.1, p.2));
                 }
-                // NO PROGRAMMATIC SWITCH TRIGGER LIVES HERE ANY MORE (deleted 2026-09-05, user
-                // directive). `poll_switch_slot_control_file` used to read a game-directory control
-                // file and arm a menu-free character switch straight into
-                // `own_load_switch_reload_fire`, so every second and third load this project ever
-                // measured skipped the Quit-menu path a real player has to take. That made it the
-                // wrong instrument for the only thing it was used for: proving the menu flow works.
-                // A second load must now come from the menu, or not at all.
+                // No programmatic switch trigger: a second load must come from the Quit menu.
                 poll_cached_mms18_ending_request_advancer();
                 if let Ok(base) = game_module_base() {
                     unsafe {
                         profile_editor_necromancy_tick(base);
                     }
                 }
-                // SPURIOUS return-title arm disarm (2026-07-18, bd angre-reload-full-causal-chain-and-fix,
-                // refined by repeatable-multi-save-consolidated-plan-2026-07-18).
-                // Root cause of the angrE repeated-load crash: the boot autoload navigates the ProfileSelect
-                // load flow, which trips `system_quit_arm_quickload_autoload` and arms a post-load return-title
-                // reload (QUICKLOAD_PHASE = RETURN_TITLE_REQUESTED) of the character we just loaded. Load #1 then
-                // completes and is stable in-world, but because the phase stays armed the in-world branch below
-                // keeps driving product_core_autoload_tick until the return-title chain submits, tears down the
-                // good load, and the reload sticks at MoveMapStep 18 and crashes (game assert AV at 1.16.2 0x1eb9999).
-                // DISCRIMINATOR: the earlier pure time-based gate (disarm after N continuous armed in-world
-                // frames) also cancelled genuine cross-slot/cross-file switches whose old world lingers past
-                // the threshold (the switch-regression). The correct, index-space-free discriminator is the
-                // player-presence at arm TIME: the spurious boot self-reload arms from the title/menu (player
-                // absent); a genuine switch arms in-world (player present). So the time-based disarm now fires
-                // only when SYSTEM_QUIT_ARM_PLAYER_WAS_ABSENT==1 -- it kills the spurious boot self-reload
-                // (latching load #1 done via phase idle, which gates off both this destructive branch and the
-                // return-title chain submit) and never touches a real switch. Reset the counter whenever
-                // nothing is armed so only *continuous* armed presence counts. The completed-switch success
-                // latch (recognising a genuine switch's new stable world so the DLL stops re-driving) is
-                // handled separately by the in-world stable-load proof, not by this disarm.
-                // Slot-aware-by-cause discriminator (2026-07-18, supersedes the pure time-based gate).
-                // Only the SPURIOUS boot self-reload is disarmed: it is armed while the player is absent
-                // (the boot autoload's own ProfileSelect navigation queuing a post-load reload of the very
-                // character it is loading). A genuine in-world switch arms with the player present and must
-                // be left to run its return-title teardown+reload -- disarming it by elapsed time is the
-                // switch-regression (bd angre-4loads-goal-met-but-switch-regression-2026-07-18), where the
-                // old world lingers past the threshold and the switch gets cancelled ("world resolves and
-                // I'm still on the old character"). Gating on SYSTEM_QUIT_ARM_PLAYER_WAS_ABSENT keeps load #1
-                // stable (kills the spurious arm) without touching real switches. See
-                // bd repeatable-multi-save-consolidated-plan-2026-07-18.
+                // Disarm the spurious boot self-reload. The boot autoload's ProfileSelect navigation
+                // trips `system_quit_arm_quickload_autoload` and arms a return-title reload of the
+                // character just loaded; left armed, it tears down load #1 and the reload crashes at
+                // MoveMapStep 18 (1.16.2 assert AV 0x1eb9999). It arms with the player absent; a
+                // genuine switch arms in-world, so only arms with ARM_PLAYER_WAS_ABSENT are disarmed
+                // (a time-only gate cancelled real switches). Counts continuous armed frames.
                 if SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst)
                     >= SYSTEM_QUIT_QUICKLOAD_PHASE_RETURN_TITLE_REQUESTED
                     && SYSTEM_QUIT_ARM_PLAYER_WAS_ABSENT.load(Ordering::SeqCst) == 1
@@ -533,23 +337,10 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
                 } else {
                     SYSTEM_QUIT_INWORLD_ARMED_STABLE_TICKS.store(0, Ordering::SeqCst);
                 }
-                // Menu-free reload completion latch (2026-07-18, repeatability fix, bd
-                // repeatability-menu-free-phase-reset-fix-2026-07-18). own_load_switch_reload_fire committed
-                // the picked slot (FRESH_DESER_DONE=1) and its native SetState5 began streaming the new
-                // character, but the switch phase is still armed. Left armed after the load is genuinely
-                // playable, the return-title branch can keep re-driving state that belongs to the next switch.
-                // FRESH_DESER_DONE is only a deserialize/SetState5 handoff proof, not a playable-world
-                // proof. The driver now owns the stricter per-epoch movement/native-settle gate before it may
-                // start another switch. This latch has a different job: disarm product_core_autoload_tick as
-                // soon as the native MoveMap child is done so title-loop ownership does not take the loaded
-                // player back down during AUTOLOAD_HANDOFF. For strict repro probes, however, native MoveMap
-                // completion alone is not enough: the known bug is exactly "MoveMap finished, then requestCode
-                // drains and the player disappears before movement." Keep handoff armed until the current reload
-                // epoch has epoch-scoped movement proof too. Normal user sessions keep the original non-input
-                // player-present latch and are not forced to walk the character.
-                // De-gated (deprecate-env-marker-gate-allowlists-2026-07-19): marker feature gates are
-                // forbidden; the movement-proof harness marker is retired, so no epoch is ever forced
-                // to walk the character (proof-only behavior, never product).
+                // Reload completion latch: once the committed slot (FRESH_DESER_DONE=1) has a stable
+                // player, return the switch phase to idle so the return-title branch stops driving
+                // the loaded world. FRESH_DESER_DONE proves only the deserialize/SetState5 handoff.
+                // The movement-proof variant (wait for this epoch's can-move proof too) is retired.
                 let movement_proof_required = false;
                 let current_epoch = SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst);
                 let movement_proven_for_epoch = CAN_MOVE_CONFIRMED.load(Ordering::SeqCst)
@@ -628,10 +419,8 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
                             cleanup_title_dialog_after_world_once(base, state.game_task_ticks)
                         };
                     }
-                // In-world correctness oracle: on the first frame the local player exists, log
-                // the load-correctness record + the T_controllable timeline marker once. Fires
-                // for both a native-menu load (observe) and a DLL-driven load (own-stepper), so
-                // the two records are directly comparable (field-for-field == correct load).
+                // Once, on the first in-world frame: the load-correctness record and the
+                // T_controllable marker, comparable between native-menu and DLL-driven loads.
                 if (own_stepper_enabled() || native_continue_enabled())
                     && LOAD_CORRECTNESS_DUMPED
                         .swap(GAME_TASK_TICK_INCREMENT as usize, Ordering::SeqCst)
@@ -666,9 +455,8 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
             BOOTSTRAP_EVENT_GAME_TASK_RECURRING_REGISTERED,
             BOOTSTRAP_DETAIL_DONE,
         );
-        // Live loading portrait render/publish pump: register in each candidate draw phase so exactly
-        // one active phase can run on the render thread inside a live GX frame. This keeps the portrait
-        // visible/refreshing during loading; cursor/head tracking remains retired.
+        // Loading-portrait render pump, registered in every candidate draw phase so one runs inside a
+        // live GX frame.
         let portrait_phases = [
             CSTaskGroupIndex::Draw_Pre,
             CSTaskGroupIndex::GraphicsStep,
@@ -691,12 +479,9 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
             move |_task_data: &FD4TaskData| profile_lookat_phase_diag_tick(),
             CSTaskGroupIndex::FrameBegin,
         );
-        // Build import (System>Quit "Load Build from URL"). FrameBegin is the game thread, which is
-        // what every step of the import needs -- it mutates the inventory, `CSGaitemImp`,
-        // `PlayerGameData` and the equipment slots through the game's own functions. Registered
-        // unconditionally and from boot because it is inert until a row press queues a build: the
-        // runtime's tick returns immediately unless its phase is `Ready`, so the cost of an idle
-        // frame is one atomic load.
+        // Build import (System>Quit "Load Build from URL"): mutates inventory, `CSGaitemImp`,
+        // `PlayerGameData` and equipment through game functions, so it needs the game thread. An
+        // idle frame costs one atomic load.
         #[cfg(feature = "quit-rows")]
         cs_task.run_recurring(
             move |_task_data: &FD4TaskData| {
@@ -707,11 +492,8 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
             },
             CSTaskGroupIndex::FrameBegin,
         );
-        // Build export (System>Quit "Generate Build Link"). Same thread and the same reason, from
-        // the other direction: this one reads `PlayerGameData`, the equipment slots and the message
-        // repository, none of which may be touched off the game thread. Also inert until pressed --
-        // and it deliberately ticks even when idle, because its tick counter is the witness the
-        // stale-latch check measures against (see `er_build_import_runtime::export`).
+        // Build export (System>Quit "Generate Build Link"): reads game-thread-only state. Ticks even
+        // when idle: its tick counter is the stale-latch witness (`er_build_import_runtime::export`).
         #[cfg(feature = "quit-rows")]
         cs_task.run_recurring(
             move |_task_data: &FD4TaskData| {
@@ -721,24 +503,15 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
             },
             CSTaskGroupIndex::FrameBegin,
         );
-        // Build-own live-render driver (gated, FrameBegin = game thread, ticks every frame incl. the
-        // loading screen). force_profile_render_tick's only other call sites are menu-phase-only (they
-        // `return` before Continue), so maybe_build_profile_table_for_loading + the mark/refresh feed never
-        // ran post-Continue -> loadbuilds=0, the loaded character never re-built. Driving it here gives the
-        // build-own path a post-Continue game-thread driver: it builds our own profile renderers (engine
-        // 10-slot builder), which self-register their ResMan model build/draw tasks and own their model with
-        // our lifetime (no teardown-free -> no AV, unlike re-attaching the dying menu model). The fn
-        // self-gates heavily (table-ready, feature gates, one-shots), so an every-frame call is idempotent.
-        // Gated by portrait_render_drive_enabled so it can be A/B'd against the safe checker baseline.
+        // Post-Continue game-thread driver for our own profile renderers (the other
+        // force_profile_render_tick call sites return before Continue). They own their model for
+        // our lifetime, unlike the dying menu model. Self-gating, so an every-frame call is idempotent.
         cs_task.run_recurring(
             move |_task_data: &FD4TaskData| {
                 let _bt = std::time::Instant::now();
                 if let Ok(base) = game_module_base() {
-                    // Stats-panel neutral-bg register: runs on every frame regardless of the autoload
-                    // path (the `save_requested` product path never enters product_core_autoload_tick,
-                    // so the register cannot live there). Self-gating (stats_panel_enabled + repos-ready
-                    // + idempotent per slot via the registered mask), so an every-frame call is cheap
-                    // and stops attempting once all 10 slots are registered.
+                    // Here, not in product_core_autoload_tick, which the `save_requested` path
+                    // never enters. Self-gating per slot.
                     unsafe { maybe_register_stats_panel_textures(base) };
                     if portrait_render_drive_enabled() {
                         unsafe {

@@ -2,13 +2,11 @@ use crate::prelude::*;
 use er_game_base::fnv1a::{fnv1a64, fnv1a64_extend};
 
 // Shared portrait helpers used by the capture pipeline and its hosts: the per-window reset,
-// the depth-mask invalidation, and the publish-acceptance classifiers. Relocated out of the
-// path-A overlay composite because path B and the shared capture
-// pipeline depend on them.
+// the depth-mask invalidation, and the publish-acceptance classifiers.
 
-/// FNV-1a 64 over a character name's UTF-16 units (le bytes), truncated to usize. The portrait
-/// identity tag (Phase 1): stamped at the game-thread build kick, copied next to
-/// the bridge at publish, compared at the own-menu-switch rearm. 0 is reserved for "unknown/empty".
+/// FNV-1a 64 over a character name's UTF-16 units (le bytes), truncated to usize: the portrait
+/// identity tag, stamped at the build kick, copied beside the bridge at publish, compared at the
+/// own-menu-switch rearm. 0 is reserved for "unknown/empty".
 pub fn portrait_name_hash_utf16(units: &[u16]) -> usize {
     if units.is_empty() {
         return 0;
@@ -17,7 +15,6 @@ pub fn portrait_name_hash_utf16(units: &[u16]) -> usize {
     for unit in units {
         h = fnv1a64_extend(h, &unit.to_le_bytes());
     }
-    // Reserve 0 for "unknown" (an actual 0 hash is astronomically unlikely; map it to 1).
     (h as usize).max(1)
 }
 
@@ -26,16 +23,8 @@ pub fn portrait_name_hash_utf16(units: &[u16]) -> usize {
 ///
 /// # Safety
 ///
-/// No precondition on the address: every game read goes through the fault-tolerant
-/// `safe_read_*` helpers, so 0, a freed pointer, or wholly unmapped memory returns the
-/// empty/`None` result rather than faulting.
-///
-/// What the caller owns is INTERPRETATION: a successful read only proves those bytes
-/// were mapped at that instant, not that they are the object this expects, and another
-/// thread may overwrite them immediately afterwards. Treat the result as a sample.
-///
-/// Game thread only, because the record it samples is the one the game rewrites as a save
-/// deserializes -- reading it from another thread yields a torn name, not a fault.
+/// Any address is accepted (every read is `safe_read_*`). Game thread only: the game rewrites the
+/// record as a save deserializes, so another thread reads a torn name.
 pub unsafe fn portrait_record_name_hash(record: usize) -> usize {
     let (units, len) = unsafe { read_utf16_name_units(record) };
     portrait_name_hash_utf16(&units[..len])
@@ -46,16 +35,7 @@ pub unsafe fn portrait_record_name_hash(record: usize) -> usize {
 ///
 /// # Safety
 ///
-/// No precondition on the address: every game read goes through the fault-tolerant
-/// `safe_read_*` helpers, so 0, a freed pointer, or wholly unmapped memory returns the
-/// empty/`None` result rather than faulting.
-///
-/// What the caller owns is INTERPRETATION: a successful read only proves those bytes
-/// were mapped at that instant, not that they are the object this expects, and another
-/// thread may overwrite them immediately afterwards. Treat the result as a sample.
-///
-/// `slot` is range-checked before it is used to address a record. Game thread only, for
-/// the same reason as `portrait_record_name_hash`.
+/// `slot` is range-checked. Game thread only, as `portrait_record_name_hash`.
 pub unsafe fn portrait_slot_name_hash(slot: i32) -> usize {
     if !(0..TITLE_PROFILE_SLOT_COUNT as i32).contains(&slot) {
         return 0;
@@ -74,83 +54,44 @@ pub unsafe fn portrait_slot_name_hash(slot: i32) -> usize {
     unsafe { portrait_record_name_hash(rec) }
 }
 
-/// Close the loading-portrait window: clear the published snapshot + the "have a head" gate so a later
-/// window cannot flash the previous character, drop the RT/depth candidate pins (the next window's
-/// renderers are new objects), and clear the teardown-spared renderer so the next load's teardown re-spares
-/// the new character (LOADING_BG_PORTRAIT_SPARED_RENDERER is gated `== 0` and was otherwise never reset --
-/// it stayed pinned to the first character's now-stale renderer, and driving that leaked renderer risks a
-/// use-after-free). Idempotent.
+/// Close the loading-portrait window: clear the published head so a later window cannot flash the
+/// previous character, drop the RT/depth pins (the next renderers are new objects), and hand the
+/// teardown-spared renderer to the orphan slot so it is deleted rather than leaked. Idempotent.
 ///
-/// This had zero callers until 2026-08-22, and the doc comment claimed one it did not have. The
-/// only live reset was `loading_portrait_window_reset_for_switch`, called from exactly one place --
-/// `rearm_boot_progress_for_own_menu_load`, i.e. a System->Quit slot confirm. So a normal load
-/// (boot, death, fast travel) never released any of it: the published head and its frozen crop
-/// envelope stayed live in gameplay, `LOADING_BG_PORTRAIT_SPARED_RENDERER` kept one live
-/// `CSMenuProfModelRend` retained forever and never delete-enqueued, and the pins/anim binding/
-/// target slot all stayed pointed at the finished load. `portrait_loadwin_try_release_window_state`
-/// now calls this after every loading window that is not a character switch in flight -- deferred
-/// past the close until the boot-view cover has actually released, because the cover outlives the
-/// native loading screen by its release fade and is still drawing the head across it.
+/// `portrait_loadwin_try_release_window_state` calls it after every window that is not a switch
+/// in flight, once the cover has released (the cover draws the head through its release fade).
+/// The next switch then starts head-less (~2.3 s to the first publish) instead of bridging: a head
+/// that survives into gameplay is what a spurious cover can put back on screen.
 ///
-/// Be clear about what that BUYS. It removes the portrait from any future SPURIOUS cover -- there
-/// is no published head left to draw -- and it stops leaking a renderer per session. It does not
-/// stop a cover surface reappearing after a load, because our compositor is not what draws it (see
-/// `cover_after_release.rs`). Fixing the leak is worth doing on its own terms; do not read it as a
-/// fix for the user-visible flash.
-///
-/// And what it costs. Dropping the head at a normal close also means a later same-identity bridge
-/// hold has nothing to hold: `loading_portrait_window_reset_for_switch` will see `have_head ==
-/// false` at the next switch and start head-less, paying the ~2.3 s confirm->publish latency that
-/// the bridge existed to hide. That trade is deliberate -- a head that survives into gameplay is
-/// exactly the thing a spurious cover can put back on screen.
-///
-/// Make-before-break is preserved for a switch that is actually in flight: an outstanding
-/// provisional hold (`PORTRAIT_BRIDGE_HOLD_PROVISIONAL`) keeps the bridge and the frozen crop
-/// envelope through this reset, exactly as `..._for_switch` does when it decides to hold. Without
-/// that, the switch's return-to-title teardown window would close under the hold and drop the head
-/// the confirm-press had just decided to keep. Every other per-window pin/latch still resets.
+/// An outstanding provisional hold (`PORTRAIT_BRIDGE_HOLD_PROVISIONAL`) keeps the bridge and crop
+/// envelope, as `..._for_switch` does, so the switch's return-to-title window cannot drop the head
+/// the confirm press decided to keep. Every other per-window pin and latch resets.
 pub fn loading_portrait_window_reset(reason: &str) {
     let hold_bridge = PORTRAIT_BRIDGE_HOLD_PROVISIONAL.load(Ordering::SeqCst) != 0;
     loading_portrait_window_reset_inner(reason, hold_bridge)
 }
 
-/// Own-menu-switch variant (Phase 3): if the incoming target identity
-/// (slot + ProfileSummary name-hash) matches the currently-published head's identity tag, keep the
-/// bridge and the frozen crop envelope across the rearm -- a same-character reload's cover shows the
-/// held head from frame one instead of clearing it 0.1ms after RETARGET's make-before-break claimed it
-/// holds. An identity mismatch (or unknown identity on either side) keeps the full 2026-07-06
-/// wrong-character clear. Game-thread only (reads the incoming slot's summary record).
+/// Own-menu-switch variant: if the incoming identity (slot + ProfileSummary name hash) matches the
+/// published head's tag, keep the bridge and crop envelope across the rearm so a same-character
+/// reload shows the held head from frame one. A mismatch, or an unknown identity on either side,
+/// clears.
 ///
 /// # Safety
 ///
-/// The only game access is a guarded read of the incoming slot's ProfileSummary record to
-/// hash its name, so `selected_slot` needs no precondition -- an out-of-range or
-/// not-yet-populated slot simply hashes to 0 and takes the mismatch path.
-///
-/// Game thread only: this decides whether the published portrait survives the switch, and
-/// it is ordered against the publish path by being on the same thread, not by a lock.
+/// The only game access is a guarded read of the incoming slot's record, so any `selected_slot`
+/// is accepted (a bad one hashes to 0 and clears). Game thread only: it is ordered against the
+/// publish path by thread, not by a lock.
 pub unsafe fn loading_portrait_window_reset_for_switch(selected_slot: i32, reason: &str) {
-    // Reject attribution baseline. LOADING_BG_PORTRAIT_RGBA_VERSION is
-    // cumulative for the whole process -- it ends a 3-window run in the 1500s and never resets --
-    // so "has anything published yet" is only meaningful against the current window. Snapshot it
-    // here, at the one place a new portrait window begins, or every warm-up reject from switch 2
-    // onward would be misfiled as a post-publish fault.
+    // LOADING_BG_PORTRAIT_RGBA_VERSION never resets, so "published yet" needs this window's
+    // baseline.
     er_telemetry_core::counters::LS_PORTRAIT_REJECT_PUBLISH_BASELINE.store(
         LOADING_BG_PORTRAIT_RGBA_VERSION.load(Ordering::SeqCst),
         Ordering::SeqCst,
     );
-    // One window'S grace, not two. A hold still outstanding here rode the whole window that just
-    // ended without ever publishing a frame of its own and without being revoked -- nothing
-    // confirmed it and nothing refuted it. That is the 2026-08-22 `displayed-stale` shape (65
-    // frames displayed, 0 published, 0 captured), and because the hold's own predicate compares one
-    // record against itself, holding again on the same unchanged record would re-take it every
-    // switch and let one stale head own window after window. Refuse the re-take instead: an
-    // unproven head gets exactly one window, then the full wrong-character clear applies.
-    //
-    // Deliberately not a time or frame threshold. The legitimate bridge routinely covers seconds
-    // (the measured confirm->publish latency is ~2.3s and windows 1/2/4 of that run published
-    // 259-281 frames each after holding), and no measurement exists that separates "still waiting"
-    // from "never coming" inside a window. "Did the last window ever prove it" needs no constant.
+    // An unproven head gets one window. A hold still outstanding here rode the whole last window
+    // without publishing or being revoked, and its predicate compares the record with itself, so
+    // re-taking it would let one stale head own every later window. Not a time threshold: nothing
+    // measured separates "still waiting" from "never coming" inside a window.
     let outstanding_hold = PORTRAIT_BRIDGE_HOLD_PROVISIONAL.swap(0, Ordering::SeqCst);
     if outstanding_hold != 0 {
         let n = PORTRAIT_BRIDGE_HOLD_UNPROVEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -167,10 +108,6 @@ pub unsafe fn loading_portrait_window_reset_for_switch(selected_slot: i32, reaso
     let published_slot = LS_PORTRAIT_PUBLISHED_SLOT.load(Ordering::SeqCst);
     let published_hash = LS_PORTRAIT_PUBLISHED_NAME_HASH.load(Ordering::SeqCst);
     let have_head = PROFILE_HAVE_KEYED_FRAME.load(Ordering::SeqCst) != 0;
-    // The predicate moved to `portrait_identity` unchanged, where a host test pins why a match here
-    // is worth so little: `incoming_hash` and `published_hash` are the same ProfileSummary record
-    // read at two different times, so a same-slot reselect matches by construction and the hold
-    // cannot see that the record disagrees with the character that will actually load.
     let hold = outstanding_hold == 0
         && crate::portrait_identity::same_identity_bridge_hold(
             have_head,
@@ -181,10 +118,8 @@ pub unsafe fn loading_portrait_window_reset_for_switch(selected_slot: i32, reaso
         );
     if hold {
         let n = PORTRAIT_BRIDGE_SAME_IDENTITY_HOLDS.fetch_add(1, Ordering::SeqCst) + 1;
-        // Provisional from this instant. The independent signal that can falsify it -- the record's
-        // face fingerprint vs the one the preview took from the picked save's own bytes -- does not
-        // exist yet; it arrives at the first build kick, ~1.4s later on the measured machine. So the
-        // hold is armed for revocation rather than trusted (`loading_portrait_bridge_hold_face_check`).
+        // Provisional until the face fingerprint arrives at the first build kick
+        // (`loading_portrait_bridge_hold_face_check`).
         PORTRAIT_BRIDGE_HOLD_PROVISIONAL.store(incoming_slot_tag, Ordering::SeqCst);
         append_autoload_debug(format_args!(
             "loading-portrait: same-identity bridge HOLD #{n} across switch rearm (slot_tag={incoming_slot_tag} name_hash=0x{incoming_hash:x}) -- PROVISIONAL: keeping published head + crop envelope until this window publishes its own frame or the face fingerprint revokes it"
@@ -194,57 +129,32 @@ pub unsafe fn loading_portrait_window_reset_for_switch(selected_slot: i32, reaso
 }
 
 /// Drop the published head and the frozen crop envelope: after this the loading screen has no
-/// portrait to draw until something publishes a new one.
-///
-/// Extracted so the window reset's wrong-character clear and a mid-window hold revocation do
-/// literally the same thing. They must: a revocation is the clear that the reset should have
-/// performed and could not, because the evidence for it had not arrived yet.
+/// portrait to draw until something publishes a new one. Shared by the window reset and a hold
+/// revocation, which is the same clear run once the evidence arrives.
 fn loading_portrait_drop_published_bridge() {
     if let Ok(mut g) = LOADING_BG_PORTRAIT_RGBA.lock() {
         *g = None;
     }
     PROFILE_HAVE_KEYED_FRAME.store(0, Ordering::SeqCst);
-    // Identity tag lives-and-dies with the bridge content.
     LS_PORTRAIT_PUBLISHED_SLOT.store(0, Ordering::SeqCst);
     LS_PORTRAIT_PUBLISHED_NAME_HASH.store(0, Ordering::SeqCst);
-    // Crop envelope: re-seed for the new character's silhouette (it was frozen after the first
-    // PORTRAIT_CROP_SEED_N frames and previously never reset, so a different character inherited
-    // the prior head's rect).
+    // Re-seed the crop envelope, frozen after PORTRAIT_CROP_SEED_N frames, for the next silhouette.
     PORTRAIT_CROP_MINX.store(usize::MAX, Ordering::SeqCst);
     PORTRAIT_CROP_MINY.store(usize::MAX, Ordering::SeqCst);
     PORTRAIT_CROP_MAXX.store(0, Ordering::SeqCst);
     PORTRAIT_CROP_MAXY.store(0, Ordering::SeqCst);
     PORTRAIT_CROP_SEED_FRAMES.store(0, Ordering::SeqCst);
-    // Growth events belong to one window's settle. Carrying the previous window's count forward would
-    // make the `portrait-crop[..]` growth numbers and the oracle disagree about which window they describe.
+    // Growth events belong to one window's settle.
     PORTRAIT_CROP_GROWTH_EVENTS.store(0, Ordering::SeqCst);
 }
 
 /// Resolve an outstanding provisional bridge hold against the build kick's record-vs-preview face
 /// fingerprint. Returns true when the hold was revoked. Game thread (the caller has just read the
-/// record); no-op when no hold is outstanding.
+/// record); no-op when no hold is outstanding. See [`crate::portrait_identity::bridge_hold_face_verdict`]
+/// for why only this signal can refute the record.
 ///
-/// Why the hold needed an outside signal at all. Every other identity check the portrait pipeline
-/// runs reads the ProfileSummary record on both sides of its comparison -- the hold's name hashes,
-/// the published-vs-target name hashes, the loadwin `identity=` tag -- so all of them agree with
-/// themselves no matter how wrong the record is. Run br-20260822-040913-f0f4 is the demonstration:
-/// window #3 closed `identity=ok` while this fingerprint had already disagreed twice, and the
-/// identity semaphore separately logged slot 0's record naming `Maddened Bean` while the resident
-/// character was `Ordinary Bean`. The face fingerprint is the only value in the pipeline taken from
-/// outside the record (the picked save's own bytes, at preview time), so it is the only one that
-/// can say the record is wrong -- and the drift it reported that day is itself the proof the record
-/// had been rewritten since the preview stamped it.
-///
-/// Why REVOCATION rather than a better hold PREDICATE. This signal does not exist when the hold is
-/// taken. The rearm ran at +107006ms; the first fingerprint comparison ran at +108385ms. Folding it
-/// into the rearm decision is not available -- the only options at rearm are the record-derived
-/// hashes that cannot fail. So the hold is taken optimistically (make-before-break is worth
-/// keeping) and armed to be taken back.
-///
-/// Racing the publish worker is benign in both directions: if the worker publishes this window's
-/// own frame first, the latch is already clear and this is a no-op; if it publishes immediately
-/// after a revocation, the bridge simply holds that fresh frame instead. The one outcome that
-/// cannot happen is the previous character's head surviving a refutation.
+/// Racing the publish worker is benign: a publish first clears the latch (no-op here), and a
+/// publish right after a revocation is this window's own fresh frame.
 pub fn loading_portrait_bridge_hold_face_check(
     kick_slot: i32,
     record_face_hash: usize,
@@ -260,14 +170,11 @@ pub fn loading_portrait_bridge_hold_face_check(
     if !verdict.revokes() {
         return false;
     }
-    // Clear the latch first: a second kick for the same slot (the run logged two, 3.6s apart) must
-    // not count as a second revocation of a head that is already gone.
+    // Clear the latch first, so a second kick for the same slot is not a second revocation.
     if PORTRAIT_BRIDGE_HOLD_PROVISIONAL.swap(0, Ordering::SeqCst) == 0 {
         return false;
     }
     loading_portrait_drop_published_bridge();
-    // The held head's silhouette is gone with it, so the cached depth mask must not key the next
-    // frame with the previous character's cutout.
     invalidate_portrait_depth_mask();
     let n = PORTRAIT_BRIDGE_HOLD_REVOCATIONS.fetch_add(1, Ordering::SeqCst) + 1;
     append_autoload_debug(format_args!(
@@ -276,24 +183,18 @@ pub fn loading_portrait_bridge_hold_face_check(
     true
 }
 
-/// A publish of this window's own frame supersedes any provisional hold: the bridge no longer
-/// holds a previous window's head, so there is nothing left to revoke. Called from the depth-keyed
-/// worker publish, which is the write that `PORTRAIT-LOADWIN VERDICT`'s `publishes=` counts; the
-/// two colour-only bridge writers deliberately do not clear it, because neither bumps
-/// `LOADING_BG_PORTRAIT_RGBA_VERSION` and both build from the same possibly-wrong record.
+/// A publish of this window's own frame supersedes any provisional hold. Called only from the
+/// depth-keyed worker publish (what `PORTRAIT-LOADWIN VERDICT`'s `publishes=` counts); the two
+/// color-only bridge writers build from the same possibly-wrong record and do not clear it.
 pub fn loading_portrait_bridge_hold_superseded_by_publish() {
     PORTRAIT_BRIDGE_HOLD_PROVISIONAL.store(0, Ordering::SeqCst);
 }
 
 fn loading_portrait_window_reset_inner(reason: &str, hold_bridge: bool) {
-    // Worker-OFFLOAD switch SAFETY (2026-07-06). Bump the pipeline generation FIRST: any portrait consume
-    // job still in flight on the worker thread snapshotted the previous gen, so when it re-reads this before
-    // it pins/publishes it will see the bump and discard -- a head captured for the old window can never be
-    // pinned/published into the new one.
+    // Bump the generation first: an in-flight worker job sees it and discards its old-window head.
     PORTRAIT_PIPELINE_GEN.fetch_add(1, Ordering::SeqCst);
-    // Then bounded-drain the in-flight consume jobs (up to ~15ms, yielding) so late telemetry lands in the
-    // right window and no worker is mid-publish while we clear the state below. This reset already runs off
-    // the render thread (see the note further down), so a short spin here is safe.
+    // Then drain in-flight jobs (up to ~15ms) so no worker publishes while the state below clears.
+    // This runs off the render thread.
     {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(15);
         while PORTRAIT_JOB_INFLIGHT.load(Ordering::SeqCst) != 0
@@ -302,72 +203,40 @@ fn loading_portrait_window_reset_inner(reason: &str, hold_bridge: bool) {
             std::thread::yield_now();
         }
     }
-    // Clear-on-complete (user 2026-07-06, reversing the 2026-07-03 make-before-break keep): drop the
-    // published head snapshot the moment the load completes (character in-world, native bar terminal).
-    // The kept bridge was the stale-content reservoir behind the second-load wrong-head bug: the next
-    // window's forge baked the previous character's held frame into the now-loading background at decode
-    // time (the bake was decode-once), so the old head
-    // stayed on screen for the whole next load even while the readback/publish pipeline was proven
-    // (pixel-diff vs same-character baseline, runs 2026-07-06) to produce the new character. With the
-    // snapshot cleared here there is nothing stale to bake or bridge: the next window starts head-less
-    // and shows the new character's first keyed frame. Costs a brief head-less loading screen
-    // (~0.5s after the window's table build in both measured runs) -- preferred over a wrong head.
-    //
-    // Same-identity hold (Phase 3): when the caller proved the incoming target
-    // is the same character as the published head (slot + name-hash tag match), keeping the bridge
-    // cannot show a wrong head -- it shows the right head a full publish-latency (~4s from confirm on
-    // the measured machine) earlier. Only the bridge, its identity tag, and the frozen crop envelope
-    // are kept; every per-window counter/pin below still resets.
-    //
-    // On a same-identity hold the bridge and its frozen crop envelope stay put -- same character,
-    // same silhouette. `loading_portrait_drop_published_bridge` is the same clear a mid-window hold
-    // REVOCATION performs, which is the point of sharing it: a revocation is exactly this clear,
-    // run late, once the evidence the rearm did not have finally arrives.
+    // Drop the published head when the load completes: a kept head was baked into the next
+    // window's background and showed the previous character for the whole next load. The next
+    // window starts head-less (~0.5s), which beats a wrong head. A same-identity hold keeps only
+    // the bridge, its tag and the crop envelope; everything below still resets.
     if !hold_bridge {
         loading_portrait_drop_published_bridge();
     }
     PROFILE_BAKE_RGBA_CAPTURED.store(0, Ordering::SeqCst);
     PROFILE_LOADSCREEN_TABLE_OWNED.store(0, Ordering::SeqCst);
-    // Rebuild the stats text for the next load (a System-Quit character switch may load a different char).
     stats_text_window_reset();
     PROFILE_RT_PIN.store(0, Ordering::SeqCst);
     PROFILE_DEPTH_PIN.store(0, Ordering::SeqCst);
-    // Fresh adaptive tear baseline for the next window's character (honest content scores differ
-    // per character: speckled textures sit ~40, smooth skin ~3).
+    // Honest tear scores differ per character (speckled textures ~40, smooth skin ~3).
     PROFILE_TEAR_EMA.store(0, Ordering::SeqCst);
-    // Do not drop the spared renderer -- that leaked one live CSMenuProfModelRend per switch (it was
-    // excluded from the native delete and its offscreen draw task kept filling the 192-slot GX
-    // command queue -> overflow at 0x1aee465, observed on 1.16.2 at 0x1aeaf05, ~switch #4). Move it
-    // to the orphan slot; the game-thread
-    // teardown-spare hook delete-enqueues it via CSDelayDeleteMan at the next teardown (this reset
-    // runs off the game thread, so it stashes rather than deleting in place).
+    // A dropped spared renderer leaks: its offscreen draw task keeps filling the 192-slot GX command
+    // queue (overflow at 0x1aee465, ~switch #4). Off the game thread, so stash it in the orphan slot
+    // for the teardown-spare hook to delete via CSDelayDeleteMan.
     let prev_spared = LOADING_BG_PORTRAIT_SPARED_RENDERER.swap(0, Ordering::SeqCst);
     if prev_spared != 0 {
         PROFILE_SPARE_ORPHAN.store(prev_spared, Ordering::SeqCst);
     }
     PROFILE_SPARE_CANDIDATE.store(0, Ordering::SeqCst);
-    // Re-arm the idle-anim bind + drop the motion-metric history so the next load window binds its
-    // own renderer and starts a fresh inter-frame diff (cumulative attempt/max oracles are kept).
     PORTRAIT_ANIM_BIND_STATE.store(0, Ordering::SeqCst);
     PORTRAIT_ANIM_BOUND_RENDERER.store(0, Ordering::SeqCst);
     PORTRAIT_ANIM_BOUND_LOC.store(0, Ordering::SeqCst);
     PORTRAIT_KICK_SLOT_KEY.store(0, Ordering::SeqCst);
     PORTRAIT_KICK_RENDERER.store(0, Ordering::SeqCst);
-    // Release this window's committed portrait target so the next load is free to name a different
-    // character. Without this reset the latch would pin the boot character's face across every
-    // later System->Quit->Load switch -- the same wrong-face class in the opposite direction.
+    // Release the window's target and its evidence rank, or a later switch would keep this face.
     PORTRAIT_WINDOW_TARGET_SLOT.store(0, Ordering::SeqCst);
-    // ...and its authority with it. A stale `from_pick` would make the next window's guessed latch
-    // claim the user had chosen it, permanently disabling the one promotion a real pick is owed.
     PORTRAIT_WINDOW_TARGET_FROM_PICK.store(
         crate::portrait_lookat::PORTRAIT_WINDOW_TARGET_PICK_NO,
         Ordering::SeqCst,
     );
-    // Same for the finer-grained rank the yield rule actually compares. A carried-over rank would
-    // make the next window's first latch look like it already rested on the strongest evidence,
-    // which is the exact failure the boolean above already documents, one level down.
     crate::portrait_lookat::PORTRAIT_WINDOW_TARGET_SOURCE.store(0, Ordering::SeqCst);
-    // The kick-target name hash re-stamps at the next window's build kick (both modes).
     PORTRAIT_TARGET_NAME_HASH.store(0, Ordering::SeqCst);
     if let Ok(mut g) = PORTRAIT_MOTION_PREV_PLANES.lock() {
         *g = None;
@@ -375,50 +244,29 @@ fn loading_portrait_window_reset_inner(reason: &str, hold_bridge: bool) {
     if let Ok(mut g) = LAST_DEPTH_MASK.lock() {
         *g = None;
     }
-    // Cache cleared -> forget which character it was for (a fresh compute re-tags it).
     LAST_DEPTH_MASK_INCARNATION.store(0, Ordering::SeqCst);
-    // Animation-stall semaphore: snapshot this window's animated-vs-displayed frame counts, then zero
-    // for the next window. drive << display == the head froze early (freeze-after-capture); the
-    // user's "stopped animating / frozen the whole loading screen" symptom shows here as a low ratio.
-    //
-    // `drive` counts the pose drive only (model update task + per-frame push), which sits behind
-    // `off_resources_ready` in `profile_lookat_realtime_draw_tick`. When that gate is shut the pose
-    // drive contributes nothing while the pipeline is otherwise healthy, so `drive` alone cannot
-    // distinguish "the head froze" from "the pose drive was never allowed to run". `render_drive`
-    // and `pose_blocked` below supply that distinction; do not read `drive` without them.
+    // `drive` counts only the pose drive, which sits behind `off_resources_ready`; read it with
+    // `render_drive` and `pose_blocked` to tell a frozen head from a pose drive never allowed to run.
     let drive = PROFILE_DRIVE_FRAMES_WINDOW.swap(0, Ordering::SeqCst);
     let display = PROFILE_DISPLAY_FRAMES_WINDOW.swap(0, Ordering::SeqCst);
-    // `PROFILE_RT_SRV_COPIES_WINDOW` is a true per-window counter used by the fast-fail gate. Reset it
-    // here with the other per-window counters; leaving stale copies from an earlier window makes a later
-    // no-copy failure report as cause=0/unknown instead of the actionable no-copy class.
     let copies = PROFILE_RT_SRV_COPIES_WINDOW.swap(0, Ordering::SeqCst);
-    // Session total beside the per-window delta. Run br-20260831-160354-2513 closed every window
-    // with `copies=0` -- including windows that published 181 and 268 clean portraits -- which
-    // leaves two very different readings indistinguishable from the window number alone: the copy
-    // never succeeds at all, or it succeeds outside these windows. The cumulative count separates
-    // them without adding instrumentation, and it is the fact the mid-window fast-fail in
-    // `lookat_bone_hooks` is currently blocked on (see its comment).
+    // The session total tells "the copy never succeeds" from "it succeeds outside these windows";
+    // the mid-window fast-fail in `lookat_bone_hooks` waits on that answer.
     let copies_total = er_telemetry_core::counters::PROFILE_RT_SRV_COPIES.load(Ordering::SeqCst);
     PROFILE_DRIVE_FRAMES_WINDOW_LAST.store(drive, Ordering::SeqCst);
     PROFILE_DISPLAY_FRAMES_WINDOW_LAST.store(display, Ordering::SeqCst);
-    // Publish-starvation attribution (2026-07-03 soak: windows froze on the prior character with the
-    // drive running ~1:1, so the starving class is publish-side and the cumulative oracles cannot say
-    // which window starved or why). Snapshot each publish/skip class per window (delta vs the previous
-    // reset) so a frozen window names its own cause: published==0 with a dominant torn/unkeyed/multi
-    // count is the starvation signature; pin_moves counts content-RT recreations inside the window.
+    // Per-window deltas of each publish/skip class, so a starved window names its own cause;
+    // pin_moves counts content-RT recreations inside the window.
     let winof = |cum: &AtomicUsize, last: &AtomicUsize| -> usize {
         let c = cum.load(Ordering::SeqCst);
         c.saturating_sub(last.swap(c, Ordering::SeqCst))
     };
-    // The render-thread tick that owns the RT->SRV copy, readback and publish attempt -- the tick
-    // that actually feeds `published`. Unlike `drive` this is not behind `off_resources_ready`, so
-    // it is the number that answers "did the portrait pipeline run at all this window".
+    // The tick that owns the copy, readback and publish attempt: "did the pipeline run at all".
     let render_drive = winof(
         &er_telemetry_core::counters::PROFILE_RENDER_DRIVE_HITS,
         &er_telemetry_core::counters::PROFILE_RENDER_DRIVE_HITS_WINDOW_MARK,
     );
-    // Attribution for a zero `drive`: frames the pose drive was deliberately skipped because the
-    // offscreen nest had a null native GX resource wrapper.
+    // Frames the pose drive skipped for a null native GX resource wrapper.
     let pose_blocked = winof(
         &er_telemetry_core::counters::PORTRAIT_PUMP_BLOCK_OFF_RESOURCE,
         &er_telemetry_core::counters::PORTRAIT_PUMP_BLOCK_OFF_RESOURCE_WINDOW_MARK,
@@ -444,10 +292,9 @@ fn loading_portrait_window_reset_inner(reason: &str, hold_bridge: bool) {
         &PROFILE_DRIVE_FENCE_SKIPS,
         &PROFILE_DRIVE_FENCE_SKIPS_WINDOW_MARK,
     );
-    // Source provenance per window: cb/cs = color ticks resolved from the scene bundle vs the scan;
-    // dc/db = depth via the deterministic chain vs the BFS; unpaired = real frames held back for
-    // lacking bundle provenance (the green-face wrong-buffer class). A starved window (clean=0)
-    // with cs/db dominant convicts a chain miss for that window's renderer.
+    // Provenance: cb/cs = color from the scene bundle vs the scan; dc/db = depth from the chain vs
+    // the BFS; unpaired = frames held for lacking bundle provenance. A starved window with cs/db
+    // dominant points at a chain miss.
     let cb = winof(
         &PROFILE_COLOR_FROM_BUNDLE,
         &PROFILE_COLOR_FROM_BUNDLE_WINDOW_MARK,
@@ -469,8 +316,7 @@ fn loading_portrait_window_reset_inner(reason: &str, hold_bridge: bool) {
         &PROFILE_PUBLISH_SKIPPED_LOWMASK,
         &PROFILE_PUBLISH_SKIPPED_LOWMASK_WINDOW_MARK,
     );
-    // First-keyed latency: display-frame index of this window's first publish ('-' = never
-    // published; the whole window rode the bridge). Snapshot + re-arm for the next window.
+    // Display-frame index of this window's first publish ('-' = never published).
     let first_keyed = PROFILE_WINDOW_FIRST_KEYED_DISPLAY.swap(usize::MAX, Ordering::SeqCst);
     PROFILE_WINDOW_FIRST_KEYED_DISPLAY_LAST.store(
         if first_keyed == usize::MAX {
@@ -485,8 +331,8 @@ fn loading_portrait_window_reset_inner(reason: &str, hold_bridge: bool) {
     } else {
         first_keyed.to_string()
     };
-    // Floor-evidence: min transparent share among floor-passing frames vs max among lowmask-held
-    // frames this window ('-' = no frame in that class). Sets PORTRAIT_MIN_TRANSPARENT_PCT from data.
+    // Evidence for PORTRAIT_MIN_TRANSPARENT_PCT: min transparent share among passing frames vs max
+    // among lowmask-held ones ('-' = none in that class).
     let share_min = PROFILE_PUBLISH_SHARE_MIN.swap(usize::MAX, Ordering::SeqCst);
     let share_min_s = if share_min == usize::MAX {
         "-".to_owned()
@@ -502,24 +348,10 @@ fn loading_portrait_window_reset_inner(reason: &str, hold_bridge: bool) {
         &PROFILE_PUBLISH_SKIPPED_BADIOU,
         &PROFILE_PUBLISH_SKIPPED_BADIOU_WINDOW_MARK,
     );
-    // Harness-failure semaphore (user directive 2026-07-06): a window that drove the model (produced
-    // readback frames) yet published zero clean portraits is a broken feature for that character, not an
-    // acceptable silent skip. The fast-fail in the draw tick trips this mid-window (grace=0) so it fires
-    // the frame the render misses, not here at window close. This is the BACKSTOP: it records the
-    // precise per-window dominant cause for the log, and only increments the failure counter if the
-    // fast-fail latch did not already count this window (defensive; ~never with grace=0). Guarded on
-    // the pipeline having run -- a window that never got a model (build-side gap) is not a
-    // publish-gate fault.
-    //
-    // Anchor changed from `drive` to `render_drive` (run br-20260831-160354-2513). `drive` sits
-    // behind `off_resources_ready`, which was shut for the whole run
-    // (`oracle_portrait_pump_block_off_resource = 710`), so `drive > 0` was never true and this
-    // entire backstop was dead code. The window it existed for went by unreported: window #4 closed
-    // `PORTRAIT-LOADWIN VERDICT #4: cause=kicked-no-publish ... publishes=0` and
-    // `oracle_portrait_window_publish_failures` still read 0. `render_drive` is the tick that owns
-    // the copy/readback/publish attempt, which is what "the window drove and still published
-    // nothing" was always trying to say. Evaluated once, at close, so unlike the mid-window
-    // fast-fail it cannot trip on frame 1 of a healthy window.
+    // A window whose pipeline ran but published no clean portrait is a broken feature for that
+    // character: record the dominant cause and count it, unless the mid-window fast-fail already
+    // did. Anchored on `render_drive`, not `drive` (which `off_resources_ready` can hold at 0 for a
+    // whole run). Evaluated once at close, so it cannot trip on frame 1 of a healthy window.
     if published == 0 && render_drive > 0 {
         let cause = if torn >= unkeyed && torn >= badiou && torn >= lowmask && torn > 0 {
             1 // torn: usable frames the tear metric rejected
@@ -570,31 +402,17 @@ fn loading_portrait_window_reset_inner(reason: &str, hold_bridge: bool) {
             }
         ));
     }
-    // Re-arm the per-window fast-fail state for the next window.
     PROFILE_PUBLISH_CLEAN_WINDOW.store(0, Ordering::SeqCst);
     PORTRAIT_WINDOW_PUBLISH_FAIL_LATCHED.store(0, Ordering::SeqCst);
     PORTRAIT_LAST_SKIP_CLASS.store(0, Ordering::SeqCst);
-    // The VERDICTS are computed, not asserted (run br-20260831-160354-2513). This line used to end
-    // with two parentheticals stated as findings about the window it was describing:
-    // `(drive<<display == froze early)` and `(clean=0 with drive>0 == PUBLISH FAILURE ...)`. They
-    // were legends for how to read the numbers, printed unconditionally -- so the line fired
-    // "froze early" and "PUBLISH FAILURE" on windows that had done neither, in the same sentence as
-    // the numbers refuting it (`displayed 0` beside a verdict of `displayed=270`; `clean=0 ==
-    // publish failure` beside `clean=268`). An instrument that reports a fault on a healthy window
-    // is worse than no instrument: this project lost real time to it. Both are now derived from
-    // this window's own data, and say nothing when the data does not support them.
+    // Verdicts derived from this window's data, never printed as fixed legends.
     let anim_verdict = if display == 0 {
-        // Nothing reached the screen, so there is no animation question to answer -- the publish
-        // and cover halves own this window, not the drive.
         "not-displayed"
     } else if pose_blocked > 0 && drive == 0 {
-        // The pose drive was skipped on purpose (null native GX resource wrapper), so a static head
-        // here is a blocked pose drive, not a freeze. Naming the block is the whole point.
         "pose-drive-blocked"
     } else if drive == 0 {
         "pose-drive-idle"
     } else if drive * 4 < display {
-        // The original freeze signature: many displayed frames off few driven ones.
         "FROZE-EARLY"
     } else {
         "animated"
@@ -604,25 +422,16 @@ fn loading_portrait_window_reset_inner(reason: &str, hold_bridge: bool) {
     } else if render_drive > 0 {
         "PUBLISH-FAILURE (see the failure line above; the dominant skip class is the cause)"
     } else {
-        // No pipeline tick at all: a build-side gap, not a publish-gate fault.
         "no-render-drive"
     };
-    // Did it animate for as long as it was on screen? The counts above cannot answer that -- they
-    // say how many frames were published, never when the last one was. `frozen_before_cover_stop_ms`
-    // is the answer as a subtraction: the gap between the last frame on which the head actually
-    // changed and the moment the cover let go. 0 means the portrait was still moving when the
-    // loading screen came down; anything large is the head sitting frozen under a cover that was
-    // still up, which is the defect this pair of timestamps exists to make impossible to miss.
-    //
-    // `last_draw_tick_ms` separates the two ways that can happen: a tick that stopped running
-    // (the drive was gated off) and a tick that ran with nothing new to publish (the pipeline
-    // stalled). Those have different fixes, so a single "it froze" number would not be enough.
+    // `frozen_before_cover_stop_ms`: from the last publish to the cover release; 0 means the head
+    // was still moving when the screen came down. `last_draw_tick_ms` tells a tick that stopped
+    // running from one that ran with nothing new to publish.
     let last_publish = er_telemetry_core::counters::PORTRAIT_LAST_PUBLISH_MS.load(Ordering::SeqCst);
     let last_tick = er_telemetry_core::counters::PORTRAIT_LAST_DRAW_TICK_MS.load(Ordering::SeqCst);
     let cover_stop = er_telemetry_core::counters::BOOT_VIEW_STOP_MS.load(Ordering::SeqCst);
     let frozen_ms = if last_publish == 0 || cover_stop == 0 {
-        // Not measurable rather than 0: one of the two ends does not exist, and reporting a gap of
-        // zero for a window that published nothing would read as a clean result.
+        // Not measurable; 0 would read as a clean result.
         usize::MAX
     } else {
         cover_stop.saturating_sub(last_publish)
@@ -637,17 +446,14 @@ fn loading_portrait_window_reset_inner(reason: &str, hold_bridge: bool) {
     ));
 }
 
-/// Invalidate the depth-key masking plane for a new model: drop the cached mask and the pinned depth
-/// candidate so the next `apply_depth_alpha_key` RECOMPUTES the silhouette from the new model's own depth
-/// buffer instead of reusing the previous character's cached mask. Without this, a System Quit -> Load
-/// Profile character switch would cut the old character's silhouette out of the new head until fresh depth
-/// happened to land. Fail-open in the gap (leaves the head opaque) -- never a stale wrong-shape cutout.
+/// Drop the cached depth mask and depth pin so the next `apply_depth_alpha_key` recomputes the
+/// silhouette from the new model's depth, never cutting the previous character's shape out of it.
+/// The gap fails open (an opaque head).
 pub fn invalidate_portrait_depth_mask() {
     PROFILE_DEPTH_PIN.store(0, Ordering::SeqCst);
     if let Ok(mut g) = LAST_DEPTH_MASK.lock() {
         *g = None;
     }
-    // Cache cleared -> forget which character it was for (a fresh compute re-tags it).
     LAST_DEPTH_MASK_INCARNATION.store(0, Ordering::SeqCst);
 }
 
@@ -682,17 +488,11 @@ pub fn portrait_center_nonblack(width: u32, height: u32, pixels: &[u8]) -> bool 
     false
 }
 
-/// True if the read-back RGBA8 image looks like a solid-color-checker PLACEHOLDER (our magenta/white or
-/// magenta/yellow er-tpf cover, or an unrendered RT clear pattern) rather than a real 3D head render.
-///
-/// WHY: `portrait_center_nonblack` only proves "not all black" -- a bright magenta checker (255,0,255)
-/// trivially passes it, so `oracle_loading_bg_portrait_gx_nonblack` was a FALSE POSITIVE for the autoload
-/// path (run postcontinue-lookat-smoke 2026-06-30: nonblack=True but the captured bytes were a magenta/
-/// white checker, because the model builds but is never rendered into the offscreen RT once the menu's
-/// render driver dies post-Continue). A real character render has many shaded colors and few fully-
-/// saturated "pure" texels; a checker is ~2 colors, each with channels pinned to 0/255. Heuristic over the
-/// center region: sample texels, quantize to 5 bits/channel, and call it a checker if (a) the 2 most-common
-/// quantized colors cover >= 85% of samples and (b) >= 70% of samples are "pure" (every channel <16 or >239).
+/// True if the read-back RGBA8 image looks like a solid-color checker placeholder (our er-tpf
+/// magenta/white or magenta/yellow cover, or an RT clear pattern) rather than a rendered head, which
+/// `portrait_center_nonblack` cannot tell apart. Over the center region, quantized to 5 bits per
+/// channel: a checker if the 2 most common colors cover >= 85% of samples and >= 70% are "pure"
+/// (every channel < 16 or > 239).
 pub fn portrait_looks_like_checker(width: u32, height: u32, pixels: &[u8]) -> bool {
     let w = width as usize;
     let h = height as usize;
@@ -713,7 +513,6 @@ pub fn portrait_looks_like_checker(width: u32, height: u32, pixels: &[u8]) -> bo
         for x in x0..x1 {
             let idx = (y * w + x) * RGBA8_BPP;
             let (r, g, b) = (pixels[idx], pixels[idx + 1], pixels[idx + 2]);
-            // pure = every channel near an extreme (0/255) -> checker/placeholder hallmark
             let is_pure = |c: u8| !(16..=239).contains(&c);
             if is_pure(r) && is_pure(g) && is_pure(b) {
                 pure += 1;

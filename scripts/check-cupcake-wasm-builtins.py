@@ -128,14 +128,11 @@ def builtins_used(names: set[str]) -> dict[str, set[str]]:
 
 # The package every probe is written into, and it is not a name of this probe's own choosing.
 #
-# `.cupcake/system/evaluate.rego` stopped using `walk(data.cupcake.policies, ...)` on 2026-09-18 --
-# the dynamic walk crashed the WASM runtime on long Bash payloads -- and became an explicit
-# dispatcher that collects `halt` from one named package per line. A generated package it does not
-# name contributes nothing, so probes written under `cupcake.policies.claude.wasmprobe_<slug>` were
-# invisible to the aggregator and not one of them fired, control included. That reads as a runtime
-# implementing no builtins at all, which is what this gate reported: 24 of them at once.
-#
-# Borrowing a package the dispatcher already lists puts the probe back on the real evaluation path.
+# `.cupcake/system/evaluate.rego` is an explicit dispatcher that collects `halt` from one named
+# package per line (a dynamic `walk(data.cupcake.policies, ...)` crashed the WASM runtime on long
+# Bash payloads), so a generated package it does not name contributes nothing and every probe would
+# read as a missing builtin. Borrowing a package the dispatcher lists puts the probe on the real
+# evaluation path.
 # It is safe to reuse precisely because the policy directory built below is empty apart from the
 # generated files, so nothing else claims the name -- and one probe per run follows from it, which
 # is why `run_probes` evaluates them one at a time rather than all at once.
@@ -185,14 +182,10 @@ def run_probes(targets: dict[str, str]) -> set[str]:
         # custom policies; one of them denying could put a second `rule_id|` line in stdout and
         # make a probe's presence or absence depend on the user's personal setup.
         #
-        # This used to pass a file (`root / "rulebook.yml"`) and it did isolate the probe -- but
-        # only by accident. cupcake 0.5.2 rejects any --global-config that is not a directory,
-        # logs "Global config path must be a directory" at DEBUG, and continues project-only
-        # without falling back to discovery; the isolation was a side effect of a rejection, and
-        # would evaporate the day a bad path became fatal or started falling back. An empty
-        # directory is instead accepted and loaded -- measured against 0.5.2: "Global
-        # configuration discovered at ..." / "Global configuration initialization complete" --
-        # and contributes no policy, so the isolation is now what the argument says it is.
+        # A directory, not a file: cupcake 0.5.2 rejects a --global-config that is not a directory
+        # (logged at DEBUG) and goes on project-only, an isolation by accident. An empty directory
+        # is accepted and loaded ("Global configuration discovered at ...") and contributes no
+        # policy.
         global_root = Path(tmp) / "empty-global-config"
         global_root.mkdir()
         # The repo's own aggregator, so the probe exercises the real evaluation path.

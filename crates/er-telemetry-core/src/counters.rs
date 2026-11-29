@@ -1,21 +1,9 @@
-//! Destination for the ~900 telemetry atomic counters/latches being inverted
-//! out of the product's `experiments/*` + `constants/*` trees.
+//! Telemetry atomic counters and latches, defined here so product write sites reference
+//! `er_telemetry_core::counters::X` and telemetry never reaches into the product for state.
 //!
-//! Ownership inversion (in progress): today these atomics are defined in the
-//! product and telemetry merely mirrors them through `crate::*` glob imports.
-//! The target state is that they are defined here (`pub` statics) and the
-//! product write-sites reference `er_telemetry_core::counters::X`, so telemetry never
-//! reaches up into product for state.
-//!
-//! This module currently holds only the counters that the standalone read-side
-//! tick needs; the bulk migration (own_load / move_probe / rawinput / profile /
-//! depth families) lands file-group by file-group per the plan's Step 3.
-//!
-//! A family that has grown coherent enough to name lives in its own file under `counters/` and is
-//! re-exported here with a glob, so a consumer still spells every name
-//! `er_telemetry_core::counters::<name>`. That is what keeps this file under the hard limit
-//! `scripts/check-rust-file-sizes.py` enforces; put the next family in a new submodule rather than
-//! at the bottom of this one.
+//! A family coherent enough to name lives in its own file under `counters/`, re-exported here by
+//! glob so every name stays `er_telemetry_core::counters::<name>`. That keeps this file under the
+//! limit `scripts/check-rust-file-sizes.py` enforces: put the next family in a new submodule.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize};
 
@@ -25,8 +13,7 @@ mod input_injection;
 mod loading_cover;
 mod picked_save_source;
 mod portrait_equipment;
-/// The System>Quit panel's portrait fields, kept out of this file because it is already past the
-/// hard limit `scripts/check-rust-file-sizes.py` enforces. The glob keeps every consumer's spelling.
+/// The System>Quit panel's portrait fields.
 mod quit_face_portrait;
 mod save_flow;
 mod save_picker;
@@ -52,36 +39,30 @@ pub static PRESENT_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static PRESENT_HOOK_HITS: AtomicUsize = AtomicUsize::new(0);
 /// Microseconds spent inside the last original IDXGISwapChain::Present/Present1 call (measured in the
 /// present detour). Discriminates a present-block (compositor/vsync throttle => ~40ms) from a real
-/// CPU/GPU per-frame work stall (present fast ~1-2ms but the frame is still 50ms). bd
-/// focus-AB-falsifies-unfocused-throttle...next-present-duration-2026-07-21.
+/// CPU/GPU per-frame work stall (present fast ~1-2ms but the frame is still 50ms).
 pub static PRESENT_CALL_LAST_US: AtomicUsize = AtomicUsize::new(0);
-/// The `SyncInterval` argument the game passes to its own Present(this, SyncInterval, Flags) call,
-/// latched in the present detour. Decisive for the reload 20fps: SyncInterval=3 => the game deliberately
-/// requests present-every-3rd-vblank (a 20fps loading/low-priority throttle); =1 while frames are still
-/// 3 vblanks apart => the game requests 60 but the GPU cannot keep up (render-bound). 0 = no-vsync.
-/// bd GPU-timestamp-semaphore-split-reload-20fps-residual-2026-07-22.
+/// The `SyncInterval` the game passes to its own Present(this, SyncInterval, Flags), latched in the
+/// present detour. 3 => the game requests present-every-3rd-vblank (a 20fps throttle); 1 with
+/// frames still 3 vblanks apart => render-bound. 0 = no-vsync.
 pub static PRESENT_SYNC_INTERVAL_LAST: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// From IDXGISwapChain::GetFrameStatistics on the game swapchain: display-refreshes elapsed per present,
 /// x100 (ratio ΔSyncRefreshCount/ΔPresentCount). ~300 (=3.00) on a 20fps flip-model reload means the
 /// swapchain is vsync-locked to every 3rd vblank; ~100 (=1.00) means one present per vblank. 0 = no
 /// stats yet / DISJOINT. Companion to PRESENT_SYNC_INTERVAL_LAST (requested) -- this is the observed
-/// cadence. bd GPU-timestamp-semaphore-split-reload-20fps-residual-2026-07-22.
+/// cadence.
 pub static PRESENT_REFRESH_PER_PRESENT_X100: AtomicUsize = AtomicUsize::new(0);
 /// Wall-clock microseconds between the last two GetFrameStatistics SyncQPCTime samples (present-to-present
 /// spacing straight from DXGI, independent of our Instant timing). ~49920 on the pinned reload frame.
 pub static PRESENT_QPC_DELTA_US: AtomicUsize = AtomicUsize::new(0);
-/// Per-frame GPU-busy time in MICROSECONDS: the median-of-recent span between two D3D12 TIMESTAMP
-/// queries the DLL injects onto the game's ID3D12CommandQueue -- Start on the first ExecuteCommandLists
-/// after a present, end at the top of the Present detour (before the original Present). Excludes the
-/// vsync/flip present-wait (that happens inside the original Present, after the end stamp), so a large
-/// value == render-bound (GPU genuinely busy ~50ms) while a small value with a 50ms frame == a
-/// present/vblank throttle. This is the goal-doc §3.3 `gpu_frame_us` oracle, splitting the reload-20fps
-/// residual into GPU-render vs present-wait. See
-/// switch-reload-framerate-parity-acceptance.md.
+/// Per-frame GPU-busy time in microseconds: the median-of-recent span between two D3D12 timestamp
+/// queries injected onto the game's ID3D12CommandQueue, from the first ExecuteCommandLists after a
+/// present to the top of the Present detour. Excludes the vsync/flip wait inside the original
+/// Present, so large = render-bound and small with a 50ms frame = a present/vblank throttle
+/// (`gpu_frame_us`).
 pub static GPU_FRAME_US_LAST: AtomicUsize = AtomicUsize::new(0);
-/// Count of successful GPU-timestamp readbacks (each = one resolved START/END pair). Emitted as
-/// `oracle_gpu_frame_samples` so a `gpu_frame_us == 0` is attributable: 0 samples == the oracle never
-/// produced (queue not latched / D3D12 setup failed / not under Wine), not "GPU is instant".
+/// Successful GPU-timestamp readbacks (each a resolved start/end pair), `oracle_gpu_frame_samples`.
+/// 0 samples means the oracle never produced (queue not latched / D3D12 setup failed / not under
+/// Wine), not "GPU is instant".
 pub static GPU_FRAME_ORACLE_SAMPLES: AtomicUsize = AtomicUsize::new(0);
 /// GPU-timestamp oracle lifecycle state (emitted `oracle_gpu_frame_state`): 0=not started,
 /// 1=game device + query heap/list/readback created, 2=game ExecuteCommandLists hooked + queue latched,
@@ -94,30 +75,20 @@ pub static PRESENT_STATS_PREV_PRESENT_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static PRESENT_STATS_PREV_SYNC_REFRESH: AtomicUsize = AtomicUsize::new(0);
 pub static PRESENT_STATS_PREV_QPC: AtomicU64 = AtomicU64::new(0);
 /// Microseconds spent in the DLL's boot-view composite (composite_on_game_swapchain) in the present
-/// detour, before the original Present. If this is ~tens of ms in-world on reloads it is the per-frame
-/// work stall (present_call_us is fast but the composite is invisible to it, yet counts in the
-/// present-to-present frame time). bd present-fast-work-stall...dll-bootview-composite-2026-07-22.
+/// detour, before the original Present. Tens of ms in-world on reloads is a per-frame work stall
+/// that `present_call_us` cannot see but the present-to-present frame time includes.
 pub static COMPOSITE_LAST_US: AtomicUsize = AtomicUsize::new(0);
 /// Microseconds spent in the DLL's main recurring game-task body (FrameBegin) last frame. Splits a
 /// DLL per-frame code cost (large on reloads => our bug) from a game-side loop cost (fast => game/env).
-/// bd correction-scan-fix-didnt-recover...suspect-moveprobe-2026-07-22.
 pub static GAME_TASK_LAST_US: AtomicUsize = AtomicUsize::new(0);
-/// Free-running count of main recurring game-task bodies entered, readable from any thread.
-///
-/// `EffectsState::game_task_ticks` already counts this, but it lives behind the state mutex and is
-/// only observable through a telemetry write the game task itself performs -- so it can answer "how
-/// many ticks happened" only for as long as the task is alive to report it, which is precisely when
-/// the question is uninteresting. A thread that needs to know whether the game task is still running
-/// (the boot picker, which blocks for as long as a user browses) cannot use it: taking the mutex is
-/// the one thing that can block forever if the task froze while holding it.
-///
-/// Measured need, run pr109-boot-oscancel-20260730-110704: the task reached tick 60 at +16.9s and
-/// then stopped for the remaining 17s of the run. Nothing in the telemetry said so -- the file simply
-/// stopped changing, which is indistinguishable from a file nobody looked at.
+/// Free-running count of main recurring game-task bodies entered, readable from any thread without
+/// the state mutex (`EffectsState::game_task_ticks` needs it, and taking it can block forever if
+/// the task froze holding it). The boot picker uses this to tell whether the game task still runs.
+/// Run pr109-boot-oscancel-20260730-110704: the task stopped at tick 60 (+16.9s) and the telemetry
+/// file simply stopped changing.
 pub static GAME_TASK_TICKS_TOTAL: AtomicUsize = AtomicUsize::new(0);
 /// Microseconds in the DLL build-driver FrameBegin task (maybe_register_stats_panel_textures +
-/// force_profile_render_tick) last frame -- the last untimed DLL per-frame task. bd
-/// sweep-DIAG-cheap-last-dll-suspect-is-build-driver-2026-07-22.
+/// force_profile_render_tick) last frame.
 pub static BUILD_DRIVER_LAST_US: AtomicUsize = AtomicUsize::new(0);
 pub static GAME_PRESENT_HOOKED: AtomicUsize = AtomicUsize::new(0);
 pub static GAME_SWAPCHAIN_FIND_TRIES: AtomicUsize = AtomicUsize::new(0);
@@ -146,11 +117,6 @@ pub static PROFILE_LOOKAT_BONE_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_LOOKAT_BONES_DUMPED_MASK: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_READBACK_SOME: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_READBACK_CHECKER: AtomicUsize = AtomicUsize::new(0);
-// PROFILE_READBACK_DEFERRED_SOME / _NONBLACK removed 2026-08-31: the H2-vs-H3 deferred-readback
-// diagnostic that wrote them was deleted (see lookat_bone_hooks.rs, "has been removed now that the
-// ..."), but both were still printed every `lookat-phase-sweep` line as `defer_some=`/`defer_nonblack=`.
-// The 2026-08-31 settlement run emitted six such lines reading 0, which is indistinguishable from
-// "the deferred readback ran and found nothing". er-effects-rs counter census.
 pub static PROFILE_CHECKER_DUMPED: AtomicBool = AtomicBool::new(false);
 pub static PROFILE_PERFRAME_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_PERFRAME_HOOK_HITS: AtomicUsize = AtomicUsize::new(0);
@@ -162,8 +128,7 @@ pub static PORTRAIT_KICK_SLOT_KEY: AtomicUsize = AtomicUsize::new(0);
 /// Times the LoadGame job builder (0x1408279b0) was asked to build for a slot other than the
 /// explicit boot selection (user pick first, configured autoload slot second), and we redirected
 /// it to that selection. Nonzero means the save container's persisted last-used slot
-/// (`CSMenuSystemSaveLoad+0x1200`) would have loaded the wrong character. Was 1 in the 2026-08-03
-/// picker repro (stored 2 vs pick 0) and the 2026-08-13 configured-slot repro (stored 9 vs config 0).
+/// (`CSMenuSystemSaveLoad+0x1200`) would have loaded the wrong character.
 pub static LOADGAME_BUILDER_SLOT_OVERRIDES: AtomicUsize = AtomicUsize::new(0);
 /// The native slot the last override replaced, u32-packed. Together with the explicit boot slot
 /// this identifies exactly which character the game was about to load instead.
@@ -173,17 +138,12 @@ pub static LOADGAME_BUILDER_LAST_NATIVE_SLOT: AtomicUsize = AtomicUsize::new(usi
 /// screen cannot change character mid-load. See `er_loading_portrait_core::portrait_window_target_slot`.
 pub static PORTRAIT_WINDOW_TARGET_SLOT: AtomicUsize = AtomicUsize::new(0);
 /// Times the freshly-resolved target disagreed with what this window already committed to, i.e.
-/// retargets that were suppressed. Each one is a mid-load face change the user did not see.
-/// Nonzero proves the latch is load-bearing; it was 1 in the 2026-08-02 21:05 repro (slot 0 -> 9).
+/// suppressed retargets (mid-load face changes the user did not see).
 pub static PORTRAIT_WINDOW_RETARGETS_SUPPRESSED: AtomicUsize = AtomicUsize::new(0);
-/// Times a window latch adopted from a guess was promoted to the user's explicit pick.
-///
-/// The window latch exists so a committed face cannot change mid-load, but it was committing to
-/// whatever the boot autoload guessed before the user had picked anything -- and then refusing the
-/// pick as a "mid-window retarget". Measured 2026-08-26: latched slot 0 at +1061ms with
-/// `picker=None b78=None ac0=-1`, user picked slot 1 eighteen minutes later, retarget suppressed,
-/// and the loading screen showed slot 0's character. Exactly one promotion per window is possible
-/// (a latch that came from the pick never yields), so this counts windows the pick rescued.
+/// Times a window latch adopted from a guess was promoted to the user's explicit pick. A latch taken
+/// from the boot autoload's guess must yield to the later pick (measured 2026-08-26: latched slot 0
+/// at +1061ms with `picker=None b78=None ac0=-1`, pick of slot 1 suppressed, slot 0's face shown).
+/// At most one promotion per window: a latch from the pick never yields.
 pub static PORTRAIT_WINDOW_TARGET_PICK_PROMOTIONS: AtomicUsize = AtomicUsize::new(0);
 /// Whether this window's latched portrait target came from the user's explicit pick (1) or from a
 /// guess (0). Reset with `PORTRAIT_WINDOW_TARGET_SLOT` on window close.
@@ -192,10 +152,8 @@ pub static PORTRAIT_WINDOW_TARGET_FROM_PICK: AtomicUsize = AtomicUsize::new(0);
 /// 1 = `GameMan.save_slot` (ac0), 2 = the `GameMan+0xb78` load-request register, 3 = the user's
 /// explicit pick. Reset with `PORTRAIT_WINDOW_TARGET_SLOT` on window close.
 ///
-/// `PORTRAIT_WINDOW_TARGET_FROM_PICK` is the top rank collapsed to a bit, and that collapse is
-/// what hid the wrong-face defect: a latch taken off a stale `ac0` and a latch taken off the
-/// user's pick were the same value, so the window refused the load request that superseded it.
-/// The rank is what the yield rule compares; the boolean is kept because it is a published oracle.
+/// The yield rule compares the rank; `PORTRAIT_WINDOW_TARGET_FROM_PICK` (the top rank collapsed to
+/// a bit, which cannot tell a stale `ac0` latch from a `b78` one) stays as a published oracle.
 pub static PORTRAIT_WINDOW_TARGET_SOURCE: AtomicUsize = AtomicUsize::new(0);
 pub static PORTRAIT_KICK_RENDERER: AtomicUsize = AtomicUsize::new(0);
 pub static PORTRAIT_LAST_CONFIRMED_SLOT: AtomicUsize = AtomicUsize::new(0);
@@ -229,16 +187,14 @@ pub static PROFILE_DRIVE_FENCE_SKIPS: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_DRIVE_CLOTH_SKIPS: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_TEARDOWN_FENCE_WAITS: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_TEARDOWN_FENCE_TIMEOUTS: AtomicUsize = AtomicUsize::new(0);
-/// Window mark for [`PROFILE_RENDER_DRIVE_HITS`] -- the render-thread tick that owns the RT->SRV
-/// copy, the readback and the publish attempt. This is the tick that actually feeds the publish
-/// path, so its per-window delta is the honest "did the portrait pipeline run this window" number.
-/// Distinct from [`PROFILE_DRIVE_FRAMES_WINDOW`], which counts the separate pose drive (model
-/// update task + per-frame push) and is gated behind `off_resources_ready`.
+/// Window mark for [`PROFILE_RENDER_DRIVE_HITS`], the render-thread tick that owns the RT->SRV copy,
+/// the readback and the publish attempt: its per-window delta says whether the portrait pipeline
+/// ran. [`PROFILE_DRIVE_FRAMES_WINDOW`] counts the separate pose drive, gated on
+/// `off_resources_ready`.
 pub static PROFILE_RENDER_DRIVE_HITS_WINDOW_MARK: AtomicUsize = AtomicUsize::new(0);
-/// Window mark for [`PORTRAIT_PUMP_BLOCK_OFF_RESOURCE`]. Its per-window delta is the attribution for
-/// a zero pose-drive count: the offscreen nest had a null native GX resource wrapper, so the pose
-/// drive was skipped deliberately (to avoid the 1.16.1 dump FUN_141e90290 rcx=0x20 AV) rather than
-/// the head having "frozen early". Without this delta beside it, `animated 0` reads as a freeze.
+/// Window mark for [`PORTRAIT_PUMP_BLOCK_OFF_RESOURCE`]. Its per-window delta explains a zero
+/// pose-drive count: the offscreen nest had a null native GX resource wrapper, so the pose drive
+/// was skipped (avoiding the 1.16.1 dump FUN_141e90290 rcx=0x20 AV) rather than frozen.
 pub static PORTRAIT_PUMP_BLOCK_OFF_RESOURCE_WINDOW_MARK: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_PUBLISH_CLEAN_WINDOW_MARK: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_PUBLISH_SKIPPED_TORN_WINDOW_MARK: AtomicUsize = AtomicUsize::new(0);
@@ -258,16 +214,9 @@ pub static PROFILE_WINDOW_FIRST_KEYED_DISPLAY_LAST: AtomicUsize = AtomicUsize::n
 pub static PROFILE_SLOT_NAMES_DUMPED: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_READBACK_CHECKER_WINDOW_MARK: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_TEAR_EMA: AtomicUsize = AtomicUsize::new(0);
-// PROFILE_ALPHA0_CLEARS removed 2026-08-31: the scene-alpha clear it counted is compiled off
-// (lookat_bone_hooks.rs keeps `portrait_alpha0_clear` alive only through a `let _ =` discard), so
-// `oracle_portrait_alpha0_clears` emitted 0 forever. Note the discard `let _ = &PROFILE_ALPHA0_CLEARS`
-// is exactly what made the by-reference write rule read this as a live counter.
 pub static PROFILE_MODEL_PARTS_DUMPED: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_DRAW_TASK_CTX_LOGGED: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_PERFRAME_MODEL_DRAWS: AtomicUsize = AtomicUsize::new(0);
-// PROFILE_PERFRAME_SPARED_DRAWS removed 2026-08-31: no writer, yet printed twice per
-// `lookat-phase-sweep` line as `spared[... draws=]`. PROFILE_PERFRAME_MODEL_DRAWS (written) is the
-// live per-frame draw counter; the spared-model variant counted a draw path that no longer exists.
 pub static PROFILE_SPARED_MODEL_OK: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_GX_QUEUE_SAMPLES: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_GX_QUEUE_NONEMPTY: AtomicUsize = AtomicUsize::new(0);
@@ -324,11 +273,6 @@ pub static PORTRAIT_RENDER_WINDOW_DONE: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_SCALEFORM_BIND_OBSERVER_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_SCALEFORM_BIND_OBSERVER_HITS: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_SCALEFORM_BIND_OBSERVER_SYSTEX_HITS: AtomicUsize = AtomicUsize::new(0);
-// TITLE_PROFILE_VISIBLE_SURFACE_BIND_REWRITES removed 2026-08-31 with its three
-// TITLE_PROFILE_VISIBLE_SURFACE_BIND_LAST_* siblings in constants/anti_debug.rs: the visible-surface
-// bind rewrite they were declared for was never implemented, so all four read 0 forever while five
-// oracles emitted them -- one of which scripts/er-readiness-watch.py copied into the
-// loading-screen-portrait event JSON.
 pub static LS_PORTRAIT_LAST_W: AtomicUsize = AtomicUsize::new(0);
 pub static LS_PORTRAIT_LAST_H: AtomicUsize = AtomicUsize::new(0);
 pub static LS_PORTRAIT_LAST_NEUTRAL_PCT: AtomicUsize = AtomicUsize::new(0);
@@ -340,12 +284,10 @@ pub static LS_PORTRAIT_REJECTED_PUBLISHES: AtomicUsize = AtomicUsize::new(0);
 /// UTF-16 units (0 = unknown). Written next to the bridge on every publish; cleared with the bridge.
 pub static LS_PORTRAIT_PUBLISHED_SLOT: AtomicUsize = AtomicUsize::new(0);
 pub static LS_PORTRAIT_PUBLISHED_NAME_HASH: AtomicUsize = AtomicUsize::new(0);
-/// Published-vs-loaded semaphore. The
-/// pre-existing identity semaphore compared our target slot against the currently-resident
-/// character, which is silent about the failure that actually reached the screen: on 2026-08-02
-/// slot 9's face was published and displayed for 29.7s while slot 5 loaded, and every oracle said
-/// ok. These compare what was published against the slot whose load actually completed, asserted
-/// at every loading-window close (`PORTRAIT-LOADWIN VERDICT`). Both must stay 0.
+/// Published-vs-loaded semaphore: what was published against the slot whose load completed,
+/// asserted at every loading-window close (`PORTRAIT-LOADWIN VERDICT`). Both must stay 0.
+/// (2026-08-02: slot 9's face was displayed for 29.7s while slot 5 loaded, with the target-vs-
+/// resident check reporting ok.)
 pub static PORTRAIT_PUBLISHED_SLOT_MISMATCHES: AtomicUsize = AtomicUsize::new(0);
 pub static PORTRAIT_PUBLISHED_NAME_HASH_MISMATCHES: AtomicUsize = AtomicUsize::new(0);
 /// Number of loading windows whose published-vs-loaded identity was actually checked. A run with
@@ -369,24 +311,18 @@ pub static PORTRAIT_CONFIRM_TO_PUBLISH_MS_LAST: AtomicUsize = AtomicUsize::new(0
 /// Same-identity bridge holds across an own-menu-switch rearm: the
 /// incoming slot+name-hash matched the published head, so the window reset kept the bridge.
 pub static PORTRAIT_BRIDGE_SAME_IDENTITY_HOLDS: AtomicUsize = AtomicUsize::new(0);
-/// The outstanding provisional bridge hold, as slot+1 (0 = none). A hold is taken at the switch
-/// rearm on a name-hash comparison whose two operands both come from the same ProfileSummary
-/// record, so it cannot detect that the record itself is wrong (2026-08-22, see
-/// `same_identity_bridge_hold`). It is therefore recorded as provisional and stays that way until
-/// something independent resolves it: this window's own publish clears it (proof), a
-/// face-fingerprint mismatch revokes it (refutation), and reaching the next rearm still set means
-/// neither ever happened.
+/// The outstanding provisional bridge hold, as slot+1 (0 = none). Taken at the switch rearm on a
+/// name-hash comparison whose operands both come from one ProfileSummary record, so it cannot
+/// detect a wrong record (see `same_identity_bridge_hold`). This window's own publish clears it, a
+/// face-fingerprint mismatch revokes it, and reaching the next rearm still set means neither did.
 pub static PORTRAIT_BRIDGE_HOLD_PROVISIONAL: AtomicUsize = AtomicUsize::new(0);
-/// Provisional holds revoked by the record-vs-preview face fingerprint -- the one portrait identity
-/// signal that compares the record against a source outside itself. A revocation drops the held head
-/// and the frozen crop envelope, so the window shows no portrait rather than the previous
-/// character's. `> 0` is a defect signal about the record, not a healthy safety check firing: an
-/// intact record cannot produce one (do not gate on this being non-zero).
+/// Provisional holds revoked by the record-vs-preview face fingerprint, which compares the record
+/// against an outside source. A revocation drops the held head and frozen crop envelope, so the
+/// window shows no portrait. `> 0` is a defect in the record; an intact record cannot produce one.
 pub static PORTRAIT_BRIDGE_HOLD_REVOCATIONS: AtomicUsize = AtomicUsize::new(0);
-/// Provisional holds that reached the next switch rearm having neither published nor been revoked:
-/// a whole loading window rode a held head that nothing ever confirmed. That is the shape of the
-/// 2026-08-22 `displayed-stale` window (65 frames displayed, 0 published, 0 captured). The hold is
-/// refused a second window when this fires, so a stale head can own at most one.
+/// Provisional holds that reached the next switch rearm neither published nor revoked: a loading
+/// window rode an unconfirmed head (the 2026-08-22 `displayed-stale` window: 65 frames displayed,
+/// 0 published, 0 captured). The hold is then refused a second window.
 pub static PORTRAIT_BRIDGE_HOLD_UNPROVEN: AtomicUsize = AtomicUsize::new(0);
 pub static LOADING_BG_PORTRAIT_IS_CHECKER: AtomicUsize = AtomicUsize::new(0);
 pub static LOADING_BG_PORTRAIT_DIMS: AtomicUsize = AtomicUsize::new(0);
@@ -439,20 +375,12 @@ pub static SWITCH_ORACLE_MENU_JOB_PRESENT: AtomicUsize = AtomicUsize::new(0);
 /// Consecutive ticks on which `SYSTEM_QUIT_QUICKLOAD_PHASE` has been stuck at
 /// `TITLE_OWNER_SEEN` while the world is demonstrably up.
 ///
-/// The latch this exists to break (measured 2026-09-04, run br-20260904-181251-0586). The only
-/// path back to `PHASE_IDLE` is the post-finish stable-proof block, and it is gated on
-/// `phase >= AUTOLOAD_HANDOFF (4)`. A switch that reaches `TITLE_OWNER_SEEN (3)` and is then torn
-/// down never advances to 4, so it can never reach that reset: `active_switch` stays true for the
-/// rest of the process and the load-job Run guard never lifts. Observed effect -- `Load Character
-/// from File` becomes a silent no-op FOREVER: the row resolves, the picker opens, the ProfileSelect
-/// activation is allowed, and then the log says `forwarding native (load-job Run remains guarded)`
-/// while two why-not lines spin for the rest of the session naming `active_switch=true(phase=3)`.
-/// Meanwhile switch-oracle reported a perfectly healthy world: `player=true ig_d8=1 pstep=7/7`.
-///
-/// Phase 3 means "the title owner appeared, handing off to the product Continue autoload". With the
-/// player present and the InGameStep resting in-world, the title owner is long gone and that handoff
-/// has either completed or died -- either way the latch is stale, so this counts how long that
-/// contradiction has held rather than acting on a single frame.
+/// The only path back to `PHASE_IDLE` is the post-finish stable-proof block, gated on
+/// `phase >= AUTOLOAD_HANDOFF (4)`. A switch torn down at `TITLE_OWNER_SEEN (3)` never reaches it,
+/// so `active_switch` stays true and the load-job Run guard never lifts: `Load Character from File`
+/// becomes a silent no-op (run br-20260904-181251-0586, with switch-oracle reporting
+/// `player=true ig_d8=1 pstep=7/7`). With the player present and the InGameStep in-world, phase 3's
+/// title-owner handoff has completed or died, so this counts how long that contradiction held.
 pub static SWITCH_PHASE_TITLE_OWNER_SEEN_STALE_TICKS: AtomicUsize = AtomicUsize::new(0);
 /// Number of times the stale `TITLE_OWNER_SEEN` latch above was actually broken. Stays 0 on a
 /// healthy session; a non-zero value means a switch was torn down and the recovery caught it.
@@ -506,28 +434,14 @@ pub static TITLE_CUSTOM_COVER_PROFILE_SELECT_BUILDS: AtomicUsize = AtomicUsize::
 pub static TITLE_CUSTOM_COVER_BLACK_BUILDS: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_CUSTOM_COVER_RUN_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_CUSTOM_COVER_RUN_RECURSION: AtomicUsize = AtomicUsize::new(0);
-// TITLE_CUSTOM_COVER_RUN_CALLS removed 2026-08-31. Its sole writer
-// (title_custom_cover_menu_window_run_hook) was never codegen'd -- the same reason its siblings
-// TITLE_CUSTOM_COVER_RUN_LAST_* are pinned to literals in oracles_title_visuals.rs. It was the fifth
-// and-term of `oracle_title_loaded_character_portrait_rendered`, whose second and third terms are
-// already pinned `false`/`0`, so that oracle was structurally incapable of being true and has been
-// removed with it rather than left emitting a permanent `false`.
 pub static PAB_RUN_POST_CALLS: AtomicUsize = AtomicUsize::new(0);
-// TITLE_OVERLAY_COVER_* removed 2026-07-31: six counters with zero writers, read once each to emit
-// oracles for the unbuilt custom title render surface. A permanently-0 counter
-// cannot be distinguished from a feature that ran and did nothing, so they reported an absent
-// feature as a failing one. Re-add with writers at the real render site when trp lands.
-// Loading-screen observer install state (2026-08-30). These are not booleans any more: 0 = not
-// attempted yet, 1 = installed, 2 = permanently refused, 3 = created and queued, waiting on
-// MH_ApplyQueued. The third value is the one that had to exist. Five observers used to share one
-// install flag, so a counter reading 0 could equally mean "installed and the game never called it"
-// or "never installed at all", and the run where four detours were created but never applied read
-// exactly like a quiet loading screen. See `install_now_loading_helper_observer_hooks`.
+// Loading-screen observer install state, per observer: 0 = not attempted yet, 1 = installed,
+// 2 = permanently refused, 3 = created and queued, waiting on MH_ApplyQueued. See
+// `install_now_loading_helper_observer_hooks`.
 //
-// `NOW_LOADING_HELPER_HOOKS_INSTALLED` is the aggregate, and it is also the caller's poll gate:
-// it stays 0 for as long as any one observer is still worth retrying, then latches 1 (at least one
-// observer live) or 2 (all five terminal, none live). Callers must keep treating non-zero as "stop
-// calling the installer".
+// `NOW_LOADING_HELPER_HOOKS_INSTALLED` is the aggregate and the caller's poll gate: 0 while any
+// observer is still worth retrying, then 1 (at least one live) or 2 (all five terminal, none live).
+// Callers treat non-zero as "stop calling the installer".
 pub static NOW_LOADING_HELPER_HOOKS_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static NOW_LOADING_HELPER_CTOR_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static NOW_LOADING_HELPER_UPDATE_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
@@ -540,28 +454,19 @@ pub static LOADING_SCREEN_UPDATE_LAST_MS: AtomicUsize = AtomicUsize::new(0);
 pub static LOADING_SCREEN_GFX_FADEOUT_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 /// Fade-outs played on the loading screen'S own clip (`LOADING_SCREEN_LAST_THIS +
 /// LOADING_SCREEN_FADEOUT_CLIP_OFFSET`). This is the signal that decides whether the custom cover
-/// may start its release fade, so it has to mean the game's loading screen and nothing else.
-///
-/// It did not, until 2026-09-05. The `Scaleform label goto` detour stamped here for any movie
-/// whose timeline hit a label containing "fadeout", and 98 of the 106 vanilla menu `.gfx` files
-/// carry one -- including `02_000_ingametop.gfx`, the pause menu. In run br-20260905-221201-969c
-/// all 129 stamps were foreign: not one `this` matched the loading screen's clip, so the cover was
-/// being held open by ordinary menu transitions and stayed up ~15s after the world was playable.
+/// may start its release fade, so it counts only the loading screen's clip: 98 of the 106 vanilla
+/// menu `.gfx` files carry a "fadeout" label (`02_000_ingametop.gfx`, the pause menu, among them),
+/// and in run br-20260905-221201-969c all 129 label stamps were foreign.
 pub static LOADING_SCREEN_GFX_FADEOUT_HITS: AtomicUsize = AtomicUsize::new(0);
-/// Fade-out labels the same detour saw on some other movie and refused to count above.
-///
-/// Two jobs, both of which the narrowed counter alone cannot do. It is the detour's LIVENESS
-/// proof: `LOADING_SCREEN_GFX_FADEOUT_HITS == 0` on its own cannot tell "the loading screen never
-/// faded" from "the hook is dead", and a nonzero value here settles it. And it is the size of the
-/// noise that used to be counted as the loading screen's fade -- the number that was 129 in the
-/// reproducing run.
+/// Fade-out labels the same detour saw on some other movie and did not count above: the detour's
+/// liveness proof, since `LOADING_SCREEN_GFX_FADEOUT_HITS == 0` alone cannot tell a screen that
+/// never faded from a dead hook.
 pub static LOADING_SCREEN_GFX_FADEOUT_FOREIGN_HITS: AtomicUsize = AtomicUsize::new(0);
 /// Armed at every own-menu switch: this cover window must span two native loading screens, not one.
 ///
-/// The flow the game does not NATIVELY do (user report 2026-09-05, measured on
-/// br-20260905-234626-ce9a). A System->Quit->Load Character switch shows the native loading plate
-/// twice -- once while the outgoing world is torn down, once while the incoming character loads --
-/// and the two are distinguishable in the game's own bar:
+/// Measured on br-20260905-234626-ce9a: a System->Quit->Load Character switch shows the native
+/// loading plate twice, once while the outgoing world is torn down and once while the incoming
+/// character loads, distinguishable in the game's own bar:
 ///
 /// ```text
 ///   REARM   +164497ms   epoch 1
@@ -569,19 +474,11 @@ pub static LOADING_SCREEN_GFX_FADEOUT_FOREIGN_HITS: AtomicUsize = AtomicUsize::n
 ///   screen 2 (0xab408c80)  frame 61 -> 421 -> FINISH at frame 500/500              <- the load
 /// ```
 ///
-/// The cover is supposed to own the screen from the first plate coming up to the second fading out.
-/// It did not: it released 682 ms after the arm, 350 ms before screen 1 even opened, and the user
-/// watched 12.9 s of bare native loading screen. Same shape on the third switch (689 ms, 8.2 s bare).
-///
-/// So the release is gated on the character load's own screen having finished. That was first
-/// written as `LOADING_SCREEN_CLOSE_SENT_HITS >= 2` -- the ordinal -- which the user's actual
-/// ProfileSelect path (one plate, already the load's) could never satisfy; it now reads
-/// `LOADING_SCREEN_COMPLETED_CLOSE_HITS >= 1`, the same instant on the two-plate shape above and a
-/// reachable one on the single-plate shape. 0 = boot (one screen only, no gate).
+/// The cover owns the screen from the first plate to the second fading out, so the release is gated
+/// on the character load's own screen having finished: `LOADING_SCREEN_COMPLETED_CLOSE_HITS >= 1`,
+/// which also holds on the single-plate ProfileSelect path. 0 = boot (one screen only, no gate).
 pub static BOOT_VIEW_RELEASE_REQUIRE_SECOND_SCREEN: AtomicUsize = AtomicUsize::new(0);
-/// Frames the release was held because the second native loading screen had not finished yet. The
-/// direct measure of the defect above: it was 0 on every switch of br-20260905-234626-ce9a, because
-/// nothing was holding.
+/// Frames the release was held because the second native loading screen had not finished yet.
 pub static BOOT_VIEW_RELEASE_HELD_FOR_SECOND_SCREEN: AtomicUsize = AtomicUsize::new(0);
 /// Mirror of `LOADING_SCREEN_COMPLETED_CLOSE_HITS` as the gate last read it: Completed native
 /// loading screens (gauge at 500/500 when they finished) in this cover window. 0 = nothing has
@@ -589,15 +486,9 @@ pub static BOOT_VIEW_RELEASE_HELD_FOR_SECOND_SCREEN: AtomicUsize = AtomicUsize::
 /// moment the cover is allowed to let go.
 pub static BOOT_VIEW_NATIVE_SCREENS_SEEN: AtomicUsize = AtomicUsize::new(0);
 /// Boot-view-epoch ms of the last clean portrait publish, i.e. the last frame on which the head the
-/// user is looking at actually changed. 0 = none published in this window.
-///
-/// Why a TIMESTAMP and not another count. The window-reset line already reports how many frames were
-/// published; what it cannot say is when the last one landed, and that is the whole question behind
-/// "does the portrait animate for as long as it is on screen". On br-20260906-000112-021a the
-/// portrait-motion oracle samples every ~4.5 s and its last line for the switch window is +114405ms
-/// while the cover did not stop until +118876ms -- so the final 4.5 s, including the entire release
-/// fade, had no evidence either way. Paired with `BOOT_VIEW_STOP_MS` this turns that blind spot into
-/// a subtraction.
+/// user is looking at actually changed. 0 = none published in this window. With
+/// `BOOT_VIEW_STOP_MS` it says whether the portrait animated until the cover stopped (the
+/// portrait-motion oracle samples only every ~4.5 s).
 pub static PORTRAIT_LAST_PUBLISH_MS: AtomicUsize = AtomicUsize::new(0);
 /// Boot-view-epoch ms of the last frame the portrait draw tick ran. Distinguishes "the pipeline
 /// stopped being driven" from "it ran and had nothing new to publish", which are different bugs.
@@ -620,25 +511,11 @@ pub static LOADING_SCREEN_CLOSE_SENT_HITS: AtomicUsize = AtomicUsize::new(0);
 pub static LOADING_SCREEN_CLOSE_SENT_FIRST_MS: AtomicUsize = AtomicUsize::new(0);
 /// Native loading screens that finished with the gauge at its terminal frame, this cover window.
 ///
-/// The discriminator `LOADING_SCREEN_CLOSE_SENT_HITS` is missing. That one counts plates; this one
-/// counts plates that filled. The distinction is already written down in
-/// `BOOT_VIEW_RELEASE_REQUIRE_SECOND_SCREEN`'s own table -- the unload plate finishes at
-/// `frame 1/500`, the character load's finishes at `frame 500/500` -- but the gate read the count
-/// rather than the frame, so it could only express "the second one" and not "the one that loaded a
-/// world".
-///
-/// What that cost, measured on this run (er-quickload-autoload-debug.log, 2026-09-06). The user's
-/// ProfileSelect switch path shows exactly one plate, not two: `loadscreen_builds` went 1 -> 2 and
-/// 2 -> 3 across the two switches, and each window's single finish reported `frame=500/500`. So
-/// `screens < 2` held forever, `world_handoff=false` in every decision line of both windows, and
-/// the cover came down only on the 35 s FPS bail -- `cover_window_ms=35005` at +82240ms and
-/// `cover_window_ms=35017` at +263339ms, i.e. 15.3 s and 18.9 s after the bar filled, with the
-/// world audible behind it the whole time.
-///
-/// Counting completed plates instead is the same answer where the old gate worked (on the two-plate
-/// run br-20260905-235624-a149 the unload's `frame=1/500` finish does not count and the load's
-/// `frame=500/500` finish does, so the release lands at the identical moment) and a reachable one
-/// where it deadlocked.
+/// `LOADING_SCREEN_CLOSE_SENT_HITS` counts plates; this counts plates that filled. The unload plate
+/// finishes at `frame 1/500`, the character load's at `frame 500/500`. The ProfileSelect switch path
+/// shows one plate (er-quickload-autoload-debug.log, 2026-09-06: `loadscreen_builds` 1 -> 2 -> 3
+/// across two switches, each finishing `frame=500/500`), so a plate count of 2 never arrived there;
+/// on the two-plate run br-20260905-235624-a149 this lands at the same moment.
 pub static LOADING_SCREEN_COMPLETED_CLOSE_HITS: AtomicUsize = AtomicUsize::new(0);
 pub static FAKE_LOADING_SCREEN_SAMPLE_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static FAKE_LOADING_SCREEN_VISIBLE_SAMPLES: AtomicUsize = AtomicUsize::new(0);
@@ -667,41 +544,25 @@ pub static PROFILE_SLOT_STATS_CACHE_STATE: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_SLOT_STATS_DECODED: AtomicUsize = AtomicUsize::new(0);
 /// Bitmask (bit N = save slot N) of slots the per-slot cache named but could not decode stats for.
 ///
-/// This is the semaphore for a Load Character row that renders its header and nothing else. The
-/// two caches already disagreed in the log (`9/10 slots decoded, 10/10 names decoded`, run
-/// `br-20260901-161521-9f7d`) and no oracle carried the disagreement, so a row with a name, no
-/// attribute line and no `WL` reached the user as a visual observation. Non-zero is bad and names
-/// exactly which rows are affected; the count alone could not, because `decoded < named` does not
-/// say which slot lost its stats.
+/// A Load Character row that renders its header and nothing else (run `br-20260901-161521-9f7d`
+/// logged `9/10 slots decoded, 10/10 names decoded`). Non-zero names the affected rows.
 pub static PROFILE_SLOT_STATS_NAMED_WITHOUT_STATS_MASK: AtomicUsize = AtomicUsize::new(0);
 /// Bitmask (bit N = save slot N) of live `CS::ProfileSummary` slots found marked occupied while
 /// holding something that is not a character, at a moment when no save picker owned the rows.
 ///
-/// This is the RAM signature of the wrong-face defect. The in-game picker renders its browse rows by
-/// writing them into these game-owned records, and every exit is supposed to put the real ones
-/// back; when one did not (the sticky-`committed` defect, 2026-08-29) the labels stayed, and the
-/// user's next loading screens showed `[..] EldenRing` and `[ new ]` as character names beside
-/// `RL 0`. That reached the user as something they saw, while `oracle_stats_text_slot_decoded` and
-/// `oracle_profile_player_name_slot_decoded` were both already published and nothing compared them.
+/// The in-game picker renders its browse rows into these game-owned records and must put the real
+/// ones back on every exit; when one did not (2026-08-29) loading screens showed `[..] EldenRing`
+/// and `[ new ]` as character names beside `RL 0`.
 ///
-/// Sticky by design (`fetch_or`, never reset): the per-frame sweep heals an orphaned stomp within a
-/// frame, so a counter that could be cleared would read 0 in the very run that proved the defect.
-/// Non-zero is a defect, not a state, and it names exactly which rows were affected.
+/// Sticky (`fetch_or`, never reset): the per-frame sweep heals an orphaned stomp within a frame.
+/// Non-zero is a defect, and names the affected rows.
 pub static PROFILE_SUMMARY_ORPHANED_RECORD_MASK: AtomicUsize = AtomicUsize::new(0);
-/// Cumulative samples the orphaned-record scan judged. Read `PROFILE_SUMMARY_ORPHANED_RECORD_MASK`
-/// with this: a zero mask means "checked and clean" only when this is non-zero, and "never checked"
-/// otherwise -- the distinction a bare mask of 0 cannot make, and the one that turns a silent
-/// oracle into false assurance.
+/// Cumulative samples the orphaned-record scan judged: a zero mask means "checked and clean" only
+/// when this is non-zero.
 pub static PROFILE_SUMMARY_ORPHANED_RECORD_SCANS: AtomicUsize = AtomicUsize::new(0);
-/// 1 once the live record table has been seen holding at least one real character, i.e. the boot
-/// `CS::ProfileSummary::Deserialize` has run and the bytes are worth judging.
-///
-/// A latch, not a per-sample test, and that is the whole point. The allocation exists long before
-/// it is filled, so an unread table must not be judged -- but "does THIS sample hold a character"
-/// is the wrong way to ask: a picker staging its browse rows marks the slots past its listing
-/// unoccupied and zeroes all ten records, so during the very defect the mask exists to report, the
-/// table holds no character at all. Latching once and gating on the latch keeps the oracle awake
-/// exactly then.
+/// 1 once the live record table has been seen holding at least one real character (the boot
+/// `CS::ProfileSummary::Deserialize` ran). A latch, not a per-sample test: a picker staging its
+/// browse rows zeroes all ten records, which is exactly when the mask must keep judging.
 pub static PROFILE_SUMMARY_ORPHANED_RECORD_TABLE_READ: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_PRESS_START_BIND_HITS: AtomicUsize = AtomicUsize::new(0);
 pub static TITLE_PRESS_START_BIND_HIDE_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -757,19 +618,14 @@ pub static PROFILE_CAM_LAST_MATRIX_OK: AtomicUsize = AtomicUsize::new(0);
 /// The applied orbit camera of the last `apply_profile_camera_override` -- the values actually written
 /// into the renderer (engine baseline * the PROFILE_CAM_*_SCALE/DELTA transform), not the baseline.
 ///
-/// Why these exist (2026-08-21): the portrait camera was believed to be identical for every character,
-/// because the engine baseline is read from `MenuOffscrRendParam` row `DAT_143b40878[slot * 0x20]` and
-/// that row id is 20 for all ten slots (dumped from `eldenring-deobf-1.17.2.bin`, RVA 0x3b40868,
-/// stride 0x20).
-/// Believed, but never confirmed from a RUN: no oracle reported a single camera value, so an artifact
-/// set could not distinguish "every character is framed the same" from "the framing differs and the
-/// difference is what we are chasing". These seven make the applied camera comparable across runs.
+/// The engine baseline comes from `MenuOffscrRendParam` row `DAT_143b40878[slot * 0x20]`, row id 20
+/// for all ten slots (dumped from `eldenring-deobf-1.17.2.bin`, RVA 0x3b40868, stride 0x20), so
+/// the framing should match across characters; these make the applied camera comparable across
+/// runs.
 ///
-/// TRANSPORT: raw `f32::to_bits()` widened into the `AtomicUsize` counter, decoded back with
-/// `f32::from_bits(v as u32)` at the oracle writer. Same encoding as `PROFILE_LOOKAT_YAW_BITS` /
-/// `PROFILE_LOOKAT_PITCH_BITS`; it is lossless and keeps the sign, which a scaled-integer counter
-/// would not (pitch, yaw and the target components are all routinely negative). 0 bits == +0.0 ==
-/// never applied, which is also what `oracle_profile_cam_apply_calls == 0` says.
+/// Transport: raw `f32::to_bits()` widened into the `AtomicUsize`, decoded with
+/// `f32::from_bits(v as u32)` at the oracle writer (as `PROFILE_LOOKAT_YAW_BITS` /
+/// `PROFILE_LOOKAT_PITCH_BITS`): lossless and signed. 0 bits == +0.0 == never applied.
 pub static PROFILE_CAM_LAST_TARGET_X_BITS: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_CAM_LAST_TARGET_Y_BITS: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_CAM_LAST_TARGET_Z_BITS: AtomicUsize = AtomicUsize::new(0);
@@ -798,10 +654,8 @@ pub static MSGBOX_STALL_JOB: AtomicUsize = AtomicUsize::new(0);
 /// `MSGBOX_BUILDER_LOG` (== `oracle_msgbox_total_builds`) sampled at the instant a System->Quit
 /// ->Load-Character switch arms, so a reload can be scored on its own `CS::MessageBoxDialog`
 /// builds instead of the process-lifetime total. `usize::MAX` == no switch has armed yet.
-/// `oracle_msgbox_builds_since_switch_arm` is the delta, and AGENTS.md's "product proof requires
-/// zero MessageBoxDialog builds" is exactly `delta == 0` across the reload. A process-total of 0
-/// proves nothing about a reload that has not happened yet, which is how run
-/// br-20260831-160354-2513 shipped a "zero MessageBox" claim 0.67 s before a build.
+/// `oracle_msgbox_builds_since_switch_arm` is the delta; zero MessageBoxDialog builds across a
+/// reload is `delta == 0`.
 pub static MSGBOX_BUILDS_AT_SWITCH_ARM: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static AUTO_ACCEPT_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static AUTO_ACCEPT_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -810,17 +664,15 @@ pub static BOOT_VIEW_EPOCH_WORLD_LIVE: AtomicUsize = AtomicUsize::new(usize::MAX
 /// Consecutive frames the reloaded world has been genuinely live (play_time advancing). Once high enough,
 /// the child-done-query override releases the held MoveMapStep child so it tears down like vanilla (the
 /// override only needs to prevent premature teardown during the load; post-stabilization it must let go, or
-/// it strands the child alive forever = the ez10-set + ~4fps steady-state divergence). bd
-/// correction-STEP4-finalize-substate-is-0.
+/// it strands the child alive forever = the ez10-set + ~4fps steady-state divergence).
 pub static WORLD_LIVE_STABLE_FRAMES: AtomicUsize = AtomicUsize::new(0);
-// ---- Phase-3 outgoing-world TEARDOWN (bd PHASE3-render-release-is-CommonFinalize-...-2026-07-23) ----
+// ---- outgoing-world teardown ----
 /// One-shot install guard for the observe-only `CS::InGameStep::_Common_Finalize` hook.
 pub static COMMON_FINALIZE_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 /// Count of native `_Common_Finalize` invocations (the world render-release that frees GLOBAL_WorldChrMan,
-/// CSDistViewManager, g_GxDrawContext, WorldRes area lists, FieldArea, ...). This is the teardown oracle:
-/// on the broken in-place switch it stays flat across a reload (0 finalizes); the Phase-3 fix routes the
-/// outgoing world through this release so it increments once per switch (like a native quit->Continue).
-/// Exposed as `oracle_common_finalize_count` (distinct from `oracle_switch_teardown_count`, which merely
+/// CSDistViewManager, g_GxDrawContext, WorldRes area lists, FieldArea, ...). The teardown oracle: it
+/// increments once per switch, like a native quit->Continue; an in-place switch leaves it flat.
+/// Exposed as `oracle_common_finalize_count` (distinct from `oracle_switch_teardown_count`, which
 /// counts our menuData+0x5d arm writes).
 pub static COMMON_FINALIZE_CALLS: AtomicUsize = AtomicUsize::new(0);
 /// `COMMON_FINALIZE_CALLS` captured at switch-arm, so the reload gate can detect the outgoing finalize.
@@ -833,12 +685,11 @@ pub static OUTGOING_TEARDOWN_WAIT_TICKS: AtomicUsize = AtomicUsize::new(0);
 /// Latched 1 when the bounded wait for the outgoing finalize expired -> fail-soft to the old in-place
 /// reload (the two holds re-engage to protect the reused world). Keeps the fix from ever softlocking.
 pub static OUTGOING_TEARDOWN_FAILSOFT: AtomicUsize = AtomicUsize::new(0);
-// ---- WORLDRESWAIT streaming-settle hold (bd reload-overlap-fix-design-worldreswait-defer-release-on-
-//      streaming-settle-2026-07-24) -- the armed switch-reload movable-while-streaming dip fix. A hook on
-//      CS::MoveMapStep::STEP_WorldResWait's residency predicate 0x140625ed0 (that step
-//      is its sole code caller) defers STEP_WorldResWait's player warp + step advance (i.e. the coupled
-//      movability/loading-close release) until CS::CSWorldGeomMan geometry streaming settles, scoped to
-//      the System-Quit switch reload only. Bounded fail-soft; never writes WorldBlockRes phase/gate bytes. ----
+// ---- WorldResWait streaming-settle hold: a hook on CS::MoveMapStep::STEP_WorldResWait's residency
+//      predicate 0x140625ed0 (that step is its sole code caller) defers the step's player warp + step
+//      advance (the coupled movability/loading-close release) until CS::CSWorldGeomMan geometry
+//      streaming settles, on the System-Quit switch reload only. Bounded fail-soft; never writes
+//      WorldBlockRes phase/gate bytes. ----
 /// One-shot install guard for the STEP_WorldResWait gate (0x140625ed0) defer-release hook.
 pub static WORLDRESWAIT_GATE_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 /// Total gate-hook invocations (per-frame during any world load). Telemetry oracle_worldreswait_gate_calls.
@@ -1084,20 +935,12 @@ pub static MENU_WINDOW_JOB_FINALIZE_GUARDS: AtomicUsize = AtomicUsize::new(0);
 /// Last window pointer the finalize hook neutralized (diagnostic).
 pub static MENU_WINDOW_JOB_FINALIZE_LAST_WINDOW: AtomicUsize = AtomicUsize::new(0);
 
-// The MSB-PARSE / LOADLIST-wait / DLC-root trace counters left this table on 2026-08-25, with the
-// traces that owned them: `crates/er-diag-harness/` now holds them as private statics. They were
-// never read outside those traces -- no `push_json_*` consumer, no `oracle_*` field -- and a second
-// image gets its own copy of any static regardless, so hosting them centrally bought nothing.
-//
-// `DLC_ROOTS_REFILL_ORIG` below is the one that stayed: the DLC-root self-heal in
-// `er-title-flow/src/dlc_roots_self_heal.rs` reads it, and it belongs beside that self-heal's own
-// state rather than with the departed traces.
-/// Trampoline for the DLC-root refill (`0x140e09510`), stored by whichever image detoured it.
+/// Trampoline for the DLC-root refill (`0x140e09510`), read by the self-heal in
+/// `er-title-flow/src/dlc_roots_self_heal.rs`.
 ///
-/// Now always 0 in the product, and that is the intended reading. The `er-diag-harness` trace that
-/// used to fill it in lives in another image, so the self-heal takes the `game_rva` fallback it has
-/// always carried: in a product-only profile that resolves the un-detoured native (identical
-/// behaviour), and in a product + harness profile it enters the harness's detour, which forwards.
+/// Always 0 in the product: the `er-diag-harness` trace that detours it is another image, so the
+/// self-heal takes its `game_rva` fallback (the un-detoured native, or the harness's forwarding
+/// detour when both are loaded).
 pub static DLC_ROOTS_REFILL_ORIG: AtomicUsize = AtomicUsize::new(0);
 
 /// Cached address of the `mapstudio_dlc2` entry in `DLFileDeviceManager::virtualRoots`.
@@ -1105,9 +948,8 @@ pub static DLC_ROOT_ENTRY_ADDR: AtomicUsize = AtomicUsize::new(0);
 /// 1 once the `mapstudio_dlc2` root has been observed populated. Arms the self-heal: we only ever
 /// restore a root the game itself filled in correctly, never guess one during early boot.
 pub static DLC_ROOT_SEEN_POPULATED: AtomicUsize = AtomicUsize::new(0);
-/// FNV-1a hash of the `mapstudio_dlc2` root as the game populated it. The heal compares against
-/// this rather than a literal, because a literal transcribed from the decompile was wrong (the
-/// native stores a trailing slash the source literal lacks) and silently broke the alarm counter.
+/// FNV-1a hash of the `mapstudio_dlc2` root as the game populated it, compared instead of a
+/// literal: the native stores a trailing slash the decompile's literal lacks.
 pub static DLC_ROOT_GOOD_PATH_HASH: AtomicUsize = AtomicUsize::new(0);
 /// Self-heal invocations (populated -> empty edges acted on).
 pub static DLC_ROOT_HEAL_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
@@ -1125,13 +967,11 @@ pub static DLC_ROOT_HEAL_WRONG: AtomicUsize = AtomicUsize::new(0);
 pub static BLOCKRES_STALECAP_UNRECOVERABLE: AtomicUsize = AtomicUsize::new(0);
 /// The file cap that tripped it (diagnostic).
 pub static BLOCKRES_STALECAP_LAST_DEAD_CAP: AtomicUsize = AtomicUsize::new(0);
-/// Ticks on which the map-mount guard-flip driver declined to act. It logged nothing on the
-/// 2026-07-30 stall it exists to fix, and with five ANDed conditions there was no way to tell which
-/// one refused. Exposed as `oracle_map_mount_guard_declines`.
+/// Ticks on which the map-mount guard-flip driver (five ANDed conditions) declined to act.
+/// Exposed as `oracle_map_mount_guard_declines`.
 pub static MOUNT_GUARD_DECLINE_LOGS: AtomicUsize = AtomicUsize::new(0);
-/// Boot-phase (`!in_world`) declines, budgeted separately. These are expected and would otherwise
-/// exhaust the shared budget long before the reload stall, which is exactly what happened on the
-/// instrumentation's first run.
+/// Boot-phase (`!in_world`) declines, budgeted separately: they are expected and would exhaust the
+/// shared budget before the reload stall.
 pub static MOUNT_GUARD_DECLINE_BOOT_LOGS: AtomicUsize = AtomicUsize::new(0);
 
 pub static MENU_WINDOW_JOB_DTOR_LIST_REMOVALS: AtomicUsize = AtomicUsize::new(0);
@@ -1203,10 +1043,9 @@ pub static SYSTEM_QUIT_REAL_WINDOWS_HIDDEN: AtomicUsize = AtomicUsize::new(0);
 ///
 /// `CSMenuMan+0x90+menu_id` is the game's own per-menu flag byte, and bit
 /// `er_title_flow::OPTIONSETTING_FLAG_ACTIVELY_SHOWN_BIT` (0x4) means that menu is drawn this
-/// frame. `02_040_OptionSetting` is the pane the player pressed the row on, so its draw bit still
-/// being set while the picker is up is the defect the user reported -- the picker is behind it.
-/// The hide clears that bit; run br-20260913-154443-65a2 recorded the transition as
-/// `flags=0x7->0x1` on the frame the picker came up.
+/// frame. `02_040_OptionSetting` is the pane the player pressed the row on; its draw bit still set
+/// while the picker is up means the picker is behind it. The hide clears that bit (run
+/// br-20260913-154443-65a2: `flags=0x7->0x1` on the frame the picker came up).
 ///
 /// # Sentinels
 ///
@@ -1274,21 +1113,12 @@ pub static SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_DONE: AtomicUsize = AtomicUs
 pub static SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_SWITCH_MENU_FREE_RELOAD_FIRED: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_MENU_FREE_STABLE_TICKS: AtomicUsize = AtomicUsize::new(0);
-// Deleted 2026-09-05 with the control-file switch driver (user directive): SWITCH_TRIGGER_ARM_COUNT,
-// SWITCH_TRIGGER_TEARDOWN_COUNT, SWITCH_TRIGGER_LAST_SLOT, SWITCH_TRIGGER_DEFERRED_COUNT,
-// SWITCH_SLOT_CONTROL_MTIME, SWITCH_SLOT_CONTROL_PRIMED and DETERMINISTIC_SWITCH_DRIVER_ACTIVE, plus
-// the `oracle_switch_arm_count` / `_teardown_count` / `_deferred_count` / `_last_slot` /
-// `_slot_control_mtime` / `_slot_control_primed` fields they fed. They measured a driver that armed a
-// character switch without the Quit menu, which is the one thing a second load has to go through.
 pub static SYSTEM_QUIT_CONTINUE_CONFIRM_BLOCK_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Forwarded `continue_confirm` calls == world loads this session, boot included. The authoritative
 /// total-load witness; see [`crate::load_count`] for why the epoch is not.
 ///
-/// Exactly one increment per forwarded call. It used to increment twice on the `!native_slot_proven`
-/// branch (once for that branch's `FORWARD #n` label, once at the unconditional tail), inflating the
-/// only honest total by one per unproven reload; that branch now labels itself from
-/// [`SYSTEM_QUIT_CONTINUE_CONFIRM_UNPROVEN_FORWARD_COUNT`] instead. Blocked confirms return early
-/// and never reach here.
+/// Exactly one increment per forwarded call; the `!native_slot_proven` branch labels itself from
+/// [`SYSTEM_QUIT_CONTINUE_CONFIRM_UNPROVEN_FORWARD_COUNT`]. Blocked confirms never reach here.
 pub static SYSTEM_QUIT_CONTINUE_CONFIRM_ALLOW_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Forwards from outside the switch machine -- in practice the boot/title Continue. The gap between
 /// `SYSTEM_QUIT_CONTINUE_CONFIRM_ALLOW_COUNT` and the load epoch, and the reason a 3-load session
@@ -1323,11 +1153,7 @@ pub static CHILD_DONE_HELD_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static CHILD_DONE_DIAG_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_QUICKLOAD_SELECTED_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static INJECT_NAV_FRAME: AtomicUsize = AtomicUsize::new(0);
-// INJECT_NAV_LOG_COUNT (per-tap log throttle) and INJECT_NAV_CUR_BUTTONS (the schedule's per-frame
-// synthesized wButtons) were the inject-NAV drive's own counters. Writer and reader both sat behind
-// `inject_nav_enabled()`, which could only return `false`; they were left with no writer and no
-// reader in any crate and went with the gate (2026-08-26). INJECT_NAV_FRAME above keeps its name
-// but is now purely the sq-repro fresh-packet counter, which is a real live reader.
+// INJECT_NAV_FRAME above is the sq-repro fresh-packet counter.
 pub static FRAME_TIME_WORST_EPOCH: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static MOVE_PROBE_MOVED_FRAMES: AtomicUsize = AtomicUsize::new(0);
 pub static SUPPLIED_MOVEMENT_INPUT_FRAMES: AtomicUsize = AtomicUsize::new(0);
@@ -1348,10 +1174,9 @@ pub static TITLE_SETSTATE_TRACE_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0
 pub static TITLE_SETSTATE_TRACE_LAST_OWNER: AtomicUsize = AtomicUsize::new(0);
 /// Times the title step was set to `PlayGame` -- the game committing a save load.
 ///
-/// The one signal every load path shares. The boot cover's `LoadingSave` phase used to assert only
-/// from the Continue-confirm counters, so a load the game itself commits (configured-save commit ->
-/// native save-data read -> its own LoadGame builder -> this transition) left the label frozen on
-/// `PREPARING SAVE` while the bar filled from the world gauge underneath it.
+/// The one signal every load path shares, including a load the game commits itself
+/// (configured-save commit -> native save-data read -> its own LoadGame builder -> this transition),
+/// which the Continue-confirm counters miss.
 pub static TITLE_SETSTATE_PLAY_GAME_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// This epoch's baseline for [`TITLE_SETSTATE_PLAY_GAME_COUNT`].
@@ -1363,10 +1188,9 @@ pub static AV_LOG_LINES_WRITTEN: AtomicUsize = AtomicUsize::new(0);
 /// Nested VEH entries the crash logger's re-entrancy latch refused.
 ///
 /// The VEH stack-overflow semaphore. Non-zero means describing one fault faulted again on the same
-/// thread and the latch caught it -- the descent that killed ELDEN RING 1.17 with no crash record
-/// on 2026-08-28, at 4704 bytes of stack a level against a 1 MiB stack. A run that reports a fault
-/// and a non-zero refusal count is telling you the report you are reading is the outermost of a
-/// pile, and that the first `access-violation` line is the real one.
+/// thread and the latch caught it (on 2026-08-28 such a descent, 4704 bytes of stack per level
+/// against 1 MiB, killed 1.17 with no crash record). With a non-zero count, the first
+/// `access-violation` line is the real fault.
 pub static VEH_REENTRANT_REFUSALS: AtomicUsize = AtomicUsize::new(0);
 /// Crash-log lines spent on the process-fatal exception codes (stack overflow, fastfail, heap
 /// corruption, illegal instruction). Separate from the general budget below so a first-chance
@@ -1482,43 +1306,33 @@ pub static PORTRAIT_CROP_MINX: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static PORTRAIT_CROP_MINY: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub static PORTRAIT_CROP_MAXX: AtomicUsize = AtomicUsize::new(0);
 pub static PORTRAIT_CROP_MAXY: AtomicUsize = AtomicUsize::new(0);
-/// Frames actually folded into the crop envelope, saturating at `PORTRAIT_CROP_SEED_N` (40).
-///
-/// It used to increment on every `portrait_onto` call, seeding or not, which made its name a lie
-/// and its value useless: a live run read 324 against a seed window of 40, so the one question the
-/// counter exists to answer -- "is the envelope frozen yet?" -- could not be answered from it at
-/// all. Saturating makes `== PORTRAIT_CROP_SEED_N` mean frozen and `< N` mean still seeding, which
-/// is what every reader already assumed it meant. Written by `er_loading_portrait_core::portrait_onto`;
-/// read by `oracle_portrait_crop_seed_frames`; reset per portrait window alongside the four bounds.
+/// Frames actually folded into the crop envelope, saturating at `PORTRAIT_CROP_SEED_N` (40):
+/// `== PORTRAIT_CROP_SEED_N` means frozen, `< N` still seeding. Written by
+/// `er_loading_portrait_core::portrait_onto`; read by `oracle_portrait_crop_seed_frames`; reset per
+/// portrait window alongside the four bounds.
 pub static PORTRAIT_CROP_SEED_FRAMES: AtomicUsize = AtomicUsize::new(0);
 /// Times a seeding frame actually moved one of the four crop bounds outward, i.e. the number of
 /// times the frozen-to-be rect changed shape during the seed window.
 ///
-/// Separate from the frame count because the two answer different questions and only this one is
-/// about the defect the user reported -- the portrait making "micro adjustments for a few frames
-/// before settling". Apparent head size is `dst_h / crop_h` (`crop_w` cancels out of the scale), so
-/// every growth event is one visible size step, and the count is how many steps the settle took.
-/// 1 means the envelope was right from the first frame and never moved; a large count means the
-/// head shrank repeatedly on screen. Written by `er_loading_portrait_core::portrait_onto` next to the
-/// `portrait-crop[..]` log lines that carry the per-event detail; read by
+/// Apparent head size is `dst_h / crop_h` (`crop_w` cancels out of the scale), so every growth
+/// event is one visible size step: 1 means the envelope was right from the first frame, a large
+/// count means the head shrank repeatedly on screen. Written by
+/// `er_loading_portrait_core::portrait_onto` beside the `portrait-crop[..]` log lines; read by
 /// `oracle_portrait_crop_growth_events`; reset per portrait window with the bounds.
 pub static PORTRAIT_CROP_GROWTH_EVENTS: AtomicUsize = AtomicUsize::new(0);
 /// Frames the portrait compositor refused to draw because the source frame was not depth-keyed --
 /// every pixel opaque, i.e. the mask cut nothing. Written by the mask gate in
 /// `er_loading_portrait_core::portrait_onto`; read by `oracle_portrait_draw_refused_unmasked`.
 ///
-/// Why the gate needs it (2026-08-21): a live run measured `oracle_portrait_alpha_cover_pct = 99`
-/// against `oracle_depth_key_bg_pct = 76`. Those cannot both describe a keyed frame -- 99% coverage
-/// means the crop envelope grew to (near) the whole render target, which is what a single fully
-/// opaque frame folded into the 40-frame seed union does. An unmasked frame therefore does not just
-/// look wrong for one frame: it permanently pollutes the frozen crop rect and so the apparent size
-/// of the portrait for the rest of the loading screen. Refusing it is the fix; counting the refusals
-/// is how a run proves the gate engaged (0 with a bad cover_pct = the gate is not catching it).
+/// One fully opaque frame folded into the 40-frame seed union grows the crop envelope to (near) the
+/// whole render target for the rest of the loading screen (measured 2026-08-21:
+/// `oracle_portrait_alpha_cover_pct = 99` against `oracle_depth_key_bg_pct = 76`). 0 with a bad
+/// cover_pct means the gate is not catching it.
 pub static PORTRAIT_DRAW_REFUSED_UNMASKED: AtomicUsize = AtomicUsize::new(0);
 /// Same refusal one stage earlier: bakes/publishes rejected because the captured frame was unmasked,
-/// so an opaque frame never reaches the published head at all. Split from the draw counter because
-/// the two say different things -- publish refusals mean the capture side produced a bad frame, draw
-/// refusals mean one got past publish. Written by the two colour-only readback writers (the
+/// so an opaque frame never reaches the published head. Publish refusals mean the capture side
+/// produced a bad frame; draw refusals mean one got past publish. Written by the two color-only
+/// readback writers (the
 /// FrameBegin bake in `save_swap_profile_table.rs` and the default-off diagnostic publish in
 /// `dlstring_lookat_math.rs`); read by `oracle_portrait_bake_publish_refused_unmasked`.
 pub static PORTRAIT_BAKE_PUBLISH_REFUSED_UNMASKED: AtomicUsize = AtomicUsize::new(0);
@@ -1594,30 +1408,21 @@ pub static PAB_ADVANCE_ORIG: AtomicUsize = AtomicUsize::new(0);
 pub static PAB_ADVANCE_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static PAB_ADVANCE_FIRED: AtomicUsize = AtomicUsize::new(0);
 pub static PAB_ADVANCE_SETTLE: AtomicUsize = AtomicUsize::new(0);
-/// The job pointer `PAB_ADVANCE_SETTLE` is counting frames for. The settle window and the object it
-/// settles on have to be one fact: the job is re-read from `step+0x130` on every call, and the
-/// node-update detour it hangs off is the menu pass for more than one step, so a count that outlives
-/// the job it opened on lets the last frame write into whatever job is current by then. Measured in
-/// run br-20260917-153344-7356: `READY job=0x3ade0080 keycode=0xffffffff` then
-/// `SET job=0x84d8e080 keycode=0xb6d1ffff` -- two different objects, and the write landed in the one
-/// no frame had watched settle. Zero means no window is open.
+/// The job pointer `PAB_ADVANCE_SETTLE` is counting frames for. The job is re-read from
+/// `step+0x130` on every call and the node-update detour serves more than one step, so the window
+/// is tied to the job it opened on (run br-20260917-153344-7356: `READY job=0x3ade0080` then
+/// `SET job=0x84d8e080`, two different objects). Zero means no window is open.
 pub static PAB_ADVANCE_SETTLE_JOB: AtomicUsize = AtomicUsize::new(0);
-/// How many times a settle window has been opened this process. It is the log's rate limiter and
-/// the count is the diagnostic: the window re-opens once per menu-pump pass whenever the gate is
-/// live with no press-any-button in sight, so an unbounded line per arm is one line per pass. Run
-/// `br-20260917-183537-0445` measured 21,824 of them and 8.3 MB of log in four minutes. Never reset
-/// per switch -- a per-switch reset restores the flood after every switch, which is the shape this
-/// bound exists to stop.
+/// How many times a settle window has been opened this process: the log's rate limiter. The window
+/// re-opens once per menu-pump pass while the gate is live with no press-any-button (run
+/// `br-20260917-183537-0445`: 21,824 in four minutes, 8.3 MB of log). Never reset per switch.
 pub static PAB_ADVANCE_ARMS: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether the arm numbered `arms` prints its pair of `pab-advance:` lines.
 ///
-/// The first eight, then powers of two -- the `reload-drain-b80` bound from `title_tick_cover`,
-/// living here beside the counter it reads so that a host-compiled test can hold it.
-/// `product_autoload_gates.rs` is `include!`d under `#[cfg(windows)]`, so a test written next to
-/// the call site would never run on the Linux host that `stage / cargo-test` uses, and a bound with
-/// no test is the state that produced the flood in the first place. Run `br-20260917-183537-0445`
-/// measured 21,824 arms; this admits 18 of them.
+/// The first eight, then powers of two (the `reload-drain-b80` bound from `title_tick_cover`); of
+/// 21,824 arms this admits 18. Here rather than at the call site because `product_autoload_gates.rs`
+/// is `include!`d under `#[cfg(windows)]`, out of reach of the host test.
 #[must_use]
 pub fn pab_advance_arm_should_log(arms: usize) -> bool {
     arms <= 8 || arms.is_power_of_two()
@@ -1658,9 +1463,8 @@ pub static SAVE_CREATEFILEW_CONFIGURED_FILE_HITS: AtomicUsize = AtomicUsize::new
 /// through, the expected steady state. Any value above 2 means a pass-through decision was lost and
 /// the unbounded-recursion stack overflow of 2026-07-30 is back.
 ///
-/// The ntdll `NtCreateFile` detour deliberately does not count here: it is the layer beneath these,
-/// firing again under every Win32 open, so including it would put a healthy open at 2 and a healthy
-/// normalize-triggering open at 3 -- an alarm that fires on a working game is an alarm nobody reads.
+/// The ntdll `NtCreateFile` detour does not count here: it fires again under every Win32 open, and
+/// would put a healthy open at 2 and a healthy normalize-triggering open at 3.
 pub static SAVE_REDIRECT_DETOUR_MAX_DEPTH: AtomicUsize = AtomicUsize::new(0);
 /// Nested save-redirect detour entries that were degraded to a pure pass-through. Nonzero is
 /// normal (the detours do their own file I/O); it is the depth above, not this count, that
@@ -1678,17 +1482,14 @@ pub static XINPUT_GET_STATE_ORIG: AtomicUsize = AtomicUsize::new(0);
 /// and therefore needs its own cell. It shares a handler with `XInputGetState` because the two have
 /// the same signature and the same thing is done to both, but sharing the slot would be a bug: the
 /// union stores the next-in-chain pointer per registration, so a second registration into one cell
-/// would send `XInputGetState` callers down `XInputGetStateEx`'s chain. Before 2026-09-05 the Ex
-/// detour stored no original at all and silently reused `XINPUT_GET_STATE_ORIG`'s.
+/// would send `XInputGetState` callers down `XInputGetStateEx`'s chain.
 pub static XINPUT_GET_STATE_EX_ORIG: AtomicUsize = AtomicUsize::new(0);
-/// One INSTALLER at a time for the XInput detours (2026-08-31). `XINPUT_GET_STATE_ORIG == 0` was the
-/// only guard, and it is set after `MhHook::new` returns -- so two threads that both read 0 both call
-/// `MhHook::new` on the same export. `install_xinput_block` is reached from the game task
-/// (`enforce_input_block_now` / `input_trace_tick`) and from the menu thread
-/// (`system_quit_menu_window_run_post` -> `save_picker_menu_pump_drive_strip_mouse`), which is the last
-/// live path that can print `HOOK REGISTRY DUPLICATE`. Claimed with compare-exchange and released again
-/// when the install genuinely did not land: the xinput DLL loads late, so the retry is real and a
-/// permanent claim would disarm the harness on every run where the first attempt is early.
+/// One installer at a time for the XInput detours. `XINPUT_GET_STATE_ORIG` is set only after
+/// `MhHook::new` returns, and `install_xinput_block` runs from the game task
+/// (`enforce_input_block_now` / `input_trace_tick`) and the menu thread
+/// (`system_quit_menu_window_run_post` -> `save_picker_menu_pump_drive_strip_mouse`). Claimed with
+/// compare-exchange and released when the install did not land: the xinput DLL loads late, so the
+/// retry is real.
 pub static XINPUT_BLOCK_INSTALL_CLAIMED: AtomicUsize = AtomicUsize::new(0);
 /// Times that claim was released for a retry (no xinput DLL yet, or no hook landed). Non-zero is
 /// normal on an early first attempt; a value that keeps climbing means the DLL never appeared.
@@ -1732,14 +1533,6 @@ pub static OWN_LOAD_BODY_LEN: AtomicUsize = AtomicUsize::new(0);
 pub static OWN_LOAD_FED_BYTES: AtomicUsize = AtomicUsize::new(0);
 pub static OWN_LOAD_WBR_UPDATE_CALLS: AtomicU64 = AtomicU64::new(0);
 pub static OWN_LOAD_WBR_MAX_PHASE: AtomicU64 = AtomicU64::new(0);
-// OWN_LOAD_M28_DISPATCH_FIRED removed 2026-08-31. `own_load_m28_dispatch` is verify-ONLY: the
-// AddDefaultFileLoadProcess call it counted was disabled after the block getter AV-faulted, and the
-// function's own comment says "NO native call is made here". The counter therefore could not move,
-// yet it was one of five components of `world_stream_progress_watermark` in
-// scripts/er-readiness-watch.py -- a run-stopping stall decision -- documented there as
-// "increments on a working stream". It contributed a constant 0 to every stall verdict. Re-add it
-// with the increment if and when the dispatch is re-enabled. OWN_LOAD_M28_DISPATCH_DIAG_CALLS (the
-// throttle counter, genuinely written) stays.
 pub static WBR_PHASE2_DIAG_CALLS: AtomicUsize = AtomicUsize::new(0);
 pub static WBR_UPDATE_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
 pub static REQUEST_MOVE_MAP_HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
@@ -1752,12 +1545,9 @@ pub static OWN_LOAD_M28_DISPATCH_DIAG_CALLS: AtomicUsize = AtomicUsize::new(0);
 pub static SWITCH_RELOAD_FD4IO_PHASE: AtomicUsize = AtomicUsize::new(0);
 pub static SWITCH_RELOAD_FD4IO_DRAIN_WAITS: AtomicUsize = AtomicUsize::new(0);
 pub static SWITCH_RELOAD_FD4IO_COMMITTED: AtomicUsize = AtomicUsize::new(0);
-/// The three states `SWITCH_RELOAD_FD4IO_PHASE` takes. They live here, beside the atomic they
-/// describe, because reading that phase correctly requires them and the readers now span crates:
-/// the writer/owner is the root crate's `own_load::loaders` (submit -> drain -> commit), while
-/// `er-title-flow`'s b78 guard reads it to decide whether fd4io currently owns `GameMan+0xb78`.
-/// er-title-flow must not depend on the root crate, so a private `const` root-side would have
-/// forced either a duplicated literal or a host-seam call for a plain comparison against 0.
+/// The three states `SWITCH_RELOAD_FD4IO_PHASE` takes, beside the atomic: the root crate's
+/// `own_load::loaders` writes it (submit -> drain -> commit) and `er-title-flow`'s b78 guard, which
+/// cannot depend on the root crate, reads it to decide whether fd4io owns `GameMan+0xb78`.
 /// Idle(0): no reload in flight, nobody owns b78. Drain(1): the full read was SUBMITted and is
 /// being pumped to residency. Commit(2): residency reached (or the bounded drain timed out) and
 /// the feed + continue_confirm own the load.
@@ -1766,10 +1556,9 @@ pub const SWITCH_RELOAD_FD4IO_DRAIN: usize = 1;
 pub const SWITCH_RELOAD_FD4IO_COMMIT: usize = 2;
 /// Frames the b78 guard stood down because the fd4io reload machine was non-idle, i.e. frames on
 /// which the guard would have forced `GameMan+0xb78 = -1` and no longer does.
-/// This is the engagement oracle for that stand-down: a clean switch run proves only that nothing
-/// regressed, whereas `> 0` proves the new condition actually fired against a live fd4io overlap --
-/// the exact race (fd4io non-idle inside the guard's active window) that produced the black-screen
-/// softlock. Published as `oracle_switch_b78_guard_standdowns`.
+/// `> 0` proves the stand-down fired against a live fd4io overlap (fd4io non-idle inside the guard's
+/// active window, the race behind the black-screen softlock). Published as
+/// `oracle_switch_b78_guard_standdowns`.
 pub static SWITCH_RELOAD_B78_GUARD_STANDDOWNS: AtomicUsize = AtomicUsize::new(0);
 pub static MOUNT_WAITS: AtomicUsize = AtomicUsize::new(0);
 pub static WARM_KICK_FIRED: AtomicUsize = AtomicUsize::new(0);
@@ -1840,27 +1629,21 @@ pub static TITLE_OPEN_MENU_SUPPRESS_INSTALLED: AtomicUsize = AtomicUsize::new(0)
 pub static TITLE_OPEN_MENU_SUPPRESSED_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// `TitleTopDialog::open_menu` calls the suppression detour let through.
 ///
-/// The suppressed count alone cannot answer "did the native title ever open its menu again",
-/// because a pass-through is invisible: the detour only logged the calls it dropped. That
-/// ambiguity is what made the 2026-08-26 softlock unreadable from the log. Counting both sides
-/// makes the question a subtraction.
+/// With the suppressed count, says whether the native title ever opened its menu again.
 pub static TITLE_OPEN_MENU_PASSTHROUGH_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Pass-throughs that happened after at least one suppression, i.e. after the missing-save hold
 /// released.
 ///
-/// **This is the decisive one.** If a late pick releases the hold and this stays 0, the native
-/// title never re-issued `open_menu` and its rows can never be rebuilt with the save present --
-/// the pick must then trigger the open rather than wait for a retry. Nonzero says the title does
-/// retry on its own and the drop-and-retry model is sound.
+/// If a late pick releases the hold and this stays 0, the native title never re-issued `open_menu`,
+/// so the pick must trigger the open itself. Nonzero: the title retries on its own.
 pub static TITLE_OPEN_MENU_PASSTHROUGH_AFTER_SUPPRESS_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Boot default-save check vs. the container the runtime opens: 0 = not decided yet,
 /// 1 = the accepted container is the one the runtime opens (or nothing was accepted and the
 /// picker is armed, which is also correct), 2 = mismatch -- the check validated a file the
 /// runtime will never read.
 ///
-/// 2 is the 2026-08-26 failure: under Seamless the blank `ER0000.co2` was rejected, the check
-/// fell back to `ER0000.sl2`, and reported "there is a save" while ersc.dll went on to open the
-/// blank `.co2`. It cost two runs while being invisible in RAM. See
+/// 2 example: under Seamless the blank `ER0000.co2` was rejected, the check fell back to
+/// `ER0000.sl2`, and ersc.dll opened the blank `.co2` (2026-08-26). See
 /// `er_save_redirect::boot_save_container_matches_runtime`.
 pub static BOOT_SAVE_CONTAINER_MATCHES_RUNTIME: AtomicUsize = AtomicUsize::new(0);
 pub static SCENE_OBJ_PROXY_CTOR_HITS: AtomicUsize = AtomicUsize::new(0);
@@ -1887,12 +1670,11 @@ pub static PROFILE_ROW_SLOT_INFO_NON_DISPLAY: AtomicUsize = AtomicUsize::new(0);
 /// same hook; this counts the ones handed straight back to the game untouched.
 pub static PROFILE_FOREIGN_SUMMARY_ROWS: AtomicUsize = AtomicUsize::new(0);
 /// Summary populates recognised as our edited `05_010_ProfileSelect` row template (the probe field
-/// resolved to a real GFx value). Pair with `PROFILE_FOREIGN_SUMMARY_ROWS`: the split is the whole
-/// decoupling claim, and a zero here with a live ProfileSelect list means the probe is wrong.
+/// resolved to a real GFx value). Pair with `PROFILE_FOREIGN_SUMMARY_ROWS`; zero here with a live
+/// ProfileSelect list means the probe is wrong.
 pub static PROFILE_OWN_SUMMARY_ROWS: AtomicUsize = AtomicUsize::new(0);
 /// Text pushes refused because the named child does not exist on that movie (the resolve came back
-/// undefined). Before this existed those pushes were counted as successes -- SetText was called on a
-/// self-linked empty proxy and reported 109k "successful" writes to a field the movie did not have.
+/// undefined), where SetText on the self-linked empty proxy would report success.
 pub static PROFILE_STATS_PUSH_MISSING_FIELD: AtomicUsize = AtomicUsize::new(0);
 /// `MenuWindowJob::Run` passes observed for `05_010_ProfileSelect`. It ticks once per frame while
 /// that window exists, so a rise between two samples means the view is on screen right now -- which
@@ -1903,8 +1685,7 @@ pub static PROFILE_SELECT_WINDOW_RUN_TICKS: AtomicUsize = AtomicUsize::new(0);
 /// Non-zero is the guard working, not an error.
 pub static PROFILE_EDITOR_DEFERRED_APPLIES: AtomicUsize = AtomicUsize::new(0);
 /// Times the per-slot stats/name caches were dropped because the save they described stopped being
-/// the save on screen. They used to be a process-lifetime latch with no invalidation at all, so a
-/// session's first save described every ProfileSelect row forever; non-zero means a swap was noticed.
+/// the save on screen; non-zero means a swap was noticed.
 pub static PROFILE_SLOT_CACHE_INVALIDATIONS: AtomicUsize = AtomicUsize::new(0);
 /// Times those caches were refilled straight from bytes the picker already held (no second read).
 pub static PROFILE_SLOT_CACHE_PREVIEW_RELOADS: AtomicUsize = AtomicUsize::new(0);
@@ -1921,10 +1702,9 @@ pub static PORTRAIT_FACE_IDENTITY_MISMATCHES: AtomicUsize = AtomicUsize::new(0);
 /// Times the previewed save's `CS::ProfileSummary` records were put back after the game's
 /// return-title save overwrote them, and the slot mask that write covered.
 ///
-/// A switch to a foreign save that ends with zero here is a switch whose loading-screen portrait was
-/// built from whatever the game left in the records -- which, when the picked slot is the resident
-/// character's slot, is the previous character (measured run br-20260907-191016-4020). A non-zero
-/// count with a mask that omits the picked slot is the same failure with a different cause.
+/// A switch to a foreign save ending with zero here, or with a mask omitting the picked slot, built
+/// its loading-screen portrait from whatever the game left in the records (the previous character
+/// when the picked slot is the resident one; run br-20260907-191016-4020).
 pub static PROFILE_SUMMARY_REAPPLIED_AFTER_RETURN_TITLE: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_SUMMARY_REAPPLIED_SLOT_MASK: AtomicUsize = AtomicUsize::new(0);
 pub static SYSTEM_QUIT_SAVE_SWAP_POLL_TICK: AtomicUsize = AtomicUsize::new(0);
@@ -1941,12 +1721,9 @@ pub static STATS_TEXT_BUILT: AtomicUsize = AtomicUsize::new(0);
 /// `CS::ProfileSummary` record is not a character (telemetry oracle
 /// `oracle_stats_record_not_a_character`; cumulative, never reset).
 ///
-/// The point of this counter is that a blank panel is ambiguous. When the in-game save picker's
-/// browse-row labels were left in the live records, the panel rendered `[..] EldenRing` / `[ new ]`
-/// beside `RL 0` -- and once it correctly refuses to draw that, the screen looks exactly like a
-/// build with the stats feature switched off. A non-zero here says "we saw a record and refused
-/// it"; a zero alongside `oracle_stats_text_built > 0` says the feature ran and every record it
-/// read was a character. Nothing else in the telemetry can tell those two apart.
+/// A blank panel is ambiguous: non-zero here says a record was seen and refused (for example the
+/// save picker's `[..] EldenRing` / `[ new ]` browse labels left in the live records); zero beside
+/// `oracle_stats_text_built > 0` says every record read was a character.
 pub static STATS_RECORD_NOT_A_CHARACTER: AtomicUsize = AtomicUsize::new(0);
 pub static PROFILE_OFFSCREEN_SETTLE_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub static MODEL_WAS_LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -1980,10 +1757,7 @@ mod pab_advance_log_bound_tests {
         }
     }
 
-    /// The defect this bound exists for, stated as the measurement that found it: run
-    /// `br-20260917-183537-0445` armed the settle window 21,824 times in four minutes and wrote a
-    /// line for every one of them, 8.3 MB of `er-quickload-autoload-debug.log` while the player
-    /// stood still in a loaded world. No gate may write a line per frame whatever state it meets.
+    /// Run `br-20260917-183537-0445` armed the settle window 21,824 times in four minutes.
     #[test]
     fn the_measured_flood_costs_at_most_twenty_lines() {
         let printed = (1..=21_824)

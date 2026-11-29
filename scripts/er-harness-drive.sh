@@ -39,18 +39,14 @@
 #                    the host and still never be observed by the game, so this channel is not a
 #                    fallback for the keyboard one.
 #
-# The tab strip wraps, so one Z from tab 0 is the whole journey -- eight presses of the other
-# direction reach the same place and are eight more chances to land on the wrong tab.
+# The tab strip wraps, so one Z from tab 0 reaches Quit.
 #
-# The Quit tab is a 2x2 grid, not a list. Save Game starts highlighted:
+# The Quit tab is a 2x2 grid numbered across then down, as the product's row table logs it
+# ('system-quit-dup: cloned Quit rows ... row table [Save Game=#0 Return to Desktop=#1
+# Load Character=#2 Load Character from File=#3]'), opening on Save Game:
 #
 #     [Save Game]         [Return to Desktop]
 #     [Load Character]    [Load Character from File]
-#
-# So from the opening position Down reaches Load Character, not Return to Desktop; Return to
-# Desktop is one Right. The cell indices match the row table the product logs
-# ('system-quit-dup: cloned Quit rows ... row table [Save Game=#0 Return to Desktop=#1
-# Load Character=#2 Load Character from File=#3]'), so the grid is numbered across then down.
 #
 #   send 'key 0xcd 6'        Right   -- Save Game -> Return to Desktop
 #   send 'key 0xd0 6'        Down    -- Save Game -> Load Character
@@ -66,11 +62,8 @@ game_dir() {
 cmd_file() { printf '%s/er-harness-cmd.txt\n' "$(game_dir)"; }
 seq_file() { printf '%s/er-harness-cmd.seq\n' "$(game_dir)"; }
 harness_log() { printf '%s/er-input-harness.log\n' "$(game_dir)"; }
-# The row shell's log, whichever shell the profile carries. Resolved rather than named: this read
-# `er-quit-rows-debug.log` until that fork was deleted on 2026-09-20, and a hard-coded filename
-# fails by going silent -- `grep` over a file that does not exist finds no rows and the drive
-# reports a tab it never looked at. `ER_PRODUCT_LOG` overrides; otherwise the newest of the two
-# shells' logs wins, so a profile carrying either answers.
+# The row shell's log, resolved rather than named (a missing file greps silently):
+# `ER_PRODUCT_LOG`, else the newer of the two shells' logs.
 product_log() {
 	if [ -n "${ER_PRODUCT_LOG:-}" ]; then
 		printf '%s\n' "$ER_PRODUCT_LOG"
@@ -90,12 +83,8 @@ next_seq() {
 	printf '%s\n' "$current"
 }
 
-# Write one command and wait until the harness's log shows it ran.
-#
-# The wait is the acknowledgement line itself, not a sleep: `tail -f` replaying from the line the
-# log had reached before the write cannot miss an acknowledgement that lands first, and `grep -m1`
-# ends the pipeline the moment it arrives. `timeout` is the safety cap only -- a harness that is
-# not polling must fail visibly rather than hang the caller.
+# Write one command and wait for the harness's acknowledgement line: `tail -f` replays from the
+# line count taken before the write, so it cannot miss one. `timeout` is only the safety cap.
 send() {
 	local command="$1"
 	local seq
@@ -104,8 +93,7 @@ send() {
 	log=$(harness_log)
 	before=$(wc -l < "$log")
 	printf '%s\n%s\n' "$seq" "$command" > "$(cmd_file)"
-	# grep's verdict, not the pipeline's: `grep -q` ends the pipe and `tail -f` dies of SIGPIPE,
-	# which `pipefail` would otherwise report as this function failing on a command that ran.
+	# grep's verdict, not the pipeline's: under `pipefail` the SIGPIPE killing `tail -f` would fail.
 	local verdict
 	verdict=$(timeout 25 tail -n "+$((before + 1))" -f "$log" 2>/dev/null |
 		{ grep -q -m1 -F "repl: > $command" && echo matched || echo missed; })

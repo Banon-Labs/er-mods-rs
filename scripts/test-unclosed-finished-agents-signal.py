@@ -2,7 +2,8 @@
 """Behavioral tests for the cupcake signal `last_assistant_unclosed_finished_agents`.
 
 The signal emits `UNCLOSEDAGENTS:<agent id> ("<description>"); ...` when the turn ends while a
-subagent the main session launched has finished and no TaskStop has named it since; empty otherwise.
+subagent or Workflow run the main session launched has finished and no TaskStop has named it since;
+empty otherwise.
 User directive 2026-11-11, one quoted line at a time:
   "If I ever see a subagent that is finished but hasn't been closed, I always have VERY HIGH"
   "concerns that you consumed its results."
@@ -104,6 +105,33 @@ def resume(uid: str, agent: str, ok: bool = True) -> list[dict]:
     return [use(uid, "SendMessage", {"to": agent, "message": "One more pass."}), result(uid, text, not ok)]
 
 
+W1 = "w7o94dimq"
+W1_RUN = "wf_015a442b-193"
+W1_DESC = ("Find and fix the Golden Land set blowup, shrink worker memory, and harden resumable runs, "
+           "then adversarially verify each change")
+
+
+def workflow_launch(uid: str, task: str = W1, run: str = W1_RUN, desc: str = W1_DESC) -> list[dict]:
+    """The Workflow tool's launch and its result, as session 5ec7b779 recorded them on 2026-11-18."""
+    scripts = "/home/u/.claude/projects/p/s/workflows/scripts/long-run-%s.js" % run
+    return [
+        use(uid, "Workflow", {"script": "export const meta = {name: 'long-run'};"}),
+        result(uid, f"Workflow launched in background. Task ID: {task}\nSummary: {desc}\n"
+                    f"Transcript dir: /home/u/.claude/projects/p/s/subagents/workflows/{run}\n"
+                    f"Script file: {scripts}\nRun ID: {run}\n"
+                    f'To resume after editing the script: Workflow({{scriptPath: "{scripts}", '
+                    f'resumeFromRunId: "{run}"}})\n\n'
+                    "You will be notified when it completes. Use /workflows to watch live progress."),
+    ]
+
+
+def workflow_note(task: str = W1, desc: str = W1_DESC, status: str = "completed") -> str:
+    return (f"<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>w1</tool-use-id>\n"
+            f"<output-file>/tmp/x/{task}.output</output-file>\n<status>{status}</status>\n"
+            f"<summary>Dynamic workflow \"{desc}\" {status}</summary>\n"
+            "<result>[null,null,{\"key\":\"resume\"}]</result>\n</task-notification>")
+
+
 def queued_message(uid: str, agent: str) -> list[dict]:
     text = (f'{{"success":true,"message":"Message queued for delivery to {agent} at its next tool '
             'round. If it finishes first, it is resumed with the message and notifies again, so wait '
@@ -193,6 +221,44 @@ CASES = [
            "finished</task-notification>"), say(REPORT)], ALLOW, (), ()),
     ("notification quoted in the agent's own prose is not a notification",
      [user("go"), *launch("l1", A1, D1), say("A finished one reads: " + note(A1, D1))], ALLOW, (), ()),
+    # Workflow runs. Session 5ec7b779 read w7o94dimq's completed notification and never closed it;
+    # the user, 2026-11-29: "Who was responsible for closing it?"
+    ("workflow completed, not closed: names the task id and the run id",
+     [user("go"), *workflow_launch("w1"), user(workflow_note()), say(REPORT)], HALT, (W1, W1_RUN), ()),
+    ("workflow completed, notification delivered as a queue-operation",
+     [user("go"), *workflow_launch("w1"),
+      {"type": "queue-operation", "operation": "enqueue", "content": workflow_note()}, say(REPORT)],
+     HALT, (W1,), ()),
+    ("workflow failed, not closed",
+     [user("go"), *workflow_launch("w1"), user(workflow_note(status="failed")), say(REPORT)],
+     HALT, (W1,), ()),
+    ("workflow completed, then closed (TaskStop refused: no task found)",
+     [user("go"), *workflow_launch("w1"), user(workflow_note()), *stop("s1", W1, "missing"), say(REPORT)],
+     ALLOW, (), ()),
+    ("workflow completed, then closed (TaskStop refused: not running)",
+     [user("go"), *workflow_launch("w1"), user(workflow_note()), *stop("s1", W1), say(REPORT)],
+     ALLOW, (), ()),
+    ("workflow still running, no notification yet",
+     [user("go"), *workflow_launch("w1"), say("The workflow is running its three investigators.")],
+     ALLOW, (), ()),
+    ("workflow stopped while running, then the killed notification",
+     [user("go"), *workflow_launch("w1"), *stop("s1", W1, "ok"), user(workflow_note(status="killed")),
+      say(REPORT)], ALLOW, (), ()),
+    ("workflow launch refused by a hook is not tracked",
+     [user("go"), use("w1", "Workflow", {"script": "x"}),
+      result("w1", "PreToolUse:Workflow hook error: refused", True), user(workflow_note()), say(REPORT)],
+     ALLOW, (), ()),
+    ("a workflow notification with no launch here changes nothing",
+     [user("go"), user(workflow_note()), say(REPORT)], ALLOW, (), ()),
+    ("one workflow closed, one agent open: names only the agent",
+     [user("go"), *workflow_launch("w1"), *launch("l1", A1, D1), user(workflow_note()), finished(A1, D1),
+      *stop("s1", W1, "missing"), say(REPORT)], HALT, (A1,), (W1,)),
+    ("one agent closed, one workflow open: names only the workflow",
+     [user("go"), *workflow_launch("w1"), *launch("l1", A1, D1), user(workflow_note()), finished(A1, D1),
+      *stop("s1", A1), say(REPORT)], HALT, (W1,), (A1,)),
+    ("a sidechain workflow launch is not the main session's",
+     [user("go"), *[dict(e, isSidechain=True) for e in workflow_launch("w1")], user(workflow_note()),
+      say(REPORT)], ALLOW, (), ()),
 ]
 
 

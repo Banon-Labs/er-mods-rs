@@ -1,12 +1,5 @@
-// Per-load-window portrait verdict SEMAPHORES: product re-export facade.
-//
-// The window state machine, the published-vs-loaded identity check, the verdict classification and
-// the history ring moved to `er_loading_portrait_core::portrait_load_windows` with the
-// loading-cover crate extraction. Every verdict class and its meaning travelled with it.
-//
-// What stays here is the one product entry point the telemetry writer calls, wrapped so the
-// loading-cover seam is installed before any moved code runs (the moved module reaches
-// `append_autoload_debug`, `push_json_usize` and `boot_view_epoch_ms` through the two seams).
+// Per-load-window portrait verdicts: the product entry point into
+// `er_loading_portrait_core::portrait_load_windows`, installing the loading-cover seam first.
 
 /// Advance the window state machine and emit the loadwin oracles. Called from the telemetry
 /// writer on every write (~4 Hz). Read-only against game state; writes only our own counters.

@@ -1,10 +1,7 @@
 //! One thread-local re-entrancy latch, for the code paths that can be called from inside
 //! themselves.
 //!
-//! # Why this keeps being needed
-//!
-//! Three separate places in this workspace have now been killed by the same shape, and each one
-//! grew its own copy of the same latch before this module existed:
+//! The paths that need it:
 //!
 //! | where | the loop |
 //! |---|---|
@@ -179,37 +176,17 @@ mod tests {
 
 /// A re-entrancy latch shared by every module in the process, not just this one.
 ///
-/// # Why the thread-local latch above is not enough for the crash-logger VEH
-///
-/// [`ReentryLatch`] is declared in a `thread_local!` **per module**. That bounds one module
-/// guarding one path. It cannot bound the VEH, because every DLL in this workspace that links a
-/// crash logger installs its own vectored handler holding its own copy of the static. A fault
-/// raised while module A is describing a fault is therefore still a *first* entry for modules B,
-/// C and D. Each of them describes it, each description can fault in turn, and the amplification
-/// the per-module latch was added to stop returns multiplied by the number of loggers loaded.
-///
-/// Measured 2026-09-02, ELDEN RING 1.17, 24 native DLLs: one `0xc000001d` at `game+0x10043`, then
-/// 214 identical `0xc0000005` inside ntdll's unwinder, `rsp` marching from `0x10f560` down to
-/// `0x13810` -- a megabyte of stack -- until the faulting thread died and the session wedged with
-/// its window still up. Four crash logs each recorded the same storm (`er-quickload` 213,
-/// `er-net-effects` 214, `er-loading-bar` 64, `er-loading-portrait` 64). That is the per-module
-/// latch working exactly as designed, four times over, on four private copies of the flag.
-///
-/// # What is shared, and what deliberately is not
+/// [`ReentryLatch`] is per module, but every DLL that links a crash logger installs its own
+/// vectored handler, so a fault raised while module A describes a fault is a first entry for every
+/// other module (measured 2026-09-02, 1.17, 24 native DLLs: one `0xc000001d` at `game+0x10043`,
+/// then 214 `0xc0000005` in ntdll's unwinder, `rsp` from `0x10f560` down to `0x13810`, recorded by
+/// four crash logs).
 ///
 /// The backing store is a named zero-filled section (`CreateFileMappingW` against the pagefile,
-/// named with this process's id so two running games never share one), mapped by whichever module
-/// asks first and by every module after it -- the same page in all of them.
-///
-/// What the page holds is a table of the thread ids currently inside a report, not a single
-/// process-wide flag. The distinction is the one the module docs above already draw: a
-/// process-wide boolean would mute a legitimate concurrent fault on another thread, which in a
-/// crash logger silently drops most of the log. Entry is refused only when *this* thread is
-/// already reporting somewhere in the process.
-///
+/// named with this process's id), the same page in every module. It holds a table of the thread ids
+/// currently inside a report, not one flag, so a concurrent fault on another thread still reports.
 /// If the section cannot be created or mapped, the table falls back to a private per-module
-/// `static`. That is exactly today's behaviour, so a mapping failure is never worse than not
-/// having this type at all.
+/// `static`.
 pub mod process_wide {
     use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -238,10 +215,8 @@ pub mod process_wide {
 
     /// `Some(token)` when this thread is not already inside a report anywhere in the process.
     ///
-    /// `None` -- and a bump of `refusals` -- when it is, and also when the table is full. A full
-    /// table means 64 threads are reporting at once, which is itself a storm; refusing follows the
-    /// module's "unanswerable means nested" rule, because guessing the other way costs the
-    /// process.
+    /// `None` -- and a bump of `refusals` -- when it is, and when the table is full (64 threads
+    /// reporting at once), per the "unanswerable means nested" rule.
     pub fn enter(refusals: &'static AtomicUsize, thread_id: u32) -> Option<ProcessWideToken> {
         // A caller that cannot name its thread cannot be told apart from a nested one.
         if thread_id == EMPTY {

@@ -42,11 +42,9 @@ test_allow_git_commit_then_later_sed_n if {
 	count(denials) == 0
 }
 
-# --- `-n` belongs to the command it stands in (2026-10-15) --------------------
+# --- `-n` belongs to the command it stands in --------------------
 #
-# Refused that day: a commit through a heredoc, with `tail -n` in a later statement on the
-# opener's line and one apostrophe in the message. The opener line's tail was blanked with
-# the body, its `;` went, and the short-flag pattern ran from `commit` to `tail -n`.
+# A heredoc commit with `tail -n` in a later statement on the opener's line.
 refused_2026_10_15 := concat("", [
 	"git add -A -- . ':!scripts/render-scale' && git status --short | grep -c '^[AM]' && ",
 	"git commit -q -F - <<'EOF' > log 2>&1; echo exit=$?; tail -n 12 log; git log --oneline -1\n",
@@ -97,18 +95,10 @@ test_allow_git_push_dry_run_short if {
 	count(guard.deny) == 0 with input as bash_event("git push -n origin feat/x")
 }
 
-# --- Shell-wrapper payloads (2026-08-26) ---------------
+# --- Shell-wrapper payloads ---------------
 #
-# This policy recognises its verbs through commands.has_verb, whose
-# `(^|\s)verb(\s|$)` boundary a quote does not satisfy -- so a hook bypass
-# wrapped in `bash -c` produced ZERO denials, measured. The scan set is the
-# executed-text decomposition UNION the raw command, so this is strictly
-# additive: nothing this policy used to deny stopped being denied.
-#
-# The flag is assembled rather than written whole so that editing this file
-# through a Bash command is not itself denied by the unanchored
-# `contains(cmd, ...)` test these cases exercise -- which is this policy's own
-# false positive, filed rather than changed here (it is a vendored builtin).
+# The scan set is the executed texts plus the raw command. The flag is assembled so editing this
+# file through Bash is not denied by the unanchored `contains(cmd, ...)` these cases exercise.
 no_verify := concat("", ["--no", "-verify"])
 
 test_deny_wrapped_no_verify_commit if {
@@ -141,23 +131,10 @@ test_deny_eval_no_verify_commit if {
 	"BUILTIN-GIT-BLOCK-NO-VERIFY" in rule_ids(denials)
 }
 
-# --- core.hooksPath: the two tokens must be ONE assignment (2026-08-31) -------
+# --- core.hooksPath: the two tokens must be one assignment -------
 #
-# The rule used to AND `contains(cmd, "core.hookspath")` with
-# `contains(cmd, "/dev/null")` over the WHOLE command string, so a command that
-# INSTALLED hooks and merely redirected something unrelated to /dev/null was
-# denied as "Disabling git hooks is not permitted" -- measured live, while an
-# agent was repairing a core.hooksPath that had silently disabled every hook in
-# this repository since the er-effects-rs -> er-mods-rs rename.
-#
-# Both halves are tested, because dropping the `/dev/null` half would have been
-# the easy wrong fix: `git config core.hooksPath /dev/null` really does disable
-# hooks and must stay denied.
-#
-# The two tokens are ASSEMBLED for the same reason `no_verify` above is: written
-# whole, they are exactly what this rule denies, so an agent editing this file
-# through a Bash heredoc would be blocked by the rule the file tests. (The two
-# pre-existing cases below were written whole and had that problem.)
+# Both halves: installing hooks beside an unrelated /dev/null redirect is allowed, and
+# `git config core.hooksPath /dev/null` stays denied. Assembled for the reason `no_verify` is.
 hooks_path := concat("", ["core.hooks", "Path"])
 
 dev_null := concat("", ["/dev/", "null"])
@@ -271,28 +248,11 @@ test_allow_git_config_env_mismatched_indices if {
 	count(denials) == 0
 }
 
-# --- hook removal: the verb and the hook directory must be ONE statement -------
-#   (2026-08-31)
+# --- hook removal: the verb and the hook directory must be one statement -------
 #
-# Three arms of contains_hook_disable used to AND a verb test with
-# `contains(cmd, "<hooks dir>")` over the WHOLE command string -- the same
-# co-presence defect the core.hooksPath block above was narrowed to fix, one
-# screen further down the same file. It denied an install:
-#
-#     rm -rf <unrelated dir> && mkdir -p <hooks dir> && cp shim <hooks dir>/pre-push
-#
-# and then denied the bug report about that denial, because the report quoted
-# both tokens. Measured live, twice, on 2026-08-31.
-#
-# THE SENSITIVITY CASES COME FIRST ON PURPOSE. A false-positive fix that makes
-# real hook removal allowable is a strictly worse bug than the one it fixes, so
-# the deny direction is pinned in more detail than the allow direction, and two
-# of these cases are here because they went RED against an earlier draft of the
-# patch: `echo <hook> | xargs rm -f` and `find <hooks dir> | xargs rm` are real
-# deletions whose path and verb sit in DIFFERENT pipeline stages, which is why
-# the rule reads shell_statements (pipelines whole) rather than shell_segments.
-#
-# Assembled rather than written whole, for the reason given above `no_verify`.
+# The deny direction comes first and in more detail: `echo <hook> | xargs rm -f` and
+# `find <hooks dir> | xargs rm` delete across pipeline stages, which is why the rule reads
+# shell_statements. Assembled for the reason given above `no_verify`.
 hooks_dir := concat("", [".git/", "hooks"])
 
 # ---- MUST STAY DENIED --------------------------------------------------------

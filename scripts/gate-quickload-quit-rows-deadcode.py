@@ -92,9 +92,7 @@ def place(sites: list[tuple[pathlib.Path, int]]) -> int:
             continue
         # Only ever gate a declaration that starts its own line at column 0. An indented target is
         # a member of a brace group -- a `use a::{b, c}` list, a struct body -- and an attribute
-        # inside one is a syntax error, not a narrower build. Measured 2026-09-12: a pass without
-        # this guard turned 77 dead declarations into 983 errors, most of them
-        # `expected identifier, found #`, and the damage had to be unpicked file by file. An
+        # inside one is a syntax error (`expected identifier, found #`), not a narrower build. An
         # indented site is left for a person to read; it is nearly always a shared import that
         # wants restructuring rather than a gate.
         if lines[idx][:1].isspace():

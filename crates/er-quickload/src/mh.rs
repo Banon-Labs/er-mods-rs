@@ -1,67 +1,36 @@
-//! MinHook FFI + hook union for this DLL.
+//! MinHook FFI and hook union (re-exported from the shared `er-hook` crate) plus this DLL's C
+//! exports for companions.
 //!
-//! The generic implementation (the `MH_*` externs, `MH_STATUS`, the `MhHook` wrapper, and the union:
-//! `register_union_hook` + the cross-DLL chaining) moved to the shared `er-hook` crate so all three
-//! game cdylibs share one copy and MinHook's C source is compiled once. This module re-exports it, so
-//! every existing `crate::mh::{MhHook, MH_*, MH_STATUS, register_union_hook, ...}` reference is
-//! unchanged.
-//!
-//! The `er_effects_union_register_2720` C export has its definition here rather than in `er-hook`, by invoking
-//! `er_hook::export_union_registrar!`. A `no_mangle` body in an rlib is retained by every cdylib
-//! that links it, so a definition in the shared crate would make all eleven companions advertise
-//! themselves as hubs; the macro keeps the bodies in one place and the symbol opt-in per image.
-//! The only other invoker is `er-quit-menu`, which is a hub for the profiles this DLL is absent
-//! from -- see the macro's own documentation.
+//! The `er_effects_union_register_2720` export is defined here, via `er_hook::export_union_registrar!`,
+//! not in `er-hook`: a `no_mangle` body in an rlib is kept by every cdylib linking it, which would make
+//! every companion advertise itself as a hub. The only other invoker is `er-quit-menu`.
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-// `mh_install_hook_once` logs its own outcome, and this DLL's debug log is the one place a
-// failed install is visible at runtime.
 use crate::append_autoload_debug;
 
 pub use er_hook::*;
 
-/// Hand an installed detour over to MinHook and stop tracking its handle here.
-///
-/// Every hook install site used to end in `std::mem::forget(hook)` to say "this detour
-/// outlives the scope that created it". That was a no-op: `MhHook` is three raw pointers
-/// with no `Drop` impl, so dropping it never uninstalled anything -- MinHook has owned the
-/// detour since `MH_ApplyQueued`. `clippy::forget_non_drop` flags exactly that, so the
-/// intent moved here instead, where it is stated once rather than mimed 60-odd times.
-///
-/// Takes `MhHook` by value (not a generic) on purpose: a generic would silently accept a
-/// type that *does* implement `Drop` and really run its destructor.
+/// Hand an installed detour over to MinHook and stop tracking its handle. `MhHook` has no `Drop`
+/// (MinHook owns the detour after `MH_ApplyQueued`), so this only states the intent. Takes `MhHook`
+/// rather than a generic so a type with a real `Drop` cannot be passed.
 pub fn leak_installed_hook(_hook: MhHook) {}
 
-// The registrar exports, defined by the shared macro rather than written out here.
-//
-// What they are for, which the macro's own docs do not repeat: a companion loaded into the same
-// process -- the log-only `er-reload-trace` is the original one -- hooks ~40 native load and menu
-// functions that overlap this DLL's own (`0xb0fd50` continue-confirm, `0xb0f530` title-SetState).
-// If it drove its own MinHook instance, two instances patching one address would corrupt each
-// other's trampolines: the silent race the internal union was built to fix, now across images. The
-// companion calls the export instead, and its handler chains like any internal one.
-//
-// This DLL's own row cloner calls `register_union_hook5` directly rather than through the export,
-// so the five-argument spelling exists for companions. Both doors land in the same slot table, so
-// an address is owned by one dispatcher at one arity whichever way a registrant came in.
+// The registrar exports. A companion in the same process (e.g. `er-reload-trace`, which hooks ~40
+// load and menu functions overlapping ours, such as `0xb0fd50` continue-confirm) registers through
+// them instead of its own MinHook, since two instances on one prologue corrupt each other's
+// trampolines. The five-argument export is for companions; this DLL calls `register_union_hook5`
+// directly. Both land in one slot table, so each address has one dispatcher at one arity.
 er_hook::export_union_registrar!();
 
-/// C-ABI export: hold (or release, with 0) a DirectInput keyboard scancode in front of the game.
+/// C-ABI export: hold (or release, with 0) a DirectInput keyboard scancode. This DLL's DInput8
+/// keyboard `GetDeviceState` detour stamps it into the 256-byte buffer after DInput fills it, so it
+/// applies unfocused (it carried the in-world displacement on br-20260905-161450-ec54; the game
+/// imports no RawInput API, so `SendInput` cannot reach it).
 ///
-/// The only keyboard stage ER 1.17 reads. `eldenring.exe` imports no RawInput API at all, so a
-/// `SendInput` press has no code path to reach the game; what does reach it is this DLL's detour on
-/// the DInput8 keyboard `GetDeviceState`, which stamps the scancode into the 256-byte buffer after
-/// DInput has filled it. That makes the press focus-independent -- it applies with the window in the
-/// background and without ever forcing ER foreground -- and it is the same channel that carried the
-/// measured in-world displacement on br-20260905-161450-ec54.
-///
-/// It is an export rather than a second hook because the DInput vtable slot is shared: three DLLs
-/// detour it, and each linking its own MinHook instance overwrites the others' trampolines (the
-/// conflict class in `scripts/me3-dll-conflicts.toml`). `er-input-harness` needs to press keys, not
-/// to own the prologue, so it asks this DLL to stamp for it -- one instance, one owner.
-///
-/// The stamp is inert while the held code is 0, so a companion that never calls this changes nothing.
+/// An export rather than a companion's own hook: three DLLs detour that vtable slot, and separate
+/// MinHook instances overwrite each other's trampolines (`scripts/me3-dll-conflicts.toml`). Inert
+/// while the held code is 0.
 #[unsafe(no_mangle)]
 pub extern "system" fn er_quickload_hold_dinput_key(dik: u8) {
     crate::input_blocker::InputBlocker::get_instance().set_injected_key(dik);
@@ -69,56 +38,34 @@ pub extern "system" fn er_quickload_hold_dinput_key(dik: u8) {
 
 /// C-ABI export: hold (or release, with all zeroes) an XInput pad state.
 ///
-/// # Why the keyboard export is not enough
+/// The game acts on whichever device is live: on br-20260916-074718-82a9 (a pad connected, slot 0
+/// polled ~98 times a second) a held `DIK_W` moved the character 0.000 while every link of the
+/// keyboard stamp was confirmed working.
 ///
-/// They are different stages and the game acts on whichever device is live. Measured on run
-/// br-20260916-074718-82a9, a native Steam install: an `XInputGetState` counter saw 590 polls in
-/// six seconds, all on slot 0, every one returning `ERROR_SUCCESS` -- a pad is connected and ELDEN
-/// RING reads it about 98 times a second. On the same run a held `DIK_W` moved the character
-/// exactly 0.000 while every link of the keyboard chain was confirmed working: the harness reported
-/// `delivered=true`, an `Interceptor` caught `er_quickload_hold_dinput_key` with `lastDik 17`, and
-/// `oracle_dinput_kb_hook_fires` / `oracle_dinput_injected_key_stamps` both climbed. A stamp that
-/// lands in a buffer the character is not acting on is indistinguishable from no input at all,
-/// which is the trap AGENTS.md names: inject at the stage the game actually polls, and verify which.
-///
-/// `buttons` is the `XINPUT_GAMEPAD.wButtons` mask, ORed onto whatever the real pad reported so a
-/// player's own input keeps working. The two thumb values are the left stick, written only when
-/// nonzero. All zeroes is the resting state and stamps nothing.
+/// `buttons` is the `XINPUT_GAMEPAD.wButtons` mask, ORed onto the real pad's state. The thumb
+/// values are the left stick, written only when nonzero.
 #[unsafe(no_mangle)]
 pub extern "system" fn er_quickload_hold_xinput_pad(buttons: u16, thumb_lx: i16, thumb_ly: i16) {
     crate::input_blocker::InputBlocker::get_instance()
         .set_injected_pad(buttons, thumb_lx, thumb_ly);
 }
 
-/// C-ABI export: the live `05_010_ProfileSelect` dialog our save-file picker runs on, or 0.
+/// C-ABI export: the live `05_010_ProfileSelect` dialog our save-file picker runs on
+/// (`SYSTEM_QUIT_PROFILE_SELECT_WINDOW`), or 0 while it is not up.
 ///
-/// This is the only way to know which cursor is the PICKER'S. The picker's cursor is a
-/// `CS::GridControl` at `dialog + 0xa38`, whose selected cell at `+0xd4` is the field
-/// `DIALOG_SLOT_CURSOR_B0C_OFFSET` already names (`0xa38 + 0xd4 == 0xb0c`). A memory scan for the
-/// GridControl vtable finds it -- along with thirteen other live grids, indistinguishable by
-/// address. Watching the wrong one is not a small error: a drive reports "the press did nothing"
-/// while the press worked perfectly, which is exactly what happened on br-20260905-181031-f1a0 when
-/// a Right in the file browser moved a cursor nobody was looking at.
-///
-/// The dialog is whatever `SYSTEM_QUIT_PROFILE_SELECT_WINDOW` currently holds, so this answers 0
-/// until the picker is actually up -- "not open" and "open at row 0" stay distinguishable.
+/// The picker's cursor is the `CS::GridControl` at `dialog + 0xa38`, selected cell at `+0xd4`
+/// (`DIALOG_SLOT_CURSOR_B0C_OFFSET`, `0xa38 + 0xd4 == 0xb0c`). A vtable scan finds thirteen other
+/// live grids as well, indistinguishable by address.
 #[unsafe(no_mangle)]
 pub extern "system" fn er_quickload_save_picker_dialog() -> usize {
     er_telemetry_core::counters::SYSTEM_QUIT_PROFILE_SELECT_WINDOW
         .load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// C-ABI export: hold (or release, with 0) a Win32 virtual key -- including the mouse buttons.
-///
-/// `VK_LBUTTON` is 0x01, and a left click is how a pointer-driven menu is confirmed. ELDEN RING 1.17
-/// imports USER32's `GetKeyState`/`GetKeyboardState`, and this DLL detours both, authoring the answer
-/// after the original call: focus-independent, and invisible outside the process.
-///
-/// Separate from `er_quickload_hold_dinput_key` because they are different stages, not different
-/// spellings of one -- that one writes a DirectInput SCANCODE into the keyboard buffer, this one
-/// answers a virtual-key query. A run that confuses them cannot tell "the click never arrived" from
-/// "the click arrived at the wrong layer", which is the distinction every menu-drive attempt here
-/// has turned on.
+/// C-ABI export: hold (or release, with 0) a Win32 virtual key, mouse buttons included
+/// (`VK_LBUTTON` = 0x01). Answered from this DLL's USER32 `GetKeyState`/`GetKeyboardState`
+/// detours, focus-independent. A different stage from `er_quickload_hold_dinput_key`'s DirectInput
+/// scancode.
 #[unsafe(no_mangle)]
 pub extern "system" fn er_quickload_hold_vk(vk: u8) {
     crate::input_block::set_injected_vk_public(vk);
@@ -126,20 +73,12 @@ pub extern "system" fn er_quickload_hold_vk(vk: u8) {
 
 /// C-ABI export: tell the game the cursor is at `(x, y)`. Pass `u64::MAX` as `packed` to stop.
 ///
-/// `packed` is `(x << 32) | y`, one value so the pair cannot be read half-updated by the game
-/// thread mid-hit-test. This does not move the user's real pointer -- it authors the answer the
-/// game gets from USER32's `GetCursorPos`, so nothing is visible outside the process and the OS
-/// cannot fight it.
+/// `packed` is `(x << 32) | y`, so the pair is never read half-updated. Authors the game's
+/// `GetCursorPos` answer; the real pointer does not move.
 ///
-/// It exists because the ELDEN RING pause menu is a pointer hit-test, not a list index: a real
-/// mouse nudge walked one `CS::GridControl`'s hovered cell through 5, 6, 1, 2, 4, 3, 2, 17 while
-/// every other live grid held still, and no pad axis or button write has ever moved it. Writing the
-/// menu's own pointer pair does not work either -- the game refreshes it from the cursor each frame
-/// (five coordinates written, `wrote=true` each time, hovered cell never left 0 on
-/// br-20260905-175511-72a6). USER32 is where the mouse actually enters the process.
-///
-/// An export rather than a second hook for the reason every other one here is: `er-input-harness`
-/// needs to point, not to own the USER32 prologue.
+/// The pause menu is a pointer hit-test: a real mouse moved one `CS::GridControl`'s hovered cell
+/// while no pad write ever did, and writing the menu's own pointer pair is overwritten each frame
+/// (br-20260905-175511-72a6). An export so `er-input-harness` need not own the USER32 prologue.
 #[unsafe(no_mangle)]
 pub extern "system" fn er_quickload_hold_cursor_pos(packed: u64) {
     crate::input_block::set_injected_cursor_pos(packed);
@@ -147,34 +86,20 @@ pub extern "system" fn er_quickload_hold_cursor_pos(packed: u64) {
 
 /// C-ABI export: the live `CS::LoadingScreenData*`, or 0 when no loading screen is up.
 ///
-/// Published for the standalone `er-crash-logging` hang watchdog, which needs this object to
-/// detect a stuck load -- a failure its frame counter structurally cannot see, because frames keep
-/// advancing through a loading screen (measured on a Seamless invasion-load softlock, 2026-08-15:
-/// eleven minutes at 12% with the frame counter ticking throughout).
-///
-/// It is an export rather than a second hook for the same reason `er_effects_union_register_2720` exists.
-/// This DLL already detours the loading-screen update (`er-loading-portrait-core`, RVA 0x90bd00) and
-/// records the object there; a companion installing its own MinHook on that same prologue would
-/// corrupt trampolines, which is the conflict class tracked in `scripts/me3-dll-conflicts.toml`. So
-/// the companion polls this instead, on the thread it already runs.
-///
-/// Returns 0 before the first loading screen (the underlying cell starts at `usize::MIN`), which
-/// callers must treat as "no data" rather than as an address.
+/// For the `er-crash-logging` hang watchdog: frames keep advancing through a stuck loading screen
+/// (a Seamless invasion-load softlock, 2026-08-15, sat at 12% for eleven minutes), so it needs this
+/// object. Recorded by this DLL's loading-screen update detour (`er-loading-portrait-core`, RVA
+/// 0x90bd00); exported so the companion need not hook that prologue too. 0 means no data.
 #[unsafe(no_mangle)]
 pub extern "system" fn er_quickload_loading_screen_data() -> usize {
     er_loading_portrait_core::layout::LOADING_SCREEN_LAST_DATA
         .load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Robust "install this MinHook detour exactly once" primitive shared by the boot-time hook installs. Fixes
-/// the non-deterministic MinHook install races (2026-07-15): these installs are retried per game-tick until
-/// they land, and the old `load()!=NOT?return` guard did not block a REENTRANT call while the first was
-/// mid-install (the flag was only set on full success), so an install ran twice -> double MhHook::new
-/// (ALREADY_CREATED) + a `queue_enable`+shared-`MH_ApplyQueued` race -> the handler non-deterministically
-/// never fired (intermittent ghosting, dead slot-pick, reload crash). This helper: (1) atomic once-claim on
-/// `flag` so only the first caller proceeds; (2) atomic single-target `MH_EnableHook` (no shared queue);
-/// (3) adopts `MH_ERROR_ALREADY_CREATED` and treats `MH_ERROR_ENABLED` as success. Rolls `flag` back to
-/// `not_installed` only on a real failure so a later tick retries. `addr` is the already-resolved target VA.
+/// Install a detour exactly once, for installs retried per game tick: an atomic once-claim on `flag`
+/// (a reentrant second install raced MinHook's shared queue and the handler sometimes never fired),
+/// registration through the hook union, and `flag` rolled back to `not_installed` only on a real
+/// failure so a later tick retries. `addr` is the resolved target VA. Logs its own outcome.
 #[allow(dead_code)] // The save-flow boxes that retried through it moved to `er-quit-menu-core`.
 pub(crate) fn mh_install_hook_once(
     flag: &AtomicUsize,
@@ -196,9 +121,8 @@ pub(crate) fn mh_install_hook_once(
     {
         return flag.load(Ordering::SeqCst) == installed_yes;
     }
-    // Union (2026-07-16): register through the hook union instead of a bare MhHook. If another feature
-    // already hooks this game address, we chain onto it (no silent drop, no install-order race) rather
-    // than losing the single MinHook slot. `orig` is wired to the next handler (or the real trampoline).
+    // Through the union: an existing hook on this address is chained onto rather than lost. `orig`
+    // gets the next handler (or the real trampoline).
     let handler_fn: crate::mh::UnionFn =
         unsafe { std::mem::transmute::<*mut c_void, crate::mh::UnionFn>(handler) };
     match unsafe { crate::mh::register_union_hook(addr, handler_fn, orig) } {

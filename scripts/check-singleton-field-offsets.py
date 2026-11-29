@@ -106,10 +106,8 @@ REPO = str(er_game_image.REPO)
 
 # How many instructions after the singleton load may still be reading through it. The
 # register-clobber, branch and function-end stops in `_follow` are what actually bound the window;
-# this is the belt. The function-end stop is the one that matters: before it landed (2026-08-31) a
-# wider window read phantom fields out of the next function, decoded from the de-Arxan'd image's
-# leftover gap bytes. With it in place no window size changes the answer much, and 5 is what the
-# frozen counts were measured at.
+# this is the belt. The function-end stop is the one that matters (without it a wider window reads
+# phantom fields out of the next function); 5 is what the frozen counts were measured at.
 FOLLOW_INSNS = 5
 # Widest plausible struct. Anything past this is an array stride or a mask, not a field.
 FIELD_MAX = 0x20000

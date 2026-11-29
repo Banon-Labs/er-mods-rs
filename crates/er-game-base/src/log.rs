@@ -1,30 +1,14 @@
 //! Tier A: fresh-per-process file logger + game-directory resolver.
 //!
-//! The three DLLs each hand-copied a `log_line` / `append_autoload_debug`
-//! writer. This is the shared core, parameterized by target filename. Callers
-//! keep their own named wrappers (e.g. the product's `append_autoload_debug`,
-//! `append_continue_trace`) over these primitives so log paths / prefixes stay
-//! owned by each caller.
+//! The shared core, parameterized by target filename; callers keep their own named wrappers (e.g.
+//! the product's `append_autoload_debug`, `append_continue_trace`).
 //!
 //! # A log describes exactly one process run
 //!
-//! Standing rule (2026-08-04): no product DLL, shell or harness in this repo may
-//! append to a log across runs. Every log file is truncated by the first write of
-//! the process that owns it; keeping an older run means copying the file aside
-//! yourself, not letting it accumulate.
-//!
-//! The concrete failure that set the rule: `er-invasion-warp` opened its log
-//! with a plain `append(true)` on a fixed name next to the game executable. Twelve
-//! separate launches piled into one 565 KB file, so a count taken over it ("37
-//! confirms") read as one run doing something 37 times when it was really twelve
-//! runs -- and per-run state could only be recovered by hand-splitting on the
-//! module-base banner. Worse, lines from builds that no longer exist sat
-//! indistinguishably next to lines from the build under test.
-//!
-//! [`begin_fresh_run`] is the one-shot that enforces it, and
-//! [`open_fresh_run_append`] is the only sanctioned way to open a log for append.
-//! `scripts/check-fresh-run-logs.py` fails the build on any other `.append(...)`
-//! opener, so the rule is executable rather than a comment.
+//! Every log file is truncated by the first write of the process that owns it (an appended log
+//! mixes runs and builds: twelve launches once piled into one 565 KB file). [`begin_fresh_run`] is
+//! the one-shot that does it, and [`open_fresh_run_append`] is the only sanctioned way to open a
+//! log for append; `scripts/check-fresh-run-logs.py` fails the build on any other `.append(...)`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -38,11 +22,8 @@ use std::sync::Mutex;
 /// or harness globbing `*.log` must not pick the stale generation up as if it were
 /// live. This is not a rotation system -- run N-2 is gone.
 ///
-/// The invariant is that `<name>.prev` holds the run immediately before the live file,
-/// or does not exist. Several harnesses delete the log before launching (`rm -f
-/// "$GAME_DIR"/er-quickload-*.log`), which leaves nothing to rotate; the older `.prev` is
-/// dropped in that case rather than left sitting next to a fresh log looking one run
-/// old when it is three. Keeping a run means copying it somewhere of your own.
+/// `<name>.prev` holds the run immediately before the live file, or does not exist: when a
+/// harness deleted the log before launching, the older `.prev` is dropped.
 pub const PREVIOUS_RUN_SUFFIX: &str = ".prev";
 
 /// Log paths this process has already freshened. One entry per log file (a handful
@@ -70,27 +51,13 @@ pub fn game_directory_path() -> Option<PathBuf> {
 /// Where this run's copy of `default_name` goes: the launcher's `env_var` redirect if it set
 /// one, otherwise `default_name` beside `eldenring.exe`.
 ///
-/// # Why a redirect knob is not optional for an artifact
+/// A game-directory artifact is single-slot ([`begin_fresh_run`] keeps one previous generation),
+/// so a launcher redirects it into a directory unique to the run; a run killed mid-write still
+/// leaves what it wrote.
 ///
-/// A game-directory artifact is single-slot. [`begin_fresh_run`] keeps exactly one previous
-/// generation, so two launches lose the run before last, and a harness that clears the live file
-/// pre-launch takes the `.prev` with it. Several sessions launch concurrently in this repo, which
-/// makes that the normal case rather than a race. The fix is to redirect the writer at launch into
-/// a directory unique to the run: two runs then never share a path, and a run that is killed
-/// mid-write still leaves everything it wrote where it wrote it — unlike a copy at teardown, which
-/// a crashed run never reaches and which by then could only preserve the copier's own output.
-///
-/// # Why the game-directory fallback stays
-///
-/// The env has to survive `launch.sh` -> me3 -> Proton, and if it does not the DLL must still write
-/// somewhere rather than silently write nowhere: a missing artifact reads as "the feature did not
-/// fire", which is the exact false negative this whole path exists to prevent. An empty value is
-/// treated as unset for the same reason — `PathBuf::from("")` opens nothing, so honouring it
-/// literally would turn a mis-quoted shell variable into a run that logs into the void.
-///
-/// The fallback is resolved against the game directory, never the CWD: me3 launch wrappers set the
-/// process CWD to arbitrary Windows directories, so a bare relative name scatters a run's evidence
-/// away from the rest of its artifacts.
+/// The fallback stays so a lost env (`launch.sh` -> me3 -> Proton) still writes somewhere; an empty
+/// value counts as unset (`PathBuf::from("")` opens nothing). It resolves against the game
+/// directory, never the CWD, which me3 launch wrappers set arbitrarily.
 pub fn redirected_artifact_path(env_var: &str, default_name: &str) -> PathBuf {
     std::env::var_os(env_var)
         .map(PathBuf::from)
@@ -110,19 +77,11 @@ pub fn redirected_artifact_path(env_var: &str, default_name: &str) -> PathBuf {
 /// different from "truncate on every write" (the latter would lose the run's own
 /// earlier lines).
 ///
-/// # Why a re-entrancy guard on a logger
+/// Re-entrancy: both file operations reach `kernel32!CreateFileW`, which the product DLL detours
+/// in every save mode, and the detour logs. Re-entering would deadlock on `FRESHENED`, so the
+/// thread-local latch makes the nested call a no-op.
 ///
-/// Both file operations below reach the OS through `kernel32!CreateFileW`, which the
-/// product DLL DETOURS in every save mode -- and the detour logs. So a rotate can
-/// arrive straight back here on the same thread. Re-entering would deadlock on
-/// `FRESHENED`; the thread-local latch turns the nested call into a no-op instead. A
-/// line about opening a log is worth nothing, and the nested writer simply appends to
-/// the file this call is about to truncate.
-///
-/// # Failure is latched on purpose
-///
-/// A directory that refuses the truncating open below refuses an appending open too,
-/// so retrying on the next line buys nothing but a syscall per line.
+/// Failure is latched: a directory that refuses the truncating open refuses an appending one too.
 pub fn begin_fresh_run(path: &Path) {
     let entered = FRESHENING
         .try_with(|freshening| !freshening.replace(true))
@@ -164,19 +123,9 @@ pub fn begin_fresh_run(path: &Path) {
         .truncate(true)
         .open(path)
     {
-        // The first line of every log says which binary wrote it.
-        //
-        // Placed here, in the one-shot every sanctioned opener already routes through, because
-        // the alternative -- asking each DLL to log its own identity at boot -- is a rule that
-        // holds until someone adds the twentieth shell and forgets. `er-invasion-warp` is
-        // the worked example: its opening line was `loaded module_base=0x…`, and dating a
-        // tester's log on 2026-08-24 meant string-matching its format literals against the
-        // repo, which could only prove "not older than 2026-08-18" because no later commit
-        // happened to change a line it prints.
-        //
-        // Failure is ignored for the same reason every other write here ignores it: a
-        // read-only game directory must degrade to fewer lines, never to a panic on the game
-        // thread.
+        // The first line of every log says which binary wrote it; here, because every sanctioned
+        // opener routes through this one-shot. Failure is ignored: a read-only game directory
+        // degrades to fewer lines, never to a panic on the game thread.
         let _ = writeln!(file, "{}", crate::build_id::identity_line());
     }
 }

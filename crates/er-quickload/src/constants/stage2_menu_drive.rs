@@ -1,12 +1,11 @@
 // ============================================================================================
-// stage 2 -- the verified in-context menu-drive that actually completes a character load.
-// After PHASE_MENU_BUILD identifies the Load-Game leaf d180 (MENU_LOAD_GAME_ITEM), stage 2
-// invokes its +0xa8 functor (-> ProfileLoadDialog), sets the dialog slot cursor, calls the
-// dialog's vtable-slot-20 `load_activate` (which reads the cursor [dialog+0xb0c] -- Not an
-// arg), lets the native menu pump tick the registered selector step 0x1408281f0 (which
-// populates iodev io18/io20 and runs the menu deserialize 0x14082d6e0 -> ac0=N + c30=real +
-// character applied, b80-independent), then `continue_confirm` 0x140b0fd50 -> SetState(5).
-// Offsets verified against the 1.16.2 decrypted exe (stage-2 spec 2026-06-16); addresses are 2.7.2.0.
+// Stage 2: the in-context menu drive that completes a character load. After PHASE_MENU_BUILD
+// finds the Load-Game leaf d180 (MENU_LOAD_GAME_ITEM), it invokes its +0xa8 functor
+// (-> ProfileLoadDialog), sets the dialog slot cursor, calls the dialog's vtable-slot-20
+// `load_activate` (which reads the cursor [dialog+0xb0c], not an arg), lets the native menu pump
+// tick the selector step 0x1408281f0 (populates iodev io18/io20 and runs the menu deserialize
+// 0x14082d6e0 -> ac0=N + c30=real + character applied), then `continue_confirm` 0x140b0fd50 ->
+// SetState(5). Offsets verified against the 1.16.2 decrypted exe; addresses are 2.7.2.0.
 // ============================================================================================
 pub(crate) use er_title_flow::OWN_STEPPER_PHASE_S2_ACTIVATE;
 pub(crate) use er_title_flow::ProfileLoadMenuRva;
@@ -36,19 +35,13 @@ pub(crate) const MENU_ITEM_CTX_10_OFFSET: usize =
     core::mem::offset_of!(MenuWindowJobLayout, dialog_context);
 pub(crate) const MENU_ITEM_DIALOG_RESULT_130_OFFSET: usize =
     core::mem::offset_of!(MenuWindowJobLayout, dialog_result);
-/// The `_Do_call` this file used to call the main-title Continue row action. It is not one, and
-/// nothing should be identified as Continue by matching it.
+/// A `_Do_call` that is not the Continue row action; do not identify Continue by it.
 ///
 /// `0x140765e80` (2.7.2.0) is a nine-byte adjustor thunk onto `FUN_1407652c0`, which allocates
-/// `0xaa0` bytes and builds a `MenuWindow` from whatever scaleform resource name its caller passes.
-/// Its single data xref is slot 2 of the `_Func_impl` vtable at `0x142aa0b38`, and the one builder
-/// that constructs that functor is `FUN_140765590`, which passes `L"01_900_Black"` -- the black fade
-/// screen. So every job this matches is a fade window, which is why the candidate counters read
-/// `idle_accept_hits = 18851, native_accept_hits = 0` on run br-20260913-033803-0fc0 and
-/// `998 / 0` on br-20260913-040611-5d26 after the command list was finally built with its rows.
-///
-/// The real Continue row is not a `MenuWindowJob` at all, so no accept predicate on one can ever
-/// promote it: see [`TITLE_COMMAND_LIST_CONTINUE_FUNCTOR_VTABLE_RVA`].
+/// `0xaa0` bytes and builds a `MenuWindow` from the scaleform resource name its caller passes. Its
+/// single data xref is slot 2 of the `_Func_impl` vtable at `0x142aa0b38`, whose only builder
+/// `FUN_140765590` passes `L"01_900_Black"`, the black fade screen. The real Continue row is not a
+/// `MenuWindowJob`: see [`TITLE_COMMAND_LIST_CONTINUE_FUNCTOR_VTABLE_RVA`].
 pub(crate) const MENU_TITLE_CONTINUE_DOCALL_RVA: usize = 0x00765e80;
 
 /// `std::_Func_impl` vtable of the title command list's Continue row action (2.7.2.0 `0x142b2ba38`).
@@ -82,12 +75,10 @@ pub(crate) const TITLE_COMMAND_LIST_ROW_STRIDE: usize = 0x210;
 /// `f(rcx = MenuWindow*)`: calls `MenuJobResult::SetResult(&r, Failed=3, 0)` then invokes the
 /// receiver's own vtable slot +0x60. It is a close-with-Failed, not an item submit or accept
 /// (Success is 2; the sibling emits 4). Its caller is `CS::MenuWindowJob::Run`, not `::Update`.
-/// Renamed 2026-08-01 -- the old name and doc asserted three things the dump contradicts.
 ///
-/// # Everything after the request is the engine's
+/// # The chain it starts (the orphan-title close)
 ///
-/// This call is the whole of the orphan-title fix, so the chain it starts is written down where the
-/// address is named. `MenuWindow::Close` (2.7.2.0 `0x140748180`, slot 12) latches `MenuWindow+0x3b0` so a
+/// `MenuWindow::Close` (2.7.2.0 `0x140748180`, slot 12) latches `MenuWindow+0x3b0` so a
 /// second request is ignored, plays the fade, and schedules the write of the terminal result to
 /// `MenuWindow+0x1e8`. The next `CS::MenuWindowJob::Run` reads that, `MenuJobResult::ShouldContinue`
 /// (1.16.2 `0x1407a9200`, `CMP dword ptr [RCX],0x1; SETA AL`) answers true, and (1.16.2)
@@ -125,11 +116,9 @@ pub(crate) enum GameManMapId {
 }
 
 pub(crate) const GAME_MAN_NEWGAME_DEFAULT_MAP: i32 = GameManMapId::NewGameDefault as i32;
-/// Stage 2 invocation is gated by concrete menu/action/dialog readiness, not by a fixed
-/// post-open settle frame count.
 /// Wall-clock fail-safe per S2 phase before failing closed (stay at the menu, no SetState(5),
-/// no write). Readiness is still semantic (`ProfileLoadDialog`, selector tick, mount latch, char
-/// fingerprint), not elapsed time.
+/// no write). Readiness itself is semantic (`ProfileLoadDialog`, selector tick, mount latch, char
+/// fingerprint).
 pub(crate) const OWN_STEPPER_S2_PHASE_MAX: u64 = OWN_STEPPER_S2_PHASE_TIMEOUT_MS;
 /// Per-phase poll counter for S2 diagnostics/log throttling, not a readiness gate.
 pub(crate) static OWN_STEPPER_S2_WAITS: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);

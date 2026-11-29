@@ -88,58 +88,31 @@ INPUT_CHANNEL_KNOBS = frozenset(
 # source file and a literal that must still be present there, so this list goes red rather than
 # quietly describing a crate that has moved on.
 #
-# Empty since 2026-08-31. Every artifact is redirectable; each one that was not is frozen in
-# `RECOVERED_KNOBS` below so the fix cannot be undone silently. No count is written here on
-# purpose -- the list is the count, and a number in prose beside a list is a number that goes
-# stale the next time somebody appends a row.
+# Empty: every artifact is redirectable, and each one that was not is frozen in `RECOVERED_KNOBS`.
 NO_KNOB_ARTIFACTS: tuple[tuple[str, str, str, str, int], ...] = ()
 
-# The artifacts that had no knob until 2026-08-31, and the knob each must now resolve to.
-#
-# Why this OUTLIVES the fix. Deleting the rows would make the audit shrink quietly if a knob were
-# ever removed: the artifact would stop being demanded of launchers, every gap involving it would
-# vanish from the report, and a file writing into the single-slot game directory would look like
-# progress. Each pair is checked against the knobs parsed out of the Rust, so losing one is a
-# failure rather than a smaller number. `er-reload-trace.log` is first because it is the largest
-# producer in the repo (~655 MB/hour) and was the least movable.
+# Artifacts that once had no knob, and the knob each must resolve to. Kept so that a removed knob
+# is a failure, not a quietly smaller audit: each pair is checked against the knobs parsed out of
+# the Rust. A shell with two files (portrait, save census) gets a knob per file because its smoke
+# reads them for different verdicts.
 RECOVERED_KNOBS: tuple[tuple[str, str], ...] = (
     ("er-reload-trace.log", "ER_QUICKLOAD_RELOAD_TRACE_PATH"),
     ("er-input-harness.log", "ER_QUICKLOAD_INPUT_HARNESS_LOG_PATH"),
     ("er-input-harness-phases.jsonl", "ER_QUICKLOAD_INPUT_HARNESS_PHASES_PATH"),
     ("er-diag-harness.log", "ER_QUICKLOAD_DIAG_HARNESS_PATH"),
     ("er-telemetry-timeseries.jsonl", "ER_QUICKLOAD_TIMESERIES_PATH"),
-    # Found while wiring the five above: an undeclared artifact this inventory had never listed,
-    # written with a bare `fs::write` so it kept zero previous generations.
     ("er-cpu-profile.txt", "ER_QUICKLOAD_CPU_PROFILE_PATH"),
-    # The badge shell's log, added 2026-08-31 for the same reason and one worse: Both of its
-    # launchers deleted it from the game directory before launching, which takes the `.prev` with
-    # the live file -- two prior runs' evidence, neither of them the deleting run's.
     ("er-armament-icons.log", "ER_QUICKLOAD_ARMAMENT_ICONS_PATH"),
-    # The standalone portrait shell's two files, the last artifacts in the repo with no knob. Both
-    # resolved against the process CWD rather than even the game directory, so no launcher could
-    # move them, and `run-portrait-dll-standalone-smoke.sh` `rm -f`'d both before launching --
-    # dropping the live file and the `.prev` behind it, two prior runs at once. They get one knob
-    # each because that smoke reads them for different verdicts (attach/Present out of the run log,
-    # "did anything fault" out of the crash log); a single shared knob would move whichever the
-    # launcher named and leave the other where the next launch destroys it.
     ("er-loading-portrait.log", "ER_QUICKLOAD_LOADING_PORTRAIT_PATH"),
     ("er-loading-portrait-crash-log.txt", "ER_QUICKLOAD_LOADING_PORTRAIT_CRASH_LOG_PATH"),
-    # The save-census shell's two files, and the last artifacts in the repo without a knob. The
-    # telemetry is the one that matters: it is the run-stopping oracle of a save-suppression proof
-    # (`escaped_write_sites` must be empty), and it publishes with a write-tmp-then-rename, so it
-    # kept zero previous generations -- the last run's verdict was gone the instant this run
-    # installed, with no `.prev` behind it. `run-save-census-probe.sh` `rm -f`'d both out of the
-    # game directory before launching, which also takes the `.prev` behind the live file. They get
-    # one knob each because that probe reads them for different things (the text log for what the
-    # DLL did, the JSON for the verdict); a single shared knob would move whichever the launcher
-    # named and leave the other where the next launch destroys it.
+    # The telemetry is the run-stopping oracle of a save-suppression proof (`escaped_write_sites`
+    # must be empty), published with a write-tmp-then-rename, so it keeps no previous generation.
     ("er-save-disable.log", "ER_QUICKLOAD_SAVE_DISABLE_LOG_PATH"),
     ("er-save-disable-telemetry.json", "ER_QUICKLOAD_SAVE_DISABLE_TELEMETRY_PATH"),
 )
 
 # Artifacts that a knob moves without naming, because the writer derives their directory from
-# another knob's parent. Recording this is the difference between "the portrait dumps are lost" and
-# "the portrait dumps follow the autoload debug log", which is a 63 MB difference per run.
+# another knob's parent (the portrait dumps follow the autoload debug log, 63 MB per run).
 DERIVED_ARTIFACTS: tuple[tuple[str, str, str, str, int], ...] = (
     (
         "portrait-capture-slot*.bin",
@@ -160,8 +133,7 @@ NO_ROTATION_KNOB_ARTIFACTS = frozenset(
         # profile is gone the instant this one dumps, with no `.prev` behind it.
         "er-cpu-profile.txt",
         # `er-save-disable/src/telemetry.rs` publishes to a per-serial tmp file and renames over
-        # the target, so nothing is ever rotated aside. This is the run-stopping oracle of a
-        # save-suppression proof, and it was the least recoverable artifact in the table.
+        # the target, so nothing is ever rotated aside.
         "er-save-disable-telemetry.json",
         # `er-cel-shade/src/exports.rs` replaces it once a second through
         # `er_hotkey_config::write_atomic`, a write-tmp-then-rename.
@@ -209,29 +181,21 @@ def _rust_sources() -> list[Path]:
 
 ENV_LOOKUP = re.compile(r'env::var(?:_os)?\(\s*"(ER_QUICKLOAD_[A-Z0-9_]+)"')
 # The fallback the resolver hands back when the env var is unset. Either a literal filename or a
-# `const` naming one -- both forms are in the tree, and reading only the literal form picked up an
-# unrelated string from a neighbouring function and reported it as a knob's default.
+# `const` naming one: both forms are in the tree.
 FALLBACK = re.compile(
     r'(?:join|PathBuf::from)\(\s*(?:"(?P<literal>[A-Za-z0-9._-]+\.(?:log|jsonl|json|txt|bin))"'
     r"|(?P<ident>[A-Z][A-Z0-9_]{3,}))\s*\)"
 )
 CONST_STR = r'const\s+{name}\s*:\s*&(?:\'static\s+)?str\s*=\s*"([^"]+)"'
 
-# The second shape, and the reason there is one. Five writers had no knob at all, and the obvious
-# fix -- paste `input_trace_path()`'s six lines into each -- would have put five copies of the
-# GAME_DIR fallback in five crates, which is the duplication `er_game_base::log` exists to end.
-# They call the shared resolver instead, naming their own env var and default:
+# The second shape: writers that call the shared resolver, naming their own env var and default:
 #
 #     er_game_base::log::redirected_artifact_path("ER_QUICKLOAD_RELOAD_TRACE_PATH", LOG_PATH)
 #
-# It is also what keeps `er-reload-trace` inside `.auto/reload_trace_policy.rego`, which forbids
-# that crate from reading the environment itself. The knob is still declared at the writer, so this
-# parse still reads the table out of the code rather than out of a list someone must remember to
-# update. A trailing comma is optional because rustfmt adds one whenever the call wraps.
-# The env var may be a const too, and requiring a literal there silently lost three knobs. The
-# three standalone quit shells each declare `const LOG_PATH_ENV: &str = "ER_QUICKLOAD_..._PATH"`
-# and pass the const, so this regex matched none of them and the audit reported the launcher was
-# redirecting knobs "not honoured" -- when the crates honour them and the parse could not see it.
+# (which also keeps `er-reload-trace` inside `.auto/reload_trace_policy.rego`, which forbids that
+# crate from reading the environment itself). A trailing comma is optional because rustfmt adds one
+# whenever the call wraps. The env var may be a const too (the standalone quit shells declare
+# `const LOG_PATH_ENV: &str = "ER_QUICKLOAD_..._PATH"` and pass the const).
 SHARED_RESOLVER = re.compile(
     r'redirected_artifact_path\(\s*(?:"(?P<env>ER_QUICKLOAD_[A-Z0-9_]+)"'
     r'|(?P<env_ident>[A-Z][A-Z0-9_]{3,}))\s*,\s*'
@@ -399,9 +363,8 @@ def discover_knobs() -> list[Knob]:
 
 # A launch is a command, not a mention. Every shape below requires the me3 binary or the user
 # launcher to appear as something the shell runs -- `"$ME3" ... launch`, `"$PRODUCT_LAUNCHER"`,
-# `bash .../launch.sh`. Matching the bare words `launch -g eldenring` instead pulled in a usage
-# comment in a release-staging script and a printed hint string in a read-only diagnostic, and a
-# report padded with files that write nothing is how a real finding gets scrolled past.
+# `bash .../launch.sh`; the bare words `launch -g eldenring` also appear in usage comments and
+# printed hints.
 #
 # `\s` after the binary and around `launch` are load-bearing: without them `$ME3_PID` followed later
 # on the line by `me3-launch.pid` reads as an me3 launch, and a pid-file write is not a run.
@@ -412,24 +375,13 @@ LAUNCH_SHAPES = (
     re.compile(r"\slaunch\s[^\n]*(?:--steam-dir|-g\s+eldenring)|--steam-dir[^\n]*\slaunch\s"),
     re.compile(r'"\$(?:PRODUCT_LAUNCHER|LAUNCHER)"'),
     re.compile(r"(?:bash|exec|sh)\s+[^\n]*launch\.sh"),
-    # The shape that was missing. `scripts/me3-launch-lib.sh` exists so a caller does not have to
-    # spell the me3 command itself, and the effect was that three real launchers -- run-golden-
-    # observe.sh, run-portrait-dll-standalone-smoke.sh, smoke-save-picker-dll.sh -- ran the game
-    # through `me3_launch "$PROFILE"` and were invisible to this audit entirely. Not "reported and
-    # exempt": absent, which reads exactly like a clean tree. The trailing `["'$]` is what keeps the
-    # library's own `me3_launch() {` definition from matching its own helper.
+    # A launch through `scripts/me3-launch-lib.sh`'s `me3_launch "$PROFILE"`. The trailing `["'$]`
+    # keeps the library's own `me3_launch() {` definition from matching.
     re.compile(r"^\s*me3_launch\s+[\"'$]"),
 )
 # The shells that write a KNOBBED artifact. A launcher that loads none of them is not asked to
-# redirect anything: demanding it from a vanilla trace run or a release-staging script produces a
-# wall of findings about files those runs never create, and a wall of irrelevant findings is how a
-# real one gets skipped.
-#
-# It was `er_quickload.dll` alone until 2026-08-31, which was correct only while the product was the
-# only shell with redirect knobs. Giving the reload trace, both input-harness files, the diag harness
-# and the telemetry timeseries their own knobs made four more shells artifact writers, and
-# `run-armament-icons-smoke.sh` -- which loads the harness and telemetry DLLs and never mentions the
-# product -- was invisible to this audit until the list grew with them.
+# redirect anything, since a vanilla trace run or a release-staging script never creates those
+# files. Grow this list when a shell gains a knob.
 ARTIFACT_WRITING_SHELLS = (
     "er_quickload.dll",
     "ER_QUICKLOAD_",
@@ -442,14 +394,8 @@ ARTIFACT_WRITING_SHELLS = (
 # A `#` comment only talks about a launch.
 NOT_A_COMMAND = re.compile(r"^\s*(?:#|//)")
 
-# ...and so does a HEREDOC body, which is data the script prints, not a command it runs.
-# `stage-autoload-release.sh` stages a release payload and launches nothing; it was reported for
-# all fourteen knobs because its `usage()` heredoc prints the line
-#
-#     me3 launch -g eldenring -p /path/to/er-quickload.me3
-#
-# for the human reading `--help`. Fourteen findings about a script that writes no artifact is the
-# padding this file's own comment warns about: it is how a real finding gets scrolled past.
+# ...and so does a heredoc body, which is data the script prints, not a command it runs
+# (`stage-autoload-release.sh`'s `usage()` prints `me3 launch -g eldenring -p ...`).
 #
 # Only launch detection strips heredocs. `read_launcher` still reads the whole text for env
 # assignments, because a script that generates a launcher writes that launcher's redirect lines
@@ -505,12 +451,10 @@ def _python_launches(path: Path, text: str) -> bool:
 def is_launcher(text: str, path: Path | None = None) -> bool:
     """Does this script start a run that writes these artifacts?
 
-    Two conditions, both required, because either alone is wrong. It must start the game -- matched
-    on the launch command, never on a filename, since a name rule ("anything called run-*.sh") both
-    misses launchers and drags in readers. And it must load `er_quickload.dll`, because only that
-    shell writes the artifacts these knobs move: demanding a redirect from a vanilla trace run or a
-    release-staging script produces a wall of findings about files those runs never create, and a
-    wall of irrelevant findings is how a real one gets skipped.
+    Two conditions, both required. It must start the game -- matched on the launch command, never
+    on a filename, since a name rule ("anything called run-*.sh") both misses launchers and drags in
+    readers. And it must load one of `ARTIFACT_WRITING_SHELLS`, the shells that write the artifacts
+    these knobs move.
 
     A script carrying either marker opts in regardless -- that is how a launcher whose shape this
     misses declares itself rather than staying invisible.
@@ -531,10 +475,8 @@ def is_launcher(text: str, path: Path | None = None) -> bool:
     return any(shell in text for shell in ARTIFACT_WRITING_SHELLS)
 
 
-# The shared Python table. Five Python launchers would otherwise each carry their own copy of a
-# fourteen-line env dict, and the bug that started all of this was a table with one line missing --
-# copying it five more times sets the same trap five more times. A launcher that uses
-# `scripts/er_artifact_env.py` gets credit for every knob in it, and `verify_shared_table` below
+# The shared Python table, so the Python launchers carry no copies of the env dict. A launcher
+# that uses `scripts/er_artifact_env.py` gets credit for every knob in it, and `verify_shared_table` below
 # requires that table to cover every knob the DLLs honour, so the credit can never exceed the truth.
 SHARED_ENV_TABLE = SCRIPTS / "er_artifact_env.py"
 SHARED_TABLE_USE = re.compile(r"\ber_artifact_env\b|\bartifact_env\s*\(")
@@ -875,19 +817,16 @@ def selftest() -> int:
         "run-me3-product-smoke.sh",
         "run-product-continue-direct-probe.sh",
         "run-windows-proof-render-smoke.sh",
-        # Added with the two loading-portrait knobs (2026-08-31): the smoke that reads them is the
-        # one launcher whose pass bar depends on finding those exact two files.
+        # The one launcher whose pass bar depends on finding the two loading-portrait files.
         "run-portrait-dll-standalone-smoke.sh",
-        # Twenty-plus launches in one `--all` sweep, each of which used to write over the last.
+        # Twenty-plus launches in one `--all` sweep, each of which would write over the last.
         "sweep-dll-1170-runtime.py",
     ):
         check(expected in clean, f"{expected} still redirects every artifact out of GAME_DIR")
 
-    # The stated single-slot launcher. The shipped end-user helper deliberately redirects nothing,
-    # and until 2026-08-31 that was invisible here -- the generator writes its `me3 launch` inside
-    # a heredoc string, so no launch shape matched and it appeared in no report at all. Absence
-    # reads as compliance. It is now a declared exemption with a reason, which is a different thing
-    # from clean and must keep printing as such.
+    # The stated single-slot launcher. The shipped end-user helper deliberately redirects nothing
+    # (its generator writes `me3 launch` inside a heredoc string, so no launch shape matches): a
+    # declared exemption with a reason, which must keep printing as such.
     by_name = {launcher.name: launcher for launcher in launchers}
     shipped = by_name.get("build-user-release-package.py")
     check(shipped is not None, "the shipped end-user launcher generator is discovered at all")
@@ -911,10 +850,8 @@ def selftest() -> int:
         "...and an UNSTATED one still raises one per knob, so the marker is what does the work",
     )
 
-    # The backlog is empty, and that has to be proven rather than assumed. It held 98 rows across
-    # 13 launchers until 2026-08-31. A baseline that silently absorbed everything would turn this
-    # audit into a no-op, so an empty file is only acceptable while the strict audit -- the one that
-    # ignores the baseline entirely -- also comes back with nothing.
+    # The backlog is empty, and that has to be proven: an empty baseline is only acceptable while
+    # the strict audit, which ignores the baseline entirely, also comes back with nothing.
     recorded = read_baseline()
     live_gaps = gap_keys(knobs, launchers)
     check(
@@ -1003,11 +940,10 @@ def selftest() -> int:
             "a crashed run's partial evidence survives the next launch with no teardown step",
         )
 
-        # (e) the whole inventory, not one log. The counter this task is scored on is "how many of
-        #     a run's artifacts can the next launch destroy", and the answer has to be zero for
-        #     every row of the table, not for the one file the original bug happened to be about.
-        #     Three launches -- two normal, one killed mid-write with no teardown of any kind --
-        #     and then every artifact of all three is read back.
+        # (e) the whole inventory, not one log: the next launch may destroy none of a run's
+        #     artifacts, for every row of the table. Three launches -- two normal, one killed
+        #     mid-write with no teardown of any kind -- and then every artifact of all three is
+        #     read back.
         every = tuple(knob.default_name for knob in knobs)
         first, second, killed = (root / "all" / part for part in ("run-1", "run-2", "run-3"))
         simulate_run(game_dir, first, "RUN-1 EVIDENCE\n", every)
@@ -1032,10 +968,8 @@ def selftest() -> int:
         )
         for entry in destroyed[:10]:
             print("         destroyed: " + entry)
-        # Non-vacuity, on the exact pairs the last two sessions added: the same three launches
-        # UNREDIRECTED must lose them, or the check above is proving nothing. Each pair is named
-        # rather than folded into one loop over `every`, because these are the artifacts whose
-        # knobs are newest and therefore the ones a careless revert would take back out.
+        # Non-vacuity: the same three launches unredirected must lose these pairs, or the check
+        # above proves nothing. Each pair is named rather than folded into one loop over `every`.
         for label, pair in (
             (
                 "the portrait pair",
@@ -1063,12 +997,9 @@ def selftest() -> int:
     # The reader half, which the redirect makes dangerous.
     #
     # Once nothing deletes the game-directory copy, it sits there complete and readable -- the
-    # previous run's file. A monitor that resolves by existence at t=0 binds to it, counts its
-    # lines, and scores a finished run as this one's; and because a stale file's mtime never
-    # changes, a freshness check downstream then calls a perfectly healthy game frozen. Measured
-    # 2026-08-31: a watcher did exactly this, declared world-stable at elapsed 0.0 s and tore down
-    # a game that had not finished booting. So the mtime floor is not a refinement, it is the
-    # other half of the fix, and it is exercised here in all four states a reader can meet.
+    # previous run's file. A monitor that resolves by existence at t=0 binds to it and scores a
+    # finished run as this one's, and its unchanging mtime reads as a frozen game. So the mtime
+    # floor is the other half of the fix, exercised here in all four states a reader can meet.
     #
     # `run-save-census-probe.sh resolve` is the shell path, not a re-implementation of the Python
     # one: the launcher passes its redirects with an `env VAR=... me3` prefix, which never enters
@@ -1154,8 +1085,7 @@ def selftest() -> int:
 def print_table(knobs: list[Knob], launchers: list[Launcher]) -> None:
     rows = inventory_rows(knobs)
     width = max(len(row[0]) for row in rows)
-    # Measured, not guessed: a fixed width silently ragged the table the moment a knob name grew
-    # past it, and a report whose columns do not line up gets skimmed instead of read.
+    # Measured, not fixed, so a longer knob name does not rag the table.
     knob_width = max(len("redirect knob"), max(len(row[2]) for row in rows))
     print("PER-RUN ARTIFACTS -- what a run writes, and what happens to the run before it")
     print()
@@ -1288,9 +1218,7 @@ def main() -> int:
     new_gaps = [key for key in keys if key not in baseline]
     resolved = sorted(baseline - set(keys))
 
-    # The backlog is printed even when it passes. A gate that says "ok" while 40 launchers still
-    # write into a directory the next launch clears is the exact silence this audit was written to
-    # break: it would read as "we captured everything".
+    # The backlog is printed even when it passes, so a carried row never reads as captured.
     carried = sorted(key for key in keys if key in baseline)
     if carried:
         print(
@@ -1326,10 +1254,8 @@ def main() -> int:
             f"{len(resolved)} baseline entr(y/ies) no longer leak; drop them with "
             f"--write-baseline: {', '.join(resolved)}"
         )
-    # Printed on success, like the backlog above, and for the same reason. A stated single-slot
-    # launcher is not a clean one: its runs still overwrite each other beside `eldenring.exe`. It
-    # was invisible here until 2026-08-31 -- absent from the report entirely, which reads as
-    # compliance rather than as a decision somebody made.
+    # Printed on success, like the backlog above: a stated single-slot launcher is not a clean one,
+    # since its runs still overwrite each other beside `eldenring.exe`.
     stated = [launcher for launcher in launchers if launcher.single_slot]
     for launcher in sorted(stated, key=lambda item: item.name):
         print(

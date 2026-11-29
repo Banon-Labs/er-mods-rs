@@ -71,12 +71,10 @@ unsafe fn call_cap_original(orig: &AtomicUsize, a: usize, b: usize, c: usize, d:
     unsafe { f(a, b, c, d) }
 }
 
-/// Title CSMenu controller ctor 0x140907720 (2.7.2.0 real prologue entry; an address 8 bytes in
-/// would be mid-prologue): latches `router_this` (the object owning the
-/// selectable Continue/Load/NewGame row vector at +0x1290) when its primary vtable
+/// Title CSMenu controller ctor 0x140907720 (2.7.2.0 prologue entry): latches the first
+/// `router_this` (owner of the Continue/Load/NewGame row vector at +0x1290) whose primary vtable
 /// (2.7.2.0 `base+0x2aff1e0`) is installed. router_this is not field-linked from the
-/// TitleTopDialog, so this ctor capture is how the own-stepper obtains it. Pure observe +
-/// pass-through; latches the first matching controller.
+/// TitleTopDialog, so this capture is how the own-stepper obtains it.
 pub(crate) unsafe extern "system" fn cap_csmenu_ctor_hook(
     this: usize,
     b: usize,
@@ -107,9 +105,8 @@ pub(crate) unsafe extern "system" fn cap_csmenu_ctor_hook(
         if matched {
             MENU_ROUTER_THIS.store(this, Ordering::SeqCst);
         }
-        // Log the first N constructions regardless of match: reveals whether this ctor fires
-        // headless at all and the actual installed runtime vtable (vt_rva), so
-        // ROUTER_THIS_VTABLE_RVA (2.7.2.0 0x2aff1e0) can be checked against the live object.
+        // Log the first N constructions regardless of match, with the live vtable (vt_rva) to
+        // check ROUTER_THIS_VTABLE_RVA (2.7.2.0 0x2aff1e0) against.
         let n = CAP_CSMENU_CTOR_COUNT.fetch_add(OWN_STEPPER_CALL_INC, Ordering::SeqCst);
         if n < CAP_CSMENU_CTOR_LOG_FIRST {
             let vb = unsafe { safe_read_usize(this + ROUTER_VEC_BEGIN_1290) }.unwrap_or(NULL);
@@ -123,23 +120,12 @@ pub(crate) unsafe extern "system" fn cap_csmenu_ctor_hook(
     ret
 }
 
-/// Post-build scan of a row container (`rebuild_rows`/`append_one` rcx). The generic FD4 list
-/// builder fires for every menu list, so the title menu is identified by CONTENT: a row whose
-/// action functor ([entry+0xf8] -> [+0] vtable -> [+0x10] _Do_call) chains to dialog_factory
-/// 0x14081fe00 (Load-Game) or continue_confirm 0x140b0fd50 (Continue). Captures the Load-Game /
-/// Continue row entries (and router_this = container-0x1290) when found. Pure reads + classify
-/// (the original already ran) -> save-safe. Called after the original builds the rows.
 /// Is this `MenuWindowJob` the title's Continue row -- the game's own vtable at `[item+0]` and the
 /// `MenuTitleContinue::_Do_call` in its functor's `+0x10` slot?
 ///
-/// Both targets resolved, and neither may be zero. The `_Do_call` half used to be a raw
-/// `base + MENU_TITLE_CONTINUE_DOCALL_RVA` sitting next to a resolved vtable sibling, at four
-/// separate constructor/update hooks. Once that function moved on a game update, the
-/// conjunction could never be true and all four Continue classifiers reported nothing -- no
-/// counter, no trace line, no `MENU_CONTINUE_ITEM` latch, and therefore no Continue item for the
-/// autoload to act on. The zero screens matter because both observed values arrive as
-/// `unwrap_or(TITLE_OWNER_SCAN_START_ADDRESS)`, which is `usize::MIN` = 0, exactly what
-/// `game_data_addr` answers for a refusal.
+/// Both targets are resolved and neither may be zero: observed values arrive as
+/// `unwrap_or(TITLE_OWNER_SCAN_START_ADDRESS)` = 0, which is also what `game_data_addr` answers for
+/// a refusal.
 fn continue_job_identity_matches(base: usize, vt: usize, do_call: usize) -> bool {
     let want_vt = er_game_base::mem::game_data_addr(
         base,
@@ -169,6 +155,11 @@ fn accept_predicate_is_native(base: usize, accept_predicate: usize) -> bool {
     want != TITLE_OWNER_SCAN_START_ADDRESS && accept_predicate == want
 }
 
+/// Post-build scan of a row container (`rebuild_rows`/`append_one` rcx), after the original ran.
+/// The generic FD4 list builder fires for every menu list, so the title menu is identified by a row
+/// whose action functor ([entry+0xf8] -> [+0] vtable -> [+0x10] _Do_call) chains to dialog_factory
+/// 0x14081fe00 (Load-Game) or continue_confirm 0x140b0fd50 (Continue). Captures those entries and
+/// router_this = container-0x1290. Pure reads.
 unsafe fn inspect_row_container(tag: &str, container: usize) {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     const ENTRY_STRIDE_210: usize = 0x210;
@@ -196,9 +187,8 @@ unsafe fn inspect_row_container(tag: &str, container: usize) {
     if base == NULL {
         return;
     }
-    // Resolved, next to the sibling that already was: a raw form would match no `_Do_call` on
-    // another build and the Load-Game row would never latch. Both targets are then screened at every comparison
-    // below: a refusal resolves to 0 and the jmp walk reaches 0 on any unreadable hop.
+    // Both targets are resolved and screened at every comparison below: a refusal resolves to 0,
+    // and the jmp walk reaches 0 on any unreadable hop.
     let factory =
         er_game_base::mem::game_data_addr(base, DIALOG_FACTORY_RVA, "LIVE_DIALOG_FACTORY_RVA");
     let confirm =
@@ -263,8 +253,7 @@ unsafe fn inspect_row_container(tag: &str, container: usize) {
 }
 
 /// rebuild_rows 0x14078e5f0(rcx=list-model container, rdx=src iterator pair): bulk-emplaces the
-/// Continue/Load/NewGame rows. Firing headless proves the rows materialize zero-input; the
-/// post-build scan isolates the title menu by row content.
+/// Continue/Load/NewGame rows; the post-build scan isolates the title menu by row content.
 pub(crate) unsafe extern "system" fn cap_rebuild_rows_hook(
     a: usize,
     b: usize,
@@ -290,10 +279,8 @@ pub(crate) unsafe extern "system" fn cap_append_one_hook(
     ret
 }
 
-/// Unconditional instrument-capture: log container + row-vector size + caller stack for the
-/// first N rebuild_rows/append_one fires, regardless of content. This pins what triggers the
-/// TitleTopDialog CSMenu row populate (the input/focus-gated step confirmed missing zero-input).
-/// Pure reads; the original already ran -> save-safe.
+/// Log container, row-vector size and caller stack for the first N rebuild_rows/append_one fires,
+/// to pin what triggers the TitleTopDialog CSMenu row populate. Pure reads.
 unsafe fn log_row_push_caller(tag: &str, container: usize) {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     const ROW_VEC_BEGIN_1290: usize = 0x1290;
@@ -328,9 +315,8 @@ unsafe fn log_row_push_caller(tag: &str, container: usize) {
 }
 
 /// Menu/FD4 insertion helper 0x1407a8e90(rcx=registry/builder, rdx=descriptor): passive capture of
-/// the exact objects TitleTopDialog::open_menu inserts. This is intentionally generic: log the
-/// original return plus a few qwords around rcx/rdx so the next static/runtime step can identify the
-/// registry storage without guessing dialog fields or generic Sequence trees.
+/// the objects TitleTopDialog::open_menu inserts: the original return plus a few qwords around
+/// rcx/rdx.
 pub(super) unsafe fn log_menu_insert_details(a: usize, b: usize, c: usize, d: usize, ret: usize) {
     let n = CAP_MENU_INSERT_COUNT.fetch_add(OWN_STEPPER_CALL_INC, Ordering::SeqCst);
     if n < CAP_MENU_INSERT_LOG_FIRST {
@@ -404,10 +390,6 @@ pub(crate) unsafe extern "system" fn cap_setstate_hook(
     unsafe { call_cap_original(&CAP_SETSTATE_ORIG, this, state, c, d) }
 }
 
-// (cap_continue_confirm_hook was folded into system_quit_continue_confirm_hook in
-// startup_hooks.rs -- the 0x140b0fd50 detour is now installed unconditionally at attach and
-// carries both the trace logging and the System->Quit fresh-deserialize guard.)
-
 /// Load activate 0x1409a5cc0 = CS::ProfileLoadDialog vtable slot 20 (this = the dialog).
 pub(crate) unsafe extern "system" fn cap_load_activate_hook(
     this: usize,
@@ -462,8 +444,8 @@ pub(crate) unsafe extern "system" fn cap_load_activate2_hook(
 }
 
 /// Resolve the explicit boot slot that must beat the save container's persisted last-used slot.
-/// The user's picker choice has precedence over the configured autoload default, matching the
-/// full-read resolver. Invalid slots are ignored rather than forwarded into the native builder.
+/// The picker choice beats the configured autoload default, as in the full-read resolver. Invalid
+/// slots are ignored.
 fn explicit_boot_loadgame_slot(
     picked: Option<i32>,
     configured: Option<i32>,
@@ -488,30 +470,18 @@ pub(crate) unsafe extern "system" fn cap_builder_hook(
 ) -> usize {
     let slot_i32 = slot as i32;
     let expected_slot = OWN_STEPPER_EXPECTED_SLOT.load(Ordering::SeqCst);
-    // The explicit boot slot beats the container'S stored slot.
+    // The explicit boot slot beats the container's stored slot. On the TitleTopDialog Continue
+    // path `r8d` comes from `CSMenuSystemSaveLoad+0x1200`, the last-used slot persisted in the save
+    // container and restored by the system-save chunk deserialize
+    // (`CSMenuSimpleSaveDataChunk<1, MENU_TITLEFLOW_SAVEDATA, 0>`, ctor 1.16.2 0x14081af80), so a
+    // container whose stored slot differs from the pick loads the wrong character (2026-08-03:
+    // picked slot 0 of save-files/45-Slots/ER0000.sl2, hook logged `built for slot=2`).
     //
-    // This builder's `r8d` slot argument is what the LoadGame job is built for, and on the
-    // TitleTopDialog Continue path it comes from `CSMenuSystemSaveLoad+0x1200` -- the last-used
-    // slot persisted inside the save container, restored by the system-save chunk deserialize
-    // (`CSMenuSimpleSaveDataChunk<1, MENU_TITLEFLOW_SAVEDATA, 0>`, ctor 1.16.2 0x14081af80). Nothing about
-    // it knows what the user clicked, so a container whose stored slot differs from the pick loads
-    // the wrong character. Runtime proof 2026-08-03: user picked slot 0 of
-    // save-files/45-Slots/ER0000.sl2, this hook logged `built for slot=2`, and slot 2 of that
-    // container is the Vagabond that loaded while the user had clicked Hero.
+    // Steered here, where the value is consumed: an earlier write to mss+0x1200 is overwritten by
+    // the chunk deserialize (measured).
     //
-    // Steering it here, at the instruction that consumes the value, rather than by writing
-    // mss+0x1200 earlier: an earlier write is overwritten by the container's own chunk deserialize
-    // (measured -- our submit read mss+0x1200 as 0 before the chunk landed, and the builder then
-    // saw the stored 2). This is also the least invasive point available: the hook already forwards
-    // `effective_slot` to the original, and nothing in the deserialize/warp machinery is touched
-    // (an earlier attempt to fix this via `own_load_feed_deserialize` set `warp_requested` on a path
-    // that disarms the warp target and softlocked -- see loaders.rs:361-368).
-    //
-    // Bounded to boot: only while no world has existed. A System->Quit switch names its own slot
-    // through a different path and must not be overridden here. The picker wins when present; an
-    // explicit `er-quickload.toml slot` is the fallback. Before this fallback, a configured boot of
-    // slot 0 in 45-Slots still built the native job for the container's persisted slot 9, so the
-    // game loaded The GImp while the portrait correctly showed slot 0 Hero.
+    // Boot only (no world yet): a System->Quit switch names its own slot elsewhere. The picker wins;
+    // an explicit `er-quickload.toml slot` is the fallback.
     let before_world = IN_WORLD_REACHED.load(Ordering::SeqCst) != IN_WORLD_REACHED_YES;
     let picked = before_world
         .then(crate::missing_save_picker_selected_slot)
@@ -538,17 +508,11 @@ pub(crate) unsafe extern "system" fn cap_builder_hook(
         trace_callers_summary(),
         b80_mount_trace_summary()
     ));
-    // What slot did the game want? Logged unconditionally (not just on override) so a run where the
-    // native slot already equals the pick is distinguishable from one where the hook never fired.
-    // `append_continue_trace` above carries the same data plus a backtrace, but that sink is not
-    // among the preserved run artifacts, which is why the 2026-08-02 repro could not settle where
-    // the slot came from.
-    //
-    // Reading CSMenuSystemSaveLoad+0x1200 here was tried and REMOVED: it resolved to `None` on every
-    // call across two runs, so it cost a singleton walk per build and told us nothing. The value is
-    // still the origin of `slot` on the TitleTopDialog Continue path (1.16.2 FUN_1409ac760 @0x1409ac9e1:
-    // `CALL GetMenuSystemSaveLoad; MOV R8D,[RAX+0x1200]; CALL 0x140826510`) -- that is established by
-    // static RE plus the on-disk chunk, and does not need re-deriving per frame.
+    // Logged unconditionally, so "native slot already equals the pick" differs from "hook never
+    // fired" (the continue-trace sink is not a preserved run artifact). The slot's origin on the
+    // Continue path is static RE, 1.16.2 FUN_1409ac760 @0x1409ac9e1:
+    // `CALL GetMenuSystemSaveLoad; MOV R8D,[RAX+0x1200]; CALL 0x140826510`
+    // (reading it here resolved to `None` on every call).
     append_autoload_debug(format_args!(
         "loadgame-builder: 0x1408279b0 built for slot={slot_i32} (expected={expected_slot}) effective={} owner=0x{owner:x} {}",
         effective_slot as i32,
@@ -693,11 +657,9 @@ pub(crate) unsafe extern "system" fn cap_dialog_factory_hook(
     c: usize,
     d: usize,
 ) -> usize {
-    // Capture all four register args (rcx/rdx/r8/r9) and a window of the rcx capture object so the
-    // headless path-3-direct replay can reconstruct the exact factory invocation. The native
-    // _Do_call thunk (1.16.2 0x140820c60) does `add rcx,8` before jmping here, so rcx (=a) is the lambda
-    // capture state past the _Func_impl header; the ctor reads the owner from a field of it. Pure
-    // reads + pass-through -> save-safe.
+    // Capture all four register args and a window of the rcx capture object. The native _Do_call
+    // thunk (1.16.2 0x140820c60) does `add rcx,8` before jumping here, so rcx (=a) is the lambda
+    // capture state past the _Func_impl header; the ctor reads the owner from a field of it.
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     const CAP_START: usize = 0;
     const CAP_WINDOW: usize = 7;
@@ -742,11 +704,9 @@ pub(crate) unsafe extern "system" fn cap_dialog_factory_hook(
             )
     {
         OWN_STEPPER_DIALOG.store(ret, Ordering::SeqCst);
-        // Default (gate off): latch the live ProfileLoadDialog and immediately enter STAGE2 activate
-        // -- byte-identical to before (this branch is only reached when OWN_STEPPER_TITLE_FIRED is set,
-        // which the proven native Continue commit never does, so the default char-load is untouched).
-        // ProfileSelect load flow (gate on): keep the dialog latched but hold at PHASE_MENU so the
-        // flow can render+capture the portrait first; it drives the STAGE2 transition itself.
+        // Reached only with OWN_STEPPER_TITLE_FIRED set (never on the native Continue commit). Gate
+        // off: latch the dialog and enter STAGE2 activate. ProfileSelect load flow on: hold at
+        // PHASE_MENU so the flow captures the portrait first and drives STAGE2 itself.
         if !profile_select_load_flow_enabled() {
             own_stepper_enter_s2_phase(OWN_STEPPER_PHASE_S2_ACTIVATE);
         }
@@ -829,9 +789,8 @@ pub(crate) unsafe extern "system" fn cap_menu_deser_hook(
 }
 
 /// Title native-ready predicate 0x140734450 hook. Static RE shows the original body is:
-/// `state = this->vtable[0](this); return (state->flags_20 & 0x8f) != 0`. Re-implement that tiny
-/// body exactly so the hook can record the returned state object/flags without making a second
-/// native getter call or changing success semantics.
+/// `state = this->vtable[0](this); return (state->flags_20 & 0x8f) != 0`, re-implemented exactly so
+/// the hook can record the state object/flags without a second getter call.
 pub(crate) unsafe extern "system" fn title_native_ready_predicate_hook(
     this: usize,
     _b: usize,
@@ -878,9 +837,8 @@ pub(crate) unsafe extern "system" fn title_native_ready_predicate_hook(
 }
 
 /// MenuWindowJob ctor 0x1407adbf0 hook: observe constructed menu jobs and latch the semantic
-/// Continue item only when both the Continue action and native accept predicate are installed.
-/// This avoids poisoning MENU_CONTINUE_ITEM with the first updated title input leaf, whose
-/// accept predicate is the constant-false 0x1407af0a0 diagnostic dead end.
+/// Continue item only when both the Continue action and native accept predicate are installed (the
+/// first updated title input leaf has the constant-false 0x1407af0a0 predicate).
 pub(crate) unsafe extern "system" fn menu_window_job_ctor_hook(
     out_slot: usize,
     b: usize,
@@ -963,9 +921,7 @@ pub(crate) unsafe extern "system" fn menu_window_job_ctor_hook(
 
 /// MenuWindowJob native-accept ctor variant 0x1407ade30 hook: observe constructed menu jobs from
 /// the sibling constructor that static RE shows installs the native accept predicate 0x1407aeb40.
-/// This is passive except for the same semantic pointer latch used by the existing 0x1407adbf0
-/// constructor hook: if the item is a Continue row with native accept, record its pointer so the
-/// product path can later submit through native semantics.
+/// Passive except for the same Continue-row pointer latch as the 0x1407adbf0 hook.
 pub(crate) unsafe extern "system" fn menu_window_job_native_ctor_b_hook(
     out_slot: usize,
     b: usize,
@@ -1046,10 +1002,8 @@ pub(crate) unsafe extern "system" fn menu_window_job_native_ctor_b_hook(
 }
 
 /// MenuWindowJob disabled/idle ctor 0x1407ae2b0 hook: observe constructed menu jobs whose accept
-/// functor is the constant-false 0x1407af0a0 variant. Static RE of the constructor shows it builds
-/// the same MenuWindowJob vtable but installs the idle predicate into item+0xf0/+0xf8; this hook
-/// attributes Continue-looking candidates to that disabled native path without promoting or
-/// submitting them.
+/// functor is the constant-false 0x1407af0a0 variant (static RE: same MenuWindowJob vtable, idle
+/// predicate at item+0xf0/+0xf8). Attributes Continue-looking candidates without promoting them.
 pub(crate) unsafe extern "system" fn menu_window_job_idle_ctor_hook(
     out_slot: usize,
     b: usize,
@@ -1120,19 +1074,16 @@ pub(crate) unsafe extern "system" fn menu_window_job_idle_ctor_hook(
 }
 
 /// MenuWindowJob::Update 0x1407ae4f0 hook: the native menu pump calls this with rcx = a
-/// menu-item each tick. We let the game walk its own (CSMenu) tree and capture the item
-/// whose +0xa8 action functor's _Do_call chain resolves to dialog_factory 0x14081fe00 (=
-/// the Load-Game item) into MENU_LOAD_GAME_ITEM, so the own-stepper can drive it
-/// zero-input without guessing the container layout. Pure observe + pass-through (no
-/// behaviour change). Logs the first distinct items to map the live title menu.
+/// menu item each tick. Captures the item whose +0xa8 action functor's _Do_call chain resolves to
+/// dialog_factory 0x14081fe00 (the Load-Game item) into MENU_LOAD_GAME_ITEM, and logs the first
+/// distinct items. Pure observe.
 pub(crate) unsafe extern "system" fn cap_menu_item_update_hook(
     item: usize,
     b: usize,
     c: usize,
     d: usize,
 ) -> usize {
-    // Module base independent of the own-stepper (so this hook also works during a
-    // user-driven trace with the own-stepper off): own-stepper base if set, else resolve it.
+    // Works with the own-stepper off: its base if set, else resolve it.
     let base = {
         let own = OWN_STEPPER_BASE.load(Ordering::SeqCst);
         if own != TITLE_OWNER_SCAN_START_ADDRESS {
@@ -1223,12 +1174,6 @@ pub(crate) unsafe extern "system" fn cap_menu_item_update_hook(
             ));
         }
     }
-    // A second MENU_D180_LEAF_TICKED accounting arm stood here, gated on
-    // `INPUT_PROBE_ACTIVE != 0`, to count genuine d180 leaf-Update ticks even after
-    // MENU_LOAD_GAME_ITEM was already latched. Its only writer was `menu_input_probe`, whose
-    // `input_probe_enabled()` gate returned a literal `false`, so INPUT_PROBE_ACTIVE was
-    // permanently 0 and this arm never ran. Deleted with the probe (autoload/title-flow slice);
-    // the latching arm below still bumps MENU_D180_LEAF_TICKED on the live path.
     if item != TITLE_OWNER_SCAN_START_ADDRESS
         && base != TITLE_OWNER_SCAN_START_ADDRESS
         && MENU_LOAD_GAME_ITEM.load(Ordering::SeqCst) == TITLE_OWNER_SCAN_START_ADDRESS
@@ -1243,9 +1188,8 @@ pub(crate) unsafe extern "system" fn cap_menu_item_update_hook(
                 trace_callers_summary()
             ));
         } else if MENU_ITEM_UPDATE_LAST.swap(item, Ordering::SeqCst) != item {
-            // New distinct item ticked: log it once. Capped -- with a few items rotating
-            // each frame this otherwise floods the size-capped trace and rolls the early
-            // SEQ-ITER-child enumeration off. The capture (MENU_LOAD_GAME_ITEM) is unaffected.
+            // Log each new distinct item once, capped so the size-capped trace keeps the early
+            // SEQ-ITER-child enumeration.
             let n =
                 MENU_ITEM_UPDATE_CAPTURE_COUNT.fetch_add(OWN_STEPPER_CALL_INC, Ordering::SeqCst);
             if n < MENU_ITEM_UPDATE_LOG_MAX {
@@ -1268,15 +1212,12 @@ pub(crate) unsafe extern "system" fn cap_menu_item_update_hook(
     unsafe { call_cap_original(&MENU_ITEM_UPDATE_ORIG, item, b, c, d) }
 }
 
-/// FD4 Sequence::Update / child-iterator 0x1407ab520 hook. The opened main-menu registers the
-/// Load-Game leaf d180 but it does not tick (only the focused entry ticks the leaf Update, so
-/// `cap_menu_item_update_hook` misses d180). This iterator runs on every Sequence node; we
-/// walk its inline child array ([seq+0x18 + i*8], count [seq+0x60]) and classify each child by
-/// the action-functor `_Do_call` chain (`functor_chain_hits_factory` -> dialog_factory
-/// 0x14081fe00). The unique hit is d180 / Load-Game -- captured regardless of focus, then read
-/// by own_stepper idx10 (MENU_LOAD_GAME_ITEM) for the Stage-2 functor invoke. Early-outs once
-/// found (the iterator is hot); fault-tolerant reads never AV; pure read, no writes/calls into
-/// the game beyond the original.
+/// FD4 Sequence::Update / child-iterator 0x1407ab520 hook. The Load-Game leaf d180 does not tick
+/// unless focused, so `cap_menu_item_update_hook` misses it. This walks each Sequence node's inline
+/// child array ([seq+0x18 + i*8], count [seq+0x60]) and classifies children by the action-functor
+/// `_Do_call` chain (`functor_chain_hits_factory` -> dialog_factory 0x14081fe00); the unique hit is
+/// d180, stored in MENU_LOAD_GAME_ITEM for own_stepper idx10. Early-outs once found (hot path).
+/// Fault-tolerant pure reads.
 pub(crate) unsafe extern "system" fn cap_sequence_iter_hook(
     seq: usize,
     b: usize,
@@ -1333,10 +1274,8 @@ pub(crate) unsafe extern "system" fn cap_sequence_iter_hook(
                         ));
                         break;
                     }
-                    // A MenuWindowJob child means the main menu actually opened (its entries
-                    // are registered into a Sequence the iterator walks) -- signal the STAGE1d
-                    // retry loop to stop. The title views tick via a different pump, so this
-                    // fires only on the real main-menu entries.
+                    // A MenuWindowJob child means the main menu opened (title views tick via a
+                    // different pump): stop the STAGE1d retry loop.
                     if child_vt
                         == er_game_base::mem::game_data_addr(
                             base,
@@ -1346,9 +1285,7 @@ pub(crate) unsafe extern "system" fn cap_sequence_iter_hook(
                     {
                         MENU_ENTRIES_SEEN.store(MENU_ENTRIES_SEEN_YES, Ordering::SeqCst);
                     }
-                    // Diagnostic: surface distinct MenuWindowJob children (the registered menu
-                    // entries, ticking or not) with their docall chain so one run reveals the
-                    // opened-menu structure (which entry is Load-Game). Capped to avoid flooding.
+                    // Log distinct MenuWindowJob children with their docall chain (capped).
                     if child_vt
                         == er_game_base::mem::game_data_addr(
                             base,

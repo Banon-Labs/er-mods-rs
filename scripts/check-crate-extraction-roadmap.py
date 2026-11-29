@@ -100,10 +100,8 @@ REQUIRED_EDGES = {
     "install_save_redirect_hooks": {"save_redirect/path_hooks.rs"},
     "profile_editor_necromancy_tick": {"lib_parts/dll_entry_parts/task_registration.rs"},
     "profile_editor_runtime_tick": {"startup_hooks/loading_cover/title_resources_stats_text.rs"},
-    # Left experiments/** entirely on 2026-09-11: the in-game save picker moved to
-    # `er-quit-menu-core`, so both the function and its caller now live outside this scan root.
-    # An empty set is the honest entry, the same way `own_load_switch_reload_fire` spells it --
-    # naming the old path would assert an edge that cannot exist.
+    # The in-game save picker lives in `er-quit-menu-core`, outside this scan root, so the entry
+    # is an empty set, as `own_load_switch_reload_fire` spells it.
     "save_picker_request_path_editor": set(),
     # Followed it out on 2026-09-12. The path editor's pump call now runs from
     # `er_quit_menu_core::save_picker_menu::save_flow_menu_pump`, which every host reaches,

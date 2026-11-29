@@ -114,12 +114,9 @@ def audit_crate(crate: str) -> int:
         # this crate's source, it fires on every crate in the workspace, and rustc itself
         # documents the lint as ignoring `-D warnings` for exactly that reason.
         #
-        # This gate exists for dead_code/unused ROT in the suppression crate (see the module
-        # docstring: two dead helpers survived a refactor). Counting an environmental linker
-        # relay as rot fails the gate on a machine's toolchain layout rather than on the code,
-        # which is how a gate gets ignored. The filter is deliberately narrow -- only the
-        # linker relay prefix -- so every genuine rustc lint still counts, and anything skipped
-        # is printed below rather than silently dropped.
+        # This gate is for dead_code/unused rot in the suppression crate, not for a machine's
+        # toolchain layout. The filter is deliberately narrow -- only the linker relay prefix --
+        # so every genuine rustc lint still counts, and anything skipped is printed below.
         if text.startswith("warning: linker stderr:"):
             skipped_linker.append(text)
             continue

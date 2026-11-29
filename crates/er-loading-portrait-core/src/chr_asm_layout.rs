@@ -1,20 +1,9 @@
 //! `CS::ChrAsm` member offsets the loading-portrait pipeline reads out of live game memory.
 //!
-//! Moved verbatim from er-quickload `constants/player_correctness.rs` with the loading-cover
-//! extraction; the root re-exports every name through its `constants.rs` glob, so the flat
-//! namespace is unchanged. Every offset is derived from the typed `fromsoftware-rs` layout
-//! rather than hard-coded, so struct drift upstream fails the build instead of reading a
-//! neighbouring field at runtime.
-//!
-//! Derived from a layout is not the same as measured, which is why every one of them now also
-//! carries a `const _: () = assert!(.. == 0xNN)` against a number taken from the game's own
-//! instructions. `offset_of!` asks the compiler, and the compiler only knows what the sibling
-//! binding declares; the binding is a hand-written 1.16.2 model and its `unkNN` member names are
-//! not reliable -- `FD4StepTemplateBase::unk48` is at 0x50, and back-solving a neighbour's offset
-//! off that name is what put `CS_SYSTEM_STEP_CURRENT_STATE_OFFSET` at 0x40 for its whole life
-//! (the field is 0x48; 0x40 is a live `DLAllocator*`, so the wrong read never faulted). Without a
-//! pin, a layout edit upstream moves these silently and the only symptom is a portrait that
-//! renders the wrong outfit.
+//! Offsets come from the typed `fromsoftware-rs` layout, so upstream drift fails the build, and
+//! each also carries a `const _: () = assert!(.. == 0xNN)` against the game's own instructions:
+//! the binding is a hand-written 1.16.2 model whose `unkNN` names are unreliable
+//! (`FD4StepTemplateBase::unk48` is at 0x50).
 //!
 //! The measurement the pins freeze: `CS::ChrAsm::ChrAsm` (1.16.2 0x1403be1b0; 1.17 and 2.7.2.0
 //! 0x1403be1c0, 161 bytes) aligns 38/38 instructions across the two de-Arxan'd images with six field offsets
@@ -44,10 +33,9 @@ pub const CHR_ASM_EQUIPMENT_PARAM_IDS_OFFSET: usize =
 //   0x7c  `lea 0x7c(%rsi),%rdi ; mov $0x16,%ecx ; rep stos %eax`  22 dwords of -1
 //   0xdc  `lea 0xdc(%rsi),%rax` + a 12-iteration byte loop        boltLoadedStates, ends at 0xe8
 //
-// The named callee at 0x8 is what makes `equipment` an identification rather than a bracket, and
-// the two independent `0x16`s are what make ENTRY_COUNT 22 rather than assumed. Ghidra's 1.16.2
-// type agrees throughout (`equipment` 0x8, `equipmentGaItemHandles` 0x24, `equipmentParamIds`
-// 0x7c, object size 0xe8), and 1.17 aligns 38/38 with zero moved offsets.
+// The named callee at 0x8 identifies `equipment`, and the two independent `0x16`s make
+// ENTRY_COUNT 22. Ghidra's 1.16.2 type agrees (`equipment` 0x8, `equipmentGaItemHandles` 0x24,
+// `equipmentParamIds` 0x7c, object size 0xe8).
 /// Bytes in `CS::ChrAsmEquipment`, the block at `ChrAsm+0x08` that carries `armStyle` and the
 /// per-hand selected-slot indices. Derived from the two neighbouring offsets rather than assumed:
 /// the ctor walk above shows `equipment` starting at 0x08 and the gaitem-handle array ctor taking
@@ -78,13 +66,9 @@ pub const CHR_ASM_EQUIPMENT_ENTRY_COUNT: usize = 22;
 pub const CHR_ASM_UNK0_OFFSET: usize = 0x00;
 /// `ChrAsm::unkd4` (+0xd4) -- the head whole-outfit override.
 ///
-/// The expression is a layout walk (the param-id array is the last public field, so `unkd4` is one
-/// array past it) because the member is private upstream and cannot be reached by `offset_of!`.
-/// A layout walk is a name argument, not a measurement, and the same shape is what put
-/// `CS_SYSTEM_STEP_CURRENT_STATE_OFFSET` at 0x40 -- so the number itself comes from the ctor:
-/// `movq $-1,0xd4(%rsi)` at 0x1403be218, an eight-byte store, so that one instruction sets
-/// both `unkd4` and `unkd8`. 0xdc (`boltLoadedStates`) is the next witnessed field, which brackets
-/// the pair from above and leaves exactly two dwords in between.
+/// A layout walk (one array past the last public field), since the member is private upstream; the
+/// number itself comes from the ctor: `movq $-1,0xd4(%rsi)` at 0x1403be218, an eight-byte store
+/// setting both `unkd4` and `unkd8`. 0xdc (`boltLoadedStates`) brackets the pair from above.
 pub const CHR_ASM_UNKD4_OFFSET: usize = CHR_ASM_EQUIPMENT_PARAM_IDS_OFFSET
     + CHR_ASM_EQUIPMENT_ENTRY_COUNT * core::mem::size_of::<i32>();
 /// `ChrAsm::unkd8` (+0xd8) -- the CHEST/HANDS/LEGS whole-outfit override.
@@ -103,11 +87,9 @@ const _: () = assert!(CHR_ASM_UNKD8_OFFSET == 0xd8);
 ///   legs  (category 4): unkd8 >= 0 -> unkd8 + 300
 /// ```
 ///
-/// A zero-initialised image therefore renders param ids 0/100/200/300 -- rows that do not exist -- so
-/// nothing resolves, not even the bare-body defaults the native profile feed equips into hands and
-/// legs. That is the entirely-nude portrait. The ctor
-/// `CS::ChrAsm::ChrAsm` (0x1403be1c0) sets all three to -1, which is why a ctor-built ChrAsm
-/// never hits the override path and our hand-built image must match it.
+/// A zeroed image renders param ids 0/100/200/300, rows that do not exist, so nothing resolves: a
+/// fully nude portrait. `CS::ChrAsm::ChrAsm` (0x1403be1c0) sets all three to -1, and a hand-built
+/// image must match.
 pub const CHR_ASM_OVERRIDE_ABSENT: i32 = crate::portrait_equip::PORTRAIT_EQUIP_OVERRIDE_ABSENT;
 /// `CSMenuProfModelRend` -> its live stage-0 `ChrAsm`, the one the model build actually reads.
 ///
@@ -115,50 +97,38 @@ pub const CHR_ASM_OVERRIDE_ABSENT: i32 = crate::portrait_equip::PORTRAIT_EQUIP_O
 /// `set_model_source` writes, +0x33c is the staged copy, and +0x130 is live. `STEP_Init_Setup`
 /// (0x140bbb880) snapshots the inbox into +0x33c exactly once and never dereferences it again, while
 /// `STEP_Wait_Play` (0x140bbbc60) re-runs the model-resource request `FUN_1409e86f0` against +0x130
-/// every frame a model instance exists. An oracle reading +0x548 therefore reports what we handed the
-/// renderer, not what it is rendering -- which is precisely how an earlier oracle passed a run the
-/// user saw as nude.
+/// every frame a model instance exists. +0x548 reports what we handed the renderer, not what it
+/// renders.
 pub const PROFILE_RENDERER_CHR_ASM_LIVE_OFFSET: usize = 0x130;
 
 /// `CSMenuProfModelRend` -> the inbox `ChrAsm`, the one `set_model_source` writes and mutilates.
 ///
-/// Not inferred from the trio above: `FUN_140bbb3e0` -- the ChrAsm getter every part of
-/// `FUN_140bbfda0` passes around -- is the whole function `return param_1 + 0x548;`, and
-/// `FUN_140bbb430(renderer, source)` is `ChrAsm::Copy(renderer + 0x548, source)`. So the feed's
-/// eight weapon clears and its two default-protector writes all land here, and here is where the
-/// record's own param ids have to be put back before the build kick consumes them.
+/// `FUN_140bbb3e0`, the ChrAsm getter `FUN_140bbfda0` passes around, is the whole function
+/// `return param_1 + 0x548;`, and `FUN_140bbb430(renderer, source)` is
+/// `ChrAsm::Copy(renderer + 0x548, source)`. The feed's eight weapon clears and two
+/// default-protector writes land here, so the record's param ids are restored here before the kick.
 pub const PROFILE_RENDERER_CHR_ASM_INBOX_OFFSET: usize = 0x548;
 
 /// `CS::CSChrAsmModelIns::chrAsmArmStyle` (+0x328) -- the two-hand state on the model instance, the
 /// object that owns weapon placement.
 ///
-/// Named in the 1.16.2 dump's own type, not inferred: `CSChrAsmModelIns` is 880 bytes with
-/// `chrAsmArmStyle: ChrAsmArmStyle` at +0x328, `dummyPolyLocationModifiers:
-/// CSFD4LocationChrAsmMdlDmypolyProxy*[27]` at +0x100 and `partsArray: CSPartsModelIns*[25]` at
-/// +0x1d8 -- i.e. the field sits with the machinery that decides whether a weapon hangs in a hand or
-/// on the back. The portrait's instance is built by `FUN_140bbcf90` (`HeapAlloc(0x370)` = 880) and
-/// stored at `renderer+0x778`, which is the same pointer the equip oracle reads as `model_ins`.
+/// From the 1.16.2 dump's type: `CSChrAsmModelIns` is 880 bytes with `chrAsmArmStyle:
+/// ChrAsmArmStyle` at +0x328, `dummyPolyLocationModifiers: CSFD4LocationChrAsmMdlDmypolyProxy*[27]`
+/// at +0x100 and `partsArray: CSPartsModelIns*[25]` at +0x1d8. The portrait's instance is built by
+/// `FUN_140bbcf90` (`HeapAlloc(0x370)` = 880) and stored at `renderer+0x778`.
 ///
-/// Nothing in our path writes it, which is why a two-handed portrait still holds its off-hand out to
-/// the side instead of stowing it: the idle animation says two-handing while this field still says
-/// otherwise. The three setters the constructor's caller does invoke (`0x1409ecec0`,
-/// `0x1409ecd80`, `0x1409ed150`) touch flag bits at +0x20 and a pointer at +0x320; none is an
-/// arm-style setter, so there is no native call to prefer over the write.
+/// The native path never writes it, so a two-handed portrait holds its off-hand out to the side.
+/// The setters the constructor's caller invokes (`0x1409ecec0`, `0x1409ecd80`, `0x1409ed150`)
+/// touch flag bits at +0x20 and a pointer at +0x320; none sets arm style.
 pub const CHR_ASM_MODEL_INS_ARM_STYLE_OFFSET: usize = 0x328;
 
 /// `CS::CSChrAsmModelIns` -> the first of its part-model node pointers.
 ///
-/// This array is the model as the renderer draws it: the model submit `0x1409eb100` walks every
-/// non-null slot of `model_ins+0x28 .. +0x100` and draws it, so one pointer per attached piece of
-/// armour, weapon and body part. `lookat_bone_hooks`'s parts enumerator already reads exactly this
-/// range; the two constants are named here so a reader does not have to recover `0x28` and `27`
-/// from a loop bound.
+/// The model submit `0x1409eb100` draws every non-null slot of `model_ins+0x28 .. +0x100`, one
+/// pointer per attached piece of armor, weapon and body part.
 ///
-/// Why it is worth fingerprinting: the pointers are allocations. A model that is genuinely torn
-/// down and rebuilt gets new ones, and a rebuild that resolved different armour rows gets a
-/// different set. Comparing the array across a rebuild therefore separates three states that the
-/// renderer's own `ChrAsm` cannot: the model was rebuilt with new gear, the model was rebuilt with
-/// the same gear, and the model was never rebuilt at all even though its input changed.
+/// The pointers are allocations, so comparing the array across a rebuild tells a rebuild with new
+/// gear, a rebuild with the same gear, and no rebuild at all apart.
 pub const CHR_ASM_MODEL_INS_PARTS_NODE_OFFSET: usize = 0x28;
 /// Slots in that array, i.e. `(0x100 - 0x28) / 8`.
 pub const CHR_ASM_MODEL_INS_PARTS_NODE_COUNT: usize = 27;

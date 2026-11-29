@@ -2,23 +2,15 @@
 //!
 //! # The grant record
 //!
-//! The layout below is not invented here: it is the record the community's
-//! long-standing `ItemGib` routine consumes, recovered from the planner's own
-//! Cheat Engine exporter (`yF`), which emits per item
-//! `dd <id+upgrade> <quantity> <reinforceLv:16><0:16> <weaponSkill>` and
-//! terminates the array with `00000000 00000000 00000000 FFFFFFFF`.
+//! The layout is the community `ItemGib` routine's record, recovered from the planner's own Cheat
+//! Engine exporter (`yF`), which emits per item
+//! `dd <id+upgrade> <quantity> <reinforceLv:16><0:16> <weaponSkill>` and terminates the array with
+//! `00000000 00000000 00000000 FFFFFFFF`. Pinned by tests:
 //!
-//! Three details are easy to get wrong and are pinned by tests:
-//!
-//! 1. The affinity is an **offset added into the item id** (`Occult` = +1200),
-//!    not an index and not a separate field.
-//! 2. The upgrade level goes in **both** places, exactly as the record above spells
-//!    it: folded into the id (`<id+upgrade>`) and passed as the separate 16-bit
-//!    `reinforceLv`. The id is the half that is actually read back -- see
-//!    [`armament_item_id`] for the measurement. `EquipParamWeapon::GetEntry`
-//!    normalises to `(paramId / 100) * 100` because the last two digits are the
-//!    level, not because they are noise; setting only `CSWepGaitemIns::reinforcement`
-//!    yields a `+0` weapon whose `GetReinforcement` still answers 25.
+//! 1. The affinity is an **offset added into the item id** (`Occult` = +1200).
+//! 2. The upgrade level goes in **both** places: folded into the id (`<id+upgrade>`, the half that
+//!    is read back; see [`armament_item_id`]) and as the 16-bit `reinforceLv`. Setting only
+//!    `CSWepGaitemIns::reinforcement` yields a `+0` weapon whose `GetReinforcement` answers 25.
 //! 3. `weaponSkill` is the ash of war's **`EquipParamGem` row**, re-tagged with
 //!    the game's gem category (see [`GEM_ITEM_CATEGORY`]). The planner's own
 //!    database tags ashes with nibble 2, which is the planner's convention and
@@ -32,17 +24,13 @@ pub const NO_SKILL: u32 = 0xFFFF_FFFF;
 
 /// The game's item-category nibble for `EquipParamGem`, i.e. for an ash of war.
 ///
-/// Not a "flag", and not a spare bit: it is the same category tag every other item kind carries
-/// (weapons 0, protectors 1, accessories 2, goods 4) and the engine dispatches on it.
+/// The same category tag every item kind carries (weapons 0, protectors 1, accessories 2, goods 4).
 /// `CS::CSGaitemImp::GetGaitemHandleByItemId` switches on `itemId >> 28` and sends 8 to
 /// `GetGaItemHandleGem`; `CS::GaitemLookupResult::GetSwordArtsParamId` refuses any item id whose
 /// `& 0xF000_0000` is not `0x8000_0000`, then looks the low 28 bits up in `EquipParamGem`.
 ///
-/// So the 28 bits under this nibble must be a gem row, never a `SwordArtsParam` row. The two id
-/// spaces are easy to swap -- most ashes sit at `gem = arts * 100` -- and swapping them is
-/// SILENT: the value still passes every shape check and simply names a row that does not exist.
-/// That swap is the bug that shipped: the runtime catalog resolved ash names to `SwordArtsParam`
-/// rows, every name resolved, and no weapon came out carrying its ash.
+/// So the low bits must be a gem row, never a `SwordArtsParam` row. Most ashes sit at
+/// `gem = arts * 100`, and a swapped value passes every shape check while naming no row.
 pub const GEM_ITEM_CATEGORY: u32 = 0x8000_0000;
 
 /// Affinity name -> the offset it adds to an armament's item id.
@@ -62,53 +50,25 @@ const INFUSIONS: &[(&str, u32)] = &[
     ("Occult", 1200),
 ];
 
-/// Flasks the exporter deliberately never grants -- the character already owns
-/// them and duplicating them corrupts the flask UI.
+/// Flasks never granted: the character already owns them and duplicates corrupt the flask UI.
 const NEVER_GRANT: &[&str] = &["Flask of Crimson Tears", "Flask of Cerulean Tears"];
 
 /// The most of any one consumable a build import will hand out.
 ///
-/// # Why a ceiling exists over the game's own maximum
-///
-/// [`Entry::max_stored`] is `EquipParamGoods.maxNum`, and that field has a tail this importer
-/// must not follow. Measured against the installed 1.17 `regulation.bin`, 21 ordinary consumables
-/// declare `maxNum = 999` -- Furlcalling Finger Remedy, Ruin Fragment, Roundrock -- and a build
-/// that merely lists one of those is not asking for nine hundred of it. Emptying that into the
-/// player's inventory is the unasked-for mutation, not the missing feature.
-///
-/// # Why this number and not a comfortable one
-///
-/// 99 is the engine's own ceiling, not one chosen here. It is the only literal in
-/// `CS::EquipInventoryData::GetMaxAmountForItem` (2.7.2.0 `0x14024e570`),
-/// which returns it twice: once when a goods row declares no `maxNum` at all, and again for a
-/// pot-group item in a session that is not enforcing pot limits. Clamping to it costs nothing in
-/// any realistic case -- boluses declare exactly 99 and are untouched, a Fire Pot declares 10 --
-/// and removes only the absurd tail.
+/// [`Entry::max_stored`] is `EquipParamGoods.maxNum`, and 21 ordinary consumables in the installed
+/// 1.17 `regulation.bin` declare 999 (Furlcalling Finger Remedy, Ruin Fragment, Roundrock). 99 is
+/// the engine's own ceiling: the only literal in `CS::EquipInventoryData::GetMaxAmountForItem`
+/// (2.7.2.0 `0x14024e570`), returned for a goods row with no `maxNum` and for a pot-group item when
+/// pot limits are off. Boluses declare 99, a Fire Pot 10.
 const MAX_GRANTED_PER_CONSUMABLE: u32 = 99;
 
 /// How many of one consumable the build is asking for.
 ///
-/// # The payload does not say, and the number still has to come from somewhere
-///
-/// A planner slot carries `{name, order, upgrade, infusion, weaponArt, equipIndex, equipSet}` and
-/// nothing else -- there is no count field anywhere in the document, on tools or on any other
-/// category. So the importer picks, and the only defensible pick is the item's own limit rather
-/// than a number invented here: [`Entry::max_stored`], clamped by
-/// [`MAX_GRANTED_PER_CONSUMABLE`].
-///
-/// # Why not one, which is what the planner's own exporter emits
-///
-/// The planner's Cheat Engine exporter hard-codes `quantity = 1`, and that was this function's
-/// behaviour by accident -- `max_stored` was declared, never populated, and `unwrap_or(1)` made
-/// every consumable a single item. One Fire Pot is not a build; the tools list is the character's
-/// pouch, and reproducing it with one of each reproduces the names and none of the loadout.
-///
-/// # Why the target is safe to set high
-///
-/// The grant path RECONCILES to this number rather than adding it: it grants the shortfall
-/// between what the character already holds and what is asked for, and grants nothing at all when
-/// the character is already at or over it. Re-importing the same build twice is therefore a
-/// no-op, not a doubled stack.
+/// A planner slot (`{name, order, upgrade, infusion, weaponArt, equipIndex, equipSet}`) has no
+/// count, so the item's own limit is used: [`Entry::max_stored`], clamped by
+/// [`MAX_GRANTED_PER_CONSUMABLE`]. Not one (the planner's Cheat Engine exporter's `quantity = 1`):
+/// the tools list is the pouch, and one of each is not the loadout. The grant reconciles to this
+/// target rather than adding it, so a re-import is a no-op.
 fn consumable_quantity(entry: Option<Entry>) -> u32 {
     entry
         .and_then(|found| found.max_stored)
@@ -118,14 +78,9 @@ fn consumable_quantity(entry: Option<Entry>) -> u32 {
 
 /// How many arrows or bolts the build is asking for.
 ///
-/// # A different field, because ammunition is not a consumable
-///
-/// Arrows and bolts are `EquipParamWeapon` rows, not `EquipParamGoods` -- which is why they equip
-/// into dedicated `ChrAsmSlot` positions instead of the quickbar -- so `maxNum`, the number behind
-/// [`consumable_quantity`], does not describe them and is not even read for them. The engine says
-/// so itself: `CS::EquipInventoryData::GetMaxAmountForItem` (2.7.2.0 `0x14024e570`)
-/// handles the goods category inline and tail-jumps every other category to `::GetMaxItemQuantity`
-/// (2.7.2.0 `0x140675980`), whose weapon branch is:
+/// Arrows and bolts are `EquipParamWeapon` rows, so `maxNum` does not apply.
+/// `CS::EquipInventoryData::GetMaxAmountForItem` (2.7.2.0 `0x14024e570`) tail-jumps non-goods to
+/// `::GetMaxItemQuantity` (2.7.2.0 `0x140675980`), whose weapon branch is:
 ///
 /// ```text
 /// movzbl 0xe6(%rcx),%edx   ; EquipParamWeapon.weaponCategory
@@ -137,23 +92,13 @@ fn consumable_quantity(entry: Option<Entry>) -> u32 {
 /// movzbl 0x235(%rcx),%eax  ; EquipParamWeapon.maxArrowQuantity
 /// ```
 ///
-/// Any other weapon row falls through to `mov $0x1,%eax`, which is why every armament in this
-/// module is granted a literal 1: that is not a convention, it is the engine's answer.
+/// Any other weapon row falls through to `mov $0x1,%eax`, which is why every armament here is
+/// granted a literal 1.
 ///
-/// # No ceiling of our own, and the histogram that says why one is not needed
-///
-/// [`MAX_GRANTED_PER_CONSUMABLE`] exists because `maxNum` has an absurd tail -- 21 goods rows
-/// declare 999. `maxArrowQuantity` has none. Measured over the 73 ammunition rows of the installed
-/// 1.17 `regulation.bin` (`scripts/regulation-ammo-census.py`): `{1: 2, 20: 5, 30: 8, 99: 58}`.
-/// The 20s are the five Ballista Bolts, the 30s the eight Great Arrows, and the 99s every ordinary
-/// arrow and bolt -- the game's own quiver limits, and 99 is the same ceiling the goods path caps
-/// at anyway. Clamping would be machinery guarding against a tail that does not exist.
-///
-/// The two rows declaring 1 are `47000000` and `47010000`, which the message repository does not
-/// name at all, so the catalog never resolves them and this never sees them.
-///
-/// A row that declares nothing gets one, exactly as [`consumable_quantity`] does: handing a player
-/// the engine's fallback for an item the game has no opinion about is the over-grant this avoids.
+/// No ceiling of our own: over the 73 ammunition rows of the installed 1.17 `regulation.bin`
+/// (`scripts/regulation-ammo-census.py`) `maxArrowQuantity` is `{1: 2, 20: 5, 30: 8, 99: 58}`
+/// (Ballista Bolts, Great Arrows, ordinary arrows and bolts). The two 1s, `47000000` and
+/// `47010000`, are unnamed and never resolve. A row that declares nothing gets one.
 fn ammo_quantity(entry: Option<Entry>) -> u32 {
     entry.and_then(|found| found.max_stored).unwrap_or(1).max(1)
 }
@@ -165,59 +110,40 @@ pub struct Grant {
     pub item_id: u32,
     /// Other ids the same name resolved to, if the game has more than one row under it.
     ///
-    /// The grant path must treat all of these as "this item" when it asks whether the player
-    /// already holds one. Checking only `item_id` is how a build import handed out a second
-    /// Flask of Wondrous Physick: the catalog had resolved the name to one row, the player's
-    /// existing flask was the other, the held-count came back zero, and a duplicate was granted.
+    /// All of these count as "this item" when asking whether the player already holds one;
+    /// checking only `item_id` granted a second Flask of Wondrous Physick.
     pub also_known_as: Vec<u32>,
     /// How many to give.
     pub quantity: u32,
     /// Upgrade level, as its own field.
     ///
-    /// Whose number this is matters: see [`Self::upgrade_is_character_default`].
+    /// See [`Self::upgrade_is_character_default`] for which scale it is on.
     pub reinforce_lv: u16,
     /// Whether [`Self::reinforce_lv`] came from the character-wide `weaponUpgrade` rather than
     /// from this slot's own `upgrade`.
     ///
-    /// The two are on different scales, and only for somber armaments. The planner's
-    /// character-wide number is always regular smithing-stone levels 0..=25 and is mapped down per
-    /// armament when it renders (`U_(weaponUpgrade, weapon)` -> `lr[level]`). A per-slot `upgrade`
-    /// is not mapped: the planner's own editor caps that input at the mapped maximum -- 10 for a
-    /// somber armament -- writes the typed number straight into the slot, and adds it straight to
-    /// the item id when it exports. So a somber armament at `weaponUpgrade: 25` means +10, while
-    /// the same armament at `upgrade: 25` would be nonsense the planner cannot produce.
-    ///
-    /// Which mapping to apply is therefore decided here, at the source of the number, and applied
-    /// where the armament's reinforce rows can be read: the runtime measures them live, and a host
-    /// tool passes what the regulation file says to [`game_level`].
+    /// The scales differ for somber armaments. The character-wide number is always regular levels
+    /// 0..=25, mapped down per armament when rendered (`U_(weaponUpgrade, weapon)` -> `lr[level]`).
+    /// A per-slot `upgrade` is not mapped: the planner caps that input at the mapped maximum (10
+    /// for somber) and adds it straight to the item id. The mapping is applied where reinforce rows
+    /// can be read: live by the runtime, or by a host tool through [`game_level`].
     pub upgrade_is_character_default: bool,
     /// Ash of war as a gem item id ([`GEM_ITEM_CATEGORY`] `| EquipParamGem row`), or
     /// [`NO_SKILL`].
     pub weapon_skill: u32,
     /// What this grant is, for logs and for the user.
     pub label: String,
-    /// `EquipParamGoods.potGroupId` when the game POT-caps this item, else `None`.
-    ///
-    /// Carried from [`crate::catalog::Entry::pot_group`], which documents the mechanism. It is on
-    /// the grant because it changes what "grant five of these" MEANS: for a pot-capped item the
-    /// engine clamps the add to `potItemsCapacity[g] - potItemsCount[g]` without saying so, so a
-    /// grant path that wants to deliver the requested number has to free space in the group
-    /// first -- and the group id is what tells it which other carried items would free any.
+    /// `EquipParamGoods.potGroupId` when the game pot-caps this item, else `None`
+    /// ([`crate::catalog::Entry::pot_group`]). The engine clamps such an add to
+    /// `potItemsCapacity[g] - potItemsCount[g]` silently, so the grant path must free space in the
+    /// group first.
     pub pot_group: Option<u8>,
     /// Whether this is an armament -- the only kind that mints a per-instance gaitem.
     ///
-    /// # Why the category nibble cannot answer this
-    ///
-    /// The runtime used to decide it arithmetically: `item_id & 0xF000_0000 == 0` means the weapon
-    /// category, and the weapon category means an armament. That was true only while ammunition
-    /// was unimplemented. Arrows and bolts are `EquipParamWeapon` rows and carry the same nibble,
-    /// so the test now answers "armament" for a quiver of Bone Arrows -- and answering it wrongly
-    /// is not cosmetic. The armament path mints one `GaItemHandle` through
-    /// `GetGaitemHandleWeaponWithGem`, writes an upgrade level into the instance and mounts a gem;
-    /// none of those exist for ammunition, and a stack of 99 arrows is not one instance.
-    ///
-    /// So the fact travels with the grant, decided where the catalog kind is still known, rather
-    /// than being re-derived from an id that no longer distinguishes the two.
+    /// Not derivable from the category nibble: arrows and bolts are `EquipParamWeapon` rows with
+    /// the same nibble, and the armament path (one `GaItemHandle` through
+    /// `GetGaitemHandleWeaponWithGem`, a level, a gem) is wrong for a stack of 99. Decided where
+    /// the catalog kind is known.
     pub armament: bool,
 }
 
@@ -236,9 +162,7 @@ impl Grant {
 
 /// An item the catalog could not resolve.
 ///
-/// Surfaced rather than dropped: a silently missing weapon is indistinguishable
-/// from a broken importer, and this is exactly how the `Miséricorde` accent bug
-/// was found.
+/// Surfaced rather than dropped: a silently missing weapon looks like a broken importer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unresolved {
     /// Which catalog was searched.
@@ -278,22 +202,15 @@ pub fn infusion_offset(infusion: Option<&str>) -> Option<u32> {
 /// inverse of [`infusion_offset`] plus [`armament_item_id`], and the arithmetic the exporter runs
 /// on every equipped weapon.
 ///
-/// An armament id carries three things at once, and the exporter needs all three separated:
-/// `base + affinity_offset + level`, where the affinity is a multiple of [`INFUSION_STEP`] inside
-/// a [`ARMAMENT_ID_BLOCK`] block and the level is the last two digits.
+/// `base + affinity_offset + level`: the affinity is a multiple of [`INFUSION_STEP`] inside an
+/// [`ARMAMENT_ID_BLOCK`] block and the level is the last two digits.
 ///
-/// **The level must come off before the row is named.** `EquipParamWeapon` has no row for a
-/// levelled id -- 16110200 (Keen Cross-Naginata) is a row, 16110217 (the same armament at +17) is
-/// not -- and the game's name getter is an exact `MsgRepositoryImp::LookupEntry`, so it answers
-/// null for anything that is not a row. Leaving the level on therefore does not produce a slightly
-/// wrong name; it produces no name, and the exporter drops the slot. That is what emptied the
-/// inventory of every exported build: a finished character's armaments are all upgraded, so every
-/// one of them looked unnameable. Verified against the installed regulation
+/// **The level must come off before the row is named.** `EquipParamWeapon` has 16110200 (Keen
+/// Cross-Naginata) but not 16110217 (+17), and the name getter is an exact
+/// `MsgRepositoryImp::LookupEntry`, so a levelled id has no name
 /// (`scripts/regulation-params.py --contains 16110217 EquipParamWeapon` -> absent).
 ///
-/// `Standard` comes back as `None` rather than as the string, because that is how the planner
-/// spells it -- a slot with no `infusion` key. Emitting the word would import identically and diff
-/// against every hand-authored build.
+/// `Standard` comes back as `None`: the planner writes no `infusion` key for it.
 ///
 /// ```
 /// use er_build_import_core::plan::{infusion_offset, split_armament_id, ArmamentId};
@@ -337,8 +254,7 @@ pub fn split_armament_id(param_id: u32) -> ArmamentId {
         // Index 0 is Standard, which the planner writes as an absent field.
         Some(_) if index == 0 => (row_with_affinity, None),
         Some((name, offset)) => (row_with_affinity - offset, Some(*name)),
-        // An offset past the table is not an affinity at all, so the id is taken whole rather than
-        // having an invented amount subtracted from it.
+        // Past the table is not an affinity, so the id is taken whole.
         None => (row_with_affinity, None),
     };
     ArmamentId {
@@ -352,18 +268,15 @@ pub fn split_armament_id(param_id: u32) -> ArmamentId {
 /// What an armament param id is made of, once [`split_armament_id`] has taken it apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArmamentId {
-    /// The `EquipParamWeapon` row for this armament without its affinity -- the id the message
-    /// repository names it by.
+    /// The `EquipParamWeapon` row without its affinity -- the id the message repository names.
     pub row: u32,
-    /// The row the affinity variant occupies, i.e. [`Self::row`] plus the affinity offset and
-    /// without the level. This is the id `ReinforceParamWeapon` questions are asked about, because
-    /// `reinforceTypeId` is a property of the affinity variant rather than of the base armament.
+    /// [`Self::row`] plus the affinity offset, without the level. `ReinforceParamWeapon` questions
+    /// use it, since `reinforceTypeId` belongs to the affinity variant.
     pub row_with_affinity: u32,
     /// Affinity name, or `None` for Standard (and for an armament that takes none).
     pub infusion: Option<&'static str>,
-    /// Upgrade level as the game counts it: 0..=25 for a regular armament, 0..=10 for a somber
-    /// one. That is also the scale the planner's per-slot `upgrade` uses, so it is exported
-    /// verbatim; its character-wide `weaponUpgrade` is the one on the other scale.
+    /// Upgrade level as the game counts it (0..=25 regular, 0..=10 somber), the scale of the
+    /// planner's per-slot `upgrade`.
     pub level: u16,
 }
 
@@ -372,16 +285,10 @@ pub const ARMAMENT_LEVEL_STEP: u32 = 100;
 
 /// The planner's regular-level -> somber-level table, transcribed from the live bundle (`lr`).
 ///
-/// The planner counts every upgrade in regular smithing-stone levels, 0..=25, including for
-/// armaments that take Somber Smithing Stones: its `getWeaponUpgradeLevel` maps the character's
-/// `weaponUpgrade` through this table (`U_(level, weapon)` -> `lr[level]`) whenever the armament's
-/// `upgrade_material` is `Somber Smithing Stone`, and 0 when it is `None`.
-///
-/// It applies to the character-wide number only. A build whose `weaponUpgrade` is 25 puts a somber
-/// armament at the game's +10; the same build's per-slot `upgrade: 10` also means +10, because the
-/// planner's slot editor caps that input at the mapped maximum and stores what was typed. Getting
-/// the two the wrong way round is silent -- both numbers are in range, and the armament simply
-/// comes out at a level nobody asked for.
+/// The planner's `getWeaponUpgradeLevel` maps the character's `weaponUpgrade` through this table
+/// (`U_(level, weapon)` -> `lr[level]`) when `upgrade_material` is `Somber Smithing Stone`, and to
+/// 0 when it is `None`. It applies to the character-wide number only: `weaponUpgrade: 25` is a
+/// somber armament's +10, and a per-slot `upgrade: 10` is also +10.
 const SOMBER_LEVEL_FOR_REGULAR: [u16; 26] = [
     0, 0, 1, 1, 1, 2, 2, 3, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 10,
 ];
@@ -411,10 +318,9 @@ pub fn somber_level_for_regular(regular: u16) -> u16 {
 
 /// The planner level that describes an armament the game holds at somber `level`.
 ///
-/// The inverse of [`somber_level_for_regular`], which is one-to-many, so this returns the highest
-/// regular level that maps back. Used for one thing: the document-wide `weaponUpgrade`, which is a
-/// regular-scale number and acts as a cap on every slot (`min(slot.upgrade, lr[weaponUpgrade])`).
-/// Taking the highest is what keeps a maxed somber armament from being capped below its own level.
+/// One-to-many inverse of [`somber_level_for_regular`], so the highest regular level that maps
+/// back. Used for the document-wide `weaponUpgrade`, which caps every slot
+/// (`min(slot.upgrade, lr[weaponUpgrade])`), so a maxed somber armament is not capped below itself.
 ///
 /// ```
 /// use er_build_import_core::plan::{regular_level_for_somber, somber_level_for_regular};
@@ -439,16 +345,11 @@ pub fn regular_level_for_somber(somber: u16) -> u16 {
 
 /// The game level an armament ends up at, given whether it is somber.
 ///
-/// The two scales described on [`Grant::upgrade_is_character_default`] meet here: a per-slot
-/// `upgrade` is already the game's level and is only capped, while the character-wide
-/// `weaponUpgrade` is in regular levels for every armament and is mapped through
-/// [`somber_level_for_regular`] first when the armament is somber. The cap is the most the
-/// armament can take, [`MAX_SOMBER_LEVEL`] or [`MAX_REGULAR_LEVEL`].
-///
-/// The runtime answers the same question without this function, because it can measure an
-/// armament's reinforce rows in the live param table (`ReinforceLevels::game_level_for` in
-/// `er-build-import-runtime`). A caller with no game -- a host tool reading the regulation file --
-/// says what that measurement found through [`crate::catalog::Entry::somber`] instead.
+/// A per-slot `upgrade` is only capped; the character-wide `weaponUpgrade` goes through
+/// [`somber_level_for_regular`] first for a somber armament (see
+/// [`Grant::upgrade_is_character_default`]). The cap is [`MAX_SOMBER_LEVEL`] or
+/// [`MAX_REGULAR_LEVEL`]. The runtime measures reinforce rows live instead
+/// (`ReinforceLevels::game_level_for`); a host tool passes [`crate::catalog::Entry::somber`].
 ///
 /// ```
 /// use er_build_import_core::plan::game_level;
@@ -477,33 +378,23 @@ pub const ARMAMENT_ID_BLOCK: u32 = 10_000;
 /// Step between consecutive affinities inside that block.
 pub const INFUSION_STEP: u32 = 100;
 
-/// Every affinity name the planner uses, in offset order. Exposed so the exporter can prove it
-/// knows exactly the set the importer accepts, rather than keeping a second copy that can drift.
+/// Every affinity name the planner uses, in offset order, so the exporter can check it accepts the
+/// same set.
 pub fn infusion_names() -> impl Iterator<Item = &'static str> {
     INFUSIONS.iter().map(|(name, _)| *name)
 }
 
 /// The item id an armament instance must carry to read as `+level` in the player's hands.
 ///
-/// The upgrade level is part of the id, in its last two digits: the character's own weapons come
-/// back from `GaitemInsLookupResult::GetItemId` as `12531125` (base `12530000` + Blood `1100` +
-/// `25`), and `CSGaitemImp::GetGaItemHandleWeapon` stores whatever id it is handed verbatim
-/// through `CSGaitemIns::SetItemIdWithWeaponCategory`. A weapon minted from a bare
-/// `base + affinity` id is therefore a `+0` weapon, whatever is written to its `reinforcement`
-/// field afterwards.
+/// The level is the id's last two digits: the character's weapons come back from
+/// `GaitemInsLookupResult::GetItemId` as `12531125` (base `12530000` + Blood `1100` + `25`), and
+/// `CSGaitemImp::GetGaItemHandleWeapon` stores the id verbatim through
+/// `CSGaitemIns::SetItemIdWithWeaponCategory`. A bare `base + affinity` id is a `+0` weapon
+/// whatever its `reinforcement` field says. `EquipParamWeapon::GetEntry` normalises to
+/// `(paramId / 100) * 100` to find the stat row; the level is read off the same id elsewhere.
 ///
-/// The MISREADING this exists to correct. `EquipParamWeapon::GetEntry` normalises its argument to
-/// `(paramId / 100) * 100`, and this module used to conclude from that "the game throws the level
-/// away, so it can only reach the game as `CSWepGaitemIns::reinforcement`". The normalisation is
-/// there for the opposite reason: the last two digits are the level, so the stat row is found by
-/// stripping them, and the level is read back off the same id by a different consumer. Dropping it
-/// shipped 30 armaments at +0 with `GetReinforcement` cheerfully reporting 25 -- the field was set,
-/// nothing read it. The reference exporter this module is ported from sets both halves, and its
-/// record layout says so in the first line of the module doc: `dd <id+upgrade> ... <reinforceLv>`.
-///
-/// `level` must already be clamped to a level this armament has (see the runtime's
-/// `ReinforceLevels::clamp`); a somber armament asked for +25 would otherwise name a row that does
-/// not exist.
+/// `level` must already be clamped to one this armament has (the runtime's
+/// `ReinforceLevels::clamp`).
 ///
 /// ```
 /// use er_build_import_core::plan::armament_item_id;
@@ -530,22 +421,9 @@ impl Entry {
 pub fn plan(doc: &BuildDoc, catalog: &dyn Catalog) -> Plan {
     let mut out = Plan::default();
 
-    // ARMAMENTS are granted in payload order -- the order the build lists them, which is the order
-    // the player sees in their inventory and the only order they can check against the planner page.
-    //
-    // This used to be two passes, worn-in-the-active-set first and everything else after, and that
-    // reordering was load-bearing while the equip resolved a copy through
-    // `EquipInventoryData::GetItemInventoryIdx`: several copies of one armament differing only by
-    // ash share an item id (the ash lives on the gaitem instance), and
-    // `InventoryItemsData::InsertItemIntoLookupMap` keeps the lowest index for a repeated id, so the
-    // game always answered with the earliest-granted copy. Granting the worn one first was the only
-    // way to make that answer right.
-    //
-    // It is obsolete now: the equip carries each mint's `GaItemHandle` forward and asks
-    // `GetItemIndexByGaitemHandle` (0x14024c460), which names one instance and does not care where
-    // in the inventory it sits. The reorder bought nothing after that and cost the user the thing
-    // they can actually see -- reported 2026-08-23 against build 94252a868b4f2a, where the two worn
-    // armaments were granted at positions 1 and 2 while the payload puts them at `order` 2 and 8.
+    // Armaments in payload order: the order the player sees in their inventory and checks against
+    // the planner page. The equip resolves copies by minted `GaItemHandle`
+    // (`GetItemIndexByGaitemHandle`, 0x14024c460), so no worn-first reordering is needed.
     for slot in &doc.inventory.slots {
         plan_weapon(doc, catalog, slot, &mut out);
     }
@@ -587,15 +465,12 @@ pub fn plan(doc: &BuildDoc, catalog: &dyn Catalog) -> Plan {
         {
             continue;
         }
-        // The one category that is granted in numbers. Everything else in this function passes a
-        // literal 1 because one is what the item MEANS: an armament, a piece of armour, a
-        // talisman and a great rune are each a single thing to wear, and a sorcery is a single
-        // thing to memorise. A consumable is the only kind whose point is the stack.
+        // The one category granted in numbers; everything else is a single thing to wear or
+        // memorise.
         let quantity = consumable_quantity(catalog.lookup(Kind::Tool, &slot.name));
         push_simple(catalog, Kind::Tool, slot, quantity, &mut out);
     }
-    // The great rune is a goods item like any other and has to be in the inventory before it
-    // can be equipped; nothing else in the payload implies it.
+    // The great rune must be in the inventory before it can be equipped.
     if let Some(rune) = doc.great_rune.as_deref() {
         let slot = Slot {
             name: rune.to_owned(),
@@ -603,10 +478,7 @@ pub fn plan(doc: &BuildDoc, catalog: &dyn Catalog) -> Plan {
         };
         push_simple(catalog, Kind::GreatRune, &slot, 1, &mut out);
     }
-    // A tear is looked up as a tool but is not granted like one. It goes in the physick, which
-    // holds exactly two, and the game agrees: every crystal tear row declares `maxNum = 1`. The
-    // literal here and `consumable_quantity` would return the same number today; the literal says
-    // that one is the answer rather than a value that happens to be one this patch.
+    // A tear goes in the physick, which holds two; every crystal tear row declares `maxNum = 1`.
     for tear in doc.items.crystal_tears.iter().flatten() {
         let slot = Slot {
             name: tear.clone(),
@@ -614,10 +486,8 @@ pub fn plan(doc: &BuildDoc, catalog: &dyn Catalog) -> Plan {
         };
         push_simple(catalog, Kind::Tool, &slot, 1, &mut out);
     }
-    // Ammunition, which is granted in numbers and is still not a CONSUMABLE. It is looked up in
-    // its own catalog because it is its own `EquipParamWeapon` subset (see
-    // `catalog::Kind::Ammo`), granted at the engine's own quiver limit rather than at one, and
-    // not flagged as an armament: it mints no instance, carries no ash and has no upgrade level.
+    // Ammunition: granted in numbers at the engine's quiver limit, from its own catalog
+    // (`catalog::Kind::Ammo`), and not an armament (no instance, ash or level).
     for (_, name) in doc.items.ammo.positions() {
         let Some(name) = name else { continue };
         let slot = Slot {
@@ -641,14 +511,11 @@ fn plan_weapon(doc: &BuildDoc, catalog: &dyn Catalog, slot: &Slot, out: &mut Pla
 /// The grant for one armament row of the build: affinity folded into the id, the upgrade level
 /// with its provenance, and the ash of war as a gem item id.
 ///
-/// `None` when the armament itself cannot be resolved -- its name is not in the catalog, or its
-/// affinity is not one the game has -- and the reason is pushed to `unresolved`. An ash that does
-/// not resolve still yields the grant, carrying [`NO_SKILL`], with the ash pushed to `unresolved`:
-/// the weapon is still the weapon the build asked for.
 ///
-/// Public so a caller that dresses a character from the equip plan rather than granting the whole
-/// inventory (`crate::gear`) computes level and ash for the worn armament exactly as the grant
-/// list does.
+/// `None` when the armament cannot be resolved (name or affinity), with the reason pushed to
+/// `unresolved`. An unresolved ash still yields the grant with [`NO_SKILL`] and is pushed too.
+///
+/// Public so `crate::gear` computes level and ash for a worn armament the same way.
 pub fn armament_grant(
     doc: &BuildDoc,
     catalog: &dyn Catalog,
@@ -670,19 +537,15 @@ pub fn armament_grant(
         return None;
     };
 
-    // The number is carried forward with its provenance rather than resolved here: whether it
-    // needs the somber mapping depends on where it came from, and whether the armament is somber
-    // is measured from param rows this crate does not hold -- live by the runtime, from the
-    // regulation file by a host tool (see `Grant::upgrade_is_character_default` and `game_level`).
+    // The level travels with its provenance: whether it needs the somber mapping is decided from
+    // param rows this crate does not hold (`Grant::upgrade_is_character_default`, `game_level`).
     let (reinforce_lv, upgrade_is_character_default) = match slot.upgrade {
         Some(level) => (level, false),
         None => (doc.weapon_upgrade, true),
     };
 
-    // `No Skill` is not the absence of an ash. It is an Ash of War in its own right, the one that
-    // strips a weapon of its innate skill, and it used to be filtered out here and left as
-    // `NO_SKILL` -- which means "mount nothing", the opposite outcome. A Serpent Crest Shield the
-    // build asked to carry it came out of the import still holding its own skill.
+    // `No Skill` is a real Ash of War that strips the innate skill; `NO_SKILL` means "mount
+    // nothing", which keeps it.
     let mut weapon_skill = NO_SKILL;
     if let Some(art) = slot.weapon_art.as_deref() {
         match catalog.lookup(Kind::AshOfWar, art) {
@@ -698,8 +561,7 @@ pub fn armament_grant(
 
     Some(Grant {
         item_id: found.full_item_id + offset,
-        // An armament's id already carries affinity and upgrade, so a shared name means genuinely
-        // distinct rows; they are offset the same way to stay comparable with `item_id`.
+        // A shared armament name means distinct rows; offset the same way as `item_id`.
         also_known_as: catalog
             .alternates(Kind::Weapon, &slot.name)
             .into_iter()
@@ -738,10 +600,9 @@ fn push_simple(catalog: &dyn Catalog, kind: Kind, slot: &Slot, quantity: u32, ou
 
 /// The ash of war the build wants on one equipped armament slot.
 ///
-/// Exists so the importer can check its own work. A grant that "succeeded" and an equip that
-/// "succeeded" still say nothing about whether the weapon in the player's hand carries the right
-/// skill -- there are three native hops between the two -- so the runtime reads the arts id back
-/// out of the equipped slot and needs to know what it should have found.
+///
+/// For the runtime read-back: three native hops separate a successful grant and equip from the
+/// skill actually in the player's hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArmamentSkill {
     /// `ChrAsmSlot` the armament is worn in.
@@ -767,7 +628,7 @@ pub fn equipped_armament_skills(doc: &BuildDoc, catalog: &dyn Catalog) -> Vec<Ar
         let Some(chr_asm_slot) = crate::equip::armament_slot(index) else {
             continue;
         };
-        // Looked up like any other ash; see the note in the grant path above.
+        // Looked up like any other ash (see `armament_grant`).
         let art = slot.weapon_art.as_deref();
         let weapon_skill = art
             .and_then(|art| catalog.lookup(Kind::AshOfWar, art))

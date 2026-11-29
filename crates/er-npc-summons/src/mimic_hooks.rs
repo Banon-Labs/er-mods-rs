@@ -1,9 +1,8 @@
 //! The custom Mimic Tear: detours scoped to one `BuddyGenerator` call, and no write to a param row.
 //!
-//! Using Mimic Tear Ashes runs the game's own spirit-ash flow: the item use, FP cost, summoning
-//! pool range check, one-summon replacement, dismissal and the Seamless broadcast all stay native.
-//! Only the values `BuddyGenerator` reads change, and only inside a call whose request is a Mimic
-//! Tear (bd `mimic-tear-summon-hijack-1171-2026-10-06`, prototype `scripts/frida/mimic-tear-turtles.js`):
+//! The spirit-ash flow stays native; only the values `BuddyGenerator` reads change, inside a call
+//! whose request is a Mimic Tear (bd `mimic-tear-summon-hijack-1171-2026-10-06`, prototype
+//! `scripts/frida/mimic-tear-turtles.js`):
 //!
 //! 1. `BuddyGenerator` detour: when `SummonBuddyManager+0x20` is `207000 + level` and the config
 //!    has companions, mark this thread as hijacking for the duration of the original call.
@@ -22,37 +21,28 @@
 //!
 //! # No resident row is written
 //!
-//! Seamless Co-op's matchmaking `lobby_key` is a fingerprint of the param tables as loaded,
-//! compared for equality, so writing any resident row puts the player in a lobby pool of their own
-//! (bd `death-persist-is-the-lobby-key-mover-seamless-201-2720-2026-10-22`). Both getters this
-//! module answers fill `out = {id @+0, row* @+8}` (`getter_sites.rs`), and their callers read the
-//! row through `out+8` after they return: `BuddyGenerator` at 2.7.2.0 `0x1404bc083`,
-//! `CreateCharacter` through the row applier `0x140258bd0`. So the detours read the row the getter
-//! found, change a copy, and replace `out+8` with the copy. The copies are kept by
-//! `er_npc_summons_core::row_copy`: interned by content, never freed, never written once handed
-//! out, so any pointer the game keeps stays valid and repeated summons reuse the same few copies.
+//! Seamless Co-op's `lobby_key` fingerprints the loaded param tables, so writing any resident row
+//! isolates the player's lobby pool (bd
+//! `death-persist-is-the-lobby-key-mover-seamless-201-2720-2026-10-22`). Both getters fill
+//! `out = {id @+0, row* @+8}` (`getter_sites.rs`) and their callers read `out+8` after return
+//! (`BuddyGenerator` at 2.7.2.0 `0x1404bc083`; `CreateCharacter` via the row applier
+//! `0x140258bd0`), so the detours replace `out+8` with a copy kept by
+//! `er_npc_summons_core::row_copy` (interned by content, never freed or rewritten).
 //!
-//! Two readers a copy cannot reach. `UpdateTriggerSpEffectMap` (2.7.2.0 `0x1404bd040`) walks the
-//! resident BuddyParam rows by index for `triggerSpEffectId`; the copy leaves that field as the row
-//! has it, so nothing is lost. Three debug-menu readers walk the resident `CharaInitParam` rows by
-//! index; none is on the summon path (`er_npc_summons_core::dress`).
-//!
-//! Each companion built is also named for its slot ([`crate::names`]); a companion's Lua brain is
-//! loaded by [`crate::brains`], keyed by the think id the plan gives it.
+//! Readers a copy cannot reach: `UpdateTriggerSpEffectMap` (2.7.2.0 `0x1404bd040`) walks resident
+//! BuddyParam rows for `triggerSpEffectId`, which the copy leaves unchanged; three debug-menu
+//! readers walk resident `CharaInitParam` rows, off the summon path (`er_npc_summons_core::dress`).
 //!
 //! # Other players
 //!
-//! The same `CreateSummonChr` detour runs on every other player's machine when the game builds
-//! their copy of a companion from packet 78 (`fromNetwork = 1`). Each companion built here is
-//! announced to them from inside this detour ([`crate::net::announce_built`]), and a copy built
-//! here from someone else's packet is dressed and named from what that player announced
-//! ([`remote_create`]), through the same row copy and the same `GetCharaInitParam` handler.
+//! The same `CreateSummonChr` detour runs on peers building a companion from packet 78
+//! (`fromNetwork = 1`): each companion is announced from here ([`crate::net::announce_built`]), and
+//! a copy built from someone else's packet is dressed and named from that announcement
+//! ([`remote_create`]).
 //!
-//! A player without this DLL is reached through the game itself. Every human companion's request
-//! names the sync-target row [`mimic::SYNC_CHARA_INIT`] in place of its body's row, and this
-//! player's lookup of that row is answered with a copy of the body's row, so the summoner's
-//! companion is built as before. The other player's copy is built from their own row 26050, which
-//! lets their game accept the outfit [`crate::gear_sync`] broadcasts afterwards.
+//! For a peer without this DLL, every human companion's request names the sync-target row
+//! [`mimic::SYNC_CHARA_INIT`], answered here with a copy of the body's row; the peer builds from
+//! their own row 26050, which lets their game accept the outfit [`crate::gear_sync`] broadcasts.
 
 #![cfg(windows)]
 
@@ -76,10 +66,9 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use crate::addr;
 use crate::log::summons_log;
 
-// The two getters' 2.7.2.0 addresses and window offsets, shared with build.rs.
+// Getter addresses and window offsets, shared with build.rs.
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/getter_sites.rs"));
-// The windows themselves, assembled by build.rs from named instructions and checked against the
-// 2.7.2.0 image.
+// The windows, generated by build.rs and checked against the 2.7.2.0 image.
 include!(concat!(env!("OUT_DIR"), "/generated_getter_windows.rs"));
 
 // The row sizes the copies carry are the paramdef's, as fromsoftware-rs lays the rows out.
@@ -165,8 +154,7 @@ type GeneratorFn = unsafe extern "system" fn(usize);
 type ListFn = unsafe extern "system" fn(usize, i32, usize);
 type ParamFn = unsafe extern "system" fn(usize, i32) -> usize;
 type ListInsertFn = unsafe extern "system" fn(usize, usize, usize, *const i32) -> usize;
-/// `CreateSummonChr`, the same 18 arguments `game.rs` calls it with. The four flags are taken as
-/// `u8`: the detour forwards whatever byte the caller passed rather than asserting it is 0 or 1.
+/// `CreateSummonChr`, 18 arguments; the flags are `u8` so any byte is forwarded unchanged.
 type CreateFn = unsafe extern "system" fn(
     usize, // SummonBuddyManager*
     usize, // creator event id*
@@ -266,10 +254,9 @@ unsafe fn write_usize(address: usize, value: usize) {
 /// Rewrite the Mimic Tear's buddy list: every entry the human row, one entry per companion.
 ///
 /// MSVC `std::list<int>`: list `+8` head node, `+0x10` size; node `+0` next, `+8` prev, `+0x10`
-/// value. Growth uses the game's own insert, then the three link writes the game's own fill does
-/// (2.7.2.0 `0x1404bcfd0..0x1404bd006`). Shrinking unlinks the surplus nodes and leaves them
-/// allocated: a few bytes per summon, against freeing game-heap memory from outside the allocator
-/// that owns it.
+/// value. Growth uses the game's insert plus the fill's three link writes (2.7.2.0
+/// `0x1404bcfd0..0x1404bd006`). Surplus nodes are unlinked and left allocated, not freed from
+/// outside their allocator.
 fn rewrite_list(list: usize, wanted: usize) -> Option<usize> {
     // SAFETY: fault-tolerant reads; the writes below go to nodes these reads just walked.
     let head = unsafe { safe_read_usize(list + 8) }.filter(|&h| h != 0)?;
@@ -664,17 +651,15 @@ unsafe extern "system" fn create_detour(
     chr
 }
 
-/// A character the game builds from another player's packet 78 (`fromNetwork = 1`, from
+/// A character built from another player's packet 78 (`fromNetwork = 1`, from
 /// `SummonBuddyManager::CreateBuddyFromPacket`, 2.7.2.0 `0x1404b7d80`, call at `0x1404b7eed`).
-/// `steam_id` points at the summoner's SteamID and `handle` at the `FieldInsHandle` the packet
-/// carried, which the character is built under (`ChrSet::SpawnSummonBuddy`, `0x1404932f0`). That
-/// spawn reaches `ChrInsFactory::CreateCharacter` (`0x140403e60`, called at `0x1404933dd`) before
-/// it returns, so the companion's `CharaInitParam` lookup happens inside this call on this thread,
-/// exactly as on the summoner's side.
+/// `steam_id` points at the summoner's SteamID and `handle` at the packet's `FieldInsHandle`
+/// (`ChrSet::SpawnSummonBuddy`, `0x1404932f0`). That spawn reaches `ChrInsFactory::CreateCharacter`
+/// (`0x140403e60`, called at `0x1404933dd`) before returning, so the `CharaInitParam` lookup
+/// happens inside this call on this thread.
 ///
-/// When the summoner told this player which companion it is ([`crate::net`]), it is built from a
-/// copy of its row wearing the summoner's build and named as the summoner named it. Anything else
-/// is built exactly as the packet says, and recorded so a roster arriving later still names it.
+/// An announced companion ([`crate::net`]) is dressed and named as the summoner's; anything else is
+/// built as the packet says and recorded for a later roster.
 fn remote_create(
     steam_id: usize,
     handle: usize,
@@ -766,10 +751,9 @@ fn remote_create(
 const CHR_PLAYER_GAME_DATA: usize = 0x580;
 
 /// Give a freshly built companion its build's face, through the game's own
-/// `PlayerGameData::CopyFaceDataFromBuffer` (the importer's [`adopt_build_face`]). Done on the
-/// creation frame, while the model is still streaming in, so the hair and face-mesh ids land with
-/// the sliders. Proven live 2026-10-06 by `scripts/frida/mimic-turtle-faces.js`: the same call
-/// on the same frame gave three companions their blindfold colours.
+/// `PlayerGameData::CopyFaceDataFromBuffer` (the importer's [`adopt_build_face`]), on the creation
+/// frame so hair and face-mesh ids land with the sliders (live 2026-10-06,
+/// `scripts/frida/mimic-turtle-faces.js`).
 ///
 /// [`adopt_build_face`]: er_build_import_runtime::face::adopt_build_face
 fn apply_face(who: &str, face: Option<er_build_import_core::sliders::SliderMap>, chr: usize) {
@@ -811,9 +795,8 @@ fn pins_match(name: &str, entry: usize, pins: Pins) -> Result<(), String> {
     Ok(())
 }
 
-/// Find and check `BuddyGenerator`'s first-loop return site: the 5 bytes before it must be a
-/// `call rel32` whose target is `GetBuddyParam`, and `GetBuddyParam` must carry the windows that
-/// say it fills `out = {id, row*}` from BuddyParam. Anything else and the hijack stays off.
+/// Check `BuddyGenerator`'s first-loop return site: a `call rel32` to `GetBuddyParam`, which must
+/// carry its pinned windows. Otherwise the hijack stays off.
 fn verify_loop1_ret() -> Result<usize, String> {
     let generator = game_rva_named(addr::BUDDY_GENERATOR, "BUDDY_GENERATOR")?;
     let get_param = game_rva_named(addr::GET_BUDDY_PARAM, "GET_BUDDY_PARAM")?;
@@ -851,8 +834,7 @@ pub(crate) fn hook(
     Ok(hook)
 }
 
-/// Register the `GetCharaInitParam` handler. It is not on the detour allowlist, so its bytes are
-/// compared before anything is hooked through the runtime-derived entry point.
+/// Register the `GetCharaInitParam` handler (not allowlisted, so its bytes are compared first).
 fn install_chara_init_getter() -> Result<usize, String> {
     let rva = is_supported_build()
         .then_some(GET_CHARA_INIT_PARAM_RVA)

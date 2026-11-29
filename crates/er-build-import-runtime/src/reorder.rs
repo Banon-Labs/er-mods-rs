@@ -1,62 +1,25 @@
 //! Making the character's inventory come out in the build's order, for items they already own.
 //!
-//! # The case this exists for
+//! The grant leaves already-held items alone, so on a re-import their acquisition order stays
+//! whatever it was, while the player checks the import against the planner page by that order.
 //!
-//! A build imported twice is usually not a build being installed twice. It is the same items with
-//! something moved, or with one thing swapped out -- the player edits the page and re-imports.
-//! Everything the character already holds is left alone by the grant, which is right: reconciling
-//! to a target rather than adding to a pile is what stopped the importer minting a second Flask of
-//! Wondrous Physick. But it means nothing about those items changes, and the one thing the player
-//! looks at to check the import worked -- the inventory list, next to the planner page -- keeps
-//! whatever order it had before.
+//! # How the order is changed
 //!
-//! `plan::plan` already emits its grants in the build's own order, and the comment there says
-//! plainly that this is "the order the player sees in their inventory and the only order they can
-//! check against the planner page". That is true only for items being acquired for the first time.
-//! For an item already held, the acquisition order was decided whenever the player picked it up,
-//! and no amount of granting in the right order changes it.
+//! `CS::EquipInventoryData::InsertItem` stamps `entry.sortId` from `EquipInventoryData.nextSortId`
+//! and increments it. A box round trip would earn a new stamp but needs a free box entry
+//! (measured on a box at `1920 of 1920`: 131 of 137 declined). So the build's items are walked in
+//! order and each entry is stamped from `nextSortId` directly -- `InsertItem` minus the transfers;
+//! no item moves. The counter is left past the last value, so later pickups still sort above.
 //!
-//! # What changes it
+//! Nothing else is moved out of the way: after the walk every item the build names sits above
+//! every item it does not.
 //!
-//! `EquipInventoryData.nextSortId` is a counter, and `CS::EquipInventoryData::InsertItem` stamps
-//! `entry.sortId` from it and increments on every insert. So the order is the order things
-//! arrived, and an item arrives when it enters the inventory -- including when it comes back out
-//! of the storage box.
+//! # One entry per copy
 //!
-//! The obvious way to earn a new one is to make the game acquire the item again: deposit the
-//! stack into the storage box and take it straight back. That is what this pass did until
-//! 2026-09-10, and it fails completely on a full box -- a deposit needs a free entry, and
-//! `GetAddOrRemoveAmount` answers zero for a non-stackable when there is none. Measured on a box
-//! at `1920 of 1920`: 6 items of 137 re-acquired, 131 declined with "the box would not take it",
-//! and the inventory kept whatever order it had.
+//! A build names copies and an inventory holds entries; `er_build_import_core::claim` gives each
+//! listing an entry of its own (its header has the measurement).
 //!
-//! So the counter is used directly. Walking the build's items in the build's order and stamping
-//! each entry from `nextSortId` is exactly what `InsertItem` does, minus the two transfers -- and
-//! it cannot strand an item in the box, because no item moves. The counter is left past the last
-//! value written, so anything the player picks up afterwards still sorts above the build.
-//!
-//! # Why nothing else has to be moved out of the way
-//!
-//! The obvious alternative is to evict the character's other items so the build's items are not
-//! interleaved with them. This does not need that, and deliberately does not do it: after the
-//! walk, every item the build names sits above every item it does not, so there is nothing left to
-//! interleave. A player's crafting materials, keys and souvenirs stay in their pockets, which is
-//! where they want them -- exiling them to the box to tidy a sort order would be a much larger
-//! change to the character than the import itself.
-//!
-//! # One entry per copy the build lists
-//!
-//! A build names copies and an inventory holds entries, and until 2026-09-22 this pass resolved
-//! every listing of an item to the lowest index holding it. A build listing seventy-five Swords of
-//! Night stamped one entry seventy-five times, left the other seventy-four where they were, and
-//! read that one entry seventy-five times in the order check -- which could then never report the
-//! build in order, so the pass never stopped. `er_build_import_core::claim` is where each listing
-//! is given an entry of its own, and its header carries the measurement.
-//!
-//! # What it will not do
-//!
-//! An entry whose store fails is reported by name rather than counted, and no transfer can be left
-//! half-completed, because no item moves.
+//! A failed store is reported by name.
 
 use er_build_import_core::claim::Claims;
 use er_build_import_core::plan::Grant;
@@ -69,9 +32,7 @@ type GetInventoryFn = unsafe extern "system" fn(usize) -> usize;
 
 /// Every inventory entry a grant could be given, from one walk of the carried inventory.
 ///
-/// The rules for handing them out are [`Claims`], in the core crate beside the sweep that shares
-/// their vocabulary, where they can be held to their invariants without a game attached. This is
-/// the half that needs one: the walk, which also replaces one native call per item.
+/// The rules for handing them out are [`Claims`] in the core crate, host-tested; this is the walk.
 ///
 /// # Safety
 ///
@@ -100,34 +61,18 @@ pub struct ReorderOutcome {
     pub declined: Vec<(String, &'static str)>,
     /// Items the build names that no inventory entry could be found for, by label.
     ///
-    /// Distinct from [`Self::declined`], which is "tried and failed". This is "never tried", and
-    /// it used to be a bare `continue`: not attempted, not declined, and skipped again by the
-    /// order check, so the pass scored itself over the items it happened to resolve and printed
-    /// `160/160 ... in the build's order` while one of them sat at the front of the inventory.
-    ///
-    /// One entry per label however many times the build names it, because a build listing nine
-    /// copies of something absent is one item to go and find, not nine.
+    /// "Never tried", unlike [`Self::declined`]; these are outside the order score. One entry per
+    /// label however often the build names it.
     pub not_held: Vec<String>,
     /// Mentions of an item the character holds fewer copies of than the build lists.
     ///
-    /// A build names copies and an inventory holds entries. The two agree for an armament, which
-    /// the grant pass mints one of per listing, and they do not for a talisman or a piece of
-    /// armour: `plan::plan` grants those a literal one each, so a build listing an item five times
-    /// leaves the character holding it once. The first mention claims that entry and the rest land
-    /// here.
-    ///
-    /// Not a failure of this pass -- there is no second entry to put anywhere -- but the only
-    /// place the shortfall is counted at all. The grant ledger cannot see it: it asks whether the
-    /// character holds at least the quantity each grant names, and one entry answers yes to every
-    /// mention of it. Measured on build `b36964c2314bc5`, 2026-09-22: 493 of 493 grants confirmed,
-    /// while that build lists 80 talismans over 72 distinct names and 80 pieces of armour over 39,
-    /// and the eviction pass then walked 426 gear entries against the 475 the build lists. The 49
-    /// absent are these.
+    /// `plan::plan` grants talismans and armour one each however often the build lists them, so
+    /// the extra mentions land here, and the grant ledger cannot see the shortfall (measured on
+    /// build `b36964c2314bc5`, 2026-09-22: 493 of 493 confirmed with 49 copies absent).
     pub repeats: usize,
     /// `(label, deposited, retrieved)` for any item that did not come all the way back.
     ///
-    /// Always empty in a healthy run, and the one failure here that costs the player something
-    /// rather than merely leaving a list in the wrong order.
+    /// Always empty in a healthy run; the one failure that costs the player something.
     pub stranded: Vec<(String, i32, i32)>,
     /// Whether the final read-back found the build's items in the build's order.
     pub in_order: bool,
@@ -137,10 +82,8 @@ pub struct ReorderOutcome {
     pub unavailable: Option<&'static str>,
     /// The inventory was already in the build's order, so nothing was moved.
     ///
-    /// The common case for a first import onto a character who owned none of it: the grant walks
-    /// the build in order, so the items arrive in order and there is nothing to correct. Reported
-    /// rather than folded into a zero, because "nothing needed doing" and "nothing could be done"
-    /// are the same numbers and opposite facts.
+    /// The common case for a first import (the grant walks the build in order). Reported because
+    /// "nothing needed doing" and "nothing could be done" have the same numbers.
     pub already_in_order: bool,
 }
 
@@ -192,22 +135,16 @@ impl ReorderOutcome {
 
 /// Re-acquire everything the build names, in the build's order.
 ///
-/// Runs between the grant and the equip, and both sides of that are load-bearing:
 ///
-/// * after the grant, because an item that is not held yet cannot be reordered. Items the grant
-///   has just minted are moved along with the rest and not skipped: the grant walks the build in
-///   order, so those are in order among themselves, but every item the character already owned
-///   carries an older `sortId` and would sort ahead of all of them regardless of where the build
-///   lists it. Only moving everything puts the two groups on one scale;
-/// * before the equip, because a worn entry cannot be deposited. The pass takes items off to move
-///   them and does not put them back; the equip pass, which is about to write every position the
-///   build names anyway, is what dresses the character afterwards.
+/// * After the grant: items not yet held cannot be reordered, and freshly minted items are stamped
+///   too, because held items carry older `sortId`s and would sort ahead of them.
+/// * Before the equip: a worn entry is taken off to be moved and not put back; the equip dresses
+///   the character afterwards.
 ///
 /// # Safety
 ///
-/// Game thread, character in the world, grants already applied, `egd` a live `EquipGameData*`.
-/// The carried inventory is resolved from it here rather than passed in, so no caller can hand
-/// this pass an `EquipInventoryData*` belonging to a different `EquipGameData`.
+/// Game thread, character in the world, grants already applied, `egd` a live `EquipGameData*`. The
+/// carried inventory is resolved from `egd` here so it cannot belong to another `EquipGameData`.
 pub unsafe fn apply_build_order(
     module_base: usize,
     egd: usize,
@@ -232,24 +169,15 @@ pub unsafe fn apply_build_order(
         return outcome;
     }
 
-    // Safety: delegated -- `open` does its own singleton null checks and resolves every native it
-    // needs before calling any of them.
+    // Safety: delegated; `open` null-checks its singletons and resolves every native first.
     let Some(storage) = (unsafe { Storage::open(module_base, egd, carried) }) else {
         outcome.unavailable = Some("the storage box is unreachable this session");
         return outcome;
     };
 
-    // Ask before moving anything. A first import onto a character who owned none of the build
-    // leaves it already in order -- the grant walks the build in order and the items arrive in
-    // that order -- and this pass would otherwise put every one of them through the storage box
-    // to arrive at the arrangement they were already in. Two transfers per item, for nothing.
-    //
-    // Getting this answer wrong is not a wasted pass, it is a wrecked inventory. The stamps below
-    // come from `nextSortId`, above every entry the grant just minted, so a build already in order
-    // comes back out with one copy of each item pulled to the end of the list and the rest left
-    // where they were. That is what build `b36964c2314bc5` hit on 2026-09-22: 315 armaments minted
-    // in the build's order, then 165 of them restamped above the other 150. See `Claims` for the
-    // two grants that shared one entry and made this answer wrong.
+    // Ask before moving anything: a first import is usually already in order, and stamping it
+    // from `nextSortId` anyway would pull one copy of each item to the end (build `b36964c2314bc5`,
+    // 2026-09-22: 165 of 315 armaments restamped above the other 150). See `Claims`.
     // Safety: game thread, read only.
     let (already, checked) = unsafe { verify_order(&storage, grants) };
     if already {
@@ -259,26 +187,21 @@ pub unsafe fn apply_build_order(
         return outcome;
     }
 
-    // The counter the game itself stamps from, so everything this pass writes sits above every
-    // acquisition the character already had and below everything they pick up afterwards.
+    // The game's own counter, so stamps sit above every earlier acquisition and below later ones.
     // Safety: game thread, read only.
     let Some(mut next) = (unsafe { storage.next_sort_id() }) else {
         outcome.unavailable = Some("the inventory's acquisition counter could not be read");
         return outcome;
     };
 
-    // One walk, and every claim below comes out of it. See `Claims` for why asking the inventory
-    // which entry holds `grant.item_id` is the wrong question.
+    // One walk; see `Claims` for why asking which entry holds `grant.item_id` is wrong.
     // Safety: game thread, read only.
     let mut claims = unsafe { read_claims(&storage) };
 
     for grant in grants {
         let Some(index) = claims.claim(grant) else {
-            // Two absences with one shape, and the pass has to tell them apart: an item the
-            // character does not own under any id it could be filed as, and one they own fewer
-            // copies of than the build lists. Counted rather than skipped -- a grant that leaves
-            // the loop without an outcome is one the order check skips too, and the pass then
-            // prints a perfect score over the items it happened to find.
+            // Not owned at all, or owned in fewer copies than listed; counted either way so the
+            // order check does not score over only the items it found.
             if claims.holds(grant) {
                 outcome.repeats += 1;
             } else if !outcome.not_held.contains(&grant.label) {
@@ -312,10 +235,7 @@ pub unsafe fn apply_build_order(
 
 /// Whether the build's items now read back in the build's order, and over how many of them.
 ///
-/// The measurement the pass is for. Counting successful round trips would prove that items moved;
-/// this proves what moving them was supposed to achieve, which is a different claim and the only
-/// one worth printing. An item that could not be read is left out of both numbers rather than
-/// counted as agreeing.
+/// An item that could not be read is left out of both numbers.
 ///
 /// # Safety
 ///
@@ -327,9 +247,7 @@ unsafe fn verify_order(storage: &Storage, grants: &[Grant]) -> (bool, usize) {
     let mut checked = 0usize;
     let mut in_order = true;
     for grant in grants {
-        // The same claiming walk the stamping loop uses, over its own fresh set. When the two
-        // disagreed, the loop skipped an item and so did this, and the pass reported the order of
-        // what was left as the order of the whole build.
+        // The same claiming walk as the stamping loop, over a fresh set.
         let Some(index) = claims.claim(grant) else {
             continue;
         };
@@ -367,9 +285,8 @@ mod tests {
         }
     }
 
-    /// The claiming rules themselves are tested in `er_build_import_core::claim`, which builds on
-    /// the host. This crate is a Windows `cdylib` and its tests only ever type-check here, so what
-    /// is worth keeping in it is the reporting -- the part that decides what the player is told.
+    /// Claiming is tested in `er_build_import_core::claim`; this Windows crate's tests only
+    /// type-check, so only the reporting is kept here.
     ///
     /// The summary names what it could not find, and says those are outside its own score.
     #[test]
@@ -389,10 +306,7 @@ mod tests {
 
     /// A build asking for more copies than the character holds says so in its own clause.
     ///
-    /// The shortfall has no other reader. The grant ledger asks whether the character holds at
-    /// least the quantity each grant names and one entry answers yes to every mention of it, so
-    /// build `b36964c2314bc5` scored 493 of 493 while 49 of the talisman and armour copies it
-    /// lists were never on the character at all.
+    /// Nothing else counts it (see [`ReorderOutcome::repeats`]).
     #[test]
     fn the_summary_counts_copies_the_character_does_not_have() {
         let outcome = ReorderOutcome {

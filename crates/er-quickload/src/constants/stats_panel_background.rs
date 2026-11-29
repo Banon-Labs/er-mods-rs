@@ -1,12 +1,10 @@
-// === Stats-panel per-slot neutral-background textures (2026-07-04) ==================================
-// The stats-panel product mode blanks the character render (see `stats_panel_enabled`) and gives each
-// ProfileSelect save-slot face box a neutral background instead. Mechanism = the same proven in-memory
-// TPF -> CS::CreateTpfResCap register the er-tpf cover used, but per slot: register one texture under a
-// unique key, then redirect that slot's native `menu_dummyprofileface_NN -> systex_menu_profileMM`
-// Scaleform bind target to our key (a Scaleform-repo miss bridges to GLOBAL_TexRepository by name and
-// resolves our texture). The dummy-face shapes are the visible per-row boxes (05_010 RE 2026-07-04), so
-// redirecting their texture paints our background on-screen -- no symbol rewrite needed. A texture
-// upload is cheap (no per-frame render), so all 10 slots get a background with no GX-queue overflow.
+// === Stats-panel per-slot neutral-background textures ===========================================
+// The stats-panel mode blanks the character render (`stats_panel_enabled`) and gives each
+// ProfileSelect face box a neutral background: one in-memory TPF per slot registered via
+// CS::CreateTpfResCap under a unique key, then that slot's native
+// `menu_dummyprofileface_NN -> systex_menu_profileMM` Scaleform bind target redirected to the key
+// (a Scaleform-repo miss bridges to GLOBAL_TexRepository by name). The dummy-face shapes are the
+// visible per-row boxes (05_010 RE). A texture upload has no per-frame render cost.
 /// Last-error codes for `STATS_PANEL_LAST_ERROR` (a memory-read oracle).
 pub(crate) const STATS_PANEL_ERR_NONE: usize = 0;
 pub(crate) const STATS_PANEL_ERR_TPF_REPO_NULL: usize = 1;
@@ -28,10 +26,6 @@ pub(crate) use er_telemetry_core::counters::STATS_PANEL_BIND_REDIRECT_MASK;
 /// Last error code (see `STATS_PANEL_ERR_*`).
 pub(crate) static STATS_PANEL_LAST_ERROR: AtomicUsize = AtomicUsize::new(STATS_PANEL_ERR_NONE);
 
-// (Removed: Title INIT-readiness override lever -- it forced CSMenuMan+0x21, which RE later showed is
-// the whole-game resident-UI-ready flag, not title-only; asserting it early risked later in-game menus
-// finding chrome not resident, for an illusory ~1s (the real floor is the Scaleform resident load).
-// Reverted per user 2026-06-24. RE preserved in bd title-init-ready-override-not-a-press-lever-2026-06-24.)
 pub(crate) use er_title_flow::TitleStepState;
 /// Human name for a TitleStep committed/requested state value (out-of-range -> "?").
 pub(crate) fn title_step_state_name(v: i32) -> &'static str {
@@ -56,11 +50,9 @@ pub(crate) const TITLE_STEP_BEGIN_TITLE: i32 = TitleStepState::BeginTitle as i32
 /// STEP_BeginLogo (idx2, 2.7.2.0 handler 0x140b0de70): the native press-any-button advance target.
 /// The parked press-any-button screen is the first state 10; the engine's own press handler
 /// (1.16.2 0x140b0b6b0) issues SetState(owner, 2), then the native pump advances 2->3->10, building
-/// the full main menu (Continue / Load-Game item d180 / New Game / ...). SetState(3)=BeginTitle
-/// alone (skipping BeginLogo) only built the BackScreen (c000), not the main-menu items -- so
-/// we replicate the full sequence by SetState(2) from our idx10 handler (zero-input, the
-/// game's own SetState, not input synthesis). CAVEAT: STEP_BeginLogo hard-asserts the session
-/// singleton 0x14458ff38 (2.7.2.0) at entry; only SetState(2) when that is non-null.
+/// the full main menu (Continue / Load-Game item d180 / New Game / ...); SetState(3)=BeginTitle
+/// alone builds only the BackScreen (c000). STEP_BeginLogo hard-asserts the session singleton
+/// 0x14458ff38 (2.7.2.0) at entry, so SetState(2) only when that is non-null.
 pub(crate) const TITLE_STEP_BEGIN_LOGO: i32 = TitleStepState::BeginLogo as i32;
 /// Cleared value (0) for the BeginLogo list-build gate [owner+0xb8].
 pub(crate) const TITLE_OWNER_BEGINLOGO_GATE_CLEAR: u32 = false as u32;
@@ -78,13 +70,11 @@ pub(crate) const MENU_WINDOW_VTABLE_RVA: usize = 0x2a98bd0;
 #[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
 pub(crate) const MENU_WINDOW_PROXY_VTABLE_RVA: usize = 0x2a99488;
 
-/// Probe-2 ground truth (2026-06-18, runtime, REFUTES the static group->holder->screen walk):
-/// the 10 slots of the active-screen array (2.7.2.0 0x143d74960) each hold a menu model RENDERER
-/// (vtable 2.7.2.0 0x142b852c8 CSMenuProfModelRend / 1.16.2 0x142b7f310 CSMenuAsmModelRend), not screen/group controllers,
-/// so the +0xa8 holder / +0x48 screen walk leads nowhere. That walk (and the MENU_GROUP_* /
-/// MENU_HOLDER_* offsets it used) is removed. What is runtime-reliable: TitleTopDialog at owner+0xe0
-/// (vtable-gated, TITLE_TOP_DIALOG_VTABLE_RVA). The live MenuWindow* is not statically pinned; it is
-/// read DETERMINISTICALLY by `locate_live_loadgame_node` from the SceneProxy back-ref at proxy+0x20.
+/// Runtime-measured: the 10 slots of the active-screen array (2.7.2.0 0x143d74960) each hold a
+/// menu model renderer (vtable 2.7.2.0 0x142b852c8 CSMenuProfModelRend / 1.16.2 0x142b7f310
+/// CSMenuAsmModelRend), not screen/group controllers. TitleTopDialog is at owner+0xe0 (gated on
+/// TITLE_TOP_DIALOG_VTABLE_RVA); the live MenuWindow* is read by `locate_live_loadgame_node` from
+/// the SceneProxy back-ref at proxy+0x20.
 ///
 /// Field-scan stride: one qword pointer per step (also the SceneProxy diagnostic scan stride).
 #[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
@@ -147,20 +137,11 @@ pub(crate) static TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_INSTALLED: AtomicUsize 
     AtomicUsize::new(0);
 /// Someone has already attempted the install -- claimed with a `swap`, before any work.
 ///
-/// The install has two independent owners (`install_title_visual_startup_hooks` calls it from the
-/// `START_PROFILE_STATS_TEXT` thread and from the `START_TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND`
-/// thread; two different `Once` gates cannot dedupe each other), and the `_INSTALLED` latch above
-/// is set only on success, so a check-then-act read of it let both threads through. Measured
-/// 2026-08-30: `MhHook::new` at +558 ms and again at +606 ms, the second returning
-/// `MH_ERROR_ALREADY_CREATED` and logging a `HOOK REGISTRY COLLISION` for an address that had no
-/// competing owner at all. Nothing was lost -- both registrations name the same detour, and the
-/// winner's hook fired (`named-child bind hid PressStart` at +17 323 ms) -- but the collision line
-/// is the DLL's signal for a genuinely contested address, and a duplicate that looks identical to
-/// one costs the next reader an investigation.
-///
-/// A claim is the right shape rather than a retry latch because both failures reachable here are
-/// permanent: `MH_ERROR_ALREADY_CREATED` (the registration is held for the life of the process) and
-/// a refused/unmapped address. Neither can succeed on a second attempt.
+/// The install has two owners (the `START_PROFILE_STATS_TEXT` and
+/// `START_TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND` threads; two `Once` gates cannot dedupe each
+/// other), and `_INSTALLED` is set only on success, so without the claim the second thread logs a
+/// false `HOOK REGISTRY COLLISION` (`MH_ERROR_ALREADY_CREATED`). A claim, not a retry latch: both
+/// reachable failures (`MH_ERROR_ALREADY_CREATED`, a refused/unmapped address) are permanent.
 pub(crate) static TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_CLAIMED: AtomicUsize = AtomicUsize::new(0);
 pub(crate) use er_telemetry_core::counters::TITLE_PROFILE_FACE_BIND_HITS;
 pub(crate) use er_telemetry_core::counters::TITLE_PROFILE_FACE_LAST_PROXY;

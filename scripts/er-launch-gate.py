@@ -61,8 +61,7 @@ DEBUG_LOG_NAMES = (
 
 # Evidence a run produces outside the game directory. Frida-gadget traces are driven from the
 # host and write where they are told, which is deliberately not the repo and not next to the
-# executable -- so without this the gate is blind to them exactly as it was blind to
-# er-invasion-warp.log, and any predicate they own would read never observed forever.
+# executable -- so without this any predicate they own would read never observed forever.
 # Missing files are skipped silently: absence is what "no run has looked yet" looks like.
 EXTRA_EVIDENCE_PATHS = (
     "/tmp/claude-1000/-home-banon-projects-er-mods-rs/"
@@ -173,7 +172,7 @@ def _values_agree(got: object, want: object) -> bool:
 # vanilla's, can ever complete again. Its release predicate has to be a signal that transitions while
 # the load is parked, because the park is the steady state: `oracle_stepfinish_mms_state` sits at 18
 # and `oracle_stepfinish_request_code` at 1 indefinitely. Anything phrased as "the load finished" is
-# therefore unreachable, which is exactly the bug this gate was written after.
+# therefore unreachable.
 PREDICATES: tuple[Predicate, ...] = (
     Predicate(
         name="warp_clear_window_opened",
@@ -269,11 +268,9 @@ PREDICATES: tuple[Predicate, ...] = (
         # Only a run that actually built a world-map ViewModel has an opinion on the tree walk.
         informative_if=(r"map-inject:",),
     ),
-    # RETIRED: steam_matchmaking_reached. It was answered, in the negative, and a predicate whose
-    # question is settled must not sit here refusing launches forever. Measured 2026-08-04: 33
-    # steam_api64 flat exports hooked at boot -- 18 ISteamMatchmaking, 10 ISteamNetworking*, 5
-    # ISteamFriends rich presence -- and a complete invasion produced zero calls. Seamless does
-    # not reach Steam through the flat C API. That is why the predicate below exists instead.
+    # Seamless does not reach Steam through the flat C API: 33 steam_api64 flat exports hooked at
+    # boot (18 ISteamMatchmaking, 10 ISteamNetworking*, 5 ISteamFriends rich presence) saw zero
+    # calls over a complete invasion (2026-08-04). Hence the predicate below.
     Predicate(
         name="steam_vtable_call_observed",
         why=(
@@ -309,14 +306,11 @@ PREDICATES: tuple[Predicate, ...] = (
         ),
         owner="scripts/frida-steam-vtable-trace.py",
         feature="seamless-session-tracing",
-        # A non-null version on an iface record. Not satisfied by vcalls: those were already
-        # plentiful while every interface stayed unidentified, which is the exact failure here.
-        # Satisfied by an interface being identifiable, which is the actual requirement -- either
-        # the decoded version field, or the raw argument bytes carrying one. The bytes route is
-        # not a loophole: 'Steam'/'Steam' in hex at the head of an accessor argument decoded
-        # offline to SteamUser021 and STEAMUSERSTATS_INTERFACE_VERSION, which answered the
-        # question the field was only ever a convenience for. Testing for the field when the
-        # requirement is the answer is how a gate refuses a launch over settled ground.
+        # A non-null version on an iface record. Not satisfied by vcalls, which come plentifully
+        # while every interface stays unidentified. Satisfied by an interface being identifiable --
+        # either the decoded version field, or the raw argument bytes carrying one ('Steam' in hex
+        # at the head of an accessor argument decoded offline to SteamUser021 and
+        # STEAMUSERSTATS_INTERFACE_VERSION).
         log_any=(
             r'"version":\s*"[A-Za-z][A-Za-z0-9_]{4,40}\d{3}"',
             r'"bytes":\s*"5374 ?65 ?61 ?6d'.replace(' ', ''),
@@ -337,8 +331,7 @@ PREDICATES: tuple[Predicate, ...] = (
         owner="scripts/frida-ersc-session-trace.py",
         feature="seamless-session-tracing",
         # A real session reading. Not satisfied by an 'osm' capture alone: capturing the object
-        # proves a hook fired, not that S+0x110 was ever readable through it -- the same
-        # hooked-is-not-called conflation that made two earlier predicates look promising.
+        # proves a hook fired, not that S+0x110 was ever readable through it.
         log_any=(r'"type":\s*"session"',),
         informative_if=(r'"type":\s*"(session|osm|menu-open|action)"',),
     ),

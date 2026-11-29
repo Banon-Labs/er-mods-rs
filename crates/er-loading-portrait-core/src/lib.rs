@@ -1,7 +1,6 @@
-//! Loading-screen portrait + character-stats feature crate (er-quickload portrait crate
-//! split, path B + capture pipeline).
+//! Loading-screen portrait + character-stats feature crate.
 //!
-//! Contents, moved verbatim from the root DLL:
+//! Contents:
 //! * capture pipeline: profile-table renderer drive, idle-anim bind, camera override,
 //!   staged color+depth readback, depth-key worker, frame bridge
 //!   (`lookat_bone_hooks`, `lookat_stage_camera`, `dlstring_lookat_math`,
@@ -90,9 +89,7 @@ pub mod portrait_semaphores;
 #[cfg(windows)]
 pub use portrait_semaphores::*;
 
-// Pure identity-decision logic for the portrait semaphores. Deliberately not windows-gated: the
-// rules that decide "is the portrait showing the right character" are the ones a wrong-face bug
-// hides in, so they must be reachable by a host `cargo test` rather than only by a game launch.
+// Pure identity-decision logic, not windows-gated so host `cargo test` reaches it.
 pub mod portrait_identity;
 pub use portrait_identity::*;
 
@@ -101,10 +98,8 @@ pub mod resource_readback;
 #[cfg(windows)]
 pub use resource_readback::*;
 
-// Deliberately not glob-re-exported at the crate root: these are D3D12 plumbing helpers whose
-// names (`create_overlay_pso`, `execute_and_wait`, ...) would collide with the root DLL's own
-// present-overlay copies if they entered its flat namespace through the `er_loading_portrait_core::*`
-// shims. Consumers name the module.
+// Not glob-re-exported: these names (`create_overlay_pso`, `execute_and_wait`, ...) collide with
+// the root DLL's own copies. Consumers name the module.
 #[cfg(windows)]
 pub mod gpu_draw_shared;
 

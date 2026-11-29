@@ -87,7 +87,7 @@ if command -v cargo-xwin >/dev/null 2>&1; then
 	# test module compiling from the R23 skeleton onward.
 	echo "[check-rust-build] cargo xwin check --tests -p er-scaleform-hooks --target $target"
 	cargo xwin check --tests -p er-scaleform-hooks --manifest-path "$repo_root/Cargo.toml" --target "$target"
-	# Save-picker split crates (docs/plans/save-picker-crate-extraction.md). None is a
+	# Save-picker split crates. None is a
 	# default-member, and the two DLL shells are not depended on by anything, so without
 	# this line nothing in any gate would compile them for the shipping target.
 	echo "[check-rust-build] cargo xwin check --tests -p er-save-picker-core -p er-save-picker -p er-quit-menu-core -p er-quit-menu --target $target"

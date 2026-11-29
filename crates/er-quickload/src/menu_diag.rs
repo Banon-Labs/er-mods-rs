@@ -1,4 +1,4 @@
-//! Split from lib.rs (pure code reorganization, no behavior change).
+//! Read-only title-menu walks and scans for the Load-Game entry.
 
 mod menu_observation;
 pub(crate) use menu_observation::*;

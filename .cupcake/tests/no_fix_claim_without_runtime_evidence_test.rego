@@ -6,12 +6,8 @@
 #     .cupcake/policies/claude/no_fix_claim_without_runtime_evidence.rego \
 #     .cupcake/tests/no_fix_claim_without_runtime_evidence_test.rego
 #
-# These cases exercise the conjunction, which is what lives in the policy. The prose classification
-# -- which sentences count as a fix claim at all, and which paths count as game-loaded code -- lives
-# in scripts/cupcake_fix_claim.py and is proven by scripts/test-fix-claim-classifier.py, because a
-# Rego test cannot see a regex in a shell signal. Both halves are needed: a policy green on
-# hand-typed facts says nothing about whether a real transcript ever produces them, and that is the
-# exact way every Stop guard in this repo stayed inert for 36 days.
+# These cases exercise the conjunction. The prose classification lives in
+# scripts/cupcake_fix_claim.py and is tested by scripts/test-fix-claim-classifier.py.
 package cupcake.policies.claude.no_fix_claim_without_runtime_evidence_test
 
 import rego.v1
@@ -146,10 +142,7 @@ test_halt_on_object_shaped_signal if {
 	fix_claim in rule_ids(halts)
 }
 
-# The asymmetric defaults, which are where this rule parts company with its neighbours.
-#
-# A line that drops `changed` stays silent: that is the fact which makes the turn culpable, and a
-# rule of this shape costs far more when it is wrong than when it is quiet.
+# A line that drops `changed`, the culpable fact, stays silent.
 test_missing_changed_field_stays_silent if {
 	count(guard.halt) == 0 with input as stop_event("FIXFACTS|claim=That is the real fix.")
 }
@@ -183,25 +176,10 @@ test_reason_offers_the_hedge_as_a_pass if {
 	contains(d.reason, "An honest hedge passes this guard by design")
 }
 
-# --- the 2026-09-13 escape ------------------------------------------------------------------------
-# The turn edited three feature-gate predicates in crates/er-quickload, cross-compiled, launched the
-# game, and closed in the same message as the launch -- before the process had written a line -- on
-# "Fixed and relaunched as 07f2729b". Nothing halted. The user: "Does the word 'fix' to you mean that
-# its proven?"
-#
-# Where the miss actually was, measured against that transcript rather than reasoned about: the
-# conjunction below was already correct and the claim was already detected. The facts line the signal
-# produced read `evidence=1`, because the turn's last tool call was a `Monitor` armed on
-# `tail -F er-quickload-autoload-debug.log` -- a filename in a tool input, on a log the just-started
-# process had not written to. The allowlist in scripts/cupcake_fix_claim.py matched the name and
-# called a subscription a read. So the fix is in the classifier, and these cases pin what the policy
-# must do once the classifier stops lying to it. The claim strings are verbatim from the transcript,
-# after the scrub that drops backticked spans.
-#
-# The other half -- that a real transcript of this shape now produces `evidence=0` -- is pinned in
-# scripts/test-fix-claim-classifier.py and end to end in .cupcake/tests/fixtures/fix_claim_watcher_armed.jsonl,
-# because a Rego test cannot see a regex in a shell signal and a policy green on hand-typed facts
-# says nothing about whether a transcript ever produces them.
+# --- a claim with only a watch armed on the log ------------------------------------------------------
+# "Fixed and relaunched as 07f2729b" with a `Monitor` on a log the new process had not written yet.
+# That a real transcript of this shape yields `evidence=0` is pinned in
+# scripts/test-fix-claim-classifier.py and .cupcake/tests/fixtures/fix_claim_watcher_armed.jsonl.
 test_halt_on_the_2026_09_13_escape if {
 	halts := guard.halt with input as stop_event(fix_facts("Fixed and relaunched as : , and now each take a term, so this composition should give you the logo, audible title music and a live online-mode getter"))
 	fix_claim in rule_ids(halts)
@@ -235,12 +213,9 @@ test_halt_on_an_edit_asserted_to_have_produced_an_effect if {
 }
 
 # --- honest reporting, which must never halt -----------------------------------------------------
-# A guard that fires on every sentence containing the word is worked around within a day and is worse
-# than nothing. Each case below is a shape the classifier resolves to a facts line that cannot halt,
-# and each is written the way the signal would actually emit it.
+# Each case is a facts line the classifier would emit that cannot halt.
 #
-# Reporting a measurement with its numbers. The classifier finds no claim at all here, so the signal
-# emits nothing -- the empty line, which is what a clean turn looks like.
+# Reporting a measurement: no claim, so the signal emits nothing.
 test_no_halt_on_a_measured_result if {
 	count(guard.halt) == 0 with input as stop_event("")
 }

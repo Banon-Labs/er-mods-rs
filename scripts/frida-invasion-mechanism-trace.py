@@ -260,10 +260,9 @@ def _selftest() -> int:
         return [{"type": "spawn-pos", "seq": seq, "caller_name": caller,
                  "x": 100.0, "y": 20.0, "z": -300.0}]
 
-    # Commit detection, and the case that nearly produced a false retraction (2026-08-06).
-    # A committed invasion, then a warp home. The warp rewrites lastLoadPosition with the player's
-    # own position, so the final sample no longer matches -- but the invasion still happened. The
-    # commit must be found anywhere in the run, not only in the last sample.
+    # Commit detection: a committed invasion, then a warp home. The warp rewrites lastLoadPosition
+    # with the player's own position, so the final sample no longer matches -- but the invasion
+    # still happened. The commit must be found anywhere in the run, not only in the last sample.
     D = [49.6, 302.5, -45.6]
     HOME = [-23.6, 16.3, -57.5]
     warped = classify(

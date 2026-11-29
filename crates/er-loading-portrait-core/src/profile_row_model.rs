@@ -1,22 +1,15 @@
 //! The `05_010_ProfileSelect` row model, and the two `CS::MenuString` fields a populate reads.
 //!
-//! One native function builds every character-summary row in the game, and two features write to
-//! it: the loading-cover stats panel composes a merged `PlayerName` header, and the System>Quit
-//! save picker repurposes `Location` for a browse file's last-saved time. Both do it the same way,
-//! and the way matters more than the convenience.
+//! Two features write to the native character-summary row: the loading-cover stats panel stages
+//! a merged `PlayerName` header, and the System>Quit save picker stages a browse file's
+//! last-saved time into `Location`.
 //!
-//! # Why the write is a staged pointer rather than a SetText
+//! # Why a staged pointer rather than a SetText
 //!
-//! The native populate reads the model's `rawString` pointer and SetTexts whatever it finds, so
-//! the row's own draw writes the text. A row clip is recycled across different files and slots, so
-//! text pushed out-of-band can survive onto a row it does not describe. Here there is nothing to
-//! survive: the pointer exists only across the one populate call it belongs to, and a row that
-//! stages nothing gets the game's own string rather than a stale one.
-//!
-//! So every staged field has to be put back the moment that call returns -- which is why each
-//! `stage_*` hands back the pointer it displaced instead of remembering it. Two features staging
-//! the same row in one chained call each hold their own displaced pointer, and unwinding in
-//! reverse order restores the model exactly as the game built it.
+//! The native populate SetTexts whatever the model's `rawString` points at. Row clips are recycled,
+//! so text pushed out of band can survive onto a row it does not describe; a pointer staged for one
+//! populate call cannot. Each `stage_*` returns the pointer it displaced, and unwinding in reverse
+//! order restores the model as the game built it.
 //!
 //! # Layout
 //!
@@ -37,9 +30,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Save slot index the row describes (0-9). The native populate reads `*(int*)(rowModel + 0x8) + 1`
 /// as the `Icon_0` face-sprite frame, so this is the same field the game indexes by.
 ///
-/// It is `-1` on a row with no slot behind it, and `0` for both save slot 0's row and the transient
-/// current-player summary -- so this field alone cannot answer "whose character is this", and a
-/// caller that needs to must ask the builder it is nested in.
+/// It is `-1` on a row with no slot, and `0` both for slot 0 and the transient current-player
+/// summary, so it alone cannot say whose character this is.
 pub const PROFILE_ROW_MODEL_SLOT_08_OFFSET: usize = 0x8;
 
 /// `PlayerName`, the row's top-left field. The merged `<name> RL <level>` header is staged here.
@@ -152,9 +144,8 @@ pub unsafe fn restore_row_model_location(row_model: usize, displaced: usize) {
 mod tests {
     use super::*;
 
-    /// The two staged fields must not share an offset. They are written in the same call and
-    /// unwound separately, so an aliased pair would have the second restore put back the first
-    /// field's pointer and leave a dangling one on screen.
+    /// The two staged fields must not share an offset, or the second restore puts back the wrong
+    /// pointer.
     #[test]
     fn the_two_staged_fields_are_distinct_offsets() {
         assert_ne!(
@@ -163,9 +154,7 @@ mod tests {
         );
     }
 
-    /// A stage/restore round trip on a plain heap cell, which is the whole contract: the displaced
-    /// pointer comes back and the cell ends where it started. No game memory is involved, so this
-    /// runs on the host as well as under wine.
+    /// A stage/restore round trip on a plain heap cell ends where it started.
     #[test]
     fn a_round_trip_restores_the_pointer_the_game_had() {
         let mut cell: usize = 0xdead_beef;

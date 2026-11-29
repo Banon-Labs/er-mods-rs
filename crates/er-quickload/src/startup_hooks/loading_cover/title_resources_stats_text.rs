@@ -18,13 +18,9 @@ pub(crate) fn install_title_menu_resource_acquire_observer_hook() {
             return;
         }
     }
-    // Three addresses, three independent observers (2026-08-30). These were three `let Ok(..) else
-    // { log; return; }` bindings ahead of all three installs, so one refused RVA refused the other
-    // two before either was attempted -- and the Scaleform file-open row is the one this DLL
-    // shares with er-armament-icons through the hook union, so losing it silently breaks a second
-    // DLL too. Each row is now resolved into an `Option` and skipped alone; the three outcomes
-    // stay distinguishable (refused = not the 2.7.2.0 build, failed = MinHook said no).
-    // bd `one-refused-hook-must-not-abort-the-installer-2026-08-30`.
+    // Three independent observers: each address resolves into an `Option` and a refused one is
+    // skipped alone. The Scaleform file-open row is shared with er-armament-icons through the hook
+    // union, so letting one refusal abort the others would silently break that DLL too.
     let resolve = |rva: u32, label: &str| -> Option<usize> {
         match game_rva(rva) {
             Ok(addr) => Some(addr),
@@ -45,26 +41,11 @@ pub(crate) fn install_title_menu_resource_acquire_observer_hook() {
         TITLE_SCALEFORM_RESOURCE_CTOR_RVA as u32,
         "Scaleform resource-ctor",
     );
-    // Per-hook outcomes, not one shared flag (2026-08-31).
-    //
-    // These three observers are INDEPENDENT: AcquireMenuResource drives the loading bar's
-    // acquiring assets phase, the Scaleform file-open counter drives opening / building menu UI,
-    // and the resource-ctor observer drives neither. Until now they shared one `ok` that all three
-    // failure arms cleared, in front of an `if !ok { return; }` that stood between the queue and
-    // `MH_ApplyQueued` -- so one refused address left the others created, queued, and never
-    // enabled. That is the exact shape that froze the visible bar at `LOADING SAVE 7/11` and left
-    // the cover over live gameplay when the five loading-screen observers shared a flag
-    // (`er-loading-portrait-core/src/dlstring_lookat_math.rs`, since rewritten to per-hook latches).
-    //
-    // It was worse here than there. The file-open hook goes through the union, which the comment
-    // below says is deliberately outside this batch -- and its failure still cleared the flag that
-    // gated the batch's apply, so a hook that was never in the batch could kill it.
-    //
-    // Each hook now carries its own answer, the apply runs whenever any hook queued, and each
-    // `*_INSTALLED` latch is set only for the hook that actually queued -- the old code set both
-    // MinHook latches on `MH_OK` regardless of which one got there, which would have reported a
-    // refused observer as installed and blocked its retry.
-    // `scripts/check-hook-batch-abort.py` is the gate that keeps the shape out.
+    // Per-hook outcomes, not one shared `ok`: AcquireMenuResource drives the loading bar's
+    // acquiring-assets phase, the file-open counter drives the menu-UI phase, and the resource-ctor
+    // observer drives neither. A shared flag in front of `MH_ApplyQueued` lets one refused address
+    // leave the others queued and never enabled (the shape `scripts/check-hook-batch-abort.py`
+    // refuses). Each `*_INSTALLED` latch is set only for the hook that queued.
     let mut acquire_queued = false;
     let mut resource_ctor_queued = false;
     if let Some(addr) = addr
@@ -94,16 +75,13 @@ pub(crate) fn install_title_menu_resource_acquire_observer_hook() {
             }
         }
     }
-    // The one prologue this DLL shares with another ME3 native (2026-08-23). `er-armament-icons`
-    // detours this same Scaleform file-open wrapper, and the bare `MhHook` that used to be here is
-    // exactly what let whichever DLL installed second overwrite the other's trampoline: measured,
-    // the product reported `file_open_observer_installed = true` with `file_open_hits = 0` for an
-    // entire session while every GFx swap it owns rendered vanilla, and nothing crashed or logged.
-    // Registering through the union makes install order irrelevant -- the first registrant creates
-    // the dispatcher and owns the real trampoline, every later one chains -- and the companion
-    // reaches this same union from its own image through the `er_effects_union_register_2720` export.
-    // The union enables its hook immediately rather than through MinHook's queue, so this
-    // deliberately sits outside the `MH_ApplyQueued` batch the other two observers share.
+    // `er-armament-icons` detours this same Scaleform file-open wrapper. Two bare `MhHook`s on one
+    // prologue let the second installer overwrite the first's trampoline (measured 2026-08-23:
+    // `file_open_observer_installed = true` with `file_open_hits = 0` for an entire session, every
+    // GFx swap rendered vanilla, nothing logged). The union makes install order irrelevant: the
+    // first registrant owns the real trampoline, later ones chain, and the companion reaches it
+    // through the `er_effects_union_register_2720` export. The union enables immediately, so this
+    // hook sits outside the `MH_ApplyQueued` batch.
     if let Some(file_open_addr) = file_open_addr
         && TITLE_SCALEFORM_FILE_OPEN_INSTALLED.load(Ordering::SeqCst) == 0
     {
@@ -116,8 +94,6 @@ pub(crate) fn install_title_menu_resource_acquire_observer_hook() {
         } {
             Ok(()) => TITLE_SCALEFORM_FILE_OPEN_INSTALLED.store(1, Ordering::SeqCst),
             Err(status) => {
-                // Not `ok = false` any more: this hook is not in the MinHook batch at all (see
-                // the paragraph above), so its failure has no business skipping the batch's apply.
                 append_autoload_debug(format_args!(
                     "title-resource-observer: Scaleform file-open union register failed: {status:?}; the other observers are unaffected"
                 ));
@@ -151,16 +127,12 @@ pub(crate) fn install_title_menu_resource_acquire_observer_hook() {
             }
         }
     }
-    // Nothing reached MinHook's pending set, so there is nothing to apply. This is not the old
-    // aggregate abort: it fires only when every batched hook is out, never because one is.
     if !(acquire_queued || resource_ctor_queued) {
         return;
     }
     match unsafe { MH_ApplyQueued() } {
         MH_STATUS::MH_OK => {
-            // Only the hooks that actually queued. Setting both unconditionally reported a refused
-            // observer as installed and, because these latches also guard re-entry, permanently
-            // blocked the retry that a later pass would have made.
+            // These latches also guard re-entry, so a refused observer left unset can retry later.
             if acquire_queued {
                 TITLE_MENU_RESOURCE_ACQUIRE_INSTALLED.store(1, Ordering::SeqCst);
             }
@@ -168,10 +140,6 @@ pub(crate) fn install_title_menu_resource_acquire_observer_hook() {
             if resource_ctor_queued {
                 TITLE_SCALEFORM_RESOURCE_CTOR_INSTALLED.store(1, Ordering::SeqCst);
             }
-            // `{:x?}` on the Options, not `{:x}` on a usize: a refused row now reports `None`
-            // instead of being absent from a line that claims all three were hooked. The
-            // `queued=` pair says which of the two BATCHED observers actually went live, so the
-            // line can no longer read as "all three hooked" when one was refused.
             append_autoload_debug(format_args!(
                 "title-resource-observer: AcquireMenuResource {addr:x?}, Scaleform file-open {file_open_addr:x?}, resource-ctor {resource_ctor_addr:x?} (None = refused for this build); queued=acquire:{acquire_queued} resource_ctor:{resource_ctor_queued}; observe-only"
             ));
@@ -198,15 +166,12 @@ pub(crate) unsafe extern "system" fn title_scaleform_bind_observer_hook(owner: u
     if unsafe { bounded_ascii_contains(target_ptr, b"systex") } {
         TITLE_SCALEFORM_BIND_OBSERVER_SYSTEX_HITS.fetch_add(1, Ordering::SeqCst);
     }
-    // Stats-panel neutral-BG redirect (2026-07-04). In stats-panel product mode, redirect each visible
-    // per-slot face bind `menu_dummyprofileface_NN -> systex_menu_profileMM` target to our registered
-    // neutral-bg key `STATS_PANEL_SYSTEX_KEYS[MM]`. The dummy-face shapes are the visible per-row boxes
-    // (05_010 RE 2026-07-04), so the Scaleform-repo miss on our unique key bridges to our GPU texture
-    // and paints the neutral background in the box -- with the character render blanked, there is no
-    // portrait to draw. Fires on every matching bind (the list re-binds as it scrolls/recycles); the
-    // in-place DLString rewrite is idempotent. Gated per slot on the registered bit so we never point at
-    // an unregistered key. This SUPERSEDES the yoinked slot-0 FL_40135 rewrite (which was based on the
-    // now-corrected belief that the dummy faces were not visible).
+    // Stats-panel neutral background: redirect each per-slot face bind
+    // `menu_dummyprofileface_NN -> systex_menu_profileMM` to our registered key
+    // `STATS_PANEL_SYSTEX_KEYS[MM]`. The dummy-face shapes are the visible per-row boxes (05_010 RE
+    // 2026-07-04), so the Scaleform repo miss on our key bridges to our GPU texture. Fires on every
+    // bind (the list re-binds as it scrolls); the in-place DLString rewrite is idempotent. Gated per
+    // slot on the registered bit so it never points at an unregistered key.
     let mut rewritten_visible_profile_surface = false;
     let _ = (
         TITLE_PROFILE_VISIBLE_SURFACE_SYMBOL,
@@ -224,8 +189,7 @@ pub(crate) unsafe extern "system" fn title_scaleform_bind_observer_hook(owner: u
         rewritten_visible_profile_surface = true;
         let prev = STATS_PANEL_BIND_REDIRECT_MASK.fetch_or(1 << slot, Ordering::SeqCst);
         let n = STATS_PANEL_BIND_REDIRECTS.fetch_add(1, Ordering::SeqCst) + 1;
-        // Log the first redirect of each slot (prev bit was clear) so we get exactly 10
-        // lines, not one per bind.
+        // One line per slot, not one per bind.
         if prev & (1 << slot) == 0 {
             append_autoload_debug(format_args!(
                 "stats-panel: redirected slot {slot} face bind target -> '{key}' (redirects={n} mask=0x{:x})",
@@ -489,12 +453,9 @@ const MAX_SCENE_OBJ_NAME_LEN: usize = 255;
 
 /// Read a Scaleform scene-object name that the game handed us, without trusting the pointer.
 ///
-/// Every `name_ptr` in this file arrives as a detour argument, so it is foreign in exactly the
-/// sense that killed two testers' games on 2026-08-23: `CStr::from_ptr`
-/// calls `strlen`, `strlen` dereferences, and a non-null-but-garbage pointer takes the process
-/// down. The `name_ptr == 0` guard these call sites used to carry is the same null-only guard that
-/// did not help there, and `TITLE_OWNER_SCAN_START_ADDRESS` is `usize::MIN`, so it was that guard
-/// written twice. `safe_read_cstr` reads through `ReadProcessMemory` and fails closed instead.
+/// Every `name_ptr` here is a detour argument. `CStr::from_ptr` on a non-null garbage pointer
+/// crashes in `strlen` (two testers' games on 2026-08-23), and a null check does not catch it;
+/// `safe_read_cstr` reads through `ReadProcessMemory` and fails closed.
 fn scene_obj_name(name_ptr: usize) -> Option<Vec<u8>> {
     unsafe { er_game_base::mem::safe_read_cstr(name_ptr, MAX_SCENE_OBJ_NAME_LEN) }
 }
@@ -511,14 +472,11 @@ pub(crate) unsafe fn title_child_name_matches(name_ptr: usize) -> bool {
         "PressStart"
             | "StaticSystemText_101000"
             | "PRESS BUTTON"
-            // The legal footer. The binder is handed a path relative to whichever proxy is asked,
-            // and `TitleTopDialog`'s initializer asks two different ones: it binds `Top` into
-            // dialog+0xa48 and then asks dialog+0xa48 for the bare `PressStart` (2.7.2.0
-            // 0x1409a98c5), but asks the parent root for `Top/CopyrightText` (0x1409a9d5c and
-            // 0x1409a9dca, both `lea r8, [0x142b2b698]`). The bare `CopyrightText` below is the
-            // name as written in `05_000_title.gfx` and is what this list carried, so it never
-            // matched an argument: run br-20260913-143409-05ec hid `PressStart`, `Info`,
-            // `ProgressInfo` and `Install_ProgressInfo`, and left the footer on screen.
+            // The legal footer. The binder gets a path relative to the proxy asked: `TitleTopDialog`'s
+            // initializer asks dialog+0xa48 for the bare `PressStart` (2.7.2.0 0x1409a98c5) but asks
+            // the parent root for `Top/CopyrightText` (0x1409a9d5c and 0x1409a9dca, both
+            // `lea r8, [0x142b2b698]`). The bare `CopyrightText` (its name in `05_000_title.gfx`)
+            // never matched an argument: run br-20260913-143409-05ec left the footer on screen.
             | "Top/CopyrightText"
             | "CopyrightText"
             | "ProgressInfo"
@@ -565,9 +523,8 @@ unsafe fn er_char_stats_field_name_matches(name_ptr: usize) -> bool {
 ///
 /// The constructor is handed an object, not a `char*`, and resolves the text itself before passing
 /// it on: `p = *(name + 0x38); text = p ? p + 0x10 : name`. 1.16.2 `FUN_140d7f9d0` then runs
-/// `strchr(text, '/')` on the result, which is what proves `text` is the `NUL`-terminated path.
-/// Repeating that indirection here is the whole difference between reading a name and reading a
-/// string header. The read fails closed, like every other foreign pointer in this file.
+/// `strchr(text, '/')` on the result, which proves `text` is the `NUL`-terminated path. Without
+/// the indirection this would read a string header, not a name.
 fn scene_obj_bound_name_ptr(name_obj: usize) -> usize {
     if name_obj == 0 {
         return 0;
@@ -584,9 +541,8 @@ static NAMED_CHILD_BIND_REENTRIES: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     /// Held while this thread is inside the detour's post-bind work. That work resolves proxies of
     /// its own (`push_stats_text_on_resolved_field` asks for a field by name), every resolve reaches
-    /// this same constructor, and a name that matches twice would recurse without a bound. The old
-    /// site avoided it by publishing its trampoline to `er-quit-menu-core`; the constructor is
-    /// reached by paths this crate does not own, so the guard belongs here.
+    /// this same constructor, and a name that matches twice would recurse without a bound. The
+    /// constructor is reached by paths this crate does not own, so the guard lives here.
     static NAMED_CHILD_BIND_LATCH: ReentryLatch = const { ReentryLatch::new() };
 }
 
@@ -594,34 +550,13 @@ thread_local! {
 ///
 /// # Why not at the binder
 ///
-/// This detour used to sit on `SceneObjProxy::assignComponentWithName` (2.7.2.0 `0x14074b5f0`),
-/// which is **variadic**: Ghidra types its fourth parameter `va_list`, its prologue homes both
-/// `r8` and `r9` (`mov [rsp+0x18],r8 ; mov [rsp+0x20],r9`), and it reads format arguments from the
-/// caller's frame at `[rsp+0x28]` onward. A detour declaring three parameters and forwarding three
-/// dropped all of them, so the game formatted the name it was about to bind out of whatever the
-/// detour had left in `r9` and on its own stack.
-///
-/// `CS::EquipDialog`'s per-slot layout loop is the caller that paid for it (2.7.2.0 `0x1408dcaf3`):
-///
-/// ```text
-/// mov  dword ptr [rsp+0x20], esi          ; column
-/// mov  r9d, r15d                          ; row
-/// lea  r8, ["ItemList/BackItemList/Item_%d_%d"]
-/// call 0x14074b5f0
-/// call 0x140734640                        ; SetVisible(bound cell, 0 or 1)
-/// ```
-///
-/// With the indices gone the name resolved to nothing, so the `SetVisible(cell, 0)` that hides the
-/// equipment screen's surplus cells never reached one. The movie places 29 of that grid's 30 cells
-/// (`02_010_equiptop.gfx` carries every `Item_<row>_<col>` for rows 0..5 and columns 0..4 except
-/// `Item_2_4`), the unused ones are hidden by this loop, and the player was left looking at an
-/// empty framed cell they could see and never select.
-///
-/// Widening the detour to forward a fixed number of variadic slots would only have bounded that:
-/// the binder has 1297 references, so no arity chosen here is provable, and the first caller
-/// passing one more would lose it again in silence. The constructor takes four arguments and no
-/// varargs, is reached only through 2.7.2.0 `0x14074bec0`, and receives the name already formatted --
-/// so the same binds are observed with nothing left to drop.
+/// `SceneObjProxy::assignComponentWithName` (2.7.2.0 `0x14074b5f0`) is variadic: its fourth
+/// parameter is a `va_list`, its prologue homes `r8` and `r9`, and it reads format arguments from
+/// `[rsp+0x28]` onward. A fixed-arity detour there drops them; `CS::EquipDialog`'s layout loop
+/// (2.7.2.0 `0x1408dcaf3`, `"ItemList/BackItemList/Item_%d_%d"`) then binds nothing and never
+/// hides the grid's surplus cells. The binder has 1297 references, so no forwarded arity is
+/// provable. The constructor takes four arguments, no varargs, is reached only through 2.7.2.0
+/// `0x14074bec0`, and receives the name already formatted.
 pub(crate) unsafe extern "system" fn title_scene_obj_proxy_named_child_bind_hook(
     out_proxy: usize,
     parent: usize,
@@ -676,9 +611,9 @@ pub(crate) unsafe extern "system" fn title_scene_obj_proxy_named_child_bind_hook
             }
         }
     }
-    // NOTE: per-slot stats for native ProfileSelect rows are normally pushed from
-    // `profile_row_populate_hook` (FUN_140876c80 carries the slot index). The binder fallback above
-    // only covers title/load surfaces that bind ErCharStats but never invoke that populate path.
+    // Per-slot stats for native ProfileSelect rows are pushed from `profile_row_populate_hook`
+    // (FUN_140876c80 carries the slot index); the binder fallback above covers surfaces that bind
+    // ErCharStats without that populate path.
     if unsafe { title_profile_list_container_matches(name_ptr) } {
         TITLE_PROFILE_FACE_BIND_HITS.fetch_add(OWN_STEPPER_CALL_INC, Ordering::SeqCst);
         TITLE_PROFILE_FACE_LAST_PROXY.store(out_proxy, Ordering::SeqCst);
@@ -698,12 +633,8 @@ pub(crate) unsafe extern "system" fn title_scene_obj_proxy_named_child_bind_hook
         TITLE_PRESS_START_BIND_LAST_CONTEXT.store(context, Ordering::SeqCst);
         TITLE_PRESS_START_GFX_VALUE.store(value, Ordering::SeqCst);
         record_title_text_gfx_value(value);
-        // Only while the cover is actually drawing (2026-09-04). This bind-time hide had no release
-        // gate whatsoever, so once the cover stopped it kept blanking `PressStart` on every title
-        // rebuild for the rest of the process -- the half of the black screen that removes the
-        // user's way out of it (`oracle_title_press_start_bind_any_hidden=true` with the cover
-        // stopped and drawing nothing). The value/telemetry stores above stay unconditional; only
-        // the forced hide is scoped. See `title_visual_suppression_active` for the measurement.
+        // Hide only while the cover is drawing: an ungated hide kept blanking `PressStart` on every
+        // title rebuild after the cover stopped. See `title_visual_suppression_active`.
         if er_telemetry_core::counters::title_visual_suppression_active()
             && let Some(set_visible_addr) = crate::gated_game_fn(
                 TITLE_PRESS_START_SET_VISIBLE_RVA,
@@ -759,13 +690,6 @@ pub(crate) fn install_title_scene_obj_proxy_named_child_bind_hook() {
         Ok(hook) => {
             TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_ORIG
                 .store(hook.trampoline() as usize, Ordering::SeqCst);
-            // No trampoline is published across the crate boundary any more. It existed because
-            // `er-quit-menu-core`'s proxy resolves call `assignComponentWithName`, which this hook
-            // used to detour, so calling the game function directly would have re-entered the
-            // detour. That function is no longer detoured by anything, so the direct call is now
-            // the correct one and the slot stays at zero -- the same state a shell with no product
-            // behind it leaves it in. Re-entry through the constructor is handled where it now
-            // happens, by `IN_NAMED_CHILD_BIND_HOOK`.
             if let Err(status) = unsafe { hook.queue_enable() } {
                 append_autoload_debug(format_args!(
                     "title-cover-part-a: queue_enable named-child bind failed: {status:?}"
@@ -811,11 +735,9 @@ pub(crate) fn profile_slot_attributes(slot: i32) -> Option<[i32; STATS_ATTR_COUN
 /// The Rune Level of the character in save `slot`, from the same cached `.sl2` parse the attributes
 /// come from.
 ///
-/// The native `Level` field reads the row model's own level word (`rowModel + 0x88`), which is why
-/// the unmerged row could show a per-slot level without us sourcing one. The merged header is a
-/// string we compose, so it needs the value in our own hands -- and taking it from the save keeps
-/// the header's level and its attribute line describing the same decode of the same slot, rather
-/// than pairing a native number with our attributes.
+/// The native `Level` field reads the row model's level word (`rowModel + 0x88`). The merged header
+/// is a string we compose, and taking the level from the save keeps it and the attribute line on
+/// the same decode of the same slot.
 pub(crate) fn profile_slot_level(slot: i32) -> Option<i32> {
     if !(0..PROFILE_SLOT_COUNT).contains(&slot) {
         return None;
@@ -848,9 +770,8 @@ pub(crate) fn profile_slot_weapon_level(slot: i32) -> Option<u8> {
 pub(crate) use er_loading_portrait_core::profile_row_label::RowHeaderValues as ProfileRowHeaderValues;
 
 /// The character name of save `slot`, or `None` when the slot is empty or the save is unreadable.
-/// This is cached from the same `.sl2` read as [`profile_slot_attributes`]. Native ProfileSelect
-/// normally owns `PlayerName`, but the compact row/editor path proved the field can be live while
-/// the native text content is absent; pushing the save name here makes content ownership explicit.
+/// Cached from the same `.sl2` read as [`profile_slot_attributes`]. The `PlayerName` field can be
+/// live while its native text is absent, so the save name is pushed explicitly.
 pub(crate) fn profile_slot_name(slot: i32) -> Option<String> {
     if !(0..PROFILE_SLOT_COUNT).contains(&slot) {
         return None;
@@ -899,11 +820,8 @@ pub(crate) fn build_loaded_char_name() -> Option<String> {
 /// [`build_loaded_char_name`] takes the name from.
 ///
 /// The title Load Game row describes the current character (`FUN_140952870` builds a transient
-/// current-player `MenuSaveDataSummary` for it), which is not necessarily save slot 0. Taking the
-/// name from live PGD and the level from `profile_slot_level(0)` would render one character's name
-/// beside another's level for anyone whose loaded character is not in slot 0 -- a confident wrong
-/// number, which is the one failure mode this feature must not have. So the two are sourced
-/// together or not at all.
+/// current-player `MenuSaveDataSummary` for it), which is not necessarily save slot 0, so name and
+/// level come from the same object or not at all.
 pub(crate) fn build_loaded_char_level() -> Option<i32> {
     let pgd = loaded_player_game_data_ptr()?;
     unsafe { safe_read_i32(pgd + er_loading_portrait_core::pgd_layout::PGD_LEVEL_68_OFFSET) }
@@ -990,15 +908,10 @@ fn profile_editor_live_layout() -> Option<er_gfx::profile_05_010_layout::Profile
 
 /// Cap a live-edited `font_height` at whatever the field's baked box can actually render.
 ///
-/// `font_height` hot-reloads instantly (it is just the `<font size>` on the text we push), but
-/// `clip_height` does not exist on the live path at all -- the box comes from the movie, and the
-/// movie only changes when the asset is rebuilt and the screen reopened. So raising the font in the
-/// editor used to overflow a box that could not grow, re-creating the original truncated-name bug
-/// with a schema that still validated and a preview that still said "ok". The ceiling is the
-/// inverse of the same line-box arithmetic the schema floor uses: 25 for the 40 px fields, 26 for
-/// ErCharStats at 42 px. Clamping here means the rendered text can never exceed its box, whatever
-/// the control file asks for; the editor still stores the larger value, and it takes effect once
-/// the rebuilt movie is loaded.
+/// `font_height` hot-reloads (it is the `<font size>` on the pushed text), but the box comes from
+/// the movie and changes only when the asset is rebuilt and the screen reopened. The ceiling is the
+/// inverse of the schema floor's line-box arithmetic: 25 for the 40 px fields, 26 for ErCharStats
+/// at 42 px. The editor still stores the larger value; it takes effect with the rebuilt movie.
 fn clamp_live_font_height_to_baked_box(field_name: &str, requested: i32) -> i32 {
     let shipped = er_gfx::profile_05_010_layout::shipped();
     let Some(baked) = shipped.fields.get(field_name) else {
@@ -1185,7 +1098,6 @@ fn merge_scaleform_html_utf16_block(first: &[u16], second: &[u16]) -> Vec<u16> {
     merged.encode_utf16().chain(core::iter::once(0)).collect()
 }
 
-/// Number of character attributes (Vig..Arc).
 /// Profile/save slot count on the ProfileSelect screen.
 pub(crate) const PROFILE_SLOT_COUNT: i32 = 10;
 
@@ -1234,12 +1146,9 @@ pub(crate) fn profile_slot_place_name_id(slot: i32) -> Option<u32> {
     if from_save.is_some() {
         return from_save;
     }
-    // Third tier, and the only one that does not depend on this container holding a second
-    // character. `er_save_loader::profile_summary::slot_place_name_ids` answers from the slot's own
-    // record, then from a sibling record that covers the same map; a character alone on their map
-    // exhausts both and the row renders blank. Measured on run br-20260913-155423-2fe7: four rows
-    // borrowed id 14000 from each other on body map 0x0e000000 and the fifth, on 0x15010000, had no
-    // donor. The game's own param tables key on that map and name it, so ask them.
+    // Third tier: the save's own record and a sibling record on the same map both miss for a
+    // character alone on their map (run br-20260913-155423-2fe7: the row on 0x15010000 had no
+    // donor). The game's param tables key on the map and name it.
     let map = profile_slot_saved_map(slot)?;
     let (id, source) = er_profile_summary_core::map_place_names::place_name_for_map(map)?;
     let hits = PROFILE_ROW_PARAM_PLACE_NAME_HITS.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1261,8 +1170,7 @@ static PROFILE_ROW_PARAM_PLACE_NAME_HITS: AtomicUsize = AtomicUsize::new(0);
 /// The row's `Location` string is built by the game from this one `u32` (`FUN_140876760` loads
 /// `record[0x34]` into the row-model builder, which formats it through
 /// `MsgRepository::GetAndFormat(id, "PlaceName", "PN")`), so lending the field our resolved id makes
-/// the game's own writer render the right place -- the same borrow-then-restore the merged
-/// `PlayerName` uses, and nothing is left behind.
+/// the game's own writer render the right place.
 ///
 /// # Safety
 /// Game thread, around a single populate call. Fault-guarded read; the write only happens once the
@@ -1287,14 +1195,10 @@ pub(crate) unsafe fn stage_profile_record_place_name(slot: i32, place_name_id: u
 
 /// Hook of the ProfileSelect row-model builder (2.7.2.0 `FUN_140876760(rowModel, slot)`).
 ///
-/// This is where a slot's `ProfileSummary` record becomes a row: the builder reads `record[0x34]`
-/// and the field filler turns it into the row model's `Location` string. So a slot whose record was
-/// copied in from another save is lent the id this save evidences for that body's map, for the
-/// duration of this one call, and the game's own formatter renders it. The record is put back before
-/// returning -- it is the game's, and the save-swap snapshot and portrait identity checks read it.
-///
-/// The correction cannot happen at the populate hook: by then `Location` is a formatted string and
-/// the record is never read again.
+/// The builder reads `record[0x34]` and the field filler turns it into the row's `Location` string.
+/// A slot whose record came from another save is lent the id this save evidences for that body's
+/// map for this one call; the record is restored before returning because the save-swap snapshot
+/// and portrait identity checks read it. At the populate hook `Location` is already a string.
 pub(crate) unsafe extern "system" fn profile_row_model_build_hook(
     row_model: usize,
     slot: i32,
@@ -1351,17 +1255,13 @@ pub(crate) unsafe fn restore_profile_record_place_name(slot: i32, displaced: u32
 /// The row's `Location` is formatted from that record's `PlaceName` id and from nothing else. In a
 /// save the game wrote, the record and the body were written together and always agree; in a save
 /// assembled by a manager that copies `USER_DATA00N` bodies between files, `USER_DATA010` is left
-/// behind and the record describes whoever used to hold the slot. `save-files/100-Lilbro` is that
-/// case, and it is why six Load Game rows read "Midra's Manse" for characters saved in the Academy
-/// (user-reported 2026-08-07).
+/// behind and the record describes whoever used to hold the slot (`save-files/100-Lilbro`).
 ///
-/// The comparison is against the live record rather than the file's, and that is load-bearing: the
-/// game rewrites a slot's record whenever it saves that character, so after a switch-and-quit the
-/// loaded slot's record is correct while the file's copy is still the stale one. Reading the file
-/// would blank the one row that had just become right.
+/// The comparison uses the live record, not the file's: the game rewrites a slot's record when it
+/// saves that character, so after a switch-and-quit the file's copy is the stale one.
 ///
-/// `true` whenever the question cannot be answered (no cached map, no readable summary). Hiding a
-/// field needs positive evidence; absence of evidence is not it.
+/// `true` whenever the question cannot be answered (no cached map, no readable summary): hiding a
+/// field needs positive evidence.
 ///
 /// # Safety
 /// Game thread; every read is fault-guarded.
@@ -1369,9 +1269,8 @@ pub(crate) unsafe fn profile_slot_location_is_this_characters(slot: i32) -> bool
     if !(0..PROFILE_SLOT_COUNT).contains(&slot) {
         return true;
     }
-    // A previewed record whose place name could not be sourced still holds the template character's,
-    // and its map was written from the body -- so it passes the comparison below while being exactly
-    // the case that comparison is for. The preview says so directly instead.
+    // A previewed record whose place name could not be sourced still holds the template character's
+    // place but the body's map, so it would pass the comparison below.
     if PROFILE_PREVIEW_PLACE_NAME_UNSOURCED.load(Ordering::SeqCst) & (1usize << slot as usize) != 0
     {
         return false;
@@ -1408,10 +1307,9 @@ pub(crate) unsafe fn ensure_profile_slot_stats_cached(base: usize) -> bool {
             return true;
         }
     }
-    // State 2 is a consumed failure, not "try again next row". Also honor the shared own-load
-    // terminal transition before calling the resolver: either condition makes this cache fail closed
-    // without adding to the repeated-rejection semaphore. Cache invalidation may retry an ordinary
-    // cache failure, but cannot override the process-terminal staged-source rejection.
+    // State 2 is a consumed failure, not "try again next row", and the own-load terminal rejection
+    // is checked before the resolver so neither adds to the repeated-rejection count. Cache
+    // invalidation may retry an ordinary failure but not the terminal rejection.
     if PROFILE_SLOT_STATS_CACHE_STATE.load(Ordering::SeqCst) == 2
         || crate::own_load_save_rejection_terminal()
     {
@@ -1431,9 +1329,8 @@ pub(crate) unsafe fn ensure_profile_slot_stats_cached(base: usize) -> bool {
 
 /// Fill both per-slot caches from `sl2`, replacing whatever they held.
 ///
-/// Split out of [`ensure_profile_slot_stats_cached`] because the save-file picker already has the
-/// bytes of the save it is previewing: reloading from them costs a parse instead of another ~26 MB
-/// read, and it makes the caches describe the save whose slots are on screen.
+/// The save-file picker already holds the previewed save's bytes, so it reloads from them: a parse
+/// instead of another ~26 MB read, and the caches describe the save on screen.
 pub(crate) fn load_profile_slot_caches_from_bytes(sl2: &[u8], source: &str) -> usize {
     let all = er_save_loader::stats::all_slot_stats(sl2);
     let mut names = er_save_loader::stats::all_slot_names(sl2);
@@ -1442,20 +1339,17 @@ pub(crate) fn load_profile_slot_caches_from_bytes(sl2: &[u8], source: &str) -> u
             names[slot.slot] = Some(slot.name);
         }
     }
-    // Read straight off each body: the map is the only field the body and its ProfileSummary record
-    // both carry, so it is what lets a row ask whether its record is really its own.
+    // The map is the only field a body and its ProfileSummary record share.
     let maps: [Option<i32>; 10] = core::array::from_fn(|slot| {
         er_save_loader::bnd4::slot_body(sl2, slot)
             .ok()
             .and_then(er_save_loader::bnd4::slot_saved_map)
     });
-    // What each slot's Location should say, resolved from the save's own consistent records.
     let place_names = er_save_loader::profile_summary::slot_place_name_ids(sl2);
     let decoded = all.iter().flatten().count();
     let named = names.iter().flatten().count();
-    // Rows that will render a header with no attribute line under it (see
-    // `er_save_loader::stats::named_without_stats_mask`). Taken here, before `names` moves into
-    // the cache below, so the report can still name the character.
+    // Rows that will render a header with no attribute line; taken before `names` moves into the
+    // cache so the report can name the character.
     let named_without_stats = er_save_loader::stats::named_without_stats_mask(&names, &all);
     let headerless: Vec<String> = (0..PROFILE_SLOT_COUNT as usize)
         .filter(|slot| named_without_stats & (1u32 << slot) != 0)
@@ -1492,15 +1386,9 @@ pub(crate) fn load_profile_slot_caches_from_bytes(sl2: &[u8], source: &str) -> u
 }
 
 #[cfg(feature = "quit-rows")]
-/// Drop both per-slot caches so the next row populate re-reads the save that is actually active.
-///
-/// The CACHES used to be a process-lifetime latch. `ensure_profile_slot_stats_cached` returned early
-/// whenever they held anything, and nothing in the workspace ever put `None` back -- so the first
-/// save read in a session described every ProfileSelect row for the rest of that session. Pick a
-/// different save file and the rows mixed two characters: `Location` and the level come off the
-/// game's own row model and followed the new save, while the name and the whole attribute line came
-/// from here and stayed on the old one. (`WL` merely vanished, because it is dropped when the cached
-/// slot's level disagrees with the row's -- the one field whose guard accidentally covered this.)
+/// Drop the per-slot caches so the next row populate re-reads the save that is actually active.
+/// Without it, after picking a different save the rows mix two characters: `Location` and level
+/// come from the game's row model, name and attributes from these caches.
 pub(crate) fn invalidate_profile_slot_caches(reason: &str) {
     let had = match PROFILE_SLOT_STATS_CACHE.lock() {
         Ok(mut guard) => guard.take().is_some(),
@@ -1527,10 +1415,8 @@ pub(crate) fn invalidate_profile_slot_caches(reason: &str) {
     }
 }
 
-// The Scaleform text writer that stood here moved to
-// `er_quit_menu_core::scaleform_proxy::push_stats_text_on_row` with the row chrome that drives it.
-// Its two live-editor steps -- the font/align HTML wrap and the field-target cache -- became a
-// `RowTextHooks` seam this crate installs, so a shell with no editor writes the text it was handed.
+// The live-editor steps (font/align HTML wrap, field-target cache) reach this writer through the
+// `RowTextHooks` seam this crate installs.
 pub(crate) use er_quit_menu_core::scaleform_proxy::push_stats_text_on_row;
 
 /// Push text onto a field proxy that the native named-child binder has already resolved. The caller
@@ -1603,32 +1489,19 @@ pub(crate) unsafe fn push_stats_text_on_resolved_field(
     }
 }
 
-// The row chrome that stood here moved to `er_quit_menu_core::profile_row_chrome` on 2026-09-11,
-// so the System>Quit Load Character from File row can dress its browse surface with no product DLL
-// behind it. The Scaleform primitives underneath it -- resolving a named child's GFx type, and
-// driving the native visibility setter over one -- moved to that crate's `scaleform_proxy`, beside
-// the resolve/destroy pair they were a second spelling of. This crate keeps every call site it had.
 pub(crate) use er_quit_menu_core::profile_row_chrome::{
     RowSlotFieldVisibility, apply_row_slot_info_visibility, row_is_stats_panel_template,
 };
 
-// The six staging primitives that stood here moved to `er_loading_portrait_core::profile_row_model`
-// on 2026-09-11, so the System>Quit save picker can stage a browse row's last-saved time with no
-// product DLL behind it. Both features write the same two fields of the same row model in the same
-// chained populate call, and one declaration of "put back what you displaced" is what keeps their
-// unwinds from disagreeing.
+// Shared with the System>Quit save picker: both write the same two row-model fields in the same
+// chained populate call, so one stage/restore pair keeps their unwinds consistent.
 pub(crate) use er_loading_portrait_core::profile_row_model::{
     restore_row_model_location, restore_row_model_player_name, stage_row_model_location,
     stage_row_model_player_name,
 };
 
-/// Hook of the ProfileSelect row-populate template `FUN_140876c80(rowModel, rowProxy, ...)`. Runs once
-/// per visible list row with a per-slot row model, so it can push the correct slot's attributes (unlike
-/// the per-field named-child binder, which has no slot). The push happens before the original runs: the
-/// original resolves the native fields and then destroys the row proxy's embedded `CSScaleformValue` at
-/// its end, so a post-call resolve of `ErStats` would operate on a released value. Our push resolves a
-/// separate child proxy (`ErStats`) and releases only that child's value, leaving the native fields and
-/// the row proxy untouched for the original.
+/// The stats line for the title Load Game row: save slot 0, or the loaded character when the
+/// per-slot read failed.
 unsafe fn title_load_row_stats_text() -> Option<Vec<u16>> {
     let base = game_module_base().ok()?;
     let cache_loaded = unsafe { ensure_profile_slot_stats_cached(base) };
@@ -1646,15 +1519,10 @@ thread_local! {
     /// Non-zero while this thread is inside the current-player summary builder
     /// (`PROFILE_CURRENT_ROW_POPULATE_RVA`), which calls the per-slot row populate we also hook.
     ///
-    /// This exists because the slot index cannot answer "whose character is this row". The builder
-    /// composes its transient summary as 1.16.2 `FUN_1408759e0(summary, 0, &name, pgd->level)` -- slot
-    /// index 0 with the live player's level -- so the per-slot hook sees `rowModel + 0x8 == 0` for
-    /// both that row and save slot 0's real row. Guessing "0 means the live character" put the
-    /// loaded character's name on save slot 0's row, level, attributes and location: with slot 3 of
-    /// `100-Lilbro` loaded, the Load Game list read "Vagabond, RL 100 WL 20" -- Vagabond is the RL 9
-    /// character that was loaded, everything else on the row is angrE's (user-reported 2026-08-07).
-    /// Being inside the builder is the fact itself rather than a proxy for it, and it is per-thread
-    /// because the row populate is called from other threads' menu work too.
+    /// The slot index cannot say whose character a row is: the builder composes its transient
+    /// summary as 1.16.2 `FUN_1408759e0(summary, 0, &name, pgd->level)`, so the per-slot hook sees
+    /// `rowModel + 0x8 == 0` for both that row and save slot 0's real row. Per-thread because the
+    /// row populate is also called from other threads' menu work.
     static IN_CURRENT_PLAYER_ROW_BUILD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
@@ -1676,8 +1544,7 @@ pub(crate) unsafe extern "system" fn profile_current_row_populate_hook(
     }
     let f: unsafe extern "system" fn(usize, usize) = unsafe { std::mem::transmute(orig) };
     // Marked across the original because the per-slot row populate runs inside it (the 1.16.2
-    // builder ended `SceneObjProxy(&local_188, param_2); FUN_1408757e0(local_128, pSVar3);`), and
-    // that nested call is the one that has to know this row is the live character's.
+    // builder ended `SceneObjProxy(&local_188, param_2); FUN_1408757e0(local_128, pSVar3);`).
     let _ = IN_CURRENT_PLAYER_ROW_BUILD.try_with(|depth| depth.set(depth.get() + 1));
     unsafe { f(param_1, row_proxy) };
     let _ = IN_CURRENT_PLAYER_ROW_BUILD.try_with(|depth| depth.set(depth.get().saturating_sub(1)));
@@ -1687,9 +1554,8 @@ pub(crate) unsafe extern "system" fn profile_current_row_populate_hook(
     let Ok(base) = game_module_base() else {
         return;
     };
-    // The game'S own summary panels are not ours to draw. This hook is on the current-player summary
-    // builder, which the System>Quit `GameEnd` panel uses as much as the ProfileSelect current row --
-    // and that panel is where the user watched the level caption, level and play time disappear.
+    // The System>Quit `GameEnd` panel uses the same current-player summary builder; it is not ours
+    // to draw.
     if !unsafe { row_is_stats_panel_template(base, row_proxy) } {
         return;
     }
@@ -1697,18 +1563,11 @@ pub(crate) unsafe extern "system" fn profile_current_row_populate_hook(
         return;
     };
     let cache_loaded = unsafe { ensure_profile_slot_stats_cached(base) };
-    // Name and level from one character. This row is the current player, so live PGD is the truth;
-    // slot 0 is only a fallback for when there is no live PGD yet, and then both values come from
-    // slot 0. Mixing the two sources renders one character's name beside another's level.
-    // Whose character is this row? Normally the live one -- this hook builds the current-player
-    // summary. But while a foreign save is previewed, the rows describe that save, and stamping the
-    // loaded character's identity here puts their name (and level, and weapon level) on somebody
-    // else's row. Slot 0 of the previewed save is the honest answer then, which is what the cache
-    // now holds.
+    // Name, level and weapon level come from one character: live PGD for the current player, or
+    // slot 0 of the cache when there is no live PGD or a foreign save is previewed (the rows then
+    // describe that save).
     #[cfg(feature = "quit-rows")]
     let foreign_preview = crate::startup_hooks::system_quit_foreign_preview_active();
-    // Without the rows nothing can put a foreign save on screen, so the loaded character's own
-    // identity is always the honest answer here.
     #[cfg(not(feature = "quit-rows"))]
     let foreign_preview = false;
     let identity = match build_loaded_char_name() {
@@ -1722,12 +1581,9 @@ pub(crate) unsafe extern "system" fn profile_current_row_populate_hook(
         _ => None,
     };
     if let Some((name, level, weapon_level)) = identity {
-        // Merged row header -- the second populate path. This hook, not the row-model one, is what
-        // draws the title Load Game / current ProfileSelect row (proved by telemetry: the row-model
-        // path logged zero PlayerName stagings while this one logged thousands). Both paths have to
-        // compose the same header or the screen the user is actually looking at keeps the old
-        // three-element layout while the other one merges.
-        //
+        // Merged row header, second populate path: this hook draws the title Load Game / current
+        // ProfileSelect row (telemetry: the row-model path logged zero PlayerName stagings, this one
+        // thousands), so it must compose the same header as the per-slot path.
         let mut values = ProfileRowHeaderValues::from_name(name);
         if let Some(level) = level {
             values = values.with_rune_level(level);
@@ -1743,9 +1599,8 @@ pub(crate) unsafe extern "system" fn profile_current_row_populate_hook(
             unsafe { push_stats_text_on_row(base, row_proxy, "PlayerName\0", &header_utf16) };
         if pushed {
             let subs = PROFILE_PLAYER_NAME_SETTEXT_SUBS.fetch_add(1, Ordering::SeqCst) + 1;
-            // Only hide the separate caption/value once the merged string actually carries the
-            // level: hiding them for a header that degraded to the bare name would delete the
-            // level from the row instead of moving it.
+            // Hide the separate caption/value only when the header carries the level, or the
+            // level would vanish from the row.
             let (hidden, shown) = if merged {
                 unsafe {
                     apply_row_slot_info_visibility(
@@ -1757,14 +1612,8 @@ pub(crate) unsafe extern "system" fn profile_current_row_populate_hook(
             } else {
                 (0, 0)
             };
-            // This hook fires every frame the row is on screen; the un-throttled line here wrote
-            // 11.5k log entries in one sitting. Same first-few-then-powers-of-two shape the other
-            // row logs use.
-            //
-            // `hidden` is the load-bearing number, not `merged`: `merged` only says the string
-            // carried a level, while `hidden` says the caption and value actually went away.
-            // `hidden=0` with `merged=true` means the row still shows "Level N" beside the merged
-            // header -- report the effect, never the intent.
+            // Fires every frame the row is on screen, so throttled. `hidden` is the effect (caption
+            // and value went away); `hidden=0` with `merged=true` means "Level N" is still shown.
             if subs <= 4 || subs.is_power_of_two() {
                 append_autoload_debug(format_args!(
                     "stats-text: pushed title-load PlayerName header='{header}' merged={merged} hidden={hidden} shown={shown} on row=0x{row_proxy:x} (subs={subs})"
@@ -1810,6 +1659,10 @@ static PROFILE_ROW_MERGED_HEADER_ROWS: AtomicUsize = AtomicUsize::new(0);
 static PROFILE_DRIVE_NATIVE_CURSOR_APPLIES: AtomicUsize = AtomicUsize::new(0);
 static PROFILE_DRIVE_NATIVE_CURSOR_FAILURES: AtomicUsize = AtomicUsize::new(0);
 
+/// Hook of the ProfileSelect row-populate template `FUN_140876c80(rowModel, rowProxy, ...)`, run
+/// once per visible row with a per-slot row model. Our pushes happen before the original: it
+/// destroys the row proxy's embedded `CSScaleformValue` at its end, so a post-call resolve would
+/// operate on a released value.
 pub(crate) unsafe extern "system" fn profile_row_populate_hook(
     row_model: usize,
     row_proxy: usize,
@@ -1824,11 +1677,9 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
     }
     let f: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(orig) };
-    // Staged row-model strings and the pointers they displaced, held across the native call: the
-    // populate reads the pointer, so each buffer has to outlive it and each field has to go back
-    // afterwards. PlayerName uses the same native ownership path as the game's own row builder;
-    // browse file timestamps are staged into Location, not PlayTime, so filename and timestamp share
-    // one visual line.
+    // Staged row-model strings and the pointers they displaced: each buffer outlives the native
+    // call that reads it, and each field is restored afterwards. Browse timestamps go into Location,
+    // not PlayTime, so filename and timestamp share one line.
     let mut staged_player_name: Option<(usize, Vec<u16>)> = None;
     let mut staged_location: Option<(usize, Vec<u16>)> = None;
     let mut drive_strip_focus: Option<er_save_picker_core::DriveStripFocus> = None;
@@ -1839,54 +1690,28 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
         && PROFILE_STATS_PUSH_IN_PROGRESS.swap(1, Ordering::SeqCst) == 0
     {
         let base = game_module_base().unwrap_or(null);
-        // Same gate as the current-row hook: this template populates every character-summary surface
-        // in the game, so a row that is not one of our edited ProfileSelect rows gets nothing from us
-        // -- no merged header, no visibility statement, no pushes -- and reaches the original exactly
-        // as the game built it.
+        // This template populates every character-summary surface in the game; rows that are not
+        // our edited ProfileSelect rows reach the original untouched.
         if base != null && unsafe { row_is_stats_panel_template(base, row_proxy) } {
             let slot = unsafe { safe_read_i32(row_model + PROFILE_ROW_MODEL_SLOT_08_OFFSET) }
                 .unwrap_or(-1);
-            // Read once, before anything keys on the slot index: it is the difference between save
-            // slot 0's row and the transient current-player row, which share that index.
+            // Save slot 0's row and the transient current-player row share slot index 0.
             let current_player_row = building_current_player_row();
             let picker_row = (0..crate::save_picker::PICKER_ROW_COUNT as i32)
                 .contains(&slot)
                 .then_some(slot as usize);
-            // Per-slot info fields on a browse row. A browse row is a file or a navigation entry,
-            // never a profile slot, so the record behind it is staged and its numbers are zeros: the
-            // native fields render "Level 0" and "0:00:00" about a character that does not exist. So
-            // while the picker owns a row, the Level caption/value and bottom PlayTime are always
-            // hidden -- there is no browse row they could be true of -- and the top-right Location
-            // slot is repurposed: a save-file row shows when that file was last written on the same
-            // visual line as the filename, while every row with no such time hides the field instead
-            // of showing a fabricated date.
-            //
-            // `None` (the vanilla character-slot views, title-screen Load Game list included) always
-            // means "exactly what the game drew", and until a row was actually hidden the re-assert
-            // does not run at all, so the vanilla path stays untouched.
+            // `Some` when the picker owns the row. A browse row (file or navigation entry) has a
+            // staged record of zeros, so Level and PlayTime are hidden and Location shows the file's
+            // last-write time, or is hidden when there is none. `None` means exactly what the game
+            // drew; the visibility re-assert runs only once some row was hidden.
             let slot_info = picker_row.and_then(save_picker_row_slot_info);
             drive_strip_focus = slot_info.as_ref().and_then(|info| info.drive_strip_focus);
-            // Merged row header (user request 2026-08-06/07): the name, `RL <level>` and (once
-            // sourced) `WL <max weapon level>` render as one string in `PlayerName` instead of
-            // three separately-placed fields. Composed here, before the visibility statement,
-            // because the statement has to say whether the separate `Level` caption and value
-            // survive -- and they must survive on any row we could not compose a header for, or
-            // that row loses its level entirely. Character rows only: a browse/drive row has no
-            // character to describe, and `slot_info` being `Some` is exactly "the picker owns
-            // this row".
-            // Gate on `slot_info`, not on `picker_row`. `picker_row` only says the slot index falls
-            // in 0..10, which is true of every ordinary character row -- gating on it disabled the
-            // merge on exactly the rows it exists for, and the screen showed the old three-element
-            // layout while the telemetry claimed success. `slot_info` is the real "the picker owns
-            // this row" answer, and it is what the visibility match below already keys on.
+            // Merged row header: name, `RL <level>` and `WL <max weapon level>` as one `PlayerName`
+            // string. Composed before the visibility decision, which keeps the separate `Level`
+            // caption and value on any row without a header. Character rows only, gated on
+            // `slot_info` (picker ownership), not `picker_row` (true of every slot 0..10).
             let merged_header = if slot_info.is_none() && stats_panel_enabled() {
-                // Latched; the first caller pays the .sl2 read and the rest hit the cache.
                 unsafe { ensure_profile_slot_stats_cached(base) };
-                // Whose name belongs on this row. The live character's only on the transient
-                // current-player row, which `building_current_player_row` identifies by the call
-                // stack it is on. It used to be identified by `slot == 0`, which is also every save
-                // slot 0 row: with another slot's character loaded, that put the loaded name on save
-                // slot 0's row beside save slot 0's level, attributes and location.
                 let name = if current_player_row {
                     build_loaded_char_name().or_else(|| profile_slot_name(slot))
                 } else {
@@ -1894,18 +1719,11 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
                 };
                 name.map(|name| {
                     let mut values = ProfileRowHeaderValues::from_name(name);
-                    // The row model's level word is the one the native `Level` field formats
-                    // (`rowModel + 0x88`), taken from that slot's ProfileSummary record. On the
-                    // transient current-player row it is the live character's level and is the only
-                    // source; on a save slot it is the record's, which describes the record's
-                    // character -- not necessarily the body that will load. So a save slot takes its
-                    // level from the same decode of the same body the name and the attribute line
-                    // came from, and falls back to the record only when the body did not decode.
-                    //
-                    // This is not hypothetical tidiness: on `100-Lilbro`, whose summary table is
-                    // another save's, slot 1 rendered "Dark Moon Bean, RL 7" -- the body's name
-                    // beside the stale record's level, for a character who is RL 90 (observed
-                    // 2026-08-07, +54146ms).
+                    // `rowModel + 0x88` is the level the native `Level` field formats, from the
+                    // slot's ProfileSummary record, which may describe another character (observed
+                    // 2026-08-07 on `100-Lilbro`: slot 1 showed RL 7 for an RL 90 body). A save
+                    // slot uses the body decode and falls back to the record; the current-player
+                    // row's word is the live level.
                     let row_level =
                         unsafe { safe_read_i32(row_model + PROFILE_ROW_MODEL_LEVEL_88_OFFSET) };
                     let level = if current_player_row {
@@ -1916,10 +1734,7 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
                     if let Some(level) = level {
                         values = values.with_rune_level(level);
                     }
-                    // WL has no native field at all, so it comes from the same body decode as the
-                    // level above -- keeping every number on the row a statement about one
-                    // character. The current-player row reads it off live `PlayerGameData` for the
-                    // same reason.
+                    // WL has no native field; same source as the level.
                     let weapon_level = if current_player_row {
                         build_loaded_char_weapon_level()
                     } else {
@@ -1933,16 +1748,10 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
             } else {
                 None
             };
-            // A character row's `Location` is formatted from that slot's ProfileSummary record, so
-            // it is only this character's location when the record is this character's. When it is
-            // not, LEND the record the id the save itself evidences for this body's map and let the
-            // game's own writer render it -- restored right after the populate. The field is only
-            // hidden when even that has no answer, because the remaining alternative is printing the
-            // place of whoever used to occupy the slot.
-            //
-            // The transient current-player row is exempt: it is not save slot 0, so the slot-0
-            // record it would be compared against is somebody else's by construction, and its
-            // location comes from the live player either way.
+            // `Location` is formatted from the slot's ProfileSummary record. When that record is
+            // another character's, the row-model build hook lends it the place id this save
+            // evidences for the body's map; the field is hidden only when there is none. The
+            // current-player row is exempt: its location comes from the live player.
             let record_is_this_characters = current_player_row
                 || slot_info.is_some()
                 || unsafe { profile_slot_location_is_this_characters(slot) };
@@ -1991,7 +1800,6 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
                 }
             }
             if let Some(text) = last_saved {
-                // NUL-terminated UTF-16 for the native SetText, kept alive past the populate call.
                 let utf16: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
                 match unsafe { stage_row_model_location(row_model, utf16.as_ptr()) } {
                     Some(displaced) => {
@@ -2015,12 +1823,9 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
                     }
                 }
             }
-            // Browse PICKER ROWS: one visual baseline. `PlayerName` carries the filename or row
-            // title, `ErStats` carries file details/navigation copy, `Location` carries timestamps,
-            // and only the drive row exposes its actual cells through separate `DriveCell_*` row
-            // children. Blank every synthetic drive child on every picker-owned row as content
-            // hygiene in addition to the row-kind visibility decision above; either layer then stops
-            // a recycled drive strip leaking into file/directory rows.
+            // Picker rows: `PlayerName` is the filename or title, `ErStats` the details, `Location`
+            // the timestamp, and only the drive row fills its `DriveCell_*` children. Every picker
+            // row rewrites those children so a recycled drive strip cannot leak into file rows.
             if let Some(row) = picker_row {
                 let blank = [0u16];
                 let _ = unsafe { push_stats_text_on_row(base, row_proxy, "ErCharStats\0", &blank) };
@@ -2076,8 +1881,7 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
                 }
             } else if stats_panel_enabled() {
                 let cache_loaded = unsafe { ensure_profile_slot_stats_cached(base) };
-                // Per-slot attributes from the save; if the whole cache failed to load, degrade to the
-                // loaded character so a row still shows real values (rather than nothing).
+                // Falls back to the loaded character only when the whole cache failed to load.
                 let attrs = profile_slot_attributes(slot).or_else(|| {
                     if cache_loaded {
                         None
@@ -2085,11 +1889,8 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
                         build_loaded_char_attributes()
                     }
                 });
-                // The merged header describes the row's identity, not its attributes, so it is
-                // staged whether or not the attribute line decoded. Staging it inside the `attrs`
-                // block (where the bare name used to live) would leave a row whose `Level` caption
-                // is hidden by `NATIVE_MERGED` with no merged label to replace it -- a row that
-                // silently lost its level.
+                // Staged whether or not the attributes decoded: `NATIVE_MERGED` already hid the
+                // `Level` caption this header replaces.
                 if let Some(header) = merged_header.as_deref() {
                     let header_utf16 = nul_terminated_utf16(header);
                     PROFILE_PLAYER_NAME_PUSH_ATTEMPTS.fetch_add(1, Ordering::SeqCst);
@@ -2111,8 +1912,6 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
                 }
                 if let Some(attrs) = attrs {
                     let seen = PROFILE_STATS_ROW_POPULATES.fetch_add(1, Ordering::SeqCst) + 1;
-                    // Normal character rows share the compact row stack with the save-file picker,
-                    // so all eight colored attributes fit on one compact line.
                     let stats = build_stats_compact_html_utf16(&attrs);
                     let blank = [0u16];
                     let _ = unsafe { push_stats_text_on_row(base, row_proxy, "ErStats\0", &blank) };
@@ -2149,10 +1948,8 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
         }
         PROFILE_STATS_PUSH_IN_PROGRESS.store(0, Ordering::SeqCst);
     }
-    // The row proxy is setter-valid only while this hook owns the populate call. Applying after the
-    // original returned failed on every row because native teardown had already invalidated the
-    // setter path. Constrain the row's own animated Cursor now; native hover later changes only its
-    // visibility, preserving this cell-sized geometry.
+    // The row proxy is setter-valid only before the original runs (its teardown invalidates the
+    // setter path). Native hover later changes only the Cursor's visibility, keeping this geometry.
     if let Some(focus) = drive_strip_focus
         && let Ok(base) = game_module_base()
     {
@@ -2173,8 +1970,7 @@ pub(crate) unsafe extern "system" fn profile_row_populate_hook(
         }
     }
     let ret = unsafe { f(row_model, row_proxy, arg3, arg4) };
-    // The populate has read the strings; give the row model its own pointers back so our borrows do
-    // not outlive the call that needed them. UTF-16 buffers drop here, after the read, never before.
+    // Restore the row model's own pointers; the UTF-16 buffers drop here, after the read.
     if let Some((displaced, _utf16)) = staged_player_name {
         unsafe { restore_row_model_player_name(row_model, displaced) };
     }

@@ -1,14 +1,5 @@
 //! Tier A: the one line that says which binary wrote a log.
 //!
-//! # The failure this exists to end
-//!
-//! A tester's log arrives with a symptom in it and the first question is always the same:
-//! which build is that? On 2026-08-24 an `er-invasion-warp` log had to be dated by
-//! string-matching its own format literals against the repo's source, because its opening
-//! line was `loaded module_base=0x…` and nothing else -- no commit, no build time, no file
-//! name. The alternative on offer was asking a human to courier DLLs across so a machine
-//! could hash them. Both are archaeology in place of a field the writer already had.
-//!
 //! # Three facts, three different failure modes, all needed
 //!
 //! | fact | source | goes stale when |
@@ -17,21 +8,16 @@
 //! | PE timestamp | the DLL's own header, read at runtime | never -- the linker rewrites it on every relink |
 //! | module file name | the loader, read at runtime | never |
 //!
-//! The PE timestamp is the anchor: it is per-module and exact, so a run mixing DLLs built
-//! days apart (the ordinary case -- `er-crash-modules.txt` from 2026-08-23 carried a
-//! bugfixes DLL from the 21st beside a crash logger from the 5th) shows that divergence
-//! instead of hiding it behind one workspace-wide sha. It is also the same field
-//! `er-crash-logging-core` prints for every loaded module, so a feature log and a crash dump can
-//! be joined on it without anyone hashing anything.
+//! The PE timestamp is the anchor: per-module and exact, so a run mixing DLLs built days apart
+//! shows it, and it is the field `er-crash-logging-core` prints for every loaded module, so a
+//! feature log and a crash dump join on it.
 
 /// Commit this crate was compiled from: a 12-hex-digit sha, `+dirty`-suffixed when tracked
 /// files were modified relative to it, or [`UNKNOWN_SHA`] outside a git checkout.
 ///
-/// Composed whole in `build.rs` rather than assembled here from a sha and a flag. Joining it at
-/// runtime put the suffix behind a comparison of two compile-time constants, and the optimiser
-/// resolved that branch and dropped the literal -- so a build whose tree was dirty shipped a
-/// bare sha, which reads as a clean build. Verified by grepping the emitted DLL for the exact
-/// string, which is only a meaningful check because there is exactly one of them.
+/// Composed whole in `build.rs`: joined at runtime, the optimiser resolved the comparison of two
+/// compile-time constants and dropped the `+dirty` literal. One string, so grepping the emitted DLL
+/// for it is a meaningful check.
 pub const GIT_DESCRIPTION: &str = env!("ER_BUILD_GIT");
 
 /// What [`GIT_DESCRIPTION`] holds when the build tree was not a git checkout.
@@ -81,9 +67,8 @@ unsafe extern "system" {
 /// Returns `None` on host builds and on the (unobserved) failure of either call, so a caller
 /// degrades a field at a time instead of vanishing.
 ///
-/// `own_module` below keeps only the leaf, which is what an identity line wants. The directory
-/// is what a DLL that ships beside its own data needs: `mushroom-man-runtime` is inert unless
-/// the model binders it depends on sit next to it, and that question cannot be asked of a leaf.
+/// `own_module` below keeps only the leaf; the directory is for a DLL that ships beside its own
+/// data (`mushroom-man-runtime` needs its model binders next to it).
 #[cfg(windows)]
 pub fn own_module_path() -> Option<(usize, String)> {
     let mut module: usize = 0;
@@ -120,9 +105,7 @@ pub fn own_module_path() -> Option<(usize, String)> {
 /// File name of a module given its base address, for turning a raw pointer into something a reader
 /// can check. `None` when the base names no loaded module.
 ///
-/// Added so a refusal can say `eldenring.exe+0x3c0cdc0` rather than `implausible`. A log line that
-/// carries the module is one the reader can verify against a map; one that carries a verdict is one
-/// they have to believe.
+/// So a refusal can say `eldenring.exe+0x3c0cdc0`, verifiable against a map.
 #[cfg(windows)]
 #[must_use]
 pub fn module_file_name(module_base: usize) -> Option<String> {
@@ -196,10 +179,8 @@ const SECONDS_PER_DAY: i64 = 86_400;
 
 /// Render a Unix timestamp as `YYYY-MM-DDTHH:MM:SSZ`.
 ///
-/// Hand-rolled because this crate is a zero-dependency leaf on purpose (see its manifest) and
-/// pulling a date crate into every mini-DLL to format one line per run is not a trade worth
-/// making. The civil-date split is Howard Hinnant's `civil_from_days`, which is exact for the
-/// whole range a `u32` timestamp can express.
+/// Hand-rolled: this crate is a zero-dependency leaf. The civil-date split is Howard Hinnant's
+/// `civil_from_days`, exact over the whole `u32` timestamp range.
 pub fn format_utc(unix_seconds: u32) -> String {
     let seconds = i64::from(unix_seconds);
     let days = seconds.div_euclid(SECONDS_PER_DAY);
@@ -245,9 +226,8 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 /// The identity line every fresh log opens with.
 ///
-/// Deliberately one line and deliberately first: a reader who scrolls to the top of a log
-/// they were sent must be able to answer "which build is this" without reading further, and a
-/// harness can pick it up with a single prefix match.
+/// One line, first, so "which build is this" is answered at the top and a harness picks it up with
+/// a single prefix match.
 ///
 /// Every field degrades independently. A host build prints the sha alone; a module whose
 /// headers cannot be read prints everything but the timestamp. The line is never absent.
@@ -332,12 +312,8 @@ pub fn parse_identity(encoded: &str) -> Option<ModIdentity> {
 
 /// How a loaded build stands relative to `main`, and therefore how loudly it is drawn.
 ///
-/// The distinction that matters is not "does this sha equal the newest one" -- it is whether the
-/// build is behind. A commit that was never pushed is not behind anything; it is the ordinary
-/// state of working locally, and shouting about it would train everyone to ignore the watermark.
-/// A build that is an older published release is the one case where somebody is running code we
-/// have already moved past, which is exactly the situation that cost a day of crash triage on
-/// 2026-08-24.
+/// What matters is whether the build is behind: an unpushed commit is the ordinary local state,
+/// while an older published release is code we have already moved past.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Standing {
     /// This build is `main`'s tip, or local work on top of it. Barely drawn.
@@ -392,13 +368,8 @@ pub fn sha_from_release_tag(tag: &str) -> Option<&str> {
 /// `published` is every `main-*` release sha, newest first -- the order GitHub's releases API
 /// already returns. `local` is a [`GIT_DESCRIPTION`]: a 12-hex prefix, optionally `+dirty`.
 ///
-/// A dirty tree is [`Standing::AtMain`] when its sha is the tip, not stale. Local edits on top of
-/// current `main` are how the work gets done, and the previous rule -- which called every dirty
-/// build stale -- would have painted the developer's own screen red permanently.
-///
-/// The comparison is prefix-wise because the two sides are deliberately different lengths: 12 hex
-/// digits is what fits on a watermark, and lengthening it would trade legibility for certainty
-/// nobody needs at 48 bits.
+/// A dirty tree is [`Standing::AtMain`] when its sha is the tip (local edits on current `main`).
+/// Prefix-wise, because 12 hex digits is what fits on a watermark.
 pub fn standing_against_main(local: &str, published: &[String]) -> Standing {
     if published.is_empty() || local == UNKNOWN_SHA {
         return Standing::Unknown;
@@ -418,13 +389,9 @@ pub fn standing_against_main(local: &str, published: &[String]) -> Standing {
 
 /// Every `main-*` release commit, newest first, once something has looked them up.
 ///
-/// A list rather than just the newest, because "behind main" is a position in that list and an
-/// inequality against one sha cannot express it: a local commit that was never pushed and a
-/// published commit from last week both differ from the tip, and only one of them is behind.
-///
-/// Held here rather than passed around because the two sides never meet -- whoever performs the
-/// lookup (a background thread doing an HTTPS request) and whoever needs the answer (the render
-/// thread, mid-Present) are different threads at different times.
+/// A list, because "behind main" is a position in it (an unpushed commit and last week's release
+/// both differ from the tip). Held here because the lookup (a background HTTPS thread) and the
+/// reader (the render thread, mid-Present) never meet.
 static PUBLISHED_MAIN_SHAS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Record the published `main-*` commits, newest first. Idempotent; last writer wins.
@@ -449,9 +416,7 @@ pub fn published_main_shas() -> Vec<String> {
 /// One line naming every one of this workspace's DLLs in the process, and how each compares to
 /// the newest published release.
 ///
-/// This is the watermark's data in text form, and it exists separately because the watermark is
-/// drawn: if the overlay is ever blank, this line is what says whether the roster was empty or
-/// the pixels were lost, which are different bugs with different fixes.
+/// The watermark's data in text form, so a blank overlay can be told apart from an empty roster.
 pub fn roster_line(published: &[String]) -> String {
     let identities = loaded_mod_identities();
     if identities.is_empty() {

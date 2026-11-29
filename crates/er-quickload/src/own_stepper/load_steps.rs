@@ -1,14 +1,12 @@
 use super::*;
 
 /// Drive the native MenuWindowJob::Update (2.7.2.0 0x1407ae4f0)(rcx=item, rdx=&out, r8=framectx)
-/// once to build the item's dialog the way the game does. Unlike a bare functor invoke, the native
-/// Update wires the ctx (item+0x10) from the descriptor (item+0x58 -> resolved window item+0x68 via
-/// 1.16.2 0x140d6a8e0 + window-mgr 0x143d83148) before firing the functor -- so it needs no synthetic ctx
-/// (the prior wall). It is idempotent (returns early if item+0x130 already holds a dialog) and the
-/// Load-Game item only builds a ProfileLoadDialog -> build-only, no save write. Guarded by the
-/// native build precondition (mirrors 1.16.2 0x1407ad1ec/1fa/208): [item+0x130]==0 && [item+0xa8]!=0 &&
-/// [item+0x10]==0. `framectx` is the live FD4Time passed to our idx10 step (the same ctx the native
-/// pump feeds the leaf). Returns the built dialog at [item+0x130], if any.
+/// once to build the item's dialog. The native Update wires the ctx (item+0x10) from the descriptor
+/// (item+0x58 -> resolved window item+0x68 via 1.16.2 0x140d6a8e0 + window-mgr 0x143d83148) before
+/// firing the functor, so no synthetic ctx is needed. Idempotent (returns early if item+0x130 holds
+/// a dialog); the Load-Game item only builds a ProfileLoadDialog. Guarded by the native build
+/// precondition (1.16.2 0x1407ad1ec/1fa/208): [item+0x130]==0 && [item+0xa8]!=0 && [item+0x10]==0.
+/// `framectx` is the live FD4Time passed to our idx10 step. Returns the dialog at [item+0x130].
 pub(crate) unsafe fn drive_menu_item_update(
     item: usize,
     _base: usize,
@@ -40,9 +38,8 @@ pub(crate) unsafe fn drive_menu_item_update(
 }
 /// Decode a single-child FD4 job decorator's forwarded-child offset from its Update fn
 /// prologue. Every decorator in the owner+0x130 menu chain forwards Update to one wrapped
-/// child via `mov rcx,[node+disp]; mov rax,[rcx]; call [rax+0x10]`, but the child offset
-/// varies per type (0x48, 0x40, ...). Rather than tabulate each, we read the Update fn's
-/// first bytes and return the disp of the first `mov rcx,[rcx+disp]`:
+/// child via `mov rcx,[node+disp]; mov rax,[rcx]; call [rax+0x10]`, with a per-type offset
+/// (0x48, 0x40, ...); this returns the disp of the first `mov rcx,[rcx+disp]`:
 ///   `48 8b 49 <disp8>`              -> disp8
 ///   `48 8b 89 <disp32 le>`          -> disp32
 /// Returns None if no such load appears in the scanned prologue (not a forwarding decorator).
@@ -89,14 +86,13 @@ pub(crate) unsafe fn decorator_child_offset(update_fn: usize) -> Option<usize> {
     }
     None
 }
-/// Stage 1b (strictly no-write): recursive bounded walk of the title menu job tree rooted
-/// at `[owner+0xe0]` (the FD4 multicast/job holder -- runtime proved the real menu lives
-/// here, not the empty `owner+0x138`). Classifies each node by its Update slot
-/// `[vtable+0x10]` (2.7.2.0): 0x1407ab520 = Sequence/IfElse container (children at `[node+0x18]` base,
-/// count `[node+0x60]`, stride 8), 0x1407ae4f0 = MenuWindowJob leaf (action functor
-/// `[node+0xa8]`). Logs the structure and returns the Load-Game leaf (functor -> dialog
-/// factory). Both child-pointer interpretations (base-deref and inline) are enqueued; a
-/// visited-set + node/depth caps bound it; fault-tolerant reads never AV. No writes/calls.
+/// Stage 1b (no-write): bounded walk of the title menu job tree rooted at `[owner+0xe0]` (the FD4
+/// multicast/job holder; runtime: the menu lives here, not in the empty `owner+0x138`). Classifies
+/// nodes by Update slot `[vtable+0x10]` (2.7.2.0): 0x1407ab520 = Sequence/IfElse container
+/// (children at `[node+0x18]`, count `[node+0x60]`, stride 8), 0x1407ae4f0 = MenuWindowJob leaf
+/// (action functor `[node+0xa8]`). Returns the Load-Game leaf (functor -> dialog factory). Both
+/// child-pointer interpretations (base-deref and inline) are enqueued; a visited set and node/depth
+/// caps bound it.
 pub(crate) unsafe fn diagnostic_job_tree_walk(
     owner: usize,
     module_base: usize,
@@ -111,12 +107,10 @@ pub(crate) unsafe fn diagnostic_job_tree_walk(
     const SEQ_UPDATE_RVA: usize = SEQUENCE_ITER_RVA as usize;
     // Update-slot rvas below are 2.7.2.0; the vtable/selector addresses in the notes are 1.16.2.
     const LEAF_UPDATE_RVA: usize = 0x07ae4f0;
-    // IfElseJob combiner (vt 0x142aa2c38). Its child jobs are not at the sequence
-    // [+0x18]/[+0x60] layout; that mis-read is the "garbage count" the generic walk hit.
-    // Decoded from selector 0x140793390: inline entry array at [node+0x18], stride 0x10,
-    // each entry = {predicate@+0, child_job@+0x8}; entry count at [node+0xa0]; default/else
-    // child at [node+0xa8]; runtime-active child at [node+0xb0]. Entry + default child jobs
-    // are pre-built/retained at build time, so reading them needs no pump.
+    // IfElseJob combiner (vt 0x142aa2c38), not the sequence [+0x18]/[+0x60] layout. Decoded from
+    // selector 0x140793390: inline entry array at [node+0x18], stride 0x10, each entry =
+    // {predicate@+0, child_job@+0x8}; count at [node+0xa0]; default/else child at [node+0xa8];
+    // runtime-active child at [node+0xb0]. Entry and default child jobs are built at build time.
     const IFELSE_UPDATE_RVA: usize = 0x0794510;
     // Single-child wrapper (vt 0x142a93af8, update 2.7.2.0 0x140746810): `mov rcx,[node+0x48];
     // call [rcx]->vt[+0x10]` -- forwards Update to one wrapped child at [node+0x48]. The
@@ -137,12 +131,9 @@ pub(crate) unsafe fn diagnostic_job_tree_walk(
     const MAX_DEPTH: usize = 8;
     const WALK_START: usize = 0;
     const WALK_STEP: usize = 1;
-    // Generic decorator descent. The owner+0x130 menu tree threads d180 through a chain of
-    // single-child FD4 job decorators (vt 0x142a93af8 child@+0x48, vt 0x142a93d18 child@+0x40,
-    // ...) with per-type child offsets. Rather than decode each, for any node that is none of
-    // the known container/leaf kinds we scan a bounded field window and enqueue every qword
-    // that points at an in-module job object (its vtable and that vtable's Update slot both
-    // land inside the game image). Fault-tolerant reads; visited-set + node budget bound it.
+    // The owner+0x130 tree threads d180 through single-child FD4 job decorators (vt 0x142a93af8
+    // child@+0x48, vt 0x142a93d18 child@+0x40, ...); the decoded child offset must fall in this
+    // window.
     const GEN_SCAN_LO: usize = 0x10;
     const GEN_SCAN_HI: usize = 0xc0;
     // PE image bounds (for the in-module pointer test): SizeOfImage at NT+0x50, e_lfanew at
@@ -154,8 +145,6 @@ pub(crate) unsafe fn diagnostic_job_tree_walk(
     const MODULE_MIN_OFFSET: usize = 0x1000;
 
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // Resolved like its three siblings: a raw form would match no node on another build, container
-    // nodes would go unclassified, and the walk would never descend to the Load-Game leaf.
     let seq_update_abs =
         er_game_base::mem::game_data_addr(module_base, SEQ_UPDATE_RVA, "SEQUENCE_ITER_RVA");
     let leaf_update_abs =
@@ -216,8 +205,7 @@ pub(crate) unsafe fn diagnostic_job_tree_walk(
         };
         let count = unsafe { safe_read_usize(node + NODE_COUNT_60) }.unwrap_or(null);
         let base = unsafe { safe_read_usize(node + NODE_CHILDREN_BASE_18) }.unwrap_or(null);
-        // `update` is 0 for a vtable-less node and a refused RVA is 0 too, so one unmapped
-        // constant would make every such node answer to the classification it refused.
+        // A vtable-less node and a refused RVA are both 0; never match on 0.
         let classified = |want: usize| update != null && want != null && update == want;
         let is_leaf = classified(leaf_update_abs);
         let is_container = classified(seq_update_abs);
@@ -244,19 +232,14 @@ pub(crate) unsafe fn diagnostic_job_tree_walk(
             ));
         }
         if depth < MAX_DEPTH && is_wrap {
-            // Single-child wrapper: descend into its one forwarded child.
             if wrap_child != null {
                 stack.push((wrap_child, depth + WALK_STEP));
             }
         } else if depth < MAX_DEPTH && is_ifelse {
-            // IfElseJob (selector 0x140793390): a case vector at [node+0x18], stride 0x10, each
-            // case = {predicate@+0, child_job@+0x8}; the main-menu branch (holding d180) binds its
-            // child to [node+0xb0] only when its input-gated predicate flips (so headless d180 is
-            // present-but-unbound). The case count offset is ambiguous across memos (+0xa0 vs +0x88
-            // = capacity vs size), so rather than trust a count we do a bounded layout-agnostic
-            // scan of the case slots and enqueue every child_job (and predicate slot) that points
-            // at an in-module job object -- this reaches d180's case child whether or not its
-            // branch is bound, with no pump. Pure reads; visited-set + node budget bound it.
+            // IfElseJob: the main-menu branch (holding d180) binds its child to [node+0xb0] only
+            // when its input-gated predicate flips. The count offset is ambiguous (+0xa0 vs +0x88 =
+            // capacity vs size), so scan up to COUNT_MAX case slots and enqueue every in-module job
+            // object, reaching d180's case child whether or not its branch is bound.
             let _ = (ife_count, IFELSE_COUNT_A0, COUNT_MIN, IFELSE_ENTRY_JOB_8);
             let mut i = WALK_START;
             while i < COUNT_MAX {
@@ -298,9 +281,8 @@ pub(crate) unsafe fn diagnostic_job_tree_walk(
                 i += WALK_STEP;
             }
         } else if depth < MAX_DEPTH && !is_leaf && in_module(vtable) && in_module(update) {
-            // Unknown FD4 decorator: decode the single forwarded-child offset from its Update
-            // prologue (`mov rcx,[node+disp]`) and descend into [node+disp] only -- a precise
-            // single-child follow, never a field scan (which wandered into the GUI graph).
+            // Unknown FD4 decorator: follow only the child its Update prologue forwards to
+            // (`mov rcx,[node+disp]`); a field scan wandered into the GUI graph.
             if let Some(off) = unsafe { decorator_child_offset(update) }
                 && (GEN_SCAN_LO..=GEN_SCAN_HI).contains(&off)
             {
@@ -330,9 +312,8 @@ pub(crate) unsafe fn diagnostic_job_tree_walk(
 ///   MOUNT_POLL -> let the native pump tick the selector; detect the mount (`ac0==N` + io
 ///               request set->cleared); latch the real `c30`
 ///   confirm -> guard (`ac0==N && c30==latched`) then `continue_confirm` -> SetState(5)
-/// Every cross-into-game call is gated by read-only preconditions; the only save-write risk is
-/// the confirm SetState(5), gated entirely by a verified real mount (fail-closed otherwise:
-/// stay at the menu, no SetState(5), no save write).
+/// Every call into the game is gated by read-only preconditions; the only save write, the confirm
+/// SetState(5), requires a verified real mount (otherwise stay at the menu).
 pub(crate) unsafe fn own_stepper_stage2(
     owner: usize,
     base: usize,
@@ -353,7 +334,6 @@ pub(crate) unsafe fn own_stepper_stage2(
         PROFILE_LOAD_DIALOG_VTABLE_RVA,
         "PROFILE_LOAD_DIALOG_VTABLE_RVA",
     );
-    // 32-bit GameMan field read (low dword of the 8-byte safe read; little-endian).
     let ri32 = |addr: usize, dflt: i32| -> i32 {
         unsafe { safe_read_usize(addr) }
             .map(|v| v as u32 as i32)
@@ -394,7 +374,6 @@ pub(crate) unsafe fn own_stepper_stage2(
     } else {
         (null, null, null)
     };
-    // A dialog candidate is valid iff its vtable == ProfileLoadDialog.
     let valid_dialog =
         |d: usize| -> bool { d != null && unsafe { safe_read_usize(d) }.unwrap_or(null) == pld_vt };
 
@@ -434,13 +413,9 @@ pub(crate) unsafe fn own_stepper_stage2(
             own_stepper_enter_s2_phase(OWN_STEPPER_PHASE_S2_ACTIVATE);
             return;
         }
-        // Drive d180's native Update once as soon as the item exists and its native build
-        // preconditions are true. d180 lives at owner+0x130 under an input-gated IfElseJob branch
-        // (its case child is never bound headless), so the native pump never ticks it -- but the
-        // item is fully built, so calling its own MenuWindowJob::Update 0x1407ae4f0 (which wires
-        // the ctx item+0x10 from the descriptor item+0x58 before firing the functor) builds the
-        // ProfileLoadDialog with a native ctx (no synthesis) and zero input. Build-only;
-        // idempotent; no save write.
+        // d180 sits under an input-gated IfElseJob branch at owner+0x130, so the native pump never
+        // ticks it; its own MenuWindowJob::Update 0x1407ae4f0 builds the ProfileLoadDialog with a
+        // native ctx. Build-only and idempotent.
         if OWN_STEPPER_INVOKED.load(Ordering::SeqCst) == TITLE_OWNER_SCAN_START_ADDRESS {
             let ret = unsafe { drive_menu_item_update(item, base, framectx) }.unwrap_or(null);
             OWN_STEPPER_INVOKED.store(OWN_STEPPER_CALL_INC, Ordering::SeqCst);
@@ -460,8 +435,7 @@ pub(crate) unsafe fn own_stepper_stage2(
                 "own_stepper: STAGE2-INVOKE hand-fired item=0x{item:x} functor=0x{functor:x} ret=0x{ret:x} dlg130(pre=0x{dlg130:x},post=0x{dlg130b:x}) ctx10(pre=0x{ctx10:x},post=0x{ctx10b:x}) candidate=0x{candidate:x}"
             ));
             if candidate != null {
-                // Mirror native bookkeeping: stash the built dialog at item+0x130 if empty so a
-                // later native leaf-Update does not re-build it.
+                // As native: stash the dialog at item+0x130 so a later leaf-Update does not rebuild.
                 if dlg130b == null {
                     unsafe {
                         *((item + MENU_ITEM_DIALOG_RESULT_130_OFFSET) as *mut usize) = candidate;
@@ -518,16 +492,10 @@ pub(crate) unsafe fn own_stepper_stage2(
         let expected_slot = ready.expected_slot;
         let cursor_target = ready.cursor_target;
         let lav = ready.load_activate;
-        // For a fixed slot, put the dialog row cursor on that slot's row (UI state, not a save
-        // write); for most-recent, leave the dialog's own highlight untouched.
-        //
-        // Native first, because the cursor indexes rows and `want_slot` is a slot.
-        // `05_010_ProfileSelect` lists only the slots that exist, so writing a slot number into the
-        // cursor selects the wrong character for any container whose characters are not dense from
-        // slot 0 -- `cursor_target`'s `bound == 1 -> row 0` special case is that same bug with one
-        // case patched. `SelectSaveSlot` is the game's own slot -> row search (see
-        // `ProfileLoadMenuRva::ProfileLoadSelectSaveSlot`); the raw write stays as the fallback for
-        // when it reports no row carries that slot, so this can only improve on the old behavior.
+        // For a fixed slot, put the row cursor on that slot's row (UI state only). The cursor
+        // indexes rows, and `05_010_ProfileSelect` lists only existing slots, so the game's own
+        // slot -> row search (`ProfileLoadMenuRva::ProfileLoadSelectSaveSlot`) goes first; the raw
+        // `cursor_target` write is the fallback when no row carries that slot.
         if want_slot != OWN_STEPPER_SLOT_NONE
             && !unsafe { er_title_flow::profile_dialog_select_save_slot(base, dialog, want_slot) }
         {
@@ -562,8 +530,7 @@ pub(crate) unsafe fn own_stepper_stage2(
             "own_stepper: STAGE2-ACTIVATE profile_load_dialog_ready opened want={want_slot} expected={expected_slot} cursor_target={cursor_target} cursor_now={cursor_now} bound={bound} dvt=0x{dvt:x} lav=0x{lav:x} ret={r} dialog=0x{dialog:x} ctx=0x{:x} ctx_vt=0x{:x} pgd=0x{:x} io18=0x{io18:x} io20=0x{io20:x} -- MOUNT via live selector tick plus direct submit+drain+deser",
             ready.load_job_ctx, ready.load_job_ctx_vt, ready.player_game_data
         ));
-        // Reset the shared mount latches so the mount phase's delegate (cold_char_mount_drive) and
-        // the mount-done gate observe a clean slate for this drive.
+        // Fresh mount latches for cold_char_mount_drive and the mount-done gate.
         OWN_STEPPER_DESER_FIRED.store(OWN_STEPPER_DESER_NOT_FIRED, Ordering::SeqCst);
         OWN_STEPPER_MOUNT_C30.store(GAME_MAN_C30_UNSET, Ordering::SeqCst);
         OWN_STEPPER_IO_WAS_SET.store(OWN_STEPPER_IO_WAS_SET_NO, Ordering::SeqCst);
@@ -573,10 +540,9 @@ pub(crate) unsafe fn own_stepper_stage2(
 
     if phase == OWN_STEPPER_PHASE_S2_MOUNT_POLL {
         let expected = OWN_STEPPER_EXPECTED_SLOT.load(Ordering::SeqCst);
-        // Product/live-dialog path: once load_activate builds the real selector step, self-pump
-        // that native selector instead of jumping straight to the cold full-read helper. This is the
-        // proper Load-Game beginning: profile rows/record state -> load_activate -> selector tick ->
-        // menu_deser/mount. The cold helper remains for the older non-selector diagnostic paths.
+        // Product path: self-pump the native selector step load_activate built (profile rows ->
+        // load_activate -> selector tick -> menu_deser/mount); the cold full-read helper serves the
+        // non-selector diagnostic paths.
         let native_selector_path = product_autoload_enabled();
         if native_selector_path {
             const LOAD_JOB_RUN_RVA: usize = PROFILE_LOAD_JOB_RUN_RVA;
@@ -613,17 +579,15 @@ pub(crate) unsafe fn own_stepper_stage2(
         } else {
             unsafe { cold_char_mount_drive(base, gm, want_slot, n) };
         }
-        // io18/io20 both non-null => the request was started; latch it.
         if io18 != null && io20 != null {
             OWN_STEPPER_IO_WAS_SET.store(OWN_STEPPER_IO_WAS_SET_YES, Ordering::SeqCst);
         }
         let io_was_set =
             OWN_STEPPER_IO_WAS_SET.load(Ordering::SeqCst) == OWN_STEPPER_IO_WAS_SET_YES;
         let io_consumed = io18 == null && io20 == null;
-        // Mount signal = the deserialize 0x67c590 succeeded (ret==1), which proves it wrote c30 from
-        // the save header + applied the real char. c30 itself is ambiguous (the char's real early map
-        // 0xa010000 collides with the new-game default), so the reliable signal is deser-success +
-        // a SANE latched c30 (not the unset sentinel, not zero). (setstate5-is-save-safe-c30-from-save)
+        // Mount signal = deserialize 0x67c590 success (it writes c30 from the save header and applies
+        // the char) plus a sane latched c30; c30 alone is ambiguous (an early real map 0xa010000
+        // equals the new-game default).
         const C30_ZERO: i32 = 0;
         let _ = (io_was_set, io_consumed);
         let mut latched_c30 = OWN_STEPPER_MOUNT_C30.load(Ordering::SeqCst);
@@ -660,9 +624,8 @@ pub(crate) unsafe fn own_stepper_stage2(
                 "own_stepper: STAGE2-MOUNT-POLL waits={waits} ac0={ac0} expected={expected} c30=0x{c30:x} latched=0x{latched_c30:x} deser_ok={deser_ok} c30_sane={c30_sane} b80={b80} io18=0x{io18:x} io20=0x{io20:x}"
             ));
         }
-        // Default verify-ONLY: stop at deserialize. With the explicit fullread commit gate enabled,
-        // a verified mount advances to confirm, whose independent guard re-checks deser_ok,
-        // fp_real, expected slot, and c30 latch before continue_confirm/SetState5.
+        // Verify-only by default. With the fullread commit gate, a verified mount advances to
+        // confirm, whose own guard re-checks everything before continue_confirm/SetState5.
         if deser_done {
             let (fp_real, fp_level, fp_name_len) = unsafe { char_fingerprint(base) };
             timeline_event(
@@ -694,18 +657,13 @@ pub(crate) unsafe fn own_stepper_stage2(
     if phase == OWN_STEPPER_PHASE_S2_CONFIRM {
         let latched = OWN_STEPPER_MOUNT_C30.load(Ordering::SeqCst);
         let expected = OWN_STEPPER_EXPECTED_SLOT.load(Ordering::SeqCst);
-        // Hard save-write guard: only SetState(5) when the real char is still mounted. Require the
-        // mount latch, c30 unchanged since the mount and present, the slot match, and the decisive
-        // PlayerGameData character fingerprint. c30 may legitimately equal the m10_01 default for
-        // saves parked there, and the UTF-16 name field can be empty/unknown, so neither is a hard
-        // failure when the level/stat fingerprint is real.
+        // Save-write guard: the mount latch, c30 unchanged and present, the slot match, and a real
+        // PlayerGameData fingerprint (level>=1; the new-game default is level 0). c30 may equal the
+        // m10_01 default for saves parked there, and the name field can read empty (runtime), so
+        // neither fails the guard alone.
         const DESER_FIRED_OK_CONFIRM: usize = 2;
         const C30_ZERO_CONFIRM: i32 = 0;
         let deser_ok = OWN_STEPPER_DESER_FIRED.load(Ordering::SeqCst) == DESER_FIRED_OK_CONFIRM;
-        // CHAR-fingerprint gate (model B): SetState(5) only when a real character is mounted in
-        // PlayerGameData (level>=1). Runtime direct-build evidence showed the mounted target slot
-        // has real stats/level while the name field remains empty/unknown, so name is diagnostic
-        // only. The new-game default remains level 0, so level>=1 still fail-closes safely.
         let (fp_real, fp_level, fp_name_len) = unsafe { char_fingerprint(base) };
         let c30_available = c30 == latched && c30 != GAME_MAN_C30_UNSET && c30 != C30_ZERO_CONFIRM;
         let proceed = deser_ok
@@ -773,18 +731,14 @@ pub(crate) unsafe fn own_stepper_patch_once(module_base: usize) {
             }
         }
     }
-    // Resolved, not added (2026-08-30). These two are `.data` function-pointer slots in the inner
-    // title state table, and this is the only write in the product that stores our code address
-    // into the game's dispatch table. A stale one is the worst case the build gate exists for: no
-    // refusal, no fault at write time, no log -- whatever qword lives at that offset on another
-    // build is silently replaced with a pointer to our handler, and the detonation happens later,
-    // in whatever native code owned that slot. `native_continue_enabled()` is true in the default
-    // product path, so this runs on every boot.
+    // Resolved, not added: these are `.data` function-pointer slots in the inner title state table,
+    // the only place the product stores our code address into a game dispatch table, so a wrong
+    // build must refuse rather than corrupt silently. Runs on every boot (`native_continue_enabled`).
     //
     // On 2.7.2.0 the table base is 0x143d78610, and the static initializer at 0x1400a5017/0x1400a5087
     // stores STEP_GameStepWait 0x140b0e9b0 to +0x60 (idx6, 0x3d78670) and STEP_MenuJobWait
-    // 0x140b0efd0 to +0xa0 (idx10, 0x3d786b0) -- the same two stores 1.16.2 made at the same
-    // initializer offsets. `game_data_addr` answers 0 on any other build, which refuses below.
+    // 0x140b0efd0 to +0xa0 (idx10, 0x3d786b0), as 1.16.2 did. `game_data_addr` answers 0 on any
+    // other build.
     let slot = er_game_base::mem::game_data_addr(
         module_base,
         TITLE_STEP_IDX10_SLOT_RVA,

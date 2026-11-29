@@ -1,15 +1,11 @@
 //! Positive row identity for the System>Quit dialog, read live from game memory.
 //!
 //! The pure decision core (`QuitRow`, `QuitRowFacts`, `resolve_quit_row`, and the gate on the
-//! irreversible `ExitProcess(0)`) already lived in [`crate::rows`]; this is the memory-capture and
-//! telemetry half that feeds it, moved out of
-//! `experiments/startup_hooks/quit_menu/system_quit_row_identity.rs`.
+//! irreversible `ExitProcess(0)`) is in [`crate::rows`]; this is the memory-capture and telemetry
+//! half that feeds it.
 //!
-//! Two reads stay on the product side and arrive as values: the dialog's slot cursor and its slot
-//! bound, whose offsets are `er_title_flow`'s (`DIALOG_SLOT_CURSOR_B0C_OFFSET` /
-//! `DIALOG_SLOT_BOUND_B08_OFFSET`, derived from that crate's `ProfileLoadDialogLayout`). Taking a
-//! dependency on the whole title-flow crate for two struct offsets would be a far heavier edge
-//! than handing over the two integers the caller has already read.
+//! The dialog's slot cursor and slot bound arrive as values from the caller: their offsets are
+//! `er_title_flow`'s (`DIALOG_SLOT_CURSOR_B0C_OFFSET` / `DIALOG_SLOT_BOUND_B08_OFFSET`).
 
 use std::sync::atomic::Ordering;
 
@@ -134,9 +130,8 @@ pub fn system_quit_row_controller(row: QuitRow) -> usize {
 /// activation hook shares its `_Func_impl` thunk vtable and `Activate` slot with other dialogs, so it
 /// must forward foreign controllers untouched.
 ///
-/// It deliberately returns a bool rather than a row. The dispatch collapses the cloned buttons onto
-/// the native Return-to-Desktop controller, so a controller cannot name a row -- and returning
-/// `Option<QuitRow>` invited exactly that misuse.
+/// It returns a bool rather than a row: the dispatch collapses the cloned buttons onto the native
+/// Return-to-Desktop controller, so a controller cannot name a row.
 pub fn system_quit_controller_is_a_quit_row(controller: usize) -> bool {
     controller != 0
         && SYSTEM_QUIT_ROW_TABLE_ROWS
@@ -211,16 +206,10 @@ pub unsafe fn system_quit_row_label_at(dialog: usize, index: i32) -> Option<Quit
     // Confirm the pointer is a readable UTF-16 string before classifying it as foreign, so an
     // unmapped/garbage pointer reports `None` (ambiguous) rather than "native label".
     unsafe { safe_read_u16(label_ptr) }?;
-    // Longest label first, and since 2026-07-31 that is load-bearing rather than TIDY.
-    // "Load Character from File" starts with "Load Character", so a prefix test in the other order
-    // classifies the file-browse row as the character row -- and this function's answer decides
-    // which row a click ran. The old pair ("Load Save Profiles" / "Load Profile") did not overlap,
-    // so the ordering was free then and is not now. Any future label must be checked against this.
-    //
-    // "Load Build from URL" shares only the word "Load" with the other two, and "Generate Build
-    // Link" shares no leading word with anything -- so neither is part of that prefix chain. They
-    // are still tested inside this longest-first list rather than beside it, so a fifth label can be
-    // inserted by length alone without re-deriving the rule.
+    // Longest label first, and that is load-bearing: "Load Character from File" starts with "Load
+    // Character", so a prefix test in the other order classifies the file-browse row as the
+    // character row, and this answer decides which row a click ran. The other labels share no
+    // prefix, but stay in the longest-first list so a new label can be inserted by length alone.
     if wide_ptr_starts_with_ascii(label_ptr, b"Load Character from File") {
         return Some(QuitRowLabel::Ours(QuitRow::LoadSaveProfiles));
     }

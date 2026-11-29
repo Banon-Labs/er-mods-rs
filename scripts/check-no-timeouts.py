@@ -94,8 +94,7 @@ IGNORED_FILES = {
     # again -- `Thread.sleep` would block the agent thread, which is strictly worse.
     #
     # Its sibling `scripts/frida/drive-cancel-now.js` is deliberately not listed: the state it
-    # waited for is `0x0e`, whose sole writer is the invade action, so that one became an
-    # `Interceptor` and needs no exemption.
+    # waits for is `0x0e`, whose sole writer is the invade action, so it uses an `Interceptor`.
     Path("scripts/frida/ersc-session.js"),
     # Offline analysis worker, not a probe. Its `time.sleep` runs inside a `SIGPROF` handler and is
     # a CPU duty cycle: every 50 ms of CPU the worker gives up the share that keeps it under 90% of
@@ -363,7 +362,7 @@ def source_files(root: Path = REPO_ROOT) -> list[Path]:
         path = root / relative
         # `git ls-files` reports the index, so a tracked path can be absent from the working tree
         # (deleted but not yet committed); a broken symlink reaches here from either source. Both
-        # were excluded by the old walk's `is_file()` and are excluded by this one.
+        # are excluded.
         if not path.is_file():
             continue
         paths.append(path)

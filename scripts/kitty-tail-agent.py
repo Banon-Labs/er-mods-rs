@@ -336,8 +336,8 @@ def live_selftest() -> int:
                 except SystemExit as e:
                     ok = False
                     print(f"FAIL  {what}: {e}")
-            # A resume while it still runs: a duplicate view (as the old tool opened) is closed and
-            # the first one kept, rather than a third opened.
+            # A resume while it still runs: a duplicate view is closed and the first one kept,
+            # rather than a third opened.
             dup = int(k.kitty(listener, *launch_argv("dup", view_argv(str(agent), 2))).strip())
             kept = open_view(aid, root=d, wait=0, linger=2)
 

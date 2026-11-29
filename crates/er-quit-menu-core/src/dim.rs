@@ -1,38 +1,19 @@
 // The screen dim that covers the game while the OS-native save picker is up.
 //
-// Why this exists as a separate window and not a game-render-path overlay. `save_picker_os_dialog`
-// calls `GetOpenFileNameW`/`GetSaveFileNameW` inline on the thread that owns the menu pump, and that
-// is deliberate (see the threading note at the top of that file). The consequence is measured, not
-// theorised: in the user's live run product-continue-direct-20260730-075054 the dialog was up for
-// 17.2 seconds (opened +35773ms -> closed +53001ms, cancelled) and the game emitted zero game-side
-// log lines across the whole window -- one gap alone was 10472ms of nothing. Present is not called
-// while the dialog is up. So there is no frame to draw into: a Present hook, a CSTask, a MenuJob and
-// every other per-frame game path are all frozen for the dialog's entire lifetime. An overlay that
-// can animate while that is true must live on a thread we own, in a window we own.
+// A separate window, not a game-render-path overlay: `save_picker_os_dialog` calls
+// `GetOpenFileNameW`/`GetSaveFileNameW` inline on the thread that owns the menu pump, and while the
+// dialog is up Present is not called (run product-continue-direct-20260730-075054: 17.2 s with zero
+// game-side log lines). Every per-frame game path is frozen, so the overlay lives on a thread and
+// window we own.
 //
-// Why GDI and not a second D3D12 device. `er-loading-portrait-core`'s `native_overlay` proves the window
-// half of this shape (topmost borderless, own swapchain), but it brings up a whole D3D12 device. Two
-// reasons not to copy that here. First, an opaque swapchain cannot dim -- it can only replace, and
-// the user asked to still see the game underneath. A layered window with per-pixel alpha composites
-// black at partial alpha, which is what "dim" actually means. Second, this overlay is created while
-// the game thread is parked inside comdlg32; standing up a vkd3d device at that exact moment adds
-// driver and allocator surface for no benefit. `UpdateLayeredWindow` over a DIB section is pure GDI,
-// needs no device, and the compositor does the blend.
+// GDI, not a second D3D12 device: an opaque swapchain can only replace, not dim, and standing up a
+// vkd3d device while the game thread is parked in comdlg32 adds driver surface for nothing.
+// `UpdateLayeredWindow` over a DIB section composites black at partial alpha with no device.
 //
-// Z-order (the requirement that is easiest to get backwards). We must sit above the game and below
-// the dialog. That is why this window is not `WS_EX_TOPMOST`: the topmost band beats every ordinary
-// window, so a topmost dim would cover the very dialog the user has to click.
+// Z-order: above the game, below the dialog, so not `WS_EX_TOPMOST` (a topmost dim would cover the
+// dialog). The order is enforced by ownership, not by raise timing:
 //
-// The ordering is now ownership, not timing (2026-07-31, user-reported: "the file picker must be on
-// top of the blur", and "the blur must be attached to Elden Ring so I can't move it
-// independently"). The previous shape raised to `HWND_TOP` once and relied on comdlg32's window
-// being created after that raise. That claim was never enforced by anything: `arm` published a
-// generation and returned immediately, the caller went straight into `GetOpenFileNameW`, and the
-// raise was issued by the overlay thread up to a whole frame period (33 ms) later -- comfortably
-// long enough for the dialog to already exist, at which point the raise puts the cover on top of
-// the dialog. Two changes replace that race with window-manager invariants:
-//
-//  1. The cover is an owned POPUP of the ER window (`attach_to_game`). An owned window is always
+//  1. The cover is an owned popup of the ER window (`attach_to_game`). An owned window is always
 //     above its owner, so the cover can no longer fall behind the game whatever the z-order does;
 //     and Wine maps the owner onto the native transient/parent relation (X11 `WM_TRANSIENT_FOR`,
 //     Wayland `xdg_toplevel` parent), which is what tells a compositor this window belongs to the
@@ -40,23 +21,14 @@
 //  2. The dialog is owned by the cover (`os_dialog_owner`), so the full chain is
 //     game < cover < dialog and no raise of ours can get in front of comdlg32.
 //
-// Not `WS_CHILD`, which would be the strongest "attached" of all -- genuinely clipped to and moved
-// with the parent. Two reasons it is the wrong tool here. `UpdateLayeredWindow` wants a top-level
-// layered window; layered child windows are a much later and much thinner platform feature, and
-// this runs on Wine's reimplementation, not on Windows. And a GDI child window does not composite
-// over a D3D12 swapchain -- the parent presents straight past it. An owned popup keeps its own
-// surface, which is the thing that actually has to work, and still gets the attachment.
+// Not `WS_CHILD`: `UpdateLayeredWindow` wants a top-level layered window (layered child windows
+// are thin on Wine), and a GDI child window does not composite over a D3D12 swapchain.
 //
-// `arm` now blocks on an atomic handshake until the overlay thread reports the cover up at the
-// game's geometry, so "the cover exists and is positioned before comdlg32 is called" is true by
-// construction rather than by hope -- which also matters because comdlg32 centres the dialog on its
-// owner, and centring on a not-yet-positioned 1x1 window would drop the picker in the desktop's
-// top-left corner. `SAVE_PICKER_DIM_Z_*` still samples the resulting order every frame so the claim
-// stays checkable from telemetry instead of from a screenshot -- scored as two counters, never one,
-// because "the cover is behind the game" (invisible, cosmetic) and "the cover is in front of the
-// dialog" (the defect this whole ownership chain exists to remove) are opposite failures and a
-// single fused total reports neither. See `SAVE_PICKER_DIM_Z_BEHIND_GAME` for the run that proved
-// that, and `z_order_violations` for the scoring.
+// `arm` blocks on an atomic handshake until the overlay thread reports the cover up at the game's
+// geometry, so the cover exists and is positioned before comdlg32 is called (comdlg32 centres the
+// dialog on its owner). `SAVE_PICKER_DIM_Z_*` samples the resulting order every frame, as two
+// counters: "behind the game" (cosmetic) and "in front of the dialog" (the real defect) are
+// opposite failures. See `z_order_violations`.
 //
 // The window is `WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`, so it never takes focus and never eats a
 // click, and its class name starts with `ErEffects` so `game_main_window`'s finder keeps skipping
@@ -125,8 +97,7 @@ pub mod picker_dim {
 
     /// How dark the cover is, as the layer's base alpha (0 = invisible, 255 = opaque black).
     ///
-    /// The game must stay RECOGNISABLE underneath -- the point is "the game is waiting on you", not
-    /// "the game is gone" -- while being obviously inert. 150/255 leaves the menu readable at about
+    /// The game must stay recognisable underneath while being obviously inert. 150/255 leaves the menu readable at about
     /// 41% of its normal brightness.
     const DIM_ALPHA: u8 = 150;
 
@@ -140,13 +111,9 @@ pub mod picker_dim {
     /// One blocking slice of the arm handshake, and how many of them [`arm`] will sit through
     /// before giving up and letting the dialog open with no cover to own it.
     ///
-    /// A bounded count of channel receives, not a wall-clock deadline and emphatically not a spin.
-    /// The arm returns the instant the overlay thread acknowledges -- one frame period plus the
-    /// full-screen DIB fill, in the normal case -- because each slice is a `recv_timeout` that the
-    /// acknowledgement wakes immediately. The count exists so a wedged or never-started overlay
-    /// thread costs a bounded pause and a `SAVE_PICKER_DIM_ARM_WAIT_TIMEOUTS` bump instead of
-    /// refusing to open the user's picker at all: a missing cover is a cosmetic loss, a dialog that
-    /// never appears is not.
+    /// A bounded count of channel receives, not a spin: each slice is a `recv_timeout` the
+    /// acknowledgement wakes immediately. A wedged overlay thread costs a bounded pause and a
+    /// `SAVE_PICKER_DIM_ARM_WAIT_TIMEOUTS` bump, never a picker that does not open.
     const ARM_COVER_SLICE: Duration = Duration::from_millis(10);
     const ARM_COVER_READY_SLICES: usize = 25;
 
@@ -171,7 +138,7 @@ pub mod picker_dim {
     /// disarm/re-arm pair that both land inside one frame period cannot be missed as "still armed".
     static DIM_GENERATION: AtomicUsize = AtomicUsize::new(0);
 
-    /// The generation the overlay thread has finished SHOWING: window owned by the game, positioned
+    /// The generation the overlay thread has finished showing: window owned by the game, positioned
     /// over its rect, raised, and carrying a pushed layer. The arming thread waits on this.
     ///
     /// This is the whole synchronisation between the two threads and it is deliberately one atomic.
@@ -185,11 +152,8 @@ pub mod picker_dim {
     /// The overlay thread's acknowledgement channel: it sends each generation it has finished
     /// showing, and [`wait_for_cover`] receives.
     ///
-    /// State is the atomic above; This is only the WAKEUP, and that split is what makes the
-    /// handshake correct rather than merely fast. A pure channel handshake loses an acknowledgement
-    /// that lands before the arming thread starts listening; a pure polled flag is a sleep wearing a
-    /// hat. Checking `DIM_SHOWN_GENERATION` before every receive gets both properties: the arm
-    /// cannot miss an early ack, and it never busy-waits for a late one.
+    /// State is the atomic above; this is only the wakeup. Checking `DIM_SHOWN_GENERATION` before
+    /// every receive means the arm cannot miss an early ack and never busy-waits for a late one.
     ///
     /// Both halves sit behind their own `Mutex` because `Sender`/`Receiver` are `Send` but not
     /// `Sync`. Neither lock is ever held across the comdlg32 call -- `wait_for_cover` drops the
@@ -207,10 +171,8 @@ pub mod picker_dim {
     /// One-shot latch for the overlay thread.
     ///
     /// The thread is brought up at attach by [`install`], not on the first arm, and then lives for
-    /// the process. Window + DIB creation is the expensive part, and doing it inside `arm` would put
-    /// it on the critical path of the user's very first click -- the one case where the cover is
-    /// most needed and least likely to be ready in time. `arm` still calls `start_thread_once` as a
-    /// backstop so a session that somehow skipped install is degraded, not broken.
+    /// the process, so window + DIB creation is off the first click's critical path. `arm` still
+    /// calls `start_thread_once` as a backstop.
     static DIM_THREAD_STARTED: AtomicUsize = AtomicUsize::new(0);
 
     /// Stand the overlay thread up. Idempotent, and a no-op for sessions running the in-game picker,
@@ -380,12 +342,8 @@ pub mod picker_dim {
         }
         SAVE_PICKER_DIM_TEARDOWN_REASON.store(reason, Ordering::SeqCst);
         SAVE_PICKER_DIM_DISARM_COUNT.fetch_add(1, Ordering::SeqCst);
-        // Per-arm, not cumulative. `SAVE_PICKER_DIM_FRAMES` counts the whole process, and printing
-        // it raw here made every disarm line overstate its own arm -- a four-open run logged
-        // 108/241/362/423 for arms that had pushed 108/133/121/61. Subtracting the arm-time
-        // baseline is what makes "with N frames pushed" true of the interval the line describes.
-        // The other two values on this line are already per-arm: `_ALIVE_MS` is stored by the
-        // guard's `Drop` from that guard's own `armed_at`, and `reason` is this disarm's argument.
+        // Per-arm, not cumulative: `SAVE_PICKER_DIM_FRAMES` counts the whole process, so subtract the
+        // arm-time baseline. `_ALIVE_MS` and `reason` are already per-arm.
         let frames_this_arm = SAVE_PICKER_DIM_FRAMES
             .load(Ordering::SeqCst)
             .saturating_sub(SAVE_PICKER_DIM_FRAMES_AT_ARM.load(Ordering::SeqCst));
@@ -516,11 +474,10 @@ pub mod picker_dim {
         (core + 0.55 * (ray_v + ray_h)).clamp(0.0, 1.0)
     }
 
-    /// Composite the golden mark at `intensity` on top of the dim, as PREMULTIPLIED BGRA.
+    /// Composite the golden mark at `intensity` on top of the dim, as premultiplied BGRA.
     ///
     /// `UpdateLayeredWindow` with `AC_SRC_ALPHA` blends `out = src + dst * (1 - alpha)`, and it reads
-    /// the colour channels as already multiplied by alpha. Getting that wrong is invisible in code
-    /// review and shows up as a bright halo box around the indicator, so the algebra is pinned here:
+    /// the colour channels as already multiplied by alpha (wrong, it draws a halo box):
     /// at `intensity == 0` the result is exactly the flat dim, at `intensity == 1` it is opaque gold,
     /// and in between the alpha rises from the dim's toward opaque so the glow adds light rather than
     /// punching a hole in the cover.
@@ -537,7 +494,7 @@ pub mod picker_dim {
         )
     }
 
-    /// Make the cover an owned POPUP of the ER window, and prove it took.
+    /// Make the cover an owned popup of the ER window, and prove it took.
     ///
     /// For a `WS_POPUP`, `GWLP_HWNDPARENT` sets the owner, not a parent -- the window keeps its own
     /// top-level surface (which `UpdateLayeredWindow` needs) and gains two relations we want:
@@ -554,12 +511,9 @@ pub mod picker_dim {
     /// "the call failed" -- so the result is established by reading the owner back, never from the
     /// return. Idempotent: a no-op once the owner already matches.
     fn attach_to_game(hwnd: HWND, game: HWND) {
-        // A window that owns itself is a cycle in the z-order graph, and the cheapest place to make
-        // that impossible is here. It should already be impossible -- `game_main_window` skips every
-        // class beginning with `ErEffects`, which is exactly why this window's class is named that
-        // way -- but "should already be" is what that filter said before it was the only thing
-        // standing between us and picking our own overlay as the game window (runtime-proven
-        // 2026-07-17), and the cost of the check is one comparison.
+        // A window that owns itself is a cycle in the z-order graph. `game_main_window` skips every
+        // `ErEffects` class, but that filter has failed before (2026-07-17), and the check is one
+        // comparison.
         if game.0.is_null() || game == hwnd {
             return;
         }
@@ -694,9 +648,7 @@ pub mod picker_dim {
     /// broke it, and the first sample that did.
     ///
     /// Bundled into a struct so the scoring is one function that takes both halves symmetrically
-    /// and can be exercised by a unit test over its own statics -- the counting is the part that
-    /// was wrong before (two opposite failures folded into one atomic), so it must be checkable
-    /// without a Windows window chain and a running game.
+    /// and can be exercised by a unit test over its own statics.
     struct ZBreakRecord {
         count: &'static AtomicUsize,
         first_self: &'static AtomicUsize,
@@ -723,9 +675,7 @@ pub mod picker_dim {
     /// Score one z-order sample into the two records.
     ///
     /// Scored as two independent failures, never fused into one total: they are opposite defects
-    /// (an invisible cover vs. a cover over the dialog) and one number can report neither. A frame
-    /// that breaks both increments both -- see `SAVE_PICKER_DIM_Z_BEHIND_GAME` for the run that
-    /// proved the fused shape unusable.
+    /// (an invisible cover vs. a cover over the dialog). A frame that breaks both increments both.
     fn score_z_sample(
         behind_game: &ZBreakRecord,
         covering_dialog: &ZBreakRecord,
@@ -744,9 +694,8 @@ pub mod picker_dim {
     impl ZBreakRecord {
         /// Count this break and, if it is the first of its kind, latch the sample and its phase.
         ///
-        /// First-wins and UNOVERWRITABLE, which is the whole point: the interesting sample is the
-        /// one that shows the transition into failure, and a plain store would decay into the same
-        /// tear-down-moment snapshot the counters exist to avoid. `first_self` is the claim ticket
+        /// First-wins and never overwritten: the interesting sample is the transition into
+        /// failure, not the tear-down moment. `first_self` is the claim ticket
         /// -- its `compare_exchange` off the `usize::MAX` sentinel succeeds exactly once, and only
         /// that winner writes the other three fields, so the four can never describe different
         /// frames. The sentinel cannot collide with a real value because every break requires a
@@ -766,13 +715,10 @@ pub mod picker_dim {
         }
     }
 
-    /// How one z-order sample breaks the cover's contract, as the two answers SEPARATELY:
+    /// How one z-order sample breaks the cover's contract, as two separate answers:
     /// `(behind_the_game, covering_the_dialog)`. The dim must be above the game and below the
-    /// dialog (smaller ordinal = nearer the front), and the two ways to get that wrong are opposite
-    /// defects: behind the game the cover is merely invisible, in front of the dialog it hides the
-    /// control the user has to click. They are returned apart -- rather than or'd into one verdict,
-    /// which is what this function used to do -- because a caller that fuses them cannot tell a
-    /// cosmetic miss from the failure the ownership chain exists to prevent.
+    /// dialog (smaller ordinal = nearer the front); behind the game the cover is merely invisible,
+    /// in front of the dialog it hides the control the user has to click.
     ///
     /// Unknown ordinals (`usize::MAX`) are not violations of either half -- a window legitimately
     /// drops out of the chain while it is being created or destroyed, and counting that would drown
@@ -910,10 +856,9 @@ pub mod picker_dim {
         ));
 
         // Bring-up self-test. `UpdateLayeredWindow` is the one call in this feature that a Wine build
-        // could plausibly not support the way we need, and the moment we find out must not be the
-        // moment a user's dialog opens. Push a single fully-transparent 1x1 layer now, while the
-        // window is still hidden: invisible, harmless, and it turns "we hope layered windows work
-        // here" into a fact recorded in telemetry by a run that never opened a picker.
+        // could plausibly not support the way we need. Push a single fully-transparent 1x1 layer
+        // now, while the window is still hidden, so telemetry records whether it works before any
+        // picker opens.
         if let Some(mut probe) = unsafe { DimBitmap::create(1, 1) } {
             for byte in probe.pixels() {
                 *byte = 0;
@@ -980,12 +925,9 @@ pub mod picker_dim {
                 continue;
             }
 
-            // Follow the game, don't trust the arm-time snapshot. The user's report is that the
-            // cover can be dragged away and "the game stays in place", so the target rect has to be
-            // re-read from the ER window every frame rather than frozen at arm: that way a cover
-            // the compositor moved is measurably off-target and gets snapped back below, and a game
-            // window that moved takes its cover with it. Reading another thread's window rect does
-            // not block on that thread, which matters because the game's is parked in comdlg32.
+            // Follow the game: re-read the ER window's rect every frame, so a cover the compositor
+            // moved is snapped back below and a game window that moved takes its cover with it.
+            // Reading another thread's window rect does not block on that (parked) thread.
             refresh_geometry_from_game();
             let width = DIM_W.load(Ordering::SeqCst);
             let height = DIM_H.load(Ordering::SeqCst);
@@ -1027,10 +969,9 @@ pub mod picker_dim {
                     hwnd,
                     HWND(SAVE_PICKER_DIM_GAME_HWND.load(Ordering::SeqCst) as *mut c_void),
                 );
-                // One z-order raise, and only here. `arm` blocks until this frame acknowledges, so
-                // this genuinely does run before comdlg32's window exists -- which it did not
-                // before the handshake, and re-raising per frame would in any case jump us back
-                // above the dialog the moment it opened.
+                // One z-order raise, and only here: `arm` blocks until this frame acknowledges, so
+                // it runs before comdlg32's window exists; re-raising per frame would jump us back
+                // above the dialog.
                 let _ = unsafe {
                     SetWindowPos(
                         hwnd,
@@ -1048,8 +989,8 @@ pub mod picker_dim {
                 acted_generation = generation;
             } else {
                 // Pin it to the game. Ownership is what a window manager is supposed to honour, but
-                // a Wayland compositor with a move-modifier can still drag any toplevel, and the
-                // user reported doing exactly that. Snap back whenever our own rect has drifted off
+                // a Wayland compositor with a move-modifier can still drag any toplevel. Snap back
+                // whenever our own rect has drifted off
                 // the ER window's -- with SWP_NOZORDER, so a correction can never lift the cover
                 // back above the dialog, and only when it has drifted, because re-issuing
                 // `SetWindowPos` every frame is how a cover starts to flicker.
@@ -1114,8 +1055,8 @@ pub mod picker_dim {
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             // Cost. A full push re-uploads the whole cover -- on the measured 3846x2172 window that
-            // is 33 MB per frame, and it held the pulse to ~9fps in the first live run. Only the
-            // indicator's small box actually changes between frames, so animation frames push just
+            // is 33 MB per frame (~9fps). Only the indicator's small box actually changes between
+            // frames, so animation frames push just
             // that rectangle via `prcDirty` and the full surface is uploaded only when there is
             // genuinely new content everywhere: the first frame after a show or a size change.
             let dirty = RECT {
@@ -1166,7 +1107,7 @@ pub mod picker_dim {
                 HWND(SAVE_PICKER_DIM_GAME_HWND.load(Ordering::SeqCst) as *mut c_void),
                 shown_at.elapsed().as_millis().min(usize::MAX as u128) as usize,
             );
-            // ACK the arm. Published only here -- After the window is owned, positioned, raised and
+            // Ack the arm. Published only here -- after the window is owned, positioned, raised and
             // carrying a pushed layer -- because that is exactly the state `arm` is waiting to be
             // able to promise comdlg32: an owner that already exists at the game's geometry.
             // Published whether or not the push succeeded: a cover that cannot draw is a cosmetic
@@ -1317,10 +1258,7 @@ pub mod picker_dim {
         }
 
         /// Both halves can break on the same frame, and when they do each counter must take its own
-        /// INCREMENT. The fused predecessor collapsed this case into a single tick, which is how a
-        /// run could report 130 breaks and still not say whether the serious half had ever fired.
-        /// Checked through the real scoring function, over this test's own statics, so it is the
-        /// counting that is proven and not just the predicate.
+        /// increment. Checked through the real scoring function, over this test's own statics.
         #[test]
         fn a_sample_that_breaks_both_halves_increments_both_counters() {
             static BEHIND: ZBreakCells = new_cells();
@@ -1388,7 +1326,6 @@ pub mod picker_dim {
         /// because the production ones are process-lifetime telemetry, so a test supplies its own
         /// function-scoped statics -- one pair per test, never shared, because `cargo test` runs
         /// these on parallel threads and a shared counter would make them flake against each other.
-        /// The point is that the tests drive the real scoring path rather than a re-implementation.
         type ZBreakCells = [AtomicUsize; 5];
 
         const fn new_cells() -> ZBreakCells {
@@ -1410,10 +1347,8 @@ pub mod picker_dim {
         }
 
         /// The snap-back must fire when the cover has been moved off the game and must not fire
-        /// when it is already exactly there. Both halves are load-bearing: without the first the
-        /// user can drag the blur away from a game that stays put (reported 2026-07-31), and
-        /// without the second every frame re-issues a `SetWindowPos` for nothing, which is how a
-        /// layered cover starts to flicker.
+        /// when it is already exactly there (re-issuing `SetWindowPos` every frame makes a layered
+        /// cover flicker).
         #[test]
         fn the_cover_snaps_back_only_when_it_has_actually_drifted() {
             let target = (100, 200, 1920, 1080);

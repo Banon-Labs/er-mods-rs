@@ -1,24 +1,17 @@
 //! Storing a build on the planner and getting a short link back.
 //!
-//! # Why this exists, when the `?i=` link needs no network at all
+//! A real inventory does not fit in a `?i=` URL: measured on a live character, 910 armaments,
+//! 87 KB of JSON, a 22,663-character link the browser never sends. Past the safe length the build
+//! is stored with one `POST /inventories` and the link becomes `?b=<14 hex>`.
 //!
-//! The self-contained form carries the whole document in the URL, and a real inventory does not
-//! fit in one. Measured on a live character: 910 armaments (278 copies of one of them), 87 KB of
-//! JSON, a **22,663-character** link. The planner's own share links run two to five thousand, and
-//! the browser never even sends one that long. So a build past the safe length is stored instead:
-//! one `POST /inventories`, and the link becomes `?b=<14 hex>`.
+//! This writes to someone else's free service, so it is rationed: one anonymous account, kept in a
+//! file beside the game; no polling, no retry loop; small builds never touch the network. The user
+//! agent names this mod.
 //!
-//! # This writes to somebody else's free service, so it is rationed
-//!
-//! The API mints an anonymous account per caller. This module makes exactly one and keeps it in a
-//! file beside the game, so a player who presses the row a hundred times is a hundred builds under
-//! one account rather than a hundred accounts. The user agent identifies this mod by name. Nothing
-//! polls, nothing retries in a loop, and a build small enough for `?i=` never touches the network.
-//!
-//! Verified against the live API before it was written (`POST /signup` -> 201, `POST /inventories`
-//! with a 96 KB body -> 201, `GET /inventories/<id>` -> the same 910 armaments back). The request
-//! shape is the site's own: `{id, data, gameId: 1, version}` with `Authorization: Basic <session>`
-//! and `User: <user id>`, all read out of the planner bundle's `createInventory`/`makeRequest`.
+//! Verified against the live API (`POST /signup` -> 201, `POST /inventories` with a 96 KB body ->
+//! 201, `GET /inventories/<id>` -> the same 910 armaments). Request shape from the planner bundle's
+//! `createInventory`/`makeRequest`: `{id, data, gameId: 1, version}` with
+//! `Authorization: Basic <session>` and `User: <user id>`.
 
 use er_build_export::BuildExportDoc;
 
@@ -36,9 +29,8 @@ const GAME_ID: u32 = 1;
 
 /// Longest `?i=` link this is willing to hand a browser.
 ///
-/// Not a guess: a 2,863-character link opened fine, an 8,111-character one did not, and the
-/// planner's own links top out around five thousand. Four thousand sits under the shortest
-/// measured failure with room to spare, and everything past it is stored instead.
+/// Measured: a 2,863-character link opened, an 8,111-character one did not, and the planner's own
+/// links top out around five thousand.
 pub const MAX_SELF_CONTAINED_URL_CHARS: usize = 4000;
 
 /// Why an upload could not happen.
@@ -72,8 +64,8 @@ struct Session {
 impl Session {
     /// The authorization headers, in the shape the site sends them.
     ///
-    /// `Basic <uuid>` is not base64 of `user:password` -- it is literally the word `Basic`, a
-    /// space, and the session uuid, which is what the planner's `makeRequestInternal` builds.
+    /// `Basic <uuid>` is literally `Basic`, a space and the session uuid (the planner's
+    /// `makeRequestInternal`), not base64 credentials.
     fn headers(&self) -> String {
         format!(
             "Authorization: Basic {}\r\nUser: {}",
@@ -155,8 +147,7 @@ fn session() -> Result<Session, UploadError> {
 /// Blocking, and network-bound: worker thread only.
 pub fn store(doc: &BuildExportDoc) -> Result<String, UploadError> {
     let session = session()?;
-    // `id` must be a string and an empty one asks for a new build -- a null is refused outright
-    // (`400 "id" must be a string`, measured).
+    // `id` must be a string, empty for a new build; null is refused (`400 "id" must be a string`).
     let request = serde_json::json!({
         "id": "",
         "data": doc,

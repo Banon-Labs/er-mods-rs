@@ -1,24 +1,15 @@
 //! The ProfileSelect row's merged header label: One text element replacing the three that used to
 //! sit before the attribute block (`PlayerName`, the `Level` FMG caption, and the `Level` value).
 //!
-//! Why merge (user request 2026-08-06/07). Three independently-placed fields have to be kept in
-//! horizontal agreement by hand, in a schema, against a proportional font whose glyph advances we
-//! do not model. Every name length change re-opens that alignment question. One field with markers
-//! makes the spacing a property of the string -- the font lays it out, and there is nothing left to
-//! align. It also frees the caption's width: `Level` is 5 glyphs, `RL` is 2, and the user asked for
-//! the reclaimed space to carry a new `WL` (max weapon upgrade level) readout.
+//! One field lets the font lay out the spacing, instead of aligning three proportional-font fields
+//! by hand, and frees room for a `WL` (max weapon upgrade level) readout.
 //!
-//! Where it renders. The merged text goes into the row model's `PlayerName` `CS::MenuString`
-//! (`rowModel + 0x50`) before the native row populate reads it, so the game's own writer
-//! (`FUN_140876c80` -> `FUN_14074b1d0`) draws it. That is why this module emits plain text and not
-//! Scaleform HTML: `ErCharStats` is pushed through our own SetText and may be marked-up, but
-//! `PlayerName` is written by the native path, which does not enable HTML on that field. A `<` in a
-//! character name therefore stays a literal `<`, exactly as it does today on the unmerged field.
+//! The text is staged into the row model's `PlayerName` `CS::MenuString` (`rowModel + 0x50`) and
+//! drawn by the game's own writer (`FUN_140876c80` -> `FUN_14074b1d0`), which does not enable HTML
+//! on that field, so this emits plain text and a `<` in a name stays literal.
 //!
-//! The `Level` caption and value are hidden per row rather than blanked, through the same
-//! visibility choke point every other row field uses -- see `RowSlotFieldVisibility::NATIVE_MERGED`
-//! in `title_stats_text`. They cannot be emptied through the row model (a zeroed level word still
-//! formats to "0"), and the row clips are recycled, so hiding is the only content-free lever.
+//! The `Level` caption and value are hidden per row (`RowSlotFieldVisibility::NATIVE_MERGED` in
+//! `title_stats_text`): a zeroed level word still formats to "0".
 
 /// Marker for the character's name.
 pub const MARKER_CHARACTER_NAME: &str = "%character_name";
@@ -29,33 +20,23 @@ pub const MARKER_WEAPON_LEVEL: &str = "%weapon_level";
 
 /// The shipped row-header template.
 ///
-/// `[ ... ]` is an optional GROUP: it is emitted only when every marker inside it resolves. That is
-/// what makes one template serve every row state without a second code path -- a slot whose level
-/// could not be decoded renders the bare name instead of a dangling `RL `, and `WL` simply does not
-/// appear until a weapon level is available. The leading space lives inside each group so a dropped
-/// group leaves no trailing whitespace behind.
-/// The comma lives inside the level group, so a row with no level renders `Maddened Bean` and not
-/// `Maddened Bean,` — punctuation that only makes sense when something follows it must be dropped
-/// with the thing it introduces.
+/// `[ ... ]` is an optional group, emitted only when every marker inside resolves, so one template
+/// serves every row state: an undecoded level renders the bare name, and `WL` appears once known.
+/// The leading space and the comma live inside the groups, so a dropped group leaves neither.
 pub const SHIPPED_ROW_HEADER_TEMPLATE: &str =
     "%character_name[, RL %rune_level][ WL %weapon_level]";
 
 /// Rune Level bounds, matching the save decoder's own plausibility window
-/// (`er_save_loader::stats`, which rejects anything outside `1..=713` before trusting a stat block).
-/// A value outside the window means we decoded the wrong offset, and rendering it would put a
-/// confident wrong number on screen -- so the marker fails to resolve and its group drops instead.
+/// (`er_save_loader::stats`, `1..=713`). A value outside it means a wrong offset; its group drops.
 const RUNE_LEVEL_MIN: i32 = 1;
 const RUNE_LEVEL_MAX: i32 = 713;
 
 /// Weapon upgrade bounds. Standard weapons reinforce `+0..=+25`, somber weapons `+0..=+10`, so 25 is
-/// the maximum any single armament can reach. `+0` is deliberately still renderable: "WL 0" is a
-/// true statement about a fresh character, unlike a wrong number.
+/// the maximum any single armament can reach. `+0` renders.
 const WEAPON_LEVEL_MIN: i32 = 0;
 const WEAPON_LEVEL_MAX: i32 = 25;
 
-/// The values a row header can interpolate. Every field is optional because a row is allowed to know
-/// less than the full picture: an unreadable save, an empty slot, or a not-yet-implemented source
-/// must degrade to a shorter label, never to a fabricated one.
+/// The values a row header can interpolate; each is optional, and a missing one shortens the label.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowHeaderValues {
     /// The character name.
@@ -113,14 +94,9 @@ const MARKERS: [&str; 3] = [
 
 /// Expand `template` against `values`.
 ///
-/// Outside a group, an unresolved marker expands to nothing (it is the caller's statement that the
-/// value is optional in that position). Inside `[ ... ]`, one unresolved marker drops the whole
-/// group, which is what keeps ` RL ` off screen when the level is unknown. A group containing no
-/// markers at all is emitted verbatim -- it is literal text the author chose to bracket.
-///
-/// Unbalanced brackets are not an error: a `[` with no `]` is treated as a group running to the end
-/// of the template. This is a display string, and a template typo must degrade to slightly wrong
-/// text, never to a panic on the game thread.
+/// Outside a group an unresolved marker expands to nothing; inside `[ ... ]` it drops the whole
+/// group. A group with no markers is literal text. A `[` with no `]` runs to the end: a template
+/// typo degrades the text, never panics the game thread.
 pub fn expand_row_header(template: &str, values: &RowHeaderValues) -> String {
     let mut out = String::with_capacity(template.len() + 32);
     let bytes = template.as_bytes();
@@ -186,8 +162,7 @@ fn take_marker<'a>(text: &'a str, i: usize, values: &RowHeaderValues) -> Option<
     Some((marker, values.resolve(marker).unwrap_or_default()))
 }
 
-/// Byte length of the UTF-8 character starting at `i`. Keeps slicing on char boundaries so a
-/// non-ASCII character name (every localisation has them) cannot panic the game thread.
+/// Byte length of the UTF-8 character starting at `i`, so slicing a non-ASCII name cannot panic.
 fn char_len_at(text: &str, i: usize) -> usize {
     text[i..].chars().next().map_or(1, char::len_utf8)
 }
@@ -222,8 +197,7 @@ mod tests {
         assert_eq!(row_header_label(&v), "Maddened Bean");
     }
 
-    /// The group is all-or-nothing. Were it not, an undecoded level would render "Bean RL " and the
-    /// dangling caption would read as a rendering bug rather than as missing data.
+    /// The group is all-or-nothing: no dangling "Bean RL ".
     #[test]
     fn a_group_drops_entirely_when_any_marker_inside_it_is_unresolved() {
         let v = RowHeaderValues::from_name("Bean");
@@ -240,9 +214,7 @@ mod tests {
         );
     }
 
-    /// Weapon level is not yet sourced; the shipped template must already be correct for the day it
-    /// is, and correct today with the value absent. Both directions are pinned here so wiring the
-    /// source in later cannot change the no-source rendering.
+    /// The template renders correctly with and without a weapon level.
     #[test]
     fn weapon_level_zero_renders_but_absent_weapon_level_does_not() {
         let base = RowHeaderValues::from_name("Bean").with_rune_level(1);
@@ -253,8 +225,7 @@ mod tests {
         );
     }
 
-    /// A wrong number on screen is worse than a missing one: an out-of-range value means we decoded
-    /// the wrong offset, so it must not reach the label at all.
+    /// An out-of-range value (a wrong offset) never reaches the label.
     #[test]
     fn implausible_values_are_refused_rather_than_rendered() {
         let v = RowHeaderValues::from_name("Bean")
@@ -277,8 +248,7 @@ mod tests {
         assert_eq!(edges.weapon_level, Some(25));
     }
 
-    /// Character names are user-authored and localised. Slicing them by byte would panic on the
-    /// game thread, which is a crash, not a cosmetic defect.
+    /// Non-ASCII names must not panic the game thread.
     #[test]
     fn multibyte_names_and_templates_survive_expansion() {
         let v = RowHeaderValues::from_name("褪せ人・ツリー").with_rune_level(150);
@@ -300,8 +270,7 @@ mod tests {
         assert_eq!(expand_row_header("[literal]", &v), "literal");
     }
 
-    /// Outside a group an unresolved marker is the author saying "optional here", so it expands to
-    /// nothing rather than leaking the marker text onto a live row.
+    /// Outside a group an unresolved marker expands to nothing, never the marker text.
     #[test]
     fn an_unresolved_marker_never_renders_its_own_name() {
         let out = expand_row_header("%character_name %rune_level", &RowHeaderValues::default());
@@ -309,8 +278,7 @@ mod tests {
         assert_eq!(out, " ");
     }
 
-    /// `%rune_level` must not be shadowed by a shorter marker sharing its prefix. There is no such
-    /// pair today; this pins the ordering rule before someone adds `%rune`.
+    /// `%rune_level` must not be shadowed by a shorter marker sharing its prefix.
     #[test]
     fn markers_are_matched_longest_first() {
         let v = RowHeaderValues::from_name("Bean")

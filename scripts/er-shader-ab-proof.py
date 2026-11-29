@@ -919,11 +919,9 @@ def pack_stats(layout, values: dict) -> bytes:
     return bytes(out)
 
 
-# The line of node's output the harness's answer is on. Twice in about twenty selftests on
-# 2026-10-15 node's stdout held a second line beside the harness's JSON, which the parse refused
-# as `Extra data: line 2 column 1 (char 165)`; what wrote it was not caught (`node` on this
-# machine is a proto shim, `~/.proto/shims/node`). So the answer is the one line that starts with
-# this, and anything else on stdout is left alone.
+# The line of node's output the harness's answer is on: node's stdout sometimes holds a second line
+# beside the harness's JSON (`node` here is a proto shim), so the answer is the one line that
+# starts with this, and anything else on stdout is left alone.
 NODE_RESULT_LINE = "er-shader-ab-proof-result "
 
 # Runs the agent in node with Frida's globals stubbed: the export table, NativeFunction calls that

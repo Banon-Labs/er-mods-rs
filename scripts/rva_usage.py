@@ -1,51 +1,15 @@
 #!/usr/bin/env python3
 """Which constants this workspace uses as game addresses, derived from the call sites.
 
-Who asks
---------
-`check-expression-constants.py` builds its game-address population from this module's call-site
-reading as well as the `*RVA*` name filter. The 1.17 ledger harvester this was written for,
-`select-needed-1170-rows.py`, was deleted with the carry on 2026-10-23; the history below is its,
-and the question it answers -- which constants does the workspace use as game addresses -- is not.
+`check-expression-constants.py` builds its game-address population from this as well as the
+`*RVA*` name filter. Spelling misses addresses: `_BOUND` names, `Enum::Variant as usize` aliases,
+bare `rva: 0x...` fields, and (2026-08-30) all 27 functions `er-build-import-runtime` calls, so
+the build importer applied nothing while its telemetry said success. A constant handed to an
+address resolver is a game address by construction, so this reads the resolver argument lists.
 
-Why this exists, and why it is not a fourth name REGEX
-------------------------------------------------------
-`select-needed-1170-rows.py` decided what to translate by scanning for constants whose name
-carries `RVA`. That question -- "is this spelled like an address?" -- is not the question that
-matters, and it has now been answered wrong four times:
-
-  * `_BOUND`-suffixed names, filtered out of selection and thereby out of the "is it declared?"
-    question too;
-  * `Enum::Variant as usize` aliases, whose value lives in another file -- 37 of them, and the
-    miss black-screened the game;
-  * bare `rva: 0x...` fields in `HookSpec`/`MapSeam` literals with no constant name at all -- 53
-    of them, refused at runtime under no name anyone could search for;
-  * and, measured 2026-08-30, every one of the 27 game functions `er-build-import-runtime` calls,
-    named `GET_WEAPON_NAME`, `SET_REINFORCEMENT`, `EQUIP_ITEM_TO_CHR_ASM_SLOT` and so on. Zero of
-    the 27 were visible. The build importer silently applied nothing: the six `MsgRepository`
-    name getters were refused, so every item name failed to resolve, so `read_character.rs`
-    dropped all 18 equipped items, so "Generate Build Link" exported an itemless build and "Load
-    Build from URL" applied none. The log said `catalog: 0 named, 6966 unnamed` and the telemetry
-    said success.
-
-The question that matters is "does this workspace hand the constant to the address resolver?"
-That is a property of the call site, not of the spelling, and it cannot drift as names drift.
-A constant passed to `native::resolve` is a game address by construction -- there is no other
-reason to pass it -- so this module answers by reading the argument lists.
-
-What this deliberately does not do
-----------------------------------
-It does not guess from the value. A value threshold was measured first and rejected: admitting
-any uppercase hex constant at or above `0x1000` pulls in eleven constants that are not addresses,
-ten of them because they are exactly `0x1000` -- which is where `.text` begins and therefore
-where a function begins, so they pair cleanly against the function map and mean nothing. That was
-the same trap `select-needed-1170-rows.py::BOUND` documented for `AV_GAME_TEXT_RVA_MIN` (the
-script was deleted on 2026-10-23 with the carry; its last committed copy is at `41d6a363`).
-`MEM_COMMIT`, `DDSD_PIXELFORMAT` and `MINIDUMP_WITH_THREAD_INFO` are Win32 flags; translating one
-would have written a wrong row into a tracked ledger, and the ledger's own docstring was explicit
-that a wrong row that survives forever reads as a live value and is worse than a missing one.
-
-Usage has no such failure mode: nothing passes `MEM_COMMIT` to an address resolver.
+It never decides from the value: admitting hex constants >= `0x1000` pulled in eleven
+non-addresses, ten of them exactly `0x1000` (`MEM_COMMIT`, where `.text` begins). Nothing passes
+`MEM_COMMIT` to a resolver.
 """
 
 from __future__ import annotations
@@ -58,39 +22,23 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rva_role  # noqa: E402 - repo-local; the sys.path line above is what makes it work
 
-# The resolver entry points. `resolve` last and alternation-anchored so `resolve_all` and
-# `resolve_game_address` are not clipped to their first six characters.
+# `resolve` last, so `resolve_all` and `resolve_game_address` are not clipped.
 RESOLVERS = re.compile(r"\b(?:native::)?(?:resolve_all|resolve_game_address|resolve)\s*\(")
-# UPPER_SNAKE of four characters or more. Shorter runs are type parameters and enum discriminants.
+# Four or more characters; shorter runs are type parameters and enum discriminants.
 IDENT = re.compile(r"\b([A-Z][A-Z0-9_]{3,})\b")
-# The pre-gate shape this repo is removing: `transmute(module_base + SOME_RVA)`. Still matched,
-# because a crate that has not yet been moved onto the resolver is exactly the crate whose
-# addresses most need translating.
+# `transmute(module_base + SOME_RVA)`, from crates not yet on the resolver.
 TRANSMUTE = re.compile(
     r"transmute\s*(?:::<[^>]*>)?\s*\(\s*\w+\s*\+\s*([A-Z][A-Z0-9_]{3,})\b"
 )
-# A table field that holds an address, initialised from a named constant:
-# `getter_rva: rva::GET_WEAPON_NAME_RVA,`. This is the named twin of the bare `rva: 0x...` literal
-# that `select-needed-1170-rows.py::BARE_RVA_FIELD` special-cased (deleted 2026-10-23, last
-# committed copy at `41d6a363`), and it is how the six
-# `MsgRepository` name getters reach the resolver: `SOURCES` stores the address, `getter_rva_for`
-# returns it, and `name_for` resolves the returned variable. Four of the six therefore never
-# appear inside a resolver's argument list at all, and a call-site-only scan finds 23 of the 27
-# rather than 27 -- measured on the pre-rename tree before this pattern was added.
-# Not `re.I`: a case-insensitive flag also widens the `[A-Z]` capture, which matched the
-# lowercase `usize` in `const FOO_RVA: usize = ...` and put a type name in the vocabulary.
-# Harmless only because admission also requires the name to be a declared constant -- so it
-# is spelled out instead.
+# A table field initialized from a named constant (`getter_rva: rva::GET_WEAPON_NAME_RVA,`): how
+# the `MsgRepository` name getters reach the resolver through a returned variable, four of six
+# never inside a resolver's argument list. Not `re.I`, which would widen `[A-Z]` to `usize`.
 FIELD_CONST = re.compile(r"\b\w*(?:rva|RVA)\s*:\s*(?:\w+::)*([A-Z][A-Z0-9_]{3,})\b")
 
 
 def _args_of_calls(text: str) -> list[str]:
-    """The parenthesised argument text of every resolver call in `text`.
-
-    Paren-balanced rather than line- or regex-delimited. The equip pass asks for ten functions in
-    one `resolve_all` array spanning forty lines; a fixed lookahead reads part of it and reports a
-    subset, which is the same silent undercount this module exists to end.
-    """
+    """The parenthesised argument text of every resolver call in `text`. Paren-balanced: one
+    `resolve_all` array in the equip pass spans forty lines."""
     return [args for _, args in _calls_with_names(text)]
 
 
@@ -113,12 +61,9 @@ def _calls_with_names(text: str) -> list[tuple[str, str]]:
     return out
 
 
-# `resolve_call_site_rva(FUNCTION_RVA, offset, what)` and its band twin. Only the first argument
-# is a game address; the rest are offsets into that function. A file usually wraps it in a local
-# `let resolve = |offset: usize| resolve_call_site_rva(FN_RVA, offset, ..)`, and that closure's
-# name collides with `RESOLVERS`, so its offset arguments (`EPILOGUE_JOIN` = 0x157) were priced as
-# addresses and reported as zero coverage. Measured 2026-10-21: er-scaleform-hooks and
-# er-quit-menu-core, both 0/2, both wrong for that reason.
+# `resolve_call_site_rva(FUNCTION_RVA, offset, what)` and its band twin: only the first argument
+# is an address. A local `let resolve = |offset: usize| resolve_call_site_rva(FN_RVA, offset, ..)`
+# collides with `RESOLVERS`, so its offset arguments must not be priced as addresses.
 CALL_SITE_RESOLVER = re.compile(r"\bresolve_call_site_(?:rva|band)\s*\(")
 OFFSET_CLOSURE = re.compile(
     r"\blet\s+(\w+)\s*=\s*\|\s*(\w+)\s*(?::[^|]*)?\|[^;]*?\bresolve_call_site_(?:rva|band)\s*\("
@@ -162,12 +107,8 @@ def used_as_game_address(text: str) -> set[str]:
 
 
 def workspace_usage(repo: Path) -> set[str]:
-    """Every such name across `crates/`.
-
-    Collected workspace-wide and not per file, because the declaration and the call site are
-    routinely in different crates: `er-build-import-runtime` calls ten addresses that
-    `er-game-base::rva` declares.
-    """
+    """Every such name across `crates/`; workspace-wide, since declaration and call site are often
+    in different crates."""
     names: set[str] = set()
     for path in sorted(repo.glob("crates/**/*.rs")):
         names |= used_as_game_address(path.read_text(encoding="utf-8", errors="replace"))
@@ -178,36 +119,17 @@ def workspace_usage(repo: Path) -> set[str]:
 # The same question asked of a value with no name at all
 # =============================================================================================
 #
-# What was still invisible after everything above. Every form above starts from an identifier, so
-# all of them are blind to an address that never becomes one:
+# An address that never becomes an identifier:
 #
 #     let g = |rva: u32| game_rva(rva).ok();
 #     let repo_gate = g(0x0485cbec) ...
 #
-# Five addresses are written that way in `menu_trace_hooks.rs` and, measured 2026-08-31, four of
-# them held no row in any ledger. They were neither verified nor reported as unverified -- the
-# third state, worse than either, because a missing row reads exactly like an address nobody has
-# gotten to yet. On 1.17 all four were refused at runtime (`game_rva` fails closed, so the
-# CAPSTATE-SUBSYS line printed -1/0 rather than garbage) and the resource-repository diagnostic
-# they exist to produce had been silently dark since the 1.17 bump.
-#
-# Why this is not a HEX scan. `rva_symbols` already indexes every bare hex literal in `crates/`,
-# and that population is tens of thousands of numbers: struct offsets, Win32 flags, masks, the
-# `> 0x10000` pointer-sanity test that appears 40 times in the one file above. Admitting by value
-# was measured and rejected upstream in this module's own docstring. So the question here is the
-# same one the named forms ask -- Does this WORKSPACE hand the number to the address RESOLVER? --
-# and nothing else. A literal that is compared, masked, added to a struct base or passed to
-# `VirtualAlloc` is not reported no matter what it looks like.
-#
-# The one hop. The literals above do not reach `game_rva` directly; they reach a local closure
-# that forwards to it. Refusing to follow that would answer "zero bare addresses in this
-# workspace", which is the wrong answer by exactly the five that matter -- and refusing a real
-# address is the direction this repo has already been wrong in four times. So a `let name = |P|
-# ... RESOLVER(P) ...;` binding is followed, one hop, in the file that declares it. Measured over
-# `crates/` on 2026-08-31: two such bindings exist, and the whole population this module reports
-# is 5 literals in 1 file. Zero of them are direct calls -- without the hop this finds nothing.
+# Five are written that way in `menu_trace_hooks.rs` (2026-08-31; four had no ledger row). Only a
+# literal handed to a resolver counts, never one compared, masked or passed to `VirtualAlloc`. A
+# `let name = |P| ... RESOLVER(P) ...;` binding is followed one hop, in its own file; without the
+# hop none of the five is found.
 RVA_ARGUMENT_RESOLVERS = (
-    # er-game-base: the RVA -> running-build address gate itself, in all its spellings.
+    # er-game-base's RVA -> running-build address gate.
     "game_rva",
     "game_rva_named",
     "game_rva_for_hook",
@@ -218,7 +140,7 @@ RVA_ARGUMENT_RESOLVERS = (
     "resolve_detour_address",
     "resolve_call_site_rva",
     "resolve_call_site_band",
-    # er-build-import-runtime's own resolver pair, already named by `RESOLVERS` above.
+    # er-build-import-runtime's pair, also in `RESOLVERS`.
     "resolve_all",
     "resolve",
 )
@@ -239,11 +161,8 @@ HEX_LITERAL = re.compile(r"\b0[xX][0-9a-fA-F_]+\b")
 
 
 def _balanced_args(text: str, pattern: re.Pattern) -> list[tuple[int, str]]:
-    """`(offset of the open paren, the parenthesised argument text)` for every match of `pattern`.
-
-    Paren-balanced, for the same reason `_args_of_calls` is: a resolver call in this tree
-    routinely spans lines, and a fixed lookahead reads part of it and reports a subset.
-    """
+    """`(offset of the open paren, the parenthesised argument text)` for every match of `pattern`,
+    paren-balanced as in `_args_of_calls`."""
     out: list[tuple[int, str]] = []
     for match in pattern.finditer(text):
         start = match.end() - 1
@@ -274,13 +193,8 @@ def forwarding_closures(blanked: str) -> set[str]:
 def bare_resolver_addresses(text: str) -> list[tuple[int, int]]:
     """`[(line, value)]` for every bare hex literal `text` hands to an address resolver.
 
-    Comments and string literals are blanked first (via `rva_role.blank_rust`, offsets preserved),
-    because this tree writes addresses into its own log messages constantly -- the very line that
-    prints `repo_gate` also spells `*0x14485cbec` inside the format string. Counting prose would
-    report the address twice and would report addresses nothing resolves.
-
-    `#[cfg(test)]` scopes are not filtered here; the caller does it, the way `declared_rvas` does,
-    because a test may name an address precisely to assert the workspace does not use it.
+    Comments and strings are blanked first (`rva_role.blank_rust`), since log messages spell the
+    addresses too. The caller filters `#[cfg(test)]` scopes.
     """
     blanked = rva_role.blank_rust(text)
     patterns = [RVA_RESOLVER_CALL]
@@ -298,26 +212,16 @@ def bare_resolver_addresses(text: str) -> list[tuple[int, int]]:
     return sorted(found)
 
 
-# `#[cfg(test)]` followed by its `mod`. The attribute and the `mod` keyword are routinely
-# separated by a doc comment, so the gap is matched rather than assumed away.
+# `#[cfg(test)]` then its `mod`, often with a doc comment between.
 CFG_TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?://[^\n]*\n\s*)*(?:pub\s+)?mod\s+\w+\s*\{")
 
 
 def test_module_spans(text: str) -> list[tuple[int, int]]:
     """Byte ranges of every `#[cfg(test)]` module in `text`.
 
-    Why the selector has to skip these. A test may declare an address deliberately in order to
-    assert that the workspace does not use it, and `er-seamless-bugfixes` does exactly that:
-
-        const CHAINED_CONTINUATION_RVA: usize = 0xc5_7666;
-
-    names a `.pdata` chained-continuation record 0x86 bytes inside a live function, and the test
-    around it exists to prove `FREELIST_SHUTDOWN_ASSERT_FN_RVA` is not that address. Its own
-    doc comment says naming it "would put a both-entries row into the maps for an address 0x86
-    inside a live function" -- which is precisely what happened: the name ends in `_RVA`, so the
-    selector took it, and `check-no-chained-continuation-rows.py` failed on the row.
-
-    Test code is never resolved at runtime, so nothing declared here belongs in an address map.
+    A test may declare an address to assert the workspace does not use it: `er-seamless-bugfixes`
+    names `CHAINED_CONTINUATION_RVA = 0xc5_7666`, a `.pdata` chained-continuation record 0x86 bytes
+    inside a live function. Test code is never resolved at runtime.
     """
     spans: list[tuple[int, int]] = []
     for match in CFG_TEST_MOD.finditer(text):
@@ -343,14 +247,10 @@ def in_any_span(offset: int, spans: list[tuple[int, int]]) -> bool:
 # Frozen controls for the bare-literal reader
 # ---------------------------------------------------------------------------------------------
 #
-# Frozen source rather than live constants, for the reason `rva_role.CONTROL_ADDRESS` is frozen:
-# the whole point of a control is that it keeps meaning what it means after the tree moves. The
-# live subjects of the positive control are the five literals in `menu_trace_hooks.rs`, and if
-# somebody names them tomorrow -- which would be an improvement -- a control pinned to them would
-# quietly stop testing anything.
+# Frozen source, as `rva_role.CONTROL_ADDRESS` is, so a control keeps its meaning when the tree
+# moves.
 
-# The positive. The exact shape measured in the tree: the literal never touches `game_rva`, it
-# touches a one-line closure that does.
+# The positive: the literal reaches a one-line closure that calls `game_rva`.
 CONTROL_FORWARDED = """
 pub fn subsystems() {
     let g = |rva: u32| game_rva(rva).ok();
@@ -369,15 +269,9 @@ pub fn direct(module_base: usize) -> usize {
 }
 """
 
-# The frozen negative. Hex literals that are genuinely not game addresses, written the way this
-# tree writes them, in a file that also contains a forwarding closure -- so proximity is not
-# enough and only the argument position counts. An over-broad matcher (one deciding from the
-# value, from the file, or from "there is a resolver somewhere in here") reports one of these and
-# goes red.
-#
-# `0x1000` is the specific number that matters: it is `MEM_COMMIT`, it is where `.text` begins, it
-# is `FIRST_SECTION_RVA`, and it is the value that got a PE section boundary into
-# `DETOUR_SAFE_1162_TO_1170`. Anything that admits it here would repeat that exactly.
+# The negative: non-addresses beside a forwarding closure, so only argument position counts.
+# `0x1000` is `MEM_COMMIT`, where `.text` begins, and how a PE section boundary once reached
+# `DETOUR_SAFE_1162_TO_1170`.
 CONTROL_NOT_AN_ADDRESS = """
 pub fn housekeeping(pointer: usize, size: usize, rva: u32) -> usize {
     let g = |rva: u32| game_rva(rva).ok();
@@ -390,10 +284,7 @@ pub fn housekeeping(pointer: usize, size: usize, rva: u32) -> usize {
 }
 """
 
-# Prose is not a use. Every address in this tree is also spelled in a doc comment and in the log
-# line that reports it -- `menu_trace_hooks.rs` prints `*0x14485cbec` in the same statement that
-# resolves it. A reader that counted those would report addresses nothing resolves, and would
-# double-count the ones it got right.
+# Prose and log strings are not uses.
 CONTROL_PROSE = """
 /// Reads the repository gate at 0x485cbec via game_rva(0x485cbec).
 pub fn logged() {
@@ -403,12 +294,7 @@ pub fn logged() {
 
 
 def control_failures() -> list[str]:
-    """The fixture half of the bare-literal contract, so a gate can run it without a tree sweep.
-
-    `select-needed-1170-rows.py --selftest` used to be what `check.sh` ran, and it called this.
-    With that file deleted, `rva_usage.py` (whose plain run is its selftest) has to be a step of
-    its own: controls that only execute when somebody types it by hand are controls nobody runs.
-    """
+    """The fixture half of the bare-literal contract, runnable without a tree sweep."""
     failures: list[str] = []
 
     def values(source: str) -> set[int]:
@@ -445,10 +331,7 @@ def control_failures() -> list[str]:
             "logged address in the tree is about to enter a ledger."
         )
 
-    # Non-VACUITY. Blind the resolver matcher and both positives must stop being found -- otherwise
-    # the three negatives above are satisfied by a reader that sees nothing at all and the whole
-    # control set is green for the wrong reason. The blind is a value swap, not a source edit: a
-    # mutant that fails to import proves nothing about the matcher.
+    # Non-vacuity: with the resolver matcher blinded (a value swap) both positives must vanish.
     global RVA_RESOLVER_CALL, _RESOLVER_NAME
     keep_call, keep_name = RVA_RESOLVER_CALL, _RESOLVER_NAME
     try:
@@ -489,23 +372,19 @@ def selftest() -> int:
     legacy = "let f: F = unsafe { transmute(module_base + GET_MAIN_PLAYER_STATS) };"
     assert "GET_MAIN_PLAYER_STATS" in used_as_game_address(legacy)
 
-    # The indirect shape: stored in a table, returned as a variable, resolved through the variable.
-    # The constant's name never occurs inside the resolver call.
+    # Stored in a table field; the name never occurs inside the resolver call.
     stored = "NameSource { kind: Kind::Weapon, getter_rva: rva::GET_WEAPON_NAME },"
     assert "GET_WEAPON_NAME" in used_as_game_address(stored), (
         "an address held in a table field was missed; four of the six name getters reach the "
         "resolver only this way"
     )
 
-    # A Win32 flag is never handed to a resolver, which is the whole point of asking about usage
-    # rather than about the value.
     flags = "const MEM_COMMIT: u32 = 0x1000;\nVirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE);"
     assert "MEM_COMMIT" not in used_as_game_address(flags), (
         "a non-address constant was admitted; the value heuristic this module rejects is back"
     )
 
-    # The call-site shape: a local `resolve` closure forwards an in-function offset. The function
-    # RVA is the address; the offsets are not, and pricing them reported 0/2 for two crates.
+    # A local `resolve` closure forwards an in-function offset; only the function RVA is priced.
     call_site = (
         "let resolve = |offset: usize| {\n"
         "    er_game_base::game_build::resolve_call_site_rva(\n"
@@ -543,7 +422,7 @@ def selftest() -> int:
     finally:
         OFFSET_CLOSURE = keep_offsets
 
-    # Non-VACUITY. Blind the paren balancer to multi-line calls and the first assertion must fail.
+    # Non-vacuity: blinded, the multi-line case must fail.
     global RESOLVERS
     keep = RESOLVERS
     try:
@@ -574,8 +453,6 @@ def selftest() -> int:
         "a production constant was swallowed by the test span; the brace match ran long"
     )
 
-    # The bare-literal reader's own controls, run here too so `rva_usage.py` alone is a complete
-    # check of this module.
     bare = control_failures()
     for failure in bare:
         print(f"FAIL: {failure}")

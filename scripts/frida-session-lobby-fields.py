@@ -182,7 +182,7 @@ def _selftest() -> int:
     check(classify({"owner": me, "values": adv}, me)["verdict"] == "PUBLISH-HERE",
           "ours and carrying the break-in trio is the publish target")
 
-    # The measured BUG: lobby_type alone passed the old guard, and this is the lobby it chose.
+    # A lobby that lobby_type alone would pass is not the advertisement.
     session_only = {LOBBY_TYPE_KEY: "yknx3_seamless_master_lobby", LOBBY_MAP_KEY: "m32_05_00_00"}
     v = classify({"owner": me, "values": session_only}, me)
     check(v["verdict"] == "ours-but-not-advertised",

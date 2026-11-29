@@ -1,18 +1,12 @@
 # shellcheck shell=bash
 # er-artifact-redirect: library
-# This file runs the me3 command on a caller's behalf; it has no run of its own and no
-# artifact dir. The ER_QUICKLOAD_*_PATH redirects that keep a run's evidence out of the
-# single-slot game directory belong to each caller, which `scripts/er-artifact-redirect-audit.py`
-# audits individually. Do not add a redirect list here -- it would silently override theirs.
-# Shared me3 launch helpers. me3 is the only supported loader for er_quickload.dll:
-# the LazyLoader dinput8 proxy + lazyLoad.ini chainload delivery was removed 2026-07-04
-# after the me3 production smoke passed end-to-end (run me3-product-smoke-20260704-110507:
-# DLL attach, env propagation, flag files, zero-input autoload to world-stable all proven
-# through me3).
+# The ER_QUICKLOAD_*_PATH redirects belong to each caller (audited per caller by
+# `scripts/er-artifact-redirect-audit.py`); a list here would silently override theirs.
 #
-# Source this file; do not execute it. Callers own artifact dirs, env, backgrounding,
-# and teardown. me3 launches Game/eldenring.exe directly through the Steam compat tool
-# (waitforexitandrun verb) -- never a Steam AppID/URL form, never the EAC launcher.
+# Shared me3 launch helpers; me3 is the only supported loader for er_quickload.dll. Source this
+# file; callers own artifact dirs, env, backgrounding and teardown. me3 launches
+# Game/eldenring.exe through the Steam compat tool, never a Steam AppID/URL form or the EAC
+# launcher.
 
 # shellcheck source=scripts/user-runtime-gate.sh
 # shellcheck disable=SC1091
@@ -69,22 +63,9 @@ PY
   me3_launch_gate "$launch_scope" || return 2
 }
 
-# Refuse a launch whose changed code path has never been shown to execute.
-#
-# A launch takes the user's screen and produces one recording. Spending it on a predicate that
-# cannot fire is worse than not launching: it returns a clean-looking run that proves nothing, and
-# the absence of the expected log line reads as "the fix did not work" rather than "the fix could
-# never have run". That happened on 2026-08-04 -- a disarm gated on `requestCode` latching 2 shipped
-# and did nothing, because the state it was scoped to is defined by `requestCode` staying 1, and the
-# previous run's telemetry already said so.
-#
-# `scripts/er-launch-gate.py` checks that offline, against recordings that already exist, in
-# milliseconds. Fail-closed: a gate that cannot read its evidence refuses.
-#
-# ER_LAUNCH_GATE_SKIP=1 bypasses it. That is for a launch which is not validating a code path (the
-# user just wants to play, or a launch whose only purpose is to produce a first recording). It is
-# not a way to launch a fix you have not shown can run -- the skip is logged so a run that used it
-# can never later be cited as proof.
+# Refuse a launch whose changed code path has never been shown to execute, checked offline against
+# existing recordings by `scripts/er-launch-gate.py` (fail-closed). ER_LAUNCH_GATE_SKIP=1 is for a
+# launch that validates no code path; the skip is logged so the run is never cited as proof.
 me3_launch_gate() {
   local launch_scope="${1:-full-product}"
   if [[ "${ER_LAUNCH_GATE_SKIP:-0}" == "1" ]]; then
@@ -105,10 +86,8 @@ me3_launch_gate() {
 # Writes a v1 ModProfile loading DLL_PATH as a native. DLL_PATH may be absolute
 # (per-run artifact copies) or relative (resolved against the profile's directory --
 # used by the relocatable release payload). EXTRA_NATIVE_PATH (optional) is emitted as
-# an additional native before the DLL -- used by seamless-mode probes to load the
-# user's installed SeamlessCoop/ersc.dll in place by absolute path. The referenced
-# file is never copied, moved, or staged (Do-not-bundle-ersc rule): only this per-run
-# profile TOML mentions it.
+# an additional native before the DLL: seamless-mode probes load the installed
+# SeamlessCoop/ersc.dll in place by absolute path, never copied or staged.
 me3_write_profile() {
   local profile_path="$1" dll_path="$2" extra_native="${3:-}"
   cat > "$profile_path" <<EOF
@@ -172,12 +151,9 @@ EOF
 me3_launch() {
   local profile_path="$1"
   require_user_runtime_go || return $?
-  # Fail loudly on the CWD payload-hijack trap (bd me3-launch-cwd-must-lack-rust-target-dir):
   # me3 resolves me3-launcher.exe/me3_mod_host.dll from a CWD-relative
-  # target/x86_64-pc-windows-msvc/release dir when one exists. Launching from a rust
-  # checkout makes Proton exec a nonexistent (or stale) launcher and the run dies
-  # silently inside the compat tool. Callers must cd to GAME_DIR (or any non-checkout
-  # dir) first.
+  # target/x86_64-pc-windows-msvc/release when one exists, and the run dies silently in the
+  # compat tool. Callers cd to GAME_DIR first.
   if [[ -d "$PWD/target/x86_64-pc-windows-msvc/release" ]]; then
     echo "me3-launch-lib: refusing to launch from $PWD -- CWD contains target/x86_64-pc-windows-msvc/release, which hijacks me3's launcher payload resolution; cd to GAME_DIR first" >&2
     return 2

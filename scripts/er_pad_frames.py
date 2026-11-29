@@ -69,8 +69,8 @@ class Pad:
 
     # Releasing on construction only helps the next driver. A driver killed or raising mid-hold
     # leaves the mask asserted until something else builds a `Pad`, and in the meantime the player
-    # has a game that answers no input -- on 2026-09-18 that cost a relaunch mid-session. Used as
-    # a context manager the release happens on every exit path, including an exception.
+    # has a game that answers no input. Used as a context manager the release happens on every
+    # exit path, including an exception.
     def __enter__(self) -> "Pad":
         return self
 

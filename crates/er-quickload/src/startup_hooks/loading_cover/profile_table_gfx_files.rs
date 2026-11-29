@@ -5,9 +5,8 @@ static TEXT_INPUT_02_990_RUNTIME_EDITED: OnceLock<Vec<u8>> = OnceLock::new();
 static TEXT_INPUT_02_990_RUNTIME_SERVES: AtomicUsize = AtomicUsize::new(0);
 static TEXT_INPUT_02_990_RUNTIME_FAILURES: AtomicUsize = AtomicUsize::new(0);
 static TEXT_INPUT_02_990_CANONICAL_URL: &[u8] = b"data0:/menu/win/02_990_textinput.gfx\0";
-// Second derivation of the same canonical payload, for the System>Quit link field. Separate cache
-// because the two derivations differ: the picker's hides the movie's chrome, this one keeps and
-// widens it.
+// The System>Quit link field's derivation of the same payload: it keeps and widens the movie's
+// chrome, which the picker's hides.
 #[cfg(feature = "quit-rows")]
 static BUILD_URL_02_990_RUNTIME_EDITED: OnceLock<Vec<u8>> = OnceLock::new();
 #[cfg(feature = "quit-rows")]
@@ -127,8 +126,8 @@ pub(crate) fn install_profile_renderer_teardown_spare_hook() {
 /// Build (once, cached for the process lifetime) the neutral-background TPF003 blob for a stats-panel
 /// slot: a solid `STATS_PANEL_BG_RGBA` `STATS_PANEL_TEX_DIM` square, uncompressed legacy-RGBA8 DDS,
 /// wrapped in a one-entry TPF whose entry name == the slot's `STATS_PANEL_SYSTEX_KEYS` (which becomes
-/// the GLOBAL_TexRepository GPU key). Held alive forever so the engine's deferred GPU upload can never
-/// read freed bytes (same lifetime discipline the er-tpf cover used). Pure CPU; no native call, no disk.
+/// the GLOBAL_TexRepository GPU key). Held alive forever so the engine's deferred GPU upload never
+/// reads freed bytes. Pure CPU; no native call, no disk.
 pub(crate) fn stats_panel_tpf_blob(slot: usize) -> Option<&'static [u8]> {
     static BLOBS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     let blobs = BLOBS.get_or_init(|| {
@@ -153,15 +152,13 @@ pub(crate) fn stats_panel_tpf_blob(slot: usize) -> Option<&'static [u8]> {
 }
 
 /// Stats-panel product mode: register the neutral-background texture for each ProfileSelect save slot
-/// under its unique `STATS_PANEL_SYSTEX_KEYS` via the engine's own in-memory `CS::CreateTpfResCap`
-/// factory -- the same proven raw-(ptr,len) TPF->GPU path the er-tpf cover and the now-loading forge
-/// use. Self-gating + fail-closed: runs on the CSTaskImp game task (post-gfx-init), validates every
-/// precondition before the first native call, wraps each call in `catch_unwind`, and only latches a
-/// slot's registered bit on a non-null TpfResCap -- so a not-yet-initialized repo (null during boot)
-/// simply retries next tick and never crashes. Idempotent per slot via `STATS_PANEL_TEX_REGISTERED_MASK`.
-/// The visible-surface redirect is a separate step in the Scaleform bind observer, gated on each slot's
-/// registered bit. A texture upload is cheap (no per-frame render), so all 10 slots register with no
-/// GX-queue cost -- unlike driving 10 concurrent CSMenuProfModelRend renderers (the 0x1aee465 crash).
+/// under its unique `STATS_PANEL_SYSTEX_KEYS` via the engine's in-memory `CS::CreateTpfResCap`
+/// factory (the raw-(ptr,len) TPF->GPU path the now-loading forge uses). Runs on the CSTaskImp game
+/// task, validates every precondition before the first native call, wraps each call in
+/// `catch_unwind`, and latches a slot's bit in `STATS_PANEL_TEX_REGISTERED_MASK` only on a non-null
+/// TpfResCap, so a null repo during boot retries next tick. The visible-surface redirect is in the
+/// Scaleform bind observer. Uploads cost no per-frame GX work, unlike 10 concurrent
+/// CSMenuProfModelRend renderers (the 0x1aee465 crash).
 pub(crate) unsafe fn maybe_register_stats_panel_textures(base: usize) {
     if !stats_panel_enabled() {
         return;
@@ -175,12 +172,10 @@ pub(crate) unsafe fn maybe_register_stats_panel_textures(base: usize) {
     if STATS_PANEL_TEX_REGISTERED_MASK.load(Ordering::SeqCst) & all == all {
         return; // every slot already registered
     }
-    // Both repos non-null == graphics/repos initialized. Bail (retry next tick) if not ready yet; do
-    // not consume any register attempt, so boot-time nulls never burn a slot.
-    // Resolved, not added. These are 2.7.2.0 data addresses and every `.data` global moves between
-    // builds; read raw on another build, the pointer that comes back is whatever occupies that
-    // slot there (on 1.17 it went into `CreateTpfResCap` and divided by zero 894ms into boot).
-    // `safe_read_usize` cannot catch that -- the read succeeds, it is the answer that is wrong.
+    // Both repos non-null means graphics are initialized; until then retry next tick without using
+    // up a register attempt. Resolved, not added: these 2.7.2.0 `.data` globals move between builds,
+    // and a raw read succeeds with the wrong pointer (on 1.17 it reached `CreateTpfResCap` and
+    // divided by zero).
     let Some(tpf_repo_slot) = er_game_base::game_build::resolve_game_address(
         base + GLOBAL_TPF_REPOSITORY_RVA,
         "GLOBAL_TPF_REPOSITORY_RVA",
@@ -205,10 +200,8 @@ pub(crate) unsafe fn maybe_register_stats_panel_textures(base: usize) {
         STATS_PANEL_LAST_ERROR.store(STATS_PANEL_ERR_TEX_REPO_NULL, Ordering::SeqCst);
         return;
     }
-    // Measured, 2026-08-29: called raw on 1.17 with the 1.16.2 rva, this took the game down
-    // ~925ms after load -- that rva was a different function there, which faulted reading
-    // [null+0x25]. `CREATE_TPF_RESCAP_RVA` is the 2.7.2.0 `CreateTpfResCap` (0xb85260); resolving
-    // refuses it on any other build instead of calling whatever occupies those bytes.
+    // `CREATE_TPF_RESCAP_RVA` is the 2.7.2.0 `CreateTpfResCap` (0xb85260); resolving refuses it on
+    // any other build (called raw on 1.17 it faulted reading [null+0x25], 2026-08-29).
     let Some(create_rescap_address) = er_game_base::game_build::resolve_game_address(
         base + CREATE_TPF_RESCAP_RVA,
         "CREATE_TPF_RESCAP_RVA",
@@ -249,8 +242,7 @@ pub(crate) unsafe fn maybe_register_stats_panel_textures(base: usize) {
         match container {
             Ok(c) if c != 0 && c != null => {
                 STATS_PANEL_TEX_REGISTERED_MASK.fetch_or(1 << slot, Ordering::SeqCst);
-                // Clear the stale boot-time retry marker (repos were null before gfx came up, which set
-                // TPF_REPO_NULL); a real register succeeded, so the oracle should read none.
+                // Clears the boot-time TPF_REPO_NULL retry marker.
                 STATS_PANEL_LAST_ERROR.store(STATS_PANEL_ERR_NONE, Ordering::SeqCst);
                 append_autoload_debug(format_args!(
                     "stats-panel: registered neutral bg for slot {slot} key='{}' rescap=0x{c:x} (mask=0x{:x})",
@@ -280,7 +272,6 @@ pub(crate) unsafe fn systex_profile_target_slot(target_ptr: usize) -> Option<usi
         return None;
     }
     let s = &buf[..n];
-    // Lowercase compare against the known prefix so casing never matters.
     let mut lower = [0u8; 96];
     for (i, b) in s.iter().enumerate() {
         lower[i] = b.to_ascii_lowercase();
@@ -407,10 +398,8 @@ fn profile_05_010_editor_hot_gfx() -> Result<Option<(usize, usize, u64)>, String
 /// `er_gfx::title_05_010`) from the native MemoryFile's own vanilla payload, cache it for the
 /// process lifetime, and swap the native file's data/len/cursor onto the cached buffer. In editor
 /// mode (`ER_PROFILE_05_010_EDITOR_DIR`), prefer the rebuilt `target/pi-local/profile-05-010-manual-layout.gfx`
-/// file and cache each version for the process lifetime, so rebuild-only controls hot-reload on the
-/// next ProfileSelect movie open without rebuilding/reloading the DLL. Any failure leaves the native
-/// file untouched and returns it as-is: fail-closed to the vanilla/ProfileSelect rows, never a crash,
-/// never a half-edited movie.
+/// and cache each version, so rebuild-only controls hot-reload on the next ProfileSelect movie open.
+/// Any failure leaves the native file untouched.
 pub(crate) unsafe fn profile_05_010_swap_to_edited(base: usize, file: usize) -> bool {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     if file == 0 || file == null || file == HOOK_ORIGINAL_UNSET {
@@ -530,10 +519,8 @@ pub(crate) unsafe fn profile_05_010_swap_to_edited(base: usize, file: usize) -> 
 
 /// Where one 02_990 derivation's cache, counters, log tag and transform live together.
 ///
-/// Two cache keys now reach this file (`02_990_TextInput_PathEditor` and
-/// `02_990_TextInput_BuildUrl`), each redirected to the same canonical vanilla payload and each
-/// deriving a different movie from it. Sharing one derivation is what put an unstyled link field in
-/// the corner of the screen, so the two are kept apart by construction rather than by a flag.
+/// Two cache keys (`02_990_TextInput_PathEditor` and `02_990_TextInput_BuildUrl`) redirect to the
+/// same canonical vanilla payload and derive different movies from it, so each has its own.
 struct TextInput02990Derivation {
     cache: &'static OnceLock<Vec<u8>>,
     serves: &'static AtomicUsize,
@@ -649,8 +636,7 @@ pub(crate) unsafe fn text_input_02_990_swap_to_build_url(base: usize, file: usiz
                 derive: |vanilla| {
                     er_gfx::build_url_02_990::centered_build_url_editor(vanilla)
                         .map_err(|error| error.to_string())
-                        // Read the dim back out of the payload this is about to install, so a
-                        // derivation that lost it is a counter rather than an undimmed field.
+                        // A derivation that lost the dim shows up as a counter.
                         .and_then(crate::attest_derived_build_url_backdrop)
                 },
             },
@@ -658,10 +644,9 @@ pub(crate) unsafe fn text_input_02_990_swap_to_build_url(base: usize, file: usiz
     }
 }
 
-/// Five-button `02_040_optionsetting` runtime edit for System->Quit. This mirrors the 05_000/05_010
-/// MemoryFile swap path, but deliberately has no env/file-backed diagnostic input: the product must not
-/// ship or depend on an external GFx. The derived movie is built from the game's own vanilla payload and
-/// cached for process lifetime so the native MemoryFile's data pointer remains valid.
+/// Five-button `02_040_optionsetting` runtime edit for System->Quit, derived from the game's own
+/// vanilla payload with no external GFx input, and cached for the process lifetime so the native
+/// MemoryFile's data pointer stays valid.
 #[cfg(feature = "quit-rows")]
 pub(crate) unsafe fn options_02_040_quit6_swap_to_edited(base: usize, file: usize) -> bool {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
@@ -719,13 +704,10 @@ pub(crate) unsafe fn options_02_040_quit6_swap_to_edited(base: usize, file: usiz
             match er_gfx::options_02_040::quit6(vanilla) {
                 Ok(out) => {
                     let out_fnv = er_gfx::fnv1a64(&out);
-                    // `in_fnv` is logged because `known_vanilla` comes back false on this path and
-                    // the pair is what would arm it. The fingerprint in `er_gfx` was taken from the
-                    // unpacked file; the loader hands us a payload 9 bytes longer, so the length
-                    // check fails and the derived output is never compared against its golden hash
-                    // -- a changed movie would be edited blind and served. Pinning the runtime
-                    // input's own length and fnv as a second accepted fingerprint closes that, and
-                    // this line is where the number to pin comes from.
+                    // `known_vanilla` is false here: the `er_gfx` fingerprint is of the unpacked
+                    // file, and the loader's payload is 9 bytes longer, so the output is never
+                    // compared against its golden hash. This line logs the runtime length and fnv
+                    // to pin as a second accepted fingerprint.
                     let in_fnv = er_gfx::fnv1a64(vanilla);
                     append_autoload_debug(format_args!(
                         "system-quit-gfx: 02_040 quit6 runtime edit derived in={len} in_fnv=0x{in_fnv:016x} out={} known_vanilla={known} out_fnv=0x{out_fnv:016x}",
@@ -754,14 +736,10 @@ pub(crate) unsafe fn options_02_040_quit6_swap_to_edited(base: usize, file: usiz
     true
 }
 
-/// Union-shaped, not game-shaped (2026-08-23). This prologue is detoured by `er-armament-icons`
-/// too, and two MinHook instances on one prologue overwrite each other's trampolines -- measured:
-/// the product reported `installed = true` with zero hits for a whole session while every GFx swap
-/// it owns went silently vanilla. Both DLLs now chain through this DLL's single instance via the
-/// `er_effects_union_register_2720` export, whose handler ABI is four `usize` args. The game passes
-/// three, so the fourth register is ignored; `flags` is narrowed straight back to the `u32` the
-/// game really passed, so neither the log nor the forwarded call sees a register whose high half
-/// is undefined.
+/// Union-shaped, not game-shaped: `er-armament-icons` detours this prologue too, and both DLLs chain
+/// through this DLL's instance via the `er_effects_union_register_2720` export (see
+/// `install_title_menu_resource_acquire_observer_hook`). The union ABI is four `usize` args; the
+/// game passes three, so the fourth is ignored and `flags` is narrowed back to the game's `u32`.
 pub(crate) unsafe extern "system" fn title_scaleform_file_open_observer_hook(
     loader: usize,
     url: usize,
@@ -784,16 +762,14 @@ pub(crate) unsafe extern "system" fn title_scaleform_file_open_observer_hook(
     let is_path_editor_02_990 =
         unsafe { bounded_ascii_contains(url, b"02_990_textinput_patheditor") }
             || unsafe { bounded_ascii_contains(url, b"02_990_TextInput_PathEditor") };
-    // The System>Quit link field's own key. Same canonical payload, different derivation: the
-    // picker's hides the movie's chrome, this one keeps it and centres the box.
+    // The System>Quit link field's own key (see `BUILD_URL_02_990_RUNTIME_EDITED`).
     let is_build_url_02_990 = unsafe { bounded_ascii_contains(url, b"02_990_textinput_buildurl") }
         || unsafe { bounded_ascii_contains(url, b"02_990_TextInput_BuildUrl") };
 
     let base = game_module_base().unwrap_or(null);
     let mut memory_replacement = false;
-    // Label only. Every synthetic/embedded MemoryFile substitution is gone: the title, ProfileSelect
-    // and OptionSetting movies are all derived in place from the game's own vanilla payload below, so
-    // the DLL never constructs a Scaleform MemoryFile of its own.
+    // Label only: every movie is derived in place from the game's own payload; the DLL constructs
+    // no Scaleform MemoryFile of its own.
     let memory_label = if is_title_logo {
         "05_001_title_logo"
     } else if is_title_05_000 {
@@ -812,31 +788,23 @@ pub(crate) unsafe extern "system" fn title_scaleform_file_open_observer_hook(
     let orig = TITLE_SCALEFORM_FILE_OPEN_ORIG.load(Ordering::SeqCst);
     let ret = if base != null {
         if orig != null && orig != HOOK_ORIGINAL_UNSET {
-            // Called through the union signature on purpose: under the chain this slot holds
-            // either the game trampoline (3 args, extra register harmlessly ignored) or the next
-            // handler, which is 4-arg. Calling a chained handler with the game's narrower
-            // signature would leave its 4th register undefined.
+            // The union signature: the slot holds the game trampoline (3 args) or a 4-arg chained
+            // handler.
             let f: crate::mh::UnionFn = unsafe { std::mem::transmute(orig) };
-            // A custom cache key forces a fresh Scaleform load. Redirect only that key's file-open
-            // to the canonical native movie; the game's shared 02_990 cache entry stays untouched.
+            // A custom cache key forces a fresh Scaleform load; only that key's file-open is
+            // redirected to the canonical movie, leaving the game's shared 02_990 entry untouched.
             let open_url = if is_path_editor_02_990 || is_build_url_02_990 {
                 TEXT_INPUT_02_990_CANONICAL_URL.as_ptr() as usize
             } else {
                 url
             };
             let native = unsafe { f(loader, open_url, flags as usize, 0) };
-            // Stats-panel 05_010 edit: same in-place derive-and-swap, same fail-closed shape.
             if is_profile_05_010 && PROFILE_05_010_RUNTIME_EDIT_ARMED.load(Ordering::SeqCst) != 0 {
                 memory_replacement = unsafe { profile_05_010_swap_to_edited(base, native) };
             }
-            // System>Quit six-cell grid, derived from the game's own vanilla payload.
-            //
-            // Behind `quit-rows` because the cells exist to hold cloned rows. A build with no rows
-            // that still widened the panel would show the two vanilla entries and four empty cells,
-            // and it would consume the one derivation `er_gfx::options_02_040::quit6` allows -- the
-            // deriver fail-closes on input it has already edited, so a standalone rows shell loaded
-            // beside this one would be handed widened bytes and correctly refuse to widen them
-            // again. Leaving the panel vanilla is what lets that shell own the grid it fills.
+            // System>Quit six-cell grid, behind `quit-rows` because the cells hold cloned rows. The
+            // `er_gfx::options_02_040::quit6` deriver refuses input it already edited, so without
+            // rows the panel stays vanilla for a standalone rows shell to widen.
             #[cfg(feature = "quit-rows")]
             if is_options_02_040 {
                 memory_replacement = unsafe { options_02_040_quit6_swap_to_edited(base, native) };

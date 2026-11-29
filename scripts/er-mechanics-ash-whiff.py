@@ -124,7 +124,6 @@ pose) the model above applies as written: projectile travel and both players' mo
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -137,6 +136,8 @@ from types import SimpleNamespace
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
 
 
 def _ai():
@@ -197,6 +198,14 @@ BACKSTAB_CACHE = AI.CACHE / "whiff-backstab-hp.json"
 PLAN_MEMO_SIZE = 4
 _PLANS = {}
 _BS_HP = {}
+#: The module whose code `BACKSTAB_CACHE` holds (`crits_stamp`).
+CRITS_SOURCE = "er-mechanics-crits.py"
+
+
+def crits_stamp(root: Path = HERE) -> str:
+    """16 hex digits of `er_source_stamp.source_sha256` of `CRITS_SOURCE` under `root`: a
+    comment-only edit keeps the corpus backstab."""
+    return er_source_stamp.source_sha256(root / CRITS_SOURCE)[:16]
 
 
 def backstab_hp() -> float | None:
@@ -206,8 +215,7 @@ def backstab_hp() -> float | None:
     None when it cannot be measured: the chase plan then has no backstab."""
     if "hp" in _BS_HP:
         return _BS_HP["hp"]
-    src = HERE / "er-mechanics-crits.py"
-    key = hashlib.sha256(src.read_bytes()).hexdigest()[:16]
+    key = crits_stamp()
     hp = None
     try:
         crits = AI._sib("er-mechanics-crits")
@@ -765,6 +773,9 @@ def selftest() -> int:
         print(("ok   " if cond else "FAIL ") + msg)
         if not cond:
             fails.append(msg)
+
+    # The corpus backstab's key (`crits_stamp`) ignores a comment and moves on code.
+    er_source_stamp.stamp_selftest_check(check, crits_stamp, [CRITS_SOURCE], HERE, "the corpus backstab's stamp")
 
     class Fake:
         offs = np.array([10.0, 30.0])        # two reaction quantiles

@@ -66,8 +66,6 @@ REF_PROBE_TIMEOUT_SECONDS = 10.0
 
 BUCKETS = ("portable", "partial", "blocked")
 
-# Every external input a gate can need that a GitHub runner cannot have. The probe below is what
-# decides whether it exists here; nothing in this file assumes a machine.
 # Gitignored, game-derived inputs that sit at a fixed path under the checkout root. A tree that is
 # not the developer's main checkout -- any `git worktree`, including the one scripts/hooks/pre-push
 # pins to a pushed commit -- starts without them, and the gates that read them then skip. The hook
@@ -77,14 +75,14 @@ BUCKETS = ("portable", "partial", "blocked")
 # One image, because the workspace supports one game build. Every game address in crates/ is a
 # 2.7.2.0 rva measured on this image, and `build-support/prologue_build.rs` ground-truths its pins
 # against it. The older images (`eldenring-deobf.bin` = 1.16.2, `-1.17.bin`, `-1.17.1.bin`) are
-# read-only RE inputs that no gate may depend on, so they are neither probed nor linked; neither is
-# the `docs/recon/rva-map-1162-to-1170*` alignment the carry layer was built from, which went with
-# that layer in the 2.7.2.0 port.
+# read-only RE inputs that no gate may depend on, so they are neither probed nor linked.
 ROOT_INPUTS = {
     # The de-Arxan'd 2.7.2.0 image. Gitignored, ~100 MB, derived from the user's install.
     "image-1172": "eldenring-deobf-1.17.2.bin",
 }
 
+# Every external input a gate can need that a GitHub runner cannot have. The probe is what decides
+# whether it exists here; nothing in this file assumes a machine.
 DEP_PROBES = {
     "image-1172": lambda root: (root / ROOT_INPUTS["image-1172"]).exists(),
     # A compiled DLL under target/. Present on a developer's machine, and on a runner only after
@@ -96,11 +94,9 @@ DEP_PROBES = {
     # `build-artifact` is an any-dll test and that is not the same question.
     # `er-dll-freshness.sh --selftest` attests er_crash_logging.dll specifically (the smallest
     # forward closure of the shipped shells, so the cheapest source hash to recompute), and it
-    # exits 1 with "no built DLL at ..." when that file is absent. Measured 2026-09-01 in a fresh
-    # worktree: check.sh linked 25 shells later in the file than this gate runs, some other run
-    # had left other DLLs behind, so `build-artifact` was true, the gate ran, and it went red
-    # about a missing build rather than about a stale attestation. A gate that cannot run should
-    # be skipped by the ledger, not fail with build advice.
+    # exits 1 with "no built DLL at ..." when that file is absent, even where other DLLs make
+    # `build-artifact` true. A gate that cannot run should be skipped by the ledger, not fail
+    # with build advice.
     "crash-logging-dll": lambda root: (
         root / "target/x86_64-pc-windows-msvc/release/er_crash_logging.dll"
     ).exists(),
@@ -159,10 +155,9 @@ DEP_PROBES = {
             for base in (root.resolve(), *root.resolve().parents)
         )
     ),
-    # A usable `origin/main` baseline -- the ref and a merge base with head. Both halves are load
-    # bearing and were learned the hard way: fetching the ref alone left `git merge-base
-    # origin/main head` still failing on a shallow clone, and er-dll-closure.py --selftest then
-    # reported three FAILs instead of skipping. actions/checkout needs fetch-depth: 0 for this.
+    # A usable `origin/main` baseline -- the ref and a merge base with head: on a shallow clone the
+    # ref alone leaves `git merge-base origin/main head` failing. actions/checkout needs
+    # fetch-depth: 0 for this.
     "git-baseline": lambda root: _git_ref(root, "refs/remotes/origin/main")
     and _git_ok(root, ["git", "merge-base", "origin/main", "HEAD"]),
     # The repo's git hooks, installed into this clone. A fresh checkout carries only *.sample.

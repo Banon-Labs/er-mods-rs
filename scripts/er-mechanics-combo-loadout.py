@@ -71,7 +71,6 @@ import argparse
 import collections
 import contextlib
 import functools
-import hashlib
 import html
 import importlib.util
 import inspect
@@ -91,6 +90,7 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import er_corpus  # noqa: E402  the corpus floor every mirror read goes through
+import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
 
 
 def _progress():
@@ -141,16 +141,13 @@ OFF_STAT_KEEP = {"Waves of Darkness"}
 # while losing on every other measure.
 DOMINANCE_TOLERANCE = 0.02
 # Share of the damaging ashes kept, best first, ranked by each ash's best value anywhere in the
-# pool. The user picked rank 27 of the DEX build's 56-ash pool (2026-10-08: 31, then 15, then 25,
-# then "lets get 27 then", to bring back Spinning Slash and Blood Tax), and meant it as a share of
-# the pool, not a count (2026-10-08: "I meant in relation to the denominator, generalized as a
-# percentage"): the STR build's pool is 43, and a count of 27 kept Loretta's Slash at 23rd.
-ASH_RANK_KEEP_SHARE = 0.50  # user, 2026-10-09: "Lets keep the top 50%" (was 27/56, 48.2%)
+# pool: a share, not a count, so it holds on pools of any size (user, 2026-10-09).
+ASH_RANK_KEEP_SHARE = 0.50
 #: Per-ash carrier limits: (latest first-hit frame, reach that must be exceeded in m). Spinning
 #: Slash opens at f26/f27 on the heavy and polearm classes and reaches 3.3-4.0 m on most f18
-#: classes; only the middle of the curve is wanted (user, 2026-10-08: "f26 is too late and I
-#: think 4.0 meters is too short"). Stamp (Sweep) lands at f19 on every carrier, so the same limits
-#: put it on the long heavy weapons Spinning Slash is too slow on (user, 2026-10-08).
+#: classes; only the middle of the curve is wanted (user, 2026-10-08). Stamp (Sweep) lands at f19
+#: on every carrier, so the same limits put it on the long heavy weapons Spinning Slash is too slow
+#: on.
 ASH_CARRIER_LIMITS = {"Spinning Slash": (25, 4.0), "Stamp (Sweep)": (25, 4.0)}
 #: Frames a "2H" row loses before its skill can start: the copy is swapped to one-handed and must
 #: be two-handed first (user, 2026-10-08). c0000.hks `ExecHandChange` sends a right-hand
@@ -173,26 +170,22 @@ CLASS_ASH_PENALTY = 1.0
 CLASS_UTILITY = set(MOBILITY_ASHES) | {"Parry"}
 #: A class row is shared by the class's main-hand pick and the other weapons whose class-roles
 #: `main_hand` score is within `MAIN_HAND_NEAR` of the pick's, `MAIN_HAND_ROW` weapons at most, each
-#: on its own best main-hand affinity and one copy each (user, 2026-10-12: "the top three mainhand
-#: scoring weapons can be represented in a row like this as long as their scores are this close to
-#: eachother", of Heavy Flamberge 0.989, Blood Iron Greatsword 0.976 and Blood Gargoyle's
-#: Greatsword 0.974, with Blood Flamberge's 0.953 an outlier).
+#: on its own best main-hand affinity and one copy each (user, 2026-10-12: Heavy Flamberge 0.989,
+#: Blood Iron Greatsword 0.976 and Blood Gargoyle's Greatsword 0.974 share a row; Blood
+#: Flamberge's 0.953 does not).
 MAIN_HAND_NEAR = 0.02
 MAIN_HAND_ROW = 3
 #: The Endure page and the equip sets' second right-hand weapon: the best Endure copy (`value`)
 #: on a weapon no heavier than this, so that every equip set still rolls medium with it (user,
-#: 2026-10-12: "a page of the best endure weapon despite number of endure's presence already. My
-#: suggestions are star fist, spiked caestus, raptors talons, misericorde. Something light. We
-#: should also make sure the equipped weapons has one of these equipped in the second mainhand
-#: slot"). 3.0 is Star Fist, the heaviest of the four.
+#: 2026-10-12: something light, such as Star Fist, Spiked Caestus, Raptor Talons or Misericorde).
+#: 3.0 is Star Fist, the heaviest of the four.
 ENDURE_MAX_WEIGHT = 3.0
 #: The greatbow page: a whole page of the build's greatbow (the ranged plan's pick), placed at the
 #: page boundary nearest the middle of the plan, so a mid-fall menu swap lands on one anywhere on it
-#: (user, 2026-10-12: "a whole page of greatbows near the middle of the whole set of pages"). The
-#: reason is a landing cancel: c0000.hks `ExecArrowBothJumpLandAttack` runs only for a two-handed
-#: LARGE_ARROW or BALLISTA, and in game (run q, 2026-10-12, a 13 m drop, `IsMoveCancelPossible`
-#: read every frame with no movement input) an in-air R1 with the Greatbow could move 49 frames
-#: after the fall began, against 101 and 107 for the same fall with nothing done, about 52-58
+#: (user, 2026-10-12). The reason is a landing cancel: c0000.hks `ExecArrowBothJumpLandAttack`
+#: runs only for a two-handed LARGE_ARROW or BALLISTA, and in game (run q, 2026-10-12, a 13 m
+#: drop, `IsMoveCancelPossible` read every frame with no movement input) an in-air R1 with the
+#: Greatbow could move 49 frames after the fall began, against 101 and 107 for the same fall with nothing done, about 52-58
 #: frames saved. The Hand Ballista and Jar Cannon land into a firing clip and could move at 132-133,
 #: later than doing nothing, so the page is greatbows only.
 FALL_CANCEL_NOTE = ("fall cancel: in-air R1 with a greatbow, can move 2 frames after touchdown "
@@ -219,29 +212,27 @@ CLASS = {1: "Dagger", 3: "Straight Sword", 5: "Greatsword", 7: "Colossal Sword",
 #: themselves are measured, not listed (user, 2026-10-18: no hand-listed picks where an objective,
 #: measured score can decide).
 COMBO_SETS = 6
-#: Reach an ash adds beyond the carrier's own R1 #1 (user, 2026-10-09: "Model that next", after
-#: Storm Blade's 18.7 m counted the same on a 2.9 m hatchet as on a 4 m halberd). `reach_w` =
+#: Reach an ash adds beyond the carrier's own R1 #1 (Storm Blade's 18.7 m is worth more on a 2.9 m
+#: hatchet than on a 4 m halberd). `reach_w` =
 #: 1 + `REACH_GAIN_K` x max(0, ln(ash reach / weapon R1 #1 world reach)). The logarithm makes each
 #: doubling of reach over the weapon's worth the same step wherever it starts, and an ash shorter
 #: than the R1 gains nothing, because the R1 already covers that range. `REACH_GAIN_K` sizes the
 #: term to `area_w`: on the STR pool (15,744 rows) the log gain runs 0 to 1.80 from the 10th to the
 #: 90th percentile and `area_w` 0.89 to 1.10, so 0.10 gives the reach term the same 0.2 spread
-#: (1.00 to 1.18). Raised to 0.30 (1.00 to 1.54), the larger factor now, for Sword Dance's 6.1 m on
-#: a 3.6 m Shamshir (user, 2026-10-12). It lifts the bullets most (Thunderbolt x1.74, Storm Blade
-#: x1.50, Sword Dance x1.16), which the user accepted: "storm blade and thunder bolt can be more
-#: powerful".
+#: (1.00 to 1.18); 0.30 (1.00 to 1.54) makes it the larger factor, for Sword Dance's 6.1 m on a
+#: 3.6 m Shamshir (user, 2026-10-12). It lifts the bullets most (Thunderbolt x1.74, Storm Blade
+#: x1.50, Sword Dance x1.16), accepted by the user.
 REACH_GAIN_K = 0.30
-#: Hyperarmor that holds through every hit of the cast (`er-mechanics-ash-table` `covers`). User,
-#: 2026-10-12, on Sword Dance over Double Slash on a Heavy Shamshir:
-#: "if we have the chance to give ourselves hyperarmor with such a light weapon AND reach that far"
+#: Hyperarmor that holds through every hit of the cast (`er-mechanics-ash-table` `covers`), valued
+#: on its own (user, 2026-10-12, Sword Dance over Double Slash on a Heavy Shamshir).
 #: `ha_w` = 1 + `HA_GAIN_K` x the longsword R1s the window absorbs (`ha_r1s`), at
 #: most `HA_MAX_R1S`. The interrupt multiplier already counts the window, but only against an
 #: opponent who reacts to the cast after it starts, by when a 20-frame ash has mostly landed, so it
 #: gave Sword Dance's 236 poise 1.5% over Double Slash's none on the Shamshir.
 HA_GAIN_K = 0.10
 HA_MAX_R1S = 2
-#: Ranged status proc (user, 2026-10-09: "I usually see users with projectile ashes on short weapons
-#: or mists so they can proc status quickly before switching back"). The status a cast's bullets
+#: Ranged status proc: projectile ashes on short weapons, or mists, proc a status before the swap
+#: back (user, 2026-10-09). The status a cast's bullets
 #: build on a target standing just outside the carrier's R1 reach is valued per second up to its
 #: last status hit (`set_ranged_status`). A cloud that stays put and re-hits (the mists' 2411 and
 #: 2416: penetrating, 4 s life, 0.7 s hit record) hits once on contact and again every hit record
@@ -255,22 +246,19 @@ RANGED_CACHE = Path.home() / ".cache/er-build-planner/ash-ranged-status.json"
 AFFINITY_STATUS = {"Blood": "bleed", "Cold": "frost", "Poison": "poison"}
 #: An ash whose own bullets build a status is dropped once more than this share of the plan's weapon
 #: copies already build that status from the weapon itself, by affinity or innately (user,
-#: 2026-10-17: "I don't think we need hoarfrost stomp on a build that has more than 50% weapons
-#: with frost"). `drop_redundant_status` replaces each such copy in place.
+#: 2026-10-17). `drop_redundant_status` replaces each such copy in place.
 OWN_STATUS_SHARE = 0.5
 #: The crit row: one row of a weapon on the affinity whose riposte plus backstab, damage and the
-#: status the crit's hits build, is highest at the build's stats (user, 2026-10-17: "we must have a
-#: row of misericordes with the best infusion for its crit"). The weapon is no longer Misericorde
-#: by name but the swept weapon with the highest such crit (`rank_crit`; user, 2026-10-18: no
-#: hand-listed picks where an objective, measured score can decide). `--crit-weapon` overrides it.
+#: status the crit's hits build, is highest at the build's stats (user, 2026-10-17). The weapon is
+#: the swept weapon with the highest such crit (`rank_crit`), never a hand-listed pick (user,
+#: 2026-10-18). `--crit-weapon` overrides it.
 #: Only these grips are ranked: the crit row is swapped to after a parry and used at once, and a
 #: copy that must be two-handed first costs an input the swap does not expect (the rule
 #: `one_handed` applies to grab blocks, user, 2026-10-18).
 CRIT_GRIPS = ("1H",)
 BUFF_CACHE = Path.home() / ".cache/er-build-planner/ash-buff-value.json"
-#: Multihit weapons (user, 2026-10-12): "we don't want to include ashes on it that slow the user
-#: down significantly unless they are also multihit", where "Multihit is defined by how quickly it
-#: can trigger a talisman or effect related to multiple connected attacks in a duration".
+#: Multihit weapons carry no ash that slows them unless it is multihit too, multihit meaning how
+#: quickly a weapon triggers an effect of successive connected hits (user, 2026-10-12).
 #: The effect is the successive-hit counter `MULTIHIT_TALISMAN` reads
 #: (`er-mechanics-talisman-affinity.py`, `VERIFIED`). A weapon's rank is the share of the pool's
 #: weapons slower than it to that talisman's first threshold from a cold start, in its fastest
@@ -280,8 +268,8 @@ BUFF_CACHE = Path.home() / ".cache/er-build-planner/ash-buff-value.json"
 #: string rate, floored at 0, so Bloody Slash (no counter) on Milady (17 counter/s 1H, 22 powerstanced) loses
 #: `MULTIHIT_K` x its rank of its value, at most all of it, and an ash on a slow single-hit weapon
 #: loses next to nothing.
-#: Raised from 0.5 (user, 2026-10-12: "raise multihit_k until double slash or spinning slash outpace
-#: phantim slash on twinblades"): on the STR pool (rank 0.737 for both twinblades) Double Slash passes
+#: Sized so Double Slash or Spinning Slash outpace Phantom Slash on twinblades (user, 2026-10-12):
+#: on the STR pool (rank 0.737 for both twinblades) Double Slash passes
 #: Phantom Slash above 1.646 on Twinned Knight Swords and 1.726 on the Twinblade, Spinning Slash above
 #: 1.96 and 1.978. At 1.75 an ash with a shortfall above 1 / (1.75 x rank) is worth nothing on that
 #: weapon (`mh_w` floors at 0): every no-counter ash on a twinblade.
@@ -1504,7 +1492,7 @@ def hand_scores(roles, cr, weights, off_weights, usable, aff_ok, ps=None, cross=
             # With `ps`, a second copy of the main weapon is a candidate too: the plan then holds
             # two copies, the set wears one in each hand (`second_copy`) and pays for both in the
             # weight cap. Without `ps` the pair cannot be told apart from a powerstance, so the
-            # main weapon stays out of its own off hand as before.
+            # main weapon stays out of its own off hand.
             # A second copy of a paired main hand is never offered: two-handed, the one copy
             # already swings both hands (`powerstance_offs.paired`).
             plain = [o for o in offs if ((ps and not ps.paired(mw)) or o[2] != mw)
@@ -1523,7 +1511,7 @@ def hand_scores(roles, cr, weights, off_weights, usable, aff_ok, ps=None, cross=
             # two-handed features carry none (`cr.powerstance_features`).
             th = ps.two_hand.get((mw, m[3])) if ps and ps.paired(mw) else None
             # The grips the main hand is wieldable in (`MainHand.grips`); without per-grip roles
-            # every mode is open, as before. A one-handed mode needs the 1H grip, a two-handed one
+            # every mode is open. A one-handed mode needs the 1H grip, a two-handed one
             # the 2H grip (a semi-wieldable weapon, its STR met two-handed only, has no 1H mode).
             grips = getattr(m, "grips", None)
             one_h = grips is None or "1H" in grips
@@ -1565,8 +1553,8 @@ def hand_scores(roles, cr, weights, off_weights, usable, aff_ok, ps=None, cross=
     return mains, offs_for
 
 
-#: The main hand's attacks a cross-hand link may open from: its standing R1s and R2s (user,
-#: 2026-10-19: "true combos / catches between the main's R1/R2 and the off-hand's L1 (and back)").
+#: The main hand's attacks a cross-hand link may open from: its standing R1s and R2s, linking to
+#: the off hand's L1 and back (user, 2026-10-19).
 CROSS_OPENERS = ("r1_", "r2_")
 CROSS_HAND_CACHE = Path.home() / ".cache" / "er-build-planner" / "cross-hand.json"
 #: Part of every `CROSS_HAND_CACHE` key: change it when `cross_land` or the link model changes.
@@ -2338,9 +2326,7 @@ def set_multihit_weights(rows, stats, cache_path):
 #: Pierce counter hits (`docs/er-mechanics/defense.md`, `VERIFIED`): SpEffect 45, the counter state
 #: every player attack puts on its user from its first hitbox frame, cuts thrust damage taken by
 #: 1.15, and Spear Talisman (320600, stateInfo 197) multiplies that counter rate by 1.15 again.
-#: Players of pierce weapons wear Spear Talisman (user, 2026-10-12: "Users of pierce damaging
-#: weapons use spear talisman and even partial hits with ashes that do pierce are good"), so the
-#: talisman is counted as worn.
+#: Players of pierce weapons wear Spear Talisman (user, 2026-10-12), so it is counted as worn.
 PIERCE_COUNTER = 1.15 * 1.15
 #: The share of a cast's landed damage that lands as a counter hit, on a target mid-attack
 #: (`INFERRED`: no trade model yet; the interrupt model's hits land during the opponent's windup,
@@ -2349,12 +2335,9 @@ COUNTER_SHARE = 0.5
 PIERCE_CACHE = Path.home() / ".cache/er-build-planner/ash-pierce-share.json"
 
 
-#: Placement (user, 2026-10-12): "when we build out rows, or even place individual weapons they are
-#: within a similar area to another weapon that enables it to perform optimally, like putting
-#: Pickaxe near another greataxe/greathammer to get the powerstanced moveset, preferrably one with
-#: pierce since it does pierce, and putting every halberd individual item or row of items near
-#: another row or individual item that helps in the offhand". A partner counts as near within
-#: `PARTNER_ROWS` rows of the weapon's slot.
+#: Placement (user, 2026-10-12): a weapon sits near the partner it works best with (Pickaxe near a
+#: greataxe or greathammer for the powerstance, a halberd near its off hand). A partner counts as
+#: near within `PARTNER_ROWS` rows of the weapon's slot.
 PARTNER_ROWS = 1
 #: A powerstance partner is good enough when its score is within this share of the best one's.
 PARTNER_SLACK = 0.03
@@ -2794,8 +2777,8 @@ def ranged_copies(build, build_stats, main_reach):
     return copies, ammo
 
 
-#: The fight model icon-shield rows are valued over (user, 2026-10-18: "weighted by value based
-#: on the potential length of invasions being an hour"): `er-mechanics-buffs.FIGHT_KINDS`.
+#: The fight model icon-shield rows are valued over, an hour-long invasion (user, 2026-10-18):
+#: `er-mechanics-buffs.FIGHT_KINDS`.
 ICON_FIGHT = "invasion"
 
 
@@ -3153,6 +3136,16 @@ def _whiff_one(job):
     return W.from_profile(opp, got.get(rk), grip_change)
 
 
+#: The module whose code the whiff results kept beside the interrupt cache hold (`whiff_stamp`).
+WHIFF_SOURCE = "er-mechanics-ash-whiff.py"
+
+
+def whiff_stamp(root: Path = HERE) -> str:
+    """16 hex digits of `er_source_stamp.source_sha256` of `WHIFF_SOURCE` under `root`: a
+    comment-only edit keeps the whiff results."""
+    return er_source_stamp.source_sha256(root / WHIFF_SOURCE)[:16]
+
+
 def whiff_weights(rows, got, cache_path=None, jobs=1):
     """Set `wmult` and `whiff` on every damaging row from its interrupt profile in `got`
     (module docstring of `er-mechanics-ash-whiff.py`). A two-handed row's grip change counts as
@@ -3166,7 +3159,7 @@ def whiff_weights(rows, got, cache_path=None, jobs=1):
     if cache_path and Path(cache_path).exists():
         path = Path(f"{cache_path}.whiff.json")
         settings = {**json.loads(Path(cache_path).read_text()).get("settings", {}),
-                    "whiff": hashlib.sha256((HERE / "er-mechanics-ash-whiff.py").read_bytes()).hexdigest()[:16]}
+                    "whiff": whiff_stamp()}
         doc = json.loads(path.read_text()) if path.exists() else {}
         memo = doc.get("rows", {}) if doc.get("settings") == settings else {}
     todo = [x for x in rows if x["cat"] != "utility"]
@@ -3856,7 +3849,7 @@ def below_rank(rows):
         if x["cat"] != "utility":
             best[x["ash"]] = max(best.get(x["ash"], 0), value(x))
     # Ranked among the ashes of war only (more than one carrier): a unique's own skill is never
-    # dropped, so letting it take a rank pushed the user's "rank 27" down to 28th and below.
+    # dropped, so it takes no rank.
     order = sorted((a for a in best if len(carriers[a]) > 1), key=lambda a: -best[a])
     print("ash rank: " + ", ".join(f"{i + 1} {a}" for i, a in enumerate(order)), file=sys.stderr)
     # Floor: "the top 50%" of 43 is 21, rank 22 being 51% of the way down.
@@ -3897,7 +3890,7 @@ def grab_copies(best, by_weapon, mobility, bloodhound=(), usable=lambda x: True)
     # The wave bullets (AtkParam 30000812, flat atkMag 120, isAddBaseAtk, correct row 51080) take
     # nothing from the weapon's AR, only its upgrade level and INT (224 on every Keen carrier), and
     # carry no status on any infusion, so ties go to the hardest-hitting swings, then the earliest
-    # hit (user, 2026-10-08: highest-AR Keen carrier with the longest reach).
+    # hit.
     all_waves = [x for x in best.values() if x["ash"] == "Waves of Darkness"]
     # A plain physical infusion (Keen on a DEX build, Heavy on a STR one) over a status or element
     # one, which the waves do not use.
@@ -3932,6 +3925,9 @@ def selftest() -> int:
         bad += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}: {got!r}" + ("" if ok else f" (want {want!r})"))
 
+    # The whiff results' key (`whiff_stamp`) ignores a comment and moves on code.
+    er_source_stamp.stamp_selftest_check(lambda ok, msg: check(msg, ok, True), whiff_stamp, [WHIFF_SOURCE], HERE,
+                                         "the whiff results' stamp")
     un = {"weapon": "Uchigatana", "affinity": "Keen", "ash": "Unsheathe", "grip": "1H"}
     check("pierce_key: a stance row's button is part of the key (Unsheathe R1 vs R2), a plain row's unchanged",
           [pierce_key({**un, "stance": "r1"}), pierce_key({**un, "stance": "r2"}), pierce_key(un)],
@@ -4007,8 +4003,9 @@ def selftest() -> int:
           (225, round(pooled[0] / pooled[NORM_RANK - 1], 4), 1.0))
     # The cap then binds War Cry as it binds a damaging ash. Ten weapons, two slots each, each with
     # two damaging ashes of its own (norm 1.0 and 0.9 on the damaging scale) and War Cry (a copy
-    # worth 200): on the old scale (utility 10th best, 28) War Cry's 7.1 pays the rising penalty
-    # past `CLASS_ASH_CAP` on 9 weapons; on the bounded scale (1.87) a fourth carrier would gain 0.97
+    # worth 200): on an unbounded scale (utility 10th best, 28) War Cry's 7.1 would pay the rising
+    # penalty past `CLASS_ASH_CAP` on 9 weapons; on the bounded scale (1.87) a fourth carrier would
+    # gain 0.97
     # over the weapon's own 0.9 ash and pay 1, so it stays at the cap.
     def carriers(util_ref):
         ws = [f"W{i}" for i in range(10)]
@@ -4176,8 +4173,8 @@ def selftest() -> int:
                 "slots": {"left_1": s, "left_2": dict(s)}}
 
     def psrec(right, left, su, dmg, wieldable=True, raff="Heavy"):
-        # The dagger's own reach: the embedding measures each dual attack's reach since 2026-10-19,
-        # and `l1_reach` is compared on both kinds of off hand.
+        # The dagger's own reach: the embedding measures each dual attack's reach, and `l1_reach`
+        # is compared on both kinds of off hand.
         s = {"startup": su, "roll_after_hit": 5, "damage": dmg, "next_cancel": 12, "hits": 2, "stamina": 16,
              "reach": 2.0}
         return {"right": right, "right_affinity": raff, "left": left, "left_affinity": "Heavy",
@@ -4316,7 +4313,7 @@ def selftest() -> int:
     check("two-handed: the true combo counts once, on the main hand, not again on the two-handed term",
           (round(tcm[0] - cm[0], 4), t2h[0] == c2h[0], "true_combo" in t2h.feats), (round(bonus, 4), True, False))
 
-    # Play modes (user, 2026-10-19: two-handing puts the left weapon on your back). Main hands
+    # Play modes (two-handing puts the left weapon on the back). Main hands
     # scored per grip (`by_grip`), shares of the pool's best m = 10 (Ref R, not usable); off hands
     # shares of the best o = 10. The bonus is the roles' own `TRUE_COMBO_BONUS`.
     gcr = type("CR", (), {"FEATURES": ("m",), "OFFHAND_FEATURES": ("o",), "offhand_weights": staticmethod(dict),
@@ -4337,8 +4334,7 @@ def selftest() -> int:
         return {"weapons": ws, "classes": {v["class"]: {"main_hand": {"weapon": w, "affinity": "Heavy"}}
                                            for w, v in ws.items() if v["main_hand"]["by_affinity"]}}
     usable = lambda w: w != "Ref R"   # noqa: E731
-    # A STR main hand: 2H 0.9 alone beats 1H 0.4 + the best off hand 0.34; the old sum would have
-    # credited 0.9 + 0.34.
+    # A STR main hand: 2H 0.9 alone beats 1H 0.4 + the best off hand 0.34, never 0.9 + 0.34.
     str_roles = groles(("Great G", gh("Greataxe", {"1H": 4, "2H": 9}, su={"1H": 12, "2H": 14})))
     pairs, glog = derive_combos(str_roles, gcr, {}, {}, usable=usable, n=1)
     check("modes: a STR main hand whose 2H beats 1H + off hand is played two-handed alone, no left weapon",
@@ -4493,7 +4489,7 @@ def selftest() -> int:
     # One-handed with K: AR 100/150 x 0.5 (1H AR, never 2H's), reach 3.0/3.2 x 0.25 (the 1H R1 over
     # K's L1), string 1.0 x 0.125 (K's over the 1H's 0.8), movement 1.0 x 0.125 (a plain off hand's
     # movement L1 is its L1 #1, the pool's best, over the 1H string standing in for the main hand's
-    # unmeasured movement R1s at 0.8) = 0.8177, so 2H wins, where the old sum credited 1H + all of K.
+    # unmeasured movement R1s at 0.8) = 0.8177, so 2H wins.
     def sh(cls, grips=None, l1=None):
         mh = ({"Heavy": {"features": {f: max(g[f] for g in grips.values()) for f in ("ar", "r1_reach", "r1_chain_dps")},
                          "by_grip": grips}} if grips else {})
@@ -5218,7 +5214,7 @@ def main() -> int:
 
     primary = primary_stats(json.loads(a.build.read_text()))
     # A weapon with a true combo (class-roles `true_combos`) is kept in AOE and Fun whatever its
-    # stats (user, 2026-10-08: Sword of Night is pure DEX "but it still might one shot").
+    # stats (user, 2026-10-08: Sword of Night is pure DEX but may still one-shot).
     true_combo_ws = {w for w, v in ((roles or {}).get("weapons") or {}).items() if v.get("true_combos")}
 
     def fun_fits(p):
@@ -5274,11 +5270,9 @@ def main() -> int:
                 if w and roles["weapons"][w]["affinity"]:
                     role_aff[w] = roles["weapons"][w]["affinity"]
         # The per-hand picks (class-roles `main_hand`, `offhand`) carry the affinity they won that
-        # hand on, Blood or Cold included (user, 2026-10-08: "score each weapon twice"). Both go
-        # over the scaling pick's, and the main hand's over the off hand's, since one weapon has
-        # one class row: Bloodstained Dagger, the dagger off hand on Blood and no longer the main
-        # hand, was left on the scaling pick's Heavy (user, 2026-10-09: "Why do we have a row of
-        # bloodstained daggers still though?").
+        # hand on, Blood or Cold included (user, 2026-10-08). Both go over the scaling pick's, and
+        # the main hand's over the off hand's, since one weapon has one class row (Bloodstained
+        # Dagger, the dagger off hand on Blood, is not left on the scaling pick's Heavy).
         for h in ("offhand", "main_hand"):
             for r in roles["classes"].values():
                 p = r.get(h)
@@ -5361,8 +5355,8 @@ def main() -> int:
     mob_rows = []
     for w in mob[:a.mobility_rows]:
         # Steps and Endure only: a buff or Parry is utility too, and by `norm` alone Determination
-        # and Royal Knight's Resolve pushed Bloodhound's Step and Quickstep off Raptor Talons, the
-        # Bloodhound's Step weapon (user, 2026-10-10: "Why would we use Determination? On claws").
+        # and Royal Knight's Resolve would push Bloodhound's Step and Quickstep off Raptor Talons,
+        # the Bloodhound's Step weapon.
         lead = top_distinct([x for x in by_weapon[w] if x["cat"] == "utility" and x["ash"] in MOBILITY_ASHES
                              and (x["ash"] != "Bloodhound's Step" or not bloodhound or w == bloodhound[0])], ROW)
         lead.sort(key=lambda x: (x["ash"] not in MOBILITY_ASHES, -x["norm"]))
@@ -5405,8 +5399,8 @@ def main() -> int:
 
     # Sections, each a handful of one-row weapons picked by role (modelled on the user's
     # ?b=819726f64648b6: ~15 real weapons, the quick one in slot 0, landmark blocks between groups).
-    # The equip-set pairs are measured (`derive_combos`, user 2026-10-18), not the six class pairs
-    # this list used to name; without `--roles` there is nothing to measure them on.
+    # The equip-set pairs are measured (`derive_combos`, user 2026-10-18); without `--roles` there
+    # is nothing to measure them on.
     combos, combo_ws = [], []
     if roles:
         cr = _class_roles()
@@ -5444,8 +5438,8 @@ def main() -> int:
                   f"in the off-hand pool", file=sys.stderr)
             del emb_doc
         # Each set is scored in the mode it is played in (`derive_combos`): roles without per-grip
-        # main-hand features (written before 2026-10-19) cannot tell a two-handed set from a
-        # one-handed one, and every set is then scored as before.
+        # main-hand features cannot tell a two-handed set from a one-handed one, and every set is
+        # then scored without grips.
         if not any(v.get("by_grip") for rw in roles["weapons"].values()
                    for v in (((rw.get("main_hand") or {}).get("by_affinity")) or {}).values()):
             print("Combos: WARNING the roles carry no per-grip main-hand features (`by_grip`); every set is "
@@ -5474,9 +5468,8 @@ def main() -> int:
     # (theme, candidate rows best first, how many). A weapon holds one row, so a section skips a
     # weapon an earlier one already placed and takes its next candidate; a combo weapon is the
     # exception, because its set needs a row of damaging ashes.
-    # `--focus`: the weapon a build is made around (user, 2026-10-12: "make a build around this
-    # weapon"), its best distinct ashes on the infusion asked for, ranked or cut, as the row after
-    # Quick; it is also the first equip set's main hand below.
+    # `--focus`: the weapon a build is made around, its best distinct ashes on the infusion asked
+    # for, ranked or cut, as the row after Quick; it is also the first equip set's main hand below.
     focus_rows = []
     for spec in a.focus:
         fw, _, faff = spec.partition(":")
@@ -5497,9 +5490,9 @@ def main() -> int:
                 ("AOE", aoe_rows, a.aoe_rows),
                 ("Status", status_rows, a.status_rows)]
 
-    # Landmarks: one copy repeated `LANDMARK` times between sections (user, 2026-10-08: "quickly
-    # pick up a very important weapon like one with quick activation, or activation and hyperarmor
-    # kick in"). The steps are already in slot 0's row, so they are not landmarks.
+    # Landmarks: one copy repeated `LANDMARK` times between sections, so a quick-activation or
+    # hyperarmor weapon is quick to find (user, 2026-10-08). The steps are already in slot 0's row,
+    # so they are not landmarks.
     def one_handed(x):
         """Whether a copy can be swapped to and used at once: its skill row is one-handed and the
         build meets every requirement one-handed. A block of repeats exists to be grabbed and used
@@ -5550,14 +5543,12 @@ def main() -> int:
         backups = {r["scaling"] for r in (roles or {}).get("classes", {}).values()
                    if r["scaling"] != r["reach"] and (r.get("twins") or {}).get("slot_share", 0) >= 0.9}
         # One full row per class, the moveset pick's: a main-hand pick that is another weapon takes
-        # one copy, as Shamshir is the curved swords' only row (user, 2026-10-09: "does it also
-        # dictate not having a full row of any curved sword except for shamshir? I want to be
-        # consistent", after Hammer and Stone Club both had rows).
+        # one copy, as Shamshir is the curved swords' only row (user, 2026-10-09).
         backups |= {(r.get("main_hand") or {}).get("weapon") for r in (roles or {}).get("classes", {}).values()
                     if (r.get("main_hand") or {}).get("weapon") not in (None, r["reach"])}
         # No backup for a class that already brings a second weapon in through its Fun picks: that
-        # one already covers the class's moveset (user, 2026-10-08, Bloodhound Claws: "in the claw
-        # category, we already had venomous fang in fun category").
+        # one already covers the class's moveset (user, 2026-10-08: Venomous Fang covers the
+        # claws).
         no_backup = {r["scaling"] for r in (roles or {}).get("classes", {}).values()
                      if r["scaling"] in backups
                      and any(p["weapon"] not in (r["scaling"], r["reach"]) and fun_fits(p)[0] for p in r["fun"])}
@@ -5568,9 +5559,8 @@ def main() -> int:
                   file=sys.stderr)
         # The top-damage weapon a longer one replaced as scaling pick (class-roles `damage_top`)
         # is a backup as well, after its class's rows, and so is a scaling pick the main-hand pick
-        # displaced: Blood Rotten Battle Hammer, the Great Hammers' scaling pick once rot counted
-        # over a battle (654.9 against 564.4), had no copy at all behind the Pickaxe main hand
-        # because it was no longer a separate `damage_top` (user, 2026-10-13).
+        # displaced (Blood Rotten Battle Hammer, the Great Hammers' scaling pick at 654.9 against
+        # 564.4, behind the Pickaxe main hand; user, 2026-10-13).
         tops = list(dict.fromkeys(
             w for r in (roles or {}).get("classes", {}).values() for w in (r.get("damage_top"), r["scaling"])
             if w and w not in ws and w not in no_backup and by_weapon.get(w)))
@@ -5592,13 +5582,11 @@ def main() -> int:
                 if (w, x["ash"]) not in cands or x["norm"] > cands[w, x["ash"]]["norm"]:
                     cands[w, x["ash"]] = x
         # A weapon with `[class_extra_rows]` in the preferences gets that many more rows, its ashes
-        # outside `CLASS_ASH_CAP` (user, 2026-10-12, on Sword Dance for the Shamshir: "The weapon is
-        # good enough that we can make space for a second row with lesser ashes").
+        # outside `CLASS_ASH_CAP` (user, 2026-10-12, Sword Dance's Shamshir).
         extra_rows = {w: n for w, n in tomllib.loads(PREFS.read_text()).get("class_extra_rows", {}).items()
                       if w in ash_ws}
-        # Its lesser ashes include the rank cut's: without them the Shamshir's second row ran out of
-        # damaging ashes and took Seppuku at 0.20 (user, 2026-10-12: "our ranking isn't correctly
-        # tuned if seppuku sqeaks in on this build").
+        # Its lesser ashes include the rank cut's: without them the Shamshir's second row runs out
+        # of damaging ashes and takes Seppuku at 0.20.
         for x in cut_rows:
             w = x["weapon"]
             if w in extra_rows and x["affinity"] == role_aff.get(w, x["affinity"]):
@@ -5617,9 +5605,8 @@ def main() -> int:
             if not mh or any(cls_of[v] == c for v in shared):
                 continue
             # The class's top list (`er-mechanics-class-roles.py` `top`) may join on a moveset no
-            # member has even outside `MAIN_HAND_NEAR` (user, 2026-10-12: "It might be worth adding
-            # one Urumi ... but has a different moveset": its R2s are a226_0305xx against the
-            # whips' a043, at 0.626 against Hoslow's Petal Whip's 0.67).
+            # member has even outside `MAIN_HAND_NEAR` (user, 2026-10-12: Urumi's R2s are
+            # a226_0305xx against the whips' a043, at 0.626 against Hoslow's Petal Whip's 0.67).
             top = set((roles["classes"].get(c) or {}).get("top") or ())
             near = sorted(((v["main_hand"]["score"], n, v["main_hand"]["affinity"])
                            for n, v in roles["weapons"].items()
@@ -5627,9 +5614,8 @@ def main() -> int:
                            and (near_main_hand(roles, v) or n in top and v["wieldable"]
                                 and (v.get("main_hand") or {}).get("score") is not None)),
                           reverse=True)
-            # A near-tied weapon joins only for something the row lacks (user, 2026-10-12: "only use
-            # the other ranked weapons if they have a different movest, or better damage+less range,
-            # or are infusable but apply a status already"): a moveset no member has, more `ar` on
+            # A near-tied weapon joins only for something the row lacks (user, 2026-10-12): a
+            # moveset no member has, more `ar` on
             # a shorter R1 #1 than the row weapon, or an innate status on an infusable weapon.
             own = (roles["weapons"].get(w) or {}).get("main_hand") or {}
             row_aff = got[w][0]["affinity"] if got.get(w) else own.get("affinity")
@@ -5648,8 +5634,7 @@ def main() -> int:
                     why.append(f"ar {f['ar']} > {base['ar']} on {f['r1_reach']} < {base['r1_reach']} m")
                 # Only a status no infusable member already carries innately: Thorned Whip (50
                 # bleed) beside Hoslow's Petal Whip (55 bleed, same moveset, same hit dummies,
-                # more AR on this build) brought nothing but 1.0 less weight (user, 2026-10-12:
-                # "I don't think we should include Thorned if its literally just a downgrade").
+                # more AR on this build) brings nothing but 1.0 less weight.
                 held_innate = set().union(*((traits.get(m) or {}).get("innate", set()) for m in members
                                             if (traits.get(m) or {}).get("infusable")))
                 new_innate = (t.get("innate") or set()) - held_innate
@@ -5738,9 +5723,8 @@ def main() -> int:
             row += [max(row, key=lambda x: x["norm"])] * (ROW - len(row)) if row else []
             slots.extend(slot(x, w, theme, r) for x in row)
 
-    # Shields and Ranged (user, 2026-10-09: "Now we need to figure out how shields come in and
-    # bows"): one row each, after Status and with no landmark before them, since a landmark is
-    # `--landmark` copies, more than either section holds.
+    # Shields and Ranged: one row each, after Status and with no landmark before them, since a
+    # landmark is `--landmark` copies, more than either section holds.
     build = json.loads(a.build.read_text()) if a.build else None
     main_w = combos[0][2] if combos else None
     extra_sets, ammo, greatbow, icon_pool = [], {}, None, []
@@ -5768,9 +5752,8 @@ def main() -> int:
         crit_order, crit_grips = [], CRIT_GRIPS
     elif a.crit_weapon is None:
         # The swept weapon with the highest one-handed riposte plus backstab (`rank_crit`,
-        # `CRIT_GRIPS`) on an affinity `--affinity` allows, rather than Misericorde by name (user,
-        # 2026-10-18). A weapon whose copies cannot mount any swept ash has no row to give, so the
-        # next one is taken.
+        # `CRIT_GRIPS`) on an affinity `--affinity` allows. A weapon whose copies cannot mount any
+        # swept ash has no row to give, so the next one is taken.
         crit_ws = sorted({x["weapon"] for x in crit_src if not excluded(x)})
         crit_rank = rank_crit({w: crit_affinities(w, build_stats, CRIT_GRIPS, aff_rule.ok)
                                for w in counted(crit_ws, "weapons")})
@@ -5887,7 +5870,7 @@ def main() -> int:
             fun_slots.append(s)
 
     # A whole page of Stormcaller and Endure, half each, so one is under the cursor anywhere on it
-    # (user, 2026-10-08: "a page of stormcallers and endure are prudent"). It starts on a page; the
+    # (user, 2026-10-08). It starts on a page; the
     # Fun copies fill the gap before it and follow it.
     def emit_fun(n):
         if not n:
@@ -5955,9 +5938,8 @@ def main() -> int:
         return pick
 
     # The equip sets: a main hand, the Endure swap as the second right hand (`ENDURE_MAX_WEIGHT`)
-    # and one off hand, the loadout players carry (user, 2026-10-12: "they have a mainhand weapon,
-    # and have an offhand, even if they 2H their weapon, and they also have a mainhand swap ... But
-    # weight is a consideration"). Three copies a hand put every set past medium roll.
+    # and one off hand, the loadout players carry, off hand included when they two-hand (user,
+    # 2026-10-12). Three copies a hand put every set past medium roll.
     sets = []
     # The focus weapon's set comes first, so it is the active one: its best copy in the right hand
     # and the off-hand pick of its class (`er-mechanics-class-roles` `offhand`) in the left when the
@@ -6002,8 +5984,7 @@ def main() -> int:
         slots.extend(slot(swap, swap["weapon"], lm, (len(slots) + i) // ROW) for i in range(PAGE))
         for s in sets:
             s["right"].append(at)
-    # The off hand carries a different ash from the right hand (user, 2026-10-13: "its quite rare
-    # that you would want the same ash of war on the mainhand as the offhand"): one-handed, L2 is
+    # The off hand carries a different ash from the right hand (user, 2026-10-13): one-handed, L2 is
     # the off hand's skill and two-handed it is the main hand's, so a repeat is one skill twice.
     # Each left-hand slot moves to the best-valued copy of the same weapon and affinity whose ash
     # no right-hand slot of the set has; with no such copy it stays.
@@ -6021,9 +6002,8 @@ def main() -> int:
                 s["left"][n] = alt
     emit_fun(len(fun_slots))
 
-    # The last row is whole (user, 2026-10-11: "we should ensure that the final row is complete,
-    # even if that means adding additional weapons with ashes that were otherwise excluded because
-    # they don't meet ranking"): the rank cut's ashes, best `value` first, one copy per ash, on the
+    # The last row is whole (user, 2026-10-11): the rank cut's ashes, best `value` first, one copy
+    # per ash, on the
     # weapons the plan already holds.
     gap = -len(slots) % ROW
     if gap:
@@ -6084,12 +6064,9 @@ def main() -> int:
         return bool(i in in_set or slots[i].get("grab") or slots[i].get("partner")
                     or t.startswith(("Page", "Landmark", "Shields", "Icon shields", "Ranged", "Quick")))
 
-    # Icon shields (user, 2026-10-18: "for the invader build... we want 1-3 rows of icon shields
-    # interspersed in the pages"; then "including icon shields as rows shouldn't be just up to me,
-    # it should also be weighted by value based on the potential length of invasions being an
-    # hour"). Up to `--icon-shields` rows, one per even share of the plan, each a Shields-row shield
-    # repeated over the cheapest displaceable row of its share, and only while the shield is worth
-    # more over the invasion model than that row (`icon_shield_plan`, `fight_hold_hp`).
+    # Icon shields (user, 2026-10-18): up to `--icon-shields` rows, one per even share of the plan,
+    # each a Shields-row shield repeated over the cheapest displaceable row of its share, and only
+    # while the shield is worth more over the invasion model than that row (`icon_shield_plan`, `fight_hold_hp`).
     if a.icon_shields and icon_pool:
         hold = fight_hold_hp(ICON_FIGHT)
         in_set = {i for s in sets for hand in ("right", "left") for i in s[hand]}

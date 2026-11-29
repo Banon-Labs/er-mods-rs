@@ -41,8 +41,8 @@ import sys
 import time
 
 GADGET = "127.0.0.1:27042"
-#: Steam's own accessor for the versioned matchmaking interface. Not a process-wide singleton, as
-#: this once claimed: on 2026-08-06 it returned four different pointers in one session
+#: Steam's own accessor for the versioned matchmaking interface. Not a process-wide singleton:
+#: on 2026-08-06 it returned four different pointers in one session
 #: (0x4604fbf0, 0x45d027a0, 0x45f8afe0, 0x460367e0). The vtable behind them is shared, which is why
 #: slot calls still work, but nothing here may assume the object is stable across calls.
 ACCESSOR = "SteamAPI_SteamMatchmaking_v009"
@@ -300,9 +300,8 @@ def _selftest() -> int:
     check(v["verdict"] == "FILTERED-AND-MATCHED",
           "a filtered query whose every returned lobby carries our key is the end-to-end result")
 
-    # The defect this fixes, measured 2026-08-06: six lobbies came back, none carried the key, and
-    # the verdict read filtered-and-matched twice. The result set was somebody else's query -- the
-    # poll reads a shared slot -- and timing alone can never tell those apart.
+    # Six lobbies came back and none carried the key (2026-08-06): the result set was somebody
+    # else's query -- the poll reads a shared slot -- and timing alone can never tell those apart.
     v = verdict(matched(6, 0), counters(True, 0), counters(True, 1))
     check(v["verdict"] == "FILTERED-RESULTS-NOT-OURS",
           "returned lobbies that lack our key are NOT this query's answer")

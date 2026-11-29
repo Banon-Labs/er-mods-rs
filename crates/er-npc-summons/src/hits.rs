@@ -5,19 +5,16 @@
 //! by a detour on `CalculateDamage2`, which runs once per landed hit (attacker argument 1, victim
 //! `[argument 0 + 0x8]`; measured live by the lab's `chainsaw-driver.js` and `damageHook`).
 //!
-//! - A hostile landing a hit on the player or a companion bumps `tt_ally_hit`, a count, so every
-//!   turtle can tell a new hit from one it has answered, and names the victim in
-//!   `tt_ally_victim`: -1 for the player, else the companion's index. Any attacker but the player
-//!   and the squad counts; measured 2026-10-06, the enemy hitting the turtles was team 7, so a team
-//!   test would have let squad hits through.
-//! - The player landing a hit on anything but the squad bumps `tt_player_hit` (user, 2026-10-06:
-//!   they held back while the player fought and joined only once hit themselves).
+//! - Any attacker but the player and the squad hitting the player or a companion bumps the count
+//!   `tt_ally_hit` and names the victim in `tt_ally_victim` (-1 the player, else the index). Not a
+//!   team test: measured 2026-10-06, the enemy hitting the turtles was team 7.
+//! - The player hitting anything but the squad bumps `tt_player_hit`.
 //!
 //! Both are numbers: measured 2026-10-06, a string victim made the lab's bridge raise on all 250
-//! squad hits, so no turtle ever saw one. Quiet facts, read at each turtle's next decision.
+//! squad hits.
 //!
 //! The detour only classifies and counts; the game task publishes. A squad hit also records the
-//! attacker's animation and how far into it the hit landed, which `swings` learns windups from.
+//! attacker's animation and hit time, which `swings` learns windups from.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 

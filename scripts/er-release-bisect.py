@@ -295,9 +295,8 @@ def score(dll: Path, label: str, alive_seconds: int) -> dict[str, object]:
         ["bash", str(LAUNCHER), "-o"],
         # Every per-run artifact into this attempt's directory. A game-directory artifact is
         # single-slot (`begin_fresh_run` keeps one generation), so a bisect that scores twenty
-        # builds used to leave evidence for the last two and destroy the other eighteen -- and it
-        # took concurrent sessions' logs with it. `read_log_evidence` below reads the redirected
-        # copy, so the reader moved with the writer.
+        # builds would keep evidence for the last two. `read_log_evidence` below reads the
+        # redirected copy.
         env={**os.environ, "ME3_PROFILE": str(profile), **artifact_env(art)},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

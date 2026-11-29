@@ -61,11 +61,9 @@ BRANCH_SCAN_BYTES = 0x400
 # (`CreateTrampolineFunction`, `IsCodePadding`), which is the code that will actually be asked to
 # install these detours. Where this port cannot match it exactly, it is noted at the site.
 #
-# The rule that was missing once, and what it cost: an accumulator with no stop condition but its
-# own byte count scored a function that ended inside the five bytes on whatever followed it --
-# padding, then the next function. Two real addresses came back "relocatable" on bytes belonging
-# to their neighbours (a 3-byte `8b c1 / c3` leaf reported 8B, a 4-byte `41 89 00 / c3` leaf
-# reported 11B). `PATCH_SAFE_CASES` keeps both as fixtures.
+# The walk stops at the function's end: an accumulator with no stop condition but its own byte
+# count scores a function that ends inside the five bytes on whatever follows it (a 3-byte
+# `8b c1 / c3` leaf reads as 8B). `PATCH_SAFE_CASES` keeps two such leaves as fixtures.
 JMP_REL_SIZE = 5  # sizeof(JMP_REL): the relative JMP MinHook writes over the entry
 JMP_REL_SHORT_SIZE = 2  # sizeof(JMP_REL_SHORT): the 2-byte hop it writes instead when patching above
 JMP_ABS_SIZE = 14  # sizeof(JMP_ABS), the form a relocated JMP grows into
@@ -462,9 +460,8 @@ def _unbounded_walk(blob, va):
 
 
 # Addresses in the 2.7.2.0 image whose MinHook answer is settled by the bytes themselves. The three
-# refusals are the 2.7.2.0 copies of addresses this audit once approved -- the first two were
-# `er-reload-trace`'s own hook targets, and the byte counts in their old verdicts are longer than
-# the functions. The acceptances are the control: a bound that refuses everything passes the
+# refusals are leaves shorter than the patch (the first two `er-reload-trace`'s own hook targets).
+# The acceptances are the control: a bound that refuses everything passes the
 # refusals for free, so genuine prologues have to keep getting through.
 #
 # `discriminating` marks the cases the old unbounded walk gets wrong. Every refusal must be one,
@@ -503,9 +500,9 @@ def _unbounded_branch_scan(blob, va):
 # `GameMan::SetSaveState` is a 14-byte leaf (`mov rax,[rip+..]; mov [rax+0xb80],ecx; ret`). On
 # 1.16.2 the junk byte `83` after its `ret` desynchronised an unbounded decode into a phantom
 # `jno` back to entry+1 -- a branch into the patch operand that was never assembled -- while the
-# 1.17 and 2.7.2.0 copies carry other junk bytes and decode harmlessly. Which build a correct row
-# failed on was decided by one leftover byte. The 2.7.2.0 image no longer carries the trap, so the
-# discriminator is planted: the 1.16.2 body and its tail written over the 2.7.2.0 copy.
+# 1.17 and 2.7.2.0 copies carry other junk bytes and decode harmlessly. The 2.7.2.0 image does not
+# carry the trap, so the discriminator is planted: the 1.16.2 body and its tail written over the
+# 2.7.2.0 copy.
 SET_SAVE_STATE_2720 = 0x14067BF90
 SET_SAVE_STATE_1162_TAIL = bytes.fromhex(
     "488b0581ec6e038988800b0000c39083488b0571ec6e030f28010f1180e00a0000c3"
