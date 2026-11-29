@@ -16,6 +16,11 @@ Usage:
     latest   newest wf_* run dir under the project (default)
     --follow tail live (default); --no-follow render current content and exit
     --full   include assistant reasoning text (default: tool calls + results + results only-ish)
+    --linger S  seconds to stay open after the run ends (default 5), then exit
+    A followed run ends when the main session's transcript (<project>/<session>.jsonl) carries the
+    finished task notification for the run's Workflow task, or a TaskStop naming it; without that
+    transcript, when every started agent has a result or failed. Then the view exits, so a kitty
+    window running it closes.
 
   watch-workflow.py --agent <agent id|/abs/agent-<id>.jsonl> [--full] [--linger S] [--no-follow]
     One background subagent: its transcript
@@ -328,6 +333,83 @@ class AgentStatus:
                     self.state, self.summary = "running", "resumed by SendMessage"
 
 
+def run_parent_transcript(run):
+    """The main session's transcript for a workflow run dir: `<project>/<session>.jsonl`, beside
+    `<project>/<session>/subagents/workflows/wf_<id>/`."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(run)))) + ".jsonl"
+
+
+class WorkflowStatus:
+    """Whether one workflow run is still going, read from the main session's transcript as it grows.
+
+    The journal cannot say: between two phases every started agent has a result while more are still
+    to start, and a killed run writes no last event. The main session's transcript can. The Workflow
+    tool's result there carries `toolUseResult.runId` and `taskId`, and the harness's task
+    notification for that task id with a finished `<status>` (`completed`, `failed`, `killed`, ...),
+    or a TaskStop naming it, ends the run. Only lines naming the run id or its task id are parsed.
+    """
+
+    def __init__(self, main_path, run_id):
+        self.path = main_path
+        self.run_id = run_id
+        self.task_id = None
+        self.offset = 0
+        self.partial = b""
+        self.state = "running"
+        self.summary = ""
+        self.scan = _turn_scan()
+
+    def refresh(self):
+        """Read what was appended since the last call."""
+        try:
+            with open(self.path, "rb") as f:
+                if os.fstat(f.fileno()).st_size < self.offset:
+                    self.offset, self.partial = 0, b""
+                f.seek(self.offset)
+                data = f.read()
+        except OSError:
+            return
+        self.offset += len(data)
+        *lines, self.partial = (self.partial + data).split(b"\n")
+        for raw in lines:
+            if self.run_id.encode() in raw or (self.task_id and self.task_id.encode() in raw):
+                self._line(raw)
+
+    def _line(self, raw):
+        s = self.scan
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(ev, dict) or ev.get("isSidechain") or ev.get("type") in s.REPLAY_EVENT_TYPES:
+            return
+        launched = ev.get("toolUseResult")
+        if isinstance(launched, dict) and launched.get("runId") == self.run_id and launched.get("taskId"):
+            self.task_id = str(launched["taskId"])
+            return
+        if not self.task_id:
+            return
+        if ev.get("type") != "assistant":
+            for text in s._notification_carriers(ev):
+                for m in s.TASK_NOTIFICATION_BLOCK_RE.finditer(text):
+                    body = m.group(1)
+                    task_id = s.TASK_ID_RE.search(body)
+                    status = s.TASK_STATUS_RE.search(body)
+                    if not task_id or task_id.group(1) != self.task_id or not status:
+                        continue
+                    if status.group(1).lower() in s.FINISHED_STATUSES:
+                        summary = s.TASK_SUMMARY_RE.search(body)
+                        self.state = status.group(1).lower()
+                        self.summary = " ".join(summary.group(1).split()) if summary else ""
+            return
+        content = (ev.get("message") or {}).get("content")
+        for b in content if isinstance(content, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in s.STOP_TOOLS:
+                inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+                if str(inp.get("task_id") or inp.get("shell_id") or "") == self.task_id:
+                    self.state, self.summary = "stopped", f"{b.get('name')} named it"
+
+
 class Writes:
     """Wakes on a write to any of `paths` (inotify through cupcake_push_authorization.FileEvents),
     with `seconds` as the longest wait; a bounded poll where inotify is unavailable."""
@@ -471,11 +553,11 @@ def main():
             result_lines = int(argv[argv.index("--result-lines") + 1])
         except (ValueError, IndexError):
             pass
+    try:
+        linger_s = int(linger) if linger is not None else AGENT_LINGER_S
+    except ValueError:
+        linger_s = AGENT_LINGER_S
     if agent is not None:
-        try:
-            linger_s = int(linger) if linger is not None else AGENT_LINGER_S
-        except ValueError:
-            linger_s = AGENT_LINGER_S
         return watch_agent(agent, follow, full, result_lines, linger_s)
     positional = [a for a in argv if not a.startswith("--")]
     # Drop the value that follows --result-lines from positionals.
@@ -493,11 +575,13 @@ def main():
     print(f"{BOLD}{CYAN}▶ watching workflow {os.path.basename(run)}{RESET}")
     print(f"{DIM}{run}{RESET}")
     cap_desc = "uncapped" if result_lines <= 0 else f"{result_lines} lines/result"
-    print(f"{DIM}{'follow (Ctrl-C to exit)' if follow else 'snapshot'} · {'full' if full else 'tools+results'} · {cap_desc}{RESET}\n")
+    print(f"{DIM}{'follows until the run ends' if follow else 'snapshot'} · {'full' if full else 'tools+results'} · {cap_desc}{RESET}\n")
 
+    main_path = run_parent_transcript(run)
+    status = WorkflowStatus(main_path, os.path.basename(run)) if os.path.isfile(main_path) else None
     offsets = {}
     labeled = set()
-    started, resulted = set(), set()
+    started, resulted, failed = set(), set(), set()
     tags = {}
 
     def process():
@@ -550,21 +634,36 @@ def main():
                         elif isinstance(res, str):
                             summ = res
                         print(f"{GREEN}{BOLD}✔ {jtag} RESULT{RESET} {GREEN}{clip(summ, w-16)}{RESET}")
+                    elif jt == "failed":
+                        failed.add(ja)
+                        print(f"{RED}{BOLD}✘ {jtag} failed{RESET}")
                 else:
                     for out in render_agent_line(o, tags[aid], agent_color(aid), w, full, result_lines):
                         print(out)
-        if started and resulted >= started and follow:
-            # all started agents have results -> run complete
-            return True
-        return False
+        sys.stdout.flush()
+        if status is not None:
+            status.refresh()
+            if status.task_id:
+                return status.state != "running"
+        # No Workflow result for this run in the main transcript: every started agent ending is
+        # the only end there is.
+        return bool(started) and (resulted | failed) >= started
 
     try:
         done = process()
         while follow and not done:
             bounded_poll_wait(0.6)
             done = process()
-        if done:
-            print(f"\n{BOLD}{GREEN}═══ RUN COMPLETE ({len(resulted)} agents) ═══{RESET}")
+        if done and follow:
+            state = status.state if status is not None and status.task_id else "completed"
+            mark = GREEN if state == "completed" else RED
+            how = f": {status.summary}" if status is not None and status.summary else ""
+            print(f"\n{BOLD}{mark}═══ RUN {state.upper()} ({len(resulted)} results, "
+                  f"{len(failed)} failed){how} ═══{RESET}")
+            if linger_s > 0:
+                print(f"{DIM}closing in {linger_s} s{RESET}")
+                sys.stdout.flush()
+                bounded_poll_wait(linger_s)
     except KeyboardInterrupt:
         print(f"\n{DIM}(detached; run keeps going){RESET}")
     return 0

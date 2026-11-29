@@ -23,6 +23,6 @@ The launcher resolves the run dir, opens a kitty split in the tab holding `$KITT
 
 ## Notes
 
-- The run dir is `~/.claude/projects/<proj>/<session>/subagents/workflows/wf_<id>/` (`journal.jsonl` = workflow-level started/result events; `agent-<id>.jsonl` = per-agent transcript). The renderer follows all of them live and prints a `RUN COMPLETE (<n> agents)` banner once every started agent has a result.
+- The run dir is `~/.claude/projects/<proj>/<session>/subagents/workflows/wf_<id>/` (`journal.jsonl` = workflow-level started/result events; `agent-<id>.jsonl` = per-agent transcript). The renderer follows all of them live until the main session's transcript carries the finished task notification for the run's Workflow task (or a TaskStop naming it), or, with no such transcript, until every started agent has a result or failed. It then prints a `RUN <status>` banner and exits 5 s later (`--linger S`), so the split closes on its own. Tested by `scripts/test-watch-workflow-end.py`.
 - This is read-only observability. To *steer* a running workflow, use the `.workflow-steering/<label>/steer.md` channel (see `scripts/steering/README.md`), which is separate.
 - If the user wants to watch a run that is not the latest, get its `wf_...` id from the Workflow tool result and pass it as `RUNID`.
