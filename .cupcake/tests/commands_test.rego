@@ -199,6 +199,214 @@ single_text(texts) := t if {
 	some t in texts
 }
 
+# --- a heredoc body is data, in both shapes it arrives in (bd er-effects-rs-ck5a) -----
+#
+# The typed shape keeps its newlines, which is what `opa test` feeds a policy. The
+# delivered shape is what the engine hands a policy in production: every unquoted newline
+# already a space, so the body is welded onto the command that reads it. Each case below is
+# asserted in the shape it reaches a guard in; the delivered ones are the regressions.
+
+# The measured denial, rebuilt: a commit message whose body quotes a pipeline in backticks,
+# a build piped into grep, and a recursive removal. None of it is a command.
+commit_body := concat("", [
+	"fix(x): the guard read this message\n\n",
+	"The old check ran `cargo check | grep error`; then ", root_delete, " ran too.\n",
+])
+
+commit_typed := concat("", ["git commit -F - <<'EOF'\n", commit_body, "EOF"])
+
+# The same command as the engine delivers it: newlines collapsed to spaces.
+commit_delivered := concat(" ", [w | some w in split(replace(commit_typed, "\n", " "), " "); w != ""])
+
+# An apostrophe in the body makes the engine read the rest of the text as quoted, so the
+# newlines after it survive while the one ending the opener's line does not.
+commit_hybrid := concat("", [
+	"git commit -F - <<'EOF' fix(x): don't read this as shell\n\n",
+	"The old check ran `cargo check | grep error` and ", root_delete, "\nEOF",
+])
+
+body_is_inert(text) if {
+	not contains(text, "|")
+	not contains(text, "`")
+	not contains(text, ";")
+	not commands.has_command_verb(text, "grep")
+	not commands.has_command_verb(text, "rm")
+	not commands.has_command_verb(text, "cargo")
+}
+
+test_commit_message_heredoc_body_is_data_typed if {
+	text := single_text(commands.executed_texts(commit_typed))
+	body_is_inert(text)
+	commands.has_command_verb(text, "git")
+}
+
+test_commit_message_heredoc_body_is_data_delivered if {
+	text := single_text(commands.executed_texts(commit_delivered))
+	body_is_inert(text)
+	commands.has_command_verb(text, "git")
+}
+
+test_commit_message_heredoc_body_with_an_apostrophe_is_data if {
+	body_is_inert(single_text(commands.executed_texts(commit_hybrid)))
+}
+
+# The words stay; only the command positions go. A guard that pairs a verb with a path
+# still finds a path the body names.
+test_heredoc_body_keeps_its_words if {
+	text := single_text(commands.executed_texts(commit_delivered))
+	contains(text, "cargo check")
+	contains(text, "grep error")
+}
+
+# A wrapper the message merely quotes is not a payload: its quotes went with the body.
+test_wrapper_quoted_in_a_heredoc_body_is_not_a_payload if {
+	text := concat("", ["git commit -F - <<'EOF'\nthe bypass form was bash -c '", push_main, "'\nEOF"])
+	count(commands.executed_texts(text)) == 1
+	count(commands.executed_texts(replace(text, "\n", " "))) == 1
+}
+
+# The command substitution form a commit is also written in. The engine keeps the newlines
+# inside the double quotes, and the `$(` keeps the text from being read as quoted spans, but
+# the body is input to `cat` and is read as data all the same.
+test_commit_message_in_a_quoted_command_substitution_is_data if {
+	text := concat("", [`git commit -m "$(cat <<'EOF'`, "\n", commit_body, "EOF\n)\""])
+	resolved := single_text(commands.executed_texts(text))
+	not contains(resolved, "| grep")
+	not commands.has_command_verb(resolved, "rm")
+}
+
+# --- what comes after the terminator is still shell -------------------------------
+
+push_after(text) if {
+	some t in commands.executed_texts(text)
+	commands.has_command_verb(t, "git")
+	regex.match(`git push origin main`, t)
+	words := commands.command_slot_words(t)
+	some index, word in words
+	word == "git"
+	commands.word_in_command_slot(words, index)
+}
+
+test_command_after_the_terminator_is_seen_typed if {
+	push_after(concat("", ["cat > f.md <<'EOF'\nnotes `x` | y\nEOF\n", push_main]))
+}
+
+# The case that used to be invisible in production: no newline left after the terminator,
+# and no separator either when the hook shim passed the command through untouched.
+test_command_after_the_terminator_is_seen_delivered if {
+	push_after(concat("", ["cat > f.md <<'EOF' notes `x` | y EOF ", push_main]))
+}
+
+# The shape the hook shim hands over when it could rewrite the command.
+test_command_after_the_terminator_is_seen_after_the_shim if {
+	push_after(concat("", ["cat > f.md <<'EOF' notes | y EOF; ", push_main]))
+}
+
+test_command_after_two_heredocs_is_seen if {
+	push_after(concat("", ["cat <<'A' > x one | a A cat <<'B' > y two | b B ", push_main]))
+}
+
+# A here-string has no body; the heredoc after it is still read, and the command after
+# that is still shell.
+test_heredoc_after_a_here_string_is_read if {
+	text := concat("", [`python3 -c "print(1)" <<< "x"; cat > f <<'EOF' a | b EOF `, push_main])
+	push_after(text)
+	some t in commands.executed_texts(text)
+	not contains(t, "a | b")
+}
+
+# --- what stays as typed, because it could run ------------------------------------
+
+# Bash reads an unterminated body to the end of input. As data it would hide every line
+# after the operator, so it stays as typed, separators and all.
+test_unterminated_heredoc_stays_visible_typed if {
+	text := concat("", ["cat > f <<'EOF'\nbody; ", push_main])
+	commands.executed_texts(text) == {text}
+	push_after(text)
+}
+
+test_unterminated_heredoc_stays_visible_delivered if {
+	text := concat("", ["cat > f <<'EOF' body; ", push_main])
+	commands.executed_texts(text) == {text}
+	push_after(text)
+}
+
+# A command chained on the opener's line is shell, in either shape.
+test_command_on_the_opener_line_is_seen_typed if {
+	push_after(concat("", ["cat > f.md <<'EOF' && ", push_main, "\nnotes\nEOF"]))
+}
+
+test_command_on_the_opener_line_is_seen_delivered if {
+	push_after(concat("", ["cat > f.md <<'EOF' && ", push_main, " notes EOF"]))
+}
+
+# The hook shim turns the body's newlines into `; ` when the opener line carries more than
+# redirections, and a terminator behind a `;` is refused, so the command stays visible.
+test_shim_marked_opener_line_is_seen if {
+	push_after(concat("", ["cat <<'EOF' notes && ", push_main, "; body; EOF"]))
+}
+
+# Known residue, pinned so closing it shows up as a red test. Delivered, unmarked by the
+# shim, an opener line that goes on with a plain word and then a command is one run of
+# words with the body, and the command is read as body. The shim marks this shape whenever
+# it can rewrite the command (test_shim_marked_opener_line_is_seen); it cannot after
+# passing a command through untouched (more than one heredoc, `$(` outside the body).
+test_known_residue_unmarked_opener_line_word_then_command if {
+	not push_after(concat("", ["cat <<'EOF' notes && ", push_main, " body EOF"]))
+}
+
+test_heredoc_piped_into_a_shell_stays_a_program if {
+	typed := concat("", ["cat <<'EOF' | bash\n", push_main, "\nEOF"])
+	regex.match(`(?m)^git push`, single_text(commands.executed_texts(typed)))
+	push_after(concat("", ["cat <<'EOF' | bash; ", push_main, "; EOF"]))
+}
+
+# A shell anywhere in the opener reads the body, not only one standing right before `<<`.
+test_shell_with_arguments_before_the_operator_reads_the_body if {
+	text := concat("", ["bash -s x <<'EOF'\n", push_main, "\nEOF"])
+	regex.match(`(?m)^git push`, single_text(commands.executed_texts(text)))
+}
+
+test_xargs_reads_the_body if {
+	text := concat("", ["xargs -I{} sh -c {} <<'EOF'\n", push_main, "\nEOF"])
+	regex.match(`(?m)^git push`, single_text(commands.executed_texts(text)))
+}
+
+# An unquoted tag expands its body: a substitution in it runs.
+test_unquoted_tag_body_with_a_substitution_stays_visible if {
+	text := concat("", ["cat <<EOF\n$(", root_delete, ")\nEOF"])
+	commands.has_command_verb(single_text(commands.executed_texts(text)), "rm")
+}
+
+test_quoted_tag_body_with_a_substitution_is_data if {
+	text := concat("", ["cat <<'EOF'\n$(", root_delete, ")\nEOF"])
+	not commands.has_command_verb(single_text(commands.executed_texts(text)), "rm")
+}
+
+# `<<` inside a double-quoted string is text, and a `$(` beside it runs.
+test_operator_inside_a_quoted_string_is_not_a_heredoc if {
+	text := concat("", [`echo "<<'EOF' x $(`, root_delete, `) EOF"`])
+	commands.has_command_verb(single_text(commands.executed_texts(text)), "rm")
+}
+
+# Inside an open `$(`, the line after the terminator may close it and go on with the outer
+# command's operands, so no separator is written there: the removal keeps its operand.
+test_no_separator_inside_an_open_substitution if {
+	text := "rm -rf $(cat <<'EOF' foo EOF ) .cupcake"
+	some t in commands.executed_texts(text)
+	some segment in commands.shell_segments(t)
+	commands.has_command_verb(segment, "rm")
+	contains(segment, ".cupcake")
+}
+
+# Redirections after the tag are the opener's, and stay visible.
+test_redirect_after_the_tag_stays_visible if {
+	text := single_text(commands.executed_texts("cat <<'EOF' > f.md notes; more | x EOF"))
+	contains(text, "> f.md")
+	not contains(text, ";")
+	not contains(text, "|")
+}
+
 # --- unreadable payloads are reported, never silently dropped -----------------
 
 test_unquoted_payload_is_unparsed if {
@@ -291,9 +499,14 @@ test_comment_beside_a_substitution_leaves_text_raw if {
 	commands.executed_texts(text) == {text}
 }
 
-test_heredoc_beside_a_substitution_leaves_text_raw if {
+# The single-quote reading beside a substitution still never reads a heredoc: its body's
+# apostrophes are prose. The body is data now, read by heredoc_resolved, so the apostrophe is
+# gone with the body's anchors and the push after the terminator keeps its command position.
+test_heredoc_beside_a_substitution_keeps_the_statement_after_it if {
 	text := concat("", ["x=$(date); cat <<EOF\nit's\nEOF\n", push_main, "\necho 'z'"])
-	commands.executed_texts(text) == {text}
+	some t in commands.executed_texts(text)
+	contains(t, concat("", ["EOF ; ", push_main]))
+	not contains(t, "it's")
 }
 
 # A substitution inside single quotes is literal text and is neutralised with the rest.
@@ -657,10 +870,10 @@ test_double_quoted_and_backslash_tags_are_literal if {
 }
 
 test_backslash_tag_is_read if {
-	opener := commands.heredoc_opener(`\EOF rest`)
-	opener.tag == "EOF"
-	opener.quote == `\`
-	opener.full == `\EOF`
+	op := commands.heredoc_operator(`\EOF rest`)
+	op.tag == "EOF"
+	op.quoted
+	op.length == count(`\EOF`)
 }
 
 test_backslash_tag_opens_a_data_span if {
