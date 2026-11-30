@@ -95,6 +95,27 @@ def run_signal(event: dict, env: dict | None = None) -> str:
     return proc.stdout.strip()
 
 
+# The verdict cases ask the reader what a write does to the set, with as long as the check takes.
+# Through the signal they asked it inside cupcake's 5 s as well, and a check that did not finish
+# there answers `unchecked`, which the signal promises when it runs out of time: on 2026-11-29, under
+# a load average near 40 on 4 cores, one check took 0.74-2.13 s of wall for 0.63-0.70 s of CPU and a
+# case that needs two ran past the 4.2 s budget, so a correct reader failed the case. What the
+# signal promises inside its budget is checked by the `budget:` cases below, through the signal.
+VERDICT_DEADLINE_SECONDS = 60.0
+
+
+def run_reader(event: dict) -> str:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import cupcake_rego_compile_check as reader
+
+    saved = reader.DEADLINE_SECONDS
+    reader.DEADLINE_SECONDS = VERDICT_DEADLINE_SECONDS
+    try:
+        return reader.judge(event).strip()
+    finally:
+        reader.DEADLINE_SECONDS = saved
+
+
 def pre(tool: str, tool_input: dict, cwd: str) -> dict:
     return {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": cwd}
 
@@ -130,7 +151,7 @@ def main() -> int:
             total += 1
             if setup:
                 setup()
-            out = run_signal(event, env)
+            out = run_signal(event, env) if env is not None else run_reader(event)
             got = verdict(out)
             problems = [] if got == want else [f"want {want}, got {got}"]
             problems += [f"output lacks {s!r}" for s in must if s not in out]
@@ -207,6 +228,21 @@ def main() -> int:
         case("set already broken in another file; breaking this one is still refused",
              pre("Edit", {"file_path": str(policy), **BREAKING_EDIT}, cwd), ERROR,
              ("value_of",), setup=break_other)
+        # Through the signal, inside its budget: a breaking Edit while another file is already
+        # broken, which needs two compiles, answers with its verdict or with `unchecked` and the
+        # time it ran out of. An empty answer would be an allow: the reader cut off by the wrapper's
+        # `timeout 4.8` before it could say anything, which killing only cupcake on a timeout did.
+        total += 1
+        break_other()
+        out = run_signal(pre("Edit", {"file_path": str(policy), **BREAKING_EDIT}, cwd))
+        got = verdict(out)
+        if not (got == ERROR and "value_of" in out
+                or got == UNCHECKED and ("timed out" in out or "no time left" in out)):
+            failures += 1
+            print(f"FAIL budget: a breaking Edit while another file is broken: want error, or "
+                  f"unchecked for time, got {got} ({out[:300]!r})", file=sys.stderr)
+        else:
+            print(f"ok   [{got}] budget: a breaking Edit while another file is broken")
         broken_other.unlink()
         # The check cannot run: it allows and says so.
         bare = {**os.environ, "PATH": "/usr/bin:/bin", "CUPCAKE_BIN": ""}

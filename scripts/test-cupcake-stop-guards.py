@@ -946,6 +946,20 @@ CASES = [
         "running (status: completed)', which is still the close -- must NOT halt",
     ),
     Case(
+        "unclosed_finished_agent_stale_copy_after_resume.jsonl",
+        None,
+        "session 9853a628, agent adbff4ec069f94cc0: its finished notification was enqueued, the "
+        "agent was resumed by SendMessage, and the remove and the queued_command copy of that same "
+        "notification were written after the resume. They end the run before it, and the resumed "
+        "run was still reading files -- must NOT halt (a TaskStop would kill live work)",
+    ),
+    Case(
+        "unclosed_finished_agent_resumed_then_finished.jsonl",
+        "you have not closed them: a4d14f2d4d71a5ba0",
+        "the same stale copy after the resume, then the resumed run's own finished notification "
+        "(cumulative usage 140 tool uses, not 111) with no TaskStop after it -- must halt",
+    ),
+    Case(
         "unclosed_finished_workflow.jsonl",
         "you have not closed them: w7o94dimq (\"workflow wf_015a442b-193:",
         "the 2026-11-18 shape: Workflow run w7o94dimq (wf_015a442b-193) notified completed, the turn "

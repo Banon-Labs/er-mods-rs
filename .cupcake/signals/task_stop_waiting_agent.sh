@@ -33,7 +33,9 @@ case "$event" in
 esac
 
 # Same budget as `push_authorization.sh`: cupcake drops a discovered signal after 5 s. On the
-# 46 MB transcript of session 5ec7b779 the reader takes about 1.5 s; on its 202 MB transcript and 183
-# subagent transcripts, 2.1 s for an agent and 0.4 s for a shell (measured 2026-11-28).
+# 202 MB transcript of session 5ec7b779 and its 367 subagent transcripts the reader spent about
+# 3.9 s of CPU on an agent, parsing the whole transcript, and ran past this cap even on a quiet
+# machine; it now parses only the lines naming the task, about 0.6 s of CPU for an agent and 0.75 s
+# for a shell (measured 2026-11-29, `agent_events` in the reader).
 printf '%s' "$event" | timeout 4.5 python3 "$reader" 2>/dev/null || true
 exit 0

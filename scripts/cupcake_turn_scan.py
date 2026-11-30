@@ -850,6 +850,22 @@ RESUMING_AGENT_RE = re.compile(r"\bResuming agent\b")
 _AGENT_EVENT_TYPES = ("user", "assistant", "attachment", "queue-operation")
 
 
+def _notification_key(body: str) -> str:
+    """One notification's identity across its carriers.
+
+    The harness writes a notification up to three times: the `queue-operation` enqueue, then the
+    `remove` and the `queued_command` attachment (or a user event) when it is delivered, which can be
+    after the main session has acted on the first copy. In session 9853a628 agent adbff4ec069f94cc0's
+    finished notification was enqueued at event 5944, the main session resumed the agent at 5964, and
+    the remove (5969) and the attachment (5971) of the same notification then read as a second finish
+    while the agent was working on the resumed message. All three bodies were byte-identical. A real
+    later stop differs: its `<usage>` is cumulative (tool_uses and duration_ms grow across resumes),
+    and of 297 finished notifications after a resume in every transcript under ~/.claude/projects
+    (2026-11-29) only those two repeated a body seen before the resume.
+    """
+    return " ".join(body.split())
+
+
 @dataclass
 class Subagent:
     agent_id: str
@@ -881,6 +897,8 @@ def finished_open_agents(events: list[dict]) -> list[Subagent]:
                     completed)", "No task found with ID"), and the call is still the main session
                     closing it. Also the "was stopped by Claude" notification that answers a stop,
                     and a foreground Agent call, whose whole result came back inline.
+    Each notification acts once: a later copy of it (the harness's remove or delivery of one it had
+    enqueued) changes nothing, so a copy delivered after a resume does not finish the resumed run.
     An agent is returned when it is `finished` at the end of the transcript. There is no recency
     cutoff: an agent left open twenty turns ago is as open as one that finished in this turn.
 
@@ -924,6 +942,7 @@ def workflow_states(events: list[dict]) -> list[Subagent]:
     """
     runs: dict[str, Subagent] = {}
     launches: set[str] = set()   # Workflow tool_use ids awaiting their result
+    applied: set[tuple[str, str]] = set()  # (task id, `_notification_key`) already acted on
 
     def mark(task_id: str, state: str, index: int) -> None:
         run = runs.get(task_id)
@@ -943,6 +962,10 @@ def workflow_states(events: list[dict]) -> list[Subagent]:
                     status = TASK_STATUS_RE.search(body)
                     if not task_id or not status or task_id.group(1) not in runs:
                         continue
+                    key = (task_id.group(1), _notification_key(body))
+                    if key in applied:
+                        continue  # a later copy of one already acted on (`_notification_key`)
+                    applied.add(key)
                     value = status.group(1).lower()
                     if value in WORKFLOW_FINISHED_STATUSES:
                         mark(task_id.group(1), "finished", index)
@@ -995,6 +1018,7 @@ def subagent_states(events: list[dict]) -> list[Subagent]:
     agents: dict[str, Subagent] = {}
     launches: dict[str, str] = {}   # Agent tool_use id -> its description
     resumes: dict[str, str] = {}    # SendMessage tool_use id -> its `to`
+    applied: set[tuple[str, str]] = set()  # (agent id, `_notification_key`) already acted on
 
     def mark(agent_id: str, state: str, index: int, description: str = "") -> None:
         agent = agents.get(agent_id)
@@ -1016,6 +1040,12 @@ def subagent_states(events: list[dict]) -> list[Subagent]:
                     task_id = TASK_ID_RE.search(body)
                     if not task_id or task_id.group(1) not in agents:
                         continue
+                    # A later copy of a notification already acted on refers to the run it ended,
+                    # not to a run a resume or a stop started since (`_notification_key`).
+                    key = (task_id.group(1), _notification_key(body))
+                    if key in applied:
+                        continue
+                    applied.add(key)
                     summary = TASK_SUMMARY_RE.search(body)
                     parsed = AGENT_SUMMARY_RE.match(summary.group(1)) if summary else None
                     if parsed is None:

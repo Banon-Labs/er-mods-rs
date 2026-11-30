@@ -61,28 +61,33 @@ def launch(uid: str, agent: str, desc: str) -> list[dict]:
     ]
 
 
-def note(agent: str, desc: str, tail: str = "finished", status: str = "completed") -> str:
+def note(agent: str, desc: str, tail: str = "finished", status: str = "completed", uses: int = 111) -> str:
+    """`uses` sets the `<usage>` block, which the harness keeps cumulative across resumes, so a later
+    stop of the same agent carries larger numbers than an earlier one."""
     return (f"<task-notification>\n<task-id>{agent}</task-id>\n<output-file>/tmp/x/{agent}.output"
             f"</output-file>\n<status>{status}</status>\n<summary>Agent \"{desc}\" {tail}</summary>\n"
             "<note>A task-notification fires each time this agent stops with no live background "
             "children of its own.</note>\n<result>Done; the changed files are listed below.</result>\n"
+            f"<usage><subagent_tokens>{uses * 2860}</subagent_tokens><tool_uses>{uses}</tool_uses>"
+            f"<duration_ms>{uses * 28641}</duration_ms></usage>\n"
             "</task-notification>")
 
 
-def finished(agent: str, desc: str) -> dict:
-    return user(note(agent, desc))
+def finished(agent: str, desc: str, uses: int = 111) -> dict:
+    return user(note(agent, desc, uses=uses))
 
 
 def waiting(agent: str, desc: str) -> dict:
     return user(note(agent, desc, "is waiting on its own background work"))
 
 
-def queued(agent: str, desc: str) -> dict:
-    return {"type": "attachment", "attachment": {"type": "queued_command", "prompt": note(agent, desc)}}
+def queued(agent: str, desc: str, uses: int = 111) -> dict:
+    return {"type": "attachment",
+            "attachment": {"type": "queued_command", "prompt": note(agent, desc, uses=uses)}}
 
 
-def enqueued(agent: str, desc: str) -> dict:
-    return {"type": "queue-operation", "operation": "enqueue", "content": note(agent, desc)}
+def enqueued(agent: str, desc: str, uses: int = 111, operation: str = "enqueue") -> dict:
+    return {"type": "queue-operation", "operation": operation, "content": note(agent, desc, uses=uses)}
 
 
 def blob(agent: str, desc: str) -> dict:
@@ -173,10 +178,32 @@ CASES = [
      [user("go"), *launch("l1", A1, D1), finished(A1, D1), *resume("r1", A1), say(REPORT)], ALLOW, (), ()),
     ("finished, resumed, finished again, closed only before the resume",
      [user("go"), *launch("l1", A1, D1), finished(A1, D1), *stop("s1", A1), *resume("r1", A1),
-      finished(A1, D1), say(REPORT)], HALT, (A1,), ()),
+      finished(A1, D1, uses=140), say(REPORT)], HALT, (A1,), ()),
     ("finished, resumed, finished again, closed after the second finish",
-     [user("go"), *launch("l1", A1, D1), finished(A1, D1), *resume("r1", A1), finished(A1, D1),
+     [user("go"), *launch("l1", A1, D1), finished(A1, D1), *resume("r1", A1), finished(A1, D1, uses=140),
       *stop("s1", A1), say(REPORT)], ALLOW, (), ()),
+    # Session 9853a628, agent adbff4ec069f94cc0: its finished notification was enqueued, the main
+    # session resumed it, and only then were the remove and the queued_command attachment of that
+    # same notification written. They end the run before the resume, not the resumed one.
+    ("finished copy enqueued before a resume, delivered after it: the resumed run is still running",
+     [user("go"), *launch("l1", A1, D1), enqueued(A1, D1), *resume("r1", A1),
+      enqueued(A1, D1, operation="remove"), queued(A1, D1), say(REPORT)], ALLOW, (), ()),
+    ("same, and then the resumed run really finishes",
+     [user("go"), *launch("l1", A1, D1), enqueued(A1, D1), *resume("r1", A1),
+      enqueued(A1, D1, operation="remove"), queued(A1, D1), enqueued(A1, D1, uses=140),
+      queued(A1, D1, uses=140), say(REPORT)], HALT, (A1, D1), ()),
+    ("same, the real finish delivered only as a user event",
+     [user("go"), *launch("l1", A1, D1), enqueued(A1, D1), *resume("r1", A1), queued(A1, D1),
+      finished(A1, D1, uses=140), say(REPORT)], HALT, (A1,), ()),
+    ("a copy of the finished notification delivered after the TaskStop does not reopen it",
+     [user("go"), *launch("l1", A1, D1), enqueued(A1, D1), *stop("s1", A1), queued(A1, D1), say(REPORT)],
+     ALLOW, (), ()),
+    ("workflow: a copy of its completed notification delivered after the TaskStop does not reopen it",
+     [user("go"), *workflow_launch("w1"),
+      {"type": "queue-operation", "operation": "enqueue", "content": workflow_note()},
+      *stop("s1", W1, "missing"),
+      {"type": "attachment", "attachment": {"type": "queued_command", "prompt": workflow_note()}},
+      say(REPORT)], ALLOW, (), ()),
     ("two agents, one closed and one not: names only the open one",
      [user("go"), *launch("l1", A1, D1), *launch("l2", A2, D2), finished(A1, D1), finished(A2, D2),
       *stop("s2", A2, "missing"), say(REPORT)], HALT, (A1, D1), (A2, D2)),

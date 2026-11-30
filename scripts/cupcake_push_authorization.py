@@ -94,7 +94,9 @@ SHELL_META = set(";&|<>()`$\n\r\\*?[]{}~!#")
 # start, re-reading on inotify writes. Measured 2026-10-14: cupcake 0.5.2 gives a discovered signal
 # 5 s (`default_timeout()` in cupcake-core's `engine/rulebook.rs`), and `push_authorization.sh`
 # stops this reader at 4.5 s so it never records a spend for a push cupcake already denied. The rest
-# of the decision takes 0.25-0.3 s on an 18 MB transcript (0.24 s on 184 MB, 2026-11-26). A tool_use
+# of the decision takes 0.25-0.3 s on an 18 MB transcript (0.24 s on 184 MB, 2026-11-26), and runs
+# during the wait rather than after it (`prompt_and_chain`), so a loaded machine's slower decision
+# does not end past the cap when the line never lands. A tool_use
 # line landed 0.10-0.11 s after its `timestamp` in a subagent transcript, and later than 1.06 s in a
 # busy main session (see `last_prompt`).
 LOCATE_DEADLINE_SECONDS = 3.0
@@ -675,26 +677,58 @@ def prompt_and_chain(path: str, tool_use_id: str, deadline: float) -> tuple[str,
     # appended, on each inotify write, until `deadline` (one read without inotify); a line that never
     # arrives still denies. The wait looks for the plain spelling; holders are then counted over the
     # whole snapshot, every spelling included (`TranscriptIndex.holders`).
+    #
+    # The answer from the bytes on disk is worked out before the wait, not after it. In the main
+    # session the line is never on disk while this hook runs, so every push waited the whole
+    # `deadline` and only then started work that costs 1.4-1.5 s on a 256 MiB transcript when the
+    # machine is loaded: 3.0 + 1.5 s ran past the signal's 4.5 s cap and the push was denied
+    # (`test-push-authorization-signal.py`, "answers inside the signal's cap (the call's line
+    # absent)", 2026-11-29). Now the wait and the work overlap, and the work is done again only
+    # when bytes landed during the wait.
     plain_tool_use_id(tool_use_id)
     try:
         writes: FileEvents | None = FileEvents(path, IN_MODIFY)
     except OSError:
         writes = None
+    early: tuple[tuple, tuple | Refused] | None = None  # (what it was read from, its answer)
     try:
         snapshot = Snapshot(path)
         snapshot.refresh()
         while (not snapshot.holds(tool_use_id) and writes is not None
-               and time.monotonic() < deadline and writes.wait(deadline - time.monotonic())):
+               and time.monotonic() < deadline):
+            if early is None:
+                early = (_read_from(snapshot), _answer_or_refusal(snapshot, tool_use_id))
+            if not writes.wait(deadline - time.monotonic()):
+                break
             snapshot.refresh()
     finally:
         if writes is not None:
             writes.close()
+    if early is not None and early[0] == _read_from(snapshot):
+        answer = early[1]
+    else:
+        answer = _answer_or_refusal(snapshot, tool_use_id)
+    if isinstance(answer, Refused):
+        raise answer
+    return answer
+
+
+def _read_from(snapshot: Snapshot) -> tuple:
+    """What an answer from `snapshot` was worked out from: the file, and how much of it."""
+    return snapshot.identity, len(snapshot.data)
+
+
+def _answer_or_refusal(snapshot: Snapshot, tool_use_id: str) -> tuple[str, str, list[dict]] | Refused:
+    """`prompt_and_chain`'s answer from the bytes `snapshot` holds now, or the refusal it raised."""
     index = TranscriptIndex(snapshot.data, carriage=snapshot.carriage,
-                            plain_hits={tool_use_id: snapshot.hits})
-    while True:
-        found = chain_in(index, tool_use_id)
-        if index.covers(found[2]):
-            return found
+                            plain_hits={tool_use_id: list(snapshot.hits)})
+    try:
+        while True:
+            found = chain_in(index, tool_use_id)
+            if index.covers(found[2]):
+                return found
+    except Refused as r:
+        return r
 
 
 def chain_in(by_uuid: TranscriptIndex, tool_use_id: str) -> tuple[str, str, list[dict]]:

@@ -21,7 +21,7 @@ ratchet measures exactly what it measured before.
 
 | scope | files | lines |
 |---|---:|---:|
-| all ledgered source | 73 | 36,320 |
+| all ledgered source | 73 | 36,321 |
 | excluding `startup_hooks/**` | 43 | 25,089 |
 | `startup_hooks/**` plus `startup_hooks.rs` | 33 | 24,599 |
 | lifecycle S10 split | 5 | 2,275 |
@@ -155,7 +155,7 @@ somebody's in-flight edit.
 | `own_load/drive.rs` | 1,546 | dead-counter census |
 | `startup_hooks/loading_cover/startup_modals_menu_cover.rs` | 1,076 | stale-RVA call-site closure |
 | `lifecycle/task_tick.rs` | 248 | dead-counter census |
-| `input_block.rs` | 1,370 | dead-counter census |
+| `input_block.rs` | 1,371 | dead-counter census |
 | `startup_hooks/diagnostics/system_quit_ownership_repro.rs` | 1,252 | dead-counter census |
 | `trace/menu_trace_hooks.rs` | 1,910 | stale-RVA call-site closure |
 | `own_stepper/bootstrap_drive.rs` | 861 | stale-RVA call-site closure |
@@ -265,7 +265,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `gpu_readback.rs` | 16 | product GPU-readback facade | R4-R5 |
 | `gpu_readback/boot_progress.rs` | 2,407 | loading-bar, boot-cover, and product adapter families | R4-R5 |
 | `gpu_readback/save_picker_overlay.rs` | 48 | product compatibility shim | R17 |
-| `input_block.rs` | 1,370 | product input ownership | `STAY` |
+| `input_block.rs` | 1,371 | product input ownership | `STAY` |
 | `input_trace.rs` | 897 | product diagnostic | D4 |
 | `lifecycle.rs` | 19 | S10 lifecycle facade | R20 |
 | `lifecycle/hook_installers.rs` | 105 | product install ordering | `STAY` |

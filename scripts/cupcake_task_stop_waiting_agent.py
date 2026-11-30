@@ -244,6 +244,106 @@ def _result_text(block: dict) -> str:
     return ""
 
 
+def agent_events(path: str, task_id: str, stop_tools) -> list[dict]:
+    """The events `without_void_stops` and `subagent_states` act on for agent `task_id`, in file
+    order: every line that names `task_id`, and the other half of each tool call among them.
+
+    Parsing every line of session 5ec7b779's 202 MB transcript took 1.9-2.2 s of CPU (measured
+    2026-11-29), and with the rest of the judgement the reader ran past the signal's 4.5 s even on a
+    quiet machine, so the TaskStop it exists to refuse was allowed. What decides one agent's state
+    names its id: the launch result ("agentId: <id>"), its notifications (`<task-id>`), a
+    SendMessage to it, a stop on it. Two halves do not: the Agent call that holds the description,
+    found from its launch result, and the result of a SendMessage or stop call, which
+    `subagent_states` and `without_void_stops` read. So those lines are parsed and nothing else:
+    on that transcript 359 lines for agent a21ecbf56f657ca3d, found and read in 0.09 s of CPU. Parsing
+    only the lines `cupcake_session_tasks.AGENT_LINE_RE` finds still cost 0.97 s there.
+    Checked against the full parse: every one of the 176 agents of that transcript, and of the 11
+    largest others in this project, came out in the same state with the same description (mean
+    0.08 s of CPU per agent there, at most 0.40 s).
+    """
+    import mmap
+    import os
+
+    import cupcake_session_tasks as tasks
+    import cupcake_turn_scan as scan
+
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return []
+    with fh:
+        if os.fstat(fh.fileno()).st_size == 0:
+            return []
+        with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            parsed: dict[int, dict | None] = {}
+            needle, at = task_id.encode(), buf.find(task_id.encode())
+            while at >= 0:
+                line = buf.rfind(b"\n", 0, at) + 1
+                parsed[line] = _event_at(buf, line, tasks, scan)
+                end = buf.find(b"\n", at)
+                at = buf.find(needle, end) if end >= 0 else -1
+            for s, ev in list(parsed.items()):
+                for bid, want, forward in _other_halves(ev, stop_tools):
+                    found = _nearest_holder(buf, s, bid, want, forward, tasks, scan)
+                    if found is not None:
+                        parsed.setdefault(found[0], found[1])
+    return [parsed[s] for s in sorted(parsed) if parsed[s] is not None]
+
+
+def _blocks(ev: dict | None) -> list[dict]:
+    msg = ev.get("message") if isinstance(ev, dict) else None
+    content = msg.get("content") if isinstance(msg, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _other_halves(ev: dict | None, stop_tools) -> list[tuple[str, str, bool]]:
+    """(tool call id, the block type holding the other half, whether it comes later) for each tool
+    call in `ev` whose other half `subagent_states` or `without_void_stops` reads."""
+    out = []
+    for b in _blocks(ev):
+        if b.get("type") == "tool_result" and b.get("tool_use_id"):
+            out.append((str(b["tool_use_id"]), "tool_use", False))
+        elif (b.get("type") == "tool_use" and b.get("id")
+              and (b.get("name") == "SendMessage" or b.get("name") in stop_tools)):
+            out.append((str(b["id"]), "tool_result", True))
+    return out
+
+
+def _nearest_holder(buf, start: int, bid: str, want: str, forward: bool, tasks, scan):
+    """(line start, event) of the nearest line after (or before) `start` holding a `want` block
+    for tool call `bid`, or None. A call and its result are written close together."""
+    needle = json.dumps(bid).encode()
+    end = buf.find(b"\n", start)
+    at = buf.find(needle, end) if forward else buf.rfind(needle, 0, start)
+    while at >= 0:
+        line = buf.rfind(b"\n", 0, at) + 1
+        ev = _event_at(buf, line, tasks, scan)
+        key = "tool_use_id" if want == "tool_result" else "id"
+        if any(b.get("type") == want and str(b.get(key) or "") == bid for b in _blocks(ev)):
+            return line, ev
+        if forward:
+            nxt = buf.find(b"\n", at)
+            at = buf.find(needle, nxt) if nxt >= 0 else -1
+        else:
+            at = buf.rfind(needle, 0, line)
+    return None
+
+
+def _event_at(buf, start: int, tasks, scan) -> dict | None:
+    """The event on the line starting at `start`, or None when it is none `load_events` keeps."""
+    end = buf.find(b"\n", start)
+    raw = buf[start:end if end >= 0 else len(buf)]
+    if tasks.REQUEST_COPY_RE.search(raw, 0, 300):
+        return None
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(ev, dict) or ev.get("type") in scan.REPLAY_EVENT_TYPES:
+        return None
+    return ev
+
+
 def without_void_stops(events: list[dict], task_id: str, tool_use_id: str, stop_tools) -> list[dict]:
     """The events with every stop that has not closed anything taken out: the call being judged, and
     each earlier stop naming `task_id` that got no result or a PreToolUse hook refusal."""
@@ -297,18 +397,18 @@ def last_typed_prompt(path: str, tool_use_id: str) -> str | None:
     return text
 
 
-def shell_owner(path: str, task_id: str) -> tuple[str, str] | None:
+def shell_owner(path: str, task_id: str, subagents: bool = True) -> tuple[str, str] | None:
     """(owner, description) of the shell `task_id` by the transcript that acknowledges its launch:
     "main" for the session's own, else the subagent's id. None when no transcript launched it. The
     session's own transcript is searched first, so a shell it started is never read as a
-    subagent's."""
+    subagent's. With `subagents` false only the session's own is searched."""
     import glob
     import os
 
     import cupcake_session_tasks as tasks
 
     subs = sorted(glob.glob(os.path.join(path[: -len(".jsonl")], "subagents", "agent-*.jsonl")))
-    hit = tasks.launches([path, *subs], [task_id]).get(task_id)
+    hit = tasks.launches([path, *(subs if subagents else ())], [task_id]).get(task_id)
     if hit is None:
         return None
     where, description, _command = hit
@@ -331,19 +431,28 @@ def judge(event: dict, raw_event: str) -> str:
     if not path or not path.endswith(".jsonl"):
         return ""
     tool_use_id = str(event.get("tool_use_id") or "")
-    # A shell first: the byte search is cheap, and the session's own shells and monitors, the stops
-    # the main session must stay free to make, end here without the transcript being parsed.
-    owner = shell_owner(path, task_id)
+    # The session's own shells and monitors first, the stops the main session must stay free to
+    # make: the byte search of its own transcript is cheap and ends them here. Then an agent the
+    # session launched, and only then a shell in the subagents' transcripts: in session 5ec7b779
+    # those were 367 files and 671 MB (2026-11-29), and searching them all for an agent's id cost
+    # 0.81 s of CPU the agent's answer never needed. The order changes no answer while no agent id
+    # is also a shell's: none of 243 agent ids and 465 shell ids in this project's 40 newest
+    # transcripts was both, agent ids being 17 characters long and shell ids 7 or 9 (2026-11-29).
+    owner = shell_owner(path, task_id, subagents=False)
     if owner is not None:
-        if owner[0] == "main":
-            return ""
-        kind, state, who, description = "shell", "shell", owner[0], owner[1]
-    else:
-        events = without_void_stops(scan.load_events(path), task_id, tool_use_id, scan.STOP_TOOLS)
-        agent = next((a for a in scan.subagent_states(events) if a.agent_id == task_id), None)
-        if agent is None or agent.state not in ("running", "waiting"):
+        return ""
+    events = without_void_stops(agent_events(path, task_id, scan.STOP_TOOLS), task_id,
+                                tool_use_id, scan.STOP_TOOLS)
+    agent = next((a for a in scan.subagent_states(events) if a.agent_id == task_id), None)
+    if agent is not None:
+        if agent.state not in ("running", "waiting"):
             return ""
         kind, state, who, description = "agent", agent.state, "main", agent.description
+    else:
+        owner = shell_owner(path, task_id)
+        if owner is None or owner[0] == "main":
+            return ""
+        kind, state, who, description = "shell", "shell", owner[0], owner[1]
     prompt = last_typed_prompt(path, tool_use_id) or ""
     override = asks_to_stop(prompt, kind, task_id, description)
 
