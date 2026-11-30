@@ -199,7 +199,7 @@ single_text(texts) := t if {
 	some t in texts
 }
 
-# --- a heredoc body is data, in both shapes it arrives in (bd er-effects-rs-ck5a) -----
+# --- a heredoc body is data, in both shapes it arrives in -----
 #
 # The typed shape keeps its newlines, which is what `opa test` feeds a policy. The
 # delivered shape is what the engine hands a policy in production: every unquoted newline

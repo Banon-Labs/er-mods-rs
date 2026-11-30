@@ -458,7 +458,7 @@ REWRITE_CASES = [
     ),
     # An opener line with more than redirections after the tag: the body is read as a
     # program, so the line's own commands and the body's stay in command position once the
-    # engine has collapsed the newlines (bd er-effects-rs-ck5a).
+    # engine has collapsed the newlines.
     RewriteCase(
         "opener-line-pipe-reads-the-heredoc",
         "cat <<'EOF' | tee f\ngit push origin main\nEOF",
@@ -742,7 +742,7 @@ DECISION_CASES = [
         "the shim passes this through, and it already failed CLOSED: the engine keeps the "
         "newline (it reads the rest as quoted) and the policies fall back to the raw text",
     ),
-    # Pinned as known-open `allow` until 2026-10-16 (bd er-effects-rs-ck5a). The shim still
+    # Pinned as known-open `allow` until 2026-10-16. The shim still
     # passes two heredocs through untouched, but commands.rego's heredoc_resolved reads up to
     # four in the collapsed text and writes a separator after each terminator, so the push on
     # the last line is in command position again.

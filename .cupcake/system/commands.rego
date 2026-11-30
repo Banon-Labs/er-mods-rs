@@ -411,8 +411,7 @@ shell_payloads_deep(text) := deep if {
 }
 
 # ---------------------------------------------------------------------------
-# A heredoc body is data for the command that reads it (rewritten 2026-10-16,
-# bd er-effects-rs-ck5a)
+# A heredoc body is data for the command that reads it (rewritten 2026-10-16).
 #
 # The body of a heredoc that a non-shell command reads -- `git commit -F - <<'EOF'`,
 # `cat > doc.md <<'EOF'`, `python3 - <<'PY'` -- is that command's input, not shell. It
@@ -1827,7 +1826,7 @@ input_unparsed_shell_payload if {
 #
 #     test-check-sh-accumulates.py   PASS   (check.sh changed)
 #
-# heredoc_resolved now reads the delivered shape too (2026-10-16, bd er-effects-rs-ck5a),
+# heredoc_resolved now reads the delivered shape too (2026-10-16),
 # so in most commands the body reaching this has no command positions left. These spans
 # stay as the second line of defence for the bodies heredoc_resolved keeps as typed --
 # more than four heredocs, an operator inside a quote, an opener line it will not guess

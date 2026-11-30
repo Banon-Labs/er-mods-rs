@@ -563,7 +563,7 @@ def check_dead_logic_inventory() -> list[str]:
         "heredoc_terminated_between + protected_paths.heredoc_tag: DEAD (need an unquoted newline)"
     )
 
-    # (b) Revived, and kept here as the opposite assertion (bd er-effects-rs-ck5a).
+    # (b) Revived, and kept here as the opposite assertion.
     #     commands.heredoc_body_blanked found a body by looking for "\n" + tag, so it
     #     never fired on delivered text and every data heredoc body reached the guards
     #     as shell -- a commit message quoting `cargo check | grep error` was refused.
@@ -696,7 +696,7 @@ SHIM_CASES = [
         False,
         "The agent does not run",
     ),
-    # bd er-effects-rs-ck5a, measured 2026-10-16: a commit message passed through
+    # Measured 2026-10-16: a commit message passed through
     # `git commit -F -` was refused because its body quoted a build piped into grep in
     # backticks. The body is the message, not shell. Written to a file here, because the
     # commit gate (2026-10-17) refuses any commit carrying a heredoc, which would answer this
