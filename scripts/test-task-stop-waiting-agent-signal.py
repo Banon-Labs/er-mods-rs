@@ -93,6 +93,19 @@ def finished(agent: str, desc: str) -> dict:
     return note(agent, desc, "finished")
 
 
+def finished_resuming(agent: str, desc: str) -> dict:
+    """A finished notification whose note says the agent is being resumed with messages a SendMessage
+    queued while it ran (session 9853a628, agent adbff4ec069f94cc0, 2026-11-30T03:38:03Z)."""
+    return {"type": "user", "message": {"content": (
+        f"<task-notification>\n<task-id>{agent}</task-id>\n<status>completed</status>\n"
+        f"<summary>Agent \"{desc}\" finished</summary>\n<note>A task-notification fires each time this "
+        "agent stops with no live background children of its own. The user can send it another message "
+        "and resume it, so the same task-id may notify more than once. One or more messages sent to this "
+        "agent arrived after this run's last step, too late for the result below. The agent is being "
+        "resumed with them and will notify again. Wait for that notification before resending.</note>\n"
+        "<result>Report.</result>\n<usage><tool_uses>41</tool_uses></usage>\n</task-notification>")}}
+
+
 def bash_bg(uid: str, task: str, description: str = "") -> list[dict]:
     inp = {"command": "python3 scripts/long-selftest.py", "run_in_background": True}
     if description:
@@ -239,6 +252,10 @@ CASES = [
      [*BASE, waiting(A1, D1), *hook_refused("s0", A1)], A1, DENY, (A1,), None),
     ("waiting, then resumed by SendMessage (running) is refused too",
      [*BASE, waiting(A1, D1), *resume("r1", A1)], A1, DENY, ("state=running",), None),
+    ("finished with the being-resumed note (running) is refused",
+     [*BASE, finished_resuming(A1, D1)], A1, DENY, ("state=running",), None),
+    ("being-resumed note, then the resumed run's own finish, then TaskStop",
+     [*BASE, finished_resuming(A1, D1), finished(A1, D1)], A1, ALLOW, (), None),
     ("a running agent the user said to stop", [*BASE, typed("stop the agent")], A1, OVERRIDE, (), None),
     ("stopped with the user's word, killed notification, stopped again",
      [*BASE, waiting(A1, D1), stop_call("s0", A1), result("s0", '{"message":"Successfully stopped"}'),

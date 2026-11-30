@@ -255,7 +255,8 @@ class AgentStatus:
       `Agent "<description>" finished`                               -> finished
       `Agent "<description>" is waiting on its own background work`  -> waiting, not an end
       `Agent "<description>" was stopped by Claude`                  -> stopped
-    A TaskStop naming the agent stops it as well, and a SendMessage answered `resumedAgentId` starts
+    A finished one whose note says the agent "is being resumed" with messages that came too late
+    leaves it running (`cupcake_turn_scan.agent_notification_state`). A TaskStop naming the agent stops it as well, and a SendMessage answered `resumedAgentId` starts
     it again. Only lines that carry the agent id are parsed, in file order, so the latest one wins.
     """
 
@@ -302,20 +303,15 @@ class AgentStatus:
                     task_id = s.TASK_ID_RE.search(body)
                     if not task_id or task_id.group(1) != self.agent_id:
                         continue
+                    moved = s.agent_notification_state(body)
+                    if moved is None:
+                        continue
+                    state = "stopped" if moved[0] == "closed" else moved[0]
                     summary = s.TASK_SUMMARY_RE.search(body)
-                    parsed = s.AGENT_SUMMARY_RE.match(summary.group(1)) if summary else None
-                    if parsed is None:
-                        continue
-                    verb = parsed.group(2).lower()
-                    if verb == "finished":
-                        state = "finished"
-                    elif verb.startswith("is waiting on its own background work"):
-                        state = "waiting"
-                    elif verb.startswith("was stopped"):
-                        state = "stopped"
-                    else:
-                        continue
-                    self.state, self.summary = state, " ".join(summary.group(1).split())
+                    text = " ".join(summary.group(1).split())
+                    if state == "running":
+                        text += ", and is being resumed with messages that arrived too late"
+                    self.state, self.summary = state, text
         msg = ev.get("message")
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):

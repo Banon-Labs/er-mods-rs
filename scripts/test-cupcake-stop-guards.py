@@ -960,6 +960,20 @@ CASES = [
         "(cumulative usage 140 tool uses, not 111) with no TaskStop after it -- must halt",
     ),
     Case(
+        "unclosed_finished_agent_resuming_note.jsonl",
+        None,
+        "session 9853a628, agent adbff4ec069f94cc0: a SendMessage was queued while it ran, then its "
+        "finished notification came with the note 'The agent is being resumed with them and will "
+        "notify again'; its own transcript shows it working on the queued messages after that -- "
+        "must NOT halt (a TaskStop would kill live work)",
+    ),
+    Case(
+        "unclosed_finished_agent_resuming_note_then_finished.jsonl",
+        "you have not closed them: a4d14f2d4d71a5ba0",
+        "the same being-resumed notification, then the resumed run's own finished notification "
+        "(cumulative usage 58 tool uses, not 41) with no TaskStop after it -- must halt",
+    ),
+    Case(
         "unclosed_finished_workflow.jsonl",
         "you have not closed them: w7o94dimq (\"workflow wf_015a442b-193:",
         "the 2026-11-18 shape: Workflow run w7o94dimq (wf_015a442b-193) notified completed, the turn "

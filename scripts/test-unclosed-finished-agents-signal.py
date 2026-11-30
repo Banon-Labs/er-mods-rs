@@ -61,13 +61,24 @@ def launch(uid: str, agent: str, desc: str) -> list[dict]:
     ]
 
 
-def note(agent: str, desc: str, tail: str = "finished", status: str = "completed", uses: int = 111) -> str:
+# The note the harness adds when a SendMessage queued to a running agent reached it after its last
+# step (session 9853a628, agent adbff4ec069f94cc0, 2026-11-30T03:38:03Z, verbatim).
+RESUMING_NOTE = (" The user can send it another message and resume it, so the same task-id may notify "
+                 "more than once. One or more messages sent to this agent arrived after this run's last "
+                 "step, too late for the result below. The agent is being resumed with them and will "
+                 "notify again. Wait for that notification before resending.")
+
+
+def note(agent: str, desc: str, tail: str = "finished", status: str = "completed", uses: int = 111,
+         resuming: bool = False) -> str:
     """`uses` sets the `<usage>` block, which the harness keeps cumulative across resumes, so a later
-    stop of the same agent carries larger numbers than an earlier one."""
+    stop of the same agent carries larger numbers than an earlier one. `resuming` adds the note that
+    says the agent is being resumed with messages that came too late."""
     return (f"<task-notification>\n<task-id>{agent}</task-id>\n<output-file>/tmp/x/{agent}.output"
             f"</output-file>\n<status>{status}</status>\n<summary>Agent \"{desc}\" {tail}</summary>\n"
             "<note>A task-notification fires each time this agent stops with no live background "
-            "children of its own.</note>\n<result>Done; the changed files are listed below.</result>\n"
+            f"children of its own.{RESUMING_NOTE if resuming else ''}</note>\n"
+            "<result>Done; the changed files are listed below.</result>\n"
             f"<usage><subagent_tokens>{uses * 2860}</subagent_tokens><tool_uses>{uses}</tool_uses>"
             f"<duration_ms>{uses * 28641}</duration_ms></usage>\n"
             "</task-notification>")
@@ -86,8 +97,23 @@ def queued(agent: str, desc: str, uses: int = 111) -> dict:
             "attachment": {"type": "queued_command", "prompt": note(agent, desc, uses=uses)}}
 
 
-def enqueued(agent: str, desc: str, uses: int = 111, operation: str = "enqueue") -> dict:
-    return {"type": "queue-operation", "operation": operation, "content": note(agent, desc, uses=uses)}
+def enqueued(agent: str, desc: str, uses: int = 111, operation: str = "enqueue",
+             resuming: bool = False) -> dict:
+    return {"type": "queue-operation", "operation": operation,
+            "content": note(agent, desc, uses=uses, resuming=resuming)}
+
+
+def resuming_copies(agent: str, desc: str, uses: int = 41) -> list[dict]:
+    """The four copies session 9853a628 wrote of adbff4ec069f94cc0's finished-but-resuming
+    notification: enqueue (event 6751), remove (6781), the queued_command attachment (6783) and a
+    request copy (6794)."""
+    body = note(agent, desc, uses=uses, resuming=True)
+    return [
+        {"type": "queue-operation", "operation": "enqueue", "content": body},
+        {"type": "queue-operation", "operation": "remove", "content": body},
+        {"type": "attachment", "attachment": {"type": "queued_command", "prompt": body}},
+        {"type": "api-request-blob", "message": {"role": "user", "content": body}},
+    ]
 
 
 def blob(agent: str, desc: str) -> dict:
@@ -195,6 +221,21 @@ CASES = [
     ("same, the real finish delivered only as a user event",
      [user("go"), *launch("l1", A1, D1), enqueued(A1, D1), *resume("r1", A1), queued(A1, D1),
       finished(A1, D1, uses=140), say(REPORT)], HALT, (A1,), ()),
+    # Session 9853a628, agent adbff4ec069f94cc0: a SendMessage queued while it ran, then a finished
+    # notification whose note says "The agent is being resumed with them and will notify again".
+    # Its own transcript shows it working on the queued messages after that.
+    ("finished with the being-resumed note after a queued message: still running",
+     [user("go"), *launch("l1", A1, D1), *queued_message("q1", A1), *resuming_copies(A1, D1),
+      say(REPORT)], ALLOW, (), ()),
+    ("being-resumed note delivered only as a user event: still running",
+     [user("go"), *launch("l1", A1, D1), *queued_message("q1", A1), user(note(A1, D1, resuming=True)),
+      say(REPORT)], ALLOW, (), ()),
+    ("being-resumed note, then the resumed run's own finish (larger usage): halts",
+     [user("go"), *launch("l1", A1, D1), *queued_message("q1", A1), *resuming_copies(A1, D1),
+      enqueued(A1, D1, uses=58), queued(A1, D1, uses=58), say(REPORT)], HALT, (A1, D1), ()),
+    ("being-resumed note, the real finish, then a TaskStop: closed",
+     [user("go"), *launch("l1", A1, D1), *queued_message("q1", A1), *resuming_copies(A1, D1),
+      finished(A1, D1, uses=58), *stop("s1", A1), say(REPORT)], ALLOW, (), ()),
     ("a copy of the finished notification delivered after the TaskStop does not reopen it",
      [user("go"), *launch("l1", A1, D1), enqueued(A1, D1), *stop("s1", A1), queued(A1, D1), say(REPORT)],
      ALLOW, (), ()),

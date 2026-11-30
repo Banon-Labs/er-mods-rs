@@ -835,6 +835,40 @@ def running_background_tasks(events: list[dict]) -> list[RunningTask]:
 TASK_SUMMARY_RE = re.compile(r"<summary>(.*?)</summary>", re.IGNORECASE | re.DOTALL)
 AGENT_SUMMARY_RE = re.compile(r'\A\s*Agent\s+(?:"|&quot;)(.*)(?:"|&quot;)\s+(\S.*?)\s*\Z', re.DOTALL)
 
+# A "finished" notification whose `<note>` says the run goes on: a SendMessage queued while the agent
+# ran ("Message queued for delivery ... If it finishes first, it is resumed with the message and
+# notifies again") reached it after its last step, and the harness resumes it with that message.
+# Surveyed 2026-11-29 over every transcript under ~/.claude/projects: one wording, in the copies of
+# two notifications of session 9853a628 (a4a085eae33bae384 at event 371, adbff4ec069f94cc0 at 6751,
+# whose own transcript shows it working on the queued messages from 03:39Z on):
+#   ... One or more messages sent to this agent arrived after this run's last step, too late for the
+#   result below. The agent is being resumed with them and will notify again. Wait for that
+#   notification before resending.
+# Neither phrase is in any other note surveyed (the waiting note says "notifies again if it does").
+TASK_NOTE_RE = re.compile(r"<note>(.*?)</note>", re.IGNORECASE | re.DOTALL)
+AGENT_RESUMING_NOTE_RE = re.compile(r"\bis\s+being\s+resumed\b|\bwill\s+notify\s+again\b", re.IGNORECASE)
+
+
+def agent_notification_state(body: str) -> tuple[str, str] | None:
+    """(state, description) an agent's `<task-notification>` body moves it to, or None when the body
+    is not one of the shapes surveyed above. A finished one whose note says the agent is being
+    resumed leaves it "running": the resumed run notifies again when it ends."""
+    summary = TASK_SUMMARY_RE.search(body)
+    parsed = AGENT_SUMMARY_RE.match(summary.group(1)) if summary else None
+    if parsed is None:
+        return None
+    verb = parsed.group(2).lower()
+    if verb == "finished":
+        notes = " ".join(n.group(1) for n in TASK_NOTE_RE.finditer(body))
+        state = "running" if AGENT_RESUMING_NOTE_RE.search(notes) else "finished"
+    elif verb.startswith("is waiting on its own background work"):
+        state = "waiting"
+    elif verb.startswith("was stopped"):
+        state = "closed"
+    else:
+        return None  # a wording the 2026-11-11 survey never saw changes nothing
+    return state, parsed.group(1)
+
 # An Agent launch names its agent once: "agentId: a4d14f2d4d71a5ba0 (internal ID ...". A SendMessage
 # that woke a finished agent answers `{"success":true,"message":"Resuming agent a4d14f2",
 # "resumedAgentId":"a4d14f2d4d71a5ba0",...}`; one sent to an agent still running answers "Message
@@ -889,7 +923,9 @@ def finished_open_agents(events: list[dict]) -> list[Subagent]:
     nothing. Sidechain events are skipped for the same reason.
 
     Each agent moves through these states in transcript order:
-      * running  -- an async launch, or a SendMessage answered "Resuming agent" (resumedAgentId);
+      * running  -- an async launch, a SendMessage answered "Resuming agent" (resumedAgentId), or a
+                    finished notification whose note says "The agent is being resumed with them and
+                    will notify again" (`AGENT_RESUMING_NOTE_RE`);
       * finished -- a notification whose summary is `Agent "<description>" finished`;
       * waiting  -- "is waiting on its own background work": parked with jobs of its own, not done;
       * closed   -- a TaskStop (or KillShell) naming its id, whatever the result says: on an agent
@@ -1046,20 +1082,9 @@ def subagent_states(events: list[dict]) -> list[Subagent]:
                     if key in applied:
                         continue
                     applied.add(key)
-                    summary = TASK_SUMMARY_RE.search(body)
-                    parsed = AGENT_SUMMARY_RE.match(summary.group(1)) if summary else None
-                    if parsed is None:
-                        continue
-                    verb = parsed.group(2).lower()
-                    if verb == "finished":
-                        state = "finished"
-                    elif verb.startswith("is waiting on its own background work"):
-                        state = "waiting"
-                    elif verb.startswith("was stopped"):
-                        state = "closed"
-                    else:
-                        continue  # a wording the 2026-11-11 survey never saw changes nothing
-                    mark(task_id.group(1), state, index, parsed.group(1))
+                    moved = agent_notification_state(body)
+                    if moved is not None:
+                        mark(task_id.group(1), moved[0], index, moved[1])
 
         msg = ev.get("message")
         content = msg.get("content") if isinstance(msg, dict) else None
