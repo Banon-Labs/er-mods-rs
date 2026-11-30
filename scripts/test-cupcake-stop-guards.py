@@ -375,6 +375,11 @@ CASES = [
         "punished the same as citing nothing",
     ),
     Case(
+        "unscoped_state_claim.jsonl",
+        "UNSCOPED UNIVERSAL claim about system state",
+        "the verbatim 2026-09-06 closing prose: one mechanism measured, every mechanism claimed",
+    ),
+    Case(
         "unbacked_claim.jsonl",
         "claiming an artifact exists that you did not create",
         "the turn claims a gate was built and wired in, and ships one `bd remember` -- the exact "
