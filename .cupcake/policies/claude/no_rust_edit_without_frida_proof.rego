@@ -153,6 +153,154 @@ conflict_resolution if {
 	matches[0][1] == file_path
 }
 
+proven if {
+	conflict_resolved_from_its_own_sides
+}
+
+# Resolving a conflict, read from the edit itself rather than from git.
+#
+# Measured 2026-10-13: a `git rebase --onto` of two commits stopped on
+# `crates/er-npc-summons/src/addr.rs`, and the Edit resolving it was refused with "no Frida
+# measurement behind it". Its `old_string` was the whole conflict block and its `new_string` held
+# lines from the two sides and nothing else: the `#[cfg(windows)]` `ADD_INVENTORY_EQUIP` from one,
+# the `GET_SPAWN_POS` doc and constant from the other, the duplicate
+# `CS_WORLD_GEOM_MAN_GLOBAL_RVA` dropped. That checkout's `.cupcake/` did not carry the verdict
+# path above yet, but the path also misses conflicts it does carry: it admits an edit only while
+# the git dir holds `rebase-merge`, `rebase-apply`, `MERGE_HEAD`, `CHERRY_PICK_HEAD` or
+# `REVERT_HEAD` (`OPERATION_MARKERS` in scripts/er-frida-evidence.py) and the index still holds
+# unmerged stages for the file. A conflicting `git cherry-pick -n` writes none of those markers
+# (measured 2026-11-29: the linked worktree's git dir held AUTO_MERGE, MERGE_MSG and ORIG_HEAD
+# only), and neither does `git merge --squash`, so their conflicts were refused. A rule decided
+# from the tool input alone does not depend on the reader, the cwd or the git dir.
+#
+# The shape, all of it required:
+#   * `old_string` holds one or more complete conflict blocks: `<<<<<<<`, an optional `|||||||`
+#     base section, `=======`, `>>>>>>>`, in that order, none nested and none left open. The Edit
+#     tool applies an edit only where `old_string` is already in the file.
+#   * every non-blank line of `new_string` inside that context is, trailing whitespace trimmed, a
+#     line of one of the two sides, and is used no more often than the sides hold it -- so a call
+#     cannot be doubled. The base section does not count: taking it restores what both sides
+#     changed.
+#   * no marker line is left in `new_string`.
+#   * text of `old_string` before the first block and after the last one is context, and has to
+#     open and close `new_string` byte for byte, so a deletion of committed code outside the
+#     conflict cannot ride along with the resolution.
+#
+# Residue, stated rather than hidden. Line order is not checked: a resolution usually interleaves
+# the sides, and that also admits reordering lines within one. An empty resolution, which keeps
+# neither side, is admitted too. Text between two blocks of one
+# `old_string` is neither a side nor context, so it must itself be on a side or the edit is
+# refused; such blocks are resolved one at a time. Edit and MultiEdit only, and every edit of a
+# MultiEdit must have the shape -- a Write replaces a whole file and shows no block to choose
+# from, and a Bash call carries no `old_string`.
+conflict_tool_input := object.get(input, "tool_input", {})
+
+conflict_edit_pairs := [[object.get(conflict_tool_input, "old_string", null), object.get(conflict_tool_input, "new_string", null)]] if {
+	tool_name == "Edit"
+	is_object(conflict_tool_input)
+}
+
+# Every entry has to be an object, so a malformed one cannot be skipped while the rest vouch for
+# the call.
+conflict_edit_pairs := [[object.get(edit, "old_string", null), object.get(edit, "new_string", null)] |
+	some edit in edits
+] if {
+	tool_name == "MultiEdit"
+	is_object(conflict_tool_input)
+	edits := object.get(conflict_tool_input, "edits", null)
+	is_array(edits)
+	every edit in edits {
+		is_object(edit)
+	}
+}
+
+conflict_resolved_from_its_own_sides if {
+	count(conflict_edit_pairs) > 0
+	every pair in conflict_edit_pairs {
+		resolves_from_its_sides(pair[0], pair[1])
+	}
+}
+
+# A marker line, by the letter the block grammar below is written in. Matched on the line with its
+# trailing whitespace trimmed, which is how a CRLF file's markers still read as markers.
+conflict_marker(line) := "O" if regex.match(`^<{7}(?: |$)`, line)
+
+conflict_marker(line) := "B" if regex.match(`^\|{7}(?: |$)`, line)
+
+conflict_marker(line) := "S" if line == "======="
+
+conflict_marker(line) := "C" if regex.match(`^>{7}(?: |$)`, line)
+
+conflict_line(line) := trim_right(line, " \t\r")
+
+# What precedes the first marker line and follows the last one, with the newline that joins it to
+# the block, so the comparison with `new_string` is exact text and not a set of lines.
+conflict_context_before(_, first) := "" if first == 0
+
+conflict_context_before(raw, first) := concat("", [concat("\n", array.slice(raw, 0, first)), "\n"]) if first > 0
+
+conflict_context_after(raw, last) := "" if last == count(raw) - 1
+
+conflict_context_after(raw, last) := concat("", ["\n", concat("\n", array.slice(raw, last + 1, count(raw)))]) if {
+	last < count(raw) - 1
+}
+
+resolves_from_its_sides(old, new) if {
+	is_string(old)
+	is_string(new)
+	raw := split(old, "\n")
+	lines := [conflict_line(line) | some line in raw]
+	markers := [i | some i, line in lines; conflict_marker(line)]
+	regex.match(`^(?:OB?SC)+$`, concat("", [conflict_marker(lines[i]) | some i in markers]))
+
+	before := conflict_context_before(raw, markers[0])
+	after := conflict_context_after(raw, markers[count(markers) - 1])
+	startswith(new, before)
+	endswith(new, after)
+	count(new) >= count(before) + count(after)
+	middle := substring(new, count(before), (count(new) - count(before)) - count(after))
+
+	# The lines of each side: from an opening or separator marker up to the next marker. A base
+	# section starts at `|||||||` and is skipped.
+	sides := [line |
+		some k, start in markers
+		conflict_marker(lines[start]) in {"O", "S"}
+		some line in array.slice(lines, start + 1, markers[k + 1])
+		trim_space(line) != ""
+	]
+	kept := [line |
+		some text in split(middle, "\n")
+		line := conflict_line(text)
+		trim_space(line) != ""
+	]
+	every line in kept {
+		count([l | some l in kept; l == line]) <= count([l | some l in sides; l == line])
+	}
+	not conflict_marker_left(new)
+}
+
+conflict_marker_left(text) if {
+	some line in split(text, "\n")
+	conflict_marker(conflict_line(line))
+}
+
+# Said only when the refused edit was replacing a conflict block, because there the Frida advice
+# is the wrong instruction and the agent needs to know which shape would have been admitted.
+conflict_hint := "\n\nThis edit replaces a git conflict block. A resolution is admitted without proof when every non-blank line it keeps is a line of one of the two sides (the base section does not count), none is used more often than the sides hold it, no marker is left, and any context around the block is kept byte for byte. This one does not have that shape." if {
+	conflict_hint_applies
+}
+
+conflict_hint := "" if {
+	not conflict_hint_applies
+}
+
+conflict_hint_applies if {
+	some pair in conflict_edit_pairs
+	is_string(pair[0])
+	some line in split(pair[0], "\n")
+	conflict_marker(conflict_line(line)) == "O"
+}
+
 proven_for(_) if {
 	startswith(evidence, "PROVEN")
 	not telemetry_verdict
@@ -1051,6 +1199,7 @@ deny contains decision if {
 		"severity": "HIGH",
 		"reason": concat("", [
 			block_reason,
+			conflict_hint,
 			"\n\nTarget: ",
 			file_path,
 			"\nEvidence reader said: ",
