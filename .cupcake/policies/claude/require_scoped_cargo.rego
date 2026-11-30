@@ -47,7 +47,7 @@
 #     invocation however many crates it names.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 package cupcake.policies.claude.require_scoped_cargo
 
 import rego.v1
@@ -184,7 +184,7 @@ block_reason := "🧁 Cupcake blocked an UNSCOPED cargo invocation. Name the cra
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	unscoped_cargo
 
 	decision := {

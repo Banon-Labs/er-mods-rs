@@ -28,15 +28,17 @@
 #     allowing, which is the direction a misread should go for a rule that blocks work.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Agent", "Task"]
+#     required_tools: ["Agent", "Task", "agent", "task"]
 #     required_signals: ["tool_miss_report"]
 package cupcake.policies.claude.no_product_work_before_tool_fix
 
 import rego.v1
 
+import data.cupcake.system.commands
+
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name in {"Agent", "Task"}
+	commands.is_any_tool(input, {"Agent", "Task"})
 	reported
 	not on_tool_work
 	decision := {

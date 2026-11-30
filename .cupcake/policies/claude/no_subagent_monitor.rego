@@ -21,11 +21,13 @@
 #     monitor_rate_limit.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Monitor"]
+#     required_tools: ["Monitor", "monitor"]
 #     required_signals: ["subagent_id"]
 package cupcake.policies.claude.no_subagent_monitor
 
 import rego.v1
+
+import data.cupcake.system.commands
 
 # Claude Code sets `agent_id` only on events a subagent raises. cupcake 0.5.2 hands it to a
 # signal's stdin but not to `input` (measured 2026-11-14), so `.cupcake/signals/subagent_id.sh`
@@ -46,7 +48,7 @@ block_reason := "🧁 Cupcake blocked a Monitor in a subagent. Every Monitor eve
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Monitor"
+	commands.is_tool(input, "Monitor")
 	subagent
 
 	decision := {

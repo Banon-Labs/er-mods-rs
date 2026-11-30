@@ -1636,7 +1636,7 @@ opa test "$repo_root/.cupcake/policies/claude/no_ask_without_receiver.rego" "$re
 # throwaway repository, then the policy, then the guard that keeps transcripts unwritten.
 python3 "$repo_root/scripts/test-push-authorization-signal.py"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_any_push.rego" "$repo_root/.cupcake/tests/git_block_any_push_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/transcript_write_guard.rego" "$repo_root/.cupcake/tests/transcript_write_guard_test.rego"
+opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/transcript_write_guard.rego" "$repo_root/.cupcake/tests/transcript_write_guard_test.rego"
 # The commit and lint gates (user directive 2026-10-17): no commit without the user's
 # `authorize commit`, and no lint or formatter except between that reply and its commit.
 python3 "$repo_root/scripts/test-commit-authorization-signal.py"
@@ -1647,8 +1647,8 @@ opa test "$repo_root/.cupcake/policies/claude/no_unclosed_finished_agents.rego" 
 opa test "$repo_root/.cupcake/policies/claude/session_tasks_context.rego" "$repo_root/.cupcake/tests/session_tasks_context_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_unmeasured_estimate.rego" "$repo_root/.cupcake/tests/no_unmeasured_estimate_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_markdown_rule.rego" "$repo_root/.cupcake/tests/no_markdown_rule_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_stop_waiting_agent.rego" "$repo_root/.cupcake/tests/no_stop_waiting_agent_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/rego_must_compile.rego" "$repo_root/.cupcake/tests/rego_must_compile_test.rego"
+opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_stop_waiting_agent.rego" "$repo_root/.cupcake/tests/no_stop_waiting_agent_test.rego"
+opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/rego_must_compile.rego" "$repo_root/.cupcake/tests/rego_must_compile_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_untailed_long_run.rego" "$repo_root/.cupcake/tests/no_untailed_long_run_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_unwatched_ci_claim.rego" "$repo_root/.cupcake/tests/no_unwatched_ci_claim_test.rego"
 python3 "$repo_root/scripts/cupcake_ci_running_claim.py" --selftest
@@ -1711,7 +1711,7 @@ opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policie
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_unbacked_claim.rego" "$repo_root/.cupcake/tests/no_unbacked_claim_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_described_next_step.rego" "$repo_root/.cupcake/tests/no_described_next_step_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_require_runtime_evidence.rego" "$repo_root/.cupcake/tests/git_require_runtime_evidence_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/block_compositor_input_injection.rego" "$repo_root/.cupcake/tests/block_compositor_input_injection_test.rego"
+opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/block_compositor_input_injection.rego" "$repo_root/.cupcake/tests/block_compositor_input_injection_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/gh_pr_title_conventional.rego" "$repo_root/.cupcake/tests/gh_pr_title_conventional_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_repo_network_banners_prompt_context.rego" "$repo_root/.cupcake/tests/no_repo_network_banners_prompt_context_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/require_scoped_cargo.rego" "$repo_root/.cupcake/tests/require_scoped_cargo_test.rego"

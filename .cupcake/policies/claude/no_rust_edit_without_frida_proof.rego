@@ -58,7 +58,7 @@
 #     for.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"]
+#     required_tools: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "write", "edit", "multiedit", "notebookedit", "bash"]
 #     required_signals: ["frida_evidence"]
 package cupcake.policies.claude.no_rust_edit_without_frida_proof
 
@@ -145,7 +145,7 @@ proven if {
 # only the single-path write tools are admitted -- a Bash command names its targets in free text
 # and keeps the ordinary rule.
 conflict_resolution if {
-	tool_name in {"Edit", "Write", "MultiEdit"}
+	tool_name in {"edit", "write", "multiedit"}
 	startswith(evidence, "CONFLICT-RESOLUTION ")
 	verdict := trim_right(evidence, "\r\n")
 	matches := regex.find_all_string_submatch_n(`^CONFLICT-RESOLUTION op=(?:rebase|merge|cherry-pick|revert) path=([^\n]+)$`, verdict, 1)
@@ -235,9 +235,11 @@ said := "<the frida_evidence signal failed; cupcake replaced its output with a f
 # Read event does reach the deny, and reasoned that it did not matter because routing keeps Read
 # out. It did matter. Routing is an optimisation; the deny body is the contract. Listing readers
 # rather than writers keeps the fail-closed direction the old argument was right about.
-read_only_tools := {"Read", "Grep", "Glob", "NotebookRead", "WebFetch", "WebSearch", "LSP"}
+read_only_tools := {"read", "grep", "glob", "notebookread", "webfetch", "websearch", "lsp"}
 
-tool_name := object.get(input, "tool_name", "")
+# Folded to one spelling: harnesses disagree on `Bash` and `bash` (see "Tool identity" in
+# `.cupcake/system/commands.rego`), and every comparison below is against the lowercase name.
+tool_name := commands.tool_name(input)
 
 # ---------------------------------------------------------------------------
 # THE SAME GATE FROM THE BASH TOOL (2026-09-22)
@@ -1088,7 +1090,7 @@ unresolved_write_said := "\n\nThis command writes to a destination the shell com
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	tool_name == "Bash"
+	tool_name == "bash"
 	some refusal in bash_refusals
 
 	decision := {
@@ -1207,7 +1209,7 @@ in_slot_or_after_heredoc(words, spans, index) if {
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	tool_name == "Bash"
+	tool_name == "bash"
 	waiver_command
 
 	decision := {
