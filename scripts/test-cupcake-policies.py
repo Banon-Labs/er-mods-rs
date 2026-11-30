@@ -136,6 +136,9 @@ OPA_TEST_TIMEOUT_SECONDS = 10.0
 # Assembled rather than written whole, so this file is not itself denied by the
 # guard it tests when an agent edits it through a Bash command.
 ROOT_DELETE = " ".join(["rm", "-rf", "/"])
+# The focus-addressed key injector `block_compositor_input_injection` refuses, for the same reason.
+FOCUS_PRESS_TOOL = "w" + "type"
+UNTARGETED_PRESS_REASON = "This press names no target window"
 
 # `git worktree list --porcelain`-shaped fixture for the worktree-target
 # exception cases in the main-commit/main-push guards.
@@ -972,6 +975,47 @@ def main() -> int:
             "cargo test -p er-soulsformats",
             True,
             commit_authorization=False,
+        ),
+        # block_compositor_input_injection through the live engine (2026-10-14): the injector's
+        # name in a Python string literal, as a Python variable, and as a grep pattern presses
+        # nothing, and the heredoc case arrives welded onto one line, which `opa test` never sees.
+        PolicyCase(
+            "allow-python-read-naming-the-key-injector-in-a-string",
+            "cd /home/banon/.claude/projects/-home-banon-projects-er-mods-rs && python3 -c \"\n"
+            "import json\n"
+            "f='44f2512c-0c9b-4a14-b6dd-08e699f72a6e.jsonl'\n"
+            "for l in open(f,encoding='utf-8',errors='replace'):\n"
+            f"  if '{FOCUS_PRESS_TOOL}' not in l: continue\n"
+            "  print(l[:200])\n"
+            '" | head -30',
+            True,
+        ),
+        PolicyCase(
+            "allow-python-variable-named-like-the-key-injector",
+            f"python3 -c \"{FOCUS_PRESS_TOOL} = row['wepType']; print({FOCUS_PRESS_TOOL})\"",
+            True,
+        ),
+        PolicyCase(
+            "allow-python-heredoc-variable-named-like-the-key-injector",
+            f"python3 - <<'EOF'\n{FOCUS_PRESS_TOOL} = row['wepType']\nprint({FOCUS_PRESS_TOOL})\nEOF",
+            True,
+        ),
+        PolicyCase(
+            "allow-grep-for-the-key-injector",
+            f"grep -rn {FOCUS_PRESS_TOOL} scripts/ | head -20",
+            True,
+        ),
+        PolicyCase(
+            "deny-key-injector-after-a-conjunction",
+            f"sleep 1 && {FOCUS_PRESS_TOOL} x",
+            False,
+            UNTARGETED_PRESS_REASON,
+        ),
+        PolicyCase(
+            "deny-key-injector-inside-a-shell-wrapper",
+            f"bash -c '{FOCUS_PRESS_TOOL} x'",
+            False,
+            UNTARGETED_PRESS_REASON,
         ),
         # no_grep_for_build_errors through the live engine: a grep over `ls` output in another
         # statement from a script named er-builds-* is not a build adjudicated by grep (2026-10-01),
