@@ -28,15 +28,17 @@
 #     never counts, and naming the target alone does not either.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["TaskStop"]
+#     required_tools: ["TaskStop", "taskstop"]
 #     required_signals: ["task_stop_waiting_agent"]
 package cupcake.policies.claude.no_stop_waiting_agent
 
 import rego.v1
 
+import data.cupcake.system.commands
+
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "TaskStop"
+	commands.is_tool(input, "TaskStop")
 	judged
 	not overridden
 	decision := {

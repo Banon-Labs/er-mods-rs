@@ -28,7 +28,7 @@
 #     the user's last typed message asked for, once the `user_asked_teardown` signal reads it.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 #     required_signals: ["frida_evidence", "stamped_run", "push_teardown", "user_asked_teardown"]
 package cupcake.policies.claude.teardown_must_relaunch
 
@@ -497,7 +497,7 @@ block_reason := "🧁 Cupcake blocked a teardown that does not relaunch. `script
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	killing_teardown
 	not teardown_alone_after_measurement
 	not teardown_alone_declaring_invalid_run
@@ -515,7 +515,7 @@ deny contains decision if {
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	killing_teardown
 	relaunches
 	dry_run

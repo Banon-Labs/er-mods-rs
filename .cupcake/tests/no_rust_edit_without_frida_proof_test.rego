@@ -1029,6 +1029,262 @@ test_deny_waiver_written_then_sourced if {
 	waived(concat("\n", ["cat > /tmp/w.sh <<'EOF'", WAIVE_LINE, "EOF", "source /tmp/w.sh"]))
 }
 
+# --- resolving a conflict, read from the edit itself ---------------------------
+#
+# Measured 2026-10-13: a `git rebase --onto` of two commits stopped on
+# commit 4d0d7801 in `crates/er-npc-summons/src/addr.rs`, and the Edit resolving it was refused.
+# Its `old_string` was the whole conflict block; its `new_string` kept the `#[cfg(windows)]`
+# `ADD_INVENTORY_EQUIP` from the onto side and the `GET_SPAWN_POS` doc and constant from the
+# commit, and dropped the commit's duplicate `CS_WORLD_GEOM_MAN_GLOBAL_RVA`. Every line of it was
+# already committed on one side or the other. The live policy then had no verdict path for
+# conflicts at all, so these cases hand the rule `UNPROVEN spent-by-commit`: only the shape of the
+# edit can open the gate here.
+
+ADDR := "/home/banon/projects/er-mods-rs/.claude/worktrees/agent-a483b0fd4a28e2baf/crates/er-npc-summons/src/addr.rs"
+
+# The onto side.
+ONTO_SIDE := [
+	"/// `EquipGameData::AddInventoryEquip(egd, u32* handle, u32 quantity, bool, bool) -> i32`, the",
+	"/// grant the lab's food and heal restock used (1.17.1 `0x140246480`, unmoved). The build importer",
+	"/// declares it for its own grants.",
+	"#[cfg(windows)]",
+	"pub(crate) const ADD_INVENTORY_EQUIP: u32 =",
+	"    er_build_import_runtime::grant::ADD_INVENTORY_EQUIP_RVA as u32;",
+]
+
+# The commit being replayed, 4d0d7801.
+COMMIT_SIDE := [
+	"/// `EquipGameData::AddInventoryEquip(egd, u32* handle, u32 quantity, bool, bool) -> i32`, the",
+	"/// grant the lab's food and heal restock used (1.17.1 `0x140246480`, unmoved).",
+	"pub(crate) const ADD_INVENTORY_EQUIP: u32 = 0x0024_6480;",
+	"/// `SummonBuddyManager::GetSpawnPos_(mgr, u32 npcParamId, FloatVector4* in, FloatVector4* out)`:",
+	"/// the summon reveal's ground snap, a sphere cast down through the point that leaves `out` equal",
+	"/// to `in` on a miss (1.17.1 `0x1404bc950`, `IDENTICAL-WHOLE`).",
+	"pub(crate) const GET_SPAWN_POS: u32 = 0x004b_c430;",
+	"",
+	"/// `CSWorldGeomMan*` global (1.17.1 `0x143d6dc18`), carried by the data map, whose row for it",
+	"/// (`WORLD_SINGLETON_B_RVA`, 389/394 votes) another crate declares.",
+	"pub(crate) const CS_WORLD_GEOM_MAN_GLOBAL_RVA: usize = 0x3d6_9ba8;",
+]
+
+# The `GET_SPAWN_POS` doc and constant: the commit side's lines 3 through 6.
+GET_SPAWN_POS_LINES := array.slice(COMMIT_SIDE, 3, 7)
+
+COMMIT_SUBJECT := "4d0d7801 (fix(er-npc-summons): build ledge-side companions on ground, log their reveal)"
+
+conflict_block(ours, theirs) := concat("\n", array.concat(
+	array.concat(["<<<<<<< HEAD"], ours),
+	array.concat(array.concat(["======="], theirs), [concat(" ", [">>>>>>>", COMMIT_SUBJECT])]),
+))
+
+# The same block in `merge.conflictStyle = diff3`, with the merge base between the two sides.
+diff3_block(ours, base, theirs) := concat("\n", array.concat(
+	array.concat(array.concat(["<<<<<<< HEAD"], ours), array.concat([concat(" ", ["||||||| parent of", COMMIT_SUBJECT])], base)),
+	array.concat(array.concat(["======="], theirs), [concat(" ", [">>>>>>>", COMMIT_SUBJECT])]),
+))
+
+THE_REFUSED_RESOLUTION := concat("\n", array.concat(ONTO_SIDE, GET_SPAWN_POS_LINES))
+
+resolution_edit(old, new) := {
+	"hook_event_name": "PreToolUse",
+	"tool_name": "Edit",
+	"tool_input": {"file_path": ADDR, "old_string": old, "new_string": new},
+	"signals": {"frida_evidence": UNPROVEN_SPENT},
+}
+
+resolution_multiedit(edits) := {
+	"hook_event_name": "PreToolUse",
+	"tool_name": "MultiEdit",
+	"tool_input": {"file_path": ADDR, "edits": edits},
+	"signals": {"frida_evidence": UNPROVEN_SPENT},
+}
+
+test_allow_the_addr_rs_resolution_that_was_refused if {
+	count(guard.deny) == 0 with input as resolution_edit(
+		conflict_block(ONTO_SIDE, COMMIT_SIDE),
+		THE_REFUSED_RESOLUTION,
+	)
+}
+
+test_allow_a_resolution_keeping_only_one_side if {
+	count(guard.deny) == 0 with input as resolution_edit(
+		conflict_block(ONTO_SIDE, COMMIT_SIDE),
+		concat("\n", COMMIT_SIDE),
+	)
+}
+
+test_allow_a_resolution_of_a_block_with_a_base_section if {
+	count(guard.deny) == 0 with input as resolution_edit(
+		diff3_block(ONTO_SIDE, ["pub(crate) const ADD_INVENTORY_EQUIP: u32 = 0x0024_6400;"], COMMIT_SIDE),
+		THE_REFUSED_RESOLUTION,
+	)
+}
+
+# Context around the block is committed code too, and is admitted as long as it is kept exactly.
+test_allow_a_resolution_with_context_kept_around_the_block if {
+	before := "pub(crate) const DAMAGE_MODULE_OWNER: usize = 0x8;\n"
+	after := "\n\n/// `CSWorldGeomMan` -> `+0x20` an MSVC `std::map` of loaded blocks (node `+0x28` block data), and\n"
+	count(guard.deny) == 0 with input as resolution_edit(
+		concat("", [before, conflict_block(ONTO_SIDE, COMMIT_SIDE), after]),
+		concat("", [before, THE_REFUSED_RESOLUTION, after]),
+	)
+}
+
+test_allow_a_side_line_whose_trailing_whitespace_was_dropped if {
+	count(guard.deny) == 0 with input as resolution_edit(
+		conflict_block(["#[cfg(windows)]   ", "pub(crate) const A: u32 = 1;\r"], ["pub(crate) const B: u32 = 2;"]),
+		"#[cfg(windows)]\npub(crate) const A: u32 = 1;\npub(crate) const B: u32 = 2;",
+	)
+}
+
+# Keeping neither side is a resolution too, and the policy's residue note says it is admitted.
+test_allow_an_empty_resolution_that_keeps_neither_side if {
+	count(guard.deny) == 0 with input as resolution_edit(conflict_block(ONTO_SIDE, COMMIT_SIDE), "")
+}
+
+test_allow_a_multiedit_whose_every_edit_resolves_a_block if {
+	count(guard.deny) == 0 with input as resolution_multiedit([
+		{"old_string": conflict_block(ONTO_SIDE, COMMIT_SIDE), "new_string": THE_REFUSED_RESOLUTION},
+		{"old_string": conflict_block(["mod lab_brain;"], ["mod reveal;"]), "new_string": "mod lab_brain;\nmod reveal;"},
+	])
+}
+
+# The resolution is new behaviour the moment it carries a line neither side committed.
+test_deny_a_resolution_that_adds_a_line_on_neither_side if {
+	denied(resolution_edit(
+		conflict_block(ONTO_SIDE, COMMIT_SIDE),
+		concat("\n", array.concat(GET_SPAWN_POS_LINES, ["pub(crate) const GET_SPAWN_POS_FALLBACK: u32 = 0x004b_c500;"])),
+	))
+}
+
+# Leading whitespace is part of the line, so a re-indented side line is a line on neither side.
+test_deny_a_re_indented_side_line if {
+	denied(resolution_edit(
+		conflict_block(ONTO_SIDE, COMMIT_SIDE),
+		concat("\n", array.concat(array.slice(ONTO_SIDE, 0, 5), ["er_build_import_runtime::grant::ADD_INVENTORY_EQUIP_RVA as u32;"])),
+	))
+}
+
+test_deny_a_resolution_that_keeps_a_marker if {
+	denied(resolution_edit(
+		conflict_block(ONTO_SIDE, COMMIT_SIDE),
+		concat("\n", array.concat(["<<<<<<< HEAD"], ONTO_SIDE)),
+	))
+}
+
+test_deny_a_resolution_that_keeps_the_separator if {
+	denied(resolution_edit(
+		conflict_block(ONTO_SIDE, COMMIT_SIDE),
+		concat("\n", array.concat(array.concat(ONTO_SIDE, ["======="]), GET_SPAWN_POS_LINES)),
+	))
+}
+
+# A line used more often than the sides hold it duplicates committed code: a doubled call runs
+# twice.
+test_deny_a_side_line_used_twice if {
+	denied(resolution_edit(
+		conflict_block(["    reveal::install();"], ["    squad_facts::install();"]),
+		"    reveal::install();\n    reveal::install();\n    squad_facts::install();",
+	))
+}
+
+# The base is what both sides changed. Taking it back is neither committed tip.
+test_deny_a_line_found_only_in_the_base_section if {
+	denied(resolution_edit(
+		diff3_block(ONTO_SIDE, ["pub(crate) const ADD_INVENTORY_EQUIP: u32 = 0x0024_6400;"], COMMIT_SIDE),
+		"pub(crate) const ADD_INVENTORY_EQUIP: u32 = 0x0024_6400;",
+	))
+}
+
+# Without markers there is no conflict, so a subset of the old text is an ordinary deletion, and
+# this gate has never let a deletion through without proof.
+test_deny_a_plain_deletion_with_no_conflict_markers if {
+	denied(resolution_edit(
+		concat("\n", COMMIT_SIDE),
+		concat("\n", GET_SPAWN_POS_LINES),
+	))
+}
+
+test_deny_dropping_context_outside_the_block if {
+	before := "pub(crate) const DAMAGE_MODULE_OWNER: usize = 0x8;\n"
+	denied(resolution_edit(
+		concat("", [before, conflict_block(ONTO_SIDE, COMMIT_SIDE)]),
+		THE_REFUSED_RESOLUTION,
+	))
+}
+
+test_deny_changing_context_outside_the_block if {
+	denied(resolution_edit(
+		concat("", ["pub(crate) const DAMAGE_MODULE_OWNER: usize = 0x8;\n", conflict_block(ONTO_SIDE, COMMIT_SIDE)]),
+		concat("", ["pub(crate) const DAMAGE_MODULE_OWNER: usize = 0x10;\n", THE_REFUSED_RESOLUTION]),
+	))
+}
+
+test_deny_a_block_that_is_never_closed if {
+	denied(resolution_edit(
+		concat("\n", array.concat(array.concat(["<<<<<<< HEAD"], ONTO_SIDE), array.concat(["======="], COMMIT_SIDE))),
+		THE_REFUSED_RESOLUTION,
+	))
+}
+
+test_deny_markers_out_of_order if {
+	denied(resolution_edit(
+		concat("\n", array.concat(array.concat(["======="], ONTO_SIDE), array.concat(["<<<<<<< HEAD"], array.concat(COMMIT_SIDE, [">>>>>>> 4d0d7801"])))),
+		THE_REFUSED_RESOLUTION,
+	))
+}
+
+# A Write replaces the whole file and shows no block to choose from.
+test_deny_a_write_of_the_resolved_file if {
+	denied({
+		"hook_event_name": "PreToolUse",
+		"tool_name": "Write",
+		"tool_input": {"file_path": ADDR, "content": THE_REFUSED_RESOLUTION},
+		"signals": {"frida_evidence": UNPROVEN_SPENT},
+	})
+}
+
+test_deny_a_multiedit_where_one_edit_is_not_a_resolution if {
+	denied(resolution_multiedit([
+		{"old_string": conflict_block(ONTO_SIDE, COMMIT_SIDE), "new_string": THE_REFUSED_RESOLUTION},
+		{"old_string": "mod reveal;", "new_string": "mod reveal;\nmod ledge;"},
+	]))
+}
+
+test_deny_a_multiedit_carrying_an_entry_that_is_not_an_object if {
+	denied(resolution_multiedit([
+		{"old_string": conflict_block(ONTO_SIDE, COMMIT_SIDE), "new_string": THE_REFUSED_RESOLUTION},
+		"mod ledge;",
+	]))
+}
+
+test_deny_an_empty_multiedit if {
+	denied(resolution_multiedit([]))
+}
+
+# The Bash rule reads no `old_string`, so the shape cannot open it.
+test_deny_a_bash_rewrite_of_the_conflicted_file if {
+	denied(bash_event("sed -i '/^<<<<<<<\\|^=======\\|^>>>>>>>/d' crates/er-npc-summons/src/addr.rs", UNPROVEN_SPENT))
+}
+
+# A refused resolution says which shape would have been admitted, because "go and measure" is the
+# wrong instruction for a conflict.
+test_reason_explains_a_refused_resolution if {
+	some decision in guard.deny with input as resolution_edit(
+		conflict_block(ONTO_SIDE, COMMIT_SIDE),
+		concat("\n", array.concat(GET_SPAWN_POS_LINES, ["pub(crate) const GET_SPAWN_POS_FALLBACK: u32 = 0x004b_c500;"])),
+	)
+	decision.rule_id == RULE
+	contains(decision.reason, "replaces a git conflict block")
+	contains(decision.reason, ADDR)
+}
+
+test_reason_for_an_ordinary_edit_does_not_mention_conflicts if {
+	some decision in guard.deny with input as edit_event("crates/er-quickload/src/lib.rs", UNPROVEN_SPENT)
+	decision.rule_id == RULE
+	not contains(decision.reason, "conflict block")
+}
+
 # --- the compiler as the instrument: an edit that only moves a `cfg` line ------
 #
 # Neither instrument above can measure which items a feature set compiles: Frida has no address

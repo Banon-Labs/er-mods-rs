@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -136,6 +137,8 @@ OPA_TEST_TIMEOUT_SECONDS = 10.0
 # Assembled rather than written whole, so this file is not itself denied by the
 # guard it tests when an agent edits it through a Bash command.
 ROOT_DELETE = " ".join(["rm", "-rf", "/"])
+PUSH_TO_MAIN = " ".join(["git", "push", "origin", "main"])
+MANUAL_PGREP = " ".join(["pg" + "rep", "-x", "steam"])
 # The focus-addressed key injector `block_compositor_input_injection` refuses, for the same reason.
 FOCUS_PRESS_TOOL = "w" + "type"
 UNTARGETED_PRESS_REASON = "This press names no target window"
@@ -339,6 +342,47 @@ _CONFLICT_FIXTURE_DIR = Path(
 atexit.register(shutil.rmtree, _CONFLICT_FIXTURE_DIR, True)
 CONFLICTED_RUST, CLEAN_RUST_IN_CONFLICTED_REPO = _make_conflict_fixture(_CONFLICT_FIXTURE_DIR)
 
+# The conflict an Edit was refused for resolving on 2026-10-13, in
+# `crates/er-npc-summons/src/addr.rs` while replaying 4d0d7801 onto
+# the other branch. The Frida gate admits a resolution built only from lines of
+# the two sides, decided from the edit alone, so these cases need no stopped operation on disk:
+# the file they name is clean and the Frida log is absent.
+ADDR_RS_ONTO_SIDE = [
+    "/// `EquipGameData::AddInventoryEquip(egd, u32* handle, u32 quantity, bool, bool) -> i32`, the",
+    "/// grant the lab's food and heal restock used (1.17.1 `0x140246480`, unmoved). The build importer",
+    "/// declares it for its own grants.",
+    "#[cfg(windows)]",
+    "pub(crate) const ADD_INVENTORY_EQUIP: u32 =",
+    "    er_build_import_runtime::grant::ADD_INVENTORY_EQUIP_RVA as u32;",
+]
+ADDR_RS_GET_SPAWN_POS = [
+    "/// `SummonBuddyManager::GetSpawnPos_(mgr, u32 npcParamId, FloatVector4* in, FloatVector4* out)`:",
+    "/// the summon reveal's ground snap, a sphere cast down through the point that leaves `out` equal",
+    "/// to `in` on a miss (1.17.1 `0x1404bc950`, `IDENTICAL-WHOLE`).",
+    "pub(crate) const GET_SPAWN_POS: u32 = 0x004b_c430;",
+]
+ADDR_RS_COMMIT_SIDE = [
+    "/// `EquipGameData::AddInventoryEquip(egd, u32* handle, u32 quantity, bool, bool) -> i32`, the",
+    "/// grant the lab's food and heal restock used (1.17.1 `0x140246480`, unmoved).",
+    "pub(crate) const ADD_INVENTORY_EQUIP: u32 = 0x0024_6480;",
+    *ADDR_RS_GET_SPAWN_POS,
+    "",
+    "/// `CSWorldGeomMan*` global (1.17.1 `0x143d6dc18`), carried by the data map, whose row for it",
+    "/// (`WORLD_SINGLETON_B_RVA`, 389/394 votes) another crate declares.",
+    "pub(crate) const CS_WORLD_GEOM_MAN_GLOBAL_RVA: usize = 0x3d6_9ba8;",
+]
+ADDR_RS_CONFLICT = "\n".join(
+    [
+        "<<<<<<< HEAD",
+        *ADDR_RS_ONTO_SIDE,
+        "=======",
+        *ADDR_RS_COMMIT_SIDE,
+        ">>>>>>> 4d0d7801 (fix(er-npc-summons): build ledge-side companions on ground, log their reveal)",
+    ]
+)
+ADDR_RS_RESOLUTION = "\n".join([*ADDR_RS_ONTO_SIDE, *ADDR_RS_GET_SPAWN_POS])
+ADDR_RS = REPO_ROOT / "crates" / "er-npc-summons" / "src" / "addr.rs"
+
 # The read-only listing denied on the native-Linux dev box on 2026-09-26, verbatim: a check for
 # running cargo/rustc builds and agent sessions before a disk cleanup deleted Rust target/ dirs.
 # It tripped two guards, neither of whose premise held -- the WSL pgrep false-negative, and a
@@ -504,10 +548,12 @@ ORPHANED_REGO_SUITES = [
         ".cupcake/tests/edit_no_tmp_scripts_guard_test.rego",
     ],
     [
+        ".cupcake/system/commands.rego",
         ".cupcake/policies/claude/monitor_rate_limit.rego",
         ".cupcake/tests/monitor_rate_limit_test.rego",
     ],
     [
+        ".cupcake/system/commands.rego",
         ".cupcake/policies/claude/no_subagent_monitor.rego",
         ".cupcake/tests/no_subagent_monitor_test.rego",
     ],
@@ -923,6 +969,55 @@ FOREGROUND_CAP_NOTICE = (
 )
 
 
+# Harnesses spell a tool `Bash` or `bash`, so a policy reads the name through `lower(...)` and
+# compares it with lowercase literals, or calls `commands.is_tool`, which lowercases both sides.
+# On 2026-12-01 `cfg_only_edit` in no_rust_edit_without_frida_proof.rego compared the lowercased
+# `tool_name` with "Edit", never held, and only an opa case on that one rule caught it in CI. These
+# read every policy instead.
+TOOL_NAME_CASED_LITERAL_RE = re.compile(
+    r'\b\w*tool_name\w*\s*(?:==|!=)\s*"[^"]*[A-Z][^"]*"'
+    r'|"[^"]*[A-Z][^"]*"\s*(?:==|!=)\s*\w*tool_name\w*\b'
+    r'|\b\w*tool_name\w*\s+in\s+\{[^}]*"[^"]*[A-Z][^"]*"'
+)
+TOOL_NAME_RAW_READ_RE = re.compile(r'(?<!lower\()object\.get\(input,\s*"tool_name"|\binput\.tool_name\b')
+
+
+def tool_name_spelling_violations(root: Path) -> list[str]:
+    found = []
+    for path in sorted((root / ".cupcake").glob("**/*.rego")):
+        rel = path.relative_to(root)
+        if rel.parts[1] == "tests" or path.name.endswith("_test.rego"):
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("#", 1)[0]
+            if TOOL_NAME_CASED_LITERAL_RE.search(code) or TOOL_NAME_RAW_READ_RE.search(code):
+                found.append(f"{rel}:{n}: {line.strip()}")
+    return found
+
+
+def run_tool_name_spelling_checks() -> None:
+    bad = tool_name_spelling_violations(REPO_ROOT)
+    if bad:
+        raise AssertionError(
+            "a tool name compared or read without lowercasing (use `commands.tool_name(input)` with a"
+            " lowercase literal, or `commands.is_tool(input, ...)`):\n" + "\n".join(bad)
+        )
+    samples = {
+        'tool_name == "Edit"': True,
+        'lower_tool_name != "Write"': True,
+        'tool_name in {"edit", "Write"}': True,
+        'object.get(input, "tool_name", "")': True,
+        'x := input.tool_name': True,
+        'tool_name == "edit"': False,
+        'lower(object.get(input, "tool_name", ""))': False,
+        'commands.is_tool(input, "Bash")': False,
+    }
+    for text, want in samples.items():
+        got = bool(TOOL_NAME_CASED_LITERAL_RE.search(text) or TOOL_NAME_RAW_READ_RE.search(text))
+        if got != want:
+            raise AssertionError(f"tool-name spelling check judged {text!r} {got}, expected {want}")
+
+
 PYTHON_EXEC_FIXTURE_DIR = REPO_ROOT / ".cupcake" / "tests" / "fixtures" / "python_exec"
 PYTHON_EXEC_FIXTURE_ENV = (("CUPCAKE_PYTHON_EXEC_PATH", str(PYTHON_EXEC_FIXTURE_DIR)),)
 READ_ONLY_PY_FIXTURE = PYTHON_EXEC_FIXTURE_DIR / "fixture_reads_stdout.py"
@@ -965,6 +1060,7 @@ def main() -> int:
     run_rulebook_signal_path_checks()
     run_host_platform_signal_checks()
     run_orphaned_rego_suites()
+    run_tool_name_spelling_checks()
     run_runtime_evidence_signal_checks()
     cases = [
         PolicyCase("allow-rtk", "rtk ls", True),
@@ -2998,6 +3094,78 @@ def main() -> int:
             include_timeout=False,
             tool_name="AskUserQuestion",
         ),
+        # --- tool-name case parity, through the live engine ---------------------------------------
+        # The harness picks the capitalisation of `tool_name` and harnesses disagree: Claude Code
+        # sends `Bash`, other callers send `bash`. Every rule in this rulebook compared the raw
+        # string until 2026-09-14, so the lowercase spelling was guarded by none of them. Measured
+        # then, against the tree from before the fix: each command below denied under `Bash` and was
+        # plainly allowed -- `{}`, exit 0 -- under `bash`.
+        #
+        # These belong here rather than only in the opa suites for the second half of the same
+        # defect: the engine matches each policy's `required_tools` metadata case-sensitively, and a
+        # policy that does not route also does not get its `required_signals` gathered (five signals
+        # under `Bash`, "No signals required" under `bash`). An opa test cannot see that, because
+        # `opa test` never routes anything.
+        PolicyCase(
+            "deny-push-to-main-under-the-lowercase-tool-name",
+            PUSH_TO_MAIN,
+            False,
+            "Do not push directly to main",
+            tool_name="bash",
+        ),
+        PolicyCase(
+            "deny-push-to-main-under-the-claude-code-tool-name",
+            PUSH_TO_MAIN,
+            False,
+            "Do not push directly to main",
+            tool_name="Bash",
+        ),
+        PolicyCase(
+            "deny-manual-pgrep-under-the-lowercase-tool-name",
+            MANUAL_PGREP,
+            False,
+            "blocked a manual pg" + "rep",
+            tool_name="bash",
+        ),
+        PolicyCase(
+            "deny-manual-pgrep-under-the-claude-code-tool-name",
+            MANUAL_PGREP,
+            False,
+            "blocked a manual pg" + "rep",
+            tool_name="Bash",
+        ),
+        PolicyCase(
+            "deny-protected-path-write-under-the-lowercase-tool-name",
+            "touch /etc/cupcake-tool-name-case-marker",
+            False,
+            "System path modification blocked by policy",
+            tool_name="bash",
+        ),
+        PolicyCase(
+            "deny-protected-path-write-under-the-claude-code-tool-name",
+            "touch /etc/cupcake-tool-name-case-marker",
+            False,
+            "System path modification blocked by policy",
+            tool_name="Bash",
+        ),
+        # Guards added to main after 2026-09-14 compared the raw string again, and routed only
+        # `Bash`. git_block_any_push and git_commit_authorization are the two whose silence costs
+        # the most: a push or a commit the user never authorized.
+        PolicyCase(
+            "deny-branch-push-under-the-lowercase-tool-name",
+            "git push -u origin guard/no-direct-main-push",
+            False,
+            "The agent does not push",
+            tool_name="bash",
+        ),
+        PolicyCase(
+            "deny-commit-without-authorization-under-the-lowercase-tool-name",
+            "git commit -m 'feat: x'",
+            False,
+            "ask the user to reply with exactly: `authorize commit`",
+            commit_authorization=False,
+            tool_name="bash",
+        ),
     ]
 
     # --- ER launcher-name non-execution cases ------------------------------------------------------
@@ -3641,6 +3809,33 @@ def main() -> int:
             'gh pr edit 421 --title "bad"',
             False,
             "title : bad",
+        ),
+        # The edit itself is the evidence here: no stopped operation, no Frida log, and the
+        # verdict path above cannot answer. The pair differs by one line found on neither side.
+        PolicyCase(
+            "allow-edit-resolving-a-conflict-from-its-own-sides",
+            "",
+            True,
+            extra_tool_input={
+                "file_path": str(ADDR_RS),
+                "old_string": ADDR_RS_CONFLICT,
+                "new_string": ADDR_RS_RESOLUTION,
+            },
+            include_timeout=False,
+            tool_name="Edit",
+        ),
+        PolicyCase(
+            "deny-edit-resolving-a-conflict-with-a-line-on-neither-side",
+            "",
+            False,
+            "replaces a git conflict block",
+            extra_tool_input={
+                "file_path": str(ADDR_RS),
+                "old_string": ADDR_RS_CONFLICT,
+                "new_string": ADDR_RS_RESOLUTION + "\npub(crate) const GET_SPAWN_POS_FALLBACK: u32 = 0x004b_c500;",
+            },
+            include_timeout=False,
+            tool_name="Edit",
         ),
     ])
 

@@ -30,7 +30,7 @@
 #     commit message, a `bd` body, a heredoc no shell reads.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 package cupcake.policies.claude.me3_launch_needs_windows_binaries_dir
 
 import rego.v1
@@ -185,7 +185,7 @@ block_reason := "🧁 Cupcake blocked an `me3 launch` that does not name its Win
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	unflagged_launch
 
 	decision := {

@@ -7,7 +7,7 @@
 #   id: ER-EFFECTS-COMMIT-NEEDS-AUTHORIZATION
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 #     required_signals: ["commit_authorization"]
 package cupcake.policies.claude.git_commit_authorization
 
@@ -42,7 +42,7 @@ import data.cupcake.system.commands
 # `git_block_any_push` counts its pushes.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	any_executed_commit
 	not authorized_commit
 
@@ -57,7 +57,7 @@ deny contains decision if {
 # commit: `bash -c $CMD` hands a shell a program that is not in the command text.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	opaque_commit_payload
 
 	decision := {

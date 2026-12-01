@@ -7,7 +7,7 @@
 #   id: ER-EFFECTS-NO-LINT-BEFORE-COMMIT
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 #     required_signals: ["commit_authorization"]
 package cupcake.policies.claude.no_lint_before_commit
 
@@ -44,7 +44,7 @@ import data.cupcake.system.commands
 # `no_whole_check_sh`.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	runs_lint
 	not lint_live
 

@@ -21,15 +21,17 @@
 #     timeout) the write is allowed.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Write", "Edit", "MultiEdit", "Bash"]
+#     required_tools: ["Write", "Edit", "MultiEdit", "Bash", "write", "edit", "multiedit", "bash"]
 #     required_signals: ["rego_compile_check"]
 package cupcake.policies.claude.rego_must_compile
 
 import rego.v1
 
+import data.cupcake.system.commands
+
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name in {"Write", "Edit", "MultiEdit", "Bash"}
+	commands.is_any_tool(input, {"Write", "Edit", "MultiEdit", "Bash"})
 	startswith(raw, "REGOCHECK\terror\t")
 	decision := {
 		"rule_id": "ER-EFFECTS-REGO-MUST-COMPILE",
