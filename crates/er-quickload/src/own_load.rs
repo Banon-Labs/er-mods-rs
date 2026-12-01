@@ -1,4 +1,4 @@
-//! Split from lib.rs (pure code reorganization, no behavior change).
+//! Own-load: feeds a save slot to the native parser and drives the load without the title menu.
 
 use super::*;
 

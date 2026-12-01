@@ -14,33 +14,21 @@ import rego.v1
 
 import data.cupcake.system.commands
 
-# Source/script extensions that should live in the repo (reviewable, version-controlled,
-# reusable across sessions) -- never authored into the volatile /tmp tree. DATA artifacts
-# (.tsv, .log, .json, .bin, .txt, .csv ...) are deliberately NOT listed: writing those to
-# /tmp is fine and intended. Each of these is run or loaded straight from where it sits, so one
-# landing in /tmp is refused whoever produced its bytes.
+# Script extensions, which belong in the repo and are refused in /tmp whoever wrote the bytes.
+# Data (.tsv, .log, .json, .bin, .txt, .csv ...) is fine in /tmp.
 script_exts := {
 	".py", ".sh", ".bash", ".rs", ".java", ".rego", ".js", ".ts", ".tsx", ".jsx",
 	".go", ".rb", ".pl", ".lua", ".ps1",
 }
 
-# C and C++ are judged by who wrote the bytes, because C is also what Ghidra's decompiler
-# writes. Measured 2026-11-10: subagents saving `mcp_query.py getDecompiledCode` output to
-# `<scratchpad>/f1406832a0.c` were refused, one renamed its dump `.decomp.txt` to get past, and
-# `cd <scratchpad> && jq -r .result hksenv-1162.json > hksenv-1162.c` went through only because
-# its target was relative. A dump is data that is read and never compiled; hand-written C is
-# source and belongs in the repo, which does carry some (`scripts/vs-patch/dxa_lite.cpp`). So a
-# C file in /tmp is refused when the agent typed bytes that are not decompiler output: the text
-# of a Write or Edit, or a heredoc, `echo` or `printf` in Bash. A program's stdout, a download
-# and a copy put no agent-written C there.
+# C and C++ are judged by who wrote the bytes, since Ghidra's decompiler writes C too and a dump
+# is data. Refused in /tmp when the agent typed bytes that are not decompiler output: a Write or
+# Edit, or a heredoc, `echo` or `printf` in Bash. A program's stdout, a download or a copy is not.
 c_exts := {".c", ".cc", ".cpp", ".h", ".hpp"}
 
-# Ghidra names what it cannot recover in shapes nobody types by hand (`uVar1`, `pCVar1`,
-# `local_28`, `param_1`, `FUN_1406832a0`, `undefined4`) and heads a function it struggled with
-# with `/* WARNING: ... */`. It never writes a preprocessor directive, which hand-written C
-# almost always has. Substring tests rather than a regex: every distinct regex adds to the WASM
-# regex cache cupcake 0.5.2 corrupts once too many are in play
-# (bd cupcake-wasm-regex-cache-reuse-oob-2026-09-16).
+# Names nobody types by hand (`uVar1`, `local_28`, `param_1`, `FUN_1406832a0`, `undefined4`) and
+# Ghidra's `/* WARNING: ... */`; it never writes a preprocessor directive. Substring tests, not a
+# regex: cupcake 0.5.2's wasm regex cache corrupts once too many distinct regexes are in play.
 decompiler_markers := {"/* WARNING: ", "Var1", "local_", "param_1", "FUN_", "DAT_", "LAB_", "undefined4", "undefined8"}
 
 preprocessor_directives := {"#include", "#define", "#pragma", "#if"}
@@ -163,39 +151,15 @@ has_preprocessor_directive(text) if {
 	contains(text, directive)
 }
 
-# WRITE INDICATORS, EACH ANCHORED TO THE PATH ITSELF.
+# Write indicators, each binding a real write operator to the path it writes (group 1). The edit
+# tools always author the file they name; Bash may only read or copy out of /tmp, and an
+# interpreter's name says nothing about direction. Command words are anchored both sides, so
+# "bun" inside "planner-bundle" cannot arm the rule.
 #
-# The Write/Edit/MultiEdit/NotebookEdit branch above needs no such test -- those tools ALWAYS
-# author the file they name. Bash does not, and the previous form of this branch could not tell
-# the difference: it asked only whether an interpreter-ish word appeared ANYWHERE in the command
-# and a /tmp script path appeared ANYWHERE else. Two measured false positives (2026-08-25):
-#
-#   python3 - <<'EOF' ... open(p) ... glob('/tmp/planner/*.js') ... EOF
-#       -> READS third-party js out of /tmp. Denied because "python3" and a "/tmp/*.js" both
-#          occurred in the same command.
-#   mkdir -p target/planner-bundle && cp -f /tmp/planner/*.js target/planner-bundle/ && ls ...
-#       -> COPIES OUT of /tmp, no interpreter at all. Denied because the alternation had no word
-#          boundaries and "bun" matched inside the substring "planner-bundle", after which `.*`
-#          reached the /tmp path. Same trap for cat/"concatenate", node/"node_modules",
-#          tee/"committee", echo/"echoes".
-#
-# So the interpreter alternation is gone entirely -- an interpreter NAME says nothing about
-# direction -- and each pattern below binds a real write operator DIRECTLY to the path it writes,
-# capturing that path in group 1. Every command word is anchored on both sides ((^|[\s;&|(]) before,
-# required whitespace after) so a substring inside an unrelated word can never arm the rule.
-#
-# Group 1 is any path, absolute or relative (2026-11-10). It used to be `/tmp/...` only, so
-# `cd <scratchpad> && cat > probe.py <<'EOF'` authored a script into /tmp unseen while the same
-# write spelled absolutely was refused. A relative path is resolved against the directory the
-# shell is in at that simple command (see base_dir) and then judged exactly like an absolute one.
-# Its first character may not be `=`, so `x >= y.py` in a heredoc body is not a redirect, and may
-# not be `-`, so `wget -O -` and `--output-document=` are not files. It never holds a parenthesis,
-# so `(cd <scratchpad> && echo ... > a.py)` captures `a.py` and not `a.py)`.
-#
-# The path may open with a quote, which the group leaves out (2026-11-19). Measured that day with
-# `opa eval`: `cat > "/tmp/claude-1000/x/repro.sh" <<'EOF'` and `cat > "$S/repro.sh"` were
-# allowed, because the group's first character may not be a quote and nothing was captured.
-# A `$NAME/` path is resolved by `resolve` below when the command binds NAME to a literal.
+# Group 1 is any path. A relative one is resolved against the directory at that simple command
+# (base_dir). It may not start with `=` (`x >= y.py`) or `-` (`wget -O -`), never holds a
+# parenthesis (`(cd x && echo > a.py)`), and may open with a quote, which it leaves out. A
+# `$NAME/` path is resolved by `resolve` below.
 write_indicator_patterns := [
 	# Shell redirection INTO the path: `> /tmp/x.py`, `>> /tmp/x.py`, `2>/tmp/x.py`, `&>/tmp/x.py`,
 	# `>| /tmp/x.py`. This is also what covers a heredoc / `echo` / `printf` redirected into it.
@@ -204,11 +168,8 @@ write_indicator_patterns := [
 	# `| tee /tmp/x.sh`, `tee -a /tmp/x.sh`.
 	`(?:^|[\s;&|(])tee(?:\s+-{1,2}[^\s]+)*\s+["']?([^\s"'\\;&|<>()=-][^\s"'\\;&|<>()]*)`,
 
-	# Download output flags: `curl -o /tmp/x.js`, `curl --output /tmp/x.js`, `wget -O /tmp/x.js`,
-	# `wget --output-document=/tmp/x.js`. The flag must belong to a curl or wget in the same
-	# simple command: on its own, `-O` is also python's optimize flag, and `python3 -O /tmp/x.py`
-	# runs a script rather than writing one. Longest flag first, so `--output` does not stop short
-	# of `--output-document`.
+	# Download output flags of a curl or wget in the same simple command (`python3 -O x.py` runs a
+	# script). Longest flag first, so `--output` does not stop short of `--output-document`.
 	`(?:^|[\s(])(?:curl|wget)\s(?:[^|]*?\s)?(?:--output-document|--output|-o|-O)[=\s]*["']?([^\s"'\\;&|<>()=-][^\s"'\\;&|<>()]*)`,
 
 	# Copy/move/install DESTINATION. The path must be the LAST argument of its command
@@ -225,11 +186,9 @@ write_indicator_patterns := [
 	`['"]([^'"]+)['"]\s*\)\s*\.\s*write`,
 ]
 
-# The command, cut into the simple commands a shell runs one after another: split at `;`, `&&`,
-# `||` and newlines that are not inside quotes. A single `|` or `&` stays inside its piece. An
-# unpaired quote is read as an ordinary character, so a `don't` in a heredoc body cannot make
-# text vanish. Leading `(`, `{`, and the separator's own leftovers are trimmed, so a `cd` opening
-# a subshell is still seen as a `cd`.
+# Simple commands: split at unquoted `;`, `&&`, `||` and newlines (a single `|` or `&` stays). An
+# unpaired quote is ordinary, so a `don't` cannot hide text. Leading `(` and `{` are trimmed, so a
+# subshell's `cd` is still a `cd`.
 segment_pattern := `(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^'";&|\n]|\|[^|]|&[^&]|['"])+`
 
 segments := [s |
@@ -251,9 +210,7 @@ is_cd(i) if {
 }
 
 # The literal directory a `cd`/`pushd` names: one word, no option but `-L`/`-P`/`--`, nothing
-# the shell expands. Anything else (`cd`, `cd -`, `cd ~`, `cd "$D"`, `cd ..`, `popd`) leaves the
-# directory unknown from there on, and a relative write in an unknown directory is not judged --
-# the same verdict a write to `$D/x.py` gets, since neither names a path this policy can read.
+# expanded. Anything else leaves the directory unknown, and a relative write there is not judged.
 cd_path(i) := p if {
 	some m in heads[i]
 	m[1] in {"cd", "pushd"}
@@ -319,24 +276,14 @@ resolve(i, token) := concat("/", [base_dir(i), trim_prefix(token, "./")]) if {
 	plain_path(token)
 }
 
-# A path through a variable the command binds to a literal (2026-11-19). Measured that day with
-# `opa eval`: `S=/tmp/claude-1000/<session>/scratchpad; cat > $S/repro.sh <<'EOF'` authored a
-# script into the scratchpad and was allowed, while the same write spelled out was refused,
-# because `$S/repro.sh` is neither absolute nor a plain relative path. A subagent wrote
-# `repro.sh` there exactly so the same day.
-#
-# One shape is resolved, and every other one is judged as before, unresolved and allowed:
-#   * the path opens `$NAME/` or `${NAME}/` and holds no other `$`;
-#   * the last of the simple commands before this one that binds NAME -- has a word that is
-#     NAME, `NAME=...`, `NAME+=...` or `NAME[...` -- is an assignment statement: every word
-#     `NAME=value` style, `export` or `readonly` allowed in front;
-#   * NAME's value there is a literal, or a literal in one pair of quotes.
-# A relative value is resolved from the directory that write runs in, as a relative path is.
-# The last binding is the one in force at the write, so `S=scripts; S=/tmp/w; > $S/x.py` is
-# judged as `/tmp/w/x.py` and `S=/tmp/w; S=scripts; > $S/x.py` as `scripts/x.py` (main's
-# 2026-11-07 tests of the same escape). A `read S` or `for S in` as the last binder is not an
-# assignment statement, so it still leaves the path unresolved.
-# Residue, measured the same day: `S=$(mktemp -d); cat > $S/x.sh` is not resolved.
+# A path through a variable the command binds to a literal (`S=/tmp/x; cat > $S/repro.sh`). One
+# shape is resolved; any other stays unresolved and allowed:
+#   * the path opens `$NAME/` or `${NAME}/` with no other `$`;
+#   * the last earlier simple command binding NAME (a word NAME, `NAME=`, `NAME+=`, `NAME[`) is an
+#     assignment statement, `export` or `readonly` allowed in front;
+#   * the value is a literal, optionally in one pair of quotes.
+# A relative value resolves from the write's directory. The last binding wins
+# (`S=scripts; S=/tmp/w; > $S/x.py` is `/tmp/w/x.py`). Residue: `S=$(mktemp -d)` is not resolved.
 resolve(i, token) := path if {
 	reference := commands.variable_reference(token)
 	not contains(reference[1], "$")
@@ -345,10 +292,8 @@ resolve(i, token) := path if {
 	path := resolved_value_path(i, joined)
 }
 
-# A variable naming the whole file, `$F` or `${F}`, under the same binding rules: main's
-# 2026-11-07 suite refused `F=/tmp/probe.sh && printf ... > $F`, and the 2026-11-19 resolver
-# let it through because it judged a target's extension before resolving it and `$F` has none.
-# Its extension is judged on the bound value instead (tmp_written_script_paths).
+# A variable naming the whole file (`F=/tmp/probe.sh && printf ... > $F`), under the same rules;
+# the extension is judged on the bound value (tmp_written_script_paths).
 resolve(i, token) := path if {
 	name := whole_variable_name(token)
 	value := bound_value(i, name)
@@ -469,10 +414,8 @@ tmp_written_script_paths contains path if {
 # `[i, target]` for every write target of a source file in simple command i. A rule rather than
 # a body of the one above, so it is computed once and `variable_bindings` can read it.
 captured_targets contains [i, m[1]] if {
-	# NOT regex.find_n: Cupcake's WASM runtime has no host implementation for it, so the call
-	# returned undefined and this entire Bash-authoring branch silently never fired (2026-08-22).
-	# regex.find_all_string_submatch_n is compiled into the WASM module itself, and m[1] is the
-	# path captured by the write-indicator pattern's single group.
+	# Not regex.find_n, which Cupcake's wasm runtime does not implement (undefined, so the branch
+	# never fired); regex.find_all_string_submatch_n is compiled in. m[1] is the captured path.
 	some i, segment in segments
 	some pattern in write_indicator_patterns
 	some m in regex.find_all_string_submatch_n(pattern, segment, -1)
@@ -486,13 +429,9 @@ judged_target(token) if source_extension(token)
 
 judged_target(token) if whole_variable_name(token)
 
-# The simple commands that bind each variable a target opens with, read once per name. Asked
-# once per target instead, 200 `echo a > $S/f<n>.sh;` statements (4.1 KB) aborted the hook's
+# The simple commands binding each variable a target opens with, read once per name, as one
+# complete object: per target, or as a partial rule keyed by name, a 4.1 KB command aborted the
 # 100MB wasm module (measured 2026-11-19 with `cupcake eval --wasm-max-memory 100MB`).
-#
-# One complete object rather than a partial one keyed by name, which the wasm module did not
-# keep between lookups: with `variable_bindings[name] := ...` the same 4.1 KB command still
-# aborted (measured the same day).
 variable_bindings := {name: positions |
 	some name in target_variable_names
 	positions := [j |
@@ -523,23 +462,12 @@ bash_authors_script(path, i) if {
 	agent_typed_c(i)
 }
 
-# Extracting a committed file is not authoring one. Measured false positive (2026-10-22):
-#
-#   git show main:.cupcake/tests/teardown_must_relaunch_test.rego > <scratchpad>/old_test.rego
-#
-# was refused as a script authored into /tmp, but every byte came out of git, where the file is
-# already versioned and reviewable -- the two things this guard exists to protect. So one shape
-# is admitted, and only as the whole command: `git [-C <dir>] show <rev>:<path>` or
-# `git [-C <dir>] cat-file -p <rev>:<path>`, its stdout sent with a single `>` to one path under
-# /tmp. Each token excludes whitespace, `;&|<>`, `$`, backticks, parentheses, quotes and
-# backslashes, so nothing can be chained, piped, substituted or appended to the file in the same
-# command. The rev must be non-empty and must not start with `-`: an empty rev (`:<path>`) reads
-# the index, which any `git add` can fill with hand-written bytes, and a leading dash would be an
-# option such as `--output=` rather than a revision.
-#
-# One `cd <dir> && ` may lead it, with the target then relative to that directory (2026-11-10),
-# so `cd <scratchpad> && git show main:x.rego > old.rego` gets the verdict of its absolute
-# spelling. A `cd` writes nothing, and its directory token has the same exclusions.
+# Extracting a committed file is not authoring one: the bytes are versioned already. Only as the
+# whole command: `git [-C <dir>] show <rev>:<path>` or `git [-C <dir>] cat-file -p <rev>:<path>`,
+# stdout sent with one `>` to a path under /tmp, optionally after one `cd <dir> && ` (the target
+# then relative to it). Tokens exclude whitespace, `;&|<>`, `$`, backticks, parentheses, quotes and
+# backslashes, so nothing can be chained or appended. The rev must be non-empty (`:<path>` reads the
+# index, which `git add` fills) and not start with `-` (an option such as `--output=`).
 versioned_blob_extraction_pattern := `^(?:cd[ \t]+[^\s;&|<>$\x60()'"\\]+[ \t]*&&[ \t]*)?git(?:[ \t]+-C[ \t]+[^\s;&|<>$\x60()'"\\]+)?[ \t]+(?:show|cat-file[ \t]+-p)[ \t]+[^\s;&|<>$\x60()'"\\:\-][^\s;&|<>$\x60()'"\\:]*:[^\s;&|<>$\x60()'"\\]+[ \t]*>[ \t]*[^\s;&|<>$\x60()'"\\]+$`
 
 versioned_blob_extraction if regex.match(versioned_blob_extraction_pattern, trim_space(command))

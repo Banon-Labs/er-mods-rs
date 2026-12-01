@@ -90,19 +90,15 @@ halt contains decision if {
 	}
 }
 
-# Block destructive commands that would affect a parent directory containing protected paths
-# This catches cases like `rm -rf /home/user/*` when `/home/user/.cupcake/` is protected
-# The `affected_parent_directories` field is populated by Rust preprocessing for destructive commands
+# A destructive command on a parent of a protected path (`rm -rf /home/user/*` when
+# `/home/user/.cupcake/` is protected). `affected_parent_directories` comes from the Rust
+# preprocessor.
 halt contains decision if {
 	input.hook_event_name == "PreToolUse"
 	commands.is_tool(input, "Bash")
 
-	# Get affected parent directories from preprocessing.
-	# This is populated for commands like rm -rf, chmod -R, etc.  Treat it as
-	# advisory and require an independently destructive shell verb so parser
-	# uncertainty (for example a read-only Python heredoc) does not make root (/)
-	# look like a dangerous parent operation.  Only the command REGION can carry
-	# a verb or an operand; heredoc payload is data (see the block below).
+	# The preprocessor's list is advisory, so an independent destructive verb is required, and
+	# only the command region (not heredoc payload) can carry a verb or an operand.
 	command := lower(command_operand_region)
 	parent_destructive_command_detected(command)
 	affected_dirs := input.affected_parent_directories
@@ -124,57 +120,16 @@ halt contains decision if {
 	}
 }
 
-# Block a destructive command hidden inside a SHELL WRAPPER PAYLOAD.
+# A destructive command inside a shell wrapper payload (`bash -c "rm -rf /"`). The verb is not
+# in the outer command position, and the preprocessor reads the payload as a path operand of
+# `bash` (measured with `cupcake eval --debug-files`: `["<cwd>/rm -rf "]`, never `/`). So the
+# endangered directory is derived here from the payload text, both sides bounded: payloads
+# from commands.shell_payloads_deep (three levels), candidates from protected_path_ancestors
+# (fixed by configuration: {"/", "/etc", "/System"} here).
 #
-# `bash -c "rm -rf /"` was ALLOWED both before and after the 2026-08-31
-# command-position fix (measured live, 21 wrapper spellings), and for two
-# INDEPENDENT reasons that both have to be answered before the deny can happen:
-#
-#  1. THE VERB IS NOT IN THE OUTER COMMAND'S COMMAND POSITION. `bash` is; `rm`
-#     stands inside a quoted operand. commands.has_verb never saw it either --
-#     its `(^|\s)` anchor cannot match `"rm`, because the quote sits between the
-#     space and the verb -- so this shape was invisible in both spellings, and
-#     tightening to command position neither closed it nor widened it.
-#
-#  2. `input.affected_parent_directories` DOES NOT CONTAIN THE PAYLOAD'S TARGET.
-#     Measured with `cupcake eval --debug-files`: the Rust preprocessor reads the
-#     quoted payload as a PATH operand of `bash`, so the event arrives carrying
-#
-#         affected_parent_directories: ["<cwd>/rm -rf "]
-#
-#     and never `/`. The PARENT rule pairs its verb test with that advisory list,
-#     so no amount of verb matching can reach a denial through it. Any fix that
-#     only taught the verb test to see into quotes would still have allowed this.
-#
-# This rule therefore derives the endangered directory ITSELF, from the payload
-# text, and does not consult the preprocessor at all. Both sides of the
-# derivation are bounded:
-#
-#   * the PAYLOAD set is commands.shell_payloads_deep, which stops at THREE
-#     nesting levels. Two is the deepest literal quoting reaches without escapes
-#     (`bash -c 'bash -c "..."'`); the third is headroom; a fourth would need
-#     escaped quotes, which are stripped before the split and so cannot form a
-#     payload at all. `bash -c "bash -c \"...\""` therefore terminates rather
-#     than recursing, and a wrapper this cannot read is reported by
-#     commands.unparsed_shell_payload instead of being silently unwrapped.
-#
-#   * the CANDIDATE DIRECTORY set is protected_path_ancestors -- the ancestors of
-#     the CONFIGURED protected paths and nothing else. For this rulebook that is
-#     {"/", "/etc", "/System"}: at most one entry per path component, fixed by
-#     configuration, unable to grow with the command text.
-#
-# WHY A QUOTED OPERAND THAT IS NOT A PROGRAM CANNOT START MATCHING. A quoted span
-# only becomes a payload when the text before its opening quote is a shell
-# awaiting its program (commands.shell_payload_prefix_pattern), checked with the
-# nesting rule that already keeps a commit message describing the bypass form
-# from being read as one. `git commit -m "...install... / ..."` is not a wrapper,
-# produces no payload, and stays allowed -- pinned as a test either side.
-#
-# KNOWN-OPEN, DELIBERATELY, and it fails OPEN rather than closed: a payload this
-# cannot read (`bash -c $CMD`, `bash -c $(...)`) yields no payload text, so this
-# rule is silent on it. Failing closed there would deny every `bash -c "$VAR"`,
-# and unlike the git guards there is no second signal (a `git` and a `push` in
-# the raw text) that could narrow it -- an opaque variable names nothing at all.
+# A quoted span is a payload only after a shell awaiting its program, so
+# `git commit -m "...install... / ..."` produces none. Known open, failing open: an unreadable
+# payload (`bash -c $CMD`) names no path, and failing closed would deny every `bash -c "$VAR"`.
 halt contains decision if {
 	input.hook_event_name == "PreToolUse"
 	commands.is_tool(input, "Bash")
@@ -210,11 +165,7 @@ halt contains decision if {
 	some interp in interpreters
 	regex.match(concat("", ["(^|\\s)", interp, "\\s+(-c|-e)\\s"]), lower_cmd)
 
-	# Check if any protected path is mentioned anywhere in the command.  Uses the
-	# same path-boundary matcher as the Bash reference rule: a bare substring test
-	# made every repo-relative `.cupcake/system/...` argument look like the
-	# absolute protected path `/System/` after case folding (false positive
-	# 2026-07-29: `python3 -c "...glob('.cupcake/system/commands.rego')..."`).
+	# The path-boundary matcher, so `.cupcake/system/...` is not `/System/` after case folding.
 	some protected_path in get_protected_paths
 	contains_protected_reference(lower_cmd, protected_path)
 
@@ -360,12 +311,8 @@ is_whitelisted_read_command(cmd) if {
 
 	commands.has_dangerous_verb(cmd, safe_read_verbs)
 
-	# CRITICAL: Exclude sed -i specifically
-	# This check is NOT redundant with lines 188-192. OPA evaluates ALL rule bodies
-	# for is_whitelisted_read_command(). Body 1 (lines 188-192) explicitly rejects "sed -i",
-	# but OPA continues to evaluate Body 2 (this body). Without this check, "sed -i"
-	# would match the "sed" verb above and incorrectly be whitelisted.
-	# Whitespace variations (sed  -i, sed\t-i) are normalized by preprocessing.
+	# OPA evaluates every body of is_whitelisted_read_command, so the other body's rejection of
+	# "sed -i" does not stop this one matching "sed". Preprocessing normalizes the whitespace.
 	not startswith(cmd, "sed -i")
 
 	# Ensure no output redirection
@@ -396,23 +343,10 @@ is_whitelisted_read_command(cmd) if {
 	commands.has_dangerous_verb(first_part, safe_read_verbs)
 }
 
-# Check whether a Bash command is a known parent-directory mutator.  The
-# affected_parent_directories preprocessor field is intentionally not sufficient
-# by itself because unknown shell forms can over-approximate to `/`.
-#
-# COMMAND POSITION, not mere presence (2026-08-31).  commands.has_verb was asking
-# whether the word appears anywhere in the command text, which made every prose
-# use of "install", "truncate", "cp" or "mv" -- in a heredoc body, a Rust `///`
-# doc comment, a commit message -- look like a destructive program.  See the
-# has_command_verb block in .cupcake/system/commands.rego for why the heredoc
-# body is welded onto the command text by the time a policy sees it, and why
-# nothing that actually runs is lost by requiring command position.
-#
-# SHARED ACROSS THIS FILE'S FOUR USES (2026-09-16), rather than redefined per rule as it was before.
-# has_any_command_verb/has_dangerous_verb below build ONE combined regex.match call for a whole verb
-# set instead of one call per verb; that collapse only holds if every caller passes the SAME set
-# value, so the set moved out to one place a caller cannot accidentally fork from the others. See
-# the note on commands.has_dangerous_verb for why the collapse itself matters beyond style.
+# A known parent-directory mutator, the verb in command position so prose "install" or "cp"
+# in a heredoc body or commit message is not one (see "Command position" in
+# .cupcake/system/commands.rego). The preprocessor's list alone over-approximates to `/`.
+# One set shared by the four uses, for the single combined regex.match.
 destructive_parent_verbs := {"rm", "rmdir", "mv", "cp", "chmod", "chown", "chgrp", "rsync", "install", "truncate", "shred"}
 
 parent_destructive_command_detected(cmd) if {
@@ -424,11 +358,9 @@ parent_destructive_command_detected(cmd) if {
 	regex.match(`(^|[[:space:]])-(delete|exec|execdir)([[:space:]]|$)`, cmd)
 }
 
-# The shell preprocessor can over-approximate variable cleanup paths as `/`.
-# Allow the narrow, common pattern used for comment/body-file workflows: create a
-# temp file with mktemp, pass that same conventional temp variable to a tool, and
-# remove only that variable with `rm -f`.  Do not suppress parent protection when
-# any destructive command names a literal absolute path or uses recursive rm.
+# The preprocessor reads a variable cleanup path as `/`. Allowed: a mktemp file in a
+# conventional variable, passed to a tool and removed with `rm -f` of that variable. Not when a
+# destructive command names a literal absolute path or uses recursive rm.
 safe_mktemp_file_parent_overapprox(cmd, affected_dir) if {
 	affected_dir == "/"
 	safe_mktemp_file_cleanup(cmd)
@@ -473,31 +405,12 @@ destructive_command_mentions_absolute_path(cmd) if {
 	regex.match(pattern, cmd)
 }
 
-# The command's SHELL region: every line except heredoc payload.
+# The command's shell region: every line except heredoc payload, which is data. The opener
+# line and anything after the terminator stay; an unterminated heredoc swallows the rest.
 #
-# Heredoc payload is DATA, never a verb or a path operand.  A `git commit -q -F -
-# <<'EOF'` message that happens to contain the prose word "install" and a bare `/`
-# between two code spans was being read as a destructive root operation, because
-# the preprocessor tokenizes the whole command and reports `/` among the affected
-# parent directories.  Stripping payload removes the verb AND the operand, so the
-# advisory `/` no longer has anything to attach to.
-#
-# Shell either side of the payload is preserved: the opening line still counts (it
-# is a real command), and so does anything after the terminator -- a `rm -rf /`
-# following an `EOF` line is exactly as dangerous as one on its own.  An
-# UNTERMINATED heredoc swallows the rest of the command, which is correct: those
-# lines never reach the shell.
-#
-# THIS SPLIT IS DEAD IN PRODUCTION AND MUST NOT BE RELIED ON (measured 2026-08-31
-# with `cupcake eval --debug-files`).  The engine's `whitespace_normalization`
-# enrichment replaces EVERY newline in the command with a space before any policy
-# runs, so `lines` always has exactly one element live and no line can ever be
-# payload.  It still does real work under `opa test`, which feeds raw multi-line
-# text, so it is kept as defence in depth -- but a rule that needs the payload
-# excluded must not lean on it.  The line-position information the split needs is
-# destroyed before the policy is reached and no Rego can recover it; that is why
-# parent_destructive_command_detected requires COMMAND POSITION for the verb
-# instead, which needs no newlines to be correct.
+# Never fires in production (measured 2026-08-31 with `cupcake eval --debug-files`): the engine
+# turns every newline into a space, so there is one line. It works under `opa test` and is kept
+# as defence in depth; parent_destructive_command_detected relies on command position instead.
 command_operand_region := region if {
 	lines := split(input.tool_input.command, "\n")
 	shell_lines := [line |
@@ -535,21 +448,9 @@ heredoc_tag(line) := tag if {
 	tag != ""
 }
 
-# Require the affected directory to be the GENUINE target of a destructive verb in
-# this command before parent protection fires.
-#
-# `input.affected_parent_directories` is advisory: the shell preprocessor
-# over-approximates on shell forms it cannot fully parse, and the usual
-# over-approximation is `/` -- which makes EVERY protected absolute path look like
-# a child of an endangered parent.  The PARENT rule above therefore pairs the
-# advisory list with this predicate so a command that merely MENTIONS a path (a
-# read-only `python3 - <<'EOF'` heredoc, an inspection pipeline) cannot be read as
-# a recursive delete of the filesystem root.
-#
-# It holds when one shell segment BOTH carries a destructive verb AND names a path
-# at or beneath `affected_dir` -- checked per segment so a destructive verb in one
-# segment cannot borrow an unrelated path operand from another.  The narrow
-# mktemp-cleanup over-approximation keeps its existing exemption.
+# The affected directory must be the real target of a destructive verb: the preprocessor
+# over-approximates to `/`, which makes every protected path a child. One shell segment must
+# carry both the verb and a path at or beneath `affected_dir`.
 affected_dir_is_destructive_target(command, affected_dir) if {
 	not safe_mktemp_file_parent_overapprox(command, affected_dir)
 	some segment in shell_command_segments(command)
@@ -557,9 +458,7 @@ affected_dir_is_destructive_target(command, affected_dir) if {
 	segment_targets_affected_dir(segment, affected_dir)
 }
 
-# `find ... -delete/-exec` is destructive without one of the verbs above, so mirror
-# the second `parent_destructive_command_detected` clause rather than letting a
-# recursive find escape parent protection.
+# `find ... -delete/-exec` is destructive without one of the verbs above.
 affected_dir_is_destructive_target(command, affected_dir) if {
 	some segment in shell_command_segments(command)
 	commands.has_command_verb(segment, "find")
@@ -576,21 +475,12 @@ segment_targets_affected_dir(segment, affected_dir) if {
 	shell_path_prefix_reference_matches(lower(segment), lower(ensure_trailing_slash(affected_dir)))
 }
 
-# Every directory that CONTAINS a configured protected path, plus the path
-# itself: the complete set of directories whose destruction takes a protected
-# path with it. `/etc/` yields {"/", "/etc"}; `/a/b/c/` yields {"/", "/a",
-# "/a/b", "/a/b/c"}. One entry per path component, fixed by configuration -- it
-# cannot grow with the command text, which is what keeps the wrapper rule's
-# candidate set bounded.
+# A configured protected path and every directory containing it: `/etc/` yields
+# {"/", "/etc"}. Fixed by configuration, so the wrapper rule's candidates are bounded.
 #
-# RELATIVE and `~`-rooted patterns yield NOTHING, and that is deliberate rather
-# than an oversight. `~/.ssh/` would otherwise contribute the ancestor `~`, and
-# `bash -c 'cp file ~'` would start denying while the identical UNWRAPPED
-# `cp file ~` stays allowed -- the preprocessor does not expand the tilde, it
-# reports `<cwd>/~` (measured 2026-08-31), so the parent rule never protects `~`
-# either. A wrapper must not be held to a stricter standard than the command it
-# wraps; a payload that names `~/.ssh` literally is still caught by the
-# protected-path REFERENCE rule, which reads the raw command text.
+# Relative and `~` patterns yield nothing: the preprocessor reports `cp file ~` as `<cwd>/~`
+# (measured 2026-08-31), so the unwrapped command is not protected either, and a wrapper is
+# held to no stricter standard. A literal `~/.ssh` is caught by the reference rule.
 protected_path_ancestors(protected_path) := ancestors if {
 	startswith(protected_path, "/")
 	parts := split(trim_right(protected_path, "/"), "/")
@@ -612,20 +502,10 @@ ancestor_at(parts, i) := dir if {
 	dir := concat("/", array.slice(parts, 0, i + 1))
 }
 
-# The segment names `dir` AS AN OPERAND -- that directory itself, not merely
-# something beneath it.
-#
-# This distinction is the whole safety margin of the wrapper rule.
-# `shell_path_prefix_reference_matches`, which the preprocessor-fed parent rule
-# also uses, matches ANY absolute path against the candidate `/`, so with a
-# self-derived candidate set it would read `bash -c 'rm -rf /home/banon/scratch'`
-# as endangering `/etc`. Requiring a path TERMINATOR after the directory keeps
-# `/` matching `/`, `//`, `/*` and `"/"` while `/home/...` -- a letter follows
-# the slash -- does not match at all.
-#
-# `*` is in the terminator class here and in no other matcher, because `rm -rf /*`
-# is the canonical spelling of exactly this attack and the glob is the only thing
-# standing between the slash and the end of the operand.
+# The segment names `dir` itself as an operand, not something beneath it, or
+# `rm -rf /home/x/scratch` would endanger `/etc` through the candidate `/`. A terminator must
+# follow, so `/` matches `/`, `//`, `/*` and `"/"` but not `/home/...`. `*` is a terminator
+# only here, for `rm -rf /*`.
 segment_names_directory_operand(segment, dir) if {
 	regex_dir := replace(lower(dir), ".", "\\.")
 	regex.match(concat("", ["(^|[[:space:]\\\"'=:(])", regex_dir, "([[:space:]\\\"')/:;,&*]|$)"]), lower(segment))
@@ -683,11 +563,7 @@ get_protected_paths := paths if {
 	paths := []
 }
 
-# Check if a protected path is a child of an affected directory
-# This is the "reverse" check for parent directory protection:
-# protected_path: /home/user/.cupcake/config.yml
-# affected_dir:   /home/user/
-# Returns true because the protected path is inside the affected directory
+# The protected path lies inside the affected directory.
 protected_is_child_of_affected(protected_path, affected_dir) if {
 	# Normalize: ensure affected_dir ends with /
 	affected_normalized := ensure_trailing_slash(affected_dir)
@@ -709,27 +585,11 @@ protected_is_child_of_affected(protected_path, affected_dir) if {
 	startswith(lower(protected_path), prefix)
 }
 
-# A reported parent directory with the shell separator welded onto its tail.
-#
-# scripts/cupcake-hook.sh rewrites an unquoted newline to `; ` so line 2 of a
-# multi-line command is visible to anchored patterns at all. The Rust
-# preprocessor then tokenises `rm -rf /;` and reports the affected directory as
-# `/;`, which is a child of nothing and a parent of nothing: `rm -rf /` ALONE
-# was denied while the same delete followed by a second line was ALLOWED
-# (measured 2026-08-31, both before and after the command-position change, so
-# this is an independent hole rather than a regression from it).  Trimming the
-# separator can only make the rule fire on MORE commands, never fewer.  An entry
-# that trims away to nothing is dropped instead: an empty prefix would make
-# every protected path look like a child.
-#
-# `(` and `)` were added 2026-08-31 for the same reason, and they closed a hole
-# the OPA suite claimed was already shut. `test_deny_root_delete_inside_command_
-# substitution` hand-feeds `affected_parent_directories: ["/"]` for
-# `echo $(rm -rf /)` and passes; the real preprocessor reports
-# `["<cwd>/$(rm", "/)"]`, and `/)` is a parent of nothing, so the SAME command
-# was ALLOWED live (measured 2026-08-31, both verdicts through the real binary).
-# A green deny test over a fixture production never produces is the exact defect
-# this file's command_operand_region comment describes, in a second place.
+# A reported parent directory with a separator welded on: scripts/cupcake-hook.sh writes a
+# newline as `; `, so the preprocessor reports `rm -rf /;` as `/;`, and `echo $(rm -rf /)` as
+# `["<cwd>/$(rm", "/)"]` (measured 2026-08-31 through the real binary). Trimming can only make
+# the rule fire more; an entry trimmed to nothing is dropped, since an empty prefix would make
+# every protected path a child.
 separator_trimmed_dir(dir) := trimmed if {
 	trimmed := trim_right(dir, " \t\n;&|()")
 	count(trimmed) > 0

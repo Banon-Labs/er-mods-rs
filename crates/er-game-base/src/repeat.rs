@@ -1,31 +1,16 @@
 //! Run-length suppression for log lines that repeat verbatim.
 //!
-//! # The shape of the problem this solves
+//! For diagnostics on a polled path, where the hook answers the same question identically every
+//! frame (run `br-20260831-160354-2513`: 8,639 `save_dispatch_combined` `ENTER` lines in 8m39s, with
+//! seven distinct contents, 5.43 MB).
 //!
-//! Some diagnostics sit on a polled path: the game asks the same question every frame and
-//! the hook answers it identically every frame. Measured on run `br-20260831-160354-2513`
-//! (8m39s), `save_dispatch_combined` (then labelled with its 1.16.2 address) was entered
-//! 8,639 times with `slot=-1 arg1=0 arg2=1`
-//! every single time, from one caller stack, and the 8,639 `ENTER` lines had exactly
-//! **seven** distinct contents between them. The trace cost 5.43 MB (37 MB/h) to carry
-//! seven facts.
+//! # What is memoised
 //!
-//! # What is memoised, and what is not
-//!
-//! The suppression predicate is **full-message byte equality against the previous message
-//! under the same key** -- the value, not a label. This is the same governing rule as the
-//! address-translation memo that `game_build` kept until the 2.7.2.0 port deleted it (bd
-//! `memoise-on-the-value-not-the-label-one-label-covered-9-addresses-2026-08-30`), where
-//! keying on the human-readable label would have suppressed 8 of 9 genuinely different
-//! addresses that shared one label. Here the key selects only which slot remembers the last
-//! message; it is never itself the thing compared.
-//!
-//! That distinction is what makes a key collision harmless. Two families that hash to one
-//! slot interleave, their messages differ, nothing matches, and both are emitted -- the
-//! filter fails open into today's behaviour. The only case where a collision suppresses
-//! anything is two call sites emitting byte-identical text back to back, and byte-identical
-//! text carries no distinct fact. There is no input for which this filter drops information
-//! that the surviving lines plus their counts do not carry.
+//! The predicate is full-message byte equality against the previous message under the same key --
+//! the value, not a label (keying on a label once covered 9 different addresses). The key selects
+//! only which slot remembers the last message, so a key collision is harmless: differing messages
+//! interleave and both are emitted. Only byte-identical text back to back is suppressed, and the
+//! surviving lines plus their counts carry every fact.
 //!
 //! # Counts are mandatory, not decoration
 //!

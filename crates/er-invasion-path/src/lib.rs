@@ -66,29 +66,17 @@ const DLL_MAIN_SUCCESS: i32 = 1;
 #[cfg(windows)]
 const STATUS_LOG_TICKS: usize = 600;
 
-/// Frames between config re-reads. At 60fps, about once a second.
-///
-/// Not every frame: this is a filesystem read, and sixty a second to notice an edit a human made
-/// by hand is sixty times more than the job needs. Once a second is faster than anyone can alt-tab
-/// back to the game.
+/// Frames between config re-reads (a filesystem read). At 60fps, about once a second.
 #[cfg(windows)]
 const CONFIG_RELOAD_TICKS: usize = 60;
 
-/// Frames between roster reads.
-///
-/// Not every frame: reading the roster costs a raycast per player, and a path recomputed 60 times
-/// a second would also flicker as the navmesh answers land one frame apart. Six times a second is
-/// faster than anyone can run out of a corridor.
+/// Frames between roster reads. Each read costs a raycast per player, and a path recomputed every
+/// frame flickers as the navmesh answers land one frame apart.
 #[cfg(windows)]
 const ROSTER_EVERY_TICKS: usize = 10;
 
-/// Frames a completed route is kept before its target is re-asked.
-///
-/// Was 30 -- half a second -- which is how often the route was re-asked, and therefore how often
-/// a trail could be torn down and re-laid. A live run at that rate placed over a thousand stones
-/// in three minutes: the target moves, the route legitimately changes, and the whole trail
-/// restarts. Two seconds is still far faster than anyone crosses a trail's worth of ground, and
-/// it cuts the churn by four.
+/// Frames a completed route is kept before its target is re-asked, and so how often a trail can be
+/// torn down and re-laid. At 30 a live run placed over a thousand stones in three minutes.
 #[cfg(windows)]
 const ROUTE_REFRESH_TICKS: usize = 120;
 
@@ -202,15 +190,10 @@ impl Default for TargetState {
 
 /// The one-shot proof that the navmesh call chain works, run without a second player.
 ///
-/// Every address in [`navpath`] is byte-verified static RE, and until this existed none of it had
-/// ever executed: a request is only issued for a remote player, so eleven raw function pointers
-/// and a container walk would have run for the first time in the middle of an invasion. An access
-/// violation there costs the session it was meant to prove, and a silent refusal there is
-/// indistinguishable from "the navmesh says there is no way to walk to them".
-///
-/// So on the first enable, one route is requested to the nearest ordinary map character -- which
-/// is standing on the navmesh by construction -- and the outcome is logged. Nothing is drawn from
-/// it. A solo run in any field area now answers the question the invasion should not have to.
+/// A real request is only issued for a remote player, so without this the raw function pointers
+/// and container walk in [`navpath`] would first run mid-invasion. On the first enable, one route
+/// is requested to the nearest ordinary map character (on the navmesh by construction) and the
+/// outcome is logged. Nothing is drawn from it.
 #[cfg(windows)]
 #[derive(Default)]
 enum SelfCheck {
@@ -237,31 +220,14 @@ struct TaskState {
     targets: std::collections::HashMap<u64, TargetState>,
     self_check: SelfCheck,
     /// Requests nobody wants the answer to any more, kept until the engine answers them anyway.
-    ///
-    /// See [`abandon`]. This list is why a request is never simply dropped.
     draining: Vec<navpath::PendingRequest>,
 }
 
 /// Give up on a request's answer without giving up on the request.
 ///
-/// Dropping a `PendingRequest` looks free and is not. The engine allocates each request from a
-/// fixed-size ring on the `CSHkAiWorld` -- `world+0x130` is the slot array (stride `0x68`),
-/// `world+0x138` its capacity, `world+0x13c` a round-robin cursor -- and 1.16.2 `FUN_140be1bb0`
-/// walks that ring for a slot whose `+0x40` is zero, returning 0 when every slot is taken. A slot
-/// is cleared in exactly one place: 1.16.2 `FUN_140bf3320`, reachable only from the fetch this
-/// crate calls in `poll`. That release is also what `hkUnref`s the Havok path and frees the two
-/// heap buffers hanging off `+0x50` and `+0x58`.
-///
-/// So an unfetched request holds its slot, its Havok reference and its allocations forever. And
-/// the ring is not ours -- it is the one every NPC in the map allocates from, so filling it stops
-/// the game's own characters pathfinding. Four places here would otherwise drop one: a player
-/// leaving, the overlay switching off, the self-check re-arming, and -- constantly, during exactly
-/// the fight this feature exists for -- a target closing to inside the suppression distance while
-/// a request for them is still in flight.
-///
-/// The fix is not to cancel: there is no cancel. It is to keep polling until the engine answers
-/// and then throw the answer away, which costs one `is_ready` read per frame per abandoned
-/// request and returns the slot the moment it is free.
+/// An unfetched request holds a slot in the world's shared request ring forever, and there is no
+/// cancel (see [`navpath::PendingRequest`]). So an abandoned request is polled until the engine
+/// answers, and the answer is thrown away: one `is_ready` read per frame per abandoned request.
 #[cfg(windows)]
 fn abandon(draining: &mut Vec<navpath::PendingRequest>, pending: Option<navpath::PendingRequest>) {
     if let Some(pending) = pending {
@@ -287,10 +253,8 @@ fn drain_abandoned(state: &mut TaskState) {
 
 #[cfg(windows)]
 fn wait_for_task_instance() -> Option<&'static CSTaskImp> {
-    // Bounded (2026-08-29). This was `loop { yield_now() }`. On 1.17 the singleton did not turn
-    // up promptly and two such loops starved the wineserver: the game reached 104 CPU ticks in
-    // three minutes while these threads burned 19,000 each, half of it system time. See
-    // er_game_base::wait for the measurement.
+    // Bounded: an unbounded spin here starved the wineserver on 1.17 (2026-08-29, measurement in
+    // er_game_base::wait).
     er_game_base::wait::poll_until(|| unsafe { CSTaskImp::instance() }.ok())
 }
 
@@ -299,10 +263,8 @@ fn wait_for_task_instance() -> Option<&'static CSTaskImp> {
 fn tick(state: &mut TaskState) {
     let ticks = TICKS.fetch_add(1, Ordering::Relaxed);
 
-    // Settings are editable while the game runs: change the key in the toml, save, press it. The
-    // file is re-read on a slow cadence and compared by content, so an edit saved in the same
-    // second as the previous read is still seen -- a timestamp check would miss it, and "I
-    // changed the key and nothing happened" is the whole failure this avoids.
+    // Compared by content, not timestamp, so an edit saved in the same second as the previous read
+    // is still seen.
     if ticks.is_multiple_of(CONFIG_RELOAD_TICKS)
         && let Some(reloaded) = config::reload_if_changed()
     {
@@ -325,10 +287,8 @@ fn tick(state: &mut TaskState) {
     let config = config::config();
 
     let by_key = state.toggle.pressed(config.toggle_key);
-    // Read the player only when an item trigger is actually configured. With the default
-    // `trigger_item_id = 0` there is nothing to compare against, so polling the player every
-    // frame buys nothing and costs a pointer chase through a world that may not exist yet --
-    // which is precisely what killed the game at ~100ms before this guard existed.
+    // Read the player only when an item trigger is configured: the pointer chase through a world
+    // that may not exist yet killed the game at ~100ms when it ran unconditionally.
     let by_item = if config.trigger_item_id > 0 {
         // SAFETY: the task runs on the game thread; the reader screens the player pointer.
         let used_item = unsafe { game::current_use_item() };
@@ -346,9 +306,7 @@ fn tick(state: &mut TaskState) {
                 let removed = unsafe { target.trail.clear_placed() };
                 MARKERS_REMOVED.fetch_add(removed, Ordering::Relaxed);
             }
-            // Re-armed rather than left Done: switching the overlay off and on is what a user does
-            // after moving somewhere else, and the navmesh answer is a property of where they are
-            // standing.
+            // Re-armed: the navmesh answer depends on where the player now stands.
             if let SelfCheck::Waiting { pending, .. } =
                 std::mem::replace(&mut state.self_check, SelfCheck::Idle)
             {
@@ -362,8 +320,6 @@ fn tick(state: &mut TaskState) {
         ));
     }
 
-    // Before anything else, and regardless of whether the overlay is on: a request the engine is
-    // still holding on our behalf is not released by the player pressing a key.
     drain_abandoned(state);
     // SAFETY: the task runs on the game thread.
     unsafe { drain_held_marker(ticks) };
@@ -384,14 +340,11 @@ fn tick(state: &mut TaskState) {
             ROUTES_FOUND.load(Ordering::Relaxed),
             ARROWS_DRAWN.load(Ordering::Relaxed),
             SUPPRESSED.load(Ordering::Relaxed),
-            // A number that should sit at zero and briefly tick up. If it climbs and stays
-            // climbing, requests are being abandoned faster than the engine answers them, and
-            // the world's shared request ring is the thing at risk -- not this overlay.
+            // Should sit near zero; a steady climb puts the world's shared request ring at risk.
             state.draining.len(),
             MARKERS_SPAWNED.load(Ordering::Relaxed),
             MARKERS_REMOVED.load(Ordering::Relaxed),
-            // What is actually in the world right now. If this grows without bound the despawn
-            // is not working, whatever the two counters above say.
+            // What is in the world right now; unbounded growth means the despawn is broken.
             state
                 .targets
                 .values()
@@ -413,10 +366,8 @@ fn rebuild(state: &mut TaskState, ticks: usize, config: &config::PathConfig) {
 
     advance_self_check(state, &roster, config);
 
-    // The line that makes an empty screen readable. A run that draws nothing has three
-    // indistinguishable causes -- nobody in the roster, every navmesh request refused, every
-    // segment dropped in projection -- and this answers the first one with a count instead of
-    // leaving it to be guessed at afterwards.
+    // Separates "nobody in the roster" from the other causes of an empty screen (every request
+    // refused, every segment dropped in projection).
     if ticks.is_multiple_of(STATUS_LOG_TICKS) {
         path_log(format_args!(
             "roster: remotes={} {}",
@@ -431,7 +382,6 @@ fn rebuild(state: &mut TaskState, ticks: usize, config: &config::PathConfig) {
         .map(|remote| remote.field_ins_handle)
         .collect();
     state.palette.retain(&present);
-    // A player who left the session still has a request in the engine's ring. Take it with us.
     let departed: Vec<u64> = state
         .targets
         .keys()
@@ -441,7 +391,6 @@ fn rebuild(state: &mut TaskState, ticks: usize, config: &config::PathConfig) {
     for handle in departed {
         if let Some(mut target) = state.targets.remove(&handle) {
             abandon(&mut state.draining, target.pending.take());
-            // A player who left takes their trail with them.
             // SAFETY: game thread; every marker was spawned by this module.
             let removed = unsafe { target.trail.clear_placed() };
             MARKERS_REMOVED.fetch_add(removed, Ordering::Relaxed);
@@ -450,23 +399,14 @@ fn rebuild(state: &mut TaskState, ticks: usize, config: &config::PathConfig) {
 
     let mut snapshot = Snapshot::default();
     for remote in &roster.remotes {
-        // Matches the game's own compass rule -- `MenuCommonParam` row 0
-        // `compassEnemyHostInnerDistance` at `+0xa4` is 30.0 m, squared at runtime in
-        // 1.16.2 `FUN_140775f30` -- with the one deliberate difference that matters:
-        //
-        // The compass compares in 2D. Its `dx`/`dy` are the map-plane components and there is no
-        // vertical term, so a player five metres away and forty metres straight down reads as
-        // five metres and loses their marker. That is the case where you most need a route: the
-        // walk down is long, and whether one exists at all is the question. This compares in 3D.
-        //
-        // There is no line-of-sight test, because the compass has none either. It was a stricter
-        // rule of this crate's own invention.
+        // The game's own compass rule -- `MenuCommonParam` row 0 `compassEnemyHostInnerDistance`
+        // at `+0xa4` is 30.0 m, squared at runtime in 1.16.2 `FUN_140775f30`, with no
+        // line-of-sight test -- except that the compass compares in 2D (map-plane `dx`/`dy`, no
+        // vertical term) and this compares in 3D, so a player far straight below still gets a
+        // route.
         if remote.distance_meters < config.near_suppress_meters {
             SUPPRESSED.fetch_add(1, Ordering::Relaxed);
-            // The site that would have hurt most: a target crossing into the suppression
-            // distance is the normal course of a fight, and it happens with a request in flight
-            // every time. Dropping it here would burn a slot out of the world's shared ring on
-            // every approach.
+            // A target crosses into this distance with a request in flight on every approach.
             if let Some(mut target) = state.targets.remove(&remote.field_ins_handle) {
                 abandon(&mut state.draining, target.pending.take());
                 // SAFETY: game thread; every marker was spawned by this module.
@@ -528,19 +468,14 @@ fn rebuild(state: &mut TaskState, ticks: usize, config: &config::PathConfig) {
             }
         }
 
+        // The palette slot is stable across frames, so a player keeps the same stones.
         let slot = state.palette.slot_for(remote.field_ins_handle);
-        // This player's own effect. The palette slot is already stable across frames, so a given
-        // player keeps the same stones for as long as they are in the session.
         let marker_fxr = config.marker_fxr_for(slot);
         let shape = match target.route.as_ref() {
             Some(points) if points.len() >= 2 => {
-                // The game's own effects along the route, if the player asked for them. Only from
-                // a route that actually exists -- an arrow gets no trail, because there is no
-                // walkable line to lay one along.
                 if let Some(marker_fxr) = marker_fxr {
-                    // Retargeting first is what stops the pile-up: a route that has not moved
-                    // keeps the trail it already has instead of laying a second one over it. A
-                    // route that has moved tears its old stones down before laying new ones.
+                    // Retarget first: an unmoved route keeps its trail, a moved one tears its old
+                    // stones down before laying new ones.
                     let marker_variant = sfx::SpawnVariant {
                         a: config.marker_variant.0,
                         b: config.marker_variant.1,
@@ -556,8 +491,6 @@ fn rebuild(state: &mut TaskState, ticks: usize, config: &config::PathConfig) {
                         let removed = unsafe { target.trail.clear_placed() };
                         MARKERS_REMOVED.fetch_add(removed, Ordering::Relaxed);
                     }
-                    // Stones you have already walked past are clutter behind you, so they go as
-                    // you pass them rather than waiting for the whole route to change.
                     // SAFETY: game thread; every marker was spawned by this module.
                     let behind = unsafe {
                         target
@@ -582,9 +515,7 @@ fn rebuild(state: &mut TaskState, ticks: usize, config: &config::PathConfig) {
             _ => {
                 ARROWS_DRAWN.fetch_add(1, Ordering::Relaxed);
                 let origin = game::arrow_origin(roster.local_position);
-                // The head opens towards the world's up axis. The camera's would be better, but
-                // the camera belongs to the render thread; a world-up head is never invisible,
-                // only occasionally seen edge-on.
+                // The head opens towards world up: the camera belongs to the render thread.
                 let Some(arrow) = geometry::arrow(
                     origin,
                     remote.position,
@@ -596,10 +527,8 @@ fn rebuild(state: &mut TaskState, ticks: usize, config: &config::PathConfig) {
                 RouteShape::Arrow(arrow)
             }
         };
-        // With world markers on, the route is already drawn -- in the world, by the engine. The
-        // imgui line on top of it is a second drawing of the same thing, which is what the first
-        // live run looked like. The arrow still draws either way: there is no trail for a target
-        // the navmesh cannot reach, so suppressing it would leave nothing at all.
+        // A walk with world markers is already drawn by the engine; an arrow has no trail, so it
+        // always draws.
         let markers_own_this_route = marker_fxr.is_some() && matches!(shape, RouteShape::Walk(_));
         if !markers_own_this_route {
             snapshot.routes.push(Route::new(
@@ -624,8 +553,7 @@ fn advance_self_check(state: &mut TaskState, roster: &game::Roster, config: &con
             let Some((target, distance_meters)) =
                 (unsafe { game::npc_probe_target(roster.local_position) })
             else {
-                // Nowhere with a character to route to -- a menu, a boss arena already cleared, a
-                // hub. Left Idle so the check happens in the first place that can answer it.
+                // No character to route to here; try again in the next place.
                 state.self_check = SelfCheck::Idle;
                 return;
             };
@@ -650,8 +578,6 @@ fn advance_self_check(state: &mut TaskState, roster: &game::Roster, config: &con
                     };
                 }
                 Err(refusal) => {
-                    // A refusal is still evidence: it proves the globals resolved and the
-                    // endpoint snap ran, and it names which of the two failed.
                     path_log(format_args!(
                         "selfcheck: REFUSED at {distance_meters:.0}m -- {refusal:?}"
                     ));
@@ -671,9 +597,6 @@ fn advance_self_check(state: &mut TaskState, roster: &game::Roster, config: &con
                     };
                 }
                 navpath::PollOutcome::Route(points) => {
-                    // The line this whole diagnostic exists to produce: the request was enqueued
-                    // on the AI world's job, the poll saw it complete, the fetch drained it, and
-                    // the container walk survived reading it.
                     path_log(format_args!(
                         "selfcheck: PASS -- {} waypoints over {distance_meters:.0}m",
                         points.len()
@@ -694,14 +617,9 @@ fn advance_self_check(state: &mut TaskState, roster: &game::Roster, config: &con
 
 /// Prove the SFX spawn/despawn round-trip without a second player.
 ///
-/// The marker path only runs for a remote player's route, so the first execution of a direct
-/// `SpawnFfxInstance` call and the sign-style teardown was in a live Seamless session -- and it
-/// took the game down on 2026-08-25, from a log whose last line was `selfcheck: PASS` and whose
-/// next line never came. That is a debugging loop that costs somebody else's session every turn.
-///
-/// So when markers are enabled, one is spawned at the player's own feet and immediately removed
-/// again, with a log line on each side. Solo, in any world, in one tick. If the engine is going
-/// to fault on either half, it faults here where the only thing lost is a probe.
+/// The marker path otherwise first runs for a remote player's route; on 2026-08-25 it took a live
+/// Seamless session down right after `selfcheck: PASS`. So each configured effect is spawned at the
+/// player's feet, held [`MARKER_SELFCHECK_HOLD_TICKS`], and removed, with a log line on each side.
 ///
 /// # Safety
 ///
@@ -720,10 +638,7 @@ unsafe fn marker_selfcheck(config: &config::PathConfig) {
         b: config.marker_variant.1,
         c: config.marker_variant.2,
     };
-    // The settings the DLL actually read, printed where they can be checked against the file.
-    // Two rounds of "that setting did not take effect" were spent comparing a toml on disk against
-    // what the DLL was believed to have loaded, which is a comparison nobody outside the process
-    // can make.
+    // The settings the DLL actually read, to check against the file on disk.
     path_log(format_args!(
         "marker-selfcheck: variant=({},{},{}) spacing={}m per_pass={} keep_behind={}m max={} \
          effects={:?}",
@@ -737,17 +652,9 @@ unsafe fn marker_selfcheck(config: &config::PathConfig) {
         config.marker_fxr_ids
     ));
 
-    // One of every configured effect, laid out in a line at your feet.
-    //
-    // Choosing an effect used to mean editing the file, looking, editing again -- once per
-    // candidate, and the candidates are picked from file sizes and resource lists, so there are a
-    // lot of them. Spawning the whole list side by side turns that into one look: whichever ones
-    // are visible, and which of those reads as something you would want on the ground, is
-    // answered at a glance. `bound=` separates "the engine refused this id" from "it spawned and
-    // you cannot see it", which no amount of looking can.
-    //
-    // It needs no second player. The effects are local-only -- confirmed live with somebody else
-    // present, who saw none of them -- so this is a private test bench in the middle of a session.
+    // One of every configured effect in a line at the player's feet, so candidates compare at a
+    // glance; `bound=` separates "the engine refused this id" from "spawned but invisible". The
+    // effects are local-only (confirmed live: another player present saw none of them).
     for (index, fxr_id) in config.marker_fxr_ids.iter().enumerate() {
         let offset = index as f32 * SELFCHECK_LINEUP_SPACING_METERS;
         let spot = [at[0] + offset, at[1], at[2]];
@@ -775,19 +682,16 @@ unsafe fn marker_selfcheck(config: &config::PathConfig) {
     );
 }
 
-/// Metres between the effects the self-check lines up, so they can be told apart.
 #[cfg(windows)]
 const SELFCHECK_LINEUP_SPACING_METERS: f32 = 2.0;
 
-/// Frames the self-check holds its marker before removing it, so the round-trip spans the same
-/// kind of gap a real trail marker does.
+/// Frames the self-check holds its markers, so the round-trip spans a gap like a real trail's.
 #[cfg(windows)]
 const MARKER_SELFCHECK_HOLD_TICKS: usize = 300;
 
 #[cfg(windows)]
 thread_local! {
-    /// The self-check's held markers. Thread-local because they are only ever touched from the
-    /// game thread, and a `static mut` would be a lie about that.
+    /// Only ever touched from the game thread.
     static HELD_MARKERS: std::cell::RefCell<Vec<sfx::Marker>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -796,8 +700,6 @@ thread_local! {
 #[cfg(windows)]
 static HELD_UNTIL: AtomicUsize = AtomicUsize::new(0);
 
-/// Despawn the self-check's held marker once it has been held long enough.
-///
 /// # Safety
 ///
 /// Must be called on the game thread.
@@ -878,12 +780,9 @@ pub unsafe extern "system" fn DllMain(
     _reserved: *mut core::ffi::c_void,
 ) -> i32 {
     if reason == DLL_PROCESS_ATTACH {
-        // First, before anything that can panic. A panic in a cdylib crosses an
-        // `extern "system"` boundary and becomes an abort, which does not dispatch to a
-        // vectored handler -- so `er_crash_logging` writes no record at all and the process
-        // just vanishes. This hook is what turns that silence into a file:line. The hook is
-        // per-DLL: every cdylib links its own `er-game-base`, so another shell installing it
-        // does nothing here. Enforced by `scripts/check-panic-reporter-installed.py`.
+        // First, before anything that can panic: a panic across `extern "system"` aborts with no
+        // crash record, and this writes its file:line to the log. Per-DLL, since every cdylib
+        // links its own `er-game-base`.
         er_game_base::panic_report::report_panics_to("er-invasion-path", crate::log::path_log);
 
         let module_base = module.0 as usize;

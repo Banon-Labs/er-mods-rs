@@ -1,29 +1,16 @@
 // ============================================================================================
-/// XInput poll counter. It was named for the inject-NAV drive that once owned it; that drive is
-/// deleted and the sole remaining consumer is the XInput poll hook, which bumps it on every
-/// fabricated poll to guarantee a fresh `dwPacketNumber`.
+/// XInput poll counter, bumped by the XInput poll hook on every fabricated poll to guarantee a
+/// fresh `dwPacketNumber`.
 pub(crate) use er_telemetry_core::counters::INJECT_NAV_FRAME;
 /// XINPUT_GAMEPAD.wButtons D-pad Up bit.
 pub(crate) const XINPUT_GAMEPAD_DPAD_UP: u16 = 0x0001;
 /// D-pad Left/Right bits.
 pub(crate) const XINPUT_GAMEPAD_DPAD_LEFT: u16 = 0x0004;
 pub(crate) const XINPUT_GAMEPAD_DPAD_RIGHT: u16 = 0x0008;
-/// Synthesized gamepad wButtons read by the XInput poll hook (the stage the game reads a gamepad
-/// from). 0 = no button. Its only writer was the deleted System->Quit repro autopilot, so it now
-/// reads 0 on every poll.
-// The whole inject-NAV drive is gone (2026-08-26): the branch in
-// product_core_own_stepper/fallback_drives.rs, its counters (INJECT_NAV_LOG_COUNT /
-// INJECT_NAV_LOG_FIRST / INJECT_NAV_CUR_BUTTONS, deleted from er-telemetry-core), its poll-frame
-// tap/gap schedule (`inject_nav_buttons` + constants, deleted from er-title-flow), the XInput
-// force-connect term that served it, and finally the `inject_nav_enabled()` gate itself -- which
-// could only ever return `false`, so none of it ran on any build.
-// ---- Can-move probe (2026-07-18, user-directed readiness gate) ----
-// "render-ready" answers "can the user SEE the character"; Can-move answers "does input move the
-// character" -- the second half of the readiness the earlier automated capture lacked. When
-// MOVE_PROBE_ACTIVE, the XInput hook stamps MOVE_PROBE_STICK_LY into the left thumbstick (sThumbLY);
-// the driver samples oracle_havok_pos before/after and confirms motion beyond a noise threshold.
-// play_time advancing is necessary but not sufficient (it ticks during the freeze), so movement must
-// be proven by a position delta under a known injected stick, per AGENTS.md direct-measurement.
+// ---- Can-move probe: does input move the character ----
+// While MOVE_PROBE_ACTIVE, the XInput hook stamps MOVE_PROBE_STICK_LY into the left thumbstick
+// (sThumbLY) and the driver compares oracle_havok_pos before/after against a noise threshold.
+// play_time is not enough: it ticks during the freeze.
 /// True while the readiness verifier is injecting a movement stick to test input-causes-movement.
 pub(crate) static MOVE_PROBE_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -31,18 +18,15 @@ pub(crate) static MOVE_PROBE_ACTIVE: std::sync::atomic::AtomicBool =
 pub(crate) static MOVE_PROBE_STICK_LY: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(0);
 pub(crate) use er_title_flow::CAN_MOVE_CONFIRMED;
-/// Harness-attributed movement verdict for the current load epoch -- the contamination-proof result
-/// (user 2026-07-20, bd canmove-contaminated-user-moved-harness-never-supplied). The move-probe
-/// alternates inject-on / inject-off windows and requires the char to move while we inject and stop
-/// when we release, so a user moving the char cannot read as proof. 0=pending, 1=proven (moved under
-/// our stick, still when released), 2=DISPROVEN (our injection did not move it), 3=contaminated
-/// (moved while we were not injecting -> external input present). Reset per load epoch. The watcher
-/// tears down the instant this leaves 0 (bd collect-decisive-info-teardown-immediately).
+/// Harness-attributed movement verdict for the current load epoch. The probe alternates
+/// inject-on / inject-off windows, so external input cannot read as proof: 0=pending, 1=proven
+/// (moved under our stick, still when released), 2=disproven (our injection did not move it),
+/// 3=contaminated (moved while we were not injecting). Reset per load epoch; the watcher tears
+/// down when it leaves 0.
 pub(crate) static HARNESS_MOVE_VERDICT: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(0);
-/// FPS oracle (goal 2026-07-19: stable framerate, comparable across runs, load1 baseline). EMA of the
-/// per-frame delta in microseconds (init ~60fps). Written each game-task frame by lifecycle, read by the
-/// telemetry oracles as oracle_fps = 1e6 / this. Also the per-epoch worst (max) frame time in us.
+/// EMA of the per-frame delta in microseconds (init ~60fps), written each game-task frame;
+/// oracle_fps = 1e6 / this. Also the per-epoch worst frame time in us.
 pub(crate) static FRAME_TIME_EMA_US: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(16_667);
 pub(crate) static FRAME_TIME_WORST_US: std::sync::atomic::AtomicU32 =
@@ -51,10 +35,8 @@ pub(crate) static FRAME_TIME_WORST_US: std::sync::atomic::AtomicU32 =
 pub(crate) use er_telemetry_core::counters::FRAME_TIME_WORST_EPOCH;
 /// Current consecutive-moved-frame count of the in-flight move probe (for the oracle/report).
 pub(crate) use er_telemetry_core::counters::MOVE_PROBE_MOVED_FRAMES;
-/// SEMAPHORE split (user 2026-07-19, bd three-semaphores-can-move-did-move-supplied-input): count of
-/// frames the probe actually wrote the forward stick into a live pad device (`SUPPLIED_MOVEMENT_INPUT`
-/// = did we inject). Distinct from CAN_MOVE (capability) and DID_MOVE (real displacement): if supplied
-/// climbs but DID_MOVE stays 0, the injection layer is wrong/ignored (e.g. pad stick vs kb+mouse WASD).
+/// Frames the probe wrote the forward stick into a live pad device. If this climbs while DID_MOVE
+/// stays 0, the injection layer is ignored (e.g. pad stick vs kb+mouse WASD).
 pub(crate) use er_telemetry_core::counters::SUPPLIED_MOVEMENT_INPUT_FRAMES;
 /// Cumulative count of frames with real havok displacement >= threshold while supplying input
 /// (`DID_MOVE` = did the character actually move). Unlike MOVE_PROBE_MOVED_FRAMES it does not reset on a
@@ -62,16 +44,14 @@ pub(crate) use er_telemetry_core::counters::SUPPLIED_MOVEMENT_INPUT_FRAMES;
 pub(crate) use er_telemetry_core::counters::DID_MOVE_FRAMES;
 /// The load epoch (fresh_deser_count) the current probe is bound to, so it resets per load.
 pub(crate) use er_telemetry_core::counters::MOVE_PROBE_EPOCH;
-/// Forward stick deflection the probe injects (near full), the per-frame horizontal displacement (world
-/// units) that counts as "moving" (a static/frozen char repeats its position exactly, delta ~0; a walk
-/// clears this easily), and the sustained consecutive-frame count that proves movement (user: 60/load).
+/// Injected forward stick deflection, the per-frame horizontal displacement (world units) that
+/// counts as moving (a frozen char repeats its position exactly), and the consecutive frames that
+/// prove movement.
 #[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
 pub(crate) const MOVE_PROBE_STICK_FORWARD: i32 = 30000;
 pub(crate) const MOVE_PROBE_PER_FRAME_THRESHOLD: f32 = 0.01;
 #[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
 pub(crate) const MOVE_PROBE_REQUIRED_FRAMES: usize = 60;
-// DIK_DOWN (0xd0, DIK_DOWNARROW) was stamped into the blocked keyboard state by the inject-NAV
-// branch alone, so it went with that branch. DIK_NONE below is still written by the can-move probe.
 /// No key injected (clears the stamp on gap/settle frames).
 pub(crate) const DIK_NONE: u8 = 0;
 /// DirectInput scancode for the 'W' key -- the forward-movement binding the can-move probe stamps
@@ -82,29 +62,6 @@ pub(crate) const DIK_W: u8 = 0x11;
 /// Win32 virtual-key code for 'W' -- the same forward-movement key as [`DIK_W`], expressed for the
 /// USER32 `GetKeyState`/`GetKeyboardState` stage rather than the DirectInput one.
 pub(crate) const VK_W: u8 = 0x57;
-// Deleted 2026-09-05 with the System->Quit repro autopilot: SQ_REPRO_STATE and its DONE/WAIT_RELOAD
-// values, SQ_REPRO_SWITCH_INDEX, and the `sq_repro_state` / `sq_repro_switch_index` telemetry fields
-// they fed. Once the autopilot's tick was gone nothing advanced either, so both would have published
-// a constant 0 forever -- a watcher reading "state 0, switch 0" cannot tell a pinned dead counter
-// from a run that genuinely never switched, which is worse than the field being absent.
-// INJECT_NAV_NO_BUTTONS went with the inject-NAV branch: it existed only to compare against that
-// schedule's per-frame wButtons.
-// `MSGBOX_CLOSING_LATCH_3B0_OFFSET`, `MSGBOX_CLOSING_YES` and `MSGBOX_LATCH_BYTE_MASK` were
-// re-exported here by name until 2026-09-13. Their last reader in this file's own module was
-// `force_dismiss_startup_dialog()`; the `loading-cover` oracle in
-// `telemetry/runtime_oracles/oracles_title_visuals.rs` still reads all three and resolves them
-// through the `pub(crate) use er_title_flow::*;` that `constants.rs` carries in the module this
-// file is included into -- the same items by the same path, which is why rustc reports the named
-// lines as unused rather than the oracle as broken.
-//
-// Three names went with `force_dismiss_startup_dialog()` on 2026-09-13, the function that answered
-// a message box for the player. `MSGBOX_OK_HANDLER_RVA` was the dialog's own first-button handler,
-// which that function called; `MSGBOX_CONFIRM_LATCH_1BC0_OFFSET` and `MSGBOX_CONFIRM_LATCH_SET`
-// named the latch a real press sets, and were kept alive only by that function's trailing
-// `let _ = (...)`. Every address they named is still declared once in `er-game-base`'s `MsgBoxRva`
-// and `MsgBoxDialogLayout`, so a host that ever has a reason to press a button reads it from there
-// rather than from a copy left behind here. `tests/no_message_box_is_answered.rs` refuses their
-// return by name.
 pub(crate) const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 pub(crate) const PAGE_PROTECT_UNSET: u32 = 0;
 /// IngameInit drive (recipe B, flagless). The SimpleTitleStep container that
@@ -132,17 +89,10 @@ pub(crate) const FORCE_PLAY_GAME_GM_PAIR_GATE_B28_OFFSET: usize = 0xb28;
 pub(crate) const FORCE_PLAY_GAME_GM_VALIDATE_12D_OFFSET: usize = 0x12d;
 #[allow(dead_code)] // Retained RE offset: decoded struct layout, no live reader today.
 pub(crate) const FORCE_PLAY_GAME_GM_VALIDATE_12E_OFFSET: usize = 0x12e;
-/// InGameStep manual-tick experiment (lever / "direct drive the load"). The
-/// load job at `owner+0x2e8` is a `CS::InGameStep` whose step machine only
-/// advances while its FD4StepTemplate::Execute pump (1.16.2 `0x140b0bd60`) is ticked
-/// each frame. `force_play_game` submits the load (`job+0xd8=1`) but never ticks
-/// the step, so it orphans. The engine already calls that pump every frame
-/// on the inner TitleStep, so the experiment detoured it and, when it fired for the inner
-/// TitleStep at GameStepWait, also called the original on the InGameStep with the
-/// same live ctx — reusing the engine's real per-frame context (float dt at
-/// ctx+0x8) instead of fabricating one. The InGameStep's own state lives at
-/// `+0x48` (`-1` == finished); it ticked only while `+0xd8 != 0` and `+0x48 != -1`.
-/// The pump's address was never paired to 2.7.2.0 and had no reader, so its constant is gone.
+/// The load job at `owner+0x2e8` is a `CS::InGameStep` whose step machine advances only while its
+/// FD4StepTemplate::Execute pump (1.16.2 `0x140b0bd60`, per-frame ctx with float dt at ctx+0x8) is
+/// ticked; a submit (`job+0xd8=1`) without ticks orphans. Its state lives at `+0x48`
+/// (`-1` == finished).
 #[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
 pub(crate) const INGAMESTEP_FINISHED_SENTINEL: i32 = -1;
 #[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
@@ -171,11 +121,8 @@ pub(crate) static START_CONTINUE_TRACE: Once = Once::new();
 pub(crate) static START_SAFE_INPUT_HOOKS: Once = Once::new();
 pub(crate) static START_SPLASH_SKIP: Once = Once::new();
 pub(crate) static START_ONLINE_DISABLE: Once = Once::new();
-// RESTORE_ONLINE_MODE removed (user directive 2026-09-17): there is no undo for the line above.
-// The getter above stays stubbed offline for the whole process, because a modded client that
-// answers online can reach official FromSoftware matchmaking and get the player banned from
-// official services without their knowledge.
-// START_FOREGROUND_FORCE removed 2026-07-16 (foreground-force dropped from the product).
+// The online-mode getter stays stubbed offline for the whole process, with no undo: a modded
+// client that answers online can reach official matchmaking and get the player banned.
 pub(crate) static START_SOUND_POST_EVENT_OBSERVER: Once = Once::new();
 pub(crate) static START_TITLE_NATIVE_MENU_VISUAL_SUPPRESS: Once = Once::new();
 pub(crate) static START_TITLE_NATIVE_MENU_VISUAL_RENDER_SUPPRESS: Once = Once::new();
@@ -191,8 +138,8 @@ pub(crate) static START_TITLE_FLOW_CONTEXT_RECORD_REGULATION: Once = Once::new()
 pub(crate) static START_PROFILE_STATS_TEXT: Once = Once::new();
 #[allow(dead_code)] // Retained diagnostic state: no live reader today, kept with its sibling telemetry.
 pub(crate) static START_NOW_LOADING_HELPER_OBSERVER: Once = Once::new();
-/// One-shot install of the loading-tip suppression detour. Installed at DLL attach,
-/// before the KnowledgeLoadingScreen ctor sets the first tip (~15s), so no native tip is ever set.
+/// One-shot install of the loading-tip suppression detour, at DLL attach (before the
+/// KnowledgeLoadingScreen ctor sets the first tip).
 pub(crate) static START_TIP_SUPPRESSION: Once = Once::new();
 /// One-shot install of the always-on Scaleform descriptor-heap null guard.
 /// Installed unconditionally at DLL attach -- it is a crash guard, not a feature.
@@ -228,27 +175,22 @@ pub(crate) static CONTINUE_LOAD_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGIN
 pub(crate) static COMBINED_LOAD_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static MAP_LOAD_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static SAVE_LOAD_STATE_INIT_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-// Menu-UI capture (Path B / zero-input state-stepper): log-only trampolines on the title
-// menu-navigation functions so one real user navigation (press-any-key -> Continue/Load ->
-// slot -> confirm) yields the exact this-pointers + construction order + call sequence for
-// the 4 interactions. SetState (state sequence), Continue confirm, ProfileLoadDialog activate
-// (slot-20 + variant), the enter-Load-Game builder, the selector-step tick, the menu mount.
+// Menu-UI capture: log-only trampolines on the title menu-navigation functions (SetState,
+// Continue confirm, ProfileLoadDialog activate (slot-20 + variant), the enter-Load-Game builder,
+// the selector-step tick, the menu mount), recording this-pointers and call order.
 pub(crate) static CAP_SETSTATE_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static CAP_LOAD_ACTIVATE_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static CAP_LOAD_ACTIVATE2_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static CAP_BUILDER_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static CAP_SELECTOR_TICK_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static CAP_MENU_DESER_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-/// ProfileLoadDialog lambda factory 0x14081fe00 (2.7.2.0; op-new 0x1cd0 + ctor, 1.16.2 0x1409a3d90). Hooking
-/// it with a caller backtrace captures the full construction chain: press-any-key -> main
-/// menu -> "Load Game" activated -> dialog built, plus the rcx/rdx context the factory needs
-/// (so the dialog can be built zero-input in the replay).
+/// ProfileLoadDialog lambda factory 0x14081fe00 (2.7.2.0; op-new 0x1cd0 + ctor, 1.16.2
+/// 0x1409a3d90). Hooked with a caller backtrace to capture the construction chain and its rcx/rdx.
 pub(crate) static CAP_DIALOG_FACTORY_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 /// Title CSMenu-controller ("router_this") ctor (`CSMENU_CTOR_RVA`): installs the controller vtable
 /// (2.7.2.0 0x142aff1e0) and the +0x1290 selectable-row vector. Hooking it captures the live
-/// router_this -- the object that owns the Continue/Load-Game/NewGame rows -- which is not
-/// field-linked from the TitleTopDialog (a dialog-struct scan misses it). Latched into
-/// MENU_ROUTER_THIS so the own-stepper can read its rows + drive the Load-Game select zero-input.
+/// router_this, which owns the Continue/Load-Game/NewGame rows and is not field-linked from the
+/// TitleTopDialog. Latched into MENU_ROUTER_THIS.
 pub(crate) static CAP_CSMENU_CTOR_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static CAP_CSMENU_CTOR_COUNT: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);
 pub(crate) const CAP_CSMENU_CTOR_LOG_FIRST: usize = TraceSampleLimit::Value8 as usize;
@@ -268,13 +210,11 @@ pub(crate) static MENU_CONTINUE_ROW_ENTRY: AtomicUsize =
 pub(crate) static MENU_CONTINUE_TASK_NODE: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 /// Native TitleTopDialog Continue MenuMemberFuncJob node whose member function reaches
-/// ContinueWrapper 0x14082cf60. This is a passive semantic latch only; product proof must still
-/// advance through native accept/submit semantics, not direct-load shortcuts.
+/// ContinueWrapper 0x14082cf60 (a passive latch).
 pub(crate) static MENU_CONTINUE_MEMBER_NODE: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
-/// Passive native submit/result-chain telemetry. These hooks only call through and record whether
-/// product execution entered native submit, result.vtable+0x60, and the action builder; they must
-/// never drive load directly.
+/// Passive native submit/result-chain telemetry: whether execution entered native submit,
+/// result.vtable+0x60, and the action builder. The hooks only call through.
 pub(crate) static NATIVE_SUBMIT_HITS: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);
 pub(crate) static NATIVE_SUBMIT_LAST_RESULT: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
@@ -322,21 +262,16 @@ pub(crate) static RESULT_ACTION_LAST_WRAPPER_BUILDER_RET: AtomicUsize =
 pub(crate) static RESULT_ACTION_LAST_WRAPPER_BUILDER_RET_UPDATE_RVA: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 /// router_this ctor RVA and its installed (runtime) primary vtable RVA (2.7.2.0).
-/// Real function entry is 0x140907720 (2.7.2.0, `rex push rbp` prologue); an address 8 bytes in
-/// lands after 5 pushes (push rbp/rsi/rdi/r12/r13) -- hooking there installs a
-/// trampoline mid-prologue and corrupts the stack, so an earlier capture was unreliable.
+/// The entry is 0x140907720 (2.7.2.0, `rex push rbp` prologue); 8 bytes in is mid-prologue
+/// (after push rbp/rsi/rdi/r12/r13), where a trampoline corrupts the stack.
 pub(crate) const CSMENU_CTOR_RVA: u32 = ProfileLoadMenuRva::CsMenuCtor as u32;
 pub(crate) const ROUTER_THIS_VTABLE_RVA: usize = 0x02aff1e0;
 /// Row-push functions: rebuild_rows 0x14078e5f0 (bulk emplace) and append_one 0x1407901d0
-/// (single), 2.7.2.0. If either fires headless the Continue/Load rows
-/// are materialized zero-input (and rcx reaches router_this); if neither fires the interactive
-/// menu controller is input-instantiated (the architectural floor). rcx = list-model container;
-/// [container+8] = router_this back-ptr.
+/// (single), 2.7.2.0. rcx = list-model container; [container+8] = router_this back-ptr.
 pub(crate) static CAP_REBUILD_ROWS_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static CAP_APPEND_ONE_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 /// FD4/menu registry insertion helper 0x1407a8e90 (2.7.2.0), called directly by TitleTopDialog::open_menu
-/// after each menu entry descriptor is built. The existing task_enqueue hook logs
-/// rcx/rdx/ret fingerprints to map where the opened Continue/Load-Game entries are stored.
+/// after each menu entry descriptor is built; the task_enqueue hook logs its rcx/rdx/ret.
 pub(crate) static CAP_MENU_INSERT_COUNT: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);
 pub(crate) const CAP_MENU_INSERT_LOG_FIRST: usize = TraceSampleLimit::Value24 as usize;
 
@@ -366,10 +301,8 @@ pub(crate) const CAP_MENU_INSERT_QWORD_50_OFFSET: usize =
     core::mem::offset_of!(CapMenuInsertTraceLayout, qword_50);
 pub(crate) static CAP_ROW_PUSH_COUNT: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);
 pub(crate) const CAP_ROW_PUSH_LOG_FIRST: usize = 12;
-/// Unconditional row-push capture: log the caller stack of every rebuild_rows/append_one fire
-/// (first N), regardless of whether the container is the title menu. Under Model A the row
-/// populate fires for the ProfileLoadDialog slot list (not the title Continue/Load list), so the
-/// content-gated `inspect_row_container` log would miss it; this captures who triggers populate.
+/// Unconditional row-push capture: the caller stack of the first N rebuild_rows/append_one fires
+/// on any container (the ProfileLoadDialog slot list too, which `inspect_row_container` skips).
 pub(crate) static CAP_ROW_PUSH_ALLFIRE_COUNT: AtomicUsize = AtomicUsize::new(MENU_TRACE_UNSEEN_SEQ);
 pub(crate) const CAP_ROW_PUSH_ALLFIRE_LOG_FIRST: usize = 24;
 pub(crate) const REBUILD_ROWS_RVA: u32 = 0x0078e5f0;
@@ -388,10 +321,8 @@ pub(crate) struct SelectorStepLayout {
 
 pub(crate) const SELECTOR_STEP_INSTALL_FLAG_68_OFFSET: usize =
     core::mem::offset_of!(SelectorStepLayout, install_flag);
-// b80 save-mount orchestration capture (own-stepper-dispatcher-mount-failed-and-wrote-
-// save-2026 next-approach): entry/exit logging trampolines on the 5 b80 functions so a
-// real user-driven .co2 load yields the exact call order + args + which fn populates
-// io18/io20 + which transitions b80 + which applies the character.
+// b80 save-mount capture: entry/exit logging trampolines on the 5 b80 functions (call order,
+// args, which populates io18/io20, which transitions b80, which applies the character).
 pub(crate) static B80_PREVIEW_INITIATOR_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) static B80_LOAD_SAVE_DATA_INITIATOR_ORIG: AtomicUsize =
     AtomicUsize::new(HOOK_ORIGINAL_UNSET);
@@ -444,12 +375,9 @@ pub(crate) use er_telemetry_core::counters::AV_LOG_LINES_WRITTEN;
 pub(crate) use er_telemetry_core::counters::FATAL_EXCEPTION_LOG_LINES_WRITTEN;
 pub(crate) use er_telemetry_core::counters::OTHER_EXCEPTION_LOG_LINES_WRITTEN;
 pub(crate) use er_telemetry_core::counters::VEH_REENTRANT_REFUSALS;
-/// Base address (HINSTANCE) of this injected DLL, captured from `DllMain`'s hmodule at
-/// `DLL_PROCESS_ATTACH`. Under Wine/Proton the DLL is relocated far from the game module
-/// (observed ~0x6ffe_xxxx_xxxx), so a crash whose faulting RIP / return addresses land in
-/// our own code print as raw values the game-base resolver cannot decode. Recording our own
-/// base lets the AV handler annotate those frames as `self+0xRVA`, mappable via the DLL's
-/// symbols. `NULL_MODULE_BASE` until DllMain runs.
+/// Base address (HINSTANCE) of this DLL from `DllMain` at `DLL_PROCESS_ATTACH`, so the AV handler
+/// can print frames in our code as `self+0xRVA` (under Wine/Proton the DLL loads far from the game
+/// module). `NULL_MODULE_BASE` until DllMain runs.
 pub(crate) static SELF_DLL_BASE: AtomicUsize = AtomicUsize::new(NULL_MODULE_BASE);
 /// `SizeOfImage` of this DLL (PE optional-header field read from `SELF_DLL_BASE`), so the AV
 /// handler can bound-check an address to `[base, base+size)` before treating it as `self+RVA`.

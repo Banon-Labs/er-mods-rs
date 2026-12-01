@@ -1,10 +1,8 @@
 // Loaded-character identity oracles: the GameDataMan/PlayerGameData read (level, vitals, runes,
 // face data, name, stats) and the play-time world-live clock derived from the same singleton.
 //
-// One value leaves this subsystem: `play_time_live`. The loading-screen gauge at the very end of
-// the emission needs it to report the gauge's live state rather than its stale during-load latch
-// (see `oracles_loading_screen_live.rs`), so it is returned rather than recomputed -- recomputing
-// would sample the clock twice in one telemetry write and could disagree with itself.
+// `play_time_live` is returned for `oracles_loading_screen_live.rs` rather than recomputed, so one
+// telemetry write samples the clock once.
 
 /// Returns `play_time_live`: the world clock has advanced past this load epoch's threshold.
 fn write_character_identity_oracles(body: &mut String) -> bool {
@@ -31,9 +29,7 @@ fn write_character_identity_oracles(body: &mut String) -> bool {
         }
         .unwrap_or(NULL_PTR)
     };
-    // World-live liveness clock: GameDataMan::play_time (u32 ms). Advances only while the world
-    // simulation steps; Paused during loads/menus/frozen-world. A rising value across a dwell
-    // window is the render-gate's proof the world is live (not a present-but-frozen reload).
+    // GameDataMan::play_time (u32 ms): advances only while the world simulation steps.
     const PLAY_TIME_READ_FAIL: i64 = -1;
     let play_time_ms: i64 = if gdm == NULL_PTR {
         PLAY_TIME_READ_FAIL
@@ -43,12 +39,8 @@ fn write_character_identity_oracles(body: &mut String) -> bool {
         }
         .map_or(PLAY_TIME_READ_FAIL, |v| i64::from((v & 0xffff_ffff) as u32))
     };
-    // World-clock-live semaphore (user 2026-07-19, bd play-time-live-world-clock-semaphore): the
-    // input-trace path computes this but only emits it to the trace jsonl; mirror it into the main
-    // telemetry so the samechar-3x load1-vs-load2 comparison can actually use it (its
-    // "world_clock:live" checkpoint reads `play_time_live`). play_time advances only while the world
-    // sim steps; a >=1s rise past this load epoch's first-seen value = the world is genuinely live
-    // (the loading-screen playtime the user watched ticking). Necessary-not-sufficient for control.
+    // World clock live: a >=1s rise of play_time past this load epoch's first-seen value (also in
+    // the input-trace jsonl). Necessary, not sufficient, for control.
     const PLAY_TIME_LIVE_THRESHOLD_MS: i64 = 1000;
     static PT_ORACLE_EPOCH: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(usize::MAX);
@@ -60,14 +52,9 @@ fn write_character_identity_oracles(body: &mut String) -> bool {
         // New load epoch -> re-arm; the baseline re-latches on the epoch's first real reading below.
         PT_ORACLE_FIRST.store(PLAY_TIME_READ_FAIL, std::sync::atomic::Ordering::Relaxed);
     }
-    // Baseline only on a loaded-character playtime (> 0), mirroring the input-trace fix
-    // (`PLAY_TIME_TRACE_FIRST` in input_trace.rs). On the boot epoch GameDataMan exists with
-    // play_time == 0 long before the Continue deserialize, so baselining at 0 made the first
-    // post-deserialize sample report the save's entire stored playtime as "advance" (measured run
-    // product-continue-direct-20260729-205115: oracle_play_time_advanced_ms == oracle_play_time_ms
-    // == 388876164, ~108h) -> play_time_live falsely latched BOOT_VIEW_EPOCH_WORLD_LIVE for epoch 0
-    // at ~+16s, mid boot loading screen, freezing the loading-portrait drive tick. Requiring > 0 latches the baseline at the character's real loaded
-    // playtime, so `advanced` measures only genuine world-sim stepping.
+    // Baseline only on a loaded-character playtime (> 0), like `PLAY_TIME_TRACE_FIRST` in
+    // input_trace.rs: at boot GameDataMan exists with play_time == 0 before the Continue
+    // deserialize, and a 0 baseline would count the save's whole stored playtime as advance.
     if PT_ORACLE_FIRST.load(std::sync::atomic::Ordering::Relaxed) < 0 && play_time_ms > 0 {
         PT_ORACLE_FIRST.store(play_time_ms, std::sync::atomic::Ordering::Relaxed);
     }
@@ -88,9 +75,7 @@ fn write_character_identity_oracles(body: &mut String) -> bool {
             .store(0, std::sync::atomic::Ordering::Relaxed);
     }
     if play_time_live {
-        // Publish the per-epoch world-live signal so the boot-view compositor stops its per-frame GPU
-        // readback once this switch's world is genuinely running (bd
-        // fps-killer-rootcaused-per-frame-gpu-readback-boot-view-not-stopping-inworld-load2).
+        // Per-epoch world-live: the boot-view compositor stops its per-frame GPU readback on it.
         crate::constants::BOOT_VIEW_EPOCH_WORLD_LIVE
             .store(pt_epoch, std::sync::atomic::Ordering::Relaxed);
     }
@@ -159,10 +144,9 @@ fn write_character_identity_oracles(body: &mut String) -> bool {
     // The five model ids are four bytes each, which is why their offset constants step by
     // `size_of::<u32>()`. `CS::FaceData::ValidateFaceData` (1.16.2 `0x140252610`) range-checks the
     // eight ids leading `FaceDataBuffer::buffer` as `cmp dword ptr [rax],0x0` / `add rax,0x4`,
-    // and the er-build-planner slider table types the same eight `{"type": "list", "size": 4}`.
-    // Reading one byte truncates every id past 255 -- a real character carries `faceModelId` 500.
-    // The static side (`scripts/save-slot-oracle.py`) reads the same five as little-endian u32,
-    // so the two `face_body_fields` blocks stay comparable.
+    // and the er-build-planner slider table types the same eight `{"type": "list", "size": 4}`
+    // (ids exceed 255, e.g. `faceModelId` 500). `scripts/save-slot-oracle.py` reads the same five as
+    // little-endian u32.
     let face_model =
         read_pgd_u32(face_buffer_pgd_offset + crate::FACE_BODY_FIELD_FACE_MODEL_OFFSET);
     let hair_model =

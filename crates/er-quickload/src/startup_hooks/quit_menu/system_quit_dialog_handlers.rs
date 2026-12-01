@@ -1,17 +1,7 @@
 use super::*;
 
-// Row text facade. The fixed-capacity wide label/help buffers, the compile-time widener behind
-// them, the two live build-url help lines and the Wine path-spelling helpers moved verbatim to
-// `er_quit_menu_core::row_text`; they touch no game state, so they crossed with no seam entry.
 pub(crate) use er_quit_menu_core::row_text::*;
 
-// The two `05_010_ProfileSelect` openers moved to `er_quit_menu_core::profile_load_dialog`, which
-// the standalone character-row shell links. Pure code reorganization, no behavior change: every
-// symbol they read was already in a shared crate (`er-title-flow` for the three native addresses
-// and the two dialog offsets, `er-telemetry-core` for the four latches), so the move added no
-// `QuitMenuHost` field. Both product callers -- the Load Character row action and the save flow's
-// destination browser, which opens from a captured dialog and has no row action object -- keep the
-// names they always used.
 pub(crate) use er_quit_menu_core::profile_load_dialog::system_quit_open_profile_load_dialog;
 
 pub(crate) unsafe extern "system" fn system_quit_menu_window_list_push_hook(
@@ -88,9 +78,8 @@ pub(crate) unsafe fn system_quit_ingest_picked_save(selected_path: &str) -> bool
         ));
         return false;
     }
-    // The shared extension filter (`save_picker.rs`), not a second copy: the in-game listing, the
-    // OS dialog's post-return check and this ingest gate must not be able to disagree about which
-    // container flavors the active runtime accepts.
+    // The shared extension filter, so the in-game listing, the OS dialog's post-return check and
+    // this gate agree on accepted container flavors.
     let ext_ok =
         crate::save_picker::save_picker_extension_accepted(Path::new(selected_path), allowed_exts);
     if !ext_ok {

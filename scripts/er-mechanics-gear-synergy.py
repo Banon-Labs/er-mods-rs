@@ -381,8 +381,8 @@ class Population:
         return self._scores[setup]
 
 
-#: Percentile gate (user 2026-10-04: "Don't include suggestions for something if its in the bottom
-#: 65% for interactions compared to others"). A gear item is listed on a weapon only when fewer than
+#: Percentile gate (user 2026-10-04: nothing in the bottom 65%). A gear item is listed on a weapon
+#: only when fewer than
 #: this share of the base weapons the item engages score higher with it than this weapon does.
 GATE_SHARE = 0.35
 #: The two talismans two-handing a heavy STR weapon is for, and the moveset slots each is judged
@@ -393,8 +393,8 @@ TWO_HAND_GEAR = {'Two-Handed Sword Talisman': None, 'Axe Talisman': ('r2_1c', 'r
 TWO_HAND_AFFINITY = 'Heavy'
 
 
-#: Magnitude floor (user 2026-10-04: "I wouldn't include anything that gives mere 1% bonuses"): a
-#: row is dropped when its net damage effect on the weapon (`net_benefit`) is this or less.
+#: Magnitude floor (user 2026-10-04): a row is dropped when its net damage effect on the weapon
+#: (`net_benefit`) is this or less.
 BENEFIT_FLOOR = 0.01
 #: Channels whose engagement is the share of the weapon's damage the effect reaches (an element's
 #: share of the attack, the piercing share of hits, the share of two-handed slots or skill rows
@@ -1066,8 +1066,8 @@ def powerstance(d, wid, build=None):
     if best:
         line += ' ' + adds
     out = {'partners': [d.weapon_name(o) for o in partner_ids], 'moves': moves, 'heading': head, 'text': line}
-    # The best partner (user 2026-10-04: "you should always suggest the best variation"): named
-    # with the axes it beats this weapon on, or this weapon again when nothing does.
+    # The best partner, always (user 2026-10-04): named with the axes it beats this weapon on, or
+    # this weapon again when nothing does.
     choice = best_partner(wid, partner_ids, build)
     if choice:
         out['partner'] = choice
@@ -1087,8 +1087,8 @@ _COMBO = {}
 #: A link is ranked by margin / windup ** WINDUP_POWER. The Crozier's charged R2 into a Hand Axe
 #: has the most room of any opener (7.1 frames: its knockdown, reaction level 9, opens the escape
 #: at 63 frames against 25 for a level 2) but a 50.3-frame windup, and the user ranks it below the
-#: halberd R1 #1 (1.1 frames, 16 of windup) and the Cipher Pata running R2 (2.1, 15.9) (2026-10-04:
-#: "make the windup penalty much stronger"). The halberd passes it above a power of 1.63. Measured
+#: halberd R1 #1 (1.1 frames, 16 of windup) and the Cipher Pata running R2 (2.1, 15.9)
+#: (2026-10-04). The halberd passes it above a power of 1.63. Measured
 #: on the mirror, the share of used over unused (right, off-hand) pairs the score orders correctly
 #: over the seven most used off-hands is 0.606 at 2 against 0.602 at 1, so the planner data does
 #: not object.
@@ -1122,9 +1122,9 @@ def cross_link(right, left):
         if lk['next'] != 'left_1' or lk['on_break']['verdict'] != 'true':
             continue
         # Windup: frames from the press to the opener's first hit, its setup's exposed frames
-        # included (`slot_setup`). A charged R2 is all windup (user, 2026-10-04: "charging an R2
-        # is a long windup"), which the margin alone rewards: the Prelate's Inferno Crozier's
-        # charged R2 has the most room of any opener into a Hand Axe and nobody throws it.
+        # included (`slot_setup`). A charged R2 is all windup, which the margin alone rewards: the
+        # Prelate's Inferno Crozier's charged R2 has the most room of any opener into a Hand Axe
+        # and nobody throws it.
         s = slot_setup(rows[lk['first']], SLOT_FAMILY.get(lk['first']))
         margin = round(lk['on_break']['escape'] - lk['gap'], 1)
         windup = round(s['startup'] + s['exposed'], 1)

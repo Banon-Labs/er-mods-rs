@@ -198,3 +198,51 @@ test_allow_lint_behind_a_launcher_when_live if {
 test_allow_launched_lint_named_in_an_operand if {
 	allows_unauthorized("echo taskset -c 0-3 ruff check x")
 }
+
+# --- a lint run through a variable-built path (2026-11-29) -------------------
+# The first command, verbatim from a subagent transcript, ran the lossy UTF-8 gate with no
+# authorization: it names the lint by stem in a `for` list and runs `scripts/$g.py`, so no
+# word of it is a lint basename.
+variable_lint_runs := [
+	`S=/tmp/x; for g in check-prologue-bytes check-hook-batch-abort check-no-lossy-utf8; do (timeout 25 python3 scripts/$g.py > $S/before/$g.txt 2>&1; echo "exit=$?" >> $S/before/$g.txt); tail -2 $S/before/$g.txt; done`,
+	"for g in check-comment-caps; do bash scripts/$g.sh; done",
+	"for g in check-comment-caps; do python3 scripts/${g}.py --fix crates/x/src/lib.rs; done",
+	"for g in check-comment-caps.py; do python3 \"scripts/$g\"; done",
+	"for s in act-check check; do bash scripts/$s.sh --stage lint; done",
+	"for g in no-lossy-utf8\ndo python3 scripts/check-$g.py\ndone",
+	"G=check-no-lossy-utf8; python3 scripts/$G.py",
+	"S=scripts/check-comment-caps.py; python3 $S x.rs",
+	"for t in ruff black; do $t scripts; done",
+	"for t in fmt; do cargo $t -p x; done",
+]
+
+test_variable_built_lint_run_denies if {
+	every command in variable_lint_runs {
+		denies(command)
+	}
+}
+
+test_variable_built_lint_run_allows_while_authorization_is_live if {
+	every command in variable_lint_runs {
+		allows_live(command)
+	}
+}
+
+variable_not_lint_runs := [
+	"sed -n 1,20p scripts/check-no-lossy-utf8.py",
+	"grep -n lossy scripts/check-no-lossy-utf8.py",
+	"for g in check-no-lossy-utf8 check-comment-caps; do sed -n 1,20p scripts/$g.py; done",
+	"for g in check-no-lossy-utf8; do grep -n def scripts/$g.py; done",
+	"for g in check-no-lossy-utf8 check-comment-caps; do python3 scripts/$g.py --selftest; done",
+	"for g in check-prologue-bytes check-hook-batch-abort; do timeout 25 python3 scripts/$g.py; done",
+	"for s in check; do bash scripts/$s-foo.sh; done",
+	"CARGO=cargo; $CARGO check -p x",
+	"for t in build test; do cargo $t -p x; done",
+	"cat > /tmp/x.sh <<'EOF'\nfor g in check-no-lossy-utf8; do python3 scripts/$g.py; done\nEOF",
+]
+
+test_variable_built_non_lint_is_untouched if {
+	every command in variable_not_lint_runs {
+		allows_unauthorized(command)
+	}
+}

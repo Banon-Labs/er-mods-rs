@@ -17,8 +17,9 @@ selection). Any other change, a mechanics-script edit included, gets one line na
 changed and the regeneration command, and exit 0.
 
 Which paths count. The paths changed by the commits no remote has yet: the union of each
-commit's diff against its first parent over `git rev-list <rev> --not --remotes`, plus the working
-tree when the subject is `HEAD`. A commit already on a remote branch already passed this gate
+commit's diff against its first parent over `git rev-list <rev> --not --remotes`, less any path
+that is the same at `<rev>` as at the remote commits it sits on (a change a later commit reverted),
+plus the working tree when the subject is `HEAD`. A commit already on a remote branch already passed this gate
 there, and branches stacked on an unmerged board regeneration (cabbf277, on a remote branch and
 not on main) would otherwise carry that regeneration's `weapon_boards.rs` in every merge-base diff
 and block forever. When no commit is unpushed (CI, where the pull request is already on the
@@ -63,9 +64,17 @@ def changed_paths(cwd: Path, base: str, rev: str | None) -> tuple[list[str], str
         paths |= _lines(git(cwd, "diff", "--name-only", "HEAD"))
         paths |= _lines(git(cwd, "ls-files", "--others", "--exclude-standard"))
     if 0 < len(commits) <= MAX_UNPUSHED:
+        touched: set[str] = set()
         for commit in commits:
-            paths |= _lines(git(cwd, "diff-tree", "-m", "--first-parent", "--no-commit-id",
-                                "--name-only", "-r", commit))
+            touched |= _lines(git(cwd, "diff-tree", "-m", "--first-parent", "--no-commit-id",
+                                  "--name-only", "-r", commit))
+        # A path a later unpushed commit put back as it was on the remote changes nothing.
+        boundary = [c[1:] for c in git(cwd, "rev-list", "--boundary", subject, "--not", "--remotes").split()
+                    if c.startswith("-")]
+        net: set[str] = set()
+        for b in boundary:
+            net |= _lines(git(cwd, "diff", "--name-only", b, subject))
+        paths |= touched & net if boundary else touched
         return sorted(paths), f"{len(commits)} commit(s) no remote has"
     merge_base = git(cwd, "merge-base", base, subject).strip()
     paths |= _lines(git(cwd, "diff", "--name-only", merge_base, subject))
@@ -178,6 +187,14 @@ def stacked_selftest(stages) -> None:
         git(repo, "reset", "-q", "--hard", "HEAD~1")
         (repo / "crates/er-r3-view/src/weapon_boards.rs").write_text("edited\n")
         assert blocks()[0] is True, blocks()
+        # A generator edit that a later local commit reverts leaves nothing to block on.
+        git(repo, "checkout", "-q", "--", "crates/er-r3-view/src/weapon_boards.rs")
+        commit("scripts/gen-r3-weapon-boards.py", "v1\n")
+        git(repo, "update-ref", "refs/remotes/origin/feat", git(repo, "rev-parse", "HEAD").strip())
+        commit("scripts/gen-r3-weapon-boards.py", "v2\n")
+        assert blocks()[0] is True, blocks()
+        commit("scripts/gen-r3-weapon-boards.py", "v1\n")
+        assert blocks()[0] is False, blocks()
 
 
 def main() -> int:

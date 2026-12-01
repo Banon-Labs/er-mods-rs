@@ -3,14 +3,11 @@
 //! help lines the build-url rows rewrite as their own status readout, and the Wine path spelling
 //! helpers the same rows and the save-destination browser share.
 //!
-//! Moved verbatim out of `experiments/startup_hooks/quit_menu/system_quit_dialog_handlers.rs`:
-//! nothing here touches the game -- it is wide-string data plus pure path-spelling transforms --
-//! so it carries no seam entry at all.
+//! Nothing here touches the game -- it is wide-string data plus pure path-spelling transforms.
 //!
 //! The button names. `SYSTEM_QUIT_LOAD_PROFILE_LABEL_W` reads **Load Character** and
-//! `SYSTEM_QUIT_LOAD_SAVE_PROFILES_LABEL_W` reads **Load Character from File** (renamed
-//! 2026-07-31; the symbols kept the old words). `scripts/check-retired-button-labels.py` is the
-//! gate that keeps the retired words out of the bytes.
+//! `SYSTEM_QUIT_LOAD_SAVE_PROFILES_LABEL_W` reads **Load Character from File** (the symbols keep
+//! older words). `scripts/check-retired-button-labels.py` keeps the retired words out of the bytes.
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
@@ -54,8 +51,7 @@ pub fn system_quit_windows_path_for_log(path: &str) -> String {
 ///
 /// `CS::MenuString` stores the raw pointer it is given and reads to the first NUL, so a zero-padded
 /// fixed buffer is exactly as valid as an exact-length one -- and an over-long string fails at
-/// compile time here instead of losing its tail at runtime. It replaced eight hand-expanded
-/// `[b'L' as u16, b'o' as u16, ...]` arrays whose lengths had to be counted by hand.
+/// compile time here instead of losing its tail at runtime.
 pub const SYSTEM_QUIT_ROW_TEXT_CAPACITY: usize = 96;
 
 /// Widen an ASCII row string into a NUL-terminated UTF-16 buffer at compile time. Every result must
@@ -70,18 +66,10 @@ pub const fn system_quit_row_text(text: &[u8]) -> [u16; SYSTEM_QUIT_ROW_TEXT_CAP
     out
 }
 
-// The two cloned row labels, and why these words (2026-07-31).
+// The two cloned row labels. Each row is named after what it takes as input: a character out of
+// the container already loaded, or a file off the disk.
 //
-// They used to read "Load Profile" and "Load Save Profiles", which a reviewer could not tell apart:
-// "I'm not clear on the difference between Load Profile and Load Save Profiles. It looks like Load
-// Save Profiles will load a character profile and then you have access to that character's saves.
-// Does it make more sense to call this 'Load Character' or 'Load Character Profile'?"
-//
-// The guess was inverted -- it is the other row that ends in a character list -- and that inversion
-// is the evidence the words were wrong, not just similar. So each row is now named after what it
-// takes as INPUT: a character out of the container already loaded, or a file off the disk.
-//
-// Both fit, measured rather than assumed. The Quit-tab cell renders its label through
+// Both fit (measured). The Quit-tab cell renders its label through
 // `02_040_optionsetting.gfx` sprite 129 -> `Text_0` -> sprite 96 -> `DefineEditText` char 95, whose
 // bounds are -40..7960 twips = 400px at a 24px `MenuFont_01`, single-line with wordwrap off -- an
 // overflow would clip, not wrap, so it would silently eat the tail.
@@ -129,17 +117,16 @@ pub const SYSTEM_QUIT_LOAD_BUILD_URL_LABEL_W: [u16; SYSTEM_QUIT_ROW_TEXT_CAPACIT
 // every other row is named for its input because every other row consumes something the player
 // supplies, and this row consumes nothing at all.
 //
-// "Generate" rather than "Share" or "Copy": the link does not exist until the row is pressed, and
-// both other verbs imply it already does. The help line is where the two side effects are stated,
-// because a row that silently reaches for the clipboard and silently opens a browser is a row that
-// looks broken when either one is blocked.
+// "Generate" rather than "Share" or "Copy": the link does not exist until the row is pressed. The
+// help line states the two side effects (clipboard, browser), so a blocked one does not look like
+// a broken row.
 //
 // 189.9px at 24px MenuFont_01 against the cell's 400px non-wrapping field
 // (`scripts/gfx_text_width.py --height-px 24 --box-px 400`), the narrowest of the four cloned rows.
 pub const SYSTEM_QUIT_GENERATE_BUILD_LINK_LABEL_W: [u16; SYSTEM_QUIT_ROW_TEXT_CAPACITY] =
     system_quit_row_text(b"Generate Build Link");
 
-// The row'S help line is the editor'S indicator, which is why it is WRITABLE.
+// The row's help line is the editor's indicator, which is why it is writable.
 //
 // `CS::MenuString` stores the raw pointer it is handed and reads to the first NUL every time the
 // row is drawn, so a buffer this DLL can rewrite becomes a live readout: when the link field
@@ -147,9 +134,8 @@ pub const SYSTEM_QUIT_GENERATE_BUILD_LINK_LABEL_W: [u16; SYSTEM_QUIT_ROW_TEXT_CA
 //
 // It is `AtomicU16` rather than a `static mut` because the game's render thread reads these units
 // while the menu pump writes them. `AtomicU16` has the layout of `u16`, so the pointer handed to
-// `MenuString` is still an ordinary wide string; what the atomics buy is that the race is defined
-// rather than undefined. A torn read shows one stale character for one frame, which is a cosmetic
-// outcome the alternative (UB) does not offer.
+// `MenuString` is still an ordinary wide string, and the race is defined rather than undefined (a
+// torn read shows one stale character for one frame).
 pub static SYSTEM_QUIT_LOAD_BUILD_URL_HELP_BUF: [AtomicU16; SYSTEM_QUIT_ROW_TEXT_CAPACITY] =
     [const { AtomicU16::new(0) }; SYSTEM_QUIT_ROW_TEXT_CAPACITY];
 

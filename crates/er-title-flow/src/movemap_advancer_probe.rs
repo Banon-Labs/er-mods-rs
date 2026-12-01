@@ -6,33 +6,13 @@
 // reaching its terminal is what lets `InGameStep` drain `+0xd8` through its session-end arm, and
 // `STEP_GameStepWait` then does `SetMapId(0xff,0xff,0xff,0xff)`. That is the black screen.
 //
-// Why a third sampler. Both previous ones read the inputs from outside this function and both
-// reported every term zero at a teardown that unquestionably happened:
+// The `MMS-CLEANUP` (child Cleanup entry, ~2 s late) and `CVAR10 RISE` (game-task edge poll)
+// samplers both run after the decision, so a term set for one frame is invisible to them (run
+// 2026-09-06 10:04:07 reported `rt5d=0 warp=0 b7c=0 b7d=0 force=0 session_proto=6 dead_reset=-1`).
+// Entry to the evaluator is the only place the inputs are the ones the decision is made from.
+// The address (`MOVEMAP_ADVANCER_RVA`) and how it was identified are documented on the constant.
 //
-// * `MMS-CLEANUP` samples on the child's Cleanup entry -- measured ~2 s downstream of the decision;
-// * `CVAR10 RISE` samples on the game-task tick that notices the `menuData+0x5e` 0->1 edge. Closer,
-//   and still downstream: it polls a value this function has already written. Run 2026-09-06
-//   10:04:07, on a world that had loaded and was playable, it reported
-//   `rt5d=0 warp=0 b7c=0 b7d=0 force=0 session_proto=6 dead_reset=-1` -- which is consistent with
-//   "the terms were transient and had already cleared", and therefore proves nothing.
-//
-// A term that is set for one frame is invisible to any sampler that runs on a later frame. Entry
-// to the evaluator is the only place the inputs are the ones the decision is made from.
-//
-// How the address was established, because the usual route refused it (it is now the native
-// 2.7.2.0 `0x140afbeb0`, carried once from the 1.17 pair below when the port made it a literal).
-// The signature search on `0x140afa6d0` (the 1.16.2 entry) returned UNMAPPED (111 shape
-// matches, none at the nearest anchor's delta). It was identified by call GRAPH: `L"EnableBot"`
-// occurs twice in the 1.17 image and only 1.17 `0x142bfdfd0` has xrefs; of its two referents the
-// 137-byte 1.17 `0x140e7e580` is an
-// exact size match for 1.16.2 `CS::CSEzSelectBot::IsBotEnabled` (137 B), and the single caller of
-// that in the MoveMap region decompiles carrying `L"CSEzSelectBot.MoveMapStep"`.
-// The 1.17 pair verifier then confirmed the pair on bytes, independently of how it was
-// found: Identical-whole, ratio 1.000 over 972 instructions, both-entries, `PDATA:0x11b0/0x11b0`.
-//
-// Read-only. The detour samples, calls the original unchanged, and writes nothing. It cannot
-// change which branch the game takes; a guard that corrects `cVar10` would be a different thing
-// and would need its own evidence, which is what this exists to produce.
+// Read-only: the detour samples, calls the original unchanged, and writes nothing.
 
 // `include!`d into the crate root beside the other live-game-memory modules, so the constant
 // tables (`constants_return_title.rs` et al), `append_autoload_debug` and `game_man_ptr_or_null`
@@ -174,18 +154,15 @@ unsafe extern "system" fn movemap_advancer_hook(this: usize) {
     }
 
     // The edge is read after the original, so the pair (entry sample, resulting cVar10) belongs to
-    // one call. That is the whole point: a sampler on any other schedule can only report the state
-    // some number of frames after the decision.
+    // one call.
     let Some(entry) = entry else { return };
     let after = menu_data(base)
         .and_then(|d| unsafe { safe_read_u8(d + CS_MENU_DATA_ENDING_FLAG_5E_OFFSET) })
         .map_or(-1, i32::from);
     let prev = PREV_5E.swap(after, Ordering::SeqCst);
-    // LIVENESS, because run 2026-09-06 10:36 produced `CVAR10 RISE` from the game-task sampler and
-    // not one line from this detour -- which has three possible causes and no way to tell them
-    // apart from silence: the detour never fires, `menuData` is unreadable from here so `after` is
-    // always -1, or the 0->1 transition never lands on a call this hook sees. A handful of early
-    // calls printing their own (prev, after) answers all three at once.
+    // Liveness: a few early calls print their own (prev, after), which distinguishes a detour that
+    // never fires, an unreadable `menuData` (`after` always -1), and a 0->1 transition that never
+    // lands on a hooked call.
     let calls = CALLS.fetch_add(1, Ordering::SeqCst) + 1;
     if calls <= MAX_LIVENESS_LOGS {
         append_autoload_debug(format_args!(
@@ -193,10 +170,8 @@ unsafe extern "system" fn movemap_advancer_hook(this: usize) {
             entry.md_5e
         ));
     }
-    // `prev == -1` is an edge here, and treating it as "not an edge" cost a run. Measured
-    // 2026-09-06 10:37:50: call #1 entered with `menuData+0x5e == 0` and left with it 1 -- the
-    // evaluator's first invocation is the one that raises the ending request, so the only 0->1
-    // transition this detour will ever see has the unread sentinel as its predecessor.
+    // `prev == -1` is an edge: the evaluator's first invocation can be the one that raises the
+    // ending request (2026-09-06 10:37:50, call #1 left `menuData+0x5e` at 1).
     if !(after == 1 && (prev == 0 || prev == -1)) {
         return;
     }
@@ -253,12 +228,8 @@ pub fn install_movemap_advancer_probe() -> bool {
             }
             match unsafe { MH_ApplyQueued() } {
                 MH_STATUS::MH_OK => {
-                    // MinHook has owned the detour since `MH_ApplyQueued`, and `MhHook` is
-                    // three raw pointers with no `Drop`, so letting the handle fall out of
-                    // scope uninstalls nothing. `drop(hook)` says that but is
-                    // `clippy::drop_non_drop` (it broke CI once); `mem::forget` would be
-                    // `forget_non_drop`. The shim states the intent once in
-                    // `crate::mh::leak_installed_hook`, which does not cross this seam.
+                    // MinHook owns the detour since `MH_ApplyQueued` and `MhHook` has no `Drop`,
+                    // so the handle going out of scope uninstalls nothing.
                     let _installed_and_owned_by_minhook = hook;
                     HOOK_INSTALLED.store(1, Ordering::SeqCst);
                     append_autoload_debug(format_args!(

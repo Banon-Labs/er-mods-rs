@@ -518,16 +518,15 @@ DOT_CURE_DELAY = 15.0
 # they disengage: a carrier of the matching bolus uses it before the next engagement (gauge back
 # to full, an active poison / rot / frost ended), everyone else carries the gauge over and it
 # refills for the time between engagements. The shape is the user's description of how PvP
-# defenders play ("hit once, roll the second hit, run or roll or bolus, and then bolus").
+# defenders play.
 
 #: Neutral time between two engagements, seconds (`INFERRED`). Measuring it needs a timeline of
 #: landed hits from real fights (a damage-hook log of invasions, or frame-counted footage): the
 #: median time between one cluster of landed hits and the next.
 ENGAGEMENT_SECONDS = 5.0
 #: How long a battle lasts, seconds: the span a damage-over-time proc (poison, scarlet rot) is
-#: credited over in the per-hit status value (`er-mechanics-ash-table.Table.status_hp`). User,
-#: 2026-10-13: "We can assume a battle goes 30s not 5s for an engagement" -- the 5 s engagement
-#: spacing above had cut Blood Rotten Battle Hammer's rot to 18 HP a hit.
+#: credited over in the per-hit status value (`er-mechanics-ash-table.Table.status_hp`): a
+#: battle, not the 5 s engagement spacing (user, 2026-10-13).
 BATTLE_SECONDS = 30.0
 #: Damage per landed hit the fight length is derived from (`MEASURED`): the median `dmg` of the
 #: best slot of the 324 weapons `er-builds-pvp.py --rl 150 --sort score --top 400` ranked before
@@ -904,10 +903,9 @@ def status_expected(t, ws, attack, dfs, grease=None, gap=None, react=(0, 0), sta
 
 #: How a defender's reaction rises with the share of their gauge that is filled (`fill`, 0 empty,
 #: 1 about to proc, or a damage-over-time proc live): `fill_response` = (e^(k fill) - 1) /
-#: (e^k - 1), 0 at an empty gauge and 1 at a full one. User, 2026-10-19: "the more a user's status
-#: bar is filled, the higher chances they will play passively, try to escape, and use a bolus",
-#: and the rise is exponential. k is `INFERRED`; measuring it needs bolus presses against gauge
-#: fill from real fights.
+#: (e^k - 1), 0 at an empty gauge and 1 at a full one: the fuller the bar, the likelier a passive
+#: game, an escape and a bolus, rising exponentially (user, 2026-10-19). k is `INFERRED`;
+#: measuring it needs bolus presses against gauge fill from real fights.
 FILL_RESPONSE_K = 3.0
 
 

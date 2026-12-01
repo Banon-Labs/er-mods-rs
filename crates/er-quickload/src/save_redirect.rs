@@ -1,4 +1,4 @@
-//! Split from lib.rs (pure code reorganization, no behavior change).
+//! Save-source override: Win32/ntdll file-API detours that redirect save IO to a staged tree.
 
 use super::*;
 

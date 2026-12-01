@@ -1,12 +1,9 @@
 //! Resolving, writing and destroying a `CS::SceneObjProxy` over a live Scaleform display object.
 //!
-//! Moved out of `er-quickload`'s `quit_menu/profile_05_010_editor_runtime.rs`, which keeps the
-//! ProfileSelect browse surface and now calls these through here. They are shared primitives rather
-//! than a feature: three surfaces drive them (the loading-screen stats text, the ProfileSelect
-//! editor and the System>Quit link field), and the third is the one that has to work with no
-//! product DLL behind it.
+//! Shared primitives for three surfaces: the loading-screen stats text, the ProfileSelect editor
+//! and the System>Quit link field (which works with no product DLL behind it).
 //!
-//! # The pair of proxies, which is what the crash was about
+//! # The pair of proxies
 //!
 //! Every resolve boxes `SCENE_OBJ_PROXY_STACK_BYTES` of scratch, hands it to the native
 //! `assignComponentWithName`, and owes a `~CSScaleformValue` on the embedded value plus a `Box`
@@ -64,12 +61,10 @@ pub const GFX_TEXT_OBJECT_KIND_TEXT_FIELD: i32 = 4;
 /// pointers, summing each one's length and dropping a trailing `NUL` that is not part of the text.
 /// Each paragraph is `{ wchar_t* buffer; usize length; }`.
 ///
-/// This is why the completion can read what the player has typed without a native call. The
-/// software keyboard's Scaleform backend is the live one on this machine, so the drawn, editable
-/// text is this document and nothing else -- `controller + 0x80` is a result mailbox written only
-/// at confirm, and a field left open for 36 seconds still reports the units it was opened with
-/// (bd `softwarekeyboard-two-backends-field-vs-result-mailbox-2026-08-23`). Reading the controller
-/// is what made the first completion build silently offer nothing on run br-20260912-214831-a541.
+/// This is how the completion reads what the player has typed without a native call. With the
+/// software keyboard's Scaleform backend the drawn, editable text is this document;
+/// `controller + 0x80` is a result mailbox written only at confirm (a field left open for 36
+/// seconds still reports the units it was opened with).
 pub const GFX_TEXT_FIELD_DOCUMENT_OFFSET: usize = 0xe0;
 pub const GFX_DOCUMENT_STORAGE_OFFSET: usize = 0x10;
 pub const GFX_STORAGE_PARAGRAPHS_OFFSET: usize = 0x18;
@@ -95,9 +90,8 @@ pub const OPTION_SETTING_ROOT_PROXY_OFFSET: usize = 0x188;
 
 /// A verified address for `rva` on the running build, or `None`.
 ///
-/// Every direct call goes through here for the reason `er-hook` refuses an unrecognised build: a
-/// hand-built `base + rva` asks nothing, and on a build where the function moved it transfers
-/// control into the middle of an unrelated one.
+/// Every direct call goes through here: on a build where the function moved, a hand-built
+/// `base + rva` transfers control into the middle of an unrelated one.
 pub(crate) fn gated_game_fn(rva: usize, what: &'static str) -> Option<usize> {
     game_rva_named(rva as u32, what).ok()
 }
@@ -109,8 +103,7 @@ pub fn gfx_value_type_is_resolved(datatype: usize) -> bool {
 
 /// GFx value type (`CSScaleformValue+0x20 & 0x8f`) the native visibility setter `0x140d87970`
 /// requires: it returns without doing anything unless the resolved value is a display object (10).
-/// Recorded per call as an oracle, so "the fields are still on screen" is diagnosable from
-/// telemetry rather than guesswork -- a type other than this means the hide silently did nothing.
+/// Recorded per call as an oracle: a type other than this means the hide silently did nothing.
 pub const GFX_VALUE_TYPE_DISPLAY_OBJECT: usize = 10;
 
 /// GFx value type of the child `name` on `row_proxy`, or `None` when the resolve itself could not
@@ -165,9 +158,8 @@ pub unsafe fn row_child_gfx_value_type(base: usize, row_proxy: usize, name: &str
 /// This fails soft in two places, and both were observed. The out proxy's vtable is checked against
 /// `CS::SceneObjProxy` and a mismatch skips the dispatch fail-closed; and per
 /// [`GFX_VALUE_TYPE_DISPLAY_OBJECT`] the native setter itself does nothing unless the resolved
-/// value is a display object. So a caller that logs "I called the hide" is reporting intent, not
-/// effect, and will claim success while the field is still on screen. That exact false positive was
-/// reported as working twice before the user's own eyes settled it (2026-08-07).
+/// value is a display object. A caller that logs "I called the hide" is reporting intent, not
+/// effect.
 ///
 /// # Safety
 ///
@@ -286,21 +278,16 @@ fn row_text_hooks() -> RowTextHooks {
 /// value at `+0x28` -- mirroring the native `~CSScaleformValue(&SStack_70.scaleformValue)`.
 /// Returns whether SetText was accepted.
 ///
-/// # Two guards, each of which was a crash or a lie
+/// # Two guards
 ///
 /// The SetText wrapper's first act is `rcx = *(proxy+0x8); call *0x8(*rcx)` -- an unvalidated
-/// virtual dispatch on the linked component. On the first in-world ProfileSelect open the component
-/// linked for the injected `ErStats` field was a stale menu-arena object with a garbage heap
-/// vtable, and that dispatch jumped into `.rdata`. So component, vtable and slot target are all
-/// checked game-image-plausible, `_purecall` included, before the wrapper is allowed to dispatch.
+/// virtual dispatch on the linked component, which can be a stale menu-arena object with a garbage
+/// vtable. So component, vtable and slot target are all checked game-image-plausible, `_purecall`
+/// included, before the wrapper is allowed to dispatch.
 ///
-/// And the component checks cannot answer whether the name resolved at all: on a miss the
-/// named-child ctor leaves the out proxy's component slot pointing at itself, so the component is
-/// non-null and its vtable is the game's own `CS::SceneObjProxy` -- live by every test here. Only
-/// the GFx value type separates a hit from a miss, and without that check every push reported
-/// success on every movie: 109,035 "successful" `ErCharStats` writes were logged against the
-/// System>Quit panel, which has no such field, while the visibility hides that travelled with them
-/// landed for real.
+/// The component checks cannot say whether the name resolved: on a miss the named-child ctor
+/// leaves the out proxy's component slot pointing at itself, so the component looks live. Only the
+/// GFx value type separates a hit from a miss.
 ///
 /// # Safety
 ///
@@ -409,11 +396,7 @@ pub unsafe fn push_stats_text_on_row(
 
 /// `SceneObjProxy::assignComponentWithName`, called directly.
 ///
-/// This used to prefer a trampoline the product published, because the product detoured this
-/// function and calling the detour from inside it would recurse. Nothing detours it any more --
-/// the observation moved to the fixed-arity constructor it calls, since the function is variadic
-/// and no fixed-arity detour on it can forward what a caller passed. So the direct call is the
-/// only call, and the slot that carried the trampoline is gone with its setter.
+/// Nothing detours it: it is variadic, so observation sits on the fixed-arity constructor it calls.
 ///
 /// `name` is a format string. Every caller here passes a literal without conversions, which reads
 /// no varargs; a name assembled at runtime would need the conversions escaped.
@@ -651,8 +634,7 @@ pub unsafe fn set_scaleform_value_position(_base: usize, cs_value: usize, x: f32
 /// Scale a resolved display object.
 ///
 /// The native setter converts to Scaleform's percent space itself, so the schema's unit factor is
-/// passed straight through. Multiplying by 100 here as well applied every live chrome scale a
-/// hundred times too large.
+/// passed straight through (no extra x100).
 ///
 /// # Safety
 ///
@@ -990,9 +972,7 @@ unsafe fn read_gfx_text_field_text(base: usize, cs_value: usize) -> Result<Strin
 
 /// Put the caret at the end of whatever the open field currently holds.
 ///
-/// Window-generic on purpose: both fields that load `02_990` want this, and only the placement of
-/// the window differs between them. Scoping it to the save picker is why the build-url field opened
-/// with its caret at index 0 and typing prepended to the prefilled link.
+/// Window-generic: both fields that load `02_990` want this; only the window placement differs.
 ///
 /// # Safety
 ///
@@ -1085,17 +1065,9 @@ static BUILD_URL_WINDOW_POSITION_SUCCESSES: AtomicUsize = AtomicUsize::new(0);
 /// placement's attempt counter.
 ///
 /// Keyed off the window's open transition rather than a window pointer, because the allocator
-/// reuses that address across opens and a pointer-keyed latch would silently skip every field
-/// after the first.
-///
-/// Both counters are per-open and neither used to be reset, because the only caller reached for
-/// the save picker's [`crate::host::reset_path_editor_caret_latch`] instead -- a different editor's
-/// latch, and in a standalone shell with no host a no-op. The link field therefore got its caret
-/// moved to the end exactly once per process: on the second field of a session
-/// `BUILD_URL_CARET_APPLIES` was already past [`BUILD_URL_CARET_APPLY_FRAMES`], so the caret stayed
-/// at index 0 and typing prepended to the prefilled link. `BUILD_URL_WINDOW_POSITION_ATTEMPTS` has
-/// the same shape with a smaller blast radius: it only gates how many placement lines reach the
-/// log, so past the first field the placement trace went silent.
+/// reuses that address across opens. This is the link field's own reset, not the save picker's
+/// [`crate::host::reset_path_editor_caret_latch`]; without it `BUILD_URL_CARET_APPLIES` stays past
+/// [`BUILD_URL_CARET_APPLY_FRAMES`] after the first field and later fields keep the caret at 0.
 pub fn reset_build_url_field_latches() {
     BUILD_URL_CARET_APPLIES.store(0, Ordering::SeqCst);
     BUILD_URL_CARET_RESOLVED.store(0, Ordering::SeqCst);
@@ -1126,9 +1098,8 @@ pub fn build_url_window_position_counts() -> (usize, usize) {
 ///
 /// Separate from the save picker's placement because the two fields answer to different geometry:
 /// the picker's editor is placed over a ProfileSelect row, while the link field is a modal over the
-/// Quit tab and belongs in the middle of the screen. Sharing the picker's helper would have put the
-/// link field where a ProfileSelect row is -- which is why the Quit tab shipped with no placement
-/// at all, and the field stayed at the movie's authored top-left origin.
+/// Quit tab and belongs in the middle of the screen; unplaced, it stays at the movie's authored
+/// top-left origin.
 ///
 /// The target comes from [`er_gfx::build_url_02_990::build_url_window_position`], which derives it
 /// from the movie's own authored geometry rather than from a tuned constant.
@@ -1175,9 +1146,7 @@ pub unsafe fn apply_build_url_editor_window_position(base: usize, menu_window: u
 /// Its derivation alpha-zeroes the movie's backing plate and both frame placements, because over
 /// ProfileSelect the picker's `CurrentPath` button already supplies the frame. That is correct only
 /// if something then puts the window where that button is: unpositioned, the field renders as a
-/// bare text run in the top-left corner of the screen. Reported twice now -- for the link field on
-/// 2026-08-23, when it was passed this derivation by mistake, and for the path editor itself on run
-/// br-20260912-204404-206d, when a shell served the derivation with nothing placing the window.
+/// bare text run in the top-left corner of the screen.
 ///
 /// The placement boundary is the external `MenuWindow` `SceneObjProxy`, not the field: the native
 /// `SoftwareKeyboard` controller owns and rewrites its own child display object after GFx parsing.

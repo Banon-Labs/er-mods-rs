@@ -269,9 +269,8 @@ def run_shell_blinded(path: Path, args: list[str]) -> "tuple[int, str, int]":
 # `test-git-pre-push-block-main.sh` decides with a bash glob over the guard's output and the
 # guard's exit code; `test-pr-refactor-scope.sh` with `sed` over its subject's stdout. Neither
 # runs a comparator, and no path shim can reach a subject the harness invokes by absolute path.
-# But the question those harnesses exist to answer has a sharper form anyway: Would this harness
-# notice if its subject did nothing at all? That is not a proxy for the defect, it is the defect
-# -- a five-week-old `exit 0` stub standing where a gate used to be is this repo's own history.
+# So the question asked of them is the direct one: would this harness notice if its subject did
+# nothing at all (an `exit 0` stub standing where a gate used to be)?
 #
 # The subject is never touched. The harness runs against a shadow ROOT: a temp directory whose
 # `scripts/` holds a symlink to every real script except the subject, which is a stub that exits
@@ -625,10 +624,9 @@ def selftest() -> int:
             if n != 0:
                 failures.append(f"regex-free script should blind 0 calls, counted {n}")
 
-            # A relative path to a gate must blind exactly as an absolute one does. This is
-            # the tool's own version of the bug it hunts: co_filename follows the spelling of
-            # the path it was given, and a prefix test against an absolute scripts/ dir then
-            # matched nothing and reported a confident "0 regex calls".
+            # A relative path to a gate must blind exactly as an absolute one does: co_filename
+            # follows the spelling of the path it was given, so a prefix test against an absolute
+            # scripts/ dir would match nothing and report "0 regex calls".
             rc, out, n = run_mutated(Path(os.path.relpath(probe, ROOT)), ["--selftest"])
             if n != 1:
                 failures.append(

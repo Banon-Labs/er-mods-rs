@@ -1,22 +1,16 @@
 //! The Duelist's Furled Finger, turned into "pick an NPC to duel".
 //!
-//! Static RE, with the 1.16.2 dump's names matched to the 1.17.1 functions and then to the 2.7.2.0
-//! ones the constants hold (bd `duelist-finger-use-path-1171-2026-10-06`):
-//! goods 101 applies SpEffect 10, the "request a red sign" flag; `PlayerIns::UpdateMultiplayData`
-//! sees it and calls `PlayerIns::StartMultiplayProcedureWithMountData(player, MultiplayType)` with
-//! type 2 (`RED_SUMMON`), which builds the player's sign and sends the request to the server.
-//! Goods 100 (Tarnished's Furled Finger) arrives with type 0 and invasion fingers never with 2.
+//! Static RE (bd `duelist-finger-use-path-1171-2026-10-06`, names from the 1.16.2 dump): goods 101
+//! applies SpEffect 10; `PlayerIns::UpdateMultiplayData` then calls
+//! `PlayerIns::StartMultiplayProcedureWithMountData(player, MultiplayType)` with type 2
+//! (`RED_SUMMON`), which builds the sign and sends the request. Goods 100 arrives with type 0 and
+//! invasion fingers never with 2.
 //!
-//! Two hooks:
-//!
-//! * `StartMultiplayProcedureWithMountData`: type 2 while duels are enabled does not run the
-//!   original (no sign is built, nothing is sent) and raises [`take_finger_use`] for the game task,
-//!   which opens the picker. Every other type runs the original untouched.
-//! * `CanUseGoods`, through the shared seven-argument union (`er-invasion-warp` answers the same
-//!   function for the invasion fingers): row 101 carries `disable_offline`, so offline it is
-//!   refused on `IsInOnlineMode`. A refusal of 101 while duels are enabled is turned into a
-//!   permission only where the finger's own red-sign term and `CanStartMultiplay` both pass, so a
-//!   place where summoning is barred still refuses it.
+//! * `StartMultiplayProcedureWithMountData`: type 2 with duels enabled skips the original and
+//!   raises [`take_finger_use`], which opens the picker.
+//! * `CanUseGoods` (shared seven-argument union, also answered by `er-invasion-warp`): row 101's
+//!   `disable_offline` refuses it offline; with duels enabled that refusal becomes a permission
+//!   only where the red-sign term and `CanStartMultiplay` both pass.
 
 #![cfg(windows)]
 
@@ -117,12 +111,10 @@ fn term(rva: u32, what: &'static str, this: usize) -> Option<bool> {
     Some(unsafe { call(this) } != 0)
 }
 
-/// Whether the finger may be used here although the game refused it: only where the finger's own
-/// red-sign term (the player's red-sign bit, safe position, the world's and the play region's
-/// red-sign limits) and `WorldChrManImp::CanStartMultiplay` both pass. That keeps the refusal in
-/// Roundtable Hold and every other place summoning is barred, and lifts only the offline refusal.
-/// Live 2026-10-06 in the open world under Seamless: both true. The log names the refusing term
-/// whenever the answer changes.
+/// Whether the finger may be used although the game refused it: the red-sign term (red-sign bit,
+/// safe position, world and play-region limits) and `WorldChrManImp::CanStartMultiplay` both pass,
+/// so only the offline refusal is lifted. Live 2026-10-06 in the open world under Seamless: both
+/// true.
 fn summoning_allowed_here(player: usize) -> bool {
     let red = term(RED_SIGN_TERM, "RED_SIGN_TERM", player);
     let multiplay = crate::game::world_chr_man()

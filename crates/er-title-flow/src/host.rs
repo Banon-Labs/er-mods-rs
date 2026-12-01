@@ -1,13 +1,10 @@
 //! The dependency-injection seam between this feature crate and its host DLL.
 //!
-//! The moved title/autoload/switch cluster used to call product functions (gates, slot
-//! resolution, logging, hook installers, the own-stepper drivers) directly out of the
-//! er-quickload flat namespace. Those calls now go through function pointers installed
-//! once at DLL attach via [`install_host`] (the er-loading-portrait-core `PortraitHost`
-//! precedent). Crate-internal wrapper fns keep the exact original names/signatures, so
-//! the moved code compiles unchanged. Until a host installs, every seam answers a
-//! neutral default (logging is a no-op, all gates are off, lookups report "nothing"),
-//! so the crate is inert rather than wrong.
+//! Product functions (gates, slot resolution, logging, hook installers, the own-stepper
+//! drivers) are function pointers installed once at DLL attach via [`install_host`].
+//! Crate-internal wrapper fns carry the product names/signatures. Until a host installs, every
+//! seam answers a neutral default (logging is a no-op, all gates are off, lookups report
+//! "nothing"), so the crate is inert rather than wrong.
 //!
 //! The two detour wrappers (`title_update_detour`, `pab_node_update_detour`) exist so
 //! the moved hook-install code can take their addresses; the game only ever reaches
@@ -118,18 +115,9 @@ fn default_ptr_or_null() -> usize {
     0
 }
 
-/// The `GameMan` singleton, resolved from the game image rather than from a host.
-///
-/// This default used to be `default_ptr_or_null`, and a seam that answers 0 for a pointer the
-/// game certainly has is indistinguishable from "the game is not up". The save flow's fire gate
-/// requires `GameMan+0xb80 == 0` and `GameMan+0xbc4 != 3`; with a null pointer both reads fall
-/// back to their unreadable sentinel, the gate can never go green, and a picked destination times
-/// out after 600 ticks having written nothing. Measured on run br-20260912-234715-e7fd:
-/// `FIRE-GATE TIMEOUT ... (disableSaveMenu=0 b80=-1 bc4=-1)`, where the two `-1`s are that
-/// sentinel and the product-only host was the only thing that had ever filled this field.
-///
-/// The singleton is a static in the game image, so no host state is involved in finding it and
-/// there is no reason for a shell to answer worse than the product does.
+/// The `GameMan` singleton, resolved from the game image rather than from a host, so every shell
+/// gets it. A null default would leave the save flow's fire gate (`GameMan+0xb80 == 0`,
+/// `GameMan+0xbc4 != 3`) reading sentinels and timing out (run br-20260912-234715-e7fd).
 #[cfg(windows)]
 fn default_game_man_ptr_or_null() -> usize {
     use fromsoftware_shared::FromStatic;
@@ -345,14 +333,10 @@ pub fn game_man_ptr_or_null() -> usize {
 pub(crate) fn runtime_heap_allocator_ptr_or_null() -> usize {
     (host().runtime_heap_allocator_ptr_or_null)()
 }
-// `ingamestep_request_code_name` and `movemapstep_step_name` no longer need a seam hop: the
-// autoload/title-flow slice moved their definitions into this crate
-// (`constants_return_title.rs`), so `title_load_step_hooks.rs` / `title_tick_cover.rs` now call
-// the real i32 -> &str tables directly and the wrappers that used to stand here were dead code.
-// The two `TitleFlowHost` fields are deliberately still declared and still installed: the root
-// crate's `lib_parts/dll_entry_parts/bootstrap.rs` sets them by name, and this branch does not
-// edit that file. They point at the very functions above (via the root's `constants` re-export
-// shim), so nothing changed behaviourally -- the field is simply no longer read.
+// `ingamestep_request_code_name` and `movemapstep_step_name` are defined in
+// `constants_return_title.rs` and called directly. Their two `TitleFlowHost` fields are still
+// declared because er-quickload's `lib_parts/dll_entry_parts/bootstrap.rs` sets them by name;
+// nothing reads them.
 pub(crate) fn title_step_state_name(v: i32) -> &'static str {
     (host().title_step_state_name)(v)
 }

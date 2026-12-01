@@ -10,11 +10,8 @@
 //! and the wrong movie for choosing a character at the title.
 //!
 //! Both surfaces are one asset. `05_010_profileselect.gfx` is opened **once** per process, during
-//! title boot -- run br-20260913-010107-6f60 recorded the single serve as file-open hit #70, before
-//! the player had pressed anything -- and Scaleform then answers every later open from its cache,
-//! keyed by the URL string. So a swap installed at file-open cannot be aimed at one surface: by the
-//! time either is on screen the decision is long made, and a runtime latch around the open would
-//! never be read.
+//! title boot (run br-20260913-010107-6f60), and Scaleform then answers every later open from its
+//! cache, keyed by the URL string, so a swap installed at file-open cannot be aimed at one surface.
 //!
 //! # What a second key buys
 //!
@@ -36,8 +33,8 @@
 //!
 //! The redirect target is the canonical URL captured from the game's own vanilla open, not a string
 //! written down here. Until that capture has happened the custom key names nothing at all, so the
-//! swap declines and the picker shares the vanilla movie exactly as it did before this module
-//! existed. A shell that never sees the boot load is degraded, not broken.
+//! swap declines and the picker shares the vanilla movie. A shell that never sees the boot load is
+//! degraded, not broken.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -210,12 +207,10 @@ unsafe extern "system" fn menu_window_job_build_hook(
     // four arguments.
     let next: er_hook::UnionFn = unsafe { std::mem::transmute(orig) };
     let built = unsafe { next(job_out, callback, info, context) };
-    // Which job every ProfileSelect open produced, armed or not. The private cache key is proven to
-    // hand the picker its own file -- run br-20260913-151808-4457 logged the canonical open as file
-    // 0x1dbe3d80 and the picker's as a different object -- and the title's Load Game still came up
-    // wearing the picker's row geometry. A separate file is not a separate window, so this records
-    // the job each open built: two opens answering with one job is a single instance both surfaces
-    // share, and then every write the picker makes to it outlives the picker.
+    // Which job every ProfileSelect open produced, armed or not. The private key hands the picker its
+    // own file (run br-20260913-151808-4457), but a separate file is not a separate window: two opens
+    // answering with one job means both surfaces share an instance, and the picker's writes to it
+    // outlive the picker.
     if info != 0 {
         let filename =
             unsafe { safe_read_usize(info + SCALEFORM_LOAD_INFO_FILENAME_OFFSET) }.unwrap_or(0);

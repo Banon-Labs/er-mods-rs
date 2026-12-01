@@ -1,9 +1,7 @@
 //! Post-release cover watch + in-game-menu open stamps + the log/telemetry clock map.
 //!
-//! Moved verbatim from er-quickload `telemetry/cover_after_release.rs` with the loading-cover
-//! crate extraction. The product functions it reads -- the debug-log sink, the JSON emitter, the
-//! log clock, the boot-view clock and the game's own cover-plate read -- cross the seam through
-//! [`crate::loading_cover_host`]; every call site keeps its original name.
+//! The product functions it reads (the debug-log sink, the JSON emitter, the log and boot-view
+//! clocks, the game's cover-plate read) cross the seam through [`crate::loading_cover_host`].
 
 use crate::loading_cover_host::{
     boot_view_epoch_ms_if_anchored, fake_loading_screen_visible, process_log_elapsed_ms,
@@ -11,20 +9,12 @@ use crate::loading_cover_host::{
 };
 use crate::prelude::*;
 
-// Post-release cover watch (user report 2026-08-22: "pressing Escape quickly after the loading
-// screen fades out -- while the location banner is still on screen -- makes the loading screen and
-// portrait briefly reappear and tear down"; timing-dependent on opening the menu swiftly).
+// Post-release cover watch, for the reported defect: pressing Escape right after the loading screen
+// fades (location banner still up) briefly brings the loading screen and portrait back. The mirror
+// of [`native_ls_exposure_record`], which switches off unless `CS::LoadingScreen` ticked within
+// 250 ms, for the other side of the release.
 //
-// Why this exists at all. The run that reproduced the defect, br-20260822-184123-fa3d, left zero
-// trace in the DLL log. Not a weak trace -- none. Every aggregate counter said the cover was long
-// dead (`BOOT_VIEW_STOPPED` latched and never cleared, `oracle_boot_view_epoch_seq=0`,
-// `oracle_boot_view_fps_bail_resumes=0`), and the only per-frame oracle we own,
-// [`native_ls_exposure_record`], switches itself off in this exact window: it returns unless the
-// game's `CS::LoadingScreen` ticked within 250 ms, and in that run the native screen stopped
-// ticking ~2.2 s before our cover stopped. The one moment worth watching was the one moment
-// nothing watched. This is the mirror of that function for the other side of the release.
-//
-// What it measures, and what each answer means:
+// What each oracle means:
 //
 //   oracle_cover_after_release_samples == 0
 //       the watch never opened. Every zero below is then meaningless -- read this first. It is 0
@@ -41,57 +31,36 @@ use crate::prelude::*;
 //       would also show here, so read these next to `oracle_portrait_loadwin_history` rather than
 //       alone.
 //   oracle_in_game_menu_open_first_ms_after_cover_stop
-//       when the user opened the in-world pause/System menu after the cover released -- the Escape
-//       press the report is about. Subtract it from
-//       `oracle_cover_plate_visible_after_release_first_ms` and the answer is the press-to-
-//       reappearance interval, which used to be a hand pairing of a log line against an oracle. 0
-//       means no menu open was seen past a cover stop, which makes any plate hit above not the
-//       reported defect. `_edges` / `_last_ms` cover the whole session; see
-//       `in_game_menu_note_run_tick` for what the edge is and what it costs in precision.
+//       when the in-world pause/System menu opened after the release (the Escape press).
+//       Subtracted from `oracle_cover_plate_visible_after_release_first_ms` it is the
+//       press-to-reappearance interval. 0 means no open was seen past a stop. `_edges` /
+//       `_last_ms` cover the session; see `in_game_menu_note_run_tick`.
 //   oracle_log_epoch_offset_ms
-//       the constant separating this log's `[+Nms]` prefixes from every telemetry `*_ms` above:
-//       `log = telemetry + offset`. Emitted so nobody measures it again by hand.
+//       `log [+Nms] = telemetry *_ms + offset`.
 //
-// This changes nothing that is drawn. It is telemetry, and it deliberately does not attempt a
-// pixel probe: whether the plate is up is answerable from RAM, and a full-frame readback in the
-// Present path is not something to add before the cheap question has been asked.
-//
-// Cost. Two `ReadProcessMemory` self-reads per sampled frame (the fault-guarded singleton walk in
-// `fake_loading_screen_visible`) and a handful of relaxed atomics. Bounded by
-// `COVER_AFTER_RELEASE_WATCH_MS` so gameplay does not pay for it forever: after a stop the watch
-// runs for that span and then goes quiet until the next cover window stops.
+// Telemetry only, read from RAM rather than a pixel probe. Cost: two `ReadProcessMemory`
+// self-reads per sampled frame (`fake_loading_screen_visible`) and a few atomics, for
+// `COVER_AFTER_RELEASE_WATCH_MS` after each stop.
 
-/// How long past a cover stop the watch samples. The reported defect happens while the location
-/// banner is still up -- seconds, not minutes -- so this is generous by an order of magnitude and
-/// still bounds the per-frame cost to one span per cover window. It is a cost bound, not a
-/// judgement about when a spurious cover may occur.
+/// How long past a cover stop the watch samples: an order of magnitude past the banner's seconds.
+/// A cost bound, not a judgement about when a spurious cover may occur.
 const COVER_AFTER_RELEASE_WATCH_MS: u64 = 30_000;
 
 /// How long a break in `02_000_IngameTop` `MenuWindowJob::Run` ticks separates one menu session
 /// from the next.
 ///
-/// The job runs once per presented frame while that menu is up. Measured cadence in the shipped
-/// DLL's own log of a real session (2026-08-22 11:41:30, game-dir `er-quickload-autoload-debug.log`):
-/// 47-62 ms apart early, 21-23 ms apart later -- i.e. the frame period at ~16 fps and ~45 fps. One
-/// second is more than an order of magnitude above that, so a slow frame or a hitch cannot be
-/// mistaken for the menu having closed and reopened.
-///
-/// The threshold is deliberately biased toward under-counting: two genuine opens less than a second
-/// apart read as one. That is the safe direction for a stamp meant to be trusted -- a missing edge
-/// is visible as a zero, a fabricated one would be read as the user's press.
+/// The job runs once per presented frame while the menu is up: 47-62 ms apart early and 21-23 ms
+/// later in a 2026-08-22 session log, so a hitch is not a reopen. Two opens within a second read as
+/// one; under-counting is the safe direction for a stamp read as the user's press.
 const IN_GAME_MENU_TICK_GAP_MS: u64 = 1_000;
 
 /// How far the telemetry clock may advance across the clock-map's own pair of readings before the
-/// pair is discarded as not simultaneous. 1 ms is the resolution of both clocks, so this accepts a
-/// clean reading and rejects any thread delay big enough to show up in the answer.
+/// pair is discarded as not simultaneous (1 ms is both clocks' resolution).
 const CLOCK_MAP_MAX_BRACKET_MS: u64 = 1;
 
 /// Sample the post-release state for one presented frame. Called from
-/// [`native_ls_exposure_record`] on exactly the frames that function declines to judge -- the ones
-/// where the native loading screen is stale -- so the two never double-count and the existing
-/// exposure accounting is untouched.
-///
-/// Runs on the game render thread inside Present: no allocation, no scan, no lock.
+/// [`native_ls_exposure_record`] on the frames it declines to judge (native loading screen stale),
+/// so the two never double-count. Render thread, inside Present: no allocation, scan or lock.
 pub fn cover_after_release_record(base: usize, now_ms: u64) {
     use er_telemetry_core::counters::{
         BOOT_VIEW_STOP_LS_FADEOUT_BASELINE, BOOT_VIEW_STOP_LS_UPDATE_BASELINE, BOOT_VIEW_STOP_MS,
@@ -113,8 +82,7 @@ pub fn cover_after_release_record(base: usize, now_ms: u64) {
     }
     COVER_PLATE_AFTER_RELEASE_SAMPLES.fetch_add(1, Ordering::SeqCst);
     let now_usize = now_ms as usize;
-    // The game's own loading screen, measured as a delta so a counter that is cumulative for the
-    // whole process still answers "did it do anything AFTER we let go".
+    // Deltas of process-cumulative counters since the stop.
     let updates = LOADING_SCREEN_UPDATE_HITS
         .load(Ordering::SeqCst)
         .saturating_sub(BOOT_VIEW_STOP_LS_UPDATE_BASELINE.load(Ordering::SeqCst));
@@ -131,7 +99,7 @@ pub fn cover_after_release_record(base: usize, now_ms: u64) {
             Ordering::SeqCst,
         );
     }
-    // The decisive read: is the game's render-pipeline cover plate up on this presented frame?
+    // Is the game's cover plate up on this presented frame?
     let visible = unsafe { fake_loading_screen_visible(base) };
     if !visible {
         COVER_PLATE_VISIBLE_AFTER_RELEASE_CUR_RUN.store(0, Ordering::SeqCst);
@@ -160,64 +128,45 @@ pub fn cover_after_release_record(base: usize, now_ms: u64) {
 /// Note one `02_000_IngameTop` `MenuWindowJob::Run` tick, and stamp the ones that start a menu
 /// session.
 ///
-/// Why this exists. The watch above can say a cover plate came back at ms X. The user's report says
-/// the trigger is pressing Escape quickly after a load, while the location banner is still up.
-/// Nothing stamped that press, so X could only be tied to it by hand -- on a defect whose entire
-/// signature is the interval between the two.
-///
-/// Why this signal. `02_000_IngameTop` is the game's own resource name for the in-world pause/System
-/// menu (the window `request_open_ingame_menu` opens via `CSPopupMenu+0x121`), and its
-/// `MenuWindowJob` runs once per presented frame while that menu is up and not at all otherwise.
-/// Both halves are ground truth from the shipped DLL's own log of a real session (2026-08-22
-/// 11:41:30 run): zero `02_000_IngameTop` `MenuWindowJob::Run` lines across the first 39.9 s of
-/// boot, character load and gameplay, then a first line at `[+39905ms]` carrying `prev=0x0`,
-/// followed by one line every ~20-60 ms until the log cap. So a tick after a gap is an open.
-///
-/// Called from the product `MenuWindowJob::Run` post-hook, which already resolves the resource name
-/// to maintain `SYSTEM_QUIT_INGAME_TOP_WINDOW` -- no new hook, no new task, and no per-frame work
-/// added anywhere that was not already running.
+/// `02_000_IngameTop` is the in-world pause/System menu (opened by `request_open_ingame_menu` via
+/// `CSPopupMenu+0x121`), whose `MenuWindowJob` runs once per presented frame while it is up and
+/// never otherwise (2026-08-22 session log: none in the first 39.9 s, then one every ~20-60 ms), so
+/// a tick after a gap is an open. Called from the product `MenuWindowJob::Run` post-hook, which
+/// already resolves the resource name.
 pub fn in_game_menu_note_run_tick(job: usize, window: usize) {
     use er_telemetry_core::counters::{
         BOOT_VIEW_STOP_MS, BOOT_VIEW_STOPPED, IN_GAME_MENU_OPEN_EDGES, IN_GAME_MENU_OPEN_FIRST_MS,
         IN_GAME_MENU_OPEN_FIRST_MS_AFTER_COVER_STOP, IN_GAME_MENU_OPEN_LAST_MS,
         IN_GAME_MENU_OPEN_MS_FIRST_N, IN_GAME_MENU_OPEN_MS_FIRST_N_LEN, IN_GAME_MENU_RUN_LAST_MS,
     };
-    // Read the boot-view clock without starting it: every telemetry `*_ms` is measured from that
-    // epoch, so anchoring it here -- from a menu hook, for a stamp -- would move the origin of the
-    // whole run's timeline. Before it exists there is no cover window to correlate against anyway.
+    // Read the boot-view clock without starting it: starting it here would move every telemetry
+    // `*_ms` origin.
     let Some(now_ms) = boot_view_epoch_ms_if_anchored() else {
         return;
     };
     let now = now_ms.max(1) as usize;
     let prev = IN_GAME_MENU_RUN_LAST_MS.swap(now, Ordering::SeqCst) as u64;
     if prev != 0 && now_ms.saturating_sub(prev) <= IN_GAME_MENU_TICK_GAP_MS {
-        // Still the same menu session: this is a later frame of a menu that was already up.
+        // A later frame of the same menu session.
         return;
     }
     let n = IN_GAME_MENU_OPEN_EDGES.fetch_add(1, Ordering::SeqCst) + 1;
     IN_GAME_MENU_OPEN_LAST_MS.store(now, Ordering::SeqCst);
-    // Stamp every early edge, above the cover-stop test (2026-08-22, second round). The latch below
-    // only takes edges that land after a cover stop, and the press the user is reporting lands
-    // before it -- during the release fade. In run br-20260822-184123-fa3d that is exactly what
-    // happened: the after-stop latch recorded the later control press at 36537 ms and edge #1, the
-    // fast one that caused the defect, left no timestamp anywhere. These two writes are what make a
-    // press that precedes the stop recoverable at all.
+    // Stamp every edge before the cover-stop test: the reported press lands during the release
+    // fade, before the stop the latch below waits for.
     let _ = IN_GAME_MENU_OPEN_FIRST_MS.compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst);
     if n <= IN_GAME_MENU_OPEN_MS_FIRST_N_LEN {
         IN_GAME_MENU_OPEN_MS_FIRST_N[n - 1].store(now, Ordering::SeqCst);
     }
     if BOOT_VIEW_STOPPED.load(Ordering::SeqCst) == 0 {
-        // A menu opened, but no cover has released, so this cannot be the press in the report and
-        // there is nothing to correlate it against. Counted, not logged: opening the menu is
-        // ordinary play and the log must not narrate it.
+        // No cover has released: counted, not logged (opening the menu is ordinary play).
         return;
     }
     let first = IN_GAME_MENU_OPEN_FIRST_MS_AFTER_COVER_STOP
         .compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok();
     let stop_ms = BOOT_VIEW_STOP_MS.load(Ordering::SeqCst) as u64;
-    // One line per open past a cover stop -- rare by construction (the menu is not open during
-    // gameplay and the tick is de-duplicated above), so this cannot become an IO storm.
+    // One line per open past a cover stop, rare by construction.
     append_autoload_debug(format_args!(
         "IN-GAME MENU OPEN #{n}: the game's own 02_000_IngameTop MenuWindowJob started running at {now}ms, {}ms after our cover stopped (boot_view_stop_ms={stop_ms} first_after_cover_stop={first} job=0x{job:x} window=0x{window:x}) -- correlate this against oracle_cover_plate_visible_after_release_first_ms",
         now_ms.saturating_sub(stop_ms),
@@ -226,15 +175,10 @@ pub fn in_game_menu_note_run_tick(job: usize, window: usize) {
 
 /// State once, in the log, how the log's own `[+Nms]` prefix and the telemetry `*_ms` fields relate.
 ///
-/// They are two lazily-anchored `Instant`s: the log's starts at the first log line (near
-/// DLL_PROCESS_ATTACH), the telemetry clock's at the first `boot_view_epoch_ms()` call (once the
-/// boot view runs, seconds later). The difference is a constant for the process -- but nothing
-/// emitted it, so every session that wanted to line a log line up against an oracle re-derived it by
-/// pairing a stamp against the line that wrote it, by hand, from scratch. The DLL holds both
-/// numbers; one line ends the re-derivation for good.
-///
-/// Called from the per-Present exposure recorder purely because that is somewhere that already runs
-/// early and already reads the boot-view clock. Steady-state cost is one atomic load.
+/// Two lazily anchored `Instant`s: the log's at the first log line (near DLL_PROCESS_ATTACH), the
+/// telemetry clock's at the first `boot_view_epoch_ms()` call, seconds later; their difference is
+/// constant for the process. Called from the per-Present exposure recorder; steady state is one
+/// atomic load.
 pub fn log_clock_map_once() {
     use er_telemetry_core::counters::{LOG_EPOCH_OFFSET_LOGGED, LOG_EPOCH_OFFSET_MS};
     if LOG_EPOCH_OFFSET_LOGGED.load(Ordering::SeqCst) != 0 {
@@ -244,18 +188,13 @@ pub fn log_clock_map_once() {
         return;
     }
     let Some(telemetry_ms) = boot_view_epoch_ms_if_anchored() else {
-        // The telemetry clock has not started, so there is no offset to state yet. Re-arm rather
-        // than reporting a made-up one; the next frame tries again.
+        // The telemetry clock has not started; re-arm.
         LOG_EPOCH_OFFSET_LOGGED.store(0, Ordering::SeqCst);
         return;
     };
     let log_ms = process_log_elapsed_ms() as u64;
-    // Bracket the reading. The offset is the difference between two clocks read a few instructions
-    // apart, so anything that delays the thread between them -- a Wine scheduler preemption is the
-    // realistic one -- inflates it by exactly that delay, and the result would be trusted. Read the
-    // telemetry clock again afterwards: if it moved, the two readings were not simultaneous and the
-    // difference is not the epoch gap. Re-arm and let a later frame produce a clean pair rather than
-    // publishing a number that is off by an unknown amount.
+    // Bracket the reading: a preemption between the two clock reads would inflate the offset, so
+    // if the telemetry clock moved meanwhile, re-arm and try a later frame.
     let telemetry_after = boot_view_epoch_ms_if_anchored().unwrap_or(u64::MAX);
     if telemetry_after.saturating_sub(telemetry_ms) > CLOCK_MAP_MAX_BRACKET_MS {
         LOG_EPOCH_OFFSET_LOGGED.store(0, Ordering::SeqCst);
@@ -345,9 +284,7 @@ pub fn cover_after_release_write(body: &mut String) {
         "oracle_native_ls_activity_after_release_first_ms",
         NATIVE_LS_ACTIVITY_AFTER_RELEASE_FIRST_MS.load(Ordering::SeqCst),
     );
-    // The fade window (2026-08-22, second round). Everything above opens only once
-    // `BOOT_VIEW_STOPPED` has latched, and the reported defect happens before that -- during the
-    // release fade. These seven measure the fade window itself:
+    // The release fade, before `BOOT_VIEW_STOPPED` latches:
     //   oracle_boot_view_nonfade_draw_during_fade > 0
     //       the opaque cover path (which rasterizes the portrait) drew while the fade was running.
     //       That is the defect. Expected 0; `_first_ms` minus `oracle_boot_view_fade_start_ms` says
@@ -406,17 +343,14 @@ pub fn cover_after_release_write(body: &mut String) {
         "oracle_in_game_menu_open_last_ms",
         IN_GAME_MENU_OPEN_LAST_MS.load(Ordering::SeqCst),
     );
-    // The one to read next to `oracle_cover_plate_visible_after_release_first_ms`: same clock, so
-    // the interval between the user's press and the cover coming back is a subtraction.
+    // Same clock as `oracle_cover_plate_visible_after_release_first_ms`.
     push_json_usize(
         body,
         "oracle_in_game_menu_open_first_ms_after_cover_stop",
         IN_GAME_MENU_OPEN_FIRST_MS_AFTER_COVER_STOP.load(Ordering::SeqCst),
     );
-    // Every edge, not just the ones past a cover stop. A press that lands during the release fade
-    // -- the one the report is about -- has no entry in the after-stop latch above, and edge #1's
-    // timestamp used to be unrecoverable from telemetry for exactly that reason. A 0 at an index
-    // below `_edges` means that edge fired before the boot-view clock was anchored.
+    // Every edge, including presses during the fade. A 0 below `_edges` fired before the boot-view
+    // clock was anchored.
     push_json_usize(
         body,
         "oracle_in_game_menu_open_first_ms",

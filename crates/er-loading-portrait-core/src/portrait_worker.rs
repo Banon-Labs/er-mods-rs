@@ -1,25 +1,15 @@
 use crate::prelude::*;
 
-// Portrait consume worker (loading-screen readback-stall offload, step 1, 2026-07-06).
-// (This file is `include!`d into the gpu_readback module, so it uses `//` block comments, not `//!`.)
+// Portrait consume worker: the de-swizzle, mask, classify and publish (~17.5 ms/frame at
+// 1542x1542) run here instead of on the render thread, which keeps the D3D12 resolve, copy and
+// wait so the game RT is released synchronously.
 //
-// The loading-screen portrait readback used to run its entire cost on the game render THREAD:
-// resolve+copy+wait+de-swizzle (all D3D12, synchronous) plus the pure-CPU mask+classify+publish
-// (~17.5 ms/frame over ~250 frames == ~4.4 s of load-time stall at 1542x1542). This module moves only
-// the mask/classify/publish (pure CPU over plain `Vec<u8>`/`Vec<f32>`) onto a dedicated worker thread.
-// The render thread keeps the D3D12 resolve+copy+wait+de-swizzle unchanged (so the game RT is released
-// synchronously -- there is no async game-resource lifetime hazard).
-//
-// Threading contract: the worker only ever touches plain `Vec<u8>`/`Vec<f32>` + atomics/Mutexes. It
-// never dereferences a game pointer or a D3D12 object -- every game-derived value the consume needs is
-// snapshotted into the job on the render thread. Backpressure is a bounded channel (capacity 2): if the
-// worker falls behind the render thread drops the frame (never blocks) and bumps a dropped counter.
+// The worker touches only our staging buffers, plain Vecs and atomics/Mutexes, never a game
+// pointer: every game-derived value is snapshotted into the job on the render thread. When it
+// falls behind, the render thread drops frames rather than block.
 
-/// A portrait frame handed from the render thread to the consume worker. All plain data -- no game
-/// pointer and no D3D12 object crosses the thread boundary. Step 2: the render thread has already
-/// resolved + copied + waited (so the game RT is released), leaving the raw copy in ring `slot`'s
-/// staging buffers;
-/// the worker maps that slot and de-swizzles color + depth itself from the footprint metadata here.
+/// A portrait frame handed to the consume worker: plain data only. The raw copy is in ring `slot`'s
+/// staging buffers, which the worker maps and de-swizzles from this footprint metadata.
 pub struct PortraitFrameJob {
     /// Ring slot the render thread copied into (the worker maps `RB_COH_CBUF[slot]`/`RB_COH_DBUF[slot]`,
     /// de-swizzles, then frees the slot).
@@ -39,11 +29,10 @@ pub struct PortraitFrameJob {
     pub rt_cand: usize,
     pub color_from_bundle: bool,
     pub incarnation: usize,
-    /// Pipeline generation snapshotted at submit; the consume DISCARDS (no pin/publish) if a window reset
-    /// bumped `PORTRAIT_PIPELINE_GEN` while this frame was in flight.
+    /// Pipeline generation at submit; the consume discards the frame if a window reset bumped
+    /// `PORTRAIT_PIPELINE_GEN` meanwhile.
     pub pipeline_gen: usize,
-    /// Motion-log diagnostic scalars snapshotted on the render thread (those are game reads; the worker
-    /// cannot read game memory).
+    /// Motion-log scalars snapshotted on the render thread.
     pub anim_t: f32,
     pub dt_cap: f32,
     pub dt_own: f32,
@@ -55,24 +44,19 @@ static PORTRAIT_JOB_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<Portrait
     std::sync::OnceLock::new();
 /// Lazy one-time worker spawn. Not done in DllMain -- spawning a thread touches the loader lock.
 static PORTRAIT_WORKER_SPAWN: std::sync::Once = std::sync::Once::new();
-/// In-flight consume jobs: incremented on a successful submit, decremented at the end of each consume
-/// (even on panic). `loading_portrait_window_reset` bounded-drains on this so late telemetry lands in the
-/// correct window. Exposed as telemetry.
+/// In-flight consume jobs (decremented even on panic); `loading_portrait_window_reset` drains on it.
 pub static PORTRAIT_JOB_INFLIGHT: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
-/// Jobs dropped by backpressure (bounded channel full). This is intended -- the render thread must never
-/// block on the worker -- exposed as telemetry.
+/// Jobs dropped because the bounded channel was full.
 pub static PORTRAIT_JOB_DROPPED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// Hand a portrait frame to the consume worker, spawning it lazily on first call (std::sync::Once, not in
-/// DllMain). Backpressure: if the bounded channel is full the job is dropped (the render thread never
-/// blocks) and the dropped counter is bumped.
+/// Hand a portrait frame to the consume worker, spawning it on first call (not in DllMain). A full
+/// channel drops the job.
 pub fn portrait_worker_submit(job: PortraitFrameJob) {
     PORTRAIT_WORKER_SPAWN.call_once(|| {
-        // Channel capacity == the ring size: a job only exists after its ring slot was claimed busy, and
-        // at most RB_COH_RING slots are busy at once, so try_send below never actually fills up (the ring
-        // backpressures first). The drop path stays as defence in depth.
+        // Capacity == the ring size, and a job exists only for a claimed slot, so the ring applies
+        // backpressure first; the drop path is a backstop.
         let (tx, rx) = std::sync::mpsc::sync_channel::<PortraitFrameJob>(RB_COH_RING);
         let _ = PORTRAIT_JOB_TX.set(tx);
         let _ = std::thread::Builder::new()
@@ -80,29 +64,22 @@ pub fn portrait_worker_submit(job: PortraitFrameJob) {
             .spawn(move || {
                 for job in rx {
                     let slot = job.slot;
-                    // catch_unwind: a bad frame degrades to a skipped publish, never aborts the worker.
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         consume_portrait_frame(job);
                     }));
-                    // Free the ring slot after the consume (even on panic) so the ring never wedges: a
-                    // panic mid-de-swizzle would otherwise leave the slot busy forever. Only after this
-                    // store can the render thread reuse the slot (its buffers are unmapped by now on the
-                    // happy path; a panic leaks at most one Map ref, harmless on a process-lifetime static).
+                    // Free the slot and the in-flight count even after a panic, so the ring never
+                    // wedges (a panic leaks at most one Map ref on a process-lifetime buffer).
                     RB_COH_SLOT_STATE[slot].store(RB_SLOT_FREE, Ordering::SeqCst);
-                    // Decrement after the consume (even on panic) so the window-reset drain is accurate.
                     PORTRAIT_JOB_INFLIGHT.fetch_sub(1, Ordering::SeqCst);
                 }
             });
     });
     let Some(tx) = PORTRAIT_JOB_TX.get() else {
-        // Sender missing (spawn/set failed): free the claimed slot so the ring does not wedge.
         RB_COH_SLOT_STATE[job.slot].store(RB_SLOT_FREE, Ordering::SeqCst);
         return;
     };
     PORTRAIT_JOB_INFLIGHT.fetch_add(1, Ordering::SeqCst);
     if let Err(e) = tx.try_send(job) {
-        // Channel full (or disconnected) -- should not happen (capacity == ring). Drop the job: Free the
-        // claimed slot (else the ring wedges), undo the in-flight increment, and count the drop.
         let dropped = match e {
             std::sync::mpsc::TrySendError::Full(j) => j,
             std::sync::mpsc::TrySendError::Disconnected(j) => j,
@@ -113,11 +90,9 @@ pub fn portrait_worker_submit(job: PortraitFrameJob) {
     }
 }
 
-/// Map ring `slot`'s color + depth staging buffers and de-swizzle them into plain Vecs on the worker
-/// thread (Step 2): color -> tightly-packed RGBA8 (swapping R/B for BGRA formats), depth -> `Vec<f32>`.
-/// Map/Unmap on an `ID3D12Resource` is free-threaded and the staging buffers are process-lifetime statics,
-/// so this is legal off the render thread; No game object is touched (only our staging buffers). `None` on
-/// a map failure (the frame is skipped; the worker loop still frees the slot).
+/// Map ring `slot`'s staging buffers and de-swizzle them: color to packed RGBA8 (R/B swapped for
+/// BGRA), depth to `Vec<f32>`. Map/Unmap is free-threaded and the buffers are ours, so this is legal
+/// off the render thread. `None` on a map failure.
 fn deswizzle_staged_slot(job: &PortraitFrameJob) -> Option<(Vec<u8>, Vec<f32>)> {
     let cb_raw = RB_COH_CBUF[job.slot].load(Ordering::SeqCst) as *mut c_void;
     let db_raw = RB_COH_DBUF[job.slot].load(Ordering::SeqCst) as *mut c_void;
@@ -128,8 +103,6 @@ fn deswizzle_staged_slot(job: &PortraitFrameJob) -> Option<(Vec<u8>, Vec<f32>)> 
         return None;
     };
 
-    // COLOR: map the read range, copy each 256-aligned source row into the packed RGBA8 output, swapping
-    // R/B for BGRA formats.
     let color = {
         let read_range = D3D12_RANGE {
             Begin: 0,
@@ -175,7 +148,6 @@ fn deswizzle_staged_slot(job: &PortraitFrameJob) -> Option<(Vec<u8>, Vec<f32>)> 
         out
     };
 
-    // DEPTH: map the read range, reinterpret each 4-byte plane-0 texel as f32.
     let depth = {
         let read_range = D3D12_RANGE {
             Begin: 0,
@@ -210,18 +182,12 @@ fn deswizzle_staged_slot(job: &PortraitFrameJob) -> Option<(Vec<u8>, Vec<f32>)> 
     Some((color, depth))
 }
 
-/// Run the mask+classify+publish for one portrait frame on the worker thread. Moved verbatim from the
-/// render-thread draw tick (`profile_lookat_realtime_draw_tick`); every game-pointer read it used has been
-/// resolved to a job field snapshotted on the render thread. Touches only plain Vecs + atomics/Mutexes.
+/// Mask, classify and publish one portrait frame on the worker thread, from job fields only.
 fn consume_portrait_frame(job: PortraitFrameJob) {
     let cw = job.cw;
     let ch = job.ch;
     let rt_cand = job.rt_cand;
     let color_from_bundle = job.color_from_bundle;
-    // Map + de-SWIZZLE (moved off the render thread in Step 2). The render thread already resolved + copied
-    // + waited, so this slot's staging buffers hold the raw copy; map them and de-swizzle color +
-    // reinterpret depth into plain Vecs here. Time it here now (the GPU-wait timer stays on the render
-    // thread). On a map failure, skip -- the worker loop still frees the slot after we return.
     let rb_deswizzle_t0 = std::time::Instant::now();
     let Some((mut cpx, depth)) = deswizzle_staged_slot(&job) else {
         return;
@@ -238,35 +204,22 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
             dump_portrait_rgba(103, cw, ch, &cpx);
         }
     } else if !color_from_bundle {
-        // Real (non-checker) content but scan-resolved: never pin, never
-        // display -- the bridge holds the last identity-proven frame.
+        // Scan-resolved content is never pinned or displayed.
         PROFILE_PUBLISH_SKIPPED_UNPAIRED.fetch_add(1, Ordering::SeqCst);
     }
     if !is_checker && color_from_bundle {
-        // Window-GEN guard (worker-offload switch safety, 2026-07-06): a
-        // window reset bumped PORTRAIT_PIPELINE_GEN while this frame was in
-        // flight on the worker, so pinning/publishing it would drop a stale
-        // head into the next window. Discard before the RT-pin swap + publish.
+        // A window reset happened while this frame was in flight: discard it.
         if PORTRAIT_PIPELINE_GEN.load(Ordering::SeqCst) != job.pipeline_gen {
             return;
         }
-        // Pin the confirmed-head content RT candidate: subsequent scans prefer it
-        // outright, so the publish source can never flip to another slot's
-        // same-size RT mid-load (the cross-slot swap). A switch after first latch
-        // means the RT was genuinely recreated -- counted as the swap tripwire.
-        // (Bundle-provenance frames only: a scan-resolved candidate could latch
-        // the pin onto the material buffer and keep re-picking it all window.)
+        // Pin the confirmed head's content RT (bundle provenance only, or the pin could latch onto
+        // a material buffer). A move after first latch means the RT was recreated.
         let prev = PROFILE_RT_PIN.swap(rt_cand, Ordering::SeqCst);
         if prev != 0 && prev != rt_cand {
             let n = PROFILE_RT_PIN_SWITCHES.fetch_add(1, Ordering::SeqCst);
-            // New model came in (the content RT was recreated -- e.g. a System Quit
-            // character switch): invalidate the depth masking plane so the cutout
-            // recomputes for this model instead of reusing the previous character's
-            // cached silhouette.
+            // A new model: recompute the mask, and drop the motion history (the one-off silhouette
+            // diff is not animation).
             invalidate_portrait_depth_mask();
-            // Also drop the motion-metric history: a model switch produces a giant
-            // one-off silhouette diff that is not animation (run 20260703-074216:
-            // metric max 51049 was pin-move contamination, not motion).
             if let Ok(mut g) = PORTRAIT_MOTION_PREV_PLANES.lock() {
                 *g = None;
             }
@@ -281,13 +234,7 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
         LOADING_BG_PORTRAIT_NONBLACK.store(nb as usize, Ordering::SeqCst);
         LOADING_BG_PORTRAIT_IS_CHECKER.store(0, Ordering::SeqCst);
         LOADING_BG_PORTRAIT_DIMS.store(((cw as usize) << 16) | (ch as usize), Ordering::SeqCst);
-        // Alpha diagnostic (one-shot, for the "full-alpha background" goal): sample
-        // the RT (R8G8B8A8) at a background corner vs the head center, plus the
-        // alpha min/max across the frame. This decides the alpha path: if corner
-        // alpha==0 and center alpha==255 the RT already carries a clean per-pixel
-        // cutout (honor alpha in the composite -> transparent bg is nearly free); if
-        // alpha is 255 everywhere the bg is opaque (need a chroma-key or engine-side
-        // IBL/env suppression). Fires only on a confirmed non-checker head frame.
+        // One-shot: RGBA at a background corner and the head center, and the frame's alpha range.
         {
             pub use er_telemetry_core::counters::ALPHA_DIAG_LOGGED;
             let w = cw as usize;
@@ -325,16 +272,8 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
                 ));
             }
         }
-        // Depth-KEYED transparent background (restored 2026-07-03 after the
-        // scene-alpha probe): the alpha-0 clear alone cannot key the RT
-        // because the backdrop is live scene content redrawn every frame by
-        // the model submit (0x1409eb100 walks the model's 27-slot node
-        // array +0x28..+0x100; run 7eefdbd: alpha0_clears=556, every frame
-        // still opaque, clean=0 -- overlay starved, no animation). Scene-
-        // alpha keying resumes once the backdrop NODE is identified (see
-        // the one-shot model-parts enumerator) and nulled on our model.
-        // Stall-split diagnostic: time the mask/key CPU pass (stays on the
-        // render thread even with an async readback).
+        // Depth-keyed background: the alpha-0 clear cannot key the RT, because the model submit
+        // (0x1409eb100, 27-slot node array +0x28..+0x100) redraws the backdrop every frame.
         let rb_mask_t0 = std::time::Instant::now();
         apply_depth_alpha_key(
             &depth,
@@ -348,12 +287,8 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
         PORTRAIT_RB_MASK_US_SUM
             .fetch_add(rb_mask_t0.elapsed().as_micros() as usize, Ordering::SeqCst);
         PORTRAIT_RB_MASK_COUNT.fetch_add(1, Ordering::SeqCst);
-        // Pixel-motion + flicker oracles (before the publish move). The
-        // lighting changes every frame (user 2026-07-03), so motion is judged
-        // on the depth-keyed alpha silhouette (lighting-immune: alpha comes
-        // from the depth buffer, applied to cpx above) and only across frames
-        // that both carry a real cutout; the LUMA delta on the same grid is
-        // kept as the flicker gauge, not a motion oracle.
+        // Motion and flicker metrics, before the publish moves `cpx` (see
+        // `PORTRAIT_MOTION_METRIC_LAST`).
         {
             const GW: usize = 32;
             let (w, h) = (cw as usize, ch as usize);
@@ -397,14 +332,9 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
                     }
                     *prev = Some((alpha, luma, keyed));
                 }
-                // Sampled time series (~1 line/s at 60fps): motion (alpha)
-                // vs flicker (luma) each publish window, plus the three
-                // remaining pose-chain links -- anim entry playback clock
-                // (entry = *(X+8) + (handle&0xffff)*0x68, time f32 @ +0x54;
-                // advancing == the anim is really stepping), the dt fed to
-                // the update task (*(td+8); 0 would freeze the anim
-                // silently), and the offscreen scene-registered bit
-                // (off+0x58; 1 == the engine re-renders the RT per frame).
+                // ~1 line/s: motion vs flicker, the anim entry's clock (entry = *(X+8) +
+                // (handle&0xffff)*0x68, time f32 @ +0x54), the update task's dt (*(td+8); 0 freezes
+                // the anim) and the offscreen scene-registered bit (off+0x58).
                 pub use er_telemetry_core::counters::MOTION_LOG_TICKS;
                 let n = MOTION_LOG_TICKS.fetch_add(1, Ordering::SeqCst);
                 if n.is_multiple_of(60) {
@@ -422,21 +352,9 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
                 }
             }
         }
-        // The whole live-drive block is gated on the stable target-only state above,
-        // so this readback is the loaded character only. KEYED-gate (never render
-        // an unmasked model, user 2026-07-03): only publish/freeze when the depth
-        // mask actually cut out background (a transparent pixel exists). An unmasked
-        // fail-open frame (all alpha 255, mask not ready yet) is skipped, so the
-        // display never freezes on an opaque IBL box -- and the make-before-break
-        // bridge keeps the prior masked head (PROFILE_HAVE_KEYED_FRAME) on screen
-        // until this model produces its own masked frame, which then replaces it.
-        // Mask-fraction floor (user saw a displayed head
-        // with no mask): "any transparent pixel" let a partial mask through
-        // -- a frame that is 99% opaque IBL box with a few cut pixels passed
-        // keyed and displayed as unmasked. A real portrait mask cuts a
-        // substantial background fraction, so require a minimum transparent
-        // share; the 0 < share < floor band is counted separately (lowmask)
-        // to attribute partial-mask frames vs fully-unkeyed ones.
+        // Publish only frames whose mask cut at least the floor share; the bridge holds the last
+        // masked head meanwhile. "Any transparent pixel" let a 99%-opaque frame through. The
+        // 0 < share < floor band counts as lowmask.
         let total_px = (cpx.len() / 4).max(1);
         let transparent_px = cpx
             .as_chunks::<4>()
@@ -447,33 +365,20 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
         let share_pct = transparent_px * 100 / total_px;
         let keyed = share_pct >= PORTRAIT_MIN_TRANSPARENT_PCT;
         let partial_mask = !keyed && transparent_px > 0;
-        // Floor-evidence stats: the two sides of the floor per window --
-        // published minimum share (was the boundary frame barely passing?)
-        // and lowmask maximum (how close held frames came).
+        // The two sides of the floor per window.
         if keyed {
             PROFILE_PUBLISH_SHARE_MIN.fetch_min(share_pct, Ordering::SeqCst);
         } else if partial_mask {
             PROFILE_LOWMASK_SHARE_MAX.fetch_max(share_pct, Ordering::SeqCst);
         }
-        // Torn-READBACK gate (user 2026-07-03): the offscreen readback has no
-        // cross-queue sync vs the game's render of the RT, so a per-frame capture
-        // can be torn (scanline garbage) even though it is keyed. Score the
-        // vertical luma tearing over the masked head; publish only a clean frame,
-        // else hold the prior clean head via the bridge (never flash garbage).
+        // Tear gate (see `PROFILE_TEAR_SCORE_THRESHOLD`).
         let tear = portrait_tear_score(&cpx, cw as usize, ch as usize);
         PROFILE_TEAR_SCORE_LAST.store(tear, Ordering::SeqCst);
         PROFILE_TEAR_SCORE_MAX.fetch_max(tear, Ordering::SeqCst);
-        // Adaptive tear baseline (runs 6-7: speckled/stone-textured
-        // characters score a constant ~39-40 on every honest frame -- the
-        // vertical-luma metric reads their legitimate texture, and the
-        // absolute threshold starved whole windows, e.g. slot8 torn=149
-        // with 76%-share masks). Baseline = EMA of accepted frames only (a
-        // real tear never feeds it; a window's first frame is capped at 5x the
-        // absolute threshold. The steady-state limit intentionally allows small
-        // score steps above the smooth-character EMA (observed valid animated
-        // frames at tear~20 after an EMA~9 baseline) while still rejecting the
-        // known real-tear class around 80 when an honest textured baseline sits
-        // at ~39 (2*39+1 == 79). Reset per window.
+        // Adaptive limit: textured characters score ~39-40 on every honest frame (runs 6-7), so the
+        // baseline is an EMA of accepted frames, reset per window. The first frame is capped at 5x
+        // the threshold; after that 2*EMA+1 admits honest steps (tear ~20 over an EMA of ~9) and
+        // still rejects real tears near 80 over a textured EMA of ~39.
         let ema = PROFILE_TEAR_EMA.load(Ordering::SeqCst);
         let tear_limit = if ema == 0 {
             PROFILE_TEAR_SCORE_THRESHOLD * 5
@@ -489,42 +394,30 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
             };
             PROFILE_TEAR_EMA.store(next, Ordering::SeqCst);
         }
-        // Mask-correctness gate (user 2026-07-03: frames displayed whose
-        // backdrop was not keyed out right -- the share floor checks how
-        // much the mask cut, this checks where): the mask/head IoU of this
-        // frame (apply_depth_alpha_key ran just above) must clear the
-        // gross-mismatch bar or the frame holds on the bridge.
+        // Where the mask cut: this frame's mask/head IoU must clear the gross-mismatch bar.
         let iou_ok =
             crate::PROFILE_MASK_HEAD_IOU_LAST.load(Ordering::SeqCst) >= crate::MASK_HEAD_IOU_MIN;
         if keyed && clean && iou_ok {
             PROFILE_TEAR_SCORE_CLEAN_MIN.fetch_min(tear, Ordering::SeqCst);
             PROFILE_PUBLISH_CLEAN.fetch_add(1, Ordering::SeqCst);
             PROFILE_PUBLISH_CLEAN_WINDOW.fetch_add(1, Ordering::SeqCst);
-            // When, not just how many. This is the last moment the head on screen actually changed,
-            // and it is the only way to say whether the portrait animated for as long as it was
-            // visible or froze partway through the cover. See the counter's own doc.
+            // The last moment the head changed, for `frozen_before_cover_stop_ms`.
             er_telemetry_core::counters::PORTRAIT_LAST_PUBLISH_MS.store(
                 crate::host::boot_view_epoch_ms().max(1) as usize,
                 Ordering::SeqCst,
             );
-            // First-keyed latency: stamp the display-frame
-            // index of this window's first published frame -- how long the
-            // bridge held the prior head before the new one took over.
+            // Display-frame index of this window's first publish.
             let _ = PROFILE_WINDOW_FIRST_KEYED_DISPLAY.compare_exchange(
                 usize::MAX,
                 PROFILE_DISPLAY_FRAMES_WINDOW.load(Ordering::SeqCst),
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             );
-            // Readiness gate: only publish the real full-size head; hold back
-            // the transient neutral/too-small frames (Bug A/B) so they never
-            // reach the loading screen.
+            // Readiness gate: hold back neutral and too-small transients (Bug A/B).
             if note_ls_portrait_capture(cw, ch, &cpx) {
                 publish_portrait_rgba(cw, ch, cpx);
-                // Publish identity tag: record which character this
-                // head belongs to next to the bridge. The worker may not read game memory, so it
-                // copies the atomics the game thread stamped at the build kick (slot+1 key + the
-                // ProfileSummary name hash); the pipeline-gen guard above keeps them window-coherent.
+                // Identity tag, copied from what the build kick stamped (the generation guard keeps
+                // it in this window).
                 LS_PORTRAIT_PUBLISHED_SLOT.store(
                     PORTRAIT_KICK_SLOT_KEY.load(Ordering::SeqCst),
                     Ordering::SeqCst,
@@ -533,8 +426,7 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
                     PORTRAIT_TARGET_NAME_HASH.load(Ordering::SeqCst),
                     Ordering::SeqCst,
                 );
-                // Confirm->publish latency (Phase 1): first publish after a switch confirm consumes
-                // the RETARGET timestamp; the value persists as the last-measured latency oracle.
+                // The first publish after a switch confirm consumes its timestamp.
                 let confirm_ms = PORTRAIT_CONFIRM_MS.swap(0, Ordering::SeqCst);
                 if confirm_ms != 0 {
                     let now_ms = boot_view_epoch_ms().max(1) as usize;
@@ -547,14 +439,8 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
                         LS_PORTRAIT_PUBLISHED_NAME_HASH.load(Ordering::SeqCst),
                     ));
                 }
-                // Freeze the per-frame drive for this window (UAF fix) ...
                 PROFILE_BAKE_RGBA_CAPTURED.store(1, Ordering::SeqCst);
-                // ... and mark a keyed frame available for display (persists across the
-                // window reset/retarget so the bridge holds until the next keyed frame).
                 PROFILE_HAVE_KEYED_FRAME.store(1, Ordering::SeqCst);
-                // This window now owns the bridge content, so a provisional same-identity hold
-                // taken at its rearm is superseded: there is no previous window's head left to
-                // revoke, and the hold must not be reported unproven at the next switch.
                 loading_portrait_bridge_hold_superseded_by_publish();
                 if PROFILE_LIVE_FEED_LOGGED.swap(1, Ordering::SeqCst) == 0 {
                     append_autoload_debug(format_args!(
@@ -564,19 +450,11 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
             } // end readiness gate (reject neutral/too-small transients)
             PORTRAIT_LAST_SKIP_CLASS.store(0, Ordering::SeqCst);
         } else if keyed && clean {
-            // Mask cut enough but in the wrong place (IoU below the gross-
-            // mismatch bar): the stale-silhouette / wrong-side masks the
-            // user saw displayed as un-keyed backdrops. Held on the bridge.
+            // Cut enough, in the wrong place.
             PROFILE_PUBLISH_SKIPPED_BADIOU.fetch_add(1, Ordering::SeqCst);
             PORTRAIT_LAST_SKIP_CLASS.store(3, Ordering::SeqCst);
         } else if keyed {
-            // Keyed but torn (offscreen RT read mid-GPU-write -- no cross-queue
-            // sync): Skip so the garbage never displays; the make-before-break
-            // bridge holds the last clean head. Validated safe as the product fix
-            // (run autostep10m): clean frames score 1-7 and land constantly
-            // (1957 published), torn frames are rare (one at tear=80) -- so the
-            // skip catches them without ever starving the display. Regressions
-            // surface as oracle_portrait_publish_skipped_torn climbing.
+            // Keyed but torn. In run autostep10m 1957 frames published and one tore (tear=80).
             let n = PROFILE_PUBLISH_SKIPPED_TORN.fetch_add(1, Ordering::SeqCst);
             PORTRAIT_LAST_SKIP_CLASS.store(1, Ordering::SeqCst);
             if n.is_multiple_of(64) {
@@ -587,8 +465,7 @@ fn consume_portrait_frame(job: PortraitFrameJob) {
                 ));
             }
         } else if partial_mask {
-            // Mask exists but cuts almost nothing (< floor): the frame the
-            // user previously saw as an unmasked head. Held on the bridge.
+            // A mask that cuts under the floor.
             PROFILE_PUBLISH_SKIPPED_LOWMASK.fetch_add(1, Ordering::SeqCst);
             PORTRAIT_LAST_SKIP_CLASS.store(4, Ordering::SeqCst);
         } else {

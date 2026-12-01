@@ -54,8 +54,13 @@ BASELINE = os.path.join(ROOT, "scripts", "constant-feature-gates.baseline.json")
 
 # `fn NAME(...) -> bool {` followed by nothing but `true` or `false`. `[^)]*` is enough for the
 # argument list because a gate that takes a closure or a nested generic is not this shape.
+_BLANK_OR_COMMENT = r"(?:\s|//[^\n]*\n|/\*.*?\*/)*"
 CONSTANT_BOOL_FN = re.compile(
-    r"\bfn\s+(?P<name>\w+)\s*\([^)]*\)\s*->\s*bool\s*\{\s*(?P<value>true|false)\s*\}",
+    r"\bfn\s+(?P<name>\w+)\s*\([^)]*\)\s*->\s*bool\s*\{"
+    + _BLANK_OR_COMMENT
+    + r"(?P<value>true|false)"
+    + _BLANK_OR_COMMENT
+    + r"\}",
     re.S,
 )
 
@@ -161,6 +166,7 @@ def selftest() -> int:
         "d.rs": "fn keyboard_edge() -> bool {\n    false\n}\n",
         "e.rs": "fn real_enabled() -> bool {\n    !disabled() && ready()\n}\n",
         "f.rs": "fn spaced_enabled() -> bool {\n\n    true\n\n}\n",
+        "g.rs": "fn retired_enabled() -> bool {\n    // Retired.\n    /* off */ false // never\n}\n",
     }
 
     import tempfile
@@ -177,6 +183,7 @@ def selftest() -> int:
     check("a cfg stub is not a gate", "d.rs" in found, False)
     check("a gate with a real body is not caught", "e.rs" in found, False)
     check("blank lines inside the body do not hide it", found.get("f.rs"), ["spaced_enabled"])
+    check("comments inside the body do not hide it", found.get("g.rs"), ["retired_enabled"])
 
     # The comparison, both directions.
     check(
@@ -203,7 +210,7 @@ def selftest() -> int:
     # name rule is what excludes it: run the same matcher over the tree with the suffix filter off
     # and it must find the seam defaults and cfg stubs that are legitimately constant.
     live = scan()
-    check("the live tree has no constant-valued gate left", live, {})
+    check("the live tree matches the baseline", compare(live, load_baseline()), [])
     relaxed = 0
     for rel in sources:
         try:
@@ -222,7 +229,7 @@ def selftest() -> int:
     if failures:
         return 1
     print(
-        f"check-constant-feature-gates selftest: OK (6 shape cases, 3 ratchet cases, "
+        f"check-constant-feature-gates selftest: OK (7 shape cases, 3 ratchet cases, "
         f"{len(sources)} live sources, {sum(len(v) for v in live.values())} tracked gate(s), "
         f"{relaxed} constant-bool fn(s) correctly excluded by name)"
     )

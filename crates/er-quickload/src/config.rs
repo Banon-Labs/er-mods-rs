@@ -19,48 +19,30 @@ use crate::telemetry::{append_autoload_debug, game_directory_path};
 const CONFIG_FILE_NAME: &str = "er-quickload.toml";
 const METHOD_ENV: &str = "ER_QUICKLOAD_AUTOLOAD_METHOD";
 
-// Removed, not DEPRECATED: `ER_QUICKLOAD_SAVE_FILE` and `ER_QUICKLOAD_AUTOLOAD_SLOT`.
-//
-// They were a second way to name the autoload save source, sitting in front of the config
-// file. `save_redirect/path_hooks.rs` treated the env form and the file form as one class
-// ("an explicit loose save source"), so the two routes could disagree while the debug log
-// reported only one of them -- and env state is invisible to anyone reading the config
-// afterwards, which makes a run impossible to reconstruct.
-//
-// The config file is now the only way to name a save source. A per-run override goes in the
-// DLL-adjacent sidecar (see `sidecar_config_path`), which is a file, so it can be read back.
+// The config file is the only way to name a save source (no env form: env state cannot be read
+// back to reconstruct a run). A per-run override goes in the DLL-adjacent sidecar
+// (`sidecar_config_path`).
 const SAVE_SUPPRESSION_ENABLED_KEY: &str = "save_suppression_enabled";
 
-/// The game-directory autoload request file, named here only so the log lines that refuse its
-/// `slot=` can tell the reader which file to go and look at.
+/// The game-directory autoload request file, named so the log lines refusing its `slot=` say which
+/// file to look at.
 const AUTOLOAD_REQUEST_FILE_NAME: &str = "er-quickload-autoload.txt";
 
-/// The existing opt-in for the deprecated staged-save/explicit-source probe path (AGENTS.md
-/// 2026-07-08); `run-me3-product-smoke.sh` and `run-product-continue-direct-probe.sh` already gate
-/// on it. Read here in the safe direction only: unset means the deprecated slot channel is closed,
-/// so no release/default behaviour depends on this variable existing.
+/// Opt-in for the deprecated staged-save probe path (`run-me3-product-smoke.sh` and
+/// `run-product-continue-direct-probe.sh` gate on it). Unset, the autoload-file slot channel is closed.
 const DEPRECATED_STAGED_SAVE_PROBE_ENV: &str = "ER_QUICKLOAD_ALLOW_DEPRECATED_STAGED_SAVE_PROBE";
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RuntimeConfig {
     pub path: PathBuf,
-    /// The DLL-adjacent per-run overlay, when one was found and parsed. Recorded so the
-    /// `runtime-config: loaded` line names it: that line is what a launcher reads back to
-    /// prove this build loaded its config, and a run that cannot name its overlay cannot
-    /// prove that.
+    /// The DLL-adjacent per-run overlay, when found and parsed; named in the `runtime-config:
+    /// loaded` line, which a launcher reads back to prove the build loaded its config.
     pub sidecar: Option<PathBuf>,
     pub save_file: Option<PathBuf>,
     /// Sidecar-only: `true` clears any inherited `save_file`, selecting the active Steam
     /// user's default container. See the `save_file_default` arm in `parse_runtime_config`.
     pub save_file_default: Option<bool>,
-    /// What `save_file_default` actually took away: the `save_file` (and `slot`) the
-    /// game-directory config named before the sidecar cleared them.
-    ///
-    /// Kept on purpose, because `save_file: None` is a derived state and reporting it as the
-    /// input state is a lie the log used to tell. Downstream, `enforce_save_override_or_abort`
-    /// tested `configured_save_file().is_none()` and wrote "no save_file configured" -- which is
-    /// false for a user who configured one and had it overridden. That sentence sends the reader
-    /// hunting for a missing setting instead of at the file that overrode it, and the run boots a
-    /// different character than the config names while the log says nothing happened.
+    /// The `save_file` (and `slot`) the game-directory config named before `save_file_default`
+    /// cleared them, so the log can say "overridden" rather than "not configured".
     pub save_file_cleared_by_sidecar: Option<PathBuf>,
     pub slot_cleared_by_sidecar: Option<i32>,
     pub slot: Option<i32>,
@@ -74,8 +56,7 @@ static RUNTIME_CONFIG: OnceLock<Result<RuntimeConfig, String>> = OnceLock::new()
 
 pub(crate) fn init_runtime_config(hmodule: HINSTANCE) {
     let _ = RUNTIME_CONFIG.set(load_runtime_config(hmodule));
-    // Latched, not read lazily, so the surface is exported even in a session where no picker ever
-    // opens -- and so the first debug line of every session states which picker the user is on.
+    // Latched at attach so the surface is exported even when no picker opens.
     SAVE_PICKER_SURFACE.store(
         usize::from(os_native_save_picker_from(
             runtime_config().map(|config| &config.save_picker),
@@ -152,14 +133,8 @@ pub(crate) fn configured_explicit_save_file() -> Option<PathBuf> {
     runtime_config().and_then(|config| config.save_file.clone())
 }
 
-/// Why no explicit `save_file` is in force right now, in words, for the log line that announces
-/// the default-save fallback.
-///
-/// "Not configured" and "configured, then deliberately overridden" are different situations with
-/// different fixes, and the old `DEFAULT-USER-SAVE` line asserted the first for both. It also
-/// named `ER_QUICKLOAD_SAVE_FILE`, an environment variable that was removed (see the comment at
-/// the top of this file), so a reader who believed the log went looking for a setting that no
-/// longer exists and a variable that no longer does anything.
+/// Why no explicit `save_file` is in force, for the log line announcing the default-save fallback:
+/// "not configured" and "configured, then overridden by the sidecar" have different fixes.
 pub(crate) fn configured_save_file_absence_reason() -> String {
     let Some(config) = runtime_config() else {
         return format!(
@@ -186,9 +161,8 @@ pub(crate) fn configured_save_file_absence_reason() -> String {
         );
     }
     if config.save_file_default == Some(true) {
-        // The sidecar asked for the default container and there was nothing to clear. Different
-        // from silence: this run asked for this, and a reader who sees only "names no save_file"
-        // would go add one to the game config and watch the next run ignore it too.
+        // Asked for, with nothing to clear; say so, or a reader would add a save_file the next run
+        // also ignores.
         return format!(
             "the per-run sidecar '{}' set save_file_default = true (and '{}' named no save_file \
              to clear), so this run asked for the active Steam user's own container",
@@ -203,26 +177,20 @@ pub(crate) fn configured_save_file_absence_reason() -> String {
     format!("'{}' names no save_file", config.path.display())
 }
 
-/// Optional boot background image override from `er-quickload.toml`. This is intentionally TOML-only:
-/// the production DLL can be configured without shipping a helper script or hard-coding Steam account IDs.
+/// Optional boot background image override from `er-quickload.toml` (TOML only).
 pub(crate) fn configured_boot_background_image() -> Option<PathBuf> {
     runtime_config().and_then(|config| config.boot_background_image.clone())
 }
 
-/// Folder the missing-save picker opens in, from `er-quickload.toml` only (no env form on purpose:
-/// this is persisted UI state, not a probe gate).
+/// Folder the missing-save picker opens in, from `er-quickload.toml` only (persisted UI state).
 pub(crate) fn configured_preferred_save_picker_dir() -> Option<PathBuf> {
     runtime_config().and_then(|config| config.save_picker.preferred_save_picker_dir.clone())
 }
 
-/// Dir of the most recent validated pick this session. `RUNTIME_CONFIG` is parse-once, so
-/// same-session reopens would otherwise keep starting at the attach-time value even after
-/// `remember_preferred_save_picker_dir` rewrote the file.
+/// Dir of the most recent validated pick this session (`RUNTIME_CONFIG` is parse-once).
 static SESSION_PREFERRED_PICKER_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Preferred picker dir as of NOW: the last dir picked this session when there is one, else the
-/// attach-time `preferred_save_picker_dir`. UI pickers open here so "remember last opened
-/// location" holds within a session, not only across launches.
+/// The last dir picked this session, else the attach-time `preferred_save_picker_dir`.
 pub(crate) fn preferred_save_picker_dir_now() -> Option<PathBuf> {
     let session = SESSION_PREFERRED_PICKER_DIR
         .lock()
@@ -240,10 +208,8 @@ pub(crate) fn autoupdate_preferred_picker_dir_enabled() -> bool {
 }
 
 /// Persist the folder of the last validated missing-save pick into the game-directory
-/// `er-quickload.toml`: update the existing assignment in place, or create the file with commented
-/// boilerplate when it does not exist. Skips (with a debug line) when the config failed to load at
-/// attach, so a file the user must fix by hand is never clobbered. The in-memory `RuntimeConfig`
-/// is intentionally left as loaded -- the new value matters on the next attach.
+/// `er-quickload.toml` (update in place, or create it from the boilerplate). Skipped when the
+/// config failed to load at attach, so a file the user must fix is never clobbered.
 pub(crate) fn remember_preferred_save_picker_dir(dir: &std::path::Path) {
     let Some(dir_str) = dir.to_str().filter(|dir| !dir.is_empty()) else {
         return;
@@ -354,29 +320,11 @@ pub(crate) fn save_suppression_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// The configured autoload slot -- One answer, shared by everything that steers a boot load.
-///
-/// It used to read `runtime_config().slot`, i.e. the TOML alone, while
-/// [`configured_save_load_request`] read the TOML *plus* the game-directory
-/// `er-quickload-autoload.txt` channel. Two readers of "the configured slot" that consult
-/// different files will eventually disagree, and on 2026-08-31 (run br-20260831-014208-b1d6) they
-/// did: the autoload file said `slot=0`, the TOML said nothing, so this function answered `None`
-/// and the LoadGame-builder override never fired, while `OWN_STEPPER_SLOT` -- armed from the
-/// request -- answered `0`. The load followed the container's persisted last-used slot (2) and the
-/// loading screen's hint said 0. Same question, two files, two answers, one wrong face.
-///
-/// Both halves of that are now closed, and the order matters. The disagreement is gone because
-/// there is one reader; the wrong answer is gone because that reader no longer consults a probe
-/// file (see [`resolve_configured_save_load_request`]). Unifying alone would have been worse than
-/// the bug: it would have made the stale `slot=0` steer the load as well as the portrait.
-///
-/// Cached, because the callers are a per-frame resolver (`native_fullread_slot`) and a native
-/// builder hook: `SaveLoadRequest::from_env` reads a file, and doing that per frame inside a game
-/// hook is not acceptable. The value cannot change during a run -- both channels are read at
-/// startup -- so a `OnceLock` is the honest shape rather than a cache that could go stale.
+/// The configured autoload slot: the one answer everything that steers a boot load uses (two
+/// readers of different files once aimed the portrait at slot 0 while slot 2 loaded,
+/// br-20260831-014208-b1d6). Cached: callers run per frame and inside a game hook.
 pub(crate) fn configured_autoload_slot() -> Option<i32> {
-    // Borrowed, not `configured_save_load_request().slot`: `native_fullread_slot` calls this every
-    // frame and the request owns a `String`, so the clone would be a per-frame allocation.
+    // Borrowed: cloning the request would allocate per frame.
     CONFIGURED_SAVE_LOAD_REQUEST
         .get_or_init(resolve_configured_save_load_request)
         .slot
@@ -393,40 +341,13 @@ pub(crate) fn configured_save_load_request() -> SaveLoadRequest {
 fn resolve_configured_save_load_request() -> SaveLoadRequest {
     let mut request = SaveLoadRequest::from_env();
 
-    // The AUTOLOAD request file is not a product slot channel. Its `slot=` is taken away here,
-    // unconditionally, and only handed back to a run that has explicitly opted into the deprecated
-    // probe path. What survives by default is the one documented channel: `slot` in the
-    // game-directory `er-quickload.toml`, or in the DLL-adjacent per-run sidecar that overlays it.
-    //
-    // This is not a preference, it is what the repo already says about this file in the two places
-    // that matter most:
-    //   * `arm_product_autoload_from_request` -- the function that arms product autoload -- lists
-    //     it beside env vars: "Do not make it depend on smoke-only env variables,
-    //     `er-quickload-autoload.txt`, or the experimental DirectMenuLoad method";
-    //   * `er_save_loader`'s own field docs justify it as "the only channel that reliably reaches
-    //     the DLL under the Proton probe harness" -- a probe-harness argument, not a user one.
-    // And the evidence agrees: the DLL never writes this file (it auto-creates `er-quickload.toml`
-    // with explanatory comments, which is what a user surface looks like), every live writer of it
-    // in this repo is a probe/smoke script, the user-facing helper package
-    // (`scripts/build-user-release-package.py`) deliberately ships `er-quickload.toml.example` and
-    // not this, and the README's `Save-source behavior` section -- the reference AGENTS.md points
-    // at -- documents slot selection exclusively as `er-quickload.toml`.
-    //
-    // Leaving it live by default cost run br-20260831-014208-b1d6: a nine-day-old `slot=0` written
-    // by a probe script that did not clean up armed `OWN_STEPPER_SLOT`, the load correctly used the
-    // container's persisted slot 2, and the loading screen showed slot 0's face for the whole
-    // window. A file no launcher owns must not decide which character a release build loads.
-    //
-    // The other keys this file carries (`own_stepper`, `own_load*`, `cold_char_mount`,
-    // `own_dispatch`, `method`, ...) are untouched. They are opt-in probe levers that do nothing
-    // unless deliberately set; the slot is the one that silently steers a default product boot.
+    // The autoload request file is a probe channel (only probe/smoke scripts write it; the release
+    // package ships `er-quickload.toml.example`), so its `slot=` is dropped unless the deprecated
+    // probe opt-in is set. A stale probe `slot=0` once steered the loading-screen portrait
+    // (br-20260831-014208-b1d6). Its other keys are opt-in probe levers and are kept.
     let file_slot = request.slot.take();
     let default_container =
         runtime_config().and_then(|config| config.save_file_default) == Some(true);
-    // Diagnostic override only, and in the safe direction: with no env var the channel is dead, so
-    // release/default behaviour does not depend on it. Setting it re-opens a deprecated probe path
-    // (AGENTS.md 2026-07-08), which is exactly what `run-me3-product-smoke.sh` and
-    // `run-product-continue-direct-probe.sh` already gate their staged-save runs on.
     let deprecated_probe_optin =
         std::env::var(DEPRECATED_STAGED_SAVE_PROBE_ENV).is_ok_and(|value| value.trim() == "1");
     if let Some(slot) = file_slot {
@@ -446,9 +367,7 @@ fn resolve_configured_save_load_request() -> SaveLoadRequest {
         }
     }
 
-    // Which channel won, named. With the file channel closed there is normally only one, but a
-    // deprecated-probe run has two again -- and a run that cannot say where its slot came from is
-    // how this defect stayed invisible for nine days.
+    // Name which channel won (a deprecated-probe run has two).
     let from_request_channel = request.slot;
     let from_config = runtime_config().and_then(|config| config.slot);
     if let Some(slot) = from_config {
@@ -470,9 +389,6 @@ fn resolve_configured_save_load_request() -> SaveLoadRequest {
     {
         request.method = SaveLoadMethod::from_label(method.trim());
     }
-    // Provenance, once, next to the `runtime-config: loaded` line that reports the TOML's own
-    // view. Diagnosing the split brain took a byte-exact comparison against the on-disk container
-    // because nothing in the log said the two readers had ever disagreed.
     append_autoload_debug(format_args!(
         "runtime-config: configured autoload slot={} from {channel} -- this is the ONE slot the LoadGame-builder override, the full-read resolver and OWN_STEPPER_SLOT all use",
         request
@@ -504,13 +420,8 @@ fn load_runtime_config(hmodule: HINSTANCE) -> Result<RuntimeConfig, String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             match std::fs::read_to_string(&legacy_dll_path) {
                 Ok(contents) if legacy_dll_path != path => {
-                    // Read it, do not copy it into the game directory. The migration write
-                    // that used to live here turned a per-build config into permanent shared
-                    // state: a DLL-adjacent file staged for one run silently became the
-                    // game-wide default for every later launch, including the user's own.
-                    // Sixteen such stale files exist under target/ and .worktrees/ in this
-                    // tree alone -- one of them pins a repro save and an OS-picker
-                    // flag from 2026-08-01.
+                    // Read, never copied into the game directory: that would make a file staged
+                    // for one build the game-wide default for every later launch.
                     append_autoload_debug(format_args!(
                         "runtime-config: read legacy DLL-adjacent config '{}' because game-directory config '{}' does not exist; NOT copying it there",
                         legacy_dll_path.display(),
@@ -570,30 +481,18 @@ fn load_runtime_config(hmodule: HINSTANCE) -> Result<RuntimeConfig, String> {
     Ok(apply_sidecar_overlay(base, &dll_path))
 }
 
-/// Per-run config overlay: `<dll-file-stem>.toml` beside the loaded module.
-///
-/// A launcher that stages one build of this DLL for one run needs to say which save that run
-/// loads, without writing the game directory -- which is shared, hand-edited, and outlives
-/// every run. The module's own path is the natural per-run channel: me3 already decides which
-/// DLL to load, so a file next to it is scoped to exactly that build, needs no environment
-/// variable, and can be read back afterwards to reconstruct what the run was configured with.
-///
-/// The name is derived from the DLL (`er_quickload.dll` -> `er_quickload.toml`) rather than
-/// being `er-quickload.toml`, so it cannot collide with the legacy DLL-adjacent config above.
-/// That matters: stale `er-quickload.toml` files are strewn through `target/` and worktree build
-/// dirs, and a scheme that gave them new authority would silently arm them.
+/// Per-run config overlay: `<dll-file-stem>.toml` beside the loaded module, so a launcher can
+/// configure one staged build without writing the shared game directory. Named from the DLL
+/// (`er_quickload.dll` -> `er_quickload.toml`) so the stale `er-quickload.toml` files in build dirs
+/// gain no authority.
 fn sidecar_config_path(dll_path: &std::path::Path) -> Option<PathBuf> {
     let stem = dll_path.file_stem()?;
     Some(dll_path.with_file_name(stem).with_extension("toml"))
 }
 
-/// Overlay `sidecar` onto `base` key by key -- not wholesale replacement.
-///
-/// The game-directory config holds settings that belong to the user rather than to the run:
-/// `os_native_save_picker`, `preferred_save_picker_dir`, `boot_background_image`. Replacing it
-/// entirely would mean every per-run launch silently dropped them. So only keys the sidecar
-/// actually sets take effect, and each override is named in the debug log -- with two files
-/// feeding one config, a run that cannot say where a value came from is not diagnosable.
+/// Overlay `sidecar` onto `base` key by key, so the user's own settings (`os_native_save_picker`,
+/// `preferred_save_picker_dir`, `boot_background_image`) survive a per-run launch. Each override
+/// is named in the debug log.
 fn apply_sidecar_overlay(mut base: RuntimeConfig, dll_path: &std::path::Path) -> RuntimeConfig {
     let Some(sidecar_path) = sidecar_config_path(dll_path) else {
         append_autoload_debug(format_args!(
@@ -604,10 +503,7 @@ fn apply_sidecar_overlay(mut base: RuntimeConfig, dll_path: &std::path::Path) ->
     };
     let contents = match std::fs::read_to_string(&sidecar_path) {
         Ok(contents) => contents,
-        // Logged rather than silent. A launcher stages this file and then waits for the DLL to
-        // confirm it read it; when that confirmation never comes, the only question worth
-        // answering is "which path did the DLL actually look at" -- and the module path under
-        // Wine is not something to infer from the Linux side.
+        // Logged: the path the DLL looked at under Wine cannot be inferred from the Linux side.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             append_autoload_debug(format_args!(
                 "runtime-config: no sidecar at '{}' (module '{}') -- game-directory config used alone",
@@ -628,10 +524,7 @@ fn apply_sidecar_overlay(mut base: RuntimeConfig, dll_path: &std::path::Path) ->
     let overlay = match parse_runtime_config(sidecar_path.clone(), &contents) {
         Ok(overlay) => overlay,
         Err(err) => {
-            // A malformed sidecar must not silently fall back to the game-directory save: the
-            // run would load a different character than the launcher reported, which is worse
-            // than not running at all. Say so loudly and leave the base config in place; the
-            // launcher's identity check is what turns this into a visible failure.
+            // Logged loudly; the launcher's identity check turns this into a visible failure.
             append_autoload_debug(format_args!(
                 "runtime-config: sidecar '{}' is INVALID ({err}); ignoring it -- this run does NOT use the per-run overlay",
                 sidecar_path.display()
@@ -641,18 +534,12 @@ fn apply_sidecar_overlay(mut base: RuntimeConfig, dll_path: &std::path::Path) ->
     };
 
     let mut overridden: Vec<&str> = Vec::new();
-    // Checked before `save_file` so a sidecar carrying both is unambiguous: an explicit
-    // request for the default container wins over any inherited or co-listed path.
+    // An explicit request for the default container wins over any inherited or co-listed path.
     if overlay.save_file_default == Some(true) {
-        // Take, not overwrite: what is removed here is the only record that the user asked for
-        // something at all, and the log line downstream cannot tell an override from an absence
-        // without it.
         base.save_file_cleared_by_sidecar = base.save_file.take();
         base.slot_cleared_by_sidecar = base.slot.take();
-        // Carried, not just acted on. The key's meaning is "no save source and no slot preference
-        // survives", and one of the channels it has to reach -- the game-directory
-        // `er-quickload-autoload.txt` -- is read later, by `configured_save_load_request`. Consumed
-        // here and forgotten, it silently only cleared half of what it promised.
+        // Carried: `configured_save_load_request` reads the autoload request file later and must
+        // clear its slot too.
         base.save_file_default = Some(true);
         overridden.push("save_file_default (cleared save_file + slot)");
     } else if overlay.save_file.is_some() {
@@ -738,10 +625,8 @@ fn parse_runtime_config(path: PathBuf, contents: &str) -> Result<RuntimeConfig, 
                     .map_err(|err| format!("invalid save_file on line {}: {err}", line_no + 1))?;
                 config.save_file = Some(configured_path_from_toml(&raw, &config_dir));
             }
-            // Overlay-only: an overlay can set a key but has no way to UNSET one, so a per-run
-            // sidecar could never ask for "the active Steam default save" once the game-directory
-            // config named a `save_file`. This key says that explicitly. It is meaningless in the
-            // base config (leave `save_file` out instead) and is ignored there.
+            // Overlay-only: an overlay cannot unset `save_file`, so this asks for the active Steam
+            // default save explicitly. Ignored in the base config.
             "save_file_default" => {
                 config.save_file_default = Some(parse_toml_bool(value).map_err(|err| {
                     format!("invalid save_file_default on line {}: {err}", line_no + 1)
@@ -788,9 +673,7 @@ fn parse_runtime_config(path: PathBuf, contents: &str) -> Result<RuntimeConfig, 
                         line_no + 1
                     )
                 })?;
-                // The DLL is a Windows target under Wine: PathBuf::from("/home/...") becomes
-                // the current drive's `S:\\home\\...`, which does not name the Linux directory.
-                // Share the save/background path bridge so a TOML Linux absolute becomes `Z:\\home\\...`.
+                // Under Wine a Linux absolute path must become `Z:\\home\\...`.
                 config.save_picker.preferred_save_picker_dir =
                     Some(configured_path_from_toml(&raw, &config_dir));
             }
@@ -803,8 +686,7 @@ fn parse_runtime_config(path: PathBuf, contents: &str) -> Result<RuntimeConfig, 
                         )
                     })?);
             }
-            // One key for both picker surfaces (load source and save destination). Two keys would
-            // let the modes drift apart, and nothing about the OS dialog is per-surface.
+            // One key for both picker surfaces (load source and save destination).
             "os_native_save_picker" | "use_os_file_picker" | "save_picker.os_native" => {
                 config.save_picker.os_native_save_picker =
                     Some(parse_toml_bool(value).map_err(|err| {
@@ -969,9 +851,7 @@ mod tests {
         );
     }
 
-    /// The default must not move. Both of the ways "the config did not say" can happen -- the key
-    /// absent from a config that loaded, and no config at all because it failed to load -- resolve
-    /// to the in-game picker, the only surface the build gate covers.
+    /// A key absent from a loaded config, and no config at all, both resolve to the in-game picker.
     #[test]
     fn a_config_that_does_not_say_leaves_the_user_on_the_in_game_picker() {
         let config = parse("slot = 0\n").expect("a config without the key must still parse");
@@ -1058,10 +938,7 @@ mod tests {
             "backgrounds/load.png",
             std::path::Path::new("C:\\Games\\ELDEN RING\\Game"),
         );
-        // The join separator is the target's, and this crate only ever builds for Windows -- the
-        // old literal `/` expectation was written against a host build and fails on the real
-        // target (verified by running the test exe). Separators inside the configured relative
-        // path are deliberately left alone; Windows accepts both.
+        // The join separator is the target's; separators inside the relative path are kept.
         assert_eq!(
             path.to_string_lossy(),
             format!(

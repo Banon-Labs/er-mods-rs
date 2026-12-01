@@ -472,9 +472,8 @@ def _selftest() -> int:
     # filter would match every vanilla host and the whole design would silently invert.
     check(satisfies(eq, {}) is False, "a missing key fails an equality filter, it does not pass")
 
-    # The assumption that was never checked. The old model read every captured key/value pair as
-    # equality; NotEqual reverses which lobbies match, which alone could explain a 'false' host
-    # being reachable.
+    # Not every captured key/value pair is an equality: NotEqual reverses which lobbies match,
+    # which alone could explain a 'false' host being reachable.
     ne = dict(eq, comparison=3)
     check(satisfies(ne, {"k": "false"}) is True, "a NotEqual filter passes exactly where Equal fails")
     check(satisfies(ne, {"k": "true"}) is False, "and fails where Equal passes")

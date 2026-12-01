@@ -1,8 +1,7 @@
 //! Product-facing policy for the native Scaleform descriptor guard.
 //!
-//! `er-scaleform-hooks` owns the mid hook, its game RVA, its checked windows and the
-//! page-null diversion. This wrapper owns product logging and remains the attach-time
-//! call target, so startup ordering does not move with the hook implementation.
+//! `er-scaleform-hooks` owns the mid hook, its game RVA, its checked windows and the page-null
+//! diversion; this wrapper owns product logging and is the attach-time call target.
 
 use crate::telemetry::append_autoload_debug;
 use er_scaleform_hooks::{
@@ -10,10 +9,7 @@ use er_scaleform_hooks::{
     install_scaleform_descriptor_guard as install_native_scaleform_descriptor_guard,
 };
 
-/// Install the always-on Scaleform descriptor-ring mid hook.
-///
-/// Native mechanism lives in `er-scaleform-hooks`; product-only reporting stays
-/// here with the existing startup orchestration. Each diversion is counted in
+/// Install the always-on Scaleform descriptor-ring mid hook. Each diversion is counted in
 /// `oracle_scaleform_desc_provider_null_hits`.
 pub(crate) fn install_scaleform_descriptor_guard() {
     match install_native_scaleform_descriptor_guard() {

@@ -5,48 +5,25 @@
 #   * no_unexecuted_promise (Stop): halts turn-end when the turn ended on a first-person promise to do
 #     something, and nothing in the world is going to do it.
 #
-# Why this exists (user directive 2026-08-22, in their words):
-#   "How can I prevent you from ever saying 'I'll <statement of future action>' and then landing on no
-#    shells running, no monitors, and no directive to me to explain why a user is required to
-#    re-initiate the task."
-# The instance: a turn ended "I'll re-record the directive with the shell metacharacters escaped
-# rather than leave it unsaved" -- and then stopped. No tool call, no background task, no statement
-# that the user had to do anything. The work evaporated and the user had to notice and re-ask. Prose
-# promises are unenforceable by prose; only a Stop hook that refuses the stop closes this.
+# User directive 2026-08-22: a turn must not end on "I'll <action>" with nothing running and no
+# handoff to the user.
 #
-# The violation is the conjunction of four facts. All four must hold, and any one missing is fine:
-#   1. the turn's final prose block contains a first-person commitment to a concrete action
-#      ("I'll re-run the gate", "I'm going to patch it", "let me check the offsets", and -- the shape
-#      that walked through the guard on 2026-09-01 -- the bare present continuous "I'm closing it");
-#   2. no tool_use follows that prose in the turn -- nothing executed it;
-#   3. nothing is carrying it: no watcher (detached shell / Monitor / SendMessage) in the turn, and
-#      no live background job that the promise actually waits on ("once it lands", "whatever it
-#      finds"). A live job the promise never mentions is not cover -- a game session the user is
-#      inspecting can be up for an hour, and the promise is deferred behind it, not carried by it;
-#   4. the message does not hand the obligation to the user -- no question, no blocker statement, no
-#      "once you've X", no "I'll need you to Y", no "next session".
+# The violation is four facts together:
+#   1. the final prose block holds a first-person commitment to a concrete action ("I'll re-run
+#      the gate", "let me check the offsets", the bare present continuous "I'm closing it");
+#   2. no tool_use follows that prose;
+#   3. nothing carries it: no watcher (detached shell, Monitor, SendMessage) started this turn, and
+#      no live job the promise waits on ("once it lands"); an unrelated game session is not cover;
+#   4. no handoff to the user (a question, a blocker, "once you've X", "next session").
 # Emitted as  PROMISE:<before>:<after>:<the offending sentence>  ; empty when the turn is clean.
 #
-# A fifth verdict, BURIED:<before>:<after>:<sentence>, is the handoff that the reader never reaches:
-# fact 4 holds, but the promising sentence is not the message's first sentence. <before> and <after>
-# are the characters of prose on either side of it, which the halt renders back to the agent so it
-# sees its message the way the user reads it.
+# BURIED:<before>:<after>:<sentence> is a handoff the reader never reaches: fact 4 holds, but the
+# promising sentence is not the first. <before>/<after> are the characters of prose around it.
 #
-# Biased hard toward not firing, on purpose. A guard that cries wolf gets ignored, which is worse than
-# no guard. Three deliberate narrowings:
-#   * only the final prose block is scanned. A mid-turn "I'll check the disassembly" that is followed
-#     by the tool call doing exactly that is the normal, correct shape and must never be touched.
-#   * the committed verb must be on a concrete-action allowlist. Stance and mental verbs ("I'll keep
-#     that in mind", "I'll treat it as unproven"), verbs the same message already fulfils ("I'll
-#     summarise", "I'll explain"), hedges ("I'll try to", "I'll probably") and negations ("I'll never")
-#     are not promises of work and are all excluded.
-#   * quoted spans, backticked spans and fenced code are stripped before matching, so quoting the ban
-#     -- this file, the policy text, a test fixture -- cannot trip it.
-#
-# The shared half of the classification (turn bucketing, substantive-work vs status-peek, the
-# blocked-on-user phrasing, live background work) is not reimplemented here: it comes from
-# scripts/cupcake_turn_scan.py, the same module last_assistant_idle_hold.sh uses, so the two guards
-# cannot drift into disagreeing about the same turn. Fail-open (empty output) on any error.
+# Biased toward not firing: only the final prose block is scanned; the verb must be on a
+# concrete-action allowlist (no stance verbs, verbs the message fulfils itself, hedges or
+# negations); quoted, backticked and fenced spans are stripped. The shared classification comes
+# from scripts/cupcake_turn_scan.py. Fail-open (empty output) on any error.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT
@@ -80,13 +57,8 @@ if idx < 0 or turn.tool_after(idx):
     sys.exit(0)
 final = turn.blocks[idx][1]
 
-# Strip fenced code, inline-backticked spans and double-quoted spans before prose matching, so
-# quoting the ban does not count as committing it. Single quotes are left alone: the phrases
-# themselves contain apostrophes (I'll / I'm).
-#
-# The blanking keeps every offset, so a position found in `scrubbed` is the same position in `final`.
-# That is what lets the halt quote the sentence as the agent wrote it -- `authorize <sha>` and all --
-# and measure how much prose sits on either side of it.
+# Fenced, backticked and double-quoted spans are blanked (single quotes stay: I'll / I'm). Blanking
+# keeps every offset, so the halt can quote the sentence from `final` as written.
 def blank(m):
     return re.sub(r"[^\n]", " ", m.group(0))
 
@@ -96,47 +68,15 @@ scrubbed = re.sub(r"`[^`]*`", blank, scrubbed)
 scrubbed = re.sub(r'"[^"]*"', blank, scrubbed)
 
 # --- (1) first-person future commitment --------------------------------------------------------
-# The openers an assistant actually uses to commit itself. "let's" is deliberately absent: it
-# proposes joint action rather than committing the agent.
-#
-# The bare present continuous ("I'm closing it") is last, and it is not cosmetic. The guard shipped
-# without it and a turn walked straight through the hole: "I'm closing it rather than pushing an
-# empty merge commit to make an empty PR green" -- no `gh pr close` ran, the PR stayed open, and the
-# user had to notice and ask. Because the opener never matched, the other three facts were never even
-# evaluated. Present continuous is the more seductive way to make an unkept promise than "I'll",
-# precisely because it reads to a human as already underway.
-#
-# Order matters. Python alternation takes the first alternative that matches at a position, not the
-# longest, so the bare form must come after "i'm going to" / "i'm about to" -- ahead of them it would
-# swallow their prefix and hand `committed_verb` the word "going", which is deliberately not an
-# action. Everything that keeps this narrow lives in `committed_verb`: the next non-filler word must
-# be the -ING form of a verb already on the concrete-action allowlist, so the stative uses this
-# repo's prose is full of ("I'm treating that as unproven", "I'm reporting it rather than fixing it",
-# "I'm not sure", "I'm quoting the failure below") resolve to no action verb and stay silent.
-#
-# The bare present with a leading temporal ADVERB ("Next I wire the write-back") is the second hole
-# this guard shipped with, and it failed in production the same way on 2026-09-06: the turn ended
-# "Next I wire the write-back at the build kick, ... then build and run the Onyx Lord autoload
-# myself", nothing ran it, nothing was live, the user was not told the ball was theirs -- and the
-# user caught it instead of the guard. Every opener above keys on an auxiliary ("will", "am") or a
-# gerund; English needs neither to state a plain future. A temporal adverb in front of a bare present
-# verb is the future tense in ordinary prose, and it is the plainest way an agent writes a plan.
-#
-# The ADVERB is the narrowing, and it is not optional. A bare "I <verb>" is deliberately not added:
-# this repo's prose is full of habitual and reporting present ("I read the file the tool names", "I
-# use the deobf image"), and matching that would flood the guard -- which is worse than no guard.
-# Measured over 916 real turns from the transcript corpus (scripts/audit-unexecuted-promise-false-
-# positives.py), the adverb-gated form adds zero false halts.
-#
-# The pronoun LOOKAHEAD is load-bearing, not decoration. Without it "Then I" would match as a
-# bare-present opener inside "Then I'll re-run the gate", consume the pronoun, hand committed_verb
-# the letters "ll" -- not an action -- and leave finditer past the "I", so the "i'll" alternative
-# could never match. Adding this opener would then have silently disabled three shapes that already
-# worked. The lookahead rejects the adverb form whenever an auxiliary follows the pronoun, so the
-# scan falls through to the opener that owns that sentence.
-#
-# Past tense is what keeps the report shape out: Actions holds bare-present verbs, so "Then I
-# rebuilt the DLL" resolves to nothing while "Then I rebuild the DLL" commits.
+# The openers that commit the agent ("let's" proposes joint action and is absent). The bare present
+# continuous ("I'm closing it") reads as already underway, and comes last: alternation takes the
+# first match, so ahead of "i'm going to" it would hand `committed_verb` the word "going".
+# `committed_verb` keeps it narrow: the next non-filler word must be the -ING form of an allowlisted
+# verb, so "I'm treating that as unproven" stays silent.
+# A temporal adverb before a bare present verb ("Next I wire the write-back") states a plain future;
+# a bare "I <verb>" without one is habitual or reporting prose and stays out. The pronoun lookahead
+# keeps "Then I" from matching inside "Then I'll re-run", where it would hand `committed_verb` the
+# letters "ll" and hide the "i'll" opener. Past tense ("Then I rebuilt") names no allowlisted verb.
 OPENER_RE = re.compile(
     r"\b(?:i['’]?ll"
     r"|i\s+will"
@@ -166,10 +106,8 @@ HEDGE = {
 }
 NEGATION = {"not", "never", "no", "nothing", "avoid", "stop", "refrain", "skip", "leave", "hold"}
 
-# Verbs that name work only a tool call can do. Everything outside this list is left alone on
-# purpose: stance verbs ("keep", "treat", "use", "follow", "remember"), verbs a message fulfils by
-# itself ("summarise", "explain", "describe", "list", "note", "mention", "show", "tell"), and vague
-# ones ("do", "get", "take", "handle", "continue") are not evidence of unexecuted work.
+# Verbs naming work only a tool call can do. Not stance verbs ("keep", "treat"), verbs a message
+# fulfils itself ("explain", "list"), or vague ones ("do", "handle").
 ACTIONS = {
     "run", "rerun", "launch", "relaunch", "build", "rebuild", "compile", "check", "recheck",
     "reread", "recapture", "reinstall", "rerecord", "redo", "reopen",
@@ -185,13 +123,7 @@ ACTIONS = {
     "screenshot", "audit", "lint", "format", "benchmark", "profile", "instrument", "emit",
     "register", "enable", "disable", "toggle", "configure", "tune", "adjust", "tweak", "resolve",
     "ship", "harden", "delegate", "dispatch", "spawn", "teardown", "follow",
-    # Terminal actions. `open` and `reopen` were here from the start and `close` was not, which is an
-    # oversight rather than a decision -- and it is half of why "I'm closing it rather than pushing an
-    # empty merge commit to make an empty PR green" walked through the guard on 2026-09-01: even with
-    # the opener fixed there was no verb on the list for it to commit to. `gh pr close` is a tool call
-    # like any other. The siblings are added with it because they name the same terminal act on a
-    # branch/PR/script, though only "close" is evidenced in the transcript corpus (4 uses after a
-    # first-person opener; abandon/archive/withdraw/retire: zero).
+    # Terminal actions on a branch, PR or script (`gh pr close` is a tool call).
     "close", "archive", "retire", "withdraw", "abandon",
     # In-game input is agent work in this repo (standing order: the agent drives every input), so a
     # promise to press/drive/navigate/inject is a promise of a tool call like any other.
@@ -233,10 +165,8 @@ def committed_verb(tail):
             return None
         if word in ACTIONS:
             return word
-        # A HYPHENATED re- form is the same verb ("re-record" -> "record"). A merged one is not
-        # derivable: stripping a bare "re" turns "report" into "port" and invents a promise that was
-        # never made (caught by scripts/audit-unexecuted-promise-false-positives.py against real
-        # transcripts). Merged forms are enumerated in actions instead.
+        # A hyphenated re- form is the same verb; a merged one is enumerated in ACTIONS, since
+        # stripping "re" turns "report" into "port".
         if word.startswith("re-") and word[3:] in ACTIONS:
             return word
         # Present continuous: "I'm closing it", "I'm reverting it", "I'm landing it". Same verb, same
@@ -274,17 +204,9 @@ def clause(start, end):
     return " ".join(final[start:end].split())[:160]
 
 
-# The last committing sentence, not the first. Which one fires is unchanged either way -- any one of
-# them is the violation -- but the halt quotes this clause back at the agent, so it should be the
-# promise nearest where the turn actually stopped. Measured when the bare present continuous was
-# added (2026-09-01): on a real halted turn the first match moved from the closing sentence "I'll
-# revert the marker spawn to the wrapper..." back to an incidental table cell earlier in the same
-# message ("why I'm not guessing | I'm re-running it with..."), which is a worse instruction to hand
-# back. Broadening the opener set makes an early incidental match likelier; taking the last one
-# cancels that out.
-# "let me" is only an opener when the agent is the one speaking it. "the guard won't let me retry it"
-# reports a refusal and promises nothing; it fired on a real turn, found by the false-positive audit on
-# 2026-10-19. A negated or third-party "let" in front is that shape.
+# The last committing sentence, the one nearest where the turn stopped, is what the halt quotes.
+# "let me" opens a promise only when the agent says it: "the guard won't let me retry it" reports a
+# refusal.
 REFUSED_LET_RE = re.compile(
     r"(?:\b(?:not|never|won['’]?t|wouldn['’]?t|doesn['’]?t|didn['’]?t|can['’]?t|cannot|couldn['’]?t"
     r"|refuses?\s+to|refused\s+to)\s+)$",
@@ -301,17 +223,13 @@ for m in OPENER_RE.finditer(scrubbed):
 if not promise:
     sys.exit(0)
 
-# How much prose surrounds the promising sentence. The halt renders the message back to the agent as
-# `<before characters of prose> '<sentence>' <after characters of prose>`, which is how the user reads
-# it: from the first word, giving up when it stops being worth it. Counted on the written message, so
-# a backticked command counts as the characters the reader has to get through.
+# Prose characters around the promising sentence, counted on the written message, backticks included.
 before = len(final[:span[0]].strip())
 after = len(final[span[1]:].strip())
 
 # --- (4) the obligation was handed to the user -------------------------------------------------
-# A question, a stated blocker, a dependency on something the user must do, or an explicit
-# "this needs re-initiating" all mean the user knows the ball is theirs. Checked over the whole
-# closing message, not just the promising sentence.
+# Over the whole closing message: a question, a blocker, a dependency on the user, or "this needs
+# re-initiating".
 HANDOFF_RE = re.compile(
     r"\?"
     r"|\bonce\s+(?:you|your|the\s+user)\b"
@@ -338,17 +256,9 @@ HANDOFF_RE = re.compile(
     re.IGNORECASE,
 )
 #
-# A handoff only counts when the reader reaches it. Measured 2026-10-19: a turn closed on "Reply
-# `authorize <sha>` and I'll close the game and push", the guard fired, and the rewrite that got
-# through kept that sentence word for word and added "the next step is yours" in front of a paragraph
-# of explanation. The handoff phrase matched and the ask was still buried behind ~200 characters
-# of prose, with more after it. So a handoff exempts the promise only when the promising sentence is
-# the message's first sentence. Otherwise the verdict is `BURIED`, which tells the agent to move the
-# ask to the front rather than to find a phrase this regex accepts.
-#
-# Only an ask can be buried. Several exemptions are not asks at all -- "next time I'll wire it before
-# the scan" is a lesson, and it stays exempt wherever it sits -- so `BURIED` needs the promising sentence
-# itself to address the user: a reply request, a question, or a "you".
+# A handoff exempts the promise only when the promising sentence opens the message; otherwise the
+# verdict is `BURIED`, so the ask moves to the front. Only an ask can be buried ("next time I'll wire
+# it" is a lesson), so the sentence must address the user: a reply request, a question, or a "you".
 USER_ASK_RE = re.compile(r"(?:^|[.!?\n]\s*)reply\b|\?|\byou(?:r|['’]\w+)?\b", re.IGNORECASE)
 if HANDOFF_RE.search(scrubbed) or scan.blocked_on_user(scrubbed):
     if before == 0 or not USER_ASK_RE.search(scrubbed[span[0]:span[1]]):
@@ -357,12 +267,8 @@ if HANDOFF_RE.search(scrubbed) or scan.blocked_on_user(scrubbed):
     sys.exit(0)
 
 # --- (3) something is already carrying it ------------------------------------------------------
-# "Something is running" is not by itself cover. An Elden Ring session the user is inspecting can be
-# up for an hour, and a promise to go fix an unrelated file is not being carried by it -- it is being
-# deferred behind it, which is the disappearance this guard exists to stop (measured: the reported
-# instance was silenced by an unrelated game launch two turns earlier). A live job covers a promise
-# in exactly two cases: This turn started it (the harness wakes the agent when it exits, so the agent
-# genuinely comes back), or the promise explicitly waits on its result.
+# A live job covers a promise only when this turn started it (its exit wakes the agent) or the
+# promise waits on its result; an unrelated game session the user is inspecting does not.
 WAITS_ON_RESULT_RE = re.compile(
     r"\b(?:when|once|after|as\s+soon\s+as|the\s+moment|while|until)\b[^.\n]{0,60}?"
     r"\b(?:it|that|they|its|their|the\s+\w+)\b"

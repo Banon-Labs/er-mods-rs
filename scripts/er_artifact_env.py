@@ -37,13 +37,10 @@ ARTIFACT_ENV: dict[str, str] = {
     "ER_QUICKLOAD_BOOTSTRAP_PATH": "er-quickload-bootstrap.jsonl",
     "ER_QUICKLOAD_BOOTSTRAP_STATE_PATH": "er-quickload-bootstrap-state.json",
     "ER_QUICKLOAD_PROFILE_PATH": "er-quickload-profile.jsonl",
-    # The other shells' artifacts. These five had no redirect knob at all until 2026-08-31, so no
-    # launcher could move them and every launch rotated the previous run's copy to `.prev`. The
-    # reload trace is the largest producer in the repo (~655 MB/hour) and was the least movable.
+    # The other shells' artifacts. The reload trace is the largest producer in the repo
+    # (~655 MB/hour).
     "ER_QUICKLOAD_RELOAD_TRACE_PATH": "er-reload-trace.log",
     "ER_QUICKLOAD_INPUT_HARNESS_LOG_PATH": "er-input-harness.log",
-    # er-invasion-warp wrote only to the game directory until 2026-09-08, which is why the line
-    # naming a process-killing abort sat outside the run that produced it.
     "ER_QUICKLOAD_INVASION_WARP_LOG_PATH": "er-invasion-warp.log",
     "ER_QUICKLOAD_INVASION_WARP_TELEMETRY_PATH": "er-invasion-warp-telemetry.json",
     "ER_QUICKLOAD_INVASION_WARP_RUN_PATH": "er-invasion-warp-run.json",
@@ -53,49 +50,31 @@ ARTIFACT_ENV: dict[str, str] = {
     # Zero generations kept in the game directory (a bare `fs::write`), so the previous run's dump
     # is gone the instant this one writes.
     "ER_QUICKLOAD_CPU_PROFILE_PATH": "er-cpu-profile.txt",
-    # The badge shell's log. Both of its launchers used to `rm -f` this out of the game directory
-    # before launching, which destroys the live file and the `.prev` behind it -- two prior runs,
-    # neither of them the deleting run's.
+    # The badge shell's log.
     "ER_QUICKLOAD_ARMAMENT_ICONS_PATH": "er-armament-icons.log",
-    # The standalone portrait shell's run log and crash log -- the last two artifacts in the repo
-    # with no knob at all (they resolved against the process CWD, which no launcher can move), and
-    # `run-portrait-dll-standalone-smoke.sh` deleted both from the game directory before launching.
-    # One knob each, because that smoke reads them for different verdicts.
+    # The standalone portrait shell's run log and crash log, one knob each, because
+    # `run-portrait-dll-standalone-smoke.sh` reads them for different verdicts.
     "ER_QUICKLOAD_LOADING_PORTRAIT_PATH": "er-loading-portrait.log",
     "ER_QUICKLOAD_LOADING_PORTRAIT_CRASH_LOG_PATH": "er-loading-portrait-crash-log.txt",
-    # The standalone crash-logging shell's four files. It had no knob until 2026-09-04, which made
-    # it the one writer no launcher could move -- and the one whose output is least reproducible.
-    # A relaunch that day erased a 26-record log mid-investigation, the only copy of a 22-deep
-    # unwind cascade, and the user had to re-provoke the crash to get it back.
+    # The standalone crash-logging shell's four files, the output least reproducible by a rerun.
     "ER_QUICKLOAD_CRASH_LOGGING_LOG_PATH": "er-crash-log.txt",
     "ER_QUICKLOAD_CRASH_LOGGING_LATEST_PATH": "er-crash-latest.txt",
     "ER_QUICKLOAD_CRASH_LOGGING_BREADCRUMB_PATH": "er-crash-breadcrumb-latest.txt",
     "ER_QUICKLOAD_CRASH_LOGGING_MODULES_PATH": "er-crash-modules.txt",
-    # The save-census shell's run log and its telemetry -- the last two artifacts in the repo with
-    # no knob. The telemetry is the worse of the pair and the more valuable: it is the run-stopping
-    # oracle for a save-suppression proof (`escaped_write_sites` must be empty), and it publishes
-    # with a write-tmp-then-rename, so it keeps zero previous generations -- the last run's verdict
-    # is gone the instant this run installs, with no `.prev` to fall back on. Both are read back by
-    # `run-save-census-probe.sh`, which also used to `rm -f` them out of the game directory before
-    # launching, taking the `.prev` behind the live file with them.
+    # The save-census shell's run log and its telemetry, both read back by
+    # `run-save-census-probe.sh`. The telemetry is the run-stopping oracle for a save-suppression
+    # proof (`escaped_write_sites` must be empty), published with a write-tmp-then-rename, so it
+    # keeps no previous generation.
     "ER_QUICKLOAD_SAVE_DISABLE_LOG_PATH": "er-save-disable.log",
     "ER_QUICKLOAD_SAVE_DISABLE_TELEMETRY_PATH": "er-save-disable-telemetry.json",
     # The build importer's whole report -- what it fetched, what it planned, every item it granted
-    # or could not, and the share link the export side produces. It had no knob until 2026-09-10,
-    # so a run directory held zero build-import lines and investigating run
-    # `br-20260911-005533-858a` meant reading the game-directory copy, which had survived only
-    # because nothing had rotated it yet. Written by `er-build-import-runtime`, which both the
+    # or could not, and the share link the export side produces. Written by
+    # `er-build-import-runtime`, which both the
     # standalone `er-build-import` shell and the product's `Load Build from URL` row drive, so the
     # file exists for runs that load either one.
     "ER_QUICKLOAD_BUILD_IMPORT_LOG_PATH": "er-build-import.log",
-    # er-quit-menu's log. It had no knob until 2026-09-12, and it cost a diagnosis: on run
-    # br-20260912-183117-e19a `er_quit_menu.dll` faulted inside the System-window restore, and the
-    # line naming the window it died on -- `window=0x1dc3d080 vt=0x0 invalid` -- was in the
-    # game-directory copy while the run's own directory held twenty-five files that said nothing
-    # about it. The crash log's module backtrace named the shell; only the shell's own log named
-    # the pointer. `er-quit-load-character` and `er-save-game-row` were two sibling standalone
-    # shells that later merged into this one, which now reads its row set from a config file; their
-    # own artifact-log knobs went with them.
+    # er-quit-menu's log: the crash log's module backtrace names the shell, only the shell's own log
+    # names the pointer it died on.
     "ER_QUICKLOAD_QUIT_MENU_LOG_PATH": "er-quit-menu.log",
     "ER_QUICKLOAD_FOCUS_INPUT_LOG_PATH": "er-focus-input.log",
     # er-cel-shade's telemetry: its stats, the decoded pixel probe and the hook timings, replaced

@@ -110,8 +110,7 @@ fn writes_between_unlocking_and_relocking_then_flushes() {
     );
 }
 
-/// The hazard: a patched page left writable-and-executable for the rest of the process. The
-/// relock must name the protection the page actually had, not a guess and not RWX.
+/// The relock restores the protection the page actually had, never RWX.
 #[test]
 fn does_not_leave_the_page_executable_and_writable() {
     for original in [PAGE_EXECUTE_READ, 0x02, 0x04, 0x80] {
@@ -136,8 +135,7 @@ fn does_not_leave_the_page_executable_and_writable() {
     }
 }
 
-/// A refused protection change must abort before the store. Writing anyway would fault, or
-/// worse, succeed on a page that was already writable and hide the refusal.
+/// A refused protection change aborts before the store.
 #[test]
 fn refused_protection_change_writes_nothing() {
     let mut page = FakePage::refusing();
@@ -156,9 +154,7 @@ fn refused_protection_change_writes_nothing() {
     );
 }
 
-/// What the `ONE_CODE_BYTE` doc claims: the protection, the store and the flush cover the same
-/// one byte at the same address. A length that disagreed would unlock or flush a range the
-/// caller never asked about.
+/// The protection, the store and the flush cover the same one byte at the same address.
 #[test]
 fn every_page_operation_covers_the_same_single_byte() {
     let mut page = FakePage::allowing(PAGE_EXECUTE_READ);
@@ -176,12 +172,8 @@ fn every_page_operation_covers_the_same_single_byte() {
     }
 }
 
-// ------------------------------------------------------------------
-// Registry ownership. The recording half needs `dll_base` (a Win32 call), so these drive the
-// pure decision + rendering halves and inject the offset formatter. What they pin is the
-// defect from run `br-20260831-160354-2513`: a bare detour colliding with a union-owned
-// address reported `already hooked by detour(s) []`.
-// ------------------------------------------------------------------
+// Registry ownership: the pure decision and rendering halves, with the offset formatter
+// injected (the recording half needs `dll_base`, a Win32 call).
 
 /// Stand-in for `as_dll_off` that does not touch `GetModuleHandleExW`.
 fn fake_off(p: usize) -> String {
@@ -234,9 +226,7 @@ fn one_owner_installing_twice_is_a_duplicate_not_a_collision() {
 
 #[test]
 fn the_same_detour_under_a_different_installer_is_a_collision() {
-    // Same function pointer, but one came through the union and one through a bare `MhHook`:
-    // they are contesting the MinHook slot, so calling it a duplicate would say "nothing is
-    // lost" about a case where something is.
+    // Same function pointer through the union and through a bare `MhHook`: a real contest.
     let prior = [(INCUMBENT_DETOUR, HookOwner::Union)];
     assert_eq!(
         registry_verdict(
@@ -259,8 +249,8 @@ fn an_uncontested_first_registration_logs_nothing() {
 
 #[test]
 fn already_created_with_no_recorded_owner_is_still_a_collision() {
-    // MinHook knows an owner this registry never saw -- another DLL's instance, or a hook
-    // installed before the log sink existed. An empty owner list now means exactly that.
+    // MinHook knows an owner this registry never saw (another DLL's instance, or a hook
+    // installed before the log sink).
     assert_eq!(
         registry_verdict(
             &[],
@@ -272,32 +262,21 @@ fn already_created_with_no_recorded_owner_is_still_a_collision() {
     );
 }
 
-// ------------------------------------------------------------------
-// The five-argument union. Everything below runs on the host, where `MH_CreateHook` does not
-// exist, so it drives the two halves that do not need it: [`union_admission`] (the decision,
-// including the arity refusal) and [`union_dispatch5`] + [`chain_append`] (the wiring and the
-// call itself). What no host test can prove is the Microsoft x64 stack forwarding of the fifth
-// argument -- `extern "system"` on this host is SysV, which passes five arguments entirely in
-// registers. The protection against getting that wrong is not a test but the type: the
-// dispatcher and the handler are both declared `fn(usize, usize, usize, usize, usize)`, so
-// rustc emits the caller side, and there is no hand-written `[rsp+0x20]` anywhere to be wrong.
+// The five-argument union, on the host: [`union_admission`] and [`union_dispatch5`] +
+// [`chain_append`]. Host `extern "system"` is SysV, which passes five arguments in registers, so
+// the Microsoft x64 `[rsp+0x20]` forwarding is not tested here; it is carried by the type, since
+// dispatcher and handler are both `fn(usize, usize, usize, usize, usize)` and rustc emits the
+// caller side.
 //
-// `UNION_HEADS` is process-wide and the harness runs tests in parallel threads, so each test
-// below owns a distinct slot index and its own statics.
-// ------------------------------------------------------------------
+// `UNION_HEADS` is process-wide and tests run in parallel, so each test owns a distinct slot.
 
-/// A test handler's address, taken the way the registrar takes one: through the fn-pointer
-/// type the union will call it by. A direct fn-item cast is a lint error, and rightly -- it is
-/// the step at which an arity could be lost with no diagnostic at all.
+/// A test handler's address, taken through the fn-pointer type the union calls it by.
 fn addr_of(f: UnionFn5) -> usize {
     f as usize
 }
 
-// Deliberately not a real game address. This used to be `0x1_4092_0c90`, the Quit row
-// cloner's `AddCancelButton` -- flavour, since these tests only manipulate the admission
-// table and never hook anything. It was also a second literal declaration of an address
-// `er-title-flow` already owns, which `scripts/check-rva-alias-drift.py` reads as two claims
-// about one function. A value below the image's `.text` cannot be either.
+// Not a real game address: below the image's `.text`, so `scripts/check-rva-alias-drift.py`
+// does not read it as a second claim about a real function.
 const FAKE_TARGET: usize = 0x1_4000_0c90;
 const OTHER_TARGET: usize = 0x1_4074_6e80;
 const HANDLER_A: usize = 0xaaa0;
@@ -340,9 +319,8 @@ fn never_asked(address: usize) -> Option<usize> {
     panic!("the locator ran for 0x{address:x}, which the table already owns")
 }
 
-/// The failure this guards, as measured on 2026-10-22: this image's own detour is the jump at
-/// the entry, and a locator that follows jumps would send the second registrant onto this
-/// image's own relay -- a second dispatcher on one function. The table answers first.
+/// This image's own detour is the jump at the entry; a jump-following locator would put a second
+/// dispatcher on this image's relay (measured 2026-10-22). The table answers first.
 #[test]
 fn an_owned_entry_chains_without_asking_the_locator() {
     let unions = [entry_with(FAKE_TARGET, UnionArity::Four, HANDLER_A)];
@@ -471,9 +449,7 @@ fn the_same_five_argument_handler_registering_twice_is_a_no_op() {
     );
 }
 
-/// The rule this whole arity split exists to hold: one prologue, one dispatcher. A second
-/// arity on a claimed address must be refused where it can still be reported, not discovered
-/// as an `MH_ERROR_ALREADY_CREATED` after one of the two has already lost.
+/// One prologue, one dispatcher: a second arity on a claimed address is refused, both ways.
 #[test]
 fn a_target_claimed_at_one_arity_is_refused_at_the_other() {
     let four = [entry_with(FAKE_TARGET, UnionArity::Four, HANDLER_A)];
@@ -518,8 +494,7 @@ unsafe extern "system" fn record_five(a: usize, b: usize, c: usize, d: usize, e:
     SOLE_HANDLER_RETURN
 }
 
-/// The fifth argument is the whole point: a four-argument dispatcher drops it, and for
-/// `AddCancelButton` the dropped value is the keyguide function pointer the game then calls.
+/// The fifth argument arrives (for `AddCancelButton`, the keyguide function pointer).
 #[test]
 fn the_five_argument_dispatcher_forwards_all_five_arguments() {
     UNION_HEADS[DISPATCH_SLOT].store(addr_of(record_five), Ordering::Release);
@@ -579,8 +554,7 @@ unsafe extern "system" fn outer_handler(a: usize, b: usize, c: usize, d: usize, 
         } else {
             "outer-saw-something-else"
         });
-    // The outermost handler writes the return value last, so this is what the game's caller
-    // gets. Deliberately not `from_chain`, or the assertion below could not tell the two apart.
+    // Not `from_chain`, so the assertion can tell the two apart.
     OUTER_RETURN
 }
 
@@ -588,10 +562,7 @@ const OUTER_RETURN: usize = 0x0075e4;
 
 /// Two handlers on one five-argument address: strictly nested, first registrant outermost,
 /// every argument reaching the game unchanged, and the outermost handler's return value the
-/// one that survives.
-///
-/// The wiring is done by [`chain_append`], the same function the registrar calls -- only the
-/// `MH_CreateHook` that would have produced the trampoline is stood in for.
+/// one that survives. Wired by [`chain_append`], as the registrar does.
 #[test]
 fn two_handlers_on_one_five_argument_target_nest_with_the_first_outermost() {
     let mut entry = UnionEntry {
@@ -645,15 +616,9 @@ fn two_handlers_on_one_five_argument_target_nest_with_the_first_outermost() {
     UNION_HEADS[CHAIN_SLOT].store(0, Ordering::Release);
 }
 
-// ------------------------------------------------------------------ electing the hub
-// The rule is a pure function over a candidate list precisely so it can be asserted here,
-// on a host with no loader list, no modules and no MinHook. What stays behind `cfg(windows)`
-// is `loaded_module_bases` and the `GetProcAddress` that fills `exports_registrar` in -- the
-// enumeration, not the decision.
+// Electing the hub: the pure rule over hand-written candidate lists.
 
-/// Three module bases spread far enough apart to read as distinct addresses, deliberately
-/// declared out of numeric order so a test that passes by list position rather than by base
-/// cannot hide.
+/// Declared out of numeric order, so a test passing by list position cannot hide.
 const HIGH_BASE: usize = 0x7fff_0000;
 const LOW_BASE: usize = 0x1800_0000;
 const MIDDLE_BASE: usize = 0x4000_0000;
@@ -675,9 +640,8 @@ fn plain(base: usize) -> UnionCandidate {
     }
 }
 
-/// One exporter among several modules: that one, whatever its position in the list and
-/// whatever bases the non-exporters hold. A lower base that exports nothing must not win --
-/// the walk hands over every loaded module, most of which are the game's own.
+/// One exporter among several modules wins, whatever its position; a lower non-exporting base
+/// does not.
 #[test]
 fn the_single_exporter_is_the_hub_however_low_the_other_bases_are() {
     let candidates = [plain(LOW_BASE), hub(HIGH_BASE), plain(MIDDLE_BASE)];
@@ -688,9 +652,7 @@ fn the_single_exporter_is_the_hub_however_low_the_other_bases_are() {
     );
 }
 
-/// Several exporters: the lowest base wins. This is the clause that lets every image decide
-/// alone -- a caller reaching a different answer here would file its handlers in a second
-/// MinHook instance, which is the whole failure.
+/// Several exporters: the lowest base wins, so every image reaches the same answer alone.
 #[test]
 fn several_exporters_elect_the_lowest_base() {
     let candidates = [
@@ -706,9 +668,8 @@ fn several_exporters_elect_the_lowest_base() {
     );
 }
 
-/// No exporter: the caller owns the address on its own union. A standalone companion run, and
-/// also the state a companion sees while me3 is still mapping the rest of the profile -- which
-/// is why the resolver keeps polling on this answer rather than settling.
+/// No exporter: the caller owns the address on its own union (and the resolver keeps polling,
+/// since me3 may still be mapping the profile).
 #[test]
 fn no_exporter_leaves_the_caller_on_its_own_union() {
     let candidates = [plain(LOW_BASE), plain(MIDDLE_BASE), plain(HIGH_BASE)];
@@ -716,16 +677,13 @@ fn no_exporter_leaves_the_caller_on_its_own_union() {
     assert_eq!(elect_union_host(&candidates, COMPANION_BASE), None);
 }
 
-/// An empty list is the same answer, reached without an exporter to compare against. The walk
-/// returns this when the loader list cannot be read at all.
+/// An empty list (an unreadable loader list) is the same answer.
 #[test]
 fn an_empty_candidate_list_is_not_a_hub() {
     assert_eq!(elect_union_host(&[], COMPANION_BASE), None);
 }
 
-/// Self-exclusion: the elected hub gets `None` for itself rather than its own export address,
-/// so it registers straight into its local table instead of round-tripping through a C ABI
-/// back into the lock it already holds.
+/// The elected hub gets `None` for itself and registers into its local table.
 #[test]
 fn the_hub_does_not_elect_itself() {
     let candidates = [hub(LOW_BASE), plain(MIDDLE_BASE), hub(HIGH_BASE)];
@@ -733,13 +691,8 @@ fn the_hub_does_not_elect_itself() {
     assert_eq!(elect_union_host(&candidates, LOW_BASE), None);
 }
 
-/// Self-exclusion is a test on the winner, not a filter on the input -- so an exporter that
-/// loses the election still delegates, to the winner rather than to itself.
-///
-/// Removing this image from the candidates instead would invert exactly this case: the lowest
-/// hub would elect the next one up while that one elected the lowest back, and each would file
-/// its handlers in the other's table. Two instances on one prologue, which is the condition
-/// this whole path exists to prevent.
+/// An exporter that loses the election delegates to the winner (self-exclusion is a test on the
+/// winner, not a filter on the input; see `elect_union_host`).
 #[test]
 fn an_exporter_that_loses_still_delegates_to_the_winner() {
     let candidates = [hub(LOW_BASE), hub(HIGH_BASE)];
@@ -747,18 +700,8 @@ fn an_exporter_that_loses_still_delegates_to_the_winner() {
     assert_eq!(elect_union_host(&candidates, HIGH_BASE), Some(LOW_BASE));
 }
 
-/// The configuration the election was written for: a non-product shell exports the registrar,
-/// `er_armament_icons.dll` does not, and no product is loaded. Under the old name-only lookup
-/// the companion saw nothing and took `HookRoute::LocalUnion`, so two MinHook instances landed
-/// on `TITLE_SCALEFORM_FILE_OPEN_RVA`.
-///
-/// The shell that made it a configuration anyone could install was `er_quit_rows.dll`, deleted
-/// 2026-09-20, and no artifact in this workspace exports the registrar today except the
-/// product -- measured on the live module table, not read off the source tree, on run
-/// br-20260920-211125-8c75. The test stays and no longer names that shell: the property is
-/// about a candidate list, any future shell carrying `mh.rs` produces such a list again, and a
-/// test deleted because its last real configuration cleared is a test rewritten after the next
-/// incident.
+/// A non-product shell exports the registrar, `er_armament_icons.dll` does not, and no product is
+/// loaded: the companion routes to the shell, which owns the prologue itself.
 #[test]
 fn a_companion_beside_a_hub_with_no_product_finds_the_hub() {
     let hub_shell = hub(LOW_BASE);

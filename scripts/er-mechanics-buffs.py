@@ -145,11 +145,10 @@ NEXT_HIT_STATES = (384, 385)
 # A row whose duration is this short only lives while something keeps re-applying it (Thorny
 # Cracked Tear's 1.5 s accumulator tiers). What re-applies it is not traced, so it gets no uptime.
 REFRESHED_ROW_S = 2.0
-# Fight shape. The fight a buff has to cover is 3 to 5 minutes (user, 2026-10-01: a PvP fight
-# lasts that long, and a 60 s weapon buff cast once before a 25 s fight was free and never
-# recast). Only buff duration, uptime and recast logic read the fight length; engagement spacing,
-# status decay between hits and sustain pacing read `ENGAGEMENT_SECONDS` (5 s, `INFERRED`, the
-# status module's). Landed hits are a schedule, one count per fight point (`fight_hits`): the
+# Fight shape. The fight a buff has to cover is 3 to 5 minutes, a PvP fight's length (user,
+# 2026-10-01), so a 60 s weapon buff is recast. Only buff duration, uptime and recast logic read
+# the fight length; engagement spacing, status decay between hits and sustain pacing read
+# `ENGAGEMENT_SECONDS` (5 s, `INFERRED`, the status module's). Landed hits are a schedule, one count per fight point (`fight_hits`): the
 # hits it takes to empty the defender's HP and every flask he drinks, at most what that fight
 # length leaves room for. `FIGHT_ENGAGEMENTS` is the one-HP-bar, no-flask count
 # (`er-mechanics-status.Defenders.fight_engagements`, 5 at RL 150), the default where no schedule
@@ -176,21 +175,18 @@ def fight_points(lo=FIGHT_SECONDS_RANGE[0], hi=FIGHT_SECONDS_RANGE[1], step=FIGH
 FIGHT_SECONDS = fight_points()
 #: Fight models (user, 2026-10-14). `duel` is the fight above: one opponent, 3 to 5 minutes.
 #: `invasion` extends it to the current invasion meta and is the default for a generated build:
-#: the invader is hit by the hosts, who cannot hit each other, and by the co-invaders
-#: ("co-invaders can literally make it feel like a 5v1"), the head counts below; it has the
-#: hosts' HP bars and their flasks to get through; an encounter lasts "anywhere between 10 seconds
-#: to 1 hour". How the lengths are spread over that range is not known: the points are spaced
-#: evenly in log time (`INFERRED`), so half the weight lies under two minutes and every tenfold
+#: the invader is hit by the hosts, who cannot hit each other, and by the co-invaders, the head
+#: counts below; it has the hosts' HP bars and their flasks to get through; an encounter lasts
+#: 10 seconds to 1 hour. How the lengths are spread over that range is not known: the points are
+#: spaced evenly in log time (`INFERRED`), so half the weight lies under two minutes and every tenfold
 #: length counts alike, where an even linear spread would let the hour-long ones decide.
 #: Head counts (user, 2026-10-19): an invasion has 1 to 12 hosts and 0 to 11 other invaders. How
 #: often each world count occurs is not known, so every count in a range is taken as equally
 #: likely (`INFERRED`) for `targets`, the hosts whose HP bars the invaders get through.
 #:
-#: Who fights whom is a different number (user, 2026-10-19): "even if 12 hosts are in the world,
-#: the chances that 11 invaders are fighting a single host is very rare. Its most likely that a
-#: host/invader will be engaged with 1 player, less likely they will be engaged with 2, less with
-#: 3, once they get over 3, the chances of them dying from multiple opponents is very high". So a
-#: player engaged with k opponents at once is weighted `ENGAGED_RATIO` ** (k - 1), k from 1 up to
+#: Who fights whom is a different number (user, 2026-10-19): a player is most likely engaged with
+#: one opponent, less likely with two, less with three, and rarely survives more. So a player
+#: engaged with k opponents at once is weighted `ENGAGED_RATIO` ** (k - 1), k from 1 up to
 #: the largest opposing head count, and `fight_kind` derives from that:
 #: - `attackers`: the mean k, the opponents hitting one player at once;
 #: - `pressure`: the same mean seen from the target's side, how little room the target has to back

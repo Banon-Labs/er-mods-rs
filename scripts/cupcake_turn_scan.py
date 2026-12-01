@@ -19,8 +19,9 @@ What lives here (and nowhere else):
                                     launch that has not reported back yet, and whether the current
                                     turn is the one that started it
   * subagents left open          -- `finished_open_agents`: a subagent the main session launched
-                                    that finished and was not closed with TaskStop; every agent's
-                                    state, waiting ones included, is `subagent_states`
+                                    or Workflow run that finished and was not closed with TaskStop;
+                                    every agent's state, waiting ones included, is `subagent_states`,
+                                    and every workflow run's is `workflow_states`
   * where a paragraph starts     -- `prose_paragraphs`, and `Turn.text_runs`, the contiguous prose
                                     runs a length rule must measure instead of the whole turn
   * replay of past transcripts   -- `closing_messages`, `replay_closings`: every closing message a
@@ -81,12 +82,9 @@ def hook_transcript(raw_event: str | None = None) -> str | None:
     return None
 
 
-# Events the harness logs about the API requests it sent, not about the conversation. An
-# `api-request-blob` carries a copy of an assistant or user message that was already logged as its own
-# event, and it is written after that message's tool_result, so a scan in file order reads it as the
-# tool call being made a second time. Measured 2026-10-30 on harness 2.1.306: a `run_in_background`
-# Bash finished with "exit 0", then its blob copy booked it as a backgrounded job that never got a
-# result, and the closing report (826 chars) halted as a verbose pause with nothing running.
+# Events about API requests, not the conversation. An `api-request-blob` copies a message already
+# logged, after its tool_result, so a file-order scan would see the tool call made twice (measured
+# 2026-10-30 on harness 2.1.306).
 REPLAY_EVENT_TYPES = ("api-request-blob", "api-request-shape")
 
 
@@ -435,13 +433,8 @@ def replay_closings(limit: int, tdir: str, judge) -> tuple[int, int]:
 
 # --- prose segmentation -----------------------------------------------------------------------
 
-# Why this lives here and not in the signal. The module docstring says prose classification stays in
-# the individual signal, and it does: "how many paragraphs is too many" is still the wall_of_text
-# signal's own call. What lives here is the mechanical part -- where a paragraph starts and stops --
-# because three consumers need the identical answer (the signal, its regression test, and the
-# false-positive audit) and the previous arrangement had all three carrying private copies. They
-# drifted: scripts/test-wall-of-text-classifier.py asserted a classifier that no longer had to match
-# the one the signal ran, so the test could pass while production counted differently.
+# Where a paragraph starts and stops, shared by the wall_of_text signal, its test and its audit so
+# they count the same; how many is too many stays the signal's call.
 
 _FENCED_RE = re.compile(r"```.*?```", re.DOTALL)
 # A fence opened and never closed (a truncated/interrupted turn). Without this the whole remaining
@@ -497,14 +490,8 @@ def prose_paragraphs(text: str) -> list[str]:
     """
     text = _FENCED_RE.sub("\n", text)
     text = _OPEN_FENCE_RE.sub("\n", text)
-    # A line that is only `authorize commit` or `authorize <sha>` is the reply the commit and push
-    # guards wait for, and AGENTS.md puts it on a line of its own, so the shape the rules require
-    # must not cost a paragraph. Measured 2026-11-11: an answer of one paragraph beginning "The
-    # guards branch `<branch>` (35 paths i", a blank line, then a line holding only
-    # `authorize commit`, was reported to the next turn as 2 paragraphs of prose; so was an earlier
-    # one beginning "The guard work is merged onto origin/main and passes every g" that ended the
-    # same way. The line goes with its newline, so prose above and below it in one block stays one
-    # block. A phrase named inside a sentence does not match and is still prose.
+    # A handed reply phrase on its own line costs no paragraph; it goes with its newline, so prose
+    # around it stays one block. A phrase inside a sentence is still prose.
     text = "\n".join(l for l in text.split("\n") if not HANDED_REPLY_LINE_RE.match(l))
     out: list[str] = []
     for block in re.split(r"\n\s*\n", text):
@@ -539,12 +526,9 @@ USER_WAIT_RE = re.compile(
 )
 
 
-# A line holding nothing but `authorize commit` or `authorize <7-40 hex sha>` (backticks optional)
-# hands the user the exact reply the commit and push guards wait for, and AGENTS.md puts a reply
-# phrase on a line of its own. Moved here on 2026-11-11 from last_assistant_ask_without_receiver.sh,
-# which still uses it, so the two cannot disagree about what a handed phrase looks like. A phrase named
-# inside a sentence ("the authorize commit reply") or a table row is not on a line of its own and
-# hands nothing.
+# A line holding only `authorize commit` or `authorize <7-40 hex sha>` (backticks optional) hands the
+# user the reply the commit and push guards wait for. Shared with
+# last_assistant_ask_without_receiver.sh. Inside a sentence or a table row it hands nothing.
 HANDED_REPLY_LINE_RE = re.compile(
     r"^[ \t]*`?authorize\s+(?:commit|[0-9a-f]{7,40})`?[ \t]*$", re.MULTILINE
 )
@@ -554,10 +538,8 @@ def hands_reply_phrase(text: str) -> bool:
     return HANDED_REPLY_LINE_RE.search(text) is not None
 
 
-# A handed phrase is not part of `blocked_on_user`: that test also excuses a diagnosis with no fix, an
-# unexecuted promise, a described next step and a deferred evidence read, and a commit reply waited
-# on does not block fixing what the message diagnosed. Only the idle-hold signal, whose question is
-# whether the turn is waiting, reads `hands_reply_phrase` as well (2026-11-11).
+# Not part of `blocked_on_user`, which also excuses unfixed diagnoses and unexecuted promises: a
+# commit reply waited on blocks no fix. Only the idle-hold signal reads `hands_reply_phrase` too.
 def blocked_on_user(text: str) -> bool:
     return bool(USER_WAIT_RE.search(text))
 
@@ -572,25 +554,14 @@ DETACHED_RE = re.compile(
     r"|&\s*(?:$|\n)",
 )
 
-# How many turns back a background launch can be and still count as live. See live_background_work.
-# Ten is deliberately generous: a genuinely long build or subagent stays covered across ten turns of
-# conversation, while the failure this bound exists to stop -- a launch whose completion never reached
-# the transcript -- was measured contaminating 46 consecutive turns before the guard was silenced on
-# the very turn it exists to catch.
+# How many turns back a background launch still counts as live (live_background_work): generous for
+# long jobs, while a launch whose completion never reached the transcript once covered 46 turns.
 RECENT_TURNS = 10
 
-# The harness's own words when a tool call was launched rather than awaited. A backgrounded Bash and
-# an async subagent both answer immediately with one of these and report for real later, through a
-# `<task-notification>`. Treating that immediate acknowledgement as the result is what makes a guard
-# think a running job has finished -- measured on a real transcript, where "Command running in
-# background with ID: ..." was read as completion and the still-running job stopped covering the turn.
-#
-# The acknowledgement is the whole result and it opens with the harness's sentence, so the phrase has
-# to be found there and not anywhere in the text. Measured 2026-10-19: a foreground `sed` printing
-# this very regex out of this file returned output containing "moved to the background", was booked
-# as a Bash still running, and kept every later turn "blocked on a background task" -- the verbose-
-# pause guard then halted a closing message with nothing running at all. An acknowledgement opens
-# with "Command ..." (backgrounded, timed out, or backgrounded by the user) or "Async agent ...".
+# The harness's acknowledgement of a launched, not awaited, call (a backgrounded Bash or an async
+# subagent), which reports later through a `<task-notification>`; it is not the result. It opens the
+# result ("Command ..." or "Async agent ..."), so it is matched there only: a foreground `sed`
+# printing this regex is no launch.
 BACKGROUND_LAUNCH_RE = re.compile(
     r"\A\s*(?=(?:command|async\s+agent)\b)[^\n]{0,200}?"
     r"(?:async agent launched|agentId:"
@@ -851,9 +822,7 @@ def live_background_work(events: list[dict]) -> BackgroundWork:
 # bx1)"), one the user backgrounded by hand ("manually backgrounded by user with ID: bx1"), and a
 # Monitor ("Monitor started (task bm1, ...").
 #
-# Anchored to the start of the result for the reason BACKGROUND_LAUNCH_RE is: on 2026-10-19 a grep
-# that printed test fixtures ("... Command running in background with ID: bx1 ...") booked bx1 and
-# bd12ab as tasks this session started, and the Stop hook demanded they be stopped or explained.
+# Anchored to the start of the result, as BACKGROUND_LAUNCH_RE is.
 RUNNING_TASK_LAUNCH_RE = re.compile(
     r"\A\s*(?:(?=command\b)[^\n]*?(?:running in background|moved to the background|backgrounded by user)"
     r"[^\n]*?\bID:\s*([A-Za-z0-9_-]+)"
@@ -969,6 +938,40 @@ def running_background_tasks(events: list[dict]) -> list[RunningTask]:
 TASK_SUMMARY_RE = re.compile(r"<summary>(.*?)</summary>", re.IGNORECASE | re.DOTALL)
 AGENT_SUMMARY_RE = re.compile(r'\A\s*Agent\s+(?:"|&quot;)(.*)(?:"|&quot;)\s+(\S.*?)\s*\Z', re.DOTALL)
 
+# A "finished" notification whose `<note>` says the run goes on: a SendMessage queued while the agent
+# ran ("Message queued for delivery ... If it finishes first, it is resumed with the message and
+# notifies again") reached it after its last step, and the harness resumes it with that message.
+# Surveyed 2026-11-29 over every transcript under ~/.claude/projects: one wording, in the copies of
+# two notifications of session 9853a628 (a4a085eae33bae384 at event 371, adbff4ec069f94cc0 at 6751,
+# whose own transcript shows it working on the queued messages from 03:39Z on):
+#   ... One or more messages sent to this agent arrived after this run's last step, too late for the
+#   result below. The agent is being resumed with them and will notify again. Wait for that
+#   notification before resending.
+# Neither phrase is in any other note surveyed (the waiting note says "notifies again if it does").
+TASK_NOTE_RE = re.compile(r"<note>(.*?)</note>", re.IGNORECASE | re.DOTALL)
+AGENT_RESUMING_NOTE_RE = re.compile(r"\bis\s+being\s+resumed\b|\bwill\s+notify\s+again\b", re.IGNORECASE)
+
+
+def agent_notification_state(body: str) -> tuple[str, str] | None:
+    """(state, description) an agent's `<task-notification>` body moves it to, or None when the body
+    is not one of the shapes surveyed above. A finished one whose note says the agent is being
+    resumed leaves it "running": the resumed run notifies again when it ends."""
+    summary = TASK_SUMMARY_RE.search(body)
+    parsed = AGENT_SUMMARY_RE.match(summary.group(1)) if summary else None
+    if parsed is None:
+        return None
+    verb = parsed.group(2).lower()
+    if verb == "finished":
+        notes = " ".join(n.group(1) for n in TASK_NOTE_RE.finditer(body))
+        state = "running" if AGENT_RESUMING_NOTE_RE.search(notes) else "finished"
+    elif verb.startswith("is waiting on its own background work"):
+        state = "waiting"
+    elif verb.startswith("was stopped"):
+        state = "closed"
+    else:
+        return None  # a wording the 2026-11-11 survey never saw changes nothing
+    return state, parsed.group(1)
+
 # An Agent launch names its agent once: "agentId: a4d14f2d4d71a5ba0 (internal ID ...". A SendMessage
 # that woke a finished agent answers `{"success":true,"message":"Resuming agent a4d14f2",
 # "resumedAgentId":"a4d14f2d4d71a5ba0",...}`; one sent to an agent still running answers "Message
@@ -979,11 +982,25 @@ RESUMING_AGENT_RE = re.compile(r"\bResuming agent\b")
 
 # The events an agent's life is written in: the main session's tool calls and their results, and the
 # notifications the harness delivers (a user event, a queued_command attachment, a queue-operation).
-# The harness's request copies (`api-request-blob`) repeat those messages after the fact -- in session
-# 5ec7b779 the blob of a4d14f2d4d71a5ba0's "finished" notification is three lines after the real one
-# -- so a copy that landed after the TaskStop would reopen a closed agent. They are never read here,
-# whatever load_events kept.
+# Request copies (`api-request-blob`) repeat messages after the fact and could reopen a closed agent,
+# so they are never read here.
 _AGENT_EVENT_TYPES = ("user", "assistant", "attachment", "queue-operation")
+
+
+def _notification_key(body: str) -> str:
+    """One notification's identity across its carriers.
+
+    The harness writes a notification up to three times: the `queue-operation` enqueue, then the
+    `remove` and the `queued_command` attachment (or a user event) when it is delivered, which can be
+    after the main session has acted on the first copy. In session 9853a628 agent adbff4ec069f94cc0's
+    finished notification was enqueued at event 5944, the main session resumed the agent at 5964, and
+    the remove (5969) and the attachment (5971) of the same notification then read as a second finish
+    while the agent was working on the resumed message. All three bodies were byte-identical. A real
+    later stop differs: its `<usage>` is cumulative (tool_uses and duration_ms grow across resumes),
+    and of 297 finished notifications after a resume in every transcript under ~/.claude/projects
+    (2026-11-29) only those two repeated a body seen before the resume.
+    """
+    return " ".join(body.split())
 
 
 @dataclass
@@ -992,11 +1009,12 @@ class Subagent:
     description: str
     state: str        # "running", "waiting", "finished" or "closed"
     changed_at: int   # event index of the last state change
+    kind: str = "agent"  # "agent" (Agent tool) or "workflow" (Workflow tool); see workflow_states
 
 
 def finished_open_agents(events: list[dict]) -> list[Subagent]:
-    """Every subagent the main session launched that has finished and that the main session has not
-    closed. User directive 2026-11-11, verbatim, one quoted line at a time:
+    """Every subagent or Workflow run the main session launched that has finished and that the main
+    session has not closed. User directive 2026-11-11, verbatim, one quoted line at a time:
       "If I ever see a subagent that is finished but hasn't been closed, I always have VERY HIGH"
       "concerns that you consumed its results. I'm VERY WORRIED that you missed the changes UNTIL"
       "you close it"
@@ -1008,7 +1026,9 @@ def finished_open_agents(events: list[dict]) -> list[Subagent]:
     nothing. Sidechain events are skipped for the same reason.
 
     Each agent moves through these states in transcript order:
-      * running  -- an async launch, or a SendMessage answered "Resuming agent" (resumedAgentId);
+      * running  -- an async launch, a SendMessage answered "Resuming agent" (resumedAgentId), or a
+                    finished notification whose note says "The agent is being resumed with them and
+                    will notify again" (`AGENT_RESUMING_NOTE_RE`);
       * finished -- a notification whose summary is `Agent "<description>" finished`;
       * waiting  -- "is waiting on its own background work": parked with jobs of its own, not done;
       * closed   -- a TaskStop (or KillShell) naming its id, whatever the result says: on an agent
@@ -1016,10 +1036,113 @@ def finished_open_agents(events: list[dict]) -> list[Subagent]:
                     completed)", "No task found with ID"), and the call is still the main session
                     closing it. Also the "was stopped by Claude" notification that answers a stop,
                     and a foreground Agent call, whose whole result came back inline.
+    Each notification acts once: a later copy of it (the harness's remove or delivery of one it had
+    enqueued) changes nothing, so a copy delivered after a resume does not finish the resumed run.
     An agent is returned when it is `finished` at the end of the transcript. There is no recency
     cutoff: an agent left open twenty turns ago is as open as one that finished in this turn.
+
+    Workflow runs are read by `workflow_states` and returned alongside, oldest state change first.
+    Session 5ec7b779 launched w7o94dimq (run wf_015a442b-193) on 2026-11-18, read its completed
+    notification 13 s after it arrived and never named it in a TaskStop; its pill stayed in the
+    status bar for days, and the user asked on 2026-11-29: "Who was responsible for closing it?"
     """
-    return [a for a in subagent_states(events) if a.state == "finished"]
+    open_runs = [a for a in subagent_states(events) if a.state == "finished"]
+    open_runs += [w for w in workflow_states(events) if w.state == "finished"]
+    return sorted(open_runs, key=lambda a: a.changed_at)
+
+
+# A Workflow launch answers "Workflow launched in background. Task ID: w7o94dimq\nSummary: <what it
+# does>\n...\nRun ID: wf_015a442b-193\n..." (session 5ec7b779, every one of the ten launches surveyed
+# 2026-11-29 under ~/.claude/projects). Its notification's summary is `Dynamic workflow "<summary>"
+# completed` (all 39 surveyed workflow notifications had status completed), so the run's state is read
+# from `<status>`, not from the summary wording.
+WORKFLOW_LAUNCH_RE = re.compile(r"\A\s*Workflow launched in background\.\s*Task ID:\s*([A-Za-z0-9_-]+)")
+WORKFLOW_SUMMARY_RE = re.compile(r"^Summary:[ \t]*(\S.*?)\s*$", re.MULTILINE)
+WORKFLOW_RUN_ID_RE = re.compile(r"^Run ID:[ \t]*(\S+)", re.MULTILINE)
+WORKFLOW_FINISHED_STATUSES = {"completed", "complete", "failed", "error"}
+WORKFLOW_ENDED_STATUSES = {"killed", "cancelled", "canceled", "stopped"}
+
+
+def workflow_states(events: list[dict]) -> list[Subagent]:
+    """Every Workflow run the main session launched, in the state the transcript leaves it, oldest
+    state change first. Kept out of `subagent_states` so the guards that read only agents (the
+    TaskStop-on-a-waiting-agent guard, the untailed-agent guard, the session task report) do not
+    change. Each run's `agent_id` is its task id, the id TaskStop takes; its description carries the
+    run id the status bar shows.
+
+    States, in transcript order:
+      * running  -- the Workflow tool's result "Workflow launched in background. Task ID: <id>";
+      * finished -- a notification for that task id whose `<status>` is completed or failed;
+      * closed   -- a TaskStop (or KillShell) naming the task id, whatever the result says (on a run
+                    that already ended the harness answers "No task found with ID: <id>", measured
+                    on wx1r7woo8 in session 5ec7b779, and the call is still the close), or a
+                    killed/cancelled notification.
+    The same carriers and skips as `subagent_states`: sidechain events and request copies are not read.
+    """
+    runs: dict[str, Subagent] = {}
+    launches: set[str] = set()   # Workflow tool_use ids awaiting their result
+    applied: set[tuple[str, str]] = set()  # (task id, `_notification_key`) already acted on
+
+    def mark(task_id: str, state: str, index: int) -> None:
+        run = runs.get(task_id)
+        if run is not None:
+            run.state = state
+            run.changed_at = index
+
+    for index, ev in enumerate(events):
+        kind = ev.get("type")
+        if kind not in _AGENT_EVENT_TYPES or ev.get("isSidechain"):
+            continue
+        if kind != "assistant":
+            for text in _notification_carriers(ev):
+                for m in TASK_NOTIFICATION_BLOCK_RE.finditer(text):
+                    body = m.group(1)
+                    task_id = TASK_ID_RE.search(body)
+                    status = TASK_STATUS_RE.search(body)
+                    if not task_id or not status or task_id.group(1) not in runs:
+                        continue
+                    key = (task_id.group(1), _notification_key(body))
+                    if key in applied:
+                        continue  # a later copy of one already acted on (`_notification_key`)
+                    applied.add(key)
+                    value = status.group(1).lower()
+                    if value in WORKFLOW_FINISHED_STATUSES:
+                        mark(task_id.group(1), "finished", index)
+                    elif value in WORKFLOW_ENDED_STATUSES:
+                        mark(task_id.group(1), "closed", index)
+
+        msg = ev.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                name = block.get("name") or ""
+                inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                if name == "Workflow":
+                    launches.add(block.get("id") or "")
+                elif name in STOP_TOOLS:
+                    mark(str(inp.get("task_id") or inp.get("shell_id") or ""), "closed", index)
+            elif block.get("type") == "tool_result":
+                uid = block.get("tool_use_id") or ""
+                if uid not in launches:
+                    continue
+                launches.discard(uid)
+                text = _result_text(block)
+                launched = WORKFLOW_LAUNCH_RE.search(text)
+                if block.get("is_error") or not launched:
+                    continue
+                summary = WORKFLOW_SUMMARY_RE.search(text)
+                run_id = WORKFLOW_RUN_ID_RE.search(text)
+                description = " ".join(part for part in (
+                    "workflow %s:" % run_id.group(1) if run_id else "workflow:",
+                    summary.group(1) if summary else "",
+                ) if part)
+                task_id = launched.group(1)
+                runs[task_id] = Subagent(task_id, description, "running", index, "workflow")
+    return sorted(runs.values(), key=lambda a: a.changed_at)
 
 
 def subagent_states(events: list[dict]) -> list[Subagent]:
@@ -1034,6 +1157,7 @@ def subagent_states(events: list[dict]) -> list[Subagent]:
     agents: dict[str, Subagent] = {}
     launches: dict[str, str] = {}   # Agent tool_use id -> its description
     resumes: dict[str, str] = {}    # SendMessage tool_use id -> its `to`
+    applied: set[tuple[str, str]] = set()  # (agent id, `_notification_key`) already acted on
 
     def mark(agent_id: str, state: str, index: int, description: str = "") -> None:
         agent = agents.get(agent_id)
@@ -1055,20 +1179,15 @@ def subagent_states(events: list[dict]) -> list[Subagent]:
                     task_id = TASK_ID_RE.search(body)
                     if not task_id or task_id.group(1) not in agents:
                         continue
-                    summary = TASK_SUMMARY_RE.search(body)
-                    parsed = AGENT_SUMMARY_RE.match(summary.group(1)) if summary else None
-                    if parsed is None:
+                    # A later copy of a notification already acted on refers to the run it ended,
+                    # not to a run a resume or a stop started since (`_notification_key`).
+                    key = (task_id.group(1), _notification_key(body))
+                    if key in applied:
                         continue
-                    verb = parsed.group(2).lower()
-                    if verb == "finished":
-                        state = "finished"
-                    elif verb.startswith("is waiting on its own background work"):
-                        state = "waiting"
-                    elif verb.startswith("was stopped"):
-                        state = "closed"
-                    else:
-                        continue  # a wording the 2026-11-11 survey never saw changes nothing
-                    mark(task_id.group(1), state, index, parsed.group(1))
+                    applied.add(key)
+                    moved = agent_notification_state(body)
+                    if moved is not None:
+                        mark(task_id.group(1), moved[0], index, moved[1])
 
         msg = ev.get("message")
         content = msg.get("content") if isinstance(msg, dict) else None

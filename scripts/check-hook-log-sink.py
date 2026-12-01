@@ -49,10 +49,8 @@ CHAR_LITERAL = re.compile(r"'(?:\\.|[^\\'])'")
 # Crates exempted with the reason each was checked and found not to need one.
 #
 # An exemption is not revoked by arming a detour. The audit reads `elif name in EXEMPT`, so a crate
-# listed here passes whether or not hooks matches -- a comment above once claimed the opposite, and
-# believing it is how a real detour would go silent. Keep this list as short as the evidence
-# allows; `er-quit-menu` was removed from it on 2026-09-01 when comment-stripping showed its only
-# `MhHook` mention was prose, so the exemption had become a standing hole guarding nothing.
+# listed here passes whether or not hooks matches, so a real detour in it would go silent. Keep
+# this list as short as the evidence allows.
 EXEMPT = {
     # Standalone shells: they arm nothing, and their `append_log` takes a directory argument, so a
     # zero-argument sink would need a wrapper for no present diagnostic value.

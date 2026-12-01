@@ -1,14 +1,10 @@
 //! `CS::InGameStep::STEP_RequestWait` guard -- the one place a loaded world's session is ended.
 //!
-//! What this fixes. A System->Quit switch that loads a foreign save reaches the world: the fresh
-//! deserialize mounts the picked slot (`own-load-feed: c30 0xa010000->0x1c000000 ... level=11`), the
-//! world-res entry is created, 111 blocks populate, and the world streams for ~10 seconds. Then it is
-//! torn back to the title map -- `WORLD LOST #2` in run br-20260905-194101-bd9d, which is the black
-//! screen the user sees.
+//! A System->Quit switch that loads a foreign save mounts and streams the world, then ~10 s later is
+//! torn back to the title map (`WORLD LOST #2`, run br-20260905-194101-bd9d).
 //!
-//! Why. From the named 1.16.2 decompile of `STEP_RequestWait` (1.16.2 0x140aecc10, 2.7.2.0
-//! 0x140aee3e0; the `FUN_` names below are 1.16.2 addresses), the step dispatches on
-//! `InGameStep+0xd8` (`requestCode`):
+//! From the named 1.16.2 decompile of `STEP_RequestWait` (1.16.2 0x140aecc10, 2.7.2.0 0x140aee3e0;
+//! `FUN_` names are 1.16.2 addresses), the step dispatches on `InGameStep+0xd8` (`requestCode`):
 //!
 //! ```text
 //!   d8 == 0 -> fade + loadingScreenData.field_0x11 = 1, stay in this step
@@ -18,58 +14,28 @@
 //!              *(u32*)(this + 0xd8) = 0;                              <- ELSE END THE SESSION
 //! ```
 //!
-//! and `STEP_GameStepWait` (bd `setstate-beginlogo-is-gamestepwait-b7c-b7d-not-menudata-5e-2026-09-04`)
-//! then reads `d8 == 0` with `GameMan+0xb7c`/`+0xb7d` clear and does `SetMapId(0xff,0xff,0xff,0xff)` +
-//! `SetState(2 BeginLogo)`. That is the whole black screen, and `STEP_RequestWait` is its only trigger:
-//! nothing else in the image stores 0 into `+0xd8`.
+//! `STEP_GameStepWait` then reads `d8 == 0` with `GameMan+0xb7c`/`+0xb7d` clear and does
+//! `SetMapId(0xff,0xff,0xff,0xff)` + `SetState(2 BeginLogo)`: the black screen. Nothing else in the
+//! image stores 0 into `+0xd8`.
 //!
-//! A healthy load never reaches the `d8 == 2` arm, because it passes through the step while d8 is still
-//! 1 and the `d8 == 1` arm advances to step 4 -- after which `STEP_MoveMap_Update` raising d8 to 2 has
-//! no reader. Measured: br-20260904-165518-e3be sits at `committed=6 ig_d8=1` for its whole session and
-//! loses no world, even though it too shows `ig_d8=2 menu_job=0x0` samples later. Our switch is
-//! different in one way that matters: it mounts the map before firing `continue_confirm`, so the MoveMap
-//! request can already be complete when `RequestWait` first ticks -- d8 is 2 on entry, the `d8 == 1`
-//! advance is skipped, and the session-end arm runs against a NowLoading job that is null.
+//! A healthy load leaves through the `d8 == 1` arm (run br-20260917-150910-3f60: the boot load ticks
+//! this step twice, `d8=0` then `d8=1`). The switch mounts the map before `continue_confirm`, so all
+//! 22 of its ticks in that run read `d8=2`: the loading bar stays at `frame=1/500` (`FUN_14067a320`,
+//! which sets `loadingScreenData +0xc = 0`, `+0x10 = 1`, `+0x8 = mode`, lives only in the advance arm)
+//! and the world is torn down. The stale 2 is static fact: `C7 ?? D8 00 00 00 02 00 00 00` matches
+//! four times in the image, once in the `InGameStep` family, at `STEP_MoveMap_Update+0x1f6`
+//! (0x140aec916), which stores 2 once `FUN_140eb5530(childStep)` reports the move finished.
 //!
-//! The per-tick log below was added to settle that, and run br-20260917-150910-3f60 settled it. The
-//! boot load, which keeps its world and was played for six minutes, ticks this step exactly twice:
-//! `d8=0` then `d8=1`, and leaves through the advance arm. The System > Quit switch in the same
-//! process ticks it twenty-two times and every one of them reads `d8=2`; it never sees 0 or 1. Two
-//! user-visible symptoms fall out of that single divergence, and both were reported as separate bugs:
-//! the loading bar never moves off `frame=1/500 progress=0permille`, because `FUN_14067a320` -- which
-//! is what sets `loadingScreenData +0xc = 0`, `+0x10 = 1`, `+0x8 = mode` -- lives only in the arm we
-//! never reach; and the world is then torn to the title map (`WORLD LOST`), which is the black screen
-//! that ends at press-any-button.
+//! The guard: on entry with `d8 == 2`, a null NowLoading job and a real mounted map, restore
+//! `GameMan+0x14` from `GameMan+0xc30` if it reads 0xffffffff, then rewrite d8 to 1, so the original
+//! takes its own `d8 == 1` arm. The destination matters: without it `STEP_WorldResWait` waited on
+//! block ff/ff/ff/ff (run br-20260905-211954-d2a7). `FUN_14067b290`, the slot deserialize, ends with
+//! `SetMoveMapStepBlockId(GameMan+0xc30)`. `FUN_140aed270(this, n)` writes `n` to `InGameStep+0x4c`
+//! and range-checks `+0x48` (`移動先ステップ未定義` when out of range). No game function is called or
+//! skipped.
 //!
-//! Where the stale 2 comes from is now static fact rather than inference. `C7 ?? D8 00 00 00 02 00 00
-//! 00` matches four times in the whole image, and exactly one of them is in the `InGameStep` family:
-//! `STEP_MoveMap_Update+0x1f6` (0x140aec916), which stores 2 unconditionally once
-//! `FUN_140eb5530(childStep)` reports the move finished. Our switch mounts the map before
-//! `continue_confirm` restarts the machine into `RequestWait`, so the 2 is residue from a move that
-//! is already over -- the same class of stale latch as `menuData+0x5d` and the `GameMan+0x10` warp,
-//! which `own_load_switch_reload` already retires at that commit for the same reason.
-//!
-//! What the guard does. On entry with `d8 == 2` and a null NowLoading job while a genuinely real map is
-//! mounted, it rewrites d8 to 1 and lets the original run. The game then takes its own healthy `d8 == 1`
-//! branch -- the same fade, the same `FUN_14067a320`, the same `FUN_140aed270(this, 4)` advance a normal
-//! load takes. Nothing here calls a game function, and nothing skips one; the only writes are to the
-//! dispatch value and to a destination field, both to values the native code sets itself.
-//!
-//! The destination field is the half that was missing the first time this was tried. Writing d8 2 -> 1
-//! alone did stop the black screen and then stalled instead: the step it advances into starts a map
-//! move, `GameMan+0x14` had already been consumed and cleared to 0xffffffff by our own pre-mounted
-//! move, and `STEP_WorldResWait` waited forever on block ff/ff/ff/ff (run br-20260905-211954-d2a7).
-//! That is a block-id problem, not an argument against the arm. `FUN_14067b290`, the slot deserialize,
-//! ends with `SetMoveMapStepBlockId(GameMan+0xc30)`, so the value the step wants is the map the save's
-//! own bytes just wrote into `+0xc30`, and the guard restores exactly that before converting the arm.
-//! `FUN_140aed270(this, n)` itself starts nothing -- decompiled, it writes `n` to `InGameStep+0x4c` and
-//! range-checks `+0x48`, raising the `移動先ステップ未定義` error when the index is out of range.
-//!
-//! Why it cannot wedge a world that is not coming. Every correction spends one of a fixed budget
-//! (`MAX_CORRECTIONS`) armed per switch. When the budget is gone the native store runs untouched and the
-//! game returns to the title exactly as it does today. A guard that could suppress the teardown forever
-//! would convert a black screen into a hang, which is worse; this one converts it into at most a few
-//! frames of delay before the same outcome.
+//! A per-switch budget (`MAX_CORRECTIONS`) bounds it: once spent, the native store runs and the game
+//! returns to the title, so a world that is not coming cannot become a hang.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -82,29 +48,23 @@ use crate::constants::{
 use crate::mh::{MH_ApplyQueued, MH_Initialize, MH_STATUS, MhHook};
 use crate::telemetry::append_autoload_debug;
 
-/// `requestCode` values `STEP_RequestWait` dispatches on. `ADVANCE` is the one whose arm leaves the
-/// step (to step 4); `SESSION_END` is the one whose arm clears `+0xd8`.
+/// The `requestCode` whose arm clears `+0xd8`.
 const REQUEST_CODE_SESSION_END: i32 = 2;
 
 /// The arm that leaves the step: fade, `0x14067b620(mode)` (1.16.2 `FUN_14067a320`) to start the
-/// loading bar, then `0x140aeea40(this, 4)` (1.16.2 `FUN_140aed270`). A boot load's second tick reads
-/// this value and is gone from the step.
+/// loading bar, then `0x140aeea40(this, 4)` (1.16.2 `FUN_140aed270`).
 const REQUEST_CODE_ADVANCE: i32 = 1;
 
-/// `GameMan+0x14` once `STEP_MoveMap_Init` has copied it into the MoveMapStep and cleared it. A move
-/// that starts while the field reads this has nowhere to go and `STEP_WorldResWait` never finishes.
+/// `GameMan+0x14` after `STEP_MoveMap_Init` copied it into the MoveMapStep and cleared it.
 const MOVEMAP_BLOCK_ID_UNSET: i32 = -1;
 
-/// Conversions allowed per switch. Past this the native store runs untouched and the game returns to
-/// the title exactly as it does without this guard, so a world that is never coming cannot become a
-/// hang. One conversion is enough when it works: the step is gone after the advance.
+/// Conversions allowed per switch; one suffices when it works.
 const MAX_CORRECTIONS: usize = 4;
 
-/// The title/new-game default map id. `c30` equal to this means no real world is mounted, so a session
-/// end is the game doing its job and the guard must not touch it.
+/// The title/new-game default map id: no real world mounted, so the guard leaves a session end alone.
 const C30_M10_DEFAULT: i32 = 0xa01_0000;
 
-/// Cap on entry logging, so a step that ticks every frame cannot flood the debug log.
+/// Cap on entry logging.
 const MAX_ENTRY_LOGS: usize = 24;
 
 static HOOK_INSTALLED: AtomicUsize = AtomicUsize::new(0);
@@ -118,13 +78,11 @@ static MOVEMAP_INIT_REPORTS: AtomicUsize = AtomicUsize::new(0);
 /// MoveMapStep's `mapId` and then writes 0xffffffff back over it.
 const GAME_MAN_MOVEMAP_STEP_BLOCK_ID_14_OFFSET: usize = 0x14;
 
-/// Cap on init reports. A map move happens on every warp, grace rest and death, and this is a
-/// diagnostic, not a per-frame oracle.
+/// Cap on init reports (a map move happens on every warp, grace rest and death).
 const MAX_INIT_REPORTS: usize = 32;
 
-/// Reset the per-switch log budgets. Called at the `continue_confirm` commit, the instant after which
-/// the incoming world's `RequestWait` can tick, so each switch gets its own window of ticks recorded
-/// rather than being silenced by the previous one.
+/// Reset the per-switch log and correction budgets, at the `continue_confirm` commit just before
+/// the incoming world's `RequestWait` can tick.
 pub(crate) fn arm_request_wait_guard_for_switch() {
     ENTRY_LOGS.store(0, Ordering::SeqCst);
     TICK_LOGS.store(0, Ordering::SeqCst);
@@ -188,13 +146,7 @@ fn set_movemap_step_block_id(block: i32) -> bool {
 unsafe extern "system" fn step_request_wait_hook(in_game_step: usize) {
     let d8 =
         unsafe { safe_read_i32(in_game_step + INGAMESTEP_REQUEST_CODE_D8_OFFSET) }.unwrap_or(-1);
-    // Log every tick, not only the session-end arm. The decompile says the `d8 == 1` arm is what
-    // advances out of this step (`0x140aeea40(this, 4)`, 1.16.2 `FUN_140aed270`), and a load that
-    // keeps its world is
-    // believed to leave through that arm before `STEP_MoveMap_Update` ever raises d8 to 2 -- the
-    // boot-load run br-20260904-165518-e3be sat at `ig_d8=1` for its whole session and lost no world.
-    // If our switch never ticks this step at d8 == 1, that is the divergence, and it is invisible in
-    // a log that only records d8 == 2.
+    // Log every tick, not only d8 == 2: whether the step is ever ticked at d8 == 1 is the divergence.
     let ticks = TICK_LOGS.fetch_add(1, Ordering::SeqCst);
     if ticks < MAX_ENTRY_LOGS {
         append_autoload_debug(format_args!(
@@ -219,9 +171,7 @@ unsafe extern "system" fn step_request_wait_hook(in_game_step: usize) {
             ));
         }
         if nowloading == 0 && world_is_real {
-            // Restore the destination first, then convert the arm. Order matters: the original runs
-            // immediately after this and its `d8 == 1` branch advances into a step that reads
-            // `GameMan+0x14`, so the block has to be back before the dispatch value changes.
+            // Destination first: the `d8 == 1` arm advances into a step that reads `GameMan+0x14`.
             let n = CORRECTIONS_MADE.fetch_add(1, Ordering::SeqCst) + 1;
             if n > MAX_CORRECTIONS {
                 if n == MAX_CORRECTIONS + 1 {
@@ -311,13 +261,10 @@ pub(crate) fn install_request_wait_guard() -> bool {
 /// Log `GameMan+0x14` (moveMapStepBlockId) at `STEP_MoveMap_Init` entry -- the value that init is
 /// about to copy into the MoveMapStep's `mapId` (+0xdc) and then clear.
 ///
-/// Read-only on purpose. The slot deserialize `FUN_14067b290` (1.16.2 0x14067b290, the function
-/// `own_load_feed_deserialize` already drives) ends with `SetMoveMapStepBlockId(GameMan+0xc30)` and
-/// `warpRequested = true`: the native flow sets this field itself, from the map id the save's own
-/// bytes just wrote into `+0xc30`. So the correct question is not "who supplies the block" but
-/// "why is it missing at the init that matters", and a second write from us would hide the answer.
-/// Measured live on the stalled run br-20260905-201903-c409: MoveMapStep+0xdc was 0xffffffff, so
-/// `STEP_WorldResWait` waited on block ff/ff/ff/ff forever.
+/// Read-only: the slot deserialize `FUN_14067b290` (1.16.2 0x14067b290, driven by
+/// `own_load_feed_deserialize`) ends with `SetMoveMapStepBlockId(GameMan+0xc30)` and
+/// `warpRequested = true`, so the native flow sets this field itself. Stalled run
+/// br-20260905-201903-c409: MoveMapStep+0xdc was 0xffffffff.
 pub(crate) fn report_destination_block_at_init() {
     let hits = MOVEMAP_INIT_REPORTS.fetch_add(1, Ordering::SeqCst) + 1;
     if hits > MAX_INIT_REPORTS {

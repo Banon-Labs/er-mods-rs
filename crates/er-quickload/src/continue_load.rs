@@ -1,11 +1,8 @@
-//! Split from lib.rs (pure code reorganization, no behavior change).
+//! The boot Continue load: native Continue drive (`product_continue`) and the native full-save-read
+//! chain and slot resolution (`slot_resolution`).
 
 use super::*;
 
-// `picked_summary_refresh` moved to `er_profile_summary_core::picked_refresh` with the
-// ProfileSummary crate extraction. Re-exported here, from the module path the product's spine
-// (`lib_parts/dll_entry_parts/bootstrap.rs`, `er_title_flow`'s seam install) already names, so the
-// move is invisible to every caller.
 pub(crate) use er_profile_summary_core::picked_refresh::{
     direct_source_slot_summary_real, refresh_boot_default_profile_summary,
     refresh_direct_source_profile_summary,

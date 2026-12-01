@@ -105,8 +105,7 @@ DAMAGE_STATS = ("str", "dex", "int", "fth", "arc")
 #: follows. Measured on the RL 140-160 PvP corpus on 2026-10-14 (1094 builds): Mind correlates with
 #: max(INT, FTH) at +0.49 and Endurance with STR at +0.44, while Vigor follows none of the five
 #: (|r| at most 0.14). Mind by max(INT, FTH): 12 or less, p25/median/p75 10/10/10 (317 builds);
-#: 40 or more, 15/20/25 (379). The user's rule, 2026-10-14:
-#: "MND correlates to FAI and INT generally. END to STR and DEX generally"
+#: 40 or more, 15/20/25 (379). Endurance follows DEX too, by the user's rule (2026-10-14).
 CONDITIONED = {"mnd": ("int", "fth"), "end": ("str", "dex")}
 #: Conditioned stats measured as levels above the build's starting class rather than as the stat:
 #: absolute Mind mixes class bases (Heavy Knight 8 to Astrologer 15), and what a build that does not

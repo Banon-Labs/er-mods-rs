@@ -23,11 +23,8 @@ DLL="$REPO/target/$TARGET_TRIPLE/release/er_save_disable.dll"
 HARNESS_DLL="$REPO/target/$TARGET_TRIPLE/release/er_input_harness.dll"
 PROFILE="$OUT_DIR/save-census.me3"
 
-# WITH_INPUT_HARNESS=1 adds the self-drive harness so the run reaches save moments the
-# title screen never does. Booting alone only exercises the system-slot save; driving
-# Continue -> in-world -> System->Quit is what exercises the return-to-title save, and a
-# census that never reached those moments cannot claim trigger coverage.
-# The product DLL is still deliberately absent either way.
+# WITH_INPUT_HARNESS=1 adds the self-drive harness, reaching the return-to-title save; booting
+# alone exercises only the system-slot save. The product DLL stays absent either way.
 WITH_INPUT_HARNESS="${WITH_INPUT_HARNESS:-0}"
 
 PACKAGES=(er-save-disable)
@@ -40,24 +37,14 @@ else
 	echo "== building save-disable (release, $TARGET_TRIPLE) =="
 fi
 
-# Built through er-build-dlls.sh rather than a bare `cargo xwin build` because that wrapper
-# records provenance for what it just linked -- a content hash over each package's compiled
-# closure, taken while that tree was the one being compiled, which cannot be reconstructed
-# afterwards. Without it the verification below could never pass, and a gate that can never pass
-# is a gate people delete.
+# er-build-dlls.sh records the provenance the verification below needs.
 if ! ER_BUILD_TARGET="$TARGET_TRIPLE" bash "$REPO/scripts/er-build-dlls.sh" "${PACKAGES[@]}"; then
 	echo "BUILD FAILED -- no profile written" >&2
 	exit 1
 fi
 
-# Refuse to emit, rather than warn. This script's output is not a run, it is a FILE: the .me3
-# below names the DLL by absolute path and is handed to `me3 launch -p save-census.me3` later --
-# possibly much later, by someone who never saw this shell. A warning printed now is gone by
-# then, me3 itself checks nothing, and the census the profile produces would be attributed to
-# source that is not what was linked. So the failure has to be the absence of the profile, which
-# is the one signal that survives to the moment the profile would have been used -- and that
-# means removing the one a previous run left behind, or the refusal is invisible to anyone who
-# just runs the path this script has always printed.
+# Refuse to emit, and remove a previous profile: the .me3 is used later, by someone who never saw
+# a warning printed now, and me3 checks nothing.
 # shellcheck source=scripts/er-dll-freshness.sh
 # shellcheck disable=SC1091
 source "$REPO/scripts/er-dll-freshness.sh"

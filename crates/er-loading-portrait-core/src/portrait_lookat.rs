@@ -1,13 +1,12 @@
 use crate::prelude::*;
 
-// ---------------------------------------------------------------------------------------------------
-// Retired look-at INTERNALS. The live loading portrait no longer tracks the cursor; these offsets and
-// helper structures are retained only for the neutral render/publish pump and historical diagnostics.
-// ER's c0000 rig has no eye bone: the eyes are FaceGen mesh rigidly skinned to the single "Head" bone.
+// Look-at layout and the portrait pump's counters. The portrait no longer tracks the cursor; the
+// pump publishes a neutral pose. ER's c0000 rig has no eye bone: the eyes are FaceGen mesh skinned
+// to the single "Head" bone.
 //
-// Reach (per tick, from renderer R = CSMenuProfModelRend*): require *(R+0x778) != 0 (model built);
-// X = *(R + ANIM_LOCATION) ; importer = *(X + importer) ; poseHolder = importer + POSEHOLDER (embedded,
-// not a deref). Verified at 0x140bbc2c0 + GetPosHolder (lea rax,[rcx+0x48]).
+// Reach from renderer R = CSMenuProfModelRend*: require *(R+0x778) != 0 (model built);
+// X = *(R + ANIM_LOCATION); importer = *(X + IMPORTER); poseHolder = importer + POSEHOLDER
+// (embedded, not a deref). Verified at 0x140bbc2c0 + GetPosHolder (lea rax,[rcx+0x48]).
 pub const PROFILE_LOOKAT_ANIM_LOCATION_OFFSET: usize = 0x948;
 pub const PROFILE_LOOKAT_IMPORTER_OFFSET: usize = 0x20;
 pub const PROFILE_LOOKAT_POSEHOLDER_OFFSET: usize = 0x48;
@@ -27,41 +26,30 @@ pub const HKA_SKELETON_BONES_SIZE_OFFSET: usize = 0x38; // i32 bone count
 pub const HKA_BONE_STRIDE: usize = 0x10;
 pub const HKA_BONE_NAME_OFFSET: usize = 0x0; // hkStringPtr (char* ASCII; mask bit0 owner flag)
 /// `dirtyFlags[idx] |= this` marks a bone's model-space transform stale so `updateBoneModelSpace`
-/// rebuilds it (and its descendants) from the local pose before the offscreen render.
+/// rebuilds it (and its descendants) from the local pose.
 pub const POSE_DIRTY_MODEL_SPACE_BIT: u32 = 0x2;
-/// Bone names we drive (standard ER c0000 names, confirmed via the ragdoll bone map 0x141d73600).
+/// Standard ER c0000 bone names, confirmed via the ragdoll bone map 0x141d73600.
 pub const LOOKAT_BONE_HEAD: &str = "Head";
 pub const LOOKAT_BONE_NECK: &str = "Neck";
 pub const LOOKAT_BONE_SPINE2: &str = "Spine2";
-/// Max bones we will scan/dump (a c0000 skeleton is well under this; bounds the runtime enumeration).
+/// Bound on the bone enumeration (a c0000 skeleton is well under this).
 pub const LOOKAT_MAX_BONES: usize = 512;
-/// Cursor -> look angle gains (radians at the window edge). Head carries the bulk (eyes are welded to
-/// it); neck/spine2 add a natural distributed turn. Yaw = horizontal, pitch = vertical. Sign + which
-/// local bone axis each maps to need one runtime visual calibration (the portrait camera mirrors L/R).
-/// Gain calibration is blocked until the model faces the camera (2026-06-30): once the posed model
-/// re-rasterizes per frame, the rendered head shows the back of the head at both cursor extremes and at
-/// center (look-at~0) -- so the model root/skeleton renders facing away, independent of these gains
-/// (cutting them 6x in calib-6 changed nothing). Until the facing is fixed (camera orbit to the model's
-/// front; cf the concurrent PROFILE_CAM_FACE_YAW effort) the face is not visible, so the look-at strength
-/// cannot be visually tuned. Keeping the original gains (they gave a clear ~23-37/px head-turn signal).
+/// Look angle gains (radians at the window edge); the head carries most of the turn.
 pub const LOOKAT_HEAD_YAW_GAIN: f32 = 0.34;
 pub const LOOKAT_HEAD_PITCH_GAIN: f32 = 0.22;
 pub const LOOKAT_NECK_YAW_GAIN: f32 = 0.15;
 pub const LOOKAT_NECK_PITCH_GAIN: f32 = 0.10;
 pub const LOOKAT_SPINE2_YAW_GAIN: f32 = 0.08;
 pub const LOOKAT_SPINE2_PITCH_GAIN: f32 = 0.05;
-/// Per-renderer-slot cached look-at state: the resolved Head/Neck/Spine2 bone indices and the latched
-/// base (idle) local quaternions, captured once so the per-tick rotation composes from an immutable
-/// base (drift-free). `-1` index = bone not found in this slot's skeleton.
+/// Per-renderer-slot look-at state: resolved bone indices (`-1` = not found) and the idle local
+/// quaternions.
 #[derive(Clone, Copy, Debug)]
 pub struct LookatSlot {
     pub head: i32,
     pub neck: i32,
     pub spine2: i32,
-    /// Idle (clean) local quaternions for Head/Neck/Spine2, latched once from the freshly-rebuilt
-    /// pose so the per-frame look-at composes `base ⊗ delta` (drift-free) instead of `current ⊗ delta`
-    /// (which compounds at 60 Hz when the draw-phase task drives every frame). Re-latched on rebuild
-    /// (the slot is reset to `None` each model rebuild, so this re-captures the clean pose).
+    /// Idle local quaternions, latched once per model rebuild so each frame composes
+    /// `base ⊗ delta` instead of compounding `current ⊗ delta`.
     pub head_base: [f32; 4],
     pub neck_base: [f32; 4],
     pub spine2_base: [f32; 4],
@@ -69,132 +57,86 @@ pub struct LookatSlot {
 }
 pub static PROFILE_LOOKAT_SLOTS: std::sync::Mutex<[Option<LookatSlot>; 10]> =
     std::sync::Mutex::new([None; 10]);
-/// One-shot latch: dump a single checker frame (slot 103) to see what the non-published frames hold.
+/// One-shot latch: dump a single checker frame (slot 103).
 pub use er_telemetry_core::counters::PROFILE_CHECKER_DUMPED;
-/// Look-at internals retained for the neutral portrait render/publish pump: apply count, resolved bone
-/// indices, live bone count, and a one-shot bone-name dump latch (bit per slot).
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_APPLY_CALLS;
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_BONE_COUNT;
+/// One-shot bone-name dump latch, a bit per slot.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_BONES_DUMPED_MASK;
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_HEAD_IDX;
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_NECK_IDX;
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_SPINE2_IDX;
 pub use er_telemetry_core::counters::PROFILE_READBACK_CHECKER;
-// PROFILE_READBACK_DEFERRED_SOME / _NONBLACK re-exports removed 2026-08-31 with the counters: the
-// deferred-readback diagnostic they described was deleted, so both read 0 forever while still being
-// printed as `defer_some=`/`defer_nonblack=`. See er-telemetry-core/src/counters.rs.
-/// DIAGNOSTIC: per-frame readback outcomes -- how many readbacks returned content, and how many of those
-/// were classified as a checker/placeholder (so did not publish). `oracle_profile_readback_some` /
-/// `oracle_profile_readback_checker`; `_some - _checker` == the publish count.
+/// Readbacks that returned content; `_some - _checker` == the publish count.
 pub use er_telemetry_core::counters::PROFILE_READBACK_SOME;
-/// `updateBoneModelSpace` (`0x1416568b0`). The
-/// render calls this (via `GetBoneModelSpace`) each frame to rebuild `modelSpaceBoneData` from the
-/// (anim-imported) `localSpaceBoneData` for every dirty bone. We hook it: before the original runs, we
-/// compose the cursor rotation onto the Head/Neck/Spine2 local quaternions and mark all bones dirty, so
-/// the original's recompute cascades our rotation into the final pose the render skins from. This is the
-/// only injection point that survives the per-frame anim re-import (a game-task write is clobbered).
+/// `updateBoneModelSpace` (`0x1416568b0`): rebuilds `modelSpaceBoneData` from the anim-imported
+/// `localSpaceBoneData` for every dirty bone, each frame. The only injection point that survives
+/// the per-frame anim re-import (a game-task write is clobbered).
 pub const UPDATE_BONE_MODEL_SPACE_RVA: usize = 0x16568b0;
-/// Per-frame per-model push task (`0x140bbc2c0`). `fn(renderer, frame)`: if model_ins(+0x778) && X(+0x948) it reads importer=*(X+0x20) and calls
-/// the submodel propagation `0x1409eb100(model_ins, frame, importer)` which copies the importer's
-/// model-space bones into every submodel's own poseHolder.modelSpaceBoneData (what the GPU skins from).
-/// We hook it: write our Head/Neck/Spine2 rotation into the importer PoseHolder + updateBoneModelSpace
-/// before the original, so the original propagates our pose to the submodels at 60 Hz with the correct
-/// `frame` arg (which we cannot synthesize -- it feeds the render-entity commit + cloth). See bd
-/// portrait-lookat-submodel-propagation-RE-2026-06-29.
+/// Per-frame per-model push task (`0x140bbc2c0`), `fn(renderer, frame)`: if model_ins(+0x778) &&
+/// X(+0x948) it reads importer=*(X+0x20) and calls `0x1409eb100(model_ins, frame, importer)`, which
+/// copies the importer's model-space bones into every submodel's poseHolder (what the GPU skins
+/// from). Hooked because the `frame` arg, which feeds the render-entity commit and cloth, cannot be
+/// synthesized.
 pub const PROFILE_PER_FRAME_PUSH_RVA: usize = 0xbbc2c0;
 pub static PROFILE_PERFRAME_HOOK_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub use er_telemetry_core::counters::PROFILE_PERFRAME_HOOK_HITS;
 pub use er_telemetry_core::counters::PROFILE_PERFRAME_HOOK_INSTALLED;
-/// Profile-renderer update task (`0x140bbc310`). `fn(renderer, FD4TaskData*)`: runs the FD4 state-machine stepper (vtable+0xc0) then refreshes the
-/// model transform/animation (anim step with `*(td+8)` delta-time, model matrix, FaceData) for the tick.
-/// Paired with the draw task (== `PROFILE_PER_FRAME_PUSH_RVA`). RE-confirmed: both are `CSEzUpdateTask`s
-/// the renderer self-registers; post-Continue their ResMan driver under-schedules them (~4-19x/loading
-/// screen) so the model rasterizes sparsely. We drive both ourselves per render-thread frame to make the
-/// portrait re-rasterize the live look-at pose every frame. See keepalive-pool-refuted-readback-crossqueue.
+/// Profile-renderer update task (`0x140bbc310`), `fn(renderer, FD4TaskData*)`: runs the FD4
+/// state-machine stepper (vtable+0xc0), then the anim step with `*(td+8)` delta-time, the model
+/// matrix and FaceData. A `CSEzUpdateTask` paired with the draw task (`PROFILE_PER_FRAME_PUSH_RVA`);
+/// after Continue ResMan runs both only ~4-19 times per loading screen.
 pub const PROFILE_MODEL_UPDATE_TASK_RVA: usize = 0xbbc310;
-/// `FD4Singleton<CS::CSCloth>` instance pointer -- the world cloth manager. Address 0x143d7cfb8
-/// (data; disasm-verified: its readers load `[0x143d7cfb8]`, `test rcx,rcx`, and DLPanic
-/// "accessed an uninitialized singleton" (FD4Singleton.h:0xb4) when null). Our profile-model update/draw
-/// drive triggers that model's cloth release; at shutdown CSCloth is freed first, so driving it then is a
-/// hard CTD (DLPanic is a native abort, not a catchable Rust panic). We must skip our drive when null.
+/// `FD4Singleton<CS::CSCloth>` instance pointer at 0x143d7cfb8 (its readers load `[0x143d7cfb8]`,
+/// `test rcx,rcx`, and DLPanic "accessed an uninitialized singleton" (FD4Singleton.h:0xb4) when
+/// null). Driving the profile model runs its cloth release, so the drive is skipped while null.
 pub const CS_CLOTH_GLOBAL_RVA: usize = 0x3d7cfb8;
-/// Menu-model ANIM BIND (RVA `0xbbbdf0`). `fn(renderer, &anim_id_i32, force, mode)`: stops the
-/// current anim entry (via the handle at +0x96c), resolves + plays `anim_id` on the model's anim
-/// holder X(+0x948), and caches id/handle at +0x968/+0x96c; id -1 unbinds (handle := the null
-/// sentinel). Early-returns on an unchanged id unless `force != 0`. The update task steps the bound
-/// anim by frame-dt each call only while `+0x96c != sentinel` -- see bd
-/// `portrait-anim-bind-RE-corrects-6hz-gate-2026-07-03` (corrects the earlier "~6Hz gparam gate"
-/// reading). The native profile pipeline binds id 0 (FUN_140bbfda0 <- refresh FUN_1409abcd0), which
-/// is the static menu pose -- that, not cadence, is why the loading portrait never moved.
+/// Menu-model anim bind (`0xbbbdf0`), `fn(renderer, &anim_id_i32, force, mode)`: stops the current
+/// anim entry (handle at +0x96c), plays `anim_id` on the anim holder X(+0x948), and caches id/handle
+/// at +0x968/+0x96c; id -1 unbinds (handle := the null sentinel). Returns early on an unchanged id
+/// unless `force != 0`. The update task steps the bound anim only while `+0x96c != sentinel`. The
+/// native pipeline binds id 0 (FUN_140bbfda0 <- refresh FUN_1409abcd0), the static menu pose.
 pub const PROFILE_ANIM_BIND_RVA: usize = 0xbbbdf0;
-/// Null anim-handle sentinel global `DAT_143b40490` (data RVA). The CSMenuAsmModelRend
-/// ctor inits renderer+0x96c to this global's value.
+/// Null anim-handle sentinel global `DAT_143b40490`; the CSMenuAsmModelRend ctor initializes
+/// renderer+0x96c from it.
 pub const PROFILE_ANIM_NULL_HANDLE_RVA: usize = 0x3b40490;
 /// The bound-anim handle cache on the renderer (low16 = anim-entry index, high16 = generation).
 pub const PROFILE_ANIM_HANDLE_OFFSET: usize = 0x96c;
-/// Idle anim ids to bind on the loading portrait, in order. The menu model's anim holder is built
-/// from the full c0000 ANIBND (`0x140bbcf90`: `AnibndRepositoryImp::GetResCap(L"c0000")` ->
-/// `0x1401ac280` -> renderer+0x948), so base c0000 anim ids resolve -- not just menu poses.
-/// 3000000 = the in-world standing idle (grounded: our own in-world telemetry reports
-/// `current_animation_id = 3000000`; visibly more movement than the menu idles, per user request
-/// 2026-07-03). 0x18696=100022 / 0x1863c=99900 are the CSMenuPlayerModelRend ctor's equip-menu
-/// idles. The first id whose bind leaves a real handle (!= sentinel and != 0xffffffff
-/// resolve-failure) wins; a failed candidate leaves no active entry, so falling through is
-/// side-effect-free beyond having stopped the static pose anim.
+/// Idle anim ids to bind, in order. The anim holder is built from the full c0000 ANIBND
+/// (`0x140bbcf90`: `AnibndRepositoryImp::GetResCap(L"c0000")` -> `0x1401ac280` -> renderer+0x948),
+/// so base c0000 ids resolve. 3000000 is the in-world standing idle (in-world telemetry reports
+/// `current_animation_id = 3000000`); 100022 / 99900 are the CSMenuPlayerModelRend ctor's equip-menu
+/// idles. The first id whose bind leaves a real handle (not the sentinel, not 0xffffffff) wins; a
+/// failed candidate leaves no active entry.
 pub use crate::portrait_equip_restore::{
     CHR_ASM_ARM_STYLE_TWO_HANDED, PORTRAIT_IDLE_ANIM_IDS, PORTRAIT_IDLE_ANIM_IDS_TWO_HANDED,
     portrait_idle_anim_ids,
 };
 pub use er_telemetry_core::counters::PORTRAIT_ANIM_BOUND_LOC;
-/// The (renderer, anim-holder X) pair the idle anim was last bound on. The loading window's model
-/// is rebuilt several times (content-RT pin moves) and a rebuild either ctor's a new renderer
-/// (+0x968 = -1 -> static pose) or recreates X under the same renderer -- a one-shot bind latch
-/// left the displayed model static after churn (run anim-bind-noteardown-20260703-074216). Rebind
-/// whenever either pointer changes. (The engine helps once +0x968 survives: the model build fn
-/// re-binds `*(+0x968)` force=1 itself -- but a fresh renderer starts at -1, so we must track.)
+/// The (renderer, anim-holder X) pair the idle was last bound on. A rebuild either constructs a new
+/// renderer (+0x968 = -1, static pose) or recreates X, so rebind when either changes.
 pub use er_telemetry_core::counters::PORTRAIT_ANIM_BOUND_RENDERER;
 pub use er_telemetry_core::counters::PORTRAIT_DRIVE_TICKS;
-/// Rebuild-driver tripwire (2026-07-03): the portrait model is torn down + rebuilt ~1/s even with
-/// the kick live-model guard (runs #2/#3: 85-94 rebinds, native anim-0 rebound each time), which is
-/// why nothing ever visibly animated. Per drive frame we sample the renderer's request/teardown
-/// latches (+0x754/+0x755/+0x756) and re-run `STEP_Wait_Play`'s own FaceData compare
-/// (`GetFaceDataBuffer(renderer_FaceData@+0x788, true)` vs the staged buffer at +0x218, 0x120
-/// bytes): a mismatch makes the step invalidate the model (`0x1409ee1b0`) every tick -- and we
-/// drive that step at 60Hz. `NEQ_TICKS`/`DRIVE_TICKS` ~= 1.0 convicts the FaceData loop; latch
-/// bytes != 0 at rebind time convict a latch raiser instead.
+/// Rebuild tripwire: drive frames where `STEP_Wait_Play`'s own FaceData compare
+/// (`GetFaceDataBuffer(renderer_FaceData@+0x788, true)` vs the staged buffer at +0x218, 0x120 bytes)
+/// mismatched, which makes the step invalidate the model (`0x1409ee1b0`). `NEQ_TICKS / DRIVE_TICKS`
+/// near 1.0 means a FaceData loop.
 pub use er_telemetry_core::counters::PORTRAIT_FACEDATA_NEQ_TICKS;
-/// The renderer the kick was issued on. Run #10 measured the async build at 94ms (kick +16.19s ->
-/// model-live +16.28s), refuting the streaming-contention theory -- the model dies at ~+17s because
-/// the continue TEARDOWN frees the menu-era renderer we kicked, and our post-teardown table rebuild
-/// creates new renderer objects the slot-only latch refused to re-kick. Re-kick when the table's
-/// renderer identity changes; the 755-landmine fix makes a re-kick on the fresh modelless renderer
-/// safe (754-only).
+/// The renderer the kick was issued on. The continue teardown frees the menu-era renderer and our
+/// table rebuild creates new ones, so re-kick when the renderer identity changes.
 pub use er_telemetry_core::counters::PORTRAIT_KICK_RENDERER;
-/// Slot-KEYED kick latch (rebuild-storm root fix, run #4 tripwire `latches=0/1/0`; slot-keyed per
-/// user eyewitness 2026-07-03 "wrong character rendered the whole load, no swap"). The engine's
-/// global refresh (FUN_1409abcd0) raises the +0x754/+0x755 request latches once per profile
-/// data change, gated on both reading 0. Our cadence re-kick hit the mid-pipeline phase where the
-/// model is dead and the latches are already consumed, re-raising them -- so `STEP_Wait_Play` saw
-/// +0x755 != 0 on every pass and re-entered the rebuild state (7) forever: ~1 rebuild/second, anim
-/// reset to pose 0 each time, lighting reset = the user-visible shadow flicker, portrait never
-/// animated. A blanket one-shot is wrong the other way: ac0 (`portrait_loaded_slot`) can still be
-/// the previous session's slot at first-kick time, and the storm's re-kick was what accidentally
-/// swapped in the correct character once ac0 flipped. Latch = kicked slot + 1 (0 = none): each slot
-/// value kicks exactly once per window, so the ac0 flip produces one deterministic corrective
-/// rebuild. Reset by `loading_portrait_window_reset`.
+/// Kick latch keyed by slot + 1 (0 = none). The engine's refresh (FUN_1409abcd0) raises the
+/// +0x754/+0x755 request latches once per profile data change, gated on both reading 0; re-kicking
+/// mid-pipeline re-raised them and `STEP_Wait_Play` rebuilt forever (~1/s, flickering shadows).
+/// A plain one-shot is wrong too: ac0 may still name the previous slot at first kick. Each slot
+/// value kicks once per window, so the ac0 flip gives one corrective rebuild. Reset by
+/// `loading_portrait_window_reset`.
 pub use er_telemetry_core::counters::PORTRAIT_KICK_SLOT_KEY;
-/// Last confirmed loaded slot + 1 seen by the display tick (0 = none yet). User directive
-/// 2026-07-03: never show the previous character's head between selecting a character and the
-/// load-commit -- ac0 flips at deserialize, and pixels published before the flip belong to the old
-/// slot's model. On a flip the displayed snapshot is wiped instantly (hidden) and the corrective
-/// kick republished the right head when ready. Residual gap: the stale-slot pixels can still show
-/// for the ac0-flip latency (~1s) on a cross-character manual reload; the proper future source for
-/// "what was clicked" is the load dialog's selected row, not ac0.
+/// Last confirmed loaded slot + 1 seen by the display tick (0 = none). On an ac0 flip the displayed
+/// snapshot is hidden at once, so the previous character's head is never shown.
 pub use er_telemetry_core::counters::PORTRAIT_LAST_CONFIRMED_SLOT;
-/// ac0 flaps transiently mid-load (run #16: 5->3->5->3 within 1.3s -- load-time code touches other
-/// slots), so a raw slot change must persist for `PORTRAIT_SLOT_FLIP_ACCEPT_TICKS` consecutive
-/// present ticks (~1s) before the pipeline believes it. Candidate = the differing value + 1;
-/// streak = consecutive ticks it has held.
+/// ac0 flaps mid-load (5->3->5->3 within 1.3s), so a slot change must hold for
+/// `PORTRAIT_SLOT_FLIP_ACCEPT_TICKS` present ticks (~1s). Candidate = the differing value + 1.
 pub use er_telemetry_core::counters::PORTRAIT_SLOT_FLIP_CANDIDATE;
 pub use er_telemetry_core::counters::PORTRAIT_SLOT_FLIP_STREAK;
 pub use er_telemetry_core::counters::PORTRAIT_WINDOW_RETARGETS_SUPPRESSED;
@@ -210,11 +152,8 @@ pub const PORTRAIT_WINDOW_TARGET_PICK_NO: usize = 0;
 /// nothing may replace it for the life of the window.
 pub const PORTRAIT_WINDOW_TARGET_PICK_YES: usize = 1;
 pub const PORTRAIT_SLOT_FLIP_ACCEPT_TICKS: usize = 60;
-/// Depth-key branch attribution (the black-background-on-reload bug): every key call ends in
-/// exactly one of applied-fresh / applied-cached / no-mask (fail-open, the black frames); the
-/// readback-side counters split the no-mask cause (async in-flight skip vs depth resource find
-/// failure vs dims mismatch vs no-gap). The old one-shot logs burned in window 1 and hid all
-/// window-2+ behavior.
+/// Depth-key outcomes: every key call ends in applied-fresh, applied-cached or no-mask; the
+/// readback counters split the no-mask cause (in-flight skip, find failure, dims mismatch, no gap).
 pub use er_telemetry_core::counters::DEPTH_KEY_CACHED;
 pub use er_telemetry_core::counters::DEPTH_KEY_NOMASK;
 pub use er_telemetry_core::counters::DEPTH_RB_DIMS_MISMATCHES;
@@ -223,15 +162,11 @@ pub use er_telemetry_core::counters::DEPTH_RB_INFLIGHT_SKIPS;
 pub use er_telemetry_core::counters::DEPTH_RB_NOGAP;
 pub use er_telemetry_core::counters::PORTRAIT_PUMP_BLOCK_MULTI;
 pub use er_telemetry_core::counters::PORTRAIT_PUMP_BLOCK_OFF;
-/// Count of frames where the profile renderer/offscreen object exists, but one of the four native
-/// offscreen texture wrappers is not ready for `0x141a06340`: wrapper is null or wrapper+0x40 is null.
-/// Windows crash 2026-07-14 (1.16.2) hit `0x141e937f0` with rcx=0x20 because `0x141a06340` passed a null
-/// wrapper+0x40 into the GX resource-state classifier; skip the drive until all four wrappers are ready.
+/// Frames where one of the four offscreen texture wrappers, or its `wrapper+0x40`, is null; see
+/// `PROFILE_OFFSCREEN_SETTLE_FRAMES`.
 pub use er_telemetry_core::counters::PORTRAIT_PUMP_BLOCK_OFF_RESOURCE;
-/// Pump-block reason counters (run #7: modeldraws froze at 250 ~10s before the load-completed
-/// window reset, cause unattributed). One per gate in the pump's path: renderer table entry
-/// invalid, vtable mismatch (renderer freed/replaced), offscreen pointer invalid, multi-model
-/// (menu churn). Exported as oracles + printed in the sweep line so a stall names its gate.
+/// Pump-block counters, one per gate: table entry invalid, vtable mismatch, offscreen invalid,
+/// multi-model (menu churn).
 pub use er_telemetry_core::counters::PORTRAIT_PUMP_BLOCK_R;
 pub use er_telemetry_core::counters::PORTRAIT_PUMP_BLOCK_VTABLE;
 /// The renderer's staged FaceData compare buffer (`param_1 + 0x43` longlongs) and embedded FaceData
@@ -240,34 +175,23 @@ pub const PROFILE_RENDERER_FACEDATA_CMP_OFFSET: usize = 0x218;
 pub const PROFILE_RENDERER_FACEDATA_OBJ_OFFSET: usize = 0x788;
 pub const PROFILE_FACEDATA_CMP_LEN: usize = 0x120;
 pub use er_telemetry_core::counters::PORTRAIT_ANIM_BIND_ATTEMPTS;
-/// Idle-anim bind state: 0 = not attempted this load window, 1 = bound (real handle), 2 = every
-/// candidate failed to resolve. Reset by `loading_portrait_window_reset` so the next load rebinds.
+/// 0 = not attempted this window, 1 = bound, 2 = every candidate failed. Reset by
+/// `loading_portrait_window_reset`.
 pub use er_telemetry_core::counters::PORTRAIT_ANIM_BIND_STATE;
-/// The idle anim id that actually bound (0 until success). `oracle_portrait_anim_bound_id`.
+/// The idle anim id that bound (0 until success).
 pub use er_telemetry_core::counters::PORTRAIT_ANIM_BOUND_ID;
-/// renderer+0x96c after the last bind attempt. `oracle_portrait_anim_handle`.
+/// renderer+0x96c after the last bind attempt.
 pub use er_telemetry_core::counters::PORTRAIT_ANIM_HANDLE;
-/// renderer+0x96c read just before the first bind attempt; a value != sentinel proves the native
-/// anim-0 (static pose) bind resolved on this model, i.e. anim resources are loaded for it.
+/// renderer+0x96c before the first bind; != sentinel means the native anim-0 bind resolved.
 pub use er_telemetry_core::counters::PORTRAIT_ANIM_HANDLE_BEFORE;
-/// Runtime value of the null-handle sentinel global (validates the sentinel RE at runtime; also
-/// settles whether it ever changes mid-run -- the old "~6Hz gparam word" theory predicts changes,
-/// the corrected sentinel reading predicts a constant).
+/// Runtime value of the null-handle sentinel global.
 pub use er_telemetry_core::counters::PORTRAIT_ANIM_SENTINEL;
-/// Companion LUMA-delta gauge on the same downsample grid (same units): measures the per-frame
-/// lighting flicker (plus any luma-visible motion). Comparing luma vs alpha metrics separates "the
-/// lighting changed" from "the body moved"; this also finally quantifies the reported flicker.
+/// Luma delta on the motion metric's grid: lighting flicker, to compare against the alpha motion.
 pub use er_telemetry_core::counters::PORTRAIT_LUMA_FLICKER_LAST;
 pub use er_telemetry_core::counters::PORTRAIT_LUMA_FLICKER_MAX;
-/// Pixel-motion oracle (the AGENTS.md rendered-output proof gate for "the portrait animates"),
-/// lighting-immune by construction: the scene's lighting visibly changes every frame (user report
-/// 2026-07-03), so raw luma diffs cannot be the motion oracle. Instead this diffs the depth-keyed
-/// alpha silhouette (mean abs alpha delta x1000 between successive published frames on a 32x32
-/// downsample): alpha comes from the depth buffer via `apply_depth_alpha_key` (applied to the pixels
-/// before publish), and depth does not respond to lighting -- only actual body/silhouette motion
-/// moves it. Updated only when both the current and previous frame carry a real cutout (some
-/// transparent cells), so fail-open unkeyed frames cannot fake a spike. `_last` per publish, `_max`
-/// per run: an idle anim must push `_max` clearly above ~0 while lighting flicker alone cannot.
+/// Pixel-motion oracle, immune to lighting (which changes every frame): mean abs delta x1000 of the
+/// depth-keyed alpha silhouette between successive published frames, on a 32x32 downsample. Only
+/// frames that both carry a cutout count. An idle anim must push `_max` clearly above 0.
 pub use er_telemetry_core::counters::PORTRAIT_MOTION_METRIC_LAST;
 pub use er_telemetry_core::counters::PORTRAIT_MOTION_METRIC_MAX;
 /// One published frame's 32x32 downsample planes for the motion/flicker metrics:
@@ -281,59 +205,44 @@ pub use er_telemetry_core::counters::PROFILE_COLOR_FROM_BUNDLE_WINDOW_MARK;
 pub use er_telemetry_core::counters::PROFILE_COLOR_FROM_SCAN_WINDOW_MARK;
 pub use er_telemetry_core::counters::PROFILE_DEPTH_FROM_BFS_WINDOW_MARK;
 pub use er_telemetry_core::counters::PROFILE_DEPTH_FROM_CHAIN_WINDOW_MARK;
-/// The live `FD4TaskData*` (`param_2`/`frame` arg) the engine passes to the profile draw task on its own
-/// (sparse) calls -- captured in `per_frame_push_hook`. The GX enqueue routes the model into the correct
-/// OFFSCREEN render pass via this context, so driving the draw with our draw-phase task_data renders to the
-/// wrong pass (nothing lands in the portrait RT). We reuse the most-recently-captured engine context for our
-/// per-frame drive instead. RE note: prior agents found this `frame` arg cannot be synthesized.
+/// The engine's `FD4TaskData*` captured in `per_frame_push_hook` from its own calls. The GX enqueue
+/// routes the model into the offscreen render pass through it; our draw-phase task_data renders to
+/// the wrong pass.
 pub use er_telemetry_core::counters::PROFILE_DRAW_TASK_CTX;
-/// Render-thread pump invocations skipped because the CSCloth singleton (`CS_CLOTH_GLOBAL_RVA`) was null
-/// -- i.e. the world cloth manager was already torn down (shutdown / return-to-title). Driving then would
-/// DLPanic on the profile model's cloth release; nonzero = the exit-time CTD was prevented.
+/// Pump runs skipped because CSCloth (`CS_CLOTH_GLOBAL_RVA`) was null.
 pub use er_telemetry_core::counters::PROFILE_DRIVE_CLOTH_SKIPS;
-/// Render-thread pump invocations skipped because the teardown fence was up (expect a handful per switch).
+/// Pump runs skipped because the teardown fence was up (a handful per switch is expected).
 pub use er_telemetry_core::counters::PROFILE_DRIVE_FENCE_SKIPS;
 pub use er_telemetry_core::counters::PROFILE_DRIVE_FENCE_SKIPS_WINDOW_MARK;
-/// Guard so `per_frame_push_hook` does not re-capture the context while we are driving it (only the engine's
-/// own natural calls should seed `PROFILE_DRAW_TASK_CTX`). Doubles as the render-thread busy flag of the
-/// teardown fence protocol (see `PROFILE_RENDERER_TEARDOWN_FENCE`): it is set before the fence check on the
-/// pump side, so the game-thread teardown can wait it out instead of freeing a renderer mid-drive.
+/// Set while we drive the draw task, so `per_frame_push_hook` captures `PROFILE_DRAW_TASK_CTX`
+/// only from the engine's calls. Also the busy flag of the teardown fence: set before the fence
+/// check, so the teardown can wait it out.
 pub use er_telemetry_core::counters::PROFILE_IN_OUR_DRIVE;
 pub use er_telemetry_core::counters::PROFILE_MULTI_MODEL_PUBLISH_SKIPS_WINDOW_MARK;
-/// Per-window publish-attribution marks: previous window-reset snapshot of each cumulative publish/skip
-/// counter, so `loading_portrait_window_reset` can log per-window deltas (a frozen-on-prior-character
-/// window shows clean=0 plus its dominant skip class). Written only from the reset.
+/// Previous window-reset snapshots of the publish/skip counters, for per-window deltas. Written only
+/// by `loading_portrait_window_reset`.
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_CLEAN_WINDOW_MARK;
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_TORN_WINDOW_MARK;
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_UNKEYED_WINDOW_MARK;
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_UNPAIRED_WINDOW_MARK;
-/// Cross-thread teardown fence (freeze-after-capture relaxation, 2026-07-03). The
-/// game-thread profile-renderer teardown (`profile_renderer_teardown_spare_hook`) raises this before any
-/// delete-enqueue runs (orphan reclaim + native table teardown) and lowers it after the native original
-/// returns; the render-thread pump sets `PROFILE_IN_OUR_DRIVE` first and then skips its drive while the
-/// fence is up. Both sides are SeqCst, so either the pump sees the fence and skips, or the teardown sees
-/// the pump busy and waits -- closing the drive-vs-teardown TOCTOU UAF (three crash flavors: Scaleform
-/// dtor, GX-queue null, garbage-vtable RIP) structurally instead of by freezing the drive after the first
-/// captured frame.
+/// Teardown fence. `profile_renderer_teardown_spare_hook` raises it before any delete-enqueue
+/// (orphan reclaim and the native table teardown) and lowers it after the original returns; the
+/// pump sets `PROFILE_IN_OUR_DRIVE` first and skips while the fence is up. Both SeqCst, so one side
+/// always yields and a renderer is never freed mid-drive.
 pub use er_telemetry_core::counters::PROFILE_RENDERER_TEARDOWN_FENCE;
 pub use er_telemetry_core::counters::PROFILE_RT_PIN_SWITCHES_WINDOW_MARK;
-/// Teardown fence waits that hit the bounded 10ms cap and proceeded anyway. Must stay 0 -- nonzero means
-/// one frame of the old TOCTOU exposure leaked through (still strictly better than every frame).
+/// Fence waits that hit the 10ms cap and proceeded anyway. Must stay 0.
 pub use er_telemetry_core::counters::PROFILE_TEARDOWN_FENCE_TIMEOUTS;
-/// Teardowns that found the pump mid-drive and waited for it to exit (any value is fine; proves the fence
-/// engaged rather than racing).
+/// Teardowns that found the pump mid-drive and waited for it.
 pub use er_telemetry_core::counters::PROFILE_TEARDOWN_FENCE_WAITS;
-// `PORTRAIT_MIN_TRANSPARENT_PCT` moved to `bridge` (2026-08-21). It is no longer only the capture
-// half's publish floor: the compositor now applies the same floor before it draws, and this module
-// is `#[cfg(windows)]` while `portrait_overlay` is not, so the shared number had to live somewhere
-// both can see. It still arrives here through the crate prelude, so the uses below are unchanged.
+// `PORTRAIT_MIN_TRANSPARENT_PCT` lives in `bridge`, shared with the compositor, and arrives here
+// through the prelude.
 /// Frames whose mask cut something but under the floor (the partial-mask band) -- held, counted.
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_LOWMASK;
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_LOWMASK_WINDOW_MARK;
-/// Window mark for checker-classified readback frames (run 6 window 9: 266 frames vanished from the
-/// publish[] accounting because checker frames were counted in no window class).
+/// Window mark for checker-classified readback frames.
 pub use er_telemetry_core::counters::PROFILE_READBACK_CHECKER_WINDOW_MARK;
-/// One-shot latch for the per-run ProfileSummary slot->character-name dump (hi2 attribution).
+/// One-shot latch for the per-run ProfileSummary slot->character-name dump.
 pub use er_telemetry_core::counters::PROFILE_SLOT_NAMES_DUMPED;
 /// Per-window EMA of accepted tear scores (adaptive baseline for textured characters whose honest
 /// frames score high on the vertical-luma metric). 0 = window fresh; reset at each window reset.
@@ -342,13 +251,11 @@ pub use er_telemetry_core::counters::PROFILE_TEAR_EMA;
 /// how long the make-before-break bridge held the prior head. Snapshot + reset per window.
 pub use er_telemetry_core::counters::PROFILE_WINDOW_FIRST_KEYED_DISPLAY;
 pub use er_telemetry_core::counters::PROFILE_WINDOW_FIRST_KEYED_DISPLAY_LAST;
-// Native scene-alpha KEYING (strategy pivot 2026-07-03). RVAs read directly from the
-// disassembly of the engine's own offscreen clear (`0x140bb8e90`): pop a GX frame context from
-// g_GxDrawContext (pointer global at GX_DRAW_CONTEXT_RVA), clear the scene bundle's RTV
-// (bundle+0x30) through the frame's subcontext (+0x25c8), release the frame context. We replicate
-// that body with clear color {0,0,0,0} (the engine uses the shared opaque-black FloatVector4 at
-// 0x1432a3f30, read from many sites and not patchable), so the RT's alpha channel becomes the
-// native subject mask once the pump redraws only the model each frame.
+// Native scene-alpha keying, from the disassembly of the engine's offscreen clear (`0x140bb8e90`):
+// pop a GX frame context from g_GxDrawContext (GX_DRAW_CONTEXT_RVA), clear the scene bundle's RTV
+// (bundle+0x30) through the frame's subcontext (+0x25c8), release the frame context. Replicated
+// with clear color {0,0,0,0}: the engine's opaque-black FloatVector4 at 0x1432a3f30 is shared by
+// many sites and not patchable.
 /// RVA of the GX frame-context pop (`0x1419e8d90`).
 pub const GX_FRAME_CTX_POP_RVA: usize = 0x19e8d90;
 /// RVA of the ClearRTV wrapper (`0x1419e4370`).
@@ -358,77 +265,57 @@ pub const GX_CLEAR_RTV_WRAPPER_RVA: usize = 0x19e4370;
 pub const GX_FRAME_CTX_RELEASE_RVA: usize = 0x19edf80;
 /// Offset of the clear-target subcontext pointer inside a popped GX frame context.
 pub const GX_FRAME_SUBCTX_OFFSET: usize = 0x25c8;
-/// Diagnostic: the captured engine ctx pointer + its `+8` delta-time bits, logged once, to learn whether the
-/// context is a stable persistent structure (safe to reuse across frames) or a transient per-call one.
+/// One-shot log of the captured engine ctx and its `+8` delta-time.
 pub use er_telemetry_core::counters::PROFILE_DRAW_TASK_CTX_LOGGED;
 /// One-shot latch for the model node-array enumerator (backdrop-part identification).
 pub use er_telemetry_core::counters::PROFILE_MODEL_PARTS_DUMPED;
-/// Count of per-frame model draw-task drives we issue (the enqueue/rasterize). Pairs with
-/// `oracle_loading_bg_portrait_rgba_version`: once this is ~per-frame, the version should climb past the
-/// old stuck ~4 if the per-frame rasterize lands.
+/// Per-frame model draw-task drives we issue.
 pub use er_telemetry_core::counters::PROFILE_PERFRAME_MODEL_DRAWS;
-/// Oracle of whether the post-Continue spared renderer still has a live model post-Continue -- the
-/// persistent-model path the cycling menu can't give. (Its companion PROFILE_PERFRAME_SPARED_DRAWS was
-/// removed 2026-08-31: no writer, printed as `spared[... draws=]` forever at 0.)
+/// Whether the spared renderer still has a live model after Continue.
 pub use er_telemetry_core::counters::PROFILE_SPARED_MODEL_OK;
-/// Q4 keepalive oracle: g_GxDrawContext global (gamebase + this RVA). The offscreen draw rasterizes only
-/// when FUN_1419e8d90(ctx) returns non-zero, i.e. the GX render-pass queue is non-empty: *(ctx+0xf8) !=
-/// *(ctx+0x100). We read those two qwords non-destructively each draw frame (no pop) to detect whether a
-/// GX pass is queued -- the decisive runtime question for whether a post-Continue / now-loading offscreen
-/// render can produce pixels at all. Counters: total samples vs frames the queue was non-empty.
+/// g_GxDrawContext global. The offscreen draw rasterizes only when FUN_1419e8d90(ctx) returns
+/// non-zero, i.e. the GX render-pass queue is non-empty: *(ctx+0xf8) != *(ctx+0x100). Sampled
+/// without popping each draw frame.
 pub const GX_DRAW_CONTEXT_RVA: usize = 0x47f6400;
 pub const GX_DRAW_CONTEXT_QUEUE_HEAD_OFFSET: usize = 0xf8;
 pub const GX_DRAW_CONTEXT_QUEUE_TAIL_OFFSET: usize = 0x100;
 pub use er_telemetry_core::counters::PROFILE_GX_QUEUE_NONEMPTY;
 pub use er_telemetry_core::counters::PROFILE_GX_QUEUE_SAMPLES;
-/// GX SUBCONTEXT pool stat offsets (RE-confirmed via Initilize@0x1419eb250 + pop FUN_1419e8d90):
-/// the `+0xf0` member is a `Vector<subctx*>` whose floor pointer is at `+0xf8` and movable stack-top at
-/// `+0x100` (the pop checks `*(ctx+0xf8) == *(ctx+0x100)` for empty, else pops `*(top-8)`, `top -= 8`). So
-/// the number of free (poppable) subcontexts this frame == `(*(ctx+0x100) - *(ctx+0xf8)) / 8`. The
-/// `+0x110` field is a 32-bit lazy-init used-mask indexed by `subctx+0x2580 & 0x1f`; once the pool has been
-/// fully exercised its popcount == N (the allocated subcontext count = `min(config + clamp(threads,2,16),
-/// 32)`). Decisive OBSERVABLE: if free-depth stays > 0 across the loading screen, the pool is not the cause
-/// of the ~4x head refresh (pop never fails) -> the black readback is a cross-queue rasterize/sync issue.
+/// GX subcontext pool (Initilize@0x1419eb250 + pop FUN_1419e8d90): `+0xf0` is a `Vector<subctx*>`
+/// with floor at `+0xf8` and stack top at `+0x100` (empty when equal; pop takes `*(top-8)`), so free
+/// subcontexts == `(*(ctx+0x100) - *(ctx+0xf8)) / 8`. `+0x110` is a 32-bit used-mask indexed by
+/// `subctx+0x2580 & 0x1f`; once exercised its popcount is the allocated count
+/// `min(config + clamp(threads,2,16), 32)`.
 pub const GX_DRAW_CONTEXT_POOL_FLOOR_OFFSET: usize = 0xf8;
 pub const GX_DRAW_CONTEXT_POOL_TOP_OFFSET: usize = 0x100;
 pub const GX_DRAW_CONTEXT_POOL_USED_MASK_OFFSET: usize = 0x110;
 /// Most-recent free-depth sample (diagnostic).
 pub use er_telemetry_core::counters::PROFILE_GX_POOL_FREE_LAST;
-/// Min free-depth seen across the loading screen (init to usize::MAX; a value > 0 at run end proves the
-/// pool always had a poppable subcontext -> refutes the "pop fails 96%" pool-contention theory).
+/// Min free-depth across the loading screen (initialized to usize::MAX).
 pub use er_telemetry_core::counters::PROFILE_GX_POOL_FREE_MIN;
-/// Raw `+0x110` used-mask (popcount == N, the allocated subcontext count). Tells us the headroom under 32.
+/// Raw `+0x110` used-mask.
 pub use er_telemetry_core::counters::PROFILE_GX_POOL_USED_MASK;
-/// Registry of the live profile PoseHolder pointers the game-task tick has resolved as "ours" (0 =
-/// empty). The hook only applies look-at to a holder in this set; the c0000 head/neck/spine2 indices
-/// are the shared `PROFILE_LOOKAT_*_IDX` globals above, and the angle is the shared yaw/pitch below.
+/// The profile PoseHolders resolved as ours (0 = empty); the hook writes only these.
 pub static PROFILE_LOOKAT_HOLDERS: [AtomicUsize; 10] = [const { AtomicUsize::new(0) }; 10];
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_PITCH_BITS;
-/// Latest cursor look angles (f32 bits), written by the tick, read by the hook each render frame.
+/// Look angles (f32 bits), written by the tick, read by the hook.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_YAW_BITS;
-/// `updateBoneModelSpace` hook trampoline / install latch / per-frame hit count (RAM semaphore that the
-/// hook is firing for our holders -- the proof the injection point is on the menu render path).
+/// `updateBoneModelSpace` hook trampoline, install latch and hit count.
 pub static PROFILE_LOOKAT_HOOK_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_HOOK_HITS;
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_HOOK_INSTALLED;
-/// Set true once the draw-phase realtime task (`profile_lookat_realtime_draw_tick`) is live. While set,
-/// the `updateBoneModelSpace` detour skips its own look-at write (passthrough only): the draw-phase task
-/// owns the write+recompute+draw each frame via the trampoline, so the detour must not also post-multiply
-/// (that would double-apply / drift). The detour stays installed only to provide the clean recompute
-/// trampoline and to passthrough the engine's own natural recompute calls.
+/// Set while `profile_lookat_realtime_draw_tick` is live. The `updateBoneModelSpace` detour then
+/// passes through, providing only the clean recompute trampoline; a second write would
+/// double-apply the rotation.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_REALTIME;
-/// Count of per-tick offscreen re-render drives (`0x140bba880`). Without this the forced portrait only
-/// re-renders at the ~4s model-rebuild cadence, so the head appears to track the cursor with seconds of
-/// lag; driving the offscreen render each tick (menu phase only -- valid GxDrawContext) makes it smooth.
+/// Per-tick offscreen draw-step drives.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_RENDER_DRIVES;
-/// Draw-phase sweep (diagnostic): the realtime draw task is registered in each of these candidate CS
-/// task-group phases; every registration bumps its own `PROFILE_LOOKAT_PHASE_TICKS[i]` each frame, but
-/// only the phase whose index == `PROFILE_LOOKAT_SELECTED_PHASE` actually drives the draw. This lets one
-/// run measure which phases tick per-frame at the menu (vs GameSceneDraw, world-gated ~11%) and switch
-/// the active draw phase live (write the index to `er-quickload-lookat-phase.txt`) without recompiling,
-/// until one renders the portrait smoothly every frame. Order must match `LOOKAT_DRAW_PHASE_NAMES` and
-/// the registration array in `spawn_game_task`. Default = AdhocDraw (index 5): adjacent to GameSceneDraw
-/// (same draw region -> live GX pool) but not world-scene-gated, so the best first bet for per-frame.
+/// Draw-phase sweep (diagnostic): the draw task is registered in each of these task-group phases
+/// and every registration bumps `PROFILE_LOOKAT_PHASE_TICKS[i]`, but only index
+/// `PROFILE_LOOKAT_SELECTED_PHASE` draws. The index is read live from
+/// `er-quickload-lookat-phase.txt`. Order must match the registration array in `spawn_game_task`.
+/// Default AdhocDraw (5): in the draw region (live GX pool) but not world-scene-gated like
+/// GameSceneDraw.
 pub const LOOKAT_DRAW_PHASE_COUNT: usize = 8;
 pub const LOOKAT_DRAW_PHASE_NAMES: [&str; LOOKAT_DRAW_PHASE_COUNT] = [
     "Draw_Pre",
@@ -444,10 +331,9 @@ pub const LOOKAT_DRAW_PHASE_DEFAULT: usize = 5;
 pub static PROFILE_LOOKAT_PHASE_TICKS: [AtomicUsize; LOOKAT_DRAW_PHASE_COUNT] =
     [const { AtomicUsize::new(0) }; LOOKAT_DRAW_PHASE_COUNT];
 pub static PROFILE_LOOKAT_SELECTED_PHASE: AtomicUsize = AtomicUsize::new(LOOKAT_DRAW_PHASE_DEFAULT);
-/// FrameBegin-paced throttle counter for `profile_lookat_phase_diag_tick` (selector re-read + sweep log).
+/// Throttle counter for `profile_lookat_phase_diag_tick`.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_PHASE_DIAG_COUNTER;
-/// Per-stage validity counters for the look-at resolution chain on a fixed probe slot (slot 0), bumped
-/// every FrameBegin frame so the sweep log shows exactly where the ~89% drop is (vs guessing). Stages:
+/// Per-stage validity counters for the look-at chain on probe slot 0, bumped every FrameBegin:
 /// [0]=renderer table-valid, [1]=model_ins(+0x778), [2]=anim-holder X(+0x948), [3]=importer(*(X+0x20)),
 /// [4]=skeleton, [5]=local-bone-data, [6]=bone-count-sane, [7]=frames-probed (denominator).
 pub const PROFILE_LOOKAT_STAGE_COUNT: usize = 8;
@@ -463,170 +349,104 @@ pub const PROFILE_LOOKAT_STAGE_NAMES: [&str; PROFILE_LOOKAT_STAGE_COUNT] = [
 ];
 pub static PROFILE_LOOKAT_STAGE_OK: [AtomicUsize; PROFILE_LOOKAT_STAGE_COUNT] =
     [const { AtomicUsize::new(0) }; PROFILE_LOOKAT_STAGE_COUNT];
-/// Portrait pipeline generation (worker-offload switch-safety primitive, 2026-07-06). Bumped at the top
-/// of `loading_portrait_window_reset` so any portrait consume job still in flight on the worker thread can
-/// detect that a window reset happened while it was being processed: the consume re-reads this before it
-/// pins/publishes and DISCARDS if the value moved, so a stale head captured for the previous window can
-/// never be pinned/published into the next one. The render thread snapshots it into each job's `gen`.
+/// Portrait pipeline generation, bumped at the top of `loading_portrait_window_reset`. Each worker
+/// job snapshots it, and the consume discards the job if it moved, so a head captured for one
+/// window is never published into the next.
 pub use er_telemetry_core::counters::PORTRAIT_PIPELINE_GEN;
-/// READBACK stall split (diagnostic, 2026-07-06): microsecond accumulators for the three per-frame
-/// render-thread costs of the coherent portrait readback, so we can see how much of the load-time stall
-/// an ASYNC ring buffer could remove (it hides only the GPU-wait) vs what stays on the render thread
-/// (the CPU de-swizzle + the mask/key pass). `_COUNT` counts coherent readbacks; avg_us = sum/count.
-///   Wait      = ExecuteCommandLists + Signal + WaitForSingleObject (removable by async).
-///   DESWIZZLE = Map + color un-swizzle + depth f32-reinterpret (stays on the render thread).
-///   Mask      = apply_depth_alpha_key histogram/IoU in the caller (stays on the render thread).
+/// Microsecond accumulators for the readback's costs (avg = sum / count): wait =
+/// ExecuteCommandLists + Signal + WaitForSingleObject; deswizzle = Map + color un-swizzle + depth
+/// reinterpret; mask = `apply_depth_alpha_key`.
 pub use er_telemetry_core::counters::PORTRAIT_RB_COUNT;
 pub use er_telemetry_core::counters::PORTRAIT_RB_DESWIZZLE_US_SUM;
 pub use er_telemetry_core::counters::PORTRAIT_RB_MASK_COUNT;
 pub use er_telemetry_core::counters::PORTRAIT_RB_MASK_US_SUM;
 pub use er_telemetry_core::counters::PORTRAIT_RB_WAIT_US_SUM;
-/// Drive-freeze latch: set once a good capture publishes this load window, gating off the per-frame
-/// renderer drive (the freeze-after-capture UAF fix). Cleared at the window reset and at a confirm
-/// retarget, so the drive re-engages to render the newly-selected character. Distinct from
-/// `PROFILE_HAVE_KEYED_FRAME` below: this is per-window (freeze), that one is persistent (display).
+/// Set once a good capture publishes this window; cleared at the window reset and at a confirm
+/// retarget. Per window, unlike the persistent `PROFILE_HAVE_KEYED_FRAME`.
 pub use er_telemetry_core::counters::PROFILE_BAKE_RGBA_CAPTURED;
-/// One-shot guard for dumping the excluding-SRV content texture (slot 102) for visual inspection.
+/// One-shot guard for dumping the excluding-SRV content texture (slot 102).
 pub use er_telemetry_core::counters::PROFILE_CONTENT_EXCL_DUMPED;
-/// Display-availability signal: set the first time a real depth-KEYED (masked) portrait is published
-/// and not cleared at the window reset/retarget, so the last good masked head keeps displaying while
-/// the drive re-renders the next character. This is the make-before-break bridge: the composite shows
-/// this persisted frame until the new model produces its own keyed frame, which replaces it. Split
-/// from the drive-freeze latch so "re-engage the drive" and "keep showing the old head" are
-/// independent -- otherwise clearing the freeze to render the new model also blanked the display.
+/// Set the first time a depth-keyed portrait publishes and never cleared at a window reset or
+/// retarget: the make-before-break bridge that keeps the last good head up until the new model's
+/// first keyed frame replaces it.
 pub use er_telemetry_core::counters::PROFILE_HAVE_KEYED_FRAME;
 /// Draw-task frame counter for the live portrait render/publish pump.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_DRAW_FRAME;
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_RT_ALPHA_MAX;
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_RT_CHANGED;
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_RT_NONBLACK;
-/// Last RT center-region max RGB and max alpha (0..255) from the readback. The nonblack oracle only
-/// checks RGB, so a portrait that renders RGB content but with alpha=0 reads "nonblack" yet GFx
-/// alpha-composites it to fully transparent (black shows through). rgb_max>0 with alpha_max==0 is the
-/// signature of "renders black despite content" via a zero/premultiplied alpha channel.
+/// Last RT center max RGB and max alpha (0..255). rgb_max > 0 with alpha_max == 0 is content that
+/// GFx composites as fully transparent.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_RT_RGB_MAX;
-/// In-process pixel oracle (replaces the human-eyeball check). Each sample reads back the probe slot's
-/// offscreen RT after the draw step and records: rt_samples (readbacks taken), rt_nonblack (head rendered,
-/// not black -> no flicker), rt_changed (hash != previous -> RT content moved with the driven angle ->
-/// publish), rt_lasthash. These counters measure live portrait refresh/nonblack behavior.
+/// In-process pixel oracle on the probe slot's RT: samples, nonblack, changed (hash differs from the
+/// previous same-slot sample), last hash.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_RT_SAMPLES;
-/// Cached selftest flag retained for the dormant RT oracle; kept false by the diag tick.
+/// Selftest flag for the RT oracle; kept false by the diag tick.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_SELFTEST_ON;
 pub use er_telemetry_core::counters::PROFILE_PORTRAIT_RETARGETS;
-/// Diagnostics for the keyed-publish gate + confirm retarget (never render an unmasked model; swap to
-/// the newly-selected character at the button press). Exposed as oracles.
+/// Keyed-publish gate diagnostics: an unmasked model is never rendered.
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_UNKEYED;
-/// One-shot guards for dumping the content RT and the bound SRV to disk for visual inspection (0 = not
-/// yet dumped). Lets the agent see whether the readback "content" texture is actually the portrait vs a
-/// scratch/world RT, and what the SRV holds, before choosing the fix.
+/// One-shot guards for dumping the content RT and the bound SRV (0 = not yet dumped).
 pub use er_telemetry_core::counters::PROFILE_RT_CONTENT_DUMPED;
-/// Count of forced D3D12 RT->SRV CopyResource calls (so the sampleable SRV the forge binds gets the
-/// rendered head every frame instead of the engine's rarely-fired resolve). >0 = the copy path runs.
+/// Forced D3D12 RT->SRV CopyResource calls.
 pub use er_telemetry_core::counters::PROFILE_RT_SRV_COPIES;
-/// Per-window successful RT->SRV copies (reset each window). The fast-fail anchors on this, not on
-/// driven frames: the copy runs synchronously in the drive tick, so a healthy window's copy succeeds
-/// the same frame it drives (copies_window > 0 immediately), while a never-renders window (the copy
-/// resolve fails / RT stays black -- Da beast) keeps copies_window == 0 forever. Anchoring here makes
-/// the fast-fail frame-exact without a grace fudge and without false-tripping the boot window (which
-/// publishes one GPU-pipeline frame after its copy succeeds).
+/// Per-window successful RT->SRV copies (reset each window).
 pub use er_telemetry_core::counters::PROFILE_RT_SRV_COPIES_WINDOW;
 /// One-shot guard for the RT/SRV resource-identity diagnostic log.
 pub use er_telemetry_core::counters::PROFILE_RT_SRV_COPY_DIAGGED;
 pub use er_telemetry_core::counters::PROFILE_SRV_DUMPED;
-/// Torn-READBACK detector (pixel semaphore for the scanline-corruption the user saw 2026-07-03). The
-/// offscreen RT readback has no cross-queue sync against the game's render of that RT, so when the
-/// per-frame drive is active our copy reads rows mid-write -> horizontal scanline tearing. The score
-/// is the average absolute vertical luma step across the masked (head) region: a clean face render is
-/// smooth vertically (low), a torn readback has random per-row jumps (high). Publishing gates on
-/// score <= threshold so a torn frame is never displayed -- the make-before-break bridge keeps the
-/// last clean masked head instead. Score range 0..255; the threshold is deliberately sensitive
-/// (better to hold the prior clean head than flash garbage). `_last`/`_max` are oracles; the skip
-/// counter proves the gate fires; a bimodal last-distribution in the log says clean frames do land
-/// (gate suffices) vs unimodal-high (all torn -> the readback needs real GPU sync).
-// Clean face frames score 1-7 (runs 10m/10n); torn frames 16 (mild, run 10n) to 80 (severe, run
-// 10m). 34 let the mild-16 tear through and -- because the freeze-after-capture latches the first
-// published frame -- it froze on that garbage for the whole window. Tightened to 10: just above the
-// clean band, below even mild tearing. Rejection is safe (the bridge holds the prior clean head and
-// the drive keeps animating until a clean frame lands), so err tight.
+/// Torn-readback threshold. The readback has no cross-queue sync against the game's render of the
+/// RT, so it can read rows mid-write. The score is the mean absolute vertical luma step over the
+/// masked region (0..255); above the threshold the frame is not published and the bridge holds the
+/// last clean head. Clean faces scored 1-7, torn frames 16-80 (runs 10m/10n), so 10 sits just
+/// above the clean band.
 pub const PROFILE_TEAR_SCORE_THRESHOLD: usize = 10;
-/// The skip class of the most recent rejected frame (1=torn 2=unkeyed 3=badiou 4=lowmask, 0=none).
-/// Set in the publish block; read by the fast-fail so the immediate failure log names this exact
-/// frame's cause (the fast-fail runs the same tick, right after the publish attempt).
+/// The skip class of the most recent rejected frame (1=torn 2=unkeyed 3=badiou 4=lowmask, 0=none),
+/// read by the fast-fail in the same tick.
 pub use er_telemetry_core::counters::PORTRAIT_LAST_SKIP_CLASS;
 /// The dominant skip-cause of the most recent publish-failure window (for the oracle/log): 1=torn,
 /// 2=unkeyed, 3=badiou, 4=lowmask, 5=checker, 6=multi-model, 7=unpaired provenance,
-/// 8=no RT->SRV copy, 9=no color/depth provenance, 0=none/other. Lets the harness report why
-/// without parsing the log.
+/// 8=no RT->SRV copy, 9=no color/depth provenance, 0=none/other.
 pub use er_telemetry_core::counters::PORTRAIT_WINDOW_PUBLISH_FAIL_CAUSE;
 /// Per-window one-shot latch so the fast-fail trips PORTRAIT_WINDOW_PUBLISH_FAILURES exactly once.
 pub use er_telemetry_core::counters::PORTRAIT_WINDOW_PUBLISH_FAIL_LATCHED;
-/// Harness-failure semaphore (user directive 2026-07-06): the publish gates (torn/unkeyed/badiou/
-/// lowmask) must not silently degrade the product by skip-and-continue -- when a real loading window
-/// renders frames but publishes zero clean portraits, the feature is broken for that character and the
-/// research harness must fail and tear down so the root render is fixed, rather than papering over it
-/// with a blank/held frame. Bumped once per such window at reset; a per-cause breakdown stays in the
-/// window-reset log + the cumulative torn/unkeyed oracles. The readiness watcher fails the run when
-/// this is non-zero. Drive it to 0 (portrait renders for every character) to "get the feature right".
+/// Windows that rendered frames but published no clean portrait, bumped once per window at reset.
+/// The readiness watcher fails the run when it is non-zero.
 pub use er_telemetry_core::counters::PORTRAIT_WINDOW_PUBLISH_FAILURES;
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_CLEAN;
-/// Clean portraits published in the current window (reset each window). Read by the fast-fail check so
-/// the failure trips mid-window instead of at window close (user 2026-07-06: a broken window must fail
-/// immediately, not after driving the whole ~24s load).
+/// Clean portraits published in the current window (reset each window), read by the fast-fail.
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_CLEAN_WINDOW;
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_TORN;
 pub use er_telemetry_core::counters::PROFILE_TEAR_SCORE_CLEAN_MIN;
 pub use er_telemetry_core::counters::PROFILE_TEAR_SCORE_LAST;
 pub use er_telemetry_core::counters::PROFILE_TEAR_SCORE_MAX;
-/// Fast-fail threshold: driven frames of a live model with zero rendered frames before the window is
-/// declared broken. Zero (user directive 2026-07-06): no margin. The semaphore is a bug-finder, not a
-/// display-quality tolerance -- it exposed that our feature cannot render a valid save (Da beast). Do
-/// not loosen it to stop it firing; fix the render so every valid save produces frames. If a save trips
-/// it, that save has a real, previously-hidden bug (the stale-bridge used to mask it with the prior
-/// character). Drive the failures to 0 by fixing the render, never by widening this.
+/// Driven frames allowed with nothing rendered before a window is declared broken. Zero on purpose:
+/// a save that trips it has a real render bug to fix, not a tolerance to widen.
 pub const PORTRAIT_PUBLISH_FAIL_GRACE_DRIVES: usize = 0;
-// (Removed the testing tear fail-fast: run autostep10m confirmed the detector separates cleanly
-// -- clean frames score 1-7, the torn frame scored 80 -- and torn frames are rare, so the skip gate
-// above is the product fix. Regressions surface via oracle_portrait_publish_skipped_torn.)
 
 pub use er_telemetry_core::counters::PROFILE_DISPLAY_FRAMES_WINDOW;
 pub use er_telemetry_core::counters::PROFILE_DISPLAY_FRAMES_WINDOW_LAST;
-/// Animation-stall semaphore (user 2026-07-03: the portrait "stops animating" and stays frozen the
-/// whole post-continue loading screen on some loads). freeze-after-capture stops the per-frame drive
-/// once the first keyed frame is captured, so the head goes static early. These count, per loading
-/// window: drive frames actually rendered (animated) vs present frames the head was displayed. A low
-/// drive/display ratio == froze early (the user's complaint); ~1.0 == animated throughout. Snapshotted
-/// to `_LAST` at the window reset for the oracle, then zeroed for the next window.
+/// Per window: drive frames rendered vs present frames the head was displayed. A low ratio means
+/// the head froze early. Snapshotted to `_LAST` at the window reset, then zeroed.
 pub use er_telemetry_core::counters::PROFILE_DRIVE_FRAMES_WINDOW;
 pub use er_telemetry_core::counters::PROFILE_DRIVE_FRAMES_WINDOW_LAST;
-// PROFILE_BOUND_GX_RGB_MAX / _ALPHA_MAX removed 2026-08-31. They were meant to carry RGB/alpha-max
-// stats from a readback of the texture actually bound into the now-loading container, but no readback
-// ever wrote them. Worse than a plain dead counter: both are sentinel-initialised to 0xffff, so the
-// `loading-portrait-chain: ... boundtex[rgb_max= alpha_max=]` log line printed a plausible-looking
-// 65535 rather than an obviously-absent 0. Re-add with the readback that fills them.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_RT_LASTHASH;
-/// Last slot the oracle sampled (the present-model slot cycles), so "changed" is only counted when two
-/// consecutive samples are the same slot -- otherwise a slot switch (different character) would look like
-/// motion. usize::MAX = none yet.
+/// Last slot the oracle sampled (usize::MAX = none): "changed" counts only between two samples of
+/// the same slot.
 pub use er_telemetry_core::counters::PROFILE_LOOKAT_RT_LASTSLOT;
-/// RT-readback oracle throttle: sample every N draw-frames (readback is a GPU->CPU stall; don't do it
-/// every frame). 8 -> ~7 samples/s, plenty to measure nonblack% and hash-change%.
+/// RT-readback oracle sampling interval in draw frames (a readback is a GPU->CPU stall).
 pub const LOOKAT_RT_SAMPLE_INTERVAL: usize = 8;
-/// Default-off gate for the ProfileSelect load flow (see `profile_select_load_flow_enabled`). When
-/// false (default) `product_core_autoload_tick` takes the proven native Continue commit, byte-for-byte
-/// unchanged; the human flips this on only to probe-test the portrait-rendering ProfileSelect path
-/// (fire the Load-Game row -> live ProfileLoadDialog -> hold for the portrait render -> STAGE2 commit).
-pub const PROFILE_SELECT_LOAD_FLOW_ENABLED: bool = false; // proven Continue char-load is the default; ProfileSelect flow is blocked by the accept-byte open+drain coupling (the only reliable menu-open commits Continue), so it can't get a window to navigate Load-Game -- left gated-off for the record
-/// `MarkProfileIndexAsUsed` (0x140262260): sets `ProfileSummary->saveSlotsStates[slot] = true`
-/// (the `bool[10]` at `ProfileSummary+0x8` that the refresh `FUN_1409abcd0` gates each slot's portrait
-/// render on). `fn(summary, slot)`. Not called by the ProfileSelect flow by default -- the live
-/// ProfileLoadDialog's own header-read marks the slots; wire a call only if a runtime probe shows the
-/// target slot stays unmarked (`saveSlotsStates[slot]==0`) inside the open dialog.
+/// Gate for the ProfileSelect load flow (see `profile_select_load_flow_enabled`). Off: the
+/// ProfileSelect flow cannot get a window to navigate Load-Game, because the only reliable menu
+/// open also commits Continue.
+pub const PROFILE_SELECT_LOAD_FLOW_ENABLED: bool = false;
+/// `MarkProfileIndexAsUsed` (0x140262260), `fn(summary, slot)`: sets
+/// `ProfileSummary->saveSlotsStates[slot] = true` (the `bool[10]` at `ProfileSummary+0x8` that the
+/// refresh `FUN_1409abcd0` gates each slot's portrait render on). The live ProfileLoadDialog's
+/// header read marks the slots itself.
 pub const PROFILE_MARK_SLOT_USED_RVA: usize = 0x262260;
-/// Target save slot for the menu-phase `force_profile_render` manual diagnostic (the staged
-/// single-profile gold save's character is slot 0). The autoload path passes its own target slot
-/// instead of this constant.
+/// Target save slot for the menu-phase `force_profile_render` manual diagnostic.
 pub const FORCE_PROFILE_RENDER_MANUAL_SLOT: i32 = 0;
-/// Latched once the portrait render window (hold-the-load-commit-until-the-portrait-renders) has
-/// released -- either the portrait was captured or the hold timed out -- so the load commits exactly
-/// once thereafter.
+/// Latched once the portrait render window has released (captured or timed out), so the load
+/// commits exactly once.
 pub use er_telemetry_core::counters::PORTRAIT_RENDER_WINDOW_DONE;

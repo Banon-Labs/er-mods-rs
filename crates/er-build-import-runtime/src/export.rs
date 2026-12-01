@@ -1,37 +1,21 @@
 //! Turning the live character into an `er-build-planner` share link.
 //!
-//! The mirror image of [`crate::request`]/[`crate::tick`], and deliberately the same SHAPE: a press
-//! latches a request, the game-thread step does the part that must touch game memory, and a worker
-//! does the part that must not run on the game thread. What differs is which half is slow.
-//!
-//! * The importer's slow half is at the front -- a blocking HTTPS get -- so its worker runs first
-//!   and its game-thread step applies the result.
-//! * The exporter has no network at all. The `?i=` share format carries the whole build in the URL
-//!   (LZUTF8 over base64 over JSON), so nothing is fetched and no account is minted on someone
-//!   else's free hobby service. Its slow half is at the BACK: `ShellExecuteW` spawns
-//!   `winebrowser`, which spawns `xdg-open`, which spawns a browser. So the game-thread step runs
-//!   first -- reading the character is a few dozen native getter calls, microseconds -- and the
-//!   worker takes the finished document away to encode, copy and open.
+//! The same shape as [`crate::request`]/[`crate::tick`] with the slow half at the back: the `?i=`
+//! share format carries the whole build in the URL (LZUTF8 over base64 over JSON), so nothing is
+//! fetched. The game-thread step reads the character (microseconds of getters); a worker encodes,
+//! copies and opens it (`ShellExecuteW` -> `winebrowser` -> `xdg-open` -> a browser).
 //!
 //! # The in-flight latch must lose to the player
 //!
-//! A press while an export is running has to be refused, or two workers race for the clipboard. But
-//! a latch that can only say "busy" is a latch that can strand the row: the link field next door
-//! went dead for three consecutive presses because an active-flag survived a rebuilt dialog with
-//! nothing left alive to clear it.
+//! A press during an export is refused, or two workers race for the clipboard, but a flag alone
+//! can strand the row. [`export_latch_is_stale`] answers from live evidence:
 //!
-//! So [`export_latch_is_stale`] answers from live evidence, never from a flag alone:
+//! * [`Phase::Reading`] is claimed by the per-frame game step; still `Reading` after
+//!   [`STALE_TICKS`] of its ticks means it never will be.
+//! * [`Phase::Opening`] belongs to a worker counted in `WORKERS_ALIVE` (released by a `Drop`
+//!   guard, so a panic releases it too); `Opening` with no worker is unowned.
 //!
-//! * [`Phase::Reading`] is claimed by the game-thread step, which runs every frame. A request that
-//!   is still `Reading` after the step has run [`STALE_TICKS`] times was not picked up and never
-//!   will be -- the tick's own counter is the witness, not a clock.
-//! * [`Phase::Opening`] belongs to a worker thread that increments `WORKERS_ALIVE` on entry and
-//!   decrements it from a `Drop` guard, so a panicking worker still releases it. `Opening` with no
-//!   worker alive is a phase nobody owns.
-//!
-//! When it cannot prove the export is live, the press wins and the latch is cleared. The worst case
-//! of being wrong that way is two browser tabs; the worst case of the other way is a row that never
-//! works again until the game restarts.
+//! Without proof of life the press wins: the worst case is two browser tabs, not a dead row.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,10 +24,8 @@ use crate::read_character::CharacterRead;
 
 /// How many game-thread ticks may pass with a request unclaimed before it is considered stranded.
 ///
-/// This is a count of ticks that did run, not a duration: the step re-checks its preconditions
-/// every frame and claims any `Reading` request whose preconditions hold, so a request that has
-/// survived this many of its own opportunities is one the step is refusing, not one it has not
-/// reached yet. Generous because the first frames after a menu opens are the busiest.
+/// A count of ticks that ran, not a duration. Generous because the first frames after a menu
+/// opens are the busiest.
 pub const STALE_TICKS: usize = 240;
 
 /// Where an export is.
@@ -80,19 +62,18 @@ impl Phase {
 }
 
 static PHASE: AtomicUsize = AtomicUsize::new(Phase::Idle as usize);
-/// Ticks the game-thread step has run, ever. The witness `Reading` staleness is measured against.
+/// Ticks the game-thread step has run, ever.
 static TICKS: AtomicUsize = AtomicUsize::new(0);
 /// [`TICKS`] as it stood when the pending request was latched.
 static REQUEST_TICK: AtomicUsize = AtomicUsize::new(0);
-/// Workers currently inside [`spawn_worker`]. Released by a `Drop` guard, so a panic still clears
-/// it -- which is what makes "Opening with no worker" a sound staleness test rather than a guess.
+/// Workers currently inside [`spawn_worker`], released by a `Drop` guard even on panic.
 static WORKERS_ALIVE: AtomicUsize = AtomicUsize::new(0);
 /// The finished URL, for the caller that wants to log or show it.
 static LAST_URL: Mutex<Option<String>> = Mutex::new(None);
 /// Why the last export failed.
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
-/// Where the pending export writes its planner document instead of building a link, when it was
-/// asked for through [`request_document`].
+/// Where the pending export writes its planner document instead of a link
+/// ([`request_document`]).
 static DOCUMENT_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
 /// Current phase.
@@ -100,9 +81,7 @@ pub fn phase() -> Phase {
     Phase::from_code(PHASE.load(Ordering::SeqCst))
 }
 
-/// Take the reason the last export failed, clearing it. Taken rather than peeked for the same
-/// reason the importer's is: the failure is asynchronous, so the only way anyone learns of it is by
-/// polling, and a peek would re-report one failure on every frame.
+/// Take the reason the last export failed, clearing it (asynchronous, so polled, like the import).
 pub fn take_error() -> Option<String> {
     LAST_ERROR.lock().ok().and_then(|mut slot| slot.take())
 }
@@ -122,26 +101,23 @@ fn set_error(reason: String) {
 
 /// Whether a busy-looking latch cannot be shown to be live.
 ///
-/// Returns `true` only when there is positive evidence that nothing owns the phase. See the module
-/// header for why the answer defaults toward letting the player through.
+/// `true` only on positive evidence that nothing owns the phase.
 pub fn export_latch_is_stale() -> bool {
     match phase() {
-        // A request nobody claimed, after the claimer had this many chances.
+        // Unclaimed after this many chances.
         Phase::Reading => {
             TICKS
                 .load(Ordering::SeqCst)
                 .saturating_sub(REQUEST_TICK.load(Ordering::SeqCst))
                 >= STALE_TICKS
         }
-        // A phase whose only owner is a thread that is not running.
+        // Owned only by a thread that is not running.
         Phase::Opening => WORKERS_ALIVE.load(Ordering::SeqCst) == 0,
-        // Not busy at all.
         _ => false,
     }
 }
 
-/// One line describing the latch, for the debug log. A refusal that does not say what it was
-/// refusing on behalf of is a refusal nobody can diagnose.
+/// One line describing the latch, for the debug log.
 pub fn export_latch_state() -> String {
     format!(
         "phase={:?} ticks={} request_tick={} workers_alive={}",
@@ -162,7 +138,7 @@ pub fn reset() {
 /// Why [`request`] refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RequestError {
-    /// An export is genuinely still running -- proven, not assumed.
+    /// An export is still running, proven.
     Busy,
 }
 
@@ -190,8 +166,7 @@ fn request_with(document: Option<std::path::PathBuf>) -> Result<(), RequestError
         *slot = None;
     }
     REQUEST_TICK.store(TICKS.load(Ordering::SeqCst), Ordering::SeqCst);
-    // Set before the phase moves, so the game-thread step can never claim the request first and
-    // hand the worker a link to build instead.
+    // Set before the phase moves, so the game step cannot claim the request first.
     if let Ok(mut slot) = DOCUMENT_PATH.lock() {
         *slot = document;
     }
@@ -201,10 +176,9 @@ fn request_with(document: Option<std::path::PathBuf>) -> Result<(), RequestError
 
 /// Ask for an export whose planner document is written to `path` as JSON, in place of a link.
 ///
-/// For tooling that stores the build itself -- the portrait batch puts each save character on the
-/// player's own planner account with its photographs. Nothing touches the network, the clipboard
-/// or a browser. The file appears whole: it is written beside `path` and renamed into place, so a
-/// reader watching for it never sees half a document.
+///
+/// For tooling that stores the build itself (the portrait batch). No network, clipboard or
+/// browser. Written beside `path` and renamed, so it appears whole.
 pub fn request_document(path: std::path::PathBuf) -> Result<(), RequestError> {
     request_with(Some(path))
 }
@@ -224,19 +198,17 @@ fn write_document(
     Ok(json.len())
 }
 
-/// What one completed export did. Every field is measured from the document that was actually
-/// encoded, never from a call that returned.
+/// What one completed export did, measured from the encoded document.
 #[derive(Clone, Debug, Default)]
 pub struct ExportReport {
     /// The character's name, as the link will carry it.
     pub character: String,
-    /// Every category the link carries, counted off the encoded document -- see
-    /// [`er_build_export::model::WrittenCategories`] for why it is not counted off the read.
+    /// Every category the link carries, counted off the encoded document (see
+    /// [`er_build_export::model::WrittenCategories`]).
     pub written: er_build_export::model::WrittenCategories,
-    /// Equipment slots holding an item whose id resolved to no name, so a short build says so.
+    /// Equipment slots holding an item whose id resolved to no name.
     pub unnamed: usize,
-    /// Carried items the export deliberately leaves out, so an omission by design is never
-    /// mistaken for one by accident. See `read_character::read_carried`.
+    /// Carried items left out by design (see `read_character::read_carried`).
     pub skipped_goods: usize,
     pub skipped_ammunition: usize,
     /// Characters in the finished URL.
@@ -249,14 +221,8 @@ pub struct ExportReport {
 impl ExportReport {
     /// One line for a menu help field or a log.
     ///
-    /// # Every category is named, including the empty ones
-    ///
-    /// A summary that lists only what it found cannot distinguish a build with no quickbar from an
-    /// exporter that never wrote one -- which is the exact question "only the physick came
-    /// through" was, and it was answered on the website rather than in this line because the line
-    /// did not mention the quickbar, the pouch or the ammunition at all. So each is printed with
-    /// its count whether or not the count is zero, and the two categories that are skipped on
-    /// purpose are named as skipped rather than omitted.
+    /// Every category is printed with its count, zeros included, and the two skipped on purpose
+    /// are named as skipped, so a category that stops being written shows as `0`.
     pub fn summary(&self) -> String {
         let written = &self.written;
         format!(
@@ -288,24 +254,20 @@ impl ExportReport {
 
 /// What the worker must be able to do, supplied by the caller.
 ///
-/// The read and the encode belong to this crate; the clipboard and the browser belong to Windows,
-/// and this crate is linked into more than one DLL. Handing them in as function pointers keeps the
-/// OS surface at the call site, where the `windows` crate features that back it are already
-/// declared, instead of forcing every consumer to carry them.
+///
+/// The clipboard and browser belong to Windows, and this crate links into several DLLs, so they
+/// are passed in as function pointers from callers that already declare the `windows` features.
 #[derive(Clone, Copy)]
 pub struct Sinks {
-    /// Put the URL on the clipboard. Returns whether it landed. `None` when the caller has no
-    /// clipboard at all.
+    /// Put the URL on the clipboard. Returns whether it landed. `None` when there is no clipboard.
     pub clipboard: Option<fn(&str) -> bool>,
-    /// Hand the URL to the OS to open. Returns whether it was accepted. `None` when the caller has
-    /// no browser to offer -- which is not the same as a browser that refused, and must not be
-    /// reported as a failed export.
+    /// Hand the URL to the OS to open. Returns whether it was accepted. `None` means no browser,
+    /// which is not a failed export.
     pub open: Option<fn(&str) -> bool>,
 }
 
 impl Sinks {
-    /// Sinks for a caller whose only output is the log: the harness DLL, whose entire job is to
-    /// put one link in front of a reader without a menu press or a browser window.
+    /// Sinks for a log-only caller: the harness DLL.
     #[must_use]
     pub const fn log_only() -> Self {
         Self {
@@ -317,13 +279,12 @@ impl Sinks {
 
 /// One frame of the exporter. Does nothing until a press has asked and the game can be read.
 ///
-/// Returns the report only once the whole export is done, which is a worker later -- so a caller
-/// polling this sees `None` for the frames in between rather than a half-finished answer.
+///
+/// Returns the report only once the worker has finished; `None` in between.
 ///
 /// # Safety
 ///
-/// Game task thread. Every step is precondition-checked, but the thread itself is not something
-/// this function can verify.
+/// Game task thread. Every step is precondition-checked, but the thread cannot be verified.
 pub unsafe fn tick(sinks: Sinks) -> Option<ExportReport> {
     TICKS.fetch_add(1, Ordering::SeqCst);
     if phase() != Phase::Reading {
@@ -372,9 +333,7 @@ pub unsafe fn tick(sinks: Sinks) -> Option<ExportReport> {
         read.carried_ammunition,
         read.carried_goods,
     ));
-    // The per-armament levels and the appearance, both of which used to be absent from the link
-    // entirely. Logged as their own line because they are the two things a reader of the last
-    // export's evidence most needs to check.
+    // Per-armament levels and the appearance, on their own line.
     crate::log_line(&format!(
         "[build-export] worn or ash-carrying armaments (name, +level, equip slot, ash, gaitem \
          handle) {:?}; face data {}",
@@ -404,9 +363,8 @@ pub unsafe fn tick(sinks: Sinks) -> Option<ExportReport> {
 
 /// Hand the finished document to a worker for the parts that must not run on the game thread.
 fn spawn_worker(read: CharacterRead, sinks: Sinks) {
-    /// Releases the alive count on every exit path, panic included. Without this a panicking worker
-    /// would leave `Opening` looking owned forever, which is exactly the stranded-latch failure the
-    /// module header exists to prevent.
+    /// Releases the alive count on every exit path, panic included, so `Opening` cannot look owned
+    /// forever.
     struct Alive;
     impl Drop for Alive {
         fn drop(&mut self) {
@@ -429,10 +387,8 @@ fn spawn_worker(read: CharacterRead, sinks: Sinks) {
 fn export_inner(read: CharacterRead, sinks: Sinks) {
     let doc = crate::export_doc::document_from(&read);
     let written = doc.written_categories();
-    // The document'S own account of itself, before it is encoded. Every category is named with
-    // its count -- zeros included -- and the two that are left out on purpose are named as left
-    // out, so a category that silently stopped being written shows up as a `0` in a log line
-    // instead of as a missing row on somebody else's website.
+    // The document's own account of itself before encoding: every category with its count, the
+    // two left out named as such.
     crate::log_line(&format!(
         "[build-export] document WRITES armaments={} armour={} talismans={} spells={} \
          quickbar={} pouch={} tools_unassigned={} ammo={} physick={} greatRune={} face={}; \
@@ -485,8 +441,7 @@ fn export_inner(read: CharacterRead, sinks: Sinks) {
         report.url_len,
         report.character
     ));
-    // The whole URL, on its own line, so the offline oracle can decode exactly what the game
-    // produced instead of a description of it.
+    // The whole URL, so the offline oracle can decode exactly what the game produced.
     crate::log_line(&format!("[build-export] URL {url}"));
 
     report.clipboard = sinks.clipboard.is_some_and(|copy| copy(&url));
@@ -506,11 +461,8 @@ fn export_inner(read: CharacterRead, sinks: Sinks) {
     if let Ok(mut slot) = LAST_URL.lock() {
         *slot = Some(url);
     }
-    // A browser that refused is a failure the player has to be told about. A caller with no
-    // browser at all is not: the harness's link went to the log, which is where it was asked to go.
+    // A browser that refused is reported; a caller with no browser (the harness) is not.
     if sinks.open.is_some() && !report.opened {
-        // A link that was built but never reached a browser is a failure the player must be told
-        // about -- silently succeeding here is how "I pressed it and nothing happened" happens.
         set_error(format!(
             "the link was built ({} characters){} but no browser would open it",
             report.url_len,
@@ -530,16 +482,11 @@ fn export_inner(read: CharacterRead, sinks: Sinks) {
 
 /// The link to hand the player: the self-contained one when it fits, a stored one when it does not.
 ///
-/// # A real inventory does not fit in a URL
 ///
-/// The `?i=` form carries the whole document, and the whole document is what the player asked for
-/// -- every copy of every armament. One live character came to 87 KB of JSON and a
-/// 22,663-character link, which no browser sends and the planner never sees. So past
-/// [`crate::upload::MAX_SELF_CONTAINED_URL_CHARS`] the build is stored on the planner instead and
-/// the link becomes a short `?b=<id>`.
-///
-/// A store that fails falls back to the long link rather than to nothing: it may be too long for
-/// this player's browser, but it is still the build, and it is still on their clipboard.
+/// The `?i=` form carries every copy of every armament; one character came to 87 KB of JSON and a
+/// 22,663-character link no browser sends. Past [`crate::upload::MAX_SELF_CONTAINED_URL_CHARS`]
+/// the build is stored on the planner and the link becomes `?b=<id>`. A failed store falls back
+/// to the long link.
 fn share_link(doc: &er_build_export::BuildExportDoc) -> (String, bool) {
     let self_contained = er_build_export::share_url(doc);
     if self_contained.chars().count() <= crate::upload::MAX_SELF_CONTAINED_URL_CHARS {

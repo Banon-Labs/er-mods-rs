@@ -1,17 +1,12 @@
-//! Constants, statics, and plain data types moved verbatim out of the root
-//! er-quickload crate for the title-flow extraction (Stage B of
-//! docs/plans/title-flow-crate-extraction.md). Each item's original site now
-//! carries a `pub(crate) use er_title_flow::NAME;` shim, so the root crate and
-//! this crate share the single definition below. Only visibility changed
-//! (`pub(crate)` -> `pub`); bodies and doc comments are untouched.
+//! Title-flow constants, statics and plain data types, shared with er-quickload through
+//! `pub(crate) use er_title_flow::NAME;` shims.
 //!
 //! Every `*_RVA` value and `*Rva` discriminant here is a native 2.7.2.0 (FileVersion 2.7.2.0)
 //! rva; the resolvers refuse it on any other build. Addresses quoted in the prose are 2.7.2.0 too
 //! unless labelled with another build (1.16.2 for the deobf image and the named dump, 1.16.1 for
 //! the older dump, 1.17 for the 1.17.x images).
-// PARITY: Debt -- verbatim transcription of constants moved out of er-quickload, kept
-// import-for-import identical to keep that move reviewable as a pure move. The unused
-// imports are the cost of that fidelity and should go once the move stops being audited.
+// PARITY: Debt -- the imports match er-quickload's original module one for one; the unused ones
+// can go.
 #![allow(unused_imports)]
 
 use std::sync::{
@@ -28,13 +23,9 @@ use er_telemetry_core::counters::*;
 #[cfg(windows)]
 use fromsoftware_shared::F32Vector4;
 
-// ===== moved verbatim from crates/er-quickload/src/constants.rs =====
-
 pub const NULL_MODULE_BASE: usize = 0;
 
 pub const HOOK_FALSE_RETURN: u8 = 0;
-
-// ===== moved verbatim from crates/er-quickload/src/constants/anti_debug.rs =====
 
 pub const TITLE_OWNER_VTABLE_RVA: usize = TitleSessionRva::TitleOwnerVtable as usize;
 
@@ -126,15 +117,10 @@ pub const TITLE_ANIM_SPEEDUP_MIN: f32 = 1.0;
 /// Log the title SM state every this many detour calls.
 pub const TITLE_ANIM_DIAG_INTERVAL: usize = 60;
 
-/// FD4 state-machine `SetState`/request-transition (2.7.2.0 0x14074ace0; 1.16.2 deobf 0x1407499e0;
-/// 1.16.1 dump 0x140749ae0, shift -0x100).
-/// `__fastcall(rcx = FD4StateMachine* sm, rdx = StateDesc* desc)`. Routes the transition through the
-/// SM owner's vtable[0x150] and no-ops unless the current node is settled (`[node+0x20]&0x8f >= 2`), so
-/// it cannot corrupt the SM. This is the call CS::TitleTopDialog::update's input-skip branch makes to
-/// move FadeIn->Loop on a button press. bd fadein-* RE 2026-06-24.
-/// Not an FD4 SetState: 0x74ace0 (1.16.2 0x7499e0) is a Scaleform **frame-label goto** on a SceneObjProxy
-/// (er-loading-portrait-core names it correctly as SCALEFORM_LABEL_GOTO_RVA and this now derives
-/// from it, 2026-08-01). Its operands are frame labels, not StateDescs. The old name is kept
+/// Scaleform frame-label goto on a SceneObjProxy (2.7.2.0 0x14074ace0; 1.16.2 deobf 0x1407499e0;
+/// 1.16.1 dump 0x140749ae0), not an FD4 SetState: its operands are frame labels. It is the call
+/// CS::TitleTopDialog::update's input-skip branch makes to move FadeIn->Loop on a button press,
+/// and it no-ops unless the current node is settled (`[node+0x20]&0x8f >= 2`). The name is kept
 /// for its call sites in title_load_step_hooks.rs.
 #[cfg(windows)]
 pub const TITLE_FD4_SETSTATE_RVA: usize = er_loading_portrait_core::SCALEFORM_LABEL_GOTO_RVA;
@@ -201,8 +187,6 @@ pub static TITLE_CUSTOM_COVER_PROFILE_SOURCE_READY_754: AtomicUsize =
 pub static TITLE_CUSTOM_COVER_PROFILE_SOURCE_READY_755: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 
-// ===== moved verbatim from crates/er-quickload/src/constants/autoload_state.rs =====
-
 /// CS::MenuMemberFuncJob<TitleTopDialog> vtable 0x142b2b740 (1.16.2 0x142b265d0): the
 /// registry-entry node the registrar 0x1409b3be0 inserts into [dialog+0xa48]; its run is
 /// MENU_MEMBER_FUNC_JOB_RUN_RVA. (Mirrors the local MEMBERFUNCJOB_VTABLE_RVA in
@@ -212,37 +196,18 @@ pub const MEMBERFUNCJOB_VTABLE_RVA: usize = 0x2b2b740;
 /// TitleTopDialog row registry [dialog+0xa48] (the FD4 delegate registry the registrar populates).
 /// Used as the live-menu readiness signal: populated == the menu rows are registered + rendered.
 ///
-/// # The layout did not drift on 1.17, and a census reading here can look as if it did
+/// The field is an in-place `CS::SceneObjProxy`, not a registry, so the name is wrong and a search
+/// for the menu's row nodes should not start here. The registrar (1.16.2 `0x1409b24e0`, 1.17
+/// `0x1409b3730`) passes `lea rdx,[r13+0xa48]` to `0x1407ab370`, whose 1.16.2 decompile types its
+/// second parameter `SceneObjProxy *`. Its first qword is therefore the proxy's own vtable (a live
+/// 1.17.1 run read `0x142a97af0`, `CS::SceneObjProxy::vftable`), which is expected and not layout
+/// drift: the registrar uses the same `+0xa40`/`+0xa38`/`+0xa48` offsets on both images.
 ///
-/// Measured 2026-09-12, because a live 1.17.1 run read `[dialog+0xa48] = 0x142a97af0`, which is
-/// `CS::SceneObjProxy::vftable` once carried back to 1.16.2 (`.rdata` in this region is a flat
-/// `+0x3080` between the builds) -- which reads exactly like a stale offset landing inside an
-/// embedded proxy. It is not one. The registrar itself was disassembled on both images: 1.16.2
-/// `0x1409b24e0` and its 1.17 counterpart `0x1409b3730` (paired by signature, delta `+0x1250`)
-/// are 522 instructions each and use the
-/// same three offsets -- `mov byte [rcx+0xa40],1`, `mov rcx,[r13+0xa38]`, `lea rdx,[r13+0xa48]`.
-/// So `+0xa48` is an in-place object whose first qword is its own vtable, not a pointer to a
-/// registry, and a vtable read there is the expected value rather than evidence of drift.
-///
-/// # It is a `CS::SceneObjProxy`, and this constant's name has always been wrong
-///
-/// The registrar passes `lea rdx,[r13+0xa48]` to `0x1407ab370`, whose 1.16.2 decompile declares
-/// its second parameter `SceneObjProxy *` and opens by calling
-/// `CS::SceneObjProxy::SceneObjProxy(&local, param_2)`. So the field is a scene proxy on both
-/// builds, the name "row registry" describes something that is not there, and any search for the
-/// menu's row nodes that starts here is starting in the wrong object.
-///
-/// The node ctor is the one to follow instead: `0x1409a6c70` on 1.16.2 (`0x1409a7e10` on 1.17) is
-/// the only writer of [`MEMBERFUNCJOB_VTABLE_RVA`] anywhere -- two data xrefs, both inside it --
-/// and the
-/// registrar calls it exactly twice, at `+0x1e6` and `+0x2e9` of its own body on both builds. Its
-/// 1.17 body stores `lea rax,[0x142b29650]`, which byte-proved the 1.17 value of the vtable this
-/// crate compares against (2.7.2.0 `0x142b2b740` since the port).
-///
-/// What is still unexplained on 1.17.1 is separate and lives at
-/// `scan_dialog_for_loadgame`: no object anywhere in the dialog's first 10 KB carries
-/// [`MEMBERFUNCJOB_VTABLE_RVA`], so the Load-Game node is never found and the autoload never
-/// queues a load. Do not spend another pass on these three offsets.
+/// The row nodes come from the node ctor (1.16.2 `0x1409a6c70`, 1.17 `0x1409a7e10`), the only
+/// writer of [`MEMBERFUNCJOB_VTABLE_RVA`]; the registrar calls it at `+0x1e6` and `+0x2e9`. On
+/// 1.17.1 no object in the dialog's first 10 KB carries that vtable, so
+/// `scan_dialog_for_loadgame` never finds the Load-Game node; that is unexplained and unrelated to
+/// these offsets.
 pub const DIALOG_ROW_REGISTRY_A48_OFFSET: usize =
     core::mem::offset_of!(TitleTopDialogLayout, row_registry);
 
@@ -269,10 +234,7 @@ pub const FULLREAD_PHASE_GUARD: usize = 3;
 /// Live phase + drain-wait counters for the full-read chain (one-shot per run).
 pub static FULLREAD_PHASE: AtomicUsize = AtomicUsize::new(FULLREAD_PHASE_SUBMIT);
 
-/// The native full-read chain shares the semantic `title_menu_action_ready` menu readiness gate;
-/// it no longer latches a first-seen frame before starting the save-read phase machine.
-/// `save_requested`: bound to the upstream typed layout (compiler-verified equal to our prior
-/// hand-decoded offset).
+/// `GameMan::save_requested` (upstream typed layout).
 #[cfg(windows)]
 pub const GAME_MAN_ARM_FLAG_B72_OFFSET: usize = core::mem::offset_of!(GameMan, save_requested);
 
@@ -297,8 +259,7 @@ pub const GAME_MAN_REQUESTED_SLOT_B78_OFFSET: usize =
 pub const GAME_MAN_FLAG_BC4_OFFSET: usize =
     core::mem::offset_of!(GameMan, is_in_online_mode) - core::mem::size_of::<u32>();
 
-/// Submit-gate diagnostics (b80-submit-kick-exact-false-gate-decoded-2026). The b72
-/// autoload initiator 0x14067ca50 (1.16.2 0x14067b750) sets `GameMan::saveState=1` only if the
+/// Submit-gate diagnostics. The b72 autoload initiator 0x14067ca50 (1.16.2 0x14067b750) sets `GameMan::saveState=1` only if the
 /// async submit (1.16.2 0x140e6ec70) returns true; the submit body (1.16.2 0x140e6f940) bails
 /// false if the IO device has a stale request in-flight ([iodev+0x10]!=0) or a stale request handle
 /// ([iodev+0x20]!=0). The IO device global is abs 0x144590430 (RVA 0x4590430); we read
@@ -313,7 +274,7 @@ pub const IODEV_INFLIGHT_10_OFFSET: usize = 0x10;
 /// [iodev+0x18] && [iodev+0x20] (a *started* request). 0x14067c7e0's preview read
 /// (1.16.2 0x140e6ec80) is what populates these; 0x14067c500's queue (1.16.2 0x140e6eb80) goes to
 /// the file-device-mgr instead, so it never appears here. Logging both pins which
-/// initiator actually started the iodev read (menu-b80-mount-orchestration-sequence).
+/// initiator started the iodev read.
 pub const IODEV_REQHANDLE_18_OFFSET: usize = 0x18;
 
 pub const IODEV_REQHANDLE_20_OFFSET: usize = 0x20;
@@ -322,33 +283,24 @@ pub const ARM_PROBE_MIN_TICK: u64 = 60;
 
 pub const ARM_PROBE_TICK_INTERVAL: u64 = 30;
 
-/// Lever 2 (zero-input title-accept via input-event injection). Inner TitleStep
-/// state is at owner+0x4c (==10 MenuJobWait); the press-any-button job is at
-/// owner+0x130; its vtable[+0x18] fills a descriptor whose first i32 indexes the
-/// event table (1.16.2 0x143d6a860, stride 0x60); eventId=[entry+4], value=[entry+8];
-/// the game's node update writes inputmgr(0x143d72840; 1.16.2 0x143d6b7b0)+0xdc+eventId*4 = value.
-/// Injecting that event makes the game's own node update accept and run the real
-/// front-end bootstrap. Verdict is [job+0x1e8] >= 2.
-/// The press-any-button job (owner+0x130) is an and-combiner (vtable RVA
-/// 0x2aa7ac8; 1.16.2 0x2aa2958) over child condition nodes at [job+0x18 + i*8], count [job+0x60].
-/// The real input node is the child with vtable RVA 0x2aae958 (1.16.2 0x2aa97e8); its keycode is at
-/// child+0x180. Accept = set the inputmgr keystate bitmap (inputmgr+0x90+keycode
-/// |= 3 pressed+triggered) so the leaf returns accepted and the combiner ANDs to
-/// done -> MenuJobWait advances 10->11 and the front-end bootstraps.
-/// Logical input-event array on the inputmgr (inputmgr+0xdc, i32 per event id,
-/// ids 0..=0x15e). The leaf input node detects a press via this layer (then
-/// mirrors into the keystate bitmap), so injecting here is what actually accepts.
-/// **This is the engine's SHUTDOWN/CLEANUP flag, not a title latch.** The game writes this
-/// byte exactly once in the whole image, at 1.16.2 0x140c8ff41 inside `MainLoop` (1.16.2
-/// 0x140c8fe90, sole caller `WinMain`) -- immediately after the `while (MainUpdate())` loop exits and immediately
-/// before the `while (CleanupUpdate())` teardown loop. It is false for the entire normal game
-/// lifetime. Of its 25 xrefs, 1 is that write and 24 are readers of mixed polarity: some
-/// suppress on set (`SaveRequest_Profile`, `RequestSave`), some act on set
-/// (`STEP_MenuJobWait` -> SetState(0xb)). Step machines short-circuit to terminal states at
-/// teardown, which is exactly why product code writing it appears to "work" -- it advances the
-/// title by telling the whole engine it is shutting down.
-/// Canonical name should be GAME_SHUTDOWN_CLEANUP_FLAG_RVA; the four existing aliases now
-/// derive from this one declaration (2026-08-01) so the value has a single home.
+/// The engine's shutdown/cleanup flag, not a title latch (a better name is
+/// GAME_SHUTDOWN_CLEANUP_FLAG_RVA; four aliases derive from this declaration). The game writes
+/// this byte once, at 1.16.2 0x140c8ff41 in `MainLoop` (1.16.2 0x140c8fe90, sole caller
+/// `WinMain`), between the `while (MainUpdate())` loop and the `while (CleanupUpdate())` teardown
+/// loop, so it is false for the whole normal lifetime. Its other 24 xrefs read it with mixed
+/// polarity: some suppress on set (`SaveRequest_Profile`, `RequestSave`), some act on set
+/// (`STEP_MenuJobWait` -> SetState(0xb)). Writing it advances the title only by telling the whole
+/// engine it is shutting down.
+///
+/// Title-accept input facts (1.16.2 addresses unless noted): the press-any-button job at
+/// owner+0x130 is an and-combiner (vtable RVA 0x2aa7ac8; 1.16.2 0x2aa2958) over child nodes at
+/// [job+0x18 + i*8], count [job+0x60]. The input leaf is the child with vtable RVA 0x2aae958
+/// (1.16.2 0x2aa97e8), keycode at child+0x180; it detects a press through the inputmgr's logical
+/// event array (inputmgr 0x143d72840 / 1.16.2 0x143d6b7b0, +0xdc, i32 per event id 0..=0x15e),
+/// then mirrors into the keystate bitmap at inputmgr+0x90+keycode (3 = pressed+triggered). The
+/// job's vtable[+0x18] descriptor indexes the event table (1.16.2 0x143d6a860, stride 0x60;
+/// eventId=[entry+4], value=[entry+8]). Verdict is [job+0x1e8] >= 2; done advances MenuJobWait
+/// 10->11.
 pub const TITLE_ACCEPT_LATCH_RVA: usize = 0x3d8c740;
 
 /// Boot intro/movie singleton (ptr) and its decoder skip-flag byte. The latch
@@ -390,8 +342,6 @@ pub const ONLINE_DISABLE_RVA: usize = 0x67b330;
 
 /// First byte of the IsOnlineMode getter's prologue (`0x48`, a REX.W prefix). Validated before the
 /// stub is written so a drifted image aborts the patch instead of corrupting an unrelated function.
-/// Moved here from the product's `constants/autoload_state.rs` with the code-patch primitives (S5):
-/// this crate now calls `er_hook::apply_xor_ret_stub` directly and must supply the byte itself.
 pub const ONLINE_DISABLE_EXPECTED_FIRST: u8 = 0x48;
 // Not a prologue: these three stubs are the payload written into the game, not bytes compared
 // against a function entry, so there is nothing at any address for a generator to check them
@@ -457,8 +407,7 @@ pub const USERINDEX_FORCE_STUB: [u8; 3] = [0x31, 0xc0, 0xc3];
 /// Same 3-byte stub; first byte 0x48 (verified disasm). Applied with the getter patch.
 pub const ONLINE_PREDICATE_DISABLE_RVA: usize = 0xcadf80;
 
-/// Menu offline-notice gate -- the third menu-open popup, root-caused 2026-06-23
-/// (bd `menu-open-3rd-popup-offline-mode-notice-2026-06-23`, Ghidra RE).
+/// Menu offline-notice gate, the third menu-open popup (Ghidra RE 2026-06-23).
 /// `Menu_IsEnableOnlineMode` (2.7.2.0 0x140e59870) is a lazy-init cached getter that defaults true. The
 /// TitleTopDialog ctx-init step (1.16.2 0x14082d0d0) computes
 /// `TitleFlowContext->notReleaseFlag55 (+0x18C) = !Menu_IsEnableOnlineMode()`. With the getter true and the
@@ -480,10 +429,8 @@ pub use er_game_base::rva::{MSGBOX_DIALOG_VTABLE_RVA, MsgBoxRva};
 /// 0x1407af9a0) overrides the base vtable to this after the builder 0x140928c00 (1.16.2
 /// 0x1409275b0) runs. It is the "save/load failed -- Retry?"
 /// prompt the offline title flow builds (save-data/profile read error in a degraded/offline env). The
-/// auto-accept must recognize it by this vtable -- not the base MessageBoxDialog vtable
-/// (`MsgBoxRva::DialogVtable`) -- or it bails before dismissing (the vtable mismatch is why
-/// auto-accept never fired). bd offline-title-modal-is-saveretrydialog +
-/// press-any-button-golden-lever-job1e8-readiness-2026-06-23.
+/// auto-accept must recognize it by this vtable, not the base MessageBoxDialog vtable
+/// (`MsgBoxRva::DialogVtable`), or it bails before dismissing.
 pub const SAVE_RETRY_DIALOG_VTABLE_RVA: usize = 0x2aafd68;
 
 pub const IN_WORLD_REACHED_YES: usize = 1;
@@ -493,8 +440,6 @@ pub const MENU_JOB_SUBMIT_RVA: u32 = 0x7aa580;
 
 /// Native menu-job queue idle predicate (2.7.2.0 `0x1407aa560`; 1.16.2 deobf `0x1407a9230`).
 pub const MENU_JOB_QUEUE_READY_RVA: u32 = 0x7aa560;
-
-// ===== moved verbatim from crates/er-quickload/src/constants/gaitem_restore.rs =====
 
 /// Direct poke of the streaming-enable flag [resmgr+0xb7c1]=1 (the virtual enabler, 1.16.2
 /// 0x14066e2e4, crashes -- wrong receiver). The virtual also builds session singletons
@@ -523,15 +468,12 @@ pub const BLOCK_LOADSTATE_FLAG_2D_OFFSET: usize = 0x2d;
 
 pub const BLOCK_LOADSTATE_PHASE_35_OFFSET: usize = 0x35;
 
-/// Phase-2 stall DISCRIMINATORS (added 2026-07-30 for the profile-switch reload freeze:
-/// a warm reload parks at `[+0x35]==2` for 50s+ while the first load in the same process
-/// clears the same phase; run product-continue-direct-20260730-134058).
-///
-/// Two 1.16.1-era RE accounts of what phase 2 polls disagree -- one says the FD4FileCaps
-/// hang off this WorldBlockRes at `[+0x40]`/`[+0x48]`, the other says they hang off the
-/// WorldAreaRes (which `fc_present`/`fc_notloaded` already scan, and which read all-loaded
-/// while the block stayed at phase 2). These offsets sample the block's own copies so the
-/// next run discriminates the accounts instead of assuming one. All read-only.
+/// Phase-2 stall discriminators, read-only. A warm profile-switch reload parks at `[+0x35]==2`
+/// for 50s+ while the first load in the same process clears it (run
+/// product-continue-direct-20260730-134058). Two 1.16.1-era RE accounts disagree on whether
+/// phase 2 polls FD4FileCaps on this WorldBlockRes (`[+0x40]`/`[+0x48]`) or on the WorldAreaRes
+/// (which `fc_present`/`fc_notloaded` scan, and which read all-loaded during the stall); these
+/// offsets sample the block's own copies to tell them apart.
 ///
 /// `[+0x2f]` is the gate the phase machine recomputes every tick as `[+0x2f]=[+0x2d]` iff
 /// the block's IO-request object state is 6 and a virtual predicate passes, else 0. Phase 2
@@ -550,15 +492,8 @@ pub const BLOCK_LOADSTATE_GAVEUP_06_OFFSET: usize = 0x06;
 /// (a `longlong*`, so byte offsets 0x40/0x48/0x50/0x58), taking `cap+0x90` from each.
 pub const BLOCK_LOADSTATE_FILECAP_SLOTS: [usize; 4] = [0x40, 0x48, 0x50, 0x58];
 
-// FD4FileCap / DLString / DLIO virtual-root layout and walkers moved down to
-// `er_game_base::filecap` (2026-08-25), re-exported here so every call site in this crate, and
-// the product's `constants/gaitem_restore.rs` re-export chain, are unchanged.
-//
-// Why they MOVED: `er-diag-harness` now carries the msb-parse / DLC-root / loadlist-wait traces
-// that used to compile into the product DLL, and each of those traces names a file cap or a
-// virtual root in its log line. A second image needed the same walks, and one game address must
-// have exactly one literal declaration (`scripts/check-rva-alias-drift.py`) -- so the owner sank
-// below both rather than being copied into the new one.
+// FD4FileCap / DLString / DLIO virtual-root layout lives in `er_game_base::filecap`, shared with
+// `er-diag-harness` (one literal per address, `scripts/check-rva-alias-drift.py`).
 pub use er_game_base::filecap::{
     DL_FILE_DEVICE_MANAGER_SINGLETON_RVA, DL_FILE_DEVICE_MANAGER_VIRTUAL_ROOTS_48_OFFSET,
     DLSTRING_CAPACITY_20_OFFSET, DLSTRING_INLINE_CAPACITY_MAX, DLSTRING_LENGTH_18_OFFSET,
@@ -582,13 +517,6 @@ pub const FD4_FILECAP_REFCOUNT_58_OFFSET: usize = 0x58;
 /// before handing it to `AddFileCap`.
 pub const FD4_FILECAP_FLAGS_89_OFFSET: usize = 0x89;
 
-// DLC_ROOTS_REFILL_RVA / CSDLC_SINGLETON_RVA / DLC_ROOT_ALIAS_NAME used to be declared here as
-// crate-private copies for `dlc_roots_self_heal.rs`, duplicating the root crate's
-// `constants/autoload_state.rs` declarations of the same three addresses. That table now lives in
-// this crate (`constants_autoload_state.rs`, autoload/title-flow slice), so the duplicate is gone
-// and `dlc_roots_self_heal.rs` reads the one remaining declaration. One address, one literal --
-// the invariant `scripts/check-rva-alias-drift.py` exists to hold.
-
 /// `GameMan::saveSlot` (compiler-verified equal to the upstream typed field).
 #[cfg(windows)]
 pub const GAME_MAN_SAVE_SLOT_AC0_OFFSET: usize = core::mem::offset_of!(GameMan, save_slot);
@@ -597,15 +525,9 @@ pub const GAME_MAN_SAVE_SLOT_AC0_OFFSET: usize = core::mem::offset_of!(GameMan, 
 pub const FORCE_PLAY_GAME_GM_SLOT_AC0_OFFSET: usize = GAME_MAN_SAVE_SLOT_AC0_OFFSET;
 
 /// `CS::GameMan::saveState` -- the one-slot ARBITER over the single SL device, off the GameMan
-/// singleton `0x143d709a8` (1.16.2 `0x143d69918`). Not a load flag, in either direction.
+/// singleton `0x143d709a8` (1.16.2 `0x143d69918`). Not a load flag: the save lane owns it too.
 ///
-/// Corrected 2026-08-31. This was `GAME_MAN_LOAD_IN_PROGRESS_B80_OFFSET`, and two more crates
-/// spelled the same field `GAME_MAN_LOAD_PHASE_B80_OFFSET` (er-reload-trace) and
-/// `GAME_MAN_LOAD_FSM_B80_OFFSET` (er-input-harness). Three constants saying "load" is how the
-/// save-wedge diagnosis gets re-derived backwards: the wedge turned on the save lane owning this
-/// slot while a clear-to-0 ran underneath it, which is unreadable if the field is a load flag.
-///
-/// Three witnesses, none of them the name it used to carry:
+/// Witnesses:
 ///
 ///   1. The type. Ghidra's curated 1.16.2 `CS::GameMan` names `+0xb80` `saveState`, `int`;
 ///      `fromsoftware-rs` independently declares `pub save_state: u32` at the same slot, which is
@@ -628,9 +550,8 @@ pub const FORCE_PLAY_GAME_GM_SLOT_AC0_OFFSET: usize = GAME_MAN_SAVE_SLOT_AC0_OFF
 ///   4  0x14067b0b0        7  0x14067b030 (tested back by 0x140679fd0)
 /// ```
 ///
-/// So both lanes stamp it, which is exactly why "load in progress" was wrong and why the correct
-/// name is the game's: the field says who owns the device, not what kind of operation is running.
-/// A reader that only wants "is the device busy" should test `!= 0`, never `== 2`.
+/// The field says who owns the device, not what kind of operation is running. A reader that only
+/// wants "is the device busy" should test `!= 0`, never `== 2`.
 #[cfg(windows)]
 pub const GAME_MAN_SAVE_STATE_B80_OFFSET: usize = core::mem::offset_of!(GameMan, save_state);
 
@@ -642,16 +563,11 @@ pub const SLOT_MANAGER_DATA_OFFSET: usize =
 pub const CSFEMAN_SINGLETON_RVA: usize = 0x3d72910;
 
 /// `g_GxDrawContext` -- the GXSR rendering system's draw-context singleton (2.7.2.0 absolute
-/// 0x1447f6400; RVA 0x47f6400. 1.16.2: 0x1447ef360).
+/// 0x1447f6400; RVA 0x47f6400. 1.16.2: 0x1447ef360). The 1.16.2 dump names the global
+/// `g_GxDrawContext`, typed `GxDrawContext *`; it is not a session singleton.
 ///
-/// Corrected 2026-08-30. This was declared as `SESSION_SINGLETON_RVA` /
-/// `TitleSessionRva::MoveMapSession` and documented as a "session manager singleton;
-/// NULL at the title, built by the move-map/load path". Both halves were wrong. The
-/// 1.16.2 dump names the global itself `g_GxDrawContext`, typed `GxDrawContext *`.
-///
-/// Evidence (1.16.2 dump addresses). Of the global's 1242 xrefs exactly two are writes, and both are the
-/// ctor/dtor pair in the render region -- nothing in the move-map/load region (0x140a)
-/// writes it at all, which a "built by the move-map/load path" singleton would require:
+/// Evidence (1.16.2 dump addresses). Of the global's 1242 xrefs exactly two are writes, the
+/// ctor/dtor pair in the render region; nothing in the move-map/load region (0x140a) writes it:
 ///   * `0x1419e6340` allocates 0x1010 bytes (== `sizeof(GxDrawContext)`, corroborated
 ///     by the struct's own size) from `GLOBAL_RenderingSystemAllocator`, runs
 ///     `GXSR::GxDrawContext::GxDrawContext`, stores the result here, then calls
@@ -672,20 +588,13 @@ pub const CSFEMAN_SINGLETON_RVA: usize = 0x3d72910;
 /// `TitleSessionRva::SaveSafeBeginLogoSession` (0x458ff38), 38 xrefs, read by
 /// `STEP_BeginLogo` / `STEP_InitProfile` / `STEP_LoadList` / `STEP_PlayGame` /
 /// `STEP_Finish`. `title_tick_cover.rs`'s `PRODUCT_CORE_BLOCKER_SESSION` readiness gate
-/// uses that one, correctly. Do not let the two converge again: this file previously
-/// spelled a render pointer `SESSION_SINGLETON_RVA` while a real session singleton (now
-/// `BEGIN_LOGO_SESSION_SINGLETON_RVA`) carried the same name with its 1.16.2 address appended,
-/// so two different log lines both printed `session=0x...` for two unrelated objects.
+/// uses that one.
 ///
-/// Deliberately not spelled `GX_DRAW_CONTEXT_RVA`: `er-loading-portrait-core` declares
-/// that name for this same address, and the 1.16.2->1.17 data ledger (retired with the 2.7.2.0
-/// port) emitted one row per declaring name, so an exact name match would have produced the
-/// byte-identical duplicate row that the ledger's duplicate-row check forbade. The two
-/// declarations remain parked as `todo:centralize-global-rva` in `scripts/rva-alias-allowlist.txt`.
+/// `er-loading-portrait-core` declares `GX_DRAW_CONTEXT_RVA` for this same address; both are
+/// parked as `todo:centralize-global-rva` in `scripts/rva-alias-allowlist.txt`.
 pub const GX_DRAW_CONTEXT_SINGLETON_RVA: usize = TitleSessionRva::GxDrawContextSingleton as usize;
 
-/// Alias of the `CSMenuMan` singleton. Derived from `er-game-base`'s table so the value has
-/// exactly one definition (2026-08-01 RVA dedupe); the name is kept for its call sites.
+/// Alias of the `CSMenuMan` singleton; the name is kept for its call sites.
 pub const TITLE_INPUT_MANAGER_RVA: usize = er_game_base::rva::CS_MENU_MAN_GLOBAL_RVA;
 
 /// Pure-observe snapshot interval (game-task ticks). Logs the title->menu->load state
@@ -702,29 +611,20 @@ pub static OBSERVE_LAST_SIG: std::sync::atomic::AtomicI64 =
 /// `CS::MenuJobQueue::PushBackJob` (2.7.2.0 entry `0x1407aa580`; 1.16.2 deobf `0x1407a9250` --
 /// prologue-grounded vs eldenring-deobf.bin:
 /// `mov [rsp+0x10],rdx; push rdi; sub rsp,0x30; movq $-2,[rsp+0x20]`; 1.16.1 dump `FUN_1407a9340`).
-/// Corrected from the prior 1.16.2 `0x7a9254`, which was +4 into the first instruction (mid-`mov`) and would execute
-/// garbage -- a latent bug that likely helped kill the gated `own_load_install_job` path. APPENDS a job
-/// into a MenuJobQueue (`AtomicIncrement`s the job, then appends into the container at
-/// `owner+0x8`).
+/// Appends a job into a MenuJobQueue (`AtomicIncrement`s the job, then appends into the container
+/// at `owner+0x8`).
 ///
-/// Corrected 2026-08-01 -- the two safety properties this doc used to assert are both false, and
-/// the transmute at `er-quickload .../own_load/loaders.rs` cites them as its justification:
-///   * "does NOT ... zero `*src`" -- it does. The tail Unrefs the caller's reference and then
-///     executes `*param_2 = 0`, clearing the source slot.
-///   * "is overflow-safe (NOT the cap-8 FixOrderJobSequence)" -- the insert it delegates to,
-///     `FUN_1407a8820`, is typed by the dump as `(undefined8, FixOrderJobSequence *)`. It is a
-///     bounded, FAILABLE push: it inserts only when `capacity_field == 0 || count < capacity`,
-///     and otherwise silently drops the job and returns 0. A caller that ignores the return can
-///     lose an enqueue with no error.
+/// It zeroes `*src`: the tail Unrefs the caller's reference and then executes `*param_2 = 0`.
+/// It is a bounded, failable push: the insert it delegates to, `FUN_1407a8820` (typed
+/// `(undefined8, FixOrderJobSequence *)`), inserts only when `capacity_field == 0 || count <
+/// capacity` and otherwise drops the job and returns 0, so a caller that ignores the return can
+/// lose an enqueue with no error.
 ///
 /// Win64 fastcall `(rcx = queue_base, rdx = src: *MenuJob* (a DLReferenceCount
 /// Pointer slot whose [0] is the job))`. Queue targets: `owner+0x130` (ring +0x138, count +0x178;
 /// STEP_MenuJobWait's ExecuteMenuJob ticks it) or `dialog+0x10` (ring +0x18; the per-frame menu pump
 /// 0x1409abcd0 over the active-screen array drains it -- the native Continue post target).
-/// bd continue-load-post-primitive-pushbackjob-kick-2026-06-22.
 pub const MENUJOB_PUSHBACK_RVA: usize = MENU_JOB_SUBMIT_RVA as usize;
-
-// ===== moved verbatim from crates/er-quickload/src/constants/own_load_pump.rs =====
 
 /// `FD4::FD4Time` size (dump `/FD4/FD4Time` len 16): `+0x0 vtable ptr`, `+0x8 f32 time` (the frame
 /// delta the map-stream sub-job advances on). Run only reads `time+8`. Pass a 16-byte buffer with the
@@ -735,11 +635,10 @@ pub const FD4_TIME_DELTA_8_OFFSET: usize = 0x8;
 
 pub const DIALOG_OWNER_CTX_A38_OFFSET: usize = 0xa38;
 
-/// CS::TitleFlowContext dispatch-state field (`tfc = *(TitleTopDialog+0xa38)`; `tfc+0x14c`). The
-/// live user-driven Continue capture (bd live-continue-chain-via-selector-not-confirm-handler) showed
-/// the load runs through the selector `0x1409aa500` which reads this field and dispatches to the load
-/// dispatcher `0x1409b4770` (0=idle, 1=load, 3/5=busy). Setting it to 1 at the settled main menu is
-/// the candidate direct "Continue pressed" trigger (no input) -- the exact bit we change.
+/// CS::TitleFlowContext dispatch-state field (`tfc = *(TitleTopDialog+0xa38)`; `tfc+0x14c`). A
+/// live user-driven Continue capture showed the load runs through the selector `0x1409aa500`,
+/// which reads this field and dispatches to the load dispatcher `0x1409b4770` (0=idle, 1=load,
+/// 3/5=busy). Setting it to 1 at the settled main menu is the direct "Continue pressed" trigger.
 pub const TFC_DISPATCH_STATE_14C_OFFSET: usize = 0x14c;
 
 pub const TFC_DISPATCH_STATE_LOAD: i32 = 1;
@@ -750,36 +649,31 @@ pub const TFC_DISPATCH_STATE_LOAD: i32 = 1;
 /// -> returns 1 iff the byte is 0); the dispatcher takes the load branch only when that returns
 /// nonzero, i.e. when `*(u8*)(tfc+0x18c)==0`. The open-menu path sets this nonzero after press-any-
 /// button, so a Continue trigger fired post-menu-open lands on the abort branch (empty job, no load).
-/// Force this to 0 before invoking the selector to guarantee the real LoadGame build. bd
-/// dispatcher-abort-branch-force-tfc-18c-zero-2026-06-23.
+/// Force this to 0 before invoking the selector to guarantee the real LoadGame build.
 pub const TFC_NOT_RELEASE_FLAG_18C_OFFSET: usize = 0x18c;
 
 pub const TFC_NOT_RELEASE_FLAG_CLEAR: u8 = 0;
 
 /// CS::TitleTopDialog Continue-item selector `0x1409aa500` -- the menu-item-action funclet that the
-/// engine invokes on Continue confirm (it is not pumped from the idle menu; setting tfc+0x14c alone
-/// is dormant -- bd tfc-bit-dormant-even-at-open-menu). ABI `__fastcall(rcx = &dialog_slot, rdx = out
+/// engine invokes on Continue confirm (it is not pumped from the idle menu, so setting tfc+0x14c
+/// alone is dormant). ABI `__fastcall(rcx = &dialog_slot, rdx = out
 /// MenuJobResult*)`: it does `rcx=*(rcx)` (dialog), `*(dialog+0xa38)`=tfc, reads `*(tfc+0x14c)`; when
 /// that == 1 (TFC_DISPATCH_STATE_LOAD) it takes the load branch -- `r8=dialog+0x50`, calls the load
 /// dispatcher `0x1409b4770` (the proper CS::MenuJob::ChainMenuJobs enqueue, no FixOrderJobSequence
 /// overflow), and wraps the built job into rdx. Pass rcx = owner+0xe0 (its [0] is the live dialog).
 /// Verified on 1.16.2 by disasm of 0x1409a8eb0 + the live user-Continue capture (selector body
-/// 0x9a8f09 -> 0x9b3070). bd live-continue-chain-via-selector-not-confirm-handler.
+/// 0x9a8f09 -> 0x9b3070).
 pub const TITLE_CONTINUE_SELECTOR_RVA: usize = 0x9aa500;
 
 /// The load dispatcher `0x1409b4770` the selector above tail-calls on its load branch -- the proper
-/// `CS::MenuJob::ChainMenuJobs` enqueue. Named here because `fire_tfc_continue` used to print it as
-/// a bare `base + 0x9b3070usize` (the 1.16.2 rva) in the line that reports the dispatch, which on
-/// 1.17 named an
-/// address the dispatch did not go to. Nothing calls this constant; it exists so the log can
-/// resolve what it claims.
+/// `CS::MenuJob::ChainMenuJobs` enqueue. Nothing calls it; `fire_tfc_continue` logs it.
 pub const TITLE_CONTINUE_LOAD_DISPATCHER_RVA: usize = 0x9b4770;
 
 /// CS::TitleTopDialog MenuJobQueue at `dialog+0x10` (ring at +0x18) -- the queue the native Continue
 /// path posts the built LoadGame job into, drained each frame by the menu pump `0x1409abcd0` (which
 /// iterates the active-screen array `0x143d74960` that holds the live `owner+0xe0` dialog). The
 /// selector/dispatcher only build + return the job; we PushBackJob it here so it is pumped to
-/// completion. bd continue-load-post-primitive-pushbackjob-kick-2026-06-22.
+/// completion.
 pub const DIALOG_MENU_QUEUE_10_OFFSET: usize = 0x10;
 
 /// Menu-pump kick pointer: `*(base+0x3b3ecb8)` holds `0x1409b56f0` in `eldenring-deobf-1.17.2.bin`
@@ -799,7 +693,7 @@ pub const MENU_PUMP_KICK_PTR_RVA: usize = 0x3b3ecb8;
 /// `cur->vtable[2](cur,&result, &FD4Time)`). Call it each frame with rcx=dialog to drive our posted
 /// LoadGame job to completion. Grounded by prologue on the 1.16.2 eldenring-deobf.bin (1.16.1
 /// dump->1.16.2 deobf shift ~-0xf0 here, anchored on PushBackJob dump 0x1407a9340 == deobf
-/// 0x1407a9250). bd continue-load-drain-via-executemenujob-not-kick-2026-06-23.
+/// 0x1407a9250).
 pub const MENU_DRAIN_WRAPPER_RVA: usize = 0x7aa420;
 
 /// `ExecuteMenuJob` (2.7.2.0 `0x1407aa930`; 1.16.2 deobf `0x1407a9600`, 1.16.1 dump `0x1407a96f0`).
@@ -816,7 +710,7 @@ pub const EXECUTE_MENU_JOB_RVA: usize = 0x7aa930;
 /// CS::MenuManImp singleton global (`*(base+0x3d72840)` = CSMenuManImp*). Verified on 1.16.2:
 /// HasTopMenuJob 0x14080d960 does `mov rax,[0x143d6b7b0]; mov rcx,0x80(rax)` (popupMenu) then
 /// reads +0xB0. (Same
-/// singleton whose +0x90 is the menu input bitmap.) bd menu-job-install-mechanism-2026-06-23.
+/// singleton whose +0x90 is the menu input bitmap.)
 pub const GLOBAL_CSMENUMAN_RVA: usize = er_game_base::rva::CS_MENU_MAN_GLOBAL_RVA;
 
 /// CSMenuManImp -> CSPopupMenu* at +0x80.
@@ -842,7 +736,7 @@ pub const MENU_JOB_REFCOUNT_8_OFFSET: usize = 0x8;
 /// target our built load job's `CS::MenuWindowJob::Run` (1.16.2 `0x1407ad53b call 0x140733ef0`) inserts its
 /// window into. Pinned via the push-site sw-bp diagnostic (rcx=`dialog+0x50`). Cap-8 and already full
 /// with the dialog's windows, so the load window's push #9 overflows ("out of memory"
-/// DLFixedVector.inl:662). Reset its count to make room. bd overflow-vector-pinned-dialog-plus-0x50.
+/// DLFixedVector.inl:662). Reset its count to make room.
 pub const DIALOG_MENUWINDOW_VEC_50_OFFSET: usize = 0x50;
 
 /// DLFixedVector element-count field at +0x48 (the push reads/increments `[vector+0x48]`, panics >8).
@@ -888,8 +782,6 @@ pub static OWN_STEPPER_SLOT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(OWN_STEPPER_SLOT_NONE);
 
 pub static OWN_STEPPER_PHASE: AtomicUsize = AtomicUsize::new(OWN_STEPPER_PHASE_MENU);
-
-// ===== moved verbatim from crates/er-quickload/src/constants/player_correctness.rs =====
 
 pub static OBSERVE_MENU_OPEN_EMITTED: AtomicUsize = AtomicUsize::new(OBSERVE_MARKER_NOT_EMITTED);
 
@@ -958,17 +850,12 @@ pub const CS_MENU_DATA_RETURN_TITLE_REQUEST_5D_OFFSET: usize = 0x5d;
 /// @ `0x140afbd0c`, unconditional and ahead of the `0x12a` switch. Identity-checked against
 /// `eldenring-deobf-1.17.bin` (shift 0).
 ///
-/// The ADVANCER'S name was wrong here, on both builds. This doc used to call it `FUN_140afa7c0`.
-/// That is not a function entry on 1.16.2 (it lands 0xf0 inside `FUN_140afa6d0`, the real 1.16.2
-/// evaluator) and it is not one on 1.17 either. The 1.16.2 -> 1.17 pairing is
-/// `FUN_140afa6d0` -> `FUN_140afb9f0`, established by the unique wide literal
-/// `L"CSEzSelectBot.MoveMapStep"` (1.16.2 `0x142b60758`, 1.17 `0x142b637f8`) referenced at the same
-/// +0xc1 from entry in both, with identical body size 4491. The signature search could not carry
-/// this address -- it returned unresolved -- which is why the pairing used the
-/// literal rather than the byte mapper (the 2.7.2.0 advancer is `MOVEMAP_ADVANCER_RVA`).
+/// The advancer is 1.16.2 `FUN_140afa6d0` -> 1.17 `FUN_140afb9f0` (2.7.2.0
+/// `MOVEMAP_ADVANCER_RVA`); `FUN_140afa7c0` is 0xf0 inside it, not an entry. Paired by the unique
+/// wide literal `L"CSEzSelectBot.MoveMapStep"` (1.16.2 `0x142b60758`, 1.17 `0x142b637f8`), referenced
+/// at +0xc1 from entry in both, identical body size 4491; the signature search left it unresolved.
 ///
-/// The force-flag global moved between builds (1.16.2 `0x143d856a0` -> 1.17 `0x143d89720`); it is
-/// deliberately not named as a number above, because only the 1.16.2 value was ever written down.
+/// The force-flag global is 1.16.2 `0x143d856a0`, 1.17 `0x143d89720`.
 pub const CS_MENU_DATA_ENDING_FLAG_5E_OFFSET: usize = 0x5e;
 
 /// The force/ending latch global (1.16.2 `BOOL_143d856a0`) = one of the `cVar10` ending-request
@@ -986,18 +873,13 @@ pub const ENDING_REQUEST_FORCE_FLAG_RVA: usize = TITLE_ACCEPT_LATCH_RVA;
 ///   * `FUN_14067a290` -> `*(GameMan + 0xb7d)`
 ///   * `FUN_14067a660` -> `*(GameMan + 0x10)` (warpRequested; identity-checked, shift 0)
 ///
-/// The 1.16.2 getters this doc used to name -- `FUN_140679520` / `FUN_140679530` -- were wrong on
-/// 1.16.2 too; the real pair there is `FUN_140679430` / `FUN_140679440`, reading the same two fields.
+/// The 1.16.2 getters for the first two are `FUN_140679430` / `FUN_140679440`.
 pub const GAME_MAN_ENDING_FLAG_B7C_OFFSET: usize = 0xb7c;
 
 pub const GAME_MAN_ENDING_FLAG_B7D_OFFSET: usize = 0xb7d;
 
-/// `CS::GameMan::loadingScreenTextState` (+0xbf5), a bool -- Not the loading mode itself.
-///
-/// Renamed 2026-08-31 from `GAME_MAN_LOADING_MODE_BF5_OFFSET`, whose own doc comment already
-/// described a gate while its name claimed to be the mode. The two accesses in the 1.16.2 image
-/// (named below) are the whole story, and the cited `FUN_14067a410` does not exist in 1.16.2 (it is an address from the
-/// retired 1.16.1 dump; it lands inside `FUN_14067a3a0`):
+/// `CS::GameMan::loadingScreenTextState` (+0xbf5), a bool -- not the loading mode itself. The
+/// two accesses in the 1.16.2 image:
 ///
 ///   * writer `FUN_14067a860` -- a one-line setter, `GLOBAL_GameMan->loadingScreenTextState = arg`.
 ///   * reader `FUN_14067a320` -- `if (loadingScreenTextState == false && mode == 2) mode = 0;`
@@ -1041,9 +923,7 @@ pub const IN_GAME_STEP_REQUEST_CODE_D8_OFFSET: usize = 0xd8;
 /// In-game menu job pointer at CSMenuMan+0x798; nonzero while the in-game session's menu job
 /// lives. STEP_RequestWait ends the session when it reads 0 at request code 2.
 ///
-/// "Unnamed in fromsoftware-rs `unk748`" is what this comment used to offer as provenance, and it
-/// is not one: that a filler array spans a byte says nothing about where a member starts. The
-/// offset is now measured -- `CS::CSMenuManImp::CSMenuManImp` (1.16.2 0x1407650a0, 1.17
+/// The offset is measured: `CS::CSMenuManImp::CSMenuManImp` (1.16.2 0x1407650a0, 1.17
 /// 0x140765ef0) aligns 121/121 instructions with 30 field offsets, zero moved, and does
 /// `lea 0x798(%rbx),%rax` at 1.16.2 0x14076517b with 0x790 and 0x7a0 witnessed on either side. Frozen in
 /// `scripts/check-object-field-offsets.py`. That fixes the boundary; that the member is a
@@ -1088,8 +968,7 @@ pub static SWITCH_ORACLE_REQUEST_CODE: AtomicI32 = AtomicI32::new(-1);
 pub static SWITCH_ORACLE_FINALIZE_12A: AtomicI32 = AtomicI32::new(-1);
 
 /// Last sampled `GameMan::saveState` (b80): 0 idle/done, 2 read
-/// submitted, 3 resident. Published for the loading bar (a distinct, meaningful load-state the user
-/// asked to see). The finalize case-7 gate (1.16.1 dump FUN_14067a170 = saveState==0) needs this
+/// submitted, 3 resident. Published for the loading bar. The finalize case-7 gate (1.16.1 dump FUN_14067a170 = saveState==0) needs this
 /// back at 0.
 pub static SWITCH_ORACLE_B80: AtomicI32 = AtomicI32::new(-1);
 
@@ -1190,11 +1069,7 @@ pub const WORLDINFO_BLOCK_AREA_ID_C_OFFSET: usize = 0xc;
 pub const MOVEMAPSTEP_STEP_WORLDRESWAIT_INDEX: i32 = 3;
 
 /// `CS::WorldInfoOwner::ProcessMsbLoadLists(WorldInfoOwner*, LoadlistlistFileCap*, LoadlistlistFileCap* dlc02)`.
-/// 2.7.2.0 rva 0x0066c4d0. Address correction (2026-07-17, 1.16.2): the previous value 0x0066b2c0 was
-/// the 1.16.1 dump RVA; the 1.16.2 deobf/runtime address was 0x0066b1d0 (shift -0xf0). The
-/// old value jumped 0xf0 into the function -> the "reactive ProcessMsbLoadLists AVs mid-stream" crash
-/// (commit c43879c) and the init-point crash (2026-07-17) were both this wrong-address bug, not a timing
-/// constraint. Runs ResetAreaResLists + PopulateLists to rebuild the per-block world-res from the loadlist;
+/// 2.7.2.0 rva 0x0066c4d0 (1.16.2 0x0066b1d0; 1.16.1 dump 0x0066b2c0, shift -0xf0). Runs ResetAreaResLists + PopulateLists to rebuild the per-block world-res from the loadlist;
 /// dlc02 is null-checked in the callee, so 0 is safe for base-game (non-dlc) areas.
 pub const WORLDINFO_PROCESS_MSB_LOADLISTS_RVA: u32 = 0x0066c4d0;
 
@@ -1304,10 +1179,8 @@ pub const DIALOG_SLOT_BOUND_B08_OFFSET: usize =
 /// The built+validated ProfileLoadDialog pointer (0 until PHASE_S2_INVOKE succeeds).
 pub static OWN_STEPPER_DIALOG: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 
-/// One-shot latch, claimed with `swap`. It named the zero-input title-confirm fire
-/// (`fire_titletop_load_entry`) until that route was deleted as disproven; the remaining claimants
-/// use it to make a once-per-run announcement at the parked open menu rather than to suppress a
-/// re-fire. Readers still treat "not `TITLE_NATIVE_JOB_NOT_CALLED`" as "the menu stage has run".
+/// One-shot latch, claimed with `swap`, for a once-per-run announcement at the parked open menu.
+/// Readers treat "not `TITLE_NATIVE_JOB_NOT_CALLED`" as "the menu stage has run".
 pub static OWN_STEPPER_TITLE_FIRED: AtomicUsize = AtomicUsize::new(TITLE_NATIVE_JOB_NOT_CALLED);
 
 // ===== moved verbatim from crates/er-quickload/src/constants/stats_panel_background.rs =====
@@ -1318,10 +1191,9 @@ pub const TITLE_STEP_PLAY_GAME: i32 = TitleStepState::PlayGame as i32;
 
 pub const TITLE_STEP_MENU_JOB_WAIT: i32 = TitleStepState::MenuJobWait as i32;
 
-/// STEP_BeginLogo splash gate at [owner+0xb8]. Corrected 2026-06-23 (2 independent Ghidra REs +
-/// deobf disasm, bd `beginlogo-builds-LOGO-not-menu-REFUTES-bd-2026-06-23`; every address in this
-/// paragraph is 1.16.2's, and the patched branch is `SPLASH_SKIP_FN_RVA` + `SPLASH_SKIP_JE_OFFSET`
-/// on 2.7.2.0): 0x14081f180 builds the
+/// STEP_BeginLogo splash gate at [owner+0xb8] (Ghidra RE + deobf disasm 2026-06-23; every address
+/// in this paragraph is 1.16.2's, and the patched branch is `SPLASH_SKIP_FN_RVA` +
+/// `SPLASH_SKIP_JE_OFFSET` on 2.7.2.0): 0x14081f180 builds the
 /// boot LOGO/LEGAL splash chain (05_905_Logo_Copyright / 05_900_Logo_FromSoft / 05_901_Logo_BNE /
 /// 05_902_Logo_ESRB / 05_903_Warn_IllegalCopy), not the Continue/Load/NewGame menu. STEP_BeginLogo
 /// 0x140b0c2a0 branches at 0x140b0c356 (`cmpb 0,[owner+0xb8]; je 0x140b0c3b2`): [0xb8]==0 -> 0x3b2 =
@@ -1329,9 +1201,8 @@ pub const TITLE_STEP_MENU_JOB_WAIT: i32 = TitleStepState::MenuJobWait as i32;
 /// = STEP_BeginTitle, which skips the logos and is what actually builds the Scaleform `05_000_Title`
 /// menu (builder 0x14081f9f0). The splash-skip patch (0xb0c35d je->jg) makes [0xb8]==0 fall through to
 /// SetState(3), so splash-skip already routes to the menu builder -- do not clear this gate + SetState(2)
-/// to "build the menu" (that just replays the logos). The real continue-blocker is the offline-mode
-/// notice popup; see bd `menu-open-3rd-popup-offline-mode-notice-2026-06-23`. Field kept for the (now
-/// deprecated) own_stepper SetState(2) path only.
+/// to "build the menu" (that just replays the logos). The continue-blocker is the offline-mode
+/// notice popup (`MENU_ONLINE_MODE_DISABLE_RVA`). Used only by the own_stepper SetState(2) path.
 pub const TITLE_OWNER_BEGINLOGO_LIST_GATE_B8_OFFSET: usize =
     core::mem::offset_of!(TitleOwnerLayout, beginlogo_list_gate);
 
@@ -1362,11 +1233,9 @@ pub const TITLE_OWNER_MENU_WINDOW_COUNT_128_OFFSET: usize =
 pub const TITLE_OWNER_MENU_LIST_130_OFFSET: usize =
     core::mem::offset_of!(TitleOwnerLayout, menu_list);
 
-/// Session singleton 0x14458ff38 (RVA = abs - base). Asserted by
-/// STEP_BeginLogo(2) and the
-/// MoveMapListStep load menu. Built by the boot/session bootstrap (may be non-null at the
-/// splash-skipped parked title -- UNVERIFIED, hence read it live before SetState(2)).
-/// Runtime-confirmed non-null at the parked splash-skipped title (stage 1c).
+/// Session singleton 0x14458ff38 (RVA = abs - base). Asserted by STEP_BeginLogo(2) and the
+/// MoveMapListStep load menu. Built by the boot/session bootstrap; runtime-confirmed non-null at
+/// the parked splash-skipped title.
 pub const BEGIN_LOGO_SESSION_SINGLETON_RVA: usize =
     TitleSessionRva::SaveSafeBeginLogoSession as usize;
 
@@ -1381,8 +1250,8 @@ pub const TITLE_TOP_DIALOG_VTABLE_RVA: usize = TitleDialogRva::Vtable as usize;
 /// (`*(vtable+0x10)`, verified by reading the deobf vtable + the prologue). `__fastcall(rcx =
 /// TitleTopDialog*, xmm1 = f32 delta, r8 = *InputData)`. It runs each frame with the live dialog and,
 /// at its tail, calls MenuWindow::Update (the FD4 job pump) which drains the menu jobs. Hooking it
-/// lets our in-context Continue build run in the pump's frame (live dialog fields) -- the timing our
-/// game-task build lacked (mis-context crash). bd hook-design-titletopdialog-update-0x1409aac10.
+/// lets our in-context Continue build run in the pump's frame with live dialog fields; built from
+/// the game task instead, it crashed.
 pub const TITLE_TOP_DIALOG_UPDATE_RVA: usize = 0x9ac260;
 
 /// CS::TitleTopDialog cleanup/destructor body 0x1409a9ee0 (1.16.2 0x1409a8890). Static disassembly
@@ -1396,12 +1265,8 @@ pub const TITLE_TOP_DIALOG_CLEANUP_RVA: usize = TitleDialogRva::Cleanup as usize
 
 /// Profile model-renderer table 0x143d74960 (1.16.2 0x143d6d8d0): 10 contiguous
 /// `CS::CSMenuProfModelRend*` slots (stride 8), one per profile/save slot. The per-frame pump
-/// 0x1409abcd0 (1.16.2 0x1409aa680) iterates it.
-///
-/// Corrected 2026-08-30 (was `ACTIVE_SCREEN_ARRAY_RVA`, "10 contiguous screen* slots ... the
-/// live-dialog scan reads each slot's [scr] vtable to find the live TitleTopDialog and
-/// MenuWindow"). These are not screens and no TitleTopDialog vtable will ever appear in them.
-/// Evidence, 1.16.2 dump -- 9 xrefs total, all in the title-dialog region:
+/// 0x1409abcd0 (1.16.2 0x1409aa680) iterates it. These are not screens, and no TitleTopDialog
+/// vtable appears in them. Evidence, 1.16.2 dump -- 9 xrefs total, all in the title-dialog region:
 ///   * `0x1409af3a0` builds the table: it calls the clear below, then loops 10 times doing
 ///     `HeapAlloc(0xa30, 0x10, GLOBAL_GfxHeapAllocator)` and
 ///     `CS::CSMenuProfModelRend::CSMenuProfModelRend(mem, i)`, storing each into
@@ -1413,10 +1278,8 @@ pub const TITLE_TOP_DIALOG_CLEANUP_RVA: usize = TitleDialogRva::Cleanup as usize
 ///     `CS::FaceData::GetFaceDataBuffer(...)` and friends into the renderer -- it is building
 ///     each save slot's character portrait, which is what `CSMenuProfModelRend` renders.
 ///
-/// `er-loading-portrait-core`'s `TITLE_CUSTOM_COVER_PROFILE_RENDERER_TABLE_RVA` was the
-/// accurate name of the two (and `scripts/read-portrait-chain.py` already documented the slots
-/// as `CSMenuProfModelRend*`). Renamed to agree without an exact collision, for the
-/// duplicate-ledger-row reason noted on `GX_DRAW_CONTEXT_SINGLETON_RVA`.
+/// `er-loading-portrait-core` declares the same address as
+/// `TITLE_CUSTOM_COVER_PROFILE_RENDERER_TABLE_RVA`.
 pub const PROFILE_MODEL_REND_TABLE_RVA: usize = TitleDialogRva::ProfileModelRendTable as usize;
 
 /// Table slot count (bounded scan; the native pump iterates the same span).
@@ -1443,14 +1306,11 @@ pub const DIALOG_SCENE_PROXY_CAPTURE_A38_OFFSET: usize =
 /// live ProfileLoadDialog (vtable 0x142b27b68) into the active-screen set + menu group.
 pub const LIVE_DIALOG_FACTORY_RVA: usize = TitleDialogRva::LiveDialogFactory as usize;
 
-/// CONVERGED acquisition recipe (2026-06-18, bd live-dialog-menuwindow-via-sceneproxy-backref-0x20):
-/// the live MenuWindow* (factory rdx) is read DETERMINISTICALLY from the SceneProxy we already hold
-/// at [td+0xa38] -- Not via the menu manager. CS::SceneObjProxy ctor 0x14074ba00 (1.16.2
-/// 0x14074a700) does `mov [proxy+0x20], rbx` where rbx is the MenuWindow (1.16.2 0x14074a735), so
-/// the back-ref lives at
-/// proxy+0x20. The dead menu-manager/registry/menu-step scans (and the owner/dialog field scans) are
-/// removed. CS::SceneObjProxy vtable 0x142a99be0 (1.16.2 0x142a94a70): require *(proxy) == base+this
-/// before reading the +0x20 back-ref; Log *(proxy) regardless (self-diagnostic).
+/// The live MenuWindow* (factory rdx) is read from the SceneProxy held at [td+0xa38], not via the
+/// menu manager: CS::SceneObjProxy ctor 0x14074ba00 (1.16.2 0x14074a700) does `mov [proxy+0x20],
+/// rbx` with rbx the MenuWindow (1.16.2 0x14074a735). CS::SceneObjProxy vtable 0x142a99be0 (1.16.2
+/// 0x142a94a70): require *(proxy) == base+this before reading the +0x20 back-ref; log *(proxy)
+/// regardless.
 pub const SCENE_OBJ_PROXY_VTABLE_RVA: usize = 0x2a99be0;
 
 /// Generic CS::SceneObjProxy context/back-ref slot. The named-child constructor 0x14074bac0 (1.16.2
@@ -1515,8 +1375,8 @@ pub const TITLE_TOP_DIALOG_STATE_MACHINE_A60_OFFSET: usize =
     core::mem::offset_of!(TitleTopDialogLayout, state_machine);
 
 /// Byte latch at [dialog+0xa40]: 0 = menu not opened (the native non-input registrar path
-/// requires it ==0), 1 = registrar ran. We read it (never write/clear it -- pre-setting it
-/// poisons the native non-input open path, bd titletopdialog-loop-ready-gate-2026).
+/// requires it ==0), 1 = registrar ran. Read only: pre-setting it poisons the native non-input
+/// open path.
 pub const TITLE_TOP_DIALOG_MENU_OPENED_A40_OFFSET: usize =
     core::mem::offset_of!(TitleTopDialogLayout, menu_opened);
 
@@ -1531,7 +1391,7 @@ pub const TITLE_TOP_DIALOG_IS_IN_STATE_RVA: usize = TitleDialogRva::IsInState as
 
 /// FD4 state name-descriptor RVAs (inline ASCII at the VA). FadeIn = the intro-fade node;
 /// Loop = the settled press-prompt node (the correct gate to open the menu); TextFadeOut = the
-/// menu-list-active node the registrar transitions to. bd titletopdialog-fadein-gate-...-2026.
+/// menu-list-active node the registrar transitions to.
 pub const TITLE_STATE_DESC_FADEIN_RVA: usize = 0x2a95670;
 
 pub use er_game_base::rva::TITLE_STATE_DESC_LOOP_RVA;
@@ -1563,17 +1423,15 @@ pub const TITLE_JOB_OBSERVE_TICK_INTERVAL: u64 = 30;
 #[cfg(windows)]
 pub const FORCE_PLAY_GAME_SET_SAVE_SLOT_RVA: usize = er_save_loader::SET_SAVE_SLOT_RVA as usize;
 
-/// Corrected play-game submit recipe (play-game-submit-and-continue-load-recipe-2026):
-/// the Continue/Load handler 0x140b0fd50 sets owner+0xbc to a packed map id, clears
-/// the new-game flag owner+0x284, and calls SetState 0x140b0f530(owner, 5=PlayGame)
-/// -- then the existing pump runs PlayGame -> child MoveMap_Init -> builds CSFeMan.
-/// (force_play_game wrote owner+0x4c=5 raw + a raw slot in +0xbc, so it orphaned.)
+/// Play-game submit: the Continue/Load handler 0x140b0fd50 sets owner+0xbc to a packed map id,
+/// clears the new-game flag owner+0x284, and calls SetState 0x140b0f530(owner, 5=PlayGame); the
+/// pump then runs PlayGame -> child MoveMap_Init -> builds CSFeMan. Writing owner+0x4c=5 raw
+/// instead orphans the step.
 pub const TITLE_SET_STATE_RVA: usize = 0xb0f530;
 
-/// `CS::GameMan::stayInMultipleAreaBlockId` (+0xc30). Kept under the product name "saved map"
-/// after a 2026-08-31 audit, because that is what the value is in the window every consumer reads
-/// it in -- but the field has three writers and only one of them is the save, so read this before
-/// using it anywhere else.
+/// `CS::GameMan::stayInMultipleAreaBlockId` (+0xc30), named "saved map" because that is what it
+/// holds in the load window every consumer reads it in. It has three writers and only one is the
+/// save.
 ///
 /// The complete access set (5 sites, from a scan of every function referencing the GameMan
 /// singleton, each one decompiled; the `FUN_` names are the 1.16.2 dump's):
@@ -1591,9 +1449,8 @@ pub const TITLE_SET_STATE_RVA: usize = 0xb0f530;
 ///     (`0x14067bed0`, 1.16.2 `0x14067abd0`), which writes `GameMan::moveMapStepBlockId` at
 ///     **+0x14**.
 ///
-/// Two consequences. (a) +0xc30 is the source of the map you load into, not the map you are in --
-/// so it is not "the current map"; er-reload-trace called it that until this audit and no longer
-/// does. (b) During play it is stay-in-multiplay bookkeeping, so a mid-session read is not a
+/// Two consequences. (a) +0xc30 is the source of the map you load into, not the map you are in.
+/// (b) During play it is stay-in-multiplay bookkeeping, so a mid-session read is not a
 /// "saved map" at all. Every current consumer reads it inside the load window, where writer 1
 /// owns it.
 ///
@@ -1649,12 +1506,6 @@ pub const AUTO_CONFIRM_LOG_INTERVAL: u64 = 60;
 /// XINPUT_GAMEPAD.wButtons D-pad Down bit (the menu "move down" gamepad input).
 pub const XINPUT_GAMEPAD_DPAD_DOWN: u16 = 0x0002;
 
-// The inject-NAV tap/gap schedule constants (SETTLE_FRAMES / TAP_LEN / GAP_LEN / cycle /
-// MAX_CYCLES) lived here. They only ever fed `inject_nav_buttons` (title_tick_cover.rs), the D-pad-Down
-// fabrication schedule for the `inject_nav_enabled()` gate -- a gate that could only return `false`.
-// Gate, schedule and constants were deleted together (2026-08-26). XINPUT_GAMEPAD_DPAD_DOWN above
-// stays: the System->Quit repro autopilot and the DInput/VK translation tables still use it.
-
 /// Latched true once a load sustained >=MOVE_PROBE_REQUIRED_FRAMES consecutive frames of havok-position
 /// motion under the injected stick (input-causes-movement proven). Cleared when a new load epoch begins.
 pub static CAN_MOVE_CONFIRMED: std::sync::atomic::AtomicBool =
@@ -1674,8 +1525,6 @@ pub const MSGBOX_LATCH_BYTE_MASK: usize = u8::MAX as usize;
 /// so the dismiss reliably fires within the runtime window.
 pub const DISMISS_MIN_TICK: u64 = 120;
 
-/// Generous upper bound on the game image span, to sanity-check that a candidate
-/// object's vtable points into the module before dereferencing deeper.
 /// Sentinel logged when GameMan is null so the field could not be read.
 pub const ARM_PROBE_FIELD_ABSENT: i64 = -1;
 
@@ -1712,8 +1561,7 @@ pub const SELECTBOT_INPUT_MANAGER_GLOBAL_RVA: usize = er_game_base::rva::CS_MENU
 
 pub const SELECTBOT_PUMP_RAN_FLAG_OFFSET: usize = 0x6b0;
 
-/// Lever-1 title-accept experiment (runs 304+). Static RE (bd
-/// `title-accept-lever-143d856a0`) shows inner MenuJobWait (state 10, 0xb0efd0; 1.16.2 0xb0d400)
+/// Title-accept lever. Static RE shows inner MenuJobWait (state 10, 0xb0efd0; 1.16.2 0xb0d400)
 /// advances to state 11 (Finish) iff the global byte `[0x143d8c740]` (1.16.2 `[0x143d856a0]`, ==
 /// `SELECTBOT_LOAD_GATE_RVA`) is non-zero — it is the title-accept/"proceed"
 /// latch, not a load-downstream flag. We set it once, only while the inner owner
@@ -1730,7 +1578,7 @@ pub const TITLE_PROCEED_GATE_SET_VALUE: u8 = true as u8;
 /// update runs the open-menu registrar 0x1409b3be0 naturally (build Continue/Load + transfer focus -> select-layer build) --
 /// unlike a direct registrar self-fire which opened a competing dialog and reverted. Setting this
 /// flag zero-input is the ToS-style "satisfy the accept side-effect" advance (not a synthesized
-/// DInput/keystate/XInput event). bd title-global-accept-byte-144589bdc-zeroinput-advance-2026.
+/// DInput/keystate/XInput event).
 pub const TITLE_GLOBAL_ACCEPT_BYTE_RVA: usize = 0x4590c7c;
 
 /// The title press-accept handler (1.16.2 0x1409b1260, quoted from 1.16.2) does
@@ -1739,19 +1587,14 @@ pub const TITLE_GLOBAL_ACCEPT_BYTE_RVA: usize = 0x4590c7c;
 /// registrar on the validated TitleTopDialog) is the narrow title-specific advance that should
 /// reach the main menu without the language/ToS build that the broad global accept byte
 /// over-triggers, and without the competing-dialog revert a bare registrar self-fire caused.
-/// bd title-accept-to-registrar-narrow-path-143d5dea8-2026.
 ///
-/// What that global and that byte actually are, corrected 2026-08-25. This name said "menu-system
-/// manager singleton" and called +0 "a menu-open in progress flag". Both were guesses read off
-/// this one write site. `0x143d5dea8` (1.16.2; 2.7.2.0 `0x143d64f28`) is `GLOBAL_CSPcKeyConfig` --
+/// `0x143d5dea8` (1.16.2; 2.7.2.0 `0x143d64f28`) is `GLOBAL_CSPcKeyConfig` --
 /// the key-configuration singleton holding the player's keyboard, mouse and pad bindings -- and +0
 /// is its input-device source byte: 1.16.2 `FUN_1409b0800` writes 0 there for a pad press and this handler writes 1 for a key press,
 /// which is how the title screen decides whether to draw pad or keyboard button glyphs. The
 /// advance may still work (the registrar jump is what opens the menu, and the byte write is a
-/// side-effect the real handler also performs), but nothing here is a menu-open flag.
-///
-/// The name is kept because the call sites describe the title advance, not the singleton; the
-/// value now comes from the one place that declares it, so a correction lands in both.
+/// side-effect the real handler also performs), but nothing here is a menu-open flag. The name
+/// describes the call sites' title advance, not the singleton.
 pub const TITLE_MENU_TRANSITION_SINGLETON_RVA: usize =
     er_game_base::rva::CS_PC_KEY_CONFIG_SINGLETON_RVA;
 
@@ -1858,14 +1701,9 @@ pub static PRODUCT_CORE_LAST_BLOCKER: AtomicUsize = AtomicUsize::new(PRODUCT_COR
 
 /// The blocker value the readiness gate has already written a log line for.
 ///
-/// `PRODUCT_CORE_LAST_BLOCKER` is recomputed every tick but only printed every
-/// `OWN_STEPPER_LOG_INTERVAL` ticks, which samples the gate far too coarsely to say when it
-/// cleared. Measured 2026-09-21 on the boot-timing baseline: the gate
-/// printed at tick 60 and tick 120, the full read submitted between tick 120 and tick 180, and the
-/// log therefore cannot say which of the eleven terms was last to become true, nor how long the
-/// autoload spent waiting on it. Comparing against this makes the gate log a transition record --
-/// one line each time the outstanding term changes -- which is a handful of lines per boot instead
-/// of a sample every four seconds.
+/// `PRODUCT_CORE_LAST_BLOCKER` is recomputed every tick but printed only every
+/// `OWN_STEPPER_LOG_INTERVAL` ticks, too coarse to say which term cleared last. Comparing against
+/// this logs one line each time the outstanding term changes.
 pub static PRODUCT_CORE_LOGGED_BLOCKER: AtomicUsize = AtomicUsize::new(PRODUCT_CORE_BLOCKER_UNSEEN);
 
 pub static TITLE_OWNER_SCAN_LAST_CANDIDATE: AtomicUsize =
@@ -2107,51 +1945,35 @@ pub enum ProfileLoadMenuRva {
     ProfileSlotActivate = 0x262260,
     /// `CS::ProfileLoadDialog`'s slot-activation entry: the function a row press on a
     /// `05_010_ProfileSelect` list reaches, which in vanilla ends in the "Start with selected
-    /// profile" confirm.
-    ///
-    /// Declared here because three modules detour it and each carried its own copy of the number:
-    /// `er-quickload` and `er-quit-rows` in their `constants/profile_render.rs`, and
-    /// `er-quit-menu-core`, which needs it so a standalone save-destination browser can answer its
-    /// own row presses. This crate already owns the other two constants that detour reads --
-    /// `PROFILE_LOAD_DIALOG_VTABLE_RVA` and `DIALOG_SLOT_CURSOR_B0C_OFFSET` -- and a dialog address
-    /// that moves while two of three copies are updated is the shape of
-    /// bd `armament-icons-cachemiss-hooks-crash-1162-address-drift`.
+    /// profile" confirm. Detoured by `er-quickload`, `er-quit-rows` and `er-quit-menu-core`, which
+    /// all read this one declaration.
     ProfileLoadActivate = 0x9a5cc0,
     MenuItemUpdate = 0x007ae4f0,
     /// `vt[2]` (slot +0x10) of the `CS::MenuJobWithContext<LoadJobContext, lambda>` vtable
     /// below -- the load job's Run/Execute virtual, not a per-frame "selector tick".
     ///
-    /// Corrected 2026-08-30 (was `ProfileLoadSelectorTick`). Evidence, 1.16.2 dump: the
-    /// function at `0x140826d50` has no callers and only three data xrefs (it is reached
+    /// Evidence, 1.16.2 dump: the function at `0x140826d50` has no callers and only three data xrefs (it is reached
     /// through a vtable); Ghidra types it `MenuJobResult *FUN_140826d50(longlong this,
     /// MenuJobResult *out, undefined8 *time, ...)` and its body calls
     /// `MenuJobResult::SetResult(out, Failed, 0)` before dispatching through
     /// `(**(this + 0x70))(...)`. Taking a `MenuJobResult` out-param and setting the job
     /// result is the MenuJob Run signature. One of its data xrefs is `0x142ac71f0`, which
     /// is `SelectorStepVtable`'s address + 0x10 -- i.e. this function is that vtable's
-    /// third slot, and the RTTI on that vtable names the class (see below).
-    ///
-    /// `er-quickload`'s `SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_RVA` was the accurate name of the
-    /// two; this declaration is renamed to agree with it without colliding (an exact name
-    /// match would have emitted a byte-identical row in the 1.17 ledger the port retired, which
-    /// the ledger's duplicate-row check forbade).
+    /// third slot, and the RTTI on that vtable names the class (see below). `er-quickload`
+    /// declares it as `SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_RVA`.
     LoadJobRun = 0x8281f0,
     MenuDeser = 0x0082d6e0,
     CsMenuCtor = 0x00907720,
     MenuMemberFuncJobRun = 0x9ac1f0,
     MenuLoadGameFunctorVtable = 0x02ac9018,
     /// Vtable of `CS::MenuJobWithContext<LoadJobContext, lambda_1af212c996936ea2325f4f98c4366979>`
-    /// -- a MenuJob vtable, not a "selector step" vtable.
-    ///
-    /// Corrected 2026-08-30 (was `SelectorStepVtable`). Proven by RTTI rather than
-    /// inference, read out of the 1.16.2 `eldenring-deobf.bin` (flat image, `VA = 0x140000000 +
+    /// -- a MenuJob vtable, not a "selector step" vtable. Proven by RTTI, read out of the 1.16.2 `eldenring-deobf.bin` (flat image, `VA = 0x140000000 +
     /// file offset`, shift 0; the addresses below are 1.16.2's): `vtable[-1]` at `0x142ac71d8` -> complete-object-locator
     /// `0x1432fc230` (signature 1) -> `COL+0x0c` type-descriptor RVA `0x3ca5d40` ->
     /// `TD+0x10` mangled name
     /// `.?AV?$MenuJobWithContext@VLoadJobContext@?A0x7c8d539b@@V<lambda_...>@@@CS@@`.
     /// Slots: `vt[0]=0x140744d90`, `vt[1]=0x140826100`, `vt[2]=0x140826d50` (== `LoadJobRun`).
-    ///
-    /// `er-quickload`'s `MENUJOB_LOADGAME_VTABLE_VA` was the accurate name of the two.
+    /// `er-quickload` declares it as `MENUJOB_LOADGAME_VTABLE_VA`.
     MenuJobLoadContextVtable = 0x2acc350,
     ProfileLoadDialogVtable = 0x2b27b68,
     /// `CS::ProfileLoadDialog::SelectSaveSlot(this, int slot) -> bool` -- the game's own
@@ -2226,9 +2048,8 @@ pub enum TitleStepState {
     /// live in-world session; a native `SetState(owner, 2/BeginLogo)` from here is a revert-to-title.
     GameStepWait = 6,
     /// STEP_EndFlow (idx7) / STEP_EndFlowWait (idx8): the session teardown states that return the
-    /// world to the title. The AUTOLOAD-HANDOFF parent-fix intercepts a premature 7/8 and forces it
-    /// back to GameStepWait(6) so a just-loaded world is not returned to title. See
-    /// `product_core_autoload_tick` and bd system-quit-load-profile-NOCRASH-milestone-2026-07-01.
+    /// world to the title. `product_core_autoload_tick` intercepts a premature 7/8 and forces it
+    /// back to GameStepWait(6) so a just-loaded world is not returned to title.
     EndFlow = 7,
     EndFlowWait = 8,
     MenuJobWait = 10,
@@ -2251,9 +2072,7 @@ pub const TITLE_STEP_END_FLOW_WAIT: i32 = TitleStepState::EndFlowWait as i32;
 /// constructs+registers the Continue / Load-Game(d180) / New-Game MenuWindowJobs into the
 /// holder. It is normally called from TitleTopDialog::update gated on the global accept byte
 /// 0x144589bdc, but the registrar itself reads no input -- calling it directly with rcx=dialog
-/// is the zero-input menu-open (no input synthesis, no save write). (NB: a subagent first
-/// reported the entry as 0x1409b1ae0 -- a foff->VA conversion slip of 0xa00; the disasm-verified
-/// entry is 0x1409b24e0.)
+/// is the zero-input menu-open (no input synthesis, no save write).
 #[repr(usize)]
 pub enum TitleDialogRva {
     IsInState = er_game_base::rva::TITLE_TOP_DIALOG_IS_IN_STATE_RVA,
@@ -2297,10 +2116,7 @@ pub enum MenuEventId {
 
 // ----- from crates/er-quickload/src/constants.rs (autoload/title-flow slice) -----
 
-/// Sentinel for a MinHook trampoline slot that has not been filled yet. Read by every
-/// `*_ORIG: AtomicUsize` initializer in `constants_own_load_pump.rs` /
-/// `constants_autoload_state.rs`, which is why it moved with those tables rather than staying
-/// behind a shim the moved code could not see.
+/// Sentinel for a MinHook trampoline slot that has not been filled yet.
 pub const HOOK_ORIGINAL_UNSET: usize = 0;
 
 /// Singleton pointer globals the autoload tables resolve against, as data RVAs off the game
@@ -2313,12 +2129,9 @@ pub enum RuntimeGlobalRva {
     RendManSingleton = 0x3d82150,
     CsScaleformSingleton = 0x3d8a1d8,
     Fd4IoPool = 0x485a178,
-    /// `SaveLoad2::SLSystemImpl*`. Named `Fd4IoWorkerManager` until 2026-08-01, which was
-    /// wrong: the 1.16.2 dump shows its lazy initializer `FUN_14240dee0` opens with
-    /// `*param_1 = SaveLoad2::SLSystemImpl::vftable`, and all 11 xrefs sit in the SaveLoad2
-    /// region (1.16.2 `0x14240a...`, alongside requestLoad). er-quickload's
-    /// `own_stepper/bootstrap_drive.rs` already had it right in a comment. See bd
-    /// `rva-4852f88-is-saveload2-slsystemimpl-not-fd4-io-worker-2026-08-01`.
+    /// `SaveLoad2::SLSystemImpl*`: the 1.16.2 dump shows its lazy initializer `FUN_14240dee0`
+    /// opens with `*param_1 = SaveLoad2::SLSystemImpl::vftable`, and all 11 xrefs sit in the
+    /// SaveLoad2 region (1.16.2 `0x14240a...`, alongside requestLoad).
     SaveLoad2SlSystemImpl = 0x485a0b8,
     IoDeviceSingleton = 0x4590430,
     DluidInputManager = 0x4864d48,

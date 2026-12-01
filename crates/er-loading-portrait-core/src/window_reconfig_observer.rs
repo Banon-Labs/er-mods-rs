@@ -5,16 +5,11 @@ use crate::prelude::*;
 
 // Observe-only user32 window-reconfiguration hooks.
 //
-// The 60fps boot videos proved the mid-boot black flashes are the game's own startup
-// display-mode application: the boot window is created small/windowed and jumps to borderless
-// fullscreen at ~+11s through user32 window calls, each of which XWayland/Hyprland services
-// with a few black frames in the presented surface (bd boot-video-black-flash-root-cause-
-// 2026-07-06). These hooks are the in-process RAM-timeline semaphore for that phenomenon:
-// every CreateWindowExW / SetWindowPos / SetWindowLongPtrW / MoveWindow /
-// ChangeDisplaySettingsExW call is counted, and the first few are logged with their args and
-// the first game caller RVA, so a recorded video's black runs can be attributed to exact
-// native calls -- and the eventual product fix (window at final geometry from creation) has
-// its before/after proof. Pure passthrough: nothing is modified, reordered, or suppressed.
+// The mid-boot black flashes are the game's own display-mode application (60fps boot videos):
+// the window is created small and jumps to borderless fullscreen at ~+11s through user32 calls,
+// each costing a few black frames under XWayland/Hyprland. Every CreateWindowExW / SetWindowPos
+// / SetWindowLongPtrW / MoveWindow / ChangeDisplaySettingsExW call is counted, and the first few
+// are logged with args and first game caller RVA. Pure passthrough.
 
 pub use er_telemetry_core::counters::WINRECONFIG_CHANGE_DISPLAY_ORIG;
 /// Trampolines (0 = hook not installed).
@@ -77,9 +72,8 @@ pub type CreateWindowExWFn = unsafe extern "system" fn(
 
 /// # Safety
 ///
-/// A MinHook detour: the OS calls it with the real user32 arguments, and it forwards them to the
-/// trampoline stored in the matching `*_ORIG` slot. It must only be installed over the user32
-/// export whose ABI it mirrors, and that slot must hold that export's trampoline.
+/// A MinHook detour over the user32 export whose ABI it mirrors; the matching `*_ORIG` slot must
+/// hold that export's trampoline. The same holds for the four detours below.
 pub unsafe extern "system" fn winreconfig_create_window_hook(
     exstyle: u32,
     class: usize,
@@ -117,9 +111,7 @@ pub type SetWindowPosFn = unsafe extern "system" fn(usize, usize, i32, i32, i32,
 
 /// # Safety
 ///
-/// A MinHook detour: the OS calls it with the real user32 arguments, and it forwards them to the
-/// trampoline stored in the matching `*_ORIG` slot. It must only be installed over the user32
-/// export whose ABI it mirrors, and that slot must hold that export's trampoline.
+/// As [`winreconfig_create_window_hook`].
 pub unsafe extern "system" fn winreconfig_set_window_pos_hook(
     hwnd: usize,
     insert_after: usize,
@@ -149,9 +141,7 @@ pub type SetWindowLongPtrWFn = unsafe extern "system" fn(usize, i32, isize) -> i
 
 /// # Safety
 ///
-/// A MinHook detour: the OS calls it with the real user32 arguments, and it forwards them to the
-/// trampoline stored in the matching `*_ORIG` slot. It must only be installed over the user32
-/// export whose ABI it mirrors, and that slot must hold that export's trampoline.
+/// As [`winreconfig_create_window_hook`].
 pub unsafe extern "system" fn winreconfig_set_window_long_hook(
     hwnd: usize,
     index: i32,
@@ -174,9 +164,7 @@ pub type MoveWindowFn = unsafe extern "system" fn(usize, i32, i32, i32, i32, i32
 
 /// # Safety
 ///
-/// A MinHook detour: the OS calls it with the real user32 arguments, and it forwards them to the
-/// trampoline stored in the matching `*_ORIG` slot. It must only be installed over the user32
-/// export whose ABI it mirrors, and that slot must hold that export's trampoline.
+/// As [`winreconfig_create_window_hook`].
 pub unsafe extern "system" fn winreconfig_move_window_hook(
     hwnd: usize,
     x: i32,
@@ -202,9 +190,7 @@ pub type ChangeDisplaySettingsExWFn =
 
 /// # Safety
 ///
-/// A MinHook detour: the OS calls it with the real user32 arguments, and it forwards them to the
-/// trampoline stored in the matching `*_ORIG` slot. It must only be installed over the user32
-/// export whose ABI it mirrors, and that slot must hold that export's trampoline.
+/// As [`winreconfig_create_window_hook`].
 pub unsafe extern "system" fn winreconfig_change_display_hook(
     devname: usize,
     devmode: usize,
@@ -305,16 +291,14 @@ pub fn install_window_reconfig_observer_hooks() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Early final-geometry apply -- the product fix for the mid-boot black flashes.
+// Early final-geometry apply, the fix for the mid-boot black flashes.
 //
-// Observed (run 195813, exact frame correlation): the game applies its display config at ~+11.4s
-// with MoveWindow(resize-in-place to monitor size) + SetWindowPos(FRAMECHANGED), and each
-// geometry-changing call costs 2-7 black presented frames while XWayland remaps the surface;
-// the two later calls that change nothing produce no flash at all. So: apply the final monitor
-// rect ourselves as soon as the game window exists -- Before the first present, while the screen
-// is legitimately black -- and the game's own reconfiguration becomes a chain of no-ops.
-// The boot pump holds its first self-present until this declares a result, so no pixel can reach
-// the screen at pre-final geometry. Config-respecting: WINDOWED mode skips the apply entirely.
+// The game applies its display config at ~+11.4s with MoveWindow (resize to monitor size) +
+// SetWindowPos(FRAMECHANGED); each geometry-changing call costs 2-7 black frames while XWayland
+// remaps the surface, and calls that change nothing cost none (run 195813). So the final monitor
+// rect is applied as soon as the window exists, before the first present, and the game's own
+// calls become no-ops. The boot pump holds its first present until this declares a result.
+// WINDOWED mode skips the apply.
 
 /// Attach-relative ms when the early apply finished, and the applied (w<<16|h) pack.
 pub use er_telemetry_core::counters::WINRECONFIG_EARLY_APPLY_MS;
@@ -471,11 +455,8 @@ pub fn apply_startup_window_final_geometry() {
         return;
     }
 
-    // Mirror the game's own +11s sequence exactly (resize + FRAMECHANGED reposition), just early.
-    // SWP_NOACTIVATE | SWP_NOOWNERZORDER: our early reposition must not activate/foreground the game window.
-    // Without SWP_NOACTIVATE, Windows activates the target as a side effect of SetWindowPos, so this early
-    // apply (which fires up to a few times during boot) yanked focus to the game -- user-reported 2026-07-15
-    // "the DLL is changing focus". We only relocate the window; the game's own launch activation is untouched.
+    // The game's own +11s sequence (resize + FRAMECHANGED reposition), early. SWP_NOACTIVATE |
+    // SWP_NOOWNERZORDER: without it SetWindowPos activates the window and steals focus.
     let move_ok = unsafe { MoveWindow(hwnd, target.left, target.top, width, height, true) }.is_ok();
     let pos_ok = unsafe {
         SetWindowPos(

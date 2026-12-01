@@ -1,21 +1,14 @@
 #[cfg(not(windows))]
 pub fn host_diagnostic_stub() {}
 
-// Deliberately outside the `#[cfg(windows)]` block below: the `05_010_ProfileSelect` chrome
-// decision is a pure predicate, and the gate it replaces removed a user-facing surface without
-// failing to build and without logging anything, so it earned a place a host test can reach.
+// Deliberately outside the `#[cfg(windows)]` block below, like `menu_window_run_gate`: pure
+// predicates whose tests run on the host (`cargo test -p er-quickload --lib`).
 pub mod profile_select_chrome_gate;
 
-// Deliberately outside the `#[cfg(windows)]` block below: which menu window a `System>Quit` switch
-// left behind on the title, and why it is the only one this crate may ask to close, is a pure
-// decision whose tests run on the host -- where every other gate in this crate is only ever
-// type-checked by the cross-compile.
+// Deliberately outside the `#[cfg(windows)]` block below.
 pub mod orphan_title_window;
 
-// Deliberately outside the `#[cfg(windows)]` block below: what a boot autoload is allowed to hide
-// -- the logo splash, the online-mode getter, the pre-world sound -- is a pure decision, and all
-// three covers shipped in a build that could not autoload because each asked a question with no
-// term for the autoload in it.
+// Deliberately outside the `#[cfg(windows)]` block below.
 pub mod autoload_cover_gates;
 
 #[cfg(windows)]
@@ -65,24 +58,19 @@ mod ffi;
 mod hooks;
 #[cfg(windows)]
 mod input_blocker;
-// Not `#[cfg(windows)]`: a pure predicate with no game in it, so its tests run on the host with
-// `cargo test -p er-quickload --lib`. That is the whole reason it is a module of its own rather
-// than a line inside the game task.
+// Deliberately outside `#[cfg(windows)]`: a pure predicate, host-tested.
 pub mod menu_window_run_gate;
 #[cfg(windows)]
 mod mh;
 #[cfg(windows)]
 mod telemetry;
 
-// The modules below lived under `src/experiments/` until 2026-10-22. That directory held 76% of
-// the crate, most of it product code, and its name said the opposite.
 #[cfg(windows)]
 mod save_redirect;
 #[cfg(windows)]
 pub(crate) use save_redirect::*;
 
-// Diagnostics, and the first subsystem behind a feature (2026-09-11). Two external references in
-// 4,300 lines, so it is the cheapest proof that this crate can be compiled as a subset at all.
+// Diagnostics, behind the `menu-trace` feature.
 #[cfg(all(windows, feature = "menu-trace"))]
 mod trace;
 #[cfg(all(windows, feature = "menu-trace"))]
@@ -108,10 +96,8 @@ mod gpu_frame_timing;
 #[cfg(windows)]
 pub(crate) use gpu_frame_timing::*;
 
-// native_overlay moved to the er-loading-portrait-core crate (portrait crate split); the
-// explicit re-exports keep the product call sites (lifecycle.rs, telemetry oracles)
-// compiling unchanged. The rest of the crate's surface flows in through the glob shims
-// at the top of gpu_readback.rs / startup_hooks.rs.
+// native_overlay lives in er-loading-portrait-core; the rest of that crate's surface comes in
+// through the glob shims in gpu_readback.rs / startup_hooks.rs.
 #[cfg(windows)]
 pub(crate) use er_loading_portrait_core::{NATIVE_OVERLAY_SHOW, install_native_overlay};
 

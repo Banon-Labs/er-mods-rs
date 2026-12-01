@@ -38,19 +38,8 @@ import data.cupcake.system.commands
 
 tool_command := object.get(input.tool_input, "command", "")
 
-# The texts this command actually hands to a shell, quoted operand spans and heredoc
-# bodies anchor-neutralised. Read instead of the raw command for the reason
-# `no_whole_check_sh` records at length: matching the whole command string asks whether
-# two tokens are CO-PRESENT, not whether either one runs.
-#
-# That is not a theoretical distinction here. Measured 2026-09-21:
-# `git commit -F - <<EOF ... EOF` was refused because the commit message described this
-# guard and named the script, and `bd create --description "..."` was refused because the
-# issue text did. The issue reporting the second one had to be filed through a body file
-# written by a separate command in order to exist at all, and the commit message had to be
-# reworded to say "a repo-relative teardown command" instead of naming the file. Rewording
-# a commit message or an issue body to appease a matcher degrades the record this guard is
-# not there to police, and the invoked binary in both cases was `git` and `bd`.
+# The texts this command hands to a shell, so a commit message or bd issue naming the script is
+# prose, not a teardown.
 executed_texts := commands.input_executed_texts
 
 # Whitespace-normalized, so a command written across lines matches the same way in
@@ -60,35 +49,19 @@ norm_command_for(cmd) := concat(" ", [word |
 	word != ""
 ])
 
-# Every rule below asks a question about TOKENS -- is this script invoked, is the next word
-# `--status`, is the whole command just the teardown -- and answers it without `regex.match`.
-# That is forced, not stylistic.
-#
-# All four were first written as regexes. They pass `opa test`, whose Go runtime links RE2
-# natively, and they CRASHED the engine: every `cupcake eval` on this harness aborted with
+# Every rule below works on tokens, never `regex.match`. Written as regexes they passed `opa test`
+# and crashed the engine:
 #
 #     memory fault at wasm address 0x1d24804 in linear memory of size 0x1c0000:
 #     wasm trap: out of bounds memory access
 #
-# the backtrace running `re2::Regexp::Decref` <- `re2::RE2::~RE2` <- `reuse(re2::RE2*)` <-
-# `opa_regex_match` <- a rule in this file. `reuse` is OPA's compiled-regex cache evicting an
-# entry, and the faulting pointer is about 16x past the end of a 1.75 MB linear memory, so the
-# cache hands back freed memory. The subject string was 80 characters long, and removing one
-# pattern moved the fault to the next rule rather than curing it: the rulebook's policies together
-# compile more distinct regexes than that cache survives, and these were the ones that tipped it.
-#
-# A crashed evaluation is not a refusal. Cupcake returns `{}` and every policy in the rulebook
-# goes silent at once, so a regex added here can disarm the Elden Ring launch guard. Prefer
-# `split`/`contains`/`startswith` in new policies, and treat a green `opa test` as necessary and
-# never as evidence -- `scripts/test-cupcake-policies.py` drives the real runtime and is what
-# caught this.
+# in `re2::Regexp::Decref` <- `re2::RE2::~RE2` <- `reuse(re2::RE2*)` <- `opa_regex_match`: OPA's
+# compiled-regex cache hands back freed memory once the rulebook compiles too many distinct
+# regexes. A crashed evaluation returns `{}`, silencing every policy. Only
+# `scripts/test-cupcake-policies.py`, which drives the real runtime, catches this.
 
-# Whether a token names one of the scripts this guard understands.
-#
-# This used to split every token and index the last path component. The live Cupcake WASM
-# evaluator aborted in that helper on a long read-only Python extraction command that named no
-# teardown script at all, turning a guard into a policy-engine crash. The guard only needs exact
-# basename matching for two known script names, so avoid array indexing entirely.
+# A token naming one of the two teardown scripts, by suffix: splitting every token and indexing
+# its last component aborted the wasm evaluator on a long command.
 token_names_teardown(tok) if {
 	tok == "er-teardown.py"
 }
@@ -105,12 +78,9 @@ token_names_run_branch(tok) if {
 	endswith(tok, "/er-run-branch.py")
 }
 
-# `~/Elden/launch.sh` is the user's own launcher; `er-run-gamescope.sh` calls
-# `er-run-branch.py` inside gamescope's nested X server, which is what lets the game boot
-# while the host Xwayland sits at its client ceiling. Added 2026-09-15, after the guard
-# refused a teardown paired with a real relaunch it could not recognise -- a correct rule
-# applied to a launcher that had not been told to it, which leaves the user with no game
-# exactly like the case the rule exists to prevent.
+# `~/Elden/launch.sh` is the user's own launcher; `er-run-gamescope.sh` runs `er-run-branch.py`
+# inside gamescope's nested X server, so the game boots while the host Xwayland is at its client
+# ceiling.
 token_names_user_launcher(tok) if {
 	endswith(tok, "Elden/launch.sh")
 }
@@ -123,34 +93,26 @@ token_names_user_launcher(tok) if {
 	endswith(tok, "/er-run-gamescope.sh")
 }
 
-# A teardown that will actually kill something: the script stands in a command slot, and
-# its own next word is not `--status`.
-#
-# Folding `--status` in here rather than testing it as a separate `status_only` closes a
-# hole the two-rule shape had: `er-teardown.py --status; er-teardown.py` satisfied "some
-# teardown is followed by --status" and the real kill chained behind it went unexamined.
+# A teardown that kills something: the script in a command slot, its own next word not a
+# read-only flag. Per invocation, so `er-teardown.py --status; er-teardown.py` still kills.
 killing_teardown if {
 	some text in executed_texts
 	words := commands.command_slot_words(text)
 	some index, word in words
 	token_names_teardown(word)
-	# Behind an exec launcher too: `chrt --idle 0 python3 scripts/er-teardown.py` killed the
-	# game unexamined until 2026-11-19. See "EXEC LAUNCHERS" in `.cupcake/system/commands.rego`.
+	# Behind an exec launcher too (`chrt --idle 0 python3 scripts/er-teardown.py`); see "Exec
+	# launchers" in `.cupcake/system/commands.rego`.
 	commands.launched_word_in_command_slot(words, index)
 	not next_word(words, index) in read_only_flags
 }
 
-# Flags that make the script kill nothing. `--status` reports; `--help`/`-h` are argparse's,
-# which prints usage and exits inside `parse_args()` before any teardown code runs.
-# `--selftest` returns from `main()` before the status and teardown branches, and the selftest
-# signals only children it spawned itself; it was refused on 2026-11-23 while proving a change
-# to `survivors`, which left the script's own test unrunnable.
+# Flags that make the script kill nothing: `--status` reports; argparse exits on `--help`/`-h`
+# before any teardown code; `--selftest` returns before the status and teardown branches and
+# signals only children it spawned.
 read_only_flags := {"--status", "--help", "-h", "--selftest"}
 
-# The word after `index`, or the empty string when the invocation ends the text. Spelled
-# with `else` because a bare `words[index + 1]` is undefined past the end, and an undefined
-# term takes the whole rule with it -- here that would mean a teardown written as the last
-# word of a command was not a teardown at all.
+# The word after `index`, or "" at the end: a bare `words[index + 1]` would be undefined there
+# and take the rule with it.
 next_word(words, index) := word if {
 	index + 1 < count(words)
 	word := words[index + 1]
@@ -191,11 +153,7 @@ relaunches if {
 	invokes_user_launcher
 }
 
-# A dry run stages and launches nothing, so pairing a teardown with one would
-# satisfy the letter of the rule and still leave the user with no game.
-#
-# Asked per SEGMENT, because `--dry-run` only excuses nothing when it belongs to the launch: a
-# teardown chained with a real launch and some other command's `--dry-run` is still a relaunch.
+# A dry run launches nothing. Per segment: only the launch's own `--dry-run` counts.
 dry_run if {
 	some text in executed_texts
 	some segment in commands.shell_segments(text)
@@ -218,10 +176,8 @@ measurement_proven if {
 	startswith(evidence, "PROVEN")
 }
 
-# A standalone teardown is allowed only after the run has produced the measurement that justified
-# having the game up. That is the workflow the live-source-edit guard demands: measure, end the
-# agent-owned run, edit. Without the evidence signal this remains blocked, so a run the user is
-# inspecting cannot be killed just because the command is bare.
+# A standalone teardown is allowed after the run produced its measurement (measure, end the run,
+# edit, as the live-source-edit guard demands). Without the evidence it stays blocked.
 standalone_segments_for(cmd) := split(replace(norm_command_for(cmd), "|", ";"), ";")
 
 teardown_alone_after_measurement if {
@@ -238,42 +194,22 @@ teardown_alone_after_measurement if {
 	teardown_segment_alone(non_cd[0])
 }
 
-# A standalone teardown that declares the run invalid needs no measurement. AGENTS.md obliges the
-# agent to stop an agent-launched run once structured evidence shows a required patch did not
-# apply, the wrong build is loaded, or the test state cannot answer the user's question -- and to
-# complete that stop before continuing implementation. Such a run has by definition produced no
-# measurement, so the evidence gate above can never open for it. Refused 2026-10-07 on
-# `er-teardown.py --reason=build-import-did-not-apply 2>&1 | tail -3`: the `build_url` import never
-# applied, the character was still the Vagabond at level 9, and the guard kept the invalid run up.
-#
-# The declaration is a fixed spelling, `--reason=invalid-run-<one-token>`, so it is written on
-# purpose and lands in `er-run-outcome.txt` as such. Everything else stays as narrow as the
-# measured form: one teardown segment, no chained work, a one-token reason. The single extra
-# admission is an output trim (`| tail -<n>` / `| head -<n>`), which reads the teardown's own
-# output and does no work.
+# A run declared invalid (a required patch did not apply, the wrong build loaded) has no
+# measurement and must be stopped. `--reason=invalid-run-<one-token>`, recorded in
+# `er-run-outcome.txt`: one teardown segment, no chained work, plus at most an output trim
+# (`| tail -<n>` / `| head -<n>`).
 invalid_run_reason_prefix := "--reason=invalid-run-"
 
 teardown_alone_declaring_invalid_run if {
 	teardown_alone_declaring_allowing(invalid_run_reason_prefix, invalid_run_extra_flags)
 }
 
-# A standalone teardown that ends the run which stamped the commit about to be pushed. AGENTS.md
-# says to close Elden Ring before pushing, because `scripts/check.sh`, which the pre-push hook runs,
-# exits 2 while `er-teardown.py --status` reports a game; and it says a push of crate code waits
-# for a run of that exact tip. So the agent launches a run to stamp the commit, and once the stamp
-# is in, that run has to end before the push. It is neither a measurement nor an invalid run, so
-# neither form above could admit it. Refused 2026-10-22 on
-# `er-teardown.py --reason=push-needs-game-closed`, after run br-20261022-023259-d732 had loaded
-# er_quickload.dll built at a9be7625, `check-runtime-evidence.sh` exited 0 for that tip, and the
-# user had authorized the push; the teardown had to be handed to the user in a kitty tab.
-#
-# The declaration is a fixed spelling, `--reason=stamped-<one-token>`, with the same shape rules
-# as the invalid-run form. The declaration alone admits nothing: the `stamped_run` signal has to
-# read `PROVEN`, which `scripts/cupcake_stamped_run.py` prints only when the newest `br-*` run is
-# up (its `run.json` is there and its launcher is alive), it was launched on a branch some checkout
-# holds, its own log carries a `build git=` stamp on that branch, and that checkout's
-# `scripts/check-runtime-evidence.sh` passes for the tip on this run's evidence. Anything else,
-# including a signal that crashed or timed out, leaves the form refused.
+# Ending the run that stamped the commit about to be pushed: `scripts/check.sh` (pre-push) exits 2
+# while a game is up. `--reason=stamped-<one-token>`, shaped like the invalid-run form, and only
+# when the `stamped_run` signal reads `PROVEN`: `scripts/cupcake_stamped_run.py` prints it when the
+# newest `br-*` run is up, launched on a branch some checkout holds, its log carries a
+# `build git=` stamp on that branch, and that checkout's `scripts/check-runtime-evidence.sh` passes
+# for the tip on this run's evidence.
 stamped_reason_prefix := "--reason=stamped-"
 
 raw_stamped_run := object.get(signals, "stamped_run", "")
@@ -295,17 +231,11 @@ teardown_alone_after_stamping_run if {
 	teardown_alone_declaring(stamped_reason_prefix)
 }
 
-# A standalone teardown the user's push authorization pays for. User directive 2026-10-22,
-# verbatim: "to authorize a push sha is to authorize a teardown". The pre-push hook cannot run
-# while the game is up, so a push the user authorized needs the game closed first, whatever the
-# run was for. That day the run up was testing an uncommitted build, so it stamped nothing and the
-# `stamped-` form could not admit it; `--reason=cursor-test-done-for-push` was refused and the
-# authorization went stale while the agent asked the user to close the game.
-#
-# The declaration is `--reason=push-<one-token>`, with the same shape rules as the forms above.
-# It admits nothing alone: the `push_teardown` signal has to read `AUTHORIZED`, which
-# `scripts/cupcake_push_teardown.py` prints only when the user's last message is exactly
-# `authorize <sha>`, the sha is a pushable local branch tip, and that reply has not paid for a push.
+# A teardown the user's push authorization pays for (user directive 2026-10-22: "to authorize a
+# push sha is to authorize a teardown"), whatever the run was for. `--reason=push-<one-token>`,
+# shaped like the forms above, only when the `push_teardown` signal reads `AUTHORIZED`:
+# `scripts/cupcake_push_teardown.py` prints it when the user's last message is exactly
+# `authorize <sha>`, the sha is a pushable local branch tip, and that reply has paid for no push.
 push_reason_prefix := "--reason=push-"
 
 raw_push_teardown := object.get(signals, "push_teardown", "")
@@ -429,12 +359,8 @@ cd_segment(segment) if {
 	words[0] == "cd"
 }
 
-# Asked of one segment, which is what survived the two rewrites this rule was caught between.
-# `main` sharpened the old whole-command `teardown_alone` to open on `runs_teardown`, so a script
-# named only in a commit message or an issue body could not satisfy it. That sharpening now lives
-# one level up, in the `killing_teardown` this policy denies on, so the exception never sees a
-# command whose teardown is prose. What is left for the exception to decide is narrower, and
-# unchanged by either side: that this segment's only unexcused word is the script itself.
+# Per segment: the segment's only unexcused word is the script itself. (`killing_teardown`
+# already rules out a teardown that is only prose.)
 teardown_segment_alone(segment) if {
 	teardown_segment_alone_allowing(segment, set())
 }

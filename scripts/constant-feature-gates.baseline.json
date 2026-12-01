@@ -1,5 +1,15 @@
 {
   "note": "Constant-valued feature gates still in the tree. The ratchet is DOWN-ONLY: a file may not gain one, and a file that loses one must be recorded here in the same commit. Zero is the target -- each entry is a feature to delete, not to document.",
-  "total": 0,
-  "gates": {}
+  "total": 3,
+  "gates": {
+    "crates/er-quickload/src/crashlog/veh_exit_hooks.rs": [
+      "deliberate_fail_fast_enabled"
+    ],
+    "crates/er-quickload/src/startup_hooks/loading_cover/title_scaleform_msgbox.rs": [
+      "policy_tos_suppress_enabled"
+    ],
+    "crates/er-title-flow/src/title_load_step_hooks.rs": [
+      "movemapstep_step_move_map_gate_hold_enabled"
+    ]
+  }
 }

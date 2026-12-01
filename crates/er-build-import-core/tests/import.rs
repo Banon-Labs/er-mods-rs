@@ -36,10 +36,8 @@ fn parses_the_real_payload() {
 
 /// `No Skill` is mounted, not skipped.
 ///
-/// It is an Ash of War in its own right -- the one that takes a weapon's innate skill away -- and
-/// the plan used to filter the string out and leave `NO_SKILL`, which means "mount nothing". Those
-/// are opposite outcomes: a Serpent Crest Shield asked to carry `No Skill` came out of a live
-/// import still reporting its own skill, `arts 10`. This payload asks for it four times.
+/// It is an Ash of War that removes a weapon's innate skill; `NO_SKILL` ("mount nothing") keeps it.
+/// This payload asks for it four times.
 #[test]
 fn the_no_skill_ash_is_an_ash_and_is_mounted() {
     let (_, result) = planned();
@@ -61,10 +59,10 @@ fn the_no_skill_ash_is_an_ash_and_is_mounted() {
 
 /// Two rows of one armour part can both claim to be worn; the `equipIndex` cache decides.
 ///
-/// The payload for `1fb907af574a44` lists, for every part, the piece the build wears with both
-/// `equipSet: [1]` and `equipIndex: 1`, plus a second row at `order 0` carrying `equipSet: [1]`
-/// and no cache. Claims are settled `FirstWins` in `order`, so the phantom took all four parts
-/// and the character came out in the wrong armour entirely.
+///
+/// Build `1fb907af574a44` lists, per part, the worn piece with `equipSet: [1]` and `equipIndex: 1`
+/// plus a phantom row at `order 0` with `equipSet: [1]` and no cache, which `FirstWins` in `order`
+/// would pick.
 #[test]
 fn a_second_armour_row_without_the_equip_index_cache_does_not_win() {
     let doc = model::parse(
@@ -201,8 +199,7 @@ fn share_ids_are_extracted_and_the_offline_form_is_rejected() {
 
 #[test]
 fn name_collisions_across_categories_stay_distinct() {
-    // `Golden Vow` is a spell, an ash of war and a consumable. A flat map would
-    // grant whichever happened to be inserted last.
+    // `Golden Vow` is a spell, an ash of war and a consumable.
     let catalog = fixture_catalog::catalog();
     use er_build_import_core::Catalog;
     let spell = catalog.lookup(Kind::Spell, "Golden Vow");
@@ -342,8 +339,8 @@ fn empty_quickbar_pouch_and_physick_stay_empty() {
 
 #[test]
 fn quickbar_and_pouch_split_at_ten() {
-    // Synthetic: the fixture build equips no tools, so the boundary the planner
-    // renders (`equipIndex < 10` is quickbar, `>= 10` is pouch) is pinned here.
+    // Synthetic: the fixture equips no tools, so the planner's `equipIndex < 10` boundary is pinned
+    // here.
     let doc = model::parse(
         r#"{"items":{"tools":{"slots":[
              {"name":"Fingerprint Nostrum","equipIndex":0},
@@ -373,10 +370,8 @@ fn an_out_of_range_position_is_reported_rather_than_silently_clamped() {
 
 // ------------------------------------------------------------------ er-quickload.toml `build_url`
 
-/// The exact block `er-quickload`'s `boilerplate_config` writes into a fresh `er-quickload.toml`,
-/// minus the picker block. This is the file a player actually edits, so the scanner is held to it
-/// rather than to a convenient shape: the commented example must not be read as a value, and the
-/// key must survive being surrounded by the other keys' comments.
+/// The block `er-quickload`'s `boilerplate_config` writes into a fresh `er-quickload.toml`, minus
+/// the picker block: the commented example must not be read as a value.
 const PRODUCT_BOILERPLATE: &str = "\
 # er-quickload runtime config (auto-created next to the game executable).
 # All keys are optional; uncomment and edit as needed.
@@ -392,8 +387,7 @@ const PRODUCT_BOILERPLATE: &str = "\
 
 #[test]
 fn the_untouched_product_config_configures_no_build() {
-    // Every `build_url` in the shipped file is commented out, so a player who never edited it must
-    // get "nothing to import" -- not the example link, which is not their build.
+    // Every `build_url` in the shipped file is commented out: nothing to import.
     assert_eq!(
         er_build_import_core::build_url_from_config(PRODUCT_BOILERPLATE),
         None
@@ -436,8 +430,8 @@ fn an_empty_or_absent_value_imports_nothing_rather_than_an_empty_build() {
     }
 }
 
-/// The two halves have to agree: a value the scanner accepts still has to carry a share id, and the
-/// self-contained `?i=` form -- which needs no network at all -- must be refused rather than fetched.
+/// A value the scanner accepts must still carry a share id, and the self-contained `?i=` form must
+/// be refused rather than fetched.
 #[test]
 fn the_configured_url_feeds_the_share_id_extractor() {
     let contents = "build_url = 'https://er-build-planner.example/?b=af97a9da874151'\n";
@@ -453,8 +447,7 @@ fn the_configured_url_feeds_the_share_id_extractor() {
 
 use er_build_import_core::{BUILD_URL_PREFIX, UrlRejection, validate_build_url};
 
-/// The editor opens pre-filled with the prefix, so the untouched field must refuse. If it did not,
-/// pressing Accept without typing would start a fetch for a build id that is the empty string.
+/// The editor opens pre-filled with the prefix, so the untouched field must refuse.
 #[test]
 fn the_untouched_prefill_is_refused() {
     assert_eq!(
@@ -484,7 +477,7 @@ fn surrounding_whitespace_does_not_change_the_link() {
     assert_eq!(validate_build_url(&padded), Ok("af97a9da874151"));
 }
 
-/// Every refusal names itself, and no two share a code -- the codes are the telemetry wire format.
+/// Every refusal names itself, and no two share a code (the telemetry wire format).
 #[test]
 fn every_rejection_has_a_distinct_code_and_a_sentence() {
     let cases = [
@@ -508,9 +501,8 @@ fn every_rejection_has_a_distinct_code_and_a_sentence() {
     assert_eq!(codes.len(), 4, "rejection codes must be distinct");
 }
 
-/// The gate and the fetcher must never disagree: anything this accepts has to yield the same id to
-/// `share_id_from_url`, which is what actually builds the request path. A link that validates but
-/// does not resolve would be refused by nothing and then fetch nothing.
+/// Anything the gate accepts must yield the same id to `share_id_from_url`, which builds the
+/// request path.
 #[test]
 fn acceptance_agrees_with_the_share_id_the_fetch_will_use() {
     for url in [
@@ -533,10 +525,8 @@ fn acceptance_agrees_with_the_share_id_the_fetch_will_use() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The export direction. Every helper below is used by the Generate Build Link row to turn the live
-// character back into a planner document, and every one of them is the inverse of something the
-// importer does. An inverse that is subtly wrong does not fail loudly -- it produces a build that
-// looks right and comes back a different weapon, or hand-swapped. So the pairs are tested as pairs.
+// The export direction: each helper is the inverse of something the importer does, and a subtly
+// wrong inverse produces a plausible build, so the pairs are tested as pairs.
 
 #[test]
 fn every_affinity_the_importer_adds_the_exporter_can_subtract() {
@@ -563,9 +553,8 @@ fn every_affinity_the_importer_adds_the_exporter_can_subtract() {
         let expected = (index != 0).then_some(name);
         assert_eq!(split.infusion, expected, "{name} round trip");
 
-        // And the same ID at every upgrade level. The level lives in the id's last two digits, so
-        // an exporter that does not take it off asks the message repository about a row that does
-        // not exist -- which answers nothing, drops the slot, and empties the build.
+        // The same id at every upgrade level: the level lives in the last two digits and must come
+        // off before the message repository is asked.
         for level in 0..=25u16 {
             let split = split_armament_id(BASE + offset + u32::from(level));
             assert_eq!(split.row, BASE, "{name} +{level} base row");
@@ -579,10 +568,8 @@ fn every_affinity_the_importer_adds_the_exporter_can_subtract() {
 fn a_levelled_armament_id_names_the_row_the_game_actually_has() {
     use er_build_import_core::plan::{armament_item_id, split_armament_id};
 
-    // The exact pair from a live import log: the plan placed Keen Cross-Naginata (16110200) and
-    // the slot came back holding 16110217, the same armament at +17. `EquipParamWeapon` has a row
-    // for the first and none for the second (verified offline against the installed regulation),
-    // so the split has to hand back the first.
+    // From a live import log: Keen Cross-Naginata (16110200) came back as 16110217 (+17), and
+    // `EquipParamWeapon` has a row only for the first (checked against the installed regulation).
     let split = split_armament_id(16_110_217);
     assert_eq!(split.row, 16_110_000);
     assert_eq!(split.row_with_affinity, 16_110_200);
@@ -600,11 +587,9 @@ fn a_levelled_armament_id_names_the_row_the_game_actually_has() {
 fn the_somber_scale_matches_the_planners_own_table() {
     use er_build_import_core::plan::somber_level_for_regular;
 
-    // Transcribed from the live bundle's `lr`, which is what `getWeaponUpgradeLevel` maps a
-    // character's `weaponUpgrade` through for any armament taking Somber Smithing Stones. It maps
-    // the character-wide number only: a per-slot `upgrade` is already on the game's scale, because
-    // the planner's slot editor caps that input at `getWeaponUpgradeLevel(weapon)` -- 10 for a
-    // somber armament -- and stores the typed number unchanged.
+    // The live bundle's `lr`, which `getWeaponUpgradeLevel` maps a character-wide `weaponUpgrade`
+    // through for Somber Smithing Stone armaments. A per-slot `upgrade` is already on the game's
+    // scale.
     const PLANNER_TABLE: [u16; 26] = [
         0, 0, 1, 1, 1, 2, 2, 3, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 10,
     ];
@@ -639,8 +624,8 @@ fn a_per_slot_upgrade_and_the_character_default_are_told_apart() {
     .expect("valid build document");
     let result = plan(&doc, &catalog);
 
-    // The slot with no `upgrade` carries the character's number and says so, because that one has
-    // to be mapped down for a somber armament and the other one must not be.
+    // The slot with no `upgrade` carries the character's number and says so: only that one is
+    // mapped down for a somber armament.
     assert_eq!(result.grants[0].reinforce_lv, 17);
     assert!(result.grants[0].upgrade_is_character_default);
     assert_eq!(result.grants[1].reinforce_lv, 8);
@@ -651,8 +636,7 @@ fn a_per_slot_upgrade_and_the_character_default_are_told_apart() {
 fn an_id_carrying_no_recognisable_affinity_is_taken_whole() {
     use er_build_import_core::plan::split_armament_id;
 
-    // Offset 1300 is past the last affinity (Occult, 1200). Subtracting an invented amount would
-    // silently rename the weapon, so the id is left alone and reported as having no affinity.
+    // Offset 1300 is past the last affinity (Occult, 1200), so the id is left whole, no affinity.
     let split = split_armament_id(1_071_300);
     assert_eq!(split.row, 1_071_300);
     assert_eq!(split.infusion, None);
@@ -687,9 +671,8 @@ fn the_armament_hand_map_is_a_bijection_in_both_directions() {
     assert_eq!(armament_planner_index(6), None);
     assert_eq!(armament_planner_index(-1), None);
 
-    // The hand convention itself: planner 0..2 is the right hand (odd slots), 3..5 the left.
-    // If imported builds ever come out hand-swapped, this assertion is the one to invert, together
-    // with `ARMAMENT_CHR_ASM_SLOTS` -- and inverting the table alone will fail here first.
+    // Planner 0..2 is the right hand (odd slots), 3..5 the left. Invert together with
+    // `ARMAMENT_CHR_ASM_SLOTS` if imports come out hand-swapped.
     assert!(
         ARMAMENT_CHR_ASM_SLOTS[0..3]
             .iter()
@@ -706,9 +689,8 @@ fn the_armament_hand_map_is_a_bijection_in_both_directions() {
 fn the_armour_slots_are_consecutive_from_protector_head() {
     use er_build_import_core::equip::{CHR_ASM_SLOT_PROTECTOR_HEAD, PROTECTOR_PARTS};
 
-    // `ProtectorIndexToChrAsmSlot` is literally `index + ProtectorHead`, so the four planner keys
-    // must be in that order -- the exporter walks them by offset and would mislabel armour if the
-    // order drifted.
+    // `ProtectorIndexToChrAsmSlot` is `index + ProtectorHead`, so the planner keys must be in that
+    // order.
     assert_eq!(PROTECTOR_PARTS, ["head", "body", "arms", "legs"]);
     assert_eq!(CHR_ASM_SLOT_PROTECTOR_HEAD, 12);
 }
@@ -717,8 +699,8 @@ fn the_armour_slots_are_consecutive_from_protector_head() {
 
 use er_build_import_core::equip::{EquipLedger, PositionKind, PositionResult};
 
-/// The synthetic build behind the accounting tests: two quickbar tools and two pouch tools on
-/// top of the fixture's gear, i.e. exactly the family that used to leave the denominator.
+/// The synthetic build behind the accounting tests: two quickbar and two pouch tools on top of the
+/// fixture's gear.
 fn with_tools() -> er_build_import_core::EquipPlan {
     let doc = model::parse(
         r#"{"items":{"tools":{"slots":[
@@ -755,7 +737,7 @@ fn quickbar_and_pouch_positions_carry_their_native_slots() {
 
 #[test]
 fn occupied_is_exactly_the_position_count() {
-    // Two counts of the same thing are two chances to disagree; this pins them together.
+    // Two counts of the same thing must agree.
     let plan = with_tools();
     assert_eq!(plan.occupied(), plan.positions().len());
     assert_eq!(plan.occupied(), 5, "4 tools + 1 tear");
@@ -763,8 +745,8 @@ fn occupied_is_exactly_the_position_count() {
 
 #[test]
 fn a_position_nobody_visits_is_unaccounted_not_absent() {
-    // The regression. A pass that writes only the gear it attempted must not be able to print a
-    // perfect score: the four tools stay in the denominator with no result at all.
+    // A pass that writes only the gear it attempted must not print a perfect score: the four tools
+    // stay in the denominator with no result.
     let plan = with_tools();
     let mut ledger = EquipLedger::new(&plan);
     ledger.record_kind(PositionKind::Physick, 0, PositionResult::Verified);
@@ -829,8 +811,7 @@ fn a_written_position_that_reads_back_wrong_is_named_on_the_headline() {
 
 #[test]
 fn recording_a_position_the_plan_never_asked_for_is_refused() {
-    // The other direction of the same fault: a write nobody planned must not be able to pad the
-    // numerator.
+    // A write nobody planned must not pad the numerator.
     let plan = with_tools();
     let mut ledger = EquipLedger::new(&plan);
     assert!(ledger.record_kind(PositionKind::Quickbar, 0, PositionResult::Verified));
@@ -840,11 +821,8 @@ fn recording_a_position_the_plan_never_asked_for_is_refused() {
 
 #[test]
 fn the_users_build_plans_twelve_positions_and_none_are_tools() {
-    // The report that started this: "none of the heavy iron balls got equipped, but are in my
-    // inventory". The planner document marks only two armaments equipped, and carries no tools
-    // at all, so the twelve planned positions are 2 armaments + 4 armour + 4 talismans + 2
-    // tears -- the two that used to fall out of the denominator were the PHYSICK, written by a
-    // different call, not a dropped quickbar.
+    // The document marks only two armaments equipped and carries no tools, so the twelve planned
+    // positions are 2 armaments + 4 armour + 4 talismans + 2 tears.
     let plan = equipped();
     let doc = model::parse(BUILD).expect("fixture parses");
     let carried = doc
@@ -866,11 +844,8 @@ fn the_users_build_plans_twelve_positions_and_none_are_tools() {
 
 #[test]
 fn an_ash_of_war_is_encoded_as_a_gem_item_id() {
-    // The bug this pins: `weaponSkill` must carry an `EquipParamGem` row under the game's gem
-    // category nibble (8). The planner's own database tags ashes with nibble 2, and a runtime
-    // catalog that resolved the ash name to its `SwordArtsParam` row instead produced a
-    // well-formed value naming a row that does not exist -- every ash "resolved" and no weapon
-    // came out carrying one.
+    // `weaponSkill` must carry an `EquipParamGem` row under the game's gem nibble (8), not the
+    // planner database's nibble 2 and not a `SwordArtsParam` row.
     let (_, result) = planned();
     let catalog = fixture_catalog::catalog();
     let ash = catalog
@@ -899,17 +874,8 @@ fn an_ash_of_war_is_encoded_as_a_gem_item_id() {
 
 #[test]
 fn armaments_are_granted_in_payload_order_even_when_a_later_one_is_worn() {
-    // The order the player sees. A build lists its armaments in `order`, and that is the order the
-    // planner page shows and the only one they can check their inventory against.
-    //
-    // This test replaces `the_worn_copy_of_a_duplicated_armament_is_granted_first`, which asserted
-    // the OPPOSITE: worn copies were hoisted ahead of everything else so the equip's item-id lookup
-    // -- which the game answers with the lowest inventory index -- would land on the right twin.
-    // That mitigation died with the gaitem-handle threading, which names one instance outright, and
-    // it was costing the user a visibly-scrambled inventory (reported 2026-08-23 against build
-    // 94252a868b4f2a: the two worn armaments were granted first while the payload puts them at
-    // `order` 2 and 8). Twins are still indistinguishable by item id here -- that has not changed,
-    // it is simply no longer the equip's question.
+    // The order the player sees: payload `order`, the order the planner page shows. The equip
+    // names copies by gaitem handle, so worn copies are not hoisted.
     let mut doc = model::BuildDoc {
         weapon_upgrade: 25,
         ..model::BuildDoc::default()
@@ -951,8 +917,7 @@ fn armaments_are_granted_in_payload_order_even_when_a_later_one_is_worn() {
 
 #[test]
 fn the_read_back_target_names_the_slot_and_the_gem() {
-    // What the post-import read-back compares against: the fixture wears Miséricorde in planner
-    // armament index 2, which is `ChrAsmSlot` 5.
+    // The fixture wears Miséricorde in planner armament index 2, which is `ChrAsmSlot` 5.
     let (doc, _) = planned();
     let wants = equipped_armament_skills(&doc, &fixture_catalog::catalog());
     let worn = wants
@@ -963,8 +928,7 @@ fn the_read_back_target_names_the_slot_and_the_gem() {
     assert_eq!(worn.art.as_deref(), Some("Bloodhound's Step"));
     assert_eq!(worn.weapon_skill, GEM_ITEM_CATEGORY | 80_100);
 
-    // A slot the build leaves without a skill is still listed, with the sentinel, so the
-    // read-back reports it instead of skipping it.
+    // A slot the build leaves without a skill is still listed, with the sentinel.
     let bare = wants
         .iter()
         .find(|want| want.weapon == "Poisoned Hand")
@@ -977,9 +941,8 @@ fn the_read_back_target_names_the_slot_and_the_gem() {
 
 use er_build_import_core::catalog::{MapCatalog, entry};
 
-/// The flask rows exactly as the live catalog enumerated them, printed by the import's own
-/// `COLLIDING NAME [tool]` lines on 2026-08-31: each upgrade level is its own `EquipParamGoods`
-/// row pair under its own `+N` name.
+/// The flask rows as the live catalog enumerated them (`COLLIDING NAME [tool]` lines, 2026-08-31):
+/// each upgrade level is its own `EquipParamGoods` row pair under its own `+N` name.
 fn flask_catalog() -> MapCatalog {
     let mut catalog = MapCatalog::new();
     for (name, ids) in [
@@ -998,8 +961,7 @@ fn flask_catalog() -> MapCatalog {
 #[test]
 fn an_upgraded_flask_is_the_same_item_under_a_row_the_name_does_not_reach() {
     let catalog = flask_catalog();
-    // What `alternates` can see: the second row of the identical name, and nothing else. This is
-    // the whole answer the grant path was given, and it is why the equip kept missing.
+    // `alternates` sees only the second row of the identical name.
     assert_eq!(
         Catalog::alternates(&catalog, Kind::Tool, "Flask of Crimson Tears"),
         vec![0x4000_03E9]
@@ -1025,9 +987,7 @@ fn an_upgraded_flask_is_the_same_item_under_a_row_the_name_does_not_reach() {
 
 #[test]
 fn a_pouch_position_carries_every_row_of_its_item() {
-    // The regression, in the shape the live run had it: pouch position 2 (ChrAsmSlot 34) asking
-    // for a flask. Two consecutive imports recorded it not-in-inventory -- once for each row of
-    // the unupgraded name -- while the character's upgraded flask sat in the pouch.
+    // Pouch position 2 (ChrAsmSlot 34) asking for a flask the character holds upgraded.
     let doc = model::parse(
         r#"{"items":{"tools":{"slots":[
              {"name":"Flask of Crimson Tears","equipIndex":12}]}}}"#,
@@ -1050,8 +1010,7 @@ fn a_pouch_position_carries_every_row_of_its_item() {
 
 #[test]
 fn the_balance_line_reconciles_or_names_its_own_casualties() {
-    // Every number that would have caught the last defect was already in the log, in separate
-    // lines, and nothing subtracted them. This is that subtraction.
+    // The subtraction the log needs.
     let plan = with_tools();
     let mut ledger = EquipLedger::new(&plan);
     ledger.record(0, PositionResult::Verified);
@@ -1100,13 +1059,9 @@ fn the_balance_line_reconciles_or_names_its_own_casualties() {
 
 /// A build that equips ammunition, in the exact shape the planner writes.
 ///
-/// Hand-written rather than captured, because none of the three captured fixtures equips any: two
-/// carry `"ammo": {}` (the planner's own default for a new character) and the third predates the
-/// feature entirely. The shape below is transcribed from the planner's own code, not guessed --
-/// its picker does `character.items.ammo[slot] = ammo.name` for `slot` in `['arrow1','arrow2']`
-/// and `['bolt1','bolt2']`, and its equip view reads each back as `e.arrow1 ? {name: e.arrow1} : null`.
-/// So the value is a bare name and the key is the equip position: no `order`, no `equipIndex`, no
-/// `upgrade`, no nesting.
+/// Hand-written, since no captured fixture equips ammo. The shape is from the planner's code: its
+/// picker does `character.items.ammo[slot] = ammo.name` for `slot` in `['arrow1','arrow2']` and
+/// `['bolt1','bolt2']`, and its view reads `e.arrow1 ? {name: e.arrow1} : null`.
 const AMMO_BUILD: &str = r#"{
     "id": "ammotest",
     "name": "Archer",
@@ -1122,10 +1077,8 @@ const AMMO_BUILD: &str = r#"{
 
 /// Every captured fixture parses with no ammunition, whether it says `{}` or says nothing.
 ///
-/// Both spellings are real and they must not be distinguishable: the planner writes `{}` into a
-/// new character, DELETES the whole object when the last slot is emptied, and only grew the key at
-/// version 3.9 -- so the 3.7.7 fixture has no `ammo` at all. A model that required the key would
-/// fail on one third of the corpus.
+/// The planner writes `{}` for a new character, deletes the object when the last slot empties, and
+/// added the key at version 3.9, so the 3.7.7 fixture has none.
 #[test]
 fn the_captured_builds_equip_no_ammunition() {
     for (label, body) in [("af97a9da874151", BUILD), ("82086df03c4b8e", SETS_BUILD)] {
@@ -1142,8 +1095,8 @@ fn the_captured_builds_equip_no_ammunition() {
             "{label}"
         );
     }
-    // And the raw JSON agrees about which of the two spellings each one uses, so a future capture
-    // that changes the shape cannot pass this by being parsed leniently.
+    // The raw JSON agrees about which spelling each uses, so a changed capture cannot pass by being
+    // parsed leniently.
     let raw: serde_json::Value = serde_json::from_str(SETS_BUILD).expect("raw JSON");
     assert_eq!(
         raw["items"]["ammo"],
@@ -1159,10 +1112,9 @@ fn the_captured_builds_equip_no_ammunition() {
 
 /// `items.ammo` carries names keyed by position, and nothing that looks like a quantity.
 ///
-/// The counterpart to `the_payload_states_no_quantities` for the one category whose shape differs
-/// from every other. If the planner ever gives an ammo entry a body -- a count, a `slots` array,
-/// an object -- this fails, and the importer should honour what it says instead of the item's own
-/// quiver limit.
+///
+/// If the planner ever gives an ammo entry a body (a count, a `slots` array), this fails and the
+/// importer should honour it.
 #[test]
 fn an_ammo_entry_is_a_bare_name_and_states_no_quantity() {
     let raw: serde_json::Value = serde_json::from_str(AMMO_BUILD).expect("fixture parses");
@@ -1179,10 +1131,8 @@ fn an_ammo_entry_is_a_bare_name_and_states_no_quantity() {
 
 /// The four positions come out interleaved, because `ChrAsmSlot` is.
 ///
-/// The planner groups them (`arrow1, arrow2` then `bolt1, bolt2`); the engine does not
-/// (`Arrow1 = 6, Bolt1 = 7, Arrow2 = 8, Bolt2 = 9`). Reading them in the planner's order and
-/// adding the base slot would put every bolt in an arrow slot, so the interleave is asserted at
-/// the point it is decided rather than left to the equip plan to get right.
+///
+/// The planner groups them; the engine is `Arrow1 = 6, Bolt1 = 7, Arrow2 = 8, Bolt2 = 9`.
 #[test]
 fn the_ammo_positions_are_in_chr_asm_slot_order() {
     let doc = model::parse(AMMO_BUILD).expect("fixture parses");
@@ -1199,15 +1149,10 @@ fn the_ammo_positions_are_in_chr_asm_slot_order() {
 
 /// Ammunition is granted at the engine's own quiver limit, and is not an armament.
 ///
-/// The quantity is `EquipParamWeapon.maxArrowQuantity`, which is what `::GetMaxItemQuantity`
-/// returns for `weaponCategory` 13 and 14 -- a different field in a different table from the
-/// `maxNum` behind every consumable. The numbers below are the installed 1.17 regulation's:
-/// ordinary arrows and bolts 99, Great Arrows 30, Ballista Bolts 20.
 ///
-/// `armament: false` is the load-bearing half. Ammunition carries the weapon category nibble, so
-/// the runtime's old `item_id & 0xF0000000 == 0` test would send a quiver of arrows down the
-/// armament mint path -- one `GaItemHandle`, an upgrade level, a gem mount -- none of which an
-/// arrow has.
+/// `EquipParamWeapon.maxArrowQuantity`, which `::GetMaxItemQuantity` returns for `weaponCategory`
+/// 13 and 14 (installed 1.17 regulation: arrows and bolts 99, Great Arrows 30, Ballista Bolts 20).
+/// `armament: false` keeps a quiver off the mint path (one `GaItemHandle`, a level, a gem).
 #[test]
 fn ammunition_is_granted_by_the_quiver_limit_and_never_as_an_armament() {
     let doc = model::parse(AMMO_BUILD).expect("fixture parses");
@@ -1227,8 +1172,7 @@ fn ammunition_is_granted_by_the_quiver_limit_and_never_as_an_armament() {
             "{:?} was flagged an armament; the mint path would give it a level and a gem",
             grant.label
         );
-        // Ammunition still carries the weapon category nibble -- which is exactly why the flag
-        // above cannot be derived from the id.
+        // Ammunition carries the weapon nibble, so the flag cannot be derived from the id.
         assert_eq!(grant.item_id & 0xF000_0000, 0, "{:?}", grant.label);
         assert_eq!(grant.weapon_skill, NO_SKILL);
         assert_eq!(grant.reinforce_lv, 0);
@@ -1237,8 +1181,8 @@ fn ammunition_is_granted_by_the_quiver_limit_and_never_as_an_armament() {
 
 /// A row that declares no quiver limit is granted one, not the engine's fallback.
 ///
-/// Same rule as a consumable whose `maxNum` is zero: handing a player a pile of something the
-/// table has no opinion about is the over-grant this avoids.
+///
+/// As for a consumable with no `maxNum`.
 #[test]
 fn ammunition_with_no_declared_limit_is_granted_one() {
     let mut catalog = fixture_catalog::catalog();
@@ -1308,10 +1252,8 @@ fn unresolvable_ammunition_is_rejected_by_its_planner_key() {
 
 // ------------------------------------------------------------------ loadout sets
 
-/// The 22634-byte body of `GET /inventories/82086df03c4b8e`, a build carrying six
-/// armament sets, six talisman sets and three armour sets. Kept whole rather than
-/// trimmed: the collisions this exercises live in rows that a "tidy" fixture would
-/// have deleted as noise.
+/// The 22634-byte body of `GET /inventories/82086df03c4b8e`: six armament sets, six talisman sets
+/// and three armour sets. Kept whole: the collisions live in rows a trimmed fixture would drop.
 const SETS_BUILD: &str = include_str!("fixtures/build-82086df03c4b8e.json");
 
 fn sets_build() -> model::BuildDoc {
@@ -1343,10 +1285,8 @@ fn the_payload_carries_named_sets_with_one_active_per_category() {
 
 #[test]
 fn equip_index_is_only_a_cache_of_the_active_sets_entry() {
-    // The invariant `setSlotEquipIndex` maintains, checked against every row of a
-    // real six-set build: `equipIndex == equipSet[active]`, always. That is why
-    // reading `equipSet` selects the same rows -- and why it is safe to stop
-    // trusting `equipIndex` and derive the selection instead.
+    // `equipIndex == equipSet[active]` on every row of a real six-set build, so reading `equipSet`
+    // selects the same rows.
     let doc = sets_build();
     let lists = [&doc.inventory, &doc.talismans];
     let mut checked = 0;
@@ -1388,9 +1328,7 @@ fn only_the_active_armament_set_is_equipped() {
             Some("Twinbird Kite Shield"),
         ]
     );
-    // Rows that belong to PSGKAT / 2H / PS Katana / Urumi / Bows must not appear
-    // anywhere -- not placed, and not rejected either, because they were never
-    // candidates for this loadout.
+    // Rows of the other sets must appear nowhere, not even as rejections.
     for name in [
         "Nagakiba",
         "Guardian's Swordspear",
@@ -1409,10 +1347,8 @@ fn only_the_active_armament_set_is_equipped() {
 
 #[test]
 fn the_contested_armament_positions_go_the_way_the_planner_shows_them() {
-    // Three rows claim armament position 0 and three claim position 4, all inside
-    // the active set. The planner's own `WeaponEquipSlots` folds them with a
-    // `reduce` that overwrites, so the last row in the list is what its author
-    // sees, and that is what gets equipped.
+    // Three rows claim armament position 0 and three position 4 in the active set; the planner's
+    // `WeaponEquipSlots` folds with an overwriting `reduce`, so the last row wins.
     let plan = equip_plan(
         &sets_build(),
         &fixture_catalog::catalog(),
@@ -1453,10 +1389,7 @@ fn the_contested_armament_positions_go_the_way_the_planner_shows_them() {
 
 #[test]
 fn a_losing_claimant_is_rejected_so_no_caller_can_miss_the_collision() {
-    // The whole point: a plan that quietly drops five armaments is
-    // indistinguishable from a plan that placed them. `rejected` is what the
-    // runtime already logs, so the losers go there too rather than only into the
-    // structured list.
+    // Losers go into `rejected`, which the runtime logs, as well as the structured list.
     let plan = equip_plan(
         &sets_build(),
         &fixture_catalog::catalog(),
@@ -1505,10 +1438,8 @@ fn a_losing_claimant_is_rejected_so_no_caller_can_miss_the_collision() {
 
 #[test]
 fn the_contest_winner_keeps_its_own_affinity() {
-    // Position 1 is claimed by two Miséricordes that differ only by affinity:
-    // a Keen one earlier in the list and a Lightning one later. Asserting on the
-    // name alone would pass either way, so pin the id: last-wins must bring the
-    // Lightning row's `+600`, not the Keen row's `+200`.
+    // Two Miséricordes on position 1 differing by affinity (Keen earlier, Lightning later):
+    // last-wins must bring Lightning's `+600`, not Keen's `+200`.
     let plan = equip_plan(
         &sets_build(),
         &fixture_catalog::catalog(),
@@ -1567,9 +1498,7 @@ fn talismans_and_armour_resolve_against_their_own_sets() {
 
 #[test]
 fn switching_the_active_armament_set_switches_only_the_armaments() {
-    // `sets` is per category, so activating the "PS Katana" armament set must not
-    // disturb the talismans or armour -- which is exactly the mistake a single
-    // build-wide active index would make.
+    // `sets` is per category: activating "PS Katana" must not disturb talismans or armour.
     let mut doc = sets_build();
     doc.sets.weapons[0].active = false;
     doc.sets.weapons[3].active = true;
@@ -1611,10 +1540,8 @@ fn switching_the_active_armament_set_switches_only_the_armaments() {
 
 #[test]
 fn a_row_carrying_only_equip_index_still_equips() {
-    // Builds authored before the planner grew sets have no `sets` key and no
-    // `equipSet`. The planner migrates such a row to `equipSet = [equipIndex]`,
-    // i.e. set 0, and so must the importer -- otherwise every older share link
-    // imports a naked character.
+    // Pre-sets builds have no `sets` and no `equipSet`; the planner migrates such a row to
+    // `equipSet = [equipIndex]`, set 0, and so must the importer.
     let doc = model::parse(
         r#"{"inventory":{"slots":[{"name":"Shamshir","order":0,"equipIndex":2}]},
             "talismans":{"slots":[{"name":"Radagon Icon","order":0,"equipIndex":1}]}}"#,
@@ -1632,8 +1559,7 @@ fn a_row_carrying_only_equip_index_still_equips() {
 
 #[test]
 fn a_row_equipped_only_in_an_inactive_set_is_left_carried() {
-    // The `null` holes are the whole encoding: this row is position 0 of set 1,
-    // and nothing at all in the active set 0.
+    // Position 0 of set 1, nothing in the active set 0.
     let doc = model::parse(
         r#"{"sets":{"weapons":[{"name":"Default","active":true},{"name":"Bows"}]},
             "inventory":{"slots":[{"name":"Shamshir","order":0,"equipSet":[null,0]}]}}"#,
@@ -1647,9 +1573,8 @@ fn a_row_equipped_only_in_an_inactive_set_is_left_carried() {
 
 #[test]
 fn armour_takes_the_first_claimant_the_way_the_planner_does() {
-    // `ProtectorEquipSlots` resolves with `find`, not a fold, so armour breaks a
-    // tie the opposite way to armaments. And the value is meaningless: the planner
-    // writes a constant `1` for every worn piece, so it is membership that counts.
+    // `ProtectorEquipSlots` uses `find`, so armour breaks ties the other way; the value is a
+    // constant `1` for every worn piece.
     let doc = model::parse(
         r#"{"sets":{"protectors":[{"name":"Default","active":true}]},
             "protectors":{"head":{"slots":[
@@ -1669,8 +1594,7 @@ fn armour_takes_the_first_claimant_the_way_the_planner_does() {
 
 #[test]
 fn the_rest_of_the_real_build_still_imports_whole() {
-    // Everything the sets machinery does not touch: tools carry no `equipSet` at
-    // all, and spells, tears and the great rune are set-free too.
+    // Tools carry no `equipSet`, and spells, tears and the great rune are set-free.
     let plan = equip_plan(
         &sets_build(),
         &fixture_catalog::catalog(),
@@ -1705,17 +1629,14 @@ fn the_rest_of_the_real_build_still_imports_whole() {
     assert!(plan.two_handing);
 }
 
-/// The +0 bug, 2026-08-23. A merged import handed the player thirty armaments at +0 while its own
-/// read-back reported `+25 -> +25`, because the level was written only to
-/// `CSWepGaitemIns::reinforcement` and never folded into the item id.
-///
-/// The id is the half the player sees. `CSGaitemImp::GetGaItemHandleWeapon` stores whatever id it
-/// is handed verbatim (`CSGaitemIns::SetItemIdWithWeaponCategory`), and the character's own
-/// weapons come back from the same getter carrying their level: `12531125`, `30190825`. A weapon
-/// minted from a bare `base + affinity` id is a +0 weapon no matter what the instance field says.
+/// The level must be folded into the item id (2026-08-23: thirty armaments shipped at +0 while the
+/// read-back said `+25 -> +25`, the level written only to `CSWepGaitemIns::reinforcement`).
+/// `CSGaitemImp::GetGaItemHandleWeapon` stores the id verbatim
+/// (`CSGaitemIns::SetItemIdWithWeaponCategory`), and the character's weapons come back carrying
+/// their level: `12531125`, `30190825`.
 #[test]
 fn the_upgrade_level_rides_in_the_item_id() {
-    // base + affinity, the id the plan names -- and the id that shipped, at +0.
+    // base + affinity, the id the plan names.
     let great_stars_blood = 12181200;
     assert_eq!(armament_item_id(great_stars_blood, 25), 12181225);
     assert_eq!(armament_item_id(great_stars_blood, 0), great_stars_blood);
@@ -1731,8 +1652,8 @@ fn the_upgrade_level_rides_in_the_item_id() {
     }
 }
 
-/// The shape the reference exporter emits, and the reason the id half was missed: the record
-/// carries the level twice, and porting only the `reinforceLv` field looks complete.
+/// The reference exporter's record carries the level twice; porting only `reinforceLv` looks
+/// complete.
 #[test]
 fn a_planned_armament_keeps_its_level_in_the_separate_field_too() {
     let (_doc, plan) = planned();
@@ -1741,8 +1662,7 @@ fn a_planned_armament_keeps_its_level_in_the_separate_field_too() {
         .iter()
         .find(|grant| grant.reinforce_lv > 0)
         .expect("the fixture build upgrades at least one armament");
-    // The plan still names the unlevelled id; folding happens at the mint, where the clamp
-    // against the armament's real `ReinforceParamWeapon` rows is known.
+    // The plan names the unlevelled id; folding happens at the mint, where the clamp is known.
     assert_eq!(armament.item_id % 100, 0);
     assert!(armament.reinforce_lv > 0);
     assert_eq!(
@@ -1757,11 +1677,8 @@ fn a_planned_armament_keeps_its_level_in_the_separate_field_too() {
 
 /// The payload has no count field, on tools or on anything else.
 ///
-/// This is the fact the whole quantity decision rests on, so it is asserted rather than assumed:
-/// if the planner ever grows a per-slot count, this test fails and the importer should honour the
-/// stated number instead of the item's own limit. Checked against the raw JSON, not the model,
-/// because `serde` drops unknown keys silently and a model-shaped check could never see one
-/// arrive.
+/// If the planner grows a per-slot count, this fails and the importer should honour it. Checked on
+/// the raw JSON because `serde` drops unknown keys.
 #[test]
 fn the_payload_states_no_quantities() {
     for body in [BUILD, SETS_BUILD] {
@@ -1791,9 +1708,8 @@ fn the_payload_states_no_quantities() {
 
 /// A consumable is granted the number the game declares, not one.
 ///
-/// Fingerprint Nostrum's `EquipParamGoods.maxNum` is 10 in the installed regulation, and ten is
-/// what a build listing it is asking for. One was the bug: `max_stored` was declared and never
-/// populated, so `unwrap_or(1)` made every consumable a single item.
+///
+/// Fingerprint Nostrum's `EquipParamGoods.maxNum` is 10 in the installed regulation.
 #[test]
 fn a_consumable_is_granted_the_games_own_hold_limit() {
     let (doc, plan) = planned();
@@ -1838,8 +1754,7 @@ fn only_consumables_are_granted_in_numbers() {
     }
 }
 
-/// A build asking for the same tools twice plans the same numbers, and the runtime reconciles to
-/// them -- so the target being high does not make the import cumulative.
+/// A build asking for the same tools twice plans the same numbers, which the runtime reconciles to.
 #[test]
 fn planning_the_same_build_twice_asks_for_the_same_number() {
     let (_, first) = planned();
@@ -1850,7 +1765,7 @@ fn planning_the_same_build_twice_asks_for_the_same_number() {
 /// The absurd tail of `maxNum` is clamped, and the clamp is the only thing that moves.
 ///
 /// Furlcalling Finger Remedy, Ruin Fragment and Roundrock declare 999 in the installed 1.17
-/// regulation. A build that merely lists one is not asking for nine hundred of it.
+/// regulation.
 #[test]
 fn a_thousand_wide_hold_limit_is_capped_at_the_engines_own_ceiling() {
     use er_build_import_core::catalog::{Entry, Kind, MapCatalog};
@@ -1880,9 +1795,7 @@ fn a_thousand_wide_hold_limit_is_capped_at_the_engines_own_ceiling() {
     );
     assert_eq!(quantity_for(Some(99)), 99, "at the ceiling, untouched");
     assert_eq!(quantity_for(Some(10)), 10, "under the ceiling, untouched");
-    // A row that declares nothing gets one, not the 99 the engine would hand out for it. Handing
-    // a player ninety-nine of something the game itself has no opinion about is the over-grant
-    // this path exists to avoid.
+    // A row that declares nothing gets one, not the engine's 99.
     assert_eq!(quantity_for(None), 1, "no declared limit means one");
     assert_eq!(quantity_for(Some(0)), 1, "a zero limit still means one");
 }
@@ -1898,8 +1811,7 @@ fn a_crystal_tear_is_granted_once() {
         "Opaline Hardtear",
         Entry {
             full_item_id: 0x40002B03,
-            // Deliberately a number the tear does not have: if the tear path ever started
-            // reading `max_stored`, this test would catch it handing out fifty.
+            // A number the tear does not have: reading `max_stored` would hand out fifty.
             max_stored: Some(50),
             somber: false,
             pot_group: None,
@@ -1912,9 +1824,8 @@ fn a_crystal_tear_is_granted_once() {
     assert_eq!(plan.grants[0].quantity, 1);
 }
 
-/// A pot-capped consumable asks for its own `maxNum` and carries its group forward, which is what
-/// makes the storage-box ladder reachable: without a request above one, a pot conflict could only
-/// ever surface as `1 requested, 0 delivered`.
+/// A pot-capped consumable asks for its own `maxNum` and carries its group forward, so the storage
+/// ladder is reachable.
 #[test]
 fn a_pot_capped_consumable_asks_for_more_than_one_and_names_its_group() {
     use er_build_import_core::catalog::{Entry, Kind, MapCatalog};
@@ -1951,9 +1862,7 @@ use er_build_import_core::equip::{
 
 #[test]
 fn a_position_is_either_filled_or_vacated_never_both_and_never_neither() {
-    // The property the pair has to have: `positions` and `vacancies` partition every position the
-    // plan models. A position in neither is the gap this feature closed -- it is what let the
-    // previous build's talisman stay on a character importing a build that wears none.
+    // `positions` and `vacancies` partition every position the plan models.
     let plan = equipped();
     let filled: Vec<(PositionKind, i32)> = plan
         .positions()
@@ -1994,8 +1903,7 @@ fn a_position_is_either_filled_or_vacated_never_both_and_never_neither() {
 
 #[test]
 fn the_armament_slot_this_build_leaves_bare_is_vacated() {
-    // The fixture fills five of six armament positions; planner index 5 is empty, and its
-    // `ChrAsmSlot` is what the vacate pass has to clear.
+    // The fixture fills five of six armament positions; planner index 5's `ChrAsmSlot` is vacated.
     let vacancies = equipped().vacancies();
     let bare = armament_slot(5).expect("planner index 5 is a real position");
     assert!(
@@ -2032,9 +1940,8 @@ fn a_build_that_equips_nothing_vacates_every_position_it_models() {
 
 #[test]
 fn the_physick_is_never_vacated() {
-    // Deliberate asymmetry, and the one place `vacancies` is not the complement of `positions`.
-    // A build that names no tear is far more often one authored before the planner modelled the
-    // flask than a deliberate instruction to empty it.
+    // The one place `vacancies` is not the complement of `positions`: a build naming no tear
+    // usually predates the planner's flask support.
     let doc = model::parse("{}").expect("an empty document parses");
     let plan = equip_plan(&doc, &fixture_catalog::catalog(), Capacity::default());
     assert_eq!(plan.physick.len(), PHYSICK_SLOTS);

@@ -15,68 +15,21 @@ import rego.v1
 
 import data.cupcake.system.commands
 
-# Agents must not push directly to main. Work lands on feature/tooling branches;
-# main is updated only through the user's preferred review/merge path. If the
-# branch signal is missing, fail closed for push commands because bare `git push`
-# inherits the current branch/refspec from Git config.
+# Agents must not push directly to main. With the branch signal missing a push fails closed,
+# because a bare `git push` inherits the branch and refspec from git config.
 #
-# Worktree-target exception (2026-07-30, bd
-# guard-blocks-worktree-commits-from-main-session-cwd-2026-07-29): the
-# current_branch signal reads the session checkout's branch, so a push issued as
-# `git -C <worktree> push` from a session whose primary checkout sits on main was
-# denied even when the worktree is on a feature branch. Such a push is allowed
-# when every push invocation targets a registered non-main worktree.
+# The current_branch signal reads the session checkout, so a push may still pass when every
+# push in the command is one of:
+#   * `git -C <registered non-main worktree> push`;
+#   * `git push -u|--set-upstream <remote> <non-main branch>`
+#     (pushes_target_only_explicit_nonmain_branches; despite its name it parses no refspec);
+#   * `git push <remote> <src>:<dst>`, both sides non-empty, `dst` not main;
+#   * a deletion (`--delete`/`-d`, or `:<ref>`), parsed in tokens (see the note below).
+# push_targets_main denies explicit main destinations regardless of any exception.
 #
-# Explicit-refspec exception (2026-08-15): the same stale signal can report main
-# when this session itself is rooted in a non-main worktree. A command that names
-# a non-main upstream destination (`git push -u origin feature/name`) is safe to
-# permit: it cannot update remote main. Bare pushes and unparsed options remain
-# fail-closed. Explicit main refspecs (push_targets_main) stay denied
-# unconditionally. (Its name predates the exception below and is misleading: it
-# parses `-u <remote> <branch>`, which carries no `<src>:<dst>` refspec at all.)
-#
-# Source:destination refspec exception (2026-08-25): renaming or republishing an
-# already-pushed remote branch has no sanctioned form. From a session whose
-# primary checkout sits on main, this was denied:
-#
-#     git push origin origin/refactor/<slug>:refs/heads/split/<slug>
-#
-# Neither side of that refspec is main, so the command cannot update remote main,
-# yet it matched neither existing exception: `pushes_target_only_nonmain_worktrees`
-# wants the `git -C <path> push` form and `pushes_target_only_explicit_nonmain_branches`
-# wants `-u|--set-upstream <remote> <branch>`. Both parsers stop at the first
-# `<src>:<dst>` token. `pushes_target_only_explicit_nonmain_refspecs` below permits
-# a command only when EVERY push in it is `git push <remote> <src>:<dst>` with both
-# sides non-empty and a destination that cannot be main. push_targets_main is a
-# separate blocked_push_context rule and still denies `main`, `HEAD:main`,
-# `heads/main` and `feature:refs/heads/main` regardless of any exception.
-#
-# Deletion exception (2026-09-14): deleting a remote branch had no sanctioned
-# form either, and a repo-wide stale-branch sweep needs one. Both spellings were
-# fail-closed -- `git push origin --delete foo` puts an option where the refspec
-# parser wants a remote, and `git push origin :refs/heads/foo` has the empty
-# source side that parser rejects -- so the measured result was a sweep denied
-# with "Do not push directly to main." while deleting nothing named main.
-# `pushes_target_only_deletions` below is the parser that comment asked for. It
-# reads `--delete`'s operands as destinations rather than as `<src>:<dst>` pairs,
-# and it is written in tokens rather than in a pattern: see the note above it for
-# why a regex here is a hazard to every policy in the rulebook, not just this one.
-#
-# Shell-wrapper decomposition (2026-08-26): every pattern below used to run
-# against the raw command string, which asks about lexical position rather than
-# about what runs. `bash -c 'git push origin main'` produced ZERO denials -- the
-# character before the verb is a quote, and a quote is not in the anchor class --
-# while a `bd remember` body or a doc that merely QUOTED the command on its own
-# line WAS denied, because a newline is. The patterns are unchanged; what changed
-# is the text they see. They now run over commands.executed_texts, which returns
-# the command with quoted operand spans anchor-neutralised plus every
-# shell-wrapper payload as its own text. See the header of
-# .cupcake/system/commands.rego for the decomposition and its limits.
-#
-# Both the deny trigger and the three exceptions read that same set, so a wrapper
-# cannot hide a push AND cannot borrow another push's exception: the count-match
-# the exceptions require is taken across all executed texts at once, so one
-# unrecognised push anywhere -- inside a wrapper included -- still denies.
+# Every pattern runs over commands.executed_texts, so `bash -c 'git push origin main'` is seen
+# and a quoted mention is not. The deny and every exception count pushes across all executed
+# texts at once, so one unrecognised push anywhere, a wrapper included, still denies.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
 	commands.is_tool(input, "Bash")
@@ -90,12 +43,8 @@ deny contains decision if {
 	}
 }
 
-# Fail closed on a wrapper this guard cannot read. `bash -c $CMD` and
-# `eval $CMD` hand a shell a program that is not in the command text, so no
-# pattern can rule out a push to main. Gated on the command naming both `git`
-# and `push` so an unrelated opaque wrapper is not answered with a push denial;
-# a genuinely opaque payload that names neither is out of any text policy's
-# reach and is documented as such rather than pretended away.
+# Fail closed on a wrapper this guard cannot read (`bash -c $CMD`, `eval $CMD`), when the
+# command names both `git` and `push`. A payload naming neither is beyond any text policy.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
 	commands.is_tool(input, "Bash")
@@ -115,9 +64,7 @@ any_executed_push if {
 	is_git_push(lower(text))
 }
 
-# Plain substrings, not word tokens: the payload is unreadable precisely because
-# it is a variable, and `bash -c $GIT_PUSH_CMD` carries no standalone `git` or
-# `push` word for a token pattern to find.
+# Plain substrings: `bash -c $GIT_PUSH_CMD` has no standalone `git` or `push` word.
 opaque_push_payload if {
 	commands.input_unparsed_shell_payload
 	lowered := lower(input.tool_input.command)
@@ -162,23 +109,15 @@ is_git_push(cmd) if {
 #   git push origin feature:refs/heads/main
 #   git -C repo push origin refs/heads/main
 #
-# `heads/main` was added on 2026-08-25. A destination that does not start with
-# `refs/` is resolved against the remote's existing refs, and `refs/<dst>` is one
-# of those resolution rules -- so `heads/main` reaches `refs/heads/main`. Verified
-# against real repositories, not inferred: `git push origin HEAD:heads/main`
-# fast-forwarded remote `refs/heads/main` and printed `HEAD -> main`, while
-# `HEAD:refs/main` was refused by git (a `refs/`-prefixed destination is literal)
-# and `HEAD:Main` created a distinct branch (refs are case-sensitive).
+# A destination not starting with `refs/` resolves against the remote's refs, `refs/<dst>`
+# among them, so `heads/main` reaches `refs/heads/main`. Verified against real repositories:
+# `HEAD:heads/main` updated main, `HEAD:refs/main` was refused, `HEAD:Main` made a new branch.
 push_targets_main(cmd) if {
 	regex.match(git_push_main_target_pattern, cmd)
 }
 
-# `(` joined the anchor class on 2026-08-26. is_git_push has always had it, so a
-# subshell or command substitution running a push (`echo "$(git push origin
-# main)"`) was recognised as A push but never as a MAIN push, and slipped through
-# from any feature branch. It was left out before because widening this class on
-# the raw command string widened the quoted-prose false positive with it; now
-# that quoted spans are anchor-neutralised before matching, it does not.
+# `(` is in the anchor class, as in is_git_push, so `echo "$(git push origin main)"` is a main
+# push. Quoted spans are anchor-neutralised first, so quoted prose does not match.
 git_push_main_target_pattern := `(?m)(^|[;&|(]\s*|\n)\s*(command\s+)?git(\s+((-c|--git-dir|--work-tree|--namespace|--config-env)(=|\s+)("[^"\n]*"|'[^'\n]*'|[^\s;&|()]+)|--(bare|no-pager|paginate|literal-pathspecs|no-replace-objects|exec-path)(=("[^"\n]*"|'[^'\n]*'|[^\s;&|()]+))?))*\s+push(\s+[^;&|\n]*)?(\s|:)((refs/)?heads/)?main(\s|$|[;&|)\n])`
 
 current_branch := branch if {
@@ -199,9 +138,7 @@ git_push_findall_pattern := `(?i)(^|[;&|(\n])\s*(command\s+)?git([ \t]+((-c|--gi
 # Group 2 captures the path token (optionally quoted).
 git_c_push_extract_pattern := `(?i)(^|[;&|(\n])\s*(?:command\s+)?git[ \t]+-C[ \t]+("[^"\n]*"|'[^'\n]*'|[^ \t;&|()\n]+)[ \t]+push(?:[ \t;&|)\n]|$)`
 
-# Every push invocation ACROSS ALL EXECUTED TEXTS, so a push smuggled into a
-# `bash -c` payload counts towards the general tally and no exception can vouch
-# for the command while leaving it unread.
+# Every push invocation across all executed texts, `bash -c` payloads included.
 extracted(pattern) := [m |
 	some text in executed_texts
 	matches := regex.find_all_string_submatch_n(pattern, text, -1)
@@ -260,15 +197,10 @@ worktree_branches_signal := out if {
 
 # --- Explicit non-main destination exception ---------------------------------
 
-# Deliberately narrow: this only recognizes the conventional explicit-upstream
-# form used to publish a feature branch. Other push option arrangements fail
-# closed until they have their own parser and regression coverage.
+# Only the explicit-upstream form; other option arrangements fail closed.
 git_push_explicit_branch_extract_pattern := `(?i)(^|[;&|(\n])\s*(?:command\s+)?git\s+push\s+(?:-u|--set-upstream)\s+("[^"\n]*"|'[^'\n]*'|[^\s;&|()\n]+)\s+("[^"\n]*"|'[^'\n]*'|[^\s;&|()\n]+)(?:\s|$|[;&|)\n])`
 
-# A stale/missing branch signal must not block a command when every push in it
-# has the explicit, non-main destination form above. The independent
-# push_targets_main rule still denies `main`, `HEAD:main`, and
-# `feature:refs/heads/main` unconditionally.
+# Every push in the command has the explicit non-main form above.
 pushes_target_only_explicit_nonmain_branches if {
 	explicit := extracted(git_push_explicit_branch_extract_pattern)
 	count(general_pushes) > 0
@@ -286,36 +218,15 @@ explicit_nonmain_destination(token) if {
 
 # --- Explicit <src>:<dst> refspec exception ----------------------------------
 
-# Strict single-target form: `git push <remote> <src>:<dst>`, nothing else on the
-# invocation. Group 2 captures the remote token, group 3 the refspec token.
-#
-# The remote token's first character excludes `-`, so any option between `push`
-# and the refspec (`--force`, `-f`, `--delete`, `-u`) fails to match here and the
-# whole command falls back to denied. That is the intent: an option changes what
-# the refspec MEANS, and none of them have a parser or regression coverage yet.
-#
-# Deletion pushes still do not reach this rule, and still should not: `git push
-# origin --delete foo` puts an option in the remote slot, and
-# `git push origin :refs/heads/foo` is rejected below because its source side is
-# empty. They are no longer fail-closed, though -- they are read by
-# `pushes_target_only_deletions` at the end of this file, which treats a deletion
-# operand as a destination rather than as half of a `<src>:<dst>` pair. Keeping
-# the two parsers apart is the point: a rename refspec and a deletion refspec mean
-# different things, and one parser that tried to be both is how a sweep deletes a
-# branch nobody asked it to delete.
-#
-# The trailing group anchors the refspec as the LAST token of the invocation, so
-# a second operand (`git push origin a:b c:d`) does not match and the command
-# falls back to denied. Without that anchor the parser would vouch for a refspec
-# list it never looked at.
+# Strict `git push <remote> <src>:<dst>`, nothing else; group 2 is the remote, group 3 the
+# refspec. The remote cannot start with `-`, so any option (`--force`, `--delete`, `-u`)
+# fails the match: an option changes what the refspec means. The refspec must be the last
+# token, so `git push origin a:b c:d` fails. Deletions are a separate parser at the end of
+# this file, since a deletion operand is a destination, not half of a pair.
 git_push_refspec_extract_pattern := `(?i)(^|[;&|(\n])\s*(?:command\s+)?git[ \t]+push[ \t]+("[^"\n]*"|'[^'\n]*'|[^-\s;&|()\n][^\s;&|()\n]*)[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|()\n]+)[ \t]*(?:[;&|)\n]|$)`
 
-# Every push invocation in the command must be the strict form above and every
-# extracted refspec must name a destination that cannot be main. One unrecognized
-# push in the command (a bare `git push`, an option form, a second remote) makes
-# the strict count differ from the general count and the exception does not apply.
-# push_targets_main is evaluated independently and still denies explicit main
-# destinations even when this rule holds.
+# Every push is the strict form with a non-main destination; one unrecognized push makes the
+# counts differ.
 pushes_target_only_explicit_nonmain_refspecs if {
 	refspecs := extracted(git_push_refspec_extract_pattern)
 	count(general_pushes) > 0
@@ -325,11 +236,8 @@ pushes_target_only_explicit_nonmain_refspecs if {
 	}
 }
 
-# A destination is treated as main whenever its last path component is `main`.
-# That is wider than git's own resolution -- it also refuses a genuinely distinct
-# branch such as `refs/heads/split/main` -- and it is meant to be: this exception
-# exists to unblock branch renames, not to adjudicate which spellings of `main`
-# reach the protected ref. Anything it refuses simply falls back to the deny.
+# Main whenever the last path component is `main`, wider than git's resolution on purpose
+# (`refs/heads/split/main` falls back to the deny too).
 refspec_main_destination_pattern := `(?i)(^|/)main$`
 
 refspec_nonmain_destination(token) if {
@@ -339,10 +247,7 @@ refspec_nonmain_destination(token) if {
 	source := parts[0]
 	destination := parts[1]
 
-	# Both sides must be present. `src:` is nothing this repo has a use for, and
-	# `:dst` is the deletion form, which `pushes_target_only_deletions` below reads
-	# instead -- an empty source means something different from a rename and is
-	# parsed by the rule that knows that.
+	# Both sides present; `:dst` is a deletion, read by `pushes_target_only_deletions`.
 	source != ""
 	destination != ""
 	not startswith(source, "-")
@@ -350,57 +255,32 @@ refspec_nonmain_destination(token) if {
 	not regex.match(refspec_main_destination_pattern, destination)
 }
 
-# --- Deletion exception (2026-09-14) -----------------------------------------
+# --- Deletion exception -----------------------------------------
 #
-# Written in tokens -- `split`, `trim`, `startswith`, `contains` -- and adding not
-# one new pattern, which is a safety requirement here rather than a style
-# preference. See bd
-# `a-regex-in-a-rego-rule-can-crash-opa-wasm-and-silence-every-policy-2026-09-14`:
-# a regex added to a cupcake rule trapped the wasm runtime with `out of bounds
-# memory access` inside OPA's compiled-regex cache, and a crashed evaluation
-# returns `{}`, so every policy in the rulebook goes quiet at once -- this guard
-# and the Elden Ring launch guard included. A green `opa test` says nothing about
-# that, because the Go runtime links RE2 natively and never faults. The counting
-# side reuses `general_pushes`, whose pattern was already compiled, so this
-# exception adds zero regexes to the rulebook.
+# Written in tokens with no new regex: a regex in a cupcake rule once trapped the wasm runtime
+# in OPA's regex cache (`out of bounds memory access`, 2026-09-14), and a crashed evaluation
+# returns `{}`, silencing every policy; `opa test` links RE2 natively and never shows it. The
+# count reuses `general_pushes`.
 #
-# The two spellings it reads, and nothing else:
+# The spellings it reads, and nothing else:
 #
 #     git push <remote> --delete <ref> [<ref>...]      (and -d, and the option
 #     git push --delete <remote> <ref> [<ref>...]       before the remote)
 #     git push <remote> :<ref> [:<ref>...]             (empty source side)
 #
-# `git push` always takes its first non-option operand as the repository, so
-# every operand after that one is a destination this command would delete. That
-# is the whole difference from the refspec parser above, and the reason this is a
-# separate rule: read `--delete foo` as a `<src>:<dst>` pair and `foo` looks like
-# a source, which is exactly backwards.
-#
-# Everything not in that shape denies, deliberately: a global option
-# (`git -C <path> push --delete`), any option other than `--delete`/`-d`
-# (`--force` included), a deletion with no ref to delete, a colon on a `--delete`
-# operand, a remote that looks like a URL, and a command mixing a deletion with
-# any other push. A false deny costs one blocked command; a false allow costs a
-# branch.
+# The first non-option operand is the repository and every later one a destination to delete.
+# Everything else denies: a global option, any option but `--delete`/`-d`, no ref to delete, a
+# colon on a `--delete` operand, a URL-like remote, or a deletion mixed with another push.
 
 # Every push invocation this parser can see, as a segment of an executed text.
-# `commands.shell_segments` cuts on `;`, `&&`, `||`, `&`, newlines and pipes, and
-# its input contract is satisfied because `executed_texts` has already blanked the
-# separators inside quoted spans.
 push_segments := [segment |
 	some text in executed_texts
 	some segment in commands.shell_segments(text)
 	segment_is_push(segment)
 ]
 
-# Every push in the command must be a deletion whose every destination is
-# provably not main. The count-match against `general_pushes` is what makes the
-# missing cases fail closed rather than pass unread: a push this token parser does
-# not recognise -- a global-option form, a subshell, a wrapper payload it cannot
-# segment -- is still counted by the pattern, the two counts disagree, and the
-# exception does not apply. `push_targets_main` is a separate blocked_push_context
-# rule with no exception guard on it, so an explicit main destination stays denied
-# even where this rule holds.
+# Every push is a deletion of provably non-main destinations. A push this parser does not
+# recognise is still counted by `general_pushes`, so the counts disagree and it fails closed.
 pushes_target_only_deletions if {
 	count(general_pushes) > 0
 	count(push_segments) == count(general_pushes)
@@ -417,11 +297,8 @@ segment_deletes_only_nonmain_refs(segment) if {
 	empty_source_refspec_form_ok(segment)
 }
 
-# `git push <remote> --delete <ref>...`, with the option free to sit on either
-# side of the remote because git accepts it in both places. Exactly one delete
-# option, no other options at all, and at least two operands left over so there is
-# a remote and something to delete -- `git push --delete origin` deletes nothing
-# and is refused rather than guessed at.
+# `git push <remote> --delete <ref>...`, the option on either side of the remote. Exactly one
+# delete option, no other options, and at least two operands (`--delete origin` deletes nothing).
 delete_option_form_ok(segment) if {
 	operands := push_operands(segment)
 	count([word | some word in operands; delete_option(word)]) == 1
@@ -436,10 +313,7 @@ delete_option_form_ok(segment) if {
 	}
 }
 
-# `git push <remote> :<ref>`, the spelling that predates `--delete`. An operand
-# whose source side is empty deletes its destination; an operand with no colon at
-# all is an ordinary push and is not this rule's business, so it fails here and
-# the command falls back to denied.
+# `git push <remote> :<ref>`; an operand with no colon is an ordinary push and fails here.
 empty_source_refspec_form_ok(segment) if {
 	operands := push_operands(segment)
 	count([word | some word in operands; delete_option(word)]) == 0
@@ -461,19 +335,10 @@ empty_source_destination_ok(token) if {
 	deletion_destination_ok(parts[1])
 }
 
-# Which destinations a deletion may name. The main test is wider than git's own
-# resolution on purpose, the same way `refspec_nonmain_destination` above is: any
-# path component spelled `main` refuses, so `main`, `refs/heads/main`,
-# `heads/main` and `refs/heads/split/main` all fall back to the deny rather than
-# being adjudicated. `head` is refused for the same reason -- a remote's `HEAD`
-# symref usually resolves to main, so deleting it is a main-adjacent operation
-# wearing another name.
-#
-# Refused before that: an empty destination, an option, a `+` force prefix, a
-# second colon, and the refspec pattern characters. The wildcard is the one that
-# would really cost something, since a remote pattern is expanded against refs
-# this guard cannot enumerate, and an expansion it cannot see is one it cannot
-# prove excludes main.
+# A destination a deletion may name: no path component `main` (wider than git on purpose) and
+# not `head` (a remote's `HEAD` usually resolves to main). Also refused: empty, an option, a `+`,
+# a second colon, and pattern characters, since a wildcard expands against refs this guard
+# cannot enumerate.
 deletion_destination_ok(token) if {
 	destination := bare(token)
 	destination != ""
@@ -492,9 +357,7 @@ deletion_destination_ok(token) if {
 
 # --- Token helpers ------------------------------------------------------------
 
-# A quoted operand keeps its quotes through `executed_texts`, which neutralises a
-# span's separators without removing its delimiters, so every token is compared
-# with them stripped.
+# `executed_texts` keeps a quoted operand's quotes.
 bare(token) := trim(token, "\"'")
 
 delete_option(word) if {
@@ -505,12 +368,8 @@ option_word(word) if {
 	startswith(bare(word), "-")
 }
 
-# A segment counts as a push only in the shape the anchored `general_pushes`
-# pattern also recognises: `git push` at the head of the segment, optionally
-# behind `command`. Reading it more loosely would count the wrapper text of
-# `bash -c '<payload>'` as a second push on top of the payload's own and break the
-# count-match; reading it more tightly would let an unrecognised push go
-# uncounted, which is the direction that opens a hole rather than closing one.
+# The shape `general_pushes` also counts: `git push` heading the segment, optionally behind
+# `command`. Looser would count a `bash -c` wrapper twice; tighter would leave a push uncounted.
 segment_is_push(segment) if {
 	words := push_words(segment)
 	words[0] == "git"

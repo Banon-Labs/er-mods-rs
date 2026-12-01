@@ -1,30 +1,16 @@
 //! The import's inventory invariant, over generated prior inventories rather than chosen ones.
 //!
-//! # What this is for
-//!
-//! The sweep that sends the previous build's gear back to storage was fixed three times in one
-//! day, each time against the case that had just been reported: a shield that survived a stale
-//! shelf count, a shield that survived an uncounted kept copy, a shield that survived its own Ash
-//! of War changing its item id. Three fixes, three cases, no rule -- and a fourth live run found
-//! five more survivors.
-//!
-//! So the rule is asserted here instead, against pairs nobody chose. Each case generates a prior
-//! inventory and a target build, runs [`plan_sweep`], applies it, and checks the invariant on the
-//! result. A sweep that handles the three reported cases and misses the fourth shape fails one of
-//! these long before it reaches a player.
+//! Each case generates a prior inventory and a target build, runs [`plan_sweep`], applies it and
+//! checks the invariant, so shapes nobody chose are covered.
 //!
 //! # The invariant, in three parts
 //!
-//! * **Totality.** Every entry has exactly one disposition. An entry that leaves the
-//!   classification without one is how a survivor becomes invisible rather than reported.
+//! * **Totality.** Every entry has exactly one disposition.
 //! * **Exactness.** After the plan is applied, no identity is held in more items than the build
-//!   asks for, and nothing outside the gear categories has been touched at all.
-//! * **Maximality.** An entry is surplus only when no arrangement of the allowance covers it.
-//!   Without this half the invariant is satisfiable by evicting everything, which would pass a
-//!   test and empty a player's pockets.
-//!
-//! Maximality is checked against an independent oracle -- a max-flow over identities and budgets,
-//! written here and sharing no code with the thing it judges.
+//!   asks for, and nothing outside the gear categories has been touched.
+//! * **Maximality.** An entry is surplus only when no arrangement of the allowance covers it;
+//!   otherwise evicting everything would pass. Checked against an independent max-flow oracle
+//!   that shares no code with the sweep.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,14 +23,11 @@ use er_build_import_core::sweep::{
 
 /// How many generated pairs each family runs.
 ///
-/// Large enough that a shape appearing in one case in a thousand is found on nearly every run,
-/// small enough that the whole file is a fraction of a second. The seed is fixed, so a failure is
-/// reproducible by its case number rather than by luck.
+/// A one-in-a-thousand shape is found on nearly every run, in a fraction of a second. The seed is
+/// fixed, so a failure reproduces by case number.
 const CASES: u64 = 4000;
 
-/// A deterministic generator. `SplitMix64`, which is short enough to read and good enough that
-/// consecutive draws do not correlate -- a generator whose low bits march in step would make
-/// every generated inventory the same shape.
+/// A deterministic `SplitMix64` generator, whose consecutive draws do not correlate.
 struct Rng(u64);
 
 impl Rng {
@@ -76,8 +59,7 @@ impl Rng {
 
 /// The pool of items a generated case draws from.
 ///
-/// Deliberately small and deliberately overlapping: repeated identities are the whole point, and
-/// a pool of a hundred distinct items would generate inventories in which nothing ever collides.
+/// Small and overlapping on purpose: repeated identities are the point.
 struct Universe {
     /// Base `EquipParamWeapon` rows, category nibble zero.
     armaments: Vec<u32>,
@@ -110,9 +92,8 @@ impl Universe {
         match rng.below(3) {
             0 => {
                 let row = self.armaments[rng.below(self.armaments.len() as u32) as usize];
-                // Affinity is a multiple of 100 inside the row's block; level is the last two
-                // digits. Both have to be invisible to the allowance, which is what makes a
-                // generated `+25 Occult` copy spend the plan's `+0` budget.
+                // Affinity and level must be invisible to the allowance, so a `+25 Occult` copy
+                // spends the plan's `+0` budget.
                 let affinity = u32::from(rng.below(13) as u16) * 100;
                 let level = rng.below(26);
                 row + affinity + level
@@ -147,8 +128,7 @@ fn grants(rng: &mut Rng, universe: &Universe, singletons_only: bool) -> Vec<Gran
     (0..count)
         .map(|_| {
             let item = universe.gear(rng);
-            // Alternates are the shape that made a first fit spend the wrong budget: a name that
-            // resolves to several rows draws on one allowance, and two grants can share a row.
+            // Alternates: a name resolving to several rows draws on one allowance.
             let also = if rng.one_in(3) {
                 vec![universe.gear(rng)]
             } else {
@@ -175,17 +155,16 @@ fn inventory(rng: &mut Rng, universe: &Universe, singletons_only: bool) -> Vec<H
                 1
             } else {
                 match rng.below(12) {
-                    // A freed entry, which the pass this replaces counted and then said nothing
-                    // about.
+                    // A freed entry.
                     0 => 0,
                     1 => 1 + rng.below(99) as i32,
                     _ => 1,
                 }
             };
             let item_id = match rng.below(10) {
-                // The player's own belongings, which an import has no opinion about.
+                // The player's own belongings.
                 0 | 1 => universe.outsider(rng),
-                // What the vacate pass leaves in a hand or an armour slot it has just cleared.
+                // What the vacate pass leaves in a cleared hand or armour slot.
                 2 if rng.one_in(2) => UNARMED_ITEM_ID,
                 2 => EMPTY_PROTECTOR_ITEM_IDS[rng.below(4) as usize],
                 _ => universe.gear(rng),
@@ -209,8 +188,7 @@ fn mint(rng: &mut Rng, grants: &[Grant], entries: &mut Vec<Held>) -> Vec<u32> {
             continue;
         }
         handle += 1;
-        // At a level the plan does not name, which is the trap that would have deposited the
-        // build's own weapons: the id the plan writes is `+0` and the id the mint produces is not.
+        // At a level the plan does not name: the plan writes `+0`, the mint does not.
         entries.push(Held::one(handle, grant.item_id + rng.below(26)));
         pinned.push(handle);
     }
@@ -285,8 +263,7 @@ fn check_invariant(case: u64, entries: &[Held], allowance: &Allowance) {
         "case {case}: a second sweep moved something the first left alone"
     );
 
-    // Nothing outside the three gear categories was touched at all, and neither was any engine
-    // placeholder. The pass may not tidy a player's belongings.
+    // Nothing outside the gear categories, and no engine placeholder, was touched.
     let untouched_before: Vec<Held> = entries
         .iter()
         .copied()
@@ -335,9 +312,8 @@ fn the_invariant_holds_for_any_prior_inventory_and_any_build() {
 
 /// Family two: singletons only, where the assignment can be judged exactly.
 ///
-/// An entry of one item and a budget counted in items are the same unit, so the most the sweep
-/// could possibly keep is a max flow through identities and budgets -- and the sweep has to keep
-/// exactly that many. Anything less is the sweep evicting something the build asked for.
+///
+/// One item per entry and budgets counted in items, so the sweep must keep exactly the max flow.
 #[test]
 fn the_sweep_keeps_as_much_as_any_arrangement_of_the_allowance_could() {
     let universe = Universe::new();
@@ -371,9 +347,8 @@ fn the_sweep_keeps_as_much_as_any_arrangement_of_the_allowance_could() {
 
 /// Family three: the pathological shapes on purpose.
 ///
-/// A build every one of whose grants accepts the same two rows, over an inventory drawn from
-/// those two rows alone. Every entry can satisfy every grant, so which budget an entry takes is
-/// arbitrary and a first fit has the most room to pick wrong.
+///
+/// Every grant accepts the same two rows, so a first fit has the most room to pick wrong.
 #[test]
 fn the_invariant_holds_when_every_grant_accepts_every_entry() {
     let left = 0x2000_0BB8;
@@ -409,9 +384,8 @@ fn the_invariant_holds_when_every_grant_accepts_every_entry() {
 
 /// Family four: a re-import of the build that is already on the character.
 ///
-/// The case the user actually hits. Nothing should move, because the character already holds
-/// exactly what the build names -- and the sweep evicting one of those copies is the failure this
-/// guards against.
+///
+/// Nothing should move: the character already holds exactly what the build names.
 #[test]
 fn re_importing_a_build_the_character_already_holds_moves_nothing() {
     let universe = Universe::new();
@@ -471,8 +445,8 @@ fn an_empty_position_is_never_evicted_however_the_build_is_shaped() {
 
 /// After the sweep, no identity is held in more items than the build asks for.
 ///
-/// The player-facing half of the invariant, checked directly rather than through the fixpoint, so
-/// a failure names the item rather than an index.
+///
+/// Checked directly rather than through the fixpoint, so a failure names the item.
 #[test]
 fn no_identity_outlives_its_allowance() {
     let universe = Universe::new();
@@ -514,13 +488,10 @@ fn no_identity_outlives_its_allowance() {
     }
 }
 
-/// Family five: the storage box is full, which is the case that had no answer.
+/// Family five: the storage box is full.
 ///
-/// Every generated inventory is swept against a box with between zero and a handful of free
-/// entries, and the invariant is asserted on what the routes actually achieved rather than on what
-/// the plan intended. With somewhere for the overflow to go, a full box must leave nothing behind;
-/// with nowhere, every surplus entry must stay and be visible as a survivor, because a pass that
-/// cannot act still has to be able to say so.
+/// Swept against a box with zero to a handful of free entries, asserting on what the routes
+/// achieved. With an overflow route nothing is left; with none, every surplus entry stays visible.
 #[test]
 fn a_full_storage_box_leaves_nothing_behind_when_the_overflow_has_somewhere_to_go() {
     let universe = Universe::new();
@@ -531,7 +502,7 @@ fn a_full_storage_box_leaves_nothing_behind_when_the_overflow_has_somewhere_to_g
         let pinned = mint(&mut rng, &grants, &mut entries);
         let allowance = Allowance::new(&grants, pinned);
         let plan = plan_sweep(&entries, &allowance);
-        // Zero most of the time, because a box at capacity is the case under test.
+        // Zero most of the time: a box at capacity is the case under test.
         let free = match rng.below(4) {
             0 => rng.below(6) as i32,
             _ => 0,
@@ -580,9 +551,7 @@ fn a_full_storage_box_leaves_nothing_behind_when_the_overflow_has_somewhere_to_g
             );
         }
 
-        // With nowhere to put it, everything surplus stays -- and stays visible. This is the
-        // state the 2026-09-11 run was in, and the assertion says what it costs rather than
-        // pretending the pass had a choice.
+        // With nowhere to put it, everything surplus stays and stays visible (2026-09-11's state).
         let stuck = route_surplus(&entries, &plan, free, Overflow::Keep);
         let after = apply_routes(&entries, &plan, &stuck);
         let expected = stuck
@@ -600,10 +569,9 @@ fn a_full_storage_box_leaves_nothing_behind_when_the_overflow_has_somewhere_to_g
 
 /// The most items any assignment of these entries to these grants could keep.
 ///
-/// An independent oracle, sharing no code with the thing it judges: a max flow from a source
-/// through one node per entry, into the budgets that admit it, and out to a sink with each
-/// budget's item count as its capacity. Ford-Fulkerson over a graph this small is instant and is
-/// easy to read, which is the point -- a clever oracle that is wrong proves nothing.
+///
+/// An independent oracle: max flow from a source through one node per entry into the budgets that
+/// admit it, to a sink with each budget's item count as capacity. Ford-Fulkerson, kept simple.
 fn max_keepable(entries: &[Held], grants: &[Grant]) -> i32 {
     // Only entries the pass would consider at all.
     let candidates: Vec<usize> = entries
@@ -641,8 +609,7 @@ fn max_keepable(entries: &[Held], grants: &[Grant]) -> i32 {
 
     let mut flow = 0;
     loop {
-        // One breadth-first search for an augmenting path, which is Edmonds-Karp and bounds the
-        // number of rounds without needing an argument about it.
+        // One breadth-first search per augmenting path (Edmonds-Karp).
         let mut seen = BTreeSet::new();
         let mut from = vec![usize::MAX; nodes];
         let mut queue = std::collections::VecDeque::from([0usize]);

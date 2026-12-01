@@ -1,7 +1,5 @@
 use super::*;
 
-// Moved out of `quit_menu/system_quit_dialog_handlers.rs` with the rows feature: these resolve
-// where the live save is, which the picker needs whether or not a cloned row exists.
 /// The active save file the character-switch feature snapshots + restores + writes to. Resolved from
 /// runtime ground truth via `active_save_file_for_system_quit()`: a direct-file save selected in the
 /// missing-save picker is a read-only source copied into the private redirected native save tree, so
@@ -34,9 +32,8 @@ pub(crate) fn system_quit_env_save_dir() -> Result<String, &'static str> {
     Ok(dir.to_owned())
 }
 
-// Product-side surface router. The pure picker surface/outcome decisions live in `er-save-picker-core`;
-// this root shim keeps the compatibility names and owns the runtime hook glue, root config latch,
-// and System>Quit state staging.
+// Product-side surface router: the pure surface/outcome decisions live in `er-save-picker-core`;
+// this owns the runtime hook glue, the config latch and System>Quit state staging.
 
 pub(crate) use er_save_picker_core::{
     PickerOpenOutcome, PickerOpenRequest, PickerSurface, SaveDestOrigin, open_taken_over_outcome,
@@ -45,19 +42,16 @@ pub(crate) use er_save_picker_core::{
 
 /// True when this session's picker surface is the OS dialog.
 ///
-/// Reads the latch `init_runtime_config` set from `os_native_save_picker_from()`, so the config
-/// is walked once at attach and every runtime decision is a single load. It also inherits the same
-/// fail-safe direction: a session where the config never loaded leaves the latch at 0, the in-game
-/// browser.
+/// Reads the latch `init_runtime_config` set from `os_native_save_picker_from()` at attach; a config
+/// that never loaded leaves it at 0, the in-game browser.
 pub(crate) fn os_native_picker_active() -> bool {
     SAVE_PICKER_SURFACE.load(Ordering::SeqCst) != 0
 }
 
 /// Open the picker this request's surface calls for, and report what the request did.
 ///
-/// The shape of the request/outcome is owned by `er-save-picker-core`; this function is deliberately the
-/// root-owned glue that calls native menu hooks, root save-flow staging, and boot-thread OS dialog
-/// code.
+/// The request/outcome shape is `er-save-picker-core`'s; this is the glue that calls native menu
+/// hooks, save-flow staging and the boot-thread OS dialog.
 pub(crate) unsafe fn open_picker_for_intent(request: PickerOpenRequest) -> PickerOpenOutcome {
     let surface = picker_surface_for(os_native_picker_active());
     match (surface, request) {
@@ -90,8 +84,7 @@ pub(crate) unsafe fn open_picker_for_intent(request: PickerOpenRequest) -> Picke
 /// the loaded one. `None` (with a logged reason) when the loaded save cannot be resolved or no
 /// readable folder exists.
 ///
-/// Both surfaces call this, so they cannot drift. This remains root-owned because it reads the
-/// active save path from the product runtime and logs through the product diagnostics.
+/// Both surfaces call this, so they cannot drift.
 pub(crate) fn save_dest_start_dir() -> Option<SaveDestOrigin> {
     let save_path = match system_quit_env_save_path() {
         Ok(path) => path,

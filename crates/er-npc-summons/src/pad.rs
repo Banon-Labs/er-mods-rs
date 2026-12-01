@@ -1,18 +1,13 @@
 //! The pad buttons the picker navigates with, taken from the game while it is open.
 //!
-//! One handler on `XInputGetState`, registered through `er-hook`'s shared union. The export on
-//! this Wine prefix is a five-byte `jmp rel32` forwarding thunk, not a function: detouring it
-//! writes over the jump, and the install reports success while nothing runs (measured by
-//! `er-quickload`'s `input_blocker` on run br-20260916-081922-9b62). So the thunk is followed
-//! first, exactly as that install does, and the union is registered on the function it jumps
-//! to; `er-quickload` registers its own pad handler on the same address through its union, so
-//! the two chain (the `[[shared]]` row in `scripts/me3-dll-conflicts.toml`).
+//! One handler on `XInputGetState` through `er-hook`'s shared union. The export on this Wine
+//! prefix is a five-byte `jmp rel32` thunk, and detouring it silently does nothing (measured by
+//! `er-quickload`'s `input_blocker` on run br-20260916-081922-9b62), so the thunk is followed
+//! first; `er-quickload`'s pad handler chains on the same address (`[[shared]]` row in
+//! `scripts/me3-dll-conflicts.toml`).
 //!
-//! The handler calls the chain, keeps the raw `wButtons` of pad 0 for the picker (which can no
-//! longer call `XInputGetState` itself and see the truth, since the buttons it reads are the ones
-//! cleared here), and while the picker is open clears d-pad up, d-pad down, A and B. A button
-//! taken while down stays cleared until it is released, so the A that picks a row does not also
-//! reach the game the frame the picker closes.
+//! The handler keeps pad 0's raw `wButtons` for the picker and, while it is open, clears d-pad up,
+//! d-pad down, A and B. A button taken while down stays cleared until released.
 
 #![cfg(windows)]
 

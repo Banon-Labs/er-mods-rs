@@ -1,10 +1,7 @@
 //! The item catalog: name -> item id, scoped by category.
 //!
-//! # Why lookup must be category-scoped
-//!
-//! Elden Ring reuses item names across categories, so a flat name->id map grants
-//! the wrong item. Measured against the planner's own database (2063 entries),
-//! seven names are ambiguous:
+//! Elden Ring reuses item names across categories, so lookup is keyed by [`Kind`]. Seven names
+//! are ambiguous in the planner's own database (2063 entries):
 //!
 //! | name | spell | ash of war | other |
 //! |---|---|---|---|
@@ -15,10 +12,6 @@
 //! | `Carian Greatsword` | 4430 | 21900 | -- |
 //! | `Carian Retaliation` | 4640 | 30500 | -- |
 //! | `Thops's Barrier` | 4630 | 31000 | -- |
-//!
-//! A build that lists `Golden Vow` under `spells` and a weapon whose `weaponArt`
-//! is `Golden Vow` means two different item ids from one string, so [`Catalog`]
-//! takes the [`Kind`] as part of the key rather than as a hint.
 
 use std::collections::HashMap;
 
@@ -28,8 +21,8 @@ use crate::name::fold;
 
 /// Which of the planner's seven item databases a name should be looked up in.
 ///
-/// Deserializes from its snake-case name (`"weapon"`, `"ash_of_war"`, `"great_rune"`), which is
-/// how a host-built catalog file names the kind of each row (see [`crate::gear::CatalogRow`]).
+/// Deserializes from its snake-case name (`"weapon"`, `"ash_of_war"`, `"great_rune"`), as a
+/// host-built catalog file names it ([`crate::gear::CatalogRow`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -49,11 +42,10 @@ pub enum Kind {
     Ammo,
     /// Great runes.
     ///
-    /// A separate kind rather than a subset of [`Kind::Tool`] because the goods table contains
-    /// more than one row named e.g. "Godrick's Great Rune", and only rows 191..=196 are
-    /// accepted by the game: `GetGreatruneEnumByGoodsId` switches on exactly those six and
-    /// returns "none" for anything else. A plain name lookup picked row 8148 and the rune
-    /// silently failed to equip.
+    ///
+    /// Not a subset of [`Kind::Tool`]: the goods table has several rows named e.g. "Godrick's
+    /// Great Rune", and `GetGreatruneEnumByGoodsId` accepts only rows 191..=196 (a name lookup
+    /// once picked row 8148, which never equips).
     GreatRune,
 }
 
@@ -74,11 +66,10 @@ impl Kind {
 
     /// The category-tagged item id of row `row` in this kind's param table.
     ///
-    /// The nibble is the game's and the one `er-build-import-runtime`'s catalog tags its rows
-    /// with: armaments and ammunition 0 (both are `EquipParamWeapon` rows), armour 1, talismans 2,
-    /// every goods row 4 -- spells, tools and great runes alike -- and an ash of war 8, because
-    /// what the game mounts is the `EquipParamGem` row (see [`crate::plan::GEM_ITEM_CATEGORY`]).
-    /// [`crate::sweep::Category::of`] reads the same nibbles back.
+    /// The game's nibble, as `er-build-import-runtime` tags rows: armaments and ammunition 0
+    /// (`EquipParamWeapon`), armour 1, talismans 2, goods 4 (spells, tools, great runes), ash of
+    /// war 8 (`EquipParamGem`; see [`crate::plan::GEM_ITEM_CATEGORY`]).
+    /// [`crate::sweep::Category::of`] reads them back.
     ///
     /// ```
     /// use er_build_import_core::catalog::Kind;
@@ -104,119 +95,71 @@ impl Kind {
 pub struct Entry {
     /// The category-tagged item id: `(category_nibble << 28) | param_id`.
     ///
-    /// Verified across all 2063 catalog entries: the low 28 bits are exactly the
-    /// param row id, and the nibble is 0 for weapons/ammo, 1 for protectors,
-    /// 2 for talismans and ashes of war, 4 for goods (spells and tools).
+    /// In the planner's database (all 2063 entries) the low 28 bits are the param row and the
+    /// nibble is 0 for weapons/ammo, 1 for protectors, 2 for talismans and ashes, 4 for goods.
     pub full_item_id: u32,
     /// How many the game itself lets the player hold.
     ///
-    /// `None` means the question was not asked or was not answered -- a category the engine has
-    /// no limit for, or a row that declares none -- and the grant path reads that as "just one".
+    /// `None` means not asked or not answered; the grant path reads it as one.
     ///
-    /// # Whose number this is
+    /// The engine's ceiling: `CS::EquipInventoryData::GetMaxAmountForItem` (2.7.2.0 `0x14024e570`)
+    /// reduces, for a goods item that is not pot-capped, to `paramRow->maxNum > 0 ? maxNum : 99`.
+    /// Every other category goes to `::GetMaxItemQuantity` (2.7.2.0 `0x140675980`), which answers 1
+    /// for armaments, protectors and talismans and `EquipParamWeapon.maxArrowQuantity` for
+    /// `weaponCategory` 13 or 14. So for [`Kind::Ammo`] this holds `maxArrowQuantity`.
     ///
-    /// Not a comfortable stack size picked here. `CS::EquipInventoryData::GetMaxAmountForItem`
-    /// (2.7.2.0 `0x14024e570`) is the engine's entire answer to "how many
-    /// more of this may be added", and for a goods item that is not pot-capped its body reduces
-    /// to `paramRow->maxNum > 0 ? paramRow->maxNum : 99`. So this is the ceiling the engine will
-    /// enforce whatever the importer asks for.
+    /// Against the installed 1.17 `regulation.bin`, the fixture's tool, great rune and tear rows
+    /// match `maxNum` (Clarifying Boluses 99, Flask of Cerulean Tears 20, Opaline Pickled Liver 5,
+    /// Blessing of Marika 1, Mohg's Great Rune 1); the planner's spell rows record
+    /// `maxRepositoryNum` (600, `maxNum` 99), unused since a spell is granted once.
     ///
-    /// # two fields in two tables, and which one this holds depends on the [`Kind`]
-    ///
-    /// `maxNum` is a goods field, and the engine reads it only for the goods category: every
-    /// other category is tail-jumped to `::GetMaxItemQuantity` (2.7.2.0 `0x140675980`), which
-    /// answers `1` for an armament, a protector and a talisman -- and, for
-    /// a weapon row whose `weaponCategory` is 13 or 14, `EquipParamWeapon.maxArrowQuantity`.
-    ///
-    /// So for [`Kind::Ammo`] this field is `maxArrowQuantity`, not `maxNum`; ammunition is an
-    /// `EquipParamWeapon` row and has no `maxNum` to read. Same meaning -- the engine's own
-    /// ceiling for this item -- from the table the item actually lives in.
-    ///
-    /// It is also what the planner's own item database records under this name. Measured against
-    /// the installed 1.17 `regulation.bin`, every tool, great rune and tear row the test fixture
-    /// carries matches `maxNum` exactly -- Clarifying Boluses 99, Flask of Cerulean Tears 20,
-    /// Opaline Pickled Liver 5, Blessing of Marika 1, Mohg's Great Rune 1. The planner's spell
-    /// rows are the one place the two disagree (it records `maxRepositoryNum`, 600, where the
-    /// game's `maxNum` is 99), and a spell is granted one copy either way, so nothing reads this
-    /// for them.
-    ///
-    /// # Not a delivery promise
-    ///
-    /// A pot-group item is capped far below `maxNum` by the mechanism [`Entry::pot_group`]
-    /// documents, and both acquisition paths clamp to it in silence. This says what the item's
-    /// own row permits, not what an add will deliver.
+    /// Not a delivery promise: a pot-group item is capped far lower ([`Entry::pot_group`]).
     pub max_stored: Option<u32>,
     /// Whether the armament upgrades with Somber Smithing Stones.
     pub somber: bool,
-    /// `EquipParamGoods.potGroupId` when this item is one the game POT-caps, else `None`.
+    /// `EquipParamGoods.potGroupId` when this item is one the game pot-caps, else `None`.
     ///
-    /// # The one inventory limit an importer cannot see coming
+    /// A pot-group consumable is held only up to the group's Cracked Pots (or Ritual Pots, or
+    /// Perfume Bottles): `EquipInventoryData::UpdatePotsStates` (0x14024e930) sums the group's
+    /// materials into `potItemsCapacity[16]` and consumables into `potItemsCount[16]`,
+    /// `GetMaxAmountForItem` (0x14024e570) hands out the difference, and `InsertItem` (0x14024cfd0)
+    /// and `UpdateQuantity` (0x14024d760) clamp silently with `if (max < amount) amount = max;`.
     ///
-    /// A consumable in a pot group can be held only up to the number of Cracked Pots (or Ritual
-    /// Pots, or Perfume Bottles) sharing that group -- `EquipInventoryData::UpdatePotsStates`
-    /// (0x14024e930) sums the group's *materials* into `potItemsCapacity[16]` and its
-    /// *consumables* into `potItemsCount[16]`, and `GetMaxAmountForItem` (0x14024e570) hands out
-    /// the difference. Both acquisition paths then clamp to it with a silent
-    /// `if (max < amount) amount = max;` -- `InsertItem` (0x14024cfd0) and `UpdateQuantity`
-    /// (0x14024d760) -- so a grant of five Fire Pots against a full group delivers three, returns
-    /// no error, and sets no result code.
-    ///
-    /// # Consumables only, never the material
-    ///
-    /// This mirrors `EquipParamGoodsLookupResult::IsPotConsumable` exactly
-    /// (2.7.2.0 `0x140d3d040`): `goodsType == 0` (NORMAL_ITEM)
-    /// **and** `potGroupId >= 0`. The Cracked Pot itself is `goodsType == 0x0b`
-    /// (REGENERATIVE_MATERIAL) and is deliberately excluded, because it is what supplies the
-    /// capacity -- a caller freeing pot space by depositing group members would otherwise deposit
-    /// the pots that create the space and make the problem worse.
-    ///
-    /// Measured against the installed regulation by
-    /// `scripts/regulation-potgroup-census.py`: 67 rows across 4 groups, each with exactly one
-    /// material (9500 / 9510 / 9501 / 2009500).
+    /// Mirrors `EquipParamGoodsLookupResult::IsPotConsumable` (2.7.2.0 `0x140d3d040`):
+    /// `goodsType == 0` (NORMAL_ITEM) **and** `potGroupId >= 0`. The Cracked Pot (`goodsType ==
+    /// 0x0b`, REGENERATIVE_MATERIAL) supplies the capacity and is excluded.
+    /// `scripts/regulation-potgroup-census.py`: 67 rows across 4 groups, each with one material
+    /// (9500 / 9510 / 9501 / 2009500).
     pub pot_group: Option<u8>,
 }
 
 /// Resolves an item name, within a category, to its id.
 ///
-/// A trait rather than a concrete table so the id source is swappable: an
-/// offline table for tests, and (later) a resolver that reads the game's own
-/// param/FMG data at runtime instead of shipping a copy of someone else's
-/// database.
+///
+/// A trait so the id source is swappable: an offline table for tests, the game's own params at
+/// runtime.
 pub trait Catalog {
     /// Look up `name` (unfolded; the implementation folds it) within `kind`.
     fn lookup(&self, kind: Kind, name: &str) -> Option<Entry>;
 
     /// Ids other than [`Self::lookup`]'s answer that the same name also resolves to.
     ///
-    /// Elden Ring gives each upgrade level of a flask its own goods row, and every row carries the
-    /// same name -- so "Flask of Crimson Tears" is a dozen ids, not one. A caller that treats
-    /// `lookup`'s single answer as "the" id will conclude the player does not hold an item they
-    /// are visibly carrying, because they hold a different row of it.
     ///
-    /// Defaults to empty so an offline test table needs no collision machinery.
+    /// Each upgrade level of a flask is its own goods row under the same name, so "Flask of Crimson
+    /// Tears" is many ids. Empty by default for offline tables.
     fn alternates(&self, _kind: Kind, _name: &str) -> Vec<u32> {
         Vec::new()
     }
 
     /// Every id that is this item at some upgrade level, the primary included.
     ///
-    /// [`Self::alternates`] is not enough for the question "does the player hold this". It
-    /// answers with the rows carrying the identical name, and Elden Ring does not name an
-    /// upgraded flask identically: the live catalog enumerates `flask of crimson tears` at goods
-    /// 1000/1001 and `flask of crimson tears +9` at 1018/1019, four distinct rows of one belt
-    /// item under two distinct names. A character who has drunk a single Sacred Tear holds none
-    /// of the ids `alternates` returns, which is why two imports in a row reported the Crimson
-    /// and Cerulean flasks `NOT-IN-INVENTORY` while they sat visibly in the pouch -- run
-    /// 2026-08-25 missed 0x400003E9/0x4000041B and run 2026-08-31 missed 0x400003E8/0x4000041A,
-    /// i.e. Both rows of the unupgraded name.
     ///
-    /// The suffix is the game's own: the upgraded row's `GoodsName` is the base name plus
-    /// ` +N`. Talismans are the same shape (`Erdtree's Favor +2`), so this is not a flask
-    /// special case. Armaments are not -- their level lives in the last two digits of the id and
-    /// is handled arithmetically -- so a weapon name simply has no `+N` siblings and this
-    /// returns the primary alone.
-    ///
-    /// Defaults to `alternates` plus nothing, so an offline test table needs no name scan.
+    /// [`Self::alternates`] covers identical names only, and an upgraded flask is named otherwise:
+    /// `flask of crimson tears` is goods 1000/1001 and `flask of crimson tears +9` 1018/1019. A
+    /// character who drank one Sacred Tear holds none of the alternates (imports on 2026-08-25 and
+    /// 2026-08-31 missed 0x400003E9/0x4000041B and 0x400003E8/0x4000041A). The upgraded row's
+    /// `GoodsName` is the base name plus ` +N`, for talismans too (`Erdtree's Favor +2`); armaments
+    /// carry their level in the id instead. Defaults to `alternates` plus the primary.
     fn upgrade_variants(&self, kind: Kind, name: &str) -> Vec<u32> {
         let mut ids: Vec<u32> = self
             .lookup(kind, name)
@@ -230,20 +173,9 @@ pub trait Catalog {
 
 /// An in-memory catalog keyed by `(kind, folded name)`.
 ///
-/// # Why a name can map to more than one id
-///
-/// The catalog is built by enumerating the game's param rows, asking each for its name, and
-/// inverting. Names are not unique: several rows can share one, and a plain `insert` therefore
-/// let the last row enumerated silently win. That is not a cosmetic loss -- the importer asks
-/// "does the player already hold this?" about the id it resolved, so picking the other row means
-/// asking about an item nobody has, concluding the player has none, and granting a duplicate. It
-/// is exactly how importing a build produced a second Flask of Wondrous Physick beside the one
-/// already in the inventory.
-///
-/// So every id is kept. `lookup` still answers with one, because callers want one, but the
-/// alternates are available to a caller that can ask a better question -- see
-/// [`MapCatalog::alternates`], which the grant path uses to check every candidate for an already
-/// held copy before it adds anything.
+/// Names are not unique, so every id is kept: the first inserted is the primary answer and later
+/// ones are [`MapCatalog::alternates`], which the grant path checks for an already-held copy (a
+/// last-wins map once granted a second Flask of Wondrous Physick).
 #[derive(Debug, Clone, Default)]
 pub struct MapCatalog {
     entries: HashMap<(Kind, String), Entry>,
@@ -265,10 +197,8 @@ impl MapCatalog {
 
     /// Add one row.
     ///
-    /// A second row under a name already present does not replace the first: the first stays the
-    /// primary answer and the newcomer joins [`Self::alternates`]. Keeping the first is what makes
-    /// the resolution stable -- param enumeration order is the game's, not ours, and a catalog
-    /// whose answers shuffle between patches is worse than one that answers consistently.
+    /// A second row under an existing name joins [`Self::alternates`]; the first stays primary, so
+    /// answers do not shuffle with the game's enumeration order.
     pub fn insert(&mut self, kind: Kind, name: &str, entry: Entry) {
         let key = (kind, fold(name));
         match self.entries.get(&key) {
@@ -282,8 +212,8 @@ impl MapCatalog {
 
     /// Other rows that share `name` within `kind`, in the order the game enumerated them.
     ///
-    /// Empty for the overwhelming majority of items; non-empty is the signal that a bare id
-    /// cannot identify what the player is holding.
+    ///
+    /// Usually empty; non-empty means a bare id cannot identify what the player holds.
     pub fn alternates(&self, kind: Kind, name: &str) -> &[Entry] {
         self.alternates
             .get(&(kind, fold(name)))
@@ -292,11 +222,9 @@ impl MapCatalog {
 
     /// Every id under `name` or under `name +N`, within `kind`, sorted and deduplicated.
     ///
-    /// See [`Catalog::upgrade_variants`] for why the `+N` rows have to be in the answer. The
-    /// match is on the folded name, and [`fold`] preserves `+`, so `"Erdtree's Favor +2"` folds
-    /// to `"erdtree's favor +2"` and is found by the prefix `"erdtree's favor +"`. The trailing
-    /// space in that prefix is load-bearing: without it `"flask of crimson tears"` would also
-    /// claim a hypothetical `"flask of crimson tears of something else"`.
+    /// See [`Catalog::upgrade_variants`]. [`fold`] preserves `+`, so `"Erdtree's Favor +2"` is
+    /// found by the prefix `"erdtree's favor +"`; the trailing space keeps
+    /// `"flask of crimson tears"` from claiming a longer name.
     pub fn upgrade_variants(&self, kind: Kind, name: &str) -> Vec<u32> {
         let base = fold(name);
         let prefix = format!("{base} +");
@@ -371,9 +299,9 @@ impl Catalog for MapCatalog {
 
 /// Build a simple entry with no known hold limit and standard upgrade material.
 ///
-/// `max_stored: None` means a caller building a table by hand gets one of the item, which is the
-/// right default for the armaments and armour this helper exists for. A consumable wants the
-/// game's own number; see [`Entry::max_stored`].
+///
+/// `max_stored: None` grants one, right for armaments and armour; consumables want the game's
+/// number ([`Entry::max_stored`]).
 pub fn entry(full_item_id: u32) -> Entry {
     Entry {
         full_item_id,

@@ -18,14 +18,12 @@
 //! fallback -- and neither half touches that vtable.
 //!
 //! So the paste happens on our side of the boundary: this DLL reads the clipboard and puts the
-//! text into the field. Once when the field opens, and again whenever the clipboard changes while
-//! it is open -- the second half is what makes a player's Ctrl+V appear to work, because by the
-//! time they press it they have already copied the link.
+//! text into the field, once when the field opens and again whenever the clipboard changes while
+//! it is open.
 //!
-//! Under Wine the Windows clipboard is bridged to the host X11/Wayland selection, so a link copied
-//! in a Linux browser arrives here. That bridge is asynchronous, which is the other reason the
-//! open-time read alone was not enough: a link copied moments before the row press can arrive
-//! after it. A failure to read simply leaves the field as it was.
+//! Under Wine the Windows clipboard is bridged to the host X11/Wayland selection, asynchronously,
+//! so a link copied moments before the row press can arrive after it. A failure to read simply
+//! leaves the field as it was.
 
 use crate::host::append_autoload_debug;
 
@@ -124,11 +122,8 @@ pub fn clipboard_sequence() -> u32 {
 /// The clipboard's contents when they are an importable build link, trimmed. `None` for anything
 /// else, including an unreadable clipboard.
 ///
-/// The clipboard is only used when it VALIDATES. Filling the field with arbitrary clipboard
-/// contents would mean a player who last copied a paragraph gets a paragraph -- and has to clear it
-/// before they can type -- strictly worse than leaving the field alone. It is also what makes the
-/// live mirror safe to run while the field is open: an unrelated copy cannot overwrite what the
-/// player is typing, because it cannot pass this gate.
+/// The clipboard is only used when it validates, which is also what makes the live mirror safe to
+/// run while the field is open: an unrelated copy cannot overwrite what the player is typing.
 pub fn clipboard_build_url() -> Option<String> {
     let text = clipboard_text()?;
     er_build_import_core::validate_build_url(&text).ok()?;
@@ -151,9 +146,7 @@ pub fn build_url_initial_text() -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Writing. The read above exists because the game's own field has no paste; this exists because the
-// Generate Build Link row produces something the player will want to send to someone, and a link
-// that only ever appeared inside a browser tab they then closed is a link they cannot get back.
+// Writing, for the Generate Build Link row's link.
 //
 // Under Wine the Windows clipboard is bridged to the host X11/Wayland selection in both directions,
 // so a link copied here can be pasted into a Linux application. That bridge is asynchronous going

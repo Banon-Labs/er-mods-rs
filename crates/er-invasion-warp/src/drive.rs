@@ -1,33 +1,8 @@
-//! The arrival oracle that decides whether a warp actually worked.
+//! The arrival oracle that decides whether a warp actually worked. [`note_external_warp`] is how
+//! the world-map confirm hook hands over a warp it issued (invasion locations are markers under
+//! [`er_invasion_warp_core::warp::WarpPolicy::MarkersOnly`], so nothing issues one today).
 //!
-//! # The oracle is still live, and still needed
-//!
-//! [`note_external_warp`] is how the world-map confirm hook hands over a warp it issued, and the
-//! arrival classification below is the only thing that can say a warp arrived rather than merely
-//! being requested. That is a distinction worth keeping wired up even while nothing issues one:
-//! if the policy is ever revisited, the evidence path is the part that took real runs to build.
-//!
-//! # The three warp hotkeys are gone (2026-09-15)
-//!
-//! F7 "nearest", F8 "next in catalog order" and F9 "first point in another area" were removed
-//! along with `warp_nearest_key` / `warp_next_key` / `warp_other_area_key` and the selection
-//! helpers behind them. They had already stopped moving anybody: invasion locations are markers
-//! rather than fast-travel destinations, so every press was declined by
-//! [`er_invasion_warp_core::warp::WarpPolicy::MarkersOnly`] before the catalog was even read.
-//!
-//! What replaced them is the world map. The pins are injected into the map's own warp row list,
-//! so choosing one goes through the game's confirm path -- the surface a player already knows,
-//! with no binding to collide with another mod. Three keys that answered "declined" were three
-//! more things to explain and three more defaults to keep out of somebody else's way.
-//!
-//! The payload they were built to exercise is untouched: catalog -> engine coordinate conversion
-//! -> explicit spawn -> stage kick -> settled read-back all still run, driven by the map confirm
-//! and judged by the oracle below.
-//!
-//! # What "it worked" means here
-//!
-//! Not "the DLL loaded", not "no crash", and not "the hotkey fired". A warp counts only when
-//! the player is read back in the destination block within
+//! A warp counts only when the player is read back in the destination block within
 //! [`er_invasion_warp_core::oracles::INVASION_WARP_POSITION_TOLERANCE_METRES`] of the requested
 //! point ([`WarpArrival::Arrived`]). Landing in the right block at the wrong place is the
 //! signature of the explicit-spawn slot not taking -- the engine falls back to the block's
@@ -39,17 +14,12 @@ use er_invasion_warp_core::warp::{WARP_ARRIVAL_TICK_BUDGET, WarpArrival, WarpOut
 use er_invasion_warp_core::warp::classify_arrival;
 
 /// How often the driver logs a heartbeat while idle, in game-task ticks (~60/s, so ~10s).
-///
-/// Without it, "the hotkey never fired" and "the driver never ran" and "the window never had
-/// focus" are the same silence, and a run cannot tell them apart.
 #[cfg(windows)]
 const HEARTBEAT_TICK_INTERVAL: u64 = 600;
 
 /// Tick at which the loaded-mod roster is logged, once.
 ///
-/// Deliberately later than the first frame: me3 loads each `[[natives]]` entry in sequence, so a
-/// roster taken at our own DllMain would list whichever DLLs preceded us and silently omit the
-/// rest. At 60 ticks the loader is long finished and the list is the whole profile.
+/// Late enough that me3 has loaded every `[[natives]]` entry.
 const ROSTER_LOG_TICK: u64 = 60;
 
 #[cfg(windows)]
@@ -94,24 +64,14 @@ enum DriveState {
 /// A warp issued from outside this driver -- i.e. by the world-map confirm hook -- handed over so
 /// the driver's arrival watcher can judge it.
 ///
-/// Why this exists. `classify_arrival` was wired only into the keyboard driver, so a warp the
-/// player triggered by selecting a map pin was never checked at all: the confirm hook logged
-/// "LOCAL warp to block ..." the moment the stage kick was issued and stopped there. That line
-/// says the explicit-spawn slot latched, not that the player went anywhere -- and on 2026-08-04 a
-/// user reported warping doing nothing while the log recorded a dozen consecutive "successes"
-/// and `er-invasion-warp-run.json` was never written at all, because nothing on that path ever
-/// published it. The product path now produces the same arrival evidence the driver does.
-///
-/// The hook runs on the menu/UI callsite, not the game task, so the outcome is parked here and
-/// adopted by the next tick rather than judged in place.
+/// The hook runs on the menu/UI callsite, so the outcome is parked here and adopted by the next
+/// tick.
 #[cfg(windows)]
 static EXTERNAL_WARP: std::sync::Mutex<Option<WarpOutcome>> = std::sync::Mutex::new(None);
 
 /// Hand a warp issued outside the driver to the driver's arrival watcher.
 ///
-/// Last writer wins: if a second warp is confirmed before the first has settled, the newer one is
-/// what the player is actually waiting on. Poisoning is recovered from rather than propagated --
-/// a warp must never be able to panic the game thread.
+/// Last writer wins; poisoning is recovered from, never propagated to the game thread.
 #[cfg(windows)]
 pub fn note_external_warp(outcome: WarpOutcome) {
     let mut slot = match EXTERNAL_WARP.lock() {
@@ -232,11 +192,7 @@ impl InvasionWarpDrive {
 
         self.ticks = self.ticks.wrapping_add(1);
 
-        // Once, late enough that every `[[natives]]` entry has had its DllMain run. Logging the
-        // roster at our own DllMain would name only the DLLs the loader happened to reach first
-        // and would read as "the others are missing" -- a false negative about the very thing
-        // this line exists to measure. `latest_release` is None until the release lookup lands,
-        // so every mod reports `unknown`, which is deliberately not `STALE`.
+        // `latest_release` is None until the release lookup lands, so mods report `unknown`.
         if self.ticks == ROSTER_LOG_TICK {
             log(format_args!(
                 "{}",
@@ -246,73 +202,34 @@ impl InvasionWarpDrive {
 
         let focused = game_has_focus();
 
-        // The heartbeat exists because every "nothing happened" path here is silent, and during
-        // the first live run they were indistinguishable: no focus, no driver and no game task
-        // all looked identical in the log. `focused` is still worth printing with the warp keys
-        // gone -- the mark keys and the settings key are read by other pollers under the same
-        // guard, so a window that never had focus explains their silence too.
+        // `focused` explains silent key pollers, which share the focus guard.
         if self.ticks.is_multiple_of(HEARTBEAT_TICK_INTERVAL) {
-            // (passed, queried) per bucket -- the visibility oracle. `ours 0/N` with a healthy
-            // shipped ratio means our rows are reaching the filter and being rejected, which is
-            // a field problem; `ours 0/0` means the filter never saw them at all, which is a
-            // different bug entirely.
+            // (passed, queried) per bucket: `ours 0/N` is rejected rows, `ours 0/0` unseen rows.
             let verdicts = crate::map_hooks::filter_verdicts();
-            // (ctor hits, injections that appended, injections that appended nothing). These
-            // are the "every map view, every map open" oracle: opens and injections must stay
-            // equal, and skips must stay zero. A screenshot cannot tell the difference between
-            // "no pins were injected" and "pins were injected but are not drawn"; this can.
+            // (ctor hits, injections that appended, injections that appended nothing): opens and
+            // injections stay equal, skips stay zero.
             let (opens, injections, skips) = crate::map_hooks::injection_tallies();
             // (gfx parses seen, world-map movies recognised, edited movies served, derive
-            // failures). `served=0` means the pins are on the fallback vanilla icon rather than
-            // the red one -- the difference between "the icon did not change" and "the icon
-            // could not be installed", which is otherwise a question only a screenshot answers.
+            // failures). `served=0` means the pins use the fallback vanilla icon.
             let (_, map_movies, red_served, red_failures) = crate::map_gfx::gfx_tallies();
             let player = unsafe { er_invasion_warp_core::warp::player_physics_position(base) };
-            // Which block the player is in. The position alone cannot answer "did the warp move
-            // me": it is block-local, so arriving in a different block can read as a similar
-            // triple, and on 2026-08-04 a whole run's worth of heartbeats could not distinguish
-            // a warp that worked from one that did nothing. The block id can.
+            // Which block the player is in (the position is block-local).
             let block = unsafe { er_invasion_warp_core::warp::current_block_id(base) };
             // MSB invasion-point coverage: (points, maps read). The `.aip` table cannot describe
             // any legacy dungeon, so `msb[0/0]` while standing in one means the second source is
             // not running -- a distinct failure from "running but nothing placed".
             let (msb_points, msb_maps) = crate::map_hooks::msb_coverage();
-            // The rejection banner's counters. Surfaced here because a banner that never fires and
-            // a banner that fires perfectly are otherwise identical in the log -- success was
-            // silent, so the only evidence was the absence of a failure line, which is not
-            // evidence at all for a feature whose whole job is to appear on screen. `shown` counts
-            // banners whose text was read back out of the game's own rawString/length after
-            // writing; `refused` counts attempts dropped before display.
+            // The rejection banner's counters: shown, and refused before display.
             let (banners_shown, banners_refused) = crate::announce::tally();
             // `shown` counts placements; `drawn`/`empty` count what the game measured afterwards.
             // The pair is the point: a blank banner shipped once with shown=1 and no way to see it
             // in telemetry, so the number that can disagree with success is the one worth printing.
             let (banners_drawn, banners_empty) = crate::announce::measurement_tally();
-            // What the local-invasion filter actually did, as opposed to whether it is armed.
-            // `unenforced` is the one that matters: a match this module judged a rejection and then
-            // could not cancel proceeds anyway, which from the player's seat is the mod being off.
-            // It was reported that way on 2026-09-06 ("I didn't only invade locally. It might be
-            // disabled?") after a run whose log carried four such rejections and no counter for
-            // them -- the heartbeat printed a healthy-looking line beside an inert filter.
-            // This used to carry a fourth number, counting matches judged a rejection that could
-            // not be cancelled and proceeded anyway. The location filter was deleted on
-            // 2026-09-15, so nothing rejects a connected match and nothing can fail to enforce
-            // one. `cancels` is still real: the deadline abandons a connect going nowhere.
+            // What the local-invasion filter actually did; `cancels` counts deadline abandons.
             let (keeps, cancels, reinvades) = crate::local_invasion_filter::tallies();
-            // What this host has told the world about where it is standing. Zero published while
-            // hosting means an invader filtering on location cannot see this host at all -- a
-            // state that was previously indistinguishable from not hosting, because every failure
-            // path in the publish is a silent no-op.
+            // Location adverts published and refused; zero while hosting hides this host.
             let (adverts, advert_refusals) = crate::lobby_publish::publish_tallies();
-            // The settings panel, as two numbers that fail differently. `drawn` is frames the
-            // panel rendered into: zero while it is open means this DLL's guest registration
-            // never reached the host's frame, which looks on screen exactly like the key not
-            // working. `clicks` is presses it took: a panel that draws and never takes a click
-            // is one whose DirectInput suppression did not arm, and every press on it is
-            // reaching the game as a swing instead.
-            // Three reads against the cached answer, the same ones the game task already makes
-            // every tick. Without it, "Seamless has no session" is invisible until something
-            // downstream refuses, and everything downstream refuses silently.
+            // The cached Seamless session answer.
             let session_report = crate::local_invasion_filter::session_report();
             let panel_open = crate::overlay::is_open();
             let panel_draws = crate::overlay::draws();
@@ -449,12 +366,9 @@ pub fn warp_oracle_json(
     };
     let requested = encode_position_oracle(outcome.spawn_position);
     let final_encoded = final_position.map(encode_position_oracle);
-    // The two position fields are in different spaces and must be labelled as such.
-    // `requested_position` is the block-local .aip value read back out of GameMan+0xc90 --
-    // that is what the engine was handed. `final_position` is the player's physics position.
-    // They coincide only where the block origin happens to be ~0, which made a live run look
-    // self-consistent by luck. `expected_position_physics` is the requested point put through
-    // the engine's own conversion, and is the value the arrival verdict compares against.
+    // Different spaces: `requested_position` is the block-local .aip value read back out of
+    // GameMan+0xc90, `final_position` the physics position, and `expected_position_physics` the
+    // request through the engine's conversion, which the verdict compares against.
     let expected_encoded = expected_physics.map(encode_position_oracle);
     format!(
         "{{\"{ORACLE_INVASION_WARP_SELECTED_ID}\":{selected},\
@@ -519,14 +433,7 @@ mod tests {
         }
     }
 
-    /// The keys this crate binds must not ship colliding with each other. A player can still
-    /// create a collision by hand -- and is warned when they do -- but the defaults must not.
-    ///
-    /// It was five keys until 2026-09-15; the three warp keys went with the feature. The two that
-    /// remain plus the two function keys are the whole surface now, and the assertion is kept
-    /// rather than dropped as trivial: the shipped defaults are what a player who never opens the
-    /// file is playing with, and F3/F4 sitting next to each other is exactly the kind of pair a
-    /// later edit collides by hand.
+    /// The keys this crate binds must not ship colliding with each other.
     #[test]
     fn the_shipped_keys_do_not_collide_with_each_other() {
         let shipped = er_invasion_warp_core::local_invasion_config::parse_local_invasion_config(

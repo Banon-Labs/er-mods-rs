@@ -3,16 +3,10 @@
 //! time (including the boot "session not ended / loss of progress" warning that
 //! appears before the product hook installs and in telemetry-only mode).
 //!
-//! Why this EXISTS: historical build-counter telemetry could not prove a visible dialog was
-//! currently blocking the product path. This reader inspects live dialog objects directly,
-//! installed late (from the recurring game task, gated by online-disable/product
-//! autoload). Any dialog built before that install -- or in a run where the product
-//! hook never arms (telemetry-only, or the standalone er-telemetry which has no
-//! product hooks at all) -- is never counted, so the counter reports 0 even while a
-//! box is on screen (the observed false negative, bd
-//! msgbox-oracle-false-negative-boot-session-dialog-masked-by-cover-user-image-2026-07-24).
-//! A currently-displayed dialog is instead detected here by reading live game RAM:
-//! a fault-safe, vtable-gated address-space scan (the exact pattern
+//! The product's builder hook is installed late (from the recurring game task), so a dialog built
+//! before it, or in a run where it never arms (telemetry-only, standalone er-telemetry), is never
+//! counted. This detects a displayed dialog from live game RAM instead: a fault-safe,
+//! vtable-gated address-space scan (the pattern
 //! `title_binding::scan_for_owner` uses for the title owner) finds an object whose
 //! first qword is the base MessageBoxDialog vtable or the SaveRetryDialog subclass
 //! vtable, then confirms it is genuinely on screen (not tearing down) with the same
@@ -52,13 +46,10 @@ const SAVE_RETRY_DIALOG_VTABLE_RVA: usize = 0x2aafd68;
 /// this is exactly the field write_game_module_oracles' `blocking_modal_present`
 /// reads.
 const MSGBOX_CLOSING_LATCH_3B0_OFFSET: usize = 0x3b0;
-/// `button_count` (i32, `dialog+0x25e8`). Corrected 2026-07-28: this is not a
-/// "decided" state. The ctor (`0x140928c00`) writes it as
-/// `(*(i64*)(cfg+0x38) - *(i64*)(cfg+0x30)) / 0x210`, the length of the button
-/// descriptor vector, so a Yes/No confirm reads 2 here from the frame it is built.
-/// The old `state >= 2 == decided` test therefore rejected every two-button confirm
-/// as "not active" (false negative). Kept as a shape check only: a real dialog has
-/// at least one button. Source: product constants/autoload_state.rs
+/// `button_count` (i32, `dialog+0x25e8`), not a "decided" state: the ctor (`0x140928c00`)
+/// writes `(*(i64*)(cfg+0x38) - *(i64*)(cfg+0x30)) / 0x210`, the button descriptor vector's
+/// length, so a Yes/No confirm reads 2 from the frame it is built. A shape check only (a real
+/// dialog has at least one button). Source: product constants/autoload_state.rs
 /// `MSGBOX_BUTTON_COUNT_25E8_OFFSET`.
 const MSGBOX_BUTTON_COUNT_25E8_OFFSET: usize = 0x25e8;
 /// Plausible button-count range for a live dialog (1 = OK notice, 2 = Yes/No, and
@@ -283,12 +274,8 @@ fn scan_chunk(
 /// Bounded, fault-safe full address-space walk for a currently-displayed dialog.
 /// Only called on the throttle boundary while no active dialog is cached.
 fn scan_for_dialog(base: usize) -> Option<ActiveDialog> {
-    // Both vtable addresses go through the build gate. `want_a` used to be a raw
-    // `base + <1.16.2 RVA>`, which never reaches `er-game-base` and therefore never logs a
-    // refusal: on 1.17 `MSGBOX_DIALOG_VTABLE_RVA` had moved, so the scan was comparing every
-    // qword against an address that is not the object any more and this oracle could not see a
-    // `CS::MessageBoxDialog` at all. Silently, with `want_b` resolved correctly four lines below
-    // it.
+    // Both vtable addresses go through the build gate, which logs a refusal; a raw `base + rva`
+    // on the wrong build would silently match nothing.
     let want_a = er_game_base::mem::game_data_addr(
         base,
         MSGBOX_DIALOG_VTABLE_RVA,

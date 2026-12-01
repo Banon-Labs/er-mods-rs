@@ -1,9 +1,5 @@
 //! Startup-hook glue for product loading flows, save-picker/quit-menu features, and
-//! runtime diagnostics.
-//!
-//! This module is being converted from one flat pasted namespace into ownership modules.
-//! Compatibility `pub(crate) use` shims preserve the current private helper visibility while
-//! each ownership cluster is moved behind a real Rust module.
+//! runtime diagnostics. The `pub(crate) use` re-exports keep the older flat names resolving.
 //!
 //! Ownership groups:
 //! * `loading_cover/` -- title/loading-cover/product boot resources that stay with the
@@ -15,18 +11,11 @@
 //! * `diagnostics/` -- agent/runtime-probe traces and diagnostics that must not be
 //!   dragged into standalone feature crates.
 //!
-//! The loading-screen portrait capture pipeline + stats producer
-//! (dlstring_lookat_math, lookat_bone_hooks, lookat_stage_camera, stats_loading_text)
-//! moved to the `er-loading-portrait-core` crate (portrait crate split); the glob shim below
-//! re-exports it so every remaining flat-namespace reference keeps compiling unchanged.
+//! The loading-screen portrait capture pipeline and stats producer are in
+//! `er-loading-portrait-core`.
 
 pub(crate) use er_loading_portrait_core::*;
 
-// The former flat startup-hook namespace used to be re-exported here wholesale
-// (`crate::*` plus `crashlog/ffi/hooks/telemetry::*`) so child modules could glob-import their
-// parent and keep compiling unqualified. Both shims are gone: after the 2026-08-21 lint-parity
-// sweep pruned the dead imports, nothing resolves through them any more, and rustc 1.98 says so.
-// The named re-exports below are the ones that actually carry references.
 pub(crate) use er_telemetry_core::counters::BOOT_SAVE_CONTAINER_MATCHES_RUNTIME;
 pub(crate) use er_telemetry_core::counters::CORRUPTED_SAVE_SEEN_COUNT;
 #[cfg(feature = "quit-rows")]
@@ -88,10 +77,9 @@ pub(crate) use er_telemetry_core::counters::WINRECONFIG_SET_WINDOW_POS_CALLS;
 mod loading_cover;
 pub(crate) use loading_cover::*;
 
-// The cloned System>Quit rows: Load Character, Load Character from File, Load Build from URL,
-// and the switch machine behind them. Off by feature, the directory is not compiled and no
-// stub stands in for it -- a row that silently installs nothing is a worse lie than a missing
-// symbol, so every caller is gated at its own site instead.
+// The cloned System>Quit rows (Load Character, Load Character from File, Load Build from URL) and
+// the switch machine behind them. Without the feature there is no stub: every caller is gated at
+// its own site.
 #[cfg(feature = "quit-rows")]
 mod quit_menu;
 #[cfg(feature = "quit-rows")]

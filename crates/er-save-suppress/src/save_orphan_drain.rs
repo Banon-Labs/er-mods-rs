@@ -1,23 +1,16 @@
-// The forgotten save request, and the repair that lets the game take it back.
+// The forgotten save request, and the repair that lets the game take it back. `include!`d into
+// `lib.rs` (flat namespace, each file under the size gate).
 //
-// `include!`d into `lib.rs` so it shares the crate's flat module namespace (the same pattern
-// `save_job_completion.rs` and `save_write_branch.rs` use) while keeping each file under the
-// size gate.
-
-// ============================================================================
-// the orphaned save request. The state in which the game has forgotten a save it
-// submitted, and therefore the state in which saving stops for the rest of the process.
-//
+// The game has forgotten a save it submitted, and saving stops for the rest of the process.
 // Measured (run br-20260831-160354-2513, after one System->Quit->Load Character reload):
-// `oracle_save_dispatch_declines = 6177 of 6186 calls`, every decline carrying the same
-// two pointers for four minutes --
+// `oracle_save_dispatch_declines = 6177 of 6186 calls`, every decline carrying the same two
+// pointers for four minutes --
 //
 //   +0x10 save_content=0x9ad1d280  +0x18 load_content=0x0  +0x20 job=0x18e319ea0
 //   +0x28 file_cap=0x0             [save-content-and-job-latched-0x10+0x20]
 //
-// -- while `GameMan.saveState` read 0. That combination is UNREACHABLE while the game
-// still owns the request, and it is permanent. The proof is three decompiled facts
-// (read from the 1.16.2 decompile; the names are the 2.7.2.0 functions):
+// -- while `GameMan.saveState` read 0. That combination is unreachable while the game still
+// owns the request, and permanent (1.16.2 decompile; names are the 2.7.2.0 functions):
 //
 //  1. `iodev+0x10`/`+0x20` are cleared by `FUN_140e72760` and by nothing else.
 //  2. On the save side the only path that reaches `FUN_140e72760` is the poll
@@ -28,54 +21,36 @@
 //     `FUN_14067ca50`, `FUN_14067c870`, `FUN_14067cf10`), so `+0x10 != 0` and
 //     `saveState == 1` are set together and cleared together.
 //
-// Once `saveState` leaves 1 with `+0x10` still populated, (2) says nothing will ever poll
-// the device again, so (1) says the request is never released -- and every later submit
-// builder (`FUN_140e724c0`, `FUN_140e721d0`) fails its opening
-// `iodev+0x10 == 0 && iodev+0x20 == 0` guard. Autosave, rest, quit-save and the Save Game
-// row are all refused, silently, forever. Elden Ring shows no error for a save that is
-// never attempted, so the player keeps playing and loses everything they do.
+// Once `saveState` leaves 1 with `+0x10` still populated, (2) means nothing polls the device
+// again, so (1) means the request is never released, and every later submit builder
+// (`FUN_140e724c0`, `FUN_140e721d0`) fails its opening `iodev+0x10 == 0 && iodev+0x20 == 0`
+// guard. Autosave, rest, quit-save and the Save Game row are all refused, silently: the game
+// shows no error for a save never attempted.
 //
-// What this does about it. It runs the game's own poll, `FUN_140e71990(iodev)`, once per
-// refused dispatch that carries this signature. Nothing here decides whether the request
-// may be freed: the poll's `case 0x14` arm frees it only when `FUN_14240e1a0(job)` reports
-// terminal, which is the same guard `DoSaveStuff` would have applied on the frame the game
-// forgot to. A job still in flight lands in a `break -> return 1` arm and nothing is
-// touched. That is the same discipline the load side already follows in
-// [`note_load_consumer`], and for the same reason: a guard we re-derive is a guard that can
-// disagree with the game about whether a write is still running, and the object being freed
-// is one the SL worker thread may still be writing through.
+// The repair runs the game's own poll, `FUN_140e71990(iodev)`, once per refused dispatch with
+// this signature. The poll's `case 0x14` arm frees the request only when `FUN_14240e1a0(job)`
+// reports terminal (the guard `DoSaveStuff` would have applied); a job still in flight takes a
+// `break -> return 1` arm and nothing is touched. The guard is not re-derived here, as in
+// [`note_load_consumer`]: the SL worker thread may still be writing through the object.
 //
-// Why it is safe to call from a decline. `FUN_140e72760` frees both sides of the device
-// (`+0x10`, `+0x18`, `+0x20`, `+0x28`), so a poll fired while a load owns the job would
-// take that load's payload away before its consumer ever saw it. [`save_request_is_orphaned`]
-// therefore demands the load side be empty and `saveState` be exactly idle -- which
-// excludes a save in flight (1) and a load in any of its phases (2, 3, 7) -- and refuses to
-// act on an unreadable sample. The decline itself already implies `saveState == 0`
-// (`FUN_140afd060` picks no lane otherwise), so the check is a restatement the code can be
-// read against rather than a new assumption.
+// `FUN_140e72760` frees both sides of the device (`+0x10`, `+0x18`, `+0x20`, `+0x28`), so
+// [`save_request_is_orphaned`] demands an empty load side and `saveState` exactly idle (not a
+// save in flight, 1, nor a load phase, 2/3/7), and refuses an unreadable sample. A decline
+// already implies `saveState == 0` (`FUN_140afd060` picks no lane otherwise).
 //
-// Why the first refused save is not lost. A declining lane touches nothing --
-// `GameMan+0xb72`/`+0xb73` stay set -- so `FUN_140afd060` re-enters it on the next frame.
-// The drain runs between those two entries, so the save the user was owed is built one
-// frame later instead of never.
+// A declining lane touches nothing (`GameMan+0xb72`/`+0xb73` stay set), so `FUN_140afd060`
+// re-enters it next frame; the drain runs in between, and the owed save is built one frame late.
 //
-// What is deliberately not done. `FUN_14067a810` would additionally retire
-// `GameMan+0xbb8`/`+0xbc0` and write `saveState = 0`. That accounting is not replicated
-// here: `saveState` is already 0 by the predicate above, and `+0xbb8` is read by that
-// function alone -- the next genuine save's own poll retires it. Writing GameMan from an
-// instrument to tidy a counter would be exactly the re-derivation this design refuses.
-// ============================================================================
+// Not replicated: `FUN_14067a810` would also retire `GameMan+0xbb8`/`+0xbc0` and write
+// `saveState = 0`. `saveState` is already 0, and `+0xbb8` is read by that function alone, so the
+// next genuine save's poll retires it.
 
-/// `GameMan+0xb80` IDLE: no save and no load owns the SL device.
+/// `GameMan+0xb80` idle: no save and no load owns the SL device.
 pub const GAME_MAN_SAVE_STATE_IDLE: u32 = 0;
 
-// ============================================================================
-// `GameMan.saveState` is a MUTEX, not a progress bar -- and reading it as a progress bar is
-// what killed saving after a Load Character reload in the first place.
-//
-// There is one SL device (the `FUN_140e715c0` singleton) and one `saveState` word arbitrating
-// it. Every submit builder refuses unless it reads idle, and each stamps its own value on the
-// way out (read from the 1.16.2 decompile; the names are the 2.7.2.0 functions):
+// `GameMan.saveState` is a mutex over the one SL device (the `FUN_140e715c0` singleton), not a
+// progress bar. Every submit builder refuses unless it reads idle, and each stamps its own value
+// (1.16.2 decompile; names are the 2.7.2.0 functions):
 //
 //   `FUN_14067cc40` / `ca50` / `c870` / `cf10`  save    -> saveState = 1, fills +0x10 and +0x20
 //   `FUN_14067c7e0`                             preview -> saveState = 1, same two fields
@@ -85,19 +60,13 @@ pub const GAME_MAN_SAVE_STATE_IDLE: u32 = 0;
 // -> `FUN_14067a810` (which polls `FUN_140e71990`, the save side), else `IsSaveState2()` ->
 // `FUN_14067a480` (which polls `FUN_140e715e0`, the load side). The two are never both run.
 //
-// They are not interchangeable, and the load-side one is actively destructive against a save:
-// `FUN_140e715e0` opens with `if (iodev+0x18 == 0 || iodev+0x20 == 0) return 4;` -- and +0x18 is
-// the load's buffer, so during a save it is 0 and the poll returns 4 having released nothing.
-// `FUN_14067a480` then writes `saveState = 0` for any answer that is not 0 or 1. That single
-// write is the whole bug: `IsSaveState1()` goes false, `DoSaveStuff` stops polling the save,
-// `FUN_140e71990` -- the only save-side road to the release `FUN_140e72760` -- is never called
-// again, and +0x10/+0x20 stay latched for the life of the process. That is precisely the
-// orphan the block above repairs, arriving with `saveState` already 0 exactly as measured.
-//
-// So these predicates exist to keep a caller from pumping a lane it does not own. They are pure
-// and total for the same reason `save_request_is_orphaned` is: the decision guards a call into
-// the engine that can cost the user every save they make afterwards.
-// ============================================================================
+// The load-side pump is destructive against a save: `FUN_140e715e0` opens with
+// `if (iodev+0x18 == 0 || iodev+0x20 == 0) return 4;`, and +0x18 (the load's buffer) is 0 during
+// a save, so it returns 4 having released nothing; `FUN_14067a480` then writes `saveState = 0`
+// for any answer but 0 or 1. `IsSaveState1()` goes false, `DoSaveStuff` stops polling, the
+// release `FUN_140e72760` is never reached, and +0x10/+0x20 stay latched: the orphan above, with
+// `saveState` already 0 as measured. These pure predicates keep a caller from pumping a lane it
+// does not own.
 
 /// `GameMan+0xb80` == 1: a save (`FUN_14067cc40`/`ca50`/`c870`/`cf10`) or the preview read
 /// (`FUN_14067c7e0`) owns the device through `iodev+0x10` + `+0x20`. Pumped by `FUN_14067a810` /
@@ -120,21 +89,19 @@ pub fn sl_device_is_free(save_state: Option<u32>) -> bool {
 
 /// May the load-side poll `FUN_14067a480` be run right now?
 ///
-/// Only when a load we submitted actually owns the device. Every other answer is a refusal with
-/// its own reason: Idle has no request to advance; `SAVE_OWNS` is the destructive case above;
-/// `LOAD_RESIDENT` is already done; an unreadable sample proves nothing.
+/// Only when a load we submitted owns the device: idle has nothing to advance, `SAVE_OWNS` is the
+/// destructive case above, `LOAD_RESIDENT` is done, and an unreadable sample proves nothing.
 pub fn load_poll_may_run(save_state: Option<u32>) -> bool {
     save_state == Some(GAME_MAN_SAVE_STATE_LOAD_OWNS)
 }
 
-/// [`sl_device_is_free`] against the live `GameMan`. The read lives here, next to the rule, so a
-/// caller cannot pass the wrong field or forget that an unreadable sample is not a free device.
+/// [`sl_device_is_free`] against the live `GameMan`.
 #[cfg(windows)]
 pub fn sl_device_is_free_now() -> bool {
     sl_device_is_free(read_save_state())
 }
 
-/// [`load_poll_may_run`] against the live `GameMan`. Same reason as above.
+/// [`load_poll_may_run`] against the live `GameMan`.
 #[cfg(windows)]
 pub fn load_poll_may_run_now() -> bool {
     load_poll_may_run(read_save_state())
@@ -144,13 +111,11 @@ pub fn load_poll_may_run_now() -> bool {
 pub const SAVE_ORPHAN_NONE: usize = 0;
 /// The device or `GameMan` could not be sampled; the state is unknown and untouched.
 pub const SAVE_ORPHAN_UNREADABLE: usize = 1;
-/// An orphan was present but the poll's address was never resolved, so it cannot be run.
-/// The request stays latched and saving stays dead -- this is a loud failure, not a pass.
+/// An orphan was present but the poll's address was never resolved: saving stays dead.
 pub const SAVE_ORPHAN_POLL_UNAVAILABLE: usize = 2;
 /// The game's poll ran and the request is gone: the submit builders' precondition is open.
 pub const SAVE_ORPHAN_RELEASED: usize = 3;
-/// The game's poll ran and kept the request, which is what it does while the job has not
-/// reached its terminal state. Nothing was taken from a live write.
+/// The game's poll ran and kept the request (the job is not terminal).
 pub const SAVE_ORPHAN_STILL_LATCHED: usize = 4;
 
 /// Name a [`drain_orphaned_save_request`] outcome.
@@ -166,9 +131,7 @@ pub fn save_orphan_outcome_label(code: usize) -> &'static str {
 
 /// Does this device sample plus `saveState` describe a save request the game has forgotten?
 ///
-/// Pure and total so the predicate that decides whether to call into the engine is
-/// exercised on the host, with no game attached. Every arm is a refusal to act on
-/// something that is not unambiguously an orphan:
+/// Pure and total, so it is tested on the host. It refuses anything not unambiguously an orphan:
 ///
 /// * an unreadable device or `GameMan` proves nothing, so it is not an orphan;
 /// * `save_content == 0` means there is no save request to release;
@@ -188,9 +151,8 @@ pub fn save_request_is_orphaned(slot: Option<SlRequestSlot>, save_state: Option<
 
 /// `FUN_140e71990`'s resolved, prologue-verified address for the running build.
 ///
-/// Stored by both installers. Armed runs also detour this address, and the drain then
-/// prefers the trampoline in [`ORIG_POLL_SAVE_STATUS`] so the repair cannot be re-read by
-/// our own status rewrite on the way back out.
+/// Stored by both installers. Armed runs also detour this address, so the drain prefers the
+/// trampoline in [`ORIG_POLL_SAVE_STATUS`], bypassing our own status rewrite.
 #[cfg(windows)]
 static SL_POLL_SAVE_STATUS_ADDR: AtomicUsize = AtomicUsize::new(0);
 
@@ -198,16 +160,14 @@ static SL_POLL_SAVE_STATUS_ADDR: AtomicUsize = AtomicUsize::new(0);
 static SAVE_ORPHAN_DETECTIONS: AtomicU64 = AtomicU64::new(0);
 /// Times the game's own poll was actually run against an orphan.
 static SAVE_ORPHAN_DRAINS: AtomicU64 = AtomicU64::new(0);
-/// Drains after which the submit precondition held again. This is the "saving works again"
-/// oracle, and the only one of these counters whose non-zero value is good news.
+/// Drains after which the submit precondition held again: saving works again.
 static SAVE_ORPHAN_RELEASED_COUNT: AtomicU64 = AtomicU64::new(0);
-/// Drains after which the request was still latched -- the native guard kept a job it does
-/// not consider finished. Expected transiently; persistent non-zero means the job never
-/// reaches terminal and the orphan has a different cause.
+/// Drains after which the request was still latched (the native guard kept an unfinished job).
+/// Expected transiently; persistent non-zero means the job never goes terminal.
 static SAVE_ORPHAN_STILL_LATCHED_COUNT: AtomicU64 = AtomicU64::new(0);
-/// Declines that showed a latched save request the drain deliberately did not touch,
-/// because the load side or a deferred `FD4FileCap` also owned the device. Non-zero means
-/// saving is dead and this repair is not the one that fits.
+/// Declines with a latched save request the drain did not touch, because the load side or a
+/// deferred `FD4FileCap` also owned the device. Non-zero means saving is dead and this repair
+/// does not fit.
 static SAVE_ORPHAN_SHARED_DEVICE_SKIPS: AtomicU64 = AtomicU64::new(0);
 /// Orphans found with no resolved poll address. Every one is an unrecoverable save system.
 static SAVE_ORPHAN_POLL_UNAVAILABLE_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -223,17 +183,14 @@ static SAVE_ORPHAN_SLOT_AFTER: SlotSampleCell = SlotSampleCell::new();
 
 /// Detect a forgotten save request and, if there is one, let the game release it.
 ///
-/// `origin` names the site that noticed, for the log. Returns the `SAVE_ORPHAN_*` outcome.
-/// Callers do not have to act on it: the counters and the log line carry the verdict, and
-/// the request that provoked the decline is retried by the dispatcher on the next frame.
+/// `origin` names the site that noticed, for the log. Returns the `SAVE_ORPHAN_*` outcome; the
+/// counters and log carry the verdict, and the dispatcher retries the request next frame.
 #[cfg(windows)]
 pub fn drain_orphaned_save_request(origin: &str) -> usize {
     let before = read_sl_slot();
     let save_state = read_save_state();
     if !save_request_is_orphaned(before, save_state) {
-        // Separate the "a save IS latched but this device is shared" case from "nothing to
-        // do": the first is still a dead save system, and reading it as a pass is the
-        // failure mode this whole block exists to end.
+        // A latched save on a shared device is still a dead save system, not "nothing to do".
         if before.is_some_and(|slot| !slot.admits_a_save())
             && save_state == Some(GAME_MAN_SAVE_STATE_IDLE)
         {
@@ -256,8 +213,7 @@ pub fn drain_orphaned_save_request(origin: &str) -> usize {
         SAVE_ORPHAN_LAST_OUTCOME.store(SAVE_ORPHAN_UNREADABLE, Ordering::SeqCst);
         return SAVE_ORPHAN_UNREADABLE;
     };
-    // The trampoline first: on an armed run this address carries our own status detour, and
-    // going through it would re-enter `decide_status` on a poll nobody in the game asked for.
+    // The trampoline first: on an armed run this address carries our own status detour.
     let poll_address = match ORIG_POLL_SAVE_STATUS.load(Ordering::SeqCst) {
         0 => SL_POLL_SAVE_STATUS_ADDR.load(Ordering::SeqCst),
         trampoline => trampoline,
@@ -332,8 +288,8 @@ pub fn save_orphan_drains() -> u64 {
     SAVE_ORPHAN_DRAINS.load(Ordering::SeqCst)
 }
 
-/// Drains that freed the request. **This is the oracle that says saving survived a
-/// reload**: a run with `save_orphan_detections > 0` and this at 0 lost the save system.
+/// Drains that freed the request. A run with `save_orphan_detections > 0` and this at 0 lost
+/// the save system.
 pub fn save_orphan_released() -> u64 {
     SAVE_ORPHAN_RELEASED_COUNT.load(Ordering::SeqCst)
 }
@@ -373,59 +329,36 @@ pub fn save_orphan_slot_after() -> Option<SlRequestSlot> {
     SAVE_ORPHAN_SLOT_AFTER.snapshot()
 }
 
-// ============================================================================
-// the other consumer of the same device, and the reason a repair that only runs on a
-// declined save is not a repair at all.
+// The other consumer of the device. `iodev+0x20` is shared (see `SlRequestSlot::admits_a_load`),
+// so the orphan also kills loading: the load builder (`FUN_140e72990`/`FUN_140e72b10`, reached
+// from `FUN_14067c4a0`) opens with `iodev+0x18 == 0 && iodev+0x20 == 0` on every branch and
+// returns 0 without releasing anything. `GameMan+0xb80` stays idle, so a caller that armed a
+// drain on `saveState == 0` waits for `b80 == RESIDENT(3)` on a request never accepted.
 //
-// `iodev+0x20` is shared (see `SlRequestSlot::admits_a_load`), so the orphan above does not
-// merely kill saving -- it kills loading, through a completely different door. The load
-// builder (`FUN_140e72990`/`FUN_140e72b10`, reached from `FUN_14067c4a0`) opens with
-// `iodev+0x18 == 0 && iodev+0x20 == 0` on every branch and returns 0 without releasing
-// anything. Its caller then leaves `GameMan+0xb80` at idle, so a caller that armed a drain
-// on the strength of `saveState == 0` waits for `b80 == RESIDENT(3)` on a request that was
-// never accepted. That wait is not slow, it is EMPTY: unsatisfiable by construction.
-//
-// Measured (run claims76-20260831-142135, the third same-character load): two submit lines
-// 18s apart, same format string --
+// Measured (run claims76-20260831-142135, the third same-character load), two submit lines 18s
+// apart --
 //
 //   [+32999ms] reload-fd4io: Submit slot=1 ... ret=1 b80=2 -> drain   commits, load2 renders
 //   [+51260ms] reload-fd4io: Submit slot=1 ... ret=0 b80=0 -> drain   b80 pinned at 0, 281 waits
 //
 // -- with an orphaned save latched onto the device 6 seconds before the second one.
 //
-// Why `sl_device_is_free` alone could not see it. That predicate reads `GameMan+0xb80` and
-// nothing else, and the wedge's defining property is `saveState == 0` with the device
-// latched. The mutex says the device is unowned while the device itself is occupied, so a
-// mutex-only gate is structurally blind to exactly the state that refuses. Both operands
-// have to be read, and `SlRequestSlot::admits_a_load` is the one that reads the second.
+// `sl_device_is_free` reads only `GameMan+0xb80`, which says unowned while the device is
+// occupied, so the gate also reads the device through `SlRequestSlot::admits_a_load`.
 //
-// Where the repair is driven from, and why it is not a private tick. The orphan is created
-// by the last save of a world: `CS::MoveMapStep::DoSaveStuff` polls only under
-// `IsSaveState1()`, so once `saveState` falls back to 0 the game's own completion owner is
-// disarmed by its own selector and nothing will ever poll again. Until now the only site
-// that noticed was `observe_dispatch`'s decline arm -- which requires a later save to be
-// requested. When the wedge is the last save of a world, no later save comes, and the repair
-// that exists is unreachable.
-//
-// The fix is not a timer and not a per-frame sweep. It is the other point of use: the device
-// has exactly two consumers, and each one now checks the precondition it is about to be
-// judged against, at the moment it is about to submit, and asks the game to release what it
-// finds. The save lane checks it in `observe_dispatch` (inside `FUN_140afd060`, the game's
-// own dispatcher, on the game's own frame); the load lane checks it here, called from the
-// switch reload's submit gate. Neither invents a schedule, neither writes a device field,
-// and the only thing that frees anything is still `FUN_140e72760` reached through the game's
-// own `FUN_140e71990` terminal arm. A wedge with neither a later save nor a later load harms
-// nothing until one of the two arrives -- and both arrivals now repair it.
-// ============================================================================
+// The orphan is created by the last save of a world (`DoSaveStuff` polls only under
+// `IsSaveState1()`), so no later save may come to trigger the decline-side repair. Each of the
+// device's two consumers checks its precondition when it is about to submit and asks the game
+// to release what it finds: the save lane in `observe_dispatch` (inside `FUN_140afd060`, on the
+// game's frame), the load lane here, from the switch reload's submit gate. Neither writes a
+// device field; only `FUN_140e72760`, through the game's `FUN_140e71990` terminal arm, frees.
 
 /// The device admitted a load with nothing to repair.
 pub const LOAD_GATE_OPEN: usize = 0;
-/// `GameMan.saveState` is not idle, so a submit builder refuses before it ever reads the
-/// device. Nothing here may hurry that along: the owning transaction is live and the fields
-/// belong to it.
+/// `GameMan.saveState` is not idle, so a submit builder refuses before reading the device; the
+/// owning transaction is live.
 pub const LOAD_GATE_MUTEX_HELD: usize = 1;
-/// The device could not be sampled. Never reported as admitting -- an unreadable sample is
-/// the one answer that proves nothing.
+/// The device could not be sampled. Never reported as admitting.
 pub const LOAD_GATE_UNREADABLE: usize = 2;
 /// The device refused a load, and the game's own poll released it on this call.
 pub const LOAD_GATE_REPAIRED: usize = 3;
@@ -459,11 +392,8 @@ pub struct LoadGate {
 }
 
 impl LoadGate {
-    /// May the full-read initiator be offered a request right now?
-    ///
-    /// Only the two outcomes that actually satisfy `iodev+0x18 == 0 && iodev+0x20 == 0`
-    /// with the mutex idle. An unreadable sample is a refusal, for the same reason
-    /// [`sl_device_is_free`] treats it as one.
+    /// May the full-read initiator be offered a request right now? Only the two outcomes that
+    /// satisfy `iodev+0x18 == 0 && iodev+0x20 == 0` with the mutex idle.
     pub fn admits(&self) -> bool {
         matches!(self.outcome, LOAD_GATE_OPEN | LOAD_GATE_REPAIRED)
     }
@@ -490,24 +420,23 @@ impl LoadGate {
     }
 }
 
-/// Gate calls whose device refused a load, i.e. the state the old mutex-only gate could not see.
+/// Gate calls whose device refused a load while the mutex read idle.
 static LOAD_GATE_REFUSALS: AtomicU64 = AtomicU64::new(0);
 /// Gate calls after which the device admitted a load again because the game's poll released
-/// the orphan. **This is the "the third load was not blocked by a forgotten save" oracle.**
+/// the orphan.
 static LOAD_GATE_REPAIRS: AtomicU64 = AtomicU64::new(0);
 
-/// Read the load builder's real precondition, and repair it if a forgotten save is what fails it.
+/// Read the load builder's real precondition, and repair it if a forgotten save fails it.
 ///
-/// `origin` names the calling submit site for the log. Pure observation plus, at most, one call
-/// to [`drain_orphaned_save_request`] -- which refuses everything that is not unambiguously an
-/// orphan and frees nothing itself. The device is re-read after the repair so a release that
-/// happened on this call is usable on this frame rather than the next.
+/// `origin` names the calling submit site for the log. At most one call to
+/// [`drain_orphaned_save_request`]; the device is re-read after it so a release is usable on this
+/// frame.
 #[cfg(windows)]
 pub fn open_the_device_for_a_load(origin: &str) -> LoadGate {
     let save_state = read_save_state();
     let before = read_sl_slot();
     if !sl_device_is_free(save_state) {
-        // A live transaction owns the mutex. It is not an orphan and it is not ours.
+        // A live transaction owns the mutex.
         return LoadGate {
             outcome: LOAD_GATE_MUTEX_HELD,
             before,
@@ -575,9 +504,7 @@ pub fn open_the_device_for_a_load(origin: &str) -> LoadGate {
 /// The full-read initiator's verdict as one log fragment: its answer, the mutex it left behind,
 /// what the caller's gate had concluded, and the device on both sides of the call.
 ///
-/// `ret == 0` means the builder refused and no request exists, so `b80` can never leave 0 --
-/// the sentence says that outright rather than leaving a reader to infer it from two numbers.
-/// It lives here because every operand in it is this crate's model of the SL device.
+/// `ret == 0` means the builder refused and no request exists, so `b80` can never leave 0.
 pub fn describe_load_submit(
     ret: i32,
     save_state: i32,
@@ -609,17 +536,13 @@ pub fn load_gate_repairs() -> u64 {
     LOAD_GATE_REPAIRS.load(Ordering::SeqCst)
 }
 
-// The predicate is pure and portable on PURPOSE: it is what decides whether to free an object
-// the SL worker thread may still be writing the user's save through, so it must be checkable
-// with no game attached. No `cfg(windows)` here -- that would put it back out of reach of
-// `cargo test`, which is where the crate's unit tests had spent their whole life.
+// The predicates carry no `cfg(windows)`, so `cargo test` reaches them on the host.
 #[cfg(test)]
 mod save_orphan_drain_tests {
     use super::*;
 
-    /// The PREDICATE that decides whether to call into the engine, exercised with no game
-    /// attached. Each refusal here is a way the drain could have freed an object the game
-    /// was still using, so each gets its own case rather than being folded into one.
+    /// Each refusal is a way the drain could free an object the game still uses, so each has
+    /// its own case.
     #[test]
     fn only_an_unambiguously_forgotten_save_request_is_drained() {
         let clear = SlRequestSlot::default();
@@ -673,18 +596,14 @@ mod save_orphan_drain_tests {
         assert!(!save_request_is_orphaned(Some(orphan), None));
     }
 
-    /// The write that creates the orphan, stated as a rule a caller can be held to.
-    ///
-    /// `FUN_14067a480` writes `saveState = 0` for any poll answer that is not 0 or 1, and
-    /// `FUN_140e715e0` answers 4 on the spot whenever `iodev+0x18 == 0` -- which is every frame
-    /// a save owns the device. So running the load-side poll under `SAVE_OWNS` converts a live
-    /// save into exactly the `save_request_is_orphaned` signature above, permanently. The
-    /// predicate must therefore refuse that state, and refuse the two states with nothing to
-    /// advance, and refuse an unreadable sample.
+    /// The load-side poll under `SAVE_OWNS` turns a live save into an orphan
+    /// (`FUN_140e715e0` answers 4 when `iodev+0x18 == 0`, and `FUN_14067a480` then writes
+    /// `saveState = 0`), so the predicate refuses it, the two states with nothing to advance, and
+    /// an unreadable sample.
     #[test]
     fn the_load_poll_runs_only_while_a_load_owns_the_device() {
         assert!(load_poll_may_run(Some(GAME_MAN_SAVE_STATE_LOAD_OWNS)));
-        // The destructive case: this is the write that wedged saving for the whole process.
+        // The destructive case.
         assert!(!load_poll_may_run(Some(GAME_MAN_SAVE_STATE_SAVE_OWNS)));
         // Nothing submitted, so nothing to advance -- and the poll would still answer 4.
         assert!(!load_poll_may_run(Some(GAME_MAN_SAVE_STATE_IDLE)));
@@ -697,9 +616,8 @@ mod save_orphan_drain_tests {
         }
     }
 
-    /// A submit offered to an owned device is refused by the game anyway (`FUN_14067c4a0` and
-    /// every save builder open with a `saveState == 0` test), so the caller's own gate has to
-    /// agree with that test exactly -- including treating an unreadable sample as not-free.
+    /// The caller's gate agrees with the game's own `saveState == 0` test (`FUN_14067c4a0` and
+    /// every save builder), and treats an unreadable sample as not free.
     #[test]
     fn the_device_is_offered_a_request_only_when_it_is_idle() {
         assert!(sl_device_is_free(Some(GAME_MAN_SAVE_STATE_IDLE)));
@@ -709,10 +627,8 @@ mod save_orphan_drain_tests {
         assert!(!sl_device_is_free(None));
     }
 
-    /// The two predicates name disjoint states, and neither overlaps the orphan the drain
-    /// repairs: an orphan is idle (so the load poll stands down) yet the device is not free for
-    /// a new request until the drain releases it -- which is why `sl_device_is_free` alone is
-    /// not a safe submit gate and the orphan predicate exists separately.
+    /// The two predicates name disjoint states. An orphan reads idle, yet its device admits no
+    /// save until drained, so `sl_device_is_free` alone is not a safe submit gate.
     #[test]
     fn the_owner_states_do_not_overlap() {
         for state in [
@@ -739,13 +655,9 @@ mod save_orphan_drain_tests {
         assert!(!orphan.admits_a_save());
     }
 
-    /// The PREDICATE the third same-character load hung on, exercised with no game attached.
-    ///
-    /// The wedge is `saveState == 0` with the device latched, so a gate that reads only the
-    /// mutex reports "free" on the exact state the load builder refuses. These cases pin the
-    /// two apart: `sl_device_is_free` says yes to all of them, `admits` says yes to none of
-    /// the held ones. An unreadable device is a refusal, because a submit offered on the
-    /// strength of an unknown returns 0 and arms an unsatisfiable drain.
+    /// The third same-character load's hang: `saveState == 0` with the device latched.
+    /// `sl_device_is_free` says yes to every case; `admits` to none of the held ones, nor to an
+    /// unreadable device.
     #[test]
     fn a_latched_device_never_admits_a_load_however_idle_the_mutex_is() {
         let wedge = SlRequestSlot {
@@ -760,7 +672,7 @@ mod save_orphan_drain_tests {
             after: before,
             save_state: Some(GAME_MAN_SAVE_STATE_IDLE),
         };
-        // The mutex is idle for every case below, which is the whole trap.
+        // The mutex is idle for every case below.
         assert!(sl_device_is_free(Some(GAME_MAN_SAVE_STATE_IDLE)));
         assert!(!wedge.admits_a_load());
         assert!(!gate(LOAD_GATE_STILL_HELD, Some(wedge)).admits());
@@ -794,9 +706,7 @@ mod save_orphan_drain_tests {
         }
     }
 
-    /// Every drain outcome needs its own code and its own name: `save_orphan_released` and
-    /// `save_orphan_still_latched` are opposite verdicts about the user's save system, and a
-    /// shared label would let a run that lost saving read like one that recovered.
+    /// Every drain outcome has its own code and name.
     #[test]
     fn every_save_orphan_outcome_is_distinguishable() {
         let codes = [

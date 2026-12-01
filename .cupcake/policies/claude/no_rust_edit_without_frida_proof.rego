@@ -33,9 +33,10 @@
 #     the repo, so the Write tool being gated cannot forge its own permission. A commit
 #     to that crate spends the evidence: one measurement licenses one change.
 #
-#     Deliberately NOT carved out: tests, doc comments, host-only crates. Every carve-out
-#     is a door, and the failure this exists to stop was the agent walking through the
-#     door it argued for itself. `scripts/`, `.cupcake/`, docs and every non-Rust file
+#     Deliberately not carved out: tests and host-only crates. Every carve-out is a door,
+#     and the failure this exists to stop was the agent walking through the door it argued
+#     for itself. Comments are admitted only when the reader proves, per edit, that no code
+#     word of the file changed. `scripts/`, `.cupcake/`, docs and every non-Rust file
 #     stay editable, which is what makes it possible to build and fix this gate.
 #
 #     A SECOND INSTRUMENT was added 2026-09-19, and it is not one of those doors. It
@@ -155,6 +156,24 @@ proven if {
 
 proven if {
 	conflict_resolution
+}
+
+proven if {
+	comment_only_edit
+}
+
+# An edit that changes only comments and whitespace of an existing file (user directive
+# 2026-11-28: "change the Frida guard to allow comment-only edits"). There is no new behaviour
+# to measure. The reader decides it by lexing the file before and after and comparing every
+# code word; here, as for a conflict, the verdict must name the path being judged, and a Bash
+# command keeps the ordinary rule.
+comment_only_edit if {
+	commands.is_any_tool(input, {"Edit", "Write", "MultiEdit"})
+	startswith(evidence, "COMMENT-ONLY ")
+	verdict := trim_right(evidence, "\r\n")
+	matches := regex.find_all_string_submatch_n(`^COMMENT-ONLY path=([^\n]+)$`, verdict, 1)
+	count(matches) == 1
+	matches[0][1] == file_path
 }
 
 # Resolving a conflict of a stopped rebase, merge, cherry-pick or revert. It combines changes that

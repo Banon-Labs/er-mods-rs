@@ -121,10 +121,7 @@ def main(argv: list[str]) -> int:
     # `ersc-action-trace.js` puts an `Interceptor` on `ersc+0x25850`, and `er_invasion_warp`
     # byte-checks that function's prologue before it will call it. With the trace loaded the DLL
     # reads Frida's trampoline instead of Seamless's bytes and logs "an armed search was dropped
-    # because ersc+0x25850 would not hand out its invade action" -- measured on
-    # br-20260917-025609-d24a, where the far half reached the drive with a correct owner and was
-    # refused by our own instrument. The codebase already learned this about its own detours; a
-    # Frida hook on the same address is the same mistake wearing a different hat.
+    # because ersc+0x25850 would not hand out its invade action".
     actions = None
     if args.ersc_trace:
         actions = sess.create_script((REPO / "scripts/frida/ersc-action-trace.js").read_text())
@@ -158,9 +155,7 @@ def main(argv: list[str]) -> int:
             return None
 
     # The oracle answers `{ok: false, why: ...}` while the player does not exist yet, and the
-    # launcher returns as soon as the DLL says it loaded -- which is a minute before a world. This
-    # used to index `verdict` straight away and die with `KeyError: 'verdict'`, reporting a boot
-    # that had not finished as a broken driver.
+    # launcher returns as soon as the DLL says it loaded -- which is a minute before a world.
     #
     # Waited out in game frames rather than seconds, so a slow load is patience and a dead process
     # is a failure.
@@ -179,15 +174,9 @@ def main(argv: list[str]) -> int:
 
     # Is input arriving? Ask the thing that can answer it.
     #
-    # This used to tap Down and require the selected id to change, calling a no-change
-    # "input is not reaching the game (window focus?)". That oracle is invalid whenever the
-    # quick-slot ring holds a single item: the id cannot change, so a perfectly live run was
-    # refused with a diagnosis naming the wrong cause. Measured on br-20260917-025609-d24a with
-    # `scripts/er-pad-reaches.py`: the game polled `XInputGetState` 31 times, was handed the
-    # injected D-pad Down mask on 20 of them (`masks={'0x2': 20}`), and the slot stayed on
-    # 0x40000070 -- which was already the finger this run wanted.
-    #
-    # So liveness is measured where it is observable: the mask the game is handed. Cycling is then
+    # Not by whether the selected id changes after a Down tap: with a single item in the quick-slot
+    # ring it cannot. Liveness is measured where it is observable: the mask the game is handed
+    # (`scripts/er-pad-reaches.py`). Cycling is then
     # only about reaching the wanted item, and a ring of one needs no cycling at all.
     reaches = sess.create_script((REPO / "scripts/frida/pad-reaches-the-game.js").read_text())
     reaches.load()
@@ -211,9 +200,8 @@ def main(argv: list[str]) -> int:
         print("refusing to confirm: the CanUseGoods override has not been reached")
         return 12
     # Which finger this run is aiming at. The bounds prompt is the same for every one of them, so
-    # the choice is only about what the character is carrying -- and a character carrying the
-    # Bloody Finger and not the Festering one used to fail here with a blank refusal that named
-    # neither the item it wanted nor the ones it walked past.
+    # the choice is only about what the character is carrying, and a refusal names the item it
+    # wanted and the ones it walked past.
     wanted = args.finger
     # Named apart from the `seen` event list above on purpose: rebinding that name here would
     # point `on_message`'s closure at this list and silently throw every recorded event away.

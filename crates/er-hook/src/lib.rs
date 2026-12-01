@@ -1,15 +1,10 @@
-//! Shared MinHook FFI wrapper + cross-DLL hook union.
+//! Shared MinHook FFI wrapper and the cross-DLL hook union.
 //!
-//! Extracted verbatim from `er-quickload/src/mh.rs` (consolidation only, behavior-preserving):
-//! the MinHook-generic FFI (`MH_*` externs, `MH_STATUS`), the `MhHook` wrapper, and the hook union
-//! (`register_union_hook` + the cross-DLL chaining) now live here so the three game cdylibs share one
-//! copy and MinHook's C source is compiled once (build.rs) instead of in each crate.
-//!
-//! The product-specific `#[no_mangle] er_effects_union_register_2720` C export is deliberately not here --
-//! it stays defined in `er-quickload` so only `er_quickload.dll` exports that cross-DLL symbol.
-// PARITY: this crate transcribes MinHook's C ABI, so its names, casing and the items it
-// declares-but-does-not-call are the upstream header's shape rather than this repo's.
-// A per-item allow would mean annotating essentially every line of a binding file.
+//! The `MH_*` externs, `MH_STATUS`, the `MhHook` wrapper and the hook union live here so every game
+//! cdylib shares one copy and MinHook's C source is compiled once (build.rs). The `no_mangle`
+//! registrar exports are opt-in per cdylib through [`export_union_registrar!`].
+// PARITY: names, casing and declared-but-uncalled items follow MinHook's C header; a per-item
+// allow would annotate nearly every line of a binding file.
 #![allow(dead_code, non_snake_case, non_camel_case_types, missing_docs)]
 
 use std::ffi::c_void;
@@ -17,35 +12,23 @@ use std::ptr::null_mut;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Whether an absolute address is a legitimate place to write into the running image, asked of
-/// that image's own function table. It is what a runtime-derived address gets instead of the
-/// constant detour allowlist -- see the module docs for why an AOB hit needs the second question
-/// and cannot answer the first.
+/// Whether an absolute address is a sound place to write into the running image, asked of that
+/// image's own function table (`.pdata`). Runtime-derived addresses use this instead of the
+/// constant detour allowlist.
 mod detour_site;
 
-// ============================================================================
-// logging seam. `mh.rs` logged union-chain and registry-collision events through the product DLL's
-// `telemetry::append_autoload_debug`. That sink is product-specific, so this shared crate calls
-// through a function pointer the product installs at startup via `set_hook_logger`. Default is a
-// no-op (no logger installed). `er-quickload` installs its telemetry sink in DllMain before any hook
-// is registered, so every line the old in-product union code emitted is still emitted, to the same
-// log. Crates that only use the raw `MH_*` externs (er-reload-trace, er-input-harness) never
-// touch the union and never install a logger; the seam stays inert for them.
-// ============================================================================
+// Logging seam: this crate logs through a function pointer the host DLL installs with
+// `set_hook_logger` (er-quickload does it in DllMain, before any hook is registered). With none
+// installed, logging is a no-op.
 /// Signature of a logging sink: the union/registry code hands it `format_args!` output.
 pub type HookLogFn = fn(std::fmt::Arguments<'_>);
 static HOOK_LOGGER: AtomicUsize = AtomicUsize::new(0);
 
-/// Install the sink for union/registry log lines. Call once, early (before any hook registration) to
-/// preserve the exact logging the in-product `mh.rs` union produced.
+/// Install the sink for union/registry log lines. Call once, before any hook registration.
 ///
-/// It also installs the same sink for `er-game-base`'s address-resolution lines, rather than
-/// leaving that a second call every caller has to remember. Every cdylib statically links its own
-/// copy of both crates, so an uninstalled sink is silent per DLL -- and on 2026-08-28 that cost a
-/// diagnosis: `er-armament-icons` logged `MH_ERROR_UNSUPPORTED_FUNCTION`, which is both MinHook's
-/// genuine "cannot hook this" and the code `MhHook::new` returns when the build gate refuses an
-/// address. With no sink installed there was no line saying which, for an address that the
-/// address map of the time held and so should not have been refused at all. One sink, one call.
+/// Also installs it as `er-game-base`'s address-resolution logger. Each cdylib links its own copy
+/// of both crates, so an uninstalled sink is silent per DLL, and `MH_ERROR_UNSUPPORTED_FUNCTION`
+/// means either MinHook's own refusal or the build gate's: only the logged line says which.
 pub fn set_hook_logger(logger: HookLogFn) {
     HOOK_LOGGER.store(logger as usize, Ordering::Release);
     er_game_base::game_build::set_address_logger(logger);
@@ -60,92 +43,51 @@ pub(crate) fn hook_log(args: std::fmt::Arguments<'_>) {
     }
 }
 
-// ============================================================================
-// hook union (2026-07-16, user-directed). MinHook binds one detour per address,
-// so two features hooking the same game function silently drop one -- the native-
-// Windows menu race. This unions them: the first feature to hook an address installs
-// a single dispatcher detour (from a fixed pool, so no runtime codegen) that owns the
-// real trampoline; every feature's handler is chained by pointing its existing `orig`
-// slot at the next handler, with the last handler's `orig` = the real game trampoline.
-// A handler that calls its orig now calls the next handler in the chain (or the game),
-// so existing handlers work unchanged and no handler is ever silently dropped.
+// Hook union. MinHook binds one detour per address, so two features hooking one game function
+// silently drop one. The first registrant on an address installs a dispatcher from a fixed pool
+// (no runtime codegen) that owns the real trampoline; each handler's `orig` slot points at the next
+// handler, and the last one's at the game trampoline, so no handler is dropped.
 //
-// Constraint: the shared signature is `extern "system" fn(usize,usize,usize,usize)->usize`
-// -- correct for the integer/pointer <=4-arg game functions we contend on (menu/dialog
-// Run/activate/build). Not for float-arg targets at any arity: an integer dispatcher
-// receives and forwards no `xmm` register, so a target taking a float is handed whatever the
-// caller happened to leave in `xmm1`. That exclusion is unchanged by the five-argument path
-// below, and `dlstring_lookat_math.rs`, `er-npc-possess/src/hud/detour.rs`,
-// `er-invasion-warp/src/announce.rs` and `install_title_update_hook` record the hooks that stay
-// on a bare `MhHook` because of it.
+// Handlers are integer/pointer only. An integer dispatcher forwards no `xmm` register, so a
+// float-argument target gets whatever the caller left in `xmm1`; `dlstring_lookat_math.rs`,
+// `er-npc-possess/src/hud/detour.rs`, `er-invasion-warp/src/announce.rs` and
+// `install_title_update_hook` stay on a bare `MhHook` for that reason.
 //
-// # A handler is the dispatcher's arity exactly, not at most it
+// # A handler takes exactly the dispatcher's arity
 //
-// This paragraph used to read "a handler using fewer args just ignores the extras; unused
-// register args are harmless", and that is true only of a handler that is alone on its address
-// -- which is the one case the union does not exist for. Chaining is what breaks it:
-// `register_union_hook_resolved` stores the new handler's address into the previous handler's
-// `orig` slot, so a narrow handler calling its orig through the game's own narrower signature
-// leaves `r8`/`r9` unset for the next handler and returns nothing for one whose return the game
-// uses. Twenty-seven handlers were written to the old sentence and twenty-three addresses ended
-// up carrying handlers that disagreed about arity, four of them inside `er_quickload.dll` alone
-// (`0x746e80`, `0x67b200`, `0x67b290`, `0xb0d960`) where no second module is needed to chain.
-// The safety contract on [`register_shared_hook`] already stated the rule; this is the same rule
-// stated where a handler author reads it first, and `scripts/check-union-hook-abi.py` enforces
-// it. A game function that genuinely takes fewer arguments is unharmed: the extra registers are
-// the caller's own, forwarded verbatim instead of left as the handler's scratch.
+// Chaining stores the new handler into the previous handler's `orig` slot, so a handler that calls
+// its orig through the game's narrower signature leaves `r8`/`r9` unset for the next handler, or
+// drops a return value the game uses. A game function that takes fewer arguments is unharmed: the
+// extra registers are the caller's own, forwarded verbatim. `scripts/check-union-hook-abi.py`
+// enforces this.
 //
-// # Five arguments, added 2026-09-10, as a parallel path rather than a widening
+// # Five and seven arguments get their own pools
 //
-// [`UnionFn`] is four arguments, and where a target really takes five that alias is a silent
-// lie. In the Microsoft x64 convention the fifth argument is a stack slot the caller writes
-// at `[rsp+0x20]`; a four-argument dispatcher never allocates or writes it, so a
-// five-argument callee reached through one reads whatever the caller happened to leave above
-// its 32-byte home area. Worse than a wrong integer: for `AddCancelButton` the fifth argument
-// is a function pointer the game calls. This is the same failure class as the world block
-// ctor at `0x62ec00`, which `menu_trace_hooks.rs` records as runtime-proven on 2026-07-17 --
-// stack args lost by a four-register forwarding hook, access violation.
+// In the Microsoft x64 convention the fifth argument is the stack slot at `[rsp+0x20]`; a
+// four-argument dispatcher never writes it, so a five-argument callee reads whatever the caller left
+// above its home area. For `AddCancelButton` (`system_quit_duplicate_add_cancel_button_hook`) that
+// argument is a function pointer the game calls. Same failure class as the world block ctor at
+// `0x62ec00`, runtime-proven 2026-07-17 in `menu_trace_hooks.rs`: stack args lost by a
+// four-register hook, access violation. [`UnionFn5`] and [`UnionFn7`] have separate dispatcher
+// pools so the four-argument handlers compile untouched.
 //
-// The `AddCancelButton` row cloner (`system_quit_duplicate_add_cancel_button_hook`, five
-// arguments) is the concrete case, and it is why that hook could not use the union at all and
-// installed a bare [`MhHook`] instead -- which is the trampoline-corruption hazard the union
-// exists to remove.
-//
-// Widening [`UnionFn`] in place was rejected: 270 references across 39 files would have to be
-// re-typed for one caller, putting every shipped cdylib in the blast radius. So [`UnionFn5`]
-// is a second signature with its own dispatcher pool, and the four-argument handlers compile
-// untouched.
-//
-// One address is one arity, enforced rather than raced. Both pools index the same slot table,
-// so a target already union-owned at one arity is refused at the other by [`union_admission`]
-// before MinHook is touched. Two dispatchers on one prologue is not a contest worth having:
-// MinHook binds one detour per address, so the second `MH_CreateHook` would come back
-// `MH_ERROR_ALREADY_CREATED` and one arity's handlers would silently never run -- the exact
-// failure mode this whole module was built to delete.
-// ============================================================================
+// One address is one arity. All pools index the same slot table, and [`union_admission`] refuses a
+// registration at a second arity before MinHook is touched: a second `MH_CreateHook` would return
+// `MH_ERROR_ALREADY_CREATED` and one arity's handlers would never run.
 pub type UnionFn = unsafe extern "system" fn(usize, usize, usize, usize) -> usize;
 /// The five-argument shape, for a target whose fifth integer/pointer argument arrives at
 /// `[rsp+0x20]`. Same chaining contract as [`UnionFn`]: what a handler finds in its `orig` slot
 /// may be the next handler rather than the game trampoline, so it must call through this
 /// signature and not through the game's own narrower one.
 pub type UnionFn5 = unsafe extern "system" fn(usize, usize, usize, usize, usize) -> usize;
-/// The seven-argument shape, for a target whose fifth, sixth and seventh integer arguments arrive
-/// at `[rsp+0x20]`, `[rsp+0x28]` and `[rsp+0x30]`.
-///
-/// `CS::CanUseGoods` is the case this exists for:
-/// `CanUseGoods(goodsId, PlayerIns*, SpecialEffect*, CharacterType, rightWeaponId, leftWeaponId,
-/// cannotConsumeForRepair)`. Reached through a four- or five-argument dispatcher it reads whatever
-/// the caller left above the home area as two weapon ids and a bool, which is the same stack-args
-/// failure class that produced the access violation `menu_trace_hooks.rs` records for the world
-/// block ctor. Same chaining contract as [`UnionFn`].
+/// The seven-argument shape: arguments five to seven arrive at `[rsp+0x20]`, `[rsp+0x28]` and
+/// `[rsp+0x30]`. For `CS::CanUseGoods(goodsId, PlayerIns*, SpecialEffect*, CharacterType,
+/// rightWeaponId, leftWeaponId, cannotConsumeForRepair)`. Same chaining contract as [`UnionFn`].
 pub type UnionFn7 =
     unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize) -> usize;
 
-/// How many arguments a union slot's dispatcher forwards.
-///
-/// Recorded per entry because it is the one property two registrations on one address may not
-/// disagree about. It also picks the dispatcher pool, so the tag and the installed detour cannot
-/// drift apart.
+/// How many arguments a union slot's dispatcher forwards. It picks the dispatcher pool, and two
+/// registrations on one address may not disagree about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UnionArity {
     Four,
@@ -164,7 +106,6 @@ impl UnionArity {
         }
     }
 
-    /// How the arity reads in a log line.
     fn label(self) -> &'static str {
         match self {
             UnionArity::Four => "4-argument",
@@ -173,11 +114,8 @@ impl UnionArity {
         }
     }
 }
-// 96 slots: this DLL's own union targets plus a companion DLL's (the log-only
-// er-reload-trace routes its ~40 native load/menu hooks through this DLL's union via
-// the `er_effects_union_register_2720` export, so a single MinHook instance owns every shared
-// address instead of two instances corrupting each other's trampolines). One slot per
-// unique game address; chained handlers on the same address share a slot.
+// One slot per unique game address (chained handlers share one). Sized for this DLL's targets
+// plus a companion's: er-reload-trace routes its ~40 load/menu hooks through the hub's union.
 const MAX_UNION_SLOTS: usize = 96;
 
 struct UnionEntry {
@@ -223,9 +161,7 @@ unsafe extern "system" fn union_dispatch<const N: usize>(
     unsafe { f(a, b, c, d) }
 }
 
-/// The five-argument dispatcher. Same slot table and same head as [`union_dispatch`]; only the
-/// signature differs, so the fifth argument the caller wrote at `[rsp+0x20]` is forwarded to the
-/// head handler instead of being dropped on the floor.
+/// [`union_dispatch`] that also forwards the fifth argument at `[rsp+0x20]`.
 unsafe extern "system" fn union_dispatch5<const N: usize>(
     a: usize,
     b: usize,
@@ -241,9 +177,7 @@ unsafe extern "system" fn union_dispatch5<const N: usize>(
     unsafe { f(a, b, c, d, e) }
 }
 
-/// The seven-argument dispatcher. Same slot table and same head as [`union_dispatch`]; only the
-/// signature differs, so the three stack arguments the caller wrote above its home area are
-/// forwarded rather than left for the callee to read as whatever happened to be there.
+/// [`union_dispatch`] that also forwards the three stack arguments above the home area.
 unsafe extern "system" fn union_dispatch7<const N: usize>(
     a: usize,
     b: usize,
@@ -280,15 +214,11 @@ union_dispatcher_pools!(
     72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95
 );
 
-/// What a registration means for the union table, decided before MinHook is touched.
-///
-/// Split out of [`register_union_hook_resolved_with`] for the reason [`registry_verdict`] is split
-/// out of [`registry_record`]: the effects need `MH_CreateHook`, which does not exist on the host,
-/// while the rule -- and in particular the arity refusal -- is pure and can be pinned by a test.
+/// What a registration means for the union table, decided before MinHook is touched. Pure, so the
+/// rule (the arity refusal in particular) is testable on the host, which has no `MH_CreateHook`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UnionAdmission {
-    /// Nothing owns this address yet. This registrant installs the dispatcher and owns the
-    /// trampoline; the `usize` is the slot it takes.
+    /// Nothing owns this address yet: this registrant installs the dispatcher in this slot.
     Create(usize),
     /// This address is already union-owned at the same arity; chain onto the entry at this index.
     Chain(usize),
@@ -330,18 +260,13 @@ fn union_admission(
     UnionAdmission::Create(slot)
 }
 
-/// [`union_admission`] for a registrant that names a function entry and leaves it to `locate` to
-/// say where the detour is written. Returns the admission and the address it concerns, or `None`
-/// when `locate` refuses the entry.
+/// [`union_admission`] for a registrant that names a function entry and lets `locate` say where the
+/// detour is written. Returns the admission and that address, or `None` when `locate` refuses.
 ///
-/// The table is asked about the entry before `locate` runs, and the order is the point. Once this
-/// image has detoured an entry, the entry opens with this image's own `jmp rel32`; a locator that
-/// follows jumps would follow that one to this image's relay and claim a second slot there, so one
-/// function would carry two dispatchers from one image. Asking the table first chains the
-/// newcomer onto the slot that already owns the entry instead.
-///
-/// `locate` runs only when no slot claims the entry, and the caller holds the table lock across
-/// both, so no other registration can detour the entry between the question and the answer.
+/// The table is asked before `locate` runs. Once this image has detoured an entry, the entry opens
+/// with this image's own `jmp rel32`, and a jump-following locator would follow it to this image's
+/// relay and claim a second slot there. The caller holds the table lock across both, so nothing can
+/// detour the entry in between.
 fn located_admission(
     unions: &[UnionEntry],
     entry: usize,
@@ -359,13 +284,9 @@ fn located_admission(
     Some((union_admission(unions, target, handler_addr, arity), target))
 }
 
-/// Append `handler_addr` to `entry`'s chain and wire the two `orig` slots it changes: the previous
-/// last handler now calls this one, and this one calls the game trampoline. Returns the new chain
-/// length.
-///
-/// The first registrant and the fifth take the same two stores, which is what makes the chain
-/// strictly nested with the first registrant outermost. Writing it once is also what lets a host
-/// test drive the real wiring: the effects around it need `MH_CreateHook`, this does not.
+/// Append `handler_addr` to `entry`'s chain: the previous last handler's `orig` now calls it, and
+/// its own `orig` calls the game trampoline. Returns the new chain length. Every registrant takes
+/// the same two stores, so the chain nests with the first registrant outermost.
 fn chain_append(
     entry: &mut UnionEntry,
     handler_addr: usize,
@@ -390,9 +311,7 @@ pub unsafe fn register_union_hook(
     handler: UnionFn,
     orig_slot: &'static AtomicUsize,
 ) -> Result<(), MH_STATUS> {
-    // Checked before anything else: `target` is the union's identity key, and an address the build
-    // gate refuses must never become one. The check hands the address back unchanged, so every
-    // feature that names one function keys the same union.
+    // Checked first: `target` is the union's key, and a refused address must never become one.
     let target = match resolve_target(target, &format!("register_union_hook 0x{target:x}")) {
         Some(resolved) => resolved,
         None => return Err(MH_STATUS::MH_ERROR_UNSUPPORTED_FUNCTION),
@@ -400,31 +319,16 @@ pub unsafe fn register_union_hook(
     unsafe { register_union_hook_resolved(target, handler, orig_slot) }
 }
 
-/// [`register_union_hook`] for an address the caller derived at runtime on the running build.
+/// [`register_union_hook`] for an address derived from the running image (an AOB hit in `.text`,
+/// a function pointer read from a live vtable), which has no detour allowlist row.
 ///
-/// The precondition, in one line: the caller found this address by scanning or reading the image
-/// that is actually loaded -- an AOB hit in `.text`, a function pointer read out of a live vtable
-/// -- so it is already correct for this build and needs no allowlist row.
-///
-/// # Why this is not [`register_union_hook`] with the gate turned off
-///
-/// It is a different gate, not a missing one. The constant entry point asks the 2.7.2.0 detour
-/// allowlist, which lists rvas measured offline; a scanned address has no row there, so the
-/// honest answer from that gate is refused. On 2026-08-30, when that gate was a 1.16.2 -> 1.17
-/// translation table, the refusal was turning off `er-armament-icons`' and `er-invasion-warp`'
-/// GFx tag-parse hooks for an address the scan had got right, and a table row would have been
-/// worse: it would have translated the already-correct address a second time, `+0x1e00` into
-/// the middle of a live body.
-///
-/// What stands in for the allowlist is `detour_site::write_site_is_sound`, which asks the running
-/// image's own `.pdata` whether this is a function entry (or an unwind-less leaf) with room for
-/// MinHook's five bytes, and refuses an address inside another function's body. A wrong absolute
-/// address is exactly as fatal as a stale one, so something has to ask.
+/// Instead of the allowlist, `detour_site::write_site_is_sound` asks the running image's `.pdata`
+/// whether this is a function entry (or an unwind-less leaf) with room for MinHook's five bytes,
+/// and refuses an address inside another function's body.
 ///
 /// # Safety
 /// Same contract as [`register_union_hook`], plus: `target` must have been derived from the
-/// running image. Passing a constant here is a bug this cannot detect -- the constant skips the
-/// allowlist that was its only check.
+/// running image. A constant passed here skips the allowlist, its only check, undetected.
 pub unsafe fn register_union_hook_runtime_derived(
     target: usize,
     handler: UnionFn,
@@ -443,23 +347,14 @@ pub unsafe fn register_union_hook_runtime_derived(
 /// Register a four-argument handler on a game function entry, following an Arxan stub if the
 /// running process has left one there.
 ///
-/// [`register_union_hook_runtime_derived`] audits the entry and stops there, which is right for an
-/// address a scan found inside `.text` and wrong for one Arxan has stubbed: the entry then opens
-/// `jmp rel32`, MinHook writes its five bytes over that jump, and the detour catches nothing while
-/// reporting itself installed. That silence is what [`register_union_hook7_runtime_derived`]
-/// already removes for a seven-argument target, and arity is the only reason this is a second
-/// function rather than the same one -- a four-argument target reached through a seven-argument
-/// dispatcher gets garbage where its stack arguments would be.
+/// An Arxan-stubbed entry opens `jmp rel32`; MinHook would write its five bytes over the jump and
+/// the detour would catch nothing while reporting itself installed. The jump is followed inside
+/// the registration, under the table lock and the process-wide hook lock, and only when no slot in
+/// this image already owns `entry`, so this image's own detour is never read back as a stub (see
+/// [`located_admission`]).
 ///
-/// The jump is followed inside the registration, under the table lock and the process-wide hook
-/// lock, and only when no slot in this image already owns `entry`. Following it before taking
-/// either lock is what let this image's own detour be read back as a stub: a second registrant
-/// arriving after the first had enabled found the first one's `jmp rel32` at the entry and claimed
-/// a second slot on the relay behind it. See [`located_admission`].
-///
-/// This registers on this image's own union. A predicate several DLLs answer belongs on
-/// [`register_shared_hook_following_arxan`], which hands the entry to the elected hub so one
-/// MinHook instance owns it.
+/// This registers on this image's own union. An entry several DLLs hook belongs on
+/// [`register_shared_hook_following_arxan`].
 ///
 /// # Safety
 /// Same contract as [`register_union_hook_runtime_derived`]: `handler` must be a valid [`UnionFn`]
@@ -486,12 +381,8 @@ pub unsafe fn register_union_hook_runtime_derived_following_arxan(
 }
 
 /// Register a seven-argument handler on a game function entry, following an Arxan stub if the
-/// running process has left one there.
-///
-/// This is the only public seven-argument entry point on purpose. The arity and the stub-follow
-/// are the two things a caller would otherwise get wrong independently, and both failures are
-/// silent: a narrower dispatcher hands the callee garbage stack arguments, and a hook on a stub
-/// catches nothing at all.
+/// running process has left one there. The only public seven-argument entry point: a wrong arity
+/// and an unfollowed stub both fail silently.
 ///
 /// # Safety
 /// `handler` must be a valid [`UnionFn7`] matching the target's ABI (exactly seven
@@ -520,17 +411,13 @@ pub unsafe fn register_union_hook7_runtime_derived(
 
 /// Where a detour on `entry` must be written on the running build, Arxan included.
 ///
-/// Two outcomes, and the caller does not have to tell them apart:
+/// * The entry holds the image's own code: it is audited against the image's function table and
+///   returned.
+/// * The entry opens with Arxan's `jmp rel32`: the body it lands on is returned. That body is
+///   outside the image, so `.pdata` cannot audit it; the entry is still a declared function entry,
+///   and the jump says where its code went.
 ///
-/// * the entry holds the image's own code -- it is audited against the image's function table the
-///   way every other runtime-derived target is, and returned;
-/// * the entry opens with Arxan's `jmp rel32` -- the jump is followed and the body it lands on is
-///   returned. That body is outside the image, so `.pdata` has nothing to say about it and the
-///   audit that stands in its place is the entry's own: a declared function entry whose first five
-///   bytes were replaced is still a declared function entry, and the jump is the image telling us
-///   where its code went.
-///
-/// Returns `None` when the entry is not a sound detour site for any reason the audit names.
+/// `None` when the entry is not a sound detour site.
 #[cfg(windows)]
 pub fn detour_target_following_arxan(entry: usize, what: &str) -> Option<usize> {
     if let Some(body) = detour_site::follow_arxan_stub(entry) {
@@ -548,12 +435,7 @@ pub fn detour_target_following_arxan(entry: usize, what: &str) -> Option<usize> 
 }
 
 /// [`register_union_hook`] for a target whose fifth integer/pointer argument arrives at
-/// `[rsp+0x20]`.
-///
-/// Everything about the chain is the same -- first registrant outermost, each handler's `orig`
-/// slot pointing at the next, the last one at the game trampoline -- and it draws its slot from
-/// the same table, so an address is one arity or the other and never both. The difference is the
-/// dispatcher, which forwards five arguments instead of four.
+/// `[rsp+0x20]`. Same chain and slot table; only the dispatcher differs.
 ///
 /// # Safety
 /// `handler` must be a valid [`UnionFn5`] matching the target's ABI (exactly five
@@ -572,11 +454,8 @@ pub unsafe fn register_union_hook5(
     unsafe { register_union_hook5_resolved(target, handler, orig_slot) }
 }
 
-/// [`register_union_hook5`] for an address the caller derived at runtime on the running build.
-///
-/// The precondition and the audit that stands in for the allowlist are
-/// [`register_union_hook_runtime_derived`]'s, unchanged -- read that one for why a scanned address
-/// is refused by the constant entry point and what `.pdata` is asked instead.
+/// [`register_union_hook5`] for an address derived from the running image; see
+/// [`register_union_hook_runtime_derived`].
 ///
 /// # Safety
 /// Same contract as [`register_union_hook5`], plus: `target` must have been derived from the
@@ -596,36 +475,25 @@ pub unsafe fn register_union_hook5_runtime_derived(
     unsafe { register_union_hook5_resolved(target, handler, orig_slot) }
 }
 
-/// [`register_union_hook`] on an address that has already been resolved for the running build.
+/// [`register_union_hook`] on an address already checked for the running build. One check per
+/// target is the contract.
 ///
-/// The split dates from the cross-build translation table, under which resolution was not
-/// IDEMPOTENT: the table was keyed by 1.16.2 RVA with 1.17 values, so feeding a translated address
-/// back in asked "where did 0x11d0b80 move to" -- a question with no entry, answered refused.
-/// Measured 2026-08-28: `register_shared_hook` resolved, then handed the result to
-/// `register_shared_hook_with_budget`, which resolved again, and `er-armament-icons` lost its
-/// 1.17 file-open observer (1.16.2 0x1411ced80) to `MH_ERROR_UNSUPPORTED_FUNCTION`. The 2.7.2.0
-/// gate hands an address back unchanged, but one check per target is still the contract.
-///
-/// # It stays private, and the two ways in are the point
-///
-/// "Already correct for the running build" is true for two different reasons, and a caller has to
-/// say which, because the checks they owe are different:
+/// Private on purpose. An address is correct for the running build for one of two reasons, and
+/// each owes a different check:
 ///
 /// * [`register_union_hook`] checked a 2.7.2.0 constant against the build and the detour
-///   allowlist, which is what audits the destination as a detour target;
-/// * [`register_union_hook_runtime_derived`] took an address out of the running image, which no
-///   allowlist describes, and audits it against that image's own function table instead.
+///   allowlist;
+/// * [`register_union_hook_runtime_derived`] took the address from the running image and audits it
+///   against that image's function table.
 ///
-/// A `pub` un-audited entry point here would be a third way -- one that skips both -- and it would
-/// look exactly like the two legitimate ones at a call site. The shared path no longer resolves
-/// twice either: `register_shared_hook_with_budget` resolves once per branch, after the branch.
+/// A `pub` unchecked entry point would be a third way that skips both and looks like them at a
+/// call site.
 ///
 /// # Safety
 /// Same contract as [`register_union_hook`], plus: `target` must already be correct for the
 /// running build.
 ///
-/// Not `#[cfg(windows)]`, because its caller `register_union_hook` is not either -- gating only the
-/// callee is a host build error, not a smaller binary.
+/// Not `#[cfg(windows)]`, because its caller `register_union_hook` is not either.
 unsafe fn register_union_hook_resolved(
     target: usize,
     handler: UnionFn,
@@ -651,12 +519,8 @@ unsafe fn register_union_hook5_resolved(
     }
 }
 
-/// The registration body both arities share, with `handler` already erased to its address.
-///
-/// Erased rather than generic on purpose: the table stores handlers as `usize` already, and the
-/// only thing the arity decides here is which dispatcher pool `slot` is drawn from. One body means
-/// the store orderings, the failure rollback and the log lines cannot come out different for the
-/// two paths.
+/// The registration body every arity shares, with `handler` erased to its address so the store
+/// orderings, failure rollback and log lines are one code path.
 ///
 /// # Safety
 /// `handler_addr` must be a live function of exactly `arity` arguments matching the target's ABI,
@@ -678,24 +542,18 @@ unsafe fn register_union_hook_resolved_with(
 /// # Reading the prologue and patching it is one step across every image
 ///
 /// `MH_CreateHook` copies the target's opening instructions into the trampoline, and
-/// `MH_EnableHook` later writes `jmp rel32` over them without looking at what is there now
-/// (`vendor/minhook/src/hook.c`, `EnableHookLL`). Every DLL of this workspace links its own MinHook,
-/// and each installs from its own thread at boot, so two images could both copy a pristine
-/// prologue before either wrote its jump. The second write then replaced the first, and the first
-/// image's handlers were never called again while its log said `hook ok`.
+/// `MH_EnableHook` later writes `jmp rel32` over them without rereading
+/// (`vendor/minhook/src/hook.c`, `EnableHookLL`). Every DLL links its own MinHook and installs from
+/// its own boot thread, so two images could both copy a pristine prologue; the second write
+/// replaces the first, and the first image's handlers never run while its log says `hook ok`.
+/// Measured 2026-10-22, profile `all-mods-enabled.me3`, cursor predicate `0x140766b00`:
+/// er-duel-rules, er-cel-shade and er-invasion-warp each logged `SITE OK` and `hook ok`, the live
+/// entry jumped to er-invasion-warp's relay (trampoline holding the game's `48 89 5c 24 10`), and
+/// er-duel-rules' handler counted zero calls over 82 menu frames.
 ///
-/// Measured 2026-10-22, profile `all-mods-enabled.me3`, on the cursor predicate at
-/// `0x140766b00`: er-duel-rules, er-cel-shade and er-invasion-warp each logged `SITE OK` and
-/// `hook ok` with no jump at the entry when they read it, er-duel-rules and er-invasion-warp spent
-/// 356 and 445 ms between `hook attempt` and `hook ok` (another image's thread freezes hold the lock
-/// `MH_EnableHook` waits on), and the live entry jumped to er-invasion-warp's relay, whose
-/// trampoline held the game's own `48 89 5c 24 10`. er-duel-rules took input for 82 menu frames and
-/// its handler counted zero calls.
-///
-/// So the process-wide hook lock that serialises MinHook's thread freezes is held here from before
-/// `locate` reads the entry until the detour is enabled. A second image then reads the first
-/// image's jump rather than the pristine bytes, and MinHook stacks onto it: its trampoline carries
-/// the first jump, and both detours run.
+/// So the process-wide hook lock is held from before `locate` reads the entry until the detour is
+/// enabled. A second image then reads the first image's jump, MinHook stacks onto it, and both
+/// detours run.
 ///
 /// # Safety
 /// `handler_addr` must be a live function of exactly `arity` arguments matching the target's ABI,
@@ -708,12 +566,8 @@ unsafe fn register_union_hook_located(
     orig_slot: &'static AtomicUsize,
     arity: UnionArity,
 ) -> Result<(), MH_STATUS> {
-    // Three lines, not one, and the reason is a whole afternoon (user directive 2026-09-13). The
-    // old single line said `hooked X at 0x...` at install time, which only reports that MinHook
-    // accepted an address -- so a detour carrying a stale 1.16.2 constant against a 1.17.1 game
-    // logged exactly like a working one and fired zero times. The attempt and its outcome are now
-    // separate records, and the failure line names the build-drift question by hand rather than
-    // leaving a reader to infer it.
+    // Attempt and outcome are separate lines: MinHook accepting an address does not mean the detour
+    // fires (a stale-build address installs fine and fires zero times).
     hook_log(format_args!(
         "hook attempt: {} wants game addr 0x{entry:x} ({})",
         as_dll_off(handler_addr),
@@ -739,10 +593,7 @@ unsafe fn register_union_hook_located(
         UnionAdmission::AlreadyPresent => return Ok(()),
         UnionAdmission::Exhausted => return Err(MH_STATUS::MH_ERROR_MEMORY_ALLOC),
         UnionAdmission::ArityConflict(existing) => {
-            // Refused before any MinHook call, so nothing is patched and the incumbent keeps
-            // working. Loud, because the two candidate causes -- a handler declared at the wrong
-            // arity, and two features that genuinely disagree about a game signature -- are both
-            // bugs a reader has to be told about rather than left to infer from a missing feature.
+            // Refused before any MinHook call, so the incumbent keeps working.
             hook_log(format_args!(
                 "HOOK UNION ARITY CONFLICT: game addr 0x{target:x} is union-owned as {}, so the \
                  {} registration by {} is refused -- one prologue holds one dispatcher, and \
@@ -752,9 +603,7 @@ unsafe fn register_union_hook_located(
                 arity.label(),
                 as_dll_off(handler_addr)
             ));
-            // Routed through the registry as well, so it lands in the same collision channel a
-            // reader already scans for a contested address. Nothing is recorded as an owner: the
-            // status is not `MH_OK`, so no row is pushed.
+            // Also logged as a registry collision. Not `MH_OK`, so no owner row is pushed.
             registry_record(
                 target,
                 handler_addr,
@@ -765,9 +614,7 @@ unsafe fn register_union_hook_located(
         }
         UnionAdmission::Chain(index) => {
             let chained = chain_append(&mut unions[index], handler_addr, orig_slot);
-            // The registry has to see chained handlers too, or the union looks like it owns an
-            // address through exactly one handler no matter how many are on it -- and a later bare
-            // `MhHook` collision would name only the first.
+            // Recorded so a later bare `MhHook` collision names every chained handler.
             registry_note_union_chain(target, handler_addr);
             hook_log(format_args!(
                 "HOOK UNION: game addr 0x{target:x} now chains {chained} handlers (added {}, {})",
@@ -786,12 +633,8 @@ unsafe fn register_union_hook_located(
             &mut trampoline,
         )
     };
-    // Recorded as the handler, not as the dispatcher. `DISPATCHERS[slot]` is a pool entry whose
-    // offset says nothing to a reader; the handler is the feature. This is also the mirror case of
-    // the empty-owner-set bug: when a bare detour already holds this prologue, MinHook answers
-    // `MH_ERROR_ALREADY_CREATED` here and, before 2026-08-31, the union simply returned the error
-    // with no registry line at all -- the union losing to a bare hook was as anonymous as a bare
-    // hook losing to the union.
+    // Recorded as the handler, not the pool dispatcher, whose offset means nothing to a reader.
+    // When a bare detour already holds this prologue, this is the line naming the union as loser.
     registry_record(target, handler_addr, create_status, HookOwner::Union);
     if create_status != MH_STATUS::MH_OK {
         hook_failed(
@@ -802,13 +645,9 @@ unsafe fn register_union_hook_located(
         );
     }
     create_status.ok()?;
-    // Arm the slot before enabling the detour. These two stores used to happen after
-    // `MH_EnableHook`, leaving a window in which the dispatcher was live but its head was still 0
-    // -- and `union_dispatch` returns 0 for a null head without calling the game. On a rarely-hit
-    // target that window is invisible; on a hot one like the Scaleform file-open wrapper (called
-    // throughout boot) a single unlucky call would hand the engine a NULL File* instead of the
-    // asset it asked for. The dispatcher is unreachable until the detour is enabled, so publishing
-    // the head first is free.
+    // Arm the slot before enabling: `union_dispatch` returns 0 for a null head without calling the
+    // game, which on the Scaleform file-open wrapper (hot throughout boot) hands the engine a NULL
+    // File*. The dispatcher is unreachable until enabled, so publishing first is free.
     UNION_HEADS[slot].store(handler_addr, Ordering::Release);
     let mut owned = UnionEntry {
         entry,
@@ -852,11 +691,8 @@ unsafe fn register_union_hook_located(
     Ok(())
 }
 
-/// The failure half of the attempt/outcome pair.
-///
-/// The line names the likely cause for the status it carries, because the failure mode is silent
-/// otherwise: the feature simply never happens. A build mismatch is refused before MinHook is
-/// asked (see `resolve_target`), so it is not the cause offered for an address collision.
+/// The failure half of the attempt/outcome pair, naming the likely cause. A build mismatch is
+/// refused earlier (`resolve_target`), so it is not offered for a collision.
 fn hook_failed(target: usize, handler_addr: usize, status: MH_STATUS, what: &str) {
     let likely = match status {
         MH_STATUS::MH_ERROR_ALREADY_CREATED => {
@@ -875,53 +711,34 @@ fn hook_failed(target: usize, handler_addr: usize, status: MH_STATUS, what: &str
     ));
 }
 
-// ============================================================================
-// cross-DLL union -- The companion side (2026-08-23).
+// Cross-DLL union. `register_union_hook` unions handlers within one DLL only: its table, pool and
+// MinHook instance are statics, which are per DLL. Two DLLs detouring one prologue get two
+// instances; the second `MH_CreateHook` returns `MH_ERROR_ALREADY_CREATED` and the loser reports
+// installed but never runs. Measured 2026-08-23: `er-quickload` and `er-armament-icons` both
+// detoured `TITLE_SCALEFORM_FILE_OPEN_RVA`; in an eleven-native profile the product reported
+// `file_open_observer_installed = true` with `file_open_hits = 0` for a whole session, against 113
+// hits loaded alone.
 //
-// `register_union_hook` above unions handlers inside one DLL, and cannot do more than that:
-// its registry, its dispatcher pool and its MinHook instance are all statics, and a statically
-// linked crate's statics are per DLL. Two cdylibs that both link this crate therefore own two
-// independent MinHook instances. If both detour one prologue, the second `MH_CreateHook` gets
-// `MH_ERROR_ALREADY_CREATED`: the loser reports installed, never runs, and every feature behind
-// it looks unimplemented -- nothing crashes and nothing logs an error.
-//
-// That is measured, not hypothetical. `er-quickload` and `er-armament-icons` both detour
-// `TITLE_SCALEFORM_FILE_OPEN_RVA` (0x11ced80); in an eleven-native profile the product reported
-// `file_open_observer_installed = true` with `file_open_hits = 0` for an entire session and every
-// GFx swap it owns went silently vanilla, while the same build loaded alone reported 113 hits
-// (bd armament-icons-and-product-share-scaleform-fileopen-rva-2026-08-23).
-//
-// A hub DLL publishes its union as the `er_effects_union_register_2720` C export, so the fix is for
-// every other DLL to register through that export instead of its own instance -- one MinHook
-// instance owns the prologue and both handlers chain. [`register_shared_hook`] is that call: it
-// uses the hub's union when one is in the process and this DLL's own union when none is, so a
-// standalone run of the companion behaves exactly as before.
-//
-// Which module is the hub was `er_quickload.dll` by name until 2026-09-19 and is now elected from
-// the exports themselves; [`elect_union_host`] carries the measurement that forced the change.
-// ============================================================================
+// A hub DLL publishes its union as the `er_effects_union_register_2720` export.
+// [`register_shared_hook`] registers through the hub when one is loaded and through this DLL's own
+// union otherwise. The hub is elected from the exports ([`elect_union_host`]).
 
 /// C-ABI shape of the product DLL's `er_effects_union_register_2720` export
 /// (`crates/er-quickload/src/mh.rs`): `(target, handler, *mut orig_slot) -> 0 ok | -1 null slot |
 /// positive `MH_STATUS` on MinHook failure`.
 pub type UnionRegisterFn = unsafe extern "system" fn(usize, UnionFn, *mut usize) -> i32;
 
-/// C-ABI shape of the product DLL's `er_effects_union_register5_2720` export: the same contract with a
+/// C-ABI shape of the `er_effects_union_register5_2720` export: the same contract with a
 /// [`UnionFn5`] handler.
 ///
-/// # Why the arity is in the export name and not in an argument
+/// # Arity is in the export name, not an argument
 ///
-/// A companion resolves this by string through `GetProcAddress`, and users install these DLLs one
-/// at a time from separate releases, so a new companion routinely meets an older product. If arity
-/// were an extra parameter on the one export, an older product would decode the call by its own
-/// signature: it would read the five-argument handler as a [`UnionFn`], install a four-argument
-/// dispatcher, and call a handler that expects a fifth stack argument without ever writing one. No
-/// error, no log line, and garbage in the fifth parameter -- which for `AddCancelButton` is a
-/// function pointer the game will call.
-///
-/// A distinct name cannot fail that way. `GetProcAddress` returns null on the older product,
-/// [`resolve_product_union_register5`] answers `None`, and the caller takes the documented local
-/// fallback with a line saying so.
+/// Companions resolve exports by string, and users install DLLs one at a time from separate
+/// releases, so a new companion meets older hubs. An older hub would decode an arity argument as a
+/// [`UnionFn`] registration: a four-argument dispatcher calling a handler whose fifth argument is
+/// never written (for `AddCancelButton`, a function pointer the game calls), with no log line. A
+/// distinct name is a null `GetProcAddress` on an older hub, and the caller takes the logged local
+/// fallback.
 pub type UnionRegister5Fn = unsafe extern "system" fn(usize, UnionFn5, *mut usize) -> i32;
 
 /// Which MinHook instance a [`register_shared_hook`] call ended up on. Worth logging: it is the
@@ -929,50 +746,34 @@ pub type UnionRegister5Fn = unsafe extern "system" fn(usize, UnionFn5, *mut usiz
 /// may be about to lose a trampoline race".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookRoute {
-    /// Chained into another image's single union -- some other loaded module is the hub.
-    ///
-    /// The name predates the election below, when the hub could only ever be `er_quickload.dll`.
-    /// Ten crates match on this variant, so it kept its spelling; read it as "the hub's union",
-    /// which on a profile carrying the product is still the product's.
+    /// Chained into another image's union: another loaded module is the hub. Named from when the
+    /// hub was always `er_quickload.dll`.
     ProductUnion,
     /// This DLL's own union -- no other module exports a registrar, or this DLL is the hub.
     LocalUnion,
 }
 
-/// The product DLL as me3 loads it, matched by base name rather than by path.
-///
-/// Probed first and unconditionally by [`resolve_union_register_export`], ahead of the election
-/// that follows it, because users install these DLLs one at a time from separate releases: an
-/// already-downloaded companion built against the name-only behaviour must keep working beside a
-/// freshly built product.
+/// The product DLL's base name. Probed before the election, so companions built before the
+/// election existed keep working beside a newer product.
 #[cfg(windows)]
 const PRODUCT_DLL_NAME: &[u8] = b"er_quickload.dll\0";
-// This name is an ABI, not branding: companions resolve it out of the hub by string through
-// GetProcAddress, and users install these DLLs one at a time from separate releases. It kept the
-// `er_effects_` prefix through the 2026-08-26 crate rename for that reason.
-//
-// It took the `_2720` suffix on 2026-10-23, when every address in the workspace became a native
-// 2.7.2.0 rva, because the address a companion hands over changed meaning without changing type.
-// An older companion passes an address measured on 1.16.2 and expects the hub to translate it; a
-// native hub would instead take it at face value, and where a 1.16.2 rva happens to equal another
-// function's 2.7.2.0 rva (`0x67a810` is one) it would chain the companion onto the wrong
-// prologue. A new name makes that mix a null `GetProcAddress` and a logged local fallback instead.
+// This name is an ABI: companions resolve it by string, so it keeps the `er_effects_` prefix. The
+// `_2720` suffix marks the addresses as native 2.7.2.0 rvas. An older companion passes a 1.16.2
+// rva and expects translation; where that equals another function's 2.7.2.0 rva (`0x67a810` is
+// one), a native hub would chain it onto the wrong prologue. The new name makes that a null
+// `GetProcAddress` and a logged local fallback.
 #[cfg(windows)]
 const UNION_REGISTER_EXPORT: &[u8] = b"er_effects_union_register_2720\0";
 /// The five-argument sibling of [`UNION_REGISTER_EXPORT`], versioned for the same reason.
 #[cfg(windows)]
 const UNION_REGISTER5_EXPORT: &[u8] = b"er_effects_union_register5_2720\0";
-/// The export that takes a game function entry read out of the running image and follows a jump at
-/// it in the hub. Same `er_effects_` prefix and the same reasoning as the two above, and its own
-/// name for the reason [`UnionRegister5Fn`] has one: an older hub lacks it, and a missing export
-/// is a null `GetProcAddress` and a logged fallback, where an extra argument on an existing export
-/// would be decoded wrongly with nothing logged.
+/// The export that takes a runtime-derived function entry and follows a jump at it in the hub. Its
+/// own name for the reason [`UnionRegister5Fn`] has one: an older hub lacks it, which is a null
+/// `GetProcAddress` and a logged fallback.
 ///
-/// It exists because neither of the others follows a jump at the entry. The cursor predicate at
-/// 2.7.2.0 `0x766b00` may open with Arxan's `jmp rel32`, so every DLL answering it called
-/// [`register_union_hook_runtime_derived_following_arxan`] on its own union instead, one MinHook
-/// instance each -- the configuration `register_union_hook_located` records losing three handlers
-/// of four on 2026-10-22, and er-npc-summons' picker losing its handler on 2026-10-23.
+/// The cursor predicate at 2.7.2.0 `0x766b00` may open with Arxan's `jmp rel32`. Without this
+/// export every DLL answering it hooked it on its own MinHook instance, which lost three handlers
+/// of four on 2026-10-22 (see `register_union_hook_located`).
 #[cfg(windows)]
 const UNION_REGISTER_FOLLOWING_ARXAN_EXPORT: &[u8] =
     b"er_effects_union_register_following_arxan_2720\0";
@@ -981,24 +782,14 @@ const UNION_REGISTER_FOLLOWING_ARXAN_EXPORT: &[u8] =
 /// arguments, five arguments, and four arguments on a runtime-derived entry whose jump is followed
 /// in the hub.
 ///
-/// # Why a macro, and not functions in this crate
+/// A macro, not functions here: an `unsafe(no_mangle)` definition in an rlib is re-exported by
+/// every cdylib that links it, so every companion would advertise itself as a hub. Invoke it only
+/// from a deliberate hub -- today `er-quickload` and `er-quit-menu`. The second exists because a
+/// profile without the product had no hub, so every companion fell to `HookRoute::LocalUnion`, a
+/// private MinHook instance each.
 ///
-/// An `unsafe(no_mangle)` definition in an rlib is retained and re-exported by every cdylib that
-/// links it. Putting them here directly would make every companion in the workspace advertise
-/// itself as a hub, which inverts the election rather than feeding it: a hub is the image that owns
-/// a MinHook instance the others chain onto, and eleven of them is eleven instances.
-/// `crates/er-quickload/src/mh.rs` has recorded that constraint since the extraction, which is why
-/// it kept hand-written bodies instead of moving them here.
-///
-/// A macro writes the bodies once and leaves the symbol opt-in per cdylib. Invoke it only from an
-/// image that is deliberately a hub -- today `er-quickload` and `er-quit-menu`. The second exists
-/// because a profile carrying no product had no hub at all: measured 2026-09-20 on the live module
-/// table, 103 modules readable with zero errors and exactly one exporter of each name. In such a
-/// profile every companion falls to `HookRoute::LocalUnion`, a private instance each, which is the
-/// 2026-08-23 collision shape as soon as two of them want one prologue.
-///
-/// The expansion carries no `cfg` on purpose: the caller applies it, because a host build has no
-/// `MH_*` symbols to link against and a retained `no_mangle` body would pull them in.
+/// The expansion carries no `cfg`: the caller applies it, because a host build has no `MH_*`
+/// symbols and a retained `no_mangle` body would pull them in.
 ///
 /// # Safety
 ///
@@ -1009,14 +800,12 @@ const UNION_REGISTER_FOLLOWING_ARXAN_EXPORT: &[u8] =
 #[macro_export]
 macro_rules! export_union_registrar {
     () => {
-        /// C-ABI export (2026-07-18, user-directed cross-DLL union): hand a companion's detour to
-        /// this image's single MinHook instance instead of letting it drive its own.
+        /// C-ABI export: hand a companion's detour to this image's MinHook instance.
         ///
-        /// `orig_slot_ptr` points at a `usize`-sized cell in the companion's image; the union
-        /// stores the trampoline, or the next chained handler, there for the companion handler to
-        /// call. The companion image stays loaded for the process lifetime, so treating it as
-        /// `'static` is sound. Returns `0` on success, `-1` for a null `orig_slot_ptr`, or the
-        /// `MH_STATUS` code as a positive `i32` on MinHook failure.
+        /// `orig_slot_ptr` points at a `usize` cell in the companion's image; the union stores the
+        /// trampoline, or the next chained handler, there. The companion stays loaded for the
+        /// process lifetime, so treating it as `'static` is sound. Returns `0` on success, `-1` for
+        /// a null `orig_slot_ptr`, or the `MH_STATUS` code as a positive `i32`.
         ///
         /// # Safety
         /// See `er_hook::export_union_registrar`.
@@ -1039,14 +828,8 @@ macro_rules! export_union_registrar {
             }
         }
 
-        /// C-ABI export: the five-argument sibling of `er_effects_union_register_2720`.
-        ///
-        /// A separate export rather than an arity argument on the one above, because a companion
-        /// resolves these by string and users install these DLLs one at a time from separate
-        /// releases. An older product would decode a five-argument handler as a `UnionFn`, install
-        /// a four-argument dispatcher, and call a handler whose fifth parameter was never written
-        /// -- for `AddCancelButton` that parameter is a function pointer the game calls. A distinct
-        /// name turns that into a null `GetProcAddress` and a logged local fallback instead.
+        /// C-ABI export: the five-argument sibling of `er_effects_union_register_2720`, a separate
+        /// name for the reason on `er_hook::UnionRegister5Fn`.
         ///
         /// # Safety
         /// See `er_hook::export_union_registrar`.
@@ -1101,15 +884,10 @@ macro_rules! export_union_registrar {
     };
 }
 
-/// Default poll budget for [`register_shared_hook`]: ~1s at 25ms.
-///
-/// A budget is needed rather than a single probe because me3 loads natives in profile order and
-/// nothing guarantees the product comes first -- `er-dll-closure.py` emits the product first for
-/// exactly this reason, but a hand-written profile need not. A companion whose install thread runs
-/// before the product's `LoadLibrary` would see no module at all, take the local union, and
-/// recreate the collision this API exists to remove. Both natives are loaded within a few
-/// milliseconds of each other, so this budget is orders of magnitude past the real race; the
-/// fallback is correct behaviour, not a failure, so overshooting costs nothing but a late arm.
+/// Default poll budget for [`register_shared_hook`]: ~1s at 25ms. me3 loads natives in profile
+/// order, so a companion's install thread can run before the hub's `LoadLibrary` and would take
+/// the local union. Natives load within milliseconds of each other, and the fallback is correct
+/// behavior, so overshooting costs only a late arm.
 #[cfg(windows)]
 const PRODUCT_RESOLVE_TRIES: u32 = 40;
 #[cfg(windows)]
@@ -1123,67 +901,36 @@ unsafe extern "system" {
     fn Sleep(ms: u32);
 }
 
-// ============================================================================
-// electing the hub instead of naming it (2026-09-19).
+// Electing the hub. Every loaded module is asked for the registrar export, and among those that
+// answer the lowest load base wins (the rule of `er_quit_menu_core::row_registry::elect`). Every
+// image walks the same loader list and reaches the same winner, so no shared state, named kernel
+// object or load-order convention is needed. Asking by file name is not enough: a second exporter
+// with the product absent left each DLL on its own MinHook instance.
 //
-// The resolver below used to ask the loader one question -- is `er_quickload.dll` mapped -- and
-// treat the answer as the whole of it. That made a file name an undeclared ABI, and it was already
-// wrong for a shipped pair. With `er_quit_rows.dll` and `er_armament_icons.dll` in a profile and
-// no product, that fork did export `er_effects_union_register_2720` (it carried a copy of the product's
-// `mh.rs`), the companion looked only for the product, and both took their own MinHook instance on
-// `TITLE_SCALEFORM_FILE_OPEN_RVA` -- the 2026-08-23 configuration that reported
-// `file_open_observer_installed = true` beside `file_open_hits = 0` for a whole session.
-//
-// That fork was deleted on 2026-09-20 and the workspace is back to one exporter. Measured on run
-// br-20260920-211125-8c75 through Frida, reading the live module table rather than the source
-// tree: 95 modules, 95 of them readable, one answer for each registrar spelling, and it is
-// `er_quickload.dll`. So the election currently has a single candidate to find -- which changes
-// nothing about why it has to ask. The name-based lookup was wrong on the day a second exporter
-// existed, and nothing prevents the next one; what the election removes is the workspace's ability
-// to ship that configuration again without noticing.
-//
-// So the question is now about exports rather than about a name. Every loaded module is asked for
-// the registrar, and among the ones that answer, the lowest load base wins. The rule is
-// `er_quit_menu_core::row_registry::elect`'s, reused here for the property that makes it work
-// there: every image walks the same loader list and reaches the same winner, so the decision needs
-// no shared state, no named kernel object and no convention about load order.
-//
-// A module list is a snapshot rather than something an image can subscribe to, so two hub-capable
-// shells arriving on either side of one poll could each conclude it is the lowest base present.
-// The retry budget is what keeps that race theoretical: me3 maps every native in a profile within
-// a few milliseconds of each other, and the budget is a second. It is also why the election is
-// consulted inside the poll loop rather than once before it.
-// ============================================================================
+// A module list is a snapshot, so two hub-capable shells arriving on either side of one poll could
+// each conclude it has the lowest base. The retry budget (a second, against natives mapped within
+// milliseconds) keeps that theoretical, and is why the election runs inside the poll loop.
 
-/// One module the election considers: where the loader put it, and whether it carries the
-/// registrar export being resolved.
-///
-/// Split out from the walk so [`elect_union_host`] is a pure function over a list and can be
-/// tested on the host, where there is no loader list to read and no module to export anything.
+/// One module the election considers: its load base, and whether it exports the registrar. Split
+/// out so [`elect_union_host`] is a pure function testable on the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnionCandidate {
     /// The module's load base, as the loader reports it.
     pub base: usize,
-    /// Whether this module answers `GetProcAddress` for the registrar being resolved.
-    ///
-    /// Each arity is elected on its own export, so a hub that predates
-    /// `er_effects_union_register5_2720` is simply not a candidate for the five-argument path -- which
-    /// is the whole reason the arity lives in the export name, see [`UnionRegister5Fn`].
+    /// Whether this module answers `GetProcAddress` for the registrar being resolved. Each arity is
+    /// elected on its own export, so a hub that predates `er_effects_union_register5_2720` is not a
+    /// candidate for the five-argument path.
     pub exports_registrar: bool,
 }
 
 /// Which module owns the process's union for one registrar, from the candidate list alone.
 ///
-/// `Some(base)` is another image to register through. `None` says this image owns the address
-/// itself, and it covers two facts at once on purpose: nothing in the process exports the
-/// registrar, or this image is the elected hub. Both end on the local union, and the module list
-/// cannot tell a caller more than that.
+/// `Some(base)`: register through that image. `None`: this image owns the address, because nothing
+/// exports the registrar or because this image is the elected hub.
 ///
-/// Self-exclusion is the `winner != self_base` clause rather than a filter over the input, and the
-/// difference is load-bearing. Dropping this image from the candidates would make the lowest-based
-/// hub elect the second-lowest while that one elected it back, so each would file its handlers in
-/// the other's table: two MinHook instances on one prologue, which is the failure this path exists
-/// to remove.
+/// Self-exclusion is the `winner != self_base` clause, not a filter over the input. Dropping this
+/// image from the candidates would make the lowest-based hub elect the second-lowest while that one
+/// elected it back: two MinHook instances on one prologue.
 pub fn elect_union_host(candidates: &[UnionCandidate], self_base: usize) -> Option<usize> {
     let winner = candidates
         .iter()
@@ -1193,19 +940,13 @@ pub fn elect_union_host(candidates: &[UnionCandidate], self_base: usize) -> Opti
     (winner != self_base).then_some(winner)
 }
 
-/// Module bases from the PEB loader's in-memory-order list.
+/// Module bases from the PEB loader's in-memory-order list (also used by
+/// `er_quit_menu_core::row_registry`). `EnumProcessModules` would need another `windows` feature
+/// and psapi; the PEB list is what it reads anyway, and Wine implements it faithfully.
 ///
-/// Lifted out of `er_quit_menu_core::row_registry`, which walks the same list to elect an owner
-/// for the Quit row table and now calls this instead of keeping a second copy of the walk.
-/// `EnumProcessModules` would need another `windows` feature and a psapi round trip; the PEB list
-/// is what that call reads anyway, and Wine implements it faithfully because every Windows loader
-/// depends on it.
-///
-/// That row election first published its owner through a `Local\` file mapping, and under Proton
-/// that silently produced a separate section per caller: run br-20260913-140957-b22b logged both
-/// DLLs claiming the table, at mapped addresses `0x4fca0000` and `0x4f520000`, so each
-/// compare-exchange saw a fresh zero. A module walk asks the loader what is actually in the
-/// process and cannot be faked by a name that does not bind.
+/// A `Local\` file mapping does not work as the shared record under Proton: it produced a separate
+/// section per caller (run br-20260913-140957-b22b, both DLLs claimed the row table at
+/// `0x4fca0000` and `0x4f520000`).
 #[cfg(windows)]
 pub fn loaded_module_bases() -> Vec<usize> {
     #[repr(C)]
@@ -1248,8 +989,7 @@ pub fn loaded_module_bases() -> Vec<usize> {
     bases
 }
 
-/// Host builds have no loader list to walk. The election rule is exercised directly instead, over
-/// candidate lists the tests write out by hand.
+/// Host builds have no loader list; tests exercise the election over hand-written lists.
 #[cfg(not(windows))]
 pub fn loaded_module_bases() -> Vec<usize> {
     Vec::new()
@@ -1273,17 +1013,14 @@ fn union_candidates(name: &[u8]) -> Vec<UnionCandidate> {
 /// What the named `er_quickload.dll` probe settled, before the election is consulted.
 #[cfg(windows)]
 enum NamedProbe {
-    /// `er_quickload.dll` is mapped, is not this image, and exports this registrar. Decisive:
-    /// the legacy answer, unchanged for every companion built before the election existed.
+    /// `er_quickload.dll` is mapped, is not this image, and exports this registrar.
     Hub(*mut c_void),
-    /// `er_quickload.dll` is mapped and is this image, so this is the product and it owns the
-    /// address locally. Decisive, and it has to be. Were the election to run here, the product
-    /// could elect another hub-capable shell whose own named probe points back at the product,
-    /// and the two would file their handlers in each other's tables.
+    /// `er_quickload.dll` is this image, so it owns the address locally. Decisive: were the
+    /// product to run the election, it could elect another hub whose named probe points back at
+    /// the product, and each would file handlers in the other's table.
     ThisImage,
-    /// No `er_quickload.dll`, or one that does not export this arity. Both fall to the election:
-    /// the second case is an older product beside a newer shell, and the election can hand the
-    /// five-argument handlers a hub that the product itself cannot offer.
+    /// No `er_quickload.dll`, or one without this arity's export (an older product beside a newer
+    /// shell). Both fall to the election.
     Elsewhere,
 }
 
@@ -1294,9 +1031,7 @@ fn probe_named_product(name: &[u8]) -> NamedProbe {
     if hmod.is_null() {
         return NamedProbe::Elsewhere;
     }
-    // Resolving our own export would route right back into the local union through a C-ABI round
-    // trip. Same outcome, so this is a clarity guard rather than a correctness one -- but it also
-    // means the product can call `register_shared_hook` without special-casing.
+    // Our own export would round-trip through the C ABI back into the local union.
     if hmod as usize == dll_base() {
         return NamedProbe::ThisImage;
     }
@@ -1309,12 +1044,8 @@ fn probe_named_product(name: &[u8]) -> NamedProbe {
 }
 
 /// Resolve the elected hub's `er_effects_union_register_2720` export, polling `tries` times at
-/// `sleep_ms` intervals. `None` means no other loaded module exports it (a standalone companion
-/// run) or this DLL is itself the hub -- in both cases the caller owns the address.
-///
-/// The name kept `product` after the 2026-09-19 election landed: `er-reload-trace` calls it, and
-/// the hub still is the product on every profile that carries one. What changed is the question
-/// asked of the loader -- see [`elect_union_host`].
+/// `sleep_ms` intervals. `None`: no other module exports it, or this DLL is the hub; either way the
+/// caller owns the address. The name predates the election; `er-reload-trace` calls it.
 ///
 /// Pass `tries = 1, sleep_ms = 0` for a non-blocking probe.
 #[cfg(windows)]
@@ -1325,11 +1056,9 @@ pub fn resolve_product_union_register(tries: u32, sleep_ms: u32) -> Option<Union
     Some(unsafe { std::mem::transmute::<*mut c_void, UnionRegisterFn>(proc) })
 }
 
-/// [`resolve_product_union_register`] for the five-argument export.
-///
-/// `None` also covers a hub that predates the export, which is the point of giving it its own
-/// name -- see [`UnionRegister5Fn`]. The election runs over this export rather than the other, so
-/// an older `er_quickload.dll` beside a newer shell does not shadow a hub that does carry it.
+/// [`resolve_product_union_register`] for the five-argument export. `None` also covers a hub that
+/// predates it. The election runs over this export, so an older `er_quickload.dll` does not shadow
+/// a hub that carries it.
 #[cfg(windows)]
 pub fn resolve_product_union_register5(tries: u32, sleep_ms: u32) -> Option<UnionRegister5Fn> {
     let proc = resolve_union_register_export(UNION_REGISTER5_EXPORT, tries, sleep_ms)?;
@@ -1337,16 +1066,10 @@ pub fn resolve_product_union_register5(tries: u32, sleep_ms: u32) -> Option<Unio
     Some(unsafe { std::mem::transmute::<*mut c_void, UnionRegister5Fn>(proc) })
 }
 
-/// The polling resolve both registrars share: the named product first, then the election.
+/// The polling resolve every registrar shares: the named product first, then the election.
 ///
-/// Factored so the self-resolution guard and the retry budget are written once. Two copies of that
-/// guard is one copy too many: dropping it in either would send a hub's own registration out
-/// through a C-ABI round trip back into the table it was already holding the lock on.
-///
-/// One outcome reaches the budget's next attempt: nothing in the process exports this registrar
-/// yet, which is the load-order race the budget was added for. Every other outcome is already the
-/// final answer, so a hub that elects itself returns at once rather than sleeping out a second per
-/// registration it was never going to spend usefully.
+/// Only "nothing exports this registrar yet" (the load-order race) waits for another attempt;
+/// every other outcome is final, so a hub that elects itself returns at once.
 #[cfg(windows)]
 fn resolve_union_register_export(name: &[u8], tries: u32, sleep_ms: u32) -> Option<*mut c_void> {
     for attempt in 0..tries.max(1) {
@@ -1378,24 +1101,23 @@ fn resolve_union_register_export(name: &[u8], tries: u32, sleep_ms: u32) -> Opti
 /// Register `handler` on `target` through whichever union owns the process's MinHook instance for
 /// it: the elected hub's when another module exports a registrar, this DLL's own otherwise.
 ///
-/// Use this -- never a bare [`MhHook`] -- for any prologue a second ME3 DLL might also detour.
-/// `scripts/check-shared-hook-rvas.py` is the gate that finds those addresses;
-/// `scripts/me3-dll-conflicts.toml` records each one.
+/// Use this, never a bare [`MhHook`], for any prologue a second ME3 DLL might also detour.
+/// `scripts/check-shared-hook-rvas.py` finds those addresses; `scripts/me3-dll-conflicts.toml`
+/// records each one.
 ///
 /// # Safety
 /// `handler` must be a valid [`UnionFn`] matching `target`'s ABI (<=4 integer/pointer args), and
-/// `orig_slot` must be the `'static` cell that handler reads to call its original. Note that the
-/// value stored there may be the next handler in the chain rather than the game trampoline, so the
-/// handler must call it through the 4-argument [`UnionFn`] signature, not the game's narrower one.
+/// `orig_slot` must be the `'static` cell it reads to call its original. That cell may hold the
+/// next handler in the chain, so the handler must call it through [`UnionFn`], not the game's
+/// narrower signature.
 #[cfg(windows)]
 pub unsafe fn register_shared_hook(
     target: usize,
     handler: UnionFn,
     orig_slot: &'static AtomicUsize,
 ) -> Result<HookRoute, MH_STATUS> {
-    // Unresolved, deliberately -- see [`register_shared_hook_with_budget`], which owns the single
-    // resolve and must own it after the branch, because the two branches resolve in different
-    // images.
+    // Unresolved: [`register_shared_hook_with_budget`] resolves once, after the branch, in the
+    // image that owns the detour.
     unsafe {
         register_shared_hook_with_budget(
             target,
@@ -1409,33 +1131,18 @@ pub unsafe fn register_shared_hook(
 
 /// [`register_shared_hook`] with an explicit resolve budget.
 ///
-/// Pass `tries = 1, sleep_ms = 0` when the caller is driven by a game frame rather than by its own
-/// install thread. The default budget exists because a companion's install thread can outrun me3's
-/// `LoadLibrary` of the hub; a game task tick cannot -- every native in the profile is loaded
-/// long before `CSTaskImp` exists -- so one probe is already the right answer there, and the
-/// polling budget would only be a stall on the game thread when no hub is present at all.
+/// Pass `tries = 1, sleep_ms = 0` from a game-frame caller: every native is loaded long before
+/// `CSTaskImp` exists, so one probe is the answer, and polling would stall the game thread when no
+/// hub is present. The budget also keeps two hub-capable shells from each deciding, on either side
+/// of one poll, that it holds the lowest base (see [`elect_union_host`]).
 ///
-/// The budget carries a second job since the hub became elected rather than named: it is what
-/// keeps two hub-capable shells from each deciding, on either side of a single poll, that it holds
-/// the lowest base in the process. See [`elect_union_host`].
+/// # One resolve, after the branch
 ///
-/// # the single resolve, and why it happens after the branch (2026-08-30)
-///
-/// `target` arrives unresolved and each branch resolves it exactly once, in the image that will
-/// own the detour: a check against the build and the 2.7.2.0 detour allowlist that hands the
-/// address back unchanged.
-///
-/// The rule is older than the native model, and the reason for it is history. Under the deleted
-/// 1.16.2 -> 1.17 translation table this function resolved first and handed the result to both
-/// branches -- and the product branch resolved it a second time, inside `er_quickload.dll`,
-/// because the hub's export calls [`register_union_hook`] like any other caller. A second resolve
-/// normally missed and came back unchanged, but a 1.17 destination could also be some other row's
-/// 1.16.2 source, and then it translated again, to a third, unrelated function. Measured on
-/// er-reload-trace's own hook set: `native_submit` `0x7ac890 -> 0x7ad710`, and `0x7ad710` was
-/// itself a tracked source, `-> 0x7ae590`. From a bare address the two cases were
-/// indistinguishable, which is why the fix was structural rather than a smarter table: resolve
-/// once, at one layer, and leave no path that hands an already-resolved address to something that
-/// resolves again.
+/// `target` arrives unresolved and each branch resolves it once, in the image that owns the detour
+/// (the hub's export calls [`register_union_hook`]). Resolving before the branch made the hub
+/// resolve a second time, which under the old 1.16.2 -> 1.17 translation table re-translated an
+/// address that was also another row's source (er-reload-trace `native_submit`: `0x7ac890 ->
+/// 0x7ad710 -> 0x7ae590`).
 ///
 /// # Safety
 /// Same contract as [`register_shared_hook`].
@@ -1463,7 +1170,7 @@ pub unsafe fn register_shared_hook_with_budget(
             code => Err(mh_status_from_i32(code)),
         };
     }
-    // The product is absent, so this image owns the one resolve.
+    // No other hub, so this image owns the one resolve.
     let target = match resolve_target(
         target,
         &format!("register_shared_hook_with_budget 0x{target:x}"),
@@ -1497,18 +1204,11 @@ pub unsafe fn register_shared_hook5(
     }
 }
 
-/// [`register_shared_hook5`] with an explicit resolve budget.
+/// [`register_shared_hook5`] with an explicit resolve budget; one resolve, after the branch, as in
+/// [`register_shared_hook_with_budget`].
 ///
-/// The single resolve happens after the branch, in the image that will own the detour, for the
-/// reason spelled out in full on [`register_shared_hook_with_budget`]: under the deleted
-/// cross-build translation an address could be both a 1.17 destination and some other row's
-/// 1.16.2 source, so resolving twice could translate it into a third, unrelated function.
-///
-/// A product that does not export `er_effects_union_register5_2720` sends this down the local branch,
-/// which is a real downgrade rather than a neutral fallback -- two MinHook instances on one
-/// prologue is the trampoline corruption this API exists to avoid -- so it gets its own line. It
-/// is still the better failure: the alternative, one export carrying an arity argument, is the
-/// wrong dispatcher arity and no line at all.
+/// A hub without `er_effects_union_register5_2720` sends this down the local branch, which is two
+/// MinHook instances on one prologue if the hub also detours it, so that case logs its own line.
 ///
 /// # Safety
 /// Same contract as [`register_shared_hook5`].
@@ -1525,22 +1225,16 @@ pub unsafe fn register_shared_hook5_with_budget(
             "HOOK SHARED 5-ARG (0x{target:x}): handing the UNRESOLVED address to the elected \
              hub's union, which owns the single resolve for this branch"
         ));
-        // AtomicUsize is a repr(transparent) usize, so handing the hub a `*mut usize` into our
-        // own static is sound; our image outlives every dispatch.
+        // Sound for the reason in `register_shared_hook_with_budget`.
         let slot_ptr = orig_slot.as_ptr();
         return match unsafe { register(target, handler, slot_ptr) } {
             0 => Ok(HookRoute::ProductUnion),
-            // -1 is the export's null-slot rejection, which cannot happen here (the pointer comes
-            // from a live static) -- reported as unknown rather than silently mapped to a status.
             code if code < 0 => Err(MH_STATUS::MH_UNKNOWN),
             code => Err(mh_status_from_i32(code)),
         };
     }
     if resolve_product_union_register(1, 0).is_some() {
-        // A hub is here and publishes the four-argument export but not the five-argument one, so
-        // it predates this path. Worth its own line: the resulting local install is the
-        // two-instance hazard, and the fix is a matching hub build rather than anything at this
-        // call site.
+        // A hub with the four-argument export but not this one predates this path.
         hook_log(format_args!(
             "HOOK SHARED 5-ARG (0x{target:x}): a union hub is loaded but exports no \
              er_effects_union_register5_2720, so this handler takes its own MinHook instance -- if the \
@@ -1548,7 +1242,7 @@ pub unsafe fn register_shared_hook5_with_budget(
              trampolines. Rebuild the hub DLL from the same tree as this shell."
         ));
     }
-    // The product is absent, so this image owns the one resolve.
+    // No other hub, so this image owns the one resolve.
     let target = match resolve_target(
         target,
         &format!("register_shared_hook5_with_budget 0x{target:x}"),
@@ -1560,14 +1254,9 @@ pub unsafe fn register_shared_hook5_with_budget(
         .map(|()| HookRoute::LocalUnion)
 }
 
-/// Register `handler` on a game function entry read out of the running image, through the elected
-/// hub's union, with a jump at the entry followed in the hub.
-///
-/// This is [`register_union_hook_runtime_derived_following_arxan`] for an entry several DLLs
-/// detour. Each DLL calling that one directly drives its own MinHook instance on the entry; this
-/// hands the entry to the hub, so one instance owns it and every DLL's handler chains in one
-/// table. With no hub in the process, or when this image is the hub, it registers on this image's
-/// own union, as [`register_shared_hook`] does.
+/// [`register_union_hook_runtime_derived_following_arxan`] through the elected hub's union, for an
+/// entry several DLLs detour: one MinHook instance owns it, and the hub follows a jump at it. With
+/// no other hub, it registers on this image's own union.
 ///
 /// # Safety
 /// Same contract as [`register_union_hook_runtime_derived_following_arxan`]: `handler` must be a
@@ -1592,14 +1281,12 @@ pub unsafe fn register_shared_hook_following_arxan(
 }
 
 /// [`register_shared_hook_following_arxan`] with an explicit resolve budget; see
-/// [`register_shared_hook_with_budget`] for when one probe is the right budget.
+/// [`register_shared_hook_with_budget`] for when one probe is right.
 ///
-/// A hub that predates `er_effects_union_register_following_arxan_2720` sends this down the local
-/// branch, and that gets its own line, as it does for the five-argument path: the hub and this
-/// image then each own a MinHook instance on any entry both detour. They no longer overwrite each
-/// other, because every union registration holds the process-wide hook lock from its read of the
-/// entry to its enable, but the handlers then sit in two chains, one detour stacked on the other,
-/// rather than in one table.
+/// A hub without `er_effects_union_register_following_arxan_2720` sends this down the local
+/// branch, with its own log line. The two instances do not overwrite each other (every union
+/// registration holds the process-wide hook lock from its read to its enable), but the handlers
+/// sit in two stacked chains instead of one table.
 ///
 /// # Safety
 /// Same contract as [`register_shared_hook_following_arxan`].
@@ -1621,8 +1308,7 @@ pub unsafe fn register_shared_hook_following_arxan_with_budget(
             "HOOK SHARED ENTRY (0x{entry:x}): handing the runtime-derived entry to the elected \
              hub's union, which follows a jump at it and owns the one detour"
         ));
-        // AtomicUsize is a repr(transparent) usize, so handing the hub a `*mut usize` into our
-        // own static is sound; our image outlives every dispatch.
+        // Sound for the reason in `register_shared_hook_with_budget`.
         let slot_ptr = orig_slot.as_ptr();
         return match unsafe { register(entry, handler, slot_ptr) } {
             0 => Ok(HookRoute::ProductUnion),
@@ -1661,30 +1347,16 @@ fn mh_status_from_i32(code: i32) -> MH_STATUS {
     }
 }
 
-/// Central hook registry (2026-07-16). Every MinHook detour creation records its target game address
-/// here. MinHook binds only one detour per address: when a second feature hooks an address that is
-/// already claimed, MH_CreateHook returns MH_ERROR_ALREADY_CREATED and the loser's handler never runs.
-/// Which detour wins depends on thread install order, so on native Windows it is a non-deterministic
-/// race (Wine's scheduler happens to be consistent, which is why it looks fine there). This registry
-/// turns that invisible race into an explicit logged collision at install time, naming the game offset
-/// and both detours -- so a contested address (the root of the menu flakiness) is visible immediately
-/// instead of surfacing as a flaky runtime bug. Idea + design credit: user, 2026-07-16.
+/// Central hook registry: every MinHook detour creation records its target here. A second
+/// `MH_CreateHook` on an address returns `MH_ERROR_ALREADY_CREATED` and the loser never runs; which
+/// one wins depends on thread install order (non-deterministic on native Windows, consistent under
+/// Wine), so the registry logs the collision at install time, naming the offset and both detours.
 ///
-/// # union-installed hooks are recorded here too (2026-08-31)
-///
-/// Until that date they were not, and the collision line therefore named an empty owner set in
-/// exactly the configuration it exists to explain. Measured in run `br-20260831-160354-2513`, on
-/// 1.17.0: the union took `0x14067c050` and `0x14067c0e0` at boot (+1172ms/+1288ms) for the menu
-/// trace's `b80_loadsavedata` / `b80_deserialize` observers; the system-quit in-world load
-/// guard and RequestLoadSlot guard then bare-`MhHook::new`'d those same two addresses, got
-/// `MH_ERROR_ALREADY_CREATED`, and the registry reported `already hooked by detour(s) []`. The
-/// counterparty was in the same log five thousand lines earlier under a different message, so the
-/// one field a reader needs was blank precisely where they needed it -- and two save-safety guards
-/// were silently absent from a load path with nothing naming what had taken their address.
-///
-/// Rows now carry [`HookOwner`], so a collision says whether the incumbent is a bare detour (a
-/// genuine contest -- one of the two never runs) or the union (chainable -- the newcomer should be
-/// registering through it rather than through MinHook).
+/// Rows carry [`HookOwner`], so a collision says whether the incumbent is a bare detour (a real
+/// contest) or the union (the newcomer should register through it). Union hooks are recorded too:
+/// without them, run `br-20260831-160354-2513` (1.17.0) reported `already hooked by detour(s) []`
+/// when two save-safety guards bare-hooked `0x14067c050` / `0x14067c0e0`, which the union already
+/// owned for the menu trace's observers.
 static HOOK_REGISTRY: Mutex<Vec<HookRegistration>> = Mutex::new(Vec::new());
 
 /// One recorded registration: which game address, whose detour, and by which installer.
@@ -1694,12 +1366,9 @@ struct HookRegistration {
     owner: HookOwner,
 }
 
-/// Which INSTALLER claimed an address -- and therefore what a second claim on it means.
-///
-/// The distinction is the whole reason the owner is recorded. Two bare detours on one address is a
-/// contest MinHook settles by silently dropping one. A bare detour arriving at an address the union
-/// already owns is not a contest to be won: it is a call-site bug with a mechanical fix (register
-/// through the union and chain), and naming the incumbent is what tells the two cases apart.
+/// Which installer claimed an address, and so what a second claim means: two bare detours is a
+/// contest MinHook settles by dropping one; a bare detour on a union-owned address is a call-site
+/// bug fixed by registering through the union.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HookOwner {
     /// A bare [`MhHook`] detour, holding MinHook's single slot for this address by itself.
@@ -1710,8 +1379,7 @@ enum HookOwner {
 }
 
 impl HookOwner {
-    /// How an owner is named in the collision/duplicate lines. `Bare` renders as the plain offset
-    /// the pre-2026-08-31 message used, so the ordinary case reads exactly as it always did.
+    /// How an owner is named in the collision/duplicate lines. `Bare` renders as the plain offset.
     fn label(self, detour: usize, off: &dyn Fn(usize) -> String) -> String {
         match self {
             HookOwner::Bare => off(detour),
@@ -1731,27 +1399,18 @@ enum RegistryVerdict {
     Collision,
 }
 
-/// Classify a registration against the address's existing rows.
-///
-/// Split out from [`registry_record`] so the rule is testable on the host: the recording half
-/// needs `dll_base`, which is a Win32 call, while the decision -- the part that was wrong -- is
-/// pure. `MH_ERROR_ALREADY_CREATED` forces a collision even with no prior row, because that is
-/// MinHook reporting an owner this registry never saw (a hook installed before the logger existed,
-/// or by a different MinHook instance in another DLL).
+/// Classify a registration against the address's existing rows. Pure, so it is host-testable (the
+/// recording half needs `dll_base`, a Win32 call). `MH_ERROR_ALREADY_CREATED` forces a collision
+/// even with no prior row: MinHook knows an owner this registry never saw (installed before the
+/// logger, or by another DLL's MinHook instance).
 fn registry_verdict(
     prior: &[(usize, HookOwner)],
     detour: usize,
     owner: HookOwner,
     create_status: MH_STATUS,
 ) -> RegistryVerdict {
-    // A duplicate is not a collision, and conflating them costs an investigation. When every
-    // prior registration at this address names the same detour from the same installer, one owner
-    // registered twice -- its handler is live either way, and the fix is at the caller (an install
-    // that races itself, e.g. two `Once` gates calling one install fn). A collision is two
-    // different detours contesting one address, where the loser's handler genuinely never fires
-    // and the fix is the shared/union registry. Measured 2026-08-30: `title-cover-part-a`'s
-    // named-child binder logged the collision wording against itself at 1.17.0 0x14074b140 and read
-    // exactly like the real `title-cover-part-b` conflict from the run before it.
+    // Every prior row is the same detour from the same installer: one owner registered twice (e.g.
+    // two `Once` gates calling one install fn). Its handler is live and the fix is at the caller.
     if !prior.is_empty() && prior.iter().all(|(d, o)| *d == detour && *o == owner) {
         return RegistryVerdict::Duplicate;
     }
@@ -1761,9 +1420,8 @@ fn registry_verdict(
     RegistryVerdict::Fresh
 }
 
-/// Render the incumbent list for a collision line, naming each owner's INSTALLER as well as its
-/// offset. An empty list here now means genuinely nothing recorded (MinHook knows an owner this
-/// process never registered), rather than "a union hook that was never written down".
+/// Render the incumbent list for a collision line, naming each owner's installer and offset. An
+/// empty list means MinHook knows an owner this process never registered.
 fn render_prior_owners(prior: &[(usize, HookOwner)], off: &dyn Fn(usize) -> String) -> String {
     prior
         .iter()
@@ -1813,11 +1471,8 @@ fn registry_record(target: usize, detour: usize, create_status: MH_STATUS, owner
             .map(|row| (row.detour, row.owner))
             .collect();
         let verdict = registry_verdict(&prior, detour, owner, create_status);
-        // A row means MINHOOK accepted a create at this address for this detour -- so a create that
-        // failed must not leave one. Before 2026-08-31 every attempt was recorded, so the loser of a
-        // collision became a permanent phantom "owner" and a third registrant was told the address
-        // belongs to a detour that was never bound. Silence about a real owner and confidence about
-        // a fictional one are the same defect from opposite ends.
+        // A row means MinHook accepted a create for this detour, so a failed create leaves none;
+        // otherwise a collision's loser would be reported as a phantom owner.
         if create_status == MH_STATUS::MH_OK {
             reg.push(HookRegistration {
                 target,
@@ -1842,12 +1497,9 @@ fn registry_record(target: usize, detour: usize, create_status: MH_STATUS, owner
     }
 }
 
-/// Record a union handler that chained onto an address the union already owns.
-///
-/// Deliberately silent: chaining is the union's designed behaviour and
-/// [`register_union_hook_resolved`] already logs `HOOK UNION: ... now chains N handlers` for it.
-/// What this adds is the row, so that a later bare `MhHook::new` on the same address can be told
-/// who it is colliding with instead of reporting an empty owner set.
+/// Record a union handler that chained onto an address the union already owns. Silent (the union
+/// logs `HOOK UNION: ... now chains N handlers`); the row lets a later bare `MhHook::new` name who
+/// it collides with.
 fn registry_note_union_chain(target: usize, handler: usize) {
     if let Ok(mut reg) = HOOK_REGISTRY.lock() {
         reg.push(HookRegistration {
@@ -1889,10 +1541,8 @@ unsafe extern "system" {
     pub fn MH_QueueEnableHook(pTarget: *mut c_void) -> MH_STATUS;
     pub fn MH_QueueDisableHook(pTarget: *mut c_void) -> MH_STATUS;
 
-    // The four that freeze. Renamed rather than exported, so nothing can reach MinHook's
-    // thread-suspending entry points without passing through the guard below. See
-    // [`freeze_guard`] for what that guard is for; the wrappers keep the original names and
-    // signatures, so every existing call site is unchanged.
+    // The four entry points that freeze threads, linked under other names so nothing reaches them
+    // except through the [`freeze_guard`] wrappers below, which keep the original names.
     #[link_name = "MH_Uninitialize"]
     fn MH_Uninitialize_unguarded() -> MH_STATUS;
     #[link_name = "MH_EnableHook"]
@@ -1932,49 +1582,29 @@ pub unsafe fn MH_Uninitialize() -> MH_STATUS {
 }
 
 /// One process-wide lock around every MinHook entry point that suspends threads, and around every
-/// union registration from its first read of the target to its enable.
+/// union registration from its first read of the target to its enable (the read-then-patch race
+/// `register_union_hook_located` describes). It nests: `MH_EnableHook` takes it again on the same
+/// thread.
 ///
-/// The second use is the read-then-patch race `register_union_hook_located` documents: a
-/// registration holds this from before it reads the entry until `MH_EnableHook` returns, so no
-/// other image can copy the same pristine prologue in between. It nests: `MH_EnableHook` takes it
-/// again on the same thread.
+/// # The deadlock it prevents
 ///
-/// # The deadlock this exists to prevent
+/// MinHook's `Freeze()` snapshots the process (`CreateToolhelp32Snapshot`) and calls
+/// `SuspendThread` on every other thread before writing a detour. Each cdylib links its own
+/// MinHook, so there are as many independent freezers as DLLs, each installing concurrently from a
+/// thread spawned in `DllMain`. If thread A's `Freeze` suspends thread B while B is inside
+/// `SuspendThread`, on Wine (a wineserver round trip per call) B's request never completes.
+/// Measured 2026-09-04 and 2026-09-08 (run br-20260908-195845-d694, wedged at +576ms during hook
+/// installation): 62 threads in state `S`, wchan `anon_pipe_read` x48 including the leader,
+/// wineserver idle in `do_epoll_wait`. Intermittent, because two short freeze windows must overlap.
 ///
-/// MinHook's `Freeze()` takes a `CreateToolhelp32Snapshot` and calls `SuspendThread` on every
-/// other thread in the process before it writes a detour, then resumes them. That is correct for
-/// one MinHook. This workspace ships twenty-one cdylibs, each of which statically links its own
-/// MinHook instance -- deliberately, since the hook union owns exactly one instance per DLL -- so
-/// there are twenty-one independent freezers with twenty-one independent locks, and MinHook's own
-/// critical section serialises none of them against each other. Each shell then installs its hooks
-/// from a thread it spawned out of `DllMain`, so those twenty-one installer threads run at the
-/// same time by construction.
+/// # A named mutex, not a `static`
 ///
-/// Two of them overlapping is the bug: thread A's `Freeze` suspends thread B while B is itself
-/// inside `SuspendThread`, and on Wine every one of those calls is a wineserver round trip, so the
-/// suspended requester never returns and its request never completes. Measured on 2026-09-04 and
-/// again on 2026-09-08 (run br-20260908-195845-d694, wedged at +576ms during hook installation,
-/// every DLL's log frozen at the same instant): 62 threads all in state `S`, wchan
-/// `anon_pipe_read` x48 including the leader, and wineserver itself idle in `do_epoll_wait` --
-/// nothing pending on its side, because the threads that would have had requests outstanding were
-/// suspended before they could make them.
+/// A `static` is per DLL, like MinHook's own lock. A named kernel mutex is one object across
+/// modules, scoped to this process by name (two game instances do not serialise), and reentrant
+/// for the owning thread, so a hook installed from another hook's callback cannot self-deadlock.
 ///
-/// It is intermittent for the reason the mechanism predicts: it needs two freeze windows to
-/// overlap, and each is short. That is also why a lock is the whole fix -- there is nothing wrong
-/// with any single freeze.
-///
-/// # Why a named mutex rather than a `static`
-///
-/// A Rust `static` is per-DLL here, exactly like MinHook's own lock, so it would serialise each
-/// shell against itself and nothing else -- the same non-fix twenty-one times over. A named
-/// kernel mutex is one object no matter how many modules open it, which is the property required.
-/// It is scoped to this process by name, so two Elden Ring instances do not serialise against each
-/// other, and it is reentrant for the owning thread, so a hook installed from inside another
-/// hook's callback cannot self-deadlock.
-///
-/// Every failure path here proceeds unguarded rather than refusing. A hook that is not installed
-/// is a feature that is silently missing for the whole run; an unserialised freeze is a boot that
-/// usually works. Neither is good and the first one is worse.
+/// Every failure path proceeds unguarded: a missing hook loses a feature for the run, while an
+/// unserialised freeze is a boot that usually works.
 #[cfg(windows)]
 mod freeze_guard {
     use core::ffi::c_void;
@@ -1992,13 +1622,11 @@ mod freeze_guard {
     }
 
     const WAIT_OBJECT_0: u32 = 0x0000_0000;
-    /// The holder died without releasing. The lock is ours and the protected state is MinHook's
-    /// own, which a dead thread cannot have left half-written here -- so this is as good as
-    /// acquiring.
+    /// The holder died without releasing. The protected state is MinHook's own, which a dead
+    /// thread cannot have left half-written here, so this counts as acquiring.
     const WAIT_ABANDONED: u32 = 0x0000_0080;
-    /// Long enough that a real freeze (a snapshot plus a suspend/resume pair per thread, roughly
-    /// sixty threads, on Wine) is never cut off, short enough that a wedged holder costs one boot
-    /// rather than hanging the process forever.
+    /// Long enough for a real freeze (a snapshot plus a suspend/resume per thread, ~60 threads on
+    /// Wine), short enough that a wedged holder costs one boot instead of a hang.
     const FREEZE_LOCK_TIMEOUT_MS: u32 = 5_000;
 
     /// The opened mutex, or `usize::MAX` once opening has failed and should not be retried.
@@ -2089,25 +1717,12 @@ impl MH_STATUS {
     }
 }
 
-// ============================================================================
-// build gate (2026-08-28). Every game address in this workspace is a 2.7.2.0 rva. A detour
-// installed at an address from another patch does not fail -- it lands mid-function and corrupts
-// the game: when 1.17 shipped, `0x1407ada40` went from a real prologue to `xor r15d, r15d`, and
-// hooking it killed a boot with an access violation whose backtrace blamed game code.
-//
-// MinHook cannot catch this. It refuses only what it cannot decode; mid-function bytes that happen
-// to decode are installed happily. So the check has to be "is this the build these addresses were
-// measured on, and is this address a detour target", asked once, here, where every detour in every
-// DLL of this workspace passes through.
-//
-// Scope is the detour installers plus the two rva-taking byte primitives, `patch_3byte_stub` and
-// `apply_xor_ret_stub`, which refuse on another build rather than write into whatever is there.
-//
-// `write_code_byte` stays ungated on purpose: it takes an absolute address that its callers
-// discover themselves, so there is no RVA whose build matters and a gate could only refuse work
-// that is already version-agnostic. The caller that established this was `er-ersc-sigshim`, retired
-// 2026-09-03 with support for old Seamless builds; the property is about the argument, not it.
-// ============================================================================
+// Build gate. Every game address in this workspace is a 2.7.2.0 rva. A detour at an address from
+// another patch does not fail; it lands mid-function (when 1.17 shipped, `0x1407ada40` went from a
+// prologue to `xor r15d, r15d`, and hooking it crashed boot with a backtrace blaming game code).
+// MinHook refuses only bytes it cannot decode, so every detour installer asks the build first, as
+// do the rva-taking byte primitives `patch_3byte_stub` and `apply_xor_ret_stub`. `write_code_byte`
+// takes an absolute address its callers discover themselves, so it has no rva to gate.
 
 /// Whether a detour may go at `target` on the build that is running.
 ///
@@ -2117,10 +1732,8 @@ impl MH_STATUS {
 ///   is the only safe answer: an address from another patch is routinely mid-instruction, and a
 ///   data global or a call site is never a prologue.
 fn resolve_target(target: usize, what: &str) -> Option<usize> {
-    // The decision lives in `er-game-base`, because a stale address is just as reachable as a
-    // direct call as it is as a detour, and one copy of the build rule is the only way both paths
-    // can agree. The hook log keeps its own line so a reader of the hook log is not sent to a
-    // second file to find out why a hook is missing.
+    // The rule lives in `er-game-base` so direct calls and detours share it; the hook log still
+    // gets its own line.
     let resolved = er_game_base::game_build::resolve_detour_address(target, what);
     if resolved.is_none() {
         hook_log(format_args!(
@@ -2154,22 +1767,14 @@ impl MhHook {
         unsafe { Self::create(addr, hook_impl) }
     }
 
-    /// [`MhHook::new`] for an address the caller derived at runtime on the running build.
-    ///
-    /// The precondition, in one line: the caller found this address by scanning or reading the
-    /// image that is actually loaded -- an AOB hit in `.text`, a function pointer read out of a
-    /// live vtable -- so it is already correct for this build and needs no allowlist row.
-    ///
-    /// This is the [`MhHook`] half of [`register_union_hook_runtime_derived`], and the reasoning
-    /// is all there: the constant allowlist cannot describe a scanned address, and what stands in
-    /// for it is the running image's own `.pdata` -- entry or unwind-less leaf with room for
-    /// MinHook's five bytes, never an address inside another function's body.
+    /// [`MhHook::new`] for an address derived from the running image: the [`MhHook`] half of
+    /// [`register_union_hook_runtime_derived`], audited against the image's `.pdata` instead of
+    /// the allowlist.
     ///
     /// # Safety
     ///
     /// Same contract as [`MhHook::new`], plus: `addr` must have been derived from the running
-    /// image. Passing a constant here is a bug this cannot detect -- the constant skips the
-    /// allowlist that was its only check.
+    /// image.
     pub unsafe fn new_runtime_derived(
         addr: *mut c_void,
         hook_impl: *mut c_void,
@@ -2189,13 +1794,10 @@ impl MhHook {
     }
 
     /// [`MhHook::new_runtime_derived`] for a game function entry Arxan may have stubbed: the
-    /// detour is written where [`detour_target_following_arxan`] says the code is, so a hook on a
-    /// stub does not catch nothing while reporting itself installed.
+    /// detour is written where [`detour_target_following_arxan`] says the code is.
     ///
-    /// This is the shape for a target the union dispatchers cannot carry -- a float argument, or
-    /// a signature the caller must keep exact -- which is why it is not
-    /// [`register_union_hook_runtime_derived_following_arxan`]. It takes the prologue alone, so
-    /// nothing else may detour the same function.
+    /// For a target the union dispatchers cannot carry (a float argument, or a signature that must
+    /// stay exact). It takes the prologue alone, so nothing else may detour the same function.
     ///
     /// # Safety
     ///
@@ -2213,8 +1815,7 @@ impl MhHook {
         unsafe { Self::create(target as *mut c_void, hook_impl) }
     }
 
-    /// The MinHook call itself, shared by both entry points so they can differ only in how `addr`
-    /// was established. Duplicating these four lines is how the two would drift apart.
+    /// The MinHook call every entry point shares; they differ only in how `addr` was established.
     ///
     /// # Safety
     ///
@@ -2251,24 +1852,10 @@ impl MhHook {
     }
 }
 
-// ============================================================================
-// raw code-patch PRIMITIVES (moved from `er-quickload/src/experiments/mem.rs`,
-// docs/plans/experiments-crate-targets.md S5). Behaviour-preserving move: the bodies are the
-// product's, and every log string is unchanged. They belong here because they are the same
-// "reach into the game image and rewrite bytes" capability MinHook itself provides, and both
-// consumers (the product DLL and er-title-flow) already depend on this crate -- so hosting them
-// here deletes the two `TitleFlowHost` fn-pointer seams that existed only to reach back into the
-// product for them.
-//
-// Kept as two functions rather than one because their log text differs and this is a move, not a
-// redesign. `apply_xor_ret_stub` is `patch_3byte_stub` plus a success line and an
-// "online-disable"-prefixed abort line; deduping them changes what a diagnostic log says and is
-// deliberately left for a separate slice.
-//
-// The `windows` crate is not pulled in for this -- er-hook has zero `[dependencies]` and keeps it
-// that way, following the raw-extern pattern already used above for `GetModuleHandleExW` and the
-// `MH_*` family.
-// ============================================================================
+// Raw code-patch primitives, here because both consumers (the product DLL and er-title-flow)
+// depend on this crate. `apply_xor_ret_stub` is `patch_3byte_stub` with different log text, kept
+// separate so the diagnostic lines stay as they are. Win32 calls use raw externs, like
+// `GetModuleHandleExW` and the `MH_*` family, rather than the `windows` crate.
 
 /// Init value for the `VirtualProtect` out-params; overwritten by the call.
 const PAGE_PROTECT_UNSET: u32 = 0;
@@ -2302,12 +1889,9 @@ unsafe extern "system" {
 /// visibly agree on one length.
 const ONE_CODE_BYTE: usize = 1;
 
-/// The page operations a code-byte write performs, behind a seam. [`Win32CodePage`] is the only
-/// production implementation; the seam exists because the two ways this primitive can be wrong are
-/// both invisible to a compile check -- a page left `PAGE_EXECUTE_READWRITE` after the write, and a
-/// refused protection change that stores the byte anyway -- so the sequence is asserted on the host
-/// instead of only in a game. `er-scaleform-hooks` keeps its native hook owner testable the same
-/// way.
+/// The page operations a code-byte write performs, behind a seam so the sequence is asserted on the
+/// host: a page left `PAGE_EXECUTE_READWRITE`, or a refused protection change that stores anyway,
+/// is invisible to a compile check. [`Win32CodePage`] is the only production implementation.
 trait CodePageOps {
     /// `VirtualProtect`: returns whether the protection change was allowed, writing the previous
     /// protection into `old_protect`.
@@ -2379,18 +1963,15 @@ impl CodePageOps for Win32CodePage {
     }
 }
 
-/// Write a single byte of executable code at `address`, with the protection dance the write needs:
-/// `PAGE_EXECUTE_READWRITE`, the store, the original protection back, then an instruction-cache
-/// flush so threads already inside that code see the new byte.
+/// Write one byte of executable code at `address`: `PAGE_EXECUTE_READWRITE`, the store, the
+/// original protection back, then an instruction-cache flush.
 ///
-/// Returns whether `VirtualProtect` allowed the write. It deliberately does not report whether the
-/// byte landed: a caller patching game code should read it back, because another mod can own the
-/// same address, and a successful `VirtualProtect` says nothing about that.
+/// Returns whether `VirtualProtect` allowed the write, not whether the byte landed: another mod can
+/// own the address, so a caller patching game code should read it back.
 ///
-/// Unlike [`patch_3byte_stub`] and [`apply_xor_ret_stub`], this neither checks the build nor
-/// validates the byte it overwrites. Those two take a 2.7.2.0 RVA and so can do both; this one
-/// takes an absolute address its caller discovered at runtime -- often in a foreign module -- so
-/// there is no build to check it against, and the caller owns the check.
+/// Unlike [`patch_3byte_stub`] and [`apply_xor_ret_stub`], this checks neither the build nor the
+/// overwritten byte: the address is absolute and found at runtime, often in a foreign module, so
+/// the caller owns the check.
 ///
 /// # Safety
 ///
@@ -2402,32 +1983,17 @@ pub unsafe fn write_code_byte(address: usize, value: u8) -> bool {
     unsafe { write_code_byte_with(&mut Win32CodePage, address, value) }
 }
 
-/// Write a self-contained 3-byte return stub at `base+rva` after validating the expected first
-/// byte. RWX via VirtualProtect, write, restore, icache flush. Returns true on success. Shared by
-/// the gate-force patches (foreground / sign-in / user-index).
+/// Write a self-contained 3-byte return stub at `base+rva` after checking the expected first byte.
+/// RWX via VirtualProtect, write, restore, icache flush. Returns true on success. Used by the
+/// gate-force patches (foreground / sign-in / user-index).
 ///
-/// # Why the address is resolved first (2026-08-30)
-///
-/// `rva` is a 2.7.2.0 RVA like every other address in this workspace, and `resolve_game_address`
-/// refuses it on any other build. The expected-first-byte check is not a version gate, and it
-/// used to be doing double duty as one. Measured against `eldenring-deobf-1.17.bin`, when the
-/// callers still spelled 1.16.2 RVAs: at those stale RVAs 1.17 held `40 53`, `02 00` and `d5 00`
-/// where `0x40`, `0x40` and `0x4c` were expected -- so all three patches aborted and reported
-/// `byte ... is 0x02, expected 0x40`, which reads as a stale signature and sends the reader
-/// hunting for a changed prologue. The real cause was that the functions had moved (to 1.17
-/// 0xe58110, 0x24151c0 and 0x2411ca0, each `IDENTICAL` over 71-90 instructions). Asking the build
-/// first makes an address from another build say refused instead of impersonating a signature
-/// change.
-///
-/// The byte check stays and still earns its place: it is what confirms the resolved destination is
-/// the entry the caller means. `resolve_game_address` (not `resolve_detour_address`) is the right
-/// question here -- this writes three self-contained bytes and relocates nothing, so it does not
-/// need MinHook's five-relocatable-bytes audit.
-///
-/// It is no longer the only check, though, because on its own it is far too weak to be one: the
-/// resolved address is also audited by `detour_site::write_site_is_sound` for three bytes, which
-/// refuses an address inside another function's declared body. See the comment at that call for
-/// why a single REX prefix passes by coincidence.
+/// The build is checked first, with `resolve_game_address` (not `resolve_detour_address`: three
+/// self-contained bytes relocate nothing). The first-byte check is not a version gate: measured on
+/// `eldenring-deobf-1.17.bin` at stale 1.16.2 RVAs, 1.17 held `40 53`, `02 00` and `d5 00` where
+/// `0x40`, `0x40` and `0x4c` were expected, and the abort read as a changed signature while the
+/// functions had moved (to 1.17 0xe58110, 0x24151c0 and 0x2411ca0). The byte check confirms the
+/// entry; `detour_site::write_site_is_sound` additionally refuses an address inside another
+/// function's body.
 #[cfg(windows)]
 pub fn patch_3byte_stub(
     base: usize,
@@ -2443,12 +2009,9 @@ pub fn patch_3byte_stub(
         ));
         return false;
     };
-    // One byte is not a signature, so the site is audited before it is trusted. `expected_first`
-    // is `0x48`, `0x40`, `0x40` and `0x4c` at the four live call sites -- REX prefixes, which open
-    // a large fraction of the image, so on a build that moved the function the check passes by
-    // coincidence far more often than it fails and three bytes go into unrelated code. Measured
-    // 2026-08-30: at the stale 1.16.2 RVAs the callers then spelled, on 1.17, all four targets
-    // were mid-function.
+    // One byte is not a signature: `expected_first` is `0x48`, `0x40`, `0x40` and `0x4c` at the
+    // four call sites, REX prefixes that open a large fraction of the image. Measured 2026-08-30:
+    // at the stale 1.16.2 RVAs on 1.17, all four targets were mid-function.
     if !detour_site::write_site_is_sound(address, STUB_LEN as u32, label) {
         return false;
     }
@@ -2492,21 +2055,12 @@ pub fn patch_3byte_stub(
 
 /// Put back the bytes a 3-byte stub overwrote, at `base+rva`.
 ///
-/// # Why this is not [`patch_3byte_stub`] with the arguments swapped
+/// Not [`patch_3byte_stub`] with swapped arguments: after a stub is written the site opens
+/// `31 c0 c3`, a body rather than a prologue, so [`detour_site::write_site_is_sound`] would reject
+/// it. Instead all three bytes must equal the stub this crate wrote, which declines a drifted
+/// address, a build that refused the original patch, and a second restore.
 ///
-/// That function audits its target with [`detour_site::write_site_is_sound`], which asks whether
-/// the address looks like a function entry. After a stub has been written the site opens
-/// `31 c0 c3` -- a body, not a prologue -- so the audit that protects the first write rejects the
-/// second one.
-///
-/// The check here is stronger than the audit it replaces rather than weaker. All three bytes must
-/// equal the stub this crate wrote, so the write proceeds only from a site that is demonstrably
-/// our own patch and nothing else: a drifted address, a build that refused the original patch, or
-/// a second restore all fail to match and are declined. A one-byte prologue check cannot say that
-/// much -- `0x48` is a REX prefix and opens a large fraction of the image.
-///
-/// Returns whether the original bytes are in place when it returns, so a caller that restores
-/// once can log the outcome rather than assume it.
+/// Returns whether the original bytes are in place when it returns.
 #[cfg(windows)]
 pub fn restore_3byte_stub(
     base: usize,
@@ -2571,13 +2125,9 @@ pub fn restore_3byte_stub(
     true
 }
 
-/// Patch a 0x48-prologue function body to `xor eax,eax; ret` (return 0) at `base+rva`. Validates
-/// the expected first byte, VirtualProtects RWX, writes the 3-byte stub, restores protection, and
-/// flushes the icache. Used to force-offline the IsOnlineMode getter + login-readiness predicate.
-///
-/// `expected_first` and `stub` were `ONLINE_DISABLE_EXPECTED_FIRST` / `ONLINE_DISABLE_STUB` read
-/// from product constants; they are parameters now because this crate cannot see the product's
-/// constant tree. Callers pass the same two values, so the rendered log text is unchanged.
+/// Patch a 0x48-prologue function body to `xor eax,eax; ret` (return 0) at `base+rva`, with the
+/// checks of [`patch_3byte_stub`]. Used to force-offline the IsOnlineMode getter and the
+/// login-readiness predicate; callers pass `ONLINE_DISABLE_EXPECTED_FIRST` / `ONLINE_DISABLE_STUB`.
 #[cfg(windows)]
 pub fn apply_xor_ret_stub(
     base: usize,
@@ -2586,9 +2136,7 @@ pub fn apply_xor_ret_stub(
     stub: [u8; STUB_LEN],
     label: &str,
 ) {
-    // Resolved first, for the reason spelled out on `patch_3byte_stub`: the expected-first-byte
-    // check is an entry-point confirmation, not a version gate, and on a build that moved the
-    // function it reports a byte mismatch that reads as a changed signature.
+    // Resolved first, as in `patch_3byte_stub`.
     let Some(address) = er_game_base::game_build::resolve_game_address(base + rva, label) else {
         hook_log(format_args!(
             "online-disable: REFUSED {label} -- rva 0x{rva:x} was measured on 2.7.2.0 and the \
@@ -2597,8 +2145,7 @@ pub fn apply_xor_ret_stub(
         ));
         return;
     };
-    // Audited before the byte check, for the reason spelled out on [`patch_3byte_stub`]: one REX
-    // prefix is not a signature, and a mid-function address passes it routinely.
+    // Audited before the byte check, as in [`patch_3byte_stub`].
     if !detour_site::write_site_is_sound(address, STUB_LEN as u32, label) {
         return;
     }

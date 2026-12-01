@@ -1,8 +1,7 @@
 // Is the destination the loaded save? -- identity, path normalization and all-or-nothing writes
 // for the save-destination commit.
 //
-// Extracted into `er-quit-menu-core` in S7. The product DLL keeps a root shim that re-exports this
-// module's pure path/identity/write helpers while native runtime ownership remains in the product.
+// The product DLL re-exports this module's pure path/identity/write helpers.
 //
 // # Why a string compare is not an answer
 //
@@ -11,7 +10,7 @@
 // makes the commit seed and redirect the loaded save onto itself; the native write then lands
 // correctly, the live-file stamp moves because it is the destination, the safety net reads that as
 // "the redirect leaked", and it writes the pre-fire snapshot back over the save that just
-// succeeded -- logging that it restored the file it destroyed.
+// succeeded.
 //
 // One file has many spellings, and this process sees several of them at once:
 //
@@ -321,15 +320,10 @@ pub fn save_dest_write_atomic(path: &Path, bytes: &[u8], tag: &str) -> Result<()
 /// The pid is what makes the tests independent. Every suite in this crate wipes its directory on
 /// entry, `%TEMP%` is one shared directory for every process in the wine prefix, and two test
 /// binaries running at once -- two checkouts, the gate run twice over, or two agents running
-/// `check.sh` concurrently -- then delete each other's files mid-test. Measured both ways, with
-/// nothing wrong in the code under test either time: a `rename` onto a target whose parent had
-/// just been removed came back `File not found (os error 2)`, and the identity tests below
-/// answered `Unknown` from two probes that were `Absent` only because a sibling process had wiped
-/// the directory between the `fs::write` and the probe.
+/// `check.sh` concurrently -- then delete each other's files mid-test.
 ///
 /// It lives at module scope rather than inside either `#[cfg(test)]` module so the whole crate
-/// shares one implementation. A private copy per test module is exactly how the identity tests
-/// came to use a fixed name while the commit tests next door were already pid-keyed.
+/// shares one implementation.
 #[cfg(all(test, windows))]
 pub(crate) fn save_dest_test_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -413,10 +407,8 @@ mod save_dest_identity_tests {
         assert_eq!(save_dest_normalize_wide(&[0]), None);
     }
 
-    /// The defect, end to end. Two different paths that are one file must come back `SameFile`,
-    /// and the normalized text must not be what says so -- that is precisely the case a string
-    /// compare gets wrong, and getting it wrong makes the commit redirect the loaded save onto
-    /// itself and then restore a pre-save snapshot over the save that just succeeded.
+    /// Two different paths that are one file must come back `SameFile`, and the normalized text
+    /// must not be what says so -- the case a string compare gets wrong.
     ///
     /// A hard link is the portable stand-in for the Wine `C:` / `Z:` views of one prefix: same
     /// volume, same file index, unrelated paths. Skipped rather than failed where the filesystem

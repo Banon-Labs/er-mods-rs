@@ -2,28 +2,13 @@
 # Prove `scripts/er-push-watched.sh` refuses to push a local ref that carries no commit main does
 # not already have, before it runs the push or anything the push would trigger.
 #
-# The defect this pins, measured 2026-09-14. An orchestrator pushed `worktree-agent-<id>` to an
-# open pull request's branch and overwrote it with main. That local branch had never moved: three
-# earlier pushes in the session had correctly used the `worktree-agent-<id>` pattern, and the
-# fourth agent's brief had deliberately broken it by sending the agent to commit on the PR branch
-# instead. So the ref that was pushed still pointed at the main its worktree was created from, the
-# PR branch lost two commits, and recovery needed a `--force-with-lease` pinned to the sha that
-# had just been overwritten. `git log --oneline -2 <ref>` would have shown main's own subject
-# sitting on top.
+# On 2026-09-14 a worktree branch that had never moved was pushed to a PR branch and took two
+# commits off it.
 #
-# Why the fixture is built rather than the answers typed. Every assertion here turns on what git
-# itself does -- what `--force-with-lease` accepts, what a fetch writes to `FETCH_HEAD`, what
-# `rev-list --count` returns across a stale tracking ref -- so the cases drive real `git push` and
-# `git fetch` invocations against a real bare remote under mktemp. A test that asserted those
-# answers from this file would be proving its own author's guess.
-#
-# Why a stub pre-push hook. In the real repository that hook is where `scripts/check.sh` runs, and
-# ten to fifteen minutes of gates ending in the wrong push is the waste being closed. The fixture
-# installs a hook that only records that it ran, so "the refusal happened before any gate" is an
-# observable fact rather than a claim about where a line sits in a file.
-#
-# Nothing here touches the repository it lives in: every git invocation names the fixture, and the
-# remote is always a path under mktemp.
+# The cases drive real `git push` and `git fetch` against a bare remote under mktemp, since every
+# assertion turns on what git does (`--force-with-lease`, `FETCH_HEAD`, `rev-list --count`). The
+# stub pre-push hook only records that it ran, so "refused before any gate" is observable. Every
+# git invocation names the fixture, never this repository.
 set -uo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -31,14 +16,7 @@ push_watched="$repo_root/scripts/er-push-watched.sh"
 
 fail=0
 ok() { printf '  ok    %s\n' "$1"; }
-# A failure prints what it saw, not only what it wanted.
-#
-# Written after this suite failed inside the pre-push gate on 2026-09-15 while passing every
-# standalone reproduction, including one run with a hook-like git environment. The gate log carried
-# ten assertion names and not one byte of the script's output, so the only way to tell a refusal
-# that fired with the wrong text from a push that was never refused at all was to guess. The
-# detail is optional and goes to stderr beside the name, indented so a run with no failures reads
-# exactly as it did before.
+# A failure prints what it saw, indented on stderr beside the name.
 bad() {
 	printf '  FAIL  %s\n' "$1" >&2
 	if [ "$#" -gt 1 ] && [ -n "$2" ]; then
@@ -56,10 +34,8 @@ last_push_context() {
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/er-quickload-push-watched.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-# `env -u ...` for the same reason scripts/test-pre-push-deletion-only.sh does it: this suite is
-# itself run by the pre-push hook, and in a linked worktree git exports GIT_DIR to that hook. A
-# `git init` that inherits it builds no fixture and edits this repository instead, and so does the
-# script under test, which resolves its own repository with `git rev-parse --show-toplevel`.
+# Run under the pre-push hook in a linked worktree, an inherited GIT_DIR would point `git init` and
+# the script under test at this repository.
 git_clean=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git)
 
 remote="$tmp/remote.git"
@@ -167,8 +143,7 @@ else
 	ok "the refusal came before the pre-push gates ran"
 fi
 
-# The refusal has to be readable, not just fatal: the reader should see main's subject sitting on
-# the branch and recognise the mistake.
+# The refusal shows main's subject sitting on the branch.
 refusal=$push_output
 short_tip=$("${git_clean[@]}" -C "$work" rev-parse --short "$main_tip")
 for needle in \
@@ -203,8 +178,7 @@ else
 	bad "the allowed push never reached the pre-push hook"
 fi
 
-# An ancestor of main that is not its tip is refused too. This is the half the narrow predicate
-# (ref tip equal to main tip) would miss: the same mistake made after main has moved on.
+# An ancestor of main that is not its tip is refused too (the same mistake after main moved on).
 : >"$GATE_TRACE"
 if run_push stale/behind pr-clobbered origin; then
 	bad "a branch on an ancestor of main was pushed instead of refused" "$(last_push_context)"
@@ -276,9 +250,8 @@ else
 	fi
 fi
 
-# A deletion is not routed through this script and cannot be spelled to it. The first argument is
-# `${1:?}`, so an empty source ref -- which is how a deletion is written -- never gets as far as
-# the guard, and the refspec is always `<the ref it was handed>:refs/heads/<branch>`.
+# A deletion cannot be spelled to it: `${1:?}` refuses an empty source ref, and the refspec is
+# always `<the ref it was handed>:refs/heads/<branch>`.
 if run_push "" pr-clobbered origin; then
 	bad "an empty local ref, which is how a deletion is spelled, was accepted"
 else
@@ -295,12 +268,10 @@ else
 	bad "the refspec is no longer built from \$local_ref; re-check whether a deletion can reach it"
 fi
 
-# Main is fetched, not read out of refs/remotes, and this is the case that separates the two. The
-# remote's main is moved forward to swallow feat/merged while the clone still believes main is
-# where it was, so a comparison against the tracking ref counts a commit that is not really there.
+# Main is fetched, not read from refs/remotes: the remote's main swallows feat/merged while the
+# clone's tracking ref still counts it.
 : >"$GATE_TRACE"
-# The remote has to hold the object before its main can point at it, and sending it under another
-# name leaves the clone's view of origin/main untouched, which is the whole point of the case.
+# Sent under another name, so the clone's origin/main stays untouched.
 setup_push "feat/merged:refs/heads/feat-merged"
 "${git_clean[@]}" -C "$remote" update-ref refs/heads/main "$merged_tip"
 stale_count=$("${git_clean[@]}" -C "$work" rev-list --count "refs/remotes/origin/main..$merged_tip")

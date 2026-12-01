@@ -4,48 +4,29 @@ use super::*;
 use er_quit_menu_core::install_picker_dim_overlay;
 
 pub(crate) fn install_title_visual_startup_hooks() {
-    // Stats-panel native text: arm the 05_010 GFX runtime edit (face box removed + `ErStats` field
-    // added; served in-place by the Scaleform file-open observer) and install the row-populate hook
-    // + the named-child binder hook (idempotent) so the character's attribute line renders in the
-    // game's own MenuFont_01 in its own row field. Independent of the title-cover conditions below
-    // -- it must run on every stats-panel product path, so it is gated on `stats_panel_enabled()`
-    // directly (product lever; no per-feature env gate).
+    // Stats-panel chrome (see `profile_select_chrome_gate`): arm the 05_010 GFX runtime edit and
+    // install the row-populate and named-child binder hooks, so attributes render in MenuFont_01 in
+    // their own row field. Independent of the title-cover conditions below.
     if stats_panel_enabled() {
         START_PROFILE_STATS_TEXT.call_once(|| {
             PROFILE_05_010_RUNTIME_EDIT_ARMED.store(1, Ordering::SeqCst);
-            // Install the shared PlayerGameData name getter synchronously. The title-load current row
-            // can be built before a spawned helper thread gets scheduled; when that happens the first
-            // native `PlayerName` write has already cached the shortened `pgd+0x8e8` display string.
-            // This hook must be live before the first 05_010/System summary populate call.
+            // Synchronously, before the first 05_010/System summary populate: a row built before a
+            // helper thread runs caches the shortened `pgd+0x8e8` display name.
             install_profile_row_populate_hook();
             let _ = std::thread::Builder::new()
                 .name("er-quickload-profile-stats-text".to_owned())
                 .spawn(|| {
-                    // The row-populate hook drives the per-slot attribute push; the named-child binder
-                    // hook still runs the title-cover duties. Both are idempotent.
                     install_profile_row_populate_hook();
                     install_title_scene_obj_proxy_named_child_bind_hook();
-                    // Arming `PROFILE_05_010_RUNTIME_EDIT_ARMED` above decides that the edited movie
-                    // should be served; this observer is what serves it. Without it the flag is read
-                    // by nobody, the vanilla `05_010_profileselect.gfx` is handed to the menu, and
-                    // the face box the edit removes is still there with the `ErStats` field it adds
-                    // still absent.
-                    //
-                    // It used to be installed only under `title_native_menu_visual_suppression_enabled`,
-                    // which answers false with no boot autoload. Measured on run
-                    // br-20260913-154820-c63f, the quit-rows-only module: `stats-panel: registered
-                    // neutral bg` for all ten slots, and no `05_010 runtime edit derived` line
-                    // anywhere in the log -- the chrome armed and was never delivered. The call is
-                    // idempotent (three installed flags checked on entry), so the autoload path's
-                    // own `Once` below still costs nothing.
+                    // This observer serves the edited movie `PROFILE_05_010_RUNTIME_EDIT_ARMED` asks
+                    // for; installed here too because the title-cover path below is off without the
+                    // boot autoload (br-20260913-154820-c63f). Idempotent.
                     install_title_menu_resource_acquire_observer_hook();
                 });
         });
     }
-    // Title-cover masquerade Part A: install the BeginTitle `05_000_Title` hook as early as
-    // splash/foreground patches, before STEP_BeginTitle can build the native title Scaleform. This
-    // does not touch STEP_Wait or CSMenuMan+0x21; it preserves the native MenuWindowJob and hides
-    // only its draw bit from the MenuWindowJob::Run/FadeIn path.
+    // Title cover: hook BeginTitle `05_000_Title` before STEP_BeginTitle builds the title Scaleform.
+    // Keeps the native MenuWindowJob and hides only its draw bit (not STEP_Wait or CSMenuMan+0x21).
     if title_native_menu_visual_suppression_enabled() {
         START_TITLE_NATIVE_MENU_VISUAL_SUPPRESS.call_once(|| {
             let _ = std::thread::Builder::new()
@@ -92,11 +73,8 @@ pub(crate) fn install_title_visual_startup_hooks() {
                 .name("er-quickload-title-resource-observer".to_owned())
                 .spawn(install_title_menu_resource_acquire_observer_hook);
         });
-        // Do not install the independent custom-cover MenuWindowJob pump here. Runtime artifact
-        // product-continue-direct-20260628-121039 proved that pumping a separate 01_900_Black job
-        // keeps job+0x130 live and stalls the title flow before player/world. Future cover work must
-        // use an epilogue-neutral path (mutate an already-scheduled title surface/resource, or prove
-        // explicit completion semantics before adding an independent MenuWindowJob).
+        // No independent cover MenuWindowJob: pumping a separate 01_900_Black job kept job+0x130 live
+        // and stalled the title flow (product-continue-direct-20260628-121039).
         START_TITLE_FLOW_CONTEXT_RECORD_REGULATION.call_once(|| {
             let _ = std::thread::Builder::new()
                 .name("er-quickload-tfc-record-fix".to_owned())
@@ -104,9 +82,8 @@ pub(crate) fn install_title_visual_startup_hooks() {
         });
     }
 
-    // PIVOT: suppress the native loading tips (our overlay renders player-stats text
-    // instead). Install at attach -- Before the KnowledgeLoadingScreen ctor's one-shot initial tip (~15s),
-    // else the first tip is already set and only later cycles are suppressed. Live portrait overlay path only.
+    // Suppress the native loading tips (the overlay shows stats text). At attach, before the
+    // KnowledgeLoadingScreen ctor's one-shot initial tip (~15s).
     if portrait_overlay_enabled() {
         START_TIP_SUPPRESSION.call_once(|| {
             let _ = std::thread::Builder::new()
@@ -114,24 +91,15 @@ pub(crate) fn install_title_visual_startup_hooks() {
                 .spawn(install_tip_suppression_hook);
         });
     }
-    // Always-on Scaleform descriptor-ring guard (native-Windows crash
-    // 1.16.2 0xec95d1), a mid hook on the advance's page-roll branch. Not
-    // feature-gated -- it is a crash guard, a transparent passthrough when the null never occurs.
-    // Installed at attach so it is live before the first loading-screen composite.
+    // Always-on Scaleform descriptor-ring crash guard (native Windows, 1.16.2 0xec95d1): a mid hook
+    // on the advance's page-roll branch, a passthrough unless the null occurs.
     START_SCALEFORM_GUARD.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("er-quickload-scaleform-guard".to_owned())
             .spawn(install_scaleform_descriptor_guard);
     });
-    // D3D12 present OVERLAY: the deterministic display path -- draw the captured portrait directly onto the
-    // swapchain backbuffer when the now-loading screen is up (the in-pipeline forge/Scaleform routes cannot
-    // drive the displayed image). Install only on the portrait path (diagnostic), via the dummy-swapchain
-    // vtable technique. Phase 1 is log-only (proves the hook fires) before any backbuffer write.
-    // Also install under telemetry-only for cadence MEASUREMENT: the present detour records the present-
-    // cadence + GX semaphores read-only (the flow-modifying composite is separately gated off when the
-    // overlay is not a product feature this run). Lets a flow-faithful vanilla baseline capture the
-    // render-bound fingerprint (bd present-cadence-gx-instrumentation-coupled-to-overlay-install-gate;
-    // Vanilla-run2-forcedrive-works-...cadence-decouple-insufficient).
+    // D3D12 present overlay (`present_overlay`); also for telemetry-only cadence measurement, where
+    // the composite itself stays off.
     if portrait_overlay_enabled() || save_override_telemetry_only() || crate::measure_no_composite()
     {
         START_PRESENT_OVERLAY.call_once(|| {
@@ -140,16 +108,12 @@ pub(crate) fn install_title_visual_startup_hooks() {
                 .spawn(install_present_overlay_hook);
         });
     }
-    // Native-Windows loading overlay: a separate topmost window with our own D3D12
-    // device/swapchain that owns the screen during boot + every loading screen. On native Windows we
-    // cannot composite on the game's shared device (it crashes the strict driver), so this is the only
-    // safe display path there. Wine/vkd3d keeps the in-swapchain composite above. Install is idempotent.
+    // Native Windows: a separate topmost window with its own D3D12 device/swapchain covers boot and
+    // loading screens (compositing on the game's device crashes the strict driver). Idempotent.
     if is_native_windows() {
         install_native_overlay();
     }
-    // OS-PICKER DIM: stand the cover's window up now, while nothing is waiting on it. The dialog it
-    // covers blocks the menu thread, so the moment it opens is the moment we can no longer afford to
-    // be creating a window and a full-screen DIB. Self-gated to sessions that actually run the OS
-    // picker (`os_native_save_picker = true`); the in-game browser needs no cover.
+    // OS-picker dim cover, created now: once the dialog opens it blocks the menu thread. Self-gated
+    // to `os_native_save_picker = true`.
     install_picker_dim_overlay();
 }

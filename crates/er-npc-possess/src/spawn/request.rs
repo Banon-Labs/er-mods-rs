@@ -1,20 +1,11 @@
 //! The `ChrSpawnRequest` block, built byte by byte at the offsets the retail caller writes.
 //!
-//! # Why a byte array and not a `#[repr(C)] struct`
+//! Every store names its offset from [`crate::possess::layout::chr_spawn_request`], a
+//! transcription of `CSTalkDynamicChrCtrl`'s own stack stores.
 //!
-//! A Rust struct would put the fields wherever rustc likes and the layout would then be an
-//! assumption nobody could see. Here every store names its offset out of
-//! [`crate::possess::layout::chr_spawn_request`], which is a transcription of
-//! `CSTalkDynamicChrCtrl`'s own stack stores -- so the layout is stated once, in the table, and
-//! the tests below read the block back at those same offsets.
-//!
-//! # The one field that cannot be filled until the block stops moving
-//!
-//! `model.backingString.pointer` points at the block: at `model + MODEL_BUFFER`, thirty-two
-//! `wchar_t` of inplace storage. A self-referential pointer cannot be baked into a value that is
-//! about to be moved, so [`SpawnRequest::new`] leaves it zero and [`SpawnRequest::bind`] writes it
-//! once the block is at the address the game will read it from. `bind` is ordinary Rust arithmetic
-//! on our own memory -- no game involved -- so the test at the foot of this file proves it.
+//! `model.backingString.pointer` points into the block (`model + MODEL_BUFFER`, 32 `wchar_t`), so
+//! [`SpawnRequest::new`] leaves it zero and [`SpawnRequest::bind`] writes it once the block is at
+//! its final address.
 
 // Pure byte assembly; ungated so `cargo test` proves it on the host with no game running.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -28,10 +19,9 @@ pub(crate) const MAX_CHR_ID: u32 = 9999;
 
 /// `charaInitParam` for the creature path.
 ///
-/// `ChrInsFactory::CreateCharacter` tests `param_3->charaInitParam < 0` and takes the
-/// `HeapAlloc(0x5e0)` + `EnemyIns` branch when it holds; a non-negative value takes the
-/// `HeapAlloc(0x740)` + `PlayerIns` branch instead, which is a different object of a different size
-/// with a different vtable. `-1` is what the retail caller writes (`OR RDI,-1`).
+/// `ChrInsFactory::CreateCharacter` takes `HeapAlloc(0x5e0)` + `EnemyIns` when
+/// `param_3->charaInitParam < 0`, else `HeapAlloc(0x740)` + `PlayerIns`. The retail caller writes
+/// `-1` (`OR RDI,-1`).
 const CREATURE_CHARA_INIT_PARAM: i32 = -1;
 
 /// `eventEntityId`. See [`req::EVENT_ENTITY_ID`]: zero is never inserted into the `ChrSet`'s
@@ -60,9 +50,7 @@ pub(crate) struct SpawnSpec {
 impl SpawnSpec {
     /// The `NpcParam` row a bare chr id implies.
     ///
-    /// Rows are `<chr><4 digits>`, which is the same arithmetic
-    /// `crate::possess::game::Chr::npc_param_id` inverts to key the moveset table -- so a spawn
-    /// configured by chr id alone lands on the row whose moveset the table already ships.
+    /// Rows are `<chr><4 digits>`, the inverse of `crate::possess::game::Chr::npc_param_id`.
     #[must_use]
     pub(crate) const fn default_npc_param_id(chr_id: u32) -> i32 {
         (chr_id * 10_000) as i32
@@ -83,10 +71,8 @@ impl SpawnSpec {
 
 /// The 200-byte block, 16-aligned.
 ///
-/// `align(16)` because `position` and `orientation` are `FloatVector4`s and the engine loads that
-/// type with `MOVAPS`/`MOVDQA` wherever it does touch one. The creature path does not read either
-/// -- so this is not load-bearing today -- and it costs nothing to be a well-formed
-/// `ChrSpawnRequest` rather than one that happens to work because nobody looked.
+/// `position` and `orientation` are `FloatVector4`s, which the engine loads with
+/// `MOVAPS`/`MOVDQA` (the creature path reads neither).
 #[repr(C, align(16))]
 pub(crate) struct SpawnRequest {
     bytes: [u8; req::SIZE],
@@ -142,9 +128,8 @@ impl SpawnRequest {
 
     /// Point `model.backingString.pointer` at this block's own inplace buffer.
     ///
-    /// Must be called once the block is at its final address, and the block must not be moved
-    /// afterwards -- the pointer is into itself. Calling it twice is harmless; not calling it hands
-    /// the game a null name pointer, which `Format(L"%s_%04d", ptr, index)` would dereference.
+    /// Call at the final address and do not move the block after; idempotent. Unbound, the game's
+    /// `Format(L"%s_%04d", ptr, index)` dereferences null.
     pub(crate) fn bind(&mut self) {
         let buffer = core::ptr::from_ref(&self.bytes) as usize + req::MODEL + req::MODEL_BUFFER;
         self.put_usize(req::MODEL + req::MODEL_BACKING, buffer);
@@ -214,11 +199,7 @@ mod tests {
         }
     }
 
-    /// The field that decides which object is allocated. A non-negative `charaInitParam` takes
-    /// `CreateCharacter` down the `HeapAlloc(0x740)` + `PlayerIns` branch instead of the
-    /// `HeapAlloc(0x5e0)` + `EnemyIns` one -- a different type, a different size, a different
-    /// vtable -- and everything this crate then does to the result would be reading a `PlayerIns`
-    /// as an `EnemyIns`.
+    /// `charaInitParam` is negative, so `CreateCharacter` allocates an `EnemyIns`.
     #[test]
     fn chara_init_param_is_negative_so_the_creature_branch_is_taken() {
         let request = SpawnRequest::new(&spec()).expect("c4500 is spellable");
@@ -349,13 +330,8 @@ mod tests {
         assert_eq!(request.get_f32(req::UNK30), 1.0);
     }
 
-    /// The bytes the game reads must be exactly the block it writes, at an address `MOVAPS` can
-    /// load from.
-    ///
-    /// `size_of` is 208 rather than 200 because `align(16)` pads the tail -- the game reads
-    /// `0x00..0xc8` and never sees those eight bytes. The payload is what has to be exact, so that
-    /// is what is asserted; asserting `size_of == 200` would only be satisfiable by dropping the
-    /// alignment.
+    /// The payload is exactly 200 bytes, 16-aligned; `size_of` is 208 from tail padding the game
+    /// never reads.
     #[test]
     fn the_payload_is_two_hundred_bytes_at_a_sixteen_byte_aligned_address() {
         let request = SpawnRequest::new(&spec()).expect("spellable");
@@ -368,13 +344,8 @@ mod tests {
         );
     }
 
-    /// A bare chr id has to imply the `NpcParam` row whose moveset the shipped table is keyed by,
-    /// or a spawn configured the easy way would arrive with a moveset for somebody else.
-    ///
-    /// Rows are `<chr><4 digits>`: c4500 is row 45,000,000, not 45,000. The four zeroes are the
-    /// variant index, and getting the magnitude wrong lands on row 45,000 -- c4's fifth variant,
-    /// an entirely different creature -- which `CreateCharacter` would accept without complaint
-    /// because an unknown row falls back to row 0 rather than failing.
+    /// c4500 is row 45,000,000, not 45,000 (c4's fifth variant, which `CreateCharacter` would
+    /// accept, since an unknown row falls back to row 0).
     #[test]
     fn the_default_param_row_is_the_one_the_moveset_table_is_keyed_by() {
         assert_eq!(SpawnSpec::default_npc_param_id(4500), 45_000_000);

@@ -17,7 +17,6 @@
 # 0xd3ed90 the quit clean-kill, ...), several of which the product DLL also hooks. So every detour
 # it installs MUST go through the `er-hook` union rather than a bare `MhHook::new`, and the union
 # owner is elected at load time instead of being assumed to be the product.
-# See docs/plans/save-picker-crate-extraction.md, "Hook-ownership election".
 #
 # It links `er-save-picker-core` with `default-features = false` so the OS-native fallback
 # surface is available without (A)'s boot missing-save behavior. That isolation is

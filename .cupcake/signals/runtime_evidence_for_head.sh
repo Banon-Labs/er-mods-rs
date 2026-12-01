@@ -5,14 +5,6 @@
 #   * git_require_runtime_evidence (PreToolUse/Bash): refuses `git push` when the commits being
 #     pushed change code that runs inside ELDEN RING and no run has produced evidence since.
 #
-# Why this exists
-#
-# 2026-09-09: two commits were authored and a push attempted for both -- an F3 key that had never
-# been pressed in the game, and a stall-watchdog fix whose code had never executed, because the DLL
-# in the running process had been built before either. The user stopped the push and asked for this
-# guard by name. AGENTS.md already says to commit only after a runtime validation run completes;
-# that rule is prose, and prose did not stop it. This does.
-#
 # What it emits, one line, one word:
 #
 #   `OK`         a run executed this code: a DLL log names the tip on its own `build git=` line,
@@ -24,47 +16,19 @@
 #                the command is not a push. Never denies: a guard that cannot see must not invent
 #                a verdict, and the pre-push hook plus CI still stand behind it.
 #
-# One word with no fields, because the parsing is easier to selftest in bash than in rego, and the
-# prose belongs to the sibling signal `runtime_evidence_note`, which the policy interpolates but
-# never inspects. The header used to justify this differently -- that every parsing form tried in
-# rego was inert -- and that was wrong: the policy was dead because of `sprintf`, which cupcake's
-# WASM runtime does not implement, not because of anything to do with parsing or `input.signals`.
+# One word, no fields: the sentence for the refusal is the sibling signal `runtime_evidence_note`.
+# (The policy must not use `sprintf`, which cupcake's wasm runtime does not implement.)
 #
-# Which logs count, and what a `+dirty` line means, is decided in one place for all three readers
-# of this evidence: `scripts/er-runtime-evidence.py`. It reads the run root and the game directory
-# both -- a run launched through `~/Elden/launch.sh` writes only into the second, and reading only
-# the first refused a push on 2026-09-11 that a live run had proven. Its header carries the rest.
+# Which logs count, and what `+dirty` means, is decided by `scripts/er-runtime-evidence.py`, which
+# reads the run root and the game directory (a `~/Elden/launch.sh` run writes only to the latter).
+# Which repository is pushed is decided by `scripts/cupcake_push_target_repo.py` from the pending
+# event on stdin, since `cd <worktree> && git push` is not about this process's checkout. The sha in
+# the log decides, never a timestamp. The verdict on a push is that of
+# `scripts/check-runtime-evidence.sh`, the pre-push hook's script, called rather than copied.
 #
-# Which repository is being pushed is decided by `scripts/cupcake_push_target_repo.py`, and it is
-# not always the one this process starts in. Measured 2026-09-13: a session working in the main
-# checkout ran `cd <another worktree> && git push ...`, and every git read below answered about the
-# main checkout -- tip `0f309fd6` -- while the commit going out was `6271ceb5` in that other
-# worktree, whose diff against `origin/main` touches no crate at all. The push was refused on a
-# measurement of a repository it was not about. The same mix-up runs the other way and is worse:
-# a push of unproven game code from one working tree passes whenever the directory this process
-# happens to sit in has evidence of its own, which is the exact push this guard exists to stop.
-# Cupcake pipes the whole pending event to every signal on stdin, so the command is readable here
-# and the git reads can move to the checkout it names.
-#
-# What decides the answer is the sha in the log, never a timestamp. The first version compared
-# mtimes and answered `OK` on a log written by a build two commits old that happened to still be
-# running -- newer file, older code -- which is the exact failure being guarded, made inside the
-# guard.
-#
-# The verdict on a push is the verdict of `scripts/check-runtime-evidence.sh`, the script the
-# pre-push hook runs, called here rather than copied. Until 2026-10-19 this file kept its own
-# carry-forward in a heredoc over a capped scan -- the newest two build shas only, on the theory
-# that an older sha reaches the tip across strictly more commits. That holds on one branch and
-# fails across several: the newest logs were another branch's tip (`90f5bcf6`), the run proving
-# this branch's ancestor (`f8716805`, two docs/scripts-only commits under the tip `581fb93f`) sat
-# in an older run directory past the cap, and this answered `MISSING` for a push the pre-push hook
-# then accepted. One script deciding for both is how they stop disagreeing.
-#
-# Cost: a Bash call that is not a push answers before any evidence is read, so the warm path is
-# still three git reads. A push pays the pre-push script's exhaustive scan, ~0.1s when a log names
-# the tip and a few seconds when every older run has to be tried for carry-forward; the rulebook
-# registers this signal with a 30 s timeout for that case, because a discovered signal is dropped
-# at 5 s and a dropped signal is an allow.
+# Cost: a Bash call that is not a push answers after three git reads. A push pays the pre-push
+# script's scan, ~0.1 s when a log names the tip and seconds when older runs are tried for
+# carry-forward, hence the 30 s rulebook timeout (a dropped signal is an allow).
 set -uo pipefail
 
 # The regression tests drive the policy through this, the same way the branch guards use
@@ -85,25 +49,19 @@ if [ ! -t 0 ]; then
   event="$(cat)"
 fi
 
-# Which working tree the push in that command would run in. The resolver is skipped unless the
-# event mentions a push at all, which is nearly every Bash call, and that keeps the warm path free
-# of a second python start. The test is sound in the direction that matters: the policy's own
-# pattern requires the literal word, so an event without it cannot be a push there either.
+# Which working tree the push would run in; skipped unless the event says `push`, as the policy's
+# own pattern requires.
 #
-# Every `grep -q` in this file reads a here-string, never a pipe. `-q` exits at its first match, so
-# a `printf` still writing a long input hits a closed pipe, `pipefail` makes that write error the
-# pipeline's status, and the test reads the opposite of what grep found. Measured 2026-10-13 against
-# 8000 changed paths under crates/: the piped test below answered `NOTRUNTIME`.
+# Every `grep -q` here reads a here-string, never a pipe: `-q` exits at its first match, a `printf`
+# still writing hits a closed pipe, and `pipefail` turns that into the status (measured 2026-10-13
+# with 8000 crate paths).
 target_dir=""
 if grep -q 'push' <<<"$event"; then
   push_repo="$(printf '%s' "$event" |
     python3 "$repo_root/scripts/cupcake_push_target_repo.py" 2>/dev/null)"
   case "$push_repo" in
   UNKNOWN)
-    # A redirect is present and could not be resolved to a working tree of this repository.
-    # Falling back to this process's own directory is how the wrong repository came to be judged
-    # in the first place, and `UNKNOWN` is the answer this signal already has for a question it
-    # cannot see: it never denies, and the pre-push hook still measures the push exactly.
+    # An unresolvable redirect: not this process's directory, which would judge the wrong repository.
     printf 'UNKNOWN'
     exit 0
     ;;

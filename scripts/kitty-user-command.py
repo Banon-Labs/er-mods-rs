@@ -52,10 +52,9 @@ import time
 
 # Upper bounds on polls of kitty's own state, not waits: each loop returns the moment kitty reports
 # the condition. A new window's fish runs its config (fastfetch, direnv) before the first prompt, and
-# text sent during that time is consumed by startup and never reaches the line editor -- measured
-# 2026-10-13, when two handed-over tabs showed bare prompts with neither comment nor command.
-# The paste deadline was 5 s until 2026-11-26, when a paste took 3.4 s to reach the screen at a load
-# average of 24 on 4 CPUs.
+# text sent during that time is consumed by startup and never reaches the line editor (measured
+# 2026-10-13). A paste took 3.4 s to reach the screen at a load average of 24 on 4 CPUs
+# (2026-11-26).
 SHELL_READY_DEADLINE_S = 20.0
 SCREEN_DEADLINE_S = 20.0
 

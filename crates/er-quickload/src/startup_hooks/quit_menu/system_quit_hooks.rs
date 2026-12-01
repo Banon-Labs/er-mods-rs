@@ -19,16 +19,10 @@ pub(crate) fn install_system_quit_continue_confirm_hook() {
         ));
         return;
     };
-    // Cross-DLL union (2026-07-18): install through the union, not a bare MhHook. The companion
-    // er-reload-trace also observes this address (0xb0fd50) and routes through this DLL's union
-    // via the `er_effects_union_register_2720` export. A bare MhHook here would let whichever DLL grabbed
-    // the single MinHook slot first win and silently drop the other -- and if the trace preempted,
-    // this critical continue-confirm guard (it drives a fresh picked-slot deserialize before SetState5)
-    // would never fire and the reload would break. The union chains both handlers regardless of order.
-    // `system_quit_continue_confirm_hook` is a 4-arg UnionFn and its orig call
-    // (system_quit_repro_guards.rs) already invokes SYSTEM_QUIT_CONTINUE_CONFIRM_ORIG as
-    // `fn(usize,usize,usize,usize)->usize`, which the union fills with the trampoline (or the next
-    // chained handler) -- so chaining is transparent to the hook body.
+    // Through the union: er-reload-trace also observes this address (0xb0fd50) via the
+    // `er_effects_union_register_2720` export, and with bare MinHooks whichever installed first would
+    // silently drop the other. The hook is a 4-arg UnionFn whose orig call takes the trampoline or
+    // the next chained handler.
     let handler: crate::mh::UnionFn = unsafe {
         std::mem::transmute::<*mut c_void, crate::mh::UnionFn>(
             system_quit_continue_confirm_hook as *mut c_void,
@@ -50,10 +44,9 @@ pub(crate) fn install_system_quit_continue_confirm_hook() {
 }
 
 /// Read-only trace on `EzChildStepBase::RequestFinish` (`EZ_CHILD_STEP_REQUEST_FINISH_RVA`). The
-/// quit-to-title teardown ends the in-world MoveMapStep session through this one-shot; the
-/// post-switch reload bounce is the same call arriving against the freshly-created MoveMapStep
-/// child right after streaming completes. Logs which InGameStep child wrapper is being finished
-/// (stay/movemap) plus the first game-image caller RVA, so the stale requester can be identified.
+/// quit-to-title teardown ends the MoveMapStep session through it, and the post-switch reload bounce
+/// is the same call on the fresh MoveMapStep child. Logs which InGameStep child wrapper is finished
+/// and the first game-image caller RVA.
 pub(crate) unsafe extern "system" fn system_quit_child_finish_request_hook(wrapper: usize) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let n = SYSTEM_QUIT_CHILD_FINISH_TRACE_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
@@ -147,31 +140,15 @@ pub(crate) use er_telemetry_core::counters::TESTNET_FF_FIRED_EPOCH;
 
 /// Lifetime of the load2 `warpRequested` clear, as a per-epoch phase.
 ///
-/// Why this exists (2026-08-04, bd `invasion-warp-killed-by-our-own-load2-cvar10-warp-clear`). The
-/// clear at the bottom of [`maybe_force_finish_stuck_testnet_step`] zeroes `GameMan+0x10` every frame
-/// of a map move so `cVar10` stays 0 and a warm reload keeps load1's fin=0 movable window. It assumes a
-/// set `warpRequested` is residue of the return-to-title. That assumption is only true during the load
-/// it was written for, and the clear had no product-side end: its sole release was
-/// `move_proven_for_reload`, which reads `CAN_MOVE_CONFIRMED`, which `can_move_probe::tick` only ever
-/// sets when the input-harness DLL is loaded ("never fires in a normal user session",
-/// `can_move_probe.rs`). So in a normal session the clear armed at the first reload and then zeroed
-/// `GameMan+0x10` for the rest of the process, on every map move.
-///
-/// `GameMan+0x10` is what `SetCallForWarp(true)` sets, and it is the only live input to the `cVar10`
-/// that the advancer (0x140afbeb0; 1.16.2 `FUN_140afa6d0`) gates case 0 on -- so from the first
-/// reload onward, no warp could complete.
-/// That is the reported "cannot warp to a marker after loading a second character", and it is not
-/// specific to the invasion-warp feature: an ordinary grace-to-grace fast travel goes through the same
-/// byte. The measured run reads `warps_issued: 3, warps_arrived: 1`, the one arrival being epoch 0,
-/// which the clear deliberately never touches.
-///
-/// The clear cannot just be deleted -- it is load-bearing for the same-character-reload goal. It has to
-/// stop when the load it was protecting is done. The discriminator is a sequence, not a value: phase 1
-/// = we have actually seen this epoch's pre-finalize load window, phase 2 = the world load has since
-/// latched done (`requestCode` left 1). A value read alone would be fooled by staleness at the epoch
-/// boundary, where `requestCode`/`protocolState` still describe the previous load; requiring the window
-/// to be observed first cannot be, because that window only exists inside the load. Once disarmed, a
-/// set `warpRequested` is by construction a deliberate in-flight warp and is left alone.
+/// The clear at the bottom of [`maybe_force_finish_stuck_testnet_step`] zeroes `GameMan+0x10` every
+/// frame of a map move so `cVar10` stays 0 and a warm reload keeps load1's fin=0 movable window,
+/// treating a set `warpRequested` as return-to-title residue. `GameMan+0x10` is what
+/// `SetCallForWarp(true)` sets and the only live input to the `cVar10` the advancer (0x140afbeb0;
+/// 1.16.2 `FUN_140afa6d0`) gates case 0 on, so an unending clear blocks every later warp, ordinary
+/// fast travel included (measured 2026-08-04: `warps_issued: 3, warps_arrived: 1`, the arrival in
+/// epoch 0). Its only release, `CAN_MOVE_CONFIRMED`, is set only when the input-harness DLL is
+/// loaded. The phases: window seen, then disarmed; once disarmed a set `warpRequested` is a
+/// deliberate warp and is left alone.
 mod warp_clear_phase {
     use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
@@ -206,43 +183,23 @@ fn warp_clear_note_window_entered(epoch: usize) {
 
 /// This epoch's world clock is live after its window was seen -> disarm the clear for the epoch.
 ///
-/// Measured 2026-08-04, run product-invasion-warp-20260804-1440. The first version of this disarm
-/// waited for the world load to latch done (`requestCode` leaving 1). That never happens: the park
-/// this clear maintains is `mms_step=18, fin12a=0, requestCode=1`, held indefinitely --
-/// `STEP_MoveMap_Update CALL #13800 epoch=1 mms_step=18 fin12a=0` still repeating 3.4 minutes after
-/// the clear fired, `ig_d8 == 1` in every sample, and no disarm line in the log. A terminator phrased
-/// as "the load finished" is unreachable by construction for state scoped to a load that does not
-/// finish. The user's warps stayed dead and the launch that proved it was wasted.
+/// "The load finished" (`requestCode` leaving 1) never happens: the park this clear maintains is
+/// `mms_step=18, fin12a=0, requestCode=1`, held indefinitely (run product-invasion-warp-20260804-1440,
+/// 3.4 minutes). `BOOT_VIEW_EPOCH_WORLD_LIVE` is reachable: the world clock advances only while the
+/// world sim steps.
 ///
-/// `BOOT_VIEW_EPOCH_WORLD_LIVE` is reachable and was true the whole time
-/// (`oracle_play_time_live=true`, `oracle_boot_view_epoch_live == oracle_current_load_epoch == 1`,
-/// `oracle_player_present=true`, `oracle_play_time_advanced_ms=187594`): the world clock only
-/// advances while the world sim steps, so it says the character is up and playing.
+/// Releasing `GameMan+0x10` lets `cVar10` reach 1: case 0 fades to black and sets
+/// `field25_0x12a = 5`, 5/6 walk to 7, and case 7 advances only when `!ShouldSave() &&
+/// !FUN_140679370()` (1.16.2), i.e. `GameMan+0xb72` and `+0xb73` clear. In epoch 1 both stayed set
+/// (`gm-snap: save_requested=true ... b73=1`) while epoch 0 drained in 24-55ms, and case 8 is the only
+/// `SetCallForWarp(false)`, so the release needs the case-7 satisfier in
+/// [`maybe_force_finish_stuck_testnet_step`] (`case7_gate_clear_at_release` in
+/// `scripts/er-launch-gate.py`).
 ///
-/// Withheld, and why. This is only half a fix, and shipping the half is worse than shipping nothing.
-/// Letting go of `GameMan+0x10` lets `cVar10` reach 1, and case 0 then fades the plate to black, cuts
-/// sound, and sets `field25_0x12a = 5`; 5/6 walk to 7 on the fade timer; and case 7 advances only when
-/// `!ShouldSave() && !FUN_140679370()` (1.16.2 names), i.e. when `GameMan+0xb72` and `+0xb73` are
-/// both clear. In
-/// epoch 1 they are measurably STUCK: `[+195245ms] gm-snap: save_requested=true ... b73=1` and
-/// `[+196171ms]` the same -- the last `gm-snap` in a log that runs to `+384590ms`, and `gm-snap` only
-/// prints on change. In epoch 0 the identical request drained in 24-55ms every time. So the walk
-/// would park at substate 7 with the screen already black and the character frozen, and case 8 is the
-/// only site of `SetCallForWarp(false)`, so it could never restart. Today's bug at least leaves the
-/// player in control of a world where the warp silently no-ops.
-///
-/// The disarm is re-enabled together with an unconditional case-7 satisfier -- the existing one
-/// (`case7-savedrain-satisfy`) is gated on the same dead `CAN_MOVE_CONFIRMED` this whole defect comes
-/// from, and clears `0xb72` but never `0xb73` -- or, better, with a fix for why the epoch-1 save lane
-/// refuses to drain at all when epoch 0's drains in milliseconds.
-///
-/// Not a sequence, despite how it reads. `warp_clear_note_window_entered` and this function are
-/// called back to back on the same frame, so requiring WINDOW_SEEN imposes no temporal separation
-/// whatsoever -- the only real condition is the latch. If `BOOT_VIEW_EPOCH_WORLD_LIVE` is already set
-/// when the window first opens, the clear never writes once and the load2 freeze returns in full. The
-/// captured run cannot rule that out: it reloaded from a level-45 character (107:39:42) to a level-7
-/// one (107:36:45), so the playtime delta was negative and the latch could not misfire early. Reverse
-/// the load order and the delta is +176s, far past the 1000ms threshold. That polarity is untested.
+/// `warp_clear_note_window_entered` and this function run on the same frame, so WINDOW_SEEN adds no
+/// temporal separation: if `BOOT_VIEW_EPOCH_WORLD_LIVE` is already set when the window opens, the
+/// clear never writes. The captured run reloaded to a character with less play time, so the latch
+/// could not misfire early; the reverse order (+176s, past the 1000ms threshold) is untested.
 #[allow(
     dead_code,
     reason = "withheld until the case-7 satisfier lands; see the doc comment"
@@ -263,10 +220,9 @@ fn warp_clear_note_world_live(epoch: usize) {
 /// Reload-epoch finalize helpers: the case-7 save-drain satisfier and the load2 `warpRequested`
 /// clear. Called per-frame from `tick_before_player_lookup`; a no-op on the boot epoch.
 ///
-/// The name is historical. This function no longer finishes `CS::TestNetStep`, and must not. That
-/// step is the in-world network step (it owns SosSignMan, BloodstainMan and WanderGhostMan and runs
-/// the PartyMemberInfo and joining-player updates), and in vanilla it runs for the whole time the
-/// player is on a map. Read statically out of 2.7.2.0:
+/// Despite the name, this must never finish `CS::TestNetStep`: that is the in-world network step (it
+/// owns SosSignMan, BloodstainMan and WanderGhostMan and runs the PartyMemberInfo and joining-player
+/// updates) and runs for the whole map stay. Read statically out of 2.7.2.0:
 ///
 /// - `MoveMapStep::STEP_InitAnim` 0x140af92f0 constructs it (ctor 0x140b07600) and registers it
 ///   into `MoveMapStep+0x108` through `EzChildStepBase::RegisterStepTask` 0x140eb8b00. Its state
@@ -283,15 +239,8 @@ fn warp_clear_note_world_live(epoch: usize) {
 ///   MoveMapStep finishes and only then writes requestCode (`InGameStep+0xd8`) = 2. So
 ///   `requestCode == 1, mms == 18, fin == 0` is the ordinary in-world state, not a stall.
 ///
-/// Until 2026-10-06 the boot epoch carried a branch (commit ec482455) that read exactly that
-/// signature as "stuck" and called `RequestFinish` on the step after 120 frames. Every boot autoload
-/// therefore ended the network step about two seconds after world entry (`testnet-ff: boot epoch 0
-/// stuck 120 frames at requestCode=1 mms=18 fin=0` in both 2026-10-05 debug logs), leaving it at
-/// state -1 for the session: summon signs invisible, sign joins never completing. A map reload
-/// built a fresh step and the once-per-epoch latch kept it alive, which is why
-/// `TriggerAreaReload` appeared to fix it (bd testnetstep-not-executing-after-autoload-1171-2026-10-06).
-/// The branch was deleted rather than gated. `oracle_testnet_step_current_state` records the step's
-/// state so a run can show it stays at 0.
+/// Finishing the step there leaves it at state -1 for the session: summon signs invisible, sign
+/// joins never completing. `oracle_testnet_step_current_state` records the step's state.
 pub(crate) unsafe fn maybe_force_finish_stuck_testnet_step() {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let epoch = SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst);
@@ -309,8 +258,7 @@ pub(crate) unsafe fn maybe_force_finish_stuck_testnet_step() {
     } else {
         None
     };
-    // requestCode is 1 for the whole map stay and becomes 2 only once the MoveMapStep finishes. Any
-    // other value: bail. Fall back to the same oracle path the report uses; the fresh title-owner
+    // requestCode is 1 for the whole map stay. Falls back to the oracle's value: the title-owner
     // scan can be stale while write_oracle has already resolved the live MoveMapStep.
     let request_code = ig
         .map(|ig| unsafe { safe_read_i32(ig + IN_GAME_STEP_REQUEST_CODE_D8_OFFSET) }.unwrap_or(-1))
@@ -326,54 +274,25 @@ pub(crate) unsafe fn maybe_force_finish_stuck_testnet_step() {
     let Some(mms) = mms else {
         return;
     };
-    // FINALIZE SUBSTATE force-advance (bd load2-real-blocker-finalize-advancer-stuck-substate7): the
-    // load2 softlock parks at MoveMapStep+0x12a == 7 ("REMO/SAVE-DRAIN WAIT") -- the advancer's
-    // (0x140afbeb0; the names here are the 1.16.1 dump's: FUN_140afa7c0) 7->8 gate
-    // (FUN_14067a170 && !ShouldSave && !FUN_140679460 && FUN_140a9ceb0(CSRemo)) never passes for a
-    // warm reload. A just-deserialized load2 has not played, so that save/remo drain is spurious. Force the
-    // substate 7->8 (WARP/SERVER FINALIZE) so the advancer continues to 9, STEP_MoveMap_Update latches
-    // requestCode=2, and the world completes. Writing +0x12a is load-state progression, not a save write.
+    // The load2 softlock parks at MoveMapStep+0x12a == 7 (save/remo-drain wait): the advancer's
+    // (0x140afbeb0; 1.16.1 dump FUN_140afa7c0) 7->8 gate (FUN_14067a170 && !ShouldSave &&
+    // !FUN_140679460 && FUN_140a9ceb0(CSRemo)) never passes for a warm reload, which has not played.
     let fin = unsafe { safe_read_u8(mms + MOVEMAPSTEP_FINALIZE_SUBSTATE_12A_OFFSET) }
         .map(i32::from)
         .unwrap_or(-1);
     let mms_state = unsafe { safe_read_i32(mms + MOVEMAPSTEP_STATE_48_RE_OFFSET) }.unwrap_or(-1);
-    // FRAMERATE fix (2026-07-21, case 7 gate decompiled from 1.16.2 FUN_140afa6d0 via the ghidra MCP): the
-    // finalize walk (fin 5->9) is a cleanup that runs after the fin=0 movable window; load1 becomes
-    // movable, then walks and settles (mms 18->-1) -> exits loading mode -> fps recovers. Holding fin=0
-    // forever (below) keeps load2/load3 in loading mode -> flat 20fps. So: once this reload's 60-frame
-    // movement proof has LATCHED, release the hold and satisfy the case-7 save-drain gate so the game's
-    // own advancer completes the walk. Gate 7->8 = (saveState==0 && !ShouldSave() && !ngp && CSRemo-
-    // drained); ShouldSave() reads GameMan.saveRequested (0xb72), left set because the finalize's own
-    // RequestSave(false) autosave is suppressed on a warm reload (gaitem-crash dodge). saveState/ngp/
-    // CSRemo already pass -> saveRequested is the sole blocker. Clear saveState + saveRequested native-
-    // flow (let the game run 7->8->9; Not a forced field25 write, which tore the world down). Movement is
-    // already proven, so completing the walk now cannot regress the proof.
-    // REACHABILITY -- And this gate is load-bearing for ordinary fast travel (measured 2026-08-05).
+    // Case-7 save-drain satisfier (gate decompiled from 1.16.2 FUN_140afa6d0, 2026-07-21). The
+    // finalize walk (fin 5->9) runs after the fin=0 movable window and exits loading mode; held at
+    // fin=0, load2/load3 stay in loading mode at a flat 20fps. Gate 7->8 = saveState==0 &&
+    // !ShouldSave() && !ngp && CSRemo drained, and on a warm reload `GameMan+0xb72` and `+0xb73` stay
+    // set (the finalize's own RequestSave(false) autosave is suppressed there). Clearing them lets
+    // the game run 7->8->9 natively; a forced field25 write tore the world down.
     //
-    // `move_proven_for_reload` reads CAN_MOVE_CONFIRMED, which `can_move_probe::tick` sets only when
-    // the input-harness DLL is loaded ("never fires in a normal user session" -- its own comment).
-    // Gated on that alone, this block never runs in product, and substate 7 is never satisfied.
-    //
-    // I narrowed it to exactly that earlier today, reasoning it had "no active dependent" because
-    // the cVar10 warp-clear disarm it was introduced alongside is withheld. That reasoning was
-    // wrong, and the cost was immediate: a plain grace-to-grace fast travel on epoch 1 hung, with
-    // `STEP_MoveMap_Update CALL #7320 epoch=1 mms_step=18 fin12a=7` still repeating after ~198
-    // seconds. Substate 7 advances only when `!ShouldSave() && !FUN_140679370()` (1.16.2) -- GameMan+0xb72
-    // and +0xb73 clear -- and on a warm reload both stay latched, so without this satisfier the
-    // finalize never walks and the loading screen never ends.
-    //
-    // The satisfier and the disarm are SEPARABLE, which is the thing I got wrong. The disarm needs
-    // the satisfier (releasing GameMan+0x10 without it parks the game on a black screen). The
-    // satisfier does not need the disarm -- it independently unblocks the save-drain gate that every
-    // post-first load walks through. So the satisfier is reachable in product; the disarm stays
-    // withheld behind #[allow(dead_code)] until it has its own proof.
-    //
-    // Scope (fin 1..=7, not "any fin"). At fin=0 the advancer has not started the walk and there is
-    // nothing to unblock, so clearing there would suppress an autosave the game legitimately asked
-    // for while nothing is warping.
-    //
-    // 0xb73 is not OPTIONAL: `case 0` re-sets both flags every pass via `SaveRequest_Profile(false)`,
-    // so clearing only 0xb72 leaves the gate shut -- hence per-frame rather than once per epoch.
+    // Reachable in product through `world_live_for_epoch`: `CAN_MOVE_CONFIRMED` is set only with
+    // the input-harness DLL loaded, and gated on it alone an ordinary fast travel on epoch 1 hung at
+    // fin12a=7 (2026-08-05). Only for fin 1..=7: at fin=0 there is nothing to unblock and clearing
+    // would suppress a legitimate autosave. Per frame, because `case 0` re-sets both flags every pass
+    // via `SaveRequest_Profile(false)`.
     let move_proven_for_reload = crate::constants::CAN_MOVE_CONFIRMED.load(Ordering::SeqCst)
         && crate::constants::MOVE_PROBE_EPOCH.load(Ordering::SeqCst) == epoch;
     let world_live_for_epoch =
@@ -409,74 +328,32 @@ pub(crate) unsafe fn maybe_force_finish_stuck_testnet_step() {
     if warp_clear_is_disarmed_for_epoch(epoch) {
         return;
     }
-    // Movable-window preservation (bd complete-cvar10-ending-request-9-inputs +
-    // precise-ordered-divergence-load1-movable-at-fin0): load1 reaches genuine readiness by becoming
-    // movable at mms=18/fin=0 -- the advancer (1.16.1 dump FUN_140afa7c0) case 0 does
-    // `if (cVar10 == 0) return;`, so the finalize
-    // stays at 0 (movable window; can_move ramps to 60 frames) while the ending-request cVar10 is 0; the
-    // finalize walk (fin 5->9) is a quick cleanup after, not a prerequisite. Load2 diverges because an
-    // ending-request input is left set (dominant: warpRequested / GameMan+0x10, residue of the
-    // return-title), so cVar10=1 -> the finalize runs early (fin 5->7) -> the character freezes ->
-    // can_move never ramps. Fix = keep cVar10 = 0 by clearing warpRequested (and idle saveState) every
-    // frame during the pre-finalize load window, so load2 gets load1's fin=0 movable window. We prevent
-    // the ending walk rather than forcing/advancing the finalize (forcing tore the world down). Clear
-    // during 13..=18 (character loaded, warp already consumed) so it is 0 before the advancer reaches
-    // case 0 at mms=18. Epoch-scoped: load1 (epoch 0) is never touched.
+    // Movable-window preservation: the advancer (1.16.1 dump FUN_140afa7c0) case 0 returns while
+    // the ending-request `cVar10` is 0, so load1 stays at fin=0 (movable; can_move ramps to 60
+    // frames). On load2 the return-title residue `warpRequested` (GameMan+0x10) makes cVar10=1, the
+    // finalize runs early (fin 5->7) and the character freezes. So warpRequested is cleared every
+    // frame of mms 13..=18 (character loaded, warp consumed), before case 0 at mms=18. Epoch 0 is
+    // never touched.
     if !(13..=18).contains(&mms_state) || fin >= 5 {
         return;
     }
-    // We are genuinely inside this epoch's pre-finalize load window. Recording it here (rather than on
-    // any `requestCode == 1` frame) is what makes the disarm a sequence -- window, then world live --
-    // instead of a bare value read that a stale epoch-boundary sample could satisfy on its own.
     warp_clear_note_window_entered(epoch);
-    // The park is the steady state (mms stays 18, fin stays 0), so this is the frame the disarm has
-    // to be decided on -- there is no later "load done" frame to decide it on. Checked before the
-    // write below so the frame the world goes live is the last one that can touch GameMan+0x10.
-    //
-    // Safe only because the case-7 satisfier above now runs on the same `world_live_for_epoch` fact.
-    // Releasing the byte lets cVar10 reach 1, which walks the finalize to substate 7; substate 7 is
-    // gated on GameMan+0xb72 and +0xb73, which stay latched forever on a warm reload. Shipping this
-    // release without that satisfier parks the game on a black screen with a frozen character --
-    // strictly worse than the silent no-op it replaces. The two are one change; `er-launch-gate.py`
-    // registers `case7_gate_clear_at_release` so they cannot be separated by accident.
+    // The park is the steady state, so the disarm is decided on this frame, before the write. It
+    // depends on the case-7 satisfier above running on the same `world_live_for_epoch`
+    // (`case7_gate_clear_at_release` in `scripts/er-launch-gate.py`).
     warp_clear_note_world_live(epoch);
     if warp_clear_is_disarmed_for_epoch(epoch) {
         return;
     }
-    // The saveState half of this clear is gone, and it was the save wedge (2026-08-31).
-    //
-    // It used to read `if saveState > 0 { saveState = 0 }`, every frame, for the whole
-    // pre-finalize window. `> 0` does not mean "idle residue", which is what the comment above
-    // calls it: saveState == 1 means the native save lane owns the SL device and is mid-write.
-    // Clearing it there disarms `DoSaveStuff`'s `IsSaveState1` arm, so the completion is never
-    // polled natively, the device keeps the finished job latched on `iodev+0x10`/`+0x20`, and
-    // every later save is declined for the rest of the session.
-    //
-    // Witnessed, not inferred: a hardware write watchpoint on `GameMan+0xb80` (run
-    // `wedge-watchpoint-20260831-q`, via `scripts/er-winedbg-watchpoint.py`) caught the pair
-    // twice on the game task thread -- the game's own `movl $1,0xb80(%rcx)` at `0x14067ca24`
-    // (that 1.17 run; 0x14067ced4 on 2.7.2.0),
-    // then 226 ms / 113 ms later `mov byte ptr [rdi],0` at `er_quickload.dll+0x78a28`, which is
-    // this statement. Five earlier investigations found no native writer because there is none:
-    // the game-image writer set is byte-complete and was correctly silent.
-    //
-    // Nothing is lost by removing it. `cVar10` -- the ending-request flag this whole block
-    // exists to hold at 0 -- is assigned in `FUN_140afa6d0` from `menuData->field_0x5d`,
-    // `GameManIsWarpRequested()` (`GameMan+0x10`), `FUN_140679430` (`+0xb7c`), `FUN_140679440`
-    // (`+0xb7d`), `FUN_140e62aa0() == 8`, and the bot/pad/session bools. `+0xb80` is not among
-    // them, and `MoveMapStep::_CheckEndingRequest` does not read it either -- it calls
-    // `RequestSave(false)`, i.e. it is what causes `saveState = 1` in the first place. So the
-    // clear could never have held `cVar10` down; it only stole the mutex. The `GameMan+0x10`
-    // clear below is the load-bearing half and is untouched.
-    //
-    // Measured same-commit A/B (`scripts/run-samechar-3x-threedll.sh`, char Menace RL9 slot 0):
-    // baseline `wedge-baseline-20260831-u` declines=1 latched_declines=1 orphan_detections=1;
-    // with this removed, `wedge-fix-20260831-r` and `-s` both 0/0/0, and load2 reaches
-    // loading-bar step 500 instead of stalling at step 1.
-    //
-    // Do not reintroduce a saveState write here in any form. If a future load genuinely needs
-    // the device idle, wait for the native owner to release it (the save's own drain finishes in
-    // ~100-250 ms) instead of taking it away mid-write.
+    // Never write saveState here. saveState == 1 means the native save lane owns the SL device
+    // mid-write; clearing it disarms `DoSaveStuff`'s `IsSaveState1` arm and every later save is
+    // declined. A hardware write watchpoint on `GameMan+0xb80` (run `wedge-watchpoint-20260831-q`,
+    // `scripts/er-winedbg-watchpoint.py`) caught the game's `movl $1,0xb80(%rcx)` (0x14067ced4 on
+    // 2.7.2.0, 0x14067ca24 on 1.17) followed 113-226 ms later by an `er_quickload.dll` store of 0.
+    // `+0xb80` is not an input to `cVar10` (assigned in `FUN_140afa6d0` from
+    // `menuData->field_0x5d`, `GameMan+0x10`, `+0xb7c`, `+0xb7d`, `FUN_140e62aa0() == 8` and the
+    // bot/pad/session bools). A/B on `scripts/run-samechar-3x-threedll.sh`: declines 1 -> 0, load2
+    // bar step 1 -> 500. A load that needs the device idle waits for the native drain (~100-250 ms).
     if let Ok(gm) = unsafe { eldenring::cs::GameMan::instance() } {
         let gm_addr = gm as *const _ as usize;
         let warp_off = crate::constants::GAME_MAN_WARP_REQUESTED_10_OFFSET;
@@ -522,14 +399,10 @@ pub(crate) unsafe extern "system" fn system_quit_profile_load_job_run_hook(
     SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_LAST_LIST.store(list, Ordering::SeqCst);
     SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_LAST_PROFILE_ID.store(profile_id as usize, Ordering::SeqCst);
     SYSTEM_QUIT_PROFILE_LOAD_JOB_RUN_LAST_CONTEXT_ARG.store(context_arg, Ordering::SeqCst);
-    // Robust block gate: block any ProfileLoad job while our injected in-world Load-Profile UI is up
-    // (real System windows hidden + our ProfileSelect window present). The prior `list ==
-    // profile_window + 0x50` match was fragile: when it failed (observed 2026-07-01), the in-world
-    // deserialize ran, our gaitem guards corrupted CSGaitemImp::gaitemInsTable, and it crashed in
-    // GetGaitemIns->GetGaitemHandle (2.7.2.0 0x6723c0) before the per-tick native close could pop
-    // ProfileSelect. The only load job that runs while our injected ProfileSelect is showing is our
-    // flow's load, so hidden+profile-present is a sufficient and robust discriminator. `list` is
-    // still captured above for telemetry.
+    // Block any ProfileLoad job while our in-world ProfileSelect is up (System windows hidden, our
+    // window present): the only load job that runs then is our flow's. A `list == profile_window +
+    // 0x50` match missed once and the in-world deserialize crashed in GetGaitemIns->GetGaitemHandle
+    // (2.7.2.0 0x6723c0). `list` is kept for telemetry.
     let _ = list;
     let system_quit_profile_active =
         profile_window != 0 && SYSTEM_QUIT_REAL_WINDOWS_HIDDEN.load(Ordering::SeqCst) != 0;
@@ -541,17 +414,10 @@ pub(crate) unsafe extern "system" fn system_quit_profile_load_job_run_hook(
     unsafe { system_quit_arm_quickload_autoload(profile_id, "ProfileSelectLoadJobRun") };
     if result > TITLE_OWNER_SCAN_START_ADDRESS && unsafe { safe_read_usize(result) }.is_some() {
         unsafe {
-            // Success(2), terminal: the load-job is the second link in the native chain the slot
-            // activation submits (msgbox -> loadjob -> confirm-lambda, 1.16.1 dump FUN_1409a4ee0).
-            // Returning Success
-            // lets the chain advance to the confirm-lambda, which our confirm hook cancel-closes
-            // (natively pops ProfileSelect) so the menu-pump return-title chain can submit. Returning
-            // Failed(3) instead ABORTS the chain -> the confirm-lambda never runs -> ProfileSelect never
-            // closes -> return-title never submits (verified live 2026-07-01). The in-world load is not
-            // committed here: the actual saveState/b80=2 arm is the native RequestLoadSlot (1.16.1 dump
-            // FUN_14067b2f0),
-            // which system_quit_request_load_slot_hook neutralizes during the switch. See bd
-            // system-quit-loadjob-success-commits-phantom-load-2026-07-01.
+            // Success(2): the load-job is the second link of the native chain (msgbox -> loadjob ->
+            // confirm-lambda, 1.16.1 dump FUN_1409a4ee0), and Failed(3) aborts it so ProfileSelect
+            // never closes (verified 2026-07-01). No load is committed here: the saveState/b80=2 arm
+            // is RequestLoadSlot (1.16.1 dump FUN_14067b2f0), neutralized during the switch.
             *(result as *mut i32) = MENU_JOB_STATE_SUCCESS;
             *((result + 4) as *mut i32) = 0;
         }
@@ -577,9 +443,7 @@ pub(crate) unsafe extern "system" fn system_quit_profile_load_job_run_hook(
         && fd4_time > TITLE_OWNER_SCAN_START_ADDRESS
         && unsafe { safe_read_usize(fd4_time) }.is_some()
     {
-        // Never store a refusal. `game_data_addr` answers 0 when the running build is not
-        // 2.7.2.0, the build this vftable rva belongs to; storing that gives the FD4Time a NULL
-        // vptr the engine will later call through. Leaving the native's own value is strictly safer.
+        // Never store `game_data_addr`'s off-build 0 as a vptr.
         let vftable = er_game_base::mem::game_data_addr(
             base,
             FD4_TIME_TEMPLATE_FLOAT_VFTABLE_RVA,

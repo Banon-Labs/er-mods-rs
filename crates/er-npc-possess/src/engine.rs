@@ -1,54 +1,33 @@
-//! The seam. Everything that actually possesses a character plugs in here.
+//! The seam between [`crate::possess::NpcPossessionEngine`] (installed at attach) and everything
+//! above it.
 //!
-//! Stack layer 1 shipped the config file, the hotkeys and this module with a [`NullEngine`] behind
-//! it that refused politely. Layer 2 filled it in: [`crate::possess::NpcPossessionEngine`] is
-//! installed at attach and this module is the boundary between it and everything above -- which
-//! did not have to change when it arrived, which was the point of cutting the seam here.
+//! * The frame task (`crate::tick`) calls [`on_hotkey_edge`] once per rising edge of the possess
+//!   hotkey, and [`tick_engine`] every frame (which also reconciles the toggle with an engine that
+//!   let go on its own).
+//! * `install` calls [`install_engine`] once; `DllMain` calls [`shutdown_engine`] on
+//!   `DLL_PROCESS_DETACH`.
+//! * Nothing calls [`PossessionEngine`] directly: "the key was pressed" and "something is
+//!   possessed" are different facts, kept apart by the state machine.
 //!
-//! # Who calls what
-//!
-//! * **The frame task calls [`on_hotkey_edge`]**, once per rising edge of the possess hotkey --
-//!   see `crate::tick`. It drives the state machine and forwards to the installed engine.
-//! * **...and [`tick_engine`] every frame**, which drives the possession itself and reconciles the
-//!   toggle with an engine that let go on its own.
-//! * **`install` calls [`install_engine`]**, once, before the first frame task tick.
-//! * **`DllMain` calls [`shutdown_engine`]** on `DLL_PROCESS_DETACH`, because an armed
-//!   `ChrCtrl+0x3b0` outliving this DLL is a DLPanic nobody will be able to attribute.
-//! * **Nothing calls [`PossessionEngine`] directly.** It is behind the state machine on purpose,
-//!   because "the player pressed the key" and "we are now possessing something" are different
-//!   facts and the failure mode worth designing against is treating them as one.
-//!
-//! # Why `accepts_reload` is on the engine and not on the config
-//!
-//! A config reload must never land mid-animation: the mapping tables are read while an attack is
-//! playing, and swapping them under it would finish one character's swing with another's. Only the
-//! engine knows whether the possessed body is in a neutral state, so it -- not the file poller --
-//! decides when a reload may be consumed. Layer 1's engine has no animation state and always says
-//! yes; the gate is wired up now so a later layer only has to answer the question, not also find
-//! the place to ask it. `crate::tick` is the caller.
+//! The engine, not the file poller, decides when a config reload may land ([`accepts_reload`]),
+//! since only it knows whether the body is neutral.
 
-// Windows-only crate in practice; this module is pure state handling and stays ungated so its
-// tests run on the host.
+// Pure state handling, ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::sync::Mutex;
 
 use crate::settings::{ButtonSettings, MappingSettings, TargetSettings};
 
-/// Everything an engine needs to start a possession, snapshotted at the instant the key was
-/// pressed.
-///
-/// A snapshot rather than a borrow of the live config, because the config lock is held by the
-/// file poller on the same thread and because a possession must be reproducible: the log line
-/// naming what was requested has to describe what the engine was actually handed.
+/// Everything an engine needs to start a possession, snapshotted when the key was pressed so the
+/// log line describes what the engine was handed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PossessionRequest {
     /// The `[target]` table in force -- which is not necessarily the one on disk. See
     /// `crate::config::PossessConfig::adopt_staged_target`.
     pub(crate) target: TargetSettings,
     pub(crate) mapping: MappingSettings,
-    /// Which bucket each of the four fixed inputs draws from. Snapshotted with the rest, so the
-    /// layout cannot change under a possession that is already reporting it.
+    /// Which bucket each of the four fixed inputs draws from.
     pub(crate) buttons: ButtonSettings,
 }
 
@@ -64,10 +43,6 @@ impl PossessionRequest {
 }
 
 /// What an engine did with a request.
-///
-/// `Accepted` and `Refused` are constructed by [`crate::possess::NpcPossessionEngine`], which
-/// landed in stack layer 2; the `#[allow(dead_code)]` that used to sit here while layer 1 shipped
-/// only a `NullEngine` has been deleted, and the lint now keeps it deleted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PossessionOutcome {
     /// The engine took it. The state machine advances.
@@ -75,7 +50,7 @@ pub(crate) enum PossessionOutcome {
     /// The engine looked and declined -- no valid target, the player is in a cutscene, the
     /// character is already possessed by something else. Carries the reason for the log line.
     Refused(String),
-    /// There is no engine. Layer 1's answer, and the only one it can honestly give.
+    /// There is no engine.
     NoEngine,
 }
 
@@ -99,49 +74,29 @@ pub(crate) trait PossessionEngine: Send {
 
     /// May a config reload be consumed on this frame?
     ///
-    /// `false` while an animation is playing. The default is `true` because an engine that does
-    /// not track animation state has no reason to hold a reload back -- and a default of `false`
-    /// would silently freeze the config of any engine that forgot to override it.
+    /// `false` while an animation is playing. Defaults to `true`, so an engine that forgot to
+    /// override it does not freeze the config.
     fn accepts_reload(&self) -> bool {
         true
     }
 
-    /// One frame. Called from the FrameBegin task whether or not anything is possessed.
-    ///
-    /// Added when the real engine landed. Layer 1's design note said an engine only had to call
-    /// `install_engine` -- that was true of everything above this line and false of possession
-    /// itself, which is a per-frame job: the player's body has to be re-neutered (the alpha has a
-    /// decay modifier, the sound mute is cleared by four respawn paths), co-located, and the
-    /// creature's position cached before a death makes it unreadable.
+    /// One frame, from the FrameBegin task, whether or not anything is possessed.
     fn tick(&mut self) {}
 
-    /// Is a possession in flight right now?
-    ///
-    /// Not the same question as [`Possession::state`], and the difference is the reason this
-    /// exists: an engine can let go on its own -- the creature died, or despawned -- with nobody
-    /// having pressed anything. Without this the state machine would still believe it was
-    /// `Active`, and the player's next press would "release" a possession that had already ended,
-    /// costing them a second press to get anywhere. [`tick_engine`] reconciles the two.
+    /// Is a possession in flight right now? Unlike [`Possession::state`], it goes false when the
+    /// engine lets go on its own (death, despawn); [`tick_engine`] reconciles the two.
     fn is_active(&self) -> bool {
         false
     }
 
-    /// The process is going away. Release whatever is held, now.
-    ///
-    /// Distinct from [`Self::release`] because a shutdown release is not optional and not a
-    /// player action: an engine that has written `ChrCtrl+0x3b0` must clear it before this DLL
-    /// unloads, or the game DLPanics inside `ChrCtrl::Unref` the next time that character is torn
-    /// down -- with our code no longer present to explain why.
+    /// The process is going away: release whatever is held, now (not a player action, and the
+    /// creature must not be left pointing into this DLL).
     fn shutdown(&mut self) {
         let _ = self.release();
     }
 }
 
-/// The engine layer 1 ships: it refuses everything, and says why.
-///
-/// It is not a stub in the "unimplemented!()" sense -- it is the honest answer to the hotkey until
-/// a real engine is installed, and it keeps the whole path above it (config, binding, edge
-/// detection, logging) exercised and provable in the meantime.
+/// The engine in force until one is installed: it refuses everything with `NoEngine`.
 struct NullEngine;
 
 impl PossessionEngine for NullEngine {
@@ -160,11 +115,7 @@ pub(crate) enum PossessionState {
     /// Nobody is possessed and nothing has been asked for.
     #[default]
     Idle,
-    /// The player pressed the key and no engine took it. Layer 1 lives here.
-    ///
-    /// Deliberately distinct from `Active`: the difference between "the hotkey works" and "the
-    /// mod works" is the entire question this layer exists to answer, and one state for both
-    /// would make it unanswerable from a log.
+    /// The player pressed the key and no engine took it; distinct from `Active` in the log.
     Requested,
     /// An engine accepted. Only reachable once one is installed.
     Active,
@@ -227,11 +178,8 @@ impl Possession {
 
     /// One rising edge of the hotkey. Possess when idle, release when not.
     ///
-    /// A refusal leaves the state alone. An engine that declines because there is no valid target
-    /// must not leave the mod believing it possessed something -- the next press would then
-    /// "release" a possession that never happened, and the player would have to press twice to get
-    /// anywhere. `NoEngine` is the exception and is deliberately not a refusal: layer 1 has to be
-    /// able to demonstrate the state flipping, which is the whole of its runtime evidence.
+    /// A refusal leaves the state alone, so the next press is not a phantom release. `NoEngine`
+    /// moves to `Requested`.
     pub(crate) fn on_hotkey(
         &mut self,
         engine: &mut dyn PossessionEngine,
@@ -249,9 +197,7 @@ impl Possession {
             (PossessionState::Idle, PossessionOutcome::Accepted) => PossessionState::Active,
             (PossessionState::Idle, PossessionOutcome::NoEngine) => PossessionState::Requested,
             (PossessionState::Idle, PossessionOutcome::Refused(_)) => PossessionState::Idle,
-            // Releasing always returns to idle, even on a refusal: an engine that cannot release
-            // cleanly is a worse thing to be stuck inside than one that thinks it is idle, and
-            // the alternative is a mod the player cannot get out of.
+            // Releasing always returns to idle, even on a refusal, so the player can get out.
             (_, _) => PossessionState::Idle,
         };
         HotkeyReport {
@@ -266,9 +212,7 @@ impl Possession {
 
 /// The installed engine, or `None` for layer 1's [`NullEngine`].
 ///
-/// A `Mutex` rather than an atomic slot: unlike a hotkey chord this is not read from a detour on
-/// the game's own keyboard poll, only from the FrameBegin task, so there is no lock-free
-/// requirement to satisfy and a trait object needs somewhere to live.
+/// Read only from the FrameBegin task, so a `Mutex` is fine.
 static ENGINE: Mutex<Option<Box<dyn PossessionEngine>>> = Mutex::new(None);
 
 /// The global toggle the frame task drives.
@@ -277,11 +221,8 @@ static POSSESSION: Mutex<Possession> = Mutex::new(Possession {
     presses: 0,
 });
 
-/// Plug the possession engine in. The entry point for every later layer.
-///
-/// Call once, from the owning DLL's init, before the first frame task tick. Returns `false` if an
-/// engine was already installed and the new one was dropped -- two engines writing the same
-/// `ChrIns` is the failure this refuses rather than resolving by install order.
+/// Plug the possession engine in, once, before the first frame task tick. Returns `false` (and
+/// drops the new one) if an engine was already installed.
 pub(crate) fn install_engine(engine: Box<dyn PossessionEngine>) -> bool {
     let mut slot = lock(&ENGINE);
     if slot.is_some() {
@@ -291,8 +232,7 @@ pub(crate) fn install_engine(engine: Box<dyn PossessionEngine>) -> bool {
     true
 }
 
-/// Is an engine installed? The status line reports this, so "nothing happened" separates into
-/// "the key never fired" and "the key fired and there was nobody to tell".
+/// Is an engine installed? For the status line.
 pub(crate) fn engine_installed() -> bool {
     lock(&ENGINE).is_some()
 }
@@ -314,11 +254,7 @@ pub(crate) fn on_hotkey_edge(source: &'static str, request: PossessionRequest) -
     }
 }
 
-/// One frame. Drives the installed engine and reconciles the state machine with it.
-///
-/// The reconciliation is the point. An engine can let go on its own -- the possessed creature died
-/// or despawned -- and without this the toggle would still read `Active`, so the player's next
-/// press would spend itself "releasing" something that had already ended.
+/// One frame: drives the engine and resets `Active` to `Idle` when it let go on its own.
 pub(crate) fn tick_engine() {
     let mut engine = lock(&ENGINE);
     let Some(engine) = engine.as_deref_mut() else {
@@ -334,8 +270,7 @@ pub(crate) fn tick_engine() {
     }
 }
 
-/// Release whatever is held, because the process is going away. See
-/// [`PossessionEngine::shutdown`] for why this is not merely a release.
+/// Release whatever is held, because the process is going away.
 pub(crate) fn shutdown_engine() {
     if let Some(engine) = lock(&ENGINE).as_deref_mut() {
         engine.shutdown();
@@ -349,8 +284,7 @@ pub(crate) fn snapshot() -> (PossessionState, u64) {
     (possession.state(), possession.presses())
 }
 
-/// A poisoned lock here means a previous holder panicked. The state inside is still a valid state,
-/// and refusing to read it would disable the hotkey over a fault that already happened.
+/// A poisoned lock still holds a valid state.
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
@@ -405,8 +339,7 @@ mod tests {
         }
     }
 
-    /// Layer 1'S whole runtime CLAIM: the press is seen and the state flips. Nothing is possessed,
-    /// and the report says exactly that rather than implying otherwise.
+    /// With no engine, the press is seen, the state flips, and the report says `no-engine`.
     #[test]
     fn with_no_engine_a_press_flips_to_requested_and_says_no_engine() {
         let mut possession = Possession::default();
@@ -417,7 +350,6 @@ mod tests {
         assert_eq!(possession.state(), PossessionState::Requested);
         assert_eq!(possession.presses(), 1);
 
-        // ...and pressing again gets back out, so the state is a toggle and not a trap.
         let report = possession.on_hotkey(&mut NullEngine, "keyboard", request());
         assert_eq!(report.from, PossessionState::Requested);
         assert_eq!(report.to, PossessionState::Idle);
@@ -440,8 +372,7 @@ mod tests {
         assert_eq!(engine.released, 1);
     }
 
-    /// A refusal must not leave the mod believing it possessed something -- otherwise the next
-    /// press "releases" a possession that never happened and the player presses twice for nothing.
+    /// A refusal leaves the state where it was.
     #[test]
     fn a_refusal_leaves_the_state_where_it_was() {
         let mut engine = FakeEngine {
@@ -463,8 +394,7 @@ mod tests {
         assert_eq!(engine.released, 0);
     }
 
-    /// The reload gate. Layer 1 always says yes; an engine mid-animation says no and the file
-    /// poller holds off.
+    /// The reload gate: an engine mid-animation says no.
     #[test]
     fn the_reload_gate_defaults_to_open_and_an_engine_can_close_it() {
         assert!(NullEngine.accepts_reload());
@@ -472,13 +402,11 @@ mod tests {
         assert!(engine.accepts_reload());
         engine.neutral = false;
         assert!(!engine.accepts_reload());
-        // The process-wide gate with nothing installed is the layer-1 answer.
         assert!(accepts_reload());
         assert!(!engine_installed());
     }
 
-    /// The log line has to carry every fact the runtime evidence needs: which binding fired, which
-    /// device, both ends of the state move, the outcome, and what was requested.
+    /// The log line names the binding, device, state move, outcome and request.
     #[test]
     fn the_report_line_names_the_binding_the_move_and_the_request() {
         let mut possession = Possession::default();
@@ -496,11 +424,9 @@ mod tests {
         }
     }
 
-    /// Two engines writing one `ChrIns` is not something to resolve by install order.
     #[test]
     fn a_second_engine_is_refused_rather_than_installed_over_the_first() {
-        // Uses its own slot rather than the process-wide one, so the test does not depend on
-        // whether another test in this binary installed something first.
+        // Its own slot, independent of other tests.
         let slot: Mutex<Option<Box<dyn PossessionEngine>>> = Mutex::new(None);
         let install = |engine: Box<dyn PossessionEngine>| {
             let mut guard = lock(&slot);
@@ -514,8 +440,7 @@ mod tests {
         assert!(!install(Box::new(FakeEngine::accepting())));
     }
 
-    /// An engine that let go on its own must not leave the toggle believing it is possessing --
-    /// otherwise the next press is spent releasing something that already ended.
+    /// An engine that let go on its own is reconciled with the toggle.
     #[test]
     fn an_engine_that_lets_go_on_its_own_is_reconciled_with_the_toggle() {
         struct SelfReleasing {
@@ -552,19 +477,16 @@ mod tests {
             possession.state = PossessionState::Idle;
         }
         assert_eq!(possession.state(), PossessionState::Idle);
-        // ...so the very next press possesses again rather than releasing nothing.
         possession.on_hotkey(&mut engine, "keyboard", request());
         assert!(engine.is_active());
     }
 
-    /// The default `shutdown` must release, because an engine that forgot to override it would
-    /// otherwise leave `ChrCtrl+0x3b0` armed in a process that is unloading this DLL.
+    /// The default `shutdown` releases.
     #[test]
     fn the_default_shutdown_releases() {
         let mut engine = FakeEngine::accepting();
         engine.shutdown();
         assert_eq!(engine.released, 1);
-        // ...and the layer-1 engine's tick and liveness are the honest no-answer.
         NullEngine.tick();
         assert!(!NullEngine.is_active());
     }

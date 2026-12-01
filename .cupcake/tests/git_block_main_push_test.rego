@@ -261,11 +261,8 @@ test_allow_refspec_from_main_source_to_nonmain_destination if {
 	count(denials) == 0
 }
 
-# A `+`-prefixed (force) refspec still cannot update remote main, so THIS guard
-# permits it. Force pushes are the other guard's business:
-# ER-EFFECTS-REQUIRE-FRESH-ORIGIN-MAIN matches `push ... +<refspec>` and demands a
-# verified-fresh origin/main. Pinned here so the split of responsibility is
-# deliberate rather than accidental.
+# A force refspec to a non-main destination cannot update main; force pushes are
+# ER-EFFECTS-REQUIRE-FRESH-ORIGIN-MAIN's business.
 test_allow_force_refspec_to_nonmain_destination if {
 	denials := guard.deny with input as bash_event(
 		"git push origin +origin/refactor/drop-dead-gates:refs/heads/split/drop-dead-gates",
@@ -389,12 +386,7 @@ test_deny_two_operand_push_without_colon if {
 	"ER-EFFECTS-BLOCK-MAIN-PUSH" in rule_ids(denials)
 }
 
-# --- Shell-wrapper payloads (2026-08-26) ---------------
-#
-# Every case below produced ZERO denials before the executed-text decomposition
-# landed: the character in front of the verb is a quote, and a quote was not in
-# the anchor class. AGENTS.md tells agents to wrap commands as `bash -c "<cmd>"`
-# for fish, so this was the bypass form the repo's own guidance recommends.
+# --- Shell-wrapper payloads ---------------
 
 test_deny_single_quoted_bash_c_push_main if {
 	denials := guard.deny with input as bash_event("bash -c 'git push origin main'", "feature/no-main-push\n")
@@ -519,13 +511,9 @@ test_allow_unquoted_wrapper_payload_unrelated_to_git if {
 	count(denials) == 0
 }
 
-# --- Quoted TEXT is not an executed payload -----------------------------------
+# --- Quoted text is not an executed payload -----------------------------------
 #
-# The mirror-image defect, and the reason a wider anchor class was not the fix:
-# `\n` IS in the class, so a memory body, a commit message or a doc that merely
-# QUOTES the guarded command on its own line was denied while nothing would run.
-# A guard whose own documentation cannot be written in the repo that enforces it
-# is unwritable, so these are requirements, not niceties.
+# A memory body, commit message or doc quoting the command on its own line runs nothing.
 
 test_allow_bd_memory_body_quoting_the_command if {
 	denials := guard.deny with input as bash_event(
@@ -576,9 +564,7 @@ test_allow_python_dash_c_string_literal if {
 
 # --- Quoted operands still parse ----------------------------------------------
 #
-# Neutralising a quoted span means blanking its command-position characters, NOT
-# deleting it: a scrub would leave `git -C  push` and take the worktree
-# exception's path operand with it.
+# Neutralising blanks a span's anchors and keeps its text, so the worktree path survives.
 test_allow_git_c_push_with_quoted_worktree_path if {
 	denials := guard.deny with input as bash_event_with_worktrees(
 		`git -C "/home/banon/projects/er-mods-rs/.worktrees/portrait-stats-crate" push -u origin feature/portrait-stats-crate`,
@@ -611,13 +597,10 @@ test_deny_shell_read_heredoc_push_main if {
 	"ER-EFFECTS-BLOCK-MAIN-PUSH" in rule_ids(denials)
 }
 
-# --- Deletion pushes (2026-09-14) ---------------------------------------------
+# --- Deletion pushes ---------------------------------------------
 #
-# The exception these cover exists for a repo-wide stale-branch sweep, so the
-# allowed list and the denied list are both load-bearing: an allow that should
-# have denied costs a branch, and every case below was chosen to pin one or the
-# other side of that line. The branch signal reads `main` throughout because that
-# is the session shape the sweep runs from, and the one that used to deny.
+# For a stale-branch sweep; both lists matter, since a wrong allow costs a branch. The branch
+# signal reads `main`, the session shape the sweep runs from.
 
 # The verbatim command that motivated the parser.
 test_allow_delete_option_nonmain_branch if {
@@ -796,10 +779,7 @@ test_deny_command_substitution_running_a_deletion_of_main if {
 	"ER-EFFECTS-BLOCK-MAIN-PUSH" in rule_ids(denials)
 }
 
-# The proof that the new exception cannot override push_targets_main: that rule is
-# a blocked_push_context of its own with no exception guard on it, so a main
-# deletion denies from a feature branch, where nothing else in this guard would
-# have stopped it.
+# push_targets_main has no exception guard, so a main deletion denies from a feature branch.
 test_deny_delete_option_main_from_feature_branch if {
 	denials := guard.deny with input as bash_event("git push origin --delete main", "feature/no-main-push\n")
 	"ER-EFFECTS-BLOCK-MAIN-PUSH" in rule_ids(denials)
@@ -856,10 +836,7 @@ test_deny_deletion_chained_with_wrapped_bare_push if {
 	"ER-EFFECTS-BLOCK-MAIN-PUSH" in rule_ids(denials)
 }
 
-# Two identical deletions collapse into one segment while the pattern still counts
-# two pushes, so the counts disagree and the command denies. Pinned because it is
-# a fail-closed quirk rather than a judgement about the command: write the second
-# deletion as its own call.
+# A fail-closed quirk: identical deletions collapse into one segment while the pattern counts two.
 test_deny_duplicate_identical_deletions if {
 	denials := guard.deny with input as bash_event(
 		"git push origin --delete stale/one && git push origin --delete stale/one",

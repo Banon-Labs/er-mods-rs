@@ -180,8 +180,7 @@ pub(crate) unsafe extern "system" fn result_event_wrapper_builder_hook(
     r9: usize,
 ) -> usize {
     const TRACE_FIRST: usize = 16;
-    // Resolved for the running build: raw, this compared a live frame against a 1.16.2 RVA and
-    // simply never matched off 1.16.2, so the trace went quiet without ever saying why.
+    // Resolved for the running build, so the band matches live frames.
     let from_result_action_builder = result_action_builder_trace_band()
         .is_some_and(|band| callstack_contains_game_rva(band.start, band.end));
     let mut result =
@@ -380,10 +379,8 @@ unsafe fn capture_continue_task_node_candidate(base: usize, candidate: usize, la
         return;
     }
     let update_rva = unsafe { task_node_update_rva(base, candidate) };
-    // `task_node_update_rva` returns a live RVA (`update - base`), so comparing it to the constant
-    // unresolved would be the same stale-address defect as a raw `base + RVA` with the base
-    // cancelled off both sides -- and invisible to any scan for `base +`. Compare resolved
-    // addresses instead (`game_data_addr` answers 0 on a build other than 2.7.2.0).
+    // `task_node_update_rva` returns a live RVA; compare resolved addresses so the build check
+    // applies (`game_data_addr` answers 0 on a build other than 2.7.2.0).
     let want_wrapper = er_game_base::mem::game_data_addr(
         base,
         TRACE_MENU_CONTINUE_WRAPPER_RVA as usize,
@@ -428,9 +425,7 @@ unsafe fn capture_continue_member_node_candidate(base: usize, candidate: usize, 
     if member_fn == null {
         return;
     }
-    // Same constant, resolved for the same reason (a raw form once left the registered
-    // TitleTopDialog Continue `MenuMemberFuncJob` uncaptured). Refuse rather than compare 0 --
-    // `target` walks to 0 on an unreadable hop.
+    // Resolved; refuse rather than compare 0 (`target` walks to 0 on an unreadable hop).
     let continue_wrapper = er_game_base::mem::game_data_addr(
         base,
         TRACE_MENU_CONTINUE_WRAPPER_RVA as usize,
@@ -529,11 +524,8 @@ pub(crate) unsafe extern "system" fn task_enqueue_hook(
         }
         _ => {}
     }
-    // Both were raw 1.16.2 return addresses compared against live frames. They now name the
-    // containing function and an offset, both 2.7.2.0; on any other build both come back `None`
-    // and the two caller-shaped matches below are
-    // skipped, leaving the three object-identity matches -- which do not depend on a game version
-    // at all and were always the stronger evidence.
+    // 2.7.2.0 containing function + offset; on any other build both are `None` and only the three
+    // version-independent object-identity matches below apply.
     let idle_call_site = menu_continue_idle_insert_call_site();
     let idle_caller_band = menu_continue_idle_insert_caller_band();
     let idle_ctor_out_slot =

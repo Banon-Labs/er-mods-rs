@@ -30,28 +30,16 @@ set -euo pipefail
 
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-# A cold cross-compile of 26 shells is the single heaviest thing this repo does. Yield first.
+# The heaviest thing this repo does: yield first.
 # shellcheck source=lib/cpu-courtesy.sh
 # shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
 . "$REPO_ROOT/scripts/lib/cpu-courtesy.sh"
 cpu_courtesy er-build-dlls
 
-# This script hashes the working tree, so it must not run while something is editing it.
-#
-# The provenance record written below is a content hash over each package's dependency closure,
-# taken while that tree is the one being compiled. `scripts/prove-gate-positive-controls.py` edits
-# tracked files and puts them back -- that is how it proves a gate can fail -- so a run of it
-# overlapping this one makes every record here a hash of a mutant.
-#
-# Measured 2026-09-20: it did, and the records outlived the run. `tools/er-installer/build.rs` then
-# refused to embed any of the 29 DLLs -- `recorded 8c3607d9e7ee, tree is now 3cc41b24c98d;
-# 87 -> 87 files`, the same count and a different hash, on crates the session never touched --
-# which killed the `cargo-build` stage of a push after every other stage had gone green.
-#
-# Shared, not exclusive: this has to coexist with a `check.sh --stage` run, which also takes it
-# shared, and with a second build. The prover takes it exclusively, so it is the only thing
-# excluded, which is exactly the pairing that was missing. Same machine-wide lock file check.sh
-# uses -- every agent worktree is a separate checkout, and a per-checkout lock would guard nothing.
+# The provenance hash must not be taken while `scripts/prove-gate-positive-controls.py` has tracked
+# files mutated (on 2026-09-20 that poisoned all 29 records). The lock is check.sh's machine-wide
+# one, taken shared (coexisting with `check.sh --stage` and other builds); the prover takes it
+# exclusive. Every worktree is a separate checkout, so a per-checkout lock would guard nothing.
 _build_lock="${XDG_RUNTIME_DIR:-/tmp}/er-mods-rs-check-sh.lock"
 if command -v flock >/dev/null 2>&1; then
 	exec 8<>"$_build_lock" || true
@@ -93,8 +81,7 @@ if [[ ${#packages[@]} -eq 0 ]]; then
   exit 1
 fi
 
-# package -> artifact stem, from the same authoritative array. Deriving the filename by
-# swapping dashes for underscores silently skips the four crates that override [lib] name.
+# package -> artifact stem, from the same array (four crates override [lib] name).
 declare -A artifact_of
 while IFS=: read -r pkg artifact; do
   artifact_of["$pkg"]="$artifact"
@@ -109,10 +96,8 @@ for pkg in "${packages[@]}"; do
   cargo_args+=(-p "$pkg")
 done
 
-# Executables a shell needs beside it (scripts/me3-dll-list.py `COMPANIONS`): built in the same cargo
-# call, because cargo never builds a dependency's [[bin]] -- `-p er-cel-shade` alone compiles
-# er-shader-compiler as a library and leaves whatever er-shader-compiler.exe an earlier build left,
-# which the DLL then refuses for its build id -- and attested below like the shells.
+# Executables a shell needs beside it (scripts/me3-dll-list.py `COMPANIONS`), built in the same cargo
+# call because cargo never builds a dependency's [[bin]], and attested like the shells.
 companion_pkgs=()
 companion_files=()
 while IFS=: read -r shell companion file; do
@@ -147,12 +132,9 @@ for i in "${!companion_pkgs[@]}"; do
   python3 "$REPO_ROOT/scripts/er-dll-provenance.py" write --package "${companion_pkgs[$i]}" --artifact "$file"
 done
 
-# Files a shell needs beside it that nobody here builds (scripts/me3-dll-list.py `FETCHED`): today
-# the shader editor's dxcompiler.dll. A fresh worktree has none, and er_cel_shade.dll then loads
-# fine and compiles nothing, which reads as an editor bug rather than a missing file. So each is
-# fetched here, from the pinned release or the machine's cache of it, and then required: a build
-# that leaves a shell without its file fails, loudly, instead of handing over a DLL that cannot do
-# its job.
+# Files a shell needs that nobody here builds (scripts/me3-dll-list.py `FETCHED`, e.g.
+# dxcompiler.dll), fetched from the pinned release or the machine's cache and then required:
+# without it er_cel_shade.dll loads and compiles nothing.
 while IFS=: read -r shell fetched_file script; do
   for pkg in "${packages[@]}"; do
     [[ "$pkg" == "$shell" ]] || continue

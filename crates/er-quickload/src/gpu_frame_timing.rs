@@ -1,40 +1,23 @@
 //! In-DLL D3D12 GPU-timestamp oracle -- the goal-doc §3.3 `gpu_frame_us` semaphore
 //! (`docs/goals/switch-reload-framerate-parity-acceptance.md`).
 //!
-//! What it measures. Per-frame GPU-busy time in microseconds, obtained by injecting two D3D12
-//! TIMESTAMP queries onto the game's own render `ID3D12CommandQueue`: a start stamp on the first
-//! `ExecuteCommandLists` after a present, and an end stamp on every ECL (last-executed wins). The
-//! span start..END brackets the frame's real GPU command execution (first-ECL to last-ECL) and
-//! excludes the vsync/flip present-wait (that happens inside the original `Present`, after the last
-//! ECL). So:
-//!   - `gpu_frame_us` large (~50ms on the reload) => the frame is genuinely render-bound;
-//!   - `gpu_frame_us` small while `oracle_present_qpc_delta_us` stays ~50ms => a present/vblank throttle.
+//! Per-frame GPU-busy time in microseconds from two D3D12 timestamp queries on the game's render
+//! `ID3D12CommandQueue`: start on the first `ExecuteCommandLists` after a present, end on every
+//! ECL (last wins). That excludes the present-wait, so a large `gpu_frame_us` means render-bound and
+//! a small one beside a ~50ms `oracle_present_qpc_delta_us` means a present/vblank throttle.
 //!
-//! This is exactly the split issue 03ma asks for -- attributing the reload-20fps residual to GPU
-//! render cost vs present-wait -- and the localization tool the parity goal's §4 delta protocol uses.
+//! No RVA (a 1.16.2 `GX_COMMAND_QUEUE_RVA=0x8012a8` was unpopulated at runtime): the device comes
+//! from the swapchain backbuffer (`GetBuffer(0).GetDevice()`), a probe queue on it gives the shared
+//! `ID3D12CommandQueue` vtable (one per D3D12 runtime module), its `ExecuteCommandLists` slot is
+//! swapped, and the detour latches the first direct queue that submits.
 //!
-//! Why shared-VTABLE hook + runtime latch (no RVA). The game's render queue pointer is not read from a
-//! hardcoded RVA (a prior 1.16.2-era `GX_COMMAND_QUEUE_RVA=0x8012a8` was stale/unpopulated at runtime -> the
-//! oracle never left state 0). Instead we ride the already-RE'd present path: the game device comes
-//! RVA-free from the found swapchain's backbuffer (`GetBuffer(0).GetDevice()`), a probe queue on that
-//! device gives the shared `ID3D12CommandQueue` vtable, we swap its `ExecuteCommandLists` slot (all
-//! queues from one D3D12 runtime module share one vtable -- vkd3d under Wine, d3d12core.dll on native
-//! Windows -- like the shared dxgi swapchain vtable the present hook relies on), and
-//! the detour LATCHES the real render queue at runtime = the first direct queue that submits.
+//! Piggybacks on the game's own ECL (prepending/appending pre-recorded timestamp lists to its array)
+//! and never submits on the game queue itself: submitting our own lists from the Present hook AV'd
+//! (see `gpu_readback/resource_readback.rs`).
 //!
-//! Why PIGGYBACK (not a separate submit). The DLL previously AV'd submitting its own command lists on
-//! the game queue from the Present hook (see `gpu_readback/resource_readback.rs` `GX_COMMAND_QUEUE_RVA`
-//! note). Timestamps must share the game queue's timeline to bracket the game's GPU work, so this
-//! oracle never issues its own `ExecuteCommandLists`/`Signal` on the game queue: it AUGMENTS the game's
-//! own ECL call by prepending/appending pre-recorded timestamp lists to the list array the game already
-//! submits -- the game's own submit, on the game's own render thread, in-order.
-//!
-//! SAFETY. The platform is not assumed (no Wine/native gate; whatever the machine is at runtime).
-//! Every entry point is `catch_unwind`-guarded and fail-closed: any D3D12
-//! error disables the oracle permanently (never a retry-crash), and `oracle_gpu_frame_state` /
-//! `oracle_gpu_frame_samples` make a `gpu_frame_us == 0` attributable. The readback is a lagged,
-//! cache-coherent CPU read of the previous frame's resolved pair (no fence on the game queue); a rare
-//! torn/stale value is clamped out and washed out by the steady-state median.
+//! Every entry point is `catch_unwind`-guarded and fail-closed: any D3D12 error disables the oracle
+//! for good (`oracle_gpu_frame_state` / `oracle_gpu_frame_samples` say why). The readback is an
+//! unfenced read of the previous frame's pair; torn values are clamped out.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -83,9 +66,8 @@ static GAME_CMD_QUEUE: AtomicUsize = AtomicUsize::new(0);
 static PROBE_QUEUE_PTR: AtomicUsize = AtomicUsize::new(0);
 /// Original `ExecuteCommandLists` fn (the detour tail-calls it); 0 until hooked.
 static ECL_ORIG: AtomicUsize = AtomicUsize::new(0);
-/// Leaked (process-lifetime) COM objects, kept alive as raw pointers exactly like the `RB_COH_*`
-/// readback statics. The query heap + readback are referenced by the recorded lists; the two lists are
-/// what we splice into the game's ECL array each frame.
+/// Leaked process-lifetime COM objects (like the `RB_COH_*` statics): the query heap and readback
+/// the recorded lists use, and the two lists spliced into the game's ECL array.
 static START_LIST_PTR: AtomicUsize = AtomicUsize::new(0);
 static END_LIST_PTR: AtomicUsize = AtomicUsize::new(0);
 static READBACK_RES_PTR: AtomicUsize = AtomicUsize::new(0);
@@ -99,24 +81,15 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 type EclFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void);
 
-/// Diagnostic OPT-in for the GPU-frame oracle -- Default off, and the primary safety gate. The
-/// ECL-piggyback (appending an EndQuery+ResolveQueryData list to every game `ExecuteCommandLists`)
-/// device-removed the game ~28s in on the native code path (bd
-/// `gpu-frame-us-ecl-piggyback-oracle-crashes-native-path-must-be-opt-in-2026-07-23`), so it must never
-/// run on a product/user launch. A measurement run that accepts the current crash risk (pending the
-/// one-resolve-per-frame redesign) opts in by dropping `er-quickload-gpu-frame-oracle.txt` next to
-/// `eldenring.exe` (the game CWD). This is a diagnostic-only gate, not a product feature gate, so a
-/// marker file is the right mechanism (release default is unchanged: oracle absent).
+/// Diagnostic opt-in (marker `er-quickload-gpu-frame-oracle.txt` beside `eldenring.exe`), off by
+/// default: the ECL piggyback device-removed the game ~28s in on the native path (bd
+/// `gpu-frame-us-ecl-piggyback-oracle-crashes-native-path-must-be-opt-in-2026-07-23`).
 fn gpu_frame_oracle_opt_in() -> bool {
     std::path::Path::new("er-quickload-gpu-frame-oracle.txt").exists()
 }
 
-/// Enabled only when explicitly opted in (above) and the present-cadence telemetry is being measured
-/// (mirrors `try_install_game_present_hook`'s gate). The platform (Wine/Proton vs native Windows) is
-/// not assumed or gated on here -- that is decided at runtime by whatever the machine actually is, and
-/// the D3D12 setup in `install_inner` fail-closes if the runtime cannot support the query-heap/piggyback.
-/// (An earlier `&& running_under_wine()` gate baked in a stale "this box is Wine" assumption and left
-/// the oracle permanently at state 0.) RenderDoc runs stand the overlay down, so skip there.
+/// Opted in, present cadence being measured (as in `try_install_game_present_hook`), and not under
+/// RenderDoc. No platform gate: `install_inner` fails closed where the runtime cannot support it.
 fn gpu_frame_oracle_enabled() -> bool {
     gpu_frame_oracle_opt_in()
         && (portrait_overlay_enabled()
@@ -229,9 +202,8 @@ unsafe fn install_inner(sc_ptr: usize) -> Option<()> {
     .ok()?;
     let readback = rb?;
 
-    // One allocator backs both tiny lists (recorded sequentially, never Reset -- so re-executing them
-    // every ECL forever is valid). Start list: one timestamp write. End list: timestamp write + a
-    // resolve of the start..END pair into the readback buffer (in-list order = write-then-resolve).
+    // One allocator for both lists, never Reset, so re-executing them every ECL is valid. Start: one
+    // timestamp. End: a timestamp, then a resolve of the pair into the readback buffer.
     let allocator: ID3D12CommandAllocator =
         unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }.ok()?;
     let start_list: ID3D12GraphicsCommandList =
@@ -266,8 +238,7 @@ unsafe fn install_inner(sc_ptr: usize) -> Option<()> {
     std::mem::forget(device); // owns all of the above.
     GPU_FRAME_ORACLE_STATE.store(1, Ordering::SeqCst); // objects created
 
-    // Hook ExecuteCommandLists via a vtable-slot swap on the shared vkd3d queue vtable (read from the
-    // probe queue; Not MinHook -- Wine's d3d12core.dll refuses the code-page patch, same as dxgi.dll).
+    // A vtable-slot swap, not MinHook: Wine's d3d12core.dll refuses the code patch, as dxgi.dll does.
     let probe_raw = probe_queue.as_raw() as usize;
     let vt = unsafe { safe_read_usize(probe_raw) }.filter(|v| *v > 0x10000)?;
     let slot = vt + ECL_VTABLE_INDEX * 8;
@@ -381,9 +352,7 @@ unsafe fn augment_and_forward(
     true
 }
 
-/// CPU-coherent read of the readback buffer -> `oracle_gpu_frame_us`. Lagged/unfenced: it reads the
-/// last resolve the GPU completed. A torn/stale value is clamped out; the steady-state median over the
-/// 0.5s telemetry polls absorbs the rest.
+/// Unfenced read of the last completed resolve -> `oracle_gpu_frame_us`; torn values are clamped out.
 unsafe fn read_prev_frame_gpu_us() {
     let rb_raw = READBACK_RES_PTR.load(Ordering::SeqCst) as *mut c_void;
     if rb_raw.is_null() {

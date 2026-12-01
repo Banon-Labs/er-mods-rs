@@ -14,7 +14,7 @@
 # cited as proof the title cover painted no pixels.
 #
 # Classification evidence already gathered:
-#   RAWINPUT_BLOCKED_UNFOCUSED_EVENTS       DELETE -- input_block.rs:806-816 records that the
+#   RAWINPUT_BLOCKED_UNFOCUSED_EVENTS       DELETE -- input_block.rs:819-821 records that the
 #                                           unfocused keyboard drop was deliberately removed; this
 #                                           counts a behaviour that no longer exists.
 #   SAVE_REDIRECT_SHGFP_DIRECT_FILE_BLOCKS  DELETE -- with it, the unreachable

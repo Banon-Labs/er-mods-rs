@@ -1,47 +1,28 @@
 //! The local warp itself: put the player at an invasion spawn point.
 //!
-//! # Which primitive, and why
-//!
-//! Three candidates were reversed against ER 1.16.2. The plan doc named two of them and chose
-//! neither; the one actually used here is the third, and it is the engine's own.
+//! Three candidates were reversed against ER 1.16.2:
 //!
 //! * `WarpPlayer` (`0x1405f8dd0`, 1.16.2 `0x1405f7ad0`) is **entity-id anchored** -- it moves you
 //!   to a map's initial spawn entity, not to a coordinate. Unusable for arbitrary points.
 //! * `PlayerIns::Respawn`, the `ChrIns` vtable slot `+0x5a0` (target `0x140658e60`; on 1.16.2
-//!   `0x140657b60`, read out of the image at `*(u64*)0x142a7d0e0`), does take arbitrary
-//!   coordinates -- but it
-//!   **heals to full and reinitialises SpEffects**, and it performs no map load or streaming
-//!   request at all, so a long-distance teleport would drop the player into unstreamed world.
+//!   `0x140657b60`, read out of the image at `*(u64*)0x142a7d0e0`), takes arbitrary coordinates
+//!   but heals to full, reinitialises SpEffects, and requests no map load or streaming.
 //! * `TriggerAreaReload` (`0x1405f3b90`, 1.16.2 `0x1405f2890`), the EMEVD `Event2003` warp, is an
-//!   arbitrary-coordinate
-//!   warp **with** the load. Its input shape is `BlockId + block-local xyz + euler yaw` --
-//!   which is, field for field, the `.aip` record this crate already decodes. That is the one
-//!   replicated here.
+//!   arbitrary-coordinate warp with the load, taking `BlockId + block-local xyz + euler yaw`: the
+//!   `.aip` record field for field. It always reloads the current map, so its sequence is run here
+//!   with our destination substituted.
 //!
-//! `TriggerAreaReload` itself always reloads the *current* map, so it cannot be called directly;
-//! what this module does is run its exact sequence with our destination and our coordinates
-//! substituted for the "where I am standing now" values it derives.
+//! `MoveMapStep`'s spawn resolver (`0x140afe740`, 1.16.2 `FUN_140afcf60`) calls
+//! `ConvertBlockCoordsToPhysicsCoords` on the explicit-spawn slot itself, so the `.aip` xyz goes
+//! in raw.
 //!
-//! # Why the coordinates are handed over untouched
+//! The one session-manager call is vanilla: `TriggerAreaReload` calls
+//! `CSSessionManagerImp::SetupMapReentry` when `protocolState == InGame`, so it is replicated and
+//! counted in [`WarpOutcome::session_touches`]. No `CSNetMan`, `QuickmatchManager` or
+//! `CSBreakInPointManager` code is entered.
 //!
-//! `MoveMapStep`'s spawn resolver (`0x140afe740`, 1.16.2 `FUN_140afcf60`) reads the explicit-spawn
-//! slot and calls
-//! `ConvertBlockCoordsToPhysicsCoords` on it *itself*. So the block-local `.aip` xyz goes in
-//! raw: converting first would double-apply the block origin.
-//!
-//! # Hard boundary
-//!
-//! One session-manager call exists in this sequence and it is **vanilla**: `TriggerAreaReload`
-//! calls `CSSessionManagerImp::SetupMapReentry` when `protocolState == InGame`, on every EMEVD
-//! warp in the game. Omitting a step the engine always performs is how a reload softlocks, so
-//! it is replicated -- and [`WarpOutcome::session_touches`] **counts** it rather than pretending
-//! the number is zero. Nothing here starts, fakes or spoofs invasion/multiplayer state; no
-//! `CSNetMan`, `QuickmatchManager` or `CSBreakInPointManager` code is entered.
-//!
-//! Every RVA constant below is a 2.7.2.0 rva, the build the DLL runs on (image
-//! `eldenring-deobf-1.17.2.bin`), and an address quoted in a comment is 2.7.2.0 unless labelled
-//! with another build. This was reversed on the 1.16.2 dump, whose addresses are labelled 1.16.2;
-//! see `docs/plans/world-map-invasion-warp.md`.
+//! RVA constants are 2.7.2.0 (image `eldenring-deobf-1.17.2.bin`); addresses are 2.7.2.0 unless
+//! labelled. Reversed on the 1.16.2 dump; see `docs/plans/world-map-invasion-warp.md`.
 
 use crate::invasion_warp::InvasionWarpTarget;
 
@@ -54,10 +35,7 @@ pub const SET_DISABLE_MAP_ENTER_ANIM_RVA: usize = 0x67_bb50;
 /// `CS::GameMan::SetMoveMapStepBlockId(BlockId *out, BlockId *in)` -- `0x14067bed0` (1.16.2
 /// `0x14067abd0`).
 ///
-/// The literal is declared exactly once, in `er_game_base::rva`, because the product crate
-/// needs the same address and two independent literals would be free to drift apart. There is
-/// deliberately no host-side mirror here: a `cfg(not(windows))` copy would be exactly the
-/// second literal the alias-drift gate exists to prevent.
+/// Declared once, in `er_game_base::rva`; no host-side mirror (the alias-drift gate).
 #[cfg(windows)]
 pub use er_game_base::rva::SET_MOVE_MAP_STEP_BLOCK_ID_RVA;
 /// `FUN_14067be20` (1.16.2 `FUN_14067ab20`)`(FloatVector4 *blockLocalPos, FloatVector4 *euler)`
@@ -73,9 +51,8 @@ pub const SET_INITIAL_AREA_ENTITY_ID_RVA: usize = 0x67_beb0;
 /// Spawn-point entity id meaning "this map's own default player start".
 ///
 /// `0x140620f80` (1.16.2 `FUN_14061fc80`) scans the destination MSB's Player parts and treats an
-/// unset entity id
-/// (`-1`) as 0, so 0 matches the map's authored `c0000_0000` start. Verified present in every
-/// non-overworld map that has Player parts at all.
+/// unset entity id (`-1`) as 0, so 0 matches the map's authored `c0000_0000` start (present in
+/// every non-overworld map with Player parts).
 pub const DEFAULT_SPAWN_ENTITY_ID: u32 = 0;
 /// `FUN_14067b4c0` (1.16.2 `FUN_14067a1c0`)`()` -- reads the `GameMan+0xcb0` use-explicit-spawn
 /// flag back.
@@ -91,8 +68,7 @@ pub const SETUP_MAP_REENTRY_RVA: usize = 0xcb_2a60;
 /// `GLOBAL_CSSessionManager` -- `0x143d81560` on 2.7.2.0 (1.16.2 `0x143d7a4d0`, read from
 /// `1405f2935: mov 0x3787b94(%rip),%rcx  # 0x143d7a4d0`).
 ///
-/// Derived, not re-declared: the product reads the same global from `MoveMapStep`'s
-/// ending-request evaluator, so the literal lives once in `er_game_base::rva`.
+/// The literal lives once in `er_game_base::rva`.
 pub const SESSION_MANAGER_GLOBAL_RVA: usize = er_game_base::rva::CS_SESSION_MANAGER_GLOBAL_RVA;
 /// `GetCurrentMapId(BlockId *out)` -- `0x1405f02b0` (1.16.2 `0x1405eefb0`). Used to report where
 /// the warp started.
@@ -114,10 +90,8 @@ pub const SESSION_PROTOCOL_STATE_IN_GAME: i32 = 6;
 /// The `WaitReentryToMap` protocol state -- the literal `7` that `SetupMapReentry` **writes as
 /// its very first statement** (`140cb2a77: movl $0x7,0x10(%rcx)` on 2.7.2.0, 1.16.2 `140cafc47`).
 ///
-/// This is why the re-entry is self-latching: entering it moves the session out of `InGame`, so a
-/// second warp issued before the engine has driven the session back sees `7` and skips the
-/// re-entry. Seeing `7` here is therefore the expected reading straight after one of our own
-/// warps; seeing it persist across many warps means the map re-entry never completed.
+/// So the re-entry is self-latching: `7` is expected straight after a warp, and persisting across
+/// many warps means the map re-entry never completed.
 pub const SESSION_PROTOCOL_STATE_WAIT_REENTRY_TO_MAP: i32 = 7;
 /// Offset of `lobbyState`, from `140cafc54: cmpl $0x3,0xc(%rcx)`. Reported alongside the protocol
 /// state because `SetupMapReentry`'s `LeaveSession` branch is reachable only when this is `Host`.
@@ -125,14 +99,7 @@ pub const SESSION_LOBBY_STATE_OFFSET: usize = 0x0c;
 /// `LobbyState::Host` -- the literal `3` that compare tests.
 pub const SESSION_LOBBY_STATE_HOST: i32 = 3;
 
-/// Why the session-manager re-entry did or did not run.
-///
-/// This replaces a bare count. `session_touches` could only ever say "1" or "0", and **three
-/// materially different situations all produced `0`**: an unreadable global, a null manager, and
-/// a live manager parked in some other protocol state. A user-visible warp failure that reported
-/// `session_touches=0` was therefore undiagnosable without another launch -- which is exactly
-/// what happened on 2026-08-04, where the counter flipped to `0` and stayed there across a dozen
-/// confirms with no way to tell which of the three it was.
+/// Why the session-manager re-entry did or did not run (each `0` of `session_touches` named).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionGate {
     /// `protocolState == InGame`, so `SetupMapReentry` ran -- exactly as vanilla
@@ -209,12 +176,8 @@ pub const BLOCK_ID_NONE: u32 = 0xFFFF_FFFF;
 
 /// A 16-byte vector in the engine's layout.
 ///
-/// `align(16)` is not decoration. The lean teleport path
-/// (`CSChrPhysicsModule::ForceSetPosition`, `0x14045ff50`, 1.16.2 `0x14045f910`) loads its
-/// argument with **`MOVAPS`**,
-/// which `#GP`s on an unaligned address. The reload path used here writes with `MOVUPS` and
-/// would tolerate misalignment, but the type is shared and a future caller must not have to
-/// rediscover that the hard way.
+/// `align(16)`: `CSChrPhysicsModule::ForceSetPosition` (`0x14045ff50`, 1.16.2 `0x14045f910`)
+/// loads its argument with `MOVAPS`, which faults unaligned (the reload path uses `MOVUPS`).
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FloatVector4 {
@@ -245,8 +208,7 @@ pub const fn spawn_position(position: [f32; 3]) -> FloatVector4 {
 
 /// `.aip` yaw -> the euler `FloatVector4` the explicit-spawn slot expects.
 ///
-/// The orientation argument is **euler angles in radians**, not a quaternion:
-/// `CSChrPhysicsModule::SetOrientation` (`0x14045fde0`, 1.16.2 `0x14045f7a0`) feeds it straight
+/// Euler angles in radians, not a quaternion: `CSChrPhysicsModule::SetOrientation` (`0x14045fde0`, 1.16.2 `0x14045f7a0`) feeds it straight
 /// to `EulerToQuat` (`0x140462040`, 1.16.2 `0x140461a00`), which reads `.x`, `.y`, `.z` as
 /// half-angle rotations about `DL_X/Y/Z`. Yaw is the `.y` slot -- confirmed by the inverse
 /// conversion (`EulerFromTransformationMatrix`, `0x14039b0c0`, 1.16.2 `0x14039b0b0`, derives `.y`
@@ -255,9 +217,8 @@ pub const fn spawn_position(position: [f32; 3]) -> FloatVector4 {
 /// writing `{0, spawnAngle, 0, 0}`, where `spawnAngle` occupies the same wire slot as the `.aip`
 /// fourth float.
 ///
-/// So: **no negation, no degree conversion, and no wrapping.** The raw authored value goes in.
-/// [`InvasionWarpTarget::heading_radians`] exists for compass/pin display, not for this -- using
-/// the wrapped value here would silently rotate half the table by a full turn.
+/// So the raw authored value goes in: no negation, degree conversion or wrapping
+/// ([`InvasionWarpTarget::heading_radians`] is for display).
 #[must_use]
 pub const fn spawn_orientation(yaw: f32) -> FloatVector4 {
     FloatVector4::new(0.0, yaw, 0.0, 0.0)
@@ -265,13 +226,7 @@ pub const fn spawn_orientation(yaw: f32) -> FloatVector4 {
 
 /// Whether an invasion location may be used as a warp destination right now.
 ///
-/// # Why this is a type and not two edits at the call sites
-///
-/// There are two ways to ask for one of these warps -- confirming a pin on the world map, and the
-/// F7/F8/F9 hotkeys -- and a gate placed at each is a gate a third caller silently skips. The rule
-/// is a statement about the primitive, so the check lives inside [`native::request_invasion_warp`]
-/// where nothing can route around it. The two callers were left alone deliberately: both already
-/// handle [`WarpError`] and neither treats a refusal as a reason to fall through to anything else.
+/// Checked inside [`native::request_invasion_warp`], so no caller can route around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WarpPolicy {
     /// An invasion attempt is in flight. The pins are informational markers for its duration and
@@ -283,40 +238,23 @@ pub enum WarpPolicy {
 
 /// Whether a Seamless invasion attempt is currently in flight.
 ///
-/// Published every frame by the DLL's session tracer, which is the only thing that can see the
-/// ersc session; this crate holds the latch so the policy gate below -- and the map's icon choice
-/// -- read one value and cannot disagree about what the session is doing.
-///
-/// Defaults to `false`, which is the honest answer before anything has looked: with no session
-/// resolvable there is no attempt, so nothing should be blocked. That also means a publisher that
-/// never runs leaves warps enabled rather than silently disabling them, which is the failure a
-/// player can diagnose ("it never blocks") instead of the one they cannot ("it blocks forever and
-/// I do not know why").
+/// Published every frame by the DLL's session tracer; read by the policy gate and the map's icon
+/// choice. Defaults to `false`, so a publisher that never runs leaves warps enabled.
 static INVASION_ATTEMPT_IN_FLIGHT: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
 /// Whether the attempt is still binding on the warp, as distinct from whether it is worth showing.
 ///
-/// The two part company for exactly one window: after a cancel is driven, Seamless walks
-/// `state_cancelling` / the settling state for as long as its own `joinCheck` countdown takes --
-/// measured at 30.0 s, an f32 inside a Themida-virtualised module that nothing here can shorten.
-/// The player asked for that to stop and, from their seat, it did. So the pins stop saying
-/// otherwise the moment the cancel is driven, while the warp stays refused until the session is
-/// genuinely idle, because ersc is still unwinding a join and moving the player through it is how
-/// a session gets corrupted.
-///
-/// Defaults to `false` for the same reason as the display latch: nothing looked yet, so nothing is
-/// blocked.
+/// They differ after a driven cancel: Seamless unwinds for its `joinCheck` countdown (30.0 s, an
+/// f32 inside a Themida-virtualised module), during which the pins brighten but the warp stays
+/// refused until idle. Defaults to `false`.
 static WARP_BOUND_BY_ATTEMPT: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
 /// Record what the session is doing, as two separate answers. Called once per frame from the
 /// session tracer.
 ///
-/// `showing` drives the pin dim, the icon tier and the banner -- everything cosmetic. `binding`
-/// drives the warp refusal and nothing else. Passing one value for both is the bug this signature
-/// exists to make impossible: a single flag meant a cancel either lied to the player for 30 s or
-/// unlocked a warp in the middle of ersc's unwind.
+/// `showing` drives the cosmetics (pin dim, icon tier, banner); `binding` drives the warp refusal.
 pub fn set_invasion_attempt_state(showing: bool, binding: bool) {
     INVASION_ATTEMPT_IN_FLIGHT.store(showing, core::sync::atomic::Ordering::SeqCst);
     WARP_BOUND_BY_ATTEMPT.store(binding, core::sync::atomic::Ordering::SeqCst);
@@ -345,11 +283,8 @@ pub fn warp_bound_by_attempt() -> bool {
 
 /// The policy in force this instant.
 ///
-/// Scoped to an active attempt by user requirement (2026-08-12). The point of blocking the warp is
-/// that moving mid-attempt is incoherent -- the destination Seamless is negotiating is where you
-/// are supposed to end up -- and the point of the dim is to say so on the pin. Neither works
-/// unconditionally: a pin that is always dim cannot communicate "not clickable right now", because
-/// there is no brighter state to read it against.
+/// Scoped to an active attempt: moving mid-attempt is incoherent, and an always-dim pin could not
+/// say "not clickable right now".
 #[must_use]
 pub fn invasion_warp_policy() -> WarpPolicy {
     // `warp_bound_by_attempt`, not the display latch: this decides whether the player moves.
@@ -379,10 +314,8 @@ pub enum WarpError {
     /// spawn, dropping the player at another map's position inside this one.
     StaleSpawnSlotArmed { flag: u8 },
     /// The running build is not 2.7.2.0, the build these RVAs were measured on, so the address
-    /// was refused. Refused before the call, because making it is not a degraded warp but a dead
-    /// process: on 1.17 the 1.16.2 value of `GET_CURRENT_MAP_ID_RVA` was the second byte of a
-    /// five-byte `call`, and the `9a` it lands on is a far call, invalid in long mode -- which is
-    /// exactly how this crate killed the game 491ms after load on 2026-08-29.
+    /// was refused before the call (on 2026-08-29 a stale `GET_CURRENT_MAP_ID_RVA` landed on a
+    /// `9a` far call and killed the game 491ms after load).
     AddressUnavailable { what: &'static str },
 }
 
@@ -441,12 +374,8 @@ pub struct WarpOutcome {
     /// `GameMan+0xca0` read back: the euler orientation, whose `.y` is the yaw.
     pub spawn_yaw: f32,
     /// How many times the sequence entered the session manager. Expected 0 or 1 -- 1 exactly
-    /// when `protocolState == InGame`, matching vanilla `TriggerAreaReload`. Counted, never
-    /// assumed.
-    ///
-    /// Derived from [`Self::session_gate`]; kept because it is the number vanilla's branch
-    /// produces, but it must never be the only thing reported -- on its own it cannot say which
-    /// of four situations a `0` was.
+    /// when `protocolState == InGame`, matching vanilla `TriggerAreaReload`. Derived from
+    /// [`Self::session_gate`], which says which situation a `0` was.
     pub session_touches: u32,
     /// Why the re-entry did or did not run. This is the diagnostic field; `session_touches` is
     /// the summary of it.
@@ -495,9 +424,7 @@ mod native {
     /// Issue a local warp to `target`.
     ///
     /// Refuses while [`super::invasion_warp_policy`] reads [`WarpPolicy::MarkersOnly`], i.e. for
-    /// as long as an invasion attempt is in flight. This is the single choke point every warp to
-    /// an invasion location passes through -- the world-map confirm hook and the hotkeys both end
-    /// up here -- so the refusal cannot be routed around by adding a caller.
+    /// as long as an invasion attempt is in flight; every warp to an invasion location passes here.
     ///
     /// # Safety
     ///
@@ -570,21 +497,14 @@ mod native {
 
         // Vanilla step 4: arm the explicit spawn with the .aip record, untouched.
         //
-        // Skipped entirely for a provisional target. The spawn resolver (`0x140afe740`, 1.16.2
-        // `FUN_140afcf60`) reads the explicit-spawn flag and, when it is clear, resolves the
-        // destination block's own authored player start out of that map's MSB instead
-        // (`0x140620f80`, 1.16.2 `FUN_14061fc80`, on the destination side, after the
-        // load). That is the same coordinate-free path the shipped `WarpPlayer` EMEVD
-        // instruction and grace fast-travel take -- neither of them ever calls
-        // `SET_EXPLICIT_SPAWN_RVA`. It is what lets a dungeon the player has never entered be a
-        // warp destination at all: we do not need to know anything inside it.
+        // Skipped for a provisional target: with the flag clear, the spawn resolver (`0x140afe740`,
+        // 1.16.2 `FUN_140afcf60`) resolves the destination's authored player start from its MSB
+        // after the load (`0x140620f80`, 1.16.2 `FUN_14061fc80`), the path `WarpPlayer` and grace
+        // fast-travel take (neither calls `SET_EXPLICIT_SPAWN_RVA`).
         let (spawn_flag, position_readback, orientation_readback) = if target.is_provisional() {
-            // The flag is consumed and cleared by `UpdatePlayerInfo` on every map load, so it is
-            // normally already 0 here. If it is not, a previous warp's coordinate is still armed
-            // and the engine would use that instead of this block's default -- landing the player
-            // at another map's coordinates inside this one. Refuse; do not write GameMan to force
-            // it, because the only native clearer also zeroes live warp state at +0xac4/+0xb28/
-            // +0xb58/+0xb5c/+0xb5e/+0xb68/+0xc35.
+            // `UpdatePlayerInfo` clears the flag on every map load; if it is still set a previous
+            // coordinate is armed, so refuse (the only native clearer also zeroes live warp state
+            // at +0xac4/+0xb28/+0xb58/+0xb5c/+0xb5e/+0xb68/+0xc35).
             let flag = unsafe { get_explicit_spawn_flag() };
             if flag != SPAWN_FLAG_CLEAR {
                 return Err(WarpError::StaleSpawnSlotArmed { flag });
@@ -666,9 +586,7 @@ mod native {
     /// own `ConvertBlockCoordsToPhysicsCoords`, yielding a [`ResolvedTarget`] the selection
     /// layer can rank.
     ///
-    /// Returns `None` when the engine declines the conversion -- which is the whole point of
-    /// routing through it: a block whose world info is not resident cannot be placed, and a
-    /// target that cannot be placed must never become a warp candidate.
+    /// Returns `None` when the engine declines (block world info not resident).
     ///
     /// # Safety
     ///
@@ -758,22 +676,14 @@ mod native {
 
     /// `if (GLOBAL_CSSessionManager->protocolState == InGame) SetupMapReentry(mgr, true);`
     ///
-    /// Returns why the re-entry did or did not run, so a caller can report a measured reason
-    /// instead of a bare count that four different situations share.
-    ///
-    /// Note that entering the re-entry is self-latching: `SetupMapReentry`'s first statement is
-    /// `protocolState = WaitReentryToMap`, so an immediately following warp will take the
-    /// `NotInGame` path until the engine drives the session back to `InGame`.
+    /// Returns why the re-entry did or did not run. Self-latching (see
+    /// [`SESSION_PROTOCOL_STATE_WAIT_REENTRY_TO_MAP`]).
     ///
     /// # Safety
     ///
     /// Game task thread, world loaded.
     unsafe fn setup_map_reentry_if_in_game(base: usize) -> SessionGate {
-        // Fault-tolerant: during teardown the global can be null or stale, and a warp that
-        // cannot read it must degrade to "did not touch the session", never to a crash.
-        //
-        // Each bail returns a distinct reason. They used to collapse to a bare `0`, which made a
-        // live failure unattributable without another launch.
+        // Fault-tolerant (the global can be null or stale during teardown); each bail has a reason.
         let Some(manager) = (unsafe {
             er_game_base::mem::safe_read_usize(er_game_base::mem::game_data_addr(
                 base,
@@ -813,10 +723,8 @@ pub use native::{
 
 /// Where a requested warp has got to.
 ///
-/// A warp is not proven by the request succeeding -- that only shows the explicit-spawn slot
-/// latched. It is proven by the player being read back at the destination, which is what
-/// [`Self::Arrived`] means and what [`ORACLE_INVASION_WARP_FINAL_BLOCK`] /
-/// [`ORACLE_INVASION_WARP_FINAL_POSITION`] report.
+/// A warp is proven only by the player being read back at the destination ([`Self::Arrived`],
+/// reported by [`ORACLE_INVASION_WARP_FINAL_BLOCK`] / [`ORACLE_INVASION_WARP_FINAL_POSITION`]).
 ///
 /// [`ORACLE_INVASION_WARP_FINAL_BLOCK`]: crate::oracles::ORACLE_INVASION_WARP_FINAL_BLOCK
 /// [`ORACLE_INVASION_WARP_FINAL_POSITION`]: crate::oracles::ORACLE_INVASION_WARP_FINAL_POSITION
@@ -843,9 +751,7 @@ pub enum WarpArrival {
 /// How many game-task ticks a warp may stay [`WarpArrival::Pending`] before it is called out
 /// as unproven.
 ///
-/// This is a diagnostic budget, not a synchronisation mechanism: arrival is detected by the
-/// settled block/position read-back, and this only bounds how long a never-settling warp is
-/// allowed to report nothing.
+/// A diagnostic budget, not synchronisation.
 pub const WARP_ARRIVAL_TICK_BUDGET: u32 = 3600;
 
 /// Classify a settled read-back against what the warp asked for.
@@ -1160,13 +1066,7 @@ mod tests {
 
     #[test]
     fn the_policy_follows_the_attempt_and_defaults_to_allowing_warps() {
-        // The product requirement, asserted directly rather than inferred from the absence of a
-        // warp in a log. `request_invasion_warp` is `#[cfg(windows)]`, so this is the only place
-        // the rule can be checked on the host -- which is exactly why the rule was made a value
-        // the gate reads instead of an `if` buried in Windows-only code.
-        //
-        // Serialised against the other tests that move this latch: it is process-global, and two
-        // tests toggling it in parallel would flake in a way that looks like a policy bug.
+        // Serialised: the latch is process-global.
         let _guard = POLICY_LATCH.lock().unwrap_or_else(|e| e.into_inner());
         set_invasion_attempt_in_flight(false);
         assert_eq!(
@@ -1191,11 +1091,7 @@ mod tests {
 
     #[test]
     fn nothing_published_means_no_attempt_which_means_warps_are_allowed() {
-        // The fail-safe direction, which is the part worth pinning. If the publisher never runs --
-        // Seamless absent, session unresolvable, tracer not reached -- the latch stays at its
-        // initial value, and that value decides which failure a player gets. Defaulting to
-        // "in flight" would refuse every warp forever with no invasion to explain it, and nothing
-        // on screen would say why. Defaulting to "idle" degrades to the pre-feature behaviour.
+        // If the publisher never runs, the default must be "idle", not "refuse forever".
         let _guard = POLICY_LATCH.lock().unwrap_or_else(|e| e.into_inner());
         set_invasion_attempt_in_flight(false);
         assert!(!invasion_attempt_in_flight());

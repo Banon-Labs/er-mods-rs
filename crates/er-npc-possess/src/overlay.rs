@@ -1,50 +1,17 @@
 //! The one present hook this DLL owns, and the two panels that draw on it.
 //!
-//! # Why this is its own module
+//! The picker ([`crate::picker::render`]) and the attack-set panel ([`crate::moveset::banner`])
+//! share one host-join, drawn from [`draw`]: two `Hudhook::apply()` calls in one process
+//! double-hook `Present` and the second renders nothing (measured live 2026-08-25), which is why
+//! `er_build_watermark_core::overlay_host` exists.
 //!
-//! It used to be the back half of [`crate::picker::render`], which was fine while the picker was
-//! the only thing this crate drew. It is not any more: the attack-set panel
-//! ([`crate::moveset::banner`]) is a second surface with a completely different lifetime -- the
-//! picker is up for a few seconds while you choose, the banner is up for the whole possession --
-//! and it must not come with a second `Present` hook. Two `Hudhook::apply()` calls in one process
-//! double-hook `Present` and the second one silently renders nothing, measured live on 2026-08-25,
-//! and that is the entire reason `er_build_watermark_core::overlay_host` exists.
+//! The install is lazy, triggered by the first picker open or the first banner, so a session that
+//! does neither hooks nothing (the property `scripts/me3-dll-conflicts.toml` records).
 //!
-//! So the host-join lives here, once, and both panels are drawn from [`draw`]. Adding a third
-//! surface later means adding a call to that function and nothing else.
+//! [`frames`] counts Present frames drawn into; each panel counts its own builds.
 //!
-//! # The install is lazy, and now has two triggers
-//!
-//! Nothing here runs until something needs to be drawn: the first time the picker opens, or the
-//! first time a possession publishes a banner. A session that does neither ends with this DLL
-//! having hooked nothing at all, which is the property the crate's entry in
-//! `scripts/me3-dll-conflicts.toml` is about.
-//!
-//! The second trigger is not a nicety. Before it existed the banner could only appear in a session
-//! where the PICKER had been opened first -- and the live session of 2026-09-02 was exactly the
-//! other case: `picker_overlay=false` for its whole length while `state=active` possessed a
-//! creature, so an indicator gated on the picker's install would have drawn nothing at all.
-//!
-//! # `frames` is not `panel draws`, and the difference cost a diagnosis
-//!
-//! The status line used to report a counter called `picker_draws` that this module incremented on
-//! every `Present` regardless of whether the picker was open, beside `picker_rows`, which is zero
-//! whenever the picker is closed. `picker_draws=3747 picker_rows=0` was therefore the correct
-//! reading for a closed picker, and it was read as a picker that had drawn 3747 blank frames.
-//! Verified against that same session's log: every status line with `picker_open=true` carried
-//! `picker_rows=15`, and every line with `picker_rows=0` carried `picker_open=false` -- 611 status
-//! lines, no counter-example. Nothing was broken and the counter said so; the name did not.
-//!
-//! The counters are therefore split by what they actually count: [`frames`] is Present frames this
-//! module drew into, and each panel counts its own builds.
-//!
-//! # The look
-//!
-//! Both panels draw in the workspace's shared theme (`er-overlay-theme`): its window and panel
-//! styles, its colors, and its fonts, which the overlay host builds into its atlas and hands back
-//! in each frame. That is why this module draws only from [`guest_draw`], even while it hosts: the
-//! fonts and the display's scale arrive in the frame the host passes its guests, so a host that
-//! drew its own panels directly would draw them without either.
+//! Drawing happens only from [`guest_draw`], even while hosting, because the theme's fonts
+//! (`er-overlay-theme`) and the display scale arrive in the frame the host passes its guests.
 
 #![cfg(windows)]
 
@@ -271,12 +238,9 @@ pub(crate) fn install_once() {
     if INSTALLED.swap(1, Ordering::SeqCst) != 0 {
         return;
     }
-    // On its own thread, like every other shell here. `install()` below waits for the game's
-    // window (bounded, but tens of seconds), takes a named kernel mutex, walks every loaded
-    // module calling into their registrars, and may end in `Hudhook::apply()` -- which creates a
-    // D3D12 device and suspends every thread in the process to write its detours. Its caller is
-    // the recurring `FrameBegin` game task; doing any of that inline would stall the game, and
-    // `er-invasion-path`'s `DllMain` says the same thing about the loader lock.
+    // On its own thread: `install()` waits for the window, takes a named mutex, walks loaded
+    // modules and may end in `Hudhook::apply()` (D3D12 device, all threads suspended), none of
+    // which belongs on the `FrameBegin` task.
     let _ = std::thread::Builder::new()
         .name("er-npc-possess-overlay".to_owned())
         .spawn(install);

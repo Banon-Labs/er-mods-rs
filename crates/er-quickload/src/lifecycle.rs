@@ -1,15 +1,9 @@
-//! Runtime lifecycle seams for attach-time experiment hook installation.
-//!
-//! Keep hook ordering here behavior-preserving: these functions are thin orchestration
-//! wrappers around code that previously lived inline in `DllMain`.
+//! Attach-time hook installation and the per-frame game-task tick. Hook order here is
+//! behavior: keep it.
 
 use super::*;
 
-// The Save Game row's flow moved to `er-quit-menu-core` on 2026-09-12 -- the crate that already
-// held the row's label, its router and the destination browser it opens. Re-exported under the same
-// names so the product's call sites read unchanged, and so any other host can link the same code.
-// The facade that stood here is gone: `er-quit-menu-core` links `er-save-suppress` itself now and
-// reads the redirect directory through the host seam, so the wrappers had nothing left to wrap.
+// The Save Game row's flow lives in `er-quit-menu-core`.
 pub(crate) use er_quit_menu_core::save_dest_commit_runtime::*;
 pub(crate) use er_quit_menu_core::save_flow::*;
 pub(crate) use er_quit_menu_core::save_flow_boxes::*;

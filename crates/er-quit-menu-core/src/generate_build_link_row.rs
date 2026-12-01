@@ -83,11 +83,10 @@ fn clipboard_sink(url: &str) -> bool {
 
 /// Ask the OS to open the URL.
 ///
-/// Under Proton this reaches the host browser through `winebrowser.exe` -> `xdg-open`. Measured
-/// rather than assumed, and measured at LENGTH: `ShellExecuteW` returned success and `xdg-open`
-/// received the URL complete and untruncated at 51, 1543, 2043, 2143, 3043 and 5043 characters, so
-/// the classic 2083-character `INTERNET_MAX_URL_LENGTH` does not bound this path. That matters
-/// because a share link for a fully-kitted character is around three thousand characters.
+/// Under Proton this reaches the host browser through `winebrowser.exe` -> `xdg-open`, which
+/// received the URL complete at 51, 1543, 2043, 2143, 3043 and 5043 characters (measured), so the
+/// 2083-character `INTERNET_MAX_URL_LENGTH` does not bound this path; a fully-kitted share link is
+/// around three thousand characters.
 ///
 /// A return value of 32 or less is a failure code, not a handle -- that is the documented
 /// `ShellExecute` convention and the only thing distinguishing "the browser opened" from "nothing
@@ -133,8 +132,7 @@ fn sinks() -> Sinks {
 ///
 /// A press that finds a busy latch it cannot prove is live clears it and proceeds. That direction
 /// is deliberate: the worst case of being wrong this way is a second browser tab, and the worst
-/// case of the other way is a row that never works again for the rest of the session. The link
-/// field next door went dead for three consecutive presses on exactly that failure.
+/// case of the other way is a row that never works again for the rest of the session.
 pub fn system_quit_start_build_export() -> GenerateLinkPress {
     SYSTEM_QUIT_GENERATE_BUILD_LINK_ACTION_COUNT.fetch_add(1, Ordering::SeqCst);
     drain_build_export_outcome();

@@ -73,9 +73,7 @@ test_allow_non_pretooluse_event if {
 }
 
 # ---------------------------------------------------------------------------
-# READS out of /tmp are not authoring. Every case below is a measured or exactly
-# analogous false positive of the old "interpreter word anywhere + /tmp path
-# anywhere" test (2026-08-25).
+# Reads out of /tmp are not authoring, whatever interpreter word the command holds.
 # ---------------------------------------------------------------------------
 
 # The original report: a heredoc that only READS third-party js downloaded into /tmp.
@@ -188,8 +186,7 @@ test_deny_bash_pathlib_write_text_tmp_script if {
 }
 
 # ---------------------------------------------------------------------------
-# Extracting a committed file into /tmp is not authoring it (2026-10-22). The
-# first case is the measured refusal, with the session id filled in.
+# Extracting a committed file into /tmp is not authoring it.
 # ---------------------------------------------------------------------------
 
 scratchpad := "/tmp/claude-1000/-home-banon-projects-er-mods-rs/fbbd7ff7-ace9-472a-bf63-ad98e5e1feca/scratchpad"
@@ -260,11 +257,8 @@ test_deny_bash_echo_of_git_show_text_into_tmp_script if {
 }
 
 # ---------------------------------------------------------------------------
-# C is what Ghidra's decompiler writes (2026-11-10). A dump is data, so a C file
-# in /tmp is refused only when the agent typed bytes that are not decompiler
-# output. The first three cases are the measured commands of this session's
-# subagents, with its scratchpad path: the first two were refused, the third was
-# let through only because its target was relative.
+# A decompiler dump is data: a C file in /tmp is refused only when the agent typed bytes that are
+# not decompiler output. The first three cases are measured subagent commands.
 # ---------------------------------------------------------------------------
 
 repo := "/home/banon/projects/er-mods-rs"
@@ -480,11 +474,7 @@ test_deny_write_python_into_scratchpad_subdir if {
 	denied(write_with("Write", concat("", [session_scratchpad, "/hks/spell_charge_windows.py"]), "print(1)"))
 }
 
-# --- a /tmp target through a variable or in quotes (2026-11-19) ---------------
-# The first is the command a subagent ran that day, which authored `repro.sh` into the
-# scratchpad and was allowed while a Write of the same file was refused. Each of these was
-# allowed, measured with `opa eval`: `$S/...` was neither absolute nor a plain relative path,
-# and a quoted target captured nothing.
+# --- a /tmp target through a variable or in quotes ---------------
 tmp_writes_through_a_variable := [
 	concat("", ["cd /home/banon/projects/er-mods-rs && S=", session_scratchpad, "; rm -f $S/repro.py; cat > $S/repro.sh <<'EOF'\n#!/usr/bin/env bash\nrepo=$1\nEOF"]),
 	concat("", ["S=", session_scratchpad, "; cat > $S/repro.sh <<'EOF'\necho hi\nEOF"]),
@@ -516,10 +506,8 @@ test_allow_tmp_data_and_repo_script_through_a_variable if {
 	not denied(bash_event_in(repo, "S=target/x; cat > $S/repro.sh <<'EOF'\necho hi\nEOF"))
 }
 
-# Only the last binding before the write counts, and only a literal one: a later binding out of
-# /tmp, a binding that is a prefix to the writing command itself (bash expands `$S` before it
-# takes effect), a value the shell expands, or a name last bound by `read`/`for` leaves the
-# write allowed, as before.
+# Only the last literal binding before the write counts: a later binding out of /tmp, a prefix
+# binding on the writing command, an expanded value, or `read`/`for` leaves the write allowed.
 test_allow_unresolved_variable_targets if {
 	not denied(bash_event_in(repo, concat("", ["S=", session_scratchpad, "; S=target; cat > $S/a.sh < /dev/null"])))
 	not denied(bash_event_in(repo, concat("", ["S=", session_scratchpad, " cat > $S/a.sh < /dev/null"])))
@@ -529,10 +517,7 @@ test_allow_unresolved_variable_targets if {
 }
 
 # ---------------------------------------------------------------------------
-# A write reached through a variable bound to a /tmp path earlier in the same
-# command (2026-11-07). The first case is the measured escape: the literal
-# spelling of the same command was refused, and this one wrote probe_ash.py
-# into the scratchpad.
+# A write through a variable bound to a /tmp path earlier in the same command.
 # ---------------------------------------------------------------------------
 
 measured_scratchpad := "/tmp/claude-1000/-home-banon-projects-er-mods-rs/05652911-eb56-4e82-9deb-8ee3d73ad8fd/scratchpad"

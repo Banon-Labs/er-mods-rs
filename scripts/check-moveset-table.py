@@ -150,7 +150,7 @@ def check_shape(text):
         problems.append(
             f'only {grabs} grab-marked moves -- the corpus has 153 across 78 creatures; the '
             'AtkParam_Npc.throwTypeId -> ThrowParam join is not producing them')
-    # The same shape of regression, one column along. The chain window is a TAE type-0 event
+    # The chain window is a TAE type-0 event
     # with FlagType 86 -- the creature cancel-into-attack flag. FlagType 4 is the player one and
     # covers 0.3% of non-player attack animations, so reading the wrong number would leave this
     # near zero while everything still parsed. Near zero is not "these creatures cannot combo";

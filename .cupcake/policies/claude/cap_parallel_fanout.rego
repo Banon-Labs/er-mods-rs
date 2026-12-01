@@ -38,17 +38,9 @@ import data.cupcake.system.commands
 
 command := object.get(input.tool_input, "command", "")
 
-# Normalization and quote handling come from `.cupcake/system/commands.rego` rather than
-# from a private copy of the strip `require_jobs_er_builds_pvp` does. Two reasons. That
-# strip deletes quoted spans, and the allowed form here is a quoted `bash -c "..."`
-# payload whose fan-out has to be read, not deleted; `input_executed_texts` hands every
-# shell payload over as an executed text of its own, three levels deep. And a regex in
-# a rule crashed every policy at once in the wasm runtime on 2026-09-14 (bd
-# `a-regex-in-a-rego-rule-can-crash-opa-wasm-and-silence-every-policy-2026-09-14`), so
-# this file is written in token operations and calls no regex at all.
-#
-# Newlines become separators, as in `require_scoped_cargo`: the live engine collapses
-# unquoted newlines before any policy runs, `opa test` does not.
+# From `.cupcake/system/commands.rego`, not a quote-deleting strip: the allowed form is a quoted
+# `bash -c "..."` payload whose fan-out must be read. Token operations only, no regex. Newlines
+# become separators, since `opa test` keeps them and the live engine does not.
 slot_words(text) := commands.command_slot_words(replace(replace(replace(text, "\t", " "), "\r", "\n"), "\n", " ; "))
 
 # A word with the quote and paren characters a shell word can carry at its edges removed.
@@ -78,17 +70,9 @@ systemd_run_argument_options := {
 	"--working-directory", "-M", "--machine", "-H", "--host", "--uid", "--gid", "--nice",
 }
 
-# The fan-out tool is the program its statement runs, read by the shared test.
-# `systemd-run --user --scope xargs -P 16 ...` with no MemoryMax has to be read as the
-# fan-out it is, and so does every other launcher in front of it.
-#
-# This guard used to carry its own copy of that test, with `{`, `!`, `time`, `ionice`,
-# `chrt` and `systemd-run` (and the values of systemd-run's options) as extra prefixes. A
-# launcher's non-numeric operand stopped it: `taskset -c 0-3 xargs -P 16 ...` and
-# `ionice -c idle xargs -P 16 ...` were allowed until 2026-11-19. The shared test now reads
-# `{` and `!` as wrappers and follows every launcher this copy listed, with each one's
-# options and operands from its own `--help`. See "EXEC LAUNCHERS" in
-# `.cupcake/system/commands.rego`.
+# The fan-out tool is the program its statement runs, behind any launcher
+# (`systemd-run --user --scope xargs -P 16 ...`, `taskset -c 0-3 xargs ...`); see "Exec
+# launchers" in `.cupcake/system/commands.rego`.
 in_command_slot(words, index) if commands.launched_word_in_command_slot(words, index)
 
 # `command -v parallel` asks whether the tool exists; it runs nothing.
@@ -267,9 +251,7 @@ information_only(region) if {
 
 # Every fan-out that asks for more than 4 workers, as [executed text, word index].
 #
-# A heredoc body no shell reads is data, not a run (`cat > run.sh <<'EOF' ... EOF`, or a
-# commit message passed through one); the span computation is the shared one
-# `no_whole_check_sh` and `require_scoped_cargo` use, computed once per text.
+# A heredoc body no shell reads is data (`commands.data_heredoc_spans`, once per text).
 excess_fanouts contains [text, index] if {
 	some text in commands.input_executed_texts
 	names_a_fanout_tool(text)
@@ -290,14 +272,10 @@ excess_fanouts contains [text, index] if {
 # to the next separator, quoted payload included -- contains the fan-out. Everything that
 # command starts, a `bash -c` payload and its children included, stays in that scope.
 #
-# Containment is tested on flattened words rather than by locating the payload, because
-# the executed texts arrive as a set with no record of which statement each came from.
-# The view used here blanks quoted spans without the shared code's command-substitution
-# refusal, so a capped `bash -c "... $(ls) ... | xargs -P 12 ..."` still reads as one
-# statement. Two limits follow, both needing a command written against the guard rather
-# than one written by accident: a `$(...)` inside a double-quoted payload is expanded by
-# the outer shell, outside the scope, and an uncapped fan-out written word for word the
-# same as one inside a capped statement of the same command is taken as that one.
+# Containment is tested on flattened words, since executed texts carry no record of their
+# statement; quoted spans are blanked without refusing substitutions. Limits, each needing a
+# command written against the guard: a `$(...)` in a double-quoted payload runs outside the scope,
+# and an uncapped fan-out identical to one inside a capped statement is taken as that one.
 memory_capped_scope(options) if {
 	words := [bare(word) | some word in options]
 	count({word | some word in words; word in {"--user", "--scope"}}) == 2

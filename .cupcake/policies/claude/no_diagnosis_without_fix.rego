@@ -328,20 +328,9 @@ field(name) := value if {
 	value := substring(part, count(name) + 1, -1)
 }
 
-# `fixed` is positional -- an edit LATER in the turn than the diagnosis sentence -- which is right
-# for a diagnosis made mid-turn and unreachable for one made in the closing message, because
-# nothing can come after a closer. So a turn that made the edit and then reported the defect it had
-# just fixed scored `fixed=0` and was halted for work it had done; measured twice on 2026-09-19,
-# once on a turn that wrote a new script and once on a turn that edited AGENTS.md. `edited` is the
-# same fact without the ordering, and it is what the promissory arm beside this one already reads
-# for exactly this reason. Requiring both keeps the shape the rule exists to refuse -- a turn that
-# named a defect and changed nothing at all -- and stops convicting a truthful report.
-#
-# `committed` covers the fix that landed in a commit this turn did not write. Measured 2026-10-02: a
-# subagent committed 831a1bc8, the closing message described the cause it fixed, and the guard
-# halted twice because the subagent's edits live in its own transcript. The signal sets it only for
-# a commit made after the session began and named in the session, so a diagnosis with nothing
-# changed and nothing committed still halts.
+# `fixed` is positional, so it is always 0 for a diagnosis in the closing message; `edited` (a
+# write anywhere in the turn) clears a turn that made the edit and then reported it. `committed`
+# clears a fix landed in a commit this turn did not write, such as a subagent's.
 offending := clause if {
 	clause := field("diagnosis")
 	clause != ""
@@ -352,9 +341,8 @@ offending := clause if {
 	field("blocked") == "0"
 }
 
-# `asked` is deliberately not read: the 2026-10-18 instance answered a question and closed "I
-# haven't fixed either". `nofix` is the narrow exemption -- the prompt forbade the change.
-# Yields to `offending`, so a message both arms recognise halts once.
+# `asked` is not read: an answer can still admit "I haven't fixed either". `nofix` exempts a prompt
+# that forbade the change. Yields to `offending`, so a message both arms recognise halts once.
 admitted_unfixed := clause if {
 	clause := field("unfixed")
 	clause != ""
@@ -422,19 +410,16 @@ handback_kind_fires if {
 	handback_kind == "c"
 }
 
-# `a` says only that the user need do nothing, which is also how a finished task ends -- so it
-# convicts a turn that did no work and exonerates one that did. It is the one shape that reads
-# `asked`: "Nothing." answering a question is the deliverable, while the same word opening an
-# unprompted closer is the defect, and a measured turn was halted for the former.
+# `a` is also how a finished task ends, so it fires only on a turn that did no work, and it is the
+# one shape that reads `asked`: "Nothing." can be the answer to a question.
 handback_kind_fires if {
 	handback_kind == "a"
 	didwork == "0"
 	field("asked") == "0"
 }
 
-# A non-empty `promise` can only come from a signal that emits these two fields, so a missing one
-# means a degraded or crafted line rather than an older signal: default it to the value that halts,
-# the way the described-next-step guard does, so a broken signal cannot buy silence.
+# A signal that emits `promise` emits these too, so a missing one is a degraded line: default to
+# the value that halts.
 edited := value if {
 	value := field("edited")
 } else := "0"

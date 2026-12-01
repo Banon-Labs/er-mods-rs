@@ -2191,7 +2191,7 @@ python3 "$repo_root/scripts/check-shared-detour-signatures.py" --selftest
 python3 "$repo_root/scripts/check-shared-detour-signatures.py"
 python3 "$repo_root/scripts/check-hook-batch-abort.py" --selftest
 # RE-armed 2026-08-31: the two batch-abort sites this note held the line open for have landed.
-# dlstring_lookat_math.rs:595 is gone and system_quit_ownership_repro.rs:495 is now declared
+# dlstring_lookat_math.rs:595 is gone and system_quit_ownership_repro.rs:433 is now declared
 # atomic with its reason (the dtor detour skips the game's real destructor for any object absent),
 # which the gate prints on every run rather than hiding. Green against a detached worktree pinned
 # to head (39 files call MH_ApplyQueued, 21 queue more than one hook, 1 declared atomic) as well
@@ -2347,7 +2347,7 @@ cargo test --manifest-path "$repo_root/Cargo.toml" -p er-save-redirect --lib
 # (ER_FONT_GFX_PATH overridable) and skips when absent.
 cargo test --manifest-path "$repo_root/Cargo.toml" -p er-loading-portrait-core
 
-# The save-picker crate split (docs/plans/save-picker-crate-extraction.md). The row model
+# The save-picker crate split. The row model
 # and the quit-row resolver are pure logic, so the host run is their real coverage -- the
 # whole point of the extraction is that state machines which today need a game launch
 # become `cargo test`-able. The DLL shells' tests prove the host seam installs exactly

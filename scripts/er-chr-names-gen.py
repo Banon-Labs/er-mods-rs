@@ -203,8 +203,7 @@ def selftest():
     assert f'v{TABLE_VERSION}\n' in text
     # The reader itself, against a real file. The bug this whole module documents -- reading
     # `e['Name']` where the schema nests a second `Entries` -- lives in `load_row_names`, so a
-    # selftest that re-implements one of its lines inline would pass with that bug restored. It
-    # did, until this used a temp directory.
+    # selftest that re-implements one of its lines inline would pass with that bug restored.
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(tmp, 'ChrModelParam.json'), 'w', encoding='utf-8') as handle:

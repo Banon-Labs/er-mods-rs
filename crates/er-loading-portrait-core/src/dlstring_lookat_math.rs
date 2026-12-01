@@ -2,13 +2,9 @@ use crate::prelude::*;
 
 /// # Safety
 ///
-/// `s` is treated as an untrusted address of a native `DLString<char>` header: the
-/// capacity and the heap pointer are both read through `safe_read_*`, so any value is
-/// safe to pass and a bad one yields the sentinel.
-///
-/// The returned value is likewise only an address, not a borrow -- it may already be
-/// dangling by the time it is used, so it is only valid to feed back into the same
-/// fault-tolerant readers, never to dereference directly.
+/// `s` is an untrusted `DLString<char>` header address, read only through `safe_read_*`; a bad
+/// one yields the sentinel. The result is an address that may already dangle: feed it only to
+/// the fault-tolerant readers, never dereference it.
 pub unsafe fn read_native_dlstring_ascii_ptr(s: usize) -> usize {
     if s == 0 || s == TITLE_OWNER_SCAN_START_ADDRESS {
         return TITLE_OWNER_SCAN_START_ADDRESS;
@@ -23,16 +19,9 @@ pub unsafe fn read_native_dlstring_ascii_ptr(s: usize) -> usize {
 
 /// # Safety
 ///
-/// No precondition on the address: every game read goes through the fault-tolerant
-/// `safe_read_*` helpers, so 0, a freed pointer, or wholly unmapped memory returns the
-/// empty/`None` result rather than faulting.
-///
-/// What the caller owns is INTERPRETATION: a successful read only proves those bytes
-/// were mapped at that instant, not that they are the object this expects, and another
-/// thread may overwrite them immediately afterwards. Treat the result as a sample.
-///
-/// The scan is bounded to 96 bytes and stops at the first NUL or first unreadable byte,
-/// so a non-string address cannot run away.
+/// No precondition on the address: every read goes through `safe_read_*`, so 0 or unmapped
+/// memory returns the empty result. A successful read is only a sample of bytes that were mapped
+/// at that instant. The scan stops at 96 bytes, the first NUL or the first unreadable byte.
 pub unsafe fn bounded_ascii_contains(ptr: usize, needle: &[u8]) -> bool {
     if ptr == 0 || ptr == TITLE_OWNER_SCAN_START_ADDRESS || needle.is_empty() {
         return false;
@@ -63,16 +52,8 @@ pub unsafe fn bounded_ascii_contains(ptr: usize, needle: &[u8]) -> bool {
 
 /// # Safety
 ///
-/// No precondition on the address: every game read goes through the fault-tolerant
-/// `safe_read_*` helpers, so 0, a freed pointer, or wholly unmapped memory returns the
-/// empty/`None` result rather than faulting.
-///
-/// What the caller owns is INTERPRETATION: a successful read only proves those bytes
-/// were mapped at that instant, not that they are the object this expects, and another
-/// thread may overwrite them immediately afterwards. Treat the result as a sample.
-///
-/// The copy is bounded by `out.len()` and by a hard 80-byte cap, and stops at the first
-/// NUL or unreadable byte, so a non-string address cannot overrun `out`.
+/// Same contract as [`bounded_ascii_contains`]. The copy stops at `out.len()`, 80 bytes, the
+/// first NUL or the first unreadable byte.
 pub unsafe fn copy_ascii_preview(ptr: usize, out: &mut [u8]) -> usize {
     if ptr == 0 || ptr == TITLE_OWNER_SCAN_START_ADDRESS || out.is_empty() {
         return 0;
@@ -97,18 +78,14 @@ pub unsafe fn copy_ascii_preview(ptr: usize, out: &mut [u8]) -> usize {
 
 /// # Safety
 ///
-/// This one writes into the game'S HEAP, and the write is a plain `write_volatile` with
-/// no fault guard. The caller must guarantee all of:
+/// Writes into the game's heap with an unguarded `write_volatile`. The caller guarantees:
 ///
-/// * `s` really is a live native `DLString<char>` (the header layout at `+0x8`/`+0x18`/
-///   `+0x20` is assumed, only the capacity read is guarded);
-/// * the string stays alive and is not concurrently read or written by the game for the
-///   duration of the call -- there is no lock, and the length field at `+0x18` is updated
-///   after the bytes, so a reader racing us can observe a torn value;
-/// * `value` fits the string's own capacity (checked here) and is ASCII (checked here).
+/// * `s` is a live `DLString<char>` (layout `+0x8` data, `+0x18` length, `+0x20` capacity; only
+///   the capacity read is guarded);
+/// * the game does not read or write the string during the call: there is no lock, and the
+///   length at `+0x18` is written after the bytes, so a racing reader can see a torn value.
 ///
-/// Passing a non-`DLString` address writes `value.len() + 1` bytes plus a `usize` at
-/// attacker-chosen offsets, which is memory corruption, not a failed read.
+/// Capacity and ASCII are checked here. A non-`DLString` address is memory corruption.
 pub unsafe fn rewrite_native_dlstring_ascii(s: usize, value: &str) -> Option<usize> {
     if s == 0 || s == TITLE_OWNER_SCAN_START_ADDRESS || !value.is_ascii() {
         return None;
@@ -158,14 +135,8 @@ unsafe fn sample_now_loading_helper(this: usize) {
 
 /// # Safety
 ///
-/// Do not call this directly. It is the detour body MinHook installs over the game's
-/// `CSNowLoadingHelperImp` constructor, so it may only be entered by that patched call site, on the
-/// game thread that made the call, with the arguments and `extern "system"` ABI the original
-/// declares.
-///
-/// It calls the saved original through a `transmute` of the trampoline address held in
-/// `NOW_LOADING_HELPER_CTOR_ORIG`; that static must hold the trampoline this detour was installed
-/// with, or the call transfers to an arbitrary address.
+/// MinHook detour over the `CSNowLoadingHelperImp` constructor; only the patched call site may
+/// enter it. `NOW_LOADING_HELPER_CTOR_ORIG` must hold this detour's trampoline.
 pub unsafe extern "system" fn now_loading_helper_ctor_hook(this: usize) -> usize {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let orig = NOW_LOADING_HELPER_CTOR_ORIG.load(Ordering::SeqCst);
@@ -189,14 +160,8 @@ pub unsafe extern "system" fn now_loading_helper_ctor_hook(this: usize) -> usize
 
 /// # Safety
 ///
-/// Do not call this directly. It is the detour body MinHook installs over the game's
-/// `CSNowLoadingHelperImp::Update`, so it may only be entered by that patched call site, on the
-/// game thread that made the call, with the arguments and `extern "system"` ABI the original
-/// declares.
-///
-/// It calls the saved original through a `transmute` of the trampoline address held in
-/// `NOW_LOADING_HELPER_UPDATE_ORIG`; that static must hold the trampoline this detour was installed
-/// with, or the call transfers to an arbitrary address.
+/// MinHook detour over `CSNowLoadingHelperImp::Update`; only the patched call site may enter it.
+/// `NOW_LOADING_HELPER_UPDATE_ORIG` must hold this detour's trampoline.
 pub unsafe extern "system" fn now_loading_helper_update_hook(this: usize, time: usize) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let orig = NOW_LOADING_HELPER_UPDATE_ORIG.load(Ordering::SeqCst);
@@ -283,12 +248,9 @@ unsafe fn sample_loading_screen_bar(this: usize) {
     if finish_sent != 0 && prev_finish_sent == 0 {
         let now_ms = crate::boot_view_epoch_ms().max(1) as usize;
         let hits = LOADING_SCREEN_CLOSE_SENT_HITS.fetch_add(1, Ordering::SeqCst) + 1;
-        // Completed vs merely closed, recorded at the only instant it can be read. A plate that
-        // finishes with its gauge still at frame 1 of 500 is a screen going away (the switch's
-        // return-to-title teardown); a plate that finishes at 500/500 is a world having loaded.
-        // The frame is already in this line's text, but the cover's release gate needs it as a
-        // counter, and it is unreadable a frame later -- the next screen's Update overwrites
-        // LOADING_SCREEN_BAR_CURRENT_FRAME.
+        // Completed vs merely closed: a plate finishing at frame 1/500 is a screen going away
+        // (return-to-title teardown), at 500/500 a loaded world. Counted now because the next
+        // screen's Update overwrites LOADING_SCREEN_BAR_CURRENT_FRAME a frame later.
         let completed = if crate::native_loading_progress::count_completed_close(0, current, max)
             != 0
         {
@@ -312,13 +274,8 @@ unsafe fn sample_loading_screen_bar(this: usize) {
 
 /// # Safety
 ///
-/// Do not call this directly. It is the detour body MinHook installs over the game's
-/// `CS::LoadingScreen::Update`, so it may only be entered by that patched call site, on the game
-/// thread that made the call, with the arguments and `extern "system"` ABI the original declares.
-///
-/// It calls the saved original through a `transmute` of the trampoline address held in
-/// `LOADING_SCREEN_UPDATE_ORIG`; that static must hold the trampoline this detour was installed
-/// with, or the call transfers to an arbitrary address.
+/// MinHook detour over `CS::LoadingScreen::Update`; only the patched call site may enter it.
+/// `LOADING_SCREEN_UPDATE_ORIG` must hold this detour's trampoline.
 pub unsafe extern "system" fn loading_screen_update_hook(this: usize, dt: f32, param3: usize) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let orig = LOADING_SCREEN_UPDATE_ORIG.load(Ordering::SeqCst);
@@ -345,18 +302,14 @@ pub unsafe extern "system" fn loading_screen_update_hook(this: usize, dt: f32, p
 
 /// Is `this` the clip the game's own loading screen plays its authored fade-out on?
 ///
-/// The whole point of the narrowing. The hooked Scaleform goto wrapper is generic -- every menu in
-/// the game reaches it -- so the argument is the only thing that says who called. Two conditions,
-/// and both are needed:
+/// The hooked Scaleform goto wrapper is reached by every menu, so the argument is the only thing
+/// that says who called. Both conditions are needed:
 ///
-///   * `LOADING_SCREEN_UPDATE_LAST_MS != 0` -- the loading screen has ticked since the current
-///     cover window was armed. `boot_view_reset_native_loading_semaphores` zeroes that on every
-///     rearm, so a stale pointer left over from the previous load (whose object is freed, and
-///     whose address some later allocation may reuse) can never match across a switch. Before the
-///     incoming screen's first tick there is no loading screen to fade, which is exactly right:
-///     a fade-out arriving then belongs to the outgoing load.
-///   * `this == LOADING_SCREEN_LAST_THIS + LOADING_SCREEN_FADEOUT_CLIP_OFFSET` -- see that
-///     constant's doc for the byte-level derivation out of the 23-byte fade-out thunk.
+///   * `LOADING_SCREEN_UPDATE_LAST_MS != 0`: the screen has ticked since the cover was armed.
+///     `boot_view_reset_native_loading_semaphores` zeroes it on every rearm, so a freed (and
+///     possibly reused) pointer from the previous load never matches.
+///   * `this == LOADING_SCREEN_LAST_THIS + LOADING_SCREEN_FADEOUT_CLIP_OFFSET`: see that
+///     constant's doc for the derivation from the 23-byte fade-out thunk.
 fn loading_screen_owns_fadeout_clip(this: usize) -> bool {
     if LOADING_SCREEN_UPDATE_LAST_MS.load(Ordering::SeqCst) == 0 {
         return false;
@@ -370,9 +323,8 @@ fn loading_screen_owns_fadeout_clip(this: usize) -> bool {
 
 /// Count a "fadeout" label that belonged to some other movie, and say so once per power of two.
 ///
-/// These are not errors and there is nothing to fix about them -- the pause menu really does fade
-/// out. They are logged because a silently-discarded observation is indistinguishable from a dead
-/// hook, and because their count is the size of the noise that used to hold the cover open.
+/// Not errors (the pause menu really fades out); logged so a discarded observation is not
+/// mistaken for a dead hook.
 fn stamp_foreign_gfx_fadeout(this: usize, label: usize) {
     let hits = LOADING_SCREEN_GFX_FADEOUT_FOREIGN_HITS.fetch_add(1, Ordering::SeqCst) + 1;
     if hits <= 4 || hits.is_power_of_two() {
@@ -391,24 +343,13 @@ fn stamp_foreign_gfx_fadeout(this: usize, label: usize) {
 /// timeline label detour) or `knowledge-method` (the loading screen's own GFx fade-out method) --
 /// and `this` is the movie instance the stamp came from.
 ///
-/// Post-release stamps are logged unconditionally (2026-08-22). The rate limit below is right for
-/// the normal case: a loading screen produces a burst and only the shape matters. But it made this
-/// trace blind exactly where it was needed. In run br-20260822-184123-fa3d the counter went 90->102
-/// across the window where the user reported the loading screen reappearing, and because every one
-/// of those 12 stamps fell between powers of two, the log recorded not a single line. Stamps
-/// landing while `BOOT_VIEW_STOPPED` is set are rare by construction -- our cover has already
-/// released, so the game should not be fading anything out -- so logging all of them cannot storm
-/// the IO path, and each one carries the source and movie pointer needed to tell them apart.
+/// Only the loading screen's own clip reaches here: 98 of the 106 vanilla menu `.gfx` files carry
+/// a "fadeout" label, and on run br-20260905-221201-969c all 129 unfiltered stamps were foreign
+/// and held the cover ~15s past a playable world.
 ///
-/// Every stamp that reaches here is the loading screen'S own (narrowed 2026-09-05). It used to be
-/// the opposite: `scaleform_label_goto_hook` stamped on any timeline label merely containing
-/// "fadeout", on any movie, and 98 of the 106 vanilla menu `.gfx` files carry one -- so opening the
-/// pause menu refreshed a signal the cover's release gate reads. Measured on run
-/// br-20260905-221201-969c: all 129 stamps were foreign, not one of them the loading screen, and
-/// the cover stayed up ~15s past a playable world. The caller now compares `this` against
-/// `LOADING_SCREEN_LAST_THIS + LOADING_SCREEN_FADEOUT_CLIP_OFFSET`, which the image says is the one
-/// handle the screen plays its own fade on; everything else goes to
-/// `LOADING_SCREEN_GFX_FADEOUT_FOREIGN_HITS` and holds nothing.
+/// Stamps after `BOOT_VIEW_STOPPED` are logged without the rate limit: they are rare once the
+/// cover has released, and the power-of-two limit had hidden all 12 of them in run
+/// br-20260822-184123-fa3d.
 fn stamp_loading_gfx_fadeout(source: &str, this: usize, label: usize) {
     let now_ms = crate::boot_view_epoch_ms().max(1) as usize;
     let hits = LOADING_SCREEN_GFX_FADEOUT_HITS.fetch_add(1, Ordering::SeqCst) + 1;
@@ -436,16 +377,9 @@ fn stamp_loading_gfx_fadeout(source: &str, this: usize, label: usize) {
 
 /// # Safety
 ///
-/// Do not call this directly. It is the detour body MinHook installs over the game's `Scaleform
-/// label-goto`, so it may only be entered by that patched call site, on the game thread that made
-/// the call, with the arguments and `extern "system"` ABI the original declares.
-///
-/// It calls the saved original through a `transmute` of the trampoline address held in
-/// `SCALEFORM_LABEL_GOTO_ORIG`; that static must hold the trampoline this detour was installed
-/// with, or the call transfers to an arbitrary address.
-///
-/// `label` is only ever inspected through the bounded, fault-guarded ASCII scan, so a
-/// non-string second argument is a miss rather than a fault.
+/// MinHook detour over the Scaleform label-goto; only the patched call site may enter it.
+/// `SCALEFORM_LABEL_GOTO_ORIG` must hold this detour's trampoline. `label` is read only through
+/// the fault-guarded scan.
 pub unsafe extern "system" fn scaleform_label_goto_hook(this: usize, label: usize) {
     if unsafe { bounded_ascii_contains(label, b"fadeout") } {
         if loading_screen_owns_fadeout_clip(this) {
@@ -465,20 +399,12 @@ pub unsafe extern "system" fn scaleform_label_goto_hook(this: usize, label: usiz
 
 /// # Safety
 ///
-/// Do not call this directly. It is the detour body MinHook installs over the game's loading-screen
-/// GFx fade-out method, so it may only be entered by that patched call site, on the game thread
-/// that made the call, with the arguments and `extern "system"` ABI the original declares.
-///
-/// It calls the saved original through a `transmute` of the trampoline address held in
-/// `LOADING_SCREEN_GFX_FADEOUT_ORIG`; that static must hold the trampoline this detour was
-/// installed with, or the call transfers to an arbitrary address.
+/// MinHook detour over the loading-screen GFx fade-out method; only the patched call site may
+/// enter it. `LOADING_SCREEN_GFX_FADEOUT_ORIG` must hold this detour's trampoline.
 pub unsafe extern "system" fn loading_screen_gfx_fadeout_hook(this: usize) {
-    // `this` is not the screen and is not the clip. This thunk's first instruction is
-    // `mov 0x8(%rcx),%rcx`, so what it is handed is the functor that captured the screen; the
-    // screen is at +8 and the clip it fades is `screen + LOADING_SCREEN_FADEOUT_CLIP_OFFSET`.
-    // Resolving it here makes this stamp's `this=` the same value the label-goto stamp prints,
-    // which is the only way to read the two lines side by side -- and the read is fault-guarded,
-    // so a functor shape we have mis-derived degrades to the raw pointer rather than crashing.
+    // The thunk opens with `mov 0x8(%rcx),%rcx`: `this` is the functor that captured the screen,
+    // the screen is at +8. Resolving the clip makes `this=` match the label-goto stamp; a failed
+    // read falls back to the raw pointer.
     let clip = unsafe { safe_read_usize(this + 0x8) }
         .filter(|screen| *screen != 0 && *screen != TITLE_OWNER_SCAN_START_ADDRESS)
         .map(|screen| screen + LOADING_SCREEN_FADEOUT_CLIP_OFFSET)
@@ -492,92 +418,55 @@ pub unsafe extern "system" fn loading_screen_gfx_fadeout_hook(this: usize) {
     }
 }
 
-// =================================================================================================
-// the five loading-screen observer DETOURS -- Each installed on its own merits.
+// The five loading-screen observer detours, each installed and latched on its own.
 //
-// One refused hook used to cost four working ones. Until 2026-08-30 all five installs shared a
-// single `ok` flag and the function returned on `!ok` before `MH_ApplyQueued`, so the one address
-// MinHook declined took the whole batch down with it: four detours created, queued, and never
-// applied. Those four are what the visible loading bar and the cover's release predicate are made
-// of, so `LOADING_SCREEN_UPDATE_HITS`, `LOADING_SCREEN_BAR_PROGRESS_PERMILLE` and
-// `LOADING_SCREEN_CLOSE_SENT_HITS` all stayed at 0, `BOOT_VIEW_RELEASE_NATIVE_DONE_SEEN` never
-// latched, and a user played for seven minutes under an opaque loading cover.
+// The loading bar and the cover's release predicate are built from them, so one refused address
+// must cost one observer, never the batch:
 //
-// It could not self-heal, which is the other half. The aggregate latch was set only inside the
-// all-five success path, so the callers re-entered the installer every ~50-80ms, and from the
-// second pass on the four healthy hooks failed `MH_ERROR_ALREADY_CREATED` against themselves --
-// the registry collision lines name the same detour address on both sides of the collision. One
-// session produced 8,430 refusal lines and a 1,018,993,636-byte debug log.
+//   * a hook that cannot install logs once and leaves the others alone;
+//   * a latched hook is never re-created, so `MH_ERROR_ALREADY_CREATED` against ourselves cannot
+//     happen;
+//   * a status that is a property of the image (build gate refusal, non-executable bytes, missing
+//     target) is terminal on its first pass;
+//   * only `MH_ERROR_NOT_INITIALIZED` and `MH_ERROR_MEMORY_ALLOC` are retried, bounded by
+//     `OBSERVER_INSTALL_MAX_PASSES`, so the callers' poll loop terminates.
 //
-// So each hook now carries its own latch and its own terminal decision:
-//
-//   * a hook that cannot install logs once and leaves the other four alone -- a missing hook must
-//     cost one feature, never four;
-//   * a latched hook is never re-created, which is what makes `MH_ERROR_ALREADY_CREATED`
-//     structurally impossible rather than merely tolerated;
-//   * a permanently fatal status is terminal for that hook with no retry, because no retry can
-//     change the answer: the build gate refusing an address, bytes that are not executable, and a
-//     target that is not there are all properties of the image, not of the moment;
-//   * only `MH_ERROR_NOT_INITIALIZED` and `MH_ERROR_MEMORY_ALLOC` leave a hook retryable, and even
-//     those are bounded by `OBSERVER_INSTALL_MAX_PASSES`, so the poll loop always terminates.
-//
-// The detours stay bare `MhHook`, deliberately. `crate::mh::register_union_hook` would give
-// idempotency for free, but `UnionFn` is `extern "system" fn(usize, usize, usize, usize) -> usize`
-// and `loading_screen_update_hook` takes `dt: f32` in XMM1 -- routing the load-bearing hook of this
-// whole bug through the union dispatcher would silently drop the float. Per-hook latches are the
-// fix; the union is not a safe one-line swap here.
-// =================================================================================================
+// The detours stay bare `MhHook`: `UnionFn` is `extern "system" fn(usize, usize, usize, usize)`
+// and `loading_screen_update_hook` takes `dt: f32` in XMM1, which the union dispatcher would drop.
 
 /// How many observer detours the installer manages.
 const OBSERVER_HOOK_COUNT: usize = 5;
 
-/// Ceiling on installer re-entries while any hook is still retryable.
-///
-/// The number matters less than the existence of one. The failure this replaces had no bound at
-/// all: the aggregate latch was set only on the all-five success path, so callers polling every
-/// ~50-80ms re-ran the installer for the life of the process. Only the two genuinely transient
-/// MinHook statuses can consume this budget; every other failure is terminal on its first pass.
+/// Ceiling on installer re-entries while any hook is still retryable. Callers poll every
+/// ~50-80ms, so without it the installer would run for the life of the process.
 const OBSERVER_INSTALL_MAX_PASSES: usize = 8;
 
-/// Never attempted, or attempted and left retryable. The aggregate latch stays here while any one
-/// observer is still in this state, which is what keeps the callers polling.
+/// Never attempted, or attempted and left retryable. The aggregate latch stays here while any
+/// observer is, which keeps the callers polling.
 pub const OBSERVER_HOOK_NOT_ATTEMPTED: usize = 0;
-/// Created, enabled and applied. This observer's hit counters mean what they say: a 0 on one of
-/// them is now genuinely "the game never called it".
+/// Created, enabled and applied: a 0 hit count now means the game never called it.
 pub const OBSERVER_HOOK_INSTALLED: usize = 1;
-/// Terminal failure. This observer will not fire in this process and will not be retried -- the
-/// address was refused for the running build, or MinHook declined the target outright.
+/// Terminal failure; not retried in this process.
 pub const OBSERVER_HOOK_PERMANENTLY_REFUSED: usize = 2;
-/// Created and queue-enabled, waiting on an `MH_ApplyQueued` that has not succeeded yet. MinHook
-/// keeps the queue flag across a failed apply, so the retry is another apply -- never another
-/// create.
+/// Created and queue-enabled, waiting on a successful `MH_ApplyQueued`. MinHook keeps the queue
+/// flag across a failed apply, so the retry is another apply, never another create.
 pub const OBSERVER_HOOK_QUEUED_PENDING_APPLY: usize = 3;
 
-/// Installer entries so far, so the bounded retry can end and say how many passes it took.
 static NOW_LOADING_OBSERVER_PASSES: AtomicUsize = AtomicUsize::new(0);
 
-/// One observer detour: everything the installer needs to attempt it independently of the other
-/// four, plus the latch that remembers how far it got.
 struct ObserverHook {
-    /// Names this hook in every log line and in the `game_rva_named` refusal, so a reader can tell
-    /// which observer went inert without counting arguments in a summary line.
+    /// Names this hook in every log line and in the `game_rva_named` refusal.
     what: &'static str,
-    /// The 2.7.2.0 RVA, left unresolved on purpose: `MhHook::new` owns the build and
-    /// detour-allowlist check.
+    /// The 2.7.2.0 RVA, unresolved: `MhHook::new` owns the build and detour-allowlist check.
     rva: u32,
     detour: *mut c_void,
-    /// Trampoline sink the detour body calls the original through.
     orig: &'static AtomicUsize,
-    /// This hook's latch, one of the `OBSERVER_HOOK_*` values.
+    /// One of the `OBSERVER_HOOK_*` values.
     state: &'static AtomicUsize,
 }
 
-/// The five observers, in install order.
-///
-/// `LOADING_SCREEN_GFX_FADEOUT_HOOK_INSTALLED` describes exactly the GFx fade-out hook here. It
-/// used to be set when either that hook or the Scaleform label-goto resolved, which meant the
-/// label-goto installing could report the fade-out hook as live while it was refused -- the same
-/// conflation, one level down, as the shared `ok` flag. The label-goto now has its own latch.
+/// The five observers, in install order. Each has its own latch, so
+/// `LOADING_SCREEN_GFX_FADEOUT_HOOK_INSTALLED` describes only the GFx fade-out hook.
 fn observer_hooks() -> [ObserverHook; OBSERVER_HOOK_COUNT] {
     [
         ObserverHook {
@@ -618,13 +507,8 @@ fn observer_hooks() -> [ObserverHook; OBSERVER_HOOK_COUNT] {
     ]
 }
 
-/// Whether `status` could plausibly answer differently on a later pass.
-///
-/// Only two can. `MH_ERROR_NOT_INITIALIZED` and `MH_ERROR_MEMORY_ALLOC` describe MinHook's own
-/// transient state. Every other status is a statement about the address -- the build gate declining
-/// it, a target that is not a relocatable function entry, bytes that are not
-/// executable -- and no number of retries moves a function somewhere else. That is why the old hot
-/// loop logged 8,430 times and changed nothing.
+/// Whether `status` could answer differently on a later pass: only MinHook's own transient states
+/// can. Every other status is a statement about the address.
 fn observer_status_is_retryable(status: MH_STATUS) -> bool {
     matches!(
         status,
@@ -632,7 +516,6 @@ fn observer_status_is_retryable(status: MH_STATUS) -> bool {
     )
 }
 
-/// One word per latch value, for the summary line.
 fn observer_state_word(state: usize) -> &'static str {
     match state {
         OBSERVER_HOOK_INSTALLED => "installed",
@@ -642,9 +525,8 @@ fn observer_state_word(state: usize) -> &'static str {
     }
 }
 
-/// Mark every observer that is still retryable as permanently refused, because the retry budget is
-/// spent. Without this the bounded loop would merely stop RETRYING while the aggregate latch stayed
-/// at `OBSERVER_HOOK_NOT_ATTEMPTED`, and the callers would keep polling forever.
+/// Retire every still-retryable observer once the budget is spent, so the aggregate latch leaves
+/// `OBSERVER_HOOK_NOT_ATTEMPTED` and the callers stop polling.
 fn retire_remaining_observer_hooks(hooks: &[ObserverHook], reason: &str) {
     for hook in hooks {
         let state = hook.state.load(Ordering::SeqCst);
@@ -660,11 +542,7 @@ fn retire_remaining_observer_hooks(hooks: &[ObserverHook], reason: &str) {
     }
 }
 
-/// Latch the aggregate once every observer has reached a terminal state, and say which is which.
-///
-/// The summary line renders all five by name and state, so "four live, one refused" is readable
-/// from the log without inferring it from an absence. It is emitted exactly once, on the pass that
-/// makes the set terminal, because the latch it sets is also the guard at the top of the installer.
+/// Latch the aggregate once every observer is terminal, and log each one's state once.
 fn latch_observer_terminal_state(hooks: &[ObserverHook], pass: usize) {
     let mut installed = 0usize;
     let mut terminal = 0usize;
@@ -698,11 +576,8 @@ fn latch_observer_terminal_state(hooks: &[ObserverHook], pass: usize) {
     ));
 }
 
-/// Install the five loading-screen observer detours, each independently, at most once each.
-///
-/// Safe to call from every caller that wants the observers up -- the gated product tick and the
-/// ungated per-loading-window table build both land here, and the latch that stops the work is in
-/// this function, not in either caller.
+/// Install the five loading-screen observer detours, each independently and at most once. The
+/// latch lives here, so any caller may call it repeatedly.
 pub fn install_now_loading_helper_observer_hooks() {
     if NOW_LOADING_HELPER_HOOKS_INSTALLED.load(Ordering::SeqCst) != OBSERVER_HOOK_NOT_ATTEMPTED {
         return;
@@ -726,11 +601,8 @@ pub fn install_now_loading_helper_observer_hooks() {
     let mut queued = 0usize;
     for hook in &hooks {
         match hook.state.load(Ordering::SeqCst) {
-            // Terminal either way: nothing to do, and re-creating an installed hook is precisely
-            // the self-collision this rewrite exists to remove.
             OBSERVER_HOOK_INSTALLED | OBSERVER_HOOK_PERMANENTLY_REFUSED => continue,
-            // Created and queued by an earlier pass whose apply failed. MinHook keeps the queue
-            // flag across a failed `MH_ApplyQueued`, so the retry is the apply below.
+            // An earlier pass's apply failed; the retry is the apply below.
             OBSERVER_HOOK_QUEUED_PENDING_APPLY => {
                 queued += 1;
                 continue;
@@ -738,14 +610,8 @@ pub fn install_now_loading_helper_observer_hooks() {
             _ => {}
         }
         let rva = hook.rva;
-        // Unresolved, and `MhHook::new` below owns the single build and detour-allowlist check.
-        //
-        // Where the address refusal went. It moved down one line, into `MhHook::new`, whose
-        // `Err(status)` arm latches `OBSERVER_HOOK_PERMANENTLY_REFUSED` for exactly the statuses
-        // that are statements about the address rather than about MinHook's own state -- see
-        // `observer_status_is_retryable`. So a build that moved this function is still terminal on
-        // the first pass and still says so; the line naming the address now comes from er-hook.
-        // What is left here is the module-base lookup, which cannot fail per-observer.
+        // `MhHook::new` owns the build and detour-allowlist check; its `Err(status)` arm below
+        // latches the refusal. This lookup only adds the module base.
         let address = match game_rva_for_hook(rva) {
             Ok(address) => address,
             Err(reason) => {
@@ -769,9 +635,7 @@ pub fn install_now_loading_helper_observer_hooks() {
                         queued += 1;
                     }
                     Err(status) => {
-                        // A queue-enable that fails on a hook MinHook just created is not a
-                        // transient: it means MinHook's own state disagrees with itself, and the
-                        // detour bytes exist but will never be armed.
+                        // Failing on a hook MinHook just created is not transient.
                         hook.state
                             .store(OBSERVER_HOOK_PERMANENTLY_REFUSED, Ordering::SeqCst);
                         append_autoload_debug(format_args!(
@@ -780,20 +644,12 @@ pub fn install_now_loading_helper_observer_hooks() {
                         ));
                     }
                 }
-                // The handle is deliberately dropped here without ceremony: `MhHook` is three raw
-                // pointers with no `Drop`, and MinHook owns the installed detour keyed by target
-                // address -- so letting the handle go does not uninstall the hook. There is no
-                // `MH_RemoveHook` anywhere in this workspace, so a created detour is permanent;
-                // that is why idempotency has to come from the latch above rather than from
-                // unwinding a partial install.
+                // Dropping the handle does not uninstall: `MhHook` has no `Drop`, and nothing in
+                // the workspace calls `MH_RemoveHook`, so idempotency comes from the latch.
             }
             Err(MH_STATUS::MH_ERROR_ALREADY_CREATED) => {
-                // We already hold this address (our own trampoline is recorded), so the detour is
-                // live and the create is redundant rather than failed -- latch it. With the latch
-                // above this should be unreachable; it stays because the alternative reading of
-                // ALREADY_CREATED matters: if the trampoline is UNSET the address belongs to
-                // somebody else, MinHook binds exactly one detour per address, and ours would
-                // never fire no matter how often it is retried.
+                // With our trampoline recorded the detour is ours and live. With it unset another
+                // owner holds MinHook's one detour for this address, and ours can never fire.
                 let owned = hook.orig.load(Ordering::SeqCst) != HOOK_ORIGINAL_UNSET;
                 hook.state.store(
                     if owned {
@@ -856,15 +712,8 @@ pub fn install_now_loading_helper_observer_hooks() {
 
 /// # Safety
 ///
-/// No precondition on the address: every game read goes through the fault-tolerant
-/// `safe_read_*` helpers, so 0, a freed pointer, or wholly unmapped memory returns the
-/// empty/`None` result rather than faulting.
-///
-/// What the caller owns is INTERPRETATION: a successful read only proves those bytes
-/// were mapped at that instant, not that they are the object this expects, and another
-/// thread may overwrite them immediately afterwards. Treat the result as a sample.
-///
-/// The UTF-16 scan is bounded to 128 units and stops at the first NUL or unreadable unit.
+/// Same contract as [`bounded_ascii_contains`]. The UTF-16 scan stops at 128 units, the first
+/// NUL or the first unreadable unit.
 pub unsafe fn wide_ascii_contains_ci(ptr: usize, needle: &[u8]) -> bool {
     if ptr == 0 || ptr == TITLE_OWNER_SCAN_START_ADDRESS || needle.is_empty() {
         return false;
@@ -890,16 +739,7 @@ pub unsafe fn wide_ascii_contains_ci(ptr: usize, needle: &[u8]) -> bool {
 
 /// # Safety
 ///
-/// No precondition on the address: every game read goes through the fault-tolerant
-/// `safe_read_*` helpers, so 0, a freed pointer, or wholly unmapped memory returns the
-/// empty/`None` result rather than faulting.
-///
-/// What the caller owns is INTERPRETATION: a successful read only proves those bytes
-/// were mapped at that instant, not that they are the object this expects, and another
-/// thread may overwrite them immediately afterwards. Treat the result as a sample.
-///
-/// The copy is bounded by `out.len()` and a hard 96-unit cap, so a non-string address
-/// cannot overrun `out`.
+/// Same contract as [`bounded_ascii_contains`]. The copy stops at `out.len()` or 96 units.
 pub unsafe fn copy_wide_ascii_preview(ptr: usize, out: &mut [u8]) -> usize {
     if ptr == 0 || ptr == TITLE_OWNER_SCAN_START_ADDRESS || out.is_empty() {
         return 0;
@@ -959,17 +799,15 @@ unsafe fn read_dlstring_u16(s: usize) -> Option<(Vec<u16>, u8)> {
 
 /// Absolute address of the profile renderer table entry for `slot` (`DAT_143d74960[slot]`, the
 /// `CSMenuProfModelRend*` for that absolute save slot; offscreen tex index `slot*2`). Out-of-range
-/// slots fall back to entry 0, preserving the historical table[0] behavior for `slot == 0` or unknown.
+/// slots fall back to entry 0.
 pub fn portrait_renderer_table_entry(base: usize, slot: i32) -> usize {
     let idx = if (0..TITLE_PROFILE_SLOT_COUNT as i32).contains(&slot) {
         slot as usize
     } else {
         0
     };
-    // `_offset`, not `+`: on a refusal `game_data_addr` answers 0, and `0 + idx * 8` is a
-    // non-zero address (24 for slot 3) that every caller's `!= 0` guard waves through -- including
-    // the teardown that writes a null into `table[slot]`. Adding the index inside the resolver
-    // keeps a refusal answering 0 for every slot.
+    // `_offset`, not `+`: a refusal answers 0, and `0 + idx * 8` would be a non-zero address
+    // every caller's `!= 0` guard (and the teardown's null write) would accept.
     er_game_base::mem::game_data_addr_offset(
         base,
         TITLE_CUSTOM_COVER_PROFILE_RENDERER_TABLE_RVA,
@@ -1022,41 +860,23 @@ unsafe fn sample_portrait_gxtexture(base: usize, slot: i32) -> usize {
         .unwrap_or(0)
 }
 
-/// Bare name of the marker whose presence in the game directory turns the portrait capture dumps on.
+/// Marker file in the game directory that turns the portrait capture dumps on.
 const PORTRAIT_DUMP_MARKER_FILE_NAME: &str = "er-quickload-portrait-dump.txt";
 
-/// Whether an agent has asked for the raw portrait captures on this machine.
+/// Whether the raw portrait captures were asked for, probed once and cached.
 ///
-/// These dumps are whole render targets written to the game directory, and they are one-shot per
-/// process rather than per session, which reads as cheap and is not: measured on one autoload, slots
-/// 102 and 103 wrote 16.5 MB each and slots 0 and 110 a further 256 KB, so a launch nobody was
-/// diagnosing still put 33 MB on the user's disk. `/proc/<pid>/io` for that run shows the whole 33.5
-/// MB landing in a single two-second window, and it is the largest thing this dll writes by two
-/// orders of magnitude.
-///
-/// What the dumps answer -- which texture in the nest is the portrait, and at what resolution -- the
-/// telemetry already answers on every run without touching the disk (`cap_max_side`, `pub_max_side`,
-/// and the `portrait-dump` log line's own dimensions). So the bytes are for the case where someone
-/// wants the actual pixels to convert with `erpx2png`, which is a deliberate act and can afford a
-/// marker file.
-///
-/// Same shape as the autoload debug log's own gate: a marker file beside the log, probed once and
-/// cached, so the steady state costs nothing per call.
+/// The dumps are whole render targets: one autoload wrote 33.5 MB (slots 102 and 103 16.5 MB
+/// each, `/proc/<pid>/io`), the largest thing this DLL writes by two orders of magnitude. The
+/// telemetry (`cap_max_side`, `pub_max_side`, the `portrait-dump` line) already gives the
+/// dimensions, so the pixels are only for a deliberate `erpx2png` conversion.
 fn portrait_dump_enabled(dir: &std::path::Path) -> bool {
     static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| dir.join(PORTRAIT_DUMP_MARKER_FILE_NAME).exists())
 }
 
-/// Per-frame: keep the spared profile renderer drawing and capture the portrait once its model
-/// finishes loading. After Continue the menu-owned offscreen-draw MenuJob stops, so we drive the
-/// spared renderer's offscreen render ourselves each frame (`0x140bba880`); the global ResMan task
-/// keeps loading/animating the model (`renderer+0x778`) automatically. Once the model has latched and
-/// the GPU texture is uploaded, AddRef the `CSGxTexture` (+ its GPU child) so it survives, and cache
-/// it for the now-loading forge (the next MENU_Load rotation displays the real portrait). One-shot.
-/// Diagnostic: dump the captured portrait RGBA8 to `<debug-log-dir>/portrait-capture.bin`
-/// (header: b"ERPX", u32 le width, u32 le height, then width*height*4 RGBA8) so the agent can
-/// convert it to a PNG offline and visually confirm it is the loaded character's head (not the
-/// depth buffer / garbage). Best-effort; gated by the same default-off readback path.
+/// Diagnostic: dump a captured portrait as ERPX (`erpx_rs`) to
+/// `<debug-log-dir>/portrait-capture[-slot<N>].bin`, for offline PNG conversion. Gated by
+/// [`portrait_dump_enabled`].
 pub fn dump_portrait_rgba(slot: i32, width: u32, height: u32, px: &[u8]) {
     let dir = std::env::var("ER_QUICKLOAD_AUTOLOAD_DEBUG_PATH")
         .ok()
@@ -1072,8 +892,6 @@ pub fn dump_portrait_rgba(slot: i32, width: u32, height: u32, px: &[u8]) {
     };
     let path = dir.join(&name);
     if let Ok(mut f) = fs::File::create(&path) {
-        // Encode through the erpx-rs crate (single source of truth for the ERPX container header),
-        // so the on-disk format can never drift from the host-side decoder/`erpx2png` tool.
         let _ = erpx_rs::write_to(&mut f, width, height, px);
         append_autoload_debug(format_args!(
             "portrait-dump: slot={slot} wrote {width}x{height} ({} bytes) -> {name}",
@@ -1082,6 +900,9 @@ pub fn dump_portrait_rgba(slot: i32, width: u32, height: u32, px: &[u8]) {
     }
 }
 
+/// Capture the profile renderer's portrait `CSGxTexture` once its model (`renderer+0x778`) has
+/// loaded: AddRef it and its GPU child so teardown cannot free them, and cache it for the
+/// now-loading forge. One-shot.
 pub fn maybe_capture_portrait_gxtexture(base: usize, slot: i32) {
     if LOADING_BG_PORTRAIT_GX_KEPT.load(Ordering::SeqCst) != 0 {
         return;
@@ -1111,11 +932,9 @@ pub fn maybe_capture_portrait_gxtexture(base: usize, slot: i32) {
     {
         return;
     }
-    // NOTE: driving the menu offscreen render (0x140bba880) post-Continue crashes during world-load
-    // (g_GxDrawContext invalid out of menu phase), and the character model never loads once the menu
-    // phase ends -- so the in-loading-screen drive is disabled. The real no-delay path is to make the
-    // ProfileSelect portrait render during the title phase (valid menu context) and capture it before
-    // Continue. The spare + capture below stay safe (read-only) and fire only if the model ever loads.
+    // Driving the menu offscreen render (0x140bba880) after Continue crashes during world load
+    // (g_GxDrawContext is invalid out of the menu phase), and the model never loads then, so the
+    // drive is disabled and only the read-only capture below remains.
     let _ = PROFILE_OFFSCREEN_DRIVE_RVA;
     let marked =
         unsafe { safe_read_u8(renderer + PROFILE_RENDERER_MARKED_DELETE_OFFSET) }.unwrap_or(1);
@@ -1144,9 +963,8 @@ pub fn maybe_capture_portrait_gxtexture(base: usize, slot: i32) {
     } else {
         0
     };
-    // +0x754/+0x755 are the refresh's "load-requested" idempotency flags: 1 = the async character
-    // model build was kicked for this slot, 0 = never requested (the Continue path may not set up the
-    // profile model data, so the portrait would never render no matter how long we wait).
+    // +0x754/+0x755: the refresh's load-requested flags (1 = async model build kicked for this
+    // slot, 0 = never requested, so the portrait will never render).
     let req754 = unsafe { safe_read_u8(renderer + 0x754) }.unwrap_or(0xff);
     let req755 = unsafe { safe_read_u8(renderer + 0x755) }.unwrap_or(0xff);
     let seen = LOADING_BG_PORTRAIT_GX_CAPTURE_HITS.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1155,12 +973,9 @@ pub fn maybe_capture_portrait_gxtexture(base: usize, slot: i32) {
             "loading-portrait-capture: spared=0x{spared:x} renderer=0x{renderer:x} marked={marked} req754={req754} req755={req755} model=0x{model:x} gx=0x{gx:x} gpu=0x{gpu:x} seen={seen}"
         ));
     }
-    // Require the character model to have async-loaded (`+0x778`) so we capture a rendered portrait,
-    // not a blank offscreen.
     if !(marked == 0 && valid(model) && valid(gx) && valid(gpu)) {
         return;
     }
-    // Ready: keepalive the CSGxTexture and its GPU child so the teardown release cannot free them.
     let gx_rc =
         unsafe { &*((gx + GX_TEXTURE_REFCOUNT_OFFSET) as *const core::sync::atomic::AtomicI32) };
     gx_rc.fetch_add(0x10000, Ordering::SeqCst);
@@ -1171,14 +986,10 @@ pub fn maybe_capture_portrait_gxtexture(base: usize, slot: i32) {
     append_autoload_debug(format_args!(
         "loading-portrait: CAPTURED portrait CSGxTexture gx=0x{gx:x} gpu=0x{gpu:x} renderer=0x{renderer:x} -- kept alive for now-loading forge"
     ));
-    // Real pixels (gated): D3D12-read the rendered offscreen render target into CPU RGBA8 once, so
-    // the now-loading forge can build its TPF from the actual character head instead of the checker
-    // placeholder. Default off -> behavior is byte-identical to the proven checker path.
+    // Diagnostic (default off): read the rendered offscreen target back to RGBA8 once.
     if portrait_real_pixels_enabled() {
-        // Scan from the OFFSCREEN render object (renderer+0xa8), not the gx sub-nest -- the real RT
-        // hangs off the offscreen; the gx sub-nest holds only 1x1 vkd3d dummy textures.
+        // From the offscreen object (renderer+0xa8): the gx sub-nest holds only 1x1 vkd3d dummies.
         if let Some((w, h, px)) = unsafe { readback_offscreen_rgba8(offscreen) } {
-            // `readback_offscreen_rgba8` already recorded LOADING_BG_PORTRAIT_FORMAT (the DXGI value).
             let nonblack = portrait_center_nonblack(w, h, &px);
             let is_checker = portrait_looks_like_checker(w, h, &px);
             LOADING_BG_PORTRAIT_NONBLACK.store(nonblack as usize, Ordering::SeqCst);
@@ -1186,17 +997,9 @@ pub fn maybe_capture_portrait_gxtexture(base: usize, slot: i32) {
             LOADING_BG_PORTRAIT_DIMS.store(((w as usize) << 16) | (h as usize), Ordering::SeqCst);
             let bytes = px.len();
             dump_portrait_rgba(slot, w, h, &px);
-            // Mask gate, same rule and same reason as the bake writer in `save_swap_profile_table.rs`
-            // (user 2026-08-21): this is another colour-only `readback_offscreen_rgba8`, so nothing on
-            // this path ever runs the depth key and the buffer is opaque everywhere. Publishing it would
-            // put the character's scene background on the loading screen and pin the compositor's frozen
-            // crop envelope at full size. Refuse instead of keying here -- the depth-keyed worker is the
-            // one path that owns a matching depth readback.
-            //
-            // This caller is default-off (`portrait_real_pixels_enabled`, diagnostic), so it is not the
-            // live defect; it is gated anyway because a bridge writer that can publish an unmasked buffer
-            // is a live defect the moment someone turns the diagnostic on, and because the three writers
-            // agreeing on one admission rule is what makes the rule readable at all.
+            // Mask gate, the same rule as every bridge writer: a color-only readback is never
+            // depth-keyed, so publishing it would show the scene background and pin the
+            // compositor's crop envelope at full size. Only the depth-keyed worker publishes it.
             let masked = portrait_frame_is_masked(&px);
             if !masked {
                 PORTRAIT_BAKE_PUBLISH_REFUSED_UNMASKED.fetch_add(1, Ordering::SeqCst);
@@ -1204,8 +1007,7 @@ pub fn maybe_capture_portrait_gxtexture(base: usize, slot: i32) {
             // Readiness gate: hold back neutral/too-small transient captures (Bug A/B).
             if masked && note_ls_portrait_capture(w, h, &px) {
                 publish_portrait_rgba(w, h, px);
-                // Identity tag rides with every bridge write. This
-                // diagnostic-gated path runs on the game thread, so hash the slot record directly.
+                // Identity tag; on the game thread, so hash the slot record directly.
                 LS_PORTRAIT_PUBLISHED_SLOT.store(
                     if slot >= 0 { (slot + 1) as usize } else { 0 },
                     Ordering::SeqCst,
@@ -1228,26 +1030,10 @@ pub fn maybe_capture_portrait_gxtexture(base: usize, slot: i32) {
     }
 }
 
-// Force live profile portrait render (diagnostic, `force_profile_render_enabled`). Runs each
-// menu-phase frame (no local player). One-shot: mark the target slot used
-// (`MarkProfileIndexAsUsed` -- the only gate the refresh checks per step-0 RE: it sets
-// `ProfileSummary->saveSlotsStates[slot]=true` with no other side effect), then call the argless
-// profile-render refresh (`0x9abcd0`), which equips ChrAsm + copies FaceData + kicks the async
-// character-model build that eventually sets `renderer+0x778`. The menu's own per-frame callbacks
-// then composite the live 3D head into the renderer's offscreen (no compositor call from us).
-// `maybe_capture_portrait_gxtexture` keeps the rendered gx once `+0x778` latches. Menu-phase only
-// (the user holds ProfileSelect; we never commit Continue) so there is no teardown/world-load crash
-// path -- this validates P1 (the model build) in isolation. Targets slot 0 (the staged single-profile
-// gold save's character). `slot` is the target save slot (0 for the staged single-profile gold
-// save; the autoload path passes its own target slot).
-// (Design note only: the function it described is gone, so this is not a doc comment -- as `///` it
-// would silently attach to the next item.)
-// `read_cursor_normalized` lived here: an OS `GetCursorPos` reading normalized against the ER window
-// rect. Its last consumer was the System->Quit pointer band, a guessed screen rectangle that mapped
-// the lower half of the window onto the two added rows -- which is how a click on Return to Desktop
-// came to open the save picker. The row is now identified by the native grid's own cursor, which the
-// game itself writes from its hit test against each cell's display object, so there is no reason to
-// reimplement hit-testing from window geometry.
+// RE note: the profile-render refresh (`0x9abcd0`, argless) equips ChrAsm, copies FaceData and
+// kicks the async model build that sets `renderer+0x778`. Its only per-slot gate is
+// `MarkProfileIndexAsUsed`, which sets `ProfileSummary->saveSlotsStates[slot]=true` and nothing
+// else.
 
 /// Hamilton product `a * b` of two `(x, y, z, w)` quaternions (w = scalar, matching `BoneData.q`).
 pub fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -1262,8 +1048,7 @@ pub fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 
 /// A small look rotation: `yaw` about the local Y axis then `pitch` about the local X axis, as a
-/// `(x, y, z, w)` quaternion. (Which local axis actually reads as horizontal/vertical for the head
-/// bone needs one runtime visual calibration; the `LOOKAT_*_SIGN` consts flip it without a code change.)
+/// `(x, y, z, w)` quaternion.
 pub fn quat_from_yaw_pitch(yaw: f32, pitch: f32) -> [f32; 4] {
     let (sy, cy) = (yaw * 0.5).sin_cos();
     let (sp, cp) = (pitch * 0.5).sin_cos();
@@ -1277,17 +1062,8 @@ pub fn quat_from_yaw_pitch(yaw: f32, pitch: f32) -> [f32; 4] {
 ///
 /// # Safety
 ///
-/// No precondition on the address: every game read goes through the fault-tolerant
-/// `safe_read_*` helpers, so 0, a freed pointer, or wholly unmapped memory returns the
-/// empty/`None` result rather than faulting.
-///
-/// What the caller owns is INTERPRETATION: a successful read only proves those bytes
-/// were mapped at that instant, not that they are the object this expects, and another
-/// thread may overwrite them immediately afterwards. Treat the result as a sample.
-///
-/// Bounded to 64 bytes. `ptr` is expected to have had the `hkStringPtr` ownership flag
-/// (bit 0) masked off by the caller; an unmasked pointer simply reads one byte early and
-/// returns a wrong name, not an unsound one.
+/// Same contract as [`bounded_ascii_contains`], bounded to 64 bytes. An unmasked pointer reads a
+/// wrong name, not an unsound one.
 pub unsafe fn read_bone_name(ptr: usize) -> Option<String> {
     if ptr == 0 || ptr == TITLE_OWNER_SCAN_START_ADDRESS {
         return None;
@@ -1311,18 +1087,8 @@ pub unsafe fn read_bone_name(ptr: usize) -> Option<String> {
 ///
 /// # Safety
 ///
-/// No precondition on the address: every game read goes through the fault-tolerant
-/// `safe_read_*` helpers, so 0, a freed pointer, or wholly unmapped memory returns the
-/// empty/`None` result rather than faulting.
-///
-/// What the caller owns is INTERPRETATION: a successful read only proves those bytes
-/// were mapped at that instant, not that they are the object this expects, and another
-/// thread may overwrite them immediately afterwards. Treat the result as a sample.
-///
-/// The returned address is an offset into a live Havok `PoseHolder` only for as long as
-/// the renderer's model stays built; the engine rebuilds and frees these on its own
-/// schedule, so the value is a sample to be re-read through guarded readers, never a
-/// handle to retain across frames.
+/// Same contract as [`bounded_ascii_contains`]. The engine rebuilds and frees the pose holder on
+/// its own schedule, so the result is a sample, never a handle to keep across frames.
 pub unsafe fn profile_pose_holder(renderer: usize) -> Option<usize> {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let valid = |p: usize| p != 0 && p != null;
@@ -1343,8 +1109,6 @@ pub unsafe fn profile_pose_holder(renderer: usize) -> Option<usize> {
 
 /// Enumerate the skeleton's bones, dump names+indices once per slot (diagnostic), and resolve the
 /// Head/Neck/Spine2 indices by name. Returns `(head, neck, spine2)` indices (`-1` = not found).
-// No `expect(dead_code)` needed: its only caller, `apply_profile_lookat`, carries one, and an
-// allowed-dead item still counts as a live use of everything it calls.
 unsafe fn dump_and_resolve_lookat_bones(bones: usize, count: usize, slot: i32) -> (i32, i32, i32) {
     let (mut head, mut neck, mut spine2) = (-1i32, -1i32, -1i32);
     let dump = (PROFILE_LOOKAT_BONES_DUMPED_MASK.load(Ordering::SeqCst) & (1usize << slot)) == 0;
@@ -1377,8 +1141,7 @@ unsafe fn dump_and_resolve_lookat_bones(bones: usize, count: usize, slot: i32) -
     (head, neck, spine2)
 }
 
-/// Retired look-at internals: resolve and cache the loaded character's Head/Neck/Spine2 pose-holder
-/// metadata for diagnostics. Product portrait rendering now publishes a neutral pose and does not use cursor input.
+/// Resolve and cache the loaded character's Head/Neck/Spine2 pose-holder metadata.
 #[expect(
     dead_code,
     reason = "Retired look-at internals: the product portrait publishes a neutral pose and takes no \
@@ -1396,14 +1159,9 @@ unsafe fn apply_profile_lookat(renderer: usize, slot: i32) -> bool {
     let holder = match unsafe { profile_pose_holder(renderer) } {
         Some(h) => h,
         None => {
-            // The engine refreshes a menu model's anim location-holder only intermittently (~6 Hz), so
-            // `profile_pose_holder` returns None on ~89% of frames even though the model + its PoseHolder
-            // persist. The caller only invokes us for a still-valid (vtable-checked) renderer, so a
-            // transient None here is just the throttle -- Keep the last resolved holder registered so the
-            // draw-phase task can keep the renderer metadata available, decoupled from the engine's
-            // throttled pose update. A genuinely stale holder (model rebuilt/torn down)
-            // is dropped explicitly: the force-rebuild path clears PROFILE_LOOKAT_HOLDERS, and the
-            // teardown spare hook owns post-Continue lifetime. Do not unregister on transient None.
+            // The engine refreshes a menu model's anim location-holder at ~6 Hz, so this is None on
+            // ~89% of frames for a live model. Keep the last holder registered: the force-rebuild
+            // path clears PROFILE_LOOKAT_HOLDERS for a stale one.
             return false;
         }
     };
@@ -1418,8 +1176,7 @@ unsafe fn apply_profile_lookat(renderer: usize, slot: i32) -> bool {
     }
     let count = count as usize;
     PROFILE_LOOKAT_BONE_COUNT.store(count, Ordering::SeqCst);
-    // Resolve the Head/Neck/Spine2 indices once per slot (+ dump bone names once). The hook reads the
-    // shared PROFILE_LOOKAT_*_IDX globals; per-slot caching here just avoids re-dumping the names.
+    // Resolve the indices once per slot; the hook reads the shared PROFILE_LOOKAT_*_IDX globals.
     {
         let mut guard = match PROFILE_LOOKAT_SLOTS.lock() {
             Ok(g) => g,
@@ -1454,8 +1211,6 @@ unsafe fn apply_profile_lookat(renderer: usize, slot: i32) -> bool {
             );
         }
     }
-    // FrameBegin role: resolve + cache the Head/Neck/Spine2 indices (above) and register the holder.
-    // Product portrait rendering now publishes a neutral pose; the old cursor/selftest drive is retired.
     PROFILE_LOOKAT_HOLDERS[idx].store(holder, Ordering::SeqCst);
     install_lookat_hook();
     install_per_frame_push_hook();

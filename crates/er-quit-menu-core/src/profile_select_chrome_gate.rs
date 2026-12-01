@@ -1,8 +1,6 @@
 //! Whether this process may serve the derived `05_010_ProfileSelect` movie, as a pure decision.
 //!
-//! Its own module outside the `#[cfg(windows)]` half of the crate, for the same reason its sibling
-//! in `er-quickload` is: the answer decides what a user sees, it has been wrong before, and a wrong
-//! answer builds and logs exactly like a right one.
+//! Its own module outside the `#[cfg(windows)]` half of the crate, so its tests run on the host.
 //!
 //! # What the derived movie does to the window
 //!
@@ -13,27 +11,13 @@
 //! 780px viewport to ten rows at 52px pitch, rescaling each row's backing and cursor chrome to
 //! match. Every one of those changes makes room for content something else has to write.
 //!
-//! # The regression this exists for
+//! # Why it is gated
 //!
-//! [`crate::arm::arm_standalone`] served that movie for any host that opened `05_010_ProfileSelect`,
-//! which includes a shell arming **Load Character** and nothing else. Such a shell writes none of
-//! the fields the edit adds: [`crate::profile_row_chrome::install_row_populate_hooks`] is the seam
-//! that fills them and it has never had a caller, so `character_row_facts`, `editor_runtime_tick`,
-//! `current_player_row_populate_post` and `drive_row_native_cursor` are all `None`. What reaches
-//! the screen is the edit's layout with the game's bare text in it: no portraits, ten cramped rows,
-//! the name and level shifted into a gap nothing fills, and no attribute line.
-//!
-//! Measured live 2026-09-19 on the installer's own profile, `er-quit-load-character.log`:
-//! `05_010 stats-panel runtime edit derived in=14400 out=17813 validated=true` followed by
-//! `served 05_010_profileselect (the picker's own cache key) ... memory_replacement=true`, and then
-//! not one row-dressing line -- no `stats-text: staged merged PlayerName`, no
-//! `save-picker: hid N row field(s)`. The same run's `er-quit-rows-debug.log` from a shell that
-//! does carry a decoder has eleven of them, including
-//! `staged merged PlayerName slot=0 header='Vagabond, RL 9 WL 25'`.
-//!
-//! A shell that carries a decoder is unaffected: it hooks the row populate from its own copy and
-//! decodes the `.sl2` behind it, so it can fill what it serves. `er-quickload` is that shell; the
-//! `er-quit-rows` fork whose log is quoted above was another, until it was deleted on 2026-09-20.
+//! A host that opens `05_010_ProfileSelect` but fills none of the fields the edit adds (no
+//! [`crate::profile_row_chrome::install_row_populate_hooks`] answers) would show the edit's layout
+//! with the game's bare text in it: no portraits, ten cramped rows, the name and level shifted into
+//! a gap nothing fills (measured live 2026-09-19). A host that decodes the `.sl2` behind its
+//! character rows (`er-quickload`) can fill what it serves.
 //!
 //! # Why a browse row is reason enough on its own
 //!

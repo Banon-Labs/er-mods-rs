@@ -1,26 +1,13 @@
-//! The schema: every table in `er-npc-possess.toml` that is not a hotkey.
+//! The schema: every table in `er-npc-possess.toml` that is not a hotkey. Settings still unread
+//! are named in the shipped file's own comments.
 //!
-//! Layer 1 shipped this whole schema before anything read it, on the reasoning that the file a
-//! player tunes now has to be the file the later layers read -- a schema that appears a table at a
-//! time makes every early config a migration. Layers 2, 3 and 4 have since consumed most of it;
-//! what remains unread is named in the shipped file's own comments rather than here, so the two
-//! cannot disagree.
+//! A value that does not parse keeps the one already in force (not the default, not zero) and is
+//! reported, as `er_hotkey_config::Binding` does for keys.
 //!
-//! # The rule every field here follows
-//!
-//! A value that does not parse keeps the one already in force and says so. Not the built-in
-//! default -- that silently drags someone back off a setting they had deliberately moved -- and
-//! not zero. It is the same rule `er_hotkey_config::Binding` enforces for keys, applied to the
-//! scalars, because a typo in `speed_scale` is exactly as invisible as a typo in `hotkey`.
-//!
-//! # The one table that is not live
-//!
-//! [`TargetSettings`] is the whole of `[target]`, and it is deliberately a struct of its own
-//! rather than four fields on the config: changing who you are about to possess must not take
-//! effect while you are possessing somebody. See `config::PossessConfig::stage_target`.
+//! [`TargetSettings`] (`[target]`) is the one table that is not live: it is staged and adopted at
+//! the next possession. See `config::PossessConfig::stage_target`.
 
-// Windows-only crate in practice; this module is pure parsing and stays ungated so its tests run
-// on the host.
+// Pure parsing, ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use er_hotkey_config::keys::{Chord, chord_name, parse_chord};
@@ -86,8 +73,7 @@ fn qualify(section: &str, key: &str) -> String {
     }
 }
 
-/// `true` / `false`, any case. Anything else is a rejection rather than a silent `false`: a
-/// misspelled boolean that reads as "off" is indistinguishable from the feature being broken.
+/// `true` / `false`, any case. Anything else is a rejection, not a silent `false`.
 pub(crate) fn parse_bool(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" => Some(true),
@@ -116,11 +102,8 @@ pub(crate) enum TargetMode {
     Crosshair,
     /// The literal [`TargetSettings::chr_id`], ignoring where the player is looking.
     ChrId,
-    /// Create the creature `[spawn]` names and possess that, rather than finding one.
-    ///
-    /// The only mode that puts something in the world rather than borrowing something already
-    /// there, and therefore the only one with a teardown that has to remove what it made. See
-    /// [`SpawnSettings`] and `crate::spawn`.
+    /// Create the creature `[spawn]` names and possess that; the only mode whose teardown removes
+    /// what it made. See [`SpawnSettings`] and `crate::spawn`.
     Spawn,
 }
 
@@ -152,24 +135,17 @@ impl TargetMode {
     }
 }
 
-/// `[target]`. The only table that is not live.
-///
-/// Every other setting here takes effect on the next reload, roughly a second after the file is
-/// saved. This one cannot: it decides who you are, and swapping that out from under an in-flight
-/// possession would mean the mapping, the camera and the moveset all belonging to a different
-/// character than the body on screen. An edit is staged and adopted at the next possession.
+/// `[target]`, the only table that is not live: it decides who you are, so an edit is staged and
+/// adopted at the next possession.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TargetSettings {
     pub(crate) mode: TargetMode,
     /// Used only when `mode == ChrId`. An `NpcParam` row, matched against a loaded character's
     /// `npc_param_id` or `npc_id` -- so `45000000` for a Flying Dragon, not `4500` and not `45000`.
-    /// `[spawn].chr_id` is the other kind of number and is deliberately a different field.
+    /// `[spawn].chr_id` is the other kind of number.
     pub(crate) chr_id: i32,
     pub(crate) release_on_death: bool,
-    /// `[spawn]`. Carried inside `[target]` rather than beside it, because it decides who you
-    /// become and therefore has to be staged with the rest of that decision -- an edit adopted
-    /// mid-possession would mean the roster slot being torn down at release was chosen under
-    /// different rules than the one that was created.
+    /// `[spawn]`, staged with `[target]` because it also decides who you become.
     pub(crate) spawn: SpawnSettings,
 }
 
@@ -196,33 +172,22 @@ pub(crate) struct SpawnSettings {
     /// `LoadWait` treats the resulting NULL `LuaDat` caps as satisfied, so an invalid one is not a
     /// failure.
     pub(crate) npc_think_id: i32,
-    /// How far in front of the player it appears, in metres.
-    ///
-    /// Not zero, and not configurable down to zero: a creature placed exactly on the player is one
-    /// the player is standing inside for the frame before possession takes, and a large creature
-    /// resolving that overlap can throw the body.
+    /// How far in front of the player it appears, in metres; never zero, since a large creature
+    /// resolving an overlap with the player can throw the body.
     pub(crate) distance_m: f32,
-    /// How long to wait for it to become drivable before giving up and removing it.
-    ///
-    /// The only thing that ends a bad pick. There is no error edge anywhere in the `ChrRes` or
-    /// `EneDat` state machines, so a chr id with no assets waits forever; this is the deadline that
-    /// turns that into a message.
+    /// How long to wait for it to become drivable before removing it. The `ChrRes` and `EneDat`
+    /// state machines have no error edge, so a chr id with no assets would wait forever.
     pub(crate) readiness_ms: u32,
-    /// Take the creature away again when the possession ends.
-    ///
-    /// On by default. Leaving it is not free: it is a live NPC that nothing else will ever remove,
-    /// and the buddy roster has fourteen slots the game's own spawner shares.
+    /// Remove the creature when the possession ends; otherwise it holds one of the buddy roster's
+    /// fourteen slots, which the game's own spawner shares.
     pub(crate) despawn_on_release: bool,
 }
 
 impl Default for SpawnSettings {
     fn default() -> Self {
         Self {
-            // A real creature, not zero. `mode = "spawn"` with a default of `c0000` would ask for a
-            // model that does not exist, and the game does not fail that request -- it waits, until
-            // the deadline removes it. So the default id has to be one that works, and c4500 is in
-            // the shipped moveset table, which makes the first press do something rather than
-            // demonstrate the timeout.
+            // A model that exists and is in the shipped moveset table; the game answers a request
+            // for a missing model (`c0000`) by waiting until the deadline.
             chr_id: 4500,
             npc_param_id: 0,
             npc_think_id: 0,
@@ -236,10 +201,8 @@ impl Default for SpawnSettings {
 impl SpawnSettings {
     /// The `NpcParam` row in force: the configured one, or the id-derived default.
     ///
-    /// The derivation is [`crate::spawn::request::SpawnSpec::default_npc_param_id`] rather than the
-    /// same multiply written again -- the magnitude is the part that is easy to get wrong (c4500 is
-    /// row 45,000,000, not 45,000) and it is asserted against the moveset table's own inverse over
-    /// there.
+    /// The derivation lives in [`crate::spawn::request::SpawnSpec::default_npc_param_id`] (c4500 is
+    /// row 45,000,000), tested against the moveset table's inverse.
     #[must_use]
     pub(crate) const fn resolved_npc_param_id(&self) -> i32 {
         if self.npc_param_id != 0 {
@@ -250,12 +213,8 @@ impl SpawnSettings {
 
     fn apply(&mut self, doc: &Document, rejections: &mut Rejections) {
         let s = SPAWN_SECTION;
-        // Bounded at parse time rather than at spawn time, so a five-digit id is reported next to
-        // the line it was typed on instead of as a refused hotkey press minutes later.
-        // `1..=9999`, bounded at parse time rather than at spawn time so a bad id is reported next
-        // to the line it was typed on instead of as a refused hotkey press minutes later. Zero is
-        // excluded with the rest: `c0000` is not a creature, and the game answers a request for a
-        // model that does not exist by waiting rather than by failing.
+        // `1..=9999`, bounded at parse time so a bad id is reported against its line. `c0000` is
+        // not a creature.
         take(&mut self.chr_id, doc, s, "chr_id", rejections, |raw| {
             raw.trim()
                 .parse::<u32>()
@@ -278,8 +237,7 @@ impl SpawnSettings {
             rejections,
             parse_i32,
         );
-        // A metre is about the radius of the player's own capsule, and 50 is past anything the
-        // camera will follow comfortably. Rejected rather than clamped: 0 would mean "inside me".
+        // A metre is about the player's capsule radius; 50 is past what the camera follows well.
         take(
             &mut self.distance_m,
             doc,
@@ -288,9 +246,7 @@ impl SpawnSettings {
             rejections,
             |raw| parse_f32(raw).filter(|v| (1.0..=50.0).contains(v)),
         );
-        // A deadline under a second cannot be met by an asset load, and one over a minute is
-        // indistinguishable from no deadline at all -- which is the state this setting exists to
-        // leave.
+        // Under a second no asset load finishes; over a minute is no deadline.
         take(
             &mut self.readiness_ms,
             doc,
@@ -329,8 +285,7 @@ impl SpawnSettings {
 }
 
 impl TargetSettings {
-    /// Read `[target]` out of a document. Named `apply_from` rather than `apply` because the
-    /// caller does not apply the result to what is in force -- it stages it. See
+    /// Read `[target]` out of a document, for staging; see
     /// `crate::config::PossessConfig::adopt_staged_target`.
     pub(crate) fn apply_from(&mut self, doc: &Document, rejections: &mut Rejections) {
         let s = TARGET_SECTION;
@@ -351,9 +306,6 @@ impl TargetSettings {
             rejections,
             parse_bool,
         );
-        // `[spawn]` is read here, inside `[target]`'s reader, because it is staged with it. A
-        // separate live table would let the roster slot be chosen under one set of rules and torn
-        // down under another.
         self.spawn.apply(doc, rejections);
     }
 
@@ -443,39 +395,18 @@ pub(crate) struct MappingSettings {
     pub(crate) combo_window_ms: u32,
     /// `close < bands_m.0 < mid < bands_m.1 < far`, in metres.
     pub(crate) bands_m: (f32, f32),
-    /// Offer the possessed creature's grabs.
+    /// Offer the possessed creature's grabs (153 moves across 78 creatures).
     ///
-    /// On by default, and this reversed once the corpus was actually measured. The old default
-    /// was `false` on the reasoning that a grab is unfair; the reasoning was about the wrong
-    /// direction of the interaction (you are the one grabbing) and the scope was wrong too --
-    /// grabs are the signature move of most bosses, not a niche category.
-    ///
-    /// **it now gates 153 real moves across 78 creatures.** It used to gate nothing, and the
-    /// reason it did is worth keeping written down, because the mistake was in the model rather
-    /// than in the data. A grab is not a 4000-band animation and it is not TimeAct event 304: it
-    /// is an ordinary, already-fireable attack whose `AtkParam_Npc` row has `throwTypeId != 0`.
-    /// `ApplyDamage` reads that column off the hit that landed and calls
-    /// `CSChrThrowModule::InitThrow` before calculating any damage; the throw system then drives
-    /// both parties into the 4000-band clips through the bare behaviour names `W_ThrowAtk` and
-    /// `W_ThrowDef`. So the old sweep's finding was true and pointed at the wrong half -- no event
-    /// name in the 4000 band has a transition behind it because those clips are never addressed by
-    /// id at all. Marking those as the grabs is what left this flag matching nothing.
-    ///
-    /// Every initiator is in the 3000 band, and every one of them was already being offered as a
-    /// plain attack, so turning this off now genuinely removes something.
+    /// A grab is an ordinary attack in the 3000 band whose `AtkParam_Npc` row has
+    /// `throwTypeId != 0`: `ApplyDamage` reads that column off the landed hit and calls
+    /// `CSChrThrowModule::InitThrow` before any damage, and the throw system drives both parties
+    /// into the 4000-band clips through the bare behaviour names `W_ThrowAtk` and `W_ThrowDef`
+    /// (never by id). Not TimeAct event 304.
     pub(crate) allow_grabs: bool,
     pub(crate) unbound_inputs: UnboundInputs,
-    /// How long a press that could not be honoured yet stays waiting before it is dropped.
-    ///
-    /// Not [`Self::combo_window_ms`], and the two are next to each other in the config file
-    /// precisely because they read alike and mean different things. The combo window is about
-    /// which attack a press gives you -- it decides when the rank cursor falls back to the first
-    /// move of the bucket. This one is about when a press happens at all: a press that lands
-    /// mid-swing is held rather than allowed to cancel the swing, and this is how long it is held
-    /// for before the player is assumed to have given up on it. Reusing the combo window for both
-    /// would silently redefine a number somebody may have tuned for the other meaning.
-    ///
-    /// See [`crate::moveset::chain`].
+    /// How long a press made mid-swing is held before it is dropped. Unlike
+    /// [`Self::combo_window_ms`], which decides which attack a press gives, this decides when it
+    /// fires. See [`crate::moveset::chain`].
     pub(crate) input_buffer_ms: u32,
     /// How long the possessed creature may animate, go nowhere and be asked for nothing before
     /// the watchdog forces it back to idle. See [`crate::moveset::watchdog`].
@@ -490,9 +421,7 @@ impl Default for MappingSettings {
             bands_m: (4.0, 12.0),
             allow_grabs: true,
             unbound_inputs: UnboundInputs::Promote,
-            // Long enough to bridge the recovery of an ordinary attack, so a press made during
-            // one still arrives; short enough that a press you have already forgotten about does
-            // not swing at nothing while you walk away.
+            // Bridges an ordinary attack's recovery.
             input_buffer_ms: 1000,
             watchdog_seconds: 4.0,
         }
@@ -542,9 +471,7 @@ impl MappingSettings {
             rejections,
             UnboundInputs::parse,
         );
-        // A zero or negative watchdog would mean "force idle immediately", which cancels every
-        // attack on the frame it starts. Rejected rather than clamped: somebody who typed 0 meant
-        // something, and silently turning it into 4 would hide that they cannot have it.
+        // Zero or negative would force idle on every attack's first frame; rejected, not clamped.
         take(
             &mut self.watchdog_seconds,
             doc,
@@ -554,9 +481,7 @@ impl MappingSettings {
             |raw| parse_f32(raw).filter(|value| *value > 0.0),
         );
 
-        // The bands are one setting in two numbers, so they move together or not at all: half an
-        // edit -- a readable near band and a junk far one -- would leave the two inconsistent
-        // with each other, which is worse than keeping both.
+        // Both bands move together or not at all.
         if let Some(items) = doc.array(s, "bands_m") {
             match (
                 items.len(),
@@ -625,16 +550,12 @@ pub(crate) struct ButtonSettings {
     pub(crate) r2: Bucket,
     pub(crate) l1: Bucket,
     pub(crate) l2: Bucket,
-    /// Page the left hand's two buttons (`l1`/`l2`) onto the next move of their buckets.
-    ///
-    /// Left arrow by default because that is the key vanilla binds to the left-hand armament
-    /// swap: a possessed creature has no armaments and no `PlayerGameData` to swap them in, so
-    /// the two swap keys are free, and they are already the gesture a player reaches for when
-    /// they want a button to do something else. `None` is unbound, which is a real setting.
+    /// Page the left hand's two buttons (`l1`/`l2`) onto the next move of their buckets. `None` is
+    /// unbound. See [`PAGE_DEFAULT_LEFT`].
     pub(crate) page_left: Option<Chord>,
-    /// ...and the right hand's (`r1`/`r2`), on the right arrow.
+    /// ...and the right hand's (`r1`/`r2`).
     pub(crate) page_right: Option<Chord>,
-    /// The pad spelling of the same two, defaulting to the d-pad for the same reason.
+    /// The pad spelling of the same two.
     pub(crate) pad_page_left: PadChord,
     pub(crate) pad_page_right: PadChord,
 }
@@ -708,36 +629,14 @@ impl ButtonSettings {
     }
 }
 
-/// `[movement]`. Live.
-///
-/// # Two keys that used to be here and are not settings
-///
-/// `heading_converge` and `root_motion_only` shipped as `RESERVED` with a comment admitting there
-/// was nothing for `false` to mean. There still is not, and now the mechanism is known well enough
-/// to say why rather than to promise it later, so they are gone rather than reserved:
-///
-/// * The body converges on the requested heading at the rate its own `NpcParam` gives it, because
-///   turning is the locomotion executor's job and this crate only names the direction. There is no
-///   snap available to write.
-/// * Root motion is the only mechanism there is. The engine's move vector is a normalised
-///   direction handed to `CSChrActionRequestModule` -- the player's own request module -- and the
-///   behaviour graph moves the body with locomotion clips. Nothing on the path takes a velocity.
-///
-/// An old config that still names them is unaffected: the parser only reads keys it asks for, so
-/// an unknown one is ignored rather than rejected.
+/// `[movement]`. Live. Unknown keys are ignored, not rejected.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MovementSettings {
-    /// Stick deflection inside this cone of the body's own heading is treated as "no turn asked
-    /// for", and straightened to exactly forward. Degrees, `0..=180`.
+    /// Stick deflection inside this cone of the body's own heading is straightened to exactly
+    /// forward. Degrees, `0..=180`.
     pub(crate) turn_deadzone_deg: f32,
     pub(crate) speed_scale: f32,
-    /// The keyboard fallback for the left stick. `None` is unbound, which is a real setting.
-    ///
-    /// A creature is driven by a stick -- a direction and a magnitude -- and a keyboard has
-    /// neither, so these four keys are synthesised into one. They exist because the alternative
-    /// measured worse than "no controller, no movement": with no pad attached `XInputGetState`
-    /// returns nothing, the intent is empty every frame, and the creature stands still while
-    /// every attack works, which reads as a broken mod rather than as a missing device.
+    /// The keyboard fallback for the left stick, synthesised into one stick. `None` is unbound.
     pub(crate) forward: Option<Chord>,
     pub(crate) back: Option<Chord>,
     pub(crate) left: Option<Chord>,
@@ -797,28 +696,18 @@ impl MovementSettings {
 /// `[camera]`. Live: an edit rebuilds the camera's row copy mid-possession (see
 /// `camera::Session::refresh`).
 ///
-/// See [`crate::camera`] for what each of these actually moves.
-///
-/// There used to be a `param_row` here, naming the resident `LockCamParam` row the mod patched.
-/// Nothing is patched any more -- the camera is handed a copy under an id the table lacks, picked
-/// at possession start -- so there is no row left to choose, and an old config that still names
-/// one is unaffected: the parser only reads keys it asks for.
+/// See [`crate::camera`] for what each of these moves. Unknown keys are ignored.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CameraSettings {
-    /// The off switch. `false` leaves the follow camera exactly as vanilla frames it, which on
-    /// anything large means inside the model.
+    /// `false` leaves the follow camera as vanilla frames it (inside anything large).
     pub(crate) enabled: bool,
-    /// A taste KNOB over the framing law, not the law: `3.8 * (H / 1.5) ^ exponent`. `1.0` is
-    /// the law -- distance scaling with height, which is what holds the player's framing at every
-    /// size -- and is the default for that reason rather than as a preference. `0.0` pins the
-    /// distance at the player's own; anything below `1.0` is a deliberately tighter shot on big
-    /// creatures. Whatever it is set to, the pivot is solved against the distance it produces, so
-    /// a tight shot loses headroom rather than cropping the head.
+    /// The framing law's exponent: `3.8 * (H / 1.5) ^ exponent`. `1.0` (linear in height, which a
+    /// fixed vertical FOV needs to hold the player's framing) is the law; `0.0` pins the player's
+    /// distance. The pivot is solved against the resulting distance, so a tighter shot loses
+    /// headroom rather than cropping the head.
     pub(crate) distance_exponent: f32,
-    /// Ceiling on the framing distance, in metres, for anyone who wants their camera closer than
-    /// the framing asks. The clearance floor over the creature's own physics radius still wins
-    /// over this, and the pivot follows whatever distance comes out -- see
-    /// [`crate::camera::geometry`].
+    /// Ceiling on the framing distance, in metres. The clearance floor over the creature's physics
+    /// radius still wins; see [`crate::camera::geometry`].
     pub(crate) distance_max: f32,
 }
 
@@ -826,29 +715,12 @@ impl Default for CameraSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            // 1.0, not 0.7, and the difference is the whole of "the big ones get clipped".
-            //
-            // The camera's job is to hold a framing, and with a fixed vertical FOV holding a
-            // framing means distance scales LINEARLY with subject height. Any exponent below 1
-            // makes the shot tighter the bigger the creature -- the framing degrades in exactly
-            // the direction the size increases, which is the worst possible place to be sublinear.
-            //
-            // Measured in the live game 2026-09-02, and reported by the user before the number was
-            // looked at: a 6.00 m creature framed at 10.03 m, where the player's own 3.8 m at
-            // 1.5 m tall wants 15.2 m for the same shot. The user's words were that a normal
-            // character has "at least a full character's height between my head and the top of the
-            // screen" while big avatars "get clipped by the camera because it doesn't travel far
-            // enough away from the target".
+            // Measured 2026-09-02 with a sublinear exponent: a 6.00 m creature framed at 10.03 m,
+            // where the player's 3.8 m at 1.5 m tall scales to 15.2 m.
             distance_exponent: 1.0,
-            // Derived, not picked -- see `camera::geometry::MAX_FRAMING_DISTANCE`. Every ceiling
-            // this setting has had was chosen first and then cropped a real creature: 40 m cropped
-            // everything above 3.8 m tall, and the 120 m that replaced it still cropped the 59 m
-            // Walking Mausoleum (`c4450`), whose framing distance is 149.5 m. A nonsense height
-            // from a modded `NpcParam` is already caught one step earlier and better, by clamping
-            // the height -- which keeps the distance and the pivot consistent with each other,
-            // where clamping only the distance breaks the composition. So the default is the
-            // distance the law asks for at that height clamp, and cannot fire on its own. It is
-            // still a real knob for anyone who wants their camera closer than the framing wants.
+            // The law's distance at the height clamp, so it never fires by default (a fixed 120 m
+            // cropped the 59 m Walking Mausoleum, `c4450`, framed at 149.5 m). See
+            // `camera::geometry::MAX_FRAMING_DISTANCE`.
             distance_max: crate::camera::geometry::MAX_FRAMING_DISTANCE,
         }
     }
@@ -856,47 +728,17 @@ impl Default for CameraSettings {
 
 /// `[picker]`. Live -- the in-game creature list and the keys that drive it.
 ///
-/// # Why the bindings live in a table instead of beside `hotkey`
+/// Not routed through `config::PossessConfig`'s keep-the-last-working-value `Binding` machinery
+/// like `hotkey`: a typo here costs one list direction, and the table is live.
 ///
-/// The three top-level bindings (`hotkey`, `gamepad_hotkey`, `radial`) go through
-/// `config::PossessConfig`'s keep-the-last-working-value machinery, which exists so a typo in the
-/// key you possess with does not leave you unable to possess. These six are not load-bearing in
-/// that way: a typo in `next_group` costs you one direction of a list you can still step through,
-/// and the `[picker]` table is live, so the fix is to correct the line and save. Routing them
-/// through six more `Binding` fields plus six more `ConfigUpdate` variants would have doubled the
-/// config's moving parts for a strictly smaller failure.
+/// Every pad binding ships empty: this crate claims no game prologue (not the DirectInput
+/// `GetDeviceState` one; see the `er-npc-possess` entry in `scripts/me3-dll-conflicts.toml`), so it
+/// cannot take a press away from the game, and a pad default would likely also act in game
+/// (`INFERRED`: Elden Ring's binding table was not read).
 ///
-/// # Why every pad binding ships empty
-///
-/// This crate claims no game prologue -- specifically not the DirectInput `GetDeviceState` one
-/// that three other shells in this profile already share -- so it can see a press but cannot
-/// take it away from the game. See the `er-npc-possess` entry in
-/// `scripts/me3-dll-conflicts.toml`. A controller has few buttons and Elden Ring uses them, so a
-/// shipped pad default for "move the picker cursor down" would very likely also swap the
-/// player's spell every time it was pressed -- and a default that misbehaves out of the box is
-/// worse than no default.
-///
-/// That is not a measurement. Elden Ring's own binding table was not read; it is a judgement
-/// about where a collision is likely, and every one of these keys is rebindable while the game
-/// runs precisely because the judgement may be wrong for a given setup.
-///
-/// # Why the keyboard defaults are the arrows and not the keypad
-///
-/// The keypad was the first choice, for being the cluster least likely to be in the way. It was
-/// wrong for a reason that has nothing to do with collisions: `KP_8` parses to `VK_NUMPAD8`, and
-/// with NUMLOCK off the numpad's 8 key does not produce `VK_NUMPAD8` at all -- it produces
-/// `VK_UP`. [`crate::input::chord_held`] reads the virtual key, so all four navigation defaults
-/// would have been silently dead for anyone with NumLock off or no numpad at all, on a feature
-/// with no runtime proof. A key that does nothing and says nothing is a worse default than a key
-/// that collides, because a collision is visible and this is not.
-///
-/// `Up`/`Down`/`Left`/`Right` produce `VK_UP`/`VK_DOWN`/`VK_LEFT`/`VK_RIGHT` from the arrow
-/// cluster and from the numpad with NumLock off, so both work. `KP_*` spellings still parse and
-/// are still a fine thing to bind -- they just need NumLock on, which the shipped config says.
-///
-/// Binding a pad button here is supported and is a real choice a player may want; it is just not
-/// one this file makes on their behalf. When the DirectInput claim the conflicts table already
-/// anticipates lands, suppression becomes possible and these defaults can change.
+/// Keyboard defaults are the arrows, not the keypad: `KP_8` parses to `VK_NUMPAD8`, which the
+/// numpad does not produce with NumLock off (it produces `VK_UP`), and
+/// [`crate::input::chord_held`] reads the virtual key. `KP_*` still parse and need NumLock on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PickerSettings {
     pub(crate) enabled: bool,
@@ -916,10 +758,8 @@ pub(crate) struct PickerSettings {
     pub(crate) pad_next_group: PadChord,
 }
 
-/// The shipped keyboard defaults, spelled once so the parser, the config comment and the tests
-/// cannot drift apart.
-/// The keyboard movement fallback, spelled once so the parser, the shipped config comment and the
-/// tests cannot drift apart. WASD because that is what the game itself binds movement to.
+/// The keyboard movement fallback, spelled once for the parser, the shipped config comment and the
+/// tests. WASD, as the game binds movement.
 pub(crate) const MOVE_DEFAULT_FORWARD: &str = "W";
 pub(crate) const MOVE_DEFAULT_BACK: &str = "S";
 pub(crate) const MOVE_DEFAULT_LEFT: &str = "A";
@@ -928,11 +768,8 @@ pub(crate) const MOVE_DEFAULT_RIGHT: &str = "D";
 /// The attack-set page keys, spelled once for the parser, the shipped config comment and the
 /// tests.
 ///
-/// Left and right arrow because vanilla binds those to the left-hand and right-hand armament swap
-/// -- the gesture a player already has in their fingers for "make this button do something else".
-/// A possessed creature has no armaments and no `PlayerGameData` to swap them in, so both keys are
-/// dead weight during a possession and there is nothing to collide with. The pad spelling is the
-/// d-pad for the same reason.
+/// The arrows and d-pad left/right, which vanilla binds to the armament swaps; a possessed creature
+/// has no armaments or `PlayerGameData` to swap.
 pub(crate) const PAGE_DEFAULT_LEFT: &str = "Left";
 pub(crate) const PAGE_DEFAULT_RIGHT: &str = "Right";
 pub(crate) const PAGE_DEFAULT_PAD_LEFT: &str = "DPad_Left";
@@ -947,8 +784,7 @@ pub(crate) const PICKER_DEFAULT_NEXT_GROUP: &str = "Right";
 /// Rows on screen at once when the file says nothing.
 pub(crate) const PICKER_DEFAULT_VISIBLE_ROWS: u32 = 15;
 
-/// Bounds on `visible_rows`. One row is a picker you cannot see the shape of; past forty the
-/// panel is taller than the screen it is drawn on.
+/// Bounds on `visible_rows`; past forty the panel is taller than the screen.
 const PICKER_MIN_VISIBLE_ROWS: u32 = 5;
 const PICKER_MAX_VISIBLE_ROWS: u32 = 40;
 
@@ -981,8 +817,7 @@ impl CameraSettings {
             s,
             "distance_exponent",
             rejections,
-            // Negative would make bigger creatures closer, which is the one shape this setting
-            // must not be able to express.
+            // Negative would bring bigger creatures closer.
             |raw| parse_f32(raw).filter(|v| (0.0..=2.0).contains(v)),
         );
         take(
@@ -1003,14 +838,12 @@ impl CameraSettings {
     }
 }
 
-/// A built-in default must parse; a spelling this crate ships and cannot read is a build bug, and
-/// the test below is what turns it into a red gate rather than a silently unbound key.
+/// A built-in default must parse; a test pins that.
 fn default_chord(spelling: &str) -> Option<Chord> {
     parse_chord(spelling).ok()
 }
 
-/// An empty value is a real setting -- "unbound" -- not a parse failure. Anything else that does
-/// not parse is a rejection, so it reaches the log instead of silently unbinding the key.
+/// An empty value means unbound; anything else that does not parse is a rejection.
 fn parse_optional_chord(raw: &str) -> Option<Option<Chord>> {
     if raw.trim().is_empty() {
         return Some(None);
@@ -1078,38 +911,16 @@ impl PickerSettings {
     }
 }
 
-/// `[hud]`. Live.
-///
-/// Two switches, and they are two rather than one because they are two surfaces, not two tastes
-/// about one. [`Self::enabled`] retargets bars the game already draws; [`Self::pages`] adds a
-/// panel the game does not have. Neither implies the other -- a player who wants the creature's
-/// HP but not a second panel in the corner, or the panel but their own bars, is asking for a
-/// coherent thing in both directions. Within each surface there is still deliberately no
-/// per-element knob, because "show the creature's HP but the player's stamina" is not a thing
-/// anyone wants and every extra knob is another state nobody tests. What the FP and stamina bars
-/// do when the creature has no such pool is decided by evidence rather than by configuration --
-/// see [`crate::hud::vitals`].
+/// `[hud]`. Live. Two surfaces: [`Self::enabled`] retargets the game's own bars, [`Self::pages`]
+/// adds a panel. No per-bar knobs; FP and stamina for a creature with no such pool are decided in
+/// [`crate::hud::vitals`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HudSettings {
-    /// Point the HP / FP / stamina bars at the possessed creature.
-    ///
-    /// Defaults ON: it is the behaviour the feature exists for, and turning it off is the
-    /// unusual request. `false` installs nothing -- the detour is skipped entirely rather than
-    /// installed and left idle, so a player who does not want it does not carry five patched
-    /// bytes in the game image for the whole session.
+    /// Point the HP / FP / stamina bars at the possessed creature. `false` skips installing the
+    /// detour entirely.
     pub(crate) enabled: bool,
-    /// Draw the attack-set panel while something is possessed.
-    ///
-    /// Defaults on, and that default is not a preference: the attack-set page is a mode with no
-    /// other indicator anywhere on screen, and a mode nobody can see is a mode nobody can use.
-    /// Shipping it off would recreate the exact defect it was written to close -- a live session
-    /// on 2026-09-02 paged the right hand through seventeen sets, logged every one of them, and
-    /// the player watching the screen reported "I still don't see any abilities to switch
-    /// between".
-    ///
-    /// `false` costs nothing at runtime beyond one atomic read per frame: the panel is skipped
-    /// before any lock is taken, and a session that possesses nothing never installs the overlay
-    /// at all.
+    /// Draw the attack-set panel while something is possessed; the page is otherwise invisible on
+    /// screen. `false` costs one atomic read per frame.
     pub(crate) pages: bool,
 }
 
@@ -1156,17 +967,13 @@ fn default_pad(spelling: &str) -> PadChord {
     parse_pad_chord(spelling).unwrap_or_default()
 }
 
-/// One binding as the log prints it: both spellings, because a player who bound only the pad and a
-/// player who unbound both need to tell their situations apart.
+/// One binding as the log prints it: keyboard and pad spellings.
 pub(crate) fn binding_text(chord: Option<Chord>, pad: PadChord) -> String {
     format!("{}/{}", chord_text(chord), pad_chord_name(pad))
 }
 
-/// One `[chr.cXXXX]` table. Live, and open-ended: the parser reports the ids the file contains
-/// rather than looking up a list this build was compiled knowing.
-///
-/// Every field is optional because an override is a delta. `speed_scale` absent here means "use
-/// `[movement].speed_scale`", which is not the same as "1.0".
+/// One `[chr.cXXXX]` table. Live and open-ended. Every field is an optional delta: absent
+/// `speed_scale` means `[movement].speed_scale`, not `1.0`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ChrOverride {
     /// The section suffix as written, e.g. `c4500`.
@@ -1248,8 +1055,7 @@ pub(crate) struct Tables {
 }
 
 impl Tables {
-    /// Apply a whole document. `[target]` is deliberately not here -- it is staged separately
-    /// because it is the one table that must not move mid-possession.
+    /// Apply a whole document except `[target]`, which is staged separately.
     pub(crate) fn apply(&mut self, doc: &Document, rejections: &mut Rejections) {
         self.mapping.apply(doc, rejections);
         self.buttons.apply(doc, rejections);
@@ -1258,10 +1064,7 @@ impl Tables {
         self.hud.apply(doc, rejections);
         self.picker.apply(doc, rejections);
 
-        // Replaced, not merged. A `[chr.cXXXX]` table the player deleted has to stop applying,
-        // and merging into what is already in force would make deletion a no-op -- the one edit
-        // that is impossible to debug, because the file no longer mentions the setting that is
-        // still in effect.
+        // Replaced, not merged, so a deleted `[chr.cXXXX]` table stops applying.
         self.chr_overrides = doc
             .sections_under(CHR_SECTION_PREFIX)
             .into_iter()
@@ -1360,10 +1163,7 @@ enabled = false
         assert!(!tables.hud.enabled);
     }
 
-    /// An old config's `param_row` is ignored rather than rejected: the mod no longer patches a
-    /// row, so there is nothing for it to choose, and a file the old default wrote must not start
-    /// logging a rejection on upgrade. The `every_table_reads_back_what_the_file_says` sample above
-    /// carries one too.
+    /// An old config's `param_row` is ignored rather than rejected.
     #[test]
     fn a_retired_param_row_is_ignored() {
         let (tables, _, rejections) = read("[camera]\nparam_row = 1000\n");
@@ -1373,10 +1173,7 @@ enabled = false
         assert!(rejections.is_empty(), "{}", rejections.summary());
     }
 
-    /// `[camera]` values that would break the size law are rejected rather than taken.
-    ///
-    /// A negative exponent would make a dragon's camera closer than a rat's -- the kind of value
-    /// that produces a camera nobody can explain, so it keeps the working value and names itself.
+    /// `[camera]` values that would invert the size law are rejected.
     #[test]
     fn the_camera_table_refuses_values_that_invert_the_size_law() {
         let (tables, _, rejections) =
@@ -1390,25 +1187,9 @@ enabled = false
         assert!(summary.contains("camera.distance_max=\"0\""), "{summary}");
     }
 
-    /// The shipped default is the exponent that holds a framing rather than the one that fitted
-    /// under a ceiling.
-    ///
-    /// The old default was `0.7`, and this comment used to justify it as "the exponent that keeps
-    /// the biggest shipped creature inside the ceiling" -- which is the reasoning backwards. The
-    /// ceiling was picked first, the exponent was bent until the giants fitted under it, and what
-    /// the bending actually did was crop them: below 1.0 the shot gets tighter as the subject gets
-    /// bigger, because distance grows slower than the thing it is framing.
-    ///
-    /// Reported by the user from a live run 2026-09-02, before anyone looked at the number: a
-    /// normal character has "at least a full character's height between my head and the top of the
-    /// screen", while the big avatars "get clipped by the camera because it doesn't travel far
-    /// enough away from the target, and not high enough". The log from that same run shows a
-    /// 6.00 m creature framed at 10.03 m; linear framing from the player's 3.8 m at 1.5 m wants
-    /// 15.2 m.
-    ///
-    /// So the exponent is pinned at 1.0 by the geometry, not by taste, and the second assertion
-    /// below states that geometry directly -- a future edit that moves the constant back has to
-    /// break a claim about framing, not merely a number.
+    /// The default exponent holds a framing (linear in height) and the ceiling never crops a real
+    /// creature. Below 1.0 the shot tightens as the subject grows (measured 2026-09-02: 6.00 m
+    /// framed at 10.03 m where linear wants 15.2 m).
     #[test]
     fn the_camera_defaults_hold_a_framing_rather_than_fit_under_a_ceiling() {
         let camera = CameraSettings::default();
@@ -1419,9 +1200,7 @@ enabled = false
             crate::camera::geometry::MAX_FRAMING_DISTANCE
         );
 
-        // The property the number is for. Doubling the subject's height must double the framing
-        // distance, or the headroom above its head shrinks as it grows. `powf` is the law in
-        // `camera::geometry::shape`; this asserts the exponent the law is fed keeps it linear.
+        // `powf` is the law in `camera::geometry::shape`: 2x taller wants 2x the distance.
         let at = |scale: f32| scale.powf(camera.distance_exponent);
         assert!(
             (at(2.0) / at(1.0) - 2.0).abs() < 1e-6,
@@ -1432,11 +1211,7 @@ enabled = false
             "and it must not decay with size"
         );
 
-        // The ceiling must not be what decides the shot for a real creature. The tallest
-        // possessable subject is not the 29 m Fire Giant -- it is `c4450`, the Walking Mausoleum,
-        // at 59 m, which linear framing puts 149.5 m out. The 120 m ceiling that first replaced
-        // the 40 m one still cropped it, which is why this asserts against the real maximum rather
-        // than against the biggest creature anyone happened to name.
+        // The tallest possessable subject is `c4450`, the Walking Mausoleum, at 59 m (149.5 m out).
         let tallest_real_m: f32 = 59.0;
         let wanted = 3.8 * at(tallest_real_m / 1.5);
         assert!(
@@ -1445,10 +1220,7 @@ enabled = false
         );
     }
 
-    /// `[spawn]` reads back as written, and it reads back through `[target]`'s reader -- which is
-    /// what makes it staged rather than live. A `[spawn]` that took effect immediately could change
-    /// `despawn_on_release` under an in-flight possession and decide the fate of a roster slot that
-    /// was created under the other answer.
+    /// `[spawn]` reads back as written, through `[target]`'s reader, so it is staged.
     #[test]
     fn the_spawn_table_reads_back_what_the_file_says_and_arrives_through_target() {
         let (_, target, rejections) = read(
@@ -1475,8 +1247,7 @@ despawn_on_release = false
         assert_eq!(target.spawn.distance_m, 7.5);
         assert_eq!(target.spawn.readiness_ms, 12_000);
         assert!(!target.spawn.despawn_on_release);
-        // ...and it is named in the summary only for the mode that uses it, so the log line for a
-        // lock-on possession does not carry six irrelevant numbers.
+        // Summarised only for the mode that uses it.
         assert!(target.summary().contains("spawn["), "{}", target.summary());
         let borrowed = TargetSettings::default();
         assert!(!borrowed.mode.creates());
@@ -1496,11 +1267,8 @@ despawn_on_release = false
         assert_eq!(target.spawn.resolved_npc_param_id() / 10_000, 4500);
     }
 
-    /// Every `[spawn]` bound is enforced at PARSE time, so a bad number is reported next to the
-    /// line it was typed on rather than as a hotkey press that quietly does nothing. Zero is
-    /// rejected with the out-of-range ids: `c0000` is not a creature, and the game answers a
-    /// request for a model that does not exist by waiting rather than by failing -- so accepting it
-    /// would buy a five-second timeout instead of a message.
+    /// Every `[spawn]` bound is enforced at parse time; zero is out of range (`c0000` is not a
+    /// creature).
     #[test]
     fn out_of_range_spawn_values_are_rejected_and_the_working_ones_stay() {
         let (_, target, rejections) = read(
@@ -1519,7 +1287,6 @@ readiness_ms = 500
                 rejections.summary()
             );
         }
-        // The rejected ones kept the value in force; the readable one landed.
         assert_eq!(target.spawn.chr_id, SpawnSettings::default().chr_id);
         assert_eq!(target.spawn.distance_m, SpawnSettings::default().distance_m);
         assert_eq!(
@@ -1527,7 +1294,6 @@ readiness_ms = 500
             SpawnSettings::default().readiness_ms
         );
         assert_eq!(target.spawn.npc_think_id, 5);
-        // Zero is out of range for the same reason 10000 is.
         let (_, zeroed, rejected) = read("[spawn]\nchr_id = 0\n");
         assert!(
             rejected.summary().contains("spawn.chr_id"),
@@ -1537,9 +1303,7 @@ readiness_ms = 500
         assert_eq!(zeroed.spawn.chr_id, SpawnSettings::default().chr_id);
     }
 
-    /// The HUD retarget is on unless the file says otherwise. It is the behaviour the layer
-    /// exists for, so defaulting it off would ship a feature nobody sees without editing a file
-    /// they have no reason to open.
+    /// The HUD retarget is on unless the file says otherwise.
     #[test]
     fn the_hud_retarget_defaults_on_and_only_the_file_turns_it_off() {
         let (tables, _, rejections) = read("");
@@ -1550,9 +1314,7 @@ readiness_ms = 500
         assert!(rejections.is_empty(), "{}", rejections.summary());
         assert!(!tables.hud.enabled);
 
-        // ...and a misspelling is a rejection, not an off switch -- the same rule as every other
-        // boolean here. "enabled = flase" reading as false is indistinguishable, from the
-        // player's chair, from the retarget being broken.
+        // A misspelling is a rejection, not an off switch.
         let doc = Document::parse("[hud]\nenabled = \"flase\"\n");
         let mut hud = HudSettings::default();
         let mut rejections = Rejections::default();
@@ -1561,12 +1323,7 @@ readiness_ms = 500
         assert_eq!(rejections.summary(), "hud.enabled=\"flase\"");
     }
 
-    /// The attack-set panel obeys the same three rules as the bar retarget beside it, and -- the
-    /// part worth a test rather than a reading -- the two keys are independent.
-    ///
-    /// One `[hud]` table holding two switches is exactly the shape where a copy-pasted `take`
-    /// silently points both at one field, and the symptom would be that turning off the bars also
-    /// removes the panel: two features lost to one edit, with nothing in the file to explain it.
+    /// The attack-set panel defaults on, and its key is independent of the bar retarget's.
     #[test]
     fn the_attack_set_panel_defaults_on_and_is_independent_of_the_bar_retarget() {
         let (tables, _, rejections) = read("");
@@ -1588,7 +1345,6 @@ readiness_ms = 500
             "...and turning the bar retarget off must not take the panel with it"
         );
 
-        // A misspelling is a rejection, not an off switch. Same rule as every other boolean here.
         let doc = Document::parse("[hud]\npages = \"of\"\n");
         let mut hud = HudSettings::default();
         let mut rejections = Rejections::default();
@@ -1597,8 +1353,7 @@ readiness_ms = 500
         assert_eq!(rejections.summary(), "hud.pages=\"of\"");
     }
 
-    /// The rule. Junk keeps the value that was working and names itself, so the player can find
-    /// the line. It does not reset to the built-in default and it does not read as zero/false.
+    /// Junk keeps the value in force (not the default, not zero) and names itself.
     #[test]
     fn a_junk_value_keeps_the_one_in_force_and_names_itself() {
         let doc = Document::parse("[movement]\nspeed_scale = \"fast\"\n");
@@ -1612,8 +1367,7 @@ readiness_ms = 500
         assert_eq!(rejections.summary(), "movement.speed_scale=\"fast\"");
     }
 
-    /// A misspelled boolean must not read as `false`. "off" looks exactly like the feature not
-    /// working, and the player has no way to tell which they are looking at.
+    /// A misspelled boolean must not read as `false`.
     #[test]
     fn a_misspelled_boolean_is_a_rejection_not_an_off_switch() {
         assert_eq!(parse_bool("TRUE"), Some(true));
@@ -1626,8 +1380,7 @@ readiness_ms = 500
         assert_eq!(rejections.summary(), "target.release_on_death=\"yes\"");
     }
 
-    /// Half an edit to the range bands would leave the two numbers inconsistent, so they move
-    /// together or not at all.
+    /// The range bands move together or not at all.
     #[test]
     fn the_range_bands_are_all_or_nothing() {
         for junk in [
@@ -1669,14 +1422,11 @@ speed_scale = 0.5
         assert_eq!(first.unusable, vec![3300, 3301]);
         assert_eq!(first.usable, vec![3120]);
         assert_eq!(tables.chr_overrides[1].chr, "c9999");
-        // An absent override is None, not a default -- the difference between "leave it alone"
-        // and "force it to 1.0".
+        // Absent is None, not a default.
         assert_eq!(tables.chr_overrides[1].turn_rate_deg_per_sec, None);
     }
 
-    /// Deleting a `[chr.*]` table has to stop it applying. Merging would make deletion the one
-    /// edit with no effect, and a setting still in force that the file no longer mentions is
-    /// undebuggable.
+    /// Deleting a `[chr.*]` table stops it applying.
     #[test]
     fn deleting_a_chr_table_removes_its_override() {
         let mut tables = Tables::default();

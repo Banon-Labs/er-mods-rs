@@ -79,17 +79,12 @@ WRITE_ANY_RE = re.compile(
 READ_ANY_RE = re.compile(r"\b([A-Z][A-Z0-9_]{2,})\b\s*(?:\[[^\]]{0,64}\])?\s*\.\s*load\s*\(", re.S)
 BY_REF_QUALIFIER = r"(?:(?:raw\s+(?:const|mut)\s+)?(?:(?:crate|self|super|[A-Za-z_]\w*)\s*::\s*)*)"
 # `&NAME` counts as a write (a MinHook trampoline is written through the reference handed to the
-# installer) -- but only a real reference. Two shapes look like one and are not, and both were
-# hiding live offenders in the tree on 2026-08-31:
+# installer) -- but only a real reference. Two shapes look like one and are not:
 #
-#   `&& NAME.load(..)`   the second `&` of a boolean and, immediately followed by the counter. This
-#                        is how TITLE_CUSTOM_COVER_RUN_CALLS -- the fifth and-term of
-#                        `oracle_title_loaded_character_portrait_rendered`, and the reason that
-#                        oracle could never be true -- read as "written" to every audit run so far.
+#   `&& NAME.load(..)`   the second `&` of a boolean and, immediately followed by the counter.
 #                        `(?<!&)` refuses it.
 #   `let _ = &NAME;`     a discard binding whose entire purpose is to silence an unused warning; it
-#                        writes nothing. PROFILE_ALPHA0_CLEARS was kept alive by exactly this line
-#                        while the clear it counted was compiled off.
+#                        writes nothing.
 #
 # scripts/check-oracle-writers.py carries the same corrected pair, so the two gates cannot disagree.
 BY_REF_ANY_RE = re.compile(rf"(?<!&)&\s*{BY_REF_QUALIFIER}([A-Z][A-Z0-9_]{{2,}})\b")

@@ -7,15 +7,8 @@
 //! OptionSetting pane the player was looking at comes back with `DisplayInfo.Visible = 0` unless
 //! its visibility is re-applied -- the blank Game Options tab.
 //!
-//! # Why this is in the feature crate
-//!
-//! It was inside `er-quickload`, reachable only from the 288-line post-`MenuWindowJob::Run` body
-//! that also owns the return-title chain, the save-flow boxes, the save picker and the portrait
-//! tick. A standalone shell has none of those and cannot call any of it, so a shell could open the
-//! picker and then had no way to hide the menu behind it -- which is what made the standalone
-//! **Load Character** row open a picker the player could not use.
-//!
-//! The product-only steps are [`SystemWindowHooks`], not `#[cfg]`s: a shell passes
+//! It lives here so a standalone shell can hide the menu behind its picker too. The product-only
+//! steps are [`SystemWindowHooks`], not `#[cfg]`s: a shell passes
 //! [`SystemWindowHooks::NONE`] and the same code runs with those steps absent.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -119,10 +112,8 @@ pub unsafe fn menu_window_set_visible_and_flags(
     // The window arrives from a tracker stamped on an earlier frame, so by now it may have been
     // freed -- and the next call is the game's own root-proxy constructor, which dereferences
     // `window+0x188` with no validation of its own. A bare "is it heap-like" screen passes a freed
-    // block whose first qword happens to hold another heap pointer, and on run
-    // br-20260912-183117-e19a that is exactly what happened: the tracked `02_000_IngameTop`
-    // 0x1dc3d080 read vt=0 during the hide, was reused before the restore, and the ctor faulted
-    // reading 0x1dc3d208 (the window plus 0x188). A live MenuWindow's first qword is a vtable in
+    // block whose first qword holds another heap pointer (run br-20260912-183117-e19a faulted
+    // reading the window plus 0x188). A live MenuWindow's first qword is a vtable in
     // the game image -- 0x142b00620 for IngameTop, 0x142b16b48 for OptionSetting, 0x142b25a78 for
     // ProfileSelect, all measured on 1.17.1 run br-20260912-034506-45db (2.7.2.0 0x142b02710,
     // 0x142b18c38, 0x142b27b68) -- so that is the screen.
@@ -254,7 +245,7 @@ const fn menu_is_drawn_this_frame(flags: u8) -> bool {
 /// The measurement is the game's own per-frame draw bit, not an inference from whether this crate
 /// called its own hide: `CSMenuMan+0x90+menu_id` bit [`OPTIONSETTING_FLAG_ACTIVELY_SHOWN_BIT`] is
 /// set for the frames a menu is drawn. `02_040_OptionSetting` carrying it while the picker is
-/// running is exactly the user-reported defect.
+/// running is the defect: the pane drawn in front of the picker.
 ///
 /// Taken before the hide's own early return, so it keeps sampling for the whole life of the picker
 /// rather than only on the frame the hide first fires. A run where the menu pump never executes
@@ -391,12 +382,11 @@ pub unsafe fn reapply_optionsetting_pane_visibility(
     let real_tab = forced_tab
         .filter(|&t| t < OPTIONSETTING_COMPOSITE_PANE_CACHE_COUNT)
         .or(live_tab);
-    // The forced tab is written only after its backing pane is proven present, further down. Writing
-    // it here (as this did until 2026-08-12) wedges the menu whenever the pane is absent: the tab
-    // strip commits to Quit, the pane reapply below bails, and OptionSetting stays actively_shown
-    // with no visible pane -- input captured, nothing drawn, no way out. Reproduced by opening the
-    // picker twice: the second close lands on a recreated OptionSetting window (composite address
-    // changes) whose cache slots 8/9 were never built, so slot 9 reads null.
+    // The forced tab is written only after its backing pane is proven present, further down.
+    // Writing it here wedges the menu whenever the pane is absent: the tab strip commits to Quit,
+    // the pane reapply below bails, and OptionSetting stays actively_shown with no visible pane. A
+    // second picker close lands on a recreated OptionSetting window whose cache slots 8/9 were
+    // never built, so slot 9 reads null.
     // Diagnostic: which cache slot the (possibly stale) current pane pointer matches.
     let mut cache_tab: Option<usize> = None;
     for i in 0..OPTIONSETTING_COMPOSITE_PANE_CACHE_COUNT {

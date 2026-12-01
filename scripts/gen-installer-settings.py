@@ -574,10 +574,8 @@ def rustfmt(text: str) -> str:
     )
     if run.returncode != 0:
         raise Failure(f"rustfmt refused the generated module:\n{run.stderr}")
-    # Returned as-is. An earlier version stripped a leading `//` line, believing `--emit stdout`
-    # prefixed a banner; it does not, and the line that got eaten was the generated file's own
-    # "do not edit" header -- measured by piping `// hello\nfn main(){}` through it, which comes
-    # back unchanged.
+    # Returned as-is: `--emit stdout` prefixes no banner (`// hello\nfn main(){}` comes back
+    # unchanged), so the first `//` line is the generated file's own "do not edit" header.
     if not run.stdout.strip():
         raise Failure("rustfmt returned nothing for the generated module")
     return run.stdout

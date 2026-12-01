@@ -2,22 +2,16 @@
 // during-load latch, the five observer install states, the knowledge-tip and Scaleform-descriptor
 // guards, and the native-profile capture field.
 //
-// Last in the emission order, and the only subsystem that consumes values computed by earlier
-// ones: `play_time_live` decides whether the gauge is reported live or zeroed, and
-// `title_custom_cover_profile_source_ready` is the native-profile capture readiness. Both are
-// parameters rather than re-reads, so this block cannot disagree with the fields that published
-// them earlier in the same telemetry write.
+// Last in the emission order: `play_time_live` and `title_custom_cover_profile_source_ready` are
+// passed in from the earlier blocks that published them.
 
 fn write_loading_screen_live_oracles(
     body: &mut String,
     play_time_live: bool,
     title_custom_cover_profile_source_ready: bool,
 ) {
-    // Live-state (bd STEP4-loadingbar-divergences-are-stale-latch): the loading-screen gauge is a stale
-    // latch -- sample_loading_screen_bar stores it during the load and never fires post-load to clear it.
-    // When the world is genuinely live (play_time advancing = steady gameplay) the loading screen is
-    // logically closed, so report the gauge as 0 (the live state), not the stale during-load latch. This
-    // makes vanilla (telemetry-only) and mod (armed) comparable instead of diverging on a leftover latch.
+    // sample_loading_screen_bar latches the gauge during the load and never clears it, so once the
+    // world is live the gauge is reported as 0 (bd STEP4-loadingbar-divergences-are-stale-latch).
     let loading_bar_enabled = if play_time_live {
         0
     } else {
@@ -68,10 +62,8 @@ fn write_loading_screen_live_oracles(
         LOADING_SCREEN_CLOSE_SENT_HITS.load(Ordering::SeqCst),
     );
     // Five observer install states, one field each: 0 = not attempted, 1 = installed,
-    // 2 = permanently refused, 3 = queued awaiting MH_ApplyQueued. They are separate fields
-    // because a shared one is what hid the defect: four detours were created and never
-    // applied, and every hit counter downstream read 0 -- indistinguishable from a hook that
-    // was installed and simply never called. See `install_now_loading_helper_observer_hooks`.
+    // 2 = permanently refused, 3 = queued awaiting MH_ApplyQueued, so a queued-never-applied detour
+    // is distinguishable from an uncalled one. See `install_now_loading_helper_observer_hooks`.
     push_json_usize(
         body,
         "oracle_now_loading_helper_ctor_hook_installed",
@@ -132,7 +124,7 @@ fn write_loading_screen_live_oracles(
         "oracle_loading_screen_close_sent_first_ms",
         LOADING_SCREEN_CLOSE_SENT_FIRST_MS.load(Ordering::SeqCst),
     );
-    // Pivot: player-stats loading text. `stats_text_built` = cumulative count of
+    // Player-stats loading text. `stats_text_built` = cumulative count of
     // stats bitmaps rendered from the game font (content-keyed rebuilds: a character switch or the
     // record->live upgrade bumps it); `tip_suppressed_hits` = native tip-refresh calls we no-op'd.
     push_json_usize(
@@ -142,10 +134,8 @@ fn write_loading_screen_live_oracles(
     );
     // `stats_record_not_a_character` = stats reads refused because the loading slot's live
     // `CS::ProfileSummary` record is not a character (empty name, level 0, a save-picker browse-row
-    // label such as `[..] EldenRing` / `[ new ]`, or a populated-but-implausible map). Read it
-    // with `stats_text_built`: a refused panel and a disabled feature both draw nothing, and this
-    // is the only field that tells them apart. Non-zero means something wrote non-character bytes
-    // into the records -- the picker-restore defect that made this invisible (2026-08-30).
+    // label such as `[..] EldenRing` / `[ new ]`, or a populated-but-implausible map); it tells a
+    // refused panel from a disabled feature. Non-zero means non-character bytes in the records.
     push_json_usize(
         body,
         "oracle_stats_record_not_a_character",
@@ -175,9 +165,8 @@ fn write_loading_screen_live_oracles(
     );
     // `scaleform_desc_guard_installed` = the descriptor-ring page-roll mid hook is armed;
     // `scaleform_desc_provider_null_hits` = page rolls it diverted because the ring had no current
-    // page (the exact condition that AVs at 1.16.2 deobf 0x140ec95d1 / rva 0xec95d1). Fast-path advances
-    // are not counted: they never read the page and run unchanged. A non-zero count is direct
-    // evidence the hook caught the crash condition.
+    // page (the condition that AVs at 1.16.2 deobf 0x140ec95d1 / rva 0xec95d1). Fast-path advances
+    // never read the page and are not counted.
     push_json_usize(
         body,
         "oracle_scaleform_desc_guard_installed",
@@ -190,8 +179,7 @@ fn write_loading_screen_live_oracles(
     );
     body.push_str(&format!(
         "  \"oracle_native_profile_capture_enabled\": {},\n  \"oracle_native_profile_source_ready\": {},\n  \"oracle_native_profile_source_name\": \"{}\",\n  \"oracle_native_profile_renderer_class\": \"{}\",\n",
-        // The native-profile capture mode was a permanently-off diagnostic gate; the field is
-        // kept (its shape is consumed by scripts/er-readiness-watch.py) and is now always false.
+        // Always false; the field stays because scripts/er-readiness-watch.py reads it.
         false,
         title_custom_cover_profile_source_ready,
         TITLE_CUSTOM_COVER_SYSTEX_TARGET,

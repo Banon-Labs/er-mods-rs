@@ -1,83 +1,36 @@
-//! The PICKER -- choosing which creature you are about to become, from inside the game.
+//! The picker: an on-screen list of the 408 creatures the moveset table covers, by name, driven
+//! by the keyboard, staging what the `chr_id` key in `er-npc-possess.toml` would stage.
 //!
-//! # What it is for
+//! # Not on the game's `05_010_ProfileSelect` list
 //!
-//! Until this layer the only way to name a creature was the `chr_id` key in
-//! `er-npc-possess.toml`. That works, it hot-reloads, and it is genuinely a picker -- but it is
-//! one you drive by alt-tabbing to a text editor and typing a four-digit number you have to know
-//! in advance. This layer puts the same choice on screen: a list of all 408 creatures the moveset
-//! table covers, by name, with what each can do, driven by the keyboard, and it stages exactly
-//! what the `chr_id` key would have staged. The TOML path is unchanged and still works.
+//! 1. `er-quickload` detours its list builder (2.7.2.0 `0x876a30`), row-populate (`0x876c80`),
+//!    row-model build (`0x876760`), `MenuItemList::SetCursor` (`0x73cf10`) and pointer hit test
+//!    (`0x737f90`) through a private `MhHook::new`, not the `er-hook` union, so a second claim
+//!    silently overwrites a trampoline (measured 2026-08-23: `file_open_hits = 0` for a whole
+//!    session).
+//! 2. The ten-row list is `er_gfx::title_05_010::stats_panel`, a runtime edit `er-quickload`
+//!    serves in place of `05_010_profileselect.gfx` (pinned length and FNV); one URL takes one
+//!    substitute.
+//! 3. It is reached from a cloned System>Quit row needing a live `PropertyEditDialog`, not from
+//!    gameplay with a hotkey.
 //!
-//! # why it is not on the game'S own `05_010_ProfileSelect` list
+//! It draws on `er_build_watermark_core::overlay_host`, the process's single imgui context
+//! (shared with `er-invasion-path` and `er-net-effects`), hosting it or registering as a guest.
+//! No game address, no prologue. [`model`] makes left/right jump between initials.
 //!
-//! That was the recommended host, it is the one native widget in the game built for a long
-//! scrolling list with per-row text, and this repo already drives it. It is still the wrong host
-//! for this feature, on three independent counts, each of which is fatal on its own:
+//! # Limits
 //!
-//! 1. **Its prologues are already claimed, with bare hooks.** `er-quickload` detours the
-//!    ProfileSelect list builder (2.7.2.0 `0x876a30`), the row-populate (`0x876c80`), the
-//!    row-model build (`0x876760`), `MenuItemList::SetCursor` (`0x73cf10`) and the pointer hit
-//!    test (`0x737f90`)
-//!    through `MhHook::new` -- a private MinHook instance, not the `er-hook` union. A second DLL
-//!    claiming any of them overwrites the first one's trampoline and the loser goes silent with
-//!    no error: measured on 2026-08-23 as `file_open_hits = 0` for an entire session with every
-//!    GFx swap the product owns inert and nothing logged by anybody.
-//! 2. **The widget the recommendation describes does not exist in the vanilla movie.** The
-//!    ten-row compact list, the drive strip and the per-row stat fields are produced by
-//!    `er_gfx::title_05_010::stats_panel`, a runtime edit `er-quickload` serves in place of
-//!    `05_010_profileselect.gfx` and then validates against a pinned length and FNV. Two DLLs
-//!    cannot both substitute one file for one URL.
-//! 3. **It cannot be opened from gameplay.** It is reached from a cloned System>Quit row, which
-//!    needs a live `PropertyEditDialog` and its action object. The ask here was a HOTKEY, pressed
-//!    while looking at the thing you want to become; a picker that requires quitting to the
-//!    system menu first is a different feature.
+//! * It does not take input away from the game: that needs the DirectInput `GetDeviceState`
+//!   prologue other shells share (see `scripts/me3-dll-conflicts.toml`). Defaults are F10 plus the
+//!   arrows, pad bindings empty; see [`crate::settings::PickerSettings`].
+//! * Choosing writes `[target] mode = "chr_id"`, which searches characters already loaded
+//!   (`possess::game` reports `no loaded enemy matches chr_id`), a smaller set than the list.
+//! * The catalogue, navigation and staging are host-tested; the draw is not runtime-proven.
 //!
-//! So the ten-slot list is not a constraint this layer had to solve -- it is a constraint it does
-//! not inherit. The overlay draws as many rows as `[picker] visible_rows` asks for, and the
-//! traversal problem that remains (408 rows, four directions) is solved in [`model`] by making
-//! left and right jump between initials.
-//!
-//! # Where it draws instead
-//!
-//! `er_build_watermark_core::overlay_host` -- the process's single imgui context, the same
-//! surface `er-invasion-path` and `er-net-effects` draw on. This module hosts it if nothing else
-//! has, and registers a guest callback otherwise; either way there is exactly one `Present` hook
-//! in the process, which is the whole reason that arbitration exists. It costs no game function
-//! address and claims no game prologue.
-//!
-//! # What it cannot do, stated rather than discovered
-//!
-//! **It does not take input away from the game.** The keys that drive it also reach Elden Ring,
-//! because suppressing them means claiming the DirectInput `GetDeviceState` prologue that three
-//! other shells in this profile already share -- the exact collision
-//! `scripts/me3-dll-conflicts.toml` exists to prevent, and a claim this layer deliberately does
-//! not make. The shipped defaults are F10 plus the four arrow keys, and every pad binding ships
-//! empty -- a judgement about where a collision is least likely rather than a reading of the
-//! game's binding table, which is why all of them are rebindable while the game runs. A key that
-//! never fires is reported rather than left silent; see [`crate::settings::PickerSettings`].
-//!
-//! **It does not summon anything.** Choosing writes `[target] mode = "chr_id"`, and that mode
-//! searches the characters already loaded in the map -- `possess::game` reports `no loaded enemy
-//! matches chr_id` when there is none. So the list is every creature the mod knows, which is a
-//! larger set than the creatures you can become where you are standing. That gap closes when the
-//! spawn layer lands; until then the honest statement is this one, and it is also in the shipped
-//! config file where a player will read it before they blame the picker.
-//!
-//! **Nothing here is runtime-proven.** The game has not been launched against this code. The
-//! catalogue, the navigation and the staging are covered by host tests; the draw is not, and
-//! "the panel appears on screen" is not something a `cargo test` can assert.
-//!
-//! # The four parts
-//!
-//! * [`catalog`] -- the 408 rows, names joined onto move counts, built once on the first open.
-//! * [`model`] -- where the cursor is and what a press moves it to. Pure.
-//! * [`render`] -- the imgui panel, and joining the process's overlay. Windows only.
-//! * this file -- the edge latches, the open/closed state, and the one line of the seam that
-//!   turns a confirm into a staged `[target]`.
+//! Parts: [`catalog`] (the rows, built on first open), [`model`] (cursor, pure), [`render`] (the
+//! imgui panel, Windows only), and this file (latches, open state, and the confirm seam).
 
-// The catalogue, the model and the edge/repeat logic are pure and stay ungated so `cargo test`
-// proves them on the host, where none of the game bindings exist.
+// Pure apart from `render`, ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub(crate) mod catalog;
@@ -96,20 +49,13 @@ use crate::picker::catalog::Creature;
 use crate::picker::model::{Nav, PickerModel};
 use crate::settings::PickerSettings;
 
-/// Frames a direction must be held before it starts repeating. At 60fps this is a third of a
-/// second -- long enough that a deliberate single step never repeats, short enough that holding
-/// the key feels like holding a key.
+/// Frames a direction must be held before it repeats (a third of a second at 60fps).
 const REPEAT_DELAY_TICKS: u32 = 20;
-/// Frames between repeats once it starts. Three at 60fps is 20 rows a second, which crosses the
-/// longest initial in the shipped catalogue in about three seconds.
+/// Frames between repeats (20 rows a second at 60fps).
 const REPEAT_INTERVAL_TICKS: u32 = 3;
 
-/// One held/released input turned into presses, with auto-repeat.
-///
-/// Repeat is not a nicety here: the catalogue is 408 rows, and a picker where every row costs a
-/// separate keypress is one nobody reaches the end of. It is a state machine rather than a
-/// counter comparison so that the delay-then-interval behaviour is testable without a clock --
-/// [`Self::feed`] is driven by tick counts the caller supplies.
+/// One held/released input turned into presses, with auto-repeat, driven by caller ticks so it
+/// tests without a clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RepeatLatch {
     held: bool,
@@ -139,9 +85,8 @@ impl RepeatLatch {
 
     /// Re-seat the latch from the current input state without producing a press.
     ///
-    /// Called when a binding moves under a held key. Without it, rebinding `down` onto a key the
-    /// player happens to be holding reads as a fresh press and the cursor jumps -- the same
-    /// phantom-press bug `er_hotkey_config::pad::PadEdge` documents for the pad chords.
+    /// Called when a binding moves under a held key, so it is not read as a fresh press (as
+    /// `er_hotkey_config::pad::PadEdge` does for pad chords).
     pub(crate) const fn reseat(&mut self, down: bool) {
         self.held = down;
         self.ticks_held = 0;
@@ -171,34 +116,21 @@ struct State {
     /// resulting complaint has already been made. See [`DEAD_NAV_TICKS`].
     idle_ticks: u32,
     warned_about_dead_nav: bool,
-    /// Where the cursor was when the list last closed, for any reason -- chosen, cancelled,
-    /// closed by a possession starting, or disabled mid-list.
-    ///
-    /// Process-lifetime and deliberately not written to disk: it is a convenience about the last
-    /// few seconds, not a preference, and a file would make "where the list opens" survive a game
-    /// restart, which is a different promise from the one being made here. Restarting the game
-    /// puts it back at whatever `[target]` names.
+    /// Where the cursor was when the list last closed, for any reason. Process-lifetime only; a
+    /// restart opens at whatever `[target]` names.
     last_cursor: Option<usize>,
 }
 
-/// How long an open list may go without a single navigation press before it says so.
-///
-/// A binding that never fires is the worst failure this module can have, because it looks exactly
-/// like the feature working and the player being bad at it: the panel is there, the keys do
-/// nothing, and nothing is logged. It is also easy to arrive at -- `KP_8` is `VK_NUMPAD8`, which
-/// the numpad does not send with NumLock off, and that was the shipped default until it was
-/// measured. Ten seconds at 60fps is long enough that reading the list is not mistaken for a
-/// fault, and the complaint is made once per opening rather than per frame.
+/// How long an open list may go without a navigation press before it logs the bindings in force
+/// (once per opening): ten seconds at 60fps. A dead binding looks like the feature working; e.g.
+/// `KP_8` is `VK_NUMPAD8`, which the numpad does not send with NumLock off.
 const DEAD_NAV_TICKS: u32 = 600;
 
 /// Lazily built, so a session that never presses the picker key allocates nothing.
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-/// Is the list up? A lock-free mirror of `State::open`, for the render thread.
-///
-/// The render callback runs on every `Present` for the life of the process once the overlay is
-/// installed, and the list is closed for almost all of them. Reading one atomic instead of taking
-/// [`STATE`] keeps that common path off the game thread's lock entirely.
+/// Is the list up? A lock-free mirror of `State::open` for the render thread, which runs on every
+/// `Present` once the overlay is installed.
 static OPEN: AtomicBool = AtomicBool::new(false);
 
 /// One row as the panel draws it.
@@ -208,11 +140,8 @@ pub(crate) struct ViewRow {
     pub(crate) selected: bool,
 }
 
-/// Everything the draw needs, published by the game thread once per frame while the picker is up.
-///
-/// A snapshot rather than a lock the renderer takes on the live model: the render thread must
-/// never see half of one frame's cursor and half of another's, and it must never block the game
-/// thread to draw.
+/// Everything the draw needs, published by the game thread once per frame while the picker is up,
+/// as a snapshot so the renderer never sees a torn frame or blocks the game thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct View {
     pub(crate) rows: Vec<ViewRow>,
@@ -224,9 +153,7 @@ pub(crate) struct View {
 }
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
-    // Poisoning here means a previous tick panicked. The picker is a list of names; its state is
-    // not worth refusing to run over, and `report_panics_to` has already logged the panic that
-    // poisoned it.
+    // A poisoned lock means a previous tick panicked (already logged by `report_panics_to`).
     STATE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -237,10 +164,8 @@ pub(crate) fn is_open() -> bool {
     state().as_ref().is_some_and(|state| state.open.is_some())
 }
 
-/// The current frame's rows, for the renderer. `None` when the picker is closed.
-///
-/// Check [`is_drawing`] first -- it answers the same question without a lock, and the answer is
-/// "closed" on nearly every frame.
+/// The current frame's rows, for the renderer. `None` when the picker is closed. Check
+/// [`is_drawing`] first, which needs no lock.
 pub(crate) fn view() -> Option<View> {
     state().as_ref().and_then(|state| state.view.clone())
 }
@@ -255,24 +180,17 @@ pub(crate) fn is_drawing() -> bool {
 ///
 /// `pad_buttons` is the raw XInput `wButtons` word the caller already sampled this frame.
 ///
-/// Call this after the possess hotkey's own edge has been sampled. Both read `GetAsyncKeyState`,
-/// whose low bit means "pressed since the previous call ON THIS THREAD" and is cleared by
-/// whichever call gets there first; the possess key is the one whose taps must not be lost, so it
-/// reads first.
+/// Call after the possess hotkey's edge is sampled: both read `GetAsyncKeyState`, whose low bit
+/// ("pressed since the previous call on this thread") is cleared by whichever reads first.
 ///
-/// And call it unconditionally, folding the mod's master switch into `settings.enabled` rather
-/// than skipping the call. The panel is drawn from a snapshot this function republishes; a frame
-/// that does not run it leaves the last snapshot on screen, and a caller that stops running it
-/// leaves the list up forever with no key able to close it.
+/// Call unconditionally, folding the master switch into `settings.enabled`: a skipped frame leaves
+/// the last snapshot on screen with no key able to close it.
 ///
-/// Returns whether this frame opened the list, which is the caller's cue that the overlay now has
-/// to exist. The install is not done here because it must not happen under this module's lock --
-/// see [`crate::overlay::install_once`].
+/// Returns whether this frame opened the list, the cue to install the overlay outside this
+/// module's lock (see [`crate::overlay::install_once`]).
 #[must_use]
 pub(crate) fn tick(settings: PickerSettings, pad_buttons: u16) -> bool {
-    // Both read before the lock, deliberately. Taking the config or engine lock while holding
-    // this module's would be the only place in the crate where two locks are held at once, and a
-    // lock order that exists in exactly one function is the kind nobody remembers to preserve.
+    // Read before the lock, so no function holds two locks at once.
     let staged = crate::config::staged_chr_id();
     let possessing = crate::engine::snapshot().0 == crate::engine::PossessionState::Active;
     let mut guard = state();
@@ -286,17 +204,10 @@ pub(crate) fn tick(settings: PickerSettings, pad_buttons: u16) -> bool {
         crate::input::chord_held,
         possess_log,
     );
-    // Published for the render thread, which runs every frame for the life of the process once
-    // the overlay is installed. Without it that thread would take this mutex 60-144 times a
-    // second forever just to be told the list is closed, contending with the game thread's own
-    // per-frame tick. Set here rather than inside `drive` so `drive` stays free of globals and
-    // the tests can drive a local `State`.
+    // Set here, not in `drive`, so `drive` stays free of globals for the tests.
     OPEN.store(state.open.is_some(), Ordering::Relaxed);
-    // The lock is released before the caller INSTALLS anything. `install_once` waits on the
-    // game's window, takes a named mutex, walks every loaded module and can end in
-    // `Hudhook::apply()`, which creates a D3D12 device and suspends every thread in the process
-    // to write its detours. Doing that here would hold this mutex across all of it -- and the
-    // render thread takes the same mutex the instant that detour goes live.
+    // Released before the caller installs: `install_once` can end in `Hudhook::apply()`, which
+    // suspends every thread to write detours, and the render thread takes this mutex once live.
     drop(guard);
     opened
 }
@@ -304,12 +215,8 @@ pub(crate) fn tick(settings: PickerSettings, pad_buttons: u16) -> bool {
 /// The whole of [`tick`] over a caller-owned state, with the keyboard reader and the log sink
 /// injected. Returns whether this call opened the list.
 ///
-/// Split out for the tests: they drive a local [`State`] rather than the process-wide one, so
-/// they need no game and cannot interfere with each other when `cargo test` runs them in
-/// parallel. The log sink is injected for the same reason and it is not cosmetic -- `possess_log`
-/// opens a CWD-relative `er-npc-possess.log`, so a test that let it through wrote that file into
-/// the crate root and then had several test threads interleave appends into it. It did, until
-/// this parameter existed.
+/// Split out so tests drive a local [`State`] in parallel; the log sink is injected because
+/// `possess_log` appends to a CWD-relative `er-npc-possess.log`.
 fn drive(
     state: &mut State,
     settings: PickerSettings,
@@ -329,10 +236,8 @@ fn drive(
     let prev = down(settings.prev_group, settings.pad_prev_group);
     let next = down(settings.next_group, settings.pad_next_group);
 
-    // A REBIND RE-seats every latch from this frame'S input and produces no press. Seating from
-    // the live state rather than clearing to "not held" is the whole point: clearing would make
-    // the next frame read a still-held key as a fresh press. The very first tick of the process
-    // takes this branch too, which is why a key already down at load does not open the picker.
+    // A rebind (and the first tick) re-seats every latch from the live input and presses nothing,
+    // so a held key is not read as a fresh press.
     if state.seated != Some(settings) {
         state.seated = Some(settings);
         state.latches.toggle.reseat(toggle);
@@ -343,8 +248,7 @@ fn drive(
         return false;
     }
 
-    // The toggle deliberately does not repeat: holding the picker key must not flap the list open
-    // and shut sixty times a second.
+    // The toggle does not repeat.
     let toggle_fired = state.latches.toggle.feed(toggle);
     let toggle_pressed = toggle_fired && !state.latches.toggle.repeating();
     let presses = [
@@ -355,8 +259,7 @@ fn drive(
     ];
 
     if !settings.enabled {
-        // The latches were still advanced above, so switching the picker back on mid-hold does
-        // not read a held key as a press. Nothing else happens.
+        // The latches still advanced above.
         if close_remembering(state) {
             log(format_args!(
                 "picker: disabled while the list was up; list closed"
@@ -366,12 +269,8 @@ fn drive(
         return false;
     }
 
-    // The list is closed while you are wearing something, and this is the invariant that keeps
-    // the possess hotkey unambiguous. That key confirms while the list is up and releases while
-    // a possession is running, and if both could be true at once it would have to mean two
-    // things on the same press -- with the wrong one, silently, being "you are still a dragon".
-    // Refusing to open here makes them mutually exclusive by construction rather than by a rule
-    // in a comment. You pick who to become while you are yourself; to switch, release first.
+    // Closed while possessing: the possess hotkey confirms while the list is up and releases while
+    // possessing, so the two states must be exclusive.
     if possessing {
         if close_remembering(state) {
             log(format_args!(
@@ -390,11 +289,7 @@ fn drive(
             return false;
         }
         let creatures = catalog::creatures();
-        // Where it was beats what is staged. Re-opening lands exactly where you left the cursor,
-        // including after choosing something -- browsing away from the staged creature and
-        // closing is a position worth keeping, and the staged id is only a starting guess for the
-        // first open of the session. Clamped, because the catalogue could in principle be shorter
-        // than it was (it is generated, and a regenerated table is a different length).
+        // The last cursor beats the staged id; clamped to the (generated) catalogue's length.
         let start = state
             .last_cursor
             .filter(|cursor| *cursor < creatures.len())
@@ -456,17 +351,10 @@ fn chord_text(chord: Option<Chord>) -> String {
 
 /// Take the picker's answer, if it has one.
 ///
-/// Called from the possess hotkey's edge: while the list is up, that key confirms rather than
-/// possesses. Reusing it is deliberate -- it means the whole feature costs the player one new key
-/// to learn instead of two, and "the key that starts a possession also chooses what to possess"
-/// is the sentence the config file can print.
+/// Called from the possess hotkey's edge: while the list is up, that key confirms. Safe because
+/// [`drive`] keeps the list closed while possessing.
 ///
-/// That the key means two things is safe only because the two states are mutually exclusive:
-/// [`drive`] refuses to open the list while a possession is running and closes it if one starts,
-/// so this can never fire on the press that was meant to release.
-///
-/// Returns the chosen creature and closes the list. `None` when the picker is not open, in which
-/// case the caller possesses as it always did.
+/// Returns the chosen creature and closes the list; `None` when the picker is not open.
 pub(crate) fn take_confirm() -> Option<Creature> {
     let mut guard = state();
     let chosen = take_confirm_from(guard.as_mut()?);
@@ -476,10 +364,7 @@ pub(crate) fn take_confirm() -> Option<Creature> {
 
 /// Close the list, remembering where the cursor was. Every close goes through here.
 ///
-/// Returns whether anything was open, which is what the callers used to get from `Option::take`.
-/// A close path that reached for `state.open.take()` directly would compile and would silently
-/// forget the position, and that is a defect nobody would report as one -- it just feels like the
-/// list opens in the wrong place sometimes.
+/// Returns whether anything was open.
 fn close_remembering(state: &mut State) -> bool {
     match state.open.take() {
         Some(model) => {
@@ -554,8 +439,6 @@ mod tests {
         let mut latch = RepeatLatch::default();
         assert!(latch.feed(true));
         let mut fired = 0;
-        // Enough frames to be well past the delay, so the count is the interval rather than the
-        // boundary.
         for _ in 0..REPEAT_DELAY_TICKS + REPEAT_INTERVAL_TICKS * 10 {
             if latch.feed(true) {
                 fired += 1;
@@ -601,8 +484,7 @@ mod tests {
         assert!(!pad_held(PadChord(0), 0));
     }
 
-    /// A `Creature` in the view is the same value the catalogue holds, so the panel cannot show a
-    /// name that belongs to a different id.
+    /// The view's rows are the catalogue's own values.
     #[test]
     fn the_view_window_carries_the_catalogue_rows_it_names() {
         let creatures = catalog::creatures();
@@ -624,23 +506,15 @@ mod tests {
         assert_eq!(view.rows.len(), catalog::creatures().len());
     }
 
-    /// A local rig, so no test touches the process-wide `STATE` and `cargo test`'s parallelism
-    /// cannot make one test's cursor another's.
+    /// A local rig, so tests never touch the process-wide `STATE`.
     struct Rig {
         state: State,
         settings: PickerSettings,
-        /// What `[target]` has staged, injected rather than read from the process-wide config.
-        /// Reading the real one would build it, and building it writes `er-npc-possess.toml`
-        /// into whatever directory `cargo test` happens to run in -- which it did, into the
-        /// crate root, before this field existed.
+        /// Injected: reading the real config would write `er-npc-possess.toml` into the CWD.
         staged: Option<u32>,
-        /// Whether a possession is running, injected for the same reason.
         possessing: bool,
-        /// Whether the last tick opened the list -- the signal the real caller uses to install
-        /// the overlay.
+        /// Whether the last tick opened the list.
         opened: bool,
-        /// Every log line the picker emitted, captured instead of written. See `drive`'s docs for
-        /// why the sink is a parameter at all.
         log: std::cell::RefCell<Vec<String>>,
     }
 
@@ -691,8 +565,7 @@ mod tests {
         }
     }
 
-    /// Driving the whole tick on the host, with the keyboard reader injected: a press of the
-    /// toggle opens the list, a press of `down` moves it, and a second toggle closes it.
+    /// Toggle opens, `down` moves one row, toggle closes.
     #[test]
     fn the_tick_opens_navigates_and_closes_without_a_game() {
         let mut rig = Rig::new();
@@ -714,8 +587,7 @@ mod tests {
         assert!(rig.view().is_none());
     }
 
-    /// The whole point of the group axis, driven through the tick rather than the model: four
-    /// presses of `next_group` land on four different initials.
+    /// Four presses of `next_group` land on four different initials.
     #[test]
     fn the_group_key_walks_initials_through_the_tick() {
         let mut rig = Rig::new();
@@ -755,8 +627,7 @@ mod tests {
         assert!(rig.view().is_none());
     }
 
-    /// The master switch has to close a list that is already up, or turning the picker off leaves
-    /// a panel on screen that no key can dismiss.
+    /// The master switch closes a list that is already up.
     #[test]
     fn disabling_the_picker_closes_an_open_list() {
         let mut rig = Rig::new();
@@ -770,7 +641,7 @@ mod tests {
         assert!(rig.view().is_none());
     }
 
-    /// Holding the toggle must not flap the list. Every other binding repeats; this one does not.
+    /// Holding the toggle does not flap the list.
     #[test]
     fn holding_the_toggle_opens_the_list_once_and_leaves_it_open() {
         let mut rig = Rig::new();
@@ -781,8 +652,7 @@ mod tests {
         assert!(rig.is_open(), "still open after a long hold");
     }
 
-    /// Re-opening lands where you left off. Without this the picker is a list you have to walk
-    /// back through every single time you want to adjust a choice you already made.
+    /// The first open lands on whatever is staged.
     #[test]
     fn the_list_opens_on_whatever_is_already_staged() {
         let mut rig = Rig::new();
@@ -793,8 +663,7 @@ mod tests {
         assert_eq!(selected.name, "Runebear");
     }
 
-    /// ...and a staged id the catalogue does not have opens at the top rather than refusing to
-    /// open. `[target] chr_id` accepts any integer, so this is reachable from a typo.
+    /// ...and a staged id the catalogue lacks (`[target] chr_id` takes any integer) opens at the top.
     #[test]
     fn a_staged_id_the_catalogue_does_not_have_opens_at_the_top() {
         let mut rig = Rig::new();
@@ -804,8 +673,7 @@ mod tests {
         assert_eq!(rig.view().expect("a view").position, 1);
     }
 
-    /// The invariant that keeps the possess hotkey meaning one thing: no list while wearing
-    /// something, so that key is confirm or release and never both.
+    /// No list while possessing, so the possess hotkey is confirm or release, never both.
     #[test]
     fn a_possession_closes_the_list_and_refuses_to_open_a_new_one() {
         let mut rig = Rig::new();
@@ -831,9 +699,7 @@ mod tests {
         assert!(rig.is_open(), "releasing gives the list back");
     }
 
-    /// A binding that never fires must not be silent. This is the failure the keypad defaults
-    /// would have shipped -- `KP_8` is `VK_NUMPAD8`, which the numpad does not send with NumLock
-    /// off -- and it looks exactly like the feature working and the player being bad at it.
+    /// A binding that never fires is logged once, naming NumLock.
     #[test]
     fn an_open_list_that_never_moves_says_so_once() {
         let mut rig = Rig::new();
@@ -887,9 +753,7 @@ mod tests {
         assert!(rig.is_open());
     }
 
-    /// The unbound case: with no toggle bound at all, nothing the player does opens the picker.
-    /// Every close remembers the cursor, and a close with nothing open changes nothing. This is
-    /// the property the four call sites depend on and the one a fifth could silently break.
+    /// Every close remembers the cursor, and a close with nothing open changes nothing.
     #[test]
     fn closing_the_list_remembers_where_the_cursor_was() {
         let mut state = State::default();
@@ -901,13 +765,11 @@ mod tests {
         assert_eq!(state.last_cursor, Some(37));
         assert!(state.open.is_none(), "and it really did close");
 
-        // A second close with nothing open must not erase what the first one learned.
         assert!(!close_remembering(&mut state));
         assert_eq!(state.last_cursor, Some(37));
     }
 
-    /// Confirming is a close too, so choosing a creature and re-opening lands on it rather than
-    /// back at the top -- the case a `take()` on the confirm path alone would have missed.
+    /// Confirming is a close too.
     #[test]
     fn confirming_also_remembers_the_position() {
         let mut state = State {
@@ -918,6 +780,7 @@ mod tests {
         assert_eq!(state.last_cursor, Some(12));
     }
 
+    /// With no toggle bound, nothing opens the picker.
     #[test]
     fn an_unbound_toggle_cannot_open_the_list() {
         let mut rig = Rig::new();

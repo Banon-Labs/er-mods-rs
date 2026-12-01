@@ -15,39 +15,17 @@ import rego.v1
 
 import data.cupcake.system.commands
 
-# User directive 2026-09-17, verbatim: "I stopped the monitor, because quite
-# frankly you should NEVER be pushing." Restated the same day as "No push. Push
-# bad" after an agent pushed anyway, which is why this file exists: the directive
-# had been recorded as a `bd` memory and a memory is advisory, so the next agent
-# in the same session read a red CI hook and pushed to fix the remote.
+# User directives 2026-09-17 (the agent never pushes) and 2026-10-07 (except on the user's exact
+# `authorize <sha>` reply). One push of one branch whose tip the user's last typed message names,
+# the whole message being `authorize <sha>`; the `push_authorization` signal
+# (`scripts/cupcake_push_authorization.py`) decides from the transcript and the branch tip, and only
+# its `AUTHORIZED` line allows, so an absent or failed signal denies.
 #
-# User directive 2026-10-07, verbatim: "update the git push blocking policy to
-# give you an escape hatch if my last response is the same code word you provide
-# me, like "authorize <SHA>" so you can push if and only if that's what my
-# message contains".
-#
-# So the rule is now: no push, except one push of one branch whose tip the
-# user's last typed message names, the whole message being `authorize <sha>`.
-# Everything that decides that lives in the `push_authorization` signal
-# (`scripts/cupcake_push_authorization.py`), which reads the session transcript
-# and the branch tip itself. This file allows a push only on its `AUTHORIZED`
-# line, so an absent, crashed or timed-out signal denies exactly as before.
-#
-# What has not changed. A CI-state report is context, never an instruction to
-# update the remote. `scripts/er-push-watched.sh` is still refused outright, and
-# so is any shell payload the guard cannot read. Main and master are never
-# authorizable, nor are force, delete, mirror, tags, all, or a `+`/`:` refspec:
-# the signal accepts only `git [-C <dir>] push [-u] <remote> <branch>`.
-#
-# Two concrete costs behind the original rule, both measured on this machine.
-# The pre-push hook runs the full check suite: ten minutes with every core
-# pinned, so an authorized push belongs in a background task. And the remote is
-# the user's to publish -- which is why the authorization has to come from their
-# own typed reply and is spent by the push it was given for.
-#
-# No new regex enters the rulebook here: the reason text is built from string
-# splits, and a regex added here is a hazard to every policy at once (see bd
-# `a-regex-in-a-rego-rule-can-crash-opa-wasm-and-silence-every-policy-2026-09-14`).
+# A CI-state report is never an instruction to push. `scripts/er-push-watched.sh` and unreadable
+# payloads are refused outright. Main, master, force, delete, mirror, tags, all and `+`/`:` refspecs
+# are never authorizable: the signal accepts only `git [-C <dir>] push [-u] <remote> <branch>`. The
+# pre-push hook runs the full check suite (ten minutes, every core), so an authorized push runs in
+# the background. The reason text uses string splits, no new regex.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
 	commands.is_tool(input, "Bash")
@@ -61,22 +39,11 @@ deny contains decision if {
 	}
 }
 
-# The watched-push helper is the same act wearing a script name, and the user
-# named it when they gave the directive. No authorization lifts this one: the
-# authorizable shape is a plain `git push`.
-#
-# Refused when it RUNS, not when it is named. Until 2026-11-24 this matched the
-# substring `er-push-watched` anywhere in the command, and the same day refused two
-# read-only commands that only carried the path as an operand: a python printer
-# handed `scripts/er-push-watched.sh:34`, and `sed -n '<range>p'` over the helper's
-# own test script. The run is now read the way `no_whole_check_sh` and
-# `require_jobs_er_builds_pvp` read theirs, from the shared decomposition in
-# `.cupcake/system/commands.rego`, in any text the shell executes, `bash -c '...'`
-# payloads included. Wherever the script's word stands it is refused, unless the
-# program of its statement is one that only reads its operands (`cat`, `sed`, `git`,
-# `python3 <script>`, ...) and no later stage of the pipeline runs what it prints, or
-# the word is inside a heredoc body no shell reads. Since 2026-11-26 the readers are
-# listed rather than the wrappers; see `watched_helper_executes`.
+# The watched-push helper is a push by another name, and no authorization lifts it. Refused when it
+# runs, not when it is named: in any executed text, the helper's word is refused unless its
+# statement's program only reads operands (`cat`, `sed`, `git`, `python3 <script>`, ...) and no
+# later pipeline stage runs the output, or it is inside a heredoc body no shell reads (see
+# `watched_helper_executes`).
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
 	commands.is_tool(input, "Bash")
@@ -102,13 +69,10 @@ watched_helper_decision := {
 	"severity": "CRITICAL",
 }
 
-# The script's own word, by its last path part, so `scripts/...`, `./scripts/...`
-# and an absolute path all match while `scripts/test-er-push-watched-*.sh` and
-# `scripts/er-push-watched.sh:34` do not. The word is read the way a shell reads it:
-# quotes anywhere in it (`scripts/'er-push-watched.sh'`), braces, `!` and backticks
-# are dropped, and a redirect written against it (`...sh>log`, `<...sh`) is cut off.
-# A trailing `)` is dropped only from a word with no quote in it, so `(bash x.sh)`
-# names the script while python's `open('x.sh')` inside a `-c` payload does not.
+# The script's word by its last path part (not `test-er-push-watched-*.sh` or `...sh:34`), read as
+# a shell reads it: quotes, braces, `!` and backticks dropped, an attached redirect cut off. A
+# trailing `)` is dropped only from an unquoted word, so `(bash x.sh)` names it and python's
+# `open('x.sh')` does not.
 watched_helper_word(word) if {
 	some piece in watched_word_pieces(word)
 	parts := split(piece, "/")
@@ -134,13 +98,9 @@ watched_word_forms(word, cleaned) := {cleaned, trim_right(cleaned, ")")} if {
 	not contains(word, "\"")
 }
 
-# Where the helper's word stands, the program of its statement is read, and the
-# command is refused unless that program only reads its operands. This is the
-# inversion of the wrapper list below: a review on 2026-11-26 ran the helper behind
-# `ionice`, `taskset`, `watch`, `systemd-run`, `parallel`, `xargs -a`, `script -qc`,
-# `find -exec` and `bash < x.sh`, every one allowed while the wrappers were listed.
-# A program not named here is refused when it carries the helper, so the cost of a
-# missing reader is one refused read, never an unrefused push.
+# Readers are listed rather than wrappers (a 2026-11-26 review ran the helper behind `ionice`,
+# `watch`, `parallel`, `xargs -a`, `script -qc`, `find -exec`, `bash < x.sh`), so a missing reader
+# costs one refused read, never an unrefused push.
 watched_helper_executes(_, words, index) if watched_helper_in_slot(words, index)
 
 # A backtick still standing in the executed text is a command substitution.
@@ -273,10 +233,9 @@ watched_statement_reads(words, start) if {
 	not watched_reader_runs_operands(words, head)
 }
 
-# A run names the script, so a command without its name skips the decomposition, which
-# is slow on long commands. Measured 2026-11-26: with every command decomposed here,
-# `check_abort_is_not_an_allow` in `scripts/test-cupcake-hook-shim.py` (a 3600-line
-# heredoc) ran past its 25 s window, in CI and locally; gated, it ends in 2.3 s.
+# Only a command naming the script is decomposed: decomposing every command took
+# `check_abort_is_not_an_allow` in `scripts/test-cupcake-hook-shim.py` past 25 s (2.3 s gated,
+# measured 2026-11-26).
 watched_helper_named if contains(lower(input.tool_input.command), "er-push-watched")
 
 watched_helper_runs if {
@@ -302,10 +261,8 @@ watched_helper_runs_in(text) if {
 	watched_helper_executes(text, words, index)
 }
 
-# The shared slot test, plus words it does not list that may run the program after
-# them: `time`, `xargs` with its options, and a program named by a variable
-# (`$SHELL x`, `"$CMD x"`), which may be a shell. Kept local so the shared wrapper
-# set, which every command-slot guard reads, is not widened from here.
+# The shared slot test plus `time`, `xargs` with options, and a program named by a variable
+# (`$SHELL x`), kept local so the shared wrapper set is not widened.
 watched_helper_in_slot(words, index) if commands.word_in_command_slot(words, index)
 
 watched_helper_in_slot(words, index) if {
@@ -323,10 +280,7 @@ watched_helper_extra_wrapper(word) if word in {"time", "xargs"}
 
 watched_helper_extra_wrapper(word) if startswith(trim_left(word, "\"'"), "$")
 
-# Fail closed on a payload this guard cannot read. `bash -c $CMD` hands a shell a
-# program that is not in the command text, so nothing can rule out a push. Gated
-# on the text naming both `git` and `push` so an unrelated opaque wrapper is not
-# answered with a push denial.
+# Fail closed on an unreadable payload (`bash -c $CMD`) when the text names `git` and `push`.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
 	commands.is_tool(input, "Bash")
@@ -355,10 +309,7 @@ opaque_push_payload if {
 
 # --- the authorization ---------------------------------------------------------
 #
-# The signal already refuses anything but one plain push. The count below is a
-# second, independent reading of the same command: exactly one push among
-# everything this command executes, so a wrapper or a second statement can never
-# ride along on an authorization even if the signal's parser were wrong.
+# A second, independent reading: exactly one push among everything the command executes.
 authorized_push if {
 	signal_fields[0] == "AUTHORIZED"
 	count(signal_fields) == 4
@@ -368,14 +319,9 @@ authorized_push if {
 	not forbidden_push_shape
 }
 
-# Push invocations across everything the command executes, wrapper payloads
-# included -- not texts, since one text can hold `git push a; git push b`.
-#
-# Counted per shell segment with `regex.match` rather than with
-# `regex.find_n` over the same pattern. Measured 2026-10-07: the `find_n` count
-# let `opa test` allow an authorized push that `cupcake eval` (its wasm build)
-# denied; the per-segment count agrees in both, which
-# scripts/test-push-authorization-signal.py checks end to end.
+# Push invocations, not texts (one text can hold `git push a; git push b`), counted per segment
+# with `regex.match`: `regex.find_n` disagreed between `opa test` and the wasm build (measured
+# 2026-10-07; scripts/test-push-authorization-signal.py checks it end to end).
 separators := {"&&": ";", "||": ";", "|": ";", "&": ";", "\n": ";", "(": ";", ")": ";"}
 
 push_invocation_count := count([segment |
@@ -452,10 +398,8 @@ deny_reason := msg if {
 	])
 }
 
-# The same invocation pattern `git_block_main_push` uses, including global-option
-# forms such as `git -C <repo> push`. Kept as its own copy rather than imported
-# so that guard stays readable on its own and a change to one cannot silently
-# move the other.
+# `git_block_main_push`'s invocation pattern, global options included, copied so neither guard
+# moves when the other changes.
 git_push_command_pattern := `(^|[;&|(
 ])\s*(command\s+)?git([ \t]+((-c|--git-dir|--work-tree|--namespace|--config-env)(=|[ \t]+)("[^"\n]*"|'[^'\n]*'|[^ \t;&|()\n]+)|--(bare|no-pager|paginate|literal-pathspecs|no-replace-objects|exec-path)(=("[^"\n]*"|'[^'\n]*'|[^ \t;&|()\n]+))?))*[ \t]+push([ \t;&|)\n]|$)`
 

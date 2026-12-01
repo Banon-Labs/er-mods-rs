@@ -1,29 +1,18 @@
 //! The duel picker: which NPC to fight, chosen while the sign is being placed.
 //!
-//! Drawn through the process's one imgui context (see [`crate::overlay`]), centred and scaled to
-//! the display, in the workspace's shared theme (`er-overlay-theme`): a header bar with the title,
-//! the names as the theme's list rows, the cursor's row selected. Three ways to choose, all live
-//! at once:
+//! Drawn through the process's one imgui context ([`crate::overlay`]) in the shared theme
+//! (`er-overlay-theme`). Keyboard (arrows, Enter, Backspace cancels), pad (d-pad, A, B cancels)
+//! and mouse all work at once. Escape does not cancel: it opens the game's menu, which is how a
+//! mouse player gets a cursor.
 //!
-//! * the keyboard: arrows and Enter, Backspace to cancel;
-//! * a pad: d-pad and A, B to cancel;
-//! * the mouse: click a name, or Cancel. In the world the game owns the pointer for the camera,
-//!   so the cursor is only free while one of the game's own menus is open.
+//! While open, the game does not get:
 //!
-//! Escape does not cancel. It is the key that opens the game's menu, which is how a mouse player
-//! gets a cursor in the first place, so cancelling on it closed the picker in the same press that
-//! made it clickable (reported 2026-10-06).
-//!
-//! While it is open the game does not get its keys, buttons or mouse:
-//!
-//! * the arrows, Enter, keypad Enter and Backspace are blanked in the game's DirectInput keyboard
-//!   reads (`er-dinput-suppress-core`, chained on the shared `GetDeviceState` union); the picker
-//!   itself reads `GetAsyncKeyState`, which that does not touch;
-//! * d-pad up/down, A and B are cleared in the game's `XInputGetState` reads ([`crate::pad`]),
-//!   and the picker reads the raw buttons that hook keeps;
-//! * the game is told a menu has the mouse ([`crate::cursor`]), so it frees and shows the cursor
-//!   and stops turning the camera, and the left button is blanked while the pointer is over the
-//!   picker, so a click does not also land in the world.
+//! * the arrows, Enter, keypad Enter and Backspace in its DirectInput reads
+//!   (`er-dinput-suppress-core`); the picker reads `GetAsyncKeyState`;
+//! * d-pad up/down, A and B in its `XInputGetState` reads ([`crate::pad`]), which keeps the raw
+//!   buttons for the picker;
+//! * the mouse: a menu is reported to have it ([`crate::cursor`]), and the left button is blanked
+//!   over the picker.
 //!
 //! A key or button held when the picker closes stays taken until it is released.
 

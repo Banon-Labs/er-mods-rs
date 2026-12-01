@@ -21,7 +21,7 @@ ratchet measures exactly what it measured before.
 
 | scope | files | lines |
 |---|---:|---:|
-| all ledgered source | 73 | 41,789 |
+| all ledgered source | 73 | 36,321 |
 | excluding `startup_hooks/**` | 43 | 25,089 |
 | `startup_hooks/**` plus `startup_hooks.rs` | 33 | 24,599 |
 | lifecycle S10 split | 5 | 2,275 |
@@ -147,21 +147,21 @@ somebody's in-flight edit.
 
 | file | +lines | landed in |
 |---|---:|---|
-| `startup_hooks/quit_menu/save_swap_profile_table.rs` | 563 | dead-counter census |
-| `startup_hooks/save_picker/save_picker_menu.rs` | 78 | dead-counter census |
-| `startup_hooks/loading_cover/loading_cover_save_slot.rs` | 1,054 | dead-counter census |
-| `own_load/loaders/switch_reload.rs` | 767 | stale-RVA call-site closure |
-| `startup_hooks/loading_cover/title_scaleform_msgbox.rs` | 831 | stale-RVA call-site closure |
-| `own_load/drive.rs` | 1,744 | dead-counter census |
-| `startup_hooks/loading_cover/startup_modals_menu_cover.rs` | 1,227 | stale-RVA call-site closure |
-| `lifecycle/task_tick.rs` | 449 | dead-counter census |
-| `input_block.rs` | 1,654 | dead-counter census |
-| `startup_hooks/diagnostics/system_quit_ownership_repro.rs` | 1,343 | dead-counter census |
-| `trace/menu_trace_hooks.rs` | 2,075 | stale-RVA call-site closure |
-| `own_stepper/bootstrap_drive.rs` | 971 | stale-RVA call-site closure |
-| `continue_load/slot_resolution.rs` | 955 | stale-RVA call-site closure |
-| `trace/menu_constructor_capture.rs` | 1,400 | stale-RVA call-site closure |
-| `startup_hooks.rs` | 104 | dead-counter census |
+| `startup_hooks/quit_menu/save_swap_profile_table.rs` | 490 | dead-counter census |
+| `startup_hooks/save_picker/save_picker_menu.rs` | 72 | dead-counter census |
+| `startup_hooks/loading_cover/loading_cover_save_slot.rs` | 884 | dead-counter census |
+| `own_load/loaders/switch_reload.rs` | 623 | stale-RVA call-site closure |
+| `startup_hooks/loading_cover/title_scaleform_msgbox.rs` | 765 | stale-RVA call-site closure |
+| `own_load/drive.rs` | 1,546 | dead-counter census |
+| `startup_hooks/loading_cover/startup_modals_menu_cover.rs` | 1,076 | stale-RVA call-site closure |
+| `lifecycle/task_tick.rs` | 248 | dead-counter census |
+| `input_block.rs` | 1,371 | dead-counter census |
+| `startup_hooks/diagnostics/system_quit_ownership_repro.rs` | 1,252 | dead-counter census |
+| `trace/menu_trace_hooks.rs` | 1,910 | stale-RVA call-site closure |
+| `own_stepper/bootstrap_drive.rs` | 861 | stale-RVA call-site closure |
+| `continue_load/slot_resolution.rs` | 759 | stale-RVA call-site closure |
+| `trace/menu_constructor_capture.rs` | 1,337 | stale-RVA call-site closure |
+| `startup_hooks.rs` | 92 | dead-counter census |
 
 The rows sum to 477 against a net +476; one file elsewhere gave a line back.
 
@@ -254,79 +254,79 @@ Every row below is a current source file. `Current partition` is the exact prese
 
 | Current file | Lines | Current partition | Next node |
 |---|---:|---|---|
-| `can_move_probe.rs` | 675 | product `STAY`: real-module conversion template | `STAY` |
-| `continue_load.rs` | 18 | product re-export facade | D5 |
-| `continue_load/product_continue.rs` | 1,017 | product continue/load policy | D5 |
-| `continue_load/slot_resolution.rs` | 955 | product slot-resolution policy | D5 and R14 |
+| `can_move_probe.rs` | 534 | product `STAY`: real-module conversion template | `STAY` |
+| `continue_load.rs` | 15 | product re-export facade | D5 |
+| `continue_load/product_continue.rs` | 902 | product continue/load policy | D5 |
+| `continue_load/slot_resolution.rs` | 759 | product slot-resolution policy | D5 and R14 |
 | `gating.rs` | 9 | product re-export facade | D1 |
-| `gating/env_flags.rs` | 510 | product gate policy | D1 |
-| `gating/runtime_modes.rs` | 75 | product runtime-mode policy | D1 |
-| `gpu_frame_timing.rs` | 425 | product diagnostic | `STAY` |
-| `gpu_readback.rs` | 30 | product GPU-readback facade | R4-R5 |
-| `gpu_readback/boot_progress.rs` | 3,002 | loading-bar, boot-cover, and product adapter families | R4-R5 |
-| `gpu_readback/save_picker_overlay.rs` | 50 | product compatibility shim | R17 |
-| `input_block.rs` | 1,654 | product input ownership | `STAY` |
-| `input_trace.rs` | 934 | product diagnostic | D4 |
-| `lifecycle.rs` | 25 | S10 lifecycle facade | R20 |
-| `lifecycle/hook_installers.rs` | 116 | product install ordering | `STAY` |
-| `lifecycle/task_tick.rs` | 449 | product recurring-task scheduling | `STAY` |
-| `lifecycle/title_visual_startup.rs` | 155 | product startup arming/order | R22 |
-| `mem.rs` | 40 | product compatibility helpers | R3 and R5 |
+| `gating/env_flags.rs` | 296 | product gate policy | D1 |
+| `gating/runtime_modes.rs` | 49 | product runtime-mode policy | D1 |
+| `gpu_frame_timing.rs` | 394 | product diagnostic | `STAY` |
+| `gpu_readback.rs` | 16 | product GPU-readback facade | R4-R5 |
+| `gpu_readback/boot_progress.rs` | 2,407 | loading-bar, boot-cover, and product adapter families | R4-R5 |
+| `gpu_readback/save_picker_overlay.rs` | 48 | product compatibility shim | R17 |
+| `input_block.rs` | 1,371 | product input ownership | `STAY` |
+| `input_trace.rs` | 897 | product diagnostic | D4 |
+| `lifecycle.rs` | 19 | S10 lifecycle facade | R20 |
+| `lifecycle/hook_installers.rs` | 105 | product install ordering | `STAY` |
+| `lifecycle/task_tick.rs` | 248 | product recurring-task scheduling | `STAY` |
+| `lifecycle/title_visual_startup.rs` | 119 | product startup arming/order | R22 |
+| `mem.rs` | 24 | product compatibility helpers | R3 and R5 |
 | `menu_diag.rs` | 4 | product diagnostic facade | D4 |
-| `menu_diag/menu_observation.rs` | 815 | product menu observation | D4 |
-| `product_core_own_stepper.rs` | 573 | product core own-stepper | D5 |
-| `product_core_own_stepper/fallback_drives.rs` | 669 | product fallback-drive diagnostic | D5 |
+| `menu_diag/menu_observation.rs` | 745 | product menu observation | D4 |
+| `product_core_own_stepper.rs` | 474 | product core own-stepper | D5 |
+| `product_core_own_stepper/fallback_drives.rs` | 497 | product fallback-drive diagnostic | D5 |
 | `own_load.rs` | 12 | S11 own-load facade | D5 |
-| `own_load/drive.rs` | 1,744 | native-load, world-resource, and save-byte families | D5 |
+| `own_load/drive.rs` | 1,546 | native-load, world-resource, and save-byte families | D5 |
 | `own_load/loaders.rs` | 7 | S11 loaders facade | D5 |
-| `own_load/loaders/load_drive.rs` | 952 | load-drive implementation family | D5 |
-| `own_load/loaders/switch_reload.rs` | 767 | switch-reload adapter family | D5 |
-| `own_load/request_wait_guard.rs` | 340 | STEP_RequestWait session-end guard | D5 |
+| `own_load/loaders/load_drive.rs` | 836 | load-drive implementation family | D5 |
+| `own_load/loaders/switch_reload.rs` | 623 | switch-reload adapter family | D5 |
+| `own_load/request_wait_guard.rs` | 287 | STEP_RequestWait session-end guard | D5 |
 | `own_stepper.rs` | 9 | own-stepper facade | D5 |
-| `own_stepper/bootstrap_drive.rs` | 971 | product bootstrap-drive policy | D5 |
-| `own_stepper/load_steps.rs` | 821 | product load-step policy | D5 |
-| `present_overlay.rs` | 1,047 | product present mechanism | R3 |
+| `own_stepper/bootstrap_drive.rs` | 861 | product bootstrap-drive policy | D5 |
+| `own_stepper/load_steps.rs` | 775 | product load-step policy | D5 |
+| `present_overlay.rs` | 859 | product present mechanism | R3 |
 | `save_picker.rs` | 3 | product save-picker compatibility shim | R17 |
 | `save_redirect.rs` | 9 | save-redirect facade | R32 |
-| `save_redirect/file_ops.rs` | 346 | save-file hook implementation | R32-R37 |
-| `save_redirect/path_hooks.rs` | 2,574 | save source/path policy and redirect adapters | R32-R37 |
-| `startup_hooks.rs` | 104 | product startup root and arming facade | `STAY` |
-| `startup_hooks/diagnostics/layout_global_hooks.rs` | 418 | mixed title, quit, and product diagnostics | R11 and R22 |
-| `startup_hooks/diagnostics/mod.rs` | 29 | diagnostics module facade | `STAY` |
-| `startup_hooks/loading_cover/loading_cover_save_slot.rs` | 1,054 | save parsing, portrait, quit, telemetry, and product adapter families | R14-R18 |
-| `startup_hooks/loading_cover/mod.rs` | 79 | loading-cover module facade | R15-R16 |
-| `startup_hooks/loading_cover/portrait_equip_oracle.rs` | 10 | portrait oracle family | R16 |
-| `startup_hooks/loading_cover/profile_table_gfx_files.rs` | 970 | Scaleform resource and profile-table families | D2 and R24 |
-| `startup_hooks/loading_cover/scaleform_descriptor_guard.rs` | 54 | Scaleform descriptor guard | R8 |
-| `startup_hooks/loading_cover/startup_modals_menu_cover.rs` | 1,227 | title-flow and product modal families | R22 |
-| `startup_hooks/loading_cover/title_resources_stats_text.rs` | 2,211 | Scaleform resource, title, and product families | R22 and R24 |
-| `startup_hooks/loading_cover/title_scaleform_msgbox.rs` | 831 | title message-box and Scaleform families | R22 and R24 |
-| `startup_hooks/loading_cover/window_reconfig_observer.rs` | 18 | window-observation/final-geometry family | R9 |
+| `save_redirect/file_ops.rs` | 322 | save-file hook implementation | R32-R37 |
+| `save_redirect/path_hooks.rs` | 2,259 | save source/path policy and redirect adapters | R32-R37 |
+| `startup_hooks.rs` | 92 | product startup root and arming facade | `STAY` |
+| `startup_hooks/diagnostics/layout_global_hooks.rs` | 364 | mixed title, quit, and product diagnostics | R11 and R22 |
+| `startup_hooks/diagnostics/mod.rs` | 17 | diagnostics module facade | `STAY` |
+| `startup_hooks/loading_cover/loading_cover_save_slot.rs` | 884 | save parsing, portrait, quit, telemetry, and product adapter families | R14-R18 |
+| `startup_hooks/loading_cover/mod.rs` | 73 | loading-cover module facade | R15-R16 |
+| `startup_hooks/loading_cover/portrait_equip_oracle.rs` | 5 | portrait oracle family | R16 |
+| `startup_hooks/loading_cover/profile_table_gfx_files.rs` | 938 | Scaleform resource and profile-table families | D2 and R24 |
+| `startup_hooks/loading_cover/scaleform_descriptor_guard.rs` | 50 | Scaleform descriptor guard | R8 |
+| `startup_hooks/loading_cover/startup_modals_menu_cover.rs` | 1,076 | title-flow and product modal families | R22 |
+| `startup_hooks/loading_cover/title_resources_stats_text.rs` | 2,007 | Scaleform resource, title, and product families | R22 and R24 |
+| `startup_hooks/loading_cover/title_scaleform_msgbox.rs` | 765 | title message-box and Scaleform families | R22 and R24 |
+| `startup_hooks/loading_cover/window_reconfig_observer.rs` | 16 | window-observation/final-geometry family | R9 |
 | `startup_hooks/quit_menu/build_url_backdrop.rs` | 4 | product re-export facade: moved to `er_quit_menu_core::build_url_backdrop` with the link field it attests | R18 |
-| `startup_hooks/quit_menu/build_url_editor.rs` | 8 | System>Quit link field: submit, validate on accept, re-open on refusal | R18 |
-| `startup_hooks/quit_menu/build_url_row.rs` | 81 | System>Quit "Load Build from URL" row: press -> `er-build-import-runtime::request`, FrameBegin tick -> `::tick` | R18 |
-| `startup_hooks/quit_menu/generate_build_link_row.rs` | 8 | product re-export facade: moved to `er_quit_menu_core::generate_build_link_row` | R18 |
-| `startup_hooks/quit_menu/mod.rs` | 38 | quit-menu module facade | R10-R20 |
-| `startup_hooks/save_picker/profile_05_010_editor_runtime.rs` | 1,403 | R12B1-R12B5 families listed in section 4.2 | R12A-R12B5 |
-| `startup_hooks/quit_menu/profile_rows_system_quit_menu.rs` | 1,333 | mixed profile-row title, quit, and sampler families | R11 |
-| `startup_hooks/save_picker/save_picker_menu.rs` | 78 | native picker, destination, and row-builder families | R17-R19 |
-| `startup_hooks/loading_cover/title_visual_hooks.rs` | 636 | split out of `profile_rows_system_quit_menu.rs`: the title's logo/PAB/native-menu hides and the `ErCharStats` row-populate. Owner is the loading-cover family, not the rows | R19 |
-| `startup_hooks/loading_cover/profile_render_drive.rs` | 868 | split out of `save_swap_profile_table.rs`: `force_profile_render_tick` and the three hooks that keep the offscreen target alive. Owner is the portrait family | R19 |
-| `startup_hooks/diagnostics/scaleform_handler_hooks.rs` | 81 | split out of `system_quit_dialog_handlers.rs`: the handler ctor/dtor live-set, installed by `system_quit_ownership_repro.rs` beside it | R19 |
-| `startup_hooks/save_picker/save_picker_path_editor.rs` | 10 | R13B1-R13B4 families listed in section 4.3 | R13A-R13B4 |
-| `startup_hooks/quit_menu/save_swap_profile_table.rs` | 563 | product profile renderer and quit swap families | R18-R19 |
-| `startup_hooks/quit_menu/system_quit_dialog_handlers.rs` | 179 | System>Quit dialog implementation and picker adapter; the row TEXT layer moved to `er_quit_menu_core::row_text` | R10 and R18 |
-| `startup_hooks/quit_menu/system_quit_hooks.rs` | 650 | product hooks, deletion candidates, and quit/title hook families | R2, R19, R22 |
-| `startup_hooks/diagnostics/system_quit_ownership_repro.rs` | 1,343 | ownership, telemetry, quit, and portrait families | R19 |
-| `startup_hooks/quit_menu/system_quit_repro_guards.rs` | 762 | product repro guard and quit/title families | R2 and R19 |
-| `startup_hooks/save_picker/mod.rs` | 32 | save-picker module facade | R17 |
-| `startup_hooks/save_picker/save_picker_boot.rs` | 421 | boot picker surface | R17 |
+| `startup_hooks/quit_menu/build_url_editor.rs` | 4 | System>Quit link field: submit, validate on accept, re-open on refusal | R18 |
+| `startup_hooks/quit_menu/build_url_row.rs` | 67 | System>Quit "Load Build from URL" row: press -> `er-build-import-runtime::request`, FrameBegin tick -> `::tick` | R18 |
+| `startup_hooks/quit_menu/generate_build_link_row.rs` | 4 | product re-export facade: moved to `er_quit_menu_core::generate_build_link_row` | R18 |
+| `startup_hooks/quit_menu/mod.rs` | 37 | quit-menu module facade | R10-R20 |
+| `startup_hooks/save_picker/profile_05_010_editor_runtime.rs` | 1,339 | R12B1-R12B5 families listed in section 4.2 | R12A-R12B5 |
+| `startup_hooks/quit_menu/profile_rows_system_quit_menu.rs` | 1,180 | mixed profile-row title, quit, and sampler families | R11 |
+| `startup_hooks/save_picker/save_picker_menu.rs` | 72 | native picker, destination, and row-builder families | R17-R19 |
+| `startup_hooks/loading_cover/title_visual_hooks.rs` | 613 | split out of `profile_rows_system_quit_menu.rs`: the title's logo/PAB/native-menu hides and the `ErCharStats` row-populate. Owner is the loading-cover family, not the rows | R19 |
+| `startup_hooks/loading_cover/profile_render_drive.rs` | 723 | split out of `save_swap_profile_table.rs`: `force_profile_render_tick` and the three hooks that keep the offscreen target alive. Owner is the portrait family | R19 |
+| `startup_hooks/diagnostics/scaleform_handler_hooks.rs` | 73 | split out of `system_quit_dialog_handlers.rs`: the handler ctor/dtor live-set, installed by `system_quit_ownership_repro.rs` beside it | R19 |
+| `startup_hooks/save_picker/save_picker_path_editor.rs` | 6 | R13B1-R13B4 families listed in section 4.3 | R13A-R13B4 |
+| `startup_hooks/quit_menu/save_swap_profile_table.rs` | 490 | product profile renderer and quit swap families | R18-R19 |
+| `startup_hooks/quit_menu/system_quit_dialog_handlers.rs` | 168 | System>Quit dialog implementation and picker adapter; the row TEXT layer moved to `er_quit_menu_core::row_text` | R10 and R18 |
+| `startup_hooks/quit_menu/system_quit_hooks.rs` | 514 | product hooks, deletion candidates, and quit/title hook families | R2, R19, R22 |
+| `startup_hooks/diagnostics/system_quit_ownership_repro.rs` | 1,252 | ownership, telemetry, quit, and portrait families | R19 |
+| `startup_hooks/quit_menu/system_quit_repro_guards.rs` | 579 | product repro guard and quit/title families | R2 and R19 |
+| `startup_hooks/save_picker/mod.rs` | 31 | save-picker module facade | R17 |
+| `startup_hooks/save_picker/save_picker_boot.rs` | 297 | boot picker surface | R17 |
 | `startup_hooks/save_picker/save_picker_os_dialog.rs` | 19 | compatibility shim | R17-R18 |
-| `startup_hooks/save_picker/save_picker_surface.rs` | 156 | picker surface routing adapter | R17-R18 |
+| `startup_hooks/save_picker/save_picker_surface.rs` | 149 | picker surface routing adapter | R17-R18 |
 | `trace.rs` | 10 | trace facade | R6A-R6D and D4 |
-| `trace/menu_constructor_capture.rs` | 1,400 | menu constructor capture family | R6B and D4 |
-| `trace/menu_trace_hooks.rs` | 2,075 | title reload and menu trace families | R6C, R21, and D4 |
-| `trace/native_result_map_hooks.rs` | 824 | native result-map hook family | R6A and D4 |
+| `trace/menu_constructor_capture.rs` | 1,337 | menu constructor capture family | R6B and D4 |
+| `trace/menu_trace_hooks.rs` | 1,910 | title reload and menu trace families | R6C, R21, and D4 |
+| `trace/native_result_map_hooks.rs` | 816 | native result-map hook family | R6A and D4 |
 
 ## Appendix B -- R32 save-redirect ownership rebaseline
 

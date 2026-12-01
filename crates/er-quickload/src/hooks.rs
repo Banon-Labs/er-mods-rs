@@ -1,4 +1,5 @@
-//! hooks module (split from lib.rs; pure code reorganization, no behavior change).
+//! The boot autoload's safe-input confirm driver and its USER32 key-state union hooks, plus the
+//! synthesized-input counter.
 
 use std::{
     ffi::c_void,
@@ -35,11 +36,8 @@ use crate::{crashlog::*, ffi::*, telemetry::*};
 /// The boot autoload's confirm driver: it pulses the native confirm binding until the title chain
 /// has been walked, and it reads the menu trace to decide when the last pulse is allowed.
 ///
-/// Behind `autoload` because it is only ever called from the boot task tick, beside
-/// `process_autoload_request`, and because a composition that carries only the System>Quit rows has
-/// no title chain to walk. Before this gate it compiled unconditionally and named three functions
-/// that live behind `menu-trace`, so `--no-default-features --features quit-rows` -- the quit-menu
-/// module on its own -- failed to build with six `E0425`s rather than producing a smaller DLL.
+/// Behind `autoload`: called only from the boot task tick, and it uses `menu-trace` items, so a
+/// rows-only build (`--no-default-features --features quit-rows`) must not compile it.
 #[cfg(feature = "autoload")]
 pub(crate) fn process_safe_input_request(state: &mut EffectsState) {
     if SAFE_INPUT_CONFIRM_FRAMES_REMAINING.load(Ordering::SeqCst) > NO_SAFE_INPUT_CONFIRM_FRAMES {
@@ -162,8 +160,7 @@ pub(crate) fn requires_post_map_final_confirm_gate(runtime: &SafeInputRuntime) -
         && runtime.pulses_sent + SAFE_INPUT_NEXT_PULSE_OFFSET == runtime.confirm_count
 }
 
-/// Its argument type lives behind `menu-trace`, which is why `autoload` now depends on that
-/// feature rather than this decision degrading to a constant when the trace is compiled out.
+/// Its argument type lives behind `menu-trace`, which `autoload` depends on.
 #[cfg(feature = "autoload")]
 pub(crate) fn is_post_map_continuation_gate(snapshot: MenuTraceSnapshot) -> bool {
     snapshot.seq > MENU_TRACE_UNSEEN_SEQ
@@ -265,11 +262,9 @@ pub(crate) fn own_window() -> Option<HWND> {
     if hwnd.0.is_null() { None } else { Some(hwnd) }
 }
 
-/// Total synthesized-input presses the DLL has injected anywhere (DInput device-state fill,
-/// GetAsyncKeyState/GetKeyState override, PostMessage confirm pulse). The zero-input autoload
-/// path must never trigger any of these, so the proof oracle asserts this counter == 0 for the
-/// whole run. Every injection site increments it; it is exported in telemetry as
-/// `simulated_button_presses_total`.
+/// Synthesized-input presses injected anywhere (DInput device-state fill, GetAsyncKeyState/
+/// GetKeyState override, PostMessage confirm pulse), exported as `simulated_button_presses_total`.
+/// The zero-input proof oracle asserts it stays 0.
 pub(crate) use er_telemetry_core::counters::SIMULATED_INPUT_PRESSES_TOTAL;
 /// One synthesized key press.
 pub(crate) const SIMULATED_PRESS_INCREMENT: usize = 1;
@@ -359,20 +354,10 @@ pub(crate) fn install_safe_input_hooks() {
     }
 
     let mut hooks = Vec::new();
-    // The two key-state getters go through the union; `DirectInput8Create` below does not.
-    //
-    // Not a style choice -- these two exports are contended and that one is not.
-    // `er-hotkey-conflicts` arms `GetAsyncKeyState` and `GetKeyState` from its own attach thread,
-    // before the first game frame, as the conflict census; `input_block` arms
-    // `GetKeyState` and `GetKeyboardState` for focus-independent injection. A bare `MhHook::new`
-    // against an export another handler already owns returns `MH_ERROR_ALREADY_CREATED`, and the
-    // loser is then silently absent for the whole session -- which is exactly what the user32
-    // injection stage did on every run until 96e22d1c, 3756 failed re-arms per session.
-    //
-    // This path is gated on the `er-quickload-safe-input.txt` marker, so it has not been the one
-    // storming. That is the reason to fix it now rather than after it is: the marker's presence
-    // decided nothing about whether the hook took, and a diagnostic that quietly does not run is
-    // worse than one that refuses.
+    // The key-state getters go through the union because they are contended (`er-hotkey-conflicts`
+    // arms `GetAsyncKeyState`/`GetKeyState` before the first frame; `input_block` arms `GetKeyState`);
+    // a bare `MhHook::new` there gets `MH_ERROR_ALREADY_CREATED` and is absent all session.
+    // `DirectInput8Create` below is not contended.
     unsafe {
         register_safe_input_union(
             "GetAsyncKeyState",
@@ -463,11 +448,8 @@ unsafe fn register_safe_input_union(
 
 /// Call the next element of this export's union chain.
 ///
-/// Through [`UnionFn`], not through the export's own `fn(i32) -> i16`: the slot may hold the next
-/// handler rather than the game trampoline, and a narrow call would leave that handler's `r8` and
-/// `r9` holding this function's scratch. The unset sentinel means the chain has nowhere to go yet
-/// -- `chain_append` publishes the previous handler's forward pointer before the new handler's own
-/// `orig`, so a call landing in that window reads a slot that is still the sentinel.
+/// Same contract as `input_block::chain_user32`: through [`UnionFn`], and the unset sentinel means
+/// the chain has nowhere to go yet.
 unsafe fn chain_safe_input(slot: &AtomicUsize, a: usize, rest: [usize; 3]) -> i16 {
     let next = slot.load(Ordering::SeqCst);
     if next == HOOK_ORIGINAL_UNSET {
@@ -482,9 +464,7 @@ unsafe fn chain_safe_input(slot: &AtomicUsize, a: usize, rest: [usize; 3]) -> i1
 
 /// `UnionFn` shim for `GetAsyncKeyState(int)`.
 ///
-/// `rest` is the caller's `rdx`/`r8`/`r9`, which this export does not read. It is carried through
-/// rather than zeroed, because a handler chained after this one would otherwise be handed this
-/// function's scratch instead of the caller's own registers.
+/// `rest` is the caller's `rdx`/`r8`/`r9`, carried through for later handlers in the chain.
 unsafe extern "system" fn get_async_key_state_union(
     a: usize,
     b: usize,

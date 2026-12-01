@@ -690,10 +690,9 @@ def telemetry_loading_screen_portrait_capture_ready(telemetry: dict[str, Any] | 
     """
     if telemetry is None:
         return False
-    # Path-B CPU cover (the only portrait path since the path-A forge/Present-composite deletion):
-    # the portrait is composited into the shared boot/loading frame by portrait_onto, counted by
-    # oracle_portrait_onto_draw_hits. The frame worth capturing is when that composite is actually
-    # drawing and there is a real portrait behind it -- Either our own post-Continue renderer table
+    # Path-B CPU cover: the portrait is composited into the shared boot/loading frame by
+    # portrait_onto, counted by oracle_portrait_onto_draw_hits. The frame worth capturing is when
+    # that composite is actually drawing and there is a real portrait behind it -- Either our own post-Continue renderer table
     # was built (oracle_loadscreen_table_builds > 0) or the menu's still-live table yielded a
     # non-black captured portrait (oracle_loading_bg_portrait_gx_nonblack); the immediate-build-kick
     # path captures via the menu table without our builder ever running (builds stays 0), so
@@ -752,15 +751,8 @@ def maybe_capture_loading_screen_portrait(artifact_dir: Path, telemetry: dict[st
                 "reason": "portrait_cover_loading_screen_portrait_oracle_asserted",
                 "screenshot": str(out),
                 "note": str(note),
-                # The capture PREDICATE'S own inputs, which are the honest context for the frame
-                # this screenshot caught. Four fields stood here until 2026-08-31 --
-                # `oracle_title_portrait_visible_surface_bound`, `..._bind_rewrites`,
-                # `oracle_title_loaded_character_portrait_rendered` and `..._visible_during_boot` --
-                # and not one of them could ever be anything but false/0: the bind rewrite behind
-                # the first pair was never implemented, and the second pair were conjunctions
-                # containing pinned-`false` literals and a counter with no write site. A permanent
-                # `false` sitting beside the screenshot reads as "it did not render", which is the
-                # worst possible caption for an image whose whole job is to answer that question.
+                # The capture predicate's own inputs, the context for the frame this screenshot
+                # caught.
                 "oracle_portrait_onto_draw_hits": as_int(
                     telemetry.get("oracle_portrait_onto_draw_hits") if telemetry else 0, 0
                 ),
@@ -857,11 +849,6 @@ def world_stream_progress_watermark(telemetry: dict[str, Any] | None) -> tuple[i
     io_inflight = 1 if as_int(telemetry.get("oracle_own_load_stream_io_inflight"), 0) > 0 else 0
     mms_state = max(as_int(telemetry.get("oracle_own_load_stream_mms_state"), 0), 0)
     player_present = 1 if telemetry.get("oracle_player_present") is True else 0
-    # `oracle_own_m28_dispatch_fired` used to sit between player_present and mms_state here, described
-    # as "increments on a working stream". It never incremented on any stream: `own_load_m28_dispatch`
-    # is verify-only (its AddDefaultFileLoadProcess call was disabled after the block getter
-    # AV-faulted), so the counter had no write site and contributed a constant 0 to every stall
-    # verdict this watcher made. Removed with the counter, 2026-08-31.
     return (player_present, mms_state, io_inflight, wbr_max_phase)
 
 
@@ -1409,10 +1396,7 @@ def telemetry_native_continue_chain_stage(telemetry: dict[str, Any]) -> str:
     action_wrapper_has_update_rva = telemetry_result_action_wrapper_has_update_rva(telemetry)
     action_inserted = telemetry_result_action_inserted(telemetry)
     action_insert_has_update_rva = telemetry_result_action_insert_has_update_rva(telemetry)
-    # oracle_continue_deser_fired / oracle_continue_confirmed were removed (2026-06-24): they
-    # tracked the own_stepper confirm-fire chain, not the load. world_loaded below is the real
-    # load semaphore and wins first; the intermediate "confirmed_waiting_world" /
-    # "deserialized_waiting_confirm" stall labels are dropped with them.
+    # world_loaded is the load semaphore and wins first.
     if telemetry_world_loaded(telemetry):
         return "world_loaded"
     if phase >= 3 and result_chain_ready and action_inserted and action_insert_has_update_rva:

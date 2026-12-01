@@ -1,20 +1,12 @@
-//! Pure (host-testable) loading-screen stats layer: the line format and the CPU text
-//! raster, split out of the windows-only `stats_loading_text` module
-//! so the one unified layout is provable off-target.
+//! Host-testable loading-screen stats layer: the line format and the CPU text raster.
 //!
-//! Unified layout (user decision 2026-07-30): the boot/autoload loading screen and every
-//! subsequent load screen render the same five-line panel -- name; RL+WL;
-//! HP/FP/Stamina; VIG..STR; DEX..ARC. The old divergence (the HP line was dropped when
-//! live PlayerGameData was not yet validated, 361x148 vs 361x184) is gone:
-//! [`format_stats_lines`] always emits the HP line, with the stored save-slot vitals
-//! pre-mount and `--` placeholders only when a vital is genuinely unknown, so the bitmap
-//! geometry never jumps when live data arrives mid-screen.
+//! Every loading screen renders the same five-line panel: name; RL+WL; HP/FP/Stamina; VIG..STR;
+//! DEX..ARC. [`format_stats_lines`] always emits the HP line (stored save-slot vitals before
+//! mount, `--` only when unknown), so the bitmap geometry never jumps when live data arrives.
 //!
-//! Line 2 carries the rune level and the matchmaking weapon level (`RL 9    WL 12`), the
-//! same pair the ProfileSelect row header shows (user 2026-08-07). It replaced the play
-//! time, which was the one value on the panel that ticked every second: each tick changed
-//! the content key, rebuilt the bitmap, and re-uploaded the screen-scale texture for a
-//! number nobody reads mid-load.
+//! Line 2 is the rune level and matchmaking weapon level (`RL 9    WL 12`), the pair the
+//! ProfileSelect row header shows. No play time: it ticks every second and would rebuild the
+//! bitmap each tick.
 
 /// The local character's loading-screen stats. Read from the
 /// loading-screen-safe ProfileSummary record (name/level) + live PlayerGameData when up
@@ -28,28 +20,19 @@ pub struct LoadingScreenStats {
     pub max_fp: u32,
     pub max_stamina: u32,
     /// Highest weapon upgrade level (`PlayerGameData::matching_weapon_level`), or `None`
-    /// when no source could supply it. `Some(0)` is a real answer -- a character with
-    /// nothing upgraded -- and is deliberately distinct from `None` ("we do not know").
+    /// when unknown. `Some(0)` is a character with nothing upgraded.
     pub weapon_level: Option<u8>,
     pub attr_source_live: bool,
 }
 
-/// Proportional font size (user 2026-07-06): 48px was tuned at the 2056 RT, so
-/// `em_px = dim * STATS_TEXT_EM_PX_AT_REF_RT / STATS_TEXT_REF_RT_DIM` keeps the text the
-/// same on-screen size at any render resolution. Shared by the RT-composited build and
-/// the screen-scale Present-overlay build so both use the same em sizing.
+/// 48px at the 2056 reference: `em_px = dim * STATS_TEXT_EM_PX_AT_REF_RT / STATS_TEXT_REF_RT_DIM`
+/// keeps the on-screen size at any resolution. Shared by the RT and screen-scale builds.
 pub const STATS_TEXT_EM_PX_AT_REF_RT: f32 = 48.0;
 /// The reference RT dimension the 48px em was tuned at.
 pub const STATS_TEXT_REF_RT_DIM: f32 = 2056.0;
 
-/// The weapon level for display: the number, or `--` while genuinely unknown. Same
-/// placeholder idiom as [`fmt_vital`], but keyed on `None` rather than 0, because `WL 0`
-/// is a true statement about a character who has upgraded nothing.
-///
-/// The `WL` token itself is never dropped -- unlike the ProfileSelect row header, whose
-/// whole `WL` group disappears when the value is unknown. That panel is a single line of
-/// prose; this one is a fixed five-line block whose bitmap is composited at a stable
-/// height, so a token appearing when live data arrives mid-screen would move the text.
+/// The weapon level for display, or `--` while unknown (keyed on `None`: `WL 0` is real). The `WL`
+/// token stays even when unknown, unlike the row header's, so the fixed block never re-flows.
 fn fmt_weapon_level(v: Option<u8>) -> String {
     match v {
         Some(v) => v.to_string(),
@@ -57,9 +40,7 @@ fn fmt_weapon_level(v: Option<u8>) -> String {
     }
 }
 
-/// A max-vital value for display: the stored/live number, or `--` while genuinely
-/// unknown (a real character's stored maxima are always > 0, so 0 == "not read yet";
-/// the value upgrades in place when the save cache or live PGD provides it).
+/// A max-vital value for display, or `--` for 0 (a real character's stored maxima are > 0).
 fn fmt_vital(v: u32) -> String {
     if v > 0 {
         v.to_string()
@@ -68,11 +49,8 @@ fn fmt_vital(v: u32) -> String {
     }
 }
 
-/// Lay the stats out as display lines -- the one layout used on every loading screen
-/// (boot/autoload and subsequent loads): name; RL+WL; HP/FP/Stamina; the 8 attributes
-/// over two lines. The HP line is unconditional: the line count
-/// (and so the bitmap height) is identical whether the vitals came from the save slot,
-/// live PlayerGameData, or are still unknown (`--`).
+/// Lay the stats out as display lines: name; RL+WL; HP/FP/Stamina; the 8 attributes over two
+/// lines. The line count is the same whatever the vitals' source.
 pub fn format_stats_lines(st: &LoadingScreenStats) -> Vec<String> {
     let a = &st.attributes;
     let name = if st.name.trim().is_empty() {
@@ -306,8 +284,7 @@ mod tests {
         assert_eq!(live[2], "HP 870    FP 121    Stamina 115");
     }
 
-    /// Line 2 is the rune level and the matchmaking weapon level -- the same pair the
-    /// ProfileSelect row header shows -- and carries no play time (user 2026-08-07).
+    /// Line 2 is the rune level and the matchmaking weapon level, with no play time.
     #[test]
     fn the_level_line_shows_rl_and_wl_and_no_play_time() {
         let lines = format_stats_lines(&live_stats());
@@ -325,8 +302,6 @@ mod tests {
     }
 
     /// An unknown weapon level still renders the `WL` token with the `--` placeholder.
-    /// Dropping the token (as the one-line ProfileSelect header does) would re-flow this
-    /// panel's fixed block the moment live PlayerGameData validated mid-screen.
     #[test]
     fn unknown_weapon_level_keeps_the_wl_token() {
         let lines = format_stats_lines(&unknown_weapon_level_stats());

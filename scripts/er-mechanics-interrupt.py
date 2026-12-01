@@ -60,7 +60,6 @@ during A's windup, in which B breaks A first, averaged over W's opener families.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 import math
@@ -73,6 +72,8 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
 ROOT = HERE.parent
 CACHE = Path.home() / ".cache/er-build-planner"
 
@@ -205,11 +206,10 @@ SEQ_SOURCES = ("er-mechanics-attacks.py", "er-mechanics-reach.py",
                "er-mechanics-moveset.py", "er-mechanics-exchange.py", "er-mechanics-ashes.py")
 
 
-def _source_stamp() -> str:
-    h = hashlib.sha256(str(SEQ_VERSION).encode())
-    for name in SEQ_SOURCES:
-        h.update((HERE / name).read_bytes())
-    return h.hexdigest()[:16]
+def _source_stamp(root: Path = HERE) -> str:
+    """16 hex digits over `SEQ_VERSION` and `SEQ_SOURCES` under `root`, each as
+    `er_source_stamp.source_sha256`: a comment-only edit keeps the sequence cache."""
+    return er_source_stamp.sources_sha256([root / name for name in SEQ_SOURCES], str(SEQ_VERSION).encode())[:16]
 
 
 def _window(reg, weapon, row_id, source, ratio, frames):
@@ -992,6 +992,8 @@ def selftest() -> int:
         print(("ok   " if cond else "FAIL ") + msg)
         ok = ok and bool(cond)
 
+    # The sequence cache's stamp (`_source_stamp`) ignores a comment and moves on code.
+    er_source_stamp.stamp_selftest_check(check, _source_stamp, SEQ_SOURCES, HERE, "the sequence cache's stamp")
     # Synthetic defender: strike at 20, poise 80, no window; attacker hits at 5 (+offset).
     none_win = np.full((5, 1, MAX_WINDOWS), -1.0)
     none_win[2] = 0.0

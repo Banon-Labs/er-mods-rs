@@ -1,9 +1,7 @@
 //! What the game thread hands to the render thread, and the colour bookkeeping behind it.
 //!
-//! Pure data and pure logic, so the part that decides *which player is which colour* is proven by
-//! `cargo test` rather than by squinting at two similar oranges in a screenshot.
+//! Ungated pure logic, so which player gets which colour is host-testable.
 
-// Windows-only in practice; ungated so the assignment logic below stays host-testable.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::geometry::{self, Arrow};
@@ -53,12 +51,8 @@ pub(crate) struct Snapshot {
 
 /// Hands each player a colour slot and keeps it for as long as they are in the session.
 ///
-/// # Why this is not just an enumeration index
-///
-/// Colouring by position in the roster means the roster's order decides the colour, and the
-/// roster is sorted by distance -- so two players swapping places as they run would swap colours
-/// mid-fight. The whole point of "N players, N colours" is that a colour identifies a person, so
-/// a slot is bound to a `FieldInsHandle` and released only when that player is gone.
+/// Bound to a `FieldInsHandle`, not the roster index: the roster is sorted by distance, so two
+/// players swapping places would swap colours.
 #[derive(Debug, Default)]
 pub(crate) struct Palette {
     /// `slots[i]` is the handle currently holding colour `i`, or `None` when free.
@@ -79,10 +73,7 @@ impl Palette {
         self.slots.len() - 1
     }
 
-    /// Release every slot whose player is no longer in `present`.
-    ///
-    /// Called once per roster read. Without it a session that churned through phantoms would keep
-    /// allocating new hues until the colours started repeating.
+    /// Release every slot whose player is no longer in `present`. Called once per roster read.
     pub(crate) fn retain(&mut self, present: &[u64]) {
         for slot in &mut self.slots {
             if let Some(handle) = *slot
@@ -91,8 +82,7 @@ impl Palette {
                 *slot = None;
             }
         }
-        // Trailing free slots are dropped so the next player gets a low, well-separated hue
-        // rather than the next index past a long-dead one.
+        // Drop trailing free slots so the next player gets a low, well-separated hue.
         while self.slots.last().is_some_and(Option::is_none) {
             self.slots.pop();
         }

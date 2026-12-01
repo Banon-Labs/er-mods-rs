@@ -1,41 +1,10 @@
 #!/usr/bin/env bash
 # Tear down a live Elden Ring run the moment an edited file contributes to a DLL that run loaded.
+# Once such a file changes, the run's loaded code no longer matches the source, so anything
+# observed in it is evidence about a build that no longer exists. Runs from the PostToolUse hook
+# on Edit/MultiEdit/Write.
 #
-# Why
-# ---
-# A live run has DLLs loaded from a particular state of this tree. The instant a file that feeds one
-# of those DLLs changes, that run is STALE: its loaded code no longer matches the source, so anything
-# observed in it is evidence about a build that no longer exists. Two concrete ways that bit us:
-#
-#   * a newly built DLL "validated" inside a process that had loaded the previous one;
-#   * two live processes appending to the same log files next to the game exe, so one run's
-#     lines land in the other's evidence -- and a per-process counter reading "#2" gets
-#     misread as one process doing something twice.
-#
-# Advisory rules did not prevent either. AGENTS.md said to tear down; bd memories said to tear
-# down; it kept happening, because an advisory rule only fires if it is recalled at the right
-# moment. This sentinel does not rely on anyone remembering: it runs from the PostToolUse hook
-# that already fires on Edit/MultiEdit/Write, and kills the stale run automatically.
-#
-# Why "GIT-TRACKED" was the wrong test
-# ------------------------------------
-# The first version tore down whenever the edited path was inside the repo and not gitignored. The
-# invariant it enforced is right; the test was far too broad, because "the repo cares about this
-# file" is not "this file is compiled into a DLL this run loaded". Every one of these killed a run
-# mid-measurement on 2026-08-04, each costing a user-driven invasion, and none of them changes a
-# single byte of any loaded DLL:
-#
-#   * scripts/frida-trace-ersc.py, scripts/frida-steam-matchmaking-trace.py -- Host-side frida
-#     scripts, never linked into anything;
-#   * scripts/er-launch-gate.py -- a host-side gate that runs before a launch, not inside one;
-#   * .cupcake/policies/claude/*.rego -- agent policy, not code at all (and a background subagent
-#     writing one tore down a run the main agent had just launched, after which the teardown was
-#     misattributed to the subagent).
-#
-# The test now
-# ------------
-# Tear down only if the edited file plausibly contributes to a DLL the currently running profile
-# loads. In order:
+# The test, in order:
 #
 #   1. outside the repo, or gitignored inside it   -> skip (build output and logs never make a run
 #      stale; that is what stops a log line killing a run)
@@ -54,50 +23,20 @@
 #      dependency closure of the loaded cdylibs, else skip
 #   6. anything else                               -> FALLBACK: tear down
 #
-# The loaded-DLL set is ground truth, not a guess: the live `me3` process's command line carries
-# `-p <profile>`, the profile is TOML whose `[[natives]]` entries name the exact DLLs loaded, and
-# `cargo metadata` maps each of those DLL filenames back to the package that emits it. Deriving the
-# filename from the package name would be wrong -- four crates override `[lib] name`
-# (er-ags-stub -> amd_ags_x64.dll, er-inventory-sort -> er_inventory_sort.dll, ...), which is
-# the same trap scripts/check-me3-shell-coverage.py exists to catch -- so the cdylib target name
-# from cargo metadata is used instead. Nothing here is hardcoded.
+# The loaded-DLL set comes from the live `me3` command line's `-p <profile>`, whose `[[natives]]`
+# entries name the DLLs, mapped back to packages by cdylib target name from `cargo metadata` (four
+# crates override `[lib] name`, so the package name would miss them). The closure walks every
+# path-dependency edge, dev and build included: that only over-triggers, the safe direction.
 #
-# Dependency closure is the load-bearing part. Editing crates/er-invasion-warp-core/src/*.rs changes
-# er_invasion_warp.dll even though the crate names differ, and crates/er-game-base changes both
-# product DLLs. The closure is walked over cargo metadata's path-dependency edges, all kinds
-# included (normal, build and dev): a dev-dependency cannot really reach the cdylib, but counting it
-# only over-triggers, and over-triggering is the safe direction.
+# Cost (15 runs each, 2026-08-04): gitignored/outside-repo short-circuit ~25 ms; full classify
+# ~57 ms idle, ~125 ms with the game eating CPU (`cargo metadata --no-deps` is 22 ms). Classify
+# runs only while a run is live. The crate map is not cached: a map stale by one Cargo.toml edit
+# would fail open.
 #
-# Cost, measured not guessed
-# --------------------------
-# This runs on every edit, so the added latency was measured rather than assumed (15 runs each,
-# this machine, 2026-08-04):
-#
-#   gate 1 short-circuit (outside repo / gitignored)   ~25 ms   -- unchanged from the old sentinel
-#   full classify, nothing else running                ~57 ms   -- +~32 ms
-#   full classify, game running and eating CPU        ~125 ms   -- +~95 ms
-#
-# `cargo metadata --no-deps` is 22 ms of that. Crucially the classify step runs only when a run is
-# actually live: with nothing running the hook short-circuits before cargo is ever invoked, which is
-# the overwhelmingly common case. So no cache. A cached crate map would also fail in the wrong
-# direction -- a map stale by one Cargo.toml edit reports "not in the closure" for a crate that now
-# is, i.e. it fails open, silently, which is the exact failure mode this whole file exists to avoid.
-#
-# Fail safe, not open
-# -------------------
-# If the profile cannot be read, the crate map cannot be built, or the path cannot be classified,
-# fall back to the original behaviour and tear down. A sentinel that silently stops protecting is
-# worse than one that is occasionally too eager, because its failure mode is contaminated evidence
-# that nobody notices. Every decision is logged with the branch that produced it.
-#
-# The log
-# -------
-# Twice on 2026-08-04 "what tore this run down?" could not be answered after the fact -- the reason
-# went to the hook's stdout and nowhere else -- and both guesses were wrong (frida-gadget once, a
-# subagent once). Every check now appends one tab-separated line to $ER_SENTINEL_LOG (default
-# ${XDG_STATE_HOME:-$HOME/.local/state}/er-mods-rs/stale-run-sentinel.log, outside the repo):
-# timestamp, verdict, branch, edited path, reason, live profiles, killed pids. "Which edit killed
-# the run" is now a lookup.
+# Anything that cannot be answered (profile, crate map, path) tears down. Every check appends one
+# tab-separated line to $ER_SENTINEL_LOG (default
+# ${XDG_STATE_HOME:-$HOME/.local/state}/er-mods-rs/stale-run-sentinel.log): timestamp, verdict,
+# branch, edited path, reason, live profiles, killed pids.
 #
 # Usage
 #   scripts/er-stale-run-sentinel.sh check <path>              # tear down if <path> feeds a loaded DLL
@@ -107,41 +46,29 @@
 #   scripts/er-stale-run-sentinel.sh status
 #   scripts/er-stale-run-sentinel.sh --selftest
 #
-# `--selftest` covers the CLASSIFIER in both directions and never calls teardown (scripts/check.sh
-# runs it, and a real game may be live). The other half -- /proc discovery of the live profile, and
-# the kill itself -- is proven against a decoy process by
-# scripts/test-er-stale-run-sentinel-e2e.sh, which is destructive by design and so is run by hand.
-#
-# As a hook it reads the tool payload as JSON on stdin and extracts the edited path itself.
+# `--selftest` covers the classifier and never calls teardown (a real game may be live). /proc
+# discovery and the kill are proven against a decoy by scripts/test-er-stale-run-sentinel-e2e.sh,
+# which is destructive and run by hand.
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Outside the repo on purpose: a log the sentinel writes must not itself look like a repo edit, and
-# it has to survive `git clean`. Env-overridable and current-user-aware -- no /home/<someone>
-# literals (AGENTS.md "Reusable Tooling / Hard-Coded Path Corrections").
+# Outside the repo so the sentinel's own log is never a repo edit and survives `git clean`.
 SENTINEL_LOG="${ER_SENTINEL_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/er-mods-rs/stale-run-sentinel.log}"
 
-# Matched exactly against /proc/<pid>/comm -- never a substring match on the full command line,
-# which is how `rsi`-matches-`version` style false positives happen.
-#
-# The kernel caps comm at TASK_COMM_LEN-1 = 15 characters, so a longer executable name never
-# appears in full. `start_protected_game.exe` is 24 characters: comparing it verbatim could not
-# match any process that has ever existed, so that entry silently protected nothing. Each name is
-# therefore compared against its 15-character truncation as well.
+# Matched exactly against /proc/<pid>/comm, never as a substring of the command line. The kernel
+# caps comm at TASK_COMM_LEN-1 = 15 characters (`start_protected_game.exe` is 24), so each name is
+# also compared against its 15-character truncation.
 GAME_COMMS=("eldenring.exe" "me3" "start_protected_game.exe")
 
-# The game processes proper. `me3` is the launcher, and it outlives the game it launched: after a
-# clean exit its process stays resident with nothing under it. Counting that husk as a live run is
-# what this list separates out.
+# `me3` outlives the game it launched; a resident `me3` with no game under it is not a live run.
 GAME_ONLY_COMMS=("eldenring.exe" "start_protected_game.exe")
 
 list_live() {
   python3 - "${#GAME_ONLY_COMMS[@]}" "${GAME_ONLY_COMMS[@]}" "${GAME_COMMS[@]}" <<'PY'
 import os, sys, glob
 
-# TASK_COMM_LEN - 1. A name longer than this is stored truncated, so match both forms.
-COMM_MAX = 15
+COMM_MAX = 15  # TASK_COMM_LEN - 1
 
 
 def spellings(raw):
@@ -161,15 +88,9 @@ for d in glob.glob('/proc/[0-9]*'):
     if comm in names:
         found.append((os.path.basename(d), comm))
 
-# A run is live only while a game process is. `me3` alone is a launcher that has outlived its
-# game, and reporting it as live blocks every source edit for the rest of the session over a run
-# that ended -- measured 2026-09-17, where `me3` pid 29536 was still resident after
-# `er-teardown.py --status` read `outcome=clean-exit api=ExitProcess code=0x0` and the game was
-# gone. The sentinel's own invariant is about the DLLs a run has loaded, and a husk has none.
-#
-# The window this gives up is the few seconds between `me3` starting and the game appearing, when
-# an edit would not be caught. That sequence does not occur here: a launch is one command that
-# pairs teardown and relaunch, and nothing edits source inside it.
+# A run is live only while a game process is; a lone `me3` husk has loaded no DLL (measured
+# 2026-09-17: `me3` still resident after `er-teardown.py --status` read `outcome=clean-exit`).
+# This misses the seconds between `me3` starting and the game appearing, when nothing edits source.
 if not any(comm in game_only for _, comm in found):
     found = []
 
@@ -178,9 +99,6 @@ for pid, comm in found:
 PY
 }
 
-# Prefix each line of stdin with the sentinel tag. A shell loop rather than `sed` so the script
-# stays free of shellcheck findings -- it is itself gated by scripts/check.sh, and a gate that
-# tolerates its own noise stops being read.
 prefix_lines() {
   local line
   while IFS= read -r line; do
@@ -188,8 +106,7 @@ prefix_lines() {
   done
 }
 
-# One tab-separated line per check. Never fatal: a hook that dies because a log directory is
-# unwritable would be a worse failure than the missing line.
+# Never fatal: a hook dying on an unwritable log directory is worse than a missing line.
 log_event() {
   local verdict="$1" branch="$2" path="$3" detail="$4" profiles="$5" killed="$6"
   local dir
@@ -200,8 +117,7 @@ log_event() {
     "${profiles:--}" "${killed:--}" >>"$SENTINEL_LOG" 2>/dev/null || true
 }
 
-# Escalating teardown, then verify. "I sent a signal" is not "it is gone", and every
-# contamination so far came from assuming it was.
+# `TERM`, then `KILL`, then verify nothing is left.
 teardown() {
   local pids
   pids="$(list_live | awk '{print $1}')"
@@ -226,33 +142,20 @@ teardown() {
   [[ -z "$(list_live)" ]]
 }
 
-# Is this a path the repo cares about at all? Unchanged from the original sentinel, and still the
-# first gate -- it is what keeps build output and logs from killing a run.
-#
-# It deliberately does not use `git ls-files --error-unmatch` alone. That only matches files already
-# committed, so creating a new source file -- which invalidates a loaded DLL exactly as much as
-# editing an existing one -- slipped straight through: a new `.rs` is untracked until it is `git
-# add`ed, the check returned false, and a live run was left running against a tree that had already
-# changed. Observed 2026-08-04, on the very first edit after the sentinel was written.
-# `git check-ignore` answers the question that was actually meant: is this a file the repo cares
-# about, tracked yet or not.
+# Inside the repo and not gitignored, tracked yet or not: a new untracked `.rs` stales a loaded DLL
+# as much as an edit does, so `ls-files` alone is not enough.
 is_repo_source() {
   local path="$1"
   [[ -n "$path" ]] || return 1
-  # Resolve to a repo-relative path; anything outside the repo is not our source.
   local abs
   abs="$(cd -- "$(dirname -- "$path")" 2>/dev/null && pwd)/$(basename -- "$path")" || return 1
   case "$abs" in
     "$REPO_ROOT"/*) ;;
     *) return 1 ;;
   esac
-  # Already committed -> unambiguously source.
   if git -C "$REPO_ROOT" ls-files --error-unmatch -- "$abs" >/dev/null 2>&1; then
     return 0
   fi
-  # Not committed yet. A brand new source file is still source. The discriminator is whether git
-  # ignores it: `check-ignore` exits 0 when the path is ignored (target/, logs, scratch), which is
-  # exactly the set that must not trigger a teardown.
   if git -C "$REPO_ROOT" check-ignore -q -- "$abs" 2>/dev/null; then
     return 1
   fi
@@ -263,11 +166,9 @@ is_repo_source() {
 #
 #   Verdict \t branch \t detail \t profiles
 #
-# Verdict is TEARDOWN or skip. Any failure to answer prints TEARDOWN with a `fallback-*` branch --
-# never skip, because a wrong skip silently contaminates evidence.
-#
-# With no profile arguments the live profiles are discovered from /proc. Explicit profile paths make
-# the classification testable (and debuggable) without a game running.
+# Verdict is `TEARDOWN` or `SKIP`; any failure to answer is `TEARDOWN` with a `fallback-*` branch.
+# With no profile arguments the live profiles are discovered from /proc; explicit profiles make it
+# testable without a game.
 classify_path() {
   local path="$1"
   shift
@@ -275,10 +176,7 @@ classify_path() {
   if [[ $# -gt 0 ]]; then
     mode="explicit"
   fi
-  # `closure` is a mode, not a path: the caller passes the literal path `-` and the python block
-  # prints the live run's crate closure instead of a verdict. Kept inside this function so the
-  # profile discovery, the loaded-DLL read and the cargo metadata walk have exactly one
-  # implementation.
+  # The path `-` selects `closure` mode: print the live run's crate closure instead of a verdict.
   if [[ "$path" == "-" ]]; then
     mode="closure"
   fi
@@ -297,17 +195,14 @@ TARGET = sys.argv[2]
 MODE = sys.argv[3]
 EXPLICIT_PROFILES = sys.argv[4:]
 
-# Bounded: this runs from a PostToolUse hook on every edit, and a cargo invocation that hangs would
-# hang the agent. Well under the repo's 30s non-game cap (scripts/check-no-timeouts.py).
+# A hung cargo would hang the agent's hook; under the 30s non-game cap (scripts/check-no-timeouts.py).
 CARGO_TIMEOUT_SECONDS = 20.0
 COMM_MAX = 15  # TASK_COMM_LEN - 1
 ME3_COMM = "me3"
 GAME_COMMS = ("eldenring.exe", "start_protected_game.exe")
 
-# Top-level directories that cannot contribute to any DLL. Each is host-side tooling, agent
-# configuration or prose -- nothing under them is compiled, linked or embedded. This list is
-# cross-checked below against cargo metadata: if a workspace crate ever appears under one of these,
-# the directory stops being treated as inert and the path falls through to the fail-safe branch.
+# Top-level directories nothing compiles from. A directory that comes to hold a workspace crate
+# stops counting (`fallback-inert-dir-holds-crates`).
 INERT_TOP_LEVEL = {
     "scripts",        # host-side helpers: frida scripts, launch gates, probe drivers, checks
     "docs",           # prose and recon notes
@@ -322,13 +217,10 @@ INERT_TOP_LEVEL = {
 }
 
 
-# Prose. Outside a crate's own tree a file with one of these extensions compiles into nothing --
-# unless a crate's build reads it, which `build_readers` answers from the sources themselves.
-# Inside a crate the owner rule still applies, because a crate may `include_str!` its own README.
+# Prose outside every crate is inert unless `build_readers` finds a build that reads it. Inside a
+# crate the owner decides, since a crate may `include_str!` its own README.
 DOC_EXTENSIONS = {".md", ".markdown", ".txt", ".rst"}
 
-# Directories never walked for build inputs: build output, VCS data, and agent sandboxes that
-# hold whole second copies of the tree.
 SCAN_SKIP_DIRS = {"target", ".git", "node_modules", ".worktrees"}
 
 INCLUDE_RE = re.compile(r'include(?:_str|_bytes)?!\s*\(\s*"([^"\\\n]+)"')
@@ -345,11 +237,7 @@ def is_doc_file(target):
 
 
 def package_dirs_from_fs():
-    """Workspace package directories found by walking for `Cargo.toml`, keyed by directory name.
-
-    The stand-in for cargo metadata when it cannot be read. It is only used to find which crate's
-    build reads a file; with no crate map the caller can still only skip a path no build reads.
-    """
+    """Package directories by walking for `Cargo.toml`: the stand-in when cargo metadata fails."""
     out = {}
     for top in ("crates", "tools"):
         for root, dirs, files in os.walk(os.path.join(REPO_ROOT, top)):
@@ -360,12 +248,8 @@ def package_dirs_from_fs():
 
 
 def fs_cdylib_names(pkg_dir):
-    """Cdylib target names read from each crate's `Cargo.toml`, or None if any is unreadable.
-
-    The stand-in for cargo metadata's target list. A crate whose manifest cannot be parsed makes
-    the whole answer None, because a missing name would let its DLL pass as foreign to the
-    workspace.
-    """
+    """Cdylib target names from each `Cargo.toml`, or None if any manifest is unreadable (a missing
+    name would let its DLL pass as foreign)."""
     names = set()
     for name, d in pkg_dir.items():
         try:
@@ -399,19 +283,16 @@ def read_text(path):
 def build_readers(pkg_dir, build_scripts):
     """Every repo path a crate's build reads, mapped to the crates that read it.
 
-    Derived from the tree on every call rather than listed here, because a list goes stale in the
-    fail-open direction -- the next `include_str!` of a doc would silently stop counting.
+    Derived on every call, since a hand list would go stale in the fail-open direction.
 
-      * `include_str!` / `include_bytes!` / `include!` literals in any `.rs` of a crate, resolved
-        against the file that holds them, which is how rustc resolves them.
-      * Every string literal in a build script, resolved against the crate's directory, which is a
-        build script's working directory. `er-build-import-core/build.rs` reads its
-        `data/planner-sliders-layout.json` this way. A literal naming another `.rs` file -- `#[path = "../../build-support/..."]` -- is
-        followed, so what `build-support/prologue_build.rs` reads is attributed to every crate
-        whose build script pulls it in.
+      * `include_str!` / `include_bytes!` / `include!` literals in any `.rs`, resolved against the
+        holding file, as rustc does.
+      * Every string literal in a build script, resolved against the crate directory (its working
+        directory). A literal naming another `.rs` (`#[path = "../../build-support/..."]`) is
+        followed, so what that file reads is attributed to every crate that pulls it in.
 
-    A literal that resolves to nothing on disk is ignored. A directory literal counts for every
-    file under it, unless it is the repo root or holds a crate.
+    A literal that names nothing on disk is ignored. A directory literal covers every file under
+    it, unless it is the repo root or holds a crate.
     """
     files = {}
     dirs = {}
@@ -464,11 +345,8 @@ def readers_of(target, files, dirs):
 
 
 def inert_top_level_of(target):
-    """The `INERT_TOP_LEVEL` directory this path is under, or None.
-
-    Pure string work, deliberately: it is asked before the crate map exists so that every
-    branch which could fall back to a teardown can answer for an inert path first.
-    """
+    """The `INERT_TOP_LEVEL` directory this path is under, or None. Pure string work, so it can
+    be asked before the crate map exists."""
     rel = os.path.relpath(target, REPO_ROOT)
     if rel.startswith(".."):
         return None
@@ -490,8 +368,7 @@ def proc_ppid(pid):
             raw = fh.read()
     except OSError:
         return None
-    # The comm field is parenthesised and may itself contain spaces/parens, so split after the last
-    # ')' rather than on whitespace from the left.
+    # comm may contain spaces and parens: split after the last ')'.
     try:
         tail = raw[raw.rindex(")") + 2:].split()
         return int(tail[1])
@@ -552,12 +429,9 @@ def discover_profiles():
     if not me3_pids and not game_pids:
         return [], None
     if game_pids and not me3_pids:
-        # A game launched without a live me3 (direct/offline probe, or me3 already exited): there is
-        # no profile to read, so the loaded DLL set is unknown.
         return None, "game-live-without-me3"
 
-    # Every live game process must trace back to a live me3, otherwise its natives came from a
-    # profile we are not looking at.
+    # A game process with no live me3 ancestor loaded natives from a profile not read here.
     for pid in game_pids:
         cur = pid
         hops = 0
@@ -635,10 +509,7 @@ def host_path_of(raw):
 def build_tree_of(raw, own_target):
     """Which checkout built the DLL at profile path `raw`: (`own`|`foreign`|`unknown`, tree).
 
-    The sentinel's own copy decides for its own tree. A worktree under
-    `.claude/worktrees/agent-*/` has a sentinel of its own, and matching loaded DLLs by basename
-    let that copy tear down a run the main tree launched from the main tree's `target/` -- an
-    edit nowhere near the source those DLLs were built from.
+    Each worktree runs its own sentinel, so a DLL another checkout built must not stale this one.
 
       1. under this tree's cargo target directory          -> own
       2. a provenance record beside it names `repo_root`   -> own if it is this tree, else foreign
@@ -646,8 +517,7 @@ def build_tree_of(raw, own_target):
          `Cargo.toml` and is not this tree                 -> foreign
       4. anything else                                      -> unknown
 
-    Unknown is treated as own by the caller, which is the old basename behaviour: a DLL whose
-    origin cannot be shown to be another tree is never excused.
+    The caller treats unknown as own.
     """
     path = host_path_of(raw)
     if path is None:
@@ -698,11 +568,8 @@ def workspace_metadata():
 
 
 def crate_map(profiles):
-    """The workspace crate map: (meta, why, pkg_dir, cdylibs, build_scripts).
-
-    `meta` is None when cargo metadata could not be read, and `pkg_dir`/`build_scripts` then come
-    from a filesystem walk. Nothing here depends on the live profile.
-    """
+    """(meta, why, pkg_dir, cdylibs, build_scripts). With no cargo metadata `meta` is None and
+    `pkg_dir`/`build_scripts` come from a filesystem walk."""
     meta, why = workspace_metadata()
     pkg_dir = {}
     cdylibs = {}
@@ -746,21 +613,10 @@ def owner_of(target, pkg_dir):
 def answer_if_inert(target, owner, meta, why, pkg_dir, build_scripts, profiles):
     """Emit SKIP for a path no build reads; otherwise return the crates whose build reads it.
 
-    The question needs the crate map and never the live profile: a path no build reads cannot
-    stale any DLL, whatever loaded it. So it is asked before every branch that reasons about the
-    profile, including the one that cannot discover a profile at all.
-
-    On 2026-09-21 writing docs/recon/boot-timing-2026-09-21.tsv tore down the run those
-    measurements came from under `fallback-no-workspace-dll-loaded`, a branch that had nothing to
-    say about the path (bd er-effects-rs-kvqp). On 2026-10-17 a game running without me3 put every
-    edit under `fallback-profile-undiscoverable`, scripts/ and docs/ included, so the PreToolUse
-    guard refused edits its own refusal text promised stay open mid-run.
-
-    Inert means "no build reads it", which is checked, not assumed. Until 2026-10-03 docs/ was
-    skipped wholesale while `er-game-base/build.rs` compiled `docs/recon/rva-map-*.tsv` into every
-    product DLL (it reads nothing under docs/ since the 2.7.2.0 port) and `er-invasion-warp-core`
-    embeds `docs/invasion-warp-*.{md,toml}` with `include_str!`. The same day AGENTS.md, which no build reads, tore down a live run under
-    `fallback-unclassified`. A prose file outside every crate is inert by the same test.
+    It needs the crate map but never the live profile (a path no build reads stales nothing,
+    whatever loaded it), so it is asked before every branch that reasons about the profile,
+    including the one where no profile can be discovered. Inert is checked, never assumed:
+    `er-invasion-warp-core` embeds `docs/invasion-warp-*.{md,toml}` with `include_str!`.
     """
     inert_top = inert_top_level_of(target)
     if owner is not None or (inert_top is None and not is_doc_file(target)):
@@ -780,8 +636,6 @@ def answer_if_inert(target, owner, meta, why, pkg_dir, build_scripts, profiles):
         if meta is None:
             emit("SKIP", "inert-directory",
                  f"{inert_top}/ compiles into no DLL (crate map unavailable: {why})", profiles)
-        # If a workspace crate has moved under this directory it is no longer inert and must not
-        # be skipped wholesale.
         crate_under = [
             n for n, d in pkg_dir.items()
             if d == os.path.join(REPO_ROOT, inert_top)
@@ -803,11 +657,9 @@ def answer_if_inert(target, owner, meta, why, pkg_dir, build_scripts, profiles):
     )
 
 
-# A lone explicit profile argument of this form stands in for a discovery that found no readable
-# profile: `undiscoverable=game-live-without-me3` is what /proc yields for a game started without
-# me3. It lets the selftest, and scripts/test-live-er-run-signal.py through
-# LIVE_ER_RUN_PROFILES_OVERRIDE (which splits on `:`, hence the `=`), prove that case with no game
-# running.
+# A lone explicit profile `undiscoverable=<why>` stands in for a discovery that found no readable
+# profile, so the selftest and scripts/test-live-er-run-signal.py can prove that case with no game.
+# `=` because LIVE_ER_RUN_PROFILES_OVERRIDE splits on `:`.
 UNDISCOVERABLE_PREFIX = "undiscoverable="
 
 
@@ -822,42 +674,30 @@ def main():
     else:
         profiles, why = discover_profiles()
     if profiles is None:
-        # The loaded DLL set is unknown, but whether any build reads this path is not, and a path
-        # no build reads stales nothing whatever loaded it. `closure` mode has no path to ask about.
+        # The loaded set is unknown, but a path no build reads still stales nothing.
         if MODE != "closure":
             meta, meta_why, pkg_dir, _, build_scripts = crate_map([])
             answer_if_inert(target, owner_of(target, pkg_dir), meta, meta_why, pkg_dir, build_scripts, [])
         emit("TEARDOWN", "fallback-profile-undiscoverable", why or "unknown", [])
     if not profiles:
-        # Nothing live. `check` never reaches here (it short-circuits on an empty process list);
-        # a bare `classify` can, and has nothing to measure against.
+        # Only a bare `classify` reaches here; `check` short-circuits when nothing is live.
         emit("TEARDOWN", "fallback-no-live-profile", "no live me3 profile to classify against", [])
 
     stems, why = loaded_dll_stems(profiles)
     if stems is None:
         emit("TEARDOWN", "fallback-profile-unreadable", why, profiles)
 
-    # A profile that parses and lists zero natives has been determined, and determined to be
-    # safe: the run loads nothing this workspace builds, so no edit to this tree can stale a
-    # byte of it. Rule 3 in the header ("the loaded-DLL set cannot be determined -> fallback:
-    # tear down") is right for a profile that cannot be read, and this is the opposite case.
-    #
-    # Measured 2026-09-21: two runs of ~/Elden/vanilla-nomods.me3 were torn down under
-    # `fallback-no-workspace-dll-loaded` with an empty DLL list, and the empty list is what
-    # gave the verdict away -- `loads no DLL this workspace builds: ` with nothing after the
-    # colon reads as indeterminate and was in fact fully determined.
+    # A profile that parses and lists zero natives is determined and safe, unlike rule 3's
+    # unreadable one (e.g. ~/Elden/vanilla-nomods.me3).
     if not stems:
         if MODE == "closure":
-            # An empty closure is the right answer for a run that loads nothing, and it is the
-            # answer `live_er_run.sh` already reads as "no crate is at stake".
+            # `live_er_run.sh` reads an empty closure as "no crate is at stake".
             sys.exit(0)
         emit("SKIP", "no-natives-in-profile", "live profile loads no native DLL at all", profiles)
 
     meta, why, pkg_dir, cdylibs, build_scripts = crate_map(profiles)
 
-    # Drop every native another checkout built. A stem stays if any profile path for it is this
-    # tree's or of unknown origin, so a DLL is only excused when every copy loaded is shown to
-    # come from elsewhere.
+    # Drop a native only when every loaded copy of it is shown to come from another checkout.
     own_target = os.path.realpath(
         (meta or {}).get("target_directory") or os.path.join(REPO_ROOT, "target")
     )
@@ -891,8 +731,6 @@ def main():
 
     owner = owner_of(target, pkg_dir)
 
-    # The inert answer, asked before any branch that reasons about the live profile -- see
-    # `answer_if_inert` for the teardowns this ordering prevents.
     readers = answer_if_inert(target, owner, meta, why, pkg_dir, build_scripts, profiles)
 
     if meta is None:
@@ -911,9 +749,7 @@ def main():
                 edges.add(dep_pkg)
         deps[pkg["name"]] = edges
 
-    # Packages whose cdylib the live profiles actually load. The cdylib target name is used, not the
-    # package name: four crates override `[lib] name`, so deriving the filename would silently miss
-    # them (the trap scripts/check-me3-shell-coverage.py exists to catch).
+    # Matched by cdylib target name, not package name (see the header).
     loaded_pkgs = {name for name, libs in cdylibs.items() if libs & stems}
     if not loaded_pkgs:
         emit(
@@ -923,9 +759,7 @@ def main():
             profiles,
         )
 
-    # Forward closure over path-dependency edges: everything a loaded cdylib compiles in. Kept
-    # per loaded cdylib as well as unioned, so the logged reason can name the DLL a given crate
-    # actually reaches instead of listing every DLL in the profile.
+    # Kept per cdylib as well as unioned, so the logged reason names only the DLL a crate reaches.
     def forward(seed):
         seen = set(seed)
         stack = list(seed)
@@ -940,12 +774,8 @@ def main():
     per_dll = {p: forward({p}) for p in loaded_pkgs}
     closure = set().union(*per_dll.values())
 
-    # `closure` mode: print the repo-relative directory of every crate the live run's DLLs compile
-    # in, one per line, and exit. It exists so a PreToolUse policy can be as precise as this
-    # classifier without shelling out per edited path -- the gap
-    # .cupcake/policies/claude/no_source_edit_during_live_run.rego used to paper over by denying
-    # every `crates/` edit. That over-broad deny refused edits to a crate this very classifier
-    # reports skip for, which is a guard blocking work its own invariant permits.
+    # One repo-relative crate directory per line, so a PreToolUse policy
+    # (no_source_edit_during_live_run.rego) matches this classifier without a call per path.
     if MODE == "closure":
         for name in sorted(closure):
             d = pkg_dir.get(name)
@@ -956,8 +786,7 @@ def main():
                 print(rel)
         sys.exit(0)
 
-    # A file a crate's build reads counts as that crate's source: it tears down exactly when
-    # that crate is in the closure.
+    # A file a crate's build reads counts as that crate's source.
     if readers:
         hit = sorted(readers & closure)
         if hit:
@@ -1002,8 +831,6 @@ def main():
             profiles,
         )
 
-    # The inert branch used to stand here and now runs before any profile reasoning -- see the
-    # comment beside it for the teardowns that move prevents.
     emit(
         "TEARDOWN",
         "fallback-unclassified",
@@ -1020,19 +847,10 @@ PY
 #
 #   Verdict \t branch \t detail \t profiles
 #
-# It adds the two gates `classify` alone does not apply -- not repo source, and nothing live -- so
-# its answer is the one `check` would act on for the same path at the same moment. Kills nothing
-# and logs nothing.
-#
-# Two callers, one implementation. `check` tears down on TEARDOWN; the `verdict` mode prints the
-# line for `.cupcake/signals/live_er_run.sh`, so the PreToolUse guard refuses exactly the edits this
-# hook would tear a run down for -- before the edit instead of after it. On 2026-10-02 the two
-# disagreed: the guard allowed any edit outside `crates/` and promised docs stay editable mid-run,
-# while this classifier tore down for a `docs/recon/*.tsv` that `er-game-base/build.rs` then
-# compiled in.
-#
-# Explicit profile arguments stand in for the live run, as they do for `classify`, so the decision
-# is testable without a game: the /proc liveness gate is skipped and those profiles are the run.
+# Adds the not-repo-source and nothing-live gates to `classify`. Kills and logs nothing. `check`
+# acts on it; `verdict` prints it for `.cupcake/signals/live_er_run.sh`, so the PreToolUse guard
+# refuses exactly the edits this hook would tear a run down for. Explicit profiles skip the /proc
+# liveness gate and stand in for the run.
 decide_path() {
   local path="${1:-}"
   shift
@@ -1095,7 +913,7 @@ cmd_check() {
   exit 0
 }
 
-# Hook mode: Claude Code passes the tool payload as JSON on stdin.
+# Claude Code passes the tool payload as JSON on stdin.
 cmd_hook() {
   local payload path
   payload="$(cat 2>/dev/null || true)"
@@ -1117,11 +935,7 @@ for key in ("file_path", "notebook_path", "path"):
   cmd_check "$path"
 }
 
-# SC2317 ("command appears unreachable") fires for everything after the `cmd_hook` probe below.
-# The analysis reasons that `cmd_hook` always `exit`s -- which it does -- and concludes the rest
-# of this function is dead. It is not: `cmd_hook` is invoked on the right-hand side of a pipeline,
-# so it runs in a subshell and its exit terminates only that subshell. The checker does not model
-# that, so the finding is a false positive on every line here.
+# SC2317 is a false positive: `cmd_hook` exits, but runs in a pipeline subshell below.
 # shellcheck disable=SC2317
 selftest() {
   local fails=0
@@ -1131,39 +945,25 @@ selftest() {
   # ---- gate 1: is this a path the repo cares about at all -------------------------------------
   if is_repo_source "$REPO_ROOT/AGENTS.md"; then echo "  ok   tracked file recognised as repo source"; else
     echo "  FAIL tracked file not recognised"; fails=$((fails + 1)); fi
-  # A brand new source file counts, even though git has never heard of it. This is the case that
-  # actually escaped on 2026-08-04: the first file created after the sentinel was written was a
-  # new `.rs`, `ls-files --error-unmatch` said no, and a live run survived an edit it should not
-  # have. Creating source invalidates a loaded DLL exactly as much as editing source.
-  #
-  # The path is asked about, never created. is_repo_source reads only git's answer for the path
-  # (ls-files, check-ignore) and its parent directory, so a file on disk adds nothing to the proof.
-  # Creating one did cost something: this selftest runs in check.sh's runtime-tools stage while the
-  # addresses stage runs alongside it in the same tree, and check-oracle-singleton-globals.py lists
-  # crates/**/*.rs and then reads each file. A listing taken while this file existed and a read
-  # after it was removed raised FileNotFoundError and failed that gate -- measured 2026-10-08 on a
-  # pre-push of 5a8d8771, reproduced under strace, and the file sorts first under crates/.
+  # A brand new untracked source file counts. The path is never created: a concurrent check.sh
+  # stage (check-oracle-singleton-globals.py) lists crates/**/*.rs then reads each, and a file
+  # created and removed here made it raise FileNotFoundError (measured 2026-10-08, under strace).
   local newsrc="$REPO_ROOT/crates/.er-sentinel-selftest-new-source.rs"
   if is_repo_source "$newsrc"; then echo "  ok   brand-new untracked source file counts as repo source";
   else echo "  FAIL new source file not recognised (the 2026-08-04 escape)"; fails=$((fails + 1)); fi
-  # A gitignored path does not count -- this is what keeps a log line or a build artefact from
-  # killing a run. `target/` is ignored in this repo.
   local ignored="$REPO_ROOT/target/.er-sentinel-selftest-ignored"
   mkdir -p "$REPO_ROOT/target" 2>/dev/null || true
   : >"$ignored"
   if is_repo_source "$ignored"; then echo "  FAIL gitignored path treated as repo source"; fails=$((fails + 1));
   else echo "  ok   gitignored/untracked path ignored"; fi
   rm -f "$ignored"
-  # A path outside the repo is not.
   if is_repo_source "/etc/hostname"; then echo "  FAIL outside-repo path treated as repo source"; fails=$((fails + 1));
   else echo "  ok   outside-repo path ignored"; fi
-  # An empty path is not.
   if is_repo_source ""; then echo "  FAIL empty path treated as repo source"; fails=$((fails + 1));
   else echo "  ok   empty path ignored"; fi
 
   # ---- gate 2: does the edit feed a DLL this run loaded ---------------------------------------
-  # A synthetic profile stands in for a live run, so both directions are provable with no game
-  # running and nothing killed. The natives need not exist on disk -- only their filenames are read.
+  # A synthetic profile stands in for a live run; only its natives' filenames are read.
   local prof="$tmpdir/selftest.me3"
   cat >"$prof" <<'TOML'
 profileVersion = "v1"
@@ -1177,7 +977,6 @@ path = '/nonexistent/er_invasion_warp.dll'
 path = '/nonexistent/SeamlessCoop/ersc.dll'
 TOML
 
-  # `verdict <path> <expected> <label>` -- classification only; teardown is never called.
   local vt_out vt_verdict vt_branch vt_detail
   expect_verdict() {
     local vpath="$1" expected="$2" label="$3" vprof="${4:-$prof}"
@@ -1191,7 +990,6 @@ TOML
     fi
   }
 
-  # The logged reason is the whole point of the log, so it has to be true, not merely present.
   expect_detail() {
     local vpath="$1" want="$2" label="$3"
     vt_out="$(classify_path "$vpath" "$prof")"
@@ -1217,41 +1015,28 @@ TOML
   }
 
   echo "  -- must TEAR DOWN --"
-  # The crate that directly builds a loaded DLL.
   expect_verdict "$REPO_ROOT/crates/er-invasion-warp/src/lib.rs" TEARDOWN "crate builds a loaded DLL"
   expect_verdict "$REPO_ROOT/crates/er-quickload/src/lib.rs" TEARDOWN "product crate builds a loaded DLL"
-  # A direct dependency whose crate name does not resemble the DLL's. This is the case a
-  # filename-shaped rule gets wrong: er-invasion-warp-core is not er_invasion_warp.
+  # er-invasion-warp-core is not named like er_invasion_warp, which a filename rule would miss.
   expect_verdict "$REPO_ROOT/crates/er-invasion-warp-core/src/lib.rs" TEARDOWN "direct dependency crate of a loaded DLL"
-  # A TRANSITIVE dependency, several edges away from either loaded cdylib.
   expect_verdict "$REPO_ROOT/crates/er-game-base/src/lib.rs" TEARDOWN "transitive dependency crate of a loaded DLL"
   expect_verdict "$REPO_ROOT/crates/er-tpf/src/lib.rs" TEARDOWN "deep transitive dependency crate"
-  # A crate manifest, not just its sources.
   expect_verdict "$REPO_ROOT/crates/er-gfx/Cargo.toml" TEARDOWN "manifest of a crate in the closure"
-  # The logged reason must name the DLL the crate actually reaches. er-invasion-warp-core is a
-  # dependency of er_invasion_warp only -- er-quickload does not depend on it -- so a reason
-  # that also blamed er_quickload.dll would send the next reader hunting the wrong DLL.
+  # er-quickload does not depend on er-invasion-warp-core, so the reason must not name it.
   expect_detail "$REPO_ROOT/crates/er-invasion-warp-core/src/lib.rs" \
     "pkg=er-invasion-warp-core feeds er_invasion_warp.dll" "reason names only the DLL it reaches"
-  # Order is derived, not AUTHORED: the reason joins the DLL list in sorted order, so this
-  # literal has to follow the artifact names rather than the other way round. It flipped in the
-  # 2026-08-26 rename -- er_effects_rs.dll sorted before er_invasion_warp.dll, er_quickload.dll
-  # sorts after it -- and a token-wise rename cannot know that.
+  # The reason lists DLLs in sorted order; this literal follows the artifact names.
   expect_detail "$REPO_ROOT/crates/er-game-base/src/lib.rs" \
     "feeds er_invasion_warp.dll,er_quickload.dll" "reason names BOTH DLLs a shared crate feeds"
-  # Fail-safe: repo source that belongs to no crate and no inert directory.
   expect_verdict "$REPO_ROOT/Cargo.toml" TEARDOWN "workspace manifest (unclassified -> fail safe)"
   expect_verdict "$REPO_ROOT/data/effects.json" TEARDOWN "data/ (unclassified -> fail safe)"
   expect_verdict "$REPO_ROOT/third_party/x.c" TEARDOWN "third_party/ (unclassified -> fail safe)"
-  # Fail-safe: the profile cannot be parsed.
   local badprof="$tmpdir/broken.me3"
   printf 'this is not = valid toml [[[\n' >"$badprof"
   expect_verdict "$REPO_ROOT/scripts/er-launch-gate.py" TEARDOWN "unparseable profile -> fail safe" "$badprof"
-  # Fail-safe: the profile does not exist.
   expect_verdict "$REPO_ROOT/scripts/er-launch-gate.py" TEARDOWN "missing profile -> fail safe" "$tmpdir/absent.me3"
-  # Fail-safe: the run loads nothing this workspace builds. Asked about a path that is neither
-  # a crate nor inert, because an inert path now answers before this branch is reached -- see
-  # the two cases under "must NOT tear down" that pin exactly that.
+  # The run loads nothing this workspace builds. Asked about a non-inert path, since an inert one
+  # answers before this branch.
   local otherprof="$tmpdir/other.me3"
   cat >"$otherprof" <<'TOML'
 profileVersion = "v1"
@@ -1259,14 +1044,11 @@ profileVersion = "v1"
 path = '/nonexistent/SeamlessCoop/ersc.dll'
 TOML
   expect_verdict "$REPO_ROOT/data/effects.json" TEARDOWN "no workspace DLL loaded -> fail safe" "$otherprof"
-  # Unclassified top-level files that are not prose still fail safe: a toolchain pin or a
-  # workspace manifest changes every crate at once.
+  # A toolchain pin or workspace manifest changes every crate at once.
   expect_verdict "$REPO_ROOT/rust-toolchain.toml" TEARDOWN "rust-toolchain.toml (unclassified -> fail safe)"
   expect_branch "$REPO_ROOT/Cargo.toml" fallback-unclassified "workspace manifest is not prose"
   expect_branch "$REPO_ROOT/new-top-level.rs" fallback-unclassified "new top-level .rs is not prose"
-  # A file a crate's build reads counts as that crate's source, inert directory or not. Both
-  # are real reads in this tree: `er-invasion-warp-core` embeds the doc and the example config
-  # with `include_str!`, one prose file and one that is not.
+  # Real reads: `er-invasion-warp-core` `include_str!`s this doc and this example config.
   expect_branch "$REPO_ROOT/docs/invasion-warp-second-player-setup.md" build-input-feeds-loaded-dll \
     "docs/*.md a crate include_str!s -> that crate"
   expect_detail "$REPO_ROOT/docs/invasion-warp-second-player-setup.md" \
@@ -1275,23 +1057,19 @@ TOML
     "docs/*.toml a crate include_str!s -> that crate"
 
   echo "  -- must NOT tear down --"
-  # The five real false teardowns from 2026-08-04, each of which cost a user-driven invasion.
+  # Real false teardowns measured 2026-08-04.
   expect_verdict "$REPO_ROOT/scripts/frida-trace-ersc.py" SKIP "scripts/frida-trace-ersc.py (host-side frida)"
   expect_verdict "$REPO_ROOT/scripts/frida-steam-matchmaking-trace.py" SKIP "scripts/frida-steam-matchmaking-trace.py"
   expect_verdict "$REPO_ROOT/scripts/er-launch-gate.py" SKIP "scripts/er-launch-gate.py (pre-launch gate)"
   expect_verdict "$REPO_ROOT/.cupcake/policies/claude/idle_hold.rego" SKIP ".cupcake policy (not code)"
   expect_verdict "$REPO_ROOT/.cupcake/tests/idle_hold_test.rego" SKIP ".cupcake policy test"
   expect_verdict "$REPO_ROOT/docs/plans/world-map-invasion-warp.md" SKIP "docs/"
-  # Prose outside every crate (2026-10-03: an AGENTS.md edit tore down a live r3-view run under
-  # `fallback-unclassified`).
   expect_branch "$REPO_ROOT/AGENTS.md" inert-documentation "AGENTS.md (repo-root prose)"
   expect_branch "$REPO_ROOT/CLAUDE.md" inert-documentation "CLAUDE.md (repo-root prose)"
   expect_branch "$REPO_ROOT/README.md" inert-documentation "README.md (repo-root prose)"
   expect_branch "$REPO_ROOT/third_party/notes.txt" inert-documentation "plain-text notes outside every crate"
   expect_verdict "$REPO_ROOT/docs/foo.md" SKIP "docs/foo.md"
   expect_verdict "$REPO_ROOT/AGENTS.md" SKIP "AGENTS.md under a foreign-DLL profile" "$otherprof"
-  # A doc a crate embeds is that crate's source, so a run that does not load the crate keeps
-  # running.
   local warpless="$tmpdir/warpless.me3"
   cat >"$warpless" <<'TOML'
 profileVersion = "v1"
@@ -1300,17 +1078,9 @@ path = '/nonexistent/er_quickload.dll'
 TOML
   expect_branch "$REPO_ROOT/docs/invasion-warp-second-player-setup.md" build-input-of-unloaded-crate \
     "embedded doc, embedding crate not loaded" "$warpless"
-  # The same holds under scripts/: `er-duel-rules-core` embeds this fixture in a test, so the
-  # reading crate is found and judged, rather than the directory being waved through.
+  # `er-duel-rules-core` embeds this fixture in a test.
   expect_branch "$REPO_ROOT/scripts/test-er-duel-rules-bans.json" build-input-of-unloaded-crate \
     "scripts/ fixture a crate embeds, that crate not loaded"
-  # Both halves measured on this machine 2026-09-21.
-  #
-  # A profile that parses and lists zero natives is determined, and determined to be safe: the
-  # run loads nothing this workspace builds, so no edit here can stale a byte of it. Two runs
-  # of ~/Elden/vanilla-nomods.me3 were torn down under `fallback-no-workspace-dll-loaded` with
-  # an empty DLL list, and the empty list is what gives it away -- "loads no DLL this workspace
-  # builds: " with nothing after the colon reads as indeterminate and was fully determined.
   local nonativeprof="$tmpdir/no-natives.me3"
   cat >"$nonativeprof" <<'TOML'
 profileVersion = "v1"
@@ -1320,9 +1090,7 @@ TOML
   expect_verdict "$REPO_ROOT/crates/er-quickload/src/lib.rs" SKIP "profile with zero natives" "$nonativeprof"
 
   # ---- which tree built the loaded DLLs -------------------------------------------------------
-  # 2026-10-02: a worktree's copy of this script answered TEARDOWN for the main tree's live run,
-  # because it matched loaded DLLs by basename. Tree B here is a throwaway checkout in $tmpdir;
-  # the edit is always in this tree.
+  # Tree B is a throwaway checkout in $tmpdir; the edit is always in this tree.
   local treeb="$tmpdir/tree-b"
   local rel_dll="target/x86_64-pc-windows-msvc/release"
   mkdir -p "$treeb/$rel_dll" "$tmpdir/staged" "$tmpdir/no-cargo/$rel_dll"
@@ -1375,8 +1143,7 @@ TOML
   }
   expect_detail_with "$REPO_ROOT/crates/er-game-base/src/lib.rs" "feeds er_invasion_warp.dll" \
     "mixed trees: reason names only this tree's DLL" "$mixedprof"
-  # A staged copy outside any target/: the provenance record decides, and a record that does
-  # not say which tree built it is not an excuse.
+  # A staged copy outside any target/: only a provenance `repo_root` can excuse it.
   local stagedprof="$tmpdir/staged.me3"
   cat >"$stagedprof" <<TOML
 profileVersion = "v1"
@@ -1408,15 +1175,10 @@ TOML
   expect_verdict "$REPO_ROOT/crates/er-quickload/src/lib.rs" TEARDOWN \
     "non-Z: drive path -> fail safe" "$cdriveprof"
   expect_verdict "$REPO_ROOT/docs/recon/boot-timing.tsv" SKIP "docs/ under a zero-native profile" "$nonativeprof"
-  # ...and an inert path answers before any branch that reasons about the profile. The first
-  # teardown in that log was a `.tsv` of measurements under docs/, which killed the run the
-  # measurements came from.
+  # An inert path answers before any branch that reasons about the profile.
   expect_verdict "$REPO_ROOT/docs/recon/boot-timing.tsv" SKIP "docs/ under a foreign-DLL profile" "$otherprof"
   expect_verdict "$REPO_ROOT/scripts/er-launch-gate.py" SKIP "scripts/ under a foreign-DLL profile" "$otherprof"
-  # A game started without me3 leaves no profile to read. Measured 2026-10-17: that put every
-  # edit under `fallback-profile-undiscoverable`, scripts/ and docs/ included, so the PreToolUse
-  # guard refused edits its own refusal text promised stay open. Whether a build reads a path
-  # does not depend on the profile, so it still answers first; only the rest fails safe.
+  # A game started without me3 leaves no profile; inert paths still answer, the rest fails safe.
   local nome3="undiscoverable=game-live-without-me3"
   expect_branch "$REPO_ROOT/scripts/er-launch-gate.py" inert-directory "scripts/ with a game live without me3" "$nome3"
   expect_branch "$REPO_ROOT/docs/foo.md" inert-directory "docs prose with a game live without me3" "$nome3"
@@ -1429,34 +1191,21 @@ TOML
   expect_verdict "$REPO_ROOT/.github/workflows/ci.yml" SKIP ".github/ workflow file"
   expect_verdict "$REPO_ROOT/.claude/settings.json" SKIP ".claude/ settings"
   expect_verdict "$REPO_ROOT/tests/pi-continuation-guard.test.ts" SKIP "tests/ (builds no DLL)"
-  # A crate that builds a DLL the live profile does not load. This is the discrimination the
-  # whole change exists for: er_armament_icons.dll and er_input_harness.dll are real, buildable,
-  # me3-loadable DLLs -- they are simply not in this run.
+  # Crates that build real DLLs this profile does not load.
   expect_verdict "$REPO_ROOT/crates/er-armament-icons/src/lib.rs" SKIP "crate builds an UNLOADED DLL"
   expect_verdict "$REPO_ROOT/crates/er-input-harness/src/lib.rs" SKIP "input-harness crate not in this profile"
   expect_verdict "$REPO_ROOT/crates/er-telemetry/src/lib.rs" SKIP "telemetry shell not in this profile"
-  # Host-only tooling crates, reachable from no loaded cdylib.
   expect_verdict "$REPO_ROOT/tools/er-param-inspect/src/main.rs" SKIP "host-only tool crate"
   expect_verdict "$REPO_ROOT/crates/soulsformats/src/lib.rs" SKIP "host-only library crate"
 
   # ---- process matching ------------------------------------------------------------------------
-  # Hook mode tolerates junk without erroring.
   if printf 'not json' | cmd_hook >/dev/null 2>&1; then echo "  ok   hook tolerates non-JSON stdin";
   else echo "  FAIL hook errored on non-JSON stdin"; fails=$((fails + 1)); fi
-  # A name longer than the kernel's 15-char comm cap is still matched. Proven end to end against a
-  # real process rather than by re-deriving the truncation in the test: a copy of this bash named
-  # `start_protected_game.exe` gets comm `start_protected`, which the verbatim comparison this
-  # replaced could never have matched. Detection only -- the process is killed by pid, never by
-  # calling teardown, so this case cannot touch a live game.
-  #
-  # The stand-in is bash, waiting in its `read` builtin, and not a copy of /bin/sleep. On Ubuntu
-  # 26.04 (the CI runner) /bin/sleep is uutils' multicall `coreutils`, which picks the utility from
-  # its own executable name and refuses any other name ("Security violation: Requested utility
-  # `start_protected_game` does not match executable name"), so the copy exited at once and the
-  # case failed there (run 42551166377). A builtin keeps the process alive without an exec that
-  # would change its comm. The FIFO opened read-write gives `read` something that blocks: the
-  # `read -t 1 </dev/null` this replaced returned at EOF in microseconds, so the scan raced the
-  # child's exec. The scan now waits until /proc says the child is running the stand-in.
+  # A copy of bash named `start_protected_game.exe` gets comm `start_protected` and must still
+  # match. It is killed by pid, never via teardown, so a live game is untouched. Bash's `read`
+  # builtin, not a copied /bin/sleep: on the Ubuntu 26.04 CI runner /bin/sleep is uutils'
+  # multicall `coreutils`, which refuses to run under another name (run 42551166377). The FIFO
+  # opened read-write makes `read` block; the scan waits until /proc shows the stand-in running.
   local longbin longpid longfifo
   longbin="$tmpdir/start_protected_game.exe"
   longfifo="$tmpdir/stand-in.fifo"
@@ -1485,7 +1234,6 @@ TOML
     echo "  note comm-truncation case skipped (could not stage a test binary)"
   fi
 
-  # Teardown with nothing running is a no-op success.
   if [[ -z "$(list_live)" ]] && teardown; then echo "  ok   teardown no-ops when nothing is live";
   else echo "  note teardown selftest skipped (a run is live)"; fi
 

@@ -8,17 +8,11 @@
 //!
 //! # Why this is not the save-swap ledger
 //!
-//! It used to ride on the product's `preview_applied`/`committed` latches, and that conflation was
-//! a bug with a visible symptom. Row staging and the foreign-save preview write the same
-//! allocation but are different things, and only the preview may be suppressed by `committed` -- a
-//! committed preview has to survive in order to be loaded. Sharing one bit meant an earlier
-//! cross-file load commit set `committed`, which nothing resets except the tail of the restore it
-//! was blocking, and every later picker left its rows in the records for the rest of the process:
-//! loading screens rendered `[..] EldenRing` and `[ new ]` as character names.
-//!
-//! So the staging keeps its own latch and its own snapshot, restored unconditionally -- and now
-//! its own module, in the crate that owns the picker, so a standalone shell has it without the
-//! product's save-swap ledger behind it.
+//! Row staging and the foreign-save preview write the same allocation but are different things:
+//! only the preview may be suppressed by `committed` (a committed preview has to survive in order
+//! to be loaded), and `committed` is sticky, so a shared latch would leave every later picker's
+//! rows in the records. The staging keeps its own latch and snapshot, restored unconditionally,
+//! here in the crate that owns the picker.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -74,12 +68,8 @@ pub unsafe fn arm_row_snapshot(summary: usize) {
 /// Put the game's own records back over the picker's browse rows.
 ///
 /// The core's answer, and therefore a standalone shell's: it needs no save-swap ledger, no preview
-/// latch and no product. Until this existed the restore lived only behind
-/// [`crate::host::QuitMenuHost`]'s `system_quit_save_swap_restore_profile_summary`, whose neutral
-/// default did nothing at all -- so a shell staged browse rows into the live records and never took
-/// them out. Quitting to the title then listed them as characters: run br-20260913-013205-c94d put
-/// `[ new ]`, `[..] tmp` and `-home-banon/` on the `Load Game` screen at `Level 0`, beside the
-/// player's real character.
+/// latch and no product ([`crate::host::QuitMenuHost`]'s
+/// `system_quit_save_swap_restore_profile_summary` defaults to nothing).
 ///
 /// # Why an unreadable summary is not a failure
 ///
@@ -157,11 +147,8 @@ static SERIALIZE_GUARD_RESTORES: AtomicUsize = AtomicUsize::new(0);
 ///
 /// # Why the exit-path restores are not enough on their own
 ///
-/// They run when the picker goes away. A save can fire while it is still open, and one did:
-/// run br-20260913-021311-a481 staged five records, the player picked a destination, and the
-/// forced save for that commit serialized the live records with the browse labels still in them.
-/// The container came back with `[ new ]` and folder names in its slot list and no portraits, and
-/// deleting saves does not help because the bytes on disk are the ones the game wrote.
+/// They run when the picker goes away, and a save can fire while it is still open (run
+/// br-20260913-021311-a481 wrote `[ new ]` and folder names into the container's slot list).
 ///
 /// This guard is the only one of the three that cannot be routed around, because every save goes
 /// through this function. Re-entrancy is free: the latch is consumed, so the next call finds

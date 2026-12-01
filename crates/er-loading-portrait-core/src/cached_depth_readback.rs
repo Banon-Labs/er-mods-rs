@@ -1,20 +1,11 @@
 use crate::prelude::*;
 
 /// Readback the largest TEXTURE2D in `start`'s nest excluding whichever texture is found from
-/// `exclude_start` (e.g. read the content RT while excluding the SRV). For visual diagnosis of which
-/// texture holds the portrait when several same-/different-size textures share the offscreen nest.
+/// `exclude_start` (e.g. the content RT excluding the SRV), to see which texture holds the portrait.
 ///
 /// # Safety
 ///
-/// The address argument carries no precondition: every pointer hop is a fault-tolerant
-/// `safe_read_*`, so 0, garbage, or a freed address yields `None` instead of a fault.
-///
-/// The caller owns lifetime. The walk finishes with a real `QueryInterface` on a
-/// candidate whose vtable lives in a d3d12 module, and a QI against an object the game
-/// has already freed is an access violation this crate cannot catch. Call only while the
-/// renderer that owns this nest is still live (the draw tick's model/vtable gate), never
-/// across menu->world teardown. Render thread only: the resolve caches and the shared
-/// `RB_*` D3D12 objects are used without locking.
+/// Same contract as [`find_d3d12_resource`].
 pub unsafe fn readback_excluding_rgba8(
     start: usize,
     exclude_start: usize,
@@ -41,45 +32,35 @@ pub use er_telemetry_core::counters::RB_FAST_BUFSIZE;
 pub use er_telemetry_core::counters::RB_FAST_FENCE;
 pub use er_telemetry_core::counters::RB_FAST_FENCEVAL;
 pub use er_telemetry_core::counters::RB_FAST_LIST;
-/// Per-frame readback resource cache (created once on the game device, reused every frame). The original
-/// per-call readback created a fresh command queue + allocator + list + fence + buffer each frame; under
-/// the loading screen that mostly failed at resource creation (command-queue creation is limited), so the
-/// readback published only ~4x and the displayed head froze. Caching them lets the per-frame readback be a
-/// cheap reset+copy+wait, so it publishes every frame and the overlay re-uploads the tracking head per
-/// frame. Raw COM pointers owned by these statics (released only on dims change).
+/// Per-frame readback objects, created once on the game device: per-call command-queue creation
+/// mostly failed during the loading screen. Raw COM pointers owned here, released on a dims change.
 pub use er_telemetry_core::counters::RB_FAST_QUEUE;
 
-/// RAM oracle: number of published frames where the depth key actually cut out a background (i.e. the depth
-/// buffer read back with clean bg/head separation and `>0` pixels were set to alpha 0). `oracle_depth_key_
-/// applied` -- a pixel/native semaphore that the transparent-background cutout is live (not a screenshot).
+/// Published frames where the depth key cut out a background (`oracle_depth_key_applied`).
 pub use er_telemetry_core::counters::DEPTH_KEY_APPLIED;
-/// RAM oracle: last frame's background-masked fraction, in whole percent (0..=100). `oracle_depth_key_bg_pct`.
-/// A plausible portrait cutout is a large minority/majority of the frame (bg dominates a centered head).
+/// Last frame's background-masked fraction, whole percent (`oracle_depth_key_bg_pct`).
 pub use er_telemetry_core::counters::DEPTH_KEY_BG_PCT;
-/// Frames whose fresh depth was degenerate for masking (no histogram gap, or a mask cutting under the
-/// publish floor). Throttles the recurring depth diagnostic (a whole window sat in
-/// the lowmask band and the one-shot diag from boot left it invisible). `oracle_depth_key_degenerate`.
+/// Frames whose fresh depth was degenerate for masking (no histogram gap, or a cut under the publish
+/// floor); throttles the recurring depth diagnostic. `oracle_depth_key_degenerate`.
 pub use er_telemetry_core::counters::DEPTH_KEY_DEGENERATE;
 /// One-shot `depth-key` diagnostic latch (logs corner/center/min/max depth + masked fraction once).
 pub use er_telemetry_core::counters::DEPTH_KEY_DIAG_LOGGED;
-/// RAM oracle: number of frames the mask was RECALCULATED fresh from a valid depth buffer (vs reused from
-/// cache). `oracle_depth_key_fresh`; `applied - fresh` = cached reuses. Proves the recalc-and-cache loop.
+/// Frames whose mask was recomputed from fresh depth (`oracle_depth_key_fresh`); `applied - fresh` =
+/// cached reuses.
 pub use er_telemetry_core::counters::DEPTH_KEY_FRESH;
 /// One-shot latch for the interior-histogram ground-truth dump when even the valley pass fails.
 pub use er_telemetry_core::counters::DEPTH_KEY_HIST_DUMPED;
-/// One-shot latch for the no-gap / dims-mismatch `depth-key` skip diagnostic (separate from the success
-/// latch so both a good frame and a skipped frame are each visible once in the log).
+/// One-shot latch for the no-gap / dims-mismatch `depth-key` skip diagnostic.
 pub use er_telemetry_core::counters::DEPTH_KEY_NOGAP_LOGGED;
 /// Degenerate frames recovered by the second-pass histogram (clear-plane extremes excluded) --
 /// the backdrop-geometry windows' masks. `oracle_depth_key_second_pass`.
 pub use er_telemetry_core::counters::DEPTH_KEY_SECOND_PASS;
 pub use er_telemetry_core::counters::PROFILE_LOWMASK_SHARE_MAX;
-/// Per-window MIN transparent share (percent) among published frames (usize::MAX = none published) and
-/// max share among lowmask-held frames -- the two sides of the floor, for setting it from evidence.
+/// Per-window min transparent share (percent) among published frames (usize::MAX = none) and max
+/// among lowmask-held frames: the two sides of the floor.
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SHARE_MIN;
-/// Keyed+clean frames held because their mask/head coherence (IoU) was below MASK_HEAD_IOU_MIN --
-/// the "cut the wrong 34%" frames (user 2026-07-03: displayed heads whose backdrop was not keyed
-/// out right; the share floor checks how much is cut, IoU checks where). Plus its window mark.
+/// Keyed+clean frames held because their mask/head IoU was below MASK_HEAD_IOU_MIN: the share floor
+/// checks how much is cut, IoU checks where.
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_BADIOU;
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_BADIOU_WINDOW_MARK;
 pub use er_telemetry_core::counters::RB_DEPTH_ALLOC;
@@ -88,37 +69,27 @@ pub use er_telemetry_core::counters::RB_DEPTH_BUFSIZE;
 pub use er_telemetry_core::counters::RB_DEPTH_FENCE;
 pub use er_telemetry_core::counters::RB_DEPTH_FENCEVAL;
 pub use er_telemetry_core::counters::RB_DEPTH_LIST;
-/// Per-frame depth readback cache (separate from RB_FAST_* so the color and depth readbacks never share a
-/// command list / fence across the two calls in one draw tick). Same create-once + reset+copy+wait pattern.
-/// The depth sibling is `R32G8X24_TYPELESS` (fmt 19); we copy plane 0 (the R32 float depth) and reinterpret
-/// each 4-byte texel as `f32`. Raw COM pointers owned by these statics (released only on footprint change).
+/// Per-frame depth readback objects, separate from RB_FAST_* so the two readbacks never share a list
+/// or fence. The depth sibling is `R32G8X24_TYPELESS` (fmt 19); plane 0 (R32 float) is copied and
+/// read as `f32`. Raw COM pointers owned here, released on a footprint change.
 pub use er_telemetry_core::counters::RB_DEPTH_QUEUE;
-/// Last RECALCULATED depth-key mask (w, h, per-pixel: 1 = background/cut, 0 = keep). The offscreen depth
-/// buffer only carries real content on genuine re-render frames; on the many frames it reads back cleared,
-/// we re-apply this cached mask so the cutout stays stable. It is RECALCULATED whenever fresh depth is
-/// available (tracking a real re-render) and only cached for the dead frames in between -- never frozen.
+/// Last computed depth-key mask (w, h, per pixel: 1 = background/cut, 0 = keep). Depth carries
+/// content only on re-render frames; on frames it reads back cleared, this mask is re-applied.
 pub static LAST_DEPTH_MASK: Mutex<Option<(usize, usize, Vec<u8>)>> = Mutex::new(None);
 /// Incarnation the currently-cached `LAST_DEPTH_MASK` was computed for (0 = none / cleared).
 pub use er_telemetry_core::counters::LAST_DEPTH_MASK_INCARNATION;
-/// Fail-fast desync semaphore: count of frames that reused the cached depth mask while the live portrait
-/// incarnation differs from the one the cache was computed for -- a prior character's mask on the new
-/// head. It trips early + deterministically (the 2nd character of a switch chain), so a run can stop in
-/// ~40s instead of six minutes. Exposed as `oracle_portrait_mask_stale_reuse`.
+/// Frames that reused the cached mask under a different portrait incarnation: a prior character's
+/// mask on the new head (`oracle_portrait_mask_stale_reuse`).
 pub use er_telemetry_core::counters::PROFILE_MASK_STALE_REUSE;
 pub use er_telemetry_core::counters::PROFILE_MASK_STALE_REUSE_LOGGED;
-/// Current portrait character incarnation (drive slot + 1; 0 = unset), set by the per-frame drive so the
-/// mask cache can be tagged with the character it was computed for. A depth mask reused across a change
-/// of this value means the previous character's silhouette is being applied to the new character's head
-/// -- the 2nd-character depth-mask desync (user 2026-07-03). See `PROFILE_MASK_STALE_REUSE`.
+/// Current portrait incarnation (drive slot + 1; 0 = unset), tagged onto the mask cache. See
+/// `PROFILE_MASK_STALE_REUSE`.
 pub use er_telemetry_core::counters::PROFILE_PORTRAIT_INCARNATION;
-/// Fail-fast mask/head coherence semaphore (the 2nd-character desync is a fresh-but-wrong mask: masks are
-/// recomputed every frame, so it is not a cache reuse). Per published frame, IoU of the kept cutout region
-/// (mask==0) vs the colour's own head (pixels far from the background colour). A correct mask keeps the
-/// head -> high IoU; a fresh mask of a wrong depth silhouette (stale depth content on the new character)
-/// keeps a region that does not match this head -> low IoU. For dark characters whose colour-head is a
-/// sliver (Sacred Bean) the score is head-coverage instead of symmetric IoU -- see
-/// `mask_head_iou`. `_last` is an oracle; `_total` counts gross
-/// mismatches; a sustained gross mismatch (streak) abort()s during the repro so the run stops fast.
+/// Mask/head coherence: per published frame, the IoU of the kept region (mask == 0) against the
+/// color's own head (pixels far from the background color). A fresh mask of a wrong depth
+/// silhouette scores low. For dark characters whose color head is a sliver the score is head
+/// coverage instead (see `mask_head_iou`). `_total` counts gross mismatches; a sustained streak
+/// aborts the run.
 pub const MASK_HEAD_IOU_MIN: usize = 25;
 pub const MASK_HEAD_ABORT_STREAK: usize = 20;
 pub static PROFILE_MASK_HEAD_IOU_LAST: AtomicUsize = AtomicUsize::new(100);
@@ -129,77 +100,49 @@ pub use er_telemetry_core::counters::RB_COH_ALLOC;
 pub use er_telemetry_core::counters::RB_COH_FENCE;
 pub use er_telemetry_core::counters::RB_COH_FENCEVAL;
 pub use er_telemetry_core::counters::RB_COH_LIST;
-/// Coherent color+depth readback cache (bug #3 fix). One queue/allocator/list/fence records both the
-/// color and depth copies, so they are captured at the same GPU submission -- unlike the separate
-/// RB_FAST_* (color) and RB_DEPTH_* (depth) paths, between whose independent fences the game's async
-/// render can advance the RT (color=frameN, depth=frameN+1 -> the mask shape mismatches the head).
-/// Separate readback buffers for color and depth (resized on footprint change). Raw COM owned here.
-// The queue/allocator/list/fence stay single and shared: the render thread waits on the fence each frame,
-// so the GPU is idle before the next reuse and `allocator.Reset()` remains safe with one allocator. Only
-// the readback staging buffers ring (Step 2 worker offload), because the worker maps + de-swizzles a slot
-// after the wait while the render thread copies the next frame into a different slot's buffers.
+/// Coherent color+depth readback objects: one list and fence record both copies, so they capture
+/// the same GPU submission (with separate fences the game can advance the RT between them). The
+/// render thread waits each frame, so one allocator is safe to reset; only the staging buffers ring,
+/// because the worker de-swizzles one slot while the next frame copies into another. Raw COM owned
+/// here.
 pub use er_telemetry_core::counters::RB_COH_QUEUE;
-/// Staging-buffer RING size (Step 2). 3 slots: one being copied-into by the render thread, one (or more)
-/// being de-swizzled/consumed by the worker, and headroom so the render thread rarely has to drop.
+/// Staging ring size: one slot being copied, one being consumed, and headroom.
 pub const RB_COH_RING: usize = 3;
-/// Ring slot lifecycle state. Free = available for the render thread to claim; Busy = the render thread
-/// copied into it (or the worker is consuming it). The render thread claims free->busy with a CAS; the
-/// worker sets it back to free after it has finished de-swizzling + publishing (even on panic).
+/// Ring slot state. The render thread claims free->busy with a CAS; the worker frees it after
+/// publishing (even on panic).
 pub const RB_SLOT_FREE: usize = 0;
 pub const RB_SLOT_BUSY: usize = 1;
 pub static RB_COH_SLOT_STATE: [AtomicUsize; RB_COH_RING] =
     [const { AtomicUsize::new(RB_SLOT_FREE) }; RB_COH_RING];
-/// Per-slot color/depth readback staging buffers + their footprint sizes (resized once per slot on the
-/// first frame; the RT size is fixed per run). Raw COM owned here (process-lifetime statics).
+/// Per-slot color/depth staging buffers and their footprint sizes. Raw COM owned here.
 pub static RB_COH_CBUF: [AtomicUsize; RB_COH_RING] = [const { AtomicUsize::new(0) }; RB_COH_RING];
 pub static RB_COH_CBUFSIZE: [AtomicU64; RB_COH_RING] = [const { AtomicU64::new(0) }; RB_COH_RING];
 pub static RB_COH_DBUF: [AtomicUsize; RB_COH_RING] = [const { AtomicUsize::new(0) }; RB_COH_RING];
 pub static RB_COH_DBUFSIZE: [AtomicU64; RB_COH_RING] = [const { AtomicU64::new(0) }; RB_COH_RING];
 /// Round-robin frame counter for choosing the next ring slot.
 pub use er_telemetry_core::counters::RB_COH_FRAME;
-/// Frames whose readback was dropped because the chosen ring slot was still busy (the worker had not
-/// finished consuming it). Intended backpressure -- the render thread never blocks. Telemetry.
+/// Frames dropped because the chosen ring slot was still busy.
 pub use er_telemetry_core::counters::RB_COH_SLOT_BUSY_DROPS;
 /// One coherently-captured depth frame: `(dw, dh, depth, depth_cand)` -- dimensions, the de-swizzled
 /// f32 depth plane, and the candidate pointer the plane was read from (identity proof).
 pub type CoherentDepth = (u32, u32, Vec<f32>, usize);
-/// Depth captured COHERENTLY with the current color frame, stashed by
-/// `readback_offscreen_fast_coherent` for the same draw tick's `apply_depth_alpha_key` to consume via
-/// `take_coherent_depth`. Single render-thread producer/consumer within one tick; the producer always
-/// sets it (coherent success) or clears it (fallback) each frame, so a later frame never reads a stale
-/// depth. `None` -> the mask path reads depth fresh (the legacy separate read).
-/// (Step 2: bypassed -- the worker reads depth from the staging slot; left per the design note.)
+/// Depth captured with the current color frame (uncalled: nothing writes it now; the worker reads
+/// depth from the staging slot).
 #[allow(dead_code)]
 pub static COHERENT_DEPTH: Mutex<Option<CoherentDepth>> = Mutex::new(None);
 pub use er_telemetry_core::counters::COHERENT_READ_FALLBACK;
-/// Instrumentation the first coherent pass lacked: how many draw ticks the coherent color+depth readback
-/// succeeded (`_OK`) vs fell back to the separate color+depth path (`_FALLBACK`). Exposed as oracles so a
-/// run proves whether the single-fence path is actually engaging (not silently degrading).
+/// Draw ticks where the coherent readback succeeded (`_OK`) or fell back (`_FALLBACK`).
 pub use er_telemetry_core::counters::COHERENT_READ_OK;
 
-// Cached backbuffer READBACK + upload buffers for the alpha-honoring CPU-blend composite (sized to the
-// centered portrait region's copyable footprint in the backbuffer's format). The composite reads the live
-// backbuffer region, blends the portrait over it honoring per-pixel alpha (bg alpha 0 => loading screen
-// shows through), and writes the blended region back -- all with the existing copy primitives, so no new
-// PSO/shader/RTV pipeline is needed. Owned raw COM pointers (released only on footprint change).
-// (Design note only: the statics it described are gone, so this is not a doc comment -- as `///` it
-// would silently attach to the next item.)
-
-/// DETERMINISTICALLY resolve the content RT's vkd3d `ID3D12Resource` from a CSGxTexture by following the
-/// fixed wrapper chain (bd live-portrait-d3d12-resource-buried-in-gx-wrapper-nest, RE'd from a live dump),
-/// validating each hop's vtable so a layout change fails closed instead of dereferencing garbage. No
-/// memory scan / QI of arbitrary objects -> nothing to race the teardown free. Returns an AddRef'd ref.
+/// Resolve the content RT's vkd3d `ID3D12Resource` from a CSGxTexture by the fixed wrapper chain
+/// (see `GX_RES_CHAIN_*`), validating each hop's vtable; no scan, so nothing races the teardown
+/// free. Returns an AddRef'd ref.
 ///
 /// # Safety
 ///
-/// `srv_gx` carries no precondition -- every hop is read through `safe_read_*` and each
-/// vtable is checked against the game image or a d3d12 module, so a wrong or stale
-/// pointer fails closed with `None`.
-///
-/// The caller owns LIFETIME: the final hop is a `QueryInterface`, which faults
-/// uncatchably if the object was already freed, so the owning renderer must still be
-/// live. The returned reference is AddRef'd and is released by dropping it. Render
-/// thread only.
+/// Any `srv_gx` is accepted: every hop is `safe_read_*` and vtable-checked. The final
+/// `QueryInterface` faults uncatchably on a freed object, so the owning renderer must be live.
+/// Render thread only.
 pub unsafe fn resolve_content_resource_deterministic(srv_gx: usize) -> Option<ID3D12Resource> {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let valid = |p: usize| p != 0 && p != null && p > 0x10000;
@@ -218,14 +161,9 @@ pub unsafe fn resolve_content_resource_deterministic(srv_gx: usize) -> Option<ID
     let in_d3d = |vt: usize| d3d.iter().any(|&(lo, hi)| lo <= vt && vt < hi);
     // RVA of a vtable (vt - base) for logging; usize::MAX if not in the game image.
     let rva = |vt: usize| if vt >= base { vt - base } else { usize::MAX };
-    // Diagnostic (first few attempts, even on failure): dump the actual chain hops + vtable RVAs so the
-    // exact offsets/vtables for the build-own renderer (which differs from the menu ProfileSelect one the
-    // chain was first RE'd from) can be read off the log and the constants corrected.
     let read = |p: usize| unsafe { safe_read_usize(p) }.unwrap_or(0);
-    // DIAGNOSTIC: dump the CSOffscreenGxTexture (srv_gx+0x10) field layout -- each qword 0x08..0x60 with
-    // its pointee's vtable RVA + whether that pointee is a d3d12 object -- so the path to the real
-    // ID3D12Resource for the build-own renderer can be read off the log. Only when h1 is the expected
-    // CSOffscreenGxTexture, throttled to the first ~4 dumps.
+    // First 4 attempts: dump the CSOffscreenGxTexture's qwords 0x08..0x60 with each pointee's vtable
+    // RVA, since our own renderer's layout differs from the menu one the chain was taken from.
     let h1d = read(srv_gx + 0x10);
     if h1d != 0
         && read(h1d)
@@ -296,32 +234,16 @@ pub unsafe fn resolve_content_resource_deterministic(srv_gx: usize) -> Option<ID
     Some(res.clone()) // AddRef -- caller owns this ref
 }
 
-/// Live-tracking readback: resolve the built renderer's content RT once via the DETERMINISTIC GX wrapper
-/// chain (no scan), cache it AddRef'd, then re-copy the cached resource every frame. The crash that killed
-/// per-frame tracking was the old `find_d3d12_resource_ex` scan QI'ing the D3D12 object list every readback
-/// -- during the menu->world teardown it QIs a freed object -> uncatchable AV. With the deterministic chain
-/// there is no scan, and the cached resource is our built renderer's RT (our lifetime), so per-frame
-/// re-copy is safe through the whole loading screen -> the portrait refreshes without crashing.
-/// `srv_gx` is the renderer offscreen's CSGxTexture; `start` is the offscreen nest (`renderer+0xa8`)
-/// that `readback_offscreen_rgba8` reads the real head from.
+/// Resolve the built renderer's content RT once, cache it AddRef'd, and re-copy it every frame with
+/// the `RB_FAST_*` objects. A per-frame scan QI'd a freed object during the menu->world teardown;
+/// the cached resource is our own renderer's RT. `srv_gx` is the offscreen's CSGxTexture, `start`
+/// the offscreen nest (`renderer+0xa8`).
 ///
 /// # Safety
 ///
-/// The address argument carries no precondition: every pointer hop is a fault-tolerant
-/// `safe_read_*`, so 0, garbage, or a freed address yields `None` instead of a fault.
-///
-/// The caller owns lifetime. The walk finishes with a real `QueryInterface` on a
-/// candidate whose vtable lives in a d3d12 module, and a QI against an object the game
-/// has already freed is an access violation this crate cannot catch. Call only while the
-/// renderer that owns this nest is still live (the draw tick's model/vtable gate), never
-/// across menu->world teardown. Render thread only: the resolve caches and the shared
-/// `RB_*` D3D12 objects are used without locking.
-///
-/// Additionally, every call after the first re-copies the raw pointer cached in
-/// `PROFILE_LIVE_RT_RES`, borrowing it as an `ID3D12Resource` without re-validating it.
-/// That cache is sound only because the resource is our own built renderer's RT; a
-/// caller that tears that renderer down without clearing the cache turns this into a
-/// dereference of freed memory.
+/// Same contract as [`find_d3d12_resource`]. Later calls borrow the pointer cached in
+/// `PROFILE_LIVE_RT_RES` without revalidating it, so tearing that renderer down without clearing
+/// the cache makes this a use-after-free.
 pub unsafe fn readback_cached_content_rgba8(
     start: usize,
     srv_gx: usize,
@@ -329,22 +251,12 @@ pub unsafe fn readback_cached_content_rgba8(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let cached = PROFILE_LIVE_RT_RES.load(Ordering::SeqCst);
         if cached != 0 {
-            // Re-copy the cached resource -- No scan, no chain walk. Borrow then clone (AddRef) to pass by
-            // value into the readback (which drops that clone normally).
             let raw = cached as *mut c_void;
             let res = ID3D12Resource::from_raw_borrowed(&raw)?;
-            // Cached-resource readback: reuse RB_FAST_* objects so this succeeds every frame (the per-call
-            // version created a new queue each frame and mostly failed -> published only ~4x).
             return readback_resource_cached_fast(res.clone());
         }
-        // First resolve: deterministic chain (no scan); else a one-time scan of the OFFSCREEN nest, then
-        // cache an AddRef'd ref for all future frames. The build-own (post-Continue) renderer's GX wrapper
-        // layout differs from the menu renderer the chain was RE'd from -- the det-resolve-dump shows
-        // h1+0x18 is null there, so hop 2 fails closed; And scanning `srv_gx` itself finds nothing. The
-        // proven head path is `find_d3d12_resource(start)` over the OFFSCREEN nest (renderer+0xa8) -- the
-        // exact resolve `readback_offscreen_rgba8(off)` uses to read back the real head (dumped as slot
-        // 100). The teardown-race AV was a per-frame scan; a one-time scan while the renderer is alive
-        // mid-loading, cached here, never re-scans -> no race.
+        // The chain first, else one scan of the offscreen nest (our renderer's h1+0x18 is null, so
+        // hop 2 fails there). A one-time scan while the renderer is alive cannot race the teardown.
         let (resource, how) = match resolve_content_resource_deterministic(srv_gx) {
             Some(r) => (r, "deterministic chain"),
             None => (find_d3d12_resource(start)?, "one-time offscreen nest scan"),
@@ -361,22 +273,9 @@ pub unsafe fn readback_cached_content_rgba8(
 
 /// # Safety
 ///
-/// The address argument carries no precondition: every pointer hop is a fault-tolerant
-/// `safe_read_*`, so 0, garbage, or a freed address yields `None` instead of a fault.
-///
-/// The caller owns lifetime. The walk finishes with a real `QueryInterface` on a
-/// candidate whose vtable lives in a d3d12 module, and a QI against an object the game
-/// has already freed is an access violation this crate cannot catch. Call only while the
-/// renderer that owns this nest is still live (the draw tick's model/vtable gate), never
-/// across menu->world teardown. Render thread only: the resolve caches and the shared
-/// `RB_*` D3D12 objects are used without locking.
-///
-/// This is the raw inner body with no `catch_unwind` of its own, so a panic unwinds into
-/// whatever called it -- across the game's frames when that caller is a detour. Call it
-/// only from inside an existing `catch_unwind`, as `readback_offscreen_rgba8` does.
+/// Same contract as [`find_d3d12_resource`], and no `catch_unwind` of its own: call it only from
+/// inside one, as `readback_offscreen_rgba8` does.
 pub unsafe fn readback_offscreen_rgba8_inner(gpu_child: usize) -> Option<(u32, u32, Vec<u8>)> {
-    // Scan the wrapper nest for the real VKD3D ID3D12Resource (validated TEXTURE2D, QI-owned ref;
-    // its Drop balances the QI AddRef, so the game's object is left net-untouched).
     let resource = unsafe { find_d3d12_resource(gpu_child) }?;
     unsafe { readback_resource_rgba8_inner(resource) }
 }
@@ -391,7 +290,6 @@ unsafe fn readback_resource_rgba8_inner(resource: ID3D12Resource) -> Option<(u32
     let width = desc.Width as u32;
     let height = desc.Height;
     let format = desc.Format;
-    // Record the source render-target format for telemetry (best-effort even for unhandled formats).
     LOADING_BG_PORTRAIT_FORMAT.store(format.0 as usize, Ordering::SeqCst);
     if width == 0 || height == 0 || width > MAX_RT_DIM || height > MAX_RT_DIM {
         append_autoload_debug(format_args!(
@@ -422,8 +320,7 @@ unsafe fn readback_resource_rgba8_inner(resource: ID3D12Resource) -> Option<(u32
         return None;
     }
 
-    // READBACK buffer sized to the footprint, created on the game's device so CopyTextureRegion is
-    // valid cross-resource.
+    // On the game's device, so CopyTextureRegion is valid across resources.
     let heap_props = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_READBACK,
         CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
@@ -584,21 +481,14 @@ unsafe fn readback_resource_rgba8_inner(resource: ID3D12Resource) -> Option<(u32
     Some((width, height, out))
 }
 
-/// Per-frame readback of `resource` reusing the CACHED `RB_FAST_*` queue/allocator/list/fence/buffer
-/// (created once on the game device). Identical copy+wait+de-swizzle to `readback_resource_rgba8_inner`
-/// but it does not create new D3D12 objects each call -- which is why the per-call version published only
-/// ~4x under loading (command-queue creation kept failing). With the cache the readback succeeds every
-/// frame so the displayed head follows the cursor. Returns `None` on any failure (draws the last frame).
+/// `readback_resource_rgba8_inner` with the cached `RB_FAST_*` objects instead of new ones per call.
+/// `None` on any failure.
 ///
 /// # Safety
 ///
-/// `resource` must be a live `ID3D12Resource` created on the same device the cached
-/// `RB_FAST_*` queue/allocator/list/fence were created on; beyond its own `GetDesc` and
-/// `GetDevice` it is used without further validation.
-///
-/// The `RB_FAST_*` objects are process-global and are reset, recorded into, submitted
-/// and waited on with no locking, so this may only be called from one thread (the render
-/// thread). Two concurrent calls corrupt the shared command allocator.
+/// `resource` must be a live `ID3D12Resource` on the device the `RB_FAST_*` objects were created
+/// on. Those objects are unlocked, so render thread only: two concurrent calls corrupt the shared
+/// allocator.
 pub unsafe fn readback_resource_cached_fast(
     resource: ID3D12Resource,
 ) -> Option<(u32, u32, Vec<u8>)> {
@@ -632,7 +522,7 @@ pub unsafe fn readback_resource_cached_fast(
     if total_bytes == 0 || footprint.Footprint.RowPitch == 0 {
         return None;
     }
-    // Create the cached queue/allocator/list/fence once (the list is left Closed so the first Reset works).
+    // Created once; the list is left closed so the first Reset works.
     if RB_FAST_QUEUE.load(Ordering::SeqCst) == 0 {
         let queue_desc = D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -654,7 +544,6 @@ pub unsafe fn readback_resource_cached_fast(
         RB_FAST_LIST.store(list.into_raw() as usize, Ordering::SeqCst);
         RB_FAST_FENCE.store(fence.into_raw() as usize, Ordering::SeqCst);
     }
-    // (Re)create the cached readback buffer if the footprint size changed (it won't for a fixed RT).
     if RB_FAST_BUFSIZE.load(Ordering::SeqCst) != total_bytes {
         let heap_props = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_READBACK,
@@ -812,30 +701,12 @@ pub unsafe fn readback_resource_cached_fast(
     Some((width, height, out))
 }
 
-/// Per-frame depth readback of the offscreen scene's depth-stencil sibling (the `R32G8X24_TYPELESS`
-/// buffer next to the color RT in the same wrapper nest). Returns `(width, height, depth_f32)` where each
-/// element is the plane-0 R32 float depth. `None` on any failure (the caller then leaves the color buffer
-/// fully opaque -- fail-open, no cutout). Same catch_unwind + never-touch-the-game contract as the color
-/// readback. Used by `apply_depth_alpha_key` to derive the transparent-background alpha mask.
-///
-/// NOTE (worker offload, 2026-07-06): no longer on the live path -- the coherent readback captures depth
-/// with the color on one fence and the render thread hands it to the consume worker, so the separate-fence
-/// depth read is unused. Retained as the proven standalone depth-readback for reference.
+/// Standalone readback of the offscreen depth sibling (uncalled: the coherent readback captures
+/// depth with color on one fence). Returns `(width, height, plane-0 R32 depth, candidate)`.
 ///
 /// # Safety
 ///
-/// The address argument carries no precondition: every pointer hop is a fault-tolerant
-/// `safe_read_*`, so 0, garbage, or a freed address yields `None` instead of a fault.
-///
-/// The caller owns lifetime. The walk finishes with a real `QueryInterface` on a
-/// candidate whose vtable lives in a d3d12 module, and a QI against an object the game
-/// has already freed is an access violation this crate cannot catch. Call only while the
-/// renderer that owns this nest is still live (the draw tick's model/vtable gate), never
-/// across menu->world teardown. Render thread only: the resolve caches and the shared
-/// `RB_*` D3D12 objects are used without locking.
-///
-/// Same single-thread rule as the color path: the cached `RB_DEPTH_*` objects are shared
-/// without locking.
+/// Same contract as [`find_d3d12_resource`]; the `RB_DEPTH_*` objects are unlocked too.
 #[allow(dead_code)]
 pub unsafe fn readback_depth_fast(gpu_child: usize) -> Option<(u32, u32, Vec<f32>, usize)> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
@@ -846,11 +717,9 @@ pub unsafe fn readback_depth_fast(gpu_child: usize) -> Option<(u32, u32, Vec<f32
     .flatten()
 }
 
-/// Depth twin of `readback_resource_cached_fast`: reset+copy+wait using the dedicated `RB_DEPTH_*` cached
-/// objects, but it copies plane 0 (subresource 0 = the R32 float depth of the `R32G8X24_TYPELESS` buffer)
-/// and reinterprets each 4-byte texel as `f32`. No RB swap / no LOADING_BG_PORTRAIT_FORMAT write (that is
-/// the color format telemetry). The `GetCopyableFootprints(&desc, 0, 1, ..)` call yields the plane-0
-/// footprint directly, so the copy is plane-correct without hand-computing plane sizes.
+/// Depth twin of `readback_resource_cached_fast` on the `RB_DEPTH_*` objects: copies plane 0 (the
+/// R32 depth of `R32G8X24_TYPELESS`, whose footprint `GetCopyableFootprints(&desc, 0, 1, ..)` gives
+/// directly) and reads each texel as `f32`.
 unsafe fn readback_depth_resource_cached(resource: ID3D12Resource) -> Option<(u32, u32, Vec<f32>)> {
     let mut device_opt: Option<ID3D12Device> = None;
     unsafe { resource.GetDevice(&mut device_opt) }.ok()?;
@@ -861,7 +730,6 @@ unsafe fn readback_depth_resource_cached(resource: ID3D12Resource) -> Option<(u3
     if width == 0 || height == 0 || width > MAX_RT_DIM || height > MAX_RT_DIM {
         return None;
     }
-    // Plane 0 (subresource 0) copyable footprint -- the R32 depth plane, 4 bytes/texel, 256-aligned rows.
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let mut total_bytes: u64 = 0;
     unsafe {

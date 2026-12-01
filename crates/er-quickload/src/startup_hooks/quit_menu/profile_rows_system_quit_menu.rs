@@ -6,10 +6,8 @@ pub(crate) fn system_quit_list_slot_addr(list: usize, slot: usize) -> usize {
         .wrapping_add(slot * std::mem::size_of::<usize>())
 }
 
-// The System-window hide/restore now lives in `er-quit-menu-core`, so a standalone quit-menu
-// shell can put the pause menu behind its ProfileSelect overlay and take it back afterwards. These
-// wrappers keep this crate's call sites unchanged and supply the steps only a host with a character
-// switch behind it can perform.
+// The System-window hide/restore lives in `er-quit-menu-core`; these wrappers supply the steps only
+// a host with a character switch can perform.
 use er_quit_menu_core::system_windows::{self, SystemWindowHooks};
 
 pub(crate) use er_quit_menu_core::system_windows::{
@@ -28,12 +26,9 @@ fn switch_in_flight() -> bool {
 ///
 /// Menu-pump context, the same one the restore runs in.
 unsafe fn switch_restore(base: usize, source: &str) -> bool {
-    // Keep the native quit-save unblocked every frame the switch is active. On a 2nd in-process
-    // switch a stale `CSMenuMan->disableSaveMenu` aborts the quit-save so `bc4` freezes at 1 and the
-    // world never tears down; clearing it once at the request can be re-set before the save
-    // orchestrator polls, so it is cleared here too (a no-op once it is 0).
+    // Cleared every frame of the switch, not only at the request: it can be re-set before the save
+    // orchestrator polls. See `system_quit_clear_disable_save_menu`.
     unsafe { system_quit_clear_disable_save_menu(base, source) };
-    // Diagnostic: name which of the save orchestrator's three gates is freezing `bc4` at 1.
     unsafe { system_quit_log_save_gates(base, source) };
     let system_dialog = SYSTEM_QUIT_QUICKLOAD_RETURN_CHAIN_SYSTEM_DIALOG.load(Ordering::SeqCst);
     let submitted =
@@ -89,15 +84,11 @@ pub(crate) fn system_quit_read_wide_resource_name(ptr: usize) -> String {
 }
 
 /// Clear a stale `CSMenuMan->disableSaveMenu` (BOOL @ +0x13c) so the native quit-save can run during a
-/// System->Quit switch. RE of the 1.16.1 dump (2026-07-16, persistent Ghidra project) proved the quit-save
-/// (GameMan `bc4` 1->2 pump `FUN_14067b840`/`FUN_14067ba30`, and `ShouldSave`) ABORTS -- clearing
-/// `saveRequested` -- the instant this byte is non-zero (`CanShowSaveMenu` returns it directly). On a 2nd
-/// in-process switch it is left set from the prior switch's menu flow, so the quit-save never runs, `bc4`
-/// freezes at 1, and the world never tears down (the switch-2 soft-lock). Switch 1 has it 0. Called every
-/// frame the switch is active so it holds until the game's save orchestrator polls `saveRequested`, plus
-/// once at the return-title request for pre-clear telemetry. Returns the pre-clear value (-1 if CSMenuMan
-/// unavailable). Only ever called from switch-active paths, and a no-op when already 0, so normal-gameplay
-/// save-disable behaviour is untouched.
+/// System->Quit switch. RE of the 1.16.1 dump (2026-07-16): the quit-save (GameMan `bc4` 1->2 pump
+/// `FUN_14067b840`/`FUN_14067ba30`, and `ShouldSave`) aborts, clearing `saveRequested`, while this byte
+/// is non-zero (`CanShowSaveMenu` returns it directly). A 2nd in-process switch inherits it set from
+/// the prior switch's menu flow, so `bc4` freezes at 1 and the world never tears down. Returns the
+/// pre-clear value (-1 if CSMenuMan is unavailable). Called only from switch-active paths.
 pub(crate) unsafe fn system_quit_clear_disable_save_menu(base: usize, source: &str) -> i32 {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     const HEAP_LO: usize = 0x10000;
@@ -128,16 +119,13 @@ pub(crate) unsafe fn system_quit_clear_disable_save_menu(base: usize, source: &s
 
 /// Drive the return-title predicate `GameMan+0xbc4` straight to ready(3) right after the native request
 /// set it to 1. Saving is disabled by design (the in-game "Save Game" button is the only save writer),
-/// so the game's quit-save -- which is the only thing that natively pumps bc4 1->2->3 (1.16.1 dump
-/// FUN_14067b840: the bc4 1->2 advance is welded to a successful disk write `cVar4 != 0`) -- will never
-/// run. Forcing bc4=ready here is the single deterministic write that completes the switch without a
-/// save: (a) it satisfies the final-functor gate in `product_core_autoload_tick` (which needs bc4==ready
-/// to submit the return-title job that sets rt5d and tears the old world down), and (b) it SUPPRESSES the
-/// quit-save itself -- the orchestrator's `ShouldSave` and `FUN_140679460` (1.16.1 dump) both require
-/// bc4 != 3, so no
-/// disk write is attempted and no "failed to save" popup can appear. Returns the pre-force bc4 value
-/// (-1 if GameMan unavailable). The incoming world's STEP_MoveMap(18) finalize gate (blocked while
-/// bc4 != 0) is released later by the deterministic streamed-and-parked bc4->0 clear on the game task.
+/// and the quit-save is the only native pump of bc4 1->2->3 (1.16.1 dump FUN_14067b840: the 1->2
+/// advance needs a successful disk write `cVar4 != 0`). Forcing ready (a) satisfies the final-functor
+/// gate in `product_core_autoload_tick`, which submits the return-title job that sets rt5d, and
+/// (b) suppresses the quit-save: `ShouldSave` and `FUN_140679460` (1.16.1 dump) both require
+/// bc4 != 3, so no disk write and no "failed to save" popup. Returns the pre-force value (-1 if
+/// GameMan is unavailable). The incoming world's STEP_MoveMap(18) finalize gate (blocked while
+/// bc4 != 0) is released later by the streamed-and-parked bc4->0 clear on the game task.
 pub(crate) unsafe fn system_quit_force_return_title_bc4_ready(base: usize, source: &str) -> i32 {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     const HEAP_LO: usize = 0x10000;
@@ -167,8 +155,8 @@ pub(crate) unsafe fn system_quit_force_return_title_bc4_ready(base: usize, sourc
 /// gates the save on three conditions, any of which blocks it and freezes `bc4` at 1: (a) `BOOL_143d856a0`
 /// -- the load-active / title-accept latch, 2.7.2.0 RVA `0x3d8c740` -- must be 0 (it returns early otherwise); (b)
 /// `GameMan->save_state` (== our b80 offset) must be 0 (`FUN_14067a170`); (c) the menu gate `FUN_14080d660`:
-/// `*(CSMenuMan+0x80)->0x290` (byte) == 0 and `->0x298` (qword) == 0. `save_state` is already 0 at the
-/// freeze, so this logs all three per-frame during the switch to name the actual blocker. Read-only.
+/// `*(CSMenuMan+0x80)->0x290` (byte) == 0 and `->0x298` (qword) == 0. Logs all three during the switch
+/// to name the blocker. Read-only.
 pub(crate) unsafe fn system_quit_log_save_gates(base: usize, source: &str) {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     const HEAP_LO: usize = 0x10000;
@@ -291,17 +279,11 @@ pub(crate) unsafe fn system_quit_submit_direct_return_title_chain(
         }
         return false;
     }
-    // Fire the native return-title request (2.7.2.0 0x67b6a0) -- the missing piece. It sets
-    // GameMan.saveRequested = true and GameMan+0xbc4 = 1 (== GAME_MAN_RETURN_TITLE_JOB_PREDICATE_READY).
-    // Without it, bc4 stays 0, so (a) the game never recognizes a return-to-title is pending and never
-    // saves+tears down the world, and (b) our final functor (title.rs, gated on bc4==ready) never fires,
-    // leaving the submitted chain job orphaned in a queue that stops being pumped once the menus close.
-    // Observed 2026-07-01: OK -> menus closed but still in-world, same char, functor_call_count=0,
-    // bc4=0, native_quit_action_count=0. The native Quit-Game does this request and the build+submit
-    // below; we were doing only the build+submit. It is a plain GameMan field write (+ 1.16.1 dump
-    // FUN_14080dd00),
-    // safe to call from this menu-pump-owned path. Fire once. See bd
-    // system-quit-loadjob-success-commits-phantom-load-2026-07-01.
+    // The native return-title request (2.7.2.0 0x67b6a0; 1.16.1 dump FUN_14080dd00) sets
+    // GameMan.saveRequested and GameMan+0xbc4 = 1. Without it bc4 stays 0: the game never sees a
+    // pending return-to-title and our final functor (gated on bc4==ready) never fires (observed
+    // 2026-07-01: menus closed, still in-world, functor_call_count=0). A plain GameMan field write,
+    // safe from this menu-pump-owned path. Fired once.
     if SYSTEM_QUIT_QUICKLOAD_RETURN_TITLE_REQUEST_COUNT.load(Ordering::SeqCst) == 0 {
         match game_rva(SYSTEM_QUIT_RETURN_TITLE_REQUEST_RVA) {
             Ok(req_addr) => {
@@ -309,13 +291,7 @@ pub(crate) unsafe fn system_quit_submit_direct_return_title_chain(
                     unsafe { std::mem::transmute(req_addr) };
                 unsafe { request_fn() };
                 SYSTEM_QUIT_QUICKLOAD_RETURN_TITLE_REQUEST_COUNT.fetch_add(1, Ordering::SeqCst);
-                // The request just set saveRequested + bc4=1. Saving is disabled by design (only the in-game
-                // "Save Game" button writes), so the game's quit-save -- the only native pump of bc4 1->2->3 --
-                // must not run. Drive bc4 straight to ready(3) ourselves: this fires the final functor (which
-                // needs bc4==ready) and suppresses the quit-save (ShouldSave/1.16.1 dump FUN_140679460
-                // require bc4 != 3), so
-                // the switch completes with no disk write and no "failed to save" popup. Deterministic, keyed on
-                // the request we just fired -- not a frame counter. See system_quit_force_return_title_bc4_ready.
+                // Keyed on the request just fired, not a frame counter.
                 let bc4_prev = unsafe { system_quit_force_return_title_bc4_ready(base, source) };
                 append_autoload_debug(format_args!(
                     "system-quit-quickload: native return-title REQUEST fired 0x{req_addr:x} source={source} -- set saveRequested + bc4=1, then forced bc4 {bc4_prev}->READY(3) (save disabled by design; functor can fire, quit-save suppressed)"
@@ -326,25 +302,16 @@ pub(crate) unsafe fn system_quit_submit_direct_return_title_chain(
             )),
         }
     }
-    // No native confirm chain is submitted (P0 fix, run br-20260831-160354-2513).
-    // `SYSTEM_QUIT_RETURN_TITLE_CHAIN_BUILDER_RVA` (2.7.2.0 0x79ea30) builds a
-    // FixOrderJobSequence of five jobs whose head is a MessageBox job (1.16.2 FUN_1407b73d0) carrying
-    // `GetGR_Dialogues(110000)` -- engus "Save the game and return to title menu?", anchor
-    // L"\u{6c7a}\u{5b9a}" -- the vanilla Quit-Game confirm. Submitting it is the sole reason a
-    // `CS::MessageBoxDialog` was ever built on the switch path (`msgbox-skip #0
-    // scope=switch-active`; game callers, as 2.7.2.0 return addresses: 0x1407b17f7 = the dialog
-    // factory 0x1407b1720, 0x1407ae5ec = CS::MenuWindowJob::Run, 0x1407ab5eb = FixOrderJobSequence::Run).
-    // The box's only semantic side effect is the user's yes/no gate on advancing that sequence to
-    // its final job, `SYSTEM_QUIT_RETURN_TITLE_FINAL_JOB_BUILDER_RVA` (2.7.2.0 0x1407a09c0; 1.16.2
-    // FUN_14079f690) -- which we
-    // already build and submit ourselves, without UI, from the bc4==ready path (that path also owns
-    // `system_quit_save_swap_recommit_after_return_title_save`, so it must stay where it is).
-    // With the head suppressed its factory returns null, and `MenuWindowJob::Run`'s
-    // `owningMenuWindow == 0` path sets MenuJobResult Failed -- terminal after one Run (hence
-    // exactly one msgbox-skip, never a #1), so the sequence aborts and jobs 2..5 never execute. The
-    // submit was pure overhead whose one observable effect was a MessageBoxDialog build, plus a job
-    // that held the queue not-ready and delayed the real final functor. Bump the counter that path
-    // gates on and submit nothing.
+    // No native confirm chain is submitted. `SYSTEM_QUIT_RETURN_TITLE_CHAIN_BUILDER_RVA` (2.7.2.0
+    // 0x79ea30) builds a five-job FixOrderJobSequence whose head is a MessageBox job (1.16.2
+    // FUN_1407b73d0) carrying `GetGR_Dialogues(110000)`, "Save the game and return to title menu?"
+    // (anchor L"\u{6c7a}\u{5b9a}"). Its only effect is the yes/no gate before the final job,
+    // `SYSTEM_QUIT_RETURN_TITLE_FINAL_JOB_BUILDER_RVA` (2.7.2.0 0x1407a09c0; 1.16.2 FUN_14079f690),
+    // which we submit without UI from the bc4==ready path (that path also owns
+    // `system_quit_save_swap_recommit_after_return_title_save`). Submitting the chain built a
+    // `CS::MessageBoxDialog` (callers 0x1407b17f7 in the factory 0x1407b1720, 0x1407ae5ec
+    // CS::MenuWindowJob::Run, 0x1407ab5eb FixOrderJobSequence::Run) and held the queue not-ready.
+    // The counter is what the bc4==ready path gates on.
     SYSTEM_QUIT_DIRECT_RETURN_TITLE_CHAIN_SUBMIT_COUNT.fetch_add(1, Ordering::SeqCst);
     append_autoload_debug(format_args!(
         "system-quit-quickload: direct return-title chain ARMED source={source} dialog=0x{system_dialog:x} queue=0x{queue:x} list=0x{list:x} -- native confirm chain 0x{SYSTEM_QUIT_RETURN_TITLE_CHAIN_BUILDER_RVA:x} deliberately NOT submitted (its head is the GR_Dialogues(110000) return-to-title MessageBox); the final functor fires from the bc4==READY path"
@@ -360,14 +327,11 @@ pub(crate) unsafe fn system_quit_profile_select_top_menu_tick() {
         return;
     }
     if profile == 0 {
-        // ProfileSelect has closed. Do not submit the return-title chain from this game-task tick:
-        // that runs concurrently with the game's own menu/Scaleform pump and corrupts it (observed:
-        // non-deterministic execute-fault jumping into Scaleform string data). The close is done in
-        // menu-pump ownership by the native confirm transition (dialog+0x1e8=Success pops the
-        // ProfileSelect window job) and the return-title submit is done in menu-pump ownership from
-        // the MenuWindowJob::Run hook. See bd system-quit-return-title-scaleform-race-2026-07-01.
-        // Save-picker navigation closes have a resubmit queued (menu-pump owned): the staged
-        // rows / applied preview must survive until the window reopens -- do not restore here.
+        // ProfileSelect has closed. Never submit the return-title chain from this game-task tick: it
+        // runs concurrently with the game's menu/Scaleform pump and corrupts it (observed: execute
+        // faults into Scaleform string data). The close and the submit both happen in menu-pump
+        // ownership (dialog+0x1e8=Success pops the window job; the MenuWindowJob::Run hook submits).
+        // A save-picker navigation close has a resubmit queued, and its staged rows must survive.
         if SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst) == SYSTEM_QUIT_QUICKLOAD_PHASE_IDLE
             && !save_picker_resubmit_pending()
         {
@@ -433,12 +397,11 @@ pub(crate) struct OptionSettingPaneSample {
     datatype: i32,
 }
 
-/// Read-ONLY: resolve one named child of the OptionSetting root proxy and read its
-/// DisplayInfo.Visible. Mirrors `push_stats_text_on_row`'s resolve/guard/release exactly -- native
+/// Read-only: resolve one named child of the OptionSetting root proxy and read its
+/// DisplayInfo.Visible, with `push_stats_text_on_row`'s resolve/guard/release: native
 /// `assignComponentWithName` into a zeroed out proxy, the 7e7 game-image guard on the vptr chain
-/// before any virtual dispatch, and `~CSScaleformValue` on the out proxy's embedded value (+0x28).
-/// Nothing is mutated; the `GetDisplayInfo` vcall only fills the caller's stack buffer. dtor is run
-/// exactly once for every resolved out proxy (never for an unresolved name).
+/// before any dispatch, and `~CSScaleformValue` on the out proxy's embedded value (+0x28), run once
+/// per resolved proxy.
 pub(crate) unsafe fn resolve_optionsetting_pane(
     base: usize,
     assign: unsafe extern "system" fn(usize, usize, usize) -> usize,
@@ -478,11 +441,9 @@ pub(crate) unsafe fn resolve_optionsetting_pane(
 }
 
 /// Read `DisplayInfo.Visible` from a `CSScaleformValue` at `cs_value`. Returns
-/// `(is_display, visible, datatype)`. Read-ONLY: the `GetDisplayInfo` vcall only fills a local buffer;
-/// this does not release the value (the caller owns lifetime -- an assign'd out proxy is dtor'd by the
-/// caller; an embedded proxy has nothing to release). 7e7 guard on the vptr chain before any dispatch:
-/// validate the vtable (`*objectInterface`) and the resolved fn are game-image-live (not the heap
-/// objectInterface instance itself). `safe_read` of `*objectInterface` fails closed if unmapped.
+/// `(is_display, visible, datatype)`. Read-only: the `GetDisplayInfo` vcall only fills a local buffer,
+/// and the caller owns the value's lifetime. 7e7 guard before any dispatch: the vtable
+/// (`*objectInterface`) and the resolved fn must be in the game image.
 pub(crate) unsafe fn read_scaleform_pane_visible(
     base: usize,
     cs_value: usize,
@@ -545,9 +506,8 @@ pub(crate) fn wide_ptr_starts_with_ascii(ptr: usize, ascii: &[u8]) -> bool {
 /// (`oracle_optionsetting_active_row_quit_label_mask`); the routing identity lives in
 /// `system_quit_row_label_at`.
 ///
-/// "Load Character from File" is tested before "Load Character", because the first string starts
-/// with the second and a prefix test in the other order would report every file-browse row as the
-/// character row. The pre-2026-07-31 labels did not overlap, so this order was arbitrary then.
+/// "Load Character from File" is tested before "Load Character" because the first starts with the
+/// second.
 pub(crate) fn optionsetting_quit_label_kind(label_ptr: usize) -> usize {
     if wide_ptr_starts_with_ascii(label_ptr, b"Save Game") {
         1
@@ -602,11 +562,9 @@ pub(crate) unsafe fn sample_optionsetting_active_row_table(
     .min(MAX_ROWS);
     let properties = current_dialog + PROPERTY_EDIT_DIALOG_PROPERTIES_1268_OFFSET;
     let aligned_properties = (properties + 0x7) & !0x7;
-    // Compare controllers, not the `+0xa8` "action object": that field is only `controller + 0x70`
-    // (the controller's own inline std::function storage), so an action comparison is a controller
-    // comparison in disguise -- and a captured controller from a dead dialog can be matched by a
-    // reused heap address. Requiring the row table's dialog removes that stale-match class; the mask
-    // stays purely diagnostic either way.
+    // Compare controllers: the `+0xa8` "action object" is only `controller + 0x70` (its inline
+    // std::function storage). Requiring the row table's dialog stops a dead dialog's captured
+    // controller matching a reused heap address. Diagnostic only.
     let table_dialog = SYSTEM_QUIT_ROW_TABLE_DIALOG.load(Ordering::SeqCst);
     let table_live = table_dialog != 0 && table_dialog == current_dialog;
     let quickload_controller = if table_live {
@@ -702,26 +660,17 @@ pub(crate) unsafe fn sample_optionsetting_active_row_table(
 
 /// Read-only oracle: on OptionSetting menu re-entry, read whether the option-row pane display
 /// objects are actually visible. Detects the "blank Game Options pane" bug (tab strip + footer
-/// render, row list is black) with no screenshot. This also owns the active Game Options tab-entry
-/// repair: when the visible selected tab is 0, re-assert the cached/native Game Options pane once on
-/// entry so stale Quit-tab rows cannot remain cross-populated under the vanilla Game Options tab.
-/// Runs on the menu/game thread (the `MenuWindowJob::Run` hook) as required for GFx vcalls.
+/// render, row list is black) without pixels, and repairs it by re-running the native tab select.
+/// Runs on the menu/game thread (the `MenuWindowJob::Run` hook), as GFx vcalls require.
 pub(crate) unsafe fn sample_optionsetting_pane_visibility(base: usize, option_window: usize) {
     pub(crate) use er_telemetry_core::counters::OPTIONSETTING_LAST_ACTIVE_TAB;
     if option_window == 0 || option_window < OPTIONSETTING_WINDOW_MIN_PTR {
         return;
     }
-    // Always the binder itself, never a stored trampoline. This used to prefer
-    // `TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_ORIG`, which stopped holding the binder when a change
-    // moved the loading_cover detour onto the fixed-arity `CS::SceneObjProxy::SceneObjProxy`: it
-    // holds that constructor's trampoline, four parameters with the first two the other way round,
-    // so the three-argument transmute below resolved a name that was not a string. Opening System
-    // then died at `0xc0000005` reading `0xffffffffffffffff`, `er_quickload.dll+0xc359c` ->
-    // `eldenring.exe+0x74b66a` (1.17.1) -> the game's `strchr(text, '/')` (run
-    // br-20260924-005955-a1fb, 2026-09-23; er-quit-menu-core's `scaleform_proxy.rs` lost its slot in
-    // that change and this site was missed). `gated_game_fn` refuses on a build other than 2.7.2.0 rather
-    // than guessing, so there this oracle does not sample -- a bare `base + RVA` on another build
-    // points into unrelated code, which is what 1.16.2's binder rva did on 1.17.
+    // Always the binder itself, never `TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_ORIG`: that holds the
+    // four-argument `CS::SceneObjProxy::SceneObjProxy` trampoline, and the three-argument transmute
+    // below crashed in the game's `strchr(text, '/')` (run br-20260924-005955-a1fb). Off 2.7.2.0
+    // `gated_game_fn` refuses and this oracle does not sample.
     let assign_addr = match crate::gated_game_fn(
         TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA,
         "TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA",
@@ -752,7 +701,7 @@ pub(crate) unsafe fn sample_optionsetting_pane_visibility(base: usize, option_wi
         )
     };
 
-    // Each option pane -> per-pane resolved/visible bitmasks (bit index = pane order).
+    // Bit index = pane order.
     let mut resolved_mask: usize = 0;
     let mut visible_mask: usize = 0;
     for (idx, &name) in OPTIONSETTING_PANE_NAMES.iter().enumerate() {
@@ -771,9 +720,9 @@ pub(crate) unsafe fn sample_optionsetting_pane_visibility(base: usize, option_wi
             .map(|v| v != 0)
             .unwrap_or(false);
 
-    // The real SIGNAL: the game's tab-select (1.16.1 dump FUN_14093b850) toggles SetVisible on the current tab
-    // dialog's embedded proxy at dialog+0x1200 -- Not the named WindowList children (which stay
-    // Visible=0 always). current dialog = *(composite+0xb8).
+    // The real signal: the game's tab-select (1.16.1 dump FUN_14093b850) toggles SetVisible on the
+    // current tab dialog's embedded proxy at dialog+0x1200; the named WindowList children always read
+    // Visible=0. Current dialog = *(composite+0xb8).
     let current_dialog =
         unsafe { safe_read_usize(composite + OPTIONSETTING_COMPOSITE_CURRENT_PANE_OFFSET) }
             .unwrap_or(0);
@@ -790,9 +739,8 @@ pub(crate) unsafe fn sample_optionsetting_pane_visibility(base: usize, option_wi
         (false, false, 0)
     };
 
-    // "Actively shown" gate: CSMenuMan flag byte bit 0x4 = the window is drawn this frame. The
-    // OptionSetting MenuWindowJob::Run also fires during preload/hidden states; without this gate the
-    // blank fired at +26s before the user could reproduce.
+    // CSMenuMan flag byte bit 0x4 = the window is drawn this frame; the OptionSetting
+    // MenuWindowJob::Run also fires during preload/hidden states.
     let menu_id = unsafe { safe_read_u16(option_window + 0x180) }.unwrap_or(u16::MAX);
     let cs_menu_man = unsafe {
         safe_read_usize(er_game_base::mem::game_data_addr(
@@ -813,7 +761,7 @@ pub(crate) unsafe fn sample_optionsetting_pane_visibility(base: usize, option_wi
     }
     let ever_visible = OPTIONSETTING_CURRENT_PANE_EVER_VISIBLE.load(Ordering::SeqCst) != 0;
 
-    // Which tab is the user on: SettingTabControl (window+0x1870) -> tab view (+0x10) -> index (+0xd4).
+    // SettingTabControl (window+0x1870) -> tab view (+0x10) -> selected index (+0xd4).
     let tab_view = unsafe {
         safe_read_usize(
             option_window + OPTIONSETTING_TAB_CONTROL_OFFSET + OPTIONSETTING_TAB_VIEW_OFFSET,
@@ -835,17 +783,15 @@ pub(crate) unsafe fn sample_optionsetting_pane_visibility(base: usize, option_wi
     }
     unsafe { sample_optionsetting_active_row_table(current_dialog, current_tab, actively_shown) };
 
-    // Old (mislabeled) signature -- kept only as a secondary diagnostic; it is a constant, not the bug.
+    // Secondary diagnostic only: this named-child signature is constant, not the bug.
     let named_blank = wl.visible && visible_mask == 0;
-    // Real blank: a healthy pane was seen earlier, and now the actively-shown current pane is hidden.
+    // A healthy pane was seen earlier, and now the actively shown current pane is hidden.
     let real_blank =
         ever_visible && actively_shown && current_dialog != 0 && cur_is_display && !cur_visible;
 
-    // FIX: when the currently-selected tab's real pane is blank, run the native tab-select refresh for
-    // that current tab, not just SetVisible. Manual SetVisible was disproven: it increments the fix
-    // counter while DisplayInfo.Visible remains false and the stale Quit visual list can stay over Game
-    // Options. Before calling native select, repair composite+0xb8 to current_dialog so its state-copy
-    // step is self-copy instead of stale Quit->Game.
+    // Repair with the native tab-select refresh: a bare SetVisible leaves DisplayInfo.Visible false.
+    // composite+0xb8 is first set to current_dialog so the select's state copy is a self-copy rather
+    // than stale Quit->Game.
     if real_blank
         && current_tab < OPTIONSETTING_COMPOSITE_PANE_CACHE_COUNT
         && let Ok(select_addr) = game_rva(OPTIONSETTING_DIALOG_REFRESH_SELECTED_ROW_RVA)
@@ -891,9 +837,8 @@ pub(crate) unsafe fn sample_optionsetting_pane_visibility(base: usize, option_wi
 
 /// Hand the orphan-close gate's one-shot log guards back, so each switch reports for itself.
 ///
-/// Called from `system_quit_arm_quickload_autoload`, beside the close budget it resets for the same
-/// reason: a guard that is spent once per process reports whichever occurrence came first, and the
-/// first one is the boot Continue, where the gate is supposed to decline.
+/// Called from `system_quit_arm_quickload_autoload`: a once-per-process guard would only report the
+/// boot Continue, where the gate is supposed to decline.
 pub(crate) fn reset_orphan_title_window_diagnostics() {
     ORPHAN_TITLE_GATE_DECLINED_LOGGED.store(false, Ordering::SeqCst);
     ORPHAN_TITLE_NO_WINDOW_LOGGED.store(false, Ordering::SeqCst);
@@ -911,22 +856,15 @@ static ORPHAN_TITLE_NO_ADDRESS_LOGGED: std::sync::atomic::AtomicBool =
 
 /// Ask the game to take back a title window that outlived the title, and count the ones still there.
 ///
-/// Two jobs, deliberately in this order. The count comes first and is unconditional on everything
-/// except the map and the switch: every pump tick in which a title surface runs while
-/// `GameMan+0xc30` names a real map after a switch committed is the defect happening, whether or not
-/// this crate is allowed to act on it. That is the number a checker reads, and it must not be
-/// silenced by the fix being armed.
+/// The count comes first and depends only on the map and the switch: every pump tick in which a title
+/// surface runs while `GameMan+0xc30` names a real map after a committed switch is the defect, and
+/// the checker's number must not be silenced by the fix being armed.
 ///
-/// The act is `MENU_WINDOW_CLOSE_WITH_FAILED_RVA`, the game's own `CloseAsFailed(MenuWindow*)`. We
-/// do not tear anything down: the window sets its own result, its `MenuWindowJob` reads that on a
-/// later tick and runs the finalize (`MENU_WINDOW_JOB_FINALIZE_RVA`, 2.7.2.0 0x1407aed70; 1.16.2
-/// `FUN_1407ada40`), and `ExecuteMenuJob` reaps the chain above it. Every step
-/// but the request is the engine's -- and the reaper is guaranteed a pass here in a way it is not
-/// from the game task, because reaching this function at all means the job is being run.
-///
-/// The window pointer is read from `job+0x130` on the frame that job is running, so there is no
-/// stored pointer to go stale. A resolver refusal on an unrecognised build leaves the orphan and
-/// logs, which is the behaviour that shipped before rather than a new failure.
+/// The act is `MENU_WINDOW_CLOSE_WITH_FAILED_RVA`, the game's own `CloseAsFailed(MenuWindow*)`: the
+/// window sets its own result, its `MenuWindowJob` runs the finalize on a later tick
+/// (`MENU_WINDOW_JOB_FINALIZE_RVA`, 2.7.2.0 0x1407aed70; 1.16.2 `FUN_1407ada40`), and
+/// `ExecuteMenuJob` reaps the chain above it. Reaching this function means the job is being run, so
+/// the reaper gets its pass. The window pointer is read from `job+0x130` on this frame.
 unsafe fn system_quit_close_orphaned_title_window(job: usize, filename: &str) {
     let gm = crate::constants::game_man_ptr_or_null();
     if gm == 0 {
@@ -939,10 +877,8 @@ unsafe fn system_quit_close_orphaned_title_window(job: usize, filename: &str) {
         return;
     }
     let committed = SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_DONE.load(Ordering::SeqCst) == 1;
-    // Counted only once a switch has committed, because the boot handoff legitimately runs the
-    // title's windows for a fraction of a second after `GameMan+0xc30` names the incoming map. A
-    // boot that takes no switch left this at 36 when the term was absent, and a defect counter whose
-    // pass value is 0 cannot carry a floor of 36 on a clean load.
+    // Counted only after a committed switch: the boot handoff legitimately runs the title's windows
+    // briefly after `GameMan+0xc30` names the incoming map (36 ticks on a clean boot).
     if committed {
         er_telemetry_core::counters::TITLE_SURFACE_RUN_TICKS_IN_WORLD
             .fetch_add(1, Ordering::SeqCst);
@@ -952,8 +888,7 @@ unsafe fn system_quit_close_orphaned_title_window(job: usize, filename: &str) {
     if !crate::orphan_title_window::orphan_title_window_close_required(
         filename, c30, committed, spent,
     ) {
-        // Say which term declined, once per switch. A predicate with four terms that logs only when
-        // it passes cannot be diagnosed from a run; it can only be guessed at.
+        // Say which term declined, once per switch.
         if !ORPHAN_TITLE_GATE_DECLINED_LOGGED.swap(true, Ordering::SeqCst) {
             append_autoload_debug(format_args!(
                 "orphan-title-window: gate declined for '{filename}' -- is_title_surface={} c30=0x{c30:x} (title default 0x{:x}) switch_committed={committed} spent={spent}/{} -- the false term is the one to fix",
@@ -964,13 +899,8 @@ unsafe fn system_quit_close_orphaned_title_window(job: usize, filename: &str) {
         }
         return;
     }
-    // Both refusals below say so out loud, once per switch each. They used to return silently in the
-    // sibling shell and that cost a whole measurement: a switch left the title over the world with
-    // `oracle_title_surface_run_ticks_in_world` at 43 and `oracle_orphan_title_window_close_requests`
-    // at 0, and the log carried not one line explaining the gap. The cause was the second refusal --
-    // the address translation of the time had no row for the close address, so it correctly
-    // refused it on 1.17.1 and this function did nothing, invisibly. A gate that declines has to be
-    // distinguishable from a gate that was never asked.
+    // Both refusals below log once per switch, so a declined close is distinguishable from one that
+    // was never asked.
     let window =
         unsafe { safe_read_usize(job + MENU_WINDOW_JOB_OWNING_WINDOW_OFFSET) }.unwrap_or(0);
     if window == 0 {
@@ -992,10 +922,8 @@ unsafe fn system_quit_close_orphaned_title_window(job: usize, filename: &str) {
         }
         return;
     };
-    // Justify the transmute: `MENU_WINDOW_CLOSE_WITH_FAILED_RVA` is a 2.7.2.0 rva (0x7adbc0),
-    // checked against the running build by the same `gated_game_fn` every other direct call in this
-    // crate uses, and the signature matches the static decompile of `FUN_1407ac890` (1.16.2) -- one
-    // `MenuWindow*` in rcx, no return.
+    // `MENU_WINDOW_CLOSE_WITH_FAILED_RVA` is 2.7.2.0 0x7adbc0, build-checked by `gated_game_fn`; the
+    // signature matches the decompile of 1.16.2 `FUN_1407ac890`: one `MenuWindow*` in rcx, no return.
     let close: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(close_addr) };
     let requested = er_telemetry_core::counters::ORPHAN_TITLE_WINDOW_CLOSE_REQUESTS
         .fetch_add(1, Ordering::SeqCst)
@@ -1009,32 +937,23 @@ unsafe fn system_quit_close_orphaned_title_window(job: usize, filename: &str) {
     ));
 }
 
-/// Post-original MenuWindowJob::Run work for System->Quit: System/ProfileSelect resource mapping + the
-/// real-system-window hide, the in-world-load abort + return-title submit that actually complete a profile
-/// switch, and save-picker pump maintenance. Extracted from the hook body so the winning MenuWindowJob::Run
-/// detour can run it too: `title_custom_cover_menu_window_run_hook` and this hook both target the same RVA,
-/// MinHook installs only one, so this hook's own install fails `MH_ERROR_ALREADY_CREATED` and none of this
-/// would otherwise run (2026-07-15 root cause: dead hook -> profile load never completes + System menu never
-/// hidden). `title_custom_cover_menu_window_run_hook` calls this after it runs the original.
 /// One-shot latch for the footer close below.
 static TITLE_INFORMATION_FOOTER_CLOSED: AtomicUsize = AtomicUsize::new(0);
 
+/// Post-original MenuWindowJob::Run work for System->Quit: System/ProfileSelect resource mapping and
+/// the real-system-window hide, the in-world-load abort and return-title submit that complete a
+/// profile switch, and save-picker pump maintenance. Called after the original by the PAB detour in
+/// `product_core_own_stepper.rs`, the sole owner of `MenuWindowJob::Run` (0x7ae4f0): MinHook installs
+/// only one detour per RVA.
 pub(crate) unsafe fn system_quit_menu_window_run_post(job: usize, ret: usize) {
     let finalized_profile = system_windows::take_finalized_profile_select();
     if finalized_profile != 0
         && let Ok(base) = game_module_base()
     {
-        // A pick owns its own close. Picking a save file closes this window on purpose and queues a
-        // reopen as the slot view (`SAVE_PICKER_OPEN_SLOTS_PENDING`, resubmitted further down this
-        // same function). Restoring the System windows here would be a second owner of the same
-        // close, and it wins simply by running first: `system_quit_restore_real_system_windows`
-        // resets the ProfileSelect state, which clears both the pending flag and the System dialog
-        // the resubmit needs, so the resubmit below then finds nothing pending and never fires. That
-        // is why picking an `.sl2` landed back on the Quit menu instead of the character list -- the
-        // live log shows the finalizer restore at `+161525ms` and no resubmit line at all after it.
-        //
-        // So the restore runs only for a close nobody claimed: a real backout. Leaving the hide
-        // state up is also what the reopen wants -- the window is coming straight back.
+        // A pick owns its own close: picking a save file closes this window and queues a reopen as
+        // the slot view (`SAVE_PICKER_OPEN_SLOTS_PENDING`). A restore here would reset the
+        // ProfileSelect state, clearing the pending flag and the System dialog the resubmit needs.
+        // So the restore runs only for a close nobody claimed: a real backout.
         if save_picker_resubmit_pending()
             || er_quit_menu_core::save_picker_menu::save_picker_resubmit_owns_close()
         {
@@ -1052,28 +971,15 @@ pub(crate) unsafe fn system_quit_menu_window_run_post(job: usize, ret: usize) {
     }
     let filename_ptr = unsafe { safe_read_usize(job + 0x60) }.unwrap_or(0);
     let filename = system_quit_read_wide_resource_name(filename_ptr);
-    // The title window a switch leaves behind. `crate::orphan_title_window` carries the mechanism;
-    // the short version is that `continue_confirm` takes `CS::TitleStep` out of `STEP_MenuJobWait`
-    // while the title's own job chain is still running, so neither of the game's two reapers ever
-    // sees a terminal result and `PRESS ANY BUTTON` keeps drawing over the loaded character.
-    //
-    // Done here because here is the menu pump. This function runs inside `CS::MenuWindowJob::Run`,
-    // which is the thread and the frame the game issues its own window closes from, and reaching it
-    // proves the job is still being run -- so the deregistration in the finalize (1.16.2
-    // `FUN_1407ada40`) gets its pass.
-    // The drain in `own_load::loaders::load_drive` is the first line of the same fix, one step
-    // earlier; this is the backstop for a window that survived it.
+    // The title window a switch leaves behind (mechanism in `crate::orphan_title_window`). Closed
+    // here because this is the menu pump, where the game issues its own window closes; the drain in
+    // `own_load::loaders::load_drive` comes first, and this is the backstop.
     if crate::orphan_title_window::is_title_surface(filename.as_str()) {
         unsafe { system_quit_close_orphaned_title_window(job, filename.as_str()) };
     }
-    // Two fields, two resource names, two placements. The link field used to pass the path
-    // editor's cache key, so both windows arrived here under one name and had to be told apart by
-    // `build_url_keyboard_active()` -- with the Quit tab's field then getting no placement at all,
-    // because the picker's helper positions against the ProfileSelect row layout. It now has its
-    // own key, its own derived movie (chrome kept, box centred) and its own placement, and the
-    // filename alone separates them. Routing stays split for the other reason too: the picker's
-    // stale-window watchdog must never see the link field's window and conclude its own job went
-    // quiet.
+    // Two text fields, separated by resource name: the picker's path editor and the build-url link
+    // field (its own movie and placement). The picker's stale-window watchdog must never see the
+    // link field's window.
     if filename == save_picker_path_editor::TEXT_INPUT_RESOURCE_NAME {
         let owner =
             unsafe { safe_read_usize(job + MENU_WINDOW_JOB_OWNING_WINDOW_OFFSET) }.unwrap_or(0);
@@ -1082,11 +988,6 @@ pub(crate) unsafe fn system_quit_menu_window_run_post(job: usize, ret: usize) {
         } else {
             0
         };
-        // The PICKER's field only. The link field no longer reaches this branch at all: it carries
-        // its own resource name since 2026-08-23, so the two windows are separated by the game's
-        // own filename rather than by asking which editor claims the owner. That also keeps the
-        // picker's stale-window watchdog from ever seeing the link field's window and concluding
-        // its own job went quiet.
         if owner != 0
             && save_picker_note_path_editor_window_state(owner, state)
             && let Ok(base) = game_module_base()
@@ -1104,28 +1005,19 @@ pub(crate) unsafe fn system_quit_menu_window_run_post(job: usize, ret: usize) {
                 && let Ok(base) = game_module_base()
             {
                 unsafe { apply_build_url_editor_window_position(base, owner) };
-                // A window is only worth touching while it is still running; a terminal result
-                // means its SceneObjProxy teardown has begun and a resolve would hand back
-                // released objects. The picker's own state note already applies that rule, so the
-                // link field applies the same one rather than inventing a second answer. This is
-                // the per-frame work the field needs beyond placement -- the end-caret, and the
-                // live clipboard mirror that lets a paste land in an already-open field.
+                // Only while running: after a terminal result its SceneObjProxy teardown has begun
+                // and a resolve would return released objects. Drives the end-caret and the live
+                // clipboard mirror.
                 if text_input_02_990_window_is_live(state) {
                     unsafe { build_url_editor_window_run(base, owner) };
                 }
             }
         }
     }
-    // The title's publisher/copyright footer, closed here rather than covered.
-    //
-    // `05_020_TitleInformation` is its own `CS::MenuWindowJob` (bd
-    // the-title-footer-is-its-own-menuwindowjob-not-part-of-05000-2026-09-11), and its name reaches
-    // the same `job+0x60` field the list below reads. The boot cover only hid it, so once the cover
-    // stopped the footer was still drawing over the world -- the user's report. An earlier attempt
-    // closed the window latched by `title_native_menu_visual_title_information_hook`; run
-    // br-20260913-142426-cc94 shows that latch is never written
-    // (`oracle_title_pab_information_visual_builds = 0`), so the wrapper detour is not on the path
-    // this build takes and the window has to be caught here instead.
+    // The title's publisher/copyright footer, closed once the cover stops. `05_020_TitleInformation`
+    // is its own `CS::MenuWindowJob`, named at the same `job+0x60`.
+    // `title_native_menu_visual_title_information_hook` is not on this path: run
+    // br-20260913-142426-cc94 shows `oracle_title_pab_information_visual_builds = 0`.
     if filename == "05_020_TitleInformation" {
         let window = unsafe { safe_read_usize(job + 0x130) }.unwrap_or(0);
         let stopped = er_telemetry_core::counters::BOOT_VIEW_STOP_MS.load(Ordering::SeqCst) != 0;
@@ -1167,12 +1059,8 @@ pub(crate) unsafe fn system_quit_menu_window_run_post(job: usize, ret: usize) {
         let list = unsafe { safe_read_usize(job + 0x50) }.unwrap_or(0);
         let prev = match filename.as_str() {
             "02_000_IngameTop" => {
-                // One tick per presented frame of the in-world PAUSE/SYSTEM menu. This branch is
-                // the only place in the process that knows, by the game's own resource name, that
-                // the menu Escape opens is up right now -- and it already runs here. The post-
-                // release cover watch reads the resulting stamp to say how long after the user's
-                // press a cover plate came back, instead of leaving that interval to be paired up
-                // by hand from the log (2026-08-22 report).
+                // One tick per presented frame of the in-world pause menu; the post-release cover
+                // watch reads the stamp.
                 crate::telemetry::in_game_menu_note_run_tick(job, owner);
                 SYSTEM_QUIT_INGAME_TOP_WINDOW.swap(owner, Ordering::SeqCst)
             }
@@ -1180,11 +1068,9 @@ pub(crate) unsafe fn system_quit_menu_window_run_post(job: usize, ret: usize) {
                 SYSTEM_QUIT_OPTION_SETTING_WINDOW.swap(owner, Ordering::SeqCst)
             }
             "05_010_ProfileSelect" => {
-                // One tick per rendered frame of our view. The live editor's safety gate reads this
-                // to answer "is the ProfileSelect view on screen right now", which decides whether a
-                // web-UI edit may be applied from the async FrameBegin path or has to wait for the
-                // in-band row populate. Stamped here because this hook is the per-frame run of that
-                // window's MenuWindowJob; nothing else in the process is that direct about it.
+                // One tick per rendered frame. The live editor's safety gate reads it to decide
+                // whether a web-UI edit may apply from the async FrameBegin path or must wait for
+                // the in-band row populate.
                 er_telemetry_core::counters::PROFILE_SELECT_WINDOW_RUN_TICKS
                     .fetch_add(1, Ordering::SeqCst);
                 SYSTEM_QUIT_PROFILE_SELECT_WINDOW.swap(owner, Ordering::SeqCst)
@@ -1197,9 +1083,6 @@ pub(crate) unsafe fn system_quit_menu_window_run_post(job: usize, ret: usize) {
                 "system-quit-dup: MenuWindowJob::Run resource='{filename}' job=0x{job:x} owner=0x{owner:x} owner_vt=0x{owner_vt:x} owner_id=0x{owner_id:x} prev=0x{prev:x} list_field=0x{list:x} ret=0x{ret:x}"
             ));
         }
-        // Read-only oracle: on Game-Options (re-)entry, sample whether the option-row pane display
-        // objects are actually visible (blank Game Options pane detector). Runs here because this hook
-        // is the menu/game thread required for the GFx DisplayInfo vcalls. No game state is mutated.
         if matches!(
             filename.as_str(),
             "02_040_OptionSetting" | "02_041_OptionSetting_Trial"
@@ -1207,22 +1090,16 @@ pub(crate) unsafe fn system_quit_menu_window_run_post(job: usize, ret: usize) {
             && let Ok(base) = game_module_base()
         {
             unsafe { sample_optionsetting_pane_visibility(base, owner) };
-            // The one place in this process that holds a live `CS::OptionSettingTopDialog`: it is
-            // read from `job+0x130` on the frame that job is running, so there is no stored pointer
-            // to go stale. A build import applied from the Quit tab arms a portrait refresh and
-            // this consumes it, then keeps sampling the verify window. It re-proves the window's
-            // class before touching anything, so the other OptionSetting resource name and any
-            // foreign owner cost a refusal rather than a corrupted object.
+            // A live `CS::OptionSettingTopDialog`, read on the frame its job runs. Consumes the
+            // portrait refresh a Quit-tab build import arms; it re-proves the window's class first.
             unsafe { er_profile_summary_core::quit_panel_portrait_tick(owner) };
         }
         if filename == "05_010_ProfileSelect"
             && let Ok(base) = game_module_base()
         {
             if owner == 0 {
-                // Picker navigation/pick closes the window with a queued resubmit; keep the
-                // System UI hidden and let the resubmit block below reopen 05_010 instead of
-                // restoring (a restore here would clobber the staged rows and flash the
-                // System menu between pages).
+                // A picker close has a queued resubmit; restoring would clobber the staged rows
+                // and flash the System menu between pages.
                 if !save_picker_resubmit_pending()
                     && !er_quit_menu_core::save_picker_menu::save_picker_resubmit_owns_close()
                 {
@@ -1237,31 +1114,20 @@ pub(crate) unsafe fn system_quit_menu_window_run_post(job: usize, ret: usize) {
                 unsafe {
                     system_quit_hide_real_system_windows(base, "hide-real-after-profile-select-run")
                 };
-                // Menu-pump-owned cursor park. A foreign save's preview asked for the cursor to sit
-                // on the lowest slot that save occupies; this is the first frame of the dialog that
-                // shows it, so the rows exist and the game's own
-                // `ProfileLoadDialog::SelectSaveSlot` can find one. Retried each frame until it
-                // takes (an early frame can run before the row list is filled) and consumed on
-                // success, so a user who then moves the cursor is never fought.
+                // Park the cursor on the lowest slot a previewed foreign save occupies, through the
+                // game's `ProfileLoadDialog::SelectSaveSlot`. Retried each frame until the rows
+                // exist, consumed on success so the user's own moves are never fought.
                 unsafe { system_quit_park_profile_select_cursor(base, owner) };
             }
         }
     }
-    // Abort the half-started in-world load transition. Pressing OK on ProfileSelect natively arms
-    // GameMan.saveState/b80=2 (in-world load via deserialize 0x67c590) before any hook we control; our
-    // load guard skips the deserialize so nothing loads, but the game still advances to saveState=3
-    // ("loading") and sticks at a loading screen -- and that stuck load blocks the game/menu pump from
-    // running the queued return-title chain (observed: functor_call_count=0, player still present).
-    // While the first-world System-Quit transition is active and the old world is still up (local
-    // player present), force saveState back to idle (0) so the load machine stops and the return-title
-    // can run. Range-gated on [confirmed, AUTOLOAD_HANDOFF) -- Not `!= IDLE`: the clean-title reload runs
-    // at AUTOLOAD_HANDOFF, and its own deserialize allocates a new PlayerIns so `local_player_mut()`
-    // flips back to Ok (world_up=true). A `!= IDLE` gate would reopen here and zero the reload's own
-    // saveState=2/3 mid-deserialize, yanking the load out from under a half-built FE/player -> the native
-    // GFx text setter then dispatches the uninitialized object (the +39672ms garbage-vtable AV on the
-    // 2nd in-process load). Excluding AUTOLOAD_HANDOFF leaves the reload's load untouched, exactly like a
-    // boot autoload (phase idle, this branch never fires). Plain field write (not a menu/Scaleform call)
-    // -> safe from the menu pump. See bd system-quit-load-profile-NOCRASH-milestone-2026-07-01.
+    // Abort the half-started in-world load. OK on ProfileSelect natively arms GameMan.saveState/b80=2
+    // (in-world load via deserialize 0x67c590); our guard skips the deserialize, but the game still
+    // advances to saveState=3 and its stuck load blocks the queued return-title chain. While the old
+    // world is up, force saveState to idle. Range-gated to `[CONFIRMED, AUTOLOAD_HANDOFF)`: the
+    // reload at AUTOLOAD_HANDOFF allocates a new PlayerIns, and zeroing its saveState mid-deserialize
+    // makes the GFx text setter dispatch a half-built object (garbage-vtable AV). A plain field
+    // write, safe from the menu pump.
     let sq_abort_phase = SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst);
     if (SYSTEM_QUIT_QUICKLOAD_PHASE_CONFIRMED..SYSTEM_QUIT_QUICKLOAD_PHASE_AUTOLOAD_HANDOFF)
         .contains(&sq_abort_phase)
@@ -1283,34 +1149,15 @@ pub(crate) unsafe fn system_quit_menu_window_run_post(job: usize, ret: usize) {
             }
         }
     }
-    // The save-flow confirm-box submit used to sit here. It now lives in
-    // `er_quit_menu_core::save_picker_menu::save_flow_menu_pump`, beside the picker maintenance
-    // that moved there for the same reason: that pump runs on every menu-window build rather than
-    // only this one, and a standalone shell reaches it while it never reaches this handler.
-    // Menu-pump-owned destination browser open (save-game-flow WP3): Box2 "No" means "save
-    // somewhere else", which the tick stages here because opening the picker stages records and
-    // submits a MenuJob -- menu-pump work, not game-task work.
-    //
-    // What clears the latch is "A PICKER RAN", not "A PICKER IS UP". Retrying only makes sense for
-    // an open that never happened -- a MenuJob the dialog's queue deferred. A picker that ran and
-    // came back with no destination has answered this request, and re-arming it re-asks a question
-    // the user just declined: with the OS surface that reopened comdlg32 ~57 ms after every Cancel,
-    // forever, with no way out of the flow. The tick's OpenTimeout could
-    // not save it either, because each reopen blocks the whole frame, so the budget never accrued.
-    // The browser open and the save-picker maintenance that used to sit here now run from
-    // `er_quit_menu_core::save_picker_menu::save_flow_menu_pump`, which the stepper calls on every
-    // build rather than only this one -- see that function for the run where the row went dead.
-    // Menu-pump-owned build-url link field. Same context and same reason as the path editor above:
-    // it builds and submits a native SoftwareKeyboardJob, which must not happen on the game task.
+    // Save-flow and picker maintenance run from
+    // `er_quit_menu_core::save_picker_menu::save_flow_menu_pump`, which every host reaches.
+    // The build-url link field submits a native SoftwareKeyboardJob, which must not happen on the
+    // game task.
     unsafe { build_url_editor_menu_pump() };
-    // Menu-pump-owned return-title submit. This hook is the game's menu pump executing a
-    // MenuWindowJob, so submitting the return-title chain from here (rather than from the concurrent
-    // game-task tick) runs it in the menu pump's own frame and eliminates the Scaleform race that
-    // produced the non-deterministic execute-fault crashes. Fire once ProfileSelect has closed (its
-    // window cleared) during the return-title teardown window only; after AUTOLOAD_HANDOFF the picked
-    // slot's SetState5/MoveMap stream owns the session and a second return-title request would leave
-    // GameMan+0xbc4=3 stale, blocking the incoming world's MoveMap(18) finalize.
-    // See bd system-quit-return-title-scaleform-race-2026-07-01.
+    // Return-title submit from the menu pump's own frame, which avoids the Scaleform race of the
+    // game-task tick. Only between RETURN_TITLE_REQUESTED and AUTOLOAD_HANDOFF, once ProfileSelect
+    // has closed: after the handoff the picked slot's SetState5/MoveMap stream owns the session,
+    // and a second request would leave GameMan+0xbc4=3 stale, blocking MoveMap(18)'s finalize.
     let quickload_phase = SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst);
     if (SYSTEM_QUIT_QUICKLOAD_PHASE_RETURN_TITLE_REQUESTED
         ..SYSTEM_QUIT_QUICKLOAD_PHASE_AUTOLOAD_HANDOFF)

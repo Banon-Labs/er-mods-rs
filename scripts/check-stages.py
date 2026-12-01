@@ -685,9 +685,8 @@ def blocks_for_paths(scope: str, paths: list[str]) -> tuple[bool, str]:
 # both are derived rather than listed:
 #
 #   1. A stage runs gate scripts. Those scripts are files, and editing one changes what the stage
-#      does, so the stage's globs have to claim them. This caught a real hole: `suite` runs
-#      `scripts/test-git-pre-push-block-main.sh` while declaring only `scripts/*.py`, so a push
-#      whose whole diff was that test would have skipped the stage that runs it.
+#      does, so the stage's globs have to claim them (`suite` runs
+#      `scripts/test-git-pre-push-block-main.sh`, so `scripts/*.py` alone would not do).
 #   2. A gate script names the paths it reads. `scripts/er-change-scope.py --selftest` already
 #      audits build scripts this way; the same literal scan over gate scripts says which repo
 #      paths a stage looks at, and the owning stage's globs have to claim those too.
@@ -880,17 +879,13 @@ def coverage_problems(stages: tuple[Stage, ...] = STAGES) -> list[str]:
 
 
 # What an INVOCATION of each tool looks like inside a gate script, as opposed to a mention of it.
-# The distinction earns its keep on `xwin`: the pinned Windows CRT and SDK are about a gigabyte and
-# several gates merely name the target triple in a comment. A bare-word scan marked seven of the
-# eleven stages as needing that download; requiring an invocation marks six, and only
-# `cargo-build` spells `cargo xwin` in check.sh itself.
+# The distinction matters for `xwin`: the pinned Windows CRT and SDK are about a gigabyte and
+# several gates merely name the target triple in a comment.
 #
-# `wine` is the apt package that dominates a stage's install (libwine alone is about 105 MB, and the
-# runner's Ubuntu mirror has served it at modem speed), so it is matched against a gate script's
-# code with its comments and docstrings removed: check-test-target-coverage.py, a `suite` gate,
-# quotes the wine runner variable in its module docstring and runs nothing. It is derived here and
-# not from a ledger token on purpose, because a token is a thing a new gate's author forgets to
-# write, and then that stage's job has no wine and check-rust-build.sh used to skip quietly.
+# `wine` dominates a stage's install (libwine alone is about 105 MB), so it is matched against a
+# gate script's code with its comments and docstrings removed (check-test-target-coverage.py quotes
+# the wine runner variable in its module docstring and runs nothing). It is derived here, not from
+# a ledger token a new gate's author could forget to write.
 INDIRECT_TOOL_USE = {
     "cargo": re.compile(r"\bcargo\s+(\+\S+\s+)?(xwin|build|check|test|fmt|clippy|metadata|tree)\b"),
     "xwin": re.compile(r"\bcargo\s+(\+\S+\s+)?xwin\b|--target[= ]x86_64-pc-windows-msvc"),
@@ -1447,11 +1442,9 @@ def main() -> int:
         return 0
 
     if args.matrix:
-        # The intersection lives here rather than in shell inside .github/workflows/check.yml,
-        # where it was ten lines of python in a heredoc nested in a YAML block scalar -- correct
-        # only for as long as nobody re-indents the block, since a `<<PY` terminator has to land in
-        # column 1 and the block scalar is what puts it there. An unknown name is refused rather
-        # than dropped: a typo that silently narrows the matrix is a stage nobody notices is gone.
+        # The intersection lives here rather than in a heredoc inside .github/workflows/check.yml,
+        # whose `<<PY` terminator would have to land in column 1 of a YAML block scalar. An unknown
+        # name is refused rather than dropped, so a typo cannot silently narrow the matrix.
         names = list(STAGE_NAMES)
         if args.only:
             want = [w.strip() for w in args.only.split(",") if w.strip()]

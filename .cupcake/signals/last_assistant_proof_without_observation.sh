@@ -8,16 +8,9 @@
 #
 # Emitted only when the word was used as a claim; a clean turn emits empty (fail-open).
 #
-# The failure this exists to refuse
-# ---------------------------------
-# User directive 2026-09-09, recorded as bd `proven-means-observed-in-the-real-game-not-a-boot-log-
-# line-2026-09-09`. The turn opened "Both addresses now translate instead of refusing" off a single
-# boot line reading `ADDRESS TRANSLATED (EQUIP_PARAM_GOODS_GET_ENTRY_RVA): 0x140d39df0 -> 0x140d3b5b0`.
-# An address resolving says a constant maps to a function. It does not say one frame of the feature
-# ran, and the two things the run was launched to show -- the short animation and the skipped popup
-# -- had produced no line at all.
+# User directive 2026-09-09: "proven" means observed in the real game, not a boot log line (an
+# address resolving does not show one frame of the feature ran).
 #
-# The distinction the word has to carry, from that memory:
 #   observed in the real game -- someone watched the animation, no popup appeared, the session state
 #                                moved. This is the only thing "proven" may name.
 #   measured in-process       -- an oracle read a value, a hook fired, a counter moved. That is
@@ -33,26 +26,16 @@
 #               artifact, a pixel diff, or prose putting an observation verb next to the game or
 #               the screen.
 #
-# Biased hard toward not firing, the same way its neighbours are
-#   * one word only -- "proven". The measurement behind that choice is beside PROOF_RE below;
-#   * only the closing prose run is scanned -- the word mid-turn, before more tool calls, is a
-#     working note, not a claim delivered to anyone;
-#   * fenced code, backtick spans and double-quoted spans are stripped first, so quoting the user,
-#     quoting this file, or quoting a banner cannot trip it;
-#   * a slug or path token is a name, not a claim: `proven-means-observed-in-the-real-game-...` and
-#     `docs/proven.md` are skipped, while `runtime-proven` is not;
-#   * a markdown table cell is skipped, since a cell most often holds a label;
-#   * an attributive use is skipped -- "a proven exception" is an adjective meaning reliable;
-#   * a negated, modal or reported occurrence is skipped outright -- "not proven", "unproven",
-#     "can be proven", "stop me calling that proven", "what is proven and what isn't". Saying a
-#     thing is unproven is the behaviour being asked for and must never be punished;
-#   * the evidence half is searched over the whole turn's prose with nothing stripped, because a run
-#     id most often arrives inside a fenced block, and a generous evidence search fails toward
-#     silence.
+# Biased toward not firing:
+#   * one word only, "proven" (the measurement is beside PROOF_RE);
+#   * only the closing prose run, with fenced, backticked and double-quoted spans stripped;
+#   * skipped: a slug or path token (`docs/proven.md`, but not `runtime-proven`), a table cell, an
+#     attributive use ("a proven exception"), and a negated, modal or reported occurrence ("not
+#     proven", "can be proven", "what is proven and what isn't");
+#   * the evidence half searches the whole turn's prose unstripped, since a run id usually sits in
+#     a fenced block.
 #
-# The shared half (transcript discovery, turn bucketing, prose runs) comes from
-# `scripts/cupcake_turn_scan.py`, the same module the neighbouring signals use, so the guards cannot
-# drift into disagreeing about the same turn. Fail-open (empty output) on any error.
+# The turn scan comes from `scripts/cupcake_turn_scan.py`. Fail-open (empty output) on any error.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT
@@ -98,31 +81,23 @@ def scrub(text):
 #   proven + proved + proves        233 halts   6.3%
 #   the whole family, incl. `proof` 349 halts   9.4%
 #
-# The extra 227 are not the failure this guard is for. In this repo's register the noun and the
-# active verb are ordinary reasoning vocabulary -- "an excused gate proves nothing", "the proof is
-# in this session", "yesterday's RE proved that class is 960 bytes", "producing proof performs
-# diligence". None of them call a runtime feature proven, and halting one turn in ten is how a guard
-# becomes noise that gets routed around. The directive and bd `proven-means-observed-in-the-real-
-# game-not-a-boot-log-line-2026-09-09` are both about the claim word, which is this one.
+# The other forms are ordinary reasoning vocabulary here ("an excused gate proves nothing", "RE
+# proved that class is 960 bytes"), and none calls a runtime feature proven.
 PROOF_RE = re.compile(r"\bproven\b", re.IGNORECASE)
 
 # Written after the match, within the same sentence, and turning it into an admission of absence.
 FORWARD_NEG = re.compile(r"\b(?:isn'?t|aren'?t|nothing|not\s+yet)\b", re.IGNORECASE)
 
-# A determiner in front and a noun behind makes the word an adjective meaning "reliable", not a
-# claim about a run: "a proven deserialize", "the proven part", "a proven exception", "a *proven*
-# subset". The predicative forms the directive is about keep a verb in front instead -- "is proven",
-# "was proven", "done and proven" -- so they are untouched by this.
+# A determiner in front and a noun behind make it an adjective ("a proven exception"); the
+# predicative "is proven" keeps a verb in front.
 DETERMINERS = {"a", "an", "the", "this", "that", "these", "those", "some", "any", "its", "our",
                "their", "your", "my", "more", "most", "less", "another", "each", "every"}
 
 # Words that turn an occurrence into a disclaimer. Checked over the five tokens before the match,
 # with punctuation and hyphens flattened to spaces so "has not been runtime-proven" is caught.
 #
-# Every entry has to be a word that cannot also be ordinary description within five tokens of the
-# claim. "short" was in this set for one draft and silently swallowed "The short animation is
-# proven", which is the exact sentence the guard exists to catch; "far" (as in "far from proven")
-# carries the same collision and is left out for the same reason.
+# No entry may be ordinary description within five tokens: "short" would swallow "The short
+# animation is proven", and "far" is left out likewise.
 NEGATORS = {
     "not", "never", "no", "none", "nothing", "cannot", "cant", "isnt", "arent", "wasnt", "werent",
     "hasnt", "havent", "hadnt", "doesnt", "dont", "didnt", "wont", "without", "yet", "hardly",

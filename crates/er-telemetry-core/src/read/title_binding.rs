@@ -191,13 +191,9 @@ fn scan_for_owner(base: usize) -> Option<usize> {
         INNER_TITLE_STATE_TABLE_RVA,
         "INNER_TITLE_STATE_TABLE_RVA",
     );
-    // A refused RVA resolves to 0. As a dereference target that is safe -- the guarded read just
-    // fails -- but as a search needle it inverts: `vtable == 0` matches every zeroed qword in the
-    // address space, and the cross-check does not save us because it is built from the same
-    // refusal (`want_table` is 0 too, so `[cand+0x10] == want_table` also passes). The first
-    // zeroed block would be captured, cached, and re-validated forever, and this oracle would
-    // emit fields read out of blank memory. Refuse instead. `dialog_active.rs::dialog_class`
-    // carries the same guard for the same reason.
+    // A refused RVA resolves to 0, which as a search needle matches every zeroed qword (and
+    // `want_table` is 0 too, so the cross-check passes): the first zeroed block would be cached
+    // forever. Refuse instead, as `dialog_active.rs::dialog_class` does.
     if want_vtable == 0 || want_table == 0 {
         if !NEEDLE_REFUSAL_LOGGED.swap(true, Ordering::SeqCst) {
             // Deliberately shaped as a non-sample: `epoch` is null, so the analyzer buckets it

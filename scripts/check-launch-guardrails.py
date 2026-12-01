@@ -72,7 +72,7 @@ POLICY_REQUIRED_SNIPPETS = (
     "guarded_executable_tool",
     "ctx_execute",
     "subprocess",
-    "bundle_source_marker",
+    "ersc_bundle_detected",
 )
 
 AGENTS_REQUIRED_SNIPPETS = (

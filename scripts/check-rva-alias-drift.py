@@ -119,8 +119,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # One dialect, not four. `rva_symbols` resolves every declaration spelling in this tree to a value
 # and blanks comments and string bodies first. Both halves matter here: the first is what makes an
 # enum discriminant or a wrapped literal visible, and the second is what stops the widened matcher
-# from reading `// const GHOST_RVA: usize = 0x3d5df38;` as a declaration -- the old regex was
-# immune to prose only because it was anchored to the start of a line.
+# from reading `// const GHOST_RVA: usize = 0x3d5df38;` as a declaration.
 try:  # noqa: E402 - repo-local; the sys.path line above is what makes it work
     import rva_symbols
 except ImportError as missing:  # a shared reader that cannot load must stop the gate, not degrade
@@ -165,7 +164,7 @@ LICENCE_TABLE_FLOOR = 500
 #
 # Spelled out, not composed. A control assembled from live pattern pieces widens when they widen,
 # and "the old matcher misses this" quietly becomes "the new matcher misses this" -- the opposite
-# claim. `check-stale-rva-calls.py` came within one edit of shipping exactly that.
+# claim.
 LEGACY_DECL = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*"
     r"(?:usize|u32|u64|i32|i64)\s*=\s*(0x[0-9a-fA-F_]+)\s*(?:as\s+\w+\s*)?;"
@@ -203,9 +202,8 @@ DEC_LITERAL = re.compile(r"(?<![\w.])[0-9][0-9_]*(?![\w.])")
 
 # `FOO_RVA`, `GAME_HEAP_ALLOC_VA`, `CS_INGAME_PAD_TYPEID_RVAS`, `MenuTraceRva::MenuJobWait`.
 #
-# Tokens, not a SUBSTRING. The repo's old 1.17 ledger selector (deleted 2026-10-23) matched
-# `[A-Z0-9_]*RVA[A-Z0-9_]*`, which also matches OBSE-RVA-TION and RESE-RVA-TION; manufacturing a
-# fresh false positive while removing one would be a poor trade. CamelCase is split as well,
+# Tokens, not a substring: `[A-Z0-9_]*RVA[A-Z0-9_]*` also matches OBSE-RVA-TION and RESE-RVA-TION.
+# CamelCase is split as well,
 # because the enum spelling puts the marker in the owner (`MenuTraceRva`), not in the variant.
 NAME_TOKEN = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+")
 ADDRESS_NAME_TOKENS = {"RVA", "RVAS", "VA", "VAS"}
@@ -429,8 +427,7 @@ def selftest() -> int:
     # the old matcher also caught would pass on the broken gate and is worthless as proof.
     #
     # 0xb0d400 is the known-good control: in the live tree it is declared only as the enum
-    # discriminant `MenuTraceRva::MenuJobWait`, and a sibling gate once recommended deleting its
-    # map row because a `const NAME: usize = 0x..;` search came back empty.
+    # discriminant `MenuTraceRva::MenuJobWait`, which a `const NAME: usize = 0x..;` search misses.
     widened = [
         ("enum discriminant beside a const (0xb0d400, the control)", 2, {
             "crates/a/src/lib.rs":
@@ -579,10 +576,9 @@ def selftest() -> int:
                 f"{[name for _, name, _, _ in found]}"
             )
 
-    # Prose is not a declaration. This one is not a hidden finding; it is the hazard the widening
-    # creates. The old matcher was anchored to the start of a line, which made it accidentally
-    # immune to a commented-out declaration; reading declarations anywhere in the file is not, so
-    # `rva_symbols` blanks comments and string bodies before anything is matched.
+    # Prose is not a declaration: reading declarations anywhere in the file would read a
+    # commented-out one, so `rva_symbols` blanks comments and string bodies before anything is
+    # matched.
     prose = sites_of({
         "crates/a/src/lib.rs": "const REAL_RVA: usize = 0x3d5df38;\n",
         "crates/b/src/lib.rs": (
@@ -620,10 +616,8 @@ def selftest() -> int:
     if sum(len(sites) for sites in live.values()) < 300:
         failures.append("fewer than 300 literal declaration sites in the live tree; the walk is broken")
 
-    # The baseline writer must not eat the ADJUDICATIONS. `--write-allowlist` is the documented way
-    # to accept a new set, and widening the scanner from 33 groups to 81 makes it far likelier to be
-    # run -- so what it does to the 33 existing classifications and their Ghidra notes is now
-    # load-bearing. It used to rewrite the file from scratch and lose every one of them.
+    # The baseline writer must not eat the adjudications: `--write-allowlist` is the documented way
+    # to accept a new set, and it must keep the existing classifications and their Ghidra notes.
     global ALLOWLIST
     kept = ALLOWLIST
     try:

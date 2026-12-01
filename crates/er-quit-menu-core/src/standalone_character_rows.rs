@@ -1,20 +1,11 @@
 //! The character-row content a standalone shell can decode for itself, so its `Load Character`
 //! list looks like the product's instead of like the game's.
 //!
-//! # Why this exists
+//! It fills [`crate::profile_row_chrome::RowPopulateHooks`], the seam that dresses a character
+//! row (`er-quickload` hooks the row populate from its own copy), so a shell's rows get the merged
+//! header and attribute line under the derived movie's layout. Every piece is a shared crate:
 //!
-//! [`crate::profile_row_chrome::RowPopulateHooks`] is the seam that dresses a character row, and
-//! until now it had no caller anywhere in the workspace: `er-quickload` and `er-quit-rows` each
-//! hook the row populate from their own private copy, so the seam sat filled with `None` and every
-//! shell standing on this crate rendered bare rows under the derived movie's layout. The visible
-//! result was the one measured on 2026-09-19 -- the mod's ten-row compacted list with the game's
-//! own three-field text poured into it, no merged header and no attribute line.
-//!
-//! Turning the derived movie off would have removed the styling rather than fixed it. What was
-//! missing was never the movie; it was the twenty lines of save decode behind it, and every piece
-//! of that already exists in a shared crate:
-//!
-//! | piece | where it already lived |
+//! | piece | where it lives |
 //! |---|---|
 //! | locate the live save directory | `er_title_flow`'s `SAVE_DIR_BUILDER_RVA` and its `u16string` offsets |
 //! | decode slots | `er_save_loader::stats` / `bnd4` |
@@ -27,11 +18,9 @@
 //! # What it deliberately does not carry
 //!
 //! The product's `own_load` reader also honours a configured `save_file`, a staged private source,
-//! a committed foreign pick and a terminal rejection latch. None of those exist in a shell with no
-//! product behind it -- there is one save, the one the game itself loads -- so reproducing that
-//! machinery here would be copying state this crate cannot have. The read is therefore the plain
-//! case only, and it fails closed to [`CharacterRowFacts::UNKNOWN`], which renders the row exactly
-//! as the game built it.
+//! a committed foreign pick and a terminal rejection latch. None of those exist in a shell -- there
+//! is one save, the one the game itself loads -- so the read is the plain case only, and it fails
+//! closed to [`CharacterRowFacts::UNKNOWN`], which renders the row exactly as the game built it.
 //!
 //! The save file is opened read-only and never written, which is the rule this crate is already
 //! held to for every user-provided save.
@@ -269,8 +258,7 @@ fn slot_rows(base: usize) -> &'static [SlotRow] {
 ///
 /// Answers only about save slots. The transient current-player summary row shares slot index 0 with
 /// save slot 0 and describes whoever is loaded rather than what slot 0 holds, so it is left native
-/// rather than labelled with slot 0's character -- the same mistake the product's own comment
-/// records having made.
+/// rather than labelled with slot 0's character.
 ///
 /// # Safety
 ///

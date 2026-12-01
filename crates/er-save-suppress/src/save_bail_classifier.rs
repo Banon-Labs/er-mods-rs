@@ -1,13 +1,9 @@
-// Which OPERAND refused the save, from one sample of the SL device's request slot.
-//
-// `include!`d into `lib.rs` like the blocks around it, and split out of it so the classifier and
-// its labels sit together rather than in the middle of the observers that consume them.
+// Which operand refused the save, from one sample of the SL device's request slot.
 //
 // The submit builders (`FUN_140e724c0`, `FUN_140e721d0`) open on
 // `iodev+0x10 == 0 && iodev+0x20 == 0` plus four operands the call site guarantees statically, so
-// when a lane returns 0 those two fields are the only ones that can have failed -- Provided the
-// lane reached the builder at all. `dispatch_refusal_is_the_mutex` in `save_state_device.rs` is
-// the clause that decides whether it did; read that first, then this.
+// when a lane returns 0 those two fields are the only ones that can have failed, provided the lane
+// reached the builder (`dispatch_refusal_is_the_mutex` in `save_state_device.rs` decides that).
 
 /// No decline has been classified yet.
 pub const SL_BAIL_UNSAMPLED: usize = 0;
@@ -39,11 +35,8 @@ pub fn sl_bail_reason_label(code: usize) -> &'static str {
     }
 }
 
-/// Say which operand of the submit builders' precondition failed, from one slot sample.
-///
-/// Pure and total so the mapping is unit-testable on the host with no game attached: the
-/// whole point of the instrument is that a single decline names the culprit, and a
-/// classifier that is only exercised at runtime cannot be trusted to do that.
+/// Say which operand of the submit builders' precondition failed, from one slot sample. Pure and
+/// total, so it is unit-tested on the host.
 pub fn classify_sl_bail(slot: Option<SlRequestSlot>) -> usize {
     let Some(slot) = slot else {
         return SL_BAIL_IODEV_UNREADABLE;
@@ -57,10 +50,8 @@ pub fn classify_sl_bail(slot: Option<SlRequestSlot>) -> usize {
     }
 }
 
-/// Turn a `SL_BAIL_*` code into the sentence that says what to do about it.
-///
-/// Kept beside the classifier rather than in the caller so the decline log line and the
-/// telemetry oracle can never drift apart on what a code means.
+/// Turn a `SL_BAIL_*` code into the sentence that says what to do about it, shared by the
+/// decline log line and the telemetry oracle.
 pub fn bail_verdict(reason: usize) -> &'static str {
     match reason {
         SL_BAIL_IODEV_UNREADABLE => {

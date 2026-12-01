@@ -212,14 +212,10 @@ def _tail_gates(rows: list[dict], gates: list) -> tuple[list, str]:
         ))
 
     # --- Gate 5c: the boot check validated the container the runtime actually opens.
-    # The 2026-08-26 root cause: under Seamless the game opens ER0000.co2, but
-    # default_save_file_for_steam_id64 falls back to ER0000.sl2 when the .co2 holds no
-    # character -- so boot reported default-user-save (+98ms) on a container ersc.dll never
-    # reads. missing_save_selection_pending() was therefore false, should_hold_save_check never
-    # held, the save-data job passed through at +14s with a blank ProfileSummary, and the picker
-    # armed ~1076s later against a title that had already spent its menu-open attempts. Every
-    # downstream symptom this file gates on descends from that one mismatch, which is why it gets
-    # a gate of its own: it cost two runs while staying completely invisible.
+    # Under Seamless the game opens ER0000.co2, but default_save_file_for_steam_id64 falls back to
+    # ER0000.sl2 when the .co2 holds no character, so boot can validate a container ersc.dll never
+    # reads; then should_hold_save_check never holds, the save-data job passes with a blank
+    # ProfileSummary, and every symptom the later gates read descends from that mismatch.
     match_field = "oracle_boot_save_container_matches_runtime"
     if any(match_field in r for r in rows):
         matched = max(_num(r, match_field) for r in rows)
@@ -239,14 +235,8 @@ def _tail_gates(rows: list[dict], gates: list) -> tuple[list, str]:
 
     # --- Gate 6: world readiness.
     #
-    # This gate used to require `oracle_can_move`, and that was wrong. That oracle latches only
-    # after >=60 consecutive frames of injected-forward havok motion -- its own comment calls it
-    # the "input-causes-movement gate". It proves the movement-injection harness works. A run
-    # where a human loads a character and walks around never arms that probe, so `can_move` stays
-    # false and `move_probe_moved_frames` stays 0 no matter how thoroughly the load succeeded.
-    # Demanding it here failed every honest user-driven run and would have blocked a PR whose
-    # load was demonstrably fine (2026-08-26: char_name="Ordinary Bean", grounded, real havok
-    # position, game clock running -- and can_move false).
+    # Not `oracle_can_move`: that latches only after >=60 consecutive frames of injected-forward
+    # havok motion, so a human-driven run never arms it however well the load succeeded.
     #
     # What actually distinguishes "in the world" from "still loading", without assuming anyone
     # injected input: the player exists, physics owns it, and the game clock is running.
@@ -393,7 +383,7 @@ def _selftest() -> int:
 
     # 12. A human-driven run: character in world, but nothing injected input, so can_move is
     # false and move_probe_moved_frames is 0. This must pass -- it is the shape of every run the
-    # user actually performs, and the old gate failed all of them.
+    # user performs.
     human = [dict(r) for r in okc]
     human[3]["oracle_can_move"] = False
     human[3]["oracle_move_probe_moved_frames"] = 0

@@ -10,15 +10,10 @@ set -euo pipefail
 #   * flag files     (er-quickload-autoload.txt etc., resolved from the exe dir) must be honored
 #   * the DLL itself must attach + run its game task when loaded by the me3 mod host
 #
-# me3 launches Game/eldenring.exe directly via the Steam compat tool (waitforexitandrun verb);
-# it never touches the protected/EAC launcher and uses no Steam AppID/URL launch form, so it is
-# in the same approved direct/offline launch class as run-product-continue-direct-probe.sh.
-#
-# LazyLoader was removed as a delivery mechanism (2026-07-04); the staging below is a defensive
-# transition guard: if a leftover proxy (dinput8.dll + lazyLoad.ini) is still in GAME_DIR it is
-# staged away for the run and restored on teardown, because an active proxy would double-load the
-# DLL (me3 native + chainload = two modules, two DllMains, double hooks). This also makes
-# DLL-attach attribution exact: with no proxy, a bootstrap event can only come from me3.
+# me3 launches Game/eldenring.exe through the Steam compat tool, never the EAC launcher or a Steam
+# AppID/URL form. A leftover LazyLoader proxy (dinput8.dll + lazyLoad.ini) is staged away for the
+# run and restored on teardown: it would double-load the DLL, and without it a bootstrap event can
+# only come from me3.
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 GAME_DIR="${GAME_DIR:-$HOME/.local/share/Steam/steamapps/common/ELDEN RING/Game}"
@@ -35,28 +30,22 @@ BOOTSTRAP_PATH="${BOOTSTRAP_PATH:-$ARTIFACT_DIR/bootstrap.jsonl}"
 BOOTSTRAP_STATE_PATH="${BOOTSTRAP_STATE_PATH:-$ARTIFACT_DIR/bootstrap-state.json}"
 CRASH_LOG_PATH="${CRASH_LOG_PATH:-$ARTIFACT_DIR/er-quickload-crash-log.txt}"
 AUTOLOAD_DEBUG_PATH="${AUTOLOAD_DEBUG_PATH:-$ARTIFACT_DIR/er-quickload-autoload-debug.log}"
-# Every per-run artifact belongs in ARTIFACT_DIR. Anything left in GAME_DIR is single-SLOT: the DLL
-# rotates `<name>` to `<name>.prev` on its first write, so run N-2 is already gone, and a harness
-# that pre-deletes the log drops the surviving `.prev` with it. Measured 2026-08-31: two launches
-# destroyed a 5.4 MB continue trace nobody had read. Add a line here (and to the launch env below)
-# for any future log rather than copying it out at teardown -- a copy after the run cannot recover
-# a file this run clobbered at launch, and a crashed run never reaches the copy at all.
+# Every per-run artifact belongs in ARTIFACT_DIR: a GAME_DIR log is single-slot (the DLL rotates
+# `<name>` to `<name>.prev` on first write). Add any new log here and to the launch env below.
 TRACE_CONTINUE_PATH="${TRACE_CONTINUE_PATH:-$ARTIFACT_DIR/er-quickload-continue-trace.log}"
 INPUT_TRACE_PATH="${INPUT_TRACE_PATH:-$ARTIFACT_DIR/er-quickload-input-trace.jsonl}"
 BOOT_PROFILE_PATH="${BOOT_PROFILE_PATH:-$ARTIFACT_DIR/er-quickload-profile.jsonl}"
 AUTOLOAD_PATH="${AUTOLOAD_PATH:-$GAME_DIR/er-quickload-autoload.txt}"
 AUTOLOAD_REQUEST="${AUTOLOAD_REQUEST:-}"
 BUILT_DLL="${BUILT_DLL:-$REPO_ROOT/target/x86_64-pc-windows-msvc/release/er_quickload.dll}"
-# Single source of truth for the runtime-probe wall-clock cap (seconds); fail safe to the 45s hard truth.
+# The runtime-probe wall-clock cap (seconds), from its canonical file.
 RUNTIME_TIMEOUT_CAP_SECONDS="$(cat "$REPO_ROOT/.auto/runtime_timeout_cap_seconds" 2>/dev/null || echo 45)"
 RUNTIME_TIMEOUT_SECONDS="${RUNTIME_TIMEOUT_SECONDS:-$RUNTIME_TIMEOUT_CAP_SECONDS}"
 RUNTIME_EXPECTED_MODE="${RUNTIME_EXPECTED_MODE:-vanilla}"
 DRY_RUN=0
 
-# DEPRECATED save-source STAGING: this script's historical non-telemetry mode writes an
-# er-quickload.toml save_file and stages an isolated gold save. That is no longer release/autoload
-# validation; it is a save-redirect-internals probe only. Normal release validation must use the
-# user/product launcher path: ~/Elden/launch.sh.
+# Deprecated: the non-telemetry mode stages an isolated gold save via er-quickload.toml, for
+# save-redirect internals only. Release validation uses ~/Elden/launch.sh.
 GOLD_SAVE="${ER_QUICKLOAD_GOLD_SAVE:-$REPO_ROOT/save-files/150-Banon/ER0000.sl2}"
 RUNTIME_TELEMETRY_ONLY="${RUNTIME_TELEMETRY_ONLY:-0}"
 GOLD_SAVE_MIN_BYTES="${GOLD_SAVE_MIN_BYTES:-1048576}"
@@ -118,10 +107,8 @@ runtime_pids() {
       printf '%s\n' "$pid"
       continue
     fi
-    # me3's own Windows-side launcher: part of this run's tree, torn down with it. Match only a
-    # real launcher invocation (path-anchored), never prose mentions of the name inside an agent
-    # shell wrapper's cmdline (a bare substring match self-matched the harness shell that carried
-    # this very script's text).
+    # me3's Windows-side launcher, path-anchored: a bare substring matched the harness shell
+    # carrying this script's text.
     if [[ "$cmdline" == *"windows-bin/me3-launcher.exe"* || "$cmdline" == *"windows-bin\\me3-launcher.exe"* ]]; then
       printf '%s\n' "$pid"
     fi
@@ -160,9 +147,7 @@ restore_lazyloader() {
   done
 }
 
-# The autoload flag file is a production setting under test. Unlike the dev probe, back up whatever
-# request the workspace currently has staged and restore it on teardown so the smoke leaves the
-# game dir exactly as found.
+# The autoload flag file is a setting under test; the staged request is restored on teardown.
 FLAG_BACKUP_DIR=""
 AUTOLOAD_HAD_ORIGINAL=0
 stage_autoload_request() {
@@ -248,15 +233,8 @@ cleanup() {
 trap cleanup EXIT INT TERM HUP
 
 preflight() {
-  # Steam must be running: me3 launches through the Steam compat tool and reuses Steam's
-  # environment (wineprefix, CWD, Steam account/save-dir id). With Steam down the game still
-  # boots but in a different environment -- the DLL's debug log lands elsewhere and
-  # Steam-dependent state degrades into a non-representative run. Fail closed rather than
-  # burn a launch.
-  # WSL-aware Steam check: on a WSL2 + Windows-Steam box Steam is the Windows process steam.exe,
-  # so a bare `pgrep -x steam` false-negatives and refuses to launch when Steam is actually up
-  # (that false negative once cost an entire overnight session). See scripts/steam-running.sh
-  # and bd steam-detection-wsl-false-negative-2026-07-18.
+  # The launch reuses Steam's environment (wineprefix, CWD, account/save-dir id); with Steam down
+  # the run is not representative.
   # shellcheck source=scripts/steam-running.sh
   # shellcheck disable=SC1091
   source "$REPO_ROOT/scripts/steam-running.sh"
@@ -302,9 +280,7 @@ INPUT_TRACE_PATH=$(realpath -m "$INPUT_TRACE_PATH")
 BOOT_PROFILE_PATH=$(realpath -m "$BOOT_PROFILE_PATH")
 mkdir -p "$ARTIFACT_DIR"
 
-# me3 profile: the production-representative delivery -- a ModProfile with our DLL as a native.
-# The DLL is copied into the artifact dir so the profile references an immutable per-run payload
-# (and the inert GAME_DIR/er_quickload.dll chainload copy is never touched or loaded).
+# The production delivery: a ModProfile with an immutable per-run copy of the DLL as a native.
 SMOKE_DLL="$ARTIFACT_DIR/er_quickload.dll"
 PROFILE_FILE="$ARTIFACT_DIR/er-quickload-me3-smoke.me3"
 RUNTIME_CONFIG_FILE="$ARTIFACT_DIR/er-quickload.toml"
@@ -394,9 +370,8 @@ if [[ "${RUNTIME_EXPORT_ACTIVE_STEAMID:-1}" != "1" ]]; then
   ACTIVE_STEAMID_ENV=""
 fi
 
-# Launch through me3. The CLI stays alive as the launch owner (analog of the direct probe's Proton
-# parent); killing it + the exact eldenring.exe/me3-launcher.exe pids is the teardown. All
-# ER_QUICKLOAD_* env must survive me3 -> compat tool -> game; the verdict below proves whether it did.
+# The me3 CLI stays alive as launch owner; teardown kills it and the exact game/launcher pids. The
+# verdict below proves whether ER_QUICKLOAD_* env survived me3 -> compat tool -> game.
 (
   cd "$GAME_DIR"
   ER_QUICKLOAD_TELEMETRY_PATH="$TELEMETRY_PATH" \

@@ -397,7 +397,7 @@ pub fn install_one_hook() {
 '''
 
 # Verbatim shape of `install_menu_window_job_dtor_guard`
-# (system_quit_ownership_repro.rs:849). One hook, `ok` written twice -- once for the create
+# (system_quit_ownership_repro.rs:787). One hook, `ok` written twice -- once for the create
 # failure, once for the queue_enable result. The first draft of this gate flagged it; there is no
 # batch here, so the early return costs only the hook that failed.
 GREEN_ONE_HOOK_TWO_FAILURE_MODES = r'''

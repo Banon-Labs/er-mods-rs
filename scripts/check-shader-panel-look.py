@@ -828,7 +828,7 @@ class Part:
     tolerance: int
     box: Callable[[Rect, Panel], Box]
     # Other states the part can be drawn in, each a (name, token): seeing one means the resting
-    # colour was hidden, not wrong.
+    # color was hidden, not wrong.
     states: tuple[tuple[str, str], ...] = ()
     # Where the part must have been drawn (`Panel.shown`): `*` on every tab. Elsewhere it is
     # judged when the frame drew it and its absence says nothing.
@@ -1039,7 +1039,7 @@ def check_part(
     found = picture.dominant(box)
     token = token_rgb(part.token)
     delta = max(abs(a - b) for a, b in zip(found.colour, token))
-    # The resting colour and the states a part can be drawn in are close -- a hovered tab is 10
+    # The resting color and the states a part can be drawn in are close -- a hovered tab is 10
     # to 13 from a resting one -- so the nearest of them names what was seen.
     nearest_delta, nearest = delta, "pass"
     for state, state_token in part.states:

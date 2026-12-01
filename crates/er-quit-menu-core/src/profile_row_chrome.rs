@@ -1,16 +1,13 @@
 //! Which fields of a `05_010_ProfileSelect` row are on screen, and whether the row is one of ours.
 //!
-//! Moved out of `er-quickload` on 2026-09-11 so the System>Quit **Load Character from File** row
-//! can dress its browse surface with no product DLL behind it. The picker itself moved the day
-//! before; this is the chrome that makes its rows read as files rather than as characters.
+//! The chrome that makes the save picker's rows read as files rather than as characters, with no
+//! product DLL behind it.
 //!
 //! # Why a row states the full answer rather than only what it wants gone
 //!
-//! The seven native row clips are recycled. A clip that showed `[ up .. ]` renders a save file two
-//! scrolls later, and the same movie can outlive the picker window, so a row that hides only the
-//! fields it dislikes inherits the previous row's content in every field it did not mention. That
-//! was observed twice: the attribute line bled onto browse rows, and then the drive labels bled
-//! onto character rows. Every field any row kind writes therefore appears in one statement, and
+//! The seven native row clips are recycled, and the same movie can outlive the picker window, so a
+//! row that hides only the fields it dislikes inherits the previous row's content in every field
+//! it did not mention. Every field any row kind writes therefore appears in one statement, and
 //! each drive button frame is paired with its text -- hiding only the label leaves an empty
 //! clickable-looking button behind.
 
@@ -138,9 +135,7 @@ pub(crate) fn row_populate_hooks() -> RowPopulateHooks {
 /// surface that renders a character summary reaches it, including the game's own System>Quit
 /// `GameEnd` panel in `02_040_OptionSetting`, which owns its own `PlayerName` / `Level` /
 /// `StaticText_110502` / `Location` / `PlayTime` fields with its own geometry. Applying this mod's
-/// row presentation to whatever proxy arrives therefore edits the game's menu as well as ours --
-/// observed as the Quit Game panel losing its level caption, level and play time, since those hides
-/// do land while the merged-header write silently does not.
+/// row presentation to whatever proxy arrives would edit the game's menu as well as ours.
 ///
 /// The probe is `ErCharStats`, a field this mod adds to the ProfileSelect row template and that
 /// exists in no vanilla movie, so the test is self-identifying: no address, no dialog identity, and
@@ -246,11 +241,8 @@ pub unsafe fn apply_row_slot_info_visibility(
 /// The per-slot row populate `(rowModel, rowProxy, ...)`, and the current-player summary builder
 /// `(param, rowProxy)` nested around it: 2.7.2.0 rvas (1.16.2 `FUN_1408757e0` / `FUN_140951220`).
 ///
-/// Public because every shell that hooks these rows -- `er-quickload` and `er-quit-menu` today,
-/// and the retired `er-quit-rows` fork before them -- derives its own names from these two rather
-/// than writing the addresses out again. This crate is the shared floor they already depend on, and
-/// one literal per address is what keeps a correction from having to be found in three places.
-/// The fuller reverse-engineering note on what each function writes lives beside the derived name
+/// Public because every shell that hooks these rows (`er-quickload`, `er-quit-menu`) derives its
+/// own names from these two, keeping one literal per address. The fuller reverse-engineering note on what each function writes lives beside the derived name
 /// in `er-quickload/src/constants/stats_panel_text.rs`.
 pub const PROFILE_ROW_POPULATE_RVA: usize = 0x876c80;
 /// The current-player summary builder, documented with the address above.
@@ -270,8 +262,7 @@ std::thread_local! {
     /// This exists because the slot index cannot answer "whose character is this row". The builder
     /// composes its transient summary as `0x140876e80(summary, 0, &name, pgd->level)` -- slot
     /// index 0 with the live player's level -- so the per-slot hook sees `rowModel + 0x8 == 0` for
-    /// both that row and save slot 0's real row. Guessing "0 means the live character" put the
-    /// loaded character's name, level, attributes and location on save slot 0's row.
+    /// both that row and save slot 0's real row.
     static IN_CURRENT_PLAYER_ROW_BUILD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
@@ -437,17 +428,10 @@ pub unsafe extern "system" fn profile_row_populate_hook(
             // picker-owned row as content hygiene beside the visibility statement, so a recycled
             // drive strip cannot leak into a file or directory row.
             // Gate on `slot_info`, not on `picker_row`. `picker_row` says only that the slot index
-            // falls in `0..PICKER_ROW_COUNT`, which is true of every ordinary character row, so
-            // gating on it sends character rows down the browse branch: their `ErCharStats` is
-            // blanked, their drive cells and current-path are written empty, and the merged header
-            // and attribute line below are never reached. Paired with `native_merged` hiding the
-            // separate `Level` caption and value, the row then shows a bare name and nothing else.
+            // falls in `0..PICKER_ROW_COUNT`, which is true of every ordinary character row, and
+            // would send character rows down the browse branch (blanked stats, no merged header).
             // `slot_info` is the real "the picker owns this row" answer, and it is what the
-            // visibility match above already keys on. Measured on run br-20260919-194138-0bc1:
-            // ten rows decoded (`dressed slot=0 header='rl60 invader, RL 60 WL 12' stats=true`),
-            // `hid 58 row field(s) ... level=false char_stats=true` on each, and not one push line
-            // -- the text had been composed and was being thrown away one branch later.
-            // `er-quickload` carries the same warning over its own copy of this hook.
+            // visibility match above already keys on (run br-20260919-194138-0bc1).
             if let (Some(_), Some(row)) = (slot_info.as_ref(), picker_row) {
                 let blank = [0u16];
                 let _ = unsafe {
@@ -504,8 +488,7 @@ pub unsafe extern "system" fn profile_row_populate_hook(
                 // A character row. The header describes the row's identity, not its attributes, so
                 // it is staged whether or not the attribute line decoded -- staging it only
                 // alongside the stats would leave a row whose `Level` caption is hidden by
-                // `native_merged` with no merged label to replace it, a row that silently lost its
-                // level.
+                // `native_merged` with no merged label to replace it.
                 if let Some(header) = facts.merged_header {
                     PROFILE_PLAYER_NAME_PUSH_ATTEMPTS.fetch_add(1, Ordering::SeqCst);
                     match unsafe { stage_row_model_player_name(row_model, header.as_ptr()) } {
@@ -602,8 +585,7 @@ fn note_stats_push(pushed: bool, slot: i32, row_proxy: usize, seen: usize, what:
 /// The union exists for an address two loaded DLLs both detour. These two cannot be: every shell
 /// that reaches this code derives the same six-cell Quit grid, `er_gfx::options_02_040::quit6`
 /// fail-closes on already-derived input, and `scripts/me3-dll-conflicts.toml` records the pairs as
-/// duplicate owners so the profile generator refuses to emit a profile carrying two of them. One
-/// owner per process is a property of the conflict table, not an assumption made here.
+/// duplicate owners so the profile generator refuses to emit a profile carrying two of them.
 pub fn install_profile_row_populate_hooks() {
     if PROFILE_ROW_POPULATE_CLAIMED.swap(1, Ordering::SeqCst) != 0 {
         return;

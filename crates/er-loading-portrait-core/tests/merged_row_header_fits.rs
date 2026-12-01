@@ -1,13 +1,9 @@
 //! Does the merged ProfileSelect row header actually fit before the attribute block?
 //!
-//! Merging `PlayerName` + the `Level` caption + the level value into one left-aligned string moves
-//! where the row's ink stops: instead of a short name ending well before a fixed caption, one run
-//! now grows rightward toward `ErCharStats`. That boundary is the only new geometric risk the merge
-//! introduces, and it is measurable offline -- the menu font's own per-glyph advances are in the
-//! extracted `font.gfx`, so this is arithmetic, not judgement.
+//! The merged header grows rightward toward `ErCharStats`; the menu font's per-glyph advances in
+//! the extracted `font.gfx` make that measurable offline.
 //!
-//! Corpus-gated: Skips (does not fail) when the extracted font is absent, like every other test that
-//! needs real asset bytes. No game-derived bytes are versioned here.
+//! Corpus-gated: skips when the extracted font is absent.
 
 use er_gfx::Movie;
 use er_gfx::profile_05_010_layout::Profile05_010Layout;
@@ -76,8 +72,7 @@ fn worst_case_suffix() -> String {
     full
 }
 
-/// The longest place names a row's `Location` field has to carry. Elden Ring map names are the
-/// widest strings on the row after the header, and the user reported them clipping.
+/// The longest place names a row's `Location` field has to carry.
 const LONG_LOCATION_NAMES: [&str; 4] = [
     "Elphael, Brace of the Haligtree",
     "Subterranean Shunning-Grounds",
@@ -87,9 +82,8 @@ const LONG_LOCATION_NAMES: [&str; 4] = [
 
 /// `Location` must fit the longest place names it will be asked to draw.
 ///
-/// The play-time field is hidden on merged rows precisely so this box can be widened past it
-/// (`RowSlotFieldVisibility::NATIVE_MERGED`), so this test is what makes that trade pay off: if a
-/// schema edit narrows `Location` again, the names clip in game and this fails with the number.
+/// Play time is hidden on merged rows (`RowSlotFieldVisibility::NATIVE_MERGED`) so this box can be
+/// wider; a schema edit narrowing it fails here.
 #[test]
 fn location_fits_the_longest_place_names() {
     let Some(font) = read_font_or_skip() else {
@@ -115,11 +109,8 @@ fn location_fits_the_longest_place_names() {
 /// The attribute line and the location must not collide **as drawn**, and the row must not run off
 /// its own visible content edge.
 ///
-/// Deliberately measured on INK, not on boxes. `ErCharStats` is centre-aligned in a 484px box, so
-/// its text occupies the middle and comes nowhere near its right edge; `Location` is right-aligned,
-/// so its text hugs its right edge. Their boxes are allowed to overlap — asserting otherwise would
-/// forbid a layout that renders perfectly well and would force the location narrower than the place
-/// names need. What matters is whether the glyphs meet.
+/// Measured on ink, not boxes: `ErCharStats` is center-aligned in a 484px box and `Location` is
+/// right-aligned, so their boxes may overlap while the glyphs do not.
 #[test]
 fn the_attribute_line_and_the_location_do_not_collide_as_drawn() {
     let Some(font) = read_font_or_skip() else {
@@ -171,9 +162,7 @@ fn the_attribute_line_and_the_location_do_not_collide_as_drawn() {
 /// er-gfx row tests use; the list mask is wider and is not a valid oracle for row bleed).
 const PROFILE_ROW_VISIBLE_CONTENT_RIGHT_PX: f32 = 540.0;
 
-/// The whole point of merging: the name gets more horizontal room than it had when a fixed `Level`
-/// caption sat immediately to its right. If this ever inverts, the merge has stopped paying for
-/// itself and the geometry needs revisiting rather than silently clipping names.
+/// The merged name gets more horizontal room than it had beside the fixed `Level` caption.
 #[test]
 fn merging_gives_the_name_more_room_than_the_caption_layout_did() {
     let layout = Profile05_010Layout::default();
@@ -188,13 +177,8 @@ fn merging_gives_the_name_more_room_than_the_caption_layout_did() {
     );
 }
 
-/// `PlayerName`'s load-character sample is what the web layout editor draws on its canvas, so after
-/// the merge it must be the merged string -- otherwise the editor shows a short name, the user
-/// positions the field against ink that is 100px narrower than the real thing, and the row overruns
-/// in game while looking fine in the editor.
-///
-/// It is checked here rather than trusted: this asserts the sample is a real expansion of the
-/// shipped template (not hand-written drift) and that it clears the attribute block as drawn.
+/// `PlayerName`'s load-character sample is what the web layout editor draws, so it must be a real
+/// expansion of the shipped template that clears the attribute block.
 #[test]
 fn the_editor_sample_is_the_merged_string_and_clears_the_attribute_block() {
     let layout = Profile05_010Layout::default();
@@ -231,15 +215,9 @@ fn the_editor_sample_is_the_merged_string_and_clears_the_attribute_block() {
 /// How much name the header can carry, stated as a per-glyph budget rather than a glyph count, so
 /// the pin does not depend on which letter you pick.
 ///
-/// The honest limit, measured: 288px of room minus 97.9px of worst-case suffix leaves 190px for a
-/// 16-unit name, i.e. **11.8px per glyph**. Real menu-font advances at height 24 are 'W' 15.6px and
-/// 'a' 7.1px, so a full-length name of average English letters fits and a full-length name of all
-/// capital Ws does not -- and no layout that also shows eight attributes could make the latter fit.
-/// That is a property of the font and the row width, not of the merge: Before merging, the name had
-/// only 172px before it ran under the fixed `Level` caption, which is less.
-///
-/// Pinning the budget means a schema edit that steals room fails here, with the number, instead of
-/// a long name silently sliding under the VIG block in game.
+/// Measured: 288px of room minus 97.9px of worst-case suffix leaves 190px for a 16-unit name, i.e.
+/// 11.8px per glyph. Menu-font advances at height 24 are 'W' 15.6px and 'a' 7.1px, so ordinary
+/// full-length names fit and sixteen Ws do not (unmerged, the name had 172px).
 const MIN_PER_GLYPH_NAME_BUDGET_PX: f32 = 11.0;
 
 #[test]

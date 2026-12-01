@@ -1,27 +1,22 @@
 //! Tests for [`super`] -- the portrait's identity and window-latch decision rules.
 //!
-//! Split out of `portrait_identity.rs` for the file-size gate
-//! (`scripts/check-rust-file-sizes.py`), matching `er-save-picker-core/src/model/tests.rs`.
-//! Every test here replays a measured run: the values in the assertions come from a debug log
-//! or a save container, not from what the rule was expected to do.
+//! A separate file for `scripts/check-rust-file-sizes.py`. The values come from debug logs and
+//! save containers of measured runs.
 
 use super::*;
 
-/// The defect the sign gate caused: a garbage word with bit31 set read as "not a real map" and
-/// turned the comparison off instead of failing it (2 of 6 logged FAILs). Both of these are
-/// real `CSRandXorshift` dwords lifted from one corpus slot's body+0x10..0x20 block.
+/// A garbage word with bit31 set is implausible, not absent evidence. Both are real
+/// `CSRandXorshift` dwords from one corpus slot's body+0x10..0x20 block.
 #[test]
 fn a_negative_word_is_rejected_as_implausible_not_treated_as_absent_evidence() {
     assert!(!packed_map_is_plausible(0xd139_52aau32 as i32)); // areaId 0xd1
     assert!(!packed_map_is_plausible(0xa504_8cb5u32 as i32)); // areaId 0xa5
-    // a positive piece of garbage must be rejected too -- the old `> 0` gate passed it.
+    // A positive piece of garbage too.
     assert!(!packed_map_is_plausible(0x3e20_457cu32 as i32)); // areaId 0x3e, one past the max
 }
 
-/// Honest limit of the area predicate: it is a shape check, not an identity check. One in
-/// roughly eleven random dwords lands in the valid area range (measured: 68 of 726 corpus
-/// body+0x14 words), so garbage can pass. That is precisely why the map term must also be
-/// gated on the record being one we wrote -- the predicate alone cannot carry the comparison.
+/// The area predicate is a shape check: about one random dword in eleven passes (68 of 726 corpus
+/// body+0x14 words), so it cannot carry an identity comparison alone.
 #[test]
 fn a_random_word_can_still_land_inside_the_area_range() {
     assert!(packed_map_is_plausible(0x0e6d_7b38u32 as i32)); // areaId 0x0e -- pure luck
@@ -108,8 +103,7 @@ fn with_no_completed_load_there_is_nothing_to_compare() {
     assert!(!published_identity_verdict(5, None).is_mismatch());
 }
 
-/// The precedence change: the user's on-screen pick outranks the
-/// request register, which outranks the stale `save_slot`.
+/// The user's pick outranks the request register, which outranks `save_slot`.
 #[test]
 fn the_users_pick_outranks_every_inferred_slot() {
     assert_eq!(
@@ -145,8 +139,7 @@ fn the_no_request_sentinel_falls_through_to_save_slot() {
     );
 }
 
-/// With nothing valid the answer is None, never slot 0. Collapsing to 0 is what built and
-/// published a slot-0 portrait for a non-slot-0 character.
+/// With nothing valid the answer is None, never slot 0.
 #[test]
 fn no_valid_source_yields_none_not_slot_zero() {
     assert_eq!(
@@ -159,10 +152,8 @@ fn no_valid_source_yields_none_not_slot_zero() {
     );
 }
 
-/// The 2026-08-02 21:05 regression, replayed with that run's literal values. The user picked
-/// slot 0; the pipeline latched and published slot 0; then the picker term expired and the
-/// sources started naming slot 9 (`save_slot` = ac0 = 9, `request_slot` = b78 = -1). Before
-/// the latch, kick #2 retargeted the live window to 9 and the face changed on screen.
+/// Run 2026-08-02 21:05: the user picked slot 0, then the picker term expired and the sources
+/// named slot 9 (ac0 = 9, b78 = -1). The window keeps slot 0.
 #[test]
 fn a_window_that_committed_to_the_picked_slot_never_retargets_mid_load() {
     // Kick #1: picker still names slot 0.
@@ -189,9 +180,7 @@ fn a_window_that_committed_to_the_picked_slot_never_retargets_mid_load() {
     assert!(!latching_later);
 }
 
-/// The latch must not become a permanent pin: window close clears it, and the next load is
-/// free to target a different character. Without this a System->Quit->Load switch would show
-/// the boot character's face forever -- the same defect in the opposite direction.
+/// Window close clears the latch, so the next load may target a different character.
 #[test]
 fn a_new_window_is_free_to_target_a_different_character() {
     let (first, _) = portrait_window_target_slot(None, Some(0));
@@ -202,17 +191,11 @@ fn a_new_window_is_free_to_target_a_different_character() {
     assert!(latching);
 }
 
-/// The 2026-08-26 regression, replayed with that run's literal values: a boot window that
-/// latched a guess must yield to the user's pick.
-///
-/// At +1061ms every source was invalid (`picker=None b78=None ac0=-1`), so the latch came from
-/// the autoload's default hint -- slot 0, i.e. from nothing. At +1084597ms the user picked slot
-/// 1 and the latch refused it, so the loading screen showed slot 0's character (`angrE RL 100`)
-/// while slot 1 (level 90) was the one loading.
+/// Run 2026-08-26: the boot window latched slot 0 from the autoload hint (`picker=None b78=None
+/// ac0=-1`), then the user picked slot 1. A guessed latch yields to the pick.
 #[test]
 fn a_guessed_window_latch_yields_to_the_users_pick() {
-    // +1061ms: nothing names a slot. Precedence returns None; the caller's autoload-hint
-    // fallback supplies slot 0.
+    // +1061ms: nothing names a slot; the hint supplies slot 0.
     assert_eq!(
         portrait_target_slot_from_sources(None, None, Some(-1), 10),
         None,
@@ -243,8 +226,7 @@ fn a_guessed_window_latch_yields_to_the_users_pick() {
     assert!(!after.promoted_by_pick);
 }
 
-/// The exception must not reopen the 2026-08-02 defect: a latch that came from the pick never
-/// yields, not even to another pick-shaped resolution.
+/// A latch from the pick never yields, not even to another pick-shaped resolution.
 #[test]
 fn a_picked_window_latch_never_yields() {
     let picked = portrait_window_target_slot_authoritative(None, false, Some(0), true);
@@ -264,8 +246,7 @@ fn a_picked_window_latch_never_yields() {
     }
 }
 
-/// A pick that agrees with the guessed latch is not a promotion -- nothing changed, so nothing
-/// should be counted or re-latched.
+/// A pick that agrees with the guessed latch is not a promotion.
 #[test]
 fn a_pick_matching_the_guess_is_not_a_promotion() {
     let boot = portrait_window_target_slot_authoritative(None, false, Some(4), false);
@@ -276,8 +257,7 @@ fn a_pick_matching_the_guess_is_not_a_promotion() {
     assert!(!same.promoted_by_pick);
 }
 
-/// A guessed latch still refuses every non-pick source, which is the whole reason the latch
-/// exists: only the user outranks it.
+/// A guessed latch still refuses every non-pick source.
 #[test]
 fn a_guessed_window_latch_still_refuses_game_inferred_retargets() {
     let boot = portrait_window_target_slot_authoritative(None, false, Some(0), false);
@@ -292,19 +272,8 @@ fn a_guessed_window_latch_still_refuses_game_inferred_retargets() {
     }
 }
 
-/// The br-20260831-014208-b1d6 regression, replayed with that run's literal values: with every
-/// measured source invalid the window must commit to nothing, because the only thing left to
-/// commit to is a config hint.
-///
-/// ```text
-/// [+1184ms]   window LATCHED portrait target slot 0 (picker=None b78=None ac0=-1 from_pick=false)
-/// [+19552ms]  SUPPRESSED a mid-window retarget 0 -> 2 (picker=None b78=Some(-1) ac0=2)
-/// ```
-///
-/// Slot 2 (`Bean Smith`) was the character loading, and correctly so -- the run had no
-/// configured slot, so the native builder used the container's persisted last-used slot. Slot
-/// 0 (`Bonky Bean`) reached the screen because the old caller fell through to the autoload
-/// hint and the latch then refused the real `ac0` 3371 times.
+/// Run br-20260831-014208-b1d6: with every measured source invalid the window commits to nothing,
+/// then latches the first real `ac0` (slot 2, the character loading).
 #[test]
 fn a_window_with_no_measured_source_commits_to_nothing() {
     // +1184ms: picker=None, b78=None, ac0=-1. No measurement names a slot.
@@ -333,13 +302,8 @@ fn a_window_with_no_measured_source_commits_to_nothing() {
     assert_eq!(committed.source, Some(PortraitSlotSource::SaveSlot));
 }
 
-/// The stale-latch case, replayed: a latch taken off a stale `ac0` yields to the load
-/// request register, which by definition describes the load in flight.
-///
-/// Across save files the redirect swap leaves the slot registers momentarily stale, so at
-/// +56125ms `ac0=0` was a real read of an obsolete value and the window latched slot 0. At
-/// +60296ms `b78`/`ac0` both named the real slot 1 and the retarget was refused, because the
-/// old rule could only ask "was it the pick", and it was not.
+/// A latch taken off a stale `ac0` (slot 0 at +56125ms, across save files) yields to the load
+/// request register naming slot 1 (+60296ms).
 #[test]
 fn a_latch_taken_off_a_stale_save_slot_yields_to_the_load_request() {
     let latched = portrait_window_target_slot_by_evidence(
@@ -374,8 +338,7 @@ fn a_latch_taken_off_a_stale_save_slot_yields_to_the_load_request() {
     assert!(!after.latching);
 }
 
-/// The rank rule must not reopen the 2026-08-02 defect. Equal or weaker evidence never moves a
-/// window, at every rank.
+/// Equal or weaker evidence never moves a window, at every rank.
 #[test]
 fn equal_or_weaker_evidence_never_moves_a_committed_window() {
     use PortraitSlotSource::{RequestSlot, SaveSlot, UserPick};
@@ -401,8 +364,7 @@ fn equal_or_weaker_evidence_never_moves_a_committed_window() {
 }
 
 /// A resolution that agrees with the held slot but carries stronger evidence upgrades the
-/// latch's provenance without re-latching -- otherwise the user's confirmation of the slot
-/// already on screen would be forgotten and a later `b78` could still move it.
+/// latch's provenance without re-latching, so a later `b78` cannot move a confirmed slot.
 #[test]
 fn agreeing_evidence_upgrades_the_latch_without_changing_the_face() {
     let confirmed = portrait_window_target_slot_by_evidence(
@@ -454,8 +416,7 @@ fn the_source_rank_wire_form_round_trips_and_zero_is_no_latch() {
     assert_eq!(PortraitSlotSource::from_rank(usize::MAX), None);
 }
 
-/// Attribution must agree with the precedence the un-attributed form has always had, or the
-/// two would name different characters for the same reads.
+/// Attribution agrees with the un-attributed precedence.
 #[test]
 fn attribution_agrees_with_the_precedence_it_replaced() {
     for picker in [None, Some(-1), Some(4), Some(10)] {
@@ -481,8 +442,7 @@ fn attribution_agrees_with_the_precedence_it_replaced() {
     );
 }
 
-/// The legacy two-argument form keeps its exact old behaviour, so callers that do not track
-/// latch authority are unchanged.
+/// The two-argument form keeps its behavior.
 #[test]
 fn the_legacy_pair_form_is_unchanged() {
     assert_eq!(portrait_window_target_slot(None, Some(3)), (Some(3), true));
@@ -493,12 +453,8 @@ fn the_legacy_pair_form_is_unchanged() {
     assert_eq!(portrait_window_target_slot(None, None), (None, false));
 }
 
-/// The parent-requested GATE: a picked slot N != 0 must produce slot N's stats.
-///
-/// Composed end to end from the 2026-08-26 run's literal values so it fails on the real bug:
-/// boot window latches the autoload's guessed slot 0, the user picks slot 1, and the stats
-/// panel must follow the pick. Before the latch-authority fix the last assertion read `0`, and
-/// the loading screen showed `angrE RL 100` (slot 0) while slot 1 (level 90) was loading.
+/// A picked slot N != 0 produces slot N's stats, end to end with the 2026-08-26 run's values: the
+/// boot window latches a guessed slot 0, the user picks slot 1, the panel follows.
 #[test]
 fn a_picked_slot_other_than_zero_drives_the_stats_panel() {
     const SLOTS: i32 = 10;
@@ -570,9 +526,7 @@ fn the_switch_selection_outranks_the_window_and_its_sentinels_do_not() {
     );
 }
 
-/// A window that has not resolved any slot yet must stay uncommitted rather than latch a
-/// placeholder -- latching `0` here would reintroduce the `unwrap_or(0)` lie the rest of this
-/// module exists to remove.
+/// A window that has resolved no slot stays uncommitted rather than latching a placeholder 0.
 #[test]
 fn an_unresolved_window_latches_nothing() {
     assert_eq!(portrait_window_target_slot(None, None), (None, false));
@@ -585,12 +539,8 @@ const RUN_HELD_NAME_HASH: usize = 0x909a_2595_c413_a1b3;
 const RUN_RECORD_FACE_HASH: usize = 0xbbd2_ad40_6f84_9c65;
 const RUN_PREVIEW_FACE_HASH: usize = 0xc6af_b8c3_7ec7_b617;
 
-/// The defect, stated as a test: on a same-slot repeat the hold predicate agrees with itself.
-///
-/// Both hashes are slot 0's ProfileSummary record read at two different times, so re-selecting
-/// the same slot makes them equal by construction -- even in the measured run where that record
-/// said `Maddened Bean` and slot 0's own deserialize produced `Ordinary Bean`. This test is not
-/// asserting desirable behaviour; it pins the blind spot that makes the hold provisional.
+/// Pins the blind spot that makes the hold provisional: on a same-slot repeat both hashes are the
+/// same record read twice, so they match even when the record names the wrong character.
 #[test]
 fn the_same_slot_repeat_hold_matches_even_when_the_record_is_wrong() {
     assert!(
@@ -599,7 +549,7 @@ fn the_same_slot_repeat_hold_matches_even_when_the_record_is_wrong() {
     );
 }
 
-/// The cases it still decides correctly, which is why it survives as the first filter.
+/// The cases it still decides correctly as the first filter.
 #[test]
 fn a_changed_name_or_slot_or_missing_head_still_clears() {
     // Different character in the same slot -- the record's name did change.
@@ -614,10 +564,8 @@ fn a_changed_name_or_slot_or_missing_head_still_clears() {
     assert!(!same_identity_bridge_hold(true, 0, 0xaaaa, 0, 0xaaaa));
 }
 
-/// The revocation, replayed with the run's literal hashes: the hold was taken on slot 0 at
-/// +107006ms, and the first build kick for slot 0 at +108385ms found a record whose face was
-/// not the one the preview fingerprinted. That is the falsification the hold could not produce
-/// for itself.
+/// The run's hashes: the hold on slot 0 (+107006ms) is revoked at the first build kick
+/// (+108385ms), whose record face differs from the preview fingerprint.
 #[test]
 fn the_2026_08_22_face_mismatch_revokes_the_held_head() {
     let verdict = bridge_hold_face_verdict(1, 0, RUN_RECORD_FACE_HASH, RUN_PREVIEW_FACE_HASH);
@@ -625,10 +573,8 @@ fn the_2026_08_22_face_mismatch_revokes_the_held_head() {
     assert!(verdict.revokes());
 }
 
-/// Make-before-break must survive. Windows 1/2/4 of the same run held and then published
-/// 259-281 frames each; an intact record hands back `Unrefuted`, which drops nothing. A fix
-/// that revoked here would turn every legitimate same-character reload back into a flash of
-/// empty loading screen.
+/// An intact record is `Unrefuted` and drops nothing (windows 1/2/4 of that run held, then
+/// published 259-281 frames each).
 #[test]
 fn an_intact_record_does_not_revoke_a_legitimate_hold() {
     let verdict = bridge_hold_face_verdict(1, 0, RUN_PREVIEW_FACE_HASH, RUN_PREVIEW_FACE_HASH);
@@ -637,8 +583,7 @@ fn an_intact_record_does_not_revoke_a_legitimate_hold() {
 }
 
 /// The three arms that must never revoke: no hold outstanding, a kick for another slot, and a
-/// slot with no fingerprint to compare against. Absence of evidence is not refutation -- but it
-/// is not agreement either, which is why `NoEvidence` is its own answer rather than `Unrefuted`.
+/// slot with no fingerprint (`NoEvidence`, not `Unrefuted`).
 #[test]
 fn absent_or_unrelated_evidence_never_revokes() {
     assert_eq!(
@@ -666,8 +611,7 @@ fn absent_or_unrelated_evidence_never_revokes() {
     }
 }
 
-/// Slot 0 must be distinguishable from "no hold", the same +1 biasing trap the published-slot
-/// tag has: without it a hold on slot 0 would be unrevokable.
+/// Slot 0 is distinguishable from "no hold" (the +1 tag).
 #[test]
 fn a_hold_on_slot_zero_is_not_read_as_no_hold() {
     // Tag 1 is slot 0. The whole measured failure sat on slot 0.
@@ -684,11 +628,9 @@ fn a_hold_on_slot_zero_is_not_read_as_no_hold() {
 
 // === The record must be a character before the loading-screen stats panel reads it ==============
 //
-// Every value below is one the user actually saw on a loading screen (run 2026-08-29) or one the
-// picker model demonstrably produces, not an invented example.
+// Every value below was seen on a loading screen (run 2026-08-29) or is produced by the picker model.
 
-/// The reported defect. Both labels were on the user's loading screens beside `RL 0`, because the
-/// save picker had written its browse rows into the live ProfileSummary and the restore never ran.
+/// Both labels rendered beside `RL 0` after the picker's browse rows stayed in the ProfileSummary.
 #[test]
 fn the_two_picker_labels_the_user_saw_are_not_characters() {
     // `[..] {parent}` -- the ParentDir row, whose parent of `...\76561197986456766` is `EldenRing`.
@@ -747,9 +689,8 @@ fn a_zeroed_record_is_not_a_character() {
     );
 }
 
-/// Real characters must still render. These are the values the panel had on screen correctly in
-/// the same run (the `ok-full` windows), plus the boot state of a character who has never left the
-/// tutorial: `DEFAULT_MAP_C30` is a legitimate map, not a refutation.
+/// Real characters still render: the same run's correct values, plus a new character on
+/// `DEFAULT_MAP_C30`.
 #[test]
 fn a_real_character_passes_including_a_brand_new_one() {
     assert!(profile_record_character_verdict("Maddened Bean", 139, 0x0c01_0000).is_character());
@@ -776,9 +717,7 @@ fn a_populated_but_implausible_map_refutes_the_record() {
     );
 }
 
-/// A file row's label is a bare filename, which is shape-indistinguishable from a character name.
-/// Pinned so nobody "improves" the shape check into one that blanks real characters: the level
-/// term is what rejects file rows, and it does.
+/// A file row's bare filename is shaped like a character name; the level term rejects it.
 #[test]
 fn a_file_row_label_is_rejected_by_level_not_by_shape() {
     assert!(!name_looks_like_picker_row_label("ER0000.sl2"));
@@ -817,9 +756,7 @@ fn staged_row(name: &'static str) -> LiveRecordSample<'static> {
     }
 }
 
-/// The control. A healthy three-character save: three occupied character records and seven zeroed,
-/// unoccupied slots. This is the shape of every ordinary boot, and it must read zero -- an oracle
-/// that is non-zero in the normal case teaches the reader to ignore it.
+/// The control: a healthy three-character save (seven zeroed unoccupied slots) reads zero.
 #[test]
 fn a_healthy_save_container_reports_no_orphaned_records() {
     let table = [
@@ -842,14 +779,9 @@ fn a_healthy_save_container_reports_no_orphaned_records() {
     );
 }
 
-/// The reported defect, exactly as the PICKER leaves it. `save_picker_write_row_records` zeroes all
-/// ten records, writes a label into the first `visible` of them and marks those occupied, and marks
-/// every slot beyond the listing unoccupied. So during the defect not one slot holds a character.
-///
-/// This is the case that killed the obvious gate. A rule of "answer 0 unless this sample holds a
-/// character" -- written to stop an unread table being judged -- would return 0 here, i.e. blind
-/// the oracle in precisely the state it exists to report. `characters == 0` is reported instead,
-/// and the caller gates on a latch of having once seen a populated table.
+/// The table as the picker leaves it: all ten records zeroed, labels in the first `visible`
+/// (occupied), the rest unoccupied, so no slot holds a character. The mask still fires;
+/// `characters == 0` is reported for the caller's latch.
 #[test]
 fn staged_browse_rows_left_behind_set_exactly_their_own_bits() {
     let table = [
@@ -876,10 +808,8 @@ fn staged_browse_rows_left_behind_set_exactly_their_own_bits() {
     );
 }
 
-/// A label in an UNOCCUPIED slot is not on screen. The native list builder appends a row only where
-/// `saveSlotsStates[slot]` is set, so an unoccupied slot's bytes describe nothing the user can see.
-/// Pinned because dropping the occupancy term is the obvious "simplification" and it would make the
-/// mask non-zero on every healthy boot with fewer than ten characters.
+/// A label in an unoccupied slot is not on screen: rows exist only where `saveSlotsStates[slot]`
+/// is set.
 #[test]
 fn an_unoccupied_slot_never_contributes_a_bit() {
     let table = [
@@ -894,10 +824,8 @@ fn an_unoccupied_slot_never_contributes_a_bit() {
     assert_eq!(scan_live_records(table).orphaned_mask, 0);
 }
 
-/// The assembled-save case must not fire. `save-files/100-Lilbro` holds bodies copied between
-/// files, so a record can describe whoever used to hold the slot -- a real character, wrong
-/// identity. That is a legitimate save the user plays, and this scan is deliberately blind to it:
-/// it answers "are these bytes a character", never "are they the RIGHT character".
+/// An assembled save (bodies copied between files, so a record can name the slot's previous
+/// character) does not fire: the scan asks "is this a character", not "the right one".
 #[test]
 fn a_record_naming_the_wrong_character_is_still_a_character() {
     let table = [
@@ -907,9 +835,7 @@ fn a_record_naming_the_wrong_character_is_still_a_character() {
     assert_eq!(scan_live_records(table).orphaned_mask, 0);
 }
 
-/// A genuinely empty save container: ten unoccupied zeroed slots. No bits, and no characters --
-/// indistinguishable, here, from a table that has not been deserialized yet. Both are states the
-/// caller's latch declines to judge, and neither has a character row to get wrong.
+/// An empty container: no bits and no characters, like an undeserialized table.
 #[test]
 fn an_empty_container_yields_neither_bits_nor_characters() {
     let scan = scan_live_records([empty_slot(); 10]);
@@ -917,13 +843,8 @@ fn an_empty_container_yields_neither_bits_nor_characters() {
     assert_eq!(scan.characters, 0);
 }
 
-/// The configured AUTOLOAD slot OUTRANKS the highest-level scan (run br-20260903-204517-82d2).
-///
-/// Slot 4 (`Hero` RL7) was the configured autoload slot and the one that loaded. For the 1.2s
-/// before the portrait window latched, `read_loading_screen_stats` had no switch selection and no
-/// window target, fell through to `BestActiveFallback`, and `best_active_slot()` -- "the active
-/// slot holding the most-progressed real character (highest level)" -- answered slot 0, `angrE`
-/// RL 100. The user watched a stats panel for a character that was not loading.
+/// The configured autoload slot outranks the highest-level scan (run br-20260903-204517-82d2:
+/// slot 4 loading, while `best_active_slot()` named slot 0, level 100).
 #[test]
 fn the_configured_autoload_slot_beats_the_highest_level_scan() {
     const SLOTS: i32 = 10;
@@ -933,8 +854,7 @@ fn the_configured_autoload_slot_beats_the_highest_level_scan() {
         StatsSlotSource::ConfiguredAutoload(4),
         "the configured slot is the one the loader was told to use"
     );
-    // ...but only while nothing has observed a slot. Both stronger terms still win outright, so
-    // the panel can never disagree with the face the window committed to.
+    // ...only while nothing has observed a slot; both stronger terms still win.
     assert_eq!(
         loading_screen_stats_slot_source(SWITCH_UNSET, Some(2), Some(4), SLOTS),
         StatsSlotSource::PortraitWindow(2)

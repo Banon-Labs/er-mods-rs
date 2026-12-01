@@ -3,33 +3,24 @@
 //!
 //! # Shape
 //!
-//! Two threads, split by what they are allowed to touch:
+//! * A **fetch worker** does the blocking HTTPS get and parses the payload; it touches no game
+//!   state, so it may block.
+//! * A **game-thread step**, [`tick`], does everything else (catalog, grant, stats, spells,
+//!   equipment all touch game state).
 //!
-//! * a **fetch worker** does the blocking HTTPS get and parses the payload. It touches no game
-//!   state at all, which is why it may block.
-//! * a **game-thread step**, [`tick`], does everything else. Building the catalog reads the param
-//!   tables and the message repository; granting mutates the inventory and the `CSGaitemImp`
-//!   singleton; stats, spells and equipment all call native functions. All of that belongs on the
-//!   thread the game runs its own tasks on.
+//! Neither sleeps: the worker blocks in WinHTTP and [`tick`] re-checks its preconditions once a
+//! frame (`scripts/check-no-timeouts.py`).
 //!
-//! Neither sleeps. The worker blocks in WinHTTP; [`tick`] re-checks its preconditions once a frame
-//! and does nothing until they hold, which is the natural shape here and also what
-//! `scripts/check-no-timeouts.py` requires.
-//!
-//! # Why this is a library and not just the DLL
-//!
-//! There are two callers with the same needs and different triggers:
+//! # Callers
 //!
 //! * `er-build-import` -- a standalone ME3 shell that imports the build named in
-//!   `er-quickload.toml` once, as soon as a character is in the world.
+//!   `er-quickload.toml` once a character is in the world.
 //! * `er-quickload` -- the product DLL, whose System>Quit **Load Build from URL** row imports on
-//!   demand, as many times as the player asks.
+//!   demand.
 //!
-//! The second is why [`request`] exists at all: the original code ran exactly once per process,
-//! latched by an `AtomicBool`. That latch is now a phase machine ([`Phase`]) whose terminal states
-//! -- [`Phase::Done`] and [`Phase::Failed`] -- are ones [`request`] accepts, so a second import is
-//! an ordinary state transition rather than a special case. Nothing resets the machine on a timer:
-//! it stays on its last outcome until someone asks for another build.
+//! [`Phase`] is a state machine whose terminal states ([`Phase::Done`], [`Phase::Failed`]) are
+//! ones [`request`] accepts, so a second import is an ordinary transition. Nothing resets it on a
+//! timer.
 
 #![cfg(windows)]
 
@@ -61,8 +52,8 @@ use er_build_import_core::{API_HOST, BuildDoc, build_path, class, model, plan::p
 
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
-/// Config key naming the planner build to import, re-exported so callers naming it in a log line
-/// or a menu message cannot drift from the parser.
+/// Config key naming the planner build to import, re-exported so callers cannot drift from the
+/// parser.
 pub use er_build_import_core::BUILD_URL_KEY;
 
 /// The config file, beside the game executable.
@@ -76,8 +67,8 @@ const LOG_NAME: &str = "er-build-import.log";
 
 // ------------------------------------------------------------------ state
 
-/// Where the importer is. Encoded as a `usize` so the whole machine is one lock-free atomic that a
-/// menu row, a fetch worker and the game task can all read without ordering games.
+/// Where the importer is, as one lock-free atomic shared by a menu row, the fetch worker and the
+/// game task.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(usize)]
 pub enum Phase {
@@ -89,8 +80,7 @@ pub enum Phase {
     Ready = 2,
     /// [`tick`] is inside the import.
     Importing = 3,
-    /// The last import finished. The report was returned to whoever called [`tick`]; this phase is
-    /// only "not busy, and the last thing that happened was a success".
+    /// The last import finished; the report went to whoever called [`tick`].
     Done = 4,
     /// The last request failed before anything was applied; [`take_error`] says why, once.
     Failed = 5,
@@ -110,21 +100,19 @@ impl Phase {
 }
 
 static PHASE: AtomicUsize = AtomicUsize::new(Phase::Idle as usize);
-/// Non-zero while the pending request came from `er-quickload.toml` rather than from a player
-/// pressing a row. Only the unprompted kind is subject to the new-character refusal below.
+/// Non-zero while the pending request came from `er-quickload.toml` rather than a row press. Only
+/// that kind is subject to the new-character refusal.
 static REQUEST_IS_CONFIGURED: AtomicUsize = AtomicUsize::new(0);
 /// `GameDataMan::play_time` sampled the first frame a player was in the world, or `UNSAMPLED`.
 static FIRST_PRESENT_PLAY_TIME: AtomicUsize = AtomicUsize::new(UNSAMPLED_PLAY_TIME);
 
-/// No reading has been taken yet. A real `play_time` is seconds and never reaches this.
+/// No reading yet. A real `play_time` (seconds) never reaches this.
 const UNSAMPLED_PLAY_TIME: usize = usize::MAX;
 
 /// Below this many seconds on the first frame in the world, the character was made just now.
 ///
-/// The reading is taken at first presence, not at import time, so a player who stands in the
-/// Chapel of Anticipation while the fetch runs is still recognised as new. A character loaded from
-/// a save arrives with its accumulated seconds, which are past this within the first minute of the
-/// very first session that ever saved it.
+/// Read at first presence, not at import time, so a player standing in the Chapel of Anticipation
+/// while the fetch runs is still new. A loaded save is past this within its first minute.
 const NEW_CHARACTER_PLAY_TIME_SECONDS: usize = 60;
 
 /// `GameDataMan::play_time` right now, or `None` when the singleton is not up.
@@ -132,31 +120,21 @@ fn live_play_time_seconds() -> Option<u32> {
     use eldenring::cs::GameDataMan;
     use fromsoftware_shared::FromStatic;
 
-    // Safety: read through the upstream singleton accessor, which answers `Err` before the
-    // singleton exists; this is the same access the character reader makes.
+    // Safety: the upstream singleton accessor answers `Err` before the singleton exists.
     let game_data_man = unsafe { GameDataMan::instance() }.ok()?;
     Some(game_data_man.play_time)
 }
 
 /// Whether the character in the world right now is one the player just created.
 ///
-/// # Why the configured import asks at all
-///
-/// Nothing else in [`tick`] distinguishes one character from another: its preconditions are the
-/// phase, the params and `player_present`, so the build lands on whichever character reaches the
-/// world first. For a player that is the difference between a harness and a disaster -- a
-/// character created seconds earlier in the Chapel of Anticipation came out wearing another
-/// character's armour at that character's level with its stats and inventory, bisected to this
-/// crate on 2026-09-13 over 22 loaded DLLs.
-///
-/// A player who presses `Load Build from URL` is asking for the rebuild and is never refused; this
-/// applies only to the import nobody asked for.
+/// [`tick`] does not otherwise tell characters apart, so the configured build would land on a
+/// character created seconds earlier (seen 2026-09-13). A player pressing `Load Build from URL` is
+/// never refused; this applies only to the configured import.
 fn character_was_just_created() -> bool {
     let sampled = FIRST_PRESENT_PLAY_TIME.load(Ordering::SeqCst);
     let seconds = if sampled == UNSAMPLED_PLAY_TIME {
         let Some(seconds) = live_play_time_seconds() else {
-            // No reading means no evidence that this character is safe to rewrite, and the
-            // refusal is the recoverable half of that pair.
+            // No reading is no evidence of safety; refusing is the recoverable choice.
             return true;
         };
         let seconds = seconds as usize;
@@ -171,12 +149,10 @@ fn character_was_just_created() -> bool {
 /// The parsed build, handed from the fetch worker to the game task.
 static DOC: Mutex<Option<BuildDoc>> = Mutex::new(None);
 
-/// Why the last request failed. Kept separate from the report so a failure cannot be read as a
-/// report with zero counts -- "granted 0/0" and "the fetch 404'd" are not the same event.
+/// Why the last request failed, kept apart from the report so a failure is not read as zero counts.
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
-/// What one completed import actually did, measured by reading game memory back -- never by a call
-/// having returned. Every field here is a read-back count.
+/// What one completed import did, every field a read-back count.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     /// The build's own name, as the planner stored it.
@@ -189,71 +165,55 @@ pub struct Report {
     pub spells: (usize, usize),
     /// Physick tears confirmed in the flask afterwards, out of those wanted.
     pub physick: (usize, usize),
-    /// Attributes still disagreeing with the build after the read-back. Zero means the character
-    /// matches.
+    /// Attributes still disagreeing with the build after the read-back.
     pub attributes_wrong: usize,
     /// Character level after the import, read back from the player's game data.
     pub level: i32,
-    /// The name the character now has, when the import is what gave it one -- read back from
-    /// `PlayerGameData`, not from the build document. `None` covers every other case: the build
-    /// named nothing, the character already had the name, or the rename could not be performed.
+    /// The name the character now has, when the import gave it one (read back from
+    /// `PlayerGameData`). `None` otherwise.
     pub name: Option<String>,
     /// Names the catalog could not resolve to an item id.
     pub unresolved: usize,
     /// Items re-acquired into the build's order, out of those the character already held.
     ///
-    /// Not part of [`Report::summary`]: a player reads that line to find out whether they got
-    /// their build, and the inventory sort order is not what they mean by that. It is in the
-    /// report so the log line and the telemetry have one source.
+    /// Not part of [`Report::summary`], which answers whether the player got their build.
     pub reordered: (usize, usize),
     /// Equipment positions the build leaves empty that are empty afterwards, out of those it
     /// leaves empty.
     pub vacated: (usize, usize),
     /// Consumables destroyed to free a pot group the storage box would not take.
     ///
-    /// The grant pass's own irreversible rung, and separate from [`Report::destroyed_gear`] on
-    /// purpose: one is a stack shrinking so the build's own pots fit, the other is a weapon
-    /// ceasing to exist. Folding them into one number would let the second hide inside the first.
+    /// Kept apart from [`Report::destroyed_gear`]: a shrunken pot stack versus a weapon that no
+    /// longer exists.
     pub discarded: u32,
     /// Armaments, armour and talismans destroyed because the storage box would not take them.
     ///
-    /// The count the player is owed before anything else this report says. Every one of these is
-    /// named individually and uncapped in the log.
+    ///
+    /// Each one is named individually and uncapped in the log.
     pub destroyed_gear: u32,
     /// Armaments, armour and talismans the build does not name that went to the storage box.
     pub evicted: u32,
     /// Gear the build does not name that is still on the character when the import is over.
     ///
-    /// Read back out of the inventory rather than inferred from what the sweep attempted, and in
-    /// the summary because it is the thing the player counts. A run that deposits eighty-eight
-    /// entries and leaves five behind is a run that did not do what it says.
+    /// Read back out of the inventory, not inferred from what the sweep attempted.
     pub left_behind: usize,
     /// Equipment positions holding something the build did not put there, on a final independent
     /// read of every position the plan has an opinion about.
     ///
-    /// Separate from [`Report::equipped`], which is the equip pass scoring its own writes at the
-    /// moment it made them. This is measured last and covers the positions the build leaves empty
-    /// as well as the ones it fills, so an item in the wrong place has a number rather than
-    /// needing somebody to notice it on screen.
+    /// Unlike [`Report::equipped`] (the equip pass scoring its own writes), measured last over the
+    /// positions the build fills and leaves empty.
     pub misplaced: usize,
-    /// Whether the character now wears the build's appearance -- read back out of
-    /// `PlayerGameData`, not inferred from the call having returned. False covers every other
-    /// case, including a build that carries no appearance at all.
+    /// Whether the character now wears the build's appearance, read back from `PlayerGameData`.
+    /// False otherwise, including a build with no appearance.
     pub face: bool,
 }
 
 impl Report {
     /// Whether the import attempted nothing at all -- not whether it succeeded.
     ///
-    /// The distinction is the whole point. `0/5 items` is a failure the counters already show.
-    /// `0/0 items, 0/0 gear, 0/0 spells` is not a poor result, it is the absence of a result: the
-    /// denominators are what the importer set out to do, and all-zero means it set out to do
-    /// nothing. That is what a build whose natives are all refused looks like, and it reads
-    /// exactly like a clean run of an empty build unless something says otherwise.
-    ///
-    /// Measured 2026-08-30 on a real 1.17 session: a 13,581-byte payload carrying 75 armaments,
-    /// 70 talismans, 22 armour pieces and 8 spells produced this report, was logged as
-    /// `import complete`, and the user was told nothing.
+    /// All-zero denominators mean it set out to do nothing, which is what a build whose natives
+    /// are all refused looks like (measured 2026-08-30 on 1.17: a 13,581-byte payload with 75
+    /// armaments reported `import complete`).
     pub fn attempted_nothing(&self) -> bool {
         self.granted.1 == 0 && self.equipped.1 == 0 && self.spells.1 == 0 && self.physick.1 == 0
     }
@@ -274,17 +234,13 @@ impl Report {
             } else {
                 format!(", {} attributes WRONG", self.attributes_wrong)
             },
-            // Before anything else, because it is the only thing here that cannot be undone. A
-            // player reading this line has to learn what they lost before they learn what they
-            // gained; silent at zero, which is the ordinary case.
+            // First: the only irreversible thing here. Silent at zero.
             if self.destroyed_gear == 0 {
                 String::new()
             } else {
                 format!(", {} piece(s) of gear DESTROYED", self.destroyed_gear)
             },
-            // The two failures a player sees and the counters could not previously name: gear the
-            // import did not take off them, and gear it put somewhere they did not ask for. Both
-            // are silent when zero, so a clean import reads exactly as it did before.
+            // Gear not taken off, and gear put in the wrong place; silent at zero.
             match (self.left_behind, self.misplaced) {
                 (0, 0) => String::new(),
                 (left, 0) => format!(", {left} item(s) LEFT BEHIND"),
@@ -292,8 +248,7 @@ impl Report {
                 (left, wrong) =>
                     format!(", {left} item(s) LEFT BEHIND and {wrong} position(s) MISPLACED"),
             },
-            // Only when the import changed it. A character that already had the build's name is
-            // not a result, and printing it every time would read as a rename that did not happen.
+            // Only when the import changed it.
             match self.name.as_deref() {
                 Some(name) => format!(", named {name:?}"),
                 None => String::new(),
@@ -309,10 +264,9 @@ pub fn phase() -> Phase {
 
 /// Take the reason the last request failed, clearing it.
 ///
-/// Taking rather than peeking, because the failure is ASYNCHRONOUS -- the fetch worker fails long
-/// after [`request`] returned `Ok` -- so the only way a caller learns about it is by polling. A
-/// peek would re-report the same failure on every frame; taking it reports each failure exactly
-/// once, which is what a log wants.
+///
+/// Taken rather than peeked: the fetch fails asynchronously, so callers poll, and each failure
+/// should be reported once.
 pub fn take_error() -> Option<String> {
     LAST_ERROR.lock().ok().and_then(|mut guard| guard.take())
 }
@@ -329,8 +283,8 @@ fn set_error(reason: String) {
 
 /// Read `build_url` out of the game-directory `er-quickload.toml`.
 ///
-/// The file lookup lives here because it needs the game directory; the PARSING lives in
-/// `er-build-import-core`, which `cargo test` can reach.
+///
+/// Parsing lives in `er-build-import-core`, which `cargo test` can reach.
 pub fn configured_build_url() -> Option<String> {
     let path = er_game_base::log::game_directory_path()?.join(CONFIG_FILE_NAME);
     let contents = std::fs::read_to_string(path).ok()?;
@@ -384,8 +338,7 @@ pub fn request(url: &str) -> Result<(), RequestError> {
     let Some(share_id) = er_build_import_core::share_id_from_url(url) else {
         return Err(RequestError::NoShareId);
     };
-    // Claim Idle/Done/Failed -> Fetching atomically. Losing this race means another caller (or the
-    // standalone shell's boot import) already owns the machine.
+    // Claim Idle/Done/Failed -> Fetching atomically; losing means another caller owns the machine.
     let claimed = [Phase::Idle, Phase::Done, Phase::Failed]
         .into_iter()
         .any(|from| {
@@ -424,9 +377,8 @@ pub fn request_configured() -> Result<bool, RequestError> {
     };
     let outcome = request(&url).map(|()| true);
     if outcome.is_ok() {
-        // Marks this pending request as the unprompted kind, which is the only kind
-        // `character_was_just_created` refuses. Set after the claim so a losing race cannot
-        // relabel a request a player made.
+        // Marks the request as the configured kind. Set after the claim so a losing race cannot
+        // relabel a player's request.
         REQUEST_IS_CONFIGURED.store(1, Ordering::SeqCst);
     }
     outcome
@@ -468,24 +420,16 @@ fn fetch_inner(share_id: &str) {
         doc.items.tools.slots.len()
     ));
 
-    // The eight attributes are the build, and the level is derived from them rather than trusted.
-    // The whole derivation -- the class floor under the attributes, the sum, the `- 79`, and the
-    // overwrite of the payload's `rl` -- lives in `er_build_import_core::stats`, which is
-    // host-testable; this crate is not, so nothing provable by `cargo test` belongs in it. Read
-    // that module for why each of those steps exists. What is left here is the reporting.
+    // The level is derived from the eight attributes, not trusted; the derivation lives in the
+    // host-testable `er_build_import_core::stats`. Only the reporting is here.
     let normalised = match stats::normalise(&mut doc) {
         Ok(normalised) => normalised,
         Err(err) => return set_error(err.to_string()),
     };
 
-    // The floor (user-reported 2026-09-06). A starting class's base attributes are its minimum:
-    // no ordinary play session produces a Vagabond with strength below 14. A payload carrying one
-    // summed two points short, derived level 148 instead of the 150 it claimed, and stamped a
-    // character whose stat block contradicts its own class. `ApplyMainPlayerStats` does no
-    // clamping of its own (see `er_build_import_core::stats` for the decompiled evidence), so
-    // nothing downstream would have caught it. Naming what was raised matters more than most
-    // lines here, because the alternative is a character silently two levels off the build the
-    // player asked for.
+    // The class floor: a starting class's base attributes are its minimum (a Vagabond below 14
+    // strength summed two short and derived 148 instead of 150). `ApplyMainPlayerStats` does not
+    // clamp (`er_build_import_core::stats`), so what was raised is named.
     match &normalised.floor {
         stats::Floor::Class { name, archetype } if normalised.raised.is_empty() => {
             log_line(&format!(
@@ -556,8 +500,7 @@ fn fetch_inner(share_id: &str) {
 ///
 /// # Safety
 ///
-/// Game task thread only. Every step below is individually precondition-checked, but the thread
-/// itself is not something this function can verify.
+/// Game task thread only. Every step is precondition-checked, but the thread cannot be verified.
 pub unsafe fn tick() -> Option<Report> {
     if phase() != Phase::Ready {
         return None;
@@ -589,8 +532,7 @@ pub unsafe fn tick() -> Option<Report> {
     // Safety: the caller's contract (game task thread) carries through.
     let report = unsafe { import_now(&doc) };
     match report {
-        // Nothing was attempted. Reported as a failure, with the names, rather than as a
-        // completed import of nothing. See `Report::attempted_nothing`.
+        // Nothing was attempted: a failure, with the names. See `Report::attempted_nothing`.
         Some(report) if report.attempted_nothing() => {
             let inert = native::inert();
             let named = if inert.is_empty() {
@@ -646,28 +588,22 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
          {} ashes have no gem that draws an icon (their badge renders the `ICON` placeholder)",
         stats.named, stats.unnamed, stats.spell_rows, stats.iconless_ashes
     ));
-    // Both numbers are INERTNESS detectors. A zero on either is the goods param table failing to
-    // read, and each failure is invisible in its own outcome: no pot group could be freed, and
-    // every consumable in the build silently becomes one copy. Neither looks like a fault
-    // afterwards, so they are counted here rather than inferred later.
+    // Inertness detectors: a zero on either means the goods param table did not read, which is
+    // otherwise invisible (no pot group freed, every consumable one copy).
     log_line(&format!(
         "[build-import] catalog: {} goods rows are pot-capped, {} declare a hold limit (maxNum) \
          -- a consumable is granted that many, capped at 99, and reconciled rather than added",
         stats.pot_capped_rows, stats.max_held_rows
     ));
-    // Ammunition is a SUBTRACTION from the armament catalog, so this number is a denominator for
-    // both kinds and a zero is not merely "no arrows". A zero means the weapon table did not
-    // classify, `Kind::Ammo` is empty and every arrow is still filed under `Kind::Weapon` -- so a
-    // build's ammo comes back unresolved while the same name sits one catalog over. The installed
-    // 1.17 table has 73 such rows.
+    // Ammunition is subtracted from the armament catalog, so zero means the split did not happen
+    // and every arrow is still filed under `Kind::Weapon`. The installed 1.17 table has 73.
     log_line(&format!(
         "[build-import] catalog: {} EquipParamWeapon rows are ammunition (weaponCategory 13/14) \
          -- granted at their own EquipParamWeapon.maxArrowQuantity, not at maxNum",
         stats.ammo_rows
     ));
-    // The offset alarm. Two independent fields classify the same rows; they agree on every build
-    // measured. A non-zero here says one of the two is being read out of the wrong place, which
-    // is the one defect in the catalog that produces no fault and no refusal.
+    // The offset alarm: two independent fields classify the same rows, so non-zero means one is
+    // read from the wrong place.
     if stats.ammo_classification_disagreements > 0 {
         log_line(&format!(
             "[build-import] catalog: WRONG-OFFSET ALARM -- {} weapon row(s) are ammunition by \
@@ -679,9 +615,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         ));
     }
 
-    // Names that resolve to more than one row. Reported at build time rather than discovered
-    // later as a duplicated item: an id that cannot be told apart from its siblings by name is
-    // exactly the shape that granted a second Flask of Wondrous Physick.
+    // Names resolving to more than one row, reported at build time.
     let collisions = catalog.collisions();
     if collisions.is_empty() {
         log_line("[build-import] catalog: every name resolves to exactly one id");
@@ -691,10 +625,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
              counts all of them, so holding any one counts as holding the item",
             collisions.len()
         ));
-        // No cap. The first cut printed 24 of 101, sorted by (kind, name) -- which put a wall of
-        // `[error]`-named placeholder rows first and cut off everything real, including the one
-        // item under investigation. A truncated report is worse than none: it was read as
-        // "this item does not collide" and nearly retracted a correct diagnosis.
+        // Uncapped: a truncated list sorted by (kind, name) once showed only `[error]` rows.
         for (kind, name, ids) in &collisions {
             let rendered: Vec<String> = ids.iter().map(|id| format!("0x{id:08X}")).collect();
             log_line(&format!(
@@ -720,9 +651,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
     for position in equips.positions() {
         log_line(&format!("[build-import]   PLAN {}", position.describe()));
     }
-    // The commonest confusion this importer produces is "why is the thing in my inventory not on
-    // my character": the answer is usually that the planner document never marked it equipped.
-    // Say so up front, with the count, so nobody has to read the payload to find out.
+    // "Why is this inventory item not worn": usually the planner never marked it equipped.
     let carried = doc
         .inventory
         .slots
@@ -744,9 +673,8 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             missing.name
         ));
     }
-    // A build can name two items for one position -- the planner leaves the old row flagged when a
-    // slot is re-assigned. The winner is chosen the way the planner renders it, but a dropped
-    // armament is not allowed to be invisible in the log, which is where this is diagnosed from.
+    // A build can name two items for one position (the planner leaves the old row flagged); the
+    // planner's rendering picks the winner, and the loser is logged.
     for contest in equips.contested.iter().take(12) {
         log_line(&format!(
             "[build-import]   CONTESTED {} -> {:?}, dropping {:?}",
@@ -773,11 +701,9 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         outcome.missing.len(),
         outcome.already_held
     ));
-    // The storage box, and why a number here is not a complaint. Items pulled back were the
-    // player's own copies, moved instead of duplicated; items deposited were pot-group members
-    // the build did not ask for, moved to raise the group's ceiling. Both are reversible by the
-    // player at any grace. A run where the box was unreachable says so, because zero-and-unable
-    // and zero-and-nothing-to-do are different facts.
+    // Pulled items were the player's own copies; deposited ones were unwanted pot-group members.
+    // Both are reversible. An unreachable box is said, since zero-and-unable is not
+    // zero-and-nothing-to-do.
     if !outcome.storage_available {
         log_line(
             "[build-import] STORAGE: unreachable this run -- an item already in the box was \
@@ -790,10 +716,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             outcome.pulled_from_storage, outcome.deposited_to_storage
         ));
     }
-    // On its own line, never folded into the storage counts, and printed whenever it is non-zero
-    // even though the per-item lines already said it. A deposit and a discard both read as "the
-    // item left your pockets" and only one of them can be walked back, so the irreversible one
-    // gets its own headline or it hides inside the harmless one.
+    // The irreversible count, always on its own line.
     if outcome.discarded_to_free_pots > 0 {
         log_line(&format!(
             "[build-import] DISCARDED: {} consumable(s) were DESTROYED, not stored. The storage \
@@ -803,8 +726,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             outcome.discarded_to_free_pots
         ));
     }
-    // Short is not missing, and it is the one the old report could not say. Printed before the
-    // missing list because it is the failure a reader will otherwise not know happened.
+    // Short is not missing; printed first.
     for short in outcome.short.iter().take(12) {
         log_line(&format!(
             "[build-import]   SHORT {:?} item 0x{:08X}: {} of {} requested{}",
@@ -812,8 +734,8 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             short.item_id,
             short.held,
             short.requested,
-            // A pot-capped item names its cause, because that shortfall is not a defect and
-            // will recur on every import until the player carries more vessels.
+            // A pot-capped shortfall names its cause; it recurs until the player carries more
+            // vessels.
             match short.pot_group {
                 Some(group) => format!(
                     " -- pot group {group} is full; the ceiling is the number of Cracked Pots \
@@ -827,12 +749,8 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         log_line(&format!("[build-import]   MISSING item id 0x{id:08X}"));
     }
 
-    // ARMAMENTS, read back off the instance that was just MINTED.
-    //
-    // Quantity cannot see an ash or an upgrade level: both live on the gaitem, not in the item
-    // id, so "71/71 present" was true and meaningless while every weapon came out bare. Each
-    // line below is measured -- the arts id is what `GetSwordArtsParamForWeapon` says that
-    // instance holds, not what the plan asked for.
+    // Armaments, read back off the minted instance: quantity cannot see an ash or a level, which
+    // live on the gaitem. The arts id is what `GetSwordArtsParamForWeapon` reports.
     let wanted_ashes = planned
         .grants
         .iter()
@@ -872,19 +790,12 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         ));
     }
 
-    // Between the grant and the equip, the two passes that make a RE-import mean what it says.
+    // Between the grant and the equip: reorder, vacate, evict, so a re-import replaces the
+    // previous build's worn gear and order instead of adding beside it.
     //
-    // Both answer the same complaint, from opposite ends: a build imported onto a character that
-    // already owns most of it used to change almost nothing the player could see. The grant
-    // correctly left held items alone, the equip correctly wrote only the positions the build
-    // fills, and the result was the previous build's gear still worn beside the new build's, in
-    // the previous build's inventory order.
-    //
-    // Both run before the equip, and `apply_build_order` runs first. It has to take items off to
-    // move them -- a worn entry is named by `EquipGameData.equipmentItemIdxList` and must not be
-    // removed from under that -- and it does not put them back, so the equip is what dresses the
-    // character afterwards. Running the vacate second costs nothing and means the positions the
-    // build wants bare are cleared after everything that could have disturbed them.
+    // `apply_build_order` runs first: it takes worn items off to move them (a worn entry is named
+    // by `EquipGameData.equipmentItemIdxList`) and does not put them back. The vacate then clears
+    // what the build wants bare after everything that could disturb it.
     if let Some(egd) = unsafe { grant::equip_game_data() } {
         // Safety: game thread, character in the world (the caller proved it), grants applied.
         let reordered = unsafe { reorder::apply_build_order(module_base, egd, &planned.grants) };
@@ -892,20 +803,16 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         for (label, why) in reordered.declined.iter().take(12) {
             log_line(&format!("[build-import]   NOT REORDERED {label:?}: {why}"));
         }
-        // An item that went into the box and did not come back is the one failure in this pass
-        // that costs the player something, so it is never folded into a count.
+        // A boxed item that did not come back costs the player something; never folded.
         for (label, deposited, retrieved) in &reordered.stranded {
             log_line(&format!(
                 "[build-import]   STRANDED {label:?}: {deposited} went into the storage box and                  {retrieved} came back. The rest is in the box and can be collected at any grace"
             ));
         }
-        // The one place a copy the character never got is counted. The grant ledger cannot see it:
-        // `plan::plan` grants a talisman and a piece of armour a literal one each however many
-        // times the build lists them, and the grant check then asks whether the character holds at
-        // least that one, so every repeat answers yes. Measured on build `b36964c2314bc5`,
-        // 2026-09-22: 493 of 493 grants confirmed, while the build lists 80 talismans over 72
-        // distinct names and 80 pieces of armour over 39 and the eviction pass walked 426 gear
-        // entries against the 475 the build lists.
+        // Repeats the grant ledger cannot see: `plan::plan` grants a talisman or armour piece one
+        // each however often the build lists it, and the check asks for at least one. Measured on
+        // build `b36964c2314bc5`, 2026-09-22: 493 of 493 confirmed while 80 talismans covered 72
+        // names and 80 armour pieces 39.
         if reordered.repeats > 0 {
             log_line(&format!(
                 "[build-import] REORDER SHORTFALL: the build lists {} more cop(ies) of gear than                  the character holds entries for. Armaments are minted one per listing, talismans                  and armour are granted one each however many times the build names them, so a                  build listing a talisman five times leaves the character holding it once",
@@ -932,30 +839,18 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         }
         report.vacated = (vacated.cleared + vacated.already_empty, vacated.attempted);
 
-        // Last of the three, and before the equip rather than after it. Every deposit shifts the
-        // inventory indices the equip resolves, so the equip has to be the final word; and gear
-        // the previous build wore in a position the new build also names is still on the
-        // character here, because the vacate above clears only the positions the build wants
-        // bare. The pass takes those off itself before depositing them.
+        // Last of the three, before the equip: deposits shift the inventory indices the equip
+        // resolves. Gear the previous build wore in a position the new build also names is still
+        // worn here; the pass takes it off itself.
         //
-        // An allowance, not a list of ids. The build asks for a count of each thing -- one
-        // Serpent Crest Shield, five Crimson Seed Talismans -- and a set of ids cannot say five,
-        // so every copy of a named id survived and the sweep left 168 entries alone for a build
-        // with 24 gear positions. `er_build_import_core::sweep::Allowance` spends one item of the
-        // build's count per copy and sweeps the rest, and it takes `outcome.armaments` as well as
-        // the plan because the copies this import minted are named by gaitem handle: an ash lives
-        // on the instance, so the item id cannot tell the new shield from the old one it replaces.
-        // The classification itself is host-tested against the invariant over generated
-        // inventories, so the runtime half below is the part that moves things and says what it
-        // failed to move.
+        // An allowance, not a set of ids: the build asks for counts (five Crimson Seed
+        // Talismans). `er_build_import_core::sweep::Allowance` spends one per copy and takes
+        // `outcome.armaments` because minted copies are named by gaitem handle. The
+        // classification is host-tested against the invariant.
         //
-        // The quiver rows are the third thing it needs, and they are the fix for the one report
-        // that named this pass as the defect: a build document keeps ammunition in `items.ammo`,
-        // four equip positions and no inventory list, so counting a player's arrows against the
-        // build's allowance sheds every stack they were not shooting. Measured on build
-        // `b36964c2314bc5`, 2026-09-22: 68 of 68 surplus entries were quivers and 5785 arrows and
-        // bolts went on the ground. A zero row count here means the weapon table did not read and
-        // the sweep is back to shedding them, so it is in the log beside the verdict.
+        // Quiver rows are excluded: a build keeps ammo in `items.ammo` with no inventory list
+        // (build `b36964c2314bc5`, 2026-09-22: 68 of 68 surplus entries were quivers, 5785 arrows
+        // dropped). Zero rows means the weapon table did not read, so it is logged.
         let ammunition = quivers.rows();
         let allowance = evict::allowance_for(
             &planned.grants,
@@ -972,15 +867,12 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
              weapon table failing to read, not a character with no arrows",
             allowance.ammunition_rows()
         ));
-        // First, and one line each however many there are. This is the list the complaint is
-        // about -- gear the build does not name that is still on the character -- and it is the
-        // one thing in this report that must never be capped, sampled, or folded into a count.
+        // One line each, uncapped: gear the build does not name still on the character.
         for (item, why) in &evicted.left_behind_names {
             log_line(&format!("[build-import]   LEFT BEHIND {item}: {why}"));
         }
-        // The other direction, and the one that costs the player something: the sweep deposited or
-        // destroyed the copy this import had just made, because the natives that move an entry
-        // resolve it by item id and two copies of one id are not distinguishable to them.
+        // The sweep deposited or destroyed the copy this import made: the natives resolve by item
+        // id and cannot tell two copies apart.
         for item in &evicted.pinned_lost_names {
             log_line(&format!(
                 "[build-import]   EVICTED THE BUILD'S OWN {item}: this import made or adopted this \
@@ -993,9 +885,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
                  ask for",
             );
         }
-        // The reversible half of "your gear is not where you left it", named one by one so the
-        // player knows what to go and pick up. Listed before the destroyed items because it is
-        // the outcome they would rather read.
+        // Dropped items, named so the player can pick them up.
         for (item, quantity) in &evicted.dropped {
             log_line(&format!(
                 "[build-import]   DROPPED {item} x{quantity}: the storage box would not take it, \
@@ -1003,8 +893,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
                  level, same Ash of War"
             ));
         }
-        // Named one by one and never folded into the summary's count, because this is the second
-        // irreversible thing the importer does and the player is owed the list.
+        // Destroyed items, named one by one.
         for (item, quantity, ash) in &evicted.discarded {
             log_line(&format!(
                 "[build-import]   DESTROYED {item} x{quantity}: the storage box would not take it \
@@ -1019,8 +908,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         for (item, why) in &evicted.refused {
             log_line(&format!("[build-import]   NOT EVICTED {item}: {why}"));
         }
-        // The other half of "why is this still on my character": the build asked for it. Without
-        // this line a kept item and a stuck item look identical from the outside.
+        // Kept because the build asked for it.
         for item in &evicted.kept_names {
             log_line(&format!("[build-import]   KEPT {item}"));
         }
@@ -1029,20 +917,14 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         report.destroyed_gear = evicted.discarded_items;
     }
 
-    // What each armament slot should be holding, computed before the equip rather than after it,
-    // because it is now needed twice: it tells the equip which minted copy belongs in which hand
-    // (an ash lives on the instance, so the item id alone cannot say), and it is what the
-    // post-import read-back adjudicates the worn armament against. One table, both jobs -- the
-    // alternative is a second opinion about what the build asked for.
+    // What each armament slot should hold, computed once for two jobs: which minted copy goes in
+    // which hand, and the post-import read-back.
     let wants = er_build_import_core::plan::equipped_armament_skills(doc, &catalog);
 
-    // Equip only what was actually granted: equipping an item the inventory does not hold cannot
-    // work, and the outcome distinguishes those from real equip failures.
+    // Equip only what was granted; the outcome separates "not held" from real equip failures.
     if let Some(egd) = unsafe { grant::equip_game_data() } {
-        // Open the ledger over the plan, before anything is written. Every score below is
-        // measured against this, so a family of positions the pass never reaches cannot leave
-        // the denominator on its way out -- which is how a run that equipped ten of twelve
-        // planned positions printed "10/10 verified".
+        // The ledger is opened over the plan before anything is written, so positions the pass
+        // never reaches stay in the denominator.
         let mut ledger = EquipLedger::new(&equips);
 
         // The gaitem handles the grant minted, joined to the slots that should wear them.
@@ -1053,15 +935,9 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         let worn =
             unsafe { equip_native::equip_all(module_base, egd, &mut ledger, &mut instances) };
 
-        // How each position was resolved, not just whether it was. An index found from the minted
-        // handle names one specific instance; an index found from the item id names whichever
-        // copy the inventory filed lowest, which for several armaments differing only by ash is
-        // an arbitrary one of them. A line that does not say which question was asked cannot be
-        // used to diagnose a weapon that came out with somebody else's skill on it.
-        //
-        // Armament fallbacks are listed one by one and everything else is counted, because only
-        // an armament can have two copies the item id cannot tell apart -- a talisman or a
-        // quickbar consumable has no per-instance identity to take the wrong one of.
+        // How each position was resolved: a minted handle names one instance, an item id names the
+        // lowest-filed copy. Armament fallbacks are listed (only armaments have indistinguishable
+        // copies); the rest are counted.
         let armament_fallbacks = worn
             .by_item_id
             .iter()
@@ -1080,12 +956,8 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
                  this position may hold a copy carrying another ash"
             ));
         }
-        // A substitution, named. The build asked for one row and the character owns another row
-        // of the same item because they have upgraded it, so the position is filled with an id
-        // the build never mentions. That is the right answer and it still has to be said out
-        // loud: an unannounced id swap is indistinguishable in a log from equipping the wrong
-        // thing, and the alternative -- what this replaced -- was reporting the item as
-        // not-in-inventory while it sat in the player's pouch.
+        // An upgraded variant substituted for the build's row, said out loud so it is not
+        // mistaken for a wrong item.
         for (kind, slot, wanted, held) in worn.by_upgrade_variant.iter().take(12) {
             log_line(&format!(
                 "[build-import]   UPGRADED ROW {} slot {slot}: the build names 0x{wanted:08X}, \
@@ -1094,9 +966,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
                 kind.label()
             ));
         }
-        // One entry, one slot -- refused collisions, named. A collision is not a near-miss: the
-        // equip that was refused would have stripped the slot it collided with, so the log has to
-        // say which slot kept the item and which position went without.
+        // Refused collisions: which slot kept the item and which position went without.
         if worn.index_collisions.is_empty() {
             log_line(
                 "[build-import] EQUIP COLLISIONS: none -- every position named its own inventory entry",
@@ -1116,8 +986,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             }
         }
 
-        // After everything. Each per-position read-back ran before the positions following it, so
-        // it can only prove its own write landed. This is the sweep that proves it survived.
+        // The final sweep: per-position read-backs only prove their own write landed.
         if worn.stripped_after_verifying.is_empty() {
             log_line(
                 "[build-import] EQUIP FINAL SWEEP: no position that read back correctly was \
@@ -1135,10 +1004,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
                 ));
             }
         }
-        // The right armament, a different upgrade level. Counted as placed -- which armament is
-        // in which hand is what the equip decides, and the level is the grant's, reported on its
-        // own armament line -- but never silent, because "+25 imported as +0" is a complaint a
-        // reader must be able to answer from this file.
+        // The right armament at a different level: counted as placed, but logged.
         for (slot, expected, actual) in worn.level_differences.iter().take(12) {
             log_line(&format!(
                 "[build-import]   LEVEL slot {slot}: the right armament at another upgrade level \
@@ -1152,8 +1018,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             );
         }
         if !worn.unresolved_natives.is_empty() {
-            // Named one by one on purpose: each one is a constant to re-measure on the build that
-            // refused it, and a count names none of them.
+            // Named one by one: each is a constant to re-measure on that build.
             log_line(&format!(
                 "[build-import] EQUIP: NOTHING WAS ATTEMPTED -- {} game function(s) are refused \
                  on the running build (only 2.7.2.0 is measured): {}. Every planned position is \
@@ -1171,14 +1036,8 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             ));
         }
 
-        // The one read-back that answers the player'S question.
-        //
-        // Grants and equips can both be green while the character holds a bare weapon: the grant
-        // proves an instance exists, the equip proves a slot holds that item ID, and neither can
-        // see which instance the slot took. A build routinely carries several copies of one
-        // armament differing only by ash, so the id is not a unique name for a weapon. This walks
-        // the worn armament itself -- slot -> gaitem handle -> instance -> equipped gem -> arts
-        // row -- and says what is actually in the player's hands.
+        // The read-back that answers the player's question. Grant and equip can both pass while
+        // a hand holds a bare twin, so this walks slot -> gaitem handle -> instance -> gem -> arts.
         let mut correct = 0usize;
         let mut asked = 0usize;
         for want in &wants {
@@ -1203,12 +1062,8 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
                     )
                 }
             });
-            // Which armament the plan put here, so the two ways of being wrong can be told apart
-            // by the log rather than by a reader cross-referencing two sections of it. A slot
-            // holding a different item id holds another armament entirely; a slot holding the
-            // right id with the wrong arts row holds a different copy of the right armament,
-            // which is the exact failure the gaitem-handle threading exists to prevent and the
-            // only one an id-keyed equip could ever produce.
+            // Which armament the plan put here: a different item id is another armament; the right
+            // id with the wrong arts row is another copy of it.
             let planned_item = er_build_import_core::equip::armament_planner_index(want.slot)
                 .and_then(|index| equips.armaments.get(index as usize))
                 .and_then(|entry| entry.as_ref())
@@ -1220,24 +1075,19 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
                 }
                 (_, None) if worn_arm.is_none() => "EMPTY -- no armament is worn in this slot",
                 (_, None) => "NOT MOUNTED -- the worn armament reports no sword-arts row",
-                // Compared without the upgrade level, which lives in the id's last two digits:
-                // the plan names an armament, the level is a separate dimension of it, and a
-                // worn +25 would otherwise read as a different weapon from the +25 that was
-                // placed here.
+                // Compared without the upgrade level (the id's last two digits).
                 _ if worn_arm.map(read_character::WornArmament::armament_identity)
                     != planned_item.map(|id| id / 100 * 100) =>
                 {
                     "WRONG ARMAMENT -- the worn item id is not the one the plan placed in this slot"
                 }
-                // Same item id, wrong arts row. Either the equip took another copy of this
-                // armament (copies differing only by ash share an item id), or the armament does
-                // not accept ashes at all -- `EquipParamWeapon::canGemBeChanged` gates the read,
-                // so a gem mounted on such a weapon is stored and then ignored.
+                // Same item id, wrong arts row: another copy, or an armament that takes no ash
+                // (`EquipParamWeapon::canGemBeChanged` gates the read, so a mounted gem is
+                // ignored).
                 _ => "WRONG COPY OR NO GEM SLOT -- the right armament, carrying the wrong ash",
             };
-            // The upgrade level, read off the worn instance. Printed here because it is the
-            // number the player is looking at when they say a build imported at +0, and because
-            // `GetReinforcement` is not it: that field read 25 for a whole session of +0 weapons.
+            // The level off the worn instance; `GetReinforcement` is not it (it read 25 for a
+            // session of +0 weapons).
             let worn_item = worn_arm.map_or_else(
                 || "none".to_owned(),
                 |arm| format!("0x{:08X} (+{})", arm.item_id, arm.level()),
@@ -1253,8 +1103,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
              {correct}/{asked} correct"
         ));
         for (slot, id, idx, got) in &worn.dispatch {
-            // Both ids in the same base, because the whole point of this line is that a reader
-            // can adjudicate it without a calculator. `-1` is the position being empty.
+            // Both ids in the same base; `-1` is empty.
             log_line(&format!(
                 "[build-import]   QUICK/POUCH/RUNE slot {slot} (index {}) item 0x{id:08X} \
                  invIdx {idx} -> the position reads back {} ({})",
@@ -1270,10 +1119,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         for id in worn.not_in_inventory.iter().take(12) {
             log_line(&format!("[build-import]   NOT-IN-INVENTORY 0x{id:08X}"));
         }
-        // What is there instead. `NOT-IN-INVENTORY` names the row the build wanted and nothing
-        // else, and for the two flasks it was wrong in the same way in every run there is a log
-        // of: the character owned the item, at an upgrade level whose row is a different id. The
-        // one fact that diagnoses it is the id the position is holding, and this is that id.
+        // What the position holds instead of the wanted row, e.g. an upgraded flask.
         for (slot, wanted, actual) in worn.position_holds_instead.iter().take(12) {
             log_line(&format!(
                 "[build-import]   POSITION slot {slot} wanted 0x{wanted:08X} and no row of that \
@@ -1286,8 +1132,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             ));
         }
 
-        // Physick: log what the flask held before, so a pre-existing value is never mistaken for
-        // something this importer wrote.
+        // Physick: log what the flask held before.
         // Safety: game thread, character loaded.
         let before = unsafe { equip_native::read_physick(module_base, egd) };
         let wanted_tears: Vec<(&str, u32)> = equips
@@ -1299,9 +1144,8 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         let filled = unsafe { equip_native::fill_physick(module_base, egd, &equips.physick) };
         let after = unsafe { equip_native::read_physick(module_base, egd) };
         report.physick = (filled.unwrap_or(0), wanted_tears.len());
-        // UNREADABLE is not empty. `-1` is the flask's own "this slot holds nothing", so a
-        // refusal rendered as `-1` would tell the reader the tears were not written when in fact
-        // they were written and could not be read back.
+        // `UNREADABLE` is not empty: `-1` is the flask's own empty, so a refusal must not render
+        // as it.
         let render = |flask: Option<[i32; 2]>| match flask {
             Some(values) => format!("{:?}", values.map(|value| format!("0x{value:08X}"))),
             None => "UNREADABLE (GetPhysicTearBySlot is refused on this build)".to_owned(),
@@ -1320,17 +1164,15 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             render(before),
             render(after)
         ));
-        // The physick is the one planned position `equip_all` does not own, so it is recorded
-        // here from the same read-back the line above prints. If this loop ever stops running,
-        // the tears go back to being UNACCOUNTED rather than silently disappearing.
+        // The physick is the one planned position `equip_all` does not own, recorded here from the
+        // read-back above.
         for (index, tear) in equips.physick.iter().enumerate() {
             let Some(tear) = tear else { continue };
             let expected = tear.item_id as i32;
             let result = match after.and_then(|flask| flask.get(index).copied()) {
                 Some(actual) if actual == expected => PositionResult::Verified,
                 Some(actual) => PositionResult::Mismatch { expected, actual },
-                // Written, unprovable. Not `Mismatch { actual: -1 }`, which would claim the
-                // engine reported an empty slot.
+                // Written, unprovable: not `Mismatch { actual: -1 }`, which would claim empty.
                 None => PositionResult::NotAttempted(
                     "the tear was written but GetPhysicTearBySlot is refused on the running \
                      build, so nothing read it back",
@@ -1360,21 +1202,16 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             ));
         }
 
-        // The one line. It reconciles against the plan, names every position that did not end up
-        // holding the build's item, and is the last word on this pass -- so a partial import
-        // cannot be read as a complete one no matter which family of positions went missing.
+        // The one line, reconciled against the plan, naming every position that did not end up
+        // holding the build's item.
         let counts = ledger.counts();
         report.equipped = (counts.verified + counts.already, counts.planned);
         log_line(&format!(
             "[build-import] EQUIP LEDGER: {}",
             ledger.headline()
         ));
-        // The SUBTRACTION nobody did. Every number needed to catch the last defect was already
-        // in this file -- `25 planned`, `5 failed`, `3 position(s) no longer hold what was
-        // written` -- in three separate lines, and no line differenced them, so a pass that
-        // dropped a fifth of its work read as a pass that mostly worked. This one reconciles or
-        // names its own casualties, and it is derived from the same ledger as the headline so
-        // the two cannot disagree.
+        // The subtraction: planned minus verified minus each casualty, from the same ledger as the
+        // headline so the two cannot disagree.
         log_line(&format!(
             "[build-import] EQUIP BALANCE: {}",
             ledger.balance(worn.stripped_after_verifying.len())
@@ -1383,17 +1220,10 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             log_line(&format!("[build-import]   NOT EQUIPPED: {failure}"));
         }
 
-        // Measured last, over both halves, and from the plan rather than from either pass's own
-        // record of what it attempted.
+        // Measured last, over both halves, from the plan: the ledger reads at write time and the
+        // vacate pass precedes the equip, so neither sees a later displacement.
         //
-        // Every number above this line is a pass scoring itself. The ledger reads each position
-        // back at the instant it writes it, so it cannot see a later write that displaced an
-        // earlier one; the vacate pass runs before the equip, so its read-backs predate everything
-        // that could have refilled a position it cleared. Neither of them is the last word, and
-        // "one imported item landed in the wrong place" is a complaint neither can answer.
-        //
-        // Safety: game thread, character in the world, `egd` live -- the same preconditions every
-        // pass in this block runs under.
+        // Safety: game thread, character in the world, `egd` live.
         let placement = unsafe {
             equip_native::audit_placement(
                 module_base,
@@ -1417,9 +1247,8 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
                 kind.label()
             ));
         }
-        // Named rather than counted, and named as a disagreement rather than as a wrong weapon.
-        // The ash read-back below walks `ChrAsm`, which lags the equipment entries by some number
-        // of frames, and on 2026-09-11 it called three correctly equipped armaments wrong.
+        // Named as a disagreement, not a wrong weapon: `ChrAsm` lags the equipment entries (on
+        // 2026-09-11 it called three correct armaments wrong).
         for (slot, mirror, equipment) in &placement.mirror_disagreements {
             log_line(&format!(
                 "[build-import]   MIRROR LAG slot {slot}: `ChrAsm` still reports {mirror} while \
@@ -1436,9 +1265,8 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         }
     }
 
-    // Class before stats: the level-up menu derives its per-attribute floors from the archetype's
-    // CharaInitParam row, so setting the class first means anything that re-reads those floors
-    // already sees the right class.
+    // Class before stats: the level-up menu derives its floors from the archetype's CharaInitParam
+    // row.
     if let Some(pgd) = unsafe { character::player_game_data() } {
         match doc.character_class.as_deref() {
             Some(class) => match unsafe { character::set_class(pgd, class) } {
@@ -1451,31 +1279,20 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
             None => log_line("[build-import] CLASS: build names none, left alone"),
         }
 
-        // Name, before the stats. Not for correctness -- nothing here depends on the order -- but
-        // because `ApplyMainPlayerStats` recomputes and re-renders a pile of derived state, and a
-        // rename that lands first is visible on the very next frame the stats pass causes rather
-        // than one frame later.
+        // Name before the stats, so the rename shows on the frame `ApplyMainPlayerStats` redraws.
         //
-        // This is the only rename Elden Ring has: `CS::PlayerGameData::CopyChrName` is the sole
-        // writer of the name, and the game exposes no UI that calls it after character creation.
-        // What it does not do is write the save -- the ProfileSummary record and the `.sl2` copy
-        // both come from `PlayerGameData` at the next save the game performs, which under the
-        // product DLL means the System>Quit "Save Game" row and nothing else.
+        // `CS::PlayerGameData::CopyChrName` is the sole writer of the name. It does not write the
+        // save: ProfileSummary and the `.sl2` take it from `PlayerGameData` at the next save (under
+        // the product DLL, the System>Quit "Save Game" row).
         //
         // Safety: game thread, character in the world (gated by the caller), `pgd` read above.
         let named = unsafe { chr_name::adopt_build_name(module_base, pgd, &doc.name) };
         report.name = named.adopted().map(str::to_owned);
         log_line(&format!("[build-import] NAME: {}", named.label()));
 
-        // The appearance, beside the name because they are the same kind of thing: both are
-        // identity rather than loadout, both live in `PlayerGameData`, and both are written
-        // through the one native the game provides for them.
-        //
-        // Unlike the name, this one is visible without a reload. The model instance holds a
-        // pointer to `PlayerGameData::faceData`, and the per-frame check in
-        // `CS::PlayerIns::PrePhysicsSafe1` re-applies the face whenever the generation stamp the
-        // native bumps no longer matches the one it cached -- see `face`'s module header for the
-        // chain, and for the one part of the payload expected to wait for the next load.
+        // The appearance, beside the name: identity, in `PlayerGameData`, through one native.
+        // Visible without a reload: `CS::PlayerIns::PrePhysicsSafe1` re-applies the face when the
+        // generation stamp the native bumps changes (see `face`'s module header).
         //
         // Safety: game thread, character in the world (gated by the caller), `pgd` read above.
         let face = unsafe {
@@ -1508,8 +1325,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
                     log_line("[build-import] STATS: every attribute matches the build");
                 }
             }
-            // Said, not skipped. The stat pass going inert on a build that moved the code is
-            // exactly the case a silent default outcome would have reported as a clean import.
+            // Said, not skipped: an inert stat pass must not read as a clean import.
             None => log_line(
                 "[build-import] STATS: NOT APPLIED -- the level/attribute natives are refused on \
                  the running build (only 2.7.2.0 is measured). The character keeps the stats it \
@@ -1518,8 +1334,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
         }
     }
 
-    // Spells last: ApplyMainPlayerStats recomputes the memory-slot count from Mind, so asking the
-    // game for capacity before the stats are applied would use the old number.
+    // Spells last: ApplyMainPlayerStats recomputes the memory-slot count from Mind.
     if let Some(egd) = unsafe { grant::equip_game_data() } {
         // Safety: game thread, character loaded.
         match unsafe { character::memorise_spells(module_base, egd, &equips.spells) } {
@@ -1535,8 +1350,7 @@ unsafe fn import_now(doc: &BuildDoc) -> Option<Report> {
                     spells.cleared,
                     spells.stale
                 ));
-                // The clear is the half of the pass a per-slot read-back cannot see, so both of
-                // its failure shapes are said rather than left to be inferred from the counts.
+                // The clear's two failure shapes, which a per-slot read-back cannot see.
                 if spells.clear_declined {
                     log_line(
                         "[build-import]   SPELLS: the build names no spells, so nothing was \
@@ -1577,13 +1391,9 @@ fn module_base() -> usize {
 
 /// Append one line to the log beside the game executable, flushing immediately.
 ///
-/// Per line rather than per run: a probe that dies partway is the interesting case, and a buffered
-/// report loses precisely the evidence that matters when it does -- an earlier version accumulated
-/// the whole report in a `String` and flushed at the end, so a worker that died left nothing at all
-/// and looked exactly like a DLL that never loaded.
 ///
-/// Routed through `er_game_base::log` so the file describes one run: the shared helper rotates the
-/// previous run's log aside on first write instead of letting runs pile up in one file.
+/// Per line, so a worker that dies partway leaves its evidence. `er_game_base::log` rotates the
+/// previous run's log aside on first write.
 pub fn log_line(line: &str) {
     er_game_base::log::append_line(&log_path(), format_args!("{line}"));
 }
@@ -1591,26 +1401,12 @@ pub fn log_line(line: &str) {
 /// Where this run's import report lands: the artifact directory the launcher named, else beside the
 /// game executable.
 ///
-/// This crate wrote straight into the game directory until 2026-09-10, so a run directory under
-/// `~/.cache/er-me3-runs/` held zero build-import lines and the only copy of the report sat in the
-/// single slot every later launch competes for. `er_game_base::log::begin_fresh_run` rotates
-/// `<name>` to `<name>.prev` and truncates on the first write of each process, so two more imports
-/// destroy the report anyone is still asking about. Measured on run `br-20260911-005533-858a`: the
-/// investigation had to read the game-directory copy, which had survived only because nothing had
-/// rotated it yet.
 ///
-/// Public because the standalone shell's panic hook writes into the same file and must follow the
-/// same redirect. A hook that resolved the game-directory name itself would put the crash report
-/// somewhere other than the run whose log explains it.
-///
-/// The default with no env var set is unchanged, which is the whole contract of
-/// `redirected_artifact_path`: a redirect that does not survive `launch.sh` -> me3 -> Proton must
-/// still leave the report beside `eldenring.exe` rather than write it nowhere.
+/// `er_game_base::log::begin_fresh_run` rotates `<name>` to `<name>.prev` on each process's first
+/// write, so the report belongs with its run. Public because the standalone shell's panic hook
+/// writes into the same file. With no env var set the report stays beside `eldenring.exe`.
 pub fn log_path() -> PathBuf {
-    // The knob is spelled inline rather than through a `const`:
-    // `scripts/er-artifact-redirect-audit.py` discovers every launcher knob by reading the Rust for
-    // this exact call shape with a string literal, so a name hidden behind a constant is a knob the
-    // audit cannot see -- and an invisible knob is how this file went unredirected in the first
-    // place.
+    // The knob is spelled inline: `scripts/er-artifact-redirect-audit.py` discovers launcher knobs
+    // by this call shape with a string literal.
     er_game_base::log::redirected_artifact_path("ER_QUICKLOAD_BUILD_IMPORT_LOG_PATH", LOG_NAME)
 }

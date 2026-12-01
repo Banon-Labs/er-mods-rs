@@ -1,5 +1,4 @@
-//! log_channels: independently-marker-gated diagnostic log channels (Phase B decoupled diagnostics,
-//! bd decoupled-diagnostics-architecture-buildplan-2026-07-24).
+//! log_channels: independently-marker-gated diagnostic log channels.
 //!
 //! Each [`Channel`] is default OFF: its own game-dir marker file must be present to enable it. Env
 //! vars do not propagate through me3/Proton to the game process, so a `.exists()` marker in the game
@@ -9,9 +8,7 @@
 //! per-line logging cost. Each channel reads only its own marker, never a product-feature gate, so
 //! logging is fully decoupled from product behavior.
 //!
-//! This module lives in er-telemetry-core (no product dependency); the product reroutes its own diagnostic
-//! call sites through these channels as they migrate (the firehose->channel migration is Phase D).
-//! One channel is defined now: [`TITLE_REBUILD`].
+//! One channel is defined: [`TITLE_REBUILD`].
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::sync::OnceLock;

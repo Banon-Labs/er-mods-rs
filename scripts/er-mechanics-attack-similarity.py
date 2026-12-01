@@ -417,6 +417,8 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
 
 
 def _spells():
@@ -514,128 +516,7 @@ def line_hp(c, line=None, build=None):
     return float(c.dfn.get('hp') or 0.0)
 
 
-#: Bump when what the cache holds changes meaning. 2: a partial spell's value keeps only the hits
-#: with a reach model; Firebreather, Torch Attack and Buckler Parry ride their own weapons. 3: a hit
-#: on a bullet the straight flight never launches is missing (or dropped, on water or never); a
-#: follow-up is keyed by its press frame and leaves out the opening's hits from the press on; every
-#: record carries its delivery; a tap is never channelled. 4: every attacker build of the RL
-#: window's corpus is scored too, with its nets per situation (dominance reads those); a
-#: follow-up's frames before its press, which are the opening's, get no component. 5: every scored
-#: or partial entity carries its objective evaluation ('objective': `objective_lines`). 6: a
-#: follow-up's nets are its delayed press's (`FollowupForm`), a spell's the better of its lock-on
-#: and free aims per situation (`aims_won`), and homing shots are flown (`HOMING`). 7: a charged
-#: skill's early release is a press in its window (`FollowupForm`); a spell's tap plays 045010 up
-#: to its release first (`er-mechanics-spells.tap_release`). 8: the reacting defender sees only
-#: what is on screen: a spell is read with the casts of its TimeAct and casting SFX the line casts,
-#: and a charged skill's hold with its early release (`look_specs`); every record carries its
-#: distance-basis group ('lookalikes'). 9: a release (a spell's tap, a hold spell let go early, the
-#: new 'early' variant, and a charged skill's early release) is let go on a frame of its window
-#: the attacker picks: one group member per release frame (`release_members`), the entity netting
-#: their weighted mean; a charged skill's early release with no opening hit before it is read so
-#: ('mixture', no longer `FollowupForm`); every release record carries its 'releases'. 10: the
-#: attacker builds are lines made from the game's curves, the corpus giving usage alone ('n', the
-#: weight carried), and each carries its 'rule' (`attacker_builds`). 11: every attacker line is
-#: line-fit's, on its own kit (a weapon picked off the game for a melee line) and carrying only it;
-#: and a defender free before the attack first touches him may strike instead of rolling
-#: (`er-mechanics-spells.net_parts`, the module comment above `STRIKE_CARRIED`): his R1 interrupts
-#: what has not left the attacker when it breaks the attacker's poise (each line's own,
-#: `line_poise`), through the attack's TAE 795 windows (`TOUGHNESS`). 12: that strike meets the
-#: attacker's own guard where the attack holds one up (TAE JumpTable 3, `GUARD`,
-#: `er-mechanics-spells.strike_guard`): the guarded chip instead of the R1, no poise break, and the
-#: attack ends only on a guard reaction or a guard break (Shield Bash, Shield Crash, Roaring Bash,
-#: Moore's Charge, Revenge of the Night, Golden Retaliation, Flame Spit, Tongues of Fire). 13: every
-#: net is less the HP the cast takes from its own user (Bloody Slash's 5% of max HP + 50, Briars of
-#: Sin's 80 a launch: 'hp_cost', `er-mechanics-self-damage`), at each line's own max HP (`line_hp`).
-#: 14: each hit of a shared bullet record is priced at the AtkParam of the bullet that landed it, and
-#: a caught defender may also leave to either side (section 6b; Ghostflame Ignition then R1 926 -> 408).
-#: 15: a skill's bullets land once per shared hit list and its attacks once per hit priority record
-#: (`er-mechanics-ashes.cast_mask`, ashes-of-war.md section 20; Surge of Faith 4,275 -> 1,597 a cast).
-#: 16: a defender runs no sooner than his move cancel (the HKS walk starts only through it, env
-#: 2000): the whiffer who runs in to strike from his whiff's ('run' of each situation, Longsword
-#: R1 #1 f29 against its dodge cancel f24) and the roller who runs in to punish from his roll's
-#: (f22 against its R1 cancel f20; `er-mechanics-ashes.punish_lead`).
-#: 17: an attack's contacts take the attacker's best free-aim pitch off lock-on (TAE 700
-#: `EnableTwistModifier` over the camera pitch, `er-mechanics-reach.free_aim_pick`; Longsword
-#: powerstance L1 #1 at -35 degrees reaches 3.709 -> 3.844 m and lands f14.5 -> f13.0 at 1.5 m).
-#: 18: a caught defender takes a bullet list only where its own bullets touch him on his path, each
-#: with its own poise and reaction (`er-mechanics-ashes.CaughtModel`): Rosus's Summons' three bursts,
-#: 0.25 s apart at one spot, were all landed at once on any catch; now each breaks the pool's 62
-#: poise (202.5 PvP) and holds him for the next, and a 700-poise defender leaves after the first.
-#: Such a bullet chain is also one geometry per list (`er-mechanics-ashes.split_chains`), so a
-#: dodger first touched by burst 2 is credited bursts 2-3, not all three.
-#: 19: an attacker build or objective line rides the group weapon it can wield whose skill damage
-#: (opening and follow-ups summed, `carrier_damage`) is largest, not the one of least requirement:
-#: Glintstone Pebble then R2 on Intelligence + melee 964.2 on the Dagger -> 1245.1 on the Omen
-#: Cleaver, Double Slash 313.3 -> 519.9 on the Uchigatana (`skill_option` damage, `MEASURED`
-#: 2026-11-16).
-#: 20: a shot a search launches (the Glintblade Phalanx and Carian Phalanx blades: hover at least
-#: `er-mechanics-ashes.SEARCH_ARM_S`, then launch when the bullet's search, facing the caster's
-#: facing, finds the target, `VERIFIED`) is read by the defender from that launch, not the cast
-#: (`er-mechanics-ashes.burst_cue`); and a follow-up nets the mixup's value (`FollowupForm.mixup`:
-#: the defender's roll or stand against the attacker's press policy at every default delay, at
-#: `STRAFE_SHARE` 0, `INFERRED`), not one fixed sequence. Section 2a.
-#: 21: a caught defender stays in his whiff's recovery until its cancels let him go (a roll from the
-#: situation's dodge floor, a run from its move floor; a reaction that locks him ends it), and holds
-#: with each pool build's own poise (Bull-Goat's `altered`, else `original`), not the median
-#: `original` (`er-mechanics-ashes.CaughtModel`, section 6). The strafe row reads the move floor
-#: itself, not the situation key's, which is the dodge floor up close. One cast is capped at each
-#: pool build's own health, not the median Vigor's; a caught defender may jump out of `AIR` hits; a
-#: same-frame tie in one hit priority record goes by priority in `_catches` too; a hit breaks poise
-#: at `>=` (skill_landing as well).
-#: 22: a Phalanx blade is one hit list over its hover and flight; the defender picks his roll
-#: direction; the punish and the strike read where the attacker's root motion left him; a
-#: follow-up is read in its opening's lookalike group. 2a.
-#: 23: the defender's one option set and reaction rule (stand, cue, latency, strike place; section 2g).
-#: 24: 21, 22 and 23 together.
-#: 25: dodges aimed for escape and punish; catches in a dodge played from it; stand row sees him leave.
-#: 26: each escaping roll carries the defender into the next burst (`er-mechanics-ashes.dodge_chain`:
-#: on its root motion to its dodge cancel, where it leaves him, free to dodge again only from its
-#: start plus that cancel, the attacker turning to face him before each later burst); the same in
-#: the follow-up (`FollowupModel`, its opening roll and planned dodges) and the volley path; every
-#: follow-up catch in a dodge of his priced from that dodge; a roll row's press the opening caught
-#: met by the attacker who sees the caught defender leave (`FollowupModel._stand_values`'s rule);
-#: the exchange model's dodges aimed for the punish too (`Opponents._table`). Section 2i.
-#: 27: the roll's whole clip carries him until he next acts (no stop at its dodge cancel); the
-#: attacker's facing follows each clip's TAE 224 / JumpTable 7 turn rules every update, within a
-#: burst and between bursts, for every touch read and the caught defender's play
-#: (`er-mechanics-ashes.clip_turn`, `_facing`), a roll out of a track taken facing him (`oriented`);
-#: the volley on the shared chain with which threats landed together (`_volley_chain`); the
-#: follow-up's tables fly a homing geometry and its opening bursts past the last that reaches him
-#: standing are read; the exchange model picks his direction per opener and rolls again for the
-#: chained hit (`Opponents._second_roll`). Section 2j.
-#: 28: every press of the defender carries his timing error, one he presses at his reaction
-#: included (`er-mechanics-ashes.pressed`; until then an early error was clamped to the reaction, so
-#: a defender reacting to a later event pressed with none and could do better than one who knew the
-#: attack): his dodges in every stage (`_AimTable`), his strike (`er-mechanics-spells.strike_segments`)
-#: and his strafe. Only his recovery's floor truncates a press. Section 2k.
-#: 29: a quick spell's cast while sprinting ('dash') waits on the dodge-button hold (0.4 s) left
-#: when the window opens, after what his run back already held (`pairs_of`,
-#: `er-mechanics-spells.sprint_situations`); until then it was pressed as if sprinting already.
-#: 31: the full worth the land shares divide by counts a hit priority record's hits once
-#: (`er-mechanics-spells.full_worth`), as `CaughtModel` lands them: Starcaller Cry's five nested
-#: opening spheres were five times its worth there (1879.9 HP, now 376.0), and an attack whose later
-#: launches the record holds back had land shares below what lands (Gavel of Haima's largest 0.233,
-#: now 0.417). The status full worth leaves the held-back hits out too (`status_full`). The nets do
-#: not move (attack and build nets bit-identical, `MEASURED` 2026-11-23 with perf-similarity-dump.py).
-#: 32: a bleed or frost proc on a caught defender whose poise held stuns him: HKS `ExecDamage` raises
-#: the hit to `DAMAGE_LEVEL_SMALL` (`COMMUNITY`), so his escape waits for the small stagger's cancel
-#: (a roll from frame 10, 7 / 4 / 0 on the 2nd to 4th in a row) and the later hits land on him held
-#: there, in every stage that plays him (`er-mechanics-spells.StatusCaught`, the comment above
-#: `STATUS_WORTH_FLOOR` there). Until then a proc was priced as its HP alone. An attack that builds
-#: neither, or never enough to proc on the pool, reads the same plays as before. The nets of Zamor
-#: Ice Storm, Freezing Mist and Corpse Piler do not move (0 of 436 situations each, every 8th,
-#: `MEASURED` 2026-11-23 with er-mechanics-form-check.py): their procs come only in escapes the
-#: defender does not take (enough ticks to empty a robustness of 173 or more mean he stayed, and his
-#: best escape leaves first), or on a hit that already staggers him (Corpse Piler's second). The
-#: whole similarity output of those three, Bloody Slash, Stars of Ruin and Carian Slicer is bit-
-#: identical to version 31's (perf-similarity-dump.py, 120 arrays), at 1.5x to 2.5x the CPU on the
-#: stun attacks (Freezing Mist tap 2,377 -> 3,818 s, two dumps run side by side).
-#: 33: a stun play's bleed and frost proc HP is counted on the same gauge walk the stun plays
-#: (`er-mechanics-spells.gauge_procs` over the play's landings, `StunRun.proc_hp`): refill between
-#: every two landings, the lock, a proc emptying the gauge, a geometry not launched adding nothing.
-#: Until then the HP read the whole play (`play_buildup`: refill over the longest list alone, one more
-#: proc per full resistance left), so a play could stun with no proc HP or price procs the walk does
-#: not make (check 38c: 4 against the walk's 2). The nets are not measured on this version.
+#: Bump when what the cache holds changes meaning; what each bump changed is in git history.
 SIMILARITY_VERSION = 33
 #: The distance basis: every damage stat 99, so every attack is wieldable and castable. No
 #: character at the RL window has it (with 10 `VIG`, `MND` and `END` it is RL 446), so nothing that
@@ -682,9 +563,8 @@ FIT_GRAPH = {'str': 0, 'dex': 0, 'int': 16, 'fth': 16, 'arc': 0}
 #: The attacker lines (`attacker_builds`): name, main stats (raised evenly), their cap, and the
 #: corpus archetypes whose median carried weight is reported beside the line as usage, the larger
 #: (never carried: a line carries its kit, `line_kit`). A line is made when the corpus has its
-#: first archetype at the RL window. The last two answer the user's question of 2026-11-12, "are
-#: [mages] optimal with enough int where they don't have stat points to get melee weapons?": the
-#: main stat stops at `SPLIT_CAP` and the rest goes to STR and DEX.
+#: first archetype at the RL window. The last two are split lines: the main stat stops at
+#: `SPLIT_CAP` and the rest goes to STR and DEX, so a caster can wield melee weapons.
 ATTACKER_LINES = (
     ('Strength', ('str',), DAMAGE_CAP, ('Strength',)),
     ('Dexterity', ('dex',), DAMAGE_CAP, ('Dexterity',)),
@@ -2528,7 +2408,7 @@ def spell_scoring(c, mid, cat, v):
     carried = {g['EVENT']: set(g['CARRIED']) for g, _ in geo or () if g.get('CARRIED') and g.get('EVENT')}
     off, dropped = unflown_hits(c, mid, [h for h in v['hits'] if (h['frame'], h['ref']) not in gone])
     off = [(h, why) for h, why in off if h['bullet'] not in carried.get((h['frame'], h['ref']), ())]
-    # The lists `evaluate` no longer prices because dry ground never makes their bullet: recorded
+    # The lists `evaluate` does not price because dry ground never makes their bullet: recorded
     # as dropped, never in the worth (`never_made`).
     fired = [(round(f, 1), n) for f, n in SM.release_events(mid, v['anim'], v['lead'])[1]]
     dropped += never_made(c, mid, cat, [(f, n) for f, n in dict.fromkeys(fired) if (f, n) not in gone],
@@ -3057,13 +2937,10 @@ def geo_fingerprint(geo, roll, aims=None, press=None, delays=None, look=None, sp
     if S.has_status(geo):
         # A form's caught defender is the status model when the geometry it is made from builds a
         # status (`er-mechanics-spells.status_caught`), so a geometry that builds none never shares
-        # its form (version 30). The 2026-11-22 selftest stopped on Sword Dance's 045800 opening, 0.159
-        # HP past `FORM_TOL`: the distance basis rides the Reverse-Bladed Sword at Cold (183 frost),
-        # the Strength, Faith and Intelligence lines the same sword at Fire, Sacred and Magic (no
-        # status, the same shapes), so a form made from one of their geometries (the plain caught
-        # model) netted the basis with its frost left out (`MEASURED` with perf-similarity-dump: the
-        # same 0.1585336 HP on that code, and no disagreement with this). Anything else
-        # fingerprints as before.
+        # its form: Sword Dance's distance basis rides the Reverse-Bladed Sword at Cold (183 frost)
+        # and the Strength, Faith and Intelligence lines the same sword at Fire, Sacred and Magic
+        # (the same shapes, no status), and one shared form left the basis's frost out (0.159 HP
+        # past `FORM_TOL`, `MEASURED` 2026-11-22).
         h.update(b'status')
     if look is not None:
         h.update(f'look {look}'.encode())
@@ -3289,8 +3166,8 @@ class OutcomeForm:
         val = np.einsum('kfg,kg->kf', self.COEF[R], worth)
         if len(self.MW):
             # The catches in his own dodge, each played from that dodge (its cancels hold him, not the
-            # situation's floors) and capped at his health as the rest (version 25; version 26 the
-            # roll he is still on from an earlier burst too).
+            # situation's floors) and capped at his health as the rest, the roll he is still on
+            # from an earlier burst included.
             pw = np.array([self.caught.worth_of(d, g, value, geo, hp=self.hp, dodge=(self.moves_by_anim[a], s0, tc))
                            for d, g, a, s0, tc in self.plays], float)
             MV = np.zeros(self.COEF.shape[:2])
@@ -3443,8 +3320,8 @@ def followup_delays(follow):
 #: The share of a strafing defender's escapes the scored mixup keeps (`FollowupForm.mixup`,
 #: `er-mechanics-ashes.FollowupModel.mixup` `strafe_share`). `INFERRED`: no param or measurement
 #: says how often desync and execution let a strafe through (his reaction and the two network legs
-#: are in the flown strafe since version 23, as a dodge's), and the user is to give a
-#: realistic share. At 0.0 the strafe row is the stand row, so the mixup moves only the defender's
+#: are in the flown strafe, as a dodge's); the share is the user's to give. At 0.0 the strafe row
+#: is the stand row, so the mixup moves only the defender's
 #: roll or stand and the attacker's blind delays. Glintstone Pebble then R2 on Intelligence + melee
 #: nets 413.1 / 342.4 / 320.4 at shares 0 / 0.5 / 1.0 (`MEASURED` 2026-11-16).
 STRAFE_SHARE = 0.0
@@ -3808,7 +3685,7 @@ class FollowupForm:
         def escapes(dist, h, floors=None):
             # `FollowupModel.mixup`'s `stand_escapes` for the catch by geometry `h` (version 25):
             # per delay, `CaughtModel.escape_table` on that build's worth, held and capped as `at`
-            # prices it. None without a played caught defender (the old rule).
+            # prices it. None without a played caught defender.
             if model(0)[0] is None:
                 return None
 
@@ -3834,8 +3711,8 @@ class FollowupForm:
 
         def mid(dist, d, h, move, start, catch):
             # `FollowupModel`'s `mid_worth` (version 25): a catch in his own dodge played from it on
-            # that delay's clock (`CaughtModel.worth_of` `dodge`), capped as `at` caps; the old rule
-            # without a played caught defender.
+            # that delay's clock (`CaughtModel.worth_of` `dodge`), capped as `at` caps; `at`'s
+            # read without a played caught defender.
             cm, (v, g) = model(d)
             if cm is None:
                 return float(at(dist, d, [h])[0])
@@ -3992,8 +3869,8 @@ class FollowupForm:
             by_dist.setdefault(dist, []).append((floor, run, i))
         for dist, rows in sorted(by_dist.items()):
             for floor, run, i in rows:
-                # The strafe reads his move cancel itself: until version 21 it read the situation
-                # key's, which is the dodge floor up close (`situation_key`).
+                # The strafe reads his move cancel itself, not the situation key's, which is the
+                # dodge floor up close (`situation_key`).
                 # The stand row's caught defender, whose escape the attacker sees as he sees a roll
                 # (`stand_escapes`, version 25).
                 stand = self.model._shape(dist, floor, 0)['base']
@@ -4766,7 +4643,7 @@ def _timed(fn, item):
 
 
 def pooled(fn, items, jobs, unit, timing=None, label=str, weight=None, fresh=False, guard=None,
-           expect=None, source='measurement', older=None, older_expect=None, clock=None):
+           expect=None, source='measurement', older=None, older_expect=None, clock=None, whole=None):
     """`fn` over `items`, results as they finish: the first in this process (what it reads first the
     workers inherit), the rest on `jobs` forked workers each on a core of its own
     (`er-mechanics-ash-interrupt` throttle); `jobs` 1 runs here. Counts `  i/N <unit>`, its time
@@ -4782,7 +4659,8 @@ def pooled(fn, items, jobs, unit, timing=None, label=str, weight=None, fresh=Fal
     `sizes`): each item's own seconds, at most `jobs` items at once (`_fresh_pool`, the pool's size),
     the ones in flight from when they started; in a pool of long-lived workers (not `fresh`), whose
     items' starts this process does not see, the items not ended count whole. `clock` is
-    `_fresh_pool`'s."""
+    `_fresh_pool`'s. `whole` is the counter's (`Timing.whole`), when the items are one stage of a
+    longer run."""
     items = list(items)
     if not items:
         return
@@ -4790,7 +4668,7 @@ def pooled(fn, items, jobs, unit, timing=None, label=str, weight=None, fresh=Fal
     os_ = None if ws is None or older is None else [float(older(x)) for x in items]
     tick = PROG.Count(len(items), unit, weight=None if ws is None else sum(ws),
                       older=None if os_ is None else sum(os_), jobs=None if ws is None else max(1, jobs),
-                      sizes=ws)
+                      sizes=ws, whole=whole)
 
     def note(got, here):
         i, r, wall, cpu = got
@@ -5095,6 +4973,21 @@ class Timing:
         # The code the run ran (`code_stamp`), taken once its scripts are loaded (`mark_code`): a
         # file edited while it runs is then not taken for what ran.
         self.code = None
+        # kind: the scope the run is logged under, which `whole` reads earlier runs of; log: the
+        # timing log they are in (None: `TIMING_LOG`).
+        self.kind, self.log = None, None
+
+    def whole(self, stage):
+        """`(before, after)` for a counter over stage `stage` (`PROG.Count` `whole`): the seconds
+        this run has taken so far, and the seconds the stages after `stage` took in the newest
+        logged run of the same kind that had it. None without one."""
+        if self.kind is None:
+            return None
+        for r in reversed(timing_runs(self.log)):
+            st = list(r.get('stages', {}))
+            if r.get('scope') == self.kind and stage in st:
+                return self.clock() - self.start, sum(r['stages'][k]['wall'] for k in st[st.index(stage) + 1:])
+        return None
 
     def mark_code(self, code=None):
         self.code = code_stamp() if code is None else code
@@ -5607,7 +5500,8 @@ def compute(c, only=None, jobs=1, log=print, timing=None, keep=False, sets_cap=N
                           older=lambda s: older_weight(s, same, scale, prior, ratio),
                           fresh=True, guard=guard, expect=lambda s: expected_seconds(s, same),
                           source='same-code measurement',
-                          older_expect=lambda s: older_expected(s, same, prior, ratio)):
+                          older_expect=lambda s: older_expected(s, same, prior, ratio),
+                          whole=timing.whole('attacks')):
             # A set whose form disagrees with `net_parts` stops the run as it finishes, before
             # it is kept (`finished_set`).
             finished_set(got, checkpoint, log)
@@ -5697,11 +5591,12 @@ def _ours(m):
     return bool(f) and Path(f).resolve().parent == HERE
 
 
-def code_stamp():
-    """{file name: sha256} of every module of this directory the process has loaded (the
-    weapon-embed form), including the ones a sibling loaded without registering them in
-    `sys.modules` (`er-mechanics-ashes._load`): reached through module attributes and the lists and
-    dicts that hold them (`_POSE`, `_MODS`)."""
+def code_stamp(root=None):
+    """{file name: `er_source_stamp.source_sha256`} of every module of this directory the process
+    has loaded (the weapon-embed form), including the ones a sibling loaded without registering
+    them in `sys.modules` (`er-mechanics-ashes._load`): reached through module attributes and the
+    lists and dicts that hold them (`_POSE`, `_MODS`). A comment-only edit leaves it as it was.
+    `root` reads each file of that name under another directory (the selftest's copies)."""
     import types
     seen, todo = {}, [m for m in list(sys.modules.values()) if _ours(m)]
     while todo:
@@ -5719,7 +5614,7 @@ def code_stamp():
     out = {}
     for m in seen.values():
         p = Path(m.__file__)
-        out[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+        out[p.name] = er_source_stamp.source_sha256(p if root is None else Path(root) / p.name)
     return dict(sorted(out.items()))
 
 
@@ -5785,14 +5680,16 @@ def stamp(stats, catalysts, rl, include_blacklisted, situations, strikes, defend
 HKS_PARSER = HERE / 'er-hks-weapon-category-table.py'
 
 
-def hks_stamp(A):
-    """{'parser': sha256 of `HKS_PARSER`, 'common_define': [path, size, mtime_ns] of
+def hks_stamp(A, parser=None):
+    """{'parser': `er_source_stamp.source_sha256` of `HKS_PARSER` (or `parser`, a Python script, so a
+    comment-only edit leaves it), 'common_define': [path, size, mtime_ns] of
     `A.COMMON_DEFINE_HKS`}: the two inputs of the `SwordArtsCategory` table, which picks the opening
     clip of every skill on every weapon (`weapon_diff_category`, `ONE_SHOT_VARIANT`) and keys the
     opening buckets. A missing file stamps as None (its table is then empty)."""
     hk = Path(A.COMMON_DEFINE_HKS)
     st = hk.stat() if hk.exists() else None
-    return {'parser': hashlib.sha256(HKS_PARSER.read_bytes()).hexdigest() if HKS_PARSER.exists() else None,
+    parser = HKS_PARSER if parser is None else Path(parser)
+    return {'parser': er_source_stamp.source_sha256(parser) if parser.exists() else None,
             'common_define': [str(hk), st.st_size if st else None, st.st_mtime_ns if st else None]}
 
 
@@ -6498,8 +6395,8 @@ def delivery_bits(rec):
 #: flag of `effect_tokens`). The outcome model prices damage only, so an attack whose job is to
 #: displace him and one that only hurts him can land alike and still do different things: the
 #: 2026-11-10 full run matched the Gravity Well tap (it pulls) with the Glintblade Phalanx ash (it
-#: does not) at D_assoc 0.049, the one association of 61 that crossed a displacement (user,
-#: 2026-11-10). Status is left out of the gate: 30 of the 61 crossed a status, nearly all one ash
+#: does not) at D_assoc 0.049, the one association of 61 that crossed a displacement. Status is
+#: left out of the gate: 30 of the 61 crossed a status, nearly all one ash
 #: on carriers whose own status differs, which is still one move.
 DISPLACE_TOKENS = ('pull', 'push', 'gravity', 'grab')
 
@@ -7896,10 +7793,8 @@ def build_args(argv=None):
 #: own absolute path.
 FULL_RUN = (f'python3 {HERE / "er-mechanics-attack-similarity.py"} '
             '--out <dir>/attack-similarity.html --json <dir>/attack-similarity.json')
-#: The full run's wall time (`MEASURED`): before the attacker builds (version 3), 1,034 s with 8
-#: workers and 1,851 s beside other load; `pooled` pins every run's workers to the same cores
-#: (`er-mechanics-ash-interrupt`), so two pooled runs at once share them. Version 4 scores every
-#: attacker build as well; its time is in the doc's run log.
+#: The full run's wall time is in the doc's run log. `pooled` pins every run's workers to the same
+#: cores (`er-mechanics-ash-interrupt`), so two pooled runs at once share them.
 def full_run_time(path=None):
     """How long the newest full run in the timing log took, which `--show` cites when the cache
     misses: a measured figure or a statement that there is none. The string this replaced said
@@ -7928,6 +7823,8 @@ def run(a, log=print, timing=None):
     sets_cap = getattr(a, 'sets', None)
     timing.facts.update(scope='sample' if sets_cap is not None else 'only' if only else 'full',
                         only=sorted(only) if only else None, jobs=jobs, version=SIMILARITY_VERSION)
+    timing.kind = timing.kind or timing.facts['scope']
+    timing.log = timing.log or getattr(a, 'timing_log', None)
     timing.lap('context')
     res = None
     h16 = inputs = None
@@ -8160,10 +8057,8 @@ NEGATIVE_CONTROLS = ((('Familial Rancor', 'Family Heads', None), ('Rain of Fire'
                      (('Devourer of Worlds', "Devourer's Scepter", None), ("Loretta's Mastery", 'charged')),
                      (('Familial Rancor', 'Family Heads', None), ('Cannon of Haima', 'charged')),
                      (('Devourer of Worlds', "Devourer's Scepter", None), ('Great Oracular Bubble', 'tap')))
-#: The round-2 controls (each within D_rel 0.1 in the round-2 full run). Since the launches are
-#: placed and the caught defender walks out (2026-11-10) none of them is within --twin on D_rel
-#: (0.14-0.73), so they no longer test that D_idle keeps a D_rel-close pair apart; they are still
-#: checked to stay apart.
+#: Older controls, none of them within --twin on D_rel any more (0.14-0.73, 2026-11-10): they are
+#: only checked to stay apart.
 APART_CONTROLS = ((('Roaring Bash', 'Golden Lion Shield', None), ('Glintblade Phalanx', 'cast')),
                   (('Sword Dance', 'Hefty Scimitar', None), ("Radagon's Rings of Light", 'charged')),
                   (('Spinning Guillotine', 'Putrescence Cleaver', 'r2'), ('Triple Rings of Light', 'cast')),
@@ -8470,6 +8365,19 @@ def selftest_synthetic(check):
         t2_.mark_code({**code_stamp(), Path(__file__).name: 'as it was when the run began'})
         moved_ = t2_.record(Path(tmp) / 'other.jsonl')['code_moved']
         runs_ = timing_runs(lp)
+        wl = Path(tmp) / 'whole.jsonl'
+        with wl.open('w') as f:
+            for sc_, st_ in (('selftest', {'attacks': 9.0, 'later checks': 300.0}),
+                             ('selftest', {'inputs': 5.0, 'attacks': 9.0, 'results': 2.0, 'later checks': 40.0}),
+                             ('full', {'attacks': 9.0, 'page': 999.0})):
+                f.write(json.dumps({'scope': sc_, 'stages': {k: {'wall': v} for k, v in st_.items()}}) + '\n')
+        tw_ = Timing(clock=lambda: 50.0)
+        tw_.start, tw_.log = 20.0, wl
+        unkind_ = tw_.whole('attacks')
+        tw_.kind = 'selftest'
+        check('31. a stage\'s counter gets the run\'s seconds so far and the seconds its later stages took in the '
+              'newest logged run of the same kind; none without a kind or a run that had the stage',
+              unkind_ is None and tw_.whole('attacks') == (30.0, 42.0) and tw_.whole('cache read') is None)
         ra, rb = timing_pick(runs_, [])
         buf = io.StringIO()
         timing_report(ra, rb, out=buf)
@@ -9331,9 +9239,8 @@ def selftest_estimate(check):
     # Each round of still-running lines is 0.4 s on that clock (2 reads a wake, a round every other
     # wake): the sets have run 0.4 / 0.8 / 1.2 s ('slow', started first), 0.3 / 0.7 / 1.1 ('blind')
     # and 0.2 / 0.6 / 1.0 ('aged') at the three rounds. After the third round the clock stops and the
-    # sets are let go, so none is told again while they end. Until 2026-11-26 the sets slept 1.4 s
-    # against the machine's clock, and the check failed at load 30 on 4 CPUs (a first line already
-    # past its 0.7 s).
+    # sets are let go, so none is told again while they end. Sleeping on the machine's clock failed
+    # at load 30 on 4 CPUs.
     global RUNNING_QUIET_S, RUNNING_EVERY_S
     quiet0_ = (RUNNING_QUIET_S, RUNNING_EVERY_S)
     import multiprocessing as mp_
@@ -9418,6 +9325,7 @@ def selftest(timing_log=None, keep_going=False):
     fail (10, whose controls are re-picked from a full run) hides none after it."""
     n, failed = [0], []
     tm = Timing(out=sys.stderr)
+    tm.kind, tm.log = 'selftest', timing_log
 
     def check(name, ok):
         n[0] += 1
@@ -9450,8 +9358,7 @@ def selftest(timing_log=None, keep_going=False):
     selftest_no_hit(check, c)
     selftest_status(check, c)
 
-    # 14. n_eff.
-    # 466.2 on 1,208 situations before version 16's move-cancel split, 1029.0 on 3,483 since 17.
+    # 14. n_eff: 1029.0 on 3,483 situations.
     check('14. n_eff at RL 150 is 1029.0 +- 0.1', abs(c.n_eff - 1029.0) <= 0.1)
     # 25. The attacker builds.
     check('25. RL is the eight attributes less 79 on every starting class (CharaInitParam soulLv): '
@@ -9770,8 +9677,7 @@ def selftest(timing_log=None, keep_going=False):
     rep_ = dominance_report(toy, ['b', 'tap', 'charged'], d_, o_)
     mx = [e['a'] for r in rep_['redundant'] if r['b'] == 'b' for e in r['maximal']]
     check('13. the maximal dominators of b leave out a tap its own charged cast dominates', mx == ['charged'])
-    # A robust dominator that a full_only one dominates is still listed, first (round 4: 14 robustly
-    # redundant attacks showed only full_only dominators).
+    # A robust dominator that a full_only one dominates is still listed, first.
     toy2 = _toy({'b': {'net': v4}, 'r': {'net': np.full(100, 6.0)},
                  'f': {'net': np.full(100, 8.0), 'live_frames': LONG_LIVE_FRAMES + 30}}, Wu)
     d2 = dominance(toy2, ['b', 'r', 'f'], hp, delta, set())
@@ -9788,7 +9694,7 @@ def selftest(timing_log=None, keep_going=False):
         return e[0]['class'] if e else None
     # The loss share is weighted: a 50 HP loss on a situation of weight 0.05 in 99.05 (0.0005, under
     # delta while n_eff is under 1,981) is allowed; unweighted it is 1 situation in 100 (0.01, over
-    # delta). At 0.1 in 99.1 (0.001) it went over delta when version 16 took n_eff from 466 to 1,035.
+    # delta).
     wls = np.array([0.05] + [1.0] * 99)
     nb_ = np.full(100, 4.0)
     na_ = nb_ + 2.0
@@ -9804,7 +9710,7 @@ def selftest(timing_log=None, keep_going=False):
     check('13. weighted mean gain: -0.9 on weight 50 and +1.5 on 50 of weight 1 is a gain of 0.3, not strict at '
           'hp 1, so no edge; per situation it would be 1.45', edge({'a': {'net': na2}, 'b': {'net': nb2}}, wmg, 1.0) is None)
     # No cycle: slot steps each 0.99 worse, closed by a skill 1.485 better than the first and worse
-    # than the last (`MEASURED` round 3, synthetic: the old rule listed all five as redundant).
+    # than the last (synthetic).
     base_ = 10.0
     cyc = {'x': {'net': np.full(100, base_), 'type': 'spell', 'slots': 1},
            'y': {'net': np.full(100, base_ + 0.99), 'type': 'spell', 'slots': 2},
@@ -9858,8 +9764,8 @@ def selftest(timing_log=None, keep_going=False):
     # 6b. A line's skill rides its best carrier (version 19). Glintstone Pebble's 040000 group at the
     # Intelligence + melee line: its bullet (AtkParam 300200890: MV 0, flat 137 magic, AECP 51080's
     # fixed INT rate) ties every Magic carrier, so only the R2 swing tells them apart; the Dagger, the
-    # group weapon of least requirement the line rode before, swings 540.7 against the Omen
-    # Cleaver's 821.7 (`MEASURED` 2026-11-16).
+    # group weapon of least requirement, swings 540.7 against the Omen Cleaver's 821.7 (`MEASURED`
+    # 2026-11-16).
     pj = next(j for j in skill_jobs if j['name'] == 'Glintstone Pebble' and j['opening'] == 40000 and not j['fixed'])
     pst = {'str': 26, 'dex': 25, 'int': 60, 'fth': 8, 'arc': 9}
     pjb = build_job(c, pj, pst)
@@ -10061,7 +9967,7 @@ def selftest(timing_log=None, keep_going=False):
 
     gfid = SM.by_name["gelmir's fury"]
     # `SpellModel.variants` gives a hold spell whose tap clip casts nothing one cast (its docstring:
-    # the breaths, Crystal Barrage, Gelmir's Fury, ...): round 4 had its tap as an exclusion.
+    # the breaths, Crystal Barrage, Gelmir's Fury, ...), not an excluded tap.
     nohit = [(lb, e['key']) for e in res.excluded if e['type'] == 'spell'
              for lb in [e.get('variant')] if e['reason'] == 'no damaging hit (variant)']
     gfe = R.get(f'spell:{gfid}:early')
@@ -10182,8 +10088,8 @@ def selftest(timing_log=None, keep_going=False):
         for e in exs(name, 'spell'):
             out |= set(e['reason'].split(' + '))
         return out
-    # Its AtkParam hit (refCategory 0) was 'direct AtkParam ref (refCategory 0)' until 2026-11-20: now
-    # a melee hit of the caster's own capsule over the cast event's window
+    # Its AtkParam hit (refCategory 0) is a melee hit of the caster's own capsule over the cast
+    # event's window
     # (`er-mechanics-spells.SpellModel.direct_geometry`, `VERIFIED` chain there), scored.
     cs_ = ents('Carian Slicer', 'spell')
     check(f"7. Carian Slicer: scored as a melee hit of its own AtkParam, nothing missing "
@@ -10226,9 +10132,8 @@ def selftest(timing_log=None, keep_going=False):
           f"launchConditionType 5 ({sorted(ls_why)})", f'{S.MISS_LAUNCH} (launchConditionType 5)' in ls_why)
     rmid = SM.by_name['roiling magma']
     rm = [R.get(f'spell:{rmid}:{v}') for v in ('tap', 'charged')]
-    # Its on-hit child's list (one connect 731.1 and 923.0 HP, `MEASURED` round 3) was missing while
-    # the flight hit no one; now it is in the worth, at the count the record flight gives it (1 each,
-    # `MEASURED` 2026-11-13, same files: 501.2 + 731.1 tap, 750.2 + 923.0 charged).
+    # Its on-hit child's list is in the worth, at the count the record flight gives it (1 each,
+    # `MEASURED` 2026-11-13: 501.2 + 731.1 tap, 750.2 + 923.0 charged).
     want_rm = {'tap': (731.1, 10482004), 'charged': (923.0, 10482054)}
     rm_hits = {v['variant']: [h for h in v['hits'] if h['bullet'] == want_rm[v['variant']][1]]
                for v in SM.evaluate(rmid, c.catalyst_for(rmid), c.stats, (), None, c.dfn, False, True)
@@ -10242,11 +10147,10 @@ def selftest(timing_log=None, keep_going=False):
                                                                                     (), None, c.dfn, False, True)
                                       if v['variant'] == r['variant'] for h in v['hits'])) < 0.5 for r in rm))
     hb = R.get(f"spell:{SM.by_name['honed bolt']}:cast")
-    # `evaluate` no longer prices the water branch (`bullet_lists` skips a
+    # `evaluate` does not price the water branch (`bullet_lists` skips a
     # child neither ending makes on dry ground), so `never_made` names it. 68.3 HP, `MEASURED`
     # 2026-11-12 (ashes 0783e76a..., spells 3d7c46f3...): one list, the flagged 10693005 starting a
-    # record that 10693006's 16 shots and their children share (the record lineage rule); 136.7
-    # was the same hit counted twice by the lists before that rule.
+    # record that 10693006's 16 shots and their children share (the record lineage rule).
     check(f"7. Honed Bolt: its water-only bullet 10693006 (launchConditionType 2) is dropped from the worth, not "
           f"missing (dropped {hb and hb['dropped']}, {hb and hb['dropped_hp']} HP, status {hb and hb['status']})",
           hb is not None and abs(hb['dropped_hp'] - 68.3) < 0.5 and any(d_[4] == 2 and d_[3] == 10693006 for d_ in hb['dropped'])
@@ -10289,18 +10193,15 @@ def selftest(timing_log=None, keep_going=False):
     check(f"8. Rock Sling: every variant reaches an idle defender in every situation and is live "
           f"({[(r['variant'], round(r['reach'], 3), round(r['land_mass_now'], 4), r['group']) for r in rsl]})",
           bool(rsl) and all(r['group'] == 'live' and r['reach'] >= 0.99 for r in rsl))
-    # Since version 11 a defender free before an attack first touches him may strike instead of
-    # rolling (attack-similarity.md section 2d, `er-mechanics-spells.net_parts`), and what has left
-    # the attacker before his strike breaks him lands on him standing. So an attack every roll
-    # evades can land pressed at once, but only where he trades his R1 for it: it is live, and
-    # nets at most --hp ('punished as much as it lands'). These pins were the roll-only defender's
-    # until the version 13 commit, whose selftest was not run (its commit message). With the
-    # strikes handed in as plain frames (the roll alone) every value pinned before comes back:
-    # Gravitas nets_nothing 'always evaded' on every carrier, the Gravity Well tap runin_only (land
-    # 0.0033 pressed at once, 0.3567 with a run-in), the Glintblade Phalanx spell runin_only
-    # (0.0001, 0.0357), Starcaller Cry nets_nothing at -87.8 (`MEASURED` 2026-11-15, `compute` on
-    # these names at the distance basis with and without the strike; identical on the committed
-    # version 13 code, so neither version 14 nor 15 moved them).
+    # A defender free before an attack first touches him may strike instead of rolling
+    # (attack-similarity.md section 2d, `er-mechanics-spells.net_parts`), and what has left the
+    # attacker before his strike breaks him lands on him standing. So an attack every roll evades
+    # can land pressed at once, but only where he trades his R1 for it: it is live, and nets at
+    # most --hp ('punished as much as it lands'). With the strikes handed in as plain frames (the
+    # roll alone): Gravitas nets_nothing 'always evaded' on every carrier, the Gravity Well tap
+    # runin_only (land 0.0033 pressed at once, 0.3567 with a run-in), the Glintblade Phalanx spell
+    # runin_only (0.0001, 0.0357), Starcaller Cry nets_nothing at -87.8 (`MEASURED` 2026-11-15,
+    # `compute` on these names at the distance basis with and without the strike).
     gv = [r for r in ents('Gravitas', 'skill') if not r.get('follow')]
     gv = min(gv, key=lambda r: (r.get('requirement') or 0, r['key'])) if gv else None
     check(f"8. Gravitas on its least-requirement carrier ({gv and gv['carrier']}): every roll evades it, so the "
@@ -10334,15 +10235,12 @@ def selftest(timing_log=None, keep_going=False):
     bs = [r for r in ents('Bloody Slash', 'skill') if not r.get('follow')]
     check('8. Bloody Slash, punished on most of the weight but landing almost nothing, is never live',
           bool(bs) and all(r['group'] == 'nets_nothing' for r in bs) and max(r['live_now'] for r in bs) > 0.5)
-    # Starcaller Cry was live by the defender's strike, -152.9 (`MEASURED` 2026-11-15), while he
-    # pressed the four roll directions a quarter each: the strike was his pick on 0.49 of the weight
-    # and traded into 0.044 of its worth pressed at once. Since version 22 he picks the roll direction
-    # that leaves the attacker least (`er-mechanics-ashes.dodge_families`, attack-similarity.md section
-    # 2a 'One stage, one rule'), one of which escapes it whole in every situation: evade 1.0, no strike,
-    # nothing lands, punished on 0.954 of the weight, -370.2, so it is not live and 'lands little,
-    # punished more' (`MEASURED` 2026-11-22: bisected single-process, v21 -120.7 and v22 -348.3 at
-    # land 0, then v25 on -370.2; on the current code with the four directions put back into one
-    # family, -151.8, land 0.0436, strike on 0.491). The pull it applies, which might hold him in a
+    # Starcaller Cry: he picks the roll direction that leaves the attacker least
+    # (`er-mechanics-ashes.dodge_families`, attack-similarity.md section 2a 'One stage, one rule'),
+    # one of which escapes it whole in every situation: evade 1.0, no strike, nothing lands,
+    # punished on 0.954 of the weight, -370.2, so it is not live and 'lands little, punished more'
+    # (`MEASURED` 2026-11-22; with the four directions as one family, -151.8, land 0.0436, strike
+    # on 0.491). The pull it applies, which might hold him in a
     # side roll, is not modelled (module doc, 'Not established'). The Zamor Ice Storm casts
     # (nets_nothing, -220.0 tap, -350.9 charged) carry the not-live flag in the subset now.
     sc = [r for r in ents('Starcaller Cry', 'skill') if not r.get('follow')]
@@ -10368,7 +10266,7 @@ def selftest(timing_log=None, keep_going=False):
     i_t, i_c, i_s = res.index[ztap['key']], res.index[zch['key']], res.index[zsk['key']]
     check('9. Zamor tap and charged are sibling keys and never twins',
           ztap['parent'] == zch['parent'] and (ztap['key'], zch['key']) not in twins)
-    # The storms alike: read to the roll alone. Since version 11 the defender may strike instead of
+    # The storms alike: read to the roll alone. The defender may strike instead of
     # rolling (attack-similarity.md section 2d), and his strike reads each clip's own windup, TAE 795
     # windows and guard, so it parts a 12-frame cast from a storm that leaves at f45 of a skill clip
     # whatever the storms are. With the strike the tap read alone is punished pressed at once on
@@ -10444,7 +10342,7 @@ def selftest(timing_log=None, keep_going=False):
     check(f'9. D_now(Zamor charged, skill) > --twin {a.twin} (got {Dn[i_c, i_s]:.4f}): not alike pressed at once',
           Dn[i_c, i_s] > a.twin)
     zb = [b for b in an['builds'] if ztap['key'] in b['population'] and zch['key'] in b['population']]
-    # Since the release frame is the caster's choice (version 9) the tap nets nothing there (the
+    # The release frame is the caster's choice, so the tap nets nothing there (the
     # basis -4.9 against the charge's 388.8, `MEASURED` 2026-11-11), and an attack that nets nothing
     # is listed, never dominated.
     check(f"9. in every attacker build that casts Zamor Ice Storm ({', '.join(b['name'] for b in zb)}) the charged cast "
@@ -10463,14 +10361,13 @@ def selftest(timing_log=None, keep_going=False):
     # 1 m and lockShootLimitAng 30; the roots differ only in numShoot 5 / 4 and hitRadius 0.1 / 0.3 m;
     # `MEASURED` 2026-11-13, both launched from DummyPoly 10100's place, the spell's at (-0.04, 1.0,
     # 0.33) m from its cast event at f17 after a 12-frame hand-off, the ash's at (-0.15, 1.0, 0.33) m at
-    # f33). Until 2026-11-13 the ash's flight again was not aimed at its shots' creation while the
-    # spell's was (`er-mechanics-spells.SpellModel.flight` `aim`), and that alone gave the ash twice the
-    # spell's run-in share (0.1429 against 0.0714; either flag swapped, D_rel 0.0). Read alone the two
+    # f33). Both flights are aimed at their shots' creation (`er-mechanics-spells.SpellModel.flight`
+    # `aim`; one unaimed doubles its run-in share, 0.1429 against 0.0714). Read alone the two
     # are one profile. The run reads the spell with the cast it cannot be told from (Carian Phalanx,
     # check 32), which halves its run-in share (0.0357, `MEASURED` the same day) and puts it under
     # --live, so the pair is no twin; that split is the lookalike group, not the flight.
     # The flights are compared to the roll alone, as check 9 compares the storms: the defender's
-    # strike (version 11, attack-similarity.md section 2d) reads the cast clip and the skill clip,
+    # strike (attack-similarity.md section 2d) reads the cast clip and the skill clip,
     # not the blades, and with it the spell read alone is D_rel 0.598 from the ash read alone, each
     # landing about 0.026 pressed at once where he trades his R1 for it; to the roll alone D_rel 0.0,
     # both one flat run-in share of 0.0714 (`MEASURED` 2026-11-15, the pins of 2026-11-13).
@@ -10499,9 +10396,7 @@ def selftest(timing_log=None, keep_going=False):
           and gps['land_mass_best'] < gp1s['land_mass_best']
           and gtwin == (min(gps['land_mass'], gsk['land_mass']) >= a.live and Dam[i_g, i_k] <= a.twin)
           and all((R.get(k) or {}).get('id') == 200 for k in gmatch))
-    # Every match and twin row says which term binds. (Until 2026-11-13 this also required the
-    # Glintblade Phalanx twin to rest on D_idle; with the ash aimed as the spell is, above, there is
-    # no such twin in this subset.)
+    # Every match and twin row says which term binds.
     check("10. every match and twin row says which term binds, as its numbers give",
           all(x['bound'] == ('idle' if an['idle_rate'] * x['D_idle'] >= max(x['D_rel'], x['D_land']) - 1e-4 else 'land')
                   or abs(an['idle_rate'] * x['D_idle'] - max(x['D_rel'], x['D_land'])) < 1e-4
@@ -10519,11 +10414,10 @@ def selftest(timing_log=None, keep_going=False):
                              for r in gfol)
           and not [x for x in an['contains'] + an['component_twins']
                    if res.comps[x['component']]['frame'] in set(R[x['x']].get('inherited_frames') or [])])
-    # The mixup (the user, 2026-11-16:"what is called a 50/50"): on a
-    # Glintblade Phalanx R2 follow-up its fixed sequence is the net `parts` gives with `mix` False,
-    # the scored net (version 20) is the game's value, which adds the defender's stand and the
-    # attacker's default delays (no opening roll given, so no 'none' column), and the game is a
-    # distribution on both sides in every situation. Its opening's blades are search-launched, so
+    # The mixup (a 50/50): on a Glintblade Phalanx R2 follow-up its fixed sequence is the net
+    # `parts` gives with `mix` False, the scored net is the game's value, which adds the
+    # defender's stand and the attacker's default delays (no opening roll given, so no 'none'
+    # column), and the game is a distribution on both sides in every situation. Its opening's blades are search-launched, so
     # it has no strafe row at any share (`er-mechanics-ashes.FollowupModel.strafe_ok`).
     if gfol:
         fr_ = gfol[0]
@@ -10547,9 +10441,8 @@ def selftest(timing_log=None, keep_going=False):
     # Live negative controls: each pair lands at least --live of its worth on both sides, D_assoc
     # must keep them apart, and no association may link them. Each was within --twin on D_rel alone
     # on the full run it was picked from, so the control bites; the profiles move with the models
-    # they are read from (round 5: Sword Dance / Radagon's Rings of Light charged went to D_rel 0.152
-    # after that day's edits to er-mechanics-ashes and er-mechanics-spells), so it is required that
-    # all but one still bite. The round-2 controls (`APART_CONTROLS`) are only kept apart.
+    # they are read from, so it is required that all but one still bite. `APART_CONTROLS` are only
+    # kept apart.
     def skill_ent(name, carrier, button):
         got = [r for r in R.values() if r['type'] == 'skill' and r['name'] == name and r['carrier'] == carrier
                and (r.get('follow') or {}).get('button') == button and not r.get('stance')]
@@ -10571,9 +10464,9 @@ def selftest(timing_log=None, keep_going=False):
                     bites.append(bool(Drm[i, j] <= a.twin))
             else:
                 apart_read += 1
-            # A control that no longer lands --live on a side is no control: since the launches are
-            # placed, Magic Glintblade's blade forms 0.2 m ahead, not 1 m, and
-            # a reacting defender rolls every press (its run-in to 1.5 m nets nothing).
+            # A control that does not land --live on a side is no control: Magic Glintblade's blade
+            # forms 0.2 m ahead and a reacting defender rolls every press (its run-in to 1.5 m nets
+            # nothing).
             ok = not alive or (Dam[i, j] > a.twin and (sk['key'], sp['key']) not in twins
                                and (sp['key'], sk['key']) not in matched and (sk['key'], sp['key']) not in contained
                                and (sp['key'], sk['key']) not in contained)
@@ -10591,12 +10484,8 @@ def selftest(timing_log=None, keep_going=False):
           f'{len(APART_CONTROLS)} round-2)',
           len(live) == len(NEGATIVE_CONTROLS) and len(bites) == sum(live) and apart_read == len(APART_CONTROLS))
     # Painful Strike's f34 whip frame against a glintblade volley: within --twin by D_contain on the
-    # profiles alone, kept apart only by how each delivers its worth. Round 3 measured it against
-    # Carian Phalanx (D_contain 0.056); since the launches are placed and the caught defender walks
-    # out, that pair is 0.51 apart, and the 2026-11-10
-    # full run puts the Glintblade Phalanx cast nearest, at 0.089 (Troll's Roar's f43 against the
-    # charged Wrath of Gold, 0.082, is the only nearer melee frame). Since the defender's strike
-    # (version 11) the pair is 0.76 to 0.93 apart, and the 2026-11-15 full run (stamp
+    # profiles alone, kept apart only by how each delivers its worth. The pair is 0.76 to 0.93
+    # apart, and the 2026-11-15 full run (stamp
     # 4a87d5408c1fba25) has no melee-only skill frame within --twin by D_contain of any bullet spell
     # (0 of 252 frames against 124 spells, all landing --live; `MEASURED` 2026-11-16), so no pair of
     # the game tests the gate on the profiles alone any more: check 7 tests it on synthetic rows, and
@@ -10667,9 +10556,9 @@ def selftest(timing_log=None, keep_going=False):
     pull = {x['key']: x for x in an['effect'].get('pull', [])}
     gmc = R.get(f"spell:{SM.by_name['gravitational missile']}:charged")
     # Gravitational Missile's charged cast is live, so its family neighbour is by D_assoc among the
-    # skills of the family that land, and by D_idle only when none does. To the roll alone none did
-    # (Gravitas, Alabaster Lords' Pull, Starcaller Cry: nets_nothing, 'always evaded'); since the
-    # defender's strike (version 11, attack-similarity.md section 2d) each lands a share pressed at
+    # skills of the family that land, and by D_idle only when none does. To the roll alone none does
+    # (Gravitas, Alabaster Lords' Pull, Starcaller Cry: nets_nothing, 'always evaded'); with the
+    # defender's strike (attack-similarity.md section 2d) each lands a share pressed at
     # once where he trades his R1 for it, and none nets above --hp (`MEASURED` 2026-11-15: Gravitas
     # 0.0 to -157.8, Alabaster Lords' Pull 0.0, Starcaller Cry -152.9; the neighbour Gravitas
     # [Reverse-Bladed Sword], D_assoc 0.829).
@@ -10784,8 +10673,16 @@ def selftest(timing_log=None, keep_going=False):
           and stale is not None and '--build-cache' in stale)
     check(f"16. the HKS inputs are the parser {HKS_PARSER.name}, which no module attribute holds (so code_stamp "
           f"cannot see it), and {A.COMMON_DEFINE_HKS}",
-          ins6['hks']['parser'] == hashlib.sha256(HKS_PARSER.read_bytes()).hexdigest()
+          ins6['hks']['parser'] == er_source_stamp.source_sha256(HKS_PARSER)
           and ins6['hks']['common_define'][0] == str(A.COMMON_DEFINE_HKS) and HKS_PARSER.name not in code_stamp())
+    # 16. Both code stamps ignore a comment and move on code: every loaded script (`code_stamp`, a
+    # comment added to this one) and the HKS parser (`hks_stamp`).
+    loaded = sorted(code_stamp(), key=lambda n: n != Path(__file__).name)
+    er_source_stamp.stamp_selftest_check(lambda ok, msg: check(f'16. {msg}', ok), lambda r: code_stamp(root=r),
+                                         loaded, HERE, 'code_stamp')
+    er_source_stamp.stamp_selftest_check(lambda ok, msg: check(f'16. {msg}', ok),
+                                         lambda r: hks_stamp(A, parser=r / HKS_PARSER.name)['parser'],
+                                         [HKS_PARSER.name], HERE, "hks_stamp's parser")
     # 17. Fork safety.
     _SIM['ctx'] = c
     _SIM['inputs'] = {}
@@ -11119,8 +11016,7 @@ def selftest(timing_log=None, keep_going=False):
     buf = io.StringIO()
     print_summary(res, an, buf)
     # The attacks whose rows are shown: a contains row's skill and a cross-type match's spell of this
-    # subset (Zamor Ice Storm and Glintblade Phalanx until 2026-11-10, when the placed launches and the
-    # caught defender moved those two pairs apart in this subset).
+    # subset.
     cname = R[an['contains'][0]['x']]['name'] if an['contains'] else 'Zamor Ice Storm'
     mname = R[an['matches'][0]['spell']]['name'] if an['matches'] else 'Glintblade Phalanx'
     rc = print_show(res, an, cname, buf)
@@ -11129,10 +11025,8 @@ def selftest(timing_log=None, keep_going=False):
     rc2 = print_show(res, an, mname, buf2)
     buf3 = io.StringIO()
     rc3 = print_show(res, an, 'Glintblade Phalanx', buf3)
-    # This subset has had no contains since 2026-11-10 (the Zamor storm component no longer contains the
-    # tap, check 9), so the contains row is checked only when one exists. Since 2026-11-13 it has no
-    # cross-type match either (the Glintblade Phalanx spell, read with its lookalike group, lands under
-    # --live, check 10), so the match row is checked the same way.
+    # This subset has no contains (check 9) and no cross-type match (check 10), so those rows are
+    # checked only when one exists.
     parts23 = {'every show returns 0': rc == 0 and rc2 == 0 and rc3 == 0,
                'summary lists cross-type matches': 'cross-type matches' in shown, 'D_assoc neighbours': 'D_assoc' in shown,
                'contains row': ' contains ' in shown or not an['contains'],

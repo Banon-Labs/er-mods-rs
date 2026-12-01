@@ -64,6 +64,8 @@ import sys
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
 
 
 def _load(name, filename):
@@ -504,8 +506,8 @@ def follow_key(key):
 
 # ------------------------------------------------------------------------------------ stagger
 #
-# A poise break hands the side that broke the other its follow-up (user, 2026-10-19: "being broken
-# should cost what the opponent can do with it"). The victim plays the stagger the breaking hit's
+# A poise break hands the side that broke the other its follow-up (user, 2026-10-19). The victim
+# plays the stagger the breaking hit's
 # damage level picks and can first act at its escape frame (`Model.verdict_side` on a break: the
 # earlier of the DamageCount 1 roll gate and the guard). A follow-up hit lands when it comes before
 # that frame, as a true combo does (`VERDICT_P`: a tie at even odds), and when the victim, pushed by
@@ -745,6 +747,12 @@ GEO_SOURCES = ('er-mechanics-reach.py', 'er-mechanics-attacks.py', 'er-hkx-pose.
 _GEO_DISK = {}
 
 
+def geo_stamp(root=HERE):
+    """16 hex digits over `GEO_VERSION` and `GEO_SOURCES` under `root`, each as
+    `er_source_stamp.source_sha256`: a comment-only edit keeps the geometry file."""
+    return er_source_stamp.sources_sha256([Path(root, name) for name in GEO_SOURCES], str(GEO_VERSION).encode())[:16]
+
+
 def _geo_disk():
     """{'path', 'rows', 'dirty'}: the measured rows of `_geometry` from earlier processes, keyed
     '<weapon>|<slot>|<anim>', each [contact_centre_m, lunge, half arc, hkx category, hkx anim] or
@@ -752,11 +760,7 @@ def _geo_disk():
     gear-synergy board's roll cover) reads some 4800 of them, 2026-10-19."""
     if not _GEO_DISK:
         import atexit
-        import hashlib
-        h = hashlib.sha256(str(GEO_VERSION).encode())
-        for name in GEO_SOURCES:
-            h.update(Path(HERE, name).read_bytes())
-        path = CACHE / f'combo-geometry-{h.hexdigest()[:16]}.json'
+        path = CACHE / f'combo-geometry-{geo_stamp()}.json'
         try:
             rows = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -829,8 +833,7 @@ def _geometry(wid, row, rc):
 
 
 #: Locked-on run, m/s (`er-mechanics-neutral` hkx root motion of a000_020100). The user closes on a
-#: rolling defender this way before the L1 (2026-10-04: "run towards the enemy while they are
-#: rolling away before using my L1").
+#: rolling defender this way before the L1 (2026-10-04).
 RUN_SPEED = 4.01
 
 
@@ -1108,6 +1111,9 @@ def selftest():
     def check(name, got, want, source):
         (passes if got == want else failures).append(f'{name}: got {got!r} want {want!r} [{source}]')
 
+    # The geometry file's name (`geo_stamp`) ignores a comment and moves on code.
+    er_source_stamp.stamp_selftest_check(lambda ok, msg: check(msg, ok, True, 'er_source_stamp'), geo_stamp,
+                                         GEO_SOURCES, HERE, "the geometry file's stamp")
     # 1. The EXE: which JumpTable cases open L1 (ChrActionType 2).
     path = ATK.DEOBF
     if os.path.exists(path):

@@ -191,7 +191,7 @@ MIN_SAMPLES = 48
 # Design 14: within 2/255 for the colour relations.
 COLOUR_TOLERANCE = 2 / 255
 # "Exactly", for the masked relations: fp32 rounding of `lerp(x, y, 1)` and of `1 - x`, scaled by
-# the value's magnitude because the light buffer's colours are not bounded by 1.
+# the value's magnitude because the light buffer's colors are not bounded by 1.
 EXACT_TOLERANCE = 1e-5
 # `pre`'s luminance must vary at least this much across the grid, or every relation is trivially
 # met or trivially missed and the check proves nothing.

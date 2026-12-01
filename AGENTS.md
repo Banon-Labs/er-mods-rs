@@ -311,11 +311,15 @@ directive 2026-11-11: "If I ever see a subagent that is finished but hasn't been
 have VERY HIGH concerns that you consumed its results. I'm VERY WORRIED that you missed the changes
 UNTIL you close it"). Finished means its latest notification says "finished", not "is waiting on its
 own background work"; a SendMessage that resumes it reopens it until it next notifies; a TaskStop the
-harness refuses because the agent already completed still closes it. Enforced by
+harness refuses because the agent already completed still closes it. A Workflow run is closed the
+same way, by a TaskStop naming the task id its launch printed, once its completed or failed
+notification has been read (user, 2026-11-29, of a `wf_015a442b-193` pill left in the status bar
+for days after run w7o94dimq completed and was read: "Who was responsible for closing it?"). Enforced by
 `.cupcake/policies/claude/no_unclosed_finished_agents.rego` over
 `.cupcake/signals/last_assistant_unclosed_finished_agents.sh` (`finished_open_agents` in
-`scripts/cupcake_turn_scan.py`), tested by `scripts/test-unclosed-finished-agents-signal.py` and
-`scripts/test-cupcake-stop-guards.py`. An agent that is waiting on its own background work is not
+`scripts/cupcake_turn_scan.py`, which reads workflow runs through `workflow_states`), tested by
+`scripts/test-unclosed-finished-agents-signal.py` and `scripts/test-cupcake-stop-guards.py`
+(`unclosed_finished_workflow*.jsonl`). An agent that is waiting on its own background work is not
 closed until it finishes: a TaskStop on it kills that work (2026-11-11, a waiting agent's selftest).
 `.cupcake/policies/claude/no_stop_waiting_agent.rego` refuses a TaskStop on a subagent still running
 or waiting, or on a shell a subagent started, unless the user's last message tells the agent to stop,

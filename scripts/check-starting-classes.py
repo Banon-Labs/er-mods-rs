@@ -389,8 +389,8 @@ def main() -> int:
         if row_id not in classes:
             failures.append(f"archetype {index} ({listed[index]!r}) wants BaseChrSelectMenuParam to reference CharaInitParam {row_id}, which it does not")
 
-    # The old doctest's `class_for_archetype(10) == None`, restated against live data so a
-    # patch that adds a class breaks this instead of quietly making the literal wrong.
+    # `class_for_archetype(past the end) == None`, against live data so a patch that adds a
+    # class breaks this instead of quietly making a literal wrong.
     past_the_end = FIRST_CHARA_INIT_PARAM_ROW + len(listed)
     if past_the_end in chara_rows:
         failures.append(

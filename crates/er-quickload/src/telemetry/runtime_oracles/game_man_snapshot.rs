@@ -12,11 +12,9 @@ static GM_SNAP_LAST_SESSION: AtomicUsize = AtomicUsize::new(usize::MAX);
 static GM_SNAP_LAST_MENU_JOB: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// Diagnostic: log GameMan's key save/load fields (typed, via `GameManTelemetry` -- No hardcoded
-/// offsets) whenever any of them changes. Called each game-task frame; change-detection turns it into
-/// a compact transition trace so the stable boot-load trajectory (Patches) and the bounce switch-load
-/// trajectory (Speed Bean) can be diffed side by side to find which GameMan field re-triggers the
-/// title. `save_requested`/`new_game_plus_requested`/`warp_requested` are the prime suspects for a
-/// post-load revert. c30 (saved map) uses our own RE offset const (not a fromsoftware field).
+/// offsets) whenever any of them changes. Called each game-task frame; the result is a compact
+/// transition trace that two loads can be diffed on. c30 (saved map) uses our own RE offset const
+/// (not a fromsoftware field).
 pub(crate) fn snapshot_game_man_on_change() {
     // GameMan resolves only once the boot is far along; the session-liveness words below matter
     // earlier (the boot load), so sample with a default GameMan view instead of returning.
@@ -74,24 +72,12 @@ pub(crate) fn snapshot_game_man_on_change() {
         usize::MAX
     };
     let session = (ig_d8 as u32 as usize) | ((committed as u32 as usize) << 32);
-    // World-lost SEMAPHORE -- the black screen, as an assertion rather than an opinion.
-    //
-    // The defect has one signature and it does not care how the switch was driven: a world that was
-    // genuinely loaded (real map id, not the m10 default) reverts to the title map. Latching it here,
-    // in the sampler that already reads c30, makes it independent of the menu path, the programmatic
-    // control file and the harness alike -- which matters because a fix validated only through the
-    // menu-free direct arm is not validated at all (AGENTS.md: a direct-arm shortcut "skips the exact
-    // user path being validated"), and a run driven through the real ProfileSelect rows must be able
-    // to fail on the same counter a diagnostic run passes.
-    //
-    // `FULLREAD_C30_M10_DEFAULT` (0xa010000) is the title/new-game default, so the transition
-    // "real map -> m10 default" is exactly `SetMapId(0xff,0xff,0xff,0xff)` in STEP_GameStepWait's
-    // teardown arm reaching GameMan. Counting the transition, not the value: c30 sits at the default
-    // for the whole of every boot before a save mounts, and a level-triggered check would fire there
-    // on every launch and mean nothing.
-    //
-    // A counter nothing reads is decoration, so this one is published and gated (see
-    // `scripts/check-world-lost.py`): non-zero after a switch is a failed run.
+    // World lost: a loaded world (real map id) reverting to the title map, latched in the c30
+    // sampler so it is independent of how the switch was driven. `FULLREAD_C30_M10_DEFAULT`
+    // (0xa010000) is the title/new-game default, so "real map -> m10 default" is
+    // `SetMapId(0xff,0xff,0xff,0xff)` in STEP_GameStepWait's teardown arm. The transition is counted,
+    // not the value: c30 sits at the default every boot before a save mounts. Gated by
+    // `scripts/check-world-lost.py`.
     let previous_c30 = GM_SNAP_LAST_C30.load(Ordering::SeqCst) as i32;
     let was_real_world = previous_c30 != FULLREAD_C30_M10_DEFAULT
         && previous_c30 != 0
@@ -126,11 +112,10 @@ pub(crate) fn snapshot_game_man_on_change() {
 }
 
 pub(crate) fn write_game_man_telemetry(body: &mut String) {
-    // `loadgame_build_ctx_ready`: the "engine filled enough to drive our own load" gate -- GameDataMan
-    // -> menuSystemSaveLoad -> a plausible TitleFlowContext at mss+0xa38. This is the gate the bypass
-    // arms on. It is distinct from `game_man_instance_resolved` below, which only means the GameMan
-    // pointer is non-null (true from BootPhase4, long before the LoadGame job can be built without an AV).
-    // Computed independently of GameMan::instance() so it is always emitted (both branches below).
+    // `loadgame_build_ctx_ready`: GameDataMan -> menuSystemSaveLoad -> a plausible TitleFlowContext
+    // at mss+0xa38, the gate the bypass arms on. `game_man_instance_resolved` below is only a
+    // non-null GameMan (true from BootPhase4, long before the LoadGame job can be built). Computed
+    // independently of GameMan::instance() so both branches emit it.
     let loadgame_build_ctx_ready = crate::game_module_base()
         .map(|base| unsafe { crate::loadgame_build_ctx_ready(base) })
         .unwrap_or(false);

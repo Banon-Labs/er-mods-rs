@@ -20,23 +20,20 @@ use super::*;
 // ===== save-safe verify-only own-load buffer-feed probe ===============
 //
 // Mechanism (static-validated 2026-06-22 on 1.16.2; 2.7.2.0 addresses below): hook the FSM-gated
-// save read 0x67c400(rcx=out_buf,
-// edx=size). When the one-shot gate `OWN_LOAD_GATE` is set, memcpy our sliced PLAINTEXT BND4 slot
-// body (from `er_save_loader::bnd4::slot_body`) into out_buf for min(edx, body.len()) bytes and
-// return al=1; otherwise call the original. Then call the native parser 0x67c590(slot) in-process
-// unchanged -- it allocs the buffer, invokes our hooked 0x67c400 (gets our bytes), and runs the
-// real native parse (c30 write 0x67d070 + stream deserialize + char-apply) with zero
-// re-implementation. The gate is MANDATORY: 0x67c400 is shared with the native menu loader (4
-// callers, only one is ours); we must never intercept the menu path. Verify is read-back only:
+// save read 0x67c400(rcx=out_buf, edx=size). While the one-shot gate `OWN_LOAD_GATE` is set, memcpy
+// our sliced plaintext BND4 slot body (`er_save_loader::bnd4::slot_body`) into out_buf for
+// min(edx, body.len()) bytes and return al=1; otherwise call the original. Then call the native
+// parser 0x67c590(slot) unchanged: it allocs the buffer, invokes our hooked 0x67c400, and runs the
+// real parse (c30 write 0x67d070 + stream deserialize + char-apply). The gate is required:
+// 0x67c400 has 4 callers including the native menu loader. Verify is read-back only:
 // GameMan+0xc30 (map id) + the PlayerGameData fingerprint. No SetState5, no autosave.
 
 /// FSM-gated save read 0x67c400(rcx=out_buf, edx=size) -> al. The leaf read helper our parser
 /// 0x67c590 invokes (and the native menu loader -- hence the mandatory gate). 2.7.2.0 rva.
 const GATED_SAVE_READ_RVA: usize = 0x67c400;
 
-/// One-shot gate: true only for the single 0x67c590(slot) call we make from `own_load_drive`. The
-/// hook feeds our body + returns al=1 only while this is set; every other (native menu) read passes
-/// straight through to the original.
+/// One-shot gate: true only for the single 0x67c590(slot) call we make from `own_load_drive`; every
+/// other read passes straight through.
 pub(super) static OWN_LOAD_GATE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 /// Trampoline to the original 0x67c400 (set on hook install).
@@ -54,17 +51,14 @@ pub(crate) use er_telemetry_core::counters::OWN_LOAD_HOOK_INSTALLED;
 ///
 /// The consumer (1.16.2 `FUN_140e6e380`) copies `min(dest_size, content_size)` bytes and then calls
 /// the release (`SL_RELEASE_REQUEST_RVA`, 0x140e72760; 1.16.2 `FUN_140e6f200`) unconditionally, so
-/// the release does not depend on the destination being
-/// big enough to hold the payload -- and the payload is discarded here regardless, because
-/// the whole point of the feed is that the engine parses our bytes instead. Sized only to
-/// keep the copy trivially bounded and stack-resident.
+/// the destination size does not matter; the payload is discarded. Sized to stay on the stack.
 const CONSUMER_SCRATCH_BYTES: usize = 64;
 
 /// Run the original `0x67c400` against a scratch destination, purely for the device side
 /// effect the feed would otherwise swallow, and measure what it did to the shared job slot.
 ///
-/// Why this exists. `0x67c400` is not just a read -- it is the consumer of a completed
-/// load, and the only unconditional caller of the device's request teardown (1.16.2 call tree):
+/// `0x67c400` is the consumer of a completed load and the only unconditional caller of the device's
+/// request teardown (1.16.2 call tree):
 ///
 /// ```text
 ///   FUN_14067b100(out, size)              gate: saveState == 3 && GameMan+0xdf0 == 0
@@ -75,36 +69,22 @@ const CONSUMER_SCRATCH_BYTES: usize = 64;
 ///          FUN_140e6f200(iodev)           <-- releases +0x10/+0x18/+0x20/+0x28
 /// ```
 ///
-/// The load side never releases itself: `FUN_140e6e080` case 0x14 with a zero `param_2` --
-/// exactly the shape the b80 poll `0x67a480(0, 0)` produces -- returns 0 having called
-/// nothing, and it is that return which drives `GameMan+0xb80` to resident(3). So the
-/// switch reload's submit -> drain(b80 == 3) sequence ends with a completed load still
-/// holding `iodev+0x18`/`+0x20`, and the release is owed by the very call this detour was
-/// substituting. Swallowing it outright left that job in the slot forever, and the submit
-/// builders gate on `iodev+0x10 == 0 && iodev+0x20 == 0` -- so after one profile switch no
-/// save in the process could be built again: not autosave, not rest, not quit-save, not the
-/// Save Game row. The measured signature was `oracle_save_dispatch_last_decline_reason =
-/// "load-job-latched-0x18+0x20"` repeating without end.
+/// The load side never releases itself: `FUN_140e6e080` case 0x14 with a zero `param_2` (the shape
+/// of the b80 poll `0x67a480(0, 0)`) returns 0 having called nothing, and that return drives
+/// `GameMan+0xb80` to resident(3). So a completed load still holds `iodev+0x18`/`+0x20` until this
+/// call runs, and the submit builders gate on `iodev+0x10 == 0 && iodev+0x20 == 0`: swallowing it
+/// blocked every later save
+/// (`oracle_save_dispatch_last_decline_reason = "load-job-latched-0x18+0x20"`).
 ///
-/// Why it cannot race a live load. Nothing here decides anything. The game's own guard
-/// decides, on the game's own thread, at the same instant it would have run natively: the
-/// release happens only when `FUN_14240a1f0(job) == 0x14` (terminal complete) and
-/// `FUN_14240a180(job) == 0` (success). A job that is still in flight reports any other
-/// state, `FUN_140e6e380` returns 0, and nothing is touched -- no timer, no frame count, no
-/// re-derived predicate of ours that could disagree with the engine about whether a load
-/// has finished. The outcome is measured either way and published, so a request left in
-/// place is visible rather than assumed.
+/// It cannot race a live load: the game's own guard decides, on its own thread, releasing only when
+/// `FUN_14240a1f0(job) == 0x14` (complete) and `FUN_14240a180(job) == 0` (success). The outcome is
+/// measured and published either way.
 ///
-/// Why a scratch destination. The consumer's payload copy is a side effect we do not want:
-/// the engine buffer must end up holding our bytes, byte for byte as before this change,
-/// including whatever lies past `body.len()`. Pointing the copy at 64 bytes of stack leaves
-/// the engine's allocation untouched while still paying the device debt.
+/// The scratch destination keeps the engine buffer holding only our bytes.
 unsafe fn run_native_load_consumer(origin: &str) {
     let orig = GATED_SAVE_READ_ORIG.load(Ordering::SeqCst);
     if orig == HOOK_ORIGINAL_UNSET {
-        // Only reachable if the detour ran before `install_own_load_hook` bound the
-        // trampoline, which the install order rules out. Left silent rather than logged:
-        // the feed below still works, and the stranded-request oracle would report it.
+        // The install order rules this out; the stranded-request oracle would report it.
         return;
     }
     let before = er_save_suppress::sample_sl_request_slot();
@@ -116,16 +96,8 @@ unsafe fn run_native_load_consumer(origin: &str) {
     let after = er_save_suppress::sample_sl_request_slot();
     let outcome = er_save_suppress::note_load_consumer(before, after, origin, true);
     if outcome == er_save_suppress::LOAD_CONSUMER_RELEASED {
-        // Say only what was measured. This line used to end "saves stay buildable across this
-        // load", and that was a claim about the future made from one instant's sample. It was
-        // false on 2026-08-31: it printed at +221113ms, and 20 seconds later the same device
-        // held `+0x10 save_content=0x9ad1d280 +0x20 job=0x18e319ea0`, which refused 6,177 of
-        // 6,186 save dispatches for the remaining four minutes of the session. The release
-        // below was real and the load side was genuinely clear; a save was orphaned onto the
-        // same device afterwards, which this call neither caused nor could have foreseen. A
-        // diagnostic that asserts a property it cannot observe costs more than one that says
-        // nothing, so this now reports the instant and prints the save-side operand -- the one
-        // field that decides whether a save can still be built -- rather than a verdict.
+        // Report only this instant's device state: a save can still be orphaned onto the device
+        // later by a separate mechanism (2026-08-31).
         append_autoload_debug(format_args!(
             "own-load: native load consumer 0x67c400 ran before the feed (ret={consumed}) and \
              RELEASED this load's iodev job. Device AT THIS INSTANT: {}. This says nothing \
@@ -149,13 +121,9 @@ pub(crate) unsafe extern "system" fn gated_save_read_hook(out_buf: usize, size: 
         let body_ptr = OWN_LOAD_BODY_PTR.load(Ordering::SeqCst);
         let body_len = OWN_LOAD_BODY_LEN.load(Ordering::SeqCst);
         if out_buf != TITLE_OWNER_SCAN_START_ADDRESS && body_ptr != 0 && body_len != 0 {
-            // Pay the substituted call's debt to the SL device first, on the game's own
-            // terms. Ordering matters only for readability -- the consumer writes to its own
-            // scratch, never to `out_buf` -- but it puts the release where the native body
-            // would have run it, before the payload the engine actually parses is decided.
+            // Pay the substituted call's device release first, where the native body would.
             unsafe { run_native_load_consumer("own-load 0x67c400 feed") };
-            // Data-driven length: copy the smaller of the engine's requested size (its own edx) and
-            // our body length -- never assume the 0x280000 literal (bd dont-hardcode-savefile-tied).
+            // The engine's requested size (edx), not an assumed 0x280000.
             let n = core::cmp::min(size as usize, body_len);
             unsafe {
                 std::ptr::copy_nonoverlapping(body_ptr as *const u8, out_buf as *mut u8, n);
@@ -172,9 +140,7 @@ pub(crate) unsafe extern "system" fn gated_save_read_hook(out_buf: usize, size: 
     unsafe { orig(out_buf, size) }
 }
 
-/// Install the gated 0x67c400 detour (MhHook + MH_Initialize + queue_enable + MH_ApplyQueued),
-/// mirroring the `install_c30_writer_hook` precedent. Idempotent. The detour is harmless until the
-/// gate is armed (pure pass-through), so installing it early is safe.
+/// Install the gated 0x67c400 detour. Idempotent; a pure pass-through until the gate is armed.
 pub(crate) fn install_own_load_hook() -> bool {
     if OWN_LOAD_HOOK_INSTALLED.load(Ordering::SeqCst) == OWN_STEPPER_CALL_INC {
         return true;
@@ -228,22 +194,16 @@ pub(crate) fn install_own_load_hook() -> bool {
     }
 }
 
-// ===== WorldBlockRes::Update diagnostic detour (worldblockres-phase-machine-drives-loadstate-to-0xa)
+// ===== WorldBlockRes::Update diagnostic detour
 //
-// PURPOSE: discriminate why the requested map block never reaches loadstate phase 0xa on the menu-free
-// own-load path. `WorldBlockRes::Update` (2.7.2.0 0x140615b70) is the per-block phase state-machine
-// (switch on the phase byte [this+0x35]); the 9->0xa transition fires only when the FD4 file-load
-// completion gate [this+0x2f]!=0. It is ticked per-block-per-frame by the FieldArea/WorldAreaRes
-// block-update loop (FUN_14062f840 / FUN_14063a930) which our menu-free path may never run.
+// Why a map block never reaches loadstate phase 0xa on the menu-free own-load path.
+// `WorldBlockRes::Update` (2.7.2.0 0x140615b70) is the per-block phase state machine (switch on
+// [this+0x35]); 9->0xa fires only when the FD4 file-load completion gate [this+0x2f] != 0. It is
+// ticked per block per frame by the FieldArea/WorldAreaRes block-update loop (FUN_14062f840 /
+// FUN_14063a930). The detour only reads and counts (~33 blocks per frame, so no per-call log).
 //
-// The detour is observe-ONLY: it bumps a call counter, reads the phase byte ([+0x35]) and the gate
-// byte ([+0x2f]) via fault-tolerant reads (never derefs raw), tracks the max phase seen and whether
-// any block's gate was set, then calls the original (trampoline) and returns its return value
-// unchanged. No per-call logging (this is high-rate: ~33 blocks * per-frame) -- only atomics.
-//
-// READS:  wbr_update_calls==0 across the stall  => the FieldArea update loop is not ticking (cause 1).
-//         calls>0 but max_phase<0xa & any_gate_set=false => loop ticks but the FD4 file-load never
-//         completes -> the IO/CSFile path is the gap (cause 2).
+// Reading: wbr_update_calls == 0 across the stall => the update loop is not ticking.
+//          calls > 0, max_phase < 0xa, any_gate_set = false => the FD4 file-load never completes.
 
 /// `CS::WorldBlockRes::Update` real entry (2.7.2.0 rva via `WORLDBLOCKRES_UPDATE_RE_RVA`).
 const WORLDBLOCKRES_UPDATE_RVA: usize = WORLDBLOCKRES_UPDATE_RE_RVA;
@@ -262,42 +222,26 @@ pub(crate) use er_telemetry_core::counters::OWN_LOAD_WBR_UPDATE_CALLS;
 /// stall == the FD4 file-load never completed for any block (the IO/CSFile gap).
 pub(crate) static OWN_LOAD_WBR_ANY_GATE_SET: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-/// One-shot guard: FD4FileCap pointers we already dispatched `AddDefaultFileLoadProcess` for.
-/// `AppendFileLoadProcessor` does not early-out on an already-present processor, so a double-call
-/// would append a second processor -- this set makes each cap fire exactly once. Const-constructible
-/// (`Mutex::new(Vec::new())`) so no lazy init is needed.
+/// FD4FileCap pointers already dispatched `AddDefaultFileLoadProcess` for:
+/// `AppendFileLoadProcessor` does not early-out on an already-present processor.
 #[allow(dead_code)] // Retained: One-shot guard for the m28 dispatch lever; kept with the AppendFileLoadProcessor finding its doc records.
 static OWN_LOAD_M28_DISPATCHED_CAPS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// Trampoline to the original `WorldBlockRes::Update` (set on hook install).
 static WBR_UPDATE_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-/// Ground-truth cap-layout diagnostic: when `WorldBlockRes::Update`'s `this` (the real WBR, straight
-/// from the engine) is at the stuck phase 2, dump its candidate cap fields read-only so we locate the
-/// FD4FileCap on the authoritative object instead of reconstructing it from the resmgr container.
-/// Throttled to the first few sightings (the hook fires ~500k times).
+/// Cap-layout diagnostic: when the engine's own WBR `this` is at the stuck phase 2, dump its
+/// candidate cap fields read-only. Throttled (the hook fires ~500k times).
 pub(crate) use er_telemetry_core::counters::WBR_PHASE2_DIAG_CALLS;
 const WBR_PHASE2_DIAG_MAX: usize = 24;
 const WBR_STUCK_PHASE: u8 = 2;
 /// One-shot install guard for the `WorldBlockRes::Update` diagnostic detour.
 pub(crate) use er_telemetry_core::counters::WBR_UPDATE_HOOK_INSTALLED;
 
-/// `__fastcall WorldBlockRes::Update(this)` diagnostic detour. `rcx` = WorldBlockRes* (`this`).
-/// Observe-ONLY: increments the call counter, fault-tolerantly reads [this+0x35] (phase) and
-/// [this+0x2f] (gate), updates the max-phase / any-gate-set atomics, then always calls the original
-/// and returns its return value unchanged (the fn likely returns void/this; declaring usize and
-/// passing through the original's return value is safe for both void and value returns). No load
-/// behavior is altered and nothing is written into `this`.
 /// Read one byte off the receiver the engine is currently running a method on.
 ///
-/// The rest of this file reads through `safe_read_u8`, which is `ReadProcessMemory` -- a kernel
-/// transition per byte, bought to survive a scanned or stale pointer. `this` is neither: it arrived
-/// in `rcx` as the receiver of a virtual call the engine is in the middle of, and the original whose
-/// trampoline runs at the bottom of this function dereferences it unconditionally. Paying a syscall
-/// to read a byte the callee is about to read directly buys nothing.
-///
-/// It buys nothing 1.6 million times. Measured over one 245s session with an autoload:
-/// `oracle_own_load_wbr_update_calls` reached 1,613,163, and this detour made two such reads on
-/// every one of them, so the fault tolerance alone cost 3.2 million syscalls -- concentrated in
-/// world streaming, which is the load.
+/// `safe_read_u8` is a `ReadProcessMemory` syscall per byte. `this` arrived in `rcx` as the receiver
+/// of the call in progress, and the original dereferences it unconditionally, so a direct read costs
+/// nothing in safety (one 245s session: 1,613,163 `oracle_own_load_wbr_update_calls`, two reads
+/// each).
 ///
 /// # Safety
 ///
@@ -307,15 +251,16 @@ unsafe fn read_live_u8(addr: usize) -> u8 {
     unsafe { (addr as *const u8).read_volatile() }
 }
 
+/// `__fastcall WorldBlockRes::Update(this)` diagnostic detour (`rcx` = WorldBlockRes*). Reads
+/// [this+0x35] (phase) and [this+0x2f] (gate) into atomics, writes nothing into `this`, and returns
+/// the original's value unchanged (safe for a void or value return).
 pub(crate) unsafe extern "system" fn wbr_update_hook(this: usize) -> usize {
-    // Relaxed: nothing orders against this counter, it is read once at teardown for a log line, and
-    // a `SeqCst` read-modify-write is a full barrier on a shared cacheline 1.6 million times.
+    // Relaxed: nothing orders against this counter, and it runs ~1.6 million times a session.
     OWN_LOAD_WBR_UPDATE_CALLS.fetch_add(1, Ordering::Relaxed);
     if this != TITLE_OWNER_SCAN_START_ADDRESS {
         {
             let phase = unsafe { read_live_u8(this + WBR_PHASE_35_OFFSET) };
             OWN_LOAD_WBR_MAX_PHASE.fetch_max(u64::from(phase), Ordering::SeqCst);
-            // Ground-truth cap-layout dump on the real WBR at the stuck phase 2 (throttled, read-only).
             if phase == WBR_STUCK_PHASE {
                 let n = WBR_PHASE2_DIAG_CALLS.fetch_add(1, Ordering::SeqCst);
                 if n < WBR_PHASE2_DIAG_MAX {
@@ -326,10 +271,9 @@ pub(crate) unsafe extern "system" fn wbr_update_hook(this: usize) -> usize {
                     } else {
                         -1
                     };
-                    // Decisive phase-2->3 gate read on the real WBR: for both caps, loadState as a
-                    // byte (the engine does movzbl 0x88; ==4 complete) + the +0x90 byte-count + +0x78
-                    // load-process. The block advances 2->3 only when both caps reach loadState 4 with
-                    // +0x90 != 0, so this shows exactly which cap is the holdout.
+                    // Phase 2->3 gate: per cap, loadState byte (engine does movzbl 0x88; 4 =
+                    // complete), +0x90 byte count, +0x78 load-process. The block advances only when
+                    // both caps reach loadState 4 with +0x90 != 0.
                     let cap0 = rd(this + WORLDBLOCKRES_FILECAP_40_OFFSET);
                     let cap1 = rd(this + WORLDBLOCKRES_FILECAP2_48_OFFSET);
                     let capb = |cap: usize, off: usize| -> i32 {
@@ -356,11 +300,8 @@ pub(crate) unsafe extern "system" fn wbr_update_hook(this: usize) -> usize {
                         "wbr-phase2: this=0x{this:x} area=0x{area:x} container=0x{:x} +0x2d={flag2d} +0x2f(gate)={gate2f} cap0=0x{cap0:x} ls0={ls0} by0=0x{by0:x} lp0=0x{lp0:x} | cap1=0x{cap1:x} ls1={ls1} by1=0x{by1:x} lp1=0x{lp1:x} #{n}",
                         rd(this + 0x18)
                     ));
-                    // FD4FileCap header sweep (cap0) to locate the requested-resource name pointer
-                    // (FD4ResCap-style name string near the start) + the +0xa0/+0xa8 fields, so we can
-                    // tell whether the load completed empty because the request was built with no/blank
-                    // file (our-path bug) or a real .dcx whose archive simply isn't mounted. Also probe
-                    // the alt-gate object *(WBR+0x8) and its +0x28. All read-only.
+                    // cap0 header sweep for the requested-resource name pointer and +0xa0/+0xa8
+                    // (blank request vs unmounted .dcx), plus the alt-gate object *(WBR+0x8)+0x28.
                     if cap0 != 0 && n < 4 {
                         let info8 = rd(this + 0x08);
                         append_autoload_debug(format_args!(
@@ -385,9 +326,7 @@ pub(crate) unsafe extern "system" fn wbr_update_hook(this: usize) -> usize {
                 }
             }
         }
-        // Same read as the phase byte above, off the same live receiver, and latching: once the
-        // gate has been seen set the store is pure repetition, so it is skipped rather than
-        // re-performed on every one of the remaining calls.
+        // Latching: skipped once the gate has been seen set.
         if !OWN_LOAD_WBR_ANY_GATE_SET.load(Ordering::Relaxed)
             && unsafe { read_live_u8(this + WBR_GATE_2F_OFFSET) } != 0
         {
@@ -402,10 +341,8 @@ pub(crate) unsafe extern "system" fn wbr_update_hook(this: usize) -> usize {
     unsafe { orig(this) }
 }
 
-/// Install the observe-only `WorldBlockRes::Update` diagnostic detour (MhHook + MH_Initialize +
-/// queue_enable + MH_ApplyQueued), mirroring `install_own_load_hook`. Idempotent. The detour is a
-/// pure-read pass-through, so installing it early (when own_load is armed) leaves normal play
-/// untouched and never changes load behavior.
+/// Install the observe-only `WorldBlockRes::Update` diagnostic detour. Idempotent; a pure-read
+/// pass-through.
 pub(crate) fn install_wbr_update_hook() -> bool {
     if WBR_UPDATE_HOOK_INSTALLED.load(Ordering::SeqCst) == OWN_STEPPER_CALL_INC {
         return true;
@@ -417,9 +354,8 @@ pub(crate) fn install_wbr_update_hook() -> bool {
             return false;
         }
     }
-    // Unresolved, so `MhHook::new` owns the single build check (the 2.7.2.0 detour allowlist).
-    // When the hook API still translated, resolving here as well once landed the detour on a
-    // different function (2026-08-30).
+    // Unresolved, so `MhHook::new` owns the single build check (the 2.7.2.0 detour allowlist);
+    // resolving twice once landed the detour on a different function (2026-08-30).
     let Ok(update_addr) = game_rva_for_hook(WORLDBLOCKRES_UPDATE_RVA as u32) else {
         append_autoload_debug(format_args!(
             "wbr-update: failed to resolve 0x{WORLDBLOCKRES_UPDATE_RVA:x} rva"
@@ -457,31 +393,24 @@ pub(crate) fn install_wbr_update_hook() -> bool {
     }
 }
 
-// ===== _Common_Finalize observe-only teardown oracle (Phase-3, bd PHASE3-render-release-is-CommonFinalize)
+// ===== _Common_Finalize observe-only teardown oracle
 //
 // `CS::InGameStep::_Common_Finalize` is at 2.7.2.0 0x140aeeb50 == RVA 0xaeeb50 (1.16.2 0x140aed380).
-// Ghidra-MCP ground-truthed on the
-// 1.16.2 dump: STEP_MoveMap_Finish (0x140aec050) lists callee `_Common_Finalize@140aed380`, whose body
-// frees GLOBAL_WorldChrMan, GLOBAL_CSDistViewManager (LOD), g_GxDrawContext (FUN_1419eaf90),
-// GLOBAL_CSBulletManager/DmgMan/MapItemMan, WorldRes::ResetAreaInfoLists, unloads the loadlistlist
-// FileCaps, and sets CSHavokMan+0x90+0x74; it uses the literal EventFlagCaller name
-// "CS::InGameStep::_Common_Finalize". It DLPanics on null world singletons, so it is called only when a
-// live world exists -> it never fires on the boot autoload (load1) and increments once per switch reload.
+// Ghidra on the 1.16.2 dump: STEP_MoveMap_Finish (0x140aec050) calls `_Common_Finalize@140aed380`,
+// whose body frees GLOBAL_WorldChrMan, GLOBAL_CSDistViewManager (LOD), g_GxDrawContext
+// (FUN_1419eaf90), GLOBAL_CSBulletManager/DmgMan/MapItemMan, WorldRes::ResetAreaInfoLists, unloads
+// the loadlistlist FileCaps, and sets CSHavokMan+0x90+0x74 (EventFlagCaller name
+// "CS::InGameStep::_Common_Finalize"). It DLPanics on null world singletons, so it runs only with a
+// live world: never on the boot autoload (load1), once per switch reload.
 //
-// Do not trust scripts/dump-deobf-shift.py for this VA: it falsely reports 0x140aed380 -> 0x140aed290
-// (shift -0xf0), a content-region mismatch that lands 0xaed290 mid-instruction inside the adjacent
-// step-setter FUN_140aed270 (the "移動先ステップ未定義" MoveMap step-index helper, also called by
-// STEP_MoveMap_Finish). The prior RVA 0xaed290 made MinHook write a 5-byte jmp over FUN_140aed270's live
-// body, so when load1's MoveMap-finish executed it the corrupted stream crashed (bd
-// phase3-v2-load1-crash-is-wrong-hook-rva-mid-instruction-not-env-2026-07-23). The 2.7.2.0 0xaeeb50 entry's
-// first instruction is `mov [rsp+0x10],rbx` (a clean 5 bytes), so the trampoline relocation is safe.
+// scripts/dump-deobf-shift.py falsely maps 0x140aed380 -> 0x140aed290 (shift -0xf0), mid-instruction
+// in the adjacent step-setter FUN_140aed270 ("移動先ステップ未定義"); hooking there crashed load1's
+// MoveMap-finish on 2026-07-23. The 2.7.2.0 entry's first instruction is `mov [rsp+0x10],rbx`
+// (a clean 5 bytes).
 //
-// This detour is observe-ONLY: it bumps COMMON_FINALIZE_CALLS then always calls the original. The counter
-// is the Phase-3 teardown oracle -- flat across a broken in-place switch reload (0 finalizes), incrementing
-// once per switch once the outgoing world is routed through the release. Never alters teardown behavior.
-/// `_Common_Finalize` real entry, 2.7.2.0 rva. A 1.16.2 value 0xf0 lower was a false
-/// dump-deobf-shift match, mid-instruction in the neighbor FUN_140aed270 -- it crashed
-/// load1's MoveMap-finish on 2026-07-23.
+// The detour bumps COMMON_FINALIZE_CALLS and calls the original: the teardown oracle stays flat
+// across an in-place switch reload and increments once per switch routed through the release.
+/// `_Common_Finalize` real entry, 2.7.2.0 rva (see the section note on the false 0xf0-lower match).
 const COMMON_FINALIZE_RVA: usize = 0xaeeb50;
 /// Trampoline to the original `_Common_Finalize` (set on hook install).
 static COMMON_FINALIZE_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
@@ -498,9 +427,8 @@ pub(crate) unsafe extern "system" fn common_finalize_hook(ingame: usize) {
     unsafe { orig(ingame) };
 }
 
-/// Install the observe-only `_Common_Finalize` teardown-oracle detour (MhHook + MH_Initialize +
-/// queue_enable + MH_ApplyQueued), mirroring `install_wbr_update_hook`. Idempotent. Pure pass-through, so
-/// installing it unconditionally at attach never changes teardown behavior and works on any run (A/B safe).
+/// Install the observe-only `_Common_Finalize` teardown-oracle detour. Idempotent; a pure
+/// pass-through, installed unconditionally at attach.
 pub(crate) fn install_common_finalize_hook() -> bool {
     if er_telemetry_core::counters::COMMON_FINALIZE_HOOK_INSTALLED.load(Ordering::SeqCst)
         == OWN_STEPPER_CALL_INC
@@ -558,33 +486,26 @@ pub(crate) fn install_common_finalize_hook() -> bool {
     }
 }
 
-// ===== RequestMoveMap BlockId fix (render-handoff freeze root fix) ==========
+// ===== RequestMoveMap BlockId fix ==========
 //
-// Root (RE render-handoff-freeze-worldreswait-loadlist-root-2026-07-18): our in-memory redirect load
-// reaches STEP_PlayGame with a stale/`-1` target BlockId (GameMan+0xc30 was set too late for the
-// Continue-confirm capture into TitleStep.field10_0xbc), so `InGameStep::RequestMoveMap` skips its
-// `FormatV` that builds the world-res loadlist virtual path -> the dest WorldBlockRes is never created
-// -> STEP_WorldResWait (mms_step 3) stalls forever -> the world never resumes, draw_group never
-// re-enables, the loading cover never lifts (present-but-frozen). Fix (native-ownership, no field
-// poking): hook RequestMoveMap and, when armed by our own load trigger, if its target BlockId `*param_2`
-// is invalid, substitute the freshly-deserialized saved-map BlockId from GameMan+0xc30 (a valid BlockId
-// as-is; same encoding, area byte = c30>>24). The game's own FormatV -> LoadlistInit ->
-// ProcessMsbLoadLists -> world-stream -> STEP_Finish chain then runs natively and re-enables render.
+// Our in-memory load reaches STEP_PlayGame with a stale/`-1` target BlockId (GameMan+0xc30 was set
+// too late for the Continue-confirm capture into TitleStep.field10_0xbc), so
+// `InGameStep::RequestMoveMap` skips the `FormatV` that builds the world-res loadlist path: the
+// WorldBlockRes is never created and STEP_WorldResWait (mms_step 3) stalls forever. When armed by our
+// load trigger and `*param_2` is invalid, the hook substitutes the saved-map BlockId from
+// GameMan+0xc30 (same encoding, area byte = c30>>24); the game's FormatV -> LoadlistInit ->
+// ProcessMsbLoadLists -> STEP_Finish chain then runs natively.
 /// Trampoline to the original `InGameStep::RequestMoveMap` (set on hook install).
 static REQUEST_MOVE_MAP_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
-/// Arm countdown: our load trigger sets this to `REQUEST_MOVE_MAP_ARM_WINDOW` right before it drives
-/// SetState5/PlayGame. Each RequestMoveMap call while armed decrements it; the fixup fires on the first
-/// call whose target BlockId is actually invalid (disarming immediately), and a valid intervening call
-/// merely decrements without consuming the arm. This is a window, not a one-shot: the earlier
-/// disarm-on-first-call consumed the arm on a benign valid call (title/early RequestMoveMap) and missed
-/// the actual load's stale `-1` call a few calls later, leaving WorldResWait stuck (bug found runtime
-/// 2026-07-18, run boot-fix-validate-155035: calls=2 fixups=0, boot stuck at mms 3 for 66s).
+/// Arm countdown, set to `REQUEST_MOVE_MAP_ARM_WINDOW` before SetState5/PlayGame. The fixup fires on
+/// the first call with an invalid BlockId and disarms; a valid call only decrements. A window, not a
+/// one-shot: a benign early call precedes the load's stale `-1` call (run boot-fix-validate-155035:
+/// calls=2 fixups=0 under a one-shot).
 pub(crate) use er_telemetry_core::counters::REQUEST_MOVE_MAP_ARM_COUNTDOWN;
 /// One-shot install guard.
 pub(crate) use er_telemetry_core::counters::REQUEST_MOVE_MAP_HOOK_INSTALLED;
 #[cfg(feature = "quit-rows")]
-/// How many RequestMoveMap calls after a load trigger stay eligible for the fixup. Generous enough to
-/// skip benign intervening calls but bounded so the arm never leaks into unrelated later transitions.
+/// RequestMoveMap calls after a load trigger that stay eligible for the fixup.
 const REQUEST_MOVE_MAP_ARM_WINDOW: usize = 8;
 /// Times we substituted a valid c30 BlockId into an invalid `*param_2`
 /// (telemetry oracle_request_move_map_hook_fixups). >=1 == the fix fired.
@@ -596,10 +517,8 @@ pub(crate) use er_telemetry_core::counters::REQUEST_MOVE_MAP_LAST_BEFORE;
 pub(crate) use er_telemetry_core::counters::REQUEST_MOVE_MAP_LAST_C30;
 
 #[cfg(feature = "quit-rows")]
-/// Arm the RequestMoveMap BlockId fixup for the next load. Call this at a load trigger (own-load
-/// continue / boot autoload SetState5) after the saved map is deserialized into GameMan+0xc30, so the
-/// upcoming STEP_PlayGame -> RequestMoveMap gets a valid target BlockId even if the confirm handler
-/// captured a stale one.
+/// Arm the RequestMoveMap BlockId fixup at a load trigger, after the saved map is deserialized into
+/// GameMan+0xc30.
 pub(crate) fn arm_request_move_map_fixup() {
     REQUEST_MOVE_MAP_ARM_COUNTDOWN.store(REQUEST_MOVE_MAP_ARM_WINDOW, Ordering::SeqCst);
 }
@@ -633,7 +552,6 @@ pub(crate) unsafe extern "system" fn request_move_map_fix_hook(
         let c30_valid =
             c30_u != u32::MAX && c30 != 0 && c30_area < REQUEST_MOVE_MAP_NONDEBUG_AREA_CEIL;
         if invalid && c30_valid {
-            // The actual load's stale/-1 target -- fix it and disarm (done for this load).
             unsafe {
                 *(param2 as *mut i32) = c30;
             }
@@ -645,9 +563,7 @@ pub(crate) unsafe extern "system" fn request_move_map_fix_hook(
                 "request-move-map-fix: FIXED *param_2 0x{before_u:x}(area=0x{before_area:x} invalid) -> c30 0x{c30_u:x}(area=0x{c30_area:x}) ingame=0x{ingame:x} armed_left={armed} -- FormatV will now build the loadlist path"
             ));
         } else {
-            // Benign intervening call (valid BlockId, or c30 not yet mounted): Do not consume the
-            // arm -- just decrement the window so the real stale load call a few calls later is
-            // still caught. (The earlier one-shot consumed the arm here and missed the load call.)
+            // Valid BlockId, or c30 not yet mounted: decrement the window, keep the arm.
             REQUEST_MOVE_MAP_ARM_COUNTDOWN.store(armed - 1, Ordering::SeqCst);
             append_autoload_debug(format_args!(
                 "request-move-map-fix: armed passthrough param_2=0x{before_u:x}(area=0x{before_area:x} invalid={invalid}) c30=0x{c30_u:x}(valid={c30_valid}) ingame=0x{ingame:x} armed_left={} -- window decremented, arm kept",
@@ -664,9 +580,7 @@ pub(crate) unsafe extern "system" fn request_move_map_fix_hook(
     unsafe { orig(ingame, param2, arg3, arg4) }
 }
 
-/// Install the RequestMoveMap BlockId fix detour (MhHook + MH_Initialize + queue_enable +
-/// MH_ApplyQueued), mirroring `install_wbr_update_hook`. Idempotent. Passthrough unless armed by our
-/// own load trigger, so installing it unconditionally (product default) never affects normal play.
+/// Install the RequestMoveMap BlockId fix detour. Idempotent; a passthrough unless armed.
 pub(crate) fn install_request_move_map_fix_hook() -> bool {
     if REQUEST_MOVE_MAP_HOOK_INSTALLED.load(Ordering::SeqCst) == OWN_STEPPER_CALL_INC {
         return true;
@@ -728,52 +642,41 @@ pub(crate) fn install_request_move_map_fix_hook() -> bool {
 
 // ===== STEP_WorldResWait streaming-settle defer-release hook (armed switch-reload dip fix) ==========
 //
-// Root (bd reload-overlap-fix-design-worldreswait-defer-release-on-streaming-settle-2026-07-24, RE
-// synthesis Candidate A, ermaporch 1.16.2): the armed in-place switch reload releases movability at
-// CS::MoveMapStep::STEP_WorldResWait (2.7.2.0 0x140afb4d0) the instant the target WorldBlockRes reaches
-// residency phase 0xa -- which does not wait on CS::CSWorldGeomMan geometry streaming. Because the mod's
-// lightweight return-title skips _Common_Finalize (persistent world), the geometry re-stream is deferred
-// past that residency release, so the player becomes movable while CSWorldGeomMan is still streaming =
-// the ~20fps movable-while-streaming dip (stream_overlap oracle: epoch2 5/5 overlap @20fps).
+// The armed in-place switch reload releases movability at CS::MoveMapStep::STEP_WorldResWait
+// (2.7.2.0 0x140afb4d0) the instant the target WorldBlockRes reaches residency phase 0xa, without
+// waiting on CS::CSWorldGeomMan geometry streaming (the lightweight return-title skips
+// _Common_Finalize), so the player moves while geometry still streams: the ~20fps dip
+// (stream_overlap oracle: epoch2 5/5 overlap @20fps).
 //
-// Fix LEVER: STEP_WorldResWait gates its entire ready branch (1.16.2: player warp FUN_140622d20
-// +0xb7b0/b7b8=pos +0xb7c0=1, and step advance FUN_140af9d90 requestedState++) on the residency gate
-// (2.7.2.0 `FUN_140625ed0(fieldArea) != 0`, found by unique prologue byte-search). That gate is called
-// exclusively from
-// STEP_WorldResWait (xrefs: 1 code caller + 1 table ref), so hooking it affects only the WorldResWait
-// release and nothing else. While a switch reload is armed and geometry has not settled, we return AL=0
-// (not-ready) so STEP_WorldResWait takes its own not-ready branch (native _CheckEternityLoading pumps the
-// loading cover; no warp, no advance), then release with AL=1 once CSWorldGeomMan settles for K frames.
+// STEP_WorldResWait gates its whole ready branch (1.16.2: player warp FUN_140622d20 +0xb7b0/b7b8=pos
+// +0xb7c0=1, step advance FUN_140af9d90 requestedState++) on the residency gate (2.7.2.0
+// `FUN_140625ed0(fieldArea) != 0`, found by unique prologue byte-search), whose only caller is
+// STEP_WorldResWait (xrefs: 1 code caller + 1 table ref). While armed and geometry has not settled the
+// hook returns AL=0, so the step takes its native not-ready branch (_CheckEternityLoading pumps the
+// cover), then AL=1 once CSWorldGeomMan settles for K frames.
 //
-// SAFETY / why this is the safe hook point (vs faking the inner residency predicate FUN_14066d3e0, which
-// has 3 callers, or hooking STEP_WorldResWait itself, whose true deobf entry the shift tool mis-resolves):
-//   * We never write WorldBlockRes phase/gate bytes (+0x35/+0x2f/+0x2d) -- the block reaches genuine
-//     residency in its real object; we only defer the step transition the game keys on the gate's return.
-//   * before residency we call the original every frame (identical to native: maintenance runs, residency
-//     progresses), so the fix can never prevent residency from being reached.
-//   * The original's ready path calls FUN_14066d610 (a non-idempotent worldres pending-vector erase +
-//     block+0x2c clear) exactly once, on the first residency frame -- so once residency is seen we stop
-//     calling the original (returning our own hold value) to avoid repeat-popping/corrupting that vector.
-//   * scope (all three, else pure passthrough): worldreswait_hold_enabled() (default-off opt-in marker,
-//     evaluated at arm) && switch_reload_active() (phase >= RETURN_TITLE_REQUESTED; Idle on boot/load1) &&
-//     SYSTEM_QUIT_ARM_PLAYER_WAS_ABSENT==0 (in-world switch, not a boot self-reload) && a per-switch arm
-//     latch set only from own_load_switch_reload_fire. On boot/load1 nothing arms -> pure passthrough (the
-//     PHASE3 load1-softlock trap is avoided: we do not key on FRESH_DESER_COUNT, which fires on load1).
-//   * bounded fail-SOFT: if CSWorldGeomMan never settles within WORLDRESWAIT_HOLD_WAIT_MAX frames, release
-//     anyway (today's in-place behavior) and latch RELEASED_ON_FAILSOFT -- a stalled settle can never
-//     softlock the switch.
+// Why this hook point (not the inner residency predicate FUN_14066d3e0, which has 3 callers, nor
+// STEP_WorldResWait itself, whose deobf entry the shift tool mis-resolves):
+//   * WorldBlockRes phase/gate bytes (+0x35/+0x2f/+0x2d) are never written; only the step transition
+//     is deferred.
+//   * Before residency the original runs every frame, so residency is always reached.
+//   * The original's ready path calls FUN_14066d610 (non-idempotent worldres pending-vector erase +
+//     block+0x2c clear) once, on the first residency frame, so after that the original is not called.
+//   * Scope, else pure passthrough: worldreswait_hold_enabled() (default-off marker, read at arm) &&
+//     switch_reload_active() (phase >= RETURN_TITLE_REQUESTED) && SYSTEM_QUIT_ARM_PLAYER_WAS_ABSENT==0
+//     && a per-switch arm latch set only from own_load_switch_reload_fire. Not keyed on
+//     FRESH_DESER_COUNT, which fires on load1.
+//   * Fail-soft: no settle within WORLDRESWAIT_HOLD_WAIT_MAX frames releases anyway and latches
+//     RELEASED_ON_FAILSOFT.
 
 /// `FUN_140625ed0` real entry -- STEP_WorldResWait's residency gate, 2.7.2.0 rva (base 0x140000000).
 /// The prologue `48 89 5c 24 08 57 48 83 ec 30 48 8b d9 0f 29 74 24 20 48 8d 51 2c 0f 28 f1 48 8b 49 10`
 /// has exactly 1 hit in `eldenring-deobf-1.17.2.bin`, at this rva, as it did in 1.16.2 (first insn
 /// `mov %rbx,0x8(%rsp)` = a clean 5-byte MinHook boundary).
 const WORLDRESWAIT_GATE_RVA: usize = WORLDRESWAIT_FIELDAREA_GATE_RVA;
-/// Consecutive settled frames required before releasing the hold (the design's K~8-16; mirrors the game's
-/// own FieldArea stabilization countdown). Filters a one-frame settle blip on the persistent world.
+/// Consecutive settled frames required before releasing the hold; filters a one-frame settle blip.
 const WORLDRESWAIT_HOLD_SETTLE_FRAMES: usize = 12;
-/// Bounded fail-soft cap: max frames to hold waiting for CSWorldGeomMan to settle before releasing anyway
-/// (fall back to today's in-place release; no softlock). Mirrors OUTGOING_TEARDOWN_WAIT_MAX (loaders.rs)
-/// and stays far under the runtime cap (`.auto/runtime_timeout_cap_seconds`).
+/// Fail-soft cap: max frames to hold for CSWorldGeomMan to settle before releasing anyway.
 const WORLDRESWAIT_HOLD_WAIT_MAX: usize = 900;
 /// Lowest plausible heap pointer -- filters null / freed CSWorldGeomMan singleton slots.
 const WORLDRESWAIT_GEOM_HEAP_LO: usize = 0x10000;
@@ -791,10 +694,9 @@ const GEOM_ALL_READY_B_109_OFFSET: usize = 0x109;
 /// Trampoline to the original `FUN_140625ed0` (set on hook install).
 static WORLDRESWAIT_GATE_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 
-/// True iff CS::CSWorldGeomMan reports geometry streaming settled this frame: no work done this frame,
-/// both all-blocks-ready flags set, and all per-frame work accumulators zero. Passive: resolves the
-/// singleton via the eldenring reflection lookup (no vtable call, no D3D12) and fault-safe raw reads; a
-/// faulted read or a torn-down singleton -> false (never a spurious settle).
+/// True iff CS::CSWorldGeomMan reports geometry streaming settled this frame: no work done, both
+/// all-blocks-ready flags set, all work accumulators zero. A faulted read or torn-down singleton is
+/// false.
 fn worldreswait_geom_settled_once() -> bool {
     let geom = eldenring::cs::CSWorldGeomMan::instance_ptr()
         .map(|p| p as usize)
@@ -818,9 +720,8 @@ fn worldreswait_geom_settled_once() -> bool {
         && matches!(f100, Some(0))
 }
 
-/// The full switch-reload scope for the WorldResWait hold: this switch's release is armed to hold and we
-/// are inside a genuine in-world System->Quit switch reload. On boot/load1 (phase idle, nothing armed) or
-/// a spurious title-phase self-reload (player was absent at arm) this is false -> pure passthrough.
+/// The WorldResWait hold scope: armed, and inside an in-world System->Quit switch reload (false on
+/// boot/load1 and on a title-phase self-reload).
 fn worldreswait_hold_armed_and_scoped() -> bool {
     er_telemetry_core::counters::WORLDRESWAIT_HOLD_ARMED.load(Ordering::SeqCst)
         == OWN_STEPPER_CALL_INC
@@ -829,13 +730,11 @@ fn worldreswait_hold_armed_and_scoped() -> bool {
             == 0
 }
 
-/// Call the original `FUN_140625ed0(rcx=FieldArea*, xmm1=f32) -> AL` (residency gate). Returns 0 if the
-/// trampoline is not yet set (fail-safe not-ready). NOTE the second argument is the xmm1 float
-/// STEP_WorldResWait passes in (`MOVSS XMM1,[param2+8]`), not an integer -- the gate saves it to xmm6 and
-/// forwards it to 1.16.2 FUN_14066da60. On Win64 an `f32` at argument position 1 is placed in xmm1 by the ABI,
-/// so this signature forwards the float verbatim (the incoming rdx is unused by the gate, which recomputes
-/// `&currentBlockId` = fieldArea+0x2c). Declaring it `f32` is what keeps the float from being clobbered
-/// across our atomic/logging work before we call the original.
+/// Call the original `FUN_140625ed0(rcx=FieldArea*, xmm1=f32) -> AL` (residency gate); 0 if the
+/// trampoline is unset. The second argument is the xmm1 float STEP_WorldResWait passes
+/// (`MOVSS XMM1,[param2+8]`), which the gate saves to xmm6 and forwards to 1.16.2 FUN_14066da60;
+/// declared `f32` so the Win64 ABI keeps it in xmm1. rdx is unused (the gate recomputes
+/// `&currentBlockId` = fieldArea+0x2c).
 unsafe fn worldreswait_gate_call_orig(field_area: usize, load_delta: f32) -> u8 {
     let orig = WORLDRESWAIT_GATE_ORIG.load(Ordering::SeqCst);
     if orig == HOOK_ORIGINAL_UNSET {
@@ -845,31 +744,24 @@ unsafe fn worldreswait_gate_call_orig(field_area: usize, load_delta: f32) -> u8 
     unsafe { orig(field_area, load_delta) }
 }
 
-/// `__fastcall FUN_140625ed0(rcx=FieldArea*, xmm1=f32 load_delta) -> AL` defer-release detour. Pure
-/// passthrough unless a switch reload is armed + scoped. While held it returns AL=0 so STEP_WorldResWait
-/// keeps looping in its native not-ready branch (loading cover pumped, no warp, no advance); it releases
-/// with AL=1 once CSWorldGeomMan settles for K frames or the fail-soft cap expires. See the section
-/// header. `load_delta` is the xmm1 float the caller passes in -- declared as a real `f32` param so the
-/// ABI keeps it in xmm1 and we forward it to the original untouched.
+/// `__fastcall FUN_140625ed0(rcx=FieldArea*, xmm1=f32 load_delta) -> AL` defer-release detour; see
+/// the section header.
 pub(crate) unsafe extern "system" fn worldreswait_gate_hook(
     field_area: usize,
     load_delta: f32,
 ) -> u8 {
     er_telemetry_core::counters::WORLDRESWAIT_GATE_HOOK_CALLS.fetch_add(1, Ordering::SeqCst);
-    // Fast path: not an armed/scoped switch reload -> behave exactly as the original (load1/boot safe).
     if !worldreswait_hold_armed_and_scoped() {
         return unsafe { worldreswait_gate_call_orig(field_area, load_delta) };
     }
-    // Armed. Until residency is seen, run the real gate every frame so maintenance runs + residency
-    // progresses (native-identical), and the gate's one-shot (1.16.2 FUN_14066d610) residency-pop fires exactly
-    // once (on the frame residency is first reached).
+    // Until residency, run the real gate every frame; its one-shot residency pop (1.16.2
+    // FUN_14066d610) fires on the first resident frame.
     if er_telemetry_core::counters::WORLDRESWAIT_RESIDENCY_SEEN.load(Ordering::SeqCst) == 0 {
         let real = unsafe { worldreswait_gate_call_orig(field_area, load_delta) };
         if real == 0 {
-            return 0; // not resident yet -- identical to native (step keeps loading)
+            return 0;
         }
-        // Residency just reached (the one legit pop happened inside the original). Begin the hold; do not
-        // call the original again on subsequent frames (that would repeat the non-idempotent pop).
+        // Begin the hold; the original is not called again (its pop is non-idempotent).
         er_telemetry_core::counters::WORLDRESWAIT_RESIDENCY_SEEN.store(1, Ordering::SeqCst);
         er_telemetry_core::counters::WORLDRESWAIT_HOLD_ENGAGED.store(1, Ordering::SeqCst);
         er_telemetry_core::counters::WORLDRESWAIT_HOLD_WAIT_TICKS.store(0, Ordering::SeqCst);
@@ -877,9 +769,7 @@ pub(crate) unsafe extern "system" fn worldreswait_gate_hook(
         append_autoload_debug(format_args!(
             "worldreswait-hold: RESIDENCY reached while armed -- deferring STEP_WorldResWait warp+advance until CSWorldGeomMan settles (fieldArea=0x{field_area:x}); loading cover held (native _CheckEternityLoading pumps)"
         ));
-        // fall through to the hold decision this same frame (defer immediately)
     }
-    // Holding: decide release-on-settle / fail-soft / keep-holding. Never call the original here.
     let waited = er_telemetry_core::counters::WORLDRESWAIT_HOLD_WAIT_TICKS
         .fetch_add(1, Ordering::SeqCst)
         + 1;
@@ -894,7 +784,7 @@ pub(crate) unsafe extern "system" fn worldreswait_gate_hook(
                 "worldreswait-hold: RELEASE on settle (streak={streak} held_frames_total={} waited={waited}) -- CSWorldGeomMan settled; STEP_WorldResWait warps+advances now (movability begins at genuine world-stable)",
                 er_telemetry_core::counters::WORLDRESWAIT_HELD_FRAMES.load(Ordering::SeqCst)
             ));
-            return 1; // release: STEP_WorldResWait ready branch (warp + advance) runs once
+            return 1;
         }
     } else {
         er_telemetry_core::counters::WORLDRESWAIT_SETTLE_STREAK.store(0, Ordering::SeqCst);
@@ -906,16 +796,14 @@ pub(crate) unsafe extern "system" fn worldreswait_gate_hook(
             "worldreswait-hold: FAIL-SOFT release after {waited} frames without CSWorldGeomMan settle (held_frames_total={}) -- falling back to today's in-place release; no softlock, no regression",
             er_telemetry_core::counters::WORLDRESWAIT_HELD_FRAMES.load(Ordering::SeqCst)
         ));
-        return 1; // fail-soft release (today's behavior; Step warps+advances)
+        return 1;
     }
     er_telemetry_core::counters::WORLDRESWAIT_HELD_FRAMES.fetch_add(1, Ordering::SeqCst);
-    0 // hold: STEP_WorldResWait takes its native not-ready branch (_CheckEternityLoading; no warp/advance)
+    0
 }
 
-/// Arm the WorldResWait defer-release hold for this switch reload. Call from `own_load_switch_reload_fire`
-/// at the SetState5/continue point (the same site as `arm_request_move_map_fixup`), so the hold covers the
-/// upcoming STEP_WorldResWait. Gated by the default-off opt-in marker + the switch scope, so on load1/boot
-/// or when the marker is absent it is a no-op and the gate hook stays a pure passthrough.
+/// Arm the WorldResWait defer-release hold for this switch reload, from `own_load_switch_reload_fire`
+/// at the SetState5/continue point. A no-op without the opt-in marker or outside the switch scope.
 pub(crate) fn arm_worldreswait_hold() {
     if !crate::gating::worldreswait_hold_enabled() {
         return;
@@ -937,9 +825,8 @@ pub(crate) fn arm_worldreswait_hold() {
 }
 
 #[cfg(feature = "quit-rows")]
-/// Clear the per-switch WorldResWait hold latches so each new switch gets a fresh hold. Called from
-/// `reset_switch_reload_latches` on every switch arm. The run-cumulative outcome counters (engaged,
-/// HELD_FRAMES, RELEASED_ON_*) are deliberately not reset here so a run's outcome stays attributable.
+/// Clear the per-switch WorldResWait hold latches (from `reset_switch_reload_latches`). The
+/// run-cumulative outcome counters (engaged, HELD_FRAMES, RELEASED_ON_*) are kept.
 pub(crate) fn reset_worldreswait_hold_latches() {
     er_telemetry_core::counters::WORLDRESWAIT_HOLD_ARMED.store(0, Ordering::SeqCst);
     er_telemetry_core::counters::WORLDRESWAIT_RESIDENCY_SEEN.store(0, Ordering::SeqCst);
@@ -947,10 +834,8 @@ pub(crate) fn reset_worldreswait_hold_latches() {
     er_telemetry_core::counters::WORLDRESWAIT_SETTLE_STREAK.store(0, Ordering::SeqCst);
 }
 
-/// Install the STEP_WorldResWait gate defer-release detour (MhHook + MH_Initialize + queue_enable +
-/// MH_ApplyQueued), mirroring `install_request_move_map_fix_hook`. Idempotent. Pure passthrough unless a
-/// switch reload is armed + scoped, so installing it unconditionally (product default) never affects
-/// normal gameplay map transitions, boot, or load1.
+/// Install the STEP_WorldResWait gate defer-release detour. Idempotent; a pure passthrough unless a
+/// switch reload is armed and scoped.
 pub(crate) fn install_worldreswait_gate_hook() -> bool {
     if er_telemetry_core::counters::WORLDRESWAIT_GATE_HOOK_INSTALLED.load(Ordering::SeqCst)
         == OWN_STEPPER_CALL_INC
@@ -1009,17 +894,14 @@ pub(crate) fn install_worldreswait_gate_hook() -> bool {
 }
 
 /// Locate the on-disk save file (`.../EldenRing/<steamid>/ER0000.sl2` or `.co2`) and read its bytes.
-/// The directory is built by the native builder 0x140e11be0 (`SAVE_DIR_BUILDER_RVA`) -- the same
-/// path the engine uses -- so we never hardcode the user-data/steamid prefix. Inside that directory
-/// we pick the save file by extension (`.sl2`/`.co2`) rather than assuming an exact filename, so the
-/// probe works for vanilla and Seamless without a hardcoded name (bd dont-hardcode-savefile-tied).
+/// Configured or committed sources are read directly; otherwise the directory comes from the native
+/// builder 0x140e11be0 (`SAVE_DIR_BUILDER_RVA`), the path the engine uses, and the container is
+/// chosen from the active mode's candidate names.
 pub(crate) unsafe fn own_load_read_sl2_bytes(base: usize) -> Option<Vec<u8>> {
     const REQ_DIR_SANE_MAX_CU: usize = 320;
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // A staged-source rejection is terminal for this process: the source and stage root are
-    // write-once, so retrying the same resolver cannot change its answer. Correct callers check the
-    // terminal latch before entering. Reaching this branch means a caller regressed; record the
-    // identical recurrence semaphore and do no disk/native-builder work.
+    // A staged-source rejection is terminal (source and stage root are write-once). Callers check the
+    // latch first, so reaching here is a caller regression: record the recurrence and do no work.
     if own_load_save_rejection_terminal() {
         let fingerprint = own_load_save_rejection_fingerprint();
         let observation = record_own_load_save_rejection(fingerprint);
@@ -1031,9 +913,8 @@ pub(crate) unsafe fn own_load_read_sl2_bytes(base: usize) -> Option<Vec<u8>> {
         }
         return None;
     }
-    // Deterministic runtime proof for YK0J: reject this Rust-side resolution exactly once while the
-    // native game load continues from its already-populated private stage. No file is removed or
-    // renamed, so the read-only configured source and game-owned active write target stay intact.
+    // Runtime proof seam: reject this resolution once while the native load continues from the
+    // populated private stage; no file is touched.
     if let Some(source) = configured_save_file() {
         let candidates = active_default_save_file_names();
         if let Some((fingerprint, observation)) = own_load_save_rejection_probe(&source, candidates)
@@ -1046,35 +927,16 @@ pub(crate) unsafe fn own_load_read_sl2_bytes(base: usize) -> Option<Vec<u8>> {
             return None;
         }
     }
-    // Staged-save direct read (feed-deserialize softlock fix, er-quickload, 2026-07-03). When a
-    // save is staged/redirected via DLL config / `ER_QUICKLOAD_SAVE_FILE`, read that file directly instead of the
-    // native-builder + `fs::read_dir` path below. Reasons this is the correct + robust source:
-    //   * It is the exact file the CreateFileW redirect rewrites the game's save I/O onto (root +
-    //     `EldenRing/<steamid>/ER0000.sl2`), so its bytes are what the game itself reads/writes.
-    //   * It is pre-populated before launch, so the read never depends on the game's save-dir being
-    //     written yet -- the timing coupling that softlocked the switch when the portrait pipeline's
-    //     per-frame slack was removed (the feed-deserialize fired before any save existed and the
-    //     native builder's real AppData dir was empty because the redirect bypasses `read_dir`).
-    //   * The native builder returns the real `AppData\Roaming\EldenRing\<steamid>` dir, which the
-    //     redirect does not cover for directory enumeration -> `read_dir` saw an empty dir and the
-    //     confirm blocked (lib.rs:198: the DLL must never read the default user save dir).
-    // Same std::fs access the redirect enforcer already uses successfully from this DLL under Proton
-    // (save_redirect::save_override_redirect_root_w). The full multi-slot save is returned; the
-    // caller slices the picked slot exactly as it does for the native-builder bytes.
-    //
-    // Runtime foreign pick override (Load-Save-Profiles pick-override fix, er-quickload, 2026-07-15):
-    // When the human-driven "Load Save Profiles" path has committed a foreign slot this switch,
-    // `system_quit_save_swap_prepare_selected_slot` has already overwritten the game-owned active
-    // `%APPDATA%/EldenRing/<steamid>/ER0000.{sl2,co2}` file with the picked slot's bytes (and re-committed
-    // it after the return-title save). Those committed bytes -- Not the configured `save_file` -- are what
-    // the user just picked, so the feed must read the committed file here. The configured `save_file`
-    // stays the initial boot autoload default (it wins only when no runtime pick is committed): reading it
-    // over a fresh foreign commit is exactly the pick-override bug (preview showed the picked character but
-    // the game loaded the config default). Read the committed path directly -- same std::fs source as the
-    // configured-direct branch below -- because in direct mode the CreateFileW redirect does not cover the
-    // native builder's `read_dir` enumeration (see the native-builder note below), so relying on the dir
-    // walk to observe the just-committed bytes is timing/redirect fragile.
-    // A foreign save can only be committed by a cloned row's pick.
+    // Sources, in order. The full multi-slot save is returned; the caller slices the picked slot.
+    //   * A foreign slot committed by "Load Save Profiles" this switch:
+    //     `system_quit_save_swap_prepare_selected_slot` already wrote it over the active
+    //     `%APPDATA%/EldenRing/<steamid>/ER0000.{sl2,co2}`, and it outranks the configured
+    //     `save_file` (only a cloned row's pick can commit one).
+    //   * The configured or default save, read directly: it is the file the CreateFileW redirect
+    //     maps the game's save I/O onto, and it exists before launch. The native builder's real
+    //     `AppData\Roaming\EldenRing\<steamid>` dir is not covered by the redirect for `read_dir`
+    //     enumeration, so walking it can see an empty dir.
+    //   * The native builder's directory.
     #[cfg(feature = "quit-rows")]
     if let Some(committed_path) = system_quit_committed_foreign_save_path() {
         match std::fs::read(&committed_path) {
@@ -1134,9 +996,8 @@ pub(crate) unsafe fn own_load_read_sl2_bytes(base: usize) -> Option<Vec<u8>> {
             }
         }
     }
-    // Build the canonical save directory into a stack-resident MSVC stateful-allocator u16string
-    // wrapper (allocator@+0, data@+0x08, size@+0x18, cap@+0x20) -- identical to the cold-char-mount
-    // save-DIR build step, reusing the native builder so the path matches the engine's.
+    // Build the save directory into a stack-resident MSVC stateful-allocator u16string wrapper
+    // (allocator@+0, data@+0x08, size@+0x18, cap@+0x20).
     let mut wrapper = [0u64; 8];
     let wbase = wrapper.as_mut_ptr() as usize;
     let alloc_getter: unsafe extern "system" fn() -> usize = unsafe {
@@ -1181,7 +1042,6 @@ pub(crate) unsafe fn own_load_read_sl2_bytes(base: usize) -> Option<Vec<u8>> {
     } else {
         wbase + U16STRING_DATA_OFFSET
     };
-    // Decode the UTF-16 directory into a Rust path string (fault-safe, bounded).
     let mut dir = String::new();
     if dir_data != null && dir_size != 0 && dir_size <= REQ_DIR_SANE_MAX_CU {
         let words = dir_size.div_ceil(4);
@@ -1206,11 +1066,7 @@ pub(crate) unsafe fn own_load_read_sl2_bytes(base: usize) -> Option<Vec<u8>> {
     }
     // The native dir uses backslashes (Windows under Proton); normalise for std::fs lookup.
     let dir_path = PathBuf::from(dir.replace('\\', "/"));
-    // Asymmetric container rule (user spec 2026-08-02, bd
-    // `save-container-mode-lock-is-asymmetric-seamless-takes-both-2026-08-02`): Seamless loads
-    // `ER0000.co2` or `ER0000.sl2`, preferring the co-op container; vanilla loads only `.sl2` and
-    // must never silently pick up a Seamless `.co2`. If no candidate is present, behave as "no
-    // save" so the configured-save / missing-save picker path can ask the user for a file.
+    // Asymmetric container rule (see `active_default_save_file_names`); no candidate means "no save".
     let candidates = active_default_save_file_names();
     let Some(path) = candidates
         .iter()
@@ -1271,14 +1127,11 @@ pub(crate) use er_title_flow::OWN_LOAD_STREAM_LOG_INTERVAL;
 /// observed stall floor. Read [[InGameStep(owner+0x2e8)+0xe8]+0x48].
 pub(crate) const MOVEMAPSTEP_STATE_48_OFFSET: usize = TITLE_OWNER_STATE_COMMITTED_OFFSET;
 
-/// Save-safe per-frame own-load world-stream stall telemetry. Pure reads only (safe_read_*; never
-/// changes load behavior). Walks the deepest world-load pump chain each frame and publishes the
-/// values to the OWN_LOAD_STREAM_* oracle atomics, plus a throttled human-readable debug line, so a
-/// probe log reveals whether any value advances over time (progress) or all are frozen (genuine
-/// stall). Gated to the own_load path only -- the caller invokes this exclusively inside the
-/// `own_load_enabled()` branch, so it never spams during normal play.
+/// Per-frame own-load world-stream stall telemetry (pure reads): walks the world-load pump chain and
+/// publishes it to the OWN_LOAD_STREAM_* oracle atomics plus a throttled log line, so a probe sees
+/// whether anything advances. Called only inside the `own_load_enabled()` branch.
 ///
-/// Chain (full-pipeline-traced-to-worldreswait-map-block-streaming):
+/// Chain:
 ///   title_owner+0x48 = committed/live title state (5 == PlayGame after SetState5)
 ///   title_owner+0x4c = requested/next title state
 ///   InGameStep = [title_owner+0x2e8] (load_job); MoveMapStep = [InGameStep+0xe8]
@@ -1289,14 +1142,12 @@ pub(crate) const MOVEMAPSTEP_STATE_48_OFFSET: usize = TITLE_OWNER_STATE_COMMITTE
 ///   c30         = [gm+0xc30]
 pub(crate) unsafe fn own_load_stream_telemetry(base: usize, gm: usize, title_owner: usize, n: u64) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // Fault-tolerant deref helper: returns Some(child) only on a real, non-null read.
     let deref = |addr: usize| -> Option<usize> {
         match unsafe { safe_read_usize(addr) } {
             Some(v) if v != null => Some(v),
             _ => None,
         }
     };
-    // Title owner state fields (owner+0x48 committed, owner+0x4c requested).
     let owner_state = if title_owner != null {
         unsafe { safe_read_i32(title_owner + TITLE_OWNER_STATE_COMMITTED_OFFSET) }
             .map(i64::from)
@@ -1311,7 +1162,6 @@ pub(crate) unsafe fn own_load_stream_telemetry(base: usize, gm: usize, title_own
     } else {
         OWN_LOAD_STREAM_FIELD_UNREAD
     };
-    // InGameStep (owner+0x2e8) -> MoveMapStep (+0xe8) -> mms_state (+0x48).
     let ingame = if title_owner != null {
         deref(title_owner + TITLE_OWNER_JOB_OFFSET)
     } else {
@@ -1324,7 +1174,6 @@ pub(crate) unsafe fn own_load_stream_telemetry(base: usize, gm: usize, title_own
             .unwrap_or(OWN_LOAD_STREAM_FIELD_UNREAD),
         None => OWN_LOAD_STREAM_FIELD_UNREAD,
     };
-    // World-resource manager chain: resmgr = [[MoveMapStep+0xf0]+0x10]; block_count = [resmgr+0xb3140].
     let resmgr = movemapstep
         .and_then(|mms| deref(mms + MOVEMAPSTEP_WORLDRES_F0_OFFSET))
         .and_then(|wrm| deref(wrm + WORLDRES_RESMGR_10_OFFSET));
@@ -1334,16 +1183,14 @@ pub(crate) unsafe fn own_load_stream_telemetry(base: usize, gm: usize, title_own
             .unwrap_or(OWN_LOAD_STREAM_FIELD_UNREAD),
         None => OWN_LOAD_STREAM_FIELD_UNREAD,
     };
-    // Requested world coord/map-id ([[MoveMapStep+0xf0]+0x2c]).
     let req_coord = match movemapstep.and_then(|mms| deref(mms + MOVEMAPSTEP_WORLDRES_F0_OFFSET)) {
         Some(wrm) => unsafe { safe_read_usize(wrm + WORLDRES_COORD_2C_OFFSET) }
             .map(|v| v as i64)
             .unwrap_or(OWN_LOAD_STREAM_FIELD_UNREAD),
         None => OWN_LOAD_STREAM_FIELD_UNREAD,
     };
-    // IO device inflight / started-request handle.
-    // RESOLVED: a `.data` global (2.7.2.0 0x4590430). On any other build `game_data_addr` refuses
-    // with 0, which `deref` answers `None` for, rather than reading another object's slot.
+    // IO device: a `.data` global (2.7.2.0 0x4590430). On any other build `game_data_addr` returns
+    // 0, which `deref` answers `None` for.
     let iodev = deref(er_game_base::mem::game_data_addr(
         base,
         IODEV_GLOBAL_RVA,
@@ -1361,7 +1208,6 @@ pub(crate) unsafe fn own_load_stream_telemetry(base: usize, gm: usize, title_own
             .unwrap_or(OWN_LOAD_STREAM_FIELD_UNREAD),
         None => OWN_LOAD_STREAM_FIELD_UNREAD,
     };
-    // GameMan+0xc30 saved-map id (the streamed map).
     let c30 = if gm != null {
         unsafe { safe_read_i32(gm + GAME_MAN_SAVED_MAP_C30_OFFSET) }
             .map(i64::from)
@@ -1369,7 +1215,6 @@ pub(crate) unsafe fn own_load_stream_telemetry(base: usize, gm: usize, title_own
     } else {
         OWN_LOAD_STREAM_FIELD_UNREAD
     };
-    // Publish every frame (the oracle_* fields are the machine-readable progress signal).
     OWN_LOAD_STREAM_OWNER_STATE.store(owner_state, Ordering::SeqCst);
     OWN_LOAD_STREAM_OWNER_REQ_STATE.store(owner_req_state, Ordering::SeqCst);
     OWN_LOAD_STREAM_MMS_STATE.store(mms_state, Ordering::SeqCst);
@@ -1379,7 +1224,6 @@ pub(crate) unsafe fn own_load_stream_telemetry(base: usize, gm: usize, title_own
     OWN_LOAD_STREAM_IO_REQHANDLE.store(io_reqhandle, Ordering::SeqCst);
     OWN_LOAD_STREAM_C30.store(c30, Ordering::SeqCst);
     let frames = OWN_LOAD_STREAM_FRAMES.fetch_add(1, Ordering::SeqCst);
-    // Throttled human-readable trend line.
     if frames.is_multiple_of(OWN_LOAD_STREAM_LOG_INTERVAL) {
         let ig = ingame.unwrap_or(null);
         let mms = movemapstep.unwrap_or(null);
@@ -1395,42 +1239,28 @@ pub(crate) use er_telemetry_core::counters::OWN_LOAD_M28_DISPATCH_DIAG_CALLS;
 const OWN_LOAD_M28_DISPATCH_DIAG_HEAD: usize = 8;
 const OWN_LOAD_M28_DISPATCH_DIAG_INTERVAL: usize = 600;
 
-/// Own-load m28 direct-enqueue lever (adddefaultfileloadprocess-lever-viable-2026-06-22). `block` is
-/// the matched player-area (m28, 0x1c) `WorldBlockRes`. For each of its FD4FileCap slots (+0x40 primary,
-/// +0x48 optional second) this: skips null caps, skips caps already resident (`loadState +0x88 == 4`),
-/// skips caps we already dispatched (one-shot per cap pointer), reads the cap's existing
-/// `FD4FileLoadProcess*` at +0x78, then calls `FD4::FD4FileCap::AddDefaultFileLoadProcess(cap, lp)`,
-/// which builds the processor internally and self-enqueues IO to the already-live FD4 workers. Every
-/// pointer read is fault-tolerant (`deref` / `safe_read_*`) and the native call is wrapped in
-/// `catch_unwind` so a fault can never unwind across the FFI boundary into the FD4 task. Save-SAFE:
-/// reaches only world-asset file-load streaming (RequestDCX -> RSResourceFileRequest ->
-/// GLOBAL_LoadManager); it does not touch save IO and cannot autosave.
+/// Own-load m28 lever, read-only verify pass. `block` is the matched player-area (m28, 0x1c) resmgr
+/// entry. The intended dispatch calls `FD4::FD4FileCap::AddDefaultFileLoadProcess(cap, lp)` per
+/// FD4FileCap (+0x40, +0x48; skipping null, resident `loadState +0x88 == 4`, or already-dispatched
+/// caps, with `lp` from +0x78), which self-enqueues world-asset IO (RequestDCX ->
+/// RSResourceFileRequest -> GLOBAL_LoadManager) and never touches save IO.
 unsafe fn own_load_m28_dispatch(
     base: usize,
     block: usize,
     deref: &impl Fn(usize) -> Option<usize>,
 ) {
-    // Throttled diagnostics: this helper runs once per matched player-area block per observer frame,
-    // so logging every frame would flood the log. Log the first few entries and then every
-    // OWN_LOAD_M28_DISPATCH_DIAG_INTERVAL-th, plus always on an actual dispatch / panic / lp-null.
-    // Seeing any of these lines proves the gate passed (own_dispatch armed + continue fired) and the
-    // helper was entered -- so it disambiguates "gate off" (no line at all) from "caps null/resident"
-    // (skip lines), which is exactly why the lever was a silent no-op on the first clean run.
+    // Runs once per matched block per observer frame: log the first few calls, then every
+    // OWN_LOAD_M28_DISPATCH_DIAG_INTERVAL-th. Any line proves the gate passed.
     let diag_n = OWN_LOAD_M28_DISPATCH_DIAG_CALLS.fetch_add(1, Ordering::SeqCst);
     let diag = diag_n < OWN_LOAD_M28_DISPATCH_DIAG_HEAD
         || diag_n.is_multiple_of(OWN_LOAD_M28_DISPATCH_DIAG_INTERVAL);
-    // The resmgr 0xb3030 array entry `block` is a wrapper (WorldBlockData), not the WorldBlockRes --
-    // its +0x40/+0x48 are unrelated wrapper fields (observed null at runtime). The real WorldBlockRes
-    // (FD4FileCaps at +0x40/+0x48, phase byte at +0x35) is what the engine reaches via the native
-    // getter `block->vtable[+0x10](block)` (1.16.2: canonical scanner 0x14066d3e0; phase handlers
-    // 0x1406157f0 / 0x140615340). SAFETY pivot (confirmed 2x: process_exited_before_ready @ ~767 game-task ticks with
-    // no diag line written -> the getter call itself AV-faulted before any logging; a hardware AV is not
-    // a Rust panic so catch_unwind cannot contain it; matches the prior menu-free getter-fault memory).
-    // So we do not call the getter. This pass is verify-only / read-ONLY: capture the getter address
-    // (for static disasm) and sweep the wrapper's fields to locate the WorldBlockRes pointer by
-    // signature (a field P where P+0x35 is a small phase byte and P+0x40/+0x48 are FD4FileCaps). No
-    // native call is made here, so this cannot crash the game. The real dispatch is re-enabled once the
-    // WBR field offset is grounded from this sweep + the getter disassembly.
+    // The resmgr 0xb3030 array entry is a wrapper (WorldBlockData), not the WorldBlockRes: its
+    // +0x40/+0x48 are unrelated (null at runtime). The engine reaches the WorldBlockRes (caps at
+    // +0x40/+0x48, phase at +0x35) via `block->vtable[+0x10](block)` (1.16.2: canonical scanner
+    // 0x14066d3e0; phase handlers 0x1406157f0 / 0x140615340). Calling that getter from here
+    // AV-faulted twice (process_exited_before_ready @ ~767 game-task ticks, no diag line), and an AV
+    // is not a panic `catch_unwind` can contain, so this pass makes no native call: it records the
+    // getter address and sweeps the wrapper's fields.
     let Some(vtbl) = deref(block) else {
         return;
     };
@@ -1465,10 +1295,9 @@ unsafe fn own_load_m28_dispatch(
             q(0xa0),
             q(0xa8)
         ));
-        // Container layout (decoded from getter 2.7.2.0 0x140630770): WorldBlockRes elements live in an inline
-        // array at *(block+0xce0), count *(block+0xcd8), stride 0xb98; caps at element+0x40/+0x48. Dump
-        // count, array base, and element-0's phase/caps + cap0's loadState(+0x88)/lp(+0x78) read-only to
-        // confirm the layout before enabling the array-iteration dispatch.
+        // Container layout (decoded from getter 2.7.2.0 0x140630770): WorldBlockRes elements in an
+        // inline array at *(block+0xce0), count *(block+0xcd8), stride 0xb98; caps at
+        // element+0x40/+0x48. Dumps element 0 and cap0's loadState(+0x88)/lp(+0x78).
         let count =
             unsafe { safe_read_i32(block + WORLDBLOCK_CONTAINER_COUNT_CD8_OFFSET) }.unwrap_or(-1);
         let arr = deref(block + WORLDBLOCK_CONTAINER_ARRAY_CE0_OFFSET).unwrap_or(0);
@@ -1487,19 +1316,12 @@ unsafe fn own_load_m28_dispatch(
     }
 }
 
-/// Save-safe recurring world-stream observer, called from the per-frame game task (not the
-/// title-phase own_stepper_idx10, which stops ticking once SetState5 starts the title->ingame
-/// transition). Runs when `OWN_LOAD_CONTINUE_FIRED` (our menu-free own-load path) is set, so it
-/// never spams during normal play. Pure reads only (safe_read_*; never changes load behavior).
+/// Recurring world-stream observer (pure reads), called from the per-frame game task, since the
+/// title-phase own_stepper_idx10 stops ticking once SetState5 starts. Runs only once
+/// `OWN_LOAD_CONTINUE_FIRED` is set.
 ///
-/// The second entry condition used to be `golden_observe_enabled()` -- a golden baseline mode that
-/// observed a user-driven vanilla load. That gate has returned a literal `false` for long enough
-/// that the mode was unreachable, so the term was deleted rather than left as a branch that reads
-/// like a live alternative. The `ingame_cached == 0` re-derivation below is kept: it is reached on
-/// the own-load path too, whenever the fire-time snapshot came back null.
-///
-/// It re-reads the world-stream from the CACHED title owner + InGameStep (snapshotted at fire time),
-/// not from a fresh own_stepper owner, so it keeps observing through the whole loading screen:
+/// Reads from the title owner + InGameStep cached at fire time, so it observes through the whole
+/// loading screen:
 ///   owner       = OWN_LOAD_OWNER_CACHED              (cached at continue_confirm fire)
 ///   InGameStep  = OWN_LOAD_INGAMESTEP_CACHED         (== owner+0x2e8 at fire; non-null at frame 0)
 ///   MoveMapStep = [InGameStep+0xe8]                  (INGAMESTEP_MOVEMAPSTEP_PTR_OFFSET)
@@ -1510,16 +1332,13 @@ unsafe fn own_load_m28_dispatch(
 ///   c30         = [gm+0xc30]                          (GAME_MAN_SAVED_MAP_C30_OFFSET)
 ///   player_present is resolved by the caller (WorldChrMan/PlayerIns) and passed in.
 ///
-/// `frame=N` advances every active frame (OWN_LOAD_STREAM_RECUR_FRAMES) so a probe sees whether
-/// mms_state advances/sticks and whether block_count stays 0 vs grows across the loading screen.
-/// Publishes the same oracle_own_load_stream_* fields so they keep updating through the load.
+/// `frame=N` (OWN_LOAD_STREAM_RECUR_FRAMES) advances every active frame. Publishes the same
+/// oracle_own_load_stream_* fields.
 pub(crate) unsafe fn own_load_stream_observe_recurring(
     base: usize,
     gm: usize,
     player_present: bool,
 ) {
-    // Run after our own continue_confirm fired (own-load path). This stays pure-read and never
-    // changes load behavior.
     if !OWN_LOAD_CONTINUE_FIRED.load(Ordering::SeqCst) {
         return;
     }
@@ -1532,7 +1351,7 @@ pub(crate) unsafe fn own_load_stream_observe_recurring(
     };
     let owner = OWN_LOAD_OWNER_CACHED.load(Ordering::SeqCst);
     let ingame_cached = OWN_LOAD_INGAMESTEP_CACHED.load(Ordering::SeqCst);
-    // owner+0x48 committed state (5 == PlayGame/streaming after SetState5).
+    // owner+0x48 committed state (5 == PlayGame after SetState5).
     let owner_state = if owner != null && owner != 0 {
         unsafe { safe_read_i32(owner + TITLE_OWNER_STATE_COMMITTED_OFFSET) }
             .map(i64::from)
@@ -1577,7 +1396,7 @@ pub(crate) unsafe fn own_load_stream_observe_recurring(
             .unwrap_or(OWN_LOAD_STREAM_FIELD_UNREAD),
         None => OWN_LOAD_STREAM_FIELD_UNREAD,
     };
-    // Same global, same reason as the sibling snapshot above.
+    // Same `.data` global as in `own_load_stream_telemetry`.
     let iodev = deref(er_game_base::mem::game_data_addr(
         base,
         IODEV_GLOBAL_RVA,
@@ -1603,9 +1422,8 @@ pub(crate) unsafe fn own_load_stream_observe_recurring(
         OWN_LOAD_STREAM_FIELD_UNREAD
     };
     let player_present_i64 = i64::from(player_present);
-    // play_game_submit handoff discriminators (pure reads, no call). InGameStep+0xd8 = pending phase,
-    // InGameStep+0x100 = requested BlockId. req_blockid == saved BlockId means play_game_submit ran;
-    // 0/unset means it did not. UNREAD if the InGameStep handle is null.
+    // play_game_submit handoff: InGameStep+0xd8 = pending phase, InGameStep+0x100 = requested
+    // BlockId (== saved BlockId means play_game_submit ran).
     let ingame_phase = match ingame {
         Some(ig) => unsafe { safe_read_i32(ig + INGAMESTEP_PHASE_D8_OFFSET) }
             .map(i64::from)
@@ -1618,11 +1436,9 @@ pub(crate) unsafe fn own_load_stream_observe_recurring(
             .unwrap_or(OWN_LOAD_STREAM_FIELD_UNREAD),
         None => OWN_LOAD_STREAM_FIELD_UNREAD,
     };
-    // resmgr block-array scan (pure reads, no block->vtable call this round). The target areaId is
-    // derived from req_coord (the low dword's high byte), not hardcoded. We count how many registered
-    // blocks match the target (presence == the registration-vs-streaming discriminator) and collect
-    // the first OBSERVER_AREAID_SAMPLE_MAX distinct areaIds for the log. Scan is clamped to
-    // min(block_count, OBSERVER_BLOCK_SCAN_CAP) and every deref is null/fault-tolerant.
+    // resmgr block-array scan (pure reads): count registered blocks whose areaId matches the one in
+    // req_coord (low dword's high byte), separating a registration gap from a streaming stall, and
+    // sample distinct areaIds. Clamped to OBSERVER_BLOCK_SCAN_CAP.
     let target_area: u8 = if req_coord != OWN_LOAD_STREAM_FIELD_UNREAD {
         (((req_coord as u32) >> TARGET_AREA_FROM_COORD_SHIFT) & TARGET_AREA_FROM_COORD_MASK) as u8
     } else {
@@ -1647,9 +1463,6 @@ pub(crate) unsafe fn own_load_stream_observe_recurring(
             {
                 if area_u8 == target_area {
                     target_block_count += 1;
-                    // `block` is the matched player-area (m28, 0x1c) WorldBlockRes.
-                    // Drive its FD4FileCap(s) to residency via the direct-enqueue lever.
-                    // Double-gated: own_dispatch armed and our own-load continue fired.
                     if own_dispatch_enabled() && OWN_LOAD_CONTINUE_FIRED.load(Ordering::SeqCst) {
                         unsafe {
                             own_load_m28_dispatch(base, block, &deref);
@@ -1670,8 +1483,6 @@ pub(crate) unsafe fn own_load_stream_observe_recurring(
     } else {
         OWN_LOAD_STREAM_FIELD_UNREAD
     };
-    // Publish every frame (the oracle_* fields are the machine-readable progress signal); these now
-    // keep updating through the loading screen because this runs in the recurring game task.
     OWN_LOAD_STREAM_OWNER_STATE.store(owner_state, Ordering::SeqCst);
     OWN_LOAD_STREAM_OWNER_REQ_STATE.store(owner_req_state, Ordering::SeqCst);
     OWN_LOAD_STREAM_MMS_STATE.store(mms_state, Ordering::SeqCst);
@@ -1684,9 +1495,7 @@ pub(crate) unsafe fn own_load_stream_observe_recurring(
     OWN_LOAD_STREAM_INGAME_PHASE.store(ingame_phase, Ordering::SeqCst);
     OWN_LOAD_STREAM_REQ_BLOCKID.store(req_blockid, Ordering::SeqCst);
     OWN_LOAD_STREAM_TARGET_BLOCK_PRESENT.store(target_block_present, Ordering::SeqCst);
-    // WorldBlockRes::Update diagnostic atomics (updated by the wbr_update_hook detour). These tell us
-    // whether the per-block phase machine is ticked at all on our path, and how far any block's phase
-    // advanced / whether the FD4 completion gate ever fired -- the cause-1-vs-cause-2 discriminator.
+    // From `wbr_update_hook`; see the WorldBlockRes::Update section for how to read them.
     let wbr_calls = OWN_LOAD_WBR_UPDATE_CALLS.load(Ordering::SeqCst);
     let wbr_max_phase = OWN_LOAD_WBR_MAX_PHASE.load(Ordering::SeqCst);
     let wbr_any_gate_set = OWN_LOAD_WBR_ANY_GATE_SET.load(Ordering::SeqCst);
@@ -1698,11 +1507,8 @@ pub(crate) unsafe fn own_load_stream_observe_recurring(
         append_autoload_debug(format_args!(
             "own-load-stream: frame={frames} (recurring) owner=0x{owner:x} owner_state={owner_state} owner_req={owner_req_state} ingame=0x{ig:x} mms=0x{mms:x} mms_state={mms_state} resmgr=0x{rm:x} block_count={block_count} req_coord=0x{req_coord:x} io_inflight=0x{io_inflight:x} io_reqhandle=0x{io_reqhandle:x} c30=0x{c30:x} player_present={player_present} wbr_update_calls={wbr_calls} wbr_max_phase=0x{wbr_max_phase:x} wbr_any_gate_set={wbr_any_gate_set}"
         ));
-        // MENUJOB-slot check (autoload-map-orchestrator-menujob): the native Continue installs the
-        // deser->map-load CS::MenuJob at owner+0x130, which STEP_MenuJobWait ticks via ExecuteMenuJob.
-        // Our SetState5 shortcut installs nothing there -> predict owner+0x130 == NULL. A null here while
-        // the native path has a non-null MenuJob (MenuJobResult-family vtable) confirms the lever =
-        // install a MenuJob at owner+0x130. Read-only (no write, no call).
+        // MenuJob slot: the native Continue installs the deser->map-load CS::MenuJob at owner+0x130,
+        // which STEP_MenuJobWait ticks via ExecuteMenuJob.
         let menujob = if owner != null {
             deref(owner + 0x130).unwrap_or(0)
         } else {
@@ -1713,11 +1519,9 @@ pub(crate) unsafe fn own_load_stream_observe_recurring(
         } else {
             0
         };
-        // Job state sweep (menujob-lever-is-start-not-build): owner+0x130 is non-null on our path, so
-        // the job is pre-built; the gap is whether the Continue-confirm started it. Dump the job's
-        // header (state field is ~+0x10 per 1.16.1 dump FUN_1407915b0's dispatch on *(this+0x10); sweep neighbors to
-        // be offset-robust). If the state never advances on our path (stays idle) while native advances
-        // 0->1->2->3->5->6, the lever is the start, not a build. Read-only.
+        // owner+0x130 is non-null on our path (the job is pre-built); the question is whether it was
+        // started. The state field is ~+0x10 (1.16.1 FUN_1407915b0 dispatches on *(this+0x10));
+        // natively it advances 0->1->2->3->5->6. Neighbors are swept too.
         let js = |off: usize| {
             if menujob != 0 {
                 unsafe { safe_read_i32(menujob + off) }.unwrap_or(-1)
@@ -1733,9 +1537,7 @@ pub(crate) unsafe fn own_load_stream_observe_recurring(
             js(0x18),
             js(0x20)
         ));
-        // Second registration-vs-streaming line: did play_game_submit's handoff run (ingame_phase /
-        // req_blockid) and is the coord-derived target block registered (target_block_present) among
-        // the scanned areaIds? Absent target block => registration gap; present but stuck => streaming.
+        // Absent target block => registration gap; present but stuck => streaming.
         let present = target_block_present == i64::from(true);
         append_autoload_debug(format_args!(
             "own-load-blocks: frame={frames} ingame_phase={ingame_phase} req_blockid=0x{req_blockid:x} target_area=0x{target_area:x} target_block_present={present} target_block_count={target_block_count} areaids={distinct_areaids:02x?}"

@@ -3,9 +3,7 @@
 // the cover window, its release, its absolute backstop, and the loading-screen portrait defect
 // detectors.
 //
-// Self-contained: no local crosses either boundary. [`boot_view_present_cover_failed`] lives here
-// rather than in the spine because its only caller is the cover-failure field below, and the unit
-// tests reach it through the flat `telemetry` module the include files all share.
+// Self-contained: no local crosses either boundary.
 
 /// A completed self-pump draw can lose the handoff race before it is presented, so successful
 /// draws must be compared with self-attributed full clears rather than submitted self-presents.
@@ -23,16 +21,8 @@ fn boot_view_present_cover_failed(
 }
 
 fn write_loading_cover_oracles(body: &mut String) {
-    // Removed 2026-07-31: oracle_tpf_texture_registered / _last_rescap /
-    // _bound / _failures / _last_error. All five counters had zero writers -- the TPF cover
-    // texture path never reports through them -- and three carried sentinel initialisers
-    // (ER_TPF_COVER_ERR_NONE and friends), so they emitted a plausible-looking value forever
-    // rather than an obviously-absent 0. `oracle_tpf_texture_key` stays: it is a static string,
-    // not a counter. Re-add these with writers at the register/bind sites if that path is built.
-    // Stats-panel neutral-background wire-up oracles (memory-read telemetry, not screenshot). A
-    // runtime watcher confirms the character render is blanked, each per-slot neutral bg registered
-    // into the repos, and each visible face bind redirected to our key -- all without an image.
-    // `stats_panel_enabled` == the render-blank / stats-panel product mode is active.
+    // Stats-panel neutral background: render blanked, per-slot neutral bg registered into the
+    // repos, each visible face bind redirected to our key.
     push_json_bool(body, "oracle_stats_panel_enabled", stats_panel_enabled());
     push_json_usize(
         body,
@@ -64,10 +54,8 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_stats_panel_last_error",
         STATS_PANEL_LAST_ERROR.load(Ordering::SeqCst),
     );
-    // Stats-panel native text oracles (row-populate push design): native row fills observed,
-    // successful ErStats pushes, and rejected pushes. subs>0 == the attribute line reached the
-    // GFX-edit `ErStats` field (rendered in MenuFont_01) in its own field; failures>0 with
-    // subs==0 == the 05_010 edit was not live (field missing) or SetText rejected the value.
+    // Stats-panel native text: subs > 0 = the attribute line reached the `ErStats` field;
+    // failures > 0 with subs == 0 = the 05_010 edit was not live or SetText rejected the value.
     push_json_usize(
         body,
         "oracle_stats_text_installed",
@@ -103,8 +91,7 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_profile_player_name_push_failures",
         PROFILE_PLAYER_NAME_PUSH_FAILURES.load(Ordering::SeqCst),
     );
-    // 7e7 fail-closed guard: pushes skipped because the resolved component was stale (crash
-    // avoided), plus the last stale component/vtable pointers for root-causing the bad link.
+    // Pushes skipped because the resolved component was stale, plus the last stale pointers.
     push_json_usize(
         body,
         "oracle_stats_text_push_stale_skips",
@@ -120,9 +107,8 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_stats_text_push_stale_last_vt",
         PROFILE_STATS_PUSH_STALE_LAST_VT.load(Ordering::SeqCst),
     );
-    // Per-slot save-stats cache: cache_state 1 == the live `.sl2` was read
-    // and parsed (each row shows its own character's attributes); 2 == read failed (fell back to
-    // the loaded character). decoded == how many of the 10 save slots held a real character.
+    // Per-slot save-stats cache: cache_state 1 = the live `.sl2` was parsed, 2 = read failed (rows
+    // fall back to the loaded character); decoded = save slots holding a real character.
     push_json_usize(
         body,
         "oracle_stats_text_slot_cache_state",
@@ -138,26 +124,17 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_profile_player_name_slot_decoded",
         PROFILE_SLOT_NAMES_DECODED.load(Ordering::SeqCst),
     );
-    // Bit N set == save slot N has a name but no decoded stat block, i.e. its Load Character row
-    // renders the merged header with an empty attribute line and no `WL`. Non-zero is a defect,
-    // not a state: it is the semaphore for the 2026-09-01 report ("the row for the slot we
-    // currently have loaded shows none of the stats"), which reached the user as a visual
-    // observation because `decoded`/`named` were published as two independent counts and nothing
-    // compared them.
+    // Bit N = save slot N has a name but no decoded stat block, so its Load Character row shows an
+    // empty attribute line and no `WL`. Non-zero is a defect.
     push_json_usize(
         body,
         "oracle_stats_text_slot_named_without_stats_mask",
         PROFILE_SLOT_STATS_NAMED_WITHOUT_STATS_MASK.load(Ordering::SeqCst),
     );
-    // Bit N set == live `CS::ProfileSummary` slot N was marked occupied while holding something
-    // that is not a character, sampled at a moment when no save picker owned the rows. That is the
-    // RAM signature of the stale-picker-rows defect: the in-game picker renders by writing its browse-row
-    // labels into these game-owned records, and a restore that does not run leaves `[..] EldenRing`
-    // / `[ new ]` where a character name belongs -- which the user then reads off a loading screen.
-    // Non-zero is a defect, not a state, and it is sticky (`fetch_or`) because the per-frame sweep
-    // heals an orphaned stomp within a frame: a clearable counter would read 0 in the very run that
-    // proved the bug. Read it with `..._scans`, which distinguishes "checked and clean" from
-    // "never checked".
+    // Bit N = live `CS::ProfileSummary` slot N was occupied by something not a character while no
+    // save picker owned the rows (the picker writes its browse-row labels into these records, so a
+    // missed restore leaves `[..] EldenRing` / `[ new ]` there). Sticky (`fetch_or`) because the
+    // per-frame sweep heals it within a frame. `..._scans` = 0 means never checked.
     push_json_usize(
         body,
         "oracle_profile_summary_orphaned_record_mask",
@@ -204,9 +181,8 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_profile_05_010_runtime_edit_output_validated",
         PROFILE_05_010_RUNTIME_EDIT_OUTPUT_VALIDATED.load(Ordering::SeqCst),
     );
-    // Camera-lever (custom profile-portrait viewport) RAM semaphores: a runtime watcher can confirm
-    // the override path ran and produced a sane matrix without an image. See bd
-    // `camera-lever-RE-VERIFIED-offsets-and-call-addrs-2026-06-29`.
+    // Custom profile-portrait camera: whether the override ran and produced a sane matrix (bd
+    // `camera-lever-RE-VERIFIED-offsets-and-call-addrs-2026-06-29`).
     push_json_usize(
         body,
         "oracle_profile_cam_apply_calls",
@@ -232,11 +208,8 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_profile_cam_last_matrix_ok",
         PROFILE_CAM_LAST_MATRIX_OK.load(Ordering::SeqCst) != 0,
     );
-    // Display path (keepalive): the loading-screen image refreshes per-frame only if the
-    // display path (keepalive): the loading-screen image follows the cursor per-frame only if the
-    // Present overlay composites + re-uploads each frame. present_hook_hits = Present detour frames;
-    // overlay_draw_hits = backbuffer composites; overlay_reuploads = per-frame texture rebuilds from a
-    // version-bumped LOADING_BG_PORTRAIT_RGBA (the displayed portrait refreshed, not frozen).
+    // Display path: the loading-screen image refreshes only if the Present overlay composites and
+    // re-uploads each frame. present_hook_hits = Present detour frames.
     push_json_usize(
         body,
         "oracle_profile_readback_some",
@@ -254,9 +227,7 @@ fn write_loading_cover_oracles(body: &mut String) {
     );
     // Swapchain-find reject attribution (present_overlay.rs FIND_STAGE_*): stage 1-4 = chain link
     // null, 5-9 = candidate rejected (6=vt not module-backed, 7=vt in game exe, 8=stability wait,
-    // 9=QI rejected), 10/11 = accepted (exact vtable match / QI fallback). Added after the
-    // 2026-07-15 native-Windows runs where an opaque "chain miss" hid which predicate refused the
-    // real swapchain for three full probes.
+    // 9=QI rejected), 10/11 = accepted (exact vtable match / QI fallback).
     push_json_usize(
         body,
         "oracle_present_find_tries",
@@ -307,9 +278,8 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_present_backbuffer_format",
         PRESENT_BACKBUFFER_FORMAT.load(Ordering::SeqCst),
     );
-    // Presents where we skipped all compositing because the now-loading display window had not opened
-    // yet -- the pure-passthrough gate that keeps our GPU work out of the fragile early-boot crash
-    // window on native Windows. High during boot, stops once now-loading opens.
+    // Presents passed through untouched because the now-loading window had not opened (keeps our
+    // GPU work out of the early-boot crash window on native Windows).
     push_json_usize(
         body,
         "oracle_present_composite_early_skips",
@@ -348,9 +318,7 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_portrait_alpha_cover_pct",
         PORTRAIT_ALPHA_COVER_PCT.load(Ordering::SeqCst),
     );
-    // The raw crop envelope behind that percentage, plus the orbit camera the portrait was
-    // rendered with. Split into `portrait_framing_oracles.rs` because this file has no room left
-    // under the hard size gate; see that file's header for what each key answers.
+    // The raw crop envelope behind that percentage, plus the orbit camera.
     write_portrait_framing_oracles(body);
     // Boot-progress view semaphores: draw_hits = strip composites actually reaching the backbuffer
     // (the pre-Continue black frames are covered); last_permille = displayed progress; milestone_mask/
@@ -376,10 +344,8 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_boot_view_milestone_idx",
         BOOT_VIEW_MILESTONE_IDX.load(Ordering::SeqCst),
     );
-    // Load epoch identity: seq increments on every bar rearm, kind selects
-    // which phase sequence the bar publishes (0 = process boot, 1 = character reload). Together
-    // they make "did the bar actually start a fresh epoch, with the right phase set?" a RAM oracle
-    // instead of something only inferable from the debug log.
+    // Load epoch identity: seq increments on every bar rearm; kind selects the phase sequence
+    // (0 = process boot, 1 = character reload).
     push_json_usize(
         body,
         "oracle_boot_view_epoch_seq",
@@ -429,20 +395,17 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_boot_view_dark_gap_last_native_hits",
         BOOT_VIEW_DARK_GAP_LAST_NATIVE_HITS.load(Ordering::SeqCst),
     );
-    // Cover-window measurability (Phase 1): why the cover last stopped
-    // (0 armed/none, 1 release-fade, 2 fps-bail, 3 can-move world handoff, 4 absolute
-    // BACKSTOP), the last window's rearm->stop duration, and how many times the fps-bail was
-    // resumed by a fresh publish. Reason 4 is the cover having failed, not having worked.
+    // Why the cover last stopped (0 armed/none, 1 release-fade, 2 fps-bail, 3 can-move world
+    // handoff, 4 absolute backstop = a failure), the last window's rearm->stop duration, and
+    // fps-bail resumes by a fresh publish.
     push_json_usize(
         body,
         "oracle_boot_view_stop_reason",
         er_telemetry_core::counters::BOOT_VIEW_STOP_REASON.load(Ordering::SeqCst),
     );
-    // Absolute cover BACKSTOP (user report 2026-08-30). `releases` must stay 0: any nonzero
-    // value means a cover window had no reachable exit and had to be torn down by force, which
-    // is a defect to investigate (start at the CS::LoadingScreen hook install, not the cover).
-    // `trigger` 1 = the world was demonstrably live under an opaque cover, 2 = the window
-    // outlived the wall-clock cover lifetime.
+    // Absolute cover backstop. `releases` must stay 0: non-zero means a cover window had no
+    // reachable exit (start at the CS::LoadingScreen hook install). `trigger` 1 = the world was live
+    // under an opaque cover, 2 = the window outlived the wall-clock cover lifetime.
     push_json_usize(
         body,
         "oracle_boot_view_backstop_releases",
@@ -585,9 +548,8 @@ fn write_loading_cover_oracles(body: &mut String) {
     );
     let pump_stop_reason = BOOT_VIEW_PUMP_STOP_REASON.load(Ordering::SeqCst);
     let boot_view_stopped = BOOT_VIEW_STOPPED.load(Ordering::SeqCst);
-    // A composite attributes its clear before incrementing DRAW_HITS. Read draws first so a
-    // concurrent composite can only make attribution newer than draws, never the reverse tuple
-    // that would latch a false failure while the Present-path clear is still in flight.
+    // A composite attributes its clear before incrementing DRAW_HITS, so draws is read first: a
+    // concurrent composite can then only make attribution newer, never latch a false failure.
     let draws = BOOT_VIEW_DRAW_HITS.load(Ordering::SeqCst);
     let self_presents = BOOT_VIEW_SELF_PRESENTS.load(Ordering::SeqCst);
     let self_full_clears = BOOT_VIEW_SELF_FULL_CLEAR_HITS.load(Ordering::SeqCst);
@@ -737,11 +699,8 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_loading_bg_portrait_rgba_version",
         LOADING_BG_PORTRAIT_RGBA_VERSION.load(Ordering::SeqCst),
     );
-    // Loading-screen portrait bug SEMAPHORES (2026-07-04). Detection runs at capture time
-    // (`note_ls_portrait_capture`, called wherever a portrait RGBA is stored) so a transient
-    // wrong-source frame -- our neutral texture (RGB 30,28,26) flashing in right after Continue (Bug
-    // B), or a too-small 256px head (Bug A) -- cannot slip between telemetry writes. Here we just
-    // publish the latched values.
+    // Loading-screen portrait capture checks, latched at capture time by `note_ls_portrait_capture`
+    // (our neutral texture RGB 30,28,26, or a too-small head).
     push_json_usize(
         body,
         "oracle_ls_portrait_w",
@@ -772,10 +731,8 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_ls_portrait_rejected_publishes",
         LS_PORTRAIT_REJECTED_PUBLISHES.load(Ordering::SeqCst),
     );
-    // Reject attribution. The bare count above cannot say whether the
-    // neutral gate was doing its job or the pipeline broke. `_after_window_publish` is the one
-    // a proof should gate on; `_before_window_publish` is warm-up and expected. Both are scoped
-    // to the current window -- the version counter they derive from is process-cumulative.
+    // Reject attribution per window: `_after_window_publish` is the failure;
+    // `_before_window_publish` is expected warm-up.
     push_json_usize(
         body,
         "oracle_ls_portrait_rejects_before_window_publish",
@@ -798,10 +755,8 @@ fn write_loading_cover_oracles(body: &mut String) {
         "oracle_ls_portrait_reject_last_neutral_pct",
         er_telemetry_core::counters::LS_PORTRAIT_REJECT_LAST_NEUTRAL_PCT.load(Ordering::SeqCst),
     );
-    // Publish identity + race measurability (Phase 1): which character the
-    // published head belongs to (slot+1 / FNV-1a64 name hash; 0 = no head/unknown), the last
-    // measured switch-confirm -> publish latency, and the Phase-3 same-identity bridge holds
-    // (with their outcomes, in `portrait_bridge_hold_oracles.rs`).
+    // Which character the published head belongs to (slot+1 / FNV-1a64 name hash; 0 = unknown)
+    // and the last switch-confirm -> publish latency.
     push_json_usize(
         body,
         "oracle_ls_portrait_slot",

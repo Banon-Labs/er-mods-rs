@@ -8,71 +8,22 @@
 #
 # A clean turn emits nothing (fail-open, like every neighbouring signal).
 #
-# The failure this exists to refuse
-# ---------------------------------
-# Five turn-final sentences from one session, 2026-09-10, each with the action either already
-# dispatched or dispatchable in the same turn:
+# Narrations such as "Re-running it now without the cap.", "Bringing it up to read the pointer
+# chain live:", or ", and I'm starting on that now." after a comma (`TRAILING_FIRST_PERSON_RE` in
+# scripts/cupcake_narrated_action.py). A bare participle names no future, so the future-commitment
+# signal misses it, and its verbs are outside the promissory closer's code-change family.
 #
-#   Re-running it now without the cap.
-#   Rebuilding and relaunching now.
-#   Bringing it up to read the pointer chain live rather than guessing another offset:
-#   Making the empty read diagnosable - logging each of the three hops so the next invasion says
-#     which one returned zero instead of just that one did:
-#   Dispatching a subagent to enumerate the menu builder's rows properly, and unblocking you now by
-#     narrowing the guard:
+# Exemptions:
+#   reported -- the narration carries or is followed by something measured (a number with a unit,
+#               an exit code, a hash, an address, a path, a file name, a fenced output block).
+#   banner   -- the launch or teardown banner AGENTS.md describes before a game launch.
+#   blocked  -- a dependency the agent cannot dissolve (the user's observation or decision, a
+#               credential, sudo, a login, a purchase, a guard refusal, an instruction to stop).
 #
-# The user's words when they called it out:
-#
-#   "'Re-running it now without the cap' me: *points to the rego policy you `MUST` update to
-#    disallow this prose without a stop hook*"
-#
-# They had named the general form twice already in the same session, and `AGENTS.md` names it in
-# the stop-too-early list: "Announcing your own next action instead of taking it".
-#
-# A sixth, one session later, 2026-09-11, which the guard above still missed:
-#
-#   No - feature-gate `er-quickload` instead of forking it, and I'm starting on that now.
-#
-# The user: "There's a rego policy that should have caught you saying 'and I'm starting on that now'
-# and introduced a stophook." The announcement rides in after a comma instead of heading its own
-# sentence, so the anchored first-person arm never reached it -- and a fixture of that turn replayed
-# through all 17 last_assistant_*.sh signals in this repo left every one of them silent. The
-# classifier now carries a trailing arm for it, narrowed by the shape of the sentence rather than by
-# dropping the anchor; see `TRAILING_FIRST_PERSON_RE` in scripts/cupcake_narrated_action.py.
-#
-# Why the neighbouring Stop guards do not catch it
-#   * `last_assistant_future_commitment` needs a first-person future opener ("next run I'll ...",
-#     "I'm going to ..."). A bare participial clause commits nobody and names no future.
-#   * `last_assistant_diagnosis_without_fix` carries the promissory closer, but its gerunds are the
-#     code-change family (fixing, wiring, patching, ...) and its zero-information arm reaches only
-#     the build/launch/run family end-anchored on "now". Four of the five sentences above use a verb
-#     neither list holds, and the fifth is the zero-information arm's own verbatim instance wearing
-#     a semicolon clause, which this signal deliberately leaves to it.
-#   * `last_assistant_described_next_step` needs an impersonal prescription ("the next step is").
-#     The present participle points at now, not next.
-#
-# The exemptions
-#   reported -- the narration carries, or is followed by, something measured: a number with a unit,
-#               an exit code, a hash, an address, a path, a file name, or the fenced block a
-#               command's output lands in. Then the sentence reports rather than announces.
-#   banner   -- the loud launch or teardown banner `AGENTS.md` mandates immediately before a game
-#               launch. It is a required form, and a rule that made it unspeakable would take a
-#               safety announcement away from the user to save a round trip.
-#   blocked  -- a dependency the agent cannot dissolve by working harder: an observation only the
-#               user can make, a credential, sudo, a login, a purchase, a decision that is theirs,
-#               a guard that refused the write, an instruction to stop.
-#
-# Two structural narrowings keep it off ordinary work, and neither is a judgement about intent. A
-# turn that kept going past its last prose exits below, so a mid-turn one-line preamble between two
-# tool calls is never read -- the same line `wall_of_text.rego` draws in its own correction text.
-# And the narration has to be the final sentence of the closing prose, which is what stops it from
-# charging a sentence the zero-information arm already owns.
-#
-# Fenced code is folded to one placeholder, and backtick spans and double-quoted spans are stripped
-# before matching, so quoting these sentences -- this file, the policy, a report about the guard --
-# cannot trip it. The shared half (transcript discovery, turn bucketing) comes from
-# `scripts/cupcake_turn_scan.py` and the classification from `scripts/cupcake_narrated_action.py`,
-# so the guards cannot drift into disagreeing about the same turn.
+# A turn that kept going past its last prose exits below, and the narration must be the final
+# sentence of the closing prose. Fenced code is folded to one placeholder; backticked and
+# double-quoted spans are stripped. Turn scan from `scripts/cupcake_turn_scan.py`, classification
+# from `scripts/cupcake_narrated_action.py`.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT

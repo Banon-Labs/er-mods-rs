@@ -1,10 +1,9 @@
 //! The native `05_010` list's own input and geometry, rebased so ten row models can represent a
 //! listing of any length.
 //!
-//! Split out of `save_picker_menu` on 2026-09-11 when that file crossed the hard size limit. The
-//! seam is not arbitrary: everything here is a detour on, or a direct read of, the game's own list
-//! control -- the vertical menu-event ids, the cursor setter, the wheel delta, the point-to-index
-//! hit test, and the grid's view base. The picker's own logic lives next door and calls into this.
+//! Everything here is a detour on, or a direct read of, the game's own list control -- the vertical
+//! menu-event ids, the cursor setter, the wheel delta, the point-to-index hit test, and the grid's
+//! view base. The picker's own logic lives in `save_picker_menu` and calls into this.
 //!
 //! # Why the list is lied to rather than resized
 //!
@@ -174,21 +173,14 @@ pub(crate) fn save_picker_clear_native_wheel_edges() {
 /// nobody owns, which is the defect run br-20260912-212001-9610 recorded.
 pub(crate) static SAVE_PICKER_WHEEL_EDGES_CONSUMED: AtomicUsize = AtomicUsize::new(0);
 
-/// The INTERLOCK: while the picker owns the screen, the game's own grid never sees a wheel notch.
+/// The interlock: while the picker owns the screen, the game's own grid never sees a wheel notch.
 ///
 /// Two mechanisms can scroll this list for one detent -- the native grid handler and this pump --
-/// and the double scroll is simply both of them running. Every attempt to arbitrate them by timing
-/// failed, and the live log says why: the handler acts later than the tick the detent arrives on and
-/// later than the tick after it too (our step at `+107884ms`, the handler's move only visible at
-/// `+107911ms`), so there is no tick on which the pump can ask "did the game already take this one?"
-/// and get a true answer. Deferring by a fixed number of ticks just moves the guess.
-///
-/// So do not arbitrate: remove one of the two mechanisms. Zeroing the delta here makes the wheel
-/// branch in `0x14073b8c0` (`if (delta.col != 0 || delta.row != 0)`) fall through, so the native
-/// grid performs no view scroll and no cursor move at all, and the pump is the sole owner of the
-/// wheel with no timing assumption anywhere. It also removes the reason the wheel was uneven in the
-/// first place: the native step was gated on the grid's own view base being able to move, which is
-/// false at a clamp, so the game was an unreliable owner even when it was the only one.
+/// and no tick can tell whether the game already took one (the handler acts more than a tick
+/// later). So one is removed: zeroing the delta here makes the wheel branch in `0x14073b8c0`
+/// (`if (delta.col != 0 || delta.row != 0)`) fall through, so the native grid performs no view
+/// scroll and no cursor move, and the pump is the sole owner of the wheel. (The native step was
+/// also gated on the grid's own view base being able to move, which is false at a clamp.)
 ///
 /// Scoped to the picker's own screen, and it silences a read rather than dropping the user's input:
 /// the direction is latched into `SAVE_PICKER_NATIVE_WHEEL_EDGES` on the way past, so the detent
@@ -196,13 +188,9 @@ pub(crate) static SAVE_PICKER_WHEEL_EDGES_CONSUMED: AtomicUsize = AtomicUsize::n
 ///
 /// # Why the latch is here and not only in the host
 ///
-/// It used to be only in the host: the product reads `GetRawInputData` and answers
-/// `take_nav_edges_for`. A standalone shell installs no such reader -- `er-save-game-row` leaves
-/// every `SavePickerMenuHooks` field `None` -- so this detour silenced the game's wheel and handed
-/// the notch to nobody, which made the picker's wheel strictly worse than vanilla's. Run
-/// br-20260912-212001-9610 is 20 `silenced native wheel notch` lines with no step behind any of
-/// them and `scroll_offset=0/25` throughout. Latching here fixes that for every host at once,
-/// because this is the one place a notch is observed no matter who loaded the DLL.
+/// The product reads `GetRawInputData` and answers `take_nav_edges_for`; a standalone shell has no
+/// such reader, so without this latch the silenced notch would reach nobody. This is the one place
+/// a notch is observed no matter who loaded the DLL.
 ///
 /// `out[1]` carries the direction and `out[0]` is always 0 for a wheel: the accessor writes
 /// `(0, -1)` for menu event `0x2c` and `(0, 1)` for `0x2d`, and zeroes both when neither is set.
@@ -301,9 +289,8 @@ pub fn install_save_picker_wheel_delta_hook() {
 /// above so the view base stays pinned exactly as it does for a hover or a click.
 ///
 /// The wrapper around it, `0x14073a040`, additionally fires the owning dialog's
-/// selection-changed callbacks, and it must not be used here: on run br-20260912-231628-6a27 it
-/// stopped the picker's scrolling outright. See bd
-/// `select-and-notify-wrapper-kills-picker-scrolling-2026-09-12`.
+/// selection-changed callbacks, and it must not be used here: it stops the picker's scrolling
+/// outright (run br-20260912-231628-6a27).
 ///
 /// The grid refuses an index at or past its item count (`list+0xd0`) and the refusal is silent:
 /// `0x14073cf10` returns 0, writes no cursor and shows no chrome. A short directory stages fewer
@@ -394,10 +381,8 @@ pub(crate) static SAVE_PICKER_HIT_TEST_REBASED: AtomicUsize = AtomicUsize::new(0
 /// The picker keeps its model's scroll offset in that base so the native scrollbar thumb tracks a
 /// listing far longer than the ten staged records (`save-picker: native scrollbar sync`). For the
 /// hit test that offset is poison: with base 10 against 10 records every visible cell computes an
-/// index >= count, so the pointer hits nothing, nothing is selected, and the game's click
-/// activation has nothing to act on. Clicking therefore worked only while the scrollbar sat at the
-/// very top, where the base happens to be 0 -- reported 2026-08-12, and the same shape as the wheel
-/// dying at a clamped base.
+/// index >= count, so the pointer hits nothing and the game's click activation has nothing to act
+/// on whenever the scrollbar is not at the top.
 ///
 /// Zeroing the base for the duration of the call makes the hit test return a view-relative index
 /// `0..9`, which is exactly the space the ten staged records live in and the space the select hook

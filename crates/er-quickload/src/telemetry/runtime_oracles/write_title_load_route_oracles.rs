@@ -1,15 +1,11 @@
 // Title-time load-route oracles: did a save get deserialized at the boot title, and why.
-//
-// Split into its own include file because `write_game_module_oracles.rs` is already at the repo's
-// hard Rust file-size limit -- adding to it there would fail `scripts/check-rust-file-sizes.py`.
 
 /// Emit the title-time deserialize + picked-summary oracle fields.
 ///
 /// `oracle_title_time_deser_calls` must be 0 on a correct run. Non-zero means a save was
 /// deserialized at the boot title through `0x14067c590` instead of in-world from
-/// `CS::MoveMapStep::DoSaveStuff`, its only caller in the whole image -- the picked-save crash
-/// (`gaitemInsTable[-1]` AV at 1.16.2 `0x67141a`), which before this counter existed left no trace but a
-/// debug log that stopped mid-line with no shutdown sequence.
+/// `CS::MoveMapStep::DoSaveStuff`, its only caller in the image -- the picked-save crash
+/// (`gaitemInsTable[-1]` AV at 1.16.2 `0x67141a`).
 ///
 /// The picked-summary fields alongside it say why that route was taken:
 ///   * `oracle_picked_summary_state` 1 = the game's own boot save-data read had already populated

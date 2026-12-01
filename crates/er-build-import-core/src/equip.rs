@@ -1,10 +1,6 @@
 //! What the character should be *wearing*, as opposed to merely carrying.
 //!
-//! Granting items is only half an import: a build is not reproduced until the
-//! right armaments are in the right hands, the right spells are memorised in the
-//! right order, and the consumables sit in the quickbar positions the author
-//! chose. This module turns a [`BuildDoc`] into that target state, and -- just as
-//! importantly -- refuses to ask for a state the game cannot hold.
+//! Turns a [`BuildDoc`] into the target equipped state, refusing states the game cannot hold.
 //!
 //! # Where the equip data lives in the payload
 //!
@@ -21,52 +17,37 @@
 //! | great rune | `greatRune` | name |
 //! | two-handing | `is2h` | bool |
 //!
-//! The quickbar/pouch split is not guesswork: the planner renders a tool's badge
-//! with `equipIndex < QUICKBAR(10)` -> quickbar `equipIndex + 1`, and otherwise
-//! `equipIndex - 10` selecting up/right/left/down/1/2 out of `POUCH(16)` total
-//! positions. Tools carry no `equipSet` -- the planner never passes a category
-//! for them -- so `equipIndex` is the whole story there.
+//! The quickbar/pouch split follows the planner's badge renderer: `equipIndex < QUICKBAR(10)` ->
+//! quickbar `equipIndex + 1`, otherwise `equipIndex - 10` selects up/right/left/down/1/2 of
+//! `POUCH(16)`. Tools carry no `equipSet`.
 //!
-//! # Loadout sets, and why `equipIndex` alone is not enough
+//! # Loadout sets
 //!
-//! A build carries several named loadouts per category (`sets.weapons`,
-//! `sets.talismans`, `sets.protectors`), one of them flagged `active`. Every
-//! equippable row then carries `equipSet`, an array **indexed by set** whose
-//! value is the equip position that item holds in that set:
+//! A build carries several loadouts per category (`sets.weapons`, `sets.talismans`,
+//! `sets.protectors`), one flagged `active`. Every equippable row carries `equipSet`, an array
+//! **indexed by set** whose value is the position held in that set:
 //!
 //! ```text
 //! {"name": "Nagakiba", "equipSet": [null, null, null, 0]}   // set 3, position 0
 //! ```
 //!
-//! `equipIndex` is a *cache* of `equipSet[active]`, nothing more. The planner
-//! writes both together (`setSlotEquipIndex` assigns `equipIndex` and then
-//! `equipSet[activeIndex]`), rewrites `equipIndex` from `equipSet` whenever the
-//! author switches set, and `splice`s `equipSet` when a set is deleted -- which
-//! is what proves the array is positional by set rather than a list of set ids.
-//! A row with no `equipSet` at all predates sets; the planner's own migration
-//! turns it into `[equipIndex]`, i.e. set 0.
-//!
-//! Reading `equipSet` at the active index therefore selects the *same* rows that
-//! `equipIndex` did. It is not a bug fix on its own -- it is what makes the
-//! selection derived rather than inherited, so a build whose active set is not
-//! set 0 cannot quietly import the wrong loadout.
+//! `equipIndex` is a cache of `equipSet[active]`: the planner's `setSlotEquipIndex` writes both,
+//! rewrites the cache on a set switch, and `splice`s `equipSet` when a set is deleted (so the array
+//! is positional by set). A row with no `equipSet` predates sets; the planner's migration makes it
+//! `[equipIndex]`, set 0. Reading `equipSet` at the active index keeps a build whose active set is
+//! not 0 from importing the wrong loadout.
 //!
 //! # Contested positions
 //!
-//! Real payloads do contradict themselves: several rows can claim one position
-//! *within the active set*, because the planner never clears the position off the
-//! row that used to hold it. Build `82086df03c4b8e` has three rows on armament
-//! position 0 and two on position 4. That is not recoverable from the data, so
-//! the tie is broken the way the planner's own equip-slot components break it,
-//! and every loser is reported:
+//! Several rows can claim one position within the active set, because the planner never clears the
+//! position off the previous row (build `82086df03c4b8e`: three rows on armament position 0, two on
+//! 4). Ties break as the planner's equip-slot components do, and every loser is reported:
 //!
 //! * armaments, talismans, quickbar and pouch **fold last-wins** --
-//!   `slots.filter(equipIndex != null).reduce((acc, s) => (acc[s.equipIndex] = s, acc))`
-//!   overwrites, so the row latest in the list is the one the author sees;
+//!   `slots.filter(equipIndex != null).reduce((acc, s) => (acc[s.equipIndex] = s, acc))`;
 //! * armour takes the **first** -- `slots.find(s => s.equipIndex != null)`.
 //!
-//! Losers land in [`EquipPlan::rejected`] as well as [`EquipPlan::contested`], so
-//! a caller that only counts rejections still cannot miss a collision.
+//! Losers land in [`EquipPlan::rejected`] as well as [`EquipPlan::contested`].
 
 use crate::catalog::{Catalog, Entry, Kind};
 use crate::model::BuildDoc;
@@ -83,17 +64,13 @@ pub const POUCH_SLOTS: usize = 6;
 /// Physick tear slots.
 pub const PHYSICK_SLOTS: usize = 2;
 
-// The armament slot map, owned here because two directions now use it.
+// The planner blocks its six armament indices three per hand (`equipIndex >= 3 ? row 1 : row 0`);
+// `ChrAsmSlot` interleaves them (`0 = WeaponLeft1, 1 = WeaponRight1, 2 = WeaponLeft2`, ...). One
+// table serves both directions so they cannot drift into a hand swap.
 //
-// The planner blocks its six armament indices three-per-hand (`equipIndex >= 3 ? row 1 : row 0`),
-// while `ChrAsmSlot` INTERLEAVES them (`0 = WeaponLeft1, 1 = WeaponRight1, 2 = WeaponLeft2`, ...).
-// The importer needs planner -> slot; the exporter needs slot -> planner. Keeping one table and
-// deriving both means the pair cannot drift into a hand swap that only shows up in a round trip.
-//
-// Inferred, and the one mapping in the importer not proven from the binary: the planner's first
-// block is taken to be the right hand, because the game's own Status screen lists `R Armament 1..3`
-// before `L Armament 1..3` and the planner mirrors that layout. If imported builds come out
-// hand-swapped, this table is the single line to flip -- and flipping it moves both directions at
+// INFERRED: the planner's first block is the right hand, because the Status screen lists
+// `R Armament 1..3` before `L Armament 1..3` and the planner mirrors it. If imports come out
+// hand-swapped, flip this table.
 // once, which is the whole reason it is here.
 
 /// `ChrAsmSlot` of each planner armament index, in planner order.
@@ -128,17 +105,15 @@ pub fn armament_planner_index(slot: i32) -> Option<u32> {
 
 /// `ChrAsmSlot` of the first ammunition position; the other three follow consecutively.
 ///
-/// `ChrAsmSlot` runs `Arrow1 = 6, Bolt1 = 7, Arrow2 = 8, Bolt2 = 9` -- the two kinds INTERLEAVE,
-/// which is why [`crate::model::Ammo::positions`] yields them in that order rather than in the
-/// planner's grouped one. (`Arrow3 = 10` and `Bolt3 = 11` exist in the enum and the engine's own
-/// bound accepts them -- `GetEquipmentGaitemHandleBySlot` validates `(uint)(slot + 6) < 0x12` --
-/// but the planner offers only four positions, so only four are ever asked for.)
+/// `ChrAsmSlot` runs `Arrow1 = 6, Bolt1 = 7, Arrow2 = 8, Bolt2 = 9`, interleaving the kinds (hence
+/// [`crate::model::Ammo::positions`]'s order). `Arrow3 = 10` and `Bolt3 = 11` exist and
+/// `GetEquipmentGaitemHandleBySlot` accepts them (`(uint)(slot + 6) < 0x12`), but the planner
+/// offers four positions.
 pub const CHR_ASM_SLOT_AMMO_1: i32 = 6;
 /// Ammunition positions a build can fill: arrows 1-2 and bolts 1-2.
 pub const AMMO_SLOTS: usize = 4;
 
-// The slot count and the key table describe the same four positions, from two modules. A mismatch
-// would truncate one direction against the other rather than fail, so it fails here instead.
+// The slot count and the key table describe the same four positions; a mismatch fails here.
 const _: () = assert!(crate::model::AMMO_POSITION_KEYS.len() == AMMO_SLOTS);
 
 /// `ChrAsmSlot::ProtectorHead`; chest, hands and legs follow consecutively.
@@ -148,9 +123,7 @@ pub const CHR_ASM_SLOT_ACCESSORY_1: i32 = 17;
 /// `ChrAsmSlot` of quickbar position 0; the pouch continues at `+10`.
 ///
 /// `ConvertChrAsmSlotToQuickItemOrPouchSlot` (`0x1402470b0`) maps `0x16..0x1F` to quickbar
-/// `0..9` and `0x20..0x25` to pouch `10..15`, so the native slot is the planner position plus
-/// `0x16`. Held here rather than in the runtime crate because the plan and the runtime must
-/// agree on it, and a second copy is a second thing to get wrong.
+/// `0..9` and `0x20..0x25` to pouch `10..15`.
 pub const CHR_ASM_SLOT_QUICK_BASE: i32 = 0x16;
 /// `ChrAsmSlot::GreatRune`, one position past the pouch -- the same dispatcher's `index == 16`.
 pub const CHR_ASM_SLOT_GREAT_RUNE: i32 = 0x26;
@@ -167,15 +140,11 @@ pub struct EquipRef {
     pub param_id: u32,
     /// Other category-tagged ids the game files this same item under.
     ///
-    /// The equip asks the inventory "where is item X". That question has to be asked about every
-    /// row the item can be, not just the row the catalog answered with, for exactly the reason
-    /// [`Grant::also_known_as`](crate::plan::Grant::also_known_as) carries the same list: an
-    /// upgraded flask or talisman is a different goods row from the unupgraded one, so a
-    /// character who has drunk one Sacred Tear does not hold the id the build named. Two
-    /// consecutive live imports reported the Crimson and Cerulean flasks `NOT-IN-INVENTORY`
-    /// while they were in the player's pouch, once per row of the unupgraded name.
-    ///
-    /// Empty for the overwhelming majority of items. Never contains [`Self::item_id`].
+    /// The equip asks the inventory about every row the item can be, as
+    /// [`Grant::also_known_as`](crate::plan::Grant::also_known_as) does: an upgraded flask or
+    /// talisman is a different goods row (live imports reported the Crimson and Cerulean flasks
+    /// `NOT-IN-INVENTORY` while they sat in the pouch). Usually empty; never contains
+    /// [`Self::item_id`].
     pub also_known_as: Vec<u32>,
     /// Display name, for logs.
     pub name: String,
@@ -184,9 +153,8 @@ pub struct EquipRef {
 impl EquipRef {
     /// Resolve one equip position's item, carrying every id the game files it under.
     ///
-    /// `offset` is an armament's affinity. It is added to the alternates as well as to the
-    /// primary so the whole list stays in one id space -- the same treatment the grant planner
-    /// gives `Grant::also_known_as`.
+    /// `offset` is an armament's affinity, added to the alternates too so the list stays in one id
+    /// space.
     fn resolve(catalog: &dyn Catalog, kind: Kind, name: &str, found: Entry, offset: u32) -> Self {
         let item_id = found.full_item_id + offset;
         Self {
@@ -214,10 +182,8 @@ pub struct Rejected {
 
 /// A position claimed by more than one row of the active set.
 ///
-/// Not an error in the importer: the payload itself says two things at once, and
-/// this records which one was believed. The winner is chosen by the same rule the
-/// planner's own equip-slot components use, so the import matches what the build's
-/// author sees on screen.
+/// The payload says two things at once; the winner follows the planner's own equip-slot rule, so
+/// the import matches what the author sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Contested {
     /// Which position, e.g. `armament slot 0`.
@@ -230,11 +196,9 @@ pub struct Contested {
 
 /// How much the character can actually hold.
 ///
-/// Defaults describe a character that has received the setup items an import
-/// grants alongside the build: three Talisman Pouches (1 base + 3 = 4 slots) and
-/// eight Memory Stones (1 base + 8 = 9 memorisation slots). Callers that know
-/// better -- because they read the live character -- should say so rather than
-/// let the import overrun and have the game silently drop spells.
+/// Defaults assume the setup items an import grants: three Talisman Pouches (4 slots) and eight
+/// Memory Stones (9 memorisation slots). Callers that read the live character should pass its
+/// numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capacity {
     /// Talisman slots available.
@@ -295,21 +259,16 @@ impl EquipPlan {
 
     /// Total number of equip positions this plan will actually write.
     ///
-    /// Derived from [`EquipPlan::positions`] rather than counted independently, because two
-    /// counts of the same thing are two chances to disagree -- and when they disagreed, the
-    /// larger one was printed as the denominator of a score the smaller one had already passed.
-    /// Spells are not included: they are memorised by a different native and reported on their
-    /// own line with their own denominator.
+    /// Derived from [`EquipPlan::positions`] so the two cannot disagree. Spells are excluded: they
+    /// are memorised by a different native with their own denominator.
     pub fn occupied(&self) -> usize {
         self.positions().len()
     }
 
     /// Every position this plan intends to fill, in the order they are written.
     ///
-    /// This is the denominator. A position that never reaches a slot has to show up here and
-    /// then fail to be accounted for, which is what makes it visible; a pass that reports a
-    /// score against the subset it happened to attempt can print a perfect run while dropping
-    /// everything it never tried.
+    /// This is the denominator: a position never reached still appears here and fails to be
+    /// accounted for.
     pub fn positions(&self) -> Vec<PlannedPosition> {
         let mut out = Vec::new();
 
@@ -410,29 +369,13 @@ impl EquipPlan {
 
     /// Every position this plan deliberately leaves empty, in the order they are cleared.
     ///
-    /// # Why a build has to say "nothing here", and why it could not until now
+    /// [`EquipPlan::positions`] yields only occupied entries, so without this importing build B
+    /// over build A left the union of both. `equipSet` carries a hole for every position the author
+    /// left empty, so an empty position is an instruction.
     ///
-    /// [`EquipPlan::positions`] yields only the occupied entries, so a `None` was indistinguishable
-    /// from a position the plan had no opinion about. Importing build B onto a character that had
-    /// imported build A therefore produced the union of the two: B's talisman in slot 1, A's
-    /// leftover talisman still in slot 2, and nothing anywhere saying the character no longer
-    /// matched the page it was imported from. The same held for a quickbar the new build fills
-    /// three of, a great rune it does not use, and an off-hand it leaves bare.
-    ///
-    /// A build document is a statement about the whole character -- `equipSet` carries a hole for
-    /// every position the author left empty, exactly as it carries an index for every one they
-    /// filled -- so an empty position is an instruction, not an absence of one.
-    ///
-    /// # What this does not touch
-    ///
-    /// The physick. Its two tear slots are written by a different native and a build that names no
-    /// tear is far more often a build authored before the planner modelled the flask than a
-    /// deliberate "empty the flask", so clearing it would break more builds than it fixed. The
-    /// asymmetry is deliberate and is the one place this method is not the complement of
-    /// [`EquipPlan::positions`].
-    ///
-    /// Clearing a position does not destroy anything: the item stays in the inventory and only
-    /// stops being worn.
+    /// The physick is excluded: a build naming no tear usually predates the planner's flask
+    /// support, so clearing it would break more builds than it fixes. Clearing destroys nothing;
+    /// the item stays in the inventory.
     pub fn vacancies(&self) -> Vec<PlannedVacancy> {
         let mut out = Vec::new();
         let mut vacate = |kind: PositionKind, slot: Option<i32>, index: usize| {
@@ -519,9 +462,8 @@ impl EquipPlan {
 /// One position the plan deliberately leaves empty, and the slot that has to be cleared to make
 /// it so.
 ///
-/// Deliberately not a [`PlannedPosition`] with an absent item: the two are written by different
-/// calls, counted against different denominators, and a type that can express both is a type a
-/// caller can pass to the wrong one.
+/// Not a [`PlannedPosition`] with no item: the two are written by different calls against
+/// different denominators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlannedVacancy {
     /// Which family of position this is. Decides which native clears it.
@@ -541,19 +483,17 @@ impl PlannedVacancy {
 
 /// What kind of equip position a plan entry targets.
 ///
-/// The kinds are not cosmetic: they select which native writes the position and which read-back
-/// can prove it. Armaments, armour and talismans are `ChrAsm` equipment entries; quickbar, pouch
-/// and great rune go through a different dispatcher entirely; the physick is a plain field.
+/// The kind selects which native writes the position and which read-back proves it: `ChrAsm`
+/// entries (armaments, armour, talismans), the quick/pouch/rune dispatcher, or a plain field
+/// (physick).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionKind {
     /// A hand slot.
     Armament,
     /// An arrow or bolt position.
     ///
-    /// A kind of its own rather than an [`PositionKind::Armament`]: it is written by the same
-    /// `ChrAsm` path, but nothing minted an instance for it, its id carries no upgrade level to
-    /// normalise away in the read-back, and calling it an armament is what would send a quiver of
-    /// arrows down the gem-mounting grant path.
+    /// Not an [`PositionKind::Armament`]: written by the same `ChrAsm` path, but nothing is minted
+    /// for it, it has no level digits to normalise, and the armament grant path would mount a gem.
     Ammo,
     /// One of the four armour pieces.
     Protector,
@@ -627,8 +567,7 @@ impl PlannedPosition {
 pub enum PositionResult {
     /// The position holds the requested item, read back after writing.
     Verified,
-    /// It already held it, so nothing was written. Equipping into the slot an item already
-    /// occupies toggles it off, so this is a success, not a skip.
+    /// It already held it, so nothing was written (re-equipping toggles it off).
     Already,
     /// The grant did not land, so there was nothing to equip.
     NotInInventory,
@@ -639,8 +578,7 @@ pub enum PositionResult {
         /// The id actually found.
         actual: i32,
     },
-    /// Nothing was attempted, and why. Always a failure: an unattempted position is exactly the
-    /// thing that used to vanish out of the denominator.
+    /// Nothing was attempted, and why. Always a failure.
     NotAttempted(&'static str),
 }
 
@@ -675,13 +613,11 @@ pub struct LedgerCounts {
     pub already: usize,
     /// Positions that were attempted and did not end up right.
     ///
-    /// The sum of [`Self::mismatched`], [`Self::not_in_inventory`] and [`Self::not_attempted`],
-    /// kept as one number because the headline reports failure as one number.
+    /// The sum of [`Self::mismatched`], [`Self::not_in_inventory`] and [`Self::not_attempted`].
     pub failed: usize,
     /// Positions that were written and read back holding something else.
     pub mismatched: usize,
-    /// Positions whose item could not be found in the character's inventory, so nothing was
-    /// written.
+    /// Positions whose item was not in the inventory, so nothing was written.
     pub not_in_inventory: usize,
     /// Positions the pass reached and deliberately did not write, with a reason.
     pub not_attempted: usize,
@@ -708,13 +644,8 @@ impl LedgerCounts {
 
 /// Every planned position, and what became of it.
 ///
-/// # Why this exists
-///
-/// The importer used to report equipping as `verified / attempted`. When a whole family of
-/// positions was never attempted, they left the denominator with them, and a run that dropped
-/// them printed `10/10 verified` -- a perfect score for a partial import. The ledger is
-/// constructed from [`EquipPlan::positions`] before anything is written, so a position that is
-/// never visited stays in the ledger as `unaccounted` and shows up in the headline.
+/// Built from [`EquipPlan::positions`] before anything is written, so a position never visited
+/// stays as `unaccounted` and shows in the headline instead of leaving the denominator.
 #[derive(Debug, Clone, Default)]
 pub struct EquipLedger {
     planned: Vec<PlannedPosition>,
@@ -743,8 +674,8 @@ impl EquipLedger {
 
     /// Record against the first position of `kind` at position `index` within that kind.
     ///
-    /// Returns whether a planned position matched. A `false` is itself an accounting fault: it
-    /// means something was written that the plan never asked for.
+    ///
+    /// `false` is an accounting fault: something was written that the plan never asked for.
     pub fn record_kind(
         &mut self,
         kind: PositionKind,
@@ -784,19 +715,11 @@ impl EquipLedger {
         counts
     }
 
-    /// The balance. Planned, reached, still holding the build's item at the end -- with the
-    /// difference between each pair named on the same line.
+    /// The balance: planned, reached, and still holding the build's item at the end, with each
+    /// difference named on the same line.
     ///
-    /// This exists because the numbers that would have caught the last defect were all present
-    /// and none of them were subtracted from each other. One run printed `25 planned` and
-    /// `5 failed` in the same line and `3 position(s) NO LONGER hold what was written` three
-    /// lines above it, and nobody could tell from the log whether that was 5 casualties or 8, or
-    /// which of them had ever been right. A pass that quietly drops a fifth of its work is the
-    /// failure; a pass that cannot say how much it dropped is how that survives.
-    ///
-    /// `stripped` is the number of positions that passed their own read-back and were wrong
-    /// again by the end -- the only ones anything can be said to have taken back off. It is the
-    /// caller's because only the pass can observe it.
+    /// `stripped` is the number of positions that passed their own read-back and were wrong by the
+    /// end; only the pass can observe it.
     pub fn balance(&self, stripped: usize) -> String {
         let counts = self.counts();
         format!(
@@ -828,8 +751,7 @@ impl EquipLedger {
             .collect()
     }
 
-    /// The one line. It reconciles against the plan, and when it does not, it says which
-    /// positions are missing by name on the same line.
+    /// The one line, reconciled against the plan, naming missing positions when it does not.
     pub fn headline(&self) -> String {
         let counts = self.counts();
         let head = format!(
@@ -864,9 +786,9 @@ const FAILURES_ON_THE_HEADLINE: usize = 6;
 
 /// Compute the target equipment state for `doc`.
 ///
-/// Only the active set of each category is equipped, and a position two rows of
-/// that set both claim is resolved -- never silently -- into
-/// [`EquipPlan::contested`] as well as [`EquipPlan::rejected`].
+///
+/// Only the active set of each category is equipped; a position two rows of it claim is resolved
+/// into [`EquipPlan::contested`] and [`EquipPlan::rejected`].
 pub fn equip_plan(doc: &BuildDoc, catalog: &dyn Catalog, capacity: Capacity) -> EquipPlan {
     let mut out = EquipPlan {
         armaments: vec![None; ARMAMENT_SLOTS],
@@ -907,19 +829,13 @@ pub fn equip_plan(doc: &BuildDoc, catalog: &dyn Catalog, capacity: Capacity) -> 
         &mut out.contested,
     );
 
-    // Armour carries a set membership, not a position: the planner writes a
-    // constant `1` for every worn piece and resolves the part by which list the
-    // row lives in, so the value is deliberately not read here.
+    // Armour carries set membership, not a position: the planner writes a constant `1` for every
+    // worn piece and the list names the part.
     //
     // Two rows of one part can both carry that membership, and then the `equipIndex` cache is
-    // the only thing that separates them. Measured on the payload for build `1fb907af574a44`,
-    // 2026-09-10: every part listed the worn piece with `equipSet: [1]` and `equipIndex: 1`, and
-    // a second row at `order 0` with `equipSet: [1]` and `equipIndex: null`. Sorting by `order`
-    // under `FirstWins` handed all four parts to the phantom, so the character came out in
-    // Circlet of Light and Beast Champion Armor instead of the Verdigris set the build asks for.
-    // The same author's `e316f03a794492` lists exactly one row per part, carrying both keys, and
-    // imported correctly -- which is what identifies the cache as the discriminator rather than
-    // the order.
+    // the discriminator. Measured on build `1fb907af574a44`, 2026-09-10: each part listed the worn
+    // piece with `equipSet: [1]`, `equipIndex: 1`, and a second row at `order 0` with
+    // `equipSet: [1]`, `equipIndex: null`; ordering by `order` under `FirstWins` picked that one.
     let active_protectors = doc.sets.active_protectors();
     for (part, list) in &doc.protectors {
         let worn: Vec<&crate::model::Slot> = list
@@ -927,8 +843,7 @@ pub fn equip_plan(doc: &BuildDoc, catalog: &dyn Catalog, capacity: Capacity) -> 
             .iter()
             .filter(|slot| slot.equip_index_in_active_set(active_protectors).is_some())
             .collect();
-        // Only when the two kinds coexist. A payload whose worn row carries no cache -- anything
-        // written before the planner kept one -- is left exactly as it was.
+        // Only when both kinds coexist; a payload without the cache is left as it was.
         let cached = worn.iter().any(|slot| slot.equip_index.is_some());
         let mut claims = Vec::new();
         for slot in worn {
@@ -1001,8 +916,8 @@ pub fn equip_plan(doc: &BuildDoc, catalog: &dyn Catalog, capacity: Capacity) -> 
         &mut out.contested,
     );
 
-    // Spells carry no equip position; memorisation follows `order`, and the
-    // memory slot count -- not the build -- decides how many actually fit.
+    // Spells carry no equip position; memorisation follows `order`, and the memory slot count
+    // decides how many fit.
     let mut spells: Vec<_> = doc.spells.slots.iter().collect();
     spells.sort_by_key(|slot| slot.order);
     for slot in spells {
@@ -1096,11 +1011,8 @@ pub fn equip_plan(doc: &BuildDoc, catalog: &dyn Catalog, capacity: Capacity) -> 
         &mut out.contested,
     );
 
-    // Ammunition needs no contest. Every other category can put two rows on one position, because
-    // the planner leaves a stale `equipIndex` on the row that used to hold it; ammo cannot, because
-    // the position is the key -- an object has one value per key, and the planner deletes the key
-    // when the slot is emptied. So this is a plain walk rather than a `settle`, and there is
-    // nothing for `contested` to record.
+    // Ammunition needs no contest: the position is the object key, so one value per position, and
+    // the planner deletes the key when the slot is emptied.
     out.ammo = vec![None; AMMO_SLOTS];
     for (index, (key, name)) in doc.items.ammo.positions().into_iter().enumerate() {
         let Some(name) = name else { continue };
@@ -1110,8 +1022,7 @@ pub fn equip_plan(doc: &BuildDoc, catalog: &dyn Catalog, capacity: Capacity) -> 
             }
             None => out.rejected.push(Rejected {
                 name: name.to_owned(),
-                // Named by the planner's own key rather than by the slot number: `arrow1` is what
-                // the author sees, and 6 is what the engine calls it.
+                // Named by the planner key (`arrow1`), not the engine slot number.
                 reason: format!("ammo not in catalog (position {key})"),
             }),
         }
@@ -1134,8 +1045,7 @@ pub fn equip_plan(doc: &BuildDoc, catalog: &dyn Catalog, capacity: Capacity) -> 
 
 /// One row of the active set asking for one position.
 struct Claim {
-    /// The row's position in its category list, which is the order the planner
-    /// folds them in.
+    /// The row's position in its category list, the order the planner folds them in.
     order: i64,
     /// The position asked for.
     index: usize,
@@ -1145,8 +1055,8 @@ struct Claim {
 
 /// Which claimant a contested position goes to.
 ///
-/// Both values are copied from the planner's own components rather than chosen:
-/// see the module docs.
+///
+/// Both copied from the planner's own components (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Contest {
     /// The row latest in the list, as a `reduce` that overwrites produces.
@@ -1157,8 +1067,8 @@ enum Contest {
 
 /// Place every claim, resolving collisions and reporting them.
 ///
-/// Claims are folded in `order`, so the outcome depends on the payload's own
-/// numbering rather than on however the slot list happened to be serialised.
+///
+/// Claims are folded in `order`, so the outcome follows the payload's numbering, not serialisation.
 fn settle(
     slots: &mut [Option<EquipRef>],
     mut claims: Vec<Claim>,

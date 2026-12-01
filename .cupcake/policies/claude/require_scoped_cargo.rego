@@ -57,28 +57,12 @@ import data.cupcake.system.commands
 command := object.get(input.tool_input, "command", "")
 
 # --- detection ---------------------------------------------------------------
-# A `cargo` counts only where a shell would run it: in command position of a
-# statement, read from the executed decomposition in `.cupcake/system/commands.rego`.
+# A `cargo` counts only in command position of a statement, over the executed decomposition: a
+# commit message describing `cargo build` is operands of `git`, `bash -c 'cargo build'` has `cargo`
+# at position 0 of its payload, `$(cargo build)` keeps `(` as a separator, and a heredoc body no
+# shell reads is skipped (`commands.data_heredoc_spans`).
 #
-# This used to be one regex over the whole command with quotes left in, so that
-# `bash -c 'cargo build'` was caught. It also caught every quoted mention: on
-# 2026-10-02 `git commit -m "..."` was denied because the message described a
-# `cargo build`, and the git-commit text exemption that was meant to cover that
-# shape gave up on any message holding a backtick, a parenthesis or a heredoc.
-#
-# The decomposition answers both halves without an exemption. A quoted operand has
-# its separators blanked, so the words inside it follow `git`, `echo` or `bd` and are
-# that command's operands, never a program. A shell wrapper's payload is decomposed
-# as an executed text of its own, so `bash -c 'cargo build'` still has `cargo` at
-# position 0. Command substitution keeps the raw text, so `$(cargo build)` still
-# reads `(` as a separator and is denied. A heredoc body that no shell reads is
-# skipped through `commands.data_heredoc_spans`, the same narrowing
-# `no_whole_check_sh` uses; a body fed to a shell keeps its words.
-#
-# Unquoted newlines arrive in production as `; ` -- `scripts/cupcake-hook.sh`
-# rewrites them before the engine sees the command -- while `opa test` sees the raw
-# text. Turning the newline into a separator here makes both read the same
-# statements. Newlines inside quotes were blanked by the decomposition already.
+# Newlines become separators, as the hook shim delivers them (`; `) and `opa test` does not.
 executed_word_lists contains words if {
 	some text in commands.input_executed_texts
 	words := commands.command_slot_words(replace(replace(text, "\r", "\n"), "\n", " ; "))
@@ -87,25 +71,16 @@ executed_word_lists contains words if {
 # Compiling subcommands. `cargo fmt`, `metadata`, `tree` and `--version` are not in it.
 compiling_subcommand := {"build", "test", "check", "clippy", "bench", "doc"}
 
-# `cargo`, `~/.cargo/bin/cargo`, `/usr/bin/cargo`. Quote characters are trimmed
-# because the decomposition keeps them on the word (`"cargo" build` runs cargo),
-# and a leading backtick marks a command substitution the raw text kept whole.
-# Closing parentheses and braces are trimmed because the word split only cuts at
-# an opening `(`, so `(cd x && cargo check)` ends on the word `check)`.
+# `cargo`, `~/.cargo/bin/cargo`, `/usr/bin/cargo`. Quotes are trimmed (`"cargo" build` runs cargo),
+# a leading backtick (a kept substitution), and closing `)`/`}`, since the split cuts only at `(`.
 cargo_word(word) if bare_word(word) == "cargo"
 
 cargo_word(word) if endswith(bare_word(word), "/cargo")
 
 bare_word(word) := trim(word, "\"'`(){}")
 
-# The word at `index` is the program its statement runs, read by the shared test.
-#
-# This guard used to carry its own copy of that test with four extra prefixes: a brace
-# group's `{`, a negation's `!`, `time` and `xargs`. The first two are shared wrappers now
-# and the last two are exec launchers there, and the shared test also follows the launchers
-# this copy did not know: `chrt --idle 0 cargo build`, `taskset -c 0-3 cargo build` and
-# `ionice -c 3 cargo build` built the whole workspace and were allowed until 2026-11-19. See
-# "EXEC LAUNCHERS" in `.cupcake/system/commands.rego`.
+# The word at `index` is its statement's program, launchers followed (`chrt --idle 0 cargo build`);
+# see "Exec launchers" in `.cupcake/system/commands.rego`.
 in_command_slot(words, index) if commands.launched_word_in_command_slot(words, index)
 
 # A backtick opening the word is a command substitution, which runs whatever

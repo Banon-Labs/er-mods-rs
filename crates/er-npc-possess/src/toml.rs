@@ -1,34 +1,20 @@
 //! A hand-rolled reader for the subset of TOML this DLL's config file uses.
 //!
-//! Hand-parsed rather than pulled through a TOML crate, for the same reason
-//! `er-enemynpc-effects` and `er-refill-all` are: a settings file read once a second in a DLL
-//! cross-compiled into the game process does not justify a dependency. Those two get away with a
-//! four-line `find the key, split on '='` helper because their whole schema is flat. This one is
-//! not -- it has named tables, and an open-ended family of them (`[chr.c4500]`, one per character
-//! id the player wants to override), so "which section is this key in" is a question the parser
-//! has to answer rather than ignore.
+//! No TOML crate dependency (as in `er-enemynpc-effects` and `er-refill-all`), but this schema has
+//! named and open-ended tables (`[chr.c4500]`), so sections are tracked.
 //!
-//! # What it accepts, and why each piece is here
+//! Accepts:
 //!
-//! * `key = value` at the top level, and inside `[section]` / `[section.sub]` headers.
-//! * **Unknown sections and unknown keys are carried, never rejected.** `[chr.cXXXX]` is
-//!   open-ended by design and a later layer adds more tables; a parser that refused what it did
-//!   not recognise would turn every forward-looking edit into a file the DLL says is broken.
-//! * Arrays of scalars -- `bands_m = [4.0, 12.0]`, `unusable = [3300, 3301]`.
-//! * One level of inline table -- `pin = { r2 = 3046 }`.
-//! * Several assignments on one line separated by `;`. Real TOML does not allow this and the
-//!   shipped default file does not use it, but the schema this crate was handed was written that
-//!   way, so a file a player copies from a plan or a wiki page parses instead of silently losing
-//!   every assignment after the first.
-//! * `#` comments, to end of line, outside quotes.
+//! * `key = value` at the top level and under `[section]` / `[section.sub]` headers;
+//! * unknown sections and keys, carried rather than rejected;
+//! * arrays of scalars (`bands_m = [4.0, 12.0]`) and one level of inline table
+//!   (`pin = { r2 = 3046 }`);
+//! * several `;`-separated assignments on one line (not real TOML, but the schema was written
+//!   that way);
+//! * `#` comments outside quotes.
 //!
-//! # What it does not do
-//!
-//! No multi-line values, no `"""` strings, no `[[array of tables]]` semantics (a `[[x]]` header
-//! is read as the section `x`, which is enough not to lose the keys under it), no escape
-//! sequences inside strings, and no type system -- every value comes back as text and the caller
-//! decides what it is. Anything this cannot represent belongs in a second file rather than a
-//! second parser.
+//! No multi-line values, `"""` strings, `[[array of tables]]` semantics (`[[x]]` reads as section
+//! `x`), escapes, or types: every value is text.
 
 // Windows-only crate in practice; this module is pure text handling and stays ungated so its
 // tests run on the host.
@@ -132,8 +118,7 @@ impl Document {
 
     /// Every section named `<prefix><something>`, in file order, as the `<something>` part.
     ///
-    /// This is what makes `[chr.c4500]` open-ended: the caller asks for what the file contains
-    /// rather than looking up ids it already knows.
+    /// What makes `[chr.c4500]` open-ended.
     pub(crate) fn sections_under(&self, prefix: &str) -> Vec<&str> {
         self.sections
             .iter()
@@ -167,8 +152,7 @@ fn strip_comment(line: &str) -> &str {
 
 /// Split on `separator`, but only where it is not inside quotes, brackets or braces.
 ///
-/// Both callers need exactly this: `;` between statements must not split `pin = { a = 1; }` (were
-/// anyone to write that), and `,` between array items must not split a nested `[1, 2]`.
+/// So `;` does not split `pin = { a = 1; }` and `,` does not split a nested `[1, 2]`.
 fn split_top_level(text: &str, separator: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0i32;

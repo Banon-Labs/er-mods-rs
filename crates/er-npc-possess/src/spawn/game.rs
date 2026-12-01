@@ -1,13 +1,12 @@
 //! The two game functions this layer calls, and the field reads that decide when to call them.
 //!
-//! The two called functions are 2.7.2.0 rvas. The `FUN_` names in this module's comments are 1.16.2
-//! dump names, where the spawn path was reversed, unless labelled 2.7.2.0.
+//! The two called functions are 2.7.2.0 rvas; `FUN_` names are 1.16.2 dump names unless labelled
+//! 2.7.2.0.
 //!
-//! # Why these two and not the two the brief named
+//! # Not `SpawnSummonBuddy`
 //!
-//! The obvious spawn entry is `CS::ChrSet::SpawnSummonBuddy` (1.16.2 `0x140492cb0`), and it is the
-//! wrong one. Its decompilation is explicit about why: it takes the slot from the caller, as a
-//! `FieldInsHandle`, and then does
+//! `CS::ChrSet::SpawnSummonBuddy` (1.16.2 `0x140492cb0`) takes the slot from the caller as a
+//! `FieldInsHandle` and does
 //!
 //! ```text
 //! uVar1 = HandleToIndex(&handle);
@@ -15,41 +14,29 @@
 //! if (chrSetEntry->chrIns != NULL) return chrSetEntry->chrIns;
 //! ```
 //!
-//! -- an unchecked index into a heap array, and a silent return of somebody else'S character when
-//! the slot is taken. Every bound on that path would have had to be ours, on an array Seamless
-//! Co-op also lives in.
+//! -- an unchecked index into a heap array (which Seamless Co-op also lives in), returning another
+//! character when the slot is taken.
 //!
-//! [`SPAWN_DYNAMIC_CHR_RVA`] is the entry the game uses for exactly this job.
-//! `CSTalkDynamicChrCtrl` -- the runtime spawner behind dynamically-placed NPCs -- calls it, and it
-//! forwards to `FUN_140492a90`, which opens `index = 6`, loops `while (index < 0x14)` and takes the
-//! first entry whose `chrIns` is null. **The index is never ours, so there is no index of ours to
-//! be wrong**, and a full band returns NULL instead of overwriting anybody. It also does the
-//! registration `SpawnSummonBuddy` skips: the `ChrSet` vtable slot, the `eventEntityIdMap` insert
-//! (only when the entity id is nonzero, which is why ours is zero) and `AddChrInsToGroupIdMap`.
+//! [`SPAWN_DYNAMIC_CHR_RVA`] is what `CSTalkDynamicChrCtrl`, the spawner behind dynamically placed
+//! NPCs, calls. It forwards to `FUN_140492a90`, which opens `index = 6`, loops
+//! `while (index < 0x14)` and takes the first entry whose `chrIns` is null, returning NULL when the
+//! band is full. It also does the registration `SpawnSummonBuddy` skips: the `ChrSet` vtable slot,
+//! the `eventEntityIdMap` insert (only for a nonzero entity id; ours is zero) and
+//! `AddChrInsToGroupIdMap`. The loop consults no capacity, so [`spawn`] reads `chrInsCapacity` and
+//! refuses when it does not cover the band.
 //!
-//! What is left for this module to bound is the array, because that loop consults no capacity at
-//! all: see [`spawn`], which reads `chrInsCapacity` at runtime and refuses when it does not cover
-//! the band the game is about to walk.
+//! # The readiness predicates are field reads
 //!
-//! # And the four readiness predicates, which cost no address at all
-//!
-//! The brief's readiness predicate is four native calls. Three of them turned out to be field reads
-//! wearing a function, and the fourth is a pointer walk this crate already had:
-//!
-//! | brief | what it actually is |
+//! | native predicate | as read here |
 //! |---|---|
 //! | `chrSet->entries[slot].chrIns == returned` | a read, unchanged |
 //! | `ChrIns::GetEneDat != NULL` | `3 <= *(i32*)(chrIns->chrRes + 0x40) < 6` |
 //! | `FUN_1404ca4a0(eneDat) != NULL` | two loads and a `== 4` byte test |
 //! | `chrModelIns`/`chrCtrl` non-null | [`Chr::chr_ctrl`] + [`Chr::real_manipulator`] |
 //!
-//! The last row is a deliberate substitution rather than a transcription. `chrCtrl` non-null is a
-//! weaker statement than what possession needs and than what this crate already checks:
-//! [`Chr::chr_ctrl`] additionally proves `ChrCtrl.owner` points back at the same `ChrIns`, and
-//! [`Chr::real_manipulator`] proves the `ComManipulator` the thunk will forward to exists. Those
-//! two are the actual preconditions for the next thing that happens. `chrModelIns` is not read
-//! anywhere in this crate, so adding an offset for it -- one this session did not verify on 1.17 --
-//! would have been cost with no benefit.
+//! The last row is stronger than `chrCtrl` non-null: [`Chr::chr_ctrl`] proves `ChrCtrl.owner`
+//! points back, and [`Chr::real_manipulator`] proves the `ComManipulator` the thunk forwards to
+//! exists. `chrModelIns` is not read (its offset is unverified on 1.17).
 
 use core::ffi::c_void;
 
@@ -64,55 +51,43 @@ use crate::possess::layout::{chr_ins, chr_res, chr_set, chr_spawn_request, file_
 use crate::spawn::readiness::Gate;
 use crate::spawn::request::{SpawnRequest, SpawnSpec};
 
-/// Compile-time cross-check, same contract as `crate::possess::game`'s: the left side is this
-/// crate's reverse engineering, the right is `fromsoftware-rs`'s independently derived model, and a
-/// failure here is a build error rather than a wrong read.
+/// Compile-time cross-check against `fromsoftware-rs`, as in `crate::possess::game`.
 const _: () = {
     assert!(core::mem::offset_of!(CsChrIns, chr_set_entry) == chr_ins::CHR_SET_ENTRY);
-    // `chr_res` is private in the crate's `ChrIns`, so it cannot be cross-checked the way the rest
-    // are. Its evidence is byte-level instead and is stronger for it: `ChrIns::GetEneDat` is
-    // byte-identical between the two builds and opens `48 8b 43 28`, i.e. `MOV RAX,[RBX+0x28]`.
-    // See `crate::possess::layout::chr_res`.
+    // `chr_res` is private upstream; see `crate::possess::layout::chr_ins::CHR_RES`.
     assert!(core::mem::offset_of!(ChrSet<CsChrIns>, capacity) == chr_set::CAPACITY);
     assert!(core::mem::offset_of!(ChrSet<CsChrIns>, entries) == chr_set::ENTRIES);
-    // The buddy `ChrSet` is the one the spawn entry hard-codes as `RCX + 0x10f90`. Asserting the
-    // crate's offset against that immediate is what ties the pointer this module reads capacity
-    // from to the array the game is about to index.
+    // The spawn entry hard-codes the buddy `ChrSet` as `RCX + 0x10f90`.
     assert!(core::mem::offset_of!(WorldChrMan, summon_buddy_chr_set) == 0x10f90);
 };
 
 /// `CS::WorldChrManImp::SpawnDynamicChr(WorldChrManImp*, ChrSpawnRequest*) -> ChrIns*`,
 /// 2.7.2.0 RVA.
 ///
-/// Ghidra leaves it `FUN_140506f30` in the 1.16.2 dump; the name here is what it does. Its whole
-/// body (`.pdata` length `0x43`) is 2.7.2.0 `FUN_1404930d0(&this->buddyChrSet, request)` (1.16.2
-/// `FUN_140492a90`) followed by
-/// `chrIns->vft[0x610](chrIns, this->field_0x1e620)` on a non-null result -- so calling it rather
-/// than the inner spawn directly is what keeps the post-spawn step the game performs. (The second
-/// field was `+0x1e610` before 2.7.2.0 inserted two qwords at `WorldChrManImp+0x1e5f0`.)
+/// `FUN_140506f30` in the 1.16.2 dump (named here for what it does). Its whole body (`.pdata`
+/// length `0x43`) is 2.7.2.0 `FUN_1404930d0(&this->buddyChrSet, request)` (1.16.2 `FUN_140492a90`)
+/// then `chrIns->vft[0x610](chrIns, this->field_0x1e620)` on a non-null result, the post-spawn step
+/// a direct inner call would skip. (`+0x1e610` before 2.7.2.0 inserted two qwords at
+/// `WorldChrManImp+0x1e5f0`.)
 ///
-/// The two struct immediates, `0x10f90` for the buddy `ChrSet` and the vtable call's argument,
-/// are what separate it from `WorldChrManImp::CreatePlayer`, its byte-for-byte twin on
-/// `playerChrSet` `+0x10ee0`; on 2.7.2.0 they sit at `+0xd` and `+0x27`.
+/// The immediates `0x10f90` (buddy `ChrSet`) and the vtable call's argument, at `+0xd` and `+0x27`
+/// on 2.7.2.0, separate it from its byte-for-byte twin `WorldChrManImp::CreatePlayer` on
+/// `playerChrSet` `+0x10ee0`.
 pub(crate) const SPAWN_DYNAMIC_CHR_RVA: u32 = 0x0050_7f80;
 
 /// `CS::WorldChrManImp::RemoveChrIns(WorldChrManImp*, ChrIns*)`, 2.7.2.0 RVA.
 ///
-/// The only thing DESPAWN may call. The refcount needs nothing from us: this hands the character to
-/// `CSDelayDeleteMan` and the game balances the `EneDat` reference itself, exactly as its own
-/// `SummonBuddyManager::RemoveChrIns` does. Calling the release helper `FUN_1404cd870` alongside it
-/// -- which an earlier reading of the brief suggested -- would double-free.
+/// The only despawn call. It hands the character to `CSDelayDeleteMan` and the game balances the
+/// `EneDat` reference itself, as `SummonBuddyManager::RemoveChrIns` does; also calling the release
+/// helper `FUN_1404cd870` would double-free.
 ///
-/// It also covers the `ChrSet` this layer spawns into: it tries `debugChrSet`, `playerChrSet`,
-/// `replayGhostChrSet` and then `buddyChrSet`, and nulls the entry in whichever one holds the
-/// character. Two of its side effects matter here and are relied on rather than repeated: it clears
-/// `WorldChrManDbg+0xb8` when that names the character being removed, and it removes it from the
-/// `+0x1e640..+0x1e648` vector (2.7.2.0; `+0x1e630..+0x1e638` before it).
+/// It tries `debugChrSet`, `playerChrSet`, `replayGhostChrSet` and then `buddyChrSet`, nulling the
+/// entry that holds the character; it clears `WorldChrManDbg+0xb8` when that names the character,
+/// and removes it from the `+0x1e640..+0x1e648` vector (2.7.2.0; `+0x1e630..+0x1e638` before).
 ///
-/// **ordering, and it is a crash if it moves.** The delayed delete eventually destroys the
-/// `ChrIns`, which runs `ChrCtrl::Unref`, which DLPanics on a non-null `ChrCtrl+0x3b0`. So this
-/// must never run before the manipulator override has been cleared; see
-/// `crate::possess::teardown::Step`, where that ordering is the enum's own discriminants.
+/// Ordering: the delayed delete runs `ChrCtrl::Unref`, which `DLPanic`s on a non-null
+/// `ChrCtrl+0x3b0`, so this must follow the override clear; see
+/// `crate::possess::teardown::Step`.
 ///
 /// `.pdata` length `0x233`, opening `test rdx,rdx; jz` exactly as the 1.16.2 function does.
 pub(crate) const REMOVE_CHR_INS_RVA: u32 = 0x0050_b5c0;
@@ -127,20 +102,15 @@ type RemoveChrInsFn = unsafe extern "system" fn(*mut c_void, usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Spawned {
     pub(crate) creature: Chr,
-    /// Its index in the buddy `ChrSet`. Derived from the character's own `chrSetEntry`
-    /// back-pointer and proved to be inside `BAND_FIRST..capacity`, so every later read of
-    /// `entries[slot]` is in bounds by construction.
+    /// Its index in the buddy `ChrSet`, from the `chrSetEntry` back-pointer and proved inside
+    /// `BAND_FIRST..capacity`.
     pub(crate) slot: u32,
-    /// `&entries[slot]`, cached so the liveness read is one load rather than a re-walk.
+    /// `&entries[slot]`, cached for the liveness read.
     pub(crate) entry: usize,
 }
 
-/// What a spawn needs to know about the roster before it touches it: the manager to call, and the
-/// capacity and entry array of the `ChrSet` that manager is about to walk.
-///
-/// All three from one `WorldChrMan::instance()`, on purpose. Two lookups would leave a window --
-/// however small, and however unlikely on the game's own thread -- in which the capacity was read
-/// from one manager and the spawn performed against another.
+/// The manager to call, and the capacity and entry array of the `ChrSet` it will walk, all from
+/// one `WorldChrMan::instance()`.
 fn buddy_roster() -> Result<(usize, u32, usize), String> {
     let Ok(world_chr_man) = (unsafe { WorldChrMan::instance() }) else {
         return Err("WorldChrMan is not up yet".to_owned());
@@ -155,9 +125,7 @@ fn buddy_roster() -> Result<(usize, u32, usize), String> {
             "the buddy roster reports a negative capacity ({capacity})"
         ));
     };
-    // The bound, on the array the game is about to walk. `FUN_140492a90` scans `entries[6..20)`
-    // without consulting this field, so a roster shorter than the band would have the game read
-    // past its own allocation -- and nothing about the call we are about to make would look wrong.
+    // `FUN_140492a90` scans `entries[6..20)` without consulting the capacity.
     if capacity < chr_set::BAND_END {
         return Err(format!(
             "the buddy roster holds {capacity} slots and the game's own spawner scans up to {}, \
@@ -177,9 +145,8 @@ fn buddy_roster() -> Result<(usize, u32, usize), String> {
 
 /// Create the creature `spec` describes, on the game thread.
 ///
-/// Returns the character and the roster slot it landed in, or the reason it did not happen.
-/// A refusal has changed nothing; an `Ok` means a `ChrIns` now exists that this mod owns and must
-/// eventually hand to [`despawn`].
+/// A refusal has changed nothing; an `Ok` is a `ChrIns` this mod owns and must hand to
+/// [`despawn`].
 pub(crate) fn spawn(spec: &SpawnSpec) -> Result<Spawned, String> {
     let (world_chr_man, capacity, entries) = buddy_roster()?;
     let Some(mut request) = SpawnRequest::new(spec) else {
@@ -188,9 +155,7 @@ pub(crate) fn spawn(spec: &SpawnSpec) -> Result<Spawned, String> {
             spec.chr_id
         ));
     };
-    // The name pointer is into the block itself, so it can only be written once the block is where
-    // the game will read it. This is that moment, and the check below is what makes "the block did
-    // not move" a fact rather than an assumption about codegen.
+    // The name pointer points into the block itself, so it is bound here and checked unmoved.
     request.bind();
     let expected =
         request.as_ptr() as usize + chr_spawn_request::MODEL + chr_spawn_request::MODEL_BUFFER;
@@ -210,15 +175,9 @@ pub(crate) fn spawn(spec: &SpawnSpec) -> Result<Spawned, String> {
     // straight through, i.e. two pointer arguments in the Win64 order.
     let spawn_dynamic_chr: SpawnDynamicChrFn = unsafe { core::mem::transmute(address) };
     let returned = unsafe { spawn_dynamic_chr(world_chr_man as *mut c_void, request.as_ptr()) };
-    // Nothing retains the block, which is the question worth answering because it holds a pointer
-    // into ITSELF: `FUN_140492a90` formats the name into its own `DLAllocatedStr` and
-    // `CreateCharacter` copies it into the `ChrInitData`, both synchronously, before this call
-    // returns. So `request` is dead from here and nothing below may read it.
-    //
-    // There is deliberately no `drop(request)` saying so. `SpawnRequest` is a plain byte array with
-    // no `Drop` impl, so the call would be a no-op that `clippy::drop_non_drop` rejects -- and a
-    // reader who saw one would reasonably infer a destructor that does not exist. The comment
-    // carries the fact; the code has nothing to do.
+    // Nothing retains the block: `FUN_140492a90` formats the name into its own `DLAllocatedStr`
+    // and `CreateCharacter` copies it into the `ChrInitData`, both before this call returns.
+    // `request` is dead from here (no `drop`: it has no `Drop` impl).
 
     if returned == 0 {
         return Err(format!(
@@ -229,8 +188,7 @@ pub(crate) fn spawn(spec: &SpawnSpec) -> Result<Spawned, String> {
         ));
     }
     if !unsafe { is_heap_aligned_ptr(returned) } {
-        // Nothing to undo: a return value that is not a pointer means we cannot identify what, if
-        // anything, was created, and removing a guess is worse than leaking one.
+        // Not identifiable, so not removed.
         return Err(format!(
             "the spawn returned 0x{returned:x}, which is not a plausible ChrIns"
         ));
@@ -244,8 +202,7 @@ pub(crate) fn spawn(spec: &SpawnSpec) -> Result<Spawned, String> {
             entry,
         }),
         Err(reason) => {
-            // It exists and we cannot track it, which is the one case where despawning immediately
-            // is better than keeping it: an untracked creature is one nothing will ever remove.
+            // Untracked, nothing would ever remove it.
             despawn(creature);
             Err(reason)
         }
@@ -254,11 +211,8 @@ pub(crate) fn spawn(spec: &SpawnSpec) -> Result<Spawned, String> {
 
 /// Find the roster slot a freshly created character occupies, and prove it is in bounds.
 ///
-/// Derived from the character's own `chrSetEntry` back-pointer rather than by scanning: the entry
-/// is what `CreateCharacter` was handed and what the `ChrIns` constructor stores, so this is the
-/// game's own answer. The three checks are the bounds proof -- the pointer is inside the array, it
-/// is on a stride boundary, and the index is inside the band the game scans and below the capacity
-/// that was read at runtime.
+/// From the `chrSetEntry` back-pointer `CreateCharacter` stores. Bounds proof: inside the array, on
+/// a stride boundary, and inside the band the game scans.
 fn locate(creature: Chr, capacity: u32, entries: usize) -> Result<(u32, usize), String> {
     let Some(entry) = (unsafe { safe_read_usize(creature.address() + chr_ins::CHR_SET_ENTRY) })
     else {
@@ -277,11 +231,8 @@ fn locate(creature: Chr, capacity: u32, entries: usize) -> Result<(u32, usize), 
     let Ok(slot) = u32::try_from(offset / chr_set::ENTRY_STRIDE) else {
         return Err("the spawned character's roster slot does not fit in a u32".to_owned());
     };
-    // Against the band, not merely against the capacity. `capacity` (checked to be at least
-    // `BAND_END` before the call) is the bound that makes later reads of `entries[slot]` safe; the
-    // band is the bound the game's own loop promises, and it is the stronger of the two. A slot
-    // outside 6..20 would be safe to read and would still mean this crate's model of
-    // `FUN_140492a90` is wrong, which is worth refusing over rather than tracking.
+    // Against the band, which is stronger than the capacity: a slot outside 6..20 would mean the
+    // model of `FUN_140492a90` is wrong.
     if !(chr_set::BAND_FIRST..chr_set::BAND_END).contains(&slot) {
         return Err(format!(
             "the spawned character landed in roster slot {slot}, outside the {}..{} band the \
@@ -304,9 +255,8 @@ fn locate(creature: Chr, capacity: u32, entries: usize) -> Result<(u32, usize), 
 /// `CSDelayDeleteMan`; calling it twice, or on a character the game already removed, queues a freed
 /// `ChrIns` for a second destruction.
 ///
-/// **`ChrCtrl+0x3b0` must already be clear.** The delayed delete runs `ChrCtrl::Unref`, which
-/// DLPanics on a non-null override slot. The teardown ordering enforces that; this function does
-/// not re-check it, because a despawn that silently declined would leave an orphan and say nothing.
+/// `ChrCtrl+0x3b0` must already be clear (see [`REMOVE_CHR_INS_RVA`]); the teardown ordering
+/// enforces it.
 pub(crate) fn despawn(creature: Chr) -> bool {
     let Ok(world_chr_man) = (unsafe { WorldChrMan::instance() }) else {
         return false;
@@ -315,8 +265,7 @@ pub(crate) fn despawn(creature: Chr) -> bool {
     let Ok(address) = game_rva_named(REMOVE_CHR_INS_RVA, "REMOVE_CHR_INS_RVA") else {
         return false;
     };
-    // Prove the pointer still reads before handing it to a function that will dereference it and
-    // call a virtual on it.
+    // The callee dereferences it and calls a virtual.
     if unsafe { safe_read_usize(creature.address()) }.is_none() {
         return false;
     }
@@ -333,9 +282,7 @@ pub(crate) fn despawn(creature: Chr) -> bool {
 /// [`Gate::AssetsResident`] undecidable, which [`crate::spawn::readiness::Readiness::observe`]
 /// treats as a skip rather than a failure.
 ///
-/// Answers `Some(false)` for a read that did not work, not `None`: a pointer chain that stopped
-/// resolving is a gate that is genuinely not satisfied, and reporting it as "cannot be decided on
-/// this build" would let a broken spawn wait out its deadline reporting the wrong reason.
+/// A read that did not work is `Some(false)` (not satisfied), not `None` (undecidable).
 pub(crate) fn evaluate(
     spawned: &Spawned,
     caps: Option<(usize, usize)>,
@@ -351,9 +298,7 @@ pub(crate) fn evaluate(
             let (primary, fallback) = caps?;
             Some(assets_resident(spawned.creature, primary, fallback))
         }
-        // Both accessors carry their own structural proof: `chr_ctrl` checks that `ChrCtrl.owner`
-        // points back at this `ChrIns`, and `real_manipulator` reads `ChrCtrl+0x18` and requires a
-        // heap-aligned result. That is the pointer the thunk will forward to.
+        // `real_manipulator` goes through `chr_ctrl`'s owner back-check.
         Gate::Drivable => Some(spawned.creature.real_manipulator().is_some()),
     }
 }
@@ -372,10 +317,8 @@ fn chr_res_loaded(creature: Chr) -> bool {
 
 /// `FUN_1404ca4a0(GetEneDat(chrIns)) != NULL`, inlined as the four loads it is.
 ///
-/// The `EneDat` pointer is read through `safe_read_usize` and null-checked here, so this is safe to
-/// evaluate on its own -- but it is still ordered after [`Gate::ChrResLoaded`], because the game's
-/// own version does not null-check its argument and the gate order is the contract that keeps a
-/// future caller from copying half of this.
+/// Null-checked here, but still ordered after [`Gate::ChrResLoaded`]: the game's own version does
+/// not null-check its argument.
 fn assets_resident(creature: Chr, primary: usize, fallback: usize) -> bool {
     let Some(chr_res) = (unsafe { safe_read_usize(creature.address() + chr_ins::CHR_RES) }) else {
         return false;
@@ -386,8 +329,7 @@ fn assets_resident(creature: Chr, primary: usize, fallback: usize) -> bool {
     if !unsafe { is_heap_aligned_ptr(ene_dat) } {
         return false;
     }
-    // The primary cap wins when it is there; the fallback is consulted only when it is null, which
-    // is the order `FUN_1404ca4a0` itself uses.
+    // Primary, then fallback when null, as `FUN_1404ca4a0` does.
     for cap_offset in [primary, fallback] {
         let Some(cap) = (unsafe { safe_read_usize(ene_dat + cap_offset) }) else {
             continue;
@@ -396,8 +338,7 @@ fn assets_resident(creature: Chr, primary: usize, fallback: usize) -> bool {
             continue;
         }
         if unsafe { safe_read_u8(cap + file_cap::LOAD_STATE) } != Some(file_cap::LOADED) {
-            // A cap that exists but has not finished is the answer, not a reason to try the other
-            // one: the game stops here too.
+            // An unfinished cap is the answer; the game stops here too.
             return false;
         }
         return unsafe { safe_read_usize(cap + file_cap::FLVER_RES_CAP) }

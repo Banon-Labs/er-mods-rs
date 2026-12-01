@@ -1,19 +1,11 @@
 //! Driving Seamless's own option actions: cancelling a match, starting a search, and getting a
-//! stalled attempt moving again.
+//! stalled attempt moving again. Nothing here decides which matches deserve it.
 //!
-//! Cut out of `local_invasion_filter` on 2026-09-10, when that file crossed the 3200-line hard
-//! limit. The seam is the one the parent's own docs already draw: everything here answers "how does
-//! this mod press a button Seamless drew", and nothing here decides which matches deserve it.
-//! Judging a destination, identifying the session and telling the player what happened all stay
-//! next door, the last of them in [`super::banner`].
-//!
-//! Every call out of this file is the option callback a player's own click invokes, passed
-//! `(owner, 0, 1, 1)` because the callee reads `rcx` and nothing else. So the questions this file
-//! exists to answer are all about the owner and the moment: whose `this` is safe to hand Seamless
-//! ([`ersc_owner_or_refuse`], [`synthesized_owner`]), whether the session's own lock says the
-//! action would survive being called now, and what to do when an attempt stops progressing
-//! ([`watch_for_stall`], [`cancel_stalled_attempt`]). Each refusal leaves the match alone, which is
-//! the fail-closed direction the parent documents.
+//! Every call is the option callback a player's own click invokes, passed `(owner, 0, 1, 1)`
+//! because the callee reads `rcx` and nothing else. The questions are whose `this` is safe
+//! ([`ersc_owner_or_refuse`], [`synthesized_owner`]), whether the session's lock says the action
+//! would survive now, and what to do when an attempt stops progressing ([`watch_for_stall`],
+//! [`cancel_stalled_attempt`]). Each refusal leaves the match alone.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -31,53 +23,23 @@ use super::{
     resolve_ersc_abi, resolve_session, session_guard_refuses, session_scan,
 };
 
-/// Refuse to invoke a Seamless action with a null `this`, and say why.
-///
-/// This is the guard for a crash that actually happened, twice, on 2026-09-04. Every ersc action
-/// here is called as `action(session.osm, ..)`, so `osm` lands in RCX as the object the callee
-/// dereferences immediately. `scan_for_session` resolves the session without hooking Seamless, but
-/// it has no `osm` to hand -- only the `show` detour ever supplied one -- so it returns `osm: 0`,
-/// and `cancel(0, 0, 1, 1)` walked straight into a null dereference inside `ersc.dll`.
-///
-/// The measured chain, from the crash records of two runs with the 19-DLL profile:
-///   ersc.dll+0x258da  (cancel + 0xa, `context_rcx=0x0`, 0xc0000005)
-///   er_invasion_warp.dll+0x9a6b / +0x9025   <- this filter
-///   ersc.dll+0x2820a / +0x636e75 / +0x28a85e
-/// followed by 23 x `0xc0000026` STATUS_INVALID_UNWIND_TARGET at `ntdll.dll+0x669a8` -- the unwind
-/// out of the fault could not cross our detoured frames, because MinHook registers no unwind info
-/// for its trampolines. So the process died with no fatal record and no DllMain detach, leaving a
-/// zombie leader with ~128 lingering threads: the "hard kill" signature this investigation kept
-/// meeting and could not explain.
-///
-/// A declined action costs one unfiltered match. A null `this` costs the session.
-///
-/// Not `cfg`-gated: its callers are not either, and the host build exercises their state machine.
-/// `[rcx + 0x58]` -- the only field ERSC's invade and cancel actions read off their `this`.
-///
-/// See `synthesized_owner` for the disassembly both actions open with.
+/// `[rcx + 0x58]` -- the only field ERSC's invade and cancel actions read off their `this` (see
+/// `synthesized_owner` for the disassembly).
 const OWNER_SESSION_OFFSET: usize = 0x58;
 
-/// What `CSMenuGaitemUseState+0xc` holds when no item is being used.
-///
-/// The field is an item id and its empty value is `-1`, which reads back as this. Treating any
-/// `Some` as a use in flight is what made the item-use gate never open: run
-/// br-20260916-035624-a813 logged `holding the armed search while item 0xffffffff is still being
-/// used` and drove nothing.
+/// What `CSMenuGaitemUseState+0xc` holds when no item is being used: the item id's empty value,
+/// `-1`.
 const NO_ITEM_IN_USE: u32 = 0xffff_ffff;
 
+/// The `this` to hand an ERSC action, or `None` with the reason logged. Never null: on 2026-09-04
+/// `cancel(0, 0, 1, 1)` faulted at `ersc.dll+0x258da` (`context_rcx=0x0`, 0xc0000005) and then 23
+/// `0xc0000026` STATUS_INVALID_UNWIND_TARGET at `ntdll.dll+0x669a8`, since MinHook registers no
+/// unwind info for its trampolines; the process died with no fatal record and ~128 lingering
+/// threads. Not `cfg`-gated: the host build exercises its callers' state machine.
 fn ersc_owner_or_refuse(session: &SeamlessSession, what: &str) -> Option<usize> {
-    // The identification, not just a guard on the call. `resolve_session` accepts a candidate on
-    // `plausible_session_pointer` -- at least 0x10000 and 8-aligned -- plus a state field holding one
-    // of four codes, tested across up to 2^18 candidate qwords, and it has already false-positived
-    // live once (0x3dfadb, 2026-09-06, see the note on `identifies_a_session`). Four small integers
-    // at known offsets is a weak signature over that many candidates.
-    //
-    // A live `_Mtx_internal_imp_t` at `session+0x100` is a much stronger one, and it is free: the
-    // action's own first act is to lock it, so an object that fails this check is an object the
-    // action would have thrown on. Measured on run br-20260908-185557-aa9c, where five invasions
-    // produced two rejections and both refused here: `_Type` was not a shape MSVC's mutex
-    // constructors write, and `osm_tag_matches` reported the `seamless` tag absent on the same
-    // owner. That is the pointer being wrong, not the lock being held.
+    // The identification, not just a guard: a live `_Mtx_internal_imp_t` at `session+0x100` is a
+    // much stronger signature than the state field, and the action locks it first (run
+    // br-20260908-185557-aa9c: both rejections refused here, `_Type` not an MSVC mutex shape).
     if let Some((module, offset)) = module_backing(session.session) {
         log_refusal_once(
             &OWNER_REFUSAL_SAID,
@@ -94,13 +56,7 @@ fn ersc_owner_or_refuse(session: &SeamlessSession, what: &str) -> Option<usize> 
         return None;
     }
     if let Some(refusal) = lock_shape_refusal(session) {
-        // The trailing sentence is chosen per arm. It used to be one fixed paragraph asserting
-        // that identification had failed, appended to all five refusals -- and three of them do
-        // not mean that. `lock_shape_refusal` reports a busy lock as well as a wrong shape, and a
-        // busy lock is a moment, not a verdict about the pointer. Measured 2026-09-09 on run
-        // br-20260909-212201-a69e: the crate drove its own request, hit "another thread holds the
-        // session mutex", and the fixed suffix declared the session misidentified -- so the next
-        // hour went to the identification instead of to a retry that would have worked.
+        // A busy lock is a moment, not a verdict about the pointer, so the suffix depends on which.
         let detail = if refusal.contains("holds the session mutex") {
             "That is the lock being BUSY, not the pointer being wrong: the mutex header read back \
              and carries a shape MSVC's constructors write. It is retried on a later tick."
@@ -120,26 +76,11 @@ fn ersc_owner_or_refuse(session: &SeamlessSession, what: &str) -> Option<usize> 
         return None;
     }
     if session.osm != 0 {
-        // The captured owner has to be readable where ERSC reads it, and that is one place:
-        // `[rcx + 0x58]`, the first instruction of both actions. An owner that fails this is not
-        // an owner, and handing it over is a fault inside `ersc.dll` rather than a refusal here.
-        //
-        // Measured twice, both times the same instruction. Run `br-20260916-004838-87fe`:
-        // `access-violation addr=0x18002585a rcx=0x736046b8 fault_addr=0x73604710`, which is
-        // `rcx+0x58`. Run `br-20260916-010425-1eb0`, from the game task this time:
-        // `rcx=0x75bf1d30[unreadable]`, backtrace `ersc.dll+0x25850 <- er_invasion_warp.dll`. The
-        // checks above had passed it as "plausible, tag absent" on both occasions -- they judge
-        // the session, and a stale captured OSM is a separate pointer that none of them read.
-        // Readable is not the same as right, and both failures end in the same place.
-        //
-        // Readability was the only test here, and `report_lock_preconditions` was already printing
-        // the stronger one beside it without anything acting on the answer: run
-        // br-20260916-025336-64fc drove the invade with `owner+0x58=0x0 (disagrees, so the action
-        // will lock a different object than the one read)` in its own line. Zero is readable. It
-        // is also the null Seamless dereferences, and the call never came back.
-        //
-        // So the test is agreement with the session this tick resolved. A captured owner pointing
-        // at a different session is pointing at the previous match's, which is freed.
+        // The captured owner's `[rcx + 0x58]` must equal the session this tick resolved; a stale
+        // one faulted there twice (run `br-20260916-004838-87fe`: `access-violation
+        // addr=0x18002585a rcx=0x736046b8 fault_addr=0x73604710`; run `br-20260916-010425-1eb0`:
+        // `rcx=0x75bf1d30[unreadable]`), and a readable zero never came back
+        // (br-20260916-025336-64fc).
         // SAFETY: fault-closed read of the one field the action dereferences.
         let carried =
             unsafe { er_game_base::mem::safe_read_usize(session.osm + OWNER_SESSION_OFFSET) };
@@ -168,12 +109,9 @@ fn ersc_owner_or_refuse(session: &SeamlessSession, what: &str) -> Option<usize> 
     Some(synthesized_owner(session.session))
 }
 
-/// A `this` of our own for ERSC's option actions, holding the session where they read it.
-///
-/// # Why this replaces the search that could not finish
-///
-/// Both driven actions were read end to end out of the installed `ersc.dll` (v2.0.1,
-/// `scripts/disas-ersc.py --whole`), and they are 0x64 and 0x75 bytes:
+/// A `this` of our own for ERSC's option actions, holding the session where they read it. Both
+/// actions were read end to end out of the installed `ersc.dll` (v2.0.1,
+/// `scripts/disas-ersc.py --whole`), 0x64 and 0x75 bytes:
 ///
 /// ```text
 /// cancel  ersc+0x258d0                     invade  ersc+0x25850
@@ -182,27 +120,10 @@ fn ersc_owner_or_refuse(session: &SeamlessSession, what: &str) -> Option<usize> 
 ///   ...  everything else via rdi             ...  everything else via rdi
 /// ```
 ///
-/// `rcx` is read exactly once, at `+0x58`, and never referenced again -- every later access is
-/// `rdi`-relative, and `rdi` is the session. So the object ERSC calls `this` is, to these two
-/// functions, nothing but a box with a session pointer at `+0x58`. Whose box it is has no bearing
-/// on what they do.
-///
-/// That dissolves the missing-owner problem rather than solving it. Finding Seamless's own
-/// menu object was never the requirement; it was an assumption, and it cost four false-positive
-/// identifications, a wedged main thread, two killed processes, a sweep of the whole address space
-/// that turned up fifteen candidates, and a discriminator that then found none of the fifteen was
-/// referenced by `ersc.dll` at all. None of that had to happen. The function was 0x64 bytes and
-/// reading it settles the question in one look -- which is the argument for reading the binary
-/// first, made at our own expense.
-///
-/// The shim is strictly safer than the object it replaces: it is ours, it lives for the process,
-/// its lifetime cannot end under a call, and it cannot be a misidentification. The session pointer
-/// written into it is still the one every check upstream has already agreed on -- this changes who
-/// holds the session, never which session is held.
-///
-/// Allocated once and leaked on purpose: ERSC reads it during a call this thread is inside, so it
-/// must outlive any borrow, and a process-lifetime allocation of 0x60 bytes is the cheapest way to
-/// promise that.
+/// `rcx` is read exactly once, at `+0x58`; every later access is relative to `rdi`, the session.
+/// So to these functions `this` is a box with a session pointer at `+0x58`. Leaked once on
+/// purpose: it must outlive every call. (`drive_invade_with_owner` documents a wedge seen through
+/// the synthesized owner.)
 fn synthesized_owner(session: usize) -> usize {
     /// Big enough to contain the one field ERSC reads, and aligned the way MSVC's `operator new`
     /// would align a real one.
@@ -223,9 +144,7 @@ fn synthesized_owner(session: usize) -> usize {
     } else {
         shim
     };
-    // Rewritten before every use rather than once: the session is a heap object whose address
-    // changes between matches, and a stale pointer here would hand ERSC a freed session -- the
-    // one way this shim could be more dangerous than the search it replaces.
+    // Rewritten before every use: the session's address changes between matches.
     // SAFETY: `shim` is our own 0x60-byte allocation, live for the process, and
     // `ersc::NEXT_OBJECT_OFFSET + 8` is 0x60.
     unsafe {
@@ -255,17 +174,11 @@ static REINVADE_NOT_IDLE_SAID: AtomicBool = AtomicBool::new(false);
 /// Latch for the identification refusal above, so a wrong pointer says so once rather than per frame.
 static OWNER_REFUSAL_SAID: Mutex<Option<String>> = Mutex::new(None);
 
-/// Where the session's `std::mutex` starts, named here because the refusal message quotes it.
-/// Derived from the guard offset rather than written twice: `guard == mutex + _Count`, and `_Count`
-/// is at `+0x4c` of an `_Mtx_internal_imp_t`.
+/// Where the session's `std::mutex` starts (the refusal message quotes it): `guard == mutex +
+/// _Count`, and `_Count` is at `+0x4c` of an `_Mtx_internal_imp_t`.
 const SESSION_MUTEX_OFFSET: usize = 0x100;
 
-/// One line per distinct refusal, not one per frame.
-///
-/// `drive_pending_reinvade` runs on the game task, so an unchanged refusal was being written every
-/// frame -- 22735 identical lines in the run that first exercised this. Keyed on the reason, so a
-/// session whose shape changes still gets a fresh line, and the counters below stay honest about
-/// how often the refusal actually fired.
+/// One line per distinct refusal, not one per frame (keyed on the text).
 pub(super) fn log_refusal_once(latch: &Mutex<Option<String>>, message: std::fmt::Arguments<'_>) {
     let text = format!("{message}");
     let mut guard = match latch.lock() {
@@ -282,35 +195,15 @@ pub(super) fn log_refusal_once(latch: &Mutex<Option<String>>, message: std::fmt:
 static INVADE_REFUSAL_SAID: Mutex<Option<String>> = Mutex::new(None);
 static STALLED_REFUSAL_SAID: Mutex<Option<String>> = Mutex::new(None);
 
-/// Arm a search without first insisting the session is resolvable right now.
-///
-/// [`request_invade`] refuses when `resolve_session` cannot identify Seamless's session at the
-/// instant it is called, and drops the request on the floor. That is wrong for a request made from
-/// a menu detour: the player pressed a button, and whether the resolver happens to recognise the
-/// session on that one frame is not something they chose. Measured on run
-/// `br-20260916-005630-402a`: the vanilla finger's popup was answered, `request_invade` came back
-/// `SessionNotIdentified`, and the search never started -- in a run whose own log had resolved the
-/// session minutes earlier and printed its address.
-///
-/// Arming instead of resolving costs nothing, because the resolving already happens somewhere
-/// better. The game task re-resolves the session every tick before it calls
-/// [`drive_pending_reinvade`], and that function re-checks idleness and re-validates the owner
-/// before it drives anything. So a request that arrives during a transient simply waits for the
-/// next tick that can act on it, which is what the player meant by pressing the row.
-///
-/// Both flags are still needed: `PENDING_REINVADE` is what the drain consumes and
-/// `AUTO_SEARCH_ARMED` is what it checks first, so setting one arms a request refused on the same
-/// tick it is made.
+/// Arm a search without insisting the session is resolvable this frame: the game task re-resolves
+/// every tick, and [`drive_pending_reinvade`] re-checks idleness and the owner before driving. Both
+/// flags are needed: `PENDING_REINVADE` is drained and `AUTO_SEARCH_ARMED` is checked first.
 #[cfg(windows)]
 pub fn arm_invade_request(why: &str) -> bool {
-    // A new search starts at the player's own tile. Without this the ring resumes wherever the
-    // last one was abandoned, so using the item again announces a search starting and then asks
-    // about somewhere twenty tiles away.
+    // A new search starts at the player's own tile.
     crate::lobby_publish::restart_search_ladder();
-    // Take the first rung here, so the opening banner names where the search is actually looking.
-    // Nothing else can: the only other caller is the Steam filter detour, and it does not run
-    // while Seamless searches -- every run so far reports `filter[ours 0/0]`. That is why the
-    // player saw one notice per use of the item and nothing afterwards.
+    // Take the first rung here, so the opening banner names where the search is looking (the
+    // Steam filter detour does not run while Seamless searches).
     crate::lobby_publish::advance_search_place();
     AUTO_SEARCH_ARMED.store(true, Ordering::SeqCst);
     PENDING_REINVADE.store(true, Ordering::SeqCst);
@@ -328,32 +221,12 @@ pub fn arm_invade_request(_why: &str) -> bool {
     false
 }
 
-/// Arm a search for the next game tick, from outside this DLL.
-///
-/// Backs `er_invasion_warp_request_invade`; see that export for why the caller may not simply call
-/// the invade action itself. Both flags are needed: `PENDING_REINVADE` is what
-/// `drive_pending_reinvade` drains, and `AUTO_SEARCH_ARMED` is what it checks first -- setting
-/// only one arms a request that is refused on the same tick it is made.
+/// Arm a search for the next game tick, from outside this DLL (backs
+/// `er_invasion_warp_request_invade`).
 #[cfg(windows)]
 pub fn request_invade() -> bool {
-    // The precondition is a session, not the hooked menu object. This used to demand `OSM != 0`,
-    // which is only ever set by a detour on `ersc.dll` -- and every such detour is disabled here
-    // because installing one faults the game at `eldenring.exe+0x10043`. So the gate could never
-    // open under the shipping configuration, and the export reported "nothing to drive" while the
-    // drive path itself was perfectly able to run: `ersc_owner_or_refuse` synthesizes a `this` of
-    // its own when no menu object was captured (see `synthesized_owner` -- both actions read `rcx`
-    // exactly once, at `+0x58`, so a box of ours serves), and needs only a session to put in it.
-    //
-    // Asking `resolve_session` is therefore both correct and stricter in the way that matters: it
-    // re-validates the pointer on every call rather than trusting a cached one.
-    // The session is reported, not required. Demanding one here threw away real requests for the
-    // state of a single frame: `resolve_session` answers `SessionNotIdentified` after a map
-    // change until the scan finds the new one, and a request made in that window was refused
-    // outright rather than waiting a tick. The finger popup hit exactly this and had to stop
-    // using this function; the export deserves the same treatment rather than a second rule.
-    //
-    // `drive_pending_reinvade` re-resolves on every tick and declines until it can, so an
-    // unresolvable session costs a delay, never the request.
+    // The session is reported, not required: it is unresolvable for a while after a map change,
+    // and `drive_pending_reinvade` re-resolves every tick.
     if let Err(cause) = resolve_session() {
         crate::standalone_log(format_args!(
             "local-invasion: a search was requested from outside this DLL while no session was \
@@ -363,21 +236,10 @@ pub fn request_invade() -> bool {
     arm_invade_request("a request from outside this DLL")
 }
 
-/// Start the search now, on the calling thread, instead of arming it for the game tick.
-///
-/// # Why the inline form has to exist
-///
-/// [`request_invade`] hands the call to `drive_pending_reinvade` on the game task tick, and that
-/// hand-off is a deadlock when the caller is a detour that Seamless is already inside. Measured on
-/// run `br-20260909-234803-535c`: the player used the item a second time, so the game's own goods
-/// path was in `ersc.dll` holding the session mutex, our tick called the invade action for the
-/// armed request on another thread, and the log stops dead after `about to drive ERSC invade` with
-/// the process alive at 122 threads and `cpu_ticks_in_3000ms=9`.
-///
-/// The Frida prototype never hit that because it called the action from the replacement itself --
-/// the thread already inside Seamless, so there was only ever one entrant. This is that shape.
-///
-/// Only call it from a frame Seamless drove into. From a game-task tick, use [`request_invade`].
+/// Start the search now, on the calling thread, instead of arming it for the game tick. Only from
+/// a frame Seamless drove into: arming from inside one deadlocked against the game's goods path
+/// holding the session mutex (run `br-20260909-234803-535c`, 122 threads,
+/// `cpu_ticks_in_3000ms=9`). From a game-task tick, use [`request_invade`].
 #[cfg(windows)]
 pub fn drive_invade_inline(why: &str) -> bool {
     let Ok(session) = resolve_session() else {
@@ -410,8 +272,7 @@ pub fn drive_invade_inline(why: &str) -> bool {
     // `ersc_owner_or_refuse` validated, on the thread Seamless is already on.
     unsafe { invade(owner, 0, 1, 1) };
     drop(_call);
-    // Same reason as `drive_invade_with_owner`: a search this DLL drove is one it watched
-    // begin, so it owns the loop rather than hoping the tracker samples the edge.
+    // A search this DLL drove is one it watched begin, so it owns the loop.
     AUTO_SEARCH_ARMED.store(true, Ordering::SeqCst);
     note_state_after_our_action(session, why);
     crate::standalone_log(format_args!(
@@ -420,23 +281,11 @@ pub fn drive_invade_inline(why: &str) -> bool {
     true
 }
 
-/// [`drive_invade_inline`], but driving Seamless through an owner the caller has -- the real
-/// option-menu object -- instead of one `ersc_owner_or_refuse` synthesizes.
-///
-/// # Why the synthesized owner is not good enough here
-///
-/// It was measured wedging the game. Run `br-20260910-000334-453e`, from the log in order:
-/// `REFUSED an option-menu object handed in at 0x1` (the register capture came back as `1`, so
-/// nothing was adopted), then `driving ERSC through a synthesized owner at 0x54fc3a70`, then the
-/// process sitting at 122 threads and `cpu_ticks_in_3000ms=8` -- blocked on a lock.
-///
-/// The Frida prototype passed the object `show` was called with and never wedged. A synthesized
-/// box satisfies `rcx+0x58` and nothing else, which is enough for the reads the action makes on
-/// the way in and not enough for whatever it does after.
-///
-/// The owner is still validated, not trusted: `+0x58` must lead to an object whose state reads a
-/// code this build defines, the session must be idle, and the lock shape must be sane. A caller
-/// handing in a wrong pointer gets `false`, not a wedge.
+/// [`drive_invade_inline`], but through the real option-menu object the caller has. Through a
+/// synthesized owner the game wedged (run `br-20260910-000334-453e`: 122 threads,
+/// `cpu_ticks_in_3000ms=8`), `INFERRED` because the box satisfies only the action's reads on the way
+/// in; the Frida prototype passed `show`'s object and never wedged. The owner is validated (`+0x58`
+/// a session in a defined state, idle, sane lock shape).
 #[cfg(windows)]
 pub fn drive_invade_with_owner(owner: usize, why: &str) -> bool {
     if owner == 0 {
@@ -445,8 +294,7 @@ pub fn drive_invade_with_owner(owner: usize, why: &str) -> bool {
     let Some(abi) = resolve_ersc_abi() else {
         return false;
     };
-    // The one hop the actions make. A pointer that does not lead to a session here is not the
-    // menu object, whatever else it may be.
+    // The one hop the actions make.
     let Some(session) =
         (unsafe { er_game_base::mem::safe_read_usize(owner + ersc::NEXT_OBJECT_OFFSET) })
             .filter(|session| *session != 0)
@@ -505,36 +353,18 @@ pub fn request_invade() -> bool {
     false
 }
 
-/// Can the invade action be called at all right now, and say so exactly once per change.
+/// Can the invade action be called at all right now, reporting each transition once in both
+/// directions (see `INVADE_ACTION_UNCALLABLE`).
 ///
-/// Wraps [`ersc_action`] so the recovery loop can ask the question without the answer costing a
-/// log line per tick. `ersc_action` already reports an unrecognised prologue, but it reports it on
-/// every call, which is the other half of what made the spin unreadable: 6061 identical refusal
-/// lines interleaved with 6056 identical restart lines.
-///
-/// Reports the transition in both directions. A latch that only ever says "broken" leaves a
-/// recovered session looking dead, which is the same false negative one level up.
-/// # The call succeeding is not the search starting
-///
-/// Driving `ersc+0x25850` from the game task moves the session to `0x0e SEARCHING` and produces
-/// no Steam traffic at all. Measured with every other precondition satisfied on run
-/// br-20260916-145227-68b5: the session resolved, this check reported `reads as itself again`,
-/// the action ran, the state moved, and all 38 matchmaking slots stayed at zero.
-///
-/// The one run that did query -- br-20260916-100817-3fe0 -- called the same function with the
-/// same owner from a different place: the popup-skip path, inside Seamless's own dialog, logging
-/// `started the search inline`. So the difference between a search and a state write is the
-/// calling context, not the arguments.
-///
-/// Two contexts have been tried and neither queries from here: the game task (this one), and a
-/// Frida call from `CS::FeSystemAnnounceView::Update`
-/// (bd seamless-state-0x0e-alone-does-not-make-it-query-steam). The bounds popup's own thread
-/// hard-locked the game twice and is not a third option.
+/// Callable is not searching: from the game task, `ersc+0x25850` moves the session to `0x0e` with
+/// no Steam traffic (run br-20260916-145227-68b5, all 38 matchmaking slots at zero). The one run
+/// that queried (br-20260916-100817-3fe0) called it inside Seamless's own dialog, so the calling
+/// context decides; neither the game task nor a Frida call from
+/// `CS::FeSystemAnnounceView::Update` queries (bd
+/// seamless-state-0x0e-alone-does-not-make-it-query-steam).
 fn invade_action_callable(abi: &ersc::Abi) -> bool {
     let callable = {
-        // A thread inside an ersc callback is a temporary refusal, not a broken build --
-        // `ersc_action` declines there too, and latching on it would stand the hunt down for the
-        // rest of the session over one badly-timed tick.
+        // Inside an ersc callback is a temporary refusal, not a broken build: do not latch.
         if inside_ersc_callback() {
             return !INVADE_ACTION_UNCALLABLE.load(Ordering::SeqCst);
         }
@@ -556,9 +386,7 @@ fn invade_action_callable(abi: &ersc::Abi) -> bool {
             abi.invade_prologue,
             super::ersc_module_base()
                 .map(|base| {
-                    // Byte at a time through the fault-closed reader, because there is no
-                    // slice form of it and a refusal that cannot show what it read is the
-                    // reason this line existed for a day without being diagnosable.
+                    // Byte at a time: the fault-closed reader has no slice form.
                     (0..abi.invade_prologue.len())
                         .map(|i| unsafe {
                             er_game_base::mem::safe_read_u8(base + abi.invade_action_rva + i)
@@ -572,12 +400,9 @@ fn invade_action_callable(abi: &ersc::Abi) -> bool {
     false
 }
 
-/// Queue the restart of a search this DLL cancelled or lost, unless `auto_reinvade` is off.
-///
-/// Every automatic restart goes through here and none through `arm_invade_request`, which is the
-/// player's own search. With the key off the loop is disarmed instead, so the next search is the
-/// player's to start and `drive_pending_reinvade` never calls Seamless's invade action for one.
-/// Returns whether a restart was queued.
+/// Queue the restart of a search this DLL cancelled or lost, unless `auto_reinvade` is off (then
+/// the loop is disarmed). Every automatic restart goes through here; `arm_invade_request` is the
+/// player's own search. Returns whether a restart was queued.
 pub(super) fn rearm_reinvade(arm_search: bool) -> bool {
     let enabled = super::current_config_snapshot()
         .map(|config| config.auto_reinvade)
@@ -603,25 +428,14 @@ pub(super) fn rearm_reinvade(arm_search: bool) -> bool {
 /// Said-once latch for [`rearm_reinvade`] declining.
 static REINVADE_OFF_SAID: AtomicBool = AtomicBool::new(false);
 
-/// Fire the queued re-invade once the session is genuinely idle.
-///
-/// Disarms before calling, so a session that fails to leave idle costs one extra invade at most
-/// rather than one per frame.
+/// Fire the queued re-invade once the session is genuinely idle. Disarms before calling, so a
+/// session that fails to leave idle costs one extra invade at most.
 pub(super) fn drive_pending_reinvade(session: SeamlessSession) {
     let pending = PENDING_REINVADE.load(Ordering::SeqCst);
     let armed = AUTO_SEARCH_ARMED.load(Ordering::SeqCst);
     if !pending || !armed {
-        // Said once per arming, and only when one flag stands without the other -- the shape that
-        // means something took the request away between arming and this tick. Both clear is the
-        // ordinary resting state and says nothing. Run br-20260916-024013-f7ff armed a search on a
-        // live session, took the ladder's first rung, and then produced no drive line and no
-        // refusal line at all, which left this return as the only remaining explanation and no way
-        // to tell which half of it fired.
-        // Only while the session is idle. `pending=false armed=true` is also the ordinary shape of
-        // a search that is in flight -- the drive consumed the pending flag and the arming stands
-        // until the attempt ends -- so at any other state this line calls a healthy search
-        // permanently broken. Run br-20260917-004351-2fe4 printed it at state 0x0e, nine lines
-        // before the same search was released normally.
+        // Said once, only for one flag without the other at idle (`pending=false armed=true` is
+        // also an ordinary in-flight search).
         let idle = read_session_state(session.abi, session.session) == Some(session.abi.state_idle);
         if idle && (pending != armed) && !MISMATCHED_ARM_SAID.swap(true, Ordering::SeqCst) {
             crate::standalone_log(format_args!(
@@ -631,15 +445,10 @@ pub(super) fn drive_pending_reinvade(session: SeamlessSession) {
         return;
     }
     MISMATCHED_ARM_SAID.store(false, Ordering::SeqCst);
-    // `invade` returns immediately unless the session is idle, so this is the same precondition
-    // ERSC itself enforces -- checked here so a no-op call is not counted as a restart.
+    // ERSC's own precondition, checked so a no-op call is not counted as a restart.
     let state = read_session_state(session.abi, session.session);
     if state != Some(session.abi.state_idle) {
-        // Said once, because the silent version of this return swallowed a whole self-driven
-        // attempt: run br-20260909-212533-0b91 armed a search through
-        // `er_invasion_warp_request_invade`, logged `armed for the next game tick`, and then
-        // printed nothing at all -- the request stayed pending and this line declined it on every
-        // tick without a word. A request that is accepted and then never acted on has to say why.
+        // Said once: an accepted request that is never acted on must say why.
         if !REINVADE_NOT_IDLE_SAID.swap(true, Ordering::SeqCst) {
             crate::standalone_log(format_args!(
                 "local-invasion: an armed search is not being driven -- the resolved session reads                  {} and the invade action only runs from {:#04x} idle. The request stays pending                  and is retried; if this is the last word in the log, the resolved pointer is not                  a session that ever goes idle.",
@@ -653,17 +462,10 @@ pub(super) fn drive_pending_reinvade(session: SeamlessSession) {
         return;
     }
     REINVADE_NOT_IDLE_SAID.store(false, Ordering::SeqCst);
-    // Not while the player is still using something.
-    //
-    // Both hard locks and both hangs arrived one tick after a finger press, and the one call that
-    // returned -- br-20260916-030928-9e37, driven from Frida -- had no item use in flight. The
-    // game's own goods path runs inside `ersc.dll` and takes the session mutex while a use is
-    // being processed, so a drive that lands in that window is a second acquire of a lock the
-    // game is holding, and `lock_shape_refusal`'s single reading is a sample taken before the
-    // race rather than a fact about it.
-    //
-    // `CSMenuGaitemUseState+0xc` is the game's own record of the use in flight, which is the
-    // native owner of this question. `None` means nothing is being used and the drive may go.
+    // Not while the player is still using something: the game's goods path takes the session mutex
+    // inside `ersc.dll` during a use (both hard locks followed a finger press by one tick; the one
+    // call that returned, br-20260916-030928-9e37, had no use in flight).
+    // `CSMenuGaitemUseState+0xc` is the game's own record of the use in flight.
     #[cfg(windows)]
     // `-1` is the field's empty value, not an item.
     if let Some(item) = unsafe { crate::lynchpin_use::item_in_use() }
@@ -681,13 +483,7 @@ pub(super) fn drive_pending_reinvade(session: SeamlessSession) {
     }
     #[cfg(windows)]
     USE_IN_FLIGHT_SAID.store(false, Ordering::SeqCst);
-    // Both bails below used to return without a word, and the silence cost a whole run. Measured
-    // br-20260916-020020-8468: 1,836 `the attempt ended without us cancelling it` lines, zero
-    // `about to drive ERSC invade`, zero session-state transitions, and -- confirmed through a
-    // live Frida hook on the interface vtable itself -- zero calls to
-    // `ISteamMatchmaking::RequestLobbyList` or `AddRequestLobbyListStringFilter`. Every one of
-    // those attempts declined here and re-armed on the next tick, so the loop counted 1,836
-    // attempts that never happened and the prefilter ladder climbed over all of them.
+    // Both bails below say so (see `ATTEMPT_DRIVEN`).
     if let Some(refusal) = session_guard_refuses(session.abi, session.session) {
         PENDING_REINVADE.store(false, Ordering::SeqCst);
         log_refusal_once(
@@ -731,24 +527,9 @@ pub(super) fn drive_pending_reinvade(session: SeamlessSession) {
         say_the_search_was_dropped();
         return;
     }
-    // Off the game's thread, because this call is allowed to block and the game is not.
-    //
-    // It blocked on 2026-09-16, run br-20260916-014344-dc40: `about to drive ERSC invade ...
-    // state=0x1 idle`, every precondition clear, the session mutex reading free and unowned at the
-    // instant of the check -- and no successor line ever. The player's game hard locked on a
-    // Nearby Only press. `lynchpin_use` had already measured the same signature from the same
-    // cause and written it down: arming moves the call to the game task tick, and the game's own
-    // goods path can be inside `ersc.dll` holding the session mutex at that moment. A free mutex
-    // one instruction earlier is not a promise that the call returns.
-    //
-    // The Lynchpin answers this by calling inline on the thread Seamless already drove into. The
-    // vanilla finger popup has no such thread -- it is the game's own menu, with no `ersc.dll`
-    // frame beneath it -- so the answer here is a thread of our own. If ERSC blocks, this worker
-    // blocks, waits for the mutex the goods path is holding, and proceeds when it frees. The game
-    // keeps rendering either way, which is the property that was missing.
-    //
-    // One at a time: the restart loop runs an attempt roughly every fifteen seconds and a blocked
-    // worker would otherwise accumulate one thread per round.
+    // Off the game's thread, because this call may block: it hard-locked the game on run
+    // br-20260916-014344-dc40 with every precondition clear and the mutex reading free one
+    // instruction earlier. One worker at a time, so a blocked one does not stack per round.
     if INVADE_IN_FLIGHT.swap(true, Ordering::SeqCst) {
         crate::standalone_log(format_args!(
             "local-invasion: not restarting the search -- the previous invade call has not \
@@ -771,8 +552,7 @@ pub(super) fn drive_pending_reinvade(session: SeamlessSession) {
             };
             {
                 let _call = OurCall::enter();
-                // Set before the call, not after: the call is allowed to block, and an attempt
-                // that is in flight is still an attempt.
+                // Before the call: an attempt in flight is still an attempt.
                 ATTEMPT_DRIVEN.store(true, Ordering::SeqCst);
                 // SAFETY: `ersc_action` verified this address against the prologue for the
                 // supported build, and `owner` was read back before the caller released the game
@@ -782,8 +562,7 @@ pub(super) fn drive_pending_reinvade(session: SeamlessSession) {
                 };
             }
             INVADE_IN_FLIGHT.store(false, Ordering::SeqCst);
-            // Claim the searching state we just caused, before the tracer can read it as the user
-            // pressing the option and arm a loop that is already armed.
+            // Claim the searching state before the tracer reads it as the user's press.
             note_state_after_our_action(session, "restart search");
             let count = REINVADES.fetch_add(1, Ordering::SeqCst) + 1;
             crate::standalone_log(format_args!(
@@ -800,27 +579,10 @@ pub(super) fn drive_pending_reinvade(session: SeamlessSession) {
     }
 }
 
-/// Re-arm the search when an attempt died without us cancelling it.
-///
-/// # The gap this closes
-///
-/// [`drive_pending_reinvade`] only ever fired for a match we rejected, because `PENDING_REINVADE`
-/// is set in [`cancel_match`] and nowhere else. Every other way an attempt can end -- a host that
-/// vanished, a connection that never completed, a refusal from the far side -- left the session
-/// sitting at idle with the loop still armed and nothing to restart it, so the player had to reach
-/// for the finger again. Measured 2026-08-06: of ten `0x15 -> 0x22` unwinds in one session, only
-/// four were ours; the other six ended the hunt silently.
-///
-/// The standing instruction is that the loop runs until the player uses the lynchpin again, so
-/// "the session went idle on its own while we are still hunting" is a restart, not a stop.
-///
-/// # Why this cannot resume a search after a successful invasion
-///
-/// A successful join looks identical in session state -- `KEEP` was followed by the same
-/// `0x15 -> 0x22 -> 0x23 -> 0x00` unwind a rejection produces, so idle alone cannot tell them
-/// apart. It does not have to: [`Verdict::Keep`] clears `AUTO_SEARCH_ARMED`, so a kept match
-/// leaves the loop disarmed and this function returns immediately. The same is true of the
-/// player's own cancel and of opening Seamless's menu, both of which disarm.
+/// Re-arm the search when an attempt died without us cancelling it (2026-08-06: six of ten
+/// `0x15 -> 0x22` unwinds in one session were not ours). The loop runs until the player stops it.
+/// A successful join unwinds the same way (`0x15 -> 0x22 -> 0x23 -> 0x00`), so the disarm comes
+/// from `INVASION_ACTUALLY_HAPPENED`, what the engine did.
 pub(super) fn arm_self_recovery(session: SeamlessSession) {
     if !AUTO_SEARCH_ARMED.load(Ordering::SeqCst) || PENDING_REINVADE.load(Ordering::SeqCst) {
         return;
@@ -828,18 +590,9 @@ pub(super) fn arm_self_recovery(session: SeamlessSession) {
     if read_session_state(session.abi, session.session) != Some(session.abi.state_idle) {
         return;
     }
-    // An invasion that happened is not an attempt that died.
-    //
-    // The doc above assumed `Verdict::Keep` would have disarmed the loop first. Measured
-    // 2026-08-17, it does not: that session logged zero keeps and eleven rejects (`mode=area` with
-    // no named locations rejects everything it judges), so the loop stayed armed through three real
-    // invasions -- and this function restarted the hunt while the player was still on the loading
-    // screen back to their own world. They arrived home coloured as an invader with a Seamless name
-    // popup reading `[Unknown]`, because a fresh invasion was already in flight.
-    //
-    // So the disarm is taken from what the engine did rather than from what our filter decided.
+    // An invasion that happened is not an attempt that died (2026-08-17: a restart during the
+    // loading screen home left the player coloured as an invader with a `[Unknown]` name popup).
     if INVASION_ACTUALLY_HAPPENED.swap(false, Ordering::SeqCst) {
-        // Disarm as a kept match would have: the hunt is over until the player asks for another.
         AUTO_SEARCH_ARMED.store(false, Ordering::SeqCst);
         if let Ok(mut backoff) = RESTART_BACKOFF.lock() {
             backoff.stand_down();
@@ -851,19 +604,12 @@ pub(super) fn arm_self_recovery(session: SeamlessSession) {
         ));
         return;
     }
-    // Is there an action to restart with at all? Asked here, where the decision to re-arm is made,
-    // rather than in `drive_pending_reinvade`, where it arrives too late to prevent the spin: an
-    // uncallable action there clears the flag silently, and this function re-arms on the next tick
-    // having learned nothing. Probing costs one prologue comparison on a path that already reads
-    // session state every tick.
+    // Asked here, where the re-arm is decided, so an uncallable action cannot spin.
     if !invade_action_callable(session.abi) {
         return;
     }
-    // How badly did the last attempt go? Restarting instantly is right when Seamless actually
-    // searched -- its own ~15s retry paces the loop and nothing here is felt. It is wrong when
-    // Seamless refused instantly: measured 2026-08-06, eleven restarts in 38.9s during an area
-    // transition, four times the normal query rate, because idle alone cannot tell a 15-second
-    // search from a 33-millisecond refusal.
+    // Back off after instant refusals (2026-08-06: eleven restarts in 38.9s during an area
+    // transition); a real search is paced by Seamless's own ~15s retry.
     {
         let now = now_ms();
         let Ok(mut backoff) = RESTART_BACKOFF.lock() else {
@@ -871,10 +617,7 @@ pub(super) fn arm_self_recovery(session: SeamlessSession) {
         };
         let delay = backoff.attempt_ended(now);
         if !backoff.may_restart(now) {
-            // Held. Return without arming. The next tick re-enters, finds no recorded start (the
-            // attempt was already consumed), scores that as a normal attempt costing nothing, and
-            // simply re-checks the hold -- so the delay elapses without accumulating further
-            // penalty, and the restart fires on the first tick after it expires.
+            // Held; later ticks re-check without adding penalty.
             if delay > 0 {
                 crate::standalone_log(format_args!(
                     "local-invasion: that attempt was refused in under a second (#{} in a row) -- \
@@ -886,10 +629,8 @@ pub(super) fn arm_self_recovery(session: SeamlessSession) {
             return;
         }
     }
-    // Was there an attempt at all? A decline is not an attempt that ended, and counting it as one
-    // is what produced 1,836 phantom attempts in one run while nothing reached Steam. The retry
-    // still happens -- `PENDING_REINVADE` is set either way -- but nothing is counted, the ladder
-    // does not move, and the player is not told a place was tried when none was.
+    // A decline is not an attempt (see `ATTEMPT_DRIVEN`): retry without counting or moving the
+    // ladder.
     if !ATTEMPT_DRIVEN.swap(false, Ordering::SeqCst) {
         rearm_reinvade(false);
         return;
@@ -897,10 +638,7 @@ pub(super) fn arm_self_recovery(session: SeamlessSession) {
     if !rearm_reinvade(false) {
         return;
     }
-    // The attempt at this place found nobody, so the next one asks somewhere else -- and says so.
-    // This is the only thing that moves the ladder now. It used to move inside the Steam
-    // query detour, which does not fire while Seamless is searching, so the ring stood still and
-    // the player got one notice per use of the item and silence through every restart after it.
+    // This place found nobody: the only thing that moves the ladder.
     #[cfg(windows)]
     crate::lobby_publish::advance_search_place();
     let count = SELF_RECOVERIES.fetch_add(1, Ordering::SeqCst) + 1;
@@ -910,32 +648,12 @@ pub(super) fn arm_self_recovery(session: SeamlessSession) {
     ));
 }
 
-/// Cancel an attempt that has stopped progressing, so the loop can recover from a Seamless stall.
-///
-/// Seamless does not auto-cancel its own connection in these edge cases, which is why a hung
-/// handshake otherwise sits forever. The action driven here is the same "Cancel search" the player
-/// could press, and the restart afterwards is the ordinary one -- nothing here ends the hunt.
+/// Cancel an attempt that has stopped progressing (Seamless does not auto-cancel these), with the
+/// same "Cancel search" the player could press; the hunt continues.
 fn cancel_stalled_attempt(session: SeamlessSession, state: u32, held_ms: u64) {
     cancel_stalled_attempt_inner(session, state, held_ms, false);
 }
 
-/// As above, with the option to drive the action in a state where Seamless hides its own Cancel
-/// row.
-///
-/// `engine_has_no_session` is the only thing that unlocks that, and it is not a preference. The
-/// row predicate exists so this mod does not drive an action outside the preconditions its author
-/// arranged for a live session -- but when `CSSessionManagerImp` reads `lobbyState == None` with
-/// no outstanding RPC and both phase timers clear, `DisconnectCleanup` has already run and there
-/// is no live session left to protect. What remains is Seamless holding a match against a session
-/// the engine destroyed, which is the state the player cannot leave without spending the item.
-///
-/// Measured on run br-20260910-022111-750c: five attempts to clear it, every one refused with
-/// `the session is in state 0x16, and ERSC's own hide-predicate draws its Cancel row only for
-/// [0xe, 0xf, 0x10, 0x12]`, while the player stayed stuck. The guard was right about the row and
-/// wrong about the situation.
-///
-/// The guard-poison and mutex-shape refusals above are not relaxed by this: those are about
-/// whether the call is safe to make, not about whether the row is on screen.
 /// Host-side stub: there is no ERSC action to drive off the game.
 #[cfg(not(windows))]
 pub(super) fn cancel_stalled_attempt_inner(
@@ -946,6 +664,11 @@ pub(super) fn cancel_stalled_attempt_inner(
 ) {
 }
 
+/// [`cancel_stalled_attempt`], optionally where Seamless hides its own Cancel row.
+/// `engine_has_no_session` unlocks that: with `lobbyState == None`, no outstanding RPC and both
+/// phase timers clear, `DisconnectCleanup` has run and no live session is left to protect (run
+/// br-20260910-022111-750c: five refusals at state `0x16` while the player stayed stuck). The
+/// guard-poison and mutex-shape refusals are never relaxed.
 #[cfg(windows)]
 pub(super) fn cancel_stalled_attempt_inner(
     session: SeamlessSession,
@@ -977,15 +700,10 @@ pub(super) fn cancel_stalled_attempt_inner(
         );
         return;
     }
-    // The Cancel row is not the only way out, and where it is withdrawn the right answer is the
-    // other row rather than overriding the refusal.
-    //
-    // `OPTIONSELECT_LEAVEWORLD` (`ersc+0x259d0`, menu 3's only row) is hidden by its predicate
-    // `ersc+0x26ac0` only at idle, so Seamless draws it in every state where the Cancel row's
-    // `ersc+0x26b40` has withdrawn -- `0x16` included, which is the state a stranded player is
-    // actually in. Both actions do the same thing: take the session mutex, write `0x23` to
-    // `session+0x150`, unlock. So this drives a row the player could have clicked, which is the
-    // invariant the refusal exists to protect, instead of driving one they could not.
+    // Where the Cancel row is withdrawn, drive the other row: `OPTIONSELECT_LEAVEWORLD`
+    // (`ersc+0x259d0`, menu 3's only row) is hidden by `ersc+0x26ac0` only at idle, so it is drawn
+    // wherever Cancel's `ersc+0x26b40` withdraws, `0x16` included. Both take the session mutex,
+    // write `0x23` to `session+0x150` and unlock.
     let mut action = cancel;
     let mut what = "cancel";
     if let Some(refusal) = cancel_row_refusal(&session) {
@@ -1038,31 +756,18 @@ pub(super) fn cancel_stalled_attempt_inner(
     ));
 }
 
-/// Feed the session state to the stall detector and act on what it says.
-///
-/// Deliberately state-driven rather than time-capped: `SEARCHING` means "nobody has matched yet"
-/// and is unbounded by nature, so it is never timed. Only the brief handshake steps are.
+/// Feed the session state to the stall detector and act on what it says. `SEARCHING` is unbounded
+/// by nature and never timed; only the brief handshake steps are.
 pub(super) fn watch_for_stall(session: SeamlessSession) {
-    // Only recover while actually hunting. If the loop is not armed there is nothing to recover,
-    // and running anyway is how this cancelled a successful invasion five seconds after accepting
-    // it (2026-08-06): `Verdict::Keep` fired, the session sat in 0x15 loading the host's world,
-    // and the watchdog called that a stalled handshake. From the player's seat the invasion
-    // appeared and dismissed itself at once.
-    //
-    // Note this cannot be fixed by choosing better states to time: a successful join walks 0x22
-    // and 0x23 exactly like a cancel does. Whether we are still hunting is the only thing that
-    // separates "this handshake is stuck" from "this invasion is under way", and `Verdict::Keep`
-    // already clears the armed flag, as do the player's own cancel and opening Seamless's menu.
+    // Only while hunting: a successful join walks the same states as a cancel, and timing it
+    // cancelled an accepted invasion five seconds in (2026-08-06, held at 0x15 loading the host's
+    // world).
     if !AUTO_SEARCH_ARMED.load(Ordering::SeqCst) {
         if let Ok(mut guard) = STALL_WATCHDOG.lock() {
             guard.stand_down();
         }
-        // The backoff stands down here too, on the same condition and in the same place, rather
-        // than at each of the sites that disarm. There are three of those today -- a kept match,
-        // the player's own cancel, opening Seamless's menu -- and a fourth added later would
-        // silently miss a per-site call. This branch already runs every tick the loop is not
-        // armed, so it cannot be forgotten. Without it, a hunt stopped mid-backoff would hand its
-        // penalty to the next one the player starts.
+        // The backoff stands down here, once for every disarm site, so a stopped hunt hands no
+        // penalty to the next.
         if let Ok(mut backoff) = RESTART_BACKOFF.lock() {
             backoff.stand_down();
         }
@@ -1084,13 +789,8 @@ pub(super) fn watch_for_stall(session: SeamlessSession) {
     }
 }
 
-/// Which phase of an attempt a raw session state is, for the connect deadline.
-///
-/// # This is an allowlist, and it is an allowlist because a blocklist shipped and broke a live run
-///
-/// The first version asked "is this state neither idle, searching, nor cancelling?" and called
-/// everything else a connect. That makes every state nobody has measured timeable by default, which
-/// is exactly backwards. Measured on run br-20260915-025202-c779, the first live run it shipped in:
+/// Which phase of an attempt a raw session state is, for the connect deadline. An allowlist: a
+/// blocklist made every unmeasured state timeable, and on run br-20260915-025202-c779:
 ///
 /// ```text
 ///   0x14 -> 0x16  held 124ms          <- the player is now in the host's world
@@ -1098,74 +798,40 @@ pub(super) fn watch_for_stall(session: SeamlessSession) {
 ///   ERSC would draw its own Cancel row: no  -- driving OPTIONSELECT_LEAVEWORLD instead
 /// ```
 ///
-/// `0x16` is a successful invasion, and the aggregation the deadline itself came from says so in
-/// as many words: 313 attempts reached it and dwelt there between 771ms and 465 seconds, because
-/// that dwell is the invasion. Timing it tore the player out of a live invasion and hard-locked
-/// the game. The same mistake, on the same state, that `stall_watchdog` records twice.
+/// `0x16` is a successful invasion (313 attempts dwelt there 771ms to 465 s), and timing it tore
+/// the player out and hard-locked the game. Anything not listed is [`Phase::Idle`].
 ///
-/// So a state is a connect only by being on the list below. Anything absent -- unknown, renumbered
-/// by a Seamless update, or simply never seen -- is [`Phase::Idle`] and carries no deadline.
-///
-/// # The list is ERSC's own, not one of ours
-///
-/// The timed set is `lock_report::cancel_row_offered` minus searching: `0x0f`, `0x10`, `0x12`. That
-/// is the predicate Seamless uses to decide whether to draw its Cancel row, so every state this
-/// times is one the player could have cancelled by hand, and the action taken on a verdict can only
-/// ever be the button they were already being offered. Deriving the set from the predicate rather
-/// than listing states means the two cannot drift apart.
-///
-/// Searching is excluded for the reason recorded on [`Phase::Searching`]: it is unbounded by
-/// nature, one measured search sat 280 seconds, and timing it cancels healthy hunts.
+/// The timed set is `lock_report::cancel_row_offered` minus searching (`0x0f`, `0x10`, `0x12`):
+/// Seamless's own Cancel-row predicate, so any action taken is a button the player was offered.
+/// Searching is unbounded (one search sat 280 s); see [`Phase::Searching`].
 pub(super) fn connect_phase(
     abi: &ersc::Abi,
     state: u32,
 ) -> er_invasion_warp_core::attempt_verdict::Phase {
     use er_invasion_warp_core::attempt_verdict::Phase;
-    // Checked first, and before the state is consulted at all. A successful invasion unwinds
-    // through the same cancelling states a dead one does, so the state alone cannot tell them
-    // apart -- this latch can, and it is the same signal `watch_for_stall` was given after the
-    // watchdog cancelled an invasion five seconds after accepting it.
+    // First: a successful invasion unwinds through the same states a dead one does.
     if INVASION_ACTUALLY_HAPPENED.load(Ordering::SeqCst) {
         return Phase::Arrived;
     }
-    // Never timed, and never folded into the branch below even though the predicate names it.
+    // Never timed, though the predicate names it.
     if state == abi.state_searching {
         return Phase::Searching;
     }
     if super::lock_report::cancel_row_offered(state) {
         return Phase::Connecting;
     }
-    // Everything else, including every state nobody has measured. An unmeasured state is one we
-    // know nothing about, and the safe treatment of it is to leave it alone.
+    // Everything else, measured or not, is left alone.
     Phase::Idle
 }
 
-/// Call a connect lost once it outlives every success on record, then tell the player and cancel it.
-///
-/// # What this is for
-///
-/// The wait the player sits through after a failed match is not Seamless computing an answer -- it
-/// is a timeout counting down on an answer already decided, and the player can infer it because a
-/// working invasion would have put them in the host's world by now. Measured across 262 runs: no
-/// success ever took longer than 441ms from the match, and no failure ever resolved sooner than
-/// 2346ms. [`er_invasion_warp_core::attempt_verdict`] carries the full table and the contamination
-/// note that goes with it.
-///
-/// # Why this may drive a cancel when [`watch_for_stall`] proved so dangerous
-///
-/// The danger there was never the action; it was what earned it. That detector fired on a state
-/// that had merely sat still, which an unmeasured state is entitled to do, and so it twice
-/// cancelled a recovery the game was already performing. This fires only on a connect that has
-/// outlived every recorded success, and [`cancel_stalled_attempt`] still refuses unless ERSC's own
-/// hide-predicate would have drawn a Cancel row -- `0x12`, where the dead connects sit, is inside
-/// that set. So the worst case is pressing a button the player could have pressed.
-///
-/// The arming gate is copied from [`watch_for_stall`] for the reason recorded there, and is the
-/// second of the two defences: with the loop unarmed there is no hunt to call lost.
+/// Call a connect lost once it outlives every success on record, then tell the player and cancel
+/// it. Across 262 runs no success took longer than 441ms from the match and no failure resolved
+/// sooner than 2346ms ([`er_invasion_warp_core::attempt_verdict`] has the table). Only connects in
+/// the Cancel-row set are timed (`0x12`, where dead connects sit, is in it), and the arming gate is
+/// [`watch_for_stall`]'s.
 pub(super) fn watch_for_failed_connect(session: SeamlessSession) {
     if !AUTO_SEARCH_ARMED.load(Ordering::SeqCst) {
-        // Reset rather than leave the clock running. A hunt that ends mid-connect must not hand a
-        // part-elapsed deadline to the next one the player starts.
+        // Reset, so a part-elapsed deadline does not carry into the next hunt.
         if let Ok(mut guard) = ATTEMPT_VERDICT.lock() {
             *guard = er_invasion_warp_core::attempt_verdict::AttemptVerdict::new();
         }
@@ -1192,24 +858,10 @@ pub(super) fn watch_for_failed_connect(session: SeamlessSession) {
          lost and cancelling, so the hunt can restart now instead of after Seamless's timeout.",
         er_invasion_warp_core::attempt_verdict::CONNECT_DEADLINE_MS
     ));
-    // The banner goes with the cancel it used to accompany.
-    //
-    // This path stopped cancelling because its deadline was derived from runs this mod was already
-    // shaping, so it cannot tell a slow connect from a dead one. The failure notice was left
-    // behind, which means the player is told "Invasion failed -- no connection" about a connect
-    // nothing is acting on and that may still land. The user's report is that sentence verbatim,
-    // twice, and the second time with "I bet if I use my lynchpin without this mod, I would get
-    // one" -- a banner that announces a failure the mod has admitted it cannot judge is worse than
-    // silence, because it reads as the mod's verdict on an invasion that was still arriving.
-    //
-    // The log line above stays. It is the diagnostic, and it costs the player nothing.
+    // No failure banner: the deadline cannot tell a slow connect from a dead one (see below).
     explain_if_hunt_is_emptying_the_pool(attempt);
-    // Defence in depth over the allowlist above. `cancel_stalled_attempt_inner` falls back to
-    // OPTIONSELECT_LEAVEWORLD when the Cancel row is not offered, and that fallback is what turned
-    // a misjudged state into a player torn out of a live invasion. It is right for the stall
-    // detector, which runs on attempts the engine has already abandoned. It is wrong here: if this
-    // path ever reaches a state Seamless would not draw a Cancel row for, the phase mapping was
-    // wrong and the correct action is none.
+    // Defence in depth: outside the Cancel-row set the phase mapping was wrong, and the
+    // `OPTIONSELECT_LEAVEWORLD` fallback would tear the player out of a live invasion.
     if !super::lock_report::cancel_row_offered(state) {
         crate::standalone_log(format_args!(
             "local-invasion: not cancelling after all -- state {state:#06x} is outside the set \
@@ -1218,46 +870,24 @@ pub(super) fn watch_for_failed_connect(session: SeamlessSession) {
         ));
         return;
     }
-    // The deadline reports and no longer cancels.
-    //
-    // User ground truth, 2026-09-16, while invading: "Because of the er-invasion-warp feature it
-    // says no connection. I normally can invade people." That sentence names this code twice --
-    // "no connection" is this path's own banner text, from `RejectNotice::observe_failure`, and the
-    // cancel below is what turned a connect that was still in progress into a dead one.
-    //
-    // The deadline was derived from an aggregation of this mod's own runs (n=313, slowest success
-    // 441ms), so it describes connects that completed while the mod was shaping them, not connects
-    // as the player experiences them without it. Timing a distribution measured through the
-    // instrument being calibrated is how all four members of this family went wrong: the stall
-    // watchdog cancelled a kept match at 0x15, cancelled a 0x11 retry 33x in one run, and the first
-    // connect deadline tore the player out of a live invasion at 0x16. Every one was a detector
-    // acting on a state whose real dwell nobody had measured from outside.
-    //
-    // So the observation stays -- the log line and the banner still say the connect is slow, which
-    // is the diagnostic worth having -- and the action goes. Restoring it needs a dwell
-    // distribution measured with this mod not driving, which `--without er-invasion-warp` now makes
-    // a one-command run.
+    // The deadline reports and no longer cancels: it came from this mod's own runs (n=313, slowest
+    // success 441ms), so it describes connects the mod was shaping, and cancelling killed connects
+    // still in progress. Restoring the action needs a dwell distribution measured with this mod not
+    // driving (`--without er-invasion-warp`).
     let _ = cancel_stalled_attempt;
 }
 
 /// Per-site latches for [`log_refusal_once`]. Separate so a cancel refusal cannot silence an invade
 /// one that happens to read the same.
 static CANCEL_REFUSAL_SAID: Mutex<Option<String>> = Mutex::new(None);
-/// Drive ERSC's own "Cancel search" for a rejected match.
-///
-/// This calls the exact option callback the user's click calls, with `(OSM, 0, 1, 1)`. The zero is
-/// not a guess: the cancel action reads `rcx` and nothing else -- so no
-/// captured argument is required and none is invented. Everything past this point -- tearing the
-/// match down, returning the session to idle -- is Seamless's own code doing what it always does.
-///
-/// Returns whether Seamless was actually driven. `false` means the match stands: the caller must
-/// not tell the player it was rejected.
+/// Drive ERSC's own "Cancel search" for a rejected match: the option callback the user's click
+/// calls, with `(OSM, 0, 1, 1)` (the action reads `rcx` only). Returns whether Seamless was driven;
+/// `false` means the match stands and the player must not be told it was rejected.
 pub(super) fn cancel_match(reason: RejectReason) -> bool {
     let session = match resolve_session() {
         Ok(session) => session,
         Err(cause) => {
-            // Latched. The patient retry re-arms this every tick while the session is merely not
-            // ready yet, and an unlatched line here wrote 431 identical entries in one run.
+            // Latched: the retry re-arms this every tick.
             log_refusal_once(
                 &CANCEL_REFUSAL_SAID,
                 format_args!(
@@ -1300,17 +930,10 @@ pub(super) fn cancel_match(reason: RejectReason) -> bool {
         );
         return false;
     }
-    // Reported, never obeyed. The set behind this reading is ERSC's hide-PREDICATE at
-    // `ersc+0x26b40` -- when Seamless draws its Cancel row -- and the cancel action at
-    // `ersc+0x258d0` has no state precondition at all: read end to end it locks the mutex at
-    // `session+0x100`, compares `[session+0x14c]` against `0x7fffffff`, and writes `0x23`. Nothing
-    // there consults `+0x150`.
-    //
-    // Treating a UI rule as a safety rule cost the whole feature. Measured 2026-09-08 in one
-    // evening: a Frida-driven cancel succeeded eight times from `state_before 22` (`0x16`), every
-    // one landing on `state_after 35` (`0x23`), with no crash -- and on the very next run this
-    // same reading refused `state 0x16` and the rejected invasion proceeded. The guard that does
-    // matter is `session_guard_refuses`, checked above and left in force.
+    // Reported, never obeyed: this is ERSC's hide-predicate at `ersc+0x26b40` (a UI rule), and the
+    // cancel action at `ersc+0x258d0` has no state precondition (locks `session+0x100`, compares
+    // `[session+0x14c]` against `0x7fffffff`, writes `0x23`). A Frida-driven cancel succeeded eight
+    // times from `0x16` to `0x23` on 2026-09-08.
     if let Some(note) = cancel_row_refusal(&session) {
         log_refusal_once(
             &CANCEL_REFUSAL_SAID,
@@ -1321,15 +944,9 @@ pub(super) fn cancel_match(reason: RejectReason) -> bool {
             ),
         );
     }
-    // The one state reading that still refuses, because it is not about the row: an idle session
-    // while a join is in flight cannot be the real session -- the player is mid-search, so the
-    // real one reads `state_searching`. Keeping a pointer proven wrong means every later rejection
-    // refuses on the same reading, which is exactly what run br-20260909-000018-d691 did.
-    //
-    // Dropping the cache here rather than at the verdict is deliberate: `drive_pending_cancel`
-    // re-arms this rejection for `CANCEL_RETRY_TICKS`, so the sweeper gets its seconds while the
-    // rejection is still live. Invalidating at the verdict deleted the session at the moment it
-    // was needed, which is the mistake this replaces.
+    // An idle session while a join is in flight cannot be the real one (run
+    // br-20260909-000018-d691), so the cache is dropped here, while the rejection is still live
+    // for the sweeper, not at the verdict.
     if read_session_state(session.abi, session.session) == Some(session.abi.state_idle)
         && JOIN_IN_FLIGHT.load(Ordering::SeqCst)
     {
@@ -1339,80 +956,30 @@ pub(super) fn cancel_match(reason: RejectReason) -> bool {
              rejection stays armed meanwhile.",
             session.session
         ));
-        // Windows-only: the scan it invalidates does not exist on the host, where these tests run.
+        // Windows-only: the scan it invalidates does not exist on the host.
         #[cfg(windows)]
         session_scan::invalidate_cached_session();
         return false;
     }
-    // Nothing is refused here, and the reading that looked like it should refuse does not.
-    //
-    // Measured on run br-20260910-012622-fd23: four cancels, each driven immediately after a
-    // `join-progress` line, and all four of those lines read `Progressing`. Two settled in ~1.6s
-    // and two took ~30.2s, so that verdict does not separate them and a guard on it would have
-    // refused every cancel this filter has ever driven. `JOIN_IN_FLIGHT` is worse still: it is set
-    // on every match and cleared in exactly one place, `lobby_state::CLIENT`, which is the moment
-    // a join lands -- a match this filter rejects never lands, so gating on it refuses the cancel
-    // forever rather than for a tick.
-    //
-    // The 30s is not spent deciding whether to cancel; it is spent inside `0x23` afterwards. The
-    // two fast cancels passed through `lobby=7 proto=1 joinCheck=30.0 -> proto=2 joinCheck=29.7`
-    // and left 0x23 three tenths of a second into that countdown; the two slow ones never reached
-    // `lobby=7` at all and sat out its full 30.0s. `joinCheck`/`waitInit` are f32 seconds, which is
-    // why no `30000` immediate was ever found in ersc's `.text`.
+    // No gate on `join-progress`: run br-20260910-012622-fd23 had all four cancels read
+    // `Progressing`, two settling in ~1.6s and two in ~30.2s. The 30s is spent inside `0x23`
+    // afterwards: the fast ones passed `lobby=7 proto=1 joinCheck=30.0 -> proto=2 joinCheck=29.7`;
+    // the slow ones never reached `lobby=7` and sat out the full 30.0s. `joinCheck`/`waitInit` are
+    // f32 seconds (no `30000` immediate exists in ersc's `.text`).
     let _call = OurCall::enter();
     unsafe { cancel(owner, 0, 1, 1) };
     drop(_call);
     note_state_after_our_action(session, "cancel");
     let fired = CANCELS.fetch_add(1, Ordering::SeqCst) + 1;
-    // Search again once the session settles. Armed here, fired from the tick -- ERSC's own tick
-    // does not run while the session is idle, which is why the frida attempt to re-invade from
-    // inside an ERSC callback never fired.
+    // Search again once the session settles: armed here, fired from the tick (ERSC's own tick does
+    // not run while idle). Unconditional for a rejection, whoever started the search: the
+    // `0x01 -> 0x0e` edge the tracker arms on took 38ms on run br-20260909-233549-72f5, inside one
+    // tick at 40fps.
     //
-    // The arm is unconditional, and that is the fix for the complaint that a rejection ends the
-    // hunt: cancelling a match this filter rejected is the hunt, whoever started the search.
-    //
-    // It used to require `AUTO_SEARCH_ARMED` to already be true, and that flag is set in exactly
-    // one other place -- the state tracker, on sampling the `0x01 -> 0x0e` edge. That edge took
-    // 38ms on run br-20260909-233549-72f5, which is inside one tick at 40fps, so it is missable;
-    // and a search Seamless started from its own menu never produces it for us at all. Measured on
-    // run br-20260910-011752-2910: `REJECT 0x0b000000 (WrongBlock)` followed immediately by
-    // `cancelled rejected match (#1) -- ... auto re-search is disarmed, so this stops here`. The
-    // player then watched the invasion item time out and had to use it again, which is not a delay
-    // before the next search -- it is no next search at all.
-    //
-    // Standing the loop down stays possible and stays the player's call: opening Seamless's own
-    // menu clears the flag (`show_observer`), and that is a deliberate act, unlike a sampling miss.
-    //
-    // Every reason but one is a rejection, and a rejection is the hunt. [`RejectReason::PlayerStopped`]
-    // is the player saying stop, and re-arming on it is how a call-off became an invasion.
-    //
-    // Measured on run `br-20260918-032135-4b68`, in the order the log wrote it:
-    //
-    // ```text
-    //   the bounds popup chose NearbyOnly ... requested=true
-    //   auto re-search stood down -- you used the finger again and confirmed the invasion
-    //     search should be called off. Nothing here will start another search until you ask for one.
-    //   about to drive ERSC cancel -- state=0x12
-    //   cancelled rejected match (#1) -- session returns to idle and the search restarts automatically
-    //   0x12 -> 0x23 CANCELLING -> 0x24 -> 0x01 IDLE
-    //   about to drive ERSC invade -- state=0x1 IDLE
-    //   0x01 IDLE -> 0x0e SEARCHING (driven by us: restart search)
-    //   hunt: decision=no_finger -- the query goes out exactly as Seamless built it
-    //   ... 0x13 -> 0x14 -> 0x16, host Steam id 76561198027062262
-    // ```
-    //
-    // `stand_down_hunt` cleared the flag four lines above; this store put it straight back, and
-    // `drive_pending_reinvade` fired two milliseconds after the session reached idle. The search it
-    // started was worse than the one the player stopped: `stand_down_hunt` had already retired the
-    // finger, so `hunt_target` answered `no_finger` and the query went out unnarrowed, with
-    // `apply_finger_override` no longer forcing `enabled`, so nothing judged what came back. A
-    // `Nearby only` call-off became a whole-population Seamless invasion. Player, 2026-09-17: "I
-    // called off invading nearby only, and as soon as I did, I invaded someone in seamless. Only
-    // near+far should ever hit seamless when near exhausts."
-    //
-    // The disarm is not merely "do not arm". `stand_down_hunt` runs before the cancel is driven, so
-    // anything that armed the loop in between -- the state tracker riding the unwind, a join this
-    // filter accepted dying -- would outlive the stop it was meant to end.
+    // `RejectReason::PlayerStopped` is the player saying stop: disarm explicitly, since anything
+    // that armed between `stand_down_hunt` and this cancel would outlive the stop (run
+    // `br-20260918-032135-4b68`: a `Nearby only` call-off re-armed, `hunt_target` answered
+    // `no_finger`, and an unnarrowed, unjudged Seamless invasion followed).
     if reason == RejectReason::PlayerStopped {
         AUTO_SEARCH_ARMED.store(false, Ordering::SeqCst);
         PENDING_REINVADE.store(false, Ordering::SeqCst);
@@ -1439,25 +1006,11 @@ pub(super) fn cancel_match(reason: RejectReason) -> bool {
 }
 
 /// How many connects in a row must die before hunt is named as the likely reason.
-///
-/// One dead host is ordinary -- a player quit, a lobby entry went stale. A run of them while hunt
-/// is on is a different thing, and it has one overwhelmingly likely cause.
 const HUNT_EMPTY_POOL_STREAK: u32 = 3;
 
-/// Say that hunt is probably why nothing lands, once a streak makes it the likely answer.
-///
-/// Hunt adds a Steam lobby-list filter on a key only this DLL publishes, so the only hosts it can
-/// match are ones running this build. When nobody else is, the entries it does find are stale: the
-/// connect reaches the join state and never lands, the deadline calls it lost, and the player sees
-/// "Invasion failed -- no connection" on every attempt with nothing explaining it.
-///
-/// Measured 2026-09-15 on a live session: with hunt on, every attempt died at the deadline; with
-/// hunt off and nothing else changed, the next attempt loaded into an invasion. The mechanism was
-/// clear from the config line and the failure was not, which is the gap this closes -- the log
-/// already said what happened, over and over, and never once said why.
-///
-/// Said once per streak, not once per failure: repeating it every 1500ms would bury the line that
-/// carries the state and the timing.
+/// Say, once per streak, that hunt is probably why nothing lands: its filter key is published only
+/// by this DLL, so with nobody else running it every entry is stale (2026-09-15: with hunt on every
+/// attempt died at the deadline; with it off the next one invaded).
 fn explain_if_hunt_is_emptying_the_pool(attempt: u32) {
     if attempt != HUNT_EMPTY_POOL_STREAK {
         return;
@@ -1479,12 +1032,8 @@ fn explain_if_hunt_is_emptying_the_pool(attempt: u32) {
     ));
 }
 
-/// Put the dropped search on the banner, gated on the same notice option as every other message.
-///
-/// Three bails in `drive_pending_reinvade` used to end a search with a log line and nothing on
-/// screen. From the chair that is identical to a search quietly running: run
-/// br-20260916-040126-e719 left "Searching for an invasion in Foot of the Forge" up while the
-/// search had already been dropped on its first tick, and the player waited on it.
+/// Put the dropped search on the banner, gated on the same notice option as every other message,
+/// so a dropped search does not look like one quietly running.
 #[cfg(not(windows))]
 fn say_the_search_was_dropped() {}
 

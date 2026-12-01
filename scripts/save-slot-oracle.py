@@ -257,34 +257,20 @@ def bnd4_entries(data: bytes) -> list[dict[str, Any]]:
 USER_DATA010_NAME = "USER_DATA010"
 USER_DATA010_MENU_SAVE_LOAD_LEN_OFF = 0x150
 USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF = 0x154
-# Every BND4 entry's PLAINTEXT body begins after a leading MD5, and the offsets above are into
-# that body -- not into the entry. Skipping this is not a subtle drift: it lands on `menu_len = 0`
-# and reads ten zero bytes, i.e. "no character in this file at all", for a container that plainly
-# has one.
+# The offsets above are into the plaintext body, after each BND4 entry's leading MD5; from the
+# entry start they read `menu_len = 0` and ten zero bytes.
 ENTRY_MD5_LEN = 0x10
 
 
 def active_slot_bitmap(data: bytes) -> list[bool] | None:
     """Which slots the game considers occupied, or None when the bitmap is unreadable.
 
-    Why a BITMAP and not "the body decodes to a name and a level".
+    Deleting a character clears this bitmap but leaves its `USER_DATA00N` body, which still
+    decodes to a plausible name and level. Measured 2026-09-03:
+    `save-files/50-Merchant-Unleveled/ER0000.sl2` decodes ten slots by name+level and its bitmap
+    says `[0]`. Launching a stale slot is the boot path that faults at `game+0x10043`.
 
-    Deleting a character does not erase its `USER_DATA00N` body -- it clears this bitmap. So a
-    deleted slot still decodes to a perfectly plausible name, level, runes and stats, and any
-    occupancy test built on the body alone reports characters the game will not load.
-
-    Measured 2026-09-03. `save-files/50-Merchant-Unleveled/ER0000.sl2` decodes as ten occupied
-    slots by name+level; its bitmap says `[0]`, one character, "Invader Merchant" level 50. The
-    APPDATA `ER0000.sl2` decodes as ten and its bitmap says `[0,1,2,3]`. Every seeded launch this
-    tool produced was therefore free to pick a slot that does not exist -- and
-    `--seed 2073568449`, the seed the `er-quickload` x `er-invasion-warp` conflict bisect ran on
-    four times, picks slot 8 of that Merchant file: a stale body in a container with one live
-    character. Those four "reproductions" were invalid-slot launches, which is exactly the boot
-    path that was later found to fault at `game+0x10043`.
-
-    Returns None rather than guessing when the entry, the length prefix or the ten bytes are not
-    there: an unreadable bitmap must not silently downgrade to the old body-only behaviour, and
-    every caller here treats None as "cannot answer" instead of "nothing is occupied".
+    None means "cannot answer", never "nothing is occupied".
     """
     for entry in bnd4_entries(data):
         if entry["name"] != USER_DATA010_NAME:
@@ -419,14 +405,9 @@ def plausible_player_game_data(slot_data: bytes, player_game_data_offset: int, f
         and 0 < max_health <= 100_000
         and 0 < base_max_health <= 100_000
         and health <= max_health
-        # SL2.bt PlayerGameData.MaxHealth is the *effective* max HP (base + talisman
-        # / buff modifiers), while BaseMaxHealth is the unmodified base from Vigor.
-        # An equipped/leveled character therefore has base_max_health <= max_health
-        # (not the reverse) -- the earlier `max_health <= base_max_health` constraint
-        # was inverted and rejected every real high-level/equipped character, forcing
-        # the decoder into a backwards face scan that latched onto garbage
-        # character-creation template remnants in empty slots.  Evidence: 150-Banon
-        # slot 0 has health=2343, max_health=2343, base_max_health=1704.
+        # SL2.bt MaxHealth is effective max HP (base + talisman/buff modifiers) and
+        # BaseMaxHealth the base from Vigor, so base_max_health <= max_health.
+        # 150-Banon slot 0: health=2343, max_health=2343, base_max_health=1704.
         and base_max_health <= max_health
         and gender in (0, 1)
         and 0 <= max_crimson <= 14
@@ -438,14 +419,9 @@ def plausible_player_game_data(slot_data: bytes, player_game_data_offset: int, f
 def plausible_player_game_data_core(slot_data: bytes, player_game_data_offset: int) -> bool:
     """Validate a PlayerGameData block on its own fields, independent of any face buffer.
 
-    The face-anchored predicate (``plausible_player_game_data``) additionally
-    requires a co-located, well-formed FaceDataBuffer (version 4, size 288).  That
-    gate is too strong: some real characters (observed: 150-Banon slot 1
-    "Dark Moon Bean" L90) store a FaceData whose ``size`` field is not 288 at the
-    usual delta, so no face buffer validates next to the PGD even though the PGD
-    itself is sound.  This core predicate anchors only on the SL2.bt
-    PlayerGameData fields, so name+level+stats decode correctly even when the
-    face buffer is absent or in an unexpected format.
+    ``plausible_player_game_data`` also requires a well-formed FaceDataBuffer (version 4,
+    size 288), which some real characters lack at the usual delta (150-Banon slot 1
+    "Dark Moon Bean" L90).
     """
     if player_game_data_offset < 0:
         return False
@@ -475,11 +451,7 @@ def plausible_player_game_data_core(slot_data: bytes, player_game_data_offset: i
         and 0 < max_health <= 100_000
         and 0 < base_max_health <= 100_000
         and health <= max_health
-        # SL2.bt PlayerGameData.MaxHealth is the *effective* max HP (base + talisman
-        # / buff modifiers); BaseMaxHealth is the unmodified base from Vigor.  A
-        # leveled/equipped character has base_max_health <= max_health (not the
-        # reverse).  Evidence: 150-Banon slot 0 health=2343 max_health=2343
-        # base_max_health=1704.
+        # base_max_health <= max_health (see plausible_player_game_data).
         and base_max_health <= max_health
         and gender in (0, 1)
         and 0 <= max_crimson <= 14
@@ -491,16 +463,9 @@ def plausible_player_game_data_core(slot_data: bytes, player_game_data_offset: i
 def scan_player_game_data_offsets(slot_data: bytes) -> list[int]:
     """Locate PlayerGameData blocks using the face-independent core validator.
 
-    Every occupied SL2.bt slot stores its FaceData (a ``face`` magic) a short,
-    version-dependent distance after its PlayerGameData.  We therefore window the
-    search to the region preceding each ``face`` magic occurrence (the magic bytes
-    are found even when the buffer's version/size fields are malformed, as happens
-    for some characters' own FaceData -- e.g. 150-Banon slot 1 "Dark Moon Bean",
-    whose nearest face has size!=288).  Within each window we accept any PGD that
-    passes ``plausible_player_game_data_core`` -- which anchors only on the
-    CharacterName / PlayerGameData fields, not on a well-formed FaceDataBuffer.
-    This is both correct (finds PGDs the face-coupled scan misses) and bounded
-    (a few windows of MAX_PLAYER_TO_FACE_SEARCH instead of a whole-slot byte walk).
+    FaceData sits a short distance after its PlayerGameData, so the search is windowed before
+    each ``face`` magic (found even when the buffer's version/size are malformed) and accepts
+    any PGD passing ``plausible_player_game_data_core``.
     """
     offsets: set[int] = set()
     leading_faces = find_face_magic_offsets(slot_data)[:PGD_SCAN_LEADING_FACE_COUNT]
@@ -555,20 +520,11 @@ def candidate_player_game_data_offsets(
 ) -> list[int]:
     """Offsets that could be this face's PlayerGameData, cheapest search first.
 
-    `allow_wide_walk` gates only the last resort. The two known deltas and the measured delta
-    window are always tried, so every candidate the cheap paths can find is still found for every
-    face; what the flag decides is whether a face that answered nothing also pays an exhaustive
-    0x20000-offset walk.
-
-    That walk is the whole cost of this file. Profiled on the live APPDATA container
-    (`scripts/profile-launch-gate.py`, 2026-09-17): 8,422,136 calls to
-    `plausible_player_game_data`, which is 64 face magics -- `MAX_FACE_MAGIC_OFFSETS` -- each
-    walking 131,072 candidates, for 161s under the profiler and 38s without it. Most of those 64
-    are not real FaceData at all; they are four bytes that happen to read `face`, and each one
-    bought a full exhaustive search that found nothing.
-
-    `scan_player_game_data_offsets` already decided this question for itself: it windows to the
-    leading `PGD_SCAN_LEADING_FACE_COUNT` faces. The caller applies the same bound here.
+    `allow_wide_walk` gates only the last resort, an exhaustive 0x20000-offset walk; the known
+    deltas and the delta window are always tried. Profiled on the live APPDATA container
+    (`scripts/profile-launch-gate.py`, 2026-09-17): 64 face magics (`MAX_FACE_MAGIC_OFFSETS`),
+    most of them not real FaceData, each walking 131,072 candidates, 38s. The caller bounds it to
+    the leading `PGD_SCAN_LEADING_FACE_COUNT` faces, as `scan_player_game_data_offsets` does.
     """
     candidates: set[int] = set()
     for delta in (FIXTURE_FACE_TO_PLAYER_GAME_DATA_DELTA, LIVE_FACE_TO_PLAYER_GAME_DATA_DELTA):
@@ -578,22 +534,10 @@ def candidate_player_game_data_offsets(
     if candidates:
         return sorted(candidates)
 
-    # The measured delta window first. `scan_player_game_data_offsets` already searches exactly
-    # this range -- `PGD_FACE_DELTA_WINDOW_LOW..HIGH`, 0x600 bytes -- because that is where a
-    # PlayerGameData actually sits relative to its face buffer. The walk below searches the same
-    # relationship 0x20000 bytes wide, which is 85 times the work for the same answer whenever the
-    # answer is in the window, and it is a Python predicate per byte.
-    #
-    # That cost is not theoretical. A container whose slot 0 matched neither known delta made this
-    # function walk the full 0x20000 four times over, and one slot took 38s: past the 28s bound
-    # `er-run-branch.py` puts on every step, so three launches in a row were refused by the
-    # Autoload Identity Launch Gate after correctly decoding the character they were refusing to
-    # launch (2026-09-17).
-    #
-    # The wide walk is kept, untouched, as the last resort. Narrowing to the window alone would
-    # stop decoding any character whose PGD sits outside it, and the gate's whole job is to refuse
-    # to launch when it cannot name the character -- trading correctness for speed there is the
-    # wrong trade. This only reorders which search runs first.
+    # The measured window (`PGD_FACE_DELTA_WINDOW_LOW..HIGH`, 0x600 bytes) first: the wide walk is
+    # 85 times the work for the same answer, and one slot took 38s, past `er-run-branch.py`'s 28s
+    # step bound (2026-09-17). The wide walk stays as the last resort, so no PGD outside the window
+    # stops decoding.
     start = max(0, face_magic_offset - PGD_FACE_DELTA_WINDOW_HIGH)
     stop = max(start, face_magic_offset - PGD_FACE_DELTA_WINDOW_LOW)
     for candidate in range(start, stop):
@@ -741,10 +685,7 @@ def decode_sl2_bt_fixture_fields(slot_data: bytes) -> dict[str, Any]:
     # validator finds nothing but a co-located valid face buffer exists).
     candidates: list[tuple[tuple[int, int], int, int]] = []
     for index, face_magic_offset in enumerate(find_face_magic_offsets(slot_data)):
-        # Every face gets the cheap searches; only the leading few get the exhaustive walk, the
-        # same bound `scan_player_game_data_offsets` puts on itself. Without it a slot pays that
-        # walk once per `face` byte-pattern in it -- 64 of them on the live container, which is
-        # where the launch gate's 38s went.
+        # Only the leading faces get the exhaustive walk (see candidate_player_game_data_offsets).
         allow_wide_walk = index < PGD_SCAN_LEADING_FACE_COUNT
         for player_game_data_offset in candidate_player_game_data_offsets(
             slot_data, face_magic_offset, allow_wide_walk

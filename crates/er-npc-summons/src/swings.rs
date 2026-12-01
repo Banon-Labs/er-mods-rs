@@ -15,9 +15,8 @@
 //! matches instead (measured 2026-10-06: an enemy hit all three for seconds while none of them
 //! entered battle). `tt_roll` counts signals so a turtle can tell a new one.
 //!
-//! `tt_roll_parry` is the lab's "this swing has never got through a parry" bit. The lab learned it
-//! from hits on a turtle whose ash, chosen by its art planner, was Parry; that planner is not part
-//! of this port, so no swing is ever marked as failed and the bit is always 1.
+//! `tt_roll_parry` ("this swing has never got through a parry") is always 1: the lab's art planner
+//! that learned it is not ported.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 

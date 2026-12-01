@@ -1,64 +1,21 @@
 #!/usr/bin/env bash
 # Does the committed state compile?  -- not "does my working tree compile".
 #
-# Why this is a different question, and why every other gate in this repo answers the wrong one.
-# Agents here commit with explicit pathspecs (correctly -- several of them share this checkout and
-# a bare `git commit -a` would sweep up each other's work). A pathspec is also the exact mechanism
-# by which a consumer gets committed without its PRODUCER: the new caller is named on the command
-# line, the new function/crate it calls is not. The author's working tree still holds the producer,
-# so it compiles for them, and every gate that builds the working tree agrees with them. The
-# pushed commit does not compile for anybody else.
+# A pathspec commit can carry a consumer without its producer: the author's working tree still
+# holds the producer, so every working-tree gate passes while the commit compiles for nobody else
+# (15b32ab0 and 11af0c60, 2026-08-31). This type-checks a worktree pinned to the commit.
 #
-# Measured on this branch, 2026-08-31 -- two commits, hours apart, both this shape:
-#   15b32ab0  crates/er-save-suppress/src/save_state_witness.rs referencing
-#             er_game_base::mem::game_rva_for_hook, er_game_base::rva::SL_LOAD_POLL_WRAPPER_RVA
-#             and SL_SAVE_LANE_WRAPPER_RVA -- none of which existed in that commit's er-game-base.
-#   11af0c60  boot_progress.rs referencing the er_boot_background and er_cover_fade crates, which
-#             were not in the tree at all (not even as unlisted directories).
-# a210af7f then landed an 18-file compile closure and made the branch green again. In between,
-# `origin` did not compile either, and a dozen agents built on top of it.
-#
-# How it answers the right QUESTION: it type-checks a git WORKTREE pinned to the commit under
-# test, so the only files in scope are the ones actually in that commit. An uncommitted producer
-# sitting in the author's checkout is invisible to it, which is the whole point.
-#
-# What it COMPILES, and why every word of that invocation is load-bearing:
 #   cargo xwin clippy --workspace --all-targets --keep-going --target x86_64-pc-windows-msvc
-#   * --workspace, because the workspace sets `default-members = ["crates/er-quickload"]`. A bare
-#     `cargo xwin check`/`build` selects that one package, exits 0 in a fraction of a second having
-#     compiled nothing else, and reads exactly like a successful incremental build. That bare form
-#     is what the pre-push path used to end with, and it is decorative for this purpose:
-#     er-save-suppress is a workspace member that nothing in default-members reaches.
-#   * --all-targets, so `#[cfg(test)]` modules, benches and examples are compiled too. A lib-only
-#     check reports OK over a test module that names a helper the commit does not carry -- the
-#     same defect one layer down. Measured 2026-08-31 on a cold cache: 100 s with --all-targets
-#     against 105 s without, and 3.1 GB against 2.6 GB. The dev-dependency graph is almost
-#     entirely shared with the normal one, so the wider check is free.
-#   * the windows target, because most crates here are `#![cfg(windows)]` -- a host `cargo check`
-#     compiles them to an empty crate and then reports OK over nothing. And a host check is not a
-#     substitute for a different reason too: `cargo check --workspace --all-targets` on the host
-#     fails at a green head (er-invasion-path, windows-future), because this workspace is not
-#     meant to build for Linux as a whole. Measured the same day. Do not "fix" that by adding it.
-#   * --keep-going, so one broken crate does not hide the state of the rest. Without it the run
-#     stops at er-save-suppress and never reaches er-quickload, so the report understates the
-#     damage.
-#   * clippy rather than check, since 2026-09-03. `cargo clippy` runs everything `cargo check`
-#     runs and then applies the lints, so nothing is lost and it is one pass, not two -- the only
-#     cost is a one-time cache rebuild, because clippy's fingerprints differ from check's.
+#   * --workspace: `default-members = ["crates/er-quickload"]`, so a bare check compiles one crate.
+#   * --all-targets: test modules can name helpers the commit lacks (measured 2026-08-31, cold:
+#     100 s and 3.1 GB, against 105 s and 2.6 GB without).
+#   * the windows target: most crates are `#![cfg(windows)]` and compile empty on the host, and
+#     the workspace does not build for Linux as a whole (er-invasion-path, windows-future).
+#   * --keep-going: one broken crate does not hide the rest.
+#   * clippy, not check: the workspace denies `[workspace.lints.clippy]`, which nothing else in the
+#     pre-push path ran (CI run 33793058851 went red on a lint no local gate checked).
 #
-#     Why it had to CHANGE: `clippy` appeared zero times across the entire pre-push path --
-#     scripts/hooks/pre-push, the pre-push gate suite and this file -- while the workspace root
-#     sets `[workspace.lints.clippy]` to deny. So every lint denial in this repo was enforced
-#     exclusively by CI, and `cargo check` is happy with code `cargo clippy` rejects. Measured on
-#     CI run 33793058851: `clippy::manual_is_multiple_of` at
-#     crates/er-npc-possess/src/possess/fall.rs:206 reached origin, went red in CI, and no local
-#     gate had anything to say about it -- not because anyone bypassed the hook, but because the
-#     hook ran and did not ask the question. rustc was 1.98.0 on both sides; this was never a
-#     toolchain skew.
-#
-# No bypass. There is no --force, no skip flag and no environment escape, by design: the other
-# gates in this repo have none either, and a compile gate that can be waved through is the gate
-# that was not running in the first place.
+# There is no bypass flag or environment escape.
 #
 # Usage:
 #   scripts/check-committed-compiles.sh [<rev>...]        # default: Head
@@ -67,20 +24,13 @@
 # Env:
 #   ER_COMMITTED_CHECK_WORKTREE   worktree path   (default <repo>/.worktrees/committed-compiles)
 #   ER_COMMITTED_CHECK_TARGET_DIR CARGO_TARGET_DIR (default <repo>/target/committed-compiles)
-# Both default inside gitignored directories. The worktree and target dir are reused between runs
-# on purpose: cargo fingerprints include the absolute source path, so a fresh directory per run is
-# a cold build every time (~10 min here) while a stable one is incremental (~seconds when the
-# commit under test is close to the last one checked). Concurrent runs serialise on a flock rather
-# than racing each other's checkout.
+# Both are reused between runs: cargo fingerprints include the absolute source path, so a fresh
+# directory is a cold build (~10 min). Concurrent runs serialize on a flock.
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-# The heaviest thing in the push path, and it was the one step still running at the priority it
-# inherited. This gate cross-compiles the whole workspace with --all-targets on a cold cache
-# (~100 s, 3.1 GB) and the pre-push hook runs it before check.sh -- so on 2026-09-06, with
-# check.sh already yielding, the desktop still froze for the first two minutes of every push.
-# Yield here too, from inside, so no caller has to remember.
+# The heaviest step of a push (it froze the desktop on 2026-09-06), so it yields from inside.
 # shellcheck source=lib/cpu-courtesy.sh
 # shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
 . "$repo_root/scripts/lib/cpu-courtesy.sh"
@@ -92,11 +42,8 @@ target="x86_64-pc-windows-msvc"
 worktree="${ER_COMMITTED_CHECK_WORKTREE:-$repo_root/.worktrees/committed-compiles}"
 target_dir="${ER_COMMITTED_CHECK_TARGET_DIR:-$repo_root/target/committed-compiles}"
 
-# Git hooks run with repository-local GIT_* variables exported for the caller checkout. If those
-# leak into `git -C "$worktree" checkout`, Git ignores the -C worktree and checks out the caller
-# instead. That is exactly how this gate stranded a push attempt at its historical red selftest
-# commit 11af0c60. Keep the path-derived repo_root above, then clear every local Git variable
-# before touching the scratch worktree.
+# A hook's exported GIT_* variables make `git -C "$worktree" checkout` act on the caller's checkout
+# (it once stranded a push at 11af0c60), so clear them after deriving repo_root.
 _git_local_env_seen=0
 while IFS= read -r _git_env_name; do
 	if [[ -n $_git_env_name && -v $_git_env_name ]]; then
@@ -125,13 +72,10 @@ exec 9>"$target_dir/.gate.lock"
 flock 9
 
 # --- the sibling checkout and the vendored C the workspace cannot load without -----------------
-# The root crate uses `../fromsoftware-rs` path dependencies, resolved relative to the manifest.
-# From <repo>/.worktrees/committed-compiles that is <repo>/.worktrees/fromsoftware-rs, which does
-# not exist -- so without this link cargo cannot even parse the workspace, and the gate would fail
-# for a reason that has nothing to do with the commit under test.
+# `../fromsoftware-rs` path dependencies resolve from the worktree to a directory that does not
+# exist without this link.
 link_sibling() {
-	# The link itself, and the ELOOP history behind making it from `pwd -P`, live in
-	# scripts/lib/pinned-worktree.sh, shared with the pre-push hook's gate worktree.
+	# Shared with the pre-push hook's gate worktree.
 	if ! pinned_worktree_link_sibling "$repo_root/../fromsoftware-rs" "$worktree"; then
 		echo "[committed-compiles] FAIL: no sibling checkout at $repo_root/../fromsoftware-rs" >&2
 		echo "  the workspace uses ../fromsoftware-rs path dependencies and cannot be loaded without it" >&2
@@ -140,15 +84,9 @@ link_sibling() {
 }
 
 link_vendor() {
-	# vendor/ is gitignored, so a worktree starts without MinHook while the checkout it was made
-	# from already has it. Same self-heal scripts/check.sh does, for the same reason.
-	#
-	# Two places are searched, and the second is not optional. `$repo_root` is whichever checkout
-	# invoked this script -- and when that is itself an agent worktree (`.claude/worktrees/...`,
-	# `.worktrees/...`), it is gitignored-empty too, so looking only there fails the gate with
-	# "clone MinHook" for a tree that has a perfectly good copy one directory up. The main
-	# checkout is found through `--git-common-dir`, which every linked worktree shares: its
-	# parent is the checkout the whole worktree family was made from.
+	# vendor/ is gitignored, so a worktree starts without MinHook. When `$repo_root` is itself an
+	# agent worktree it lacks one too, so the main checkout (the parent of `--git-common-dir`) is
+	# searched as well.
 	if [[ -f "$worktree/vendor/minhook/src/buffer.c" ]]; then
 		return
 	fi
@@ -172,9 +110,7 @@ link_vendor() {
 
 # --- pin the worktree to one commit -----------------------------------------------------------
 pin_worktree() {
-	# Checkout plus `git clean -qxfd`, so a file the previous commit under test left behind
-	# cannot make a broken commit look whole. CARGO_TARGET_DIR lives outside the worktree, so the
-	# clean never touches the build cache and nothing needs excluding from it.
+	# Checkout plus `git clean -qxfd`; CARGO_TARGET_DIR is outside the worktree, so the cache survives.
 	pinned_worktree_pin "$repo_root" "$worktree" "$1"
 	link_vendor
 }
@@ -198,11 +134,9 @@ run_one() {
 }
 
 # --- a deliberately broken commit, built without touching any working tree -------------------
-# Used by the selftest when the historical failures below are no longer reachable (a squash-merge,
-# a shallow clone). It appends a call to a symbol that does not exist onto a leaf crate -- the same
-# error class as the real failures, E0433/E0425 -- and assembles the commit with plumbing against a
-# temporary index, so the main checkout, its index and its five agents' uncommitted work are never
-# touched. The result is a dangling commit object; `git gc` reaps it.
+# For the selftest when the historical failures are unreachable: a call to a missing symbol on a
+# leaf crate (E0433/E0425), assembled with plumbing against a temporary index so no checkout or
+# index is touched. `git gc` reaps the dangling commit.
 synth_broken_rev() {
 	local base=$1 tmp_index src_path blob tree orig
 	src_path=crates/er-enemynpc-effects/src/lib.rs
@@ -257,14 +191,8 @@ fi
 link_sibling
 
 # --- selftest ---------------------------------------------------------------------------------
-# A gate is not trusted on its own say-so, and "it passed" is worthless from a gate that cannot
-# fail. Two-sided: a broken commit must go red and head must go green, because a gate wedged red
-# is as useless as one wedged green.
-#
-# The red half prefers the two real historical failures over a synthetic mutant -- they are the
-# commits this gate exists for, they are free, and they exercise the exact shapes seen in the
-# wild. They stop being reachable after a squash-merge or in a shallow clone, so the synthetic
-# path above takes over rather than letting the selftest quietly pass on nothing.
+# A broken commit must go red and `HEAD` green. The red half uses the real historical failures when
+# reachable, else the synthetic one.
 if [[ "$selftest" == 1 ]]; then
 	run_git_env_selftest
 	proved=0

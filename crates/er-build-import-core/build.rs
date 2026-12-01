@@ -1,15 +1,9 @@
 //! Generate the planner's slider layout table from the captured JSON.
 //!
-//! `data/planner-sliders-layout.json` is the planner's own `q9` table, a `JSON.parse` literal
-//! lifted verbatim out of `assets/router-_AV0DRlF.js`. Two hundred rows transcribed by hand into
-//! Rust would be two hundred chances to move an offset by one, and the failure would be silent:
-//! every byte still decodes, into the wrong slider. So the JSON is the source and this writes the
-//! table, which also means re-capturing a newer `q9` is a file copy rather than an edit.
-//!
-//! Only `key`, `offset`, `type` and `size` are read. The `name`, `options` and `hide` columns are
-//! the planner's UI vocabulary -- the option tables that turn `hairModelId = 105` into "21" on a
-//! dropdown -- and are kept in the JSON because they document what the numbers mean, not because
-//! anything here compiles them.
+//! `data/planner-sliders-layout.json` is the planner's `q9` table, a `JSON.parse` literal lifted
+//! verbatim out of `assets/router-_AV0DRlF.js`, so a one-off offset cannot creep in by hand and a
+//! newer `q9` is a file copy. Only `key`, `offset`, `type` and `size` are read; `name`, `options`
+//! and `hide` document the planner's UI.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -49,12 +43,9 @@ fn main() {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_else(|| panic!("layout row {key:?} has no string `type`"));
 
-        // `boolean` is not a separate encoding and is deliberately folded into `Byte` here rather
-        // than modelled: the planner's own importer assigns the raw byte for `boolean` exactly as
-        // it does for `number`, and its exporter pushes it back with `r || 0`. A Rust `bool` would
-        // serialise as JSON `true`, which that exporter would then run through `toString(16)` and
-        // emit as the four characters `true`. The distinction is a choice of UI widget, nothing
-        // more, so it does not survive into the codec.
+        // `boolean` folds into `Byte`: the planner's importer assigns the raw byte for it as for
+        // `number`, and its exporter pushes it back with `r || 0`; a Rust `bool` would serialise as
+        // `true` and be emitted as that text by `toString(16)`.
         let kind = match declared {
             "number" | "boolean" => "Byte",
             "colour" => "Colour",

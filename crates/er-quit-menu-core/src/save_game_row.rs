@@ -3,11 +3,7 @@
 //! Save Game is a vanilla row. The mod clones two character rows onto the same tab and adds a
 //! third for a build link, but this one ships with the game, and the flow behind it is the save
 //! path -- request a write, retract a request the player backed out of, close the menus the write
-//! left open, then take the title back. `lifecycle/save_flow.rs` drives all of it and was already
-//! the only reader of most of these.
-//!
-//! Moved out of `quit_menu/system_quit_dialog_handlers.rs`, which held this flow, the Scaleform
-//! handler lifetime hooks and the picked-save ingest in one file. Pure move, no behaviour change.
+//! left open, then take the title back. `save_flow.rs` drives all of it.
 
 // Reached through `quit_menu`'s glob until the rows became a feature. These three are the
 // vanilla Save Game row's own text, and `er-quit-menu-core` owns them.
@@ -171,7 +167,7 @@ pub unsafe fn system_quit_save_game_request_save_only() {
     }
 }
 
-/// Fire the native save request pair FORCED: `throttled = false` for both calls.
+/// Fire the native save request pair forced: `throttled = false` for both calls.
 ///
 /// The bool is pinned (1.16.2 Ghidra decompile, 2026-07-28; see the RVA consts):
 /// `RequestSave(true)` runs a 60-second throttle against `GameMan+0xb98` whose early
@@ -266,15 +262,13 @@ pub unsafe fn system_quit_save_request_retract(b72: bool, b73: bool) -> (bool, b
 /// stage 5 CLOSING_ABORT (the user declined; the tick returns to the world having written
 /// nothing).
 ///
-/// Close-then-fire (save-game-flow WP1, 2026-07-28): the save request is never fired here.
+/// Close-then-fire: the save request is never fired here.
 /// Firing while menus are open is a dispatch-split hazard -- `ShouldSave` (the b72 lane)
 /// requires `!CanShowSaveMenu()` (`CSMenuMan+0x13c == 0`) but the b73 gate `0x14067a670`
 /// does not, so an open-menu fire lets the b73-only lane dispatch a system-only submit first,
 /// that submit consumes the one-shot suppression-bypass token, and the later char-slot submit
 /// is swallowed. Staging the commit and firing at stage 7 produces a single combined
 /// `b72 && b73` -> `0x14067cc40` -> one `0x140e724c0` submit -> one enqueue -> one token.
-///
-/// WP1/WP2 commit plan: overwrite the loaded save (WP3 adds a destination target).
 /// # Safety
 ///
 /// Game thread only. `dialog` must be the live System dialog this flow started from; the close walks
@@ -332,7 +326,7 @@ pub unsafe fn system_quit_save_game_close_menus(dialog: usize, source: &str, com
     ));
     closed_option || closed_top
 }
-/// Enter the Save Game flow from the row press: Straight to the destination list.
+/// Enter the Save Game flow from the row press: straight to the destination list.
 ///
 /// Captures the System/Quit dialog the whole flow is anchored on, then hands the browser open to
 /// the menu pump via `SAVE_DEST_OPEN_PICKER_PENDING` and parks in stage 3. Nothing is asked here
@@ -345,13 +339,9 @@ pub unsafe fn system_quit_save_game_close_menus(dialog: usize, source: &str, com
 /// The row press therefore stages the request rather than performing it, and stage 3's
 /// `SAVE_DEST_PICKER_OPEN_TIMEOUT_TICKS` bounds a pump that never picks it up.
 ///
-/// There is no "DEGRADE TO AN IMMEDIATE COMMIT" path any more, and its removal is a safety fix
-/// rather than a simplification. It existed because the old flow could not ask its first question
-/// without the MessageBoxBuilder recipe, so a build that failed the prologue check wrote to the
-/// loaded save with no confirm at all. Opening a list needs no message box, so a broken recipe now
-/// costs only the overwrite confirm -- and an unconfirmable overwrite is refused at the pick
-/// (`save_dest_handle_picked_target`), never performed silently. A free destination name still
-/// commits, because it never needed a confirm in the first place.
+/// Opening a list needs no message box, so a broken MessageBoxBuilder recipe costs only the
+/// overwrite confirm: an unconfirmable overwrite is refused at the pick
+/// (`save_dest_handle_picked_target`), and a free destination name still commits.
 /// # Safety
 ///
 /// Game thread only, from the row's own activation. `dialog` must be the live System dialog that
@@ -432,11 +422,6 @@ pub unsafe fn system_quit_save_game_deferred_close_tick() {
 /// # Safety
 ///
 /// A detour: the game calls it, never call it directly.
-///
-/// There used to be a dormant "legacy confirm" branch here, gated on a 4 KB `.text` stack band
-/// that was only ever measured on 1.16.2 and was already declined on every later build. It is
-/// gone: on 2.7.2.0 it never fired, and the product row path clears the arming latch before this
-/// hook runs.
 pub unsafe extern "system" fn system_quit_save_game_return_title_request_hook() {
     let dialog = SYSTEM_QUIT_SAVE_GAME_ARMED_DIALOG.swap(0, Ordering::SeqCst);
     if dialog != 0 {

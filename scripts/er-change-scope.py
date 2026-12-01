@@ -102,9 +102,7 @@ NON_BUILD_PREFIXES = (
 # read by a `#[cfg(test)]` module through `include_str!`, so an edit to it changes what
 # `cargo test` builds and can turn that test red; without the entry a diff touching only this file
 # would skip the test that reads it. Exact paths, not prefixes, and `--selftest` holds the list
-# equal to what the crate sources actually include, in both directions. (Until the 2.7.2.0 port
-# this was the single prefix `docs/recon/`, because `crates/er-game-base/build.rs` generated its
-# address map from the TSVs there. It reads nothing under `docs/` any more.)
+# equal to what the crate sources actually include, in both directions.
 BUILD_INPUT_EXCEPTIONS = (
     "docs/er-invasion-warp.dll-pool-test.toml",
     "docs/er-invasion-warp.invader-example.toml",
@@ -189,11 +187,8 @@ def is_build_input(path: str) -> bool:
 
 # --- prose is not a build input ---------------------------------------------------------------
 #
-# `is_build_input` decides on the `path` alone, which cannot tell a comment edit from a code edit.
-# Measured 2026-09-07 on the comment-caps branch: 1,026 changed .rs/.py/.sh files, 1,021 of them
-# comment-only, and four of the five real ones sat outside crates/ -- so the select-everything rule
-# fired and all 28 DLLs were rebuilt and retested for a diff that cannot change a single byte of
-# compiled output.
+# `is_build_input` decides on the `path` alone, which cannot tell a comment edit from a code edit:
+# a comment-only sweep would rebuild and retest every DLL for a diff that changes no compiled byte.
 #
 # So the paths that reach cargo are filtered once more, by CONTENT: a .rs file whose code is
 # byte-identical with its comments blanked cannot change what cargo compiles.

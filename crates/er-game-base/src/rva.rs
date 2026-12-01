@@ -1,18 +1,14 @@
-//! Tier A: stable singleton RVA / offset table (game FileVersion 2.7.2.0, image base
-//! 0x140000000). These are version-anchored facts shared by all three DLLs;
-//! they were previously re-declared under ~4 different aliases in the product
-//! `constants/*` tree and hand-copied verbatim into the two mini-DLLs. This is
-//! the single source of truth.
+//! Tier A: the single source of cross-cutting game RVAs and generic field offsets (game
+//! FileVersion 2.7.2.0, image base 0x140000000). One declaration per address; every other name
+//! derives from it (`scripts/check-rva-alias-drift.py`).
 //!
 //! Every rva here is a native 2.7.2.0 rva, used as-is on 2.7.2.0 and refused on any other build
-//! by the `er_game_base::mem` / `game_build` resolvers. Other addresses quoted in the prose are
-//! 2.7.2.0 unless labelled with another build; the RE behind most of them was done on the named
-//! 1.16.2 dump, and its `FUN_<1.16.2 VA>` names carry a 1.16.2 label. An address that is the same
-//! function at the same place on 1.16.2 and 2.7.2.0 (most of the `0x1402xxxxx` inventory code) is
-//! valid on both and needs no label.
+//! by the `er_game_base::mem` / `game_build` resolvers. Other addresses in the prose are 2.7.2.0
+//! unless labelled; most RE was done on the named 1.16.2 dump, whose `FUN_<VA>` names carry a 1.16.2
+//! label. An address that is the same function at the same place on both builds (most of the
+//! `0x1402xxxxx` inventory code) needs no label.
 //!
-//! Feature-specific / experiment-local offsets do not belong here — only the
-//! cross-cutting singleton globals + their generic field offsets.
+//! Feature-specific offsets do not belong here.
 
 /// `GameDataMan` singleton global (aliased as GAME_DATA_MAN_GLOBAL_RVA /
 /// CONTINUE_MANAGER_GLOBAL_RVA in the product tree).
@@ -32,8 +28,8 @@ pub const GAME_MAN_SINGLETON_RVA: usize = 0x3d709a8;
 /// given a name: `SetMultiplayJoinData`'s `ServerPushJoinData` carries a destination and no
 /// identity at all.
 pub const CS_NET_MAN_GLOBAL_RVA: usize = 0x3d74f28;
-/// `CS::CSPcKeyConfig` singleton global (Ghidra: `GLOBAL_CSPcKeyConfig`) -- the player'S own
-/// keyboard, mouse and gamepad bindings. NULL until the game initialises its key configuration.
+/// `CS::CSPcKeyConfig` singleton global (Ghidra: `GLOBAL_CSPcKeyConfig`) -- the player's own
+/// keyboard, mouse and gamepad bindings. Null until the game initialises its key configuration.
 ///
 /// `+0x008` is the default binding table loaded from `KeyAssignParam_TypeA` and `+0x440` is the
 /// current one the player configured: `0x36` entries of `0x14` bytes each. Stride, count and
@@ -42,26 +38,19 @@ pub const CS_NET_MAN_GLOBAL_RVA: usize = 0x3d74f28;
 ///
 /// `+0x000` is the input-device source byte: the title screen writes 0 for a pad press and 1 for a
 /// key press (1.16.2 `FUN_1409b0800` / `FUN_1409b1260`), which is what flips the on-screen button
-/// glyphs.
-/// `er-title-flow` aliases this global as `TITLE_MENU_TRANSITION_SINGLETON_RVA` and its narrow
-/// title advance sets that byte -- correct behaviour, but it is the device-source byte and not a
-/// "menu-open in progress" flag as the comment there used to say.
+/// glyphs. `er-title-flow` aliases this global as `TITLE_MENU_TRANSITION_SINGLETON_RVA`, and its
+/// narrow title advance sets that device-source byte.
 ///
-/// RE 2026-08-25 against the 1.16.2 dump; see bd
-/// `er-keybinding-table-cspckeyconfig-1162-2026-08-25` for the full layout, the internal-key-id
-/// enum and the scancode lookup table that goes with it.
+/// RE 2026-08-25 against the 1.16.2 dump.
 pub const CS_PC_KEY_CONFIG_SINGLETON_RVA: usize = 0x3d64f28;
 /// The `.data` byte `Game.Debug.IsEnableControlOnDisactiveWindow` reads -- the single instruction
 /// `movzx eax, byte ptr [0x14458fb91]` at `0x1404702b2` (2.7.2.0; on 1.16.2 it is `[0x144588af1]`
 /// at `0x1402e6853`).
 ///
-/// Data, not a hook target, and the name says so on purpose: nothing detours this address.
-/// `er-focus-input` writes the byte so an unfocused window still feeds input;
+/// Data, not a hook target (`_DATA_` in the name keeps `scripts/check-shared-hook-rvas.py` from
+/// reading it as one). `er-focus-input` writes the byte so an unfocused window still feeds input;
 /// `er-quickload`'s `can_move_probe` reads it as one of the three bytes that decide whether the
-/// game reads any input this frame. Declared here because two ME3 shells naming one literal is the
-/// drift `scripts/check-rva-alias-drift.py` exists to catch, and because `_DATA_` in the name is
-/// what keeps `scripts/check-shared-hook-rvas.py` from reading the pair as two MinHook instances on
-/// one prologue.
+/// game reads any input this frame.
 pub const GAME_DEBUG_ENABLE_CONTROL_ON_DISACTIVE_WINDOW_DATA_RVA: usize = 0x458fb91;
 /// `CS::FieldArea**` singleton global -- 2.7.2.0 runtime VA `0x143d70268` (1.16.2 `0x143d691d8`).
 ///
@@ -83,7 +72,7 @@ pub const SL_RELEASE_REQUEST_RVA: usize = 0xe72760;
 /// answers 4 without releasing
 /// anything while `iodev+0x18 == 0` -- which is every frame a save owns the device.
 /// Aliased as B80_POLL_RVA (er-title-flow) / SAVE_STATE_LOAD_POLL_RVA (er-save-suppress); both
-/// derive from here (2026-08-31).
+/// derive from here.
 pub const SL_LOAD_POLL_WRAPPER_RVA: usize = 0x67a480;
 /// The save-side pump of the same device (1.16.2 `FUN_140679510`). Polls 1.16.2 `FUN_140e6e430` and
 /// writes
@@ -105,24 +94,16 @@ pub const CS_SYSTEM_STEP_GLOBAL_RVA: usize = 0x3d8c720;
 /// advance" bool is `+0x50`; the constructor zeroes the first two together with a single
 /// `mov qword [this+0x48], 0`.
 ///
-/// Provenance, because this constant was wrong (0x40) from its introduction until 2026-08-31 and
-/// the wrong value looked exactly like the right one. `oracle_system_step_label` reported `"?"`
-/// with `oracle_system_step_state = -95247096` = `0xfa52a508`, which is the low half of the
-/// `FD4ComponentAttachSystem_Step::allocator` pointer that actually lives at `+0x40` -- a legal
-/// i32 out of a legal read, so nothing ever faulted.
+/// `+0x40` is `FD4ComponentAttachSystem_Step::allocator` (read as an i32 it gives a plausible
+/// value such as `0xfa52a508`); `fromsoftware-rs`'s `FD4StepTemplateBase` member `unk48` actually
+/// sits at 0x50.
 ///
-/// The 0x40 came from back-solving the layout off a field NAME: the sibling `fromsoftware-rs`
-/// `FD4StepTemplateBase` has a member spelled `unk48` directly after `requested_state`, and
-/// "unk48 is at 0x48" puts `current_state` at 0x40. That member is misnamed -- it sits at 0x50 --
-/// and the Rust struct's computed layout was right all along.
-///
-/// Measured instead of named: `scripts/pair-object-field-drift.py --pair 0x140dec6d0:226
-/// 0x140dee4d0:226 --base rsi --base rcx` (the 1.16.2 and 1.17.0 entries) aligns the CSSystemStep
-/// step-template constructor's two bodies 57/57 instructions with 13 field offsets -- 0x0, 0x10, 0x18, 0x48, 0x50, 0x58, 0x60,
-/// 0x68, 0x69, 0x70, 0xa0, 0xa8, 0xac -- every one held across 1.16.2 -> 1.17 and 0x40 absent from
-/// the set. The bytes are identical in both images: `48 89 5e 48 88 5e 50` at 0x140dec744 (1.16.2)
-/// and 0x140dee544 (1.17). Frozen as a witness row in
-/// `scripts/check-object-field-offsets.py`, which is what now keeps this honest.
+/// Measured: `scripts/pair-object-field-drift.py --pair 0x140dec6d0:226 0x140dee4d0:226 --base rsi
+/// --base rcx` (the 1.16.2 and 1.17.0 entries) aligns the CSSystemStep step-template constructor's
+/// two bodies 57/57 instructions with 13 field offsets -- 0x0, 0x10, 0x18, 0x48, 0x50, 0x58, 0x60,
+/// 0x68, 0x69, 0x70, 0xa0, 0xa8, 0xac -- all held across 1.16.2 -> 1.17. The bytes are identical in
+/// both images: `48 89 5e 48 88 5e 50` at 0x140dec744 (1.16.2) and 0x140dee544 (1.17). Frozen as a
+/// witness row in `scripts/check-object-field-offsets.py`.
 pub const CS_SYSTEM_STEP_CURRENT_STATE_OFFSET: usize = 0x48;
 /// Native `MenuWindowJob::Run` close-with-Failed helper. It calls `SetResult(..., Failed=3, 0)`
 /// and then invokes the receiver's own vtable slot +0x60.
@@ -136,13 +117,11 @@ pub const SAVE_DATA_SUBSYSTEM_GATE_RVA: usize = 0x3d6f108;
 /// / `BloodMessageInsMan`, and `GameMan::WriteSaveToSlot` (1.16.2 0x14067b750) derefs
 /// `GLOBAL_MainHeapAllocator->_vfptr->AllocateAligned` while referencing this address.
 /// Aliased in the tree as GLOBAL_MAIN_HEAP_ALLOCATOR_RVA / SLLOAD_SRC2_RVA (a wrong name) /
-/// SAVE_BUFFER_ALLOCATOR_GLOBAL_RVA (a role name in er-save-loader; that crate now derives
-/// from here, so the misnomer is documented at its declaration rather than duplicated).
+/// SAVE_BUFFER_ALLOCATOR_GLOBAL_RVA (a role name in er-save-loader, derived from here).
 pub const GLOBAL_MAIN_HEAP_ALLOCATOR_RVA: usize = 0x3d8e380;
 /// Menu heap allocator singleton global (`GLOBAL_MenuHeapAllocator`, `DLAllocator*`), the
 /// allocator every menu-owned allocation goes through. Sits 0x70 past the main heap allocator
-/// above; the two are easy to transpose, which is the second reason it is pinned here.
-/// Identified from the 1.16.2 Ghidra dump: 401 xrefs, and the accessor
+/// above (easy to transpose). Identified from the 1.16.2 Ghidra dump: 401 xrefs, and the accessor
 /// `DLAllocator *GetMenuHeapAllocator(void)` (1.16.2 0x1407a72a0) is nothing but
 /// `return GLOBAL_MenuHeapAllocator;` reading this address.
 /// Aliased in the tree as GLOBAL_MENU_HEAP_ALLOCATOR_RVA (er-quickload save-picker path editor,
@@ -152,9 +131,8 @@ pub const GLOBAL_MAIN_HEAP_ALLOCATOR_RVA: usize = 0x3d8e380;
 pub const GLOBAL_MENU_HEAP_ALLOCATOR_RVA: usize = 0x3d8e3f0;
 /// SaveLoad IO device singleton global. Its lazy getter is 1.16.2 0x140e6e060, and
 /// `GameMan::WriteSaveToSlot` fetches the device through that getter before submitting a save.
-/// Aliased as IODEV_GLOBAL_RVA (er-title-flow) / SL_IODEV_GLOBAL_RVA (er-save-suppress); both
-/// now derive from here (2026-08-01). "iodev" is the role the callers use -- the dump does not
-/// name the class, so treat the name as descriptive rather than authoritative.
+/// Aliased as IODEV_GLOBAL_RVA (er-title-flow) / SL_IODEV_GLOBAL_RVA (er-save-suppress), both
+/// derived from here. "iodev" is the callers' role name; the dump does not name the class.
 pub const SL_IODEV_GLOBAL_RVA: usize = 0x4590430;
 /// `(CSDlcImp*, bool)` -- the DLC virtual-root refill (1.16.2 `FUN_140e05fb0`): re-queries Steam
 /// DLC ownership and calls `CSDlcImp::AddVirtualFileRoots`.
@@ -189,13 +167,9 @@ pub const CS_MENU_MAN_MENU_DATA_OFFSET: usize = 0x8;
 /// `CS::GetGR_System_Message(MenuString* rcx, int edx)` -- resolves a `GR_System_Message` FMG id
 /// into a `MenuString`.
 ///
-/// Cross-cutting because two DLLs reach it for opposite reasons: `er-quickload` hooks it read-only
-/// to detect corrupted-save popups by message id, and `er-invasion-warp` calls it to build a
-/// `MenuString` for the system-message banner. Declared twice with different names until 2026-08-06,
-/// which is exactly the alias drift this module exists to stop.
-///
-/// Corrected history worth keeping: 1.16.2 0x762e30 is `GetTextEmbedImageName`, not this. Hooking
-/// that one is why a corrupted-save oracle once stayed at zero forever.
+/// `er-quickload` hooks it read-only to detect corrupted-save popups by message id;
+/// `er-invasion-warp` calls it to build a `MenuString` for the system-message banner. Not 1.16.2
+/// 0x762e30, which is `GetTextEmbedImageName`.
 pub const GR_SYSTEM_MESSAGE_RVA: usize = 0x764050;
 
 /// Shared `CS::MessageBoxDialog` function/vtable RVAs.
@@ -215,28 +189,17 @@ pub enum MsgBoxRva {
 
 pub const MSGBOX_DIALOG_VTABLE_RVA: usize = MsgBoxRva::DialogVtable as usize;
 
-// ---- inventory functions shared by more than one DLL ----
-//
-// These moved here when a second crate needed them: `er-better-refills` reads the player's
-// inventory to decide what to replenish, and `er-build-import` reads it to confirm granted
-// items and to resolve the inventory index that the equip path requires. Two literal copies of
-// one address is exactly the drift `scripts/check-rva-alias-drift.py` exists to stop.
+// ---- inventory functions shared by more than one DLL (`er-better-refills`, `er-build-import`) ----
 
 /// `CS::EquipGameData::GetEquipInventoryData(equipGameData) -> EquipInventoryData*`.
 pub const GET_EQUIP_INVENTORY_DATA_RVA: usize = 0x247b30;
 /// `EquipInventoryData::GetQuantityByItemId(inventory, int *itemId) -> int`.
 pub const GET_QUANTITY_BY_ITEM_ID_RVA: usize = 0x24c1b0;
-// ---- the message repository singleton ----
+// ---- the message repository singleton (`er-invasion-warp` resolves a `PlaceName`;
+// `er-build-import` builds its name -> item-id catalog from the game's strings) ----
 //
-// Moved here for the same reason as the inventory functions above: two crates now read it.
-// `er-invasion-warp` resolves a `PlaceName`, and `er-build-import` builds its whole
-// name -> item-id catalog out of the game's own strings.
-//
-// It is read from the game'S own global, not from a typed upstream singleton. `fromsoftware-rs`
-// at the revision CI pins (`FROMSOFTWARE_RS_REV` in .github/workflows/check.yml) has no
-// `MsgRepositoryImp`; only a local fork does. Depending on that type builds on a developer's
-// machine and fails in CI with `unresolved import`, which is exactly what happened. Reading the
-// global keeps the address in this repo, where `scripts/check-rva-alias-drift.py` can see it.
+// Read from the game's own global: `fromsoftware-rs` at the revision CI pins
+// (`FROMSOFTWARE_RS_REV` in .github/workflows/check.yml) has no `MsgRepositoryImp`.
 
 /// `GLOBAL_MsgRepository` -- the `CS::MsgRepositoryImp*` singleton slot, read from
 /// `MOV RCX, qword ptr [0x143d84588]` inside `MsgRepository::GetAndFormat` (1.16.2 `0x143d7d4f8`).
@@ -252,8 +215,8 @@ pub const MSG_REPOSITORY_GLOBAL_RVA: usize = 0x3d8_4588;
 /// Null on a quit teardown, and the lookups do not tolerate that: 1.16.2 `FUN_140d3d5f0`
 /// (`LoadBalancerParam`) and `LookupMenuOffscrRendParam` both go straight to
 /// `DLPanic("...FD4Singleton.h", 0xb4, "<uninitialised singleton accessed>")`, which then dies
-/// writing through a null pointer. Treat a zero here as "already gone" rather than dereferencing
-/// it. Observed killing a tester's game twice in two days, 2026-08-22 and 2026-08-23.
+/// writing through a null pointer (observed 2026-08-22 and 2026-08-23). Treat a zero here as
+/// "already gone".
 pub const SOLO_PARAM_REPOSITORY_GLOBAL_RVA: usize = 0x3d8_8f78;
 
 /// `GetSpEffectParam(SpEffectParamLookupResult* out, int id)`, the typed `SpEffectParam` getter
@@ -272,12 +235,8 @@ pub const GET_SP_EFFECT_PARAM_RVA: usize = 0xd5_3a90;
 /// Returns the index the equip path needs; negative means the item is not held.
 pub const GET_ITEM_INVENTORY_IDX_RVA: usize = 0x24c560;
 
-// ---- the storage box, and moving items in and out of it ----
-//
-// These four shipped as private constants inside `er-better-refills`, whose deposit-back path
-// has been calling them in production since the first-grace feature landed. The build importer
-// now needs the same four for the opposite direction, so they move here rather than becoming a
-// second literal copy each -- the drift `scripts/check-rva-alias-drift.py` exists to stop.
+// ---- the storage box, and moving items in and out of it (`er-better-refills` deposits,
+// the build importer retrieves) ----
 //
 // The storage box is a second `EquipInventoryData`, not a different kind of thing. Every
 // inventory function above takes an `EquipInventoryData*` and does not care which one, so
@@ -288,8 +247,8 @@ pub const GET_ITEM_INVENTORY_IDX_RVA: usize = 0x24c560;
 // `unlimitedConsumables = 0` while the `PlayerGameData` ctor at 1.16.2 0x14025d879 passes `1`
 // (the other two addresses are the same code on 1.16.2 and 2.7.2.0). That flag
 // makes `UpdatePotsStates` early-return and routes `GetMaxAmountForItem` to
-// `GetMaxItemCountForUnlimitedConsumables`, so the box has no pot-group cap -- which is the whole
-// reason depositing a displaced pot raises the ceiling for the one being imported.
+// `GetMaxItemCountForUnlimitedConsumables`, so the box has no pot-group cap: depositing a displaced
+// pot raises the ceiling for the one being imported.
 
 /// `GetMainPlayerStorageBoxInventory() -> EquipInventoryData*` -- `PlayerGameData + 0x8d0`.
 ///
@@ -300,7 +259,7 @@ pub const GET_ITEM_INVENTORY_IDX_RVA: usize = 0x24c560;
 pub const GET_MAIN_PLAYER_STORAGE_BOX_INVENTORY_RVA: usize = 0x787b40;
 /// `EquipInventoryData::ChangeAmountInBox(box, int *itemId, int requested) -> int accepted`.
 ///
-/// A pure query despite the NAME: its whole body is `if (requested < 1) return 0;`, then the
+/// A pure query despite the name: its whole body is `if (requested < 1) return 0;`, then the
 /// `CanDepositItemToStorageBox` eligibility gate (only when `unlimitedConsumables`), then a
 /// delegation to [`GET_ADD_OR_REMOVE_AMOUNT_RVA`]. It moves nothing. Ask it how many the box will
 /// take, then move exactly that many with [`TRANSFER_ITEM_BETWEEN_INVENTORY_DATAS_RVA`].
@@ -315,7 +274,7 @@ pub const CHANGE_AMOUNT_IN_BOX_RVA: usize = 0x24e3d0;
 /// `reassignQuickSlot` is directional and will corrupt a save if it is set the wrong way. When
 /// set, the tail writes the destination index into the main player's quick-slot table
 /// (`EquipItemData::SetQuickSlotItem` on `GLOBAL_GameDataMan->mainPlayerGameData`). Passing
-/// `true` while DEPOSITING therefore points the player's quickbar at a storage-box index -- a
+/// `true` while depositing therefore points the player's quickbar at a storage-box index -- a
 /// dangling reference that persists into the save. Pass `false` when depositing, `true` when
 /// retrieving.
 pub const TRANSFER_ITEM_BETWEEN_INVENTORY_DATAS_RVA: usize = 0x24db90;
@@ -330,10 +289,9 @@ pub const UPDATE_TROPHY_STATS_RVA: usize = 0x24a1a0;
 /// up). A pure query: it reads the entry, asks `HasSpaceForItem` / `GetMaxAmountForItem` /
 /// `GetMaxQuantityForItemEntry`, and returns the clamped number without touching anything.
 ///
-/// This is the only cheap way to see a pot-group cap coming. Both acquisition paths --
-/// `InsertItem` (0x14024cfd0) and `UpdateQuantity` (0x14024d760) -- clamp with a silent
-/// `if (max < amount) amount = max;`, so an add of five that delivers three returns no error and
-/// sets no result code. Asking first is what turns that into a number a caller can report.
+/// Both acquisition paths, `InsertItem` (0x14024cfd0) and `UpdateQuantity` (0x14024d760), clamp
+/// with a silent `if (max < amount) amount = max;`, so asking first is how a caller sees a
+/// pot-group cap.
 pub const GET_ADD_OR_REMOVE_AMOUNT_RVA: usize = 0x24c630;
 /// `CS::EquipGameData::RemoveItem(egd, int itemIdx, uint flag, bool refresh) -> bool` -- the
 /// engine's discard, and the only call that destroys an inventory entry.
@@ -344,9 +302,8 @@ pub const GET_ADD_OR_REMOVE_AMOUNT_RVA: usize = 0x24c630;
 /// `FUN_140247160(egd, slot, true)` to take it off; then three calls on `EquipItemData`
 /// (`FUN_140250060`, `FUN_140250100`, `FUN_140250030`) that clear the quickbar and pouch
 /// references to that index; then the optional equip refresh; then
-/// `EquipInventoryData::RemoveItem`. So an assigned or worn copy does not have to be unassigned
-/// first -- the native does it -- which is what the inventory menu is expressing when it offers
-/// to discard ten of eleven Hefty Pots while one sits on the quickbar.
+/// `EquipInventoryData::RemoveItem`. So an assigned or worn copy need not be unassigned first (the
+/// inventory menu offers to discard ten of eleven Hefty Pots while one sits on the quickbar).
 ///
 /// # The third argument is a flag, not a count
 ///
@@ -370,10 +327,9 @@ pub const ADJUST_QUANTITY_BY_RVA: usize = 0x24bfe0;
 
 /// `FUN_140249e60(EquipGameData*, GaItemHandle *weapon)` -- the engine's remove-Ash-of-War action.
 ///
-/// Takes the mounted gem off an armament and gives it back to the player, which is the whole
-/// reason to call it before destroying an armament: the ash is not a property of the weapon, it is
-/// an item that was consumed into it, and discarding the weapon with the ash still mounted
-/// destroys both.
+/// Takes the mounted gem off an armament and gives it back to the player. Call it before
+/// destroying an armament: the ash is an item consumed into the weapon, and discarding the weapon
+/// with it mounted destroys both.
 ///
 /// The body, in order: `GaitemLookupResult::GetGaitemWeapon` on the handle, then
 /// `GetGemGaitemHandleFromWeapon` -- and it returns immediately if that is null, so calling it on
@@ -383,12 +339,10 @@ pub const ADJUST_QUANTITY_BY_RVA: usize = 0x24bfe0;
 /// weapon, resets the weapon's affinity row through the same `FUN_140249310` the mount path uses,
 /// and finishes with `CSGaitemGameData::UpdateItem`.
 ///
-/// Its only in-game caller is `FUN_140248670`, the mount action, which calls this first to take
-/// off whatever is already there before putting the new ash on. So this is exactly the half of the
-/// Ashes of War menu that restores a weapon's default skill.
+/// Its only in-game caller is `FUN_140248670`, the mount action, which calls it first to take off
+/// whatever is mounted.
 ///
-/// The argument is a `GaItemHandle*`, not an inventory index: an ash lives on one specific
-/// instance, so the id of the item cannot say which copy to strip.
+/// The argument is a `GaItemHandle*`, not an inventory index: an ash lives on one instance.
 pub const REMOVE_GEM_FROM_WEAPON_RVA: usize = 0x249e60;
 
 /// `CS::MapItemManImpl::DropItem(MapItemManImpl*, ItemDropData*, DL_BOOL isNetworked, bool
@@ -401,10 +355,8 @@ pub const REMOVE_GEM_FROM_WEAPON_RVA: usize = 0x249e60;
 /// # Why this and not the Discard
 ///
 /// [`EQUIP_GAME_DATA_REMOVE_ITEM_RVA`] destroys the entry and everything on it. This spawns a
-/// world object the player can walk back to and pick up, carrying the armament's upgrade level
-/// and its mounted Ash of War with it -- so a `+25` shield the storage box had no room for lands
-/// as a `+25` shield instead of ceasing to exist. For gear an import did not ask for, that is the
-/// difference between a tidy-up and a loss.
+/// world object the player can pick up again, carrying the armament's upgrade level and mounted
+/// Ash of War.
 ///
 /// # It does not touch the inventory
 ///
@@ -416,17 +368,15 @@ pub const MAP_ITEM_MAN_DROP_ITEM_RVA: usize = 0x55bea0;
 /// `(ItemDropData *out, GaItemHandle *held)` -- fill a drop request from an instance (1.16.2
 /// `FUN_14055e3d0`).
 ///
-/// The reason a drop preserves anything. It zeroes the request to `{-1, 0, -1, -1}` and then, for
-/// a weapon, reads `GetItemId` into `itemId`, `GetDurability` into `reinforce`, and -- when
-/// `GetGemGaitemHandleFromWeapon` finds one -- that gem's own item id into `gemId`. Anything else
-/// gets the first two. A hand-built `ItemDropData` cannot do this: the upgrade level and the ash
-/// live on the gaitem instance, not in the item id, so filling the struct by hand drops a bare
-/// item and calls it success.
+/// It zeroes the request to `{-1, 0, -1, -1}` and then, for a weapon, reads `GetItemId` into
+/// `itemId`, `GetDurability` into `reinforce`, and -- when `GetGemGaitemHandleFromWeapon` finds
+/// one -- that gem's item id into `gemId`; anything else gets the first two. The upgrade level and
+/// the ash live on the gaitem instance, so a hand-built `ItemDropData` drops a bare item.
 ///
-/// `quantity` is deliberately left at zero here; the game's own caller sets it afterwards.
+/// `quantity` is left at zero; the caller sets it afterwards.
 ///
-/// Its caller 1.16.2 `FUN_140784960` is the inventory menu's Drop action, which is the path this repo
-/// clones: fill from the handle, set the quantity, null-check the singleton, drop.
+/// Its caller 1.16.2 `FUN_140784960` is the inventory menu's Drop action, the path this repo clones:
+/// fill from the handle, set the quantity, null-check the singleton, drop.
 pub const ITEM_DROP_DATA_FROM_GAITEM_RVA: usize = 0x55f6d0;
 
 /// `GLOBAL_MapItemMan` -- the `CS::MapItemManImpl` singleton [`MAP_ITEM_MAN_DROP_ITEM_RVA`] takes.
@@ -464,34 +414,21 @@ pub const GET_INVENTORY_ITEM_ENTRY_BY_INDEX_RVA: usize = 0x24e770;
 /// re-stamps the field only when the new quantity is greater than the old one (or when its fourth argument
 /// forces it), so topping a stack up moves it and spending from it does not.
 ///
-/// # The consequence a caller can use
+/// # Consequence
 ///
-/// An item that leaves an inventory entirely and comes back is a new insert, and therefore lands
-/// at the top of the order. That is the mechanism behind
-/// `crate::storage`-style deposit-then-retrieve reordering: it is the same thing a player does at
-/// a storage box, and it re-stamps `sortId` because the engine's own acquisition path does.
-/// Merging into a stack that is still present does not re-stamp it --
-/// `TransferItemBetweenInventoryDatas` routes a stackable whose destination already holds one
-/// through `AdjustQuantityBy` instead of `InsertItem` -- so a caller that wants the re-stamp has
-/// to move the whole stack out first.
+/// An item that leaves an inventory entirely and comes back is a new insert and lands at the top
+/// of the order (deposit-then-retrieve reordering, as at a storage box). Merging into a stack that
+/// is still present does not re-stamp it (`TransferItemBetweenInventoryDatas` routes a stackable
+/// whose destination already holds one through `AdjustQuantityBy`), so move the whole stack out
+/// first.
 ///
 /// Structure confirmed in the 1.16.2 dump: `InventoryItemEntry` is 24 bytes,
 /// `gaItemHandle +0x0`, `itemId +0x4`, `quantity +0x8`, `sortId +0xc`, `isNew +0x10`,
 /// `potGroupId +0x14`.
 pub const INVENTORY_ITEM_ENTRY_SORT_ID_OFFSET: usize = 0xc;
 
-// ---- the equipped loadout: read by the importer, the exporter and the HUD badge ----
-//
-// These moved here when the Generate Build Link row arrived and gave every one of them a third
-// declaration. Each address was already written out twice -- once in `er-build-import-runtime`
-// where the importer verifies its own writes, once in `er-armament-icons` where the HUD badge
-// resolves the equipped gem -- and an exporter that reads the same slots would have made three.
-//
-// `check-rva-alias-drift.py` puts the reason better than a comment can: divergent names for one
-// address are divergent claims about what that address is, and at least one of them is then a
-// wrong reverse-engineering fact shipping in the DLL. Declaring the value once and deriving the
-// aliases keeps the names -- which are useful, they say what the caller wants -- while leaving
-// exactly one place an address correction has to land.
+// ---- the equipped loadout: read by the importer (`er-build-import-runtime`), the exporter and
+// the HUD badge (`er-armament-icons`) ----
 
 /// `CS::EquipGameData::GetParamIdInSlot(egd, ChrAsmSlot) -> int`.
 ///
@@ -505,16 +442,14 @@ pub const GET_PARAM_ID_IN_SLOT_RVA: usize = 0x2470e0;
 /// Three arguments. The outer wrapper at `0x140247900` is only
 /// `ADD RCX,0x288 / MOV RBX,RDX / CALL 0x14024f390 / MOV RAX,RBX` -- it never writes R8, so the
 /// slot argument passes straight through to the inner function, whose body begins
-/// `*out = -1; if (slot == 0 && ...)`. Calling it with two arguments leaves R8 holding whatever
-/// the call site happened to have, the `slot == 0` test fails, and it reports -1 no matter what is
-/// equipped. That produced three runs of "the rune will not equip" when the rune was fine.
+/// `*out = -1; if (slot == 0 && ...)`. Called with two arguments, R8 holds whatever the call site
+/// had and it reports -1 whatever is equipped.
 pub const GET_EQUIPPED_GREATRUNE_RVA: usize = 0x247900;
 
 /// `CS::EquipGameData::GetPhysicTearBySlot(egd, int *out, uint slot) -> int*`.
 ///
 /// Another out-parameter getter, like the great rune above: the second argument is a pointer the
-/// callee writes through, not a scalar. Treating it as a scalar getter stores through whatever the
-/// caller passed, which took the game down once.
+/// callee writes through, not a scalar.
 pub const GET_PHYSIC_TEAR_BY_SLOT_RVA: usize = 0x247a20;
 
 /// `CS::PlayerGameData::CopyChrName(PlayerGameData *pgd, const wchar_t *name)` -- the sole
@@ -523,7 +458,7 @@ pub const GET_PHYSIC_TEAR_BY_SLOT_RVA: usize = 0x247a20;
 /// A character name is stored three times inside `PlayerGameData`, and only this function keeps
 /// them in step (1.16.2 `0x1402610c0`, decompiled 2026-08-30):
 ///
-///   * `+0x9c`, the raw `wchar_t[17]`. This is the one that is SERIALIZED: the save body is a
+///   * `+0x9c`, the raw `wchar_t[17]`. This is the one that is serialized: the save body is a
 ///     verbatim image of the PGD from `+0x08`, so the raw name lands at slot-body `+0x94`
 ///     (`er_profile_summary_core::SAVE_PGD_CHARACTER_NAME_OFFSET`).
 ///   * `+0x8e8`, a ref-counted `CSWordCheckedStringInternal` holding the raw and word-checked
@@ -536,7 +471,7 @@ pub const GET_PHYSIC_TEAR_BY_SLOT_RVA: usize = 0x247a20;
 ///     `isMainPlayer`, and copied from `+0x8e8` otherwise.
 ///
 /// Two properties of the input are load-bearing. The function begins with a bare `wcslen` on the
-/// argument, so an UNTERMINATED buffer is an out-of-bounds read before anything is validated; and
+/// argument, so an unterminated buffer is an out-of-bounds read before anything is validated; and
 /// it then copies only `if (len < 0x11)`, so a name of 17 units or more is silently ignored --
 /// the call returns having changed no name at all, while still refreshing the two string objects
 /// from the unchanged `+0x9c`. Clamp to 16 units and terminate; never rely on a length check
@@ -546,10 +481,9 @@ pub const PLAYER_GAME_DATA_COPY_CHR_NAME_RVA: usize = 0x2610d0;
 /// `CS::PlayerGameData::CopyFaceDataFromBuffer(PlayerGameData*, FaceDataBuffer*)` -- the game's
 /// own writer of a character's appearance, and the only sanctioned way to change one.
 ///
-/// Decompiled 2026-09-10 against the 1.16.2 dump. The function itself is one line --
-/// `FaceData::CopyFromBuffer(&pgd->faceData, buffer)` -- and every reason to call it rather than
-/// storing 288 bytes into `PGD+0x760+0x08` lives in that callee (1.16.2 `0x140252f70`, which
-/// `er_profile_summary_core::FACE_DATA_COPY_FROM_BUFFER_RVA` names for the ProfileSummary side):
+/// Decompiled 2026-09-10 against the 1.16.2 dump: one line, `FaceData::CopyFromBuffer(&pgd->faceData,
+/// buffer)`. Its callee (1.16.2 `0x140252f70`, `er_profile_summary_core::FACE_DATA_COPY_FROM_BUFFER_RVA`)
+/// does what storing 288 bytes into `PGD+0x760+0x08` would not:
 ///
 ///   * It refuses a buffer whose `version` is not 4, and refuses a null pointer, without
 ///     reporting either. A rejected call changes nothing and returns normally, so the caller has
@@ -659,15 +593,7 @@ pub const PLAY_REGION_POINT_MAN_MAP_OFFSET: usize = 0x8;
 /// here must skip it too.
 pub const PLAY_REGION_POINT_NODE_POINT_OFFSET: usize = 0x28;
 
-// ---- Centralised (move-vs-move) -----------------------------------------------------------
-// These seven addresses were each declared as a literal in two crates at once, because two
-// branches independently moved the same constants into two different new crates: er-title-flow
-// (the autoload/title-flow slice) and er-diag-harness / er-quit-menu-core (already on main).
-// Neither branch was wrong; the merge is what made them duplicates, and
-// `scripts/check-rva-alias-drift.py` reported all seven as new drift.
-//
-// Its own prescription is followed here: declare the value once, cross-cutting singletons in
-// this file, and derive every other name from it. One address, one literal.
+// ---- shared by er-title-flow and er-diag-harness / er-quit-menu-core ----
 
 /// `FUN_14021bbf0` -- the MSB filecap parse callback.
 pub const MSB_FILECAP_PARSE_CALLBACK_RVA: usize = 0x0021_bbf0;
@@ -683,24 +609,19 @@ pub const STEP_LOADLIST_WAIT_RVA: usize = 0x00af_2fd0;
 pub const DLC_ROOTS_BLANK_RVA: usize = 0x00e0_99f0;
 /// `DLIO::DLFileDeviceManager` singleton global -- 2.7.2.0 VA `0x14484d548` (1.16.2 `0x1448464a8`).
 ///
-/// Sole declaration of this address. `er-title-flow`'s `EBL_REGISTRY_GLOBAL_RVA` and
-/// `er-reload-trace`'s `MOUNTED_ARCHIVE_REGISTRY_RVA` are aliases derived from this constant;
-/// on 2026-08-30 both of them held an independently corrupted copy of it (`0x84864a8`, a doubled
-/// digit; `0x448464a8`, the deobf VA with only `0x14` stripped rather than the whole image base).
-/// The image is `0x5e01800` bytes, so neither corruption is inside it and every read through them
-/// silently returned nothing. That is the failure mode this centralisation exists to prevent.
+/// `er-title-flow`'s `EBL_REGISTRY_GLOBAL_RVA` and `er-reload-trace`'s
+/// `MOUNTED_ARCHIVE_REGISTRY_RVA` derive from this constant.
 ///
-/// The value is byte-proven, not inferred: on 2.7.2.0 `GetFileDeviceManager` @`0x141f4c0a0` is
+/// Byte-proven: on 2.7.2.0 `GetFileDeviceManager` @`0x141f4c0a0` is
 /// `48 8b 05 a1 14 90 02` = `mov rax, [rip+0x29014a1]`, and `0x141f4c0a7 + 0x29014a1` is
 /// `0x14484d548` (1.16.2: `0x141f48b40`, `48 8b 05 61 d9 8f 02`, `0x1448464a8`). Ghidra names that
 /// global `GLOBAL_DLFileDeviceManager` and its lazy creator `FUN_141f49f60` (1.16.2).
 ///
 /// This global is the manager pointer, not "the mounted-archive registry" -- the mount census
 /// walks the registry hanging off it (`R+0x90`/`R+0x98`, stride `0x40`; archive name is an MSVC
-/// wstring at `entry+0x08`, `Archive*` at `entry+0x30`, lock at `R+0xB8`). This corrects bd
-/// `step3-census-registry-null-on-load2-mount-skip-confirmed-2026-07-17`: a genuinely null manager
-/// would break every file read in the process, so that census reading `null` was a
-/// deref-depth/timing artifact and the conclusion drawn from it does not follow.
+/// wstring at `entry+0x08`, `Archive*` at `entry+0x30`, lock at `R+0xB8`). A genuinely null
+/// manager would break every file read in the process, so a census reading null is a
+/// deref-depth/timing artifact.
 pub const DL_FILE_DEVICE_MANAGER_SINGLETON_RVA: usize = 0x0484_d548;
 
 /// `GLOBAL_CSSessionManager` singleton global -- 2.7.2.0 runtime VA `0x143d81560` (1.16.2
@@ -711,9 +632,8 @@ pub const DL_FILE_DEVICE_MANAGER_SINGLETON_RVA: usize = 0x0484_d548;
 /// read a second, independent way by `MoveMapStep`'s ending-request evaluator at 1.16.2
 /// `0x140afa86b` (`MOV RAX,qword ptr [0x143d7a4d0]` immediately before `CMP dword ptr [RAX + 0x10],0x4`).
 ///
-/// It is here rather than in the warp crate because that second reader is the product's, not the
-/// sidecar's: the ending evaluator's `protocolState == WaitReload` term is one of the nine inputs
-/// that decide whether the MoveMap child tears the world down (see
+/// The product reads it too: the ending evaluator's `protocolState == WaitReload` term is one of
+/// the nine inputs that decide whether the MoveMap child tears the world down (see
 /// `er_title_flow::SESSION_PROTOCOL_STATE_WAIT_RELOAD`).
 pub const CS_SESSION_MANAGER_GLOBAL_RVA: usize = 0x3d8_1560;
 
@@ -729,23 +649,19 @@ pub const CS_EVENT_MAN_GLOBAL_RVA: usize = 0x3d6_f788;
 // ---------------------------------------------------------------------------------------
 // Scaleform proxy primitives
 //
-// The four native calls that reach a `CS::SceneObjProxy` / `CS::CSScaleformValue` pair, plus the
-// two pure-virtual traps a destroyed component's vtable slot points at. Three separate features
-// drive them -- the loading-screen stats text, the ProfileSelect editor runtime, and the
-// System>Quit link field -- and the third of those now lives in `er-quit-menu-core`, on the far
-// side of a crate boundary from the constants module that used to own the literals. Centralised
-// here rather than copied, because a copy is a second claim about what the address is
-// (`scripts/check-rva-alias-drift.py`).
+// The native calls that reach a `CS::SceneObjProxy` / `CS::CSScaleformValue` pair, plus the two
+// pure-virtual traps a destroyed component's vtable slot points at. Used by the loading-screen
+// stats text, the ProfileSelect editor runtime, and the System>Quit link field
+// (`er-quit-menu-core`).
 
 /// `CS::CSScaleformValue::~CSScaleformValue`, the destructor every resolved child proxy owes.
 pub const CSSCALEFORMVALUE_DTOR_RVA: usize = 0xd82cf0;
 
 // The Scaleform texture repository and its by-name lookup, read by `er-r3-view` (item icons) and
-// `er-target-bars` (HUD bar art). Both resolve them through `game_data_addr` / `game_rva_named`;
-// declared once here so the two crates cannot disagree about the address.
+// `er-target-bars` (HUD bar art) through `game_data_addr` / `game_rva_named`.
 
 /// 2.7.2.0 rva of the Scaleform texture repository global, a pointer that is null until the menu
-/// system has built it (1.16.2 `0x3d82510`, bd `item-icon-runtime-chain-1171-2026-10-02`).
+/// system has built it (1.16.2 `0x3d82510`).
 pub const SCALEFORM_TEXTURE_REPOSITORY_GLOBAL_RVA: usize = 0x3d895a0;
 
 /// 2.7.2.0 rva of the repository lookup, `fn(repo, out: *mut *mut c_void, name: *const u16)`
@@ -768,7 +684,7 @@ pub const SCALEFORM_TEXTURE_LOOKUP_RVA: u32 = 0xd672f0;
 ///
 /// Byte-verified against `eldenring-deobf-1.17.2.bin`: `48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 20`
 /// (`MOV [RSP+0x10],RBX; MOV [RSP+0x18],RSI; PUSH RDI; SUB RSP,0x20`), the same prologue the 1.16.2
-/// function at `0x141198e50` has. See bd `path-editor-caret-to-end-setselection-141198e50-2026-08-12`.
+/// function at `0x141198e50` has.
 pub const GFX_TEXT_FIELD_SET_SELECTION_RVA: usize = 0x119c3b0;
 
 /// The engine's own `SetText` wrapper over a resolved component slot: it changes what is drawn and
@@ -776,7 +692,7 @@ pub const GFX_TEXT_FIELD_SET_SELECTION_RVA: usize = 0x119c3b0;
 pub const PROFILE_SETTEXT_RVA: usize = 0x74b300;
 
 /// `CS::SceneObjProxy::assignComponentWithName`, the named-child binder every proxy resolve goes
-/// through. Callable from this side; not a hook site, because it is **variadic** -- Ghidra types
+/// through. Callable from this side; not a hook site, because it is variadic -- Ghidra types
 /// its fourth parameter `va_list`, its prologue homes both `r8` and `r9`
 /// (`mov [rsp+0x18],r8 ; mov [rsp+0x20],r9`), and it reads format arguments out of the caller's
 /// frame from `[rsp+0x28]` onward. A detour here cannot be argument-transparent without knowing
@@ -825,18 +741,14 @@ pub const GAME_HEAP_ALLOC_RVA: usize = 0x1ebd430;
 /// `FD4StateMachine::is_in_state(sm, state_descriptor) -> bool`, a read-only predicate with no
 /// side effects, which is what makes it safe to call from a per-frame task.
 ///
-/// Owned here because two shells need it and a literal in each is how two shells come to disagree:
-/// `scripts/check-rva-alias-drift.py` counts a second declaration of the same address as drift, and
-/// it is right to. `er-title-flow` reaches it through `TitleDialogRva::IsInState`, and
-/// `er-input-harness` has no `er-title-flow` dependency, so the shared floor both already depend on
-/// is this crate.
+/// Shared by `er-title-flow` (`TitleDialogRva::IsInState`) and `er-input-harness`, which does not
+/// depend on `er-title-flow`.
 pub const TITLE_TOP_DIALOG_IS_IN_STATE_RVA: usize = 0x74ae20;
 
 /// The `Loop` state descriptor: the title dialog has finished fading in and is sitting still.
 ///
 /// Anything else -- `FadeIn`, `TextFadeOut`, the transient states a return-to-title teardown passes
-/// through -- is a dialog that is not ready to be pressed. Owned here for the same reason as the
-/// predicate above.
+/// through -- is a dialog that is not ready to be pressed.
 pub const TITLE_STATE_DESC_LOOP_RVA: usize = 0x2a94b58;
 
 /// `CS::EquipGameData::GetItemIdByQuickSlotIndex(egd, int *out, uint index) -> int*`
@@ -846,27 +758,22 @@ pub const TITLE_STATE_DESC_LOOP_RVA: usize = 0x2a94b58;
 /// quickbar positions and refuses the pouch. What it hands back is the category-tagged item id,
 /// not a bare param id.
 ///
-/// Declared here because two crates reach it and `scripts/check-rva-alias-drift.py` counts a
-/// second literal as drift. `er-build-import-runtime` calls it to read the quickbar back after an
-/// import; `er-invasion-warp` calls it to find which slot holds an invasion finger. Neither
-/// depends on the other, so the shared floor they both already depend on is this crate.
+/// `er-build-import-runtime` reads the quickbar back after an import; `er-invasion-warp` finds
+/// which slot holds an invasion finger.
 pub const GET_ITEM_ID_BY_QUICK_SLOT_INDEX_RVA: usize = 0x247ee0;
 
 /// `g_GxDrawContext`, the `GxDrawContext*` global (2.7.2.0 `0x1447f6400`, 1.16.2 `0x1447ef360`).
 ///
 /// Its fields carry the output size the scene is drawn for (`+0x3c8`, `+0xefc`), the viewport the
 /// view setup actually used as a ratio of it (`+0xed0`), the dynamic resolution percentage
-/// (`+0xedc`), and at `*(+0xf30)+0xd344` the game's own GPU time in milliseconds. See bd
-/// `er-dynamic-resolution-chain-static-2026-10-15`.
+/// (`+0xedc`), and at `*(+0xf30)+0xd344` the game's own GPU time in milliseconds (RE 2026-10-15).
 ///
-/// Declared here, where `scripts/check-rva-alias-drift.py` asks a cross-cutting global to live,
-/// and where er-render-scale reads it from. The older literals in er-loading-portrait-core
+/// Read by er-render-scale. The older literals in er-loading-portrait-core
 /// (`GX_DRAW_CONTEXT_RVA`), er-title-flow (`TitleSessionRva::GxDrawContextSingleton`) and
 /// er-input-harness are the `todo:centralize-global-rva` row of `scripts/rva-alias-allowlist.txt`.
 pub const GX_DRAW_CONTEXT_GLOBAL_RVA: usize = 0x47f6400;
 
 /// `GXRenderingSystem*`, the global whose `+0x13a70` points at the dynamic resolution controller's
 /// config and whose `+0x13a78` byte gates the mip LOD bias the view setup applies at a reduced
-/// scale (2.7.2.0 `0x1447f67c8`, 1.16.2 `0x1447ef728`). See bd
-/// `er-dynamic-resolution-chain-static-2026-10-15`; read by er-render-scale.
+/// scale (2.7.2.0 `0x1447f67c8`, 1.16.2 `0x1447ef728`). Read by er-render-scale.
 pub const GX_RENDERING_SYSTEM_GLOBAL_RVA: usize = 0x47f67c8;

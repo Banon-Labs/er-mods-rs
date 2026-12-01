@@ -1,11 +1,10 @@
 //! Cancel discipline: when a press may leave the animation that is already playing.
 //!
-//! # The engine has none, and that is a measured fact rather than a suspicion
+//! # The request path has none
 //!
-//! Firing an attack is a write to `CSChrEventModule+0x18 requestAnimationId`, and **nothing on
-//! that path consults what the creature is currently doing**. `CS::CSChrEventModule::Update`
-//! (1.16.2 `0x14043a580`) gates the request on exactly five things, none of which is the current
-//! animation:
+//! Firing is a write to `CSChrEventModule+0x18 requestAnimationId`, and
+//! `CS::CSChrEventModule::Update` (1.16.2 `0x14043a580`) gates it on five things, none of which is
+//! the current animation:
 //!
 //! * `!CS::ChrIns::IsDead`;
 //! * `componentContainer->actionFlag->actionAnimationFlags` bit 12 clear -- and that bit has three
@@ -20,89 +19,47 @@
 //!   defers those five to `actionFlag->field_0x28` instead of playing them;
 //! * `field_0x70 == 0`.
 //!
-//! Everything else goes straight to 1.16.2 `FUN_140c14400`, which formats `W_Event%04d` and hands
-//! it to the behaviour graph -- which accepts it, mid-swing, every time. So the cancel the player
-//! sees is not a bug in how this crate writes the field. It is the absence of any rule at all, and
-//! the rule has to live here.
+//! Everything else goes to 1.16.2 `FUN_140c14400`, which formats `W_Event%04d` for the behaviour
+//! graph, and the graph accepts it mid-swing. The rule has to live here.
 //!
-//! # ...but it does know, one module along
+//! # The engine's own window
 //!
-//! What the request path does not consult, the animation system writes down. TAE event type 0
-//! (`ChrActionFlag`) with `FlagType` 86 sets bit 5 of
-//! `CSChrActionRequestModule::taeCancels`, `CS::ChrIns::PreBehaviorSafe` clears that bit every
-//! frame, and `CS::CSAiFunc::IsEnableCancelAttack` reads it to decide whether a creature's own AI
-//! may chain out of the swing it is in. So the game already computes, per creature, per frame,
-//! per animation, the exact predicate this layer needs -- for creatures, which is what a
-//! possession is wearing. Reading that bit is [`Availability::Chainable`], and the answer is the
-//! engine's rather than ours.
+//! TAE event type 0 (`ChrActionFlag`) with `FlagType` 86 sets bit 5 of
+//! `CSChrActionRequestModule::taeCancels`, `CS::ChrIns::PreBehaviorSafe` clears it every frame, and
+//! `CS::CSAiFunc::IsEnableCancelAttack` reads it to let a creature's AI chain out of a swing.
+//! [`crate::possess::game::Chr::attack_cancel_allowed`] reads it with the same two tests (byte proof
+//! in [`crate::possess::layout::chr_action_request_module`]).
 //!
-//! It costs no game address: [`crate::possess::game::Chr::attack_cancel_allowed`] reads the field
-//! and applies the same two tests the engine's own leaf predicate applies. See
-//! [`crate::possess::layout::chr_action_request_module`] for the byte proof on both builds.
+//! # The offline window: fallback and report
 //!
-//! # The offline window, which is the fallback and the report
+//! The table carries the same event's start as [`crate::moveset::table::Move::chain_from_cs`],
+//! compared against `CSChrTimeActModule::animQueue[readIdx].localTime`. It answers when the module
+//! chain does not read, and lets `er-npc-possess.derived.toml` say per move whether a window
+//! exists. A move with no window from either source is [`Availability::Committed`], waited out.
 //!
-//! The same TimeAct event has a start and an end in animation-local seconds, and those are
-//! readable offline from the corpus -- so the shipped table carries the start as
-//! [`crate::moveset::table::Move::chain_from_cs`], and this layer compares it against
-//! `CSChrTimeActModule::animQueue[readIdx].localTime`, the creature's own playhead. That is the
-//! answer used when the module chain does not read, and it is also what lets
-//! `er-npc-possess.derived.toml` say per move whether the game authored a real window for it or
-//! whether the mod is going to make the player wait out the animation.
+//! Two bounds, from the 2026-09-02 run (a possessed c4604 held every press for five and a half
+//! minutes):
 //!
-//! A move with no window from either source is [`Availability::Committed`] for its whole length,
-//! so a press during it waits for the animation to end rather than guessing. That is the
-//! least-bad rule and it is never an interrupt.
+//! * `readIdx == writeIdx` means nothing was driven and the entry is a leftover;
+//!   `Chr::current_anim_frame` answers `None`, which is [`Availability::Idle`].
+//! * The clip's own `animLength` is checked first, so nothing holds a press past one clip.
 //!
-//! # What "its whole length" has to mean, and what it meant on 2026-09-02
+//! [`Source`] names which branch answered. The fallback carries the window's start, not its end,
+//! so it treats the rest of the clip as chainable; measured on c4500, most windows run to within a
+//! frame or two of the clip's end.
 //!
-//! It has to mean the clip's length. It used to mean forever, and that is the bug the first live
-//! run found: a possessed c4604 spent five and a half minutes standing still while every press
-//! was held as "mid-attack" and dropped. Two things were wrong and both are fixed here.
+//! # Coverage
 //!
-//! The first is that the creature was not animating at all and this layer could not tell.
-//! `CSChrTimeActModule::animQueue[readIdx]` is only meaningful when `readIdx != writeIdx` --
-//! `PreBehaviorSafe` sets them equal every frame and each animation actually driven pushes one
-//! entry -- so an equal pair means nothing was driven and the entry is a leftover. Reading it
-//! anyway reported the attack from minutes ago, forever. `Chr::current_anim_frame` now answers
-//! `None` there, and `None` is [`Availability::Idle`]: a creature animating nothing has no swing
-//! to protect, so the press fires.
+//! 5,086 of the 6,921 shipped moves carry a window: 4,576 of the 4,669 attacks (98.0%) against
+//! 510 of the 2,252 movement moves (FlagType 86 is the attack-cancel flag).
 //!
-//! The second is that every `Committed` answer below rests on evidence with no expiry of its own
-//! -- an engine bit that may never read, a window that was never measured -- so "unknown" could
-//! outlive the animation it was describing. The clip's own `animLength` is now checked first, and
-//! nothing may hold a press past it. The worst case is one clip, not one session.
+//! # One frame late
 //!
-//! Both are the same mistake in different clothes: a fail-closed default on an oracle that cannot
-//! read is indistinguishable, from the player's chair, from the mod not working. Which is why
-//! [`Source`] exists and every branch says on whose authority it answered.
-//!
-//! The fallback is slightly more permissive than the engine, and only in one direction. The
-//! table carries the window's start and not its end, so once the offline window has opened this
-//! layer treats the rest of the clip as chainable, while the live bit goes false again when the
-//! event's end time passes. Measured on c4500, most windows run to within a frame or two of the
-//! clip's end, so the difference is a short tail at the very end of a recovery -- and it only
-//! applies at all when the module pointer failed to read, which is the path where the choice is
-//! between this and nothing. Carrying the end as a second column is the fix if it ever matters.
-//!
-//! # How much of the moveset this actually covers, and what the rest falls back to
-//!
-//! 5,086 of the 6,921 shipped moves carry a window. Split by what they are, that is **4,576 of
-//! the 4,669 attacks (98.0%)** against 510 of the 2,252 movement moves -- and the split is the
-//! shape of the data rather than a hole in it, because FlagType 86 is the flag for cancelling an
-//! attack and a dodge is not one. So a press during an attack chains on the game's own window
-//! almost always, and a press during a dodge usually waits the dodge out, which for a
-//! half-second clip is what waiting means anyway.
-//!
-//! # What is read one frame late
-//!
-//! The possession ticks in `CSTaskGroupIndex::FrameBegin`. `CS::ChrIns::PreBehaviorSafe` clears
-//! the transient `taeCancels` bits and the TimeAct events re-set them during the behaviour
-//! update, both later in the same frame -- so every value this layer reads describes the window
-//! the previous frame established. 16 ms against a window whose median width is 800 ms, and
-//! acting on the window the last frame established is the correct reading of a press anyway.
+//! The possession ticks in `CSTaskGroupIndex::FrameBegin`, before `PreBehaviorSafe` clears and the
+//! TimeAct events re-set the bits, so every value read is the previous frame's (16 ms on a median
+//! window of 800 ms).
 
-// Pure state machine over observations; ungated so `cargo test` proves it on the host.
+// Pure state machine, ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::moveset::dispatch::Input;
@@ -112,26 +69,16 @@ use crate::moveset::dispatch::Input;
 pub(crate) struct Playing {
     /// `animQueue[readIdx].animId`.
     pub(crate) animation: i32,
-    /// `animQueue[readIdx].localTime`, seconds into the clip. `None` when the field could not be
-    /// read, which is the same answer a missing module pointer gives.
+    /// `animQueue[readIdx].localTime`, seconds into the clip; `None` when it did not read.
     pub(crate) elapsed_s: Option<f32>,
-    /// `animQueue[readIdx].animLength`, how long the clip runs. The bound on how long any answer
-    /// here can hold a press: once the playhead is past the end, the clip is over whatever the
-    /// other two sources say.
+    /// `animQueue[readIdx].animLength`; nothing holds a press past it.
     pub(crate) length_s: Option<f32>,
-    /// Is the animation being played one of this creature's shipped moves?
-    ///
-    /// The positive test, and it replaced "the id is below 3000" on 2026-09-02. A threshold
-    /// cannot work here: the id the engine reports is a raw TimeAct id in a per-creature space
-    /// that the table does not enumerate, and it is routinely five or seven digits. A possessed
-    /// Battlemage idles in 43000 and spawns through 3009000/3009500 -- so a ceiling test called
-    /// it "permanently mid-attack" and refused every press on a creature with thirteen melee
-    /// attacks. Asking whether the id is one this crate could have fired cannot be surprised by
-    /// a band nobody has seen.
+    /// Is the animation one of this creature's shipped moves? Not an id threshold: raw TimeAct
+    /// ids are per-creature and often five or seven digits (a possessed Battlemage idles in 43000
+    /// and spawns through 3009000/3009500).
     pub(crate) is_known_move: bool,
-    /// `CSChrActionRequestModule::taeCancels`, resolved through the engine's own predicate.
-    /// `Some(true)` is the game saying a chain is allowed right now. `None` is "did not read",
-    /// which is why this is not a `bool`.
+    /// `CSChrActionRequestModule::taeCancels`, through the engine's own predicate; `None` is "did
+    /// not read".
     pub(crate) cancel_allowed: Option<bool>,
 }
 
@@ -148,27 +95,17 @@ pub(crate) enum Availability {
 
 impl Availability {
     /// Everything except [`Self::Committed`] lets a press through.
-    ///
-    /// [`Self::Idle`] and [`Self::Chainable`] are kept apart even though they answer this the
-    /// same way, because they are different facts about the creature and the difference is what
-    /// a future log line or report would need. Collapsing them into a bool here would throw that
-    /// away at the only point it is known.
     pub(crate) const fn accepts_a_press(self) -> bool {
         !matches!(self, Self::Committed)
     }
 }
 
-/// Which source decided, so a run can say what the oracle read and not only what it concluded.
-///
-/// The 2026-09-02 run had to be diagnosed from four log lines and a hypothesis, because the
-/// resolver said "committed" without ever saying on whose authority. Every branch below names
-/// itself now.
+/// Which source decided, for the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Source {
     /// The TimeAct queue held nothing driven this frame: the creature is animating nothing.
     NotAnimating,
     /// A fresh entry the shipped table does not know: an idle loop, locomotion, a hit reaction.
-    /// Whatever it is, this crate did not fire it and does not own it.
     NotOurMove,
     /// The playhead is at or past the clip's own length.
     ClipFinished,
@@ -176,8 +113,7 @@ pub(crate) enum Source {
     Engine,
     /// The engine did not answer; the shipped table's offline window did.
     Table,
-    /// Neither answered. Committed until the clip ends, which is bounded but is a guess about
-    /// nothing rather than a measurement.
+    /// Neither answered: committed until the clip ends.
     Unmeasured,
 }
 
@@ -203,20 +139,11 @@ pub(crate) struct Reading {
 
 /// Resolve what the creature will accept, from what the engine says and what the table measured.
 ///
-/// The engine wins when it answers. `cancel_allowed` is the same predicate the game's own AI is
-/// gated on, evaluated by the game, for this creature, on this frame; the table's window is an
-/// offline reading of the TimeAct event that sets that bit, so when the two could disagree the
-/// live one is the one that is right. The table is what answers when the module chain does not
-/// read, and it is what the derived report can print before a possession has even started.
+/// The engine wins when it answers (it evaluates live the event the table read offline); the table
+/// answers otherwise. `chain_from_s` is where the playing move's window opens, `None` if unmeasured.
 ///
-/// `chain_from_s` is the moment the playing move's window opens, or `None` when the generator
-/// found no window on it.
-///
-/// Failing open on an unreadable clock is deliberate. `None` for `playing` means the TimeAct
-/// module pointer did not read, which is exactly the state the crate was in before this layer
-/// existed; answering [`Availability::Committed`] there would buffer every press behind a reading
-/// that is never going to arrive and leave the buttons dead. A creature that is genuinely stuck is
-/// [`crate::moveset::watchdog`]'s problem and always was.
+/// `None` for `playing` fails open to [`Availability::Idle`]: buffering behind a reading that never
+/// arrives would leave the buttons dead, and a stuck creature is [`crate::moveset::watchdog`]'s job.
 pub(crate) fn resolve(playing: Option<Playing>, chain_from_s: Option<f32>) -> Reading {
     let read = |availability, source| Reading {
         availability,
@@ -226,15 +153,9 @@ pub(crate) fn resolve(playing: Option<Playing>, chain_from_s: Option<f32>) -> Re
         return read(Availability::Idle, Source::NotAnimating);
     };
     if !playing.is_known_move {
-        // Not one of this creature's clips: an idle loop, locomotion, a hit reaction, a gimmick
-        // the world started. None of those is a swing this mod owns, so none of them may hold a
-        // press.
         return read(Availability::Idle, Source::NotOurMove);
     }
-    // The clip is over. Nothing below may hold a press past this, and that is the difference
-    // between "wait for this swing to finish" and "wait forever": every other branch here can
-    // answer `Committed` on evidence that has no expiry of its own, so the expiry is imposed
-    // here, from the clip's own length.
+    // The clip's own length bounds every `Committed` answer below.
     if let (Some(elapsed), Some(length)) = (playing.elapsed_s, playing.length_s)
         && elapsed.is_finite()
         && elapsed >= length
@@ -252,8 +173,7 @@ pub(crate) fn resolve(playing: Option<Playing>, chain_from_s: Option<f32>) -> Re
         );
     }
     match (chain_from_s, playing.elapsed_s) {
-        // `>=` and not `>`: the window opening on the exact frame a press lands should let it
-        // through, the same inclusive reading the combo window uses.
+        // Inclusive, like the combo window.
         (Some(from), Some(elapsed)) if elapsed.is_finite() && elapsed >= from => {
             read(Availability::Chainable, Source::Table)
         }
@@ -281,12 +201,7 @@ pub(crate) enum Release {
     Expired(Input),
 }
 
-/// One buffered press, and only one.
-///
-/// A player who mashes six times through a long wind-up must not get six attacks out the other
-/// side, so the sixth press replaces the fifth rather than joining a queue. And a press that is
-/// never released has to rot: `window_ms` after it landed it is dropped, so an attack you gave up
-/// on does not arrive seconds later while you are walking away.
+/// One buffered press: a new press replaces it, and it is dropped `window_ms` after it landed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Buffer {
     held: Option<(Input, u64)>,
@@ -316,9 +231,7 @@ impl Buffer {
         outcome
     }
 
-    /// One frame. Expiry is checked first, and that ordering is the setting doing its job: a
-    /// press that has outlived its window is gone even on the very frame the animation ends,
-    /// because otherwise a ten-second clip would deliver every press ever made during it.
+    /// One frame. Expiry is checked before availability.
     pub(crate) fn release(&mut self, now_ms: u64, availability: Availability) -> Release {
         let Some((input, pressed_ms)) = self.held else {
             return Release::Nothing;
@@ -344,8 +257,7 @@ impl Buffer {
 mod tests {
     use super::*;
 
-    /// A creature whose `taeCancels` did not read, so only the offline window can answer.
-    /// Long enough that the clip-length bound never fires by accident in these cases.
+    /// A creature whose `taeCancels` did not read, with a clip too long for the length bound.
     const fn playing(animation: i32, elapsed_s: f32) -> Option<Playing> {
         Some(Playing {
             animation,
@@ -369,8 +281,7 @@ mod tests {
 
     #[test]
     fn the_engines_own_answer_beats_the_offline_window_in_both_directions() {
-        // Table says "not yet" (0.4 of 0.5), engine says the window is open. The engine is
-        // evaluating the very TimeAct event the table read offline, on this frame, so it wins.
+        // Table says "not yet" (0.4 of 0.5), engine says open.
         assert_eq!(
             resolve(asked(3000, 0.4, true), Some(0.5)).availability,
             Availability::Chainable
@@ -426,8 +337,6 @@ mod tests {
 
     #[test]
     fn a_move_with_no_measured_window_stays_committed_for_its_whole_length() {
-        // The honest answer for a move the generator could not measure: never interrupt it, wait
-        // for it to end. `Chainable` here would be a guess dressed as a measurement.
         assert_eq!(
             resolve(playing(3000, 0.0), None).availability,
             Availability::Committed
@@ -441,8 +350,7 @@ mod tests {
     #[test]
     fn an_unreadable_clock_fails_open_rather_than_deadening_every_button() {
         assert_eq!(resolve(None, Some(0.5)).availability, Availability::Idle);
-        // The id read but the time did not: still committed, because the window cannot be
-        // evaluated -- but the animation is known to be playing, so waiting is right.
+        // The id read but the time did not: committed.
         assert_eq!(
             resolve(
                 Some(Playing {
@@ -471,10 +379,7 @@ mod tests {
         );
     }
 
-    /// The 2026-09-02 regression. A creature that is animating nothing must resolve `Idle`, not
-    /// `Committed`. `None` reaches this function for two different reasons -- the module pointer
-    /// did not read, and the TimeAct queue held nothing driven this frame -- and both mean the
-    /// same thing to a player: there is no swing to protect, so the press must fire now.
+    /// A creature animating nothing (or whose module did not read) resolves `Idle`.
     #[test]
     fn a_creature_animating_nothing_is_idle_and_says_which_of_the_two_reasons_it_was() {
         let reading = resolve(None, Some(0.5));
@@ -482,10 +387,7 @@ mod tests {
         assert_eq!(reading.source, Source::NotAnimating);
     }
 
-    /// The bound that turns "wait forever" into "wait one clip". Every branch below the length
-    /// test can answer `Committed` on evidence with no expiry of its own -- an engine bit that
-    /// never reads, a window that was never measured -- so the clip's own length is what stops
-    /// the answer outliving the animation it describes.
+    /// Nothing holds a press past the end of the clip.
     #[test]
     fn nothing_can_hold_a_press_past_the_end_of_the_clip_it_is_protecting() {
         let past_the_end = |cancel_allowed| {
@@ -519,8 +421,7 @@ mod tests {
         assert_eq!(reading.source, Source::Unmeasured);
     }
 
-    /// Every branch names itself, because the last time this resolver was wrong it took a live
-    /// run plus a hypothesis to find out which one had fired.
+    /// Every branch names itself.
     #[test]
     fn every_branch_reports_the_source_that_decided_it() {
         assert_eq!(resolve(None, None).source, Source::NotAnimating);

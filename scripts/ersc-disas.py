@@ -44,15 +44,9 @@ Pe = LOC.Pe
 # `--build` names a seamless version, and it is resolved by the version marker inside the
 # file -- never by which directory the file sits in.
 #
-# It used to be positional: `v200` meant "whatever `find_installed` returns" and `v199` meant
-# "the `_SeamlessCoop/` sibling". That was correct for exactly as long as v2.0.0 was the
-# installed build. The moment v2.0.1 was extracted on 2026-09-02, `--build v200` silently
-# began disassembling v2.0.1 -- same file size, so nothing looked wrong -- and every address
-# read through it would have been recorded under the wrong build. That is the failure this
-# repo's own locator already refuses to make: "Which file answers for which pin set is decided
-# by the version marker inside it, never by the directory it happens to sit in."
-#
-# So this resolves the same way, fails closed when the asked-for build is not on disk, and
+# A positional reading ("whatever `find_installed` returns") silently disassembles whichever build
+# is installed (v2.0.0 and v2.0.1 have the same file size). So this resolves the way the repo's
+# locator does, fails closed when the asked-for build is not on disk, and
 # says which builds are available rather than quietly handing back the wrong bytes.
 BUILD_MARKERS = {
     "v199": "Seamless Co-op v1.9.9 by Yui",

@@ -1,10 +1,7 @@
 //! Which device a picker direction came from, as a pure decision.
 //!
-//! Its own module outside the `#[cfg(windows)]` half of the crate, for the same reason
-//! [`crate::profile_select_chrome_gate`] is: the answer decides whether a control responds to the
-//! player, it has been wrong before, and a wrong answer builds and logs exactly like a right one.
-//! Both nav readers live behind `cfg(windows)`, so a rule written beside them is type-checked by
-//! the cross-compile and never actually run.
+//! Its own module outside the `#[cfg(windows)]` half of the crate, so the rule is tested on the
+//! host: both nav readers live behind `cfg(windows)`.
 //!
 //! # The two devices, and the rule between them
 //!
@@ -18,10 +15,8 @@
 //! engine's auto-repeat rather than reporting a true hold.
 //!
 //! The first reader goes live the first frame the game polls the DirectInput keyboard, which it
-//! does on any machine with a keyboard attached whether or not anyone is touching it. So "prefer
-//! the keyboard reader once it is live" reads as "ignore the pad, always" -- which is what the
-//! drive strip did until 2026-09-19: mouse clicks switched drives fourteen times in one run and no
-//! direction ever did.
+//! does on any machine with a keyboard attached whether or not anyone is touching it, so "prefer
+//! the keyboard reader once it is live" would mean "ignore the pad, always".
 //!
 //! Consulting both needs one rule, and this is it: the engine's edges count for whatever the
 //! keyboard is not answering for. A press the keyboard already reported is the same press seen
@@ -32,8 +27,7 @@
 ///
 /// `drained` is what the engine's latch held for the directions being asked about. `keyboard_owns`
 /// is the union of the edges the keyboard reader just reported and the directions it says are held
-/// -- empty when that reader is not live, which leaves the engine as the only source, as it was
-/// before the keyboard reader existed.
+/// -- empty when that reader is not live, which leaves the engine as the only source.
 #[must_use]
 pub fn engine_edges_the_keyboard_does_not_own(drained: usize, keyboard_owns: usize) -> usize {
     drained & !keyboard_owns

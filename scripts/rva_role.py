@@ -85,18 +85,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-# The documented exclusion list. Every entry here is a constant the harvesters' name filter admits
-# and that `prove_not_an_address` independently proves is not an address. The list is what makes
-# the absence deliberate and visible: an address missing from a ledger with no record of why is
-# indistinguishable from one nobody ever mapped, which is the failure mode
-# `wholesale-refresh-deletes-hand-rows-silently-2026-08-30` is about.
-#
-# The list and the proof check each other, and the selftest asserts both directions:
-#   * every name here must still be provable -- otherwise the entry is stale, the constant may have
-#     become an address, and silently keeping it out of the ledgers would break the feature using
-#     it;
-#   * every provable name must be here -- otherwise a non-address is being dropped with no record,
-#     which is the same invisibility one door along.
+# Constants the name filter admits that `prove_not_an_address` proves are not addresses, listed so
+# the exclusion is visible. The selftest asserts both directions: every name here is still
+# provable, and every provable name is here.
 NOT_AN_ADDRESS: dict[str, str] = {
     "FIRST_SECTION_RVA": (
         "crates/er-hook/src/detour_site.rs -- PE section-boundary sanity bound. Its own doc "
@@ -126,12 +117,7 @@ NOT_AN_ADDRESS: dict[str, str] = {
 def blank_rust(text: str) -> str:
     """`text` with comments and string/char literals replaced by spaces, offsets preserved.
 
-    An identifier inside a doc comment or a log message is not a use of it, and this repo is
-    unusually full of both -- the constant names appear in `//!` module prose, in `///` RE notes
-    and in the log strings that name the address being resolved. Counting those as uses would make
-    almost every constant unclassifiable, which is the safe direction but also the useless one.
-
-    Newlines are preserved through the blanking so line numbers still line up.
+    A name in a doc comment or log string is not a use. Newlines are kept so line numbers match.
     """
     out = list(text)
     index, length = 0, len(text)
@@ -194,9 +180,7 @@ def _line_starts(text: str) -> list[int]:
 def roles_in_source(names: set[str], text: str, path: str) -> dict[str, list[tuple[str, str, int, str]]]:
     """`{name: [(role, path, line, source line), ...]}` for every occurrence of `names` in `text`.
 
-    One pass over the file for all names at once. The per-name form is what made the first cut of
-    this take 45 seconds over 556 files: it re-blanked and re-scanned the whole tree once per
-    constant, 477 times.
+    One pass for all names: per name, the tree took 45 seconds over 556 files.
     """
     blanked = blank_rust(text)
     lines = text.splitlines()
@@ -331,13 +315,8 @@ pub fn accept(rva: usize) -> bool {
 }
 """
 
-# The frozen negative, and why it is spelled with no `RVA` in the name. An over-broad matcher --
-# one that decided from the name, or from the value being small, or from "I found no resolver
-# call" -- would classify a real address as a bound and delete it from the ledger. The address
-# below is the shape that is hardest for a name-based tool to see and easiest for it to lose:
-# `SET_REINFORCEMENT` is one of the 27 game functions `er-build-import-runtime` calls, none of
-# whose names carry `RVA`, and whose invisibility to the old name scan cost the whole build
-# importer. It must come back UNPROVEN.
+# The frozen negative: a real address with no `RVA` in its name (`SET_REINFORCEMENT`, one of the
+# functions `er-build-import-runtime` calls). It must come back unproven.
 CONTROL_ADDRESS = """
 pub const SET_REINFORCEMENT: usize = 0x672740;
 pub fn install(module_base: usize) -> usize {
@@ -355,9 +334,7 @@ pub fn pick(base: usize, candidate: usize) -> usize {
 }
 """
 
-# A use the reader cannot classify. Silence must withhold the verdict, not grant it: this one is
-# compared once and then passed to something opaque, and a tool that answered "no address use
-# found, therefore a bound" would delete it.
+# Compared once, then passed to something opaque: an unclassified use withholds the verdict.
 CONTROL_OPAQUE = """
 pub const OPAQUE_USE_RVA: usize = 0x2000;
 pub fn drive(sink: &mut Vec<usize>, probe: usize) {
@@ -367,12 +344,7 @@ pub fn drive(sink: &mut Vec<usize>, probe: usize) {
 
 
 def control_failures() -> list[str]:
-    """The fixture-only half of the selftest, so another gate can run it without a tree sweep.
-
-    `select-needed-1170-rows.py --selftest` used to be what `check.sh` ran, and it called this.
-    With that file deleted, `rva_role.py --selftest` has to be a step of its own: a control set
-    that only ever executes when somebody types it by hand is a control set nobody runs.
-    """
+    """The fixture-only half of the selftest, runnable without a tree sweep."""
     failures: list[str] = []
 
     def check(source: str, name: str, expect_proven: bool, why: str):
@@ -397,9 +369,7 @@ def control_failures() -> list[str]:
           "an unreadable use must withhold the proof; 'I found no address use' is not 'there is "
           "no address use'")
 
-    # Non-VACUITY of the reader itself. Blind the comparison detector and the positive control must
-    # stop passing -- otherwise the three negatives above are all satisfied by a reader that sees
-    # nothing at all, and the whole selftest is green for the wrong reason.
+    # Non-vacuity: with the comparison detector blinded, the positive control must stop passing.
     global COMPARISONS
     keep = COMPARISONS
     try:

@@ -65,12 +65,8 @@ ORACLE_SCRIPT = REPO_ROOT / "scripts" / "save-slot-oracle.py"
 SAVE_REDIRECT_LIB = REPO_ROOT / "crates" / "er-save-redirect" / "src" / "lib.rs"
 STAGE_DIR_MARKER = "er-quickload-save-redirect-stage"
 # The same subtree under the name the DLL used before it was renamed. Both are private copies the
-# save redirect writes, never sources, and both are still on disk: `save-files/25r/` carries an
-# `er-effects-save-redirect-stage/eldenring/<steamid>/ER0000.co2` from 2026-08-22. Skipping only
-# the current spelling let that copy into the draw, and on 2026-09-22 it was the only candidate
-# `er-pick-save.py --slot 0 --root save-files/25r` returned -- so er-run-branch.py, which filters
-# the draw down to the configured `save_file`, refused a launch saying the real ER0000.sl2 beside
-# it held no occupied character.
+# save redirect writes, never sources, and both are still on disk (`save-files/25r/` carries an
+# `er-effects-save-redirect-stage/eldenring/<steamid>/ER0000.co2`).
 LEGACY_STAGE_DIR_MARKER = "er-effects-save-redirect-stage"
 
 # How many decoded launch-gate identities to keep. Entries are keyed by container state, so a stale
@@ -491,9 +487,8 @@ def targeted(root: Path, container: str, slot: int) -> dict:
     # account and cannot be what this launch loads; decoding them doubles the gate's cost for an
     # answer that is filtered away immediately afterwards.
     #
-    # Cached on the container's own size and mtime. Decoding slot 0 of the live 28.9 MB container
-    # measured 38s on 2026-09-17, against the 28s bound `er-run-branch.py` puts on every step, so
-    # the gate refused the launch having correctly decoded the character it was refusing to launch.
+    # Cached on the container's own size and mtime: decoding slot 0 of the live 28.9 MB container
+    # measured 38s on 2026-09-17, against the 28s bound `er-run-branch.py` puts on every step.
     # A save the game has not rewritten cannot hold a different character, so the second launch of
     # one reads the answer instead of re-deriving it.
     cached = cached_identity(active, slot)
@@ -549,13 +544,8 @@ def selftest() -> int:
     expected = expected_save_bytes()
     check(expected == 0x1BA03D0, f"the product's size invariant is read live ({expected})")
 
-    # The regression this tool shipped with, pinned so it cannot come back.
-    #
-    # Occupancy used to mean "the body decodes to a name and a level > 0". Deleting a character
-    # clears the `USER_DATA010.active_slot` bitmap and leaves the body, so every deleted slot was
-    # offered as a launch target. `--seed 2073568449` picked slot 8 of a container holding one
-    # character, and the four-run conflict bisect that ran on that seed was therefore four
-    # invalid-slot launches blamed on a DLL.
+    # Occupancy is the `USER_DATA010.active_slot` bitmap, not "the body decodes to a name and a
+    # level > 0": deleting a character clears the bit and leaves the body.
     #
     # Synthetic rather than corpus-dependent: two decodable slots, a bitmap that admits only the
     # first. A tool that reports both has lost the rule again.
@@ -613,11 +603,10 @@ def selftest() -> int:
         "a sweep that skips an unreadable container says so on stderr, naming it",
     )
 
-    # The launch gate's three answers, kept apart. On 2026-10-23 a save on an autofs CIFS share was
-    # refused as "no occupied character" and decoded as "Vagabond" level 9 a minute later, because
-    # an unreadable bitmap, a decode that raised and a clear bitmap bit all came back as one empty
-    # list. `targeted` runs here against a real container of the product's size on disk, with the
-    # decoder swapped for the fakes, so the file handling is the real code path.
+    # The launch gate's three answers, kept apart: an unreadable bitmap, a decode that raised and a
+    # clear bitmap bit are not one empty list. `targeted` runs here against a real container of
+    # the product's size on disk, with the decoder swapped for the fakes, so the file handling is
+    # the real code path.
     class _DecodeRaises(_FakeModule):
         @staticmethod
         def decode_save_slot(_data: bytes, _path: Path, _slot: int) -> dict:

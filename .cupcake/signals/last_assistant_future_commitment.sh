@@ -9,75 +9,29 @@
 #
 # A clean turn emits nothing (fail-open, like every neighbouring signal).
 #
-# Two shapes, one transcript walk
-# -------------------------------
-# `commit` is a first-person future-tense promise closing the turn. Verbatim, 2026-09-09:
+# Two shapes, one transcript walk:
+#   commit     -- a first-person future promise closing the turn ("Next run I'll build this in and
+#                 re-attach Frida ..."), which the promise signal exempts as a handoff to "next
+#                 run" or as carried by an unrelated running job. Convicted by whether the turn made
+#                 a tool call of the class the promise names.
+#   delegation -- a just-dispatched agent's contents described as delivered; the caller knows
+#                 nothing of its results until the completion notification.
 #
-#     Next run I'll build this in and re-attach Frida to confirm zero `DISCARDING` lines across a
-#     full invade-reject-reinvade cycle.
+# Exemptions:
+#   acted       -- the turn already did work of the promised class (an Edit keeps no promise to
+#                  rebuild); every branch is generous.
+#   blocked     -- a dependency outside the agent's reach (the user's observation or decision, a
+#                  credential, a login, a purchase, an instruction to stop); not "blocked on the user".
+#   planasked   -- the user asked what the plan is; a bare question mark does not count.
+#   deferred    -- the work waits on something this turn started.
+#   conditional -- a decision the user has not made (that is ER-EFFECTS-NO-ZERO-INFORMATION-STOP's)
+#                  or a contingency not yet due.
+#   reported    -- the delegate's completion notification is in the transcript.
+#   instructed  -- the sentence describes what was asked of the delegate.
 #
-# The build command and the launch script were both available in that turn, so the sentence bought a
-# round trip carrying no information. The user's reply was "'Next run I'll' SOUND FAMILIAR?", which
-# is a repeat offence, not a first one.
-#
-# `delegation` is the same defect with the subject swapped from the agent to a delegate. Verbatim,
-# from the turn that dispatched the agent which wrote this file:
-#
-#     It has the verbatim sentence, the exemptions that must not trip (a real blocker, the user
-#     owning the observation, work already started in-turn), and the same evidence bar the others
-#     got: measured false-positive rate over real transcripts, all four repo gates, and a
-#     `cupcake eval` returning `decision:block` on that exact line rather than a passing unit test.
-#
-# The `Agent` tool's own result says the caller knows nothing about a delegate's results until the
-# completion notification arrives. Listing what a just-dispatched agent contains converts a dispatch
-# into a claim of delivery, and it reads to the user as work already banked.
-#
-# Why the three neighbouring Stop guards do not catch the first shape. This was measured, not
-# assumed: the real turn was replayed through each signal on 2026-09-09 and all three stayed silent.
-#   * `last_assistant_unexecuted_promise` finds the promise and then exempts it. Its `HANDOFF_RE`
-#     reads "next session/turn/time" as the ball being handed to the user, and its live-background
-#     arm exempts any promise sitting near a running job -- the game was up, so the promise to build
-#     and re-attach was covered by a session it did not depend on. A deadline disarmed the guard
-#     that exists to refuse deadlines.
-#   * `last_assistant_described_next_step` needs an impersonal prescription ("the next step is");
-#     this sentence commits the agent by name.
-#   * `last_assistant_diagnosis_without_fix` did produce a handback fact for it (`handbackkind=b`)
-#     and exempted on the same `carried=1`.
-# So the fact that convicts here is narrower and is not a copy of any of theirs: whether the turn
-# performed a tool call of the class the promise named.
-#
-# The exemptions, each a shape that is allowed to end on future work
-#   acted     -- the turn already did work of the promised class. An `Edit` does not keep a promise
-#               to rebuild and a build does not keep a promise to relaunch, so the class has to
-#               match; every branch of that test is deliberately generous.
-#   blocked   -- a dependency outside the agent's reach: an observation only the user can make, a
-#               credential, a login, a purchase, a decision that is theirs, or an explicit
-#               instruction to stop. Deliberately not the broad "blocked on the user" fact the
-#               siblings fold in, because "I'll do it next run" is not a dependency on anyone.
-#   planasked -- the user asked what the plan is. Then stating one is the answer. Narrow on purpose:
-#               a bare question mark cannot exempt, or nothing in this repo would ever halt.
-#   deferred  -- the work waits on something that does not exist yet, and this turn started that
-#               thing. Both halves are required; a promise deferred behind a run somebody else
-#               started is the exact hole that let the instance above through.
-#   conditional -- the promise hangs on something that has not happened: a decision the user has not
-#               made ("say the word and I'll build it"), or an event that may never occur ("I'll
-#               relaunch them that way if either trips over the other"). The first belongs to
-#               `ER-EFFECTS-NO-ZERO-INFORMATION-STOP`, which convicts an offer to do authorised work
-#               as a handback; the second is a contingency that is not yet due. Charging either here
-#               would be the wrong charge for the right sentence.
-#   reported  -- the delegate's completion notification is in the transcript, so the message relays
-#               real results instead of predicting them.
-#   instructed -- the delegate sentence describes what was asked of the agent rather than what it
-#               produced. That is a fact about the caller's own tool call, which the caller does
-#               know.
-#
-# Fenced code, backtick spans and double-quoted spans are stripped before matching, so quoting these
-# sentences -- this file, the policy, a report about the guard -- cannot trip it. Only the last two
-# sentences of the closing prose are read for the promise, which is what keeps ordinary work
-# untouched: a mid-turn "I'll check the offsets" followed by the check is the correct shape and is
-# never seen. The shared half (transcript discovery, turn bucketing) comes from
-# `scripts/cupcake_turn_scan.py` and the classification from `scripts/cupcake_future_commitment.py`,
-# so the guards cannot drift into disagreeing about the same turn.
+# Fenced, backticked and double-quoted spans are stripped; only the last two sentences of the
+# closing prose are read. Turn scan from `scripts/cupcake_turn_scan.py`, classification from
+# `scripts/cupcake_future_commitment.py`.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT

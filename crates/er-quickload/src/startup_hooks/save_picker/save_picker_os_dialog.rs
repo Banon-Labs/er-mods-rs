@@ -1,4 +1,4 @@
-//! Compatibility shim: System>Quit OS-dialog entrypoints moved to `er-quit-menu-core`.
+//! Re-exports the System>Quit OS-dialog entry points from `er-quit-menu-core`.
 
 use super::*;
 

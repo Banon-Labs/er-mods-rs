@@ -1,7 +1,5 @@
-// Runtime telemetry and in-process oracle writers.
-//
-// Split into focused include files to keep the hard file-size gate useful while
-// preserving the original flat `telemetry` module namespace.
+// Runtime telemetry and in-process oracle writers, as include files sharing the flat `telemetry`
+// module namespace.
 
 include!("runtime_oracles/bootstrap.rs");
 include!("runtime_oracles/write_telemetry.rs");

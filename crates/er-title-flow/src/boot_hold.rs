@@ -1,8 +1,5 @@
-//! Host-safe boot hold decisions for the missing-save picker/title-flow seam.
-//!
-//! The runtime detours that enforce these decisions still live in the product DLL for now. Keeping
-//! the predicates here gives standalone save-picker work a shared, testable title-flow contract
-//! without importing product telemetry, hook installation, or runtime proof surfaces.
+//! Host-safe boot hold decisions for the missing-save picker/title-flow seam. The detours that
+//! enforce them live in the product DLL; the predicates here are host-testable.
 
 use crate::constants_moved::{TITLE_STEP_BEGIN_NEW_GAME, TITLE_STEP_PLAY_GAME};
 
@@ -35,37 +32,18 @@ pub fn should_deny_world_entry(missing_save_pending: bool, state: i32) -> bool {
 /// Consecutive ticks the autoload will sit on an empty-like Continue-slot profile before it gives
 /// up on its own save selection and hands the choice back to the user.
 ///
-/// 1800 ticks. The unit is the product autoload's game-task tick, the same unit its existing log
-/// throttle counts in, so this reads as "sixty log lines" rather than as a clock -- and it is
-/// deliberately far past anything a slow boot can produce:
-///
-///   * measured (run br-20260826-174240-385e, the dead end this exists to end): the game task ran
-///     at 16.8 ms/tick, and the empty-like branch emitted an identical fingerprint
-///     (`map=0xffffffff level=0 name_len=0`) on every tick from +14231 ms to +104119 ms without
-///     one field changing. 1800 ticks is ~30 s there -- and that run had already burned 5370.
-///   * The one legitimate transient this must not cut short is the boot save-data job still
-///     filling `ProfileSummary` after the autoload reaches its submit phase. In that same run the
-///     window between the branch's first tick and the last save-container read was ~0.9 s. 30 s is
-///     roughly thirty times it.
-///   * It is a frozen-state threshold, not a slow-progress one, which is what lets it be this
-///     tight: the branch republishes the same fingerprint every tick, so unlike the loading bar
-///     (whose stall window had to be loosened to 60 s because early boot legitimately crawls)
-///     there is no progress here that could be merely slow. Either the profile fills or it never
-///     will.
+/// 1800 game-task ticks (~30 s at the 16.8 ms/tick measured on run br-20260826-174240-385e, where
+/// the empty-like branch repeated `map=0xffffffff level=0 name_len=0` unchanged for 90 s). The one
+/// legitimate transient, the boot save-data job still filling `ProfileSummary`, took ~0.9 s in that
+/// run. It is a frozen-state threshold: the fingerprint either changes or never will.
 pub const EMPTY_PROFILE_ESCALATE_TICKS: u64 = 1800;
 
 /// Consecutive ticks the dead-boot shape must hold before the picker is offered.
 ///
-/// A debounce, not a timeout, and the distinction is the whole design. The predicate below is a
-/// contradiction -- a boot with nothing pending and no player cannot ever produce one -- so waiting
-/// longer can never change the answer, and the only reason to count at all is that the facts are
-/// sampled independently and a single frame between two handoffs can show all of them false while
-/// the boot is mid-handover. Three ticks is enough to exclude that and short enough that a real
-/// dead boot is caught immediately, which is what makes it useful during development: a genuine
-/// gap surfaces at once rather than being masked minutes later by a clock.
-///
-/// Modelled on `SWITCH_PHASE_TITLE_OWNER_SEEN_STALE_TICK_THRESHOLD`, which debounces the same
-/// shape of claim ("these cannot both be true") in `title_tick_cover`.
+/// A debounce, not a timeout: a boot with nothing pending and no player can never produce one, so
+/// waiting longer cannot change the answer. The facts are sampled independently, and a single
+/// frame between two handoffs can show all of them false; three ticks excludes that. Same shape as
+/// `SWITCH_PHASE_TITLE_OWNER_SEEN_STALE_TICK_THRESHOLD` in `title_tick_cover`.
 pub const DEAD_BOOT_DEBOUNCE_TICKS: u64 = 3;
 
 /// The facts a tick can read about whether a boot is still on its way to a character.
@@ -96,9 +74,6 @@ impl BootProgressFacts {
 
 /// `CSMenuMan+0x798` -- the live `MenuJob` pointer. Non-null means the game is running a menu
 /// transition of its own, which is one of the four ways a boot can still be on its way somewhere.
-///
-/// A literal in `title_tick_cover`'s oracle since it was written; named here because the dead-boot
-/// predicate is the first thing to make a decision on it rather than only print it.
 pub const CS_MENU_MAN_MENU_JOB_798_OFFSET: usize = 0x798;
 
 /// Read the four liveness facts out of the running game.
@@ -181,8 +156,6 @@ pub fn no_player_action(consecutive_ticks: u64, already_offered: bool) -> NoPlay
 ///
 /// One tick of any liveness fact puts the count back to zero, so a slow load -- which keeps its
 /// loading screen up and its request pending throughout -- can never accumulate toward the offer.
-/// That is what a clock could not do: a timeout cannot tell a slow boot from a dead one, and this
-/// does not have to, because it asks whether anything is pending rather than how long it has been.
 pub fn dead_boot_next_ticks(previous_ticks: u64, facts: BootProgressFacts) -> u64 {
     if facts.boot_is_alive() {
         0

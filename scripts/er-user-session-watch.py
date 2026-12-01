@@ -24,19 +24,14 @@ import shutil
 import sys
 import time
 
-# Where the watched files live, and why it is no longer just the game directory.
-#
-# Launchers now redirect the DLL's per-run artifacts into the run's own directory
-# (`ER_QUICKLOAD_*_PATH`), because a game-directory artifact is single-SLOT: the DLL rotates
-# `<name>` to `<name>.prev` on its first write, so the next launch destroys the run before last.
-# A watcher pinned to the game directory therefore sees nothing for such a run and records a
-# session of flat, unchanging files -- which reads as "the DLL wrote nothing", not as "you are
-# watching the wrong directory".
+# Where the watched files live. Launchers redirect the DLL's per-run artifacts into the run's own
+# directory (`ER_QUICKLOAD_*_PATH`), so a watcher pinned to the game directory would see flat,
+# unchanging files for such a run.
 #
 # So: look in the run's directory first (`ER_RUN_ARTIFACT_DIR`, or `ER_QUICKLOAD_TELEMETRY_PATH`'s
 # own parent, which every launcher sets), and fall back to the game directory for a plain
 # `~/Elden/launch.sh` session that sets no redirects. `ER_GAME_DIR`/`ME3_STEAM_DIR` override the
-# fallback rather than the hard-coded home directory that used to sit here.
+# fallback.
 _STEAM = os.environ.get("ME3_STEAM_DIR", os.path.join(os.path.expanduser("~"), ".local/share/Steam"))
 GAME = os.environ.get("ER_GAME_DIR", os.path.join(_STEAM, "steamapps/common/ELDEN RING/Game"))
 _REDIRECTED = os.environ.get("ER_RUN_ARTIFACT_DIR") or (

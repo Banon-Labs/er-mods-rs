@@ -459,9 +459,8 @@ def selftest() -> int:
     )
 
     # ------------------------------------------------------------ fn attribution from code only
-    # The enclosing-fn walk used to run over raw lines, so a `fn` inside a block comment could be
-    # named in the finding. Frozen; the decoy sits below the real signature so the backward walk
-    # reaches it first.
+    # A `fn` inside a block comment must not be named in the finding. Frozen; the decoy sits below
+    # the real signature so the backward walk reaches it first.
     decoy_fn_control = (
         "fn real_reader() -> bool {\n"
         "    /*\n"

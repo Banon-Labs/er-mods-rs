@@ -50,6 +50,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -222,18 +223,25 @@ def compile_set(root: str, writes: dict[str, str], deadline: float) -> tuple[int
         remaining = deadline - time.monotonic()
         if remaining <= 0.2:
             raise Unchecked("no time left for the check inside cupcake's 5 s signal budget")
-        # Popen, because the cap is what is left of the signal's budget rather than a constant.
+        # Popen, because the cap is what is left of the signal's budget rather than a constant. In a
+        # session of its own, so a timeout kills the shim and its `opa check` with cupcake: they
+        # hold cupcake's stdout and stderr, and killing cupcake alone left `communicate` waiting on
+        # them past the signal's 4.8 s, which then printed nothing instead of `unchecked`
+        # (`test-rego-compile-check-signal.py` under load, 2026-11-29).
         proc = subprocess.Popen(
             [cupcake, "eval", "--harness", "claude", "--log-level", "error",
              "--opa-path", str(Path(__file__).resolve()), "--policy-dir", str(copy),
              "--global-config", str(empty_global)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            env=env, cwd=str(copy.parent),
+            env=env, cwd=str(copy.parent), start_new_session=True,
         )
         try:
             proc.communicate(json.dumps(event), timeout=remaining)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             proc.communicate()
             raise Unchecked("the check timed out")
         try:

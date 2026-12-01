@@ -1,11 +1,6 @@
-//! The native calls and field reads. Every function here runs on the game thread (the `FrameBegin`
-//! task or a detour the game called), and every address goes through `er_game_base`'s resolver,
-//! so on any build other than 2.7.2.0 an address refuses instead of jumping into whatever code
-//! now sits there.
-//!
-//! The call shapes are the ones the Frida prototypes ran live on 1.17.1
-//! (`scripts/frida/spawn-npc.js`, `scripts/frida/signs-to-player.js`); the memories that record
-//! each measurement are named at the call.
+//! The native calls and field reads, all on the game thread, all resolved through `er_game_base`
+//! (refused off 2.7.2.0). Call shapes are the ones the Frida prototypes ran live on 1.17.1
+//! (`scripts/frida/spawn-npc.js`, `scripts/frida/signs-to-player.js`).
 
 #![cfg(windows)]
 
@@ -79,11 +74,9 @@ fn this_thread() -> u32 {
 }
 
 /// `ChrSet::SpawnChr(ChrSet*, u8, ChrSpawnRequest*, int)`. Inside the duel spawn the request's
-/// event entity is changed from 35000 to [`DUEL_ENTITY_ID`] before the character is created, so
-/// `SpawnChr` registers it in its set's entity map under an id nothing else holds. The id is
-/// copied into the character by `CreateCharacter` and read back through `GetEntityEventId` for
-/// the registration, so the character and the map agree, which poking `ChrIns+0x1e8` afterwards
-/// would not give.
+/// event entity becomes [`DUEL_ENTITY_ID`] instead of 35000 before creation; `CreateCharacter`
+/// copies it into the character and `GetEntityEventId` reads it back for the entity map, so both
+/// agree (writing `ChrIns+0x1e8` afterwards would not).
 unsafe extern "system" fn spawn_chr_detour(
     chr_set: usize,
     index: usize,
@@ -200,9 +193,8 @@ pub(crate) fn block_id(chr: usize) -> Option<u32> {
     (fallback != u32::MAX).then_some(fallback)
 }
 
-/// Where `block`'s origin is in physics space: `ConvertBlockCoordsToPhysicsCoords` of a zero
-/// local position. The physics origin of a block moves when the world re-centres
-/// (`WorldChrManImp::ShiftBlocks`), so this is read fresh every time it is needed.
+/// `block`'s physics-space origin (`ConvertBlockCoordsToPhysicsCoords` of zero). It moves on
+/// `WorldChrManImp::ShiftBlocks`, so it is read fresh.
 pub(crate) fn block_origin(block: u32) -> Option<Vec4> {
     // SAFETY: `(FloatVector4* out, FloatVector4* local, BlockId*) -> bool`.
     let call: BlockToPhysicsFn =
@@ -221,17 +213,12 @@ pub(crate) fn set_disabled(chr: usize, disable: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Create `body` at physics position `at` and hide it in the same call, before any frame can
-/// draw it (design doc section 2.2). Returns the `ChrIns*`.
+/// Create `body` at physics position `at` and hide it before any frame can draw it. Returns the
+/// `ChrIns*`.
 ///
-/// The call is `BuddyGenerator`'s own, as `spawn-npc.js` measured it: creator ids from the main
-/// player, the player's block, block-local position, `0xffffffff` / `{-1,-1}` for the handles,
-/// then `0,0,-1,-1,0,0,0`. The first of those differs from the prototype's `1` on purpose (see the
-/// call). No network announce: the duel is local.
-///
-/// Two things are undone before the call returns, both on this thread and before any frame:
-/// the character is registered as [`DUEL_ENTITY_ID`] rather than 35000 (the `SpawnChr` detour),
-/// and its entry in the creator's summon group is unlinked, which is what the HUD's spirit-ash
+/// `BuddyGenerator`'s own call shape as `spawn-npc.js` measured it, except `args[11]` (see the
+/// call). No network announce: the duel is local. Before returning, the character is registered
+/// as [`DUEL_ENTITY_ID`] and unlinked from the creator's summon group, which the HUD's spirit-ash
 /// bars, `DespawnAll` and `RemoveSummonsByOwnerEventId` read.
 pub(crate) fn spawn_hidden(body: Body, at: Vec4) -> Result<usize, String> {
     if !SPAWN_CHR_HOOKED.load(Ordering::Acquire) {
@@ -352,11 +339,11 @@ fn summon_group_node(manager: usize, key: i32) -> Option<usize> {
 
 /// Unlink and free `chr`'s entry in the group keyed `key`, the way the game's PostPhysics sweep
 /// does (2.7.2.0 `0x1404b951c..0x1404b953f`): `prev->next = next`, `next->prev = prev`, the size
-/// down by one, then the list allocator's `Deallocate(entry)`. The sentinel and the group node are
-/// never touched; the game does not erase a group node either. Returns the size before and after.
+/// down by one, then the list allocator's `Deallocate(entry)`. The group node stays, as in the
+/// game. Returns the size before and after.
 ///
-/// The key is whatever was passed to `CreateSummonChr` as the creator id. Measured 2026-10-06:
-/// the main player's group is keyed 0 on that session, and the new character is its tail entry.
+/// The key is the creator id passed to `CreateSummonChr`. Measured 2026-10-06: the main player's
+/// group is keyed 0 on that session, and the new character is its tail entry.
 fn unlink_from_group(manager: usize, key: i32, chr: usize) -> Result<(usize, usize), String> {
     let node = summon_group_node(manager, key).ok_or("no group under that key")?;
     // SAFETY: fault-tolerant reads; the writes go to entries just walked from the sentinel.
@@ -575,10 +562,8 @@ pub(crate) fn party_state(handle: u64) -> Option<i32> {
 }
 
 /// Remove the duel NPC through `SummonBuddyManager::RemoveChrIns(mgr, chr)`: the warp untrack,
-/// then `WorldChrManImp::RemoveChrIns`, which queues the character on the delayed-delete list.
-/// `NotifyBuddyUnsummon` would find nothing, because [`spawn_hidden`] unlinked the group entry it
-/// looks the character up by. The game's own sweep makes this call and then unlinks; here the
-/// entry is already gone, so no group walker can read the freed character.
+/// then `WorldChrManImp::RemoveChrIns` (delayed delete). `NotifyBuddyUnsummon` would find nothing,
+/// since [`spawn_hidden`] unlinked the group entry it looks up.
 pub(crate) fn unsummon(chr: usize) -> Result<(), String> {
     let manager = summon_buddy_manager().ok_or("no SummonBuddyManager")?;
     // SAFETY: `void(SummonBuddyManager*, ChrIns*)`.

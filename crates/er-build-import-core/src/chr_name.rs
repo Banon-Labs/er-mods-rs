@@ -1,18 +1,15 @@
 //! Cutting a build's display name down to something Elden Ring will accept as a character name.
 //!
-//! The game has no rename UI, so the only way to give an imported character the build's name is to
-//! call `CS::PlayerGameData::CopyChrName` -- and that native validates nothing it needs to. This
-//! module is the validation, kept here rather than beside the call because it is pure and this is
-//! the half `cargo test` can reach. The call itself is
-//! `er_build_import_runtime::chr_name::adopt_build_name`, which pins [`CHR_NAME_MAX_UNITS`] below
-//! against the real `PlayerGameData` layout so the two cannot drift.
+//! The only rename is `CS::PlayerGameData::CopyChrName`, which validates nothing it needs to, so
+//! the validation is here where `cargo test` reaches it.
+//! `er_build_import_runtime::chr_name::adopt_build_name` makes the call and pins
+//! [`CHR_NAME_MAX_UNITS`] against the real `PlayerGameData` layout.
 
 /// UTF-16 code units a character name may actually contain.
 ///
-/// `PlayerGameData::characterName` is a `wchar_t[17]` (`+0x9c`..`+0xbe`), and the last unit is the
-/// terminator -- but the binding number is the native writer's own gate, which is literally
-/// `if (wcslen(name) < 0x11)`. A 17-unit name would fit the array and still be refused, silently,
-/// leaving the old name in place and the caller with nothing to report.
+/// `PlayerGameData::characterName` is a `wchar_t[17]` (`+0x9c`..`+0xbe`), but the binding limit is
+/// the native writer's gate `if (wcslen(name) < 0x11)`: a 17-unit name fits the array and is still
+/// silently refused.
 pub const CHR_NAME_MAX_UNITS: usize = 16;
 
 /// A build name cut down to something `CopyChrName` will accept.
@@ -28,25 +25,15 @@ pub struct ClampedName {
 
 /// Cut a build's display name down to a character name, or `None` when nothing usable is left.
 ///
-/// # The UTF-16 handling, which is the whole of this function
+/// The native catches none of these:
 ///
-/// Three separate ways a name can be wrong here, and the native catches none of them:
-///
-/// 1. **Length is counted in UTF-16 code units, not chars and not bytes.** `CopyChrName` compares
-///    `wcslen(name) < 0x11`. An emoji or any other astral character is two units, so a 16-character
-///    name can be a 32-unit string. Counting `chars()` would build a buffer the native silently
-///    refuses; counting `len()` (bytes) would cut a name far shorter than it needs to be. This
-///    accumulates `char::len_utf16` and stops before the budget is exceeded, so a surrogate pair is
-///    never split -- a lone surrogate is not valid UTF-16, and is what a byte- or char-based cut
-///    produces.
-/// 2. **An interior NUL truncates the name silently.** A Rust `String` may contain `U+0000`; the
-///    native measures with `wcslen`, so everything after the first NUL would vanish without a word.
-///    Control characters are dropped for the same class of reason -- they render as boxes, and this
-///    name goes out to other players.
-/// 3. **The buffer must be NUL-terminated.** `CopyChrName` runs `wcslen` on the argument before it
-///    validates anything, so handing it an unterminated slice is an out-of-bounds read of the
-///    caller's memory, not a rejected name. The terminator is pushed here, once, rather than left
-///    to a caller to remember.
+/// 1. **Length is in UTF-16 code units.** `CopyChrName` compares `wcslen(name) < 0x11`, and an
+///    astral character is two units. This accumulates `char::len_utf16` and stops before the
+///    budget, so a surrogate pair is never split.
+/// 2. **An interior NUL truncates silently** (`wcslen`). Control characters are dropped too: they
+///    render as boxes, and other players see the name.
+/// 3. **The buffer must be NUL-terminated**: `wcslen` runs before any validation, so an
+///    unterminated slice is an out-of-bounds read. The terminator is pushed here.
 ///
 /// ```
 /// use er_build_import_core::chr_name::clamp_to_field;
@@ -73,8 +60,7 @@ pub fn clamp_to_field(build_name: &str) -> Option<ClampedName> {
         text.push(ch);
     }
     let truncated = text.len() < cleaned.len();
-    // A cut can land mid-word and leave a trailing space: `"Steelovsky Malenia"` becoming
-    // `"Steelovsky Malen"` is a name, `"Steelovsky "` is a typo.
+    // A cut mid-word can leave a trailing space.
     let text = text.trim_end().to_owned();
     if text.is_empty() {
         return None;
@@ -93,8 +79,7 @@ pub fn clamp_to_field(build_name: &str) -> Option<ClampedName> {
 mod tests {
     use super::{CHR_NAME_MAX_UNITS, clamp_to_field};
 
-    /// The buffer handed to the native must always be terminated -- it is `wcslen`'d before it is
-    /// validated, so an unterminated one is an out-of-bounds read rather than a rejected name.
+    /// The buffer is `wcslen`'d before validation, so it must always be terminated.
     #[test]
     fn the_buffer_is_always_nul_terminated() {
         for name in ["Bean Smith", "x", &"a".repeat(200)] {
@@ -126,9 +111,8 @@ mod tests {
         }
     }
 
-    /// Astral characters are two units each. Ten of them are twenty units, so eight survive and the
-    /// cut lands between characters -- never between a high and low surrogate, which is what a
-    /// char-count or byte-count cut produces and which is not valid UTF-16 at all.
+    /// Astral characters are two units each: ten are twenty units, so eight survive, and the cut
+    /// never splits a surrogate pair.
     #[test]
     fn a_surrogate_pair_is_never_split() {
         let clamped = clamp_to_field(
@@ -152,9 +136,8 @@ mod tests {
         assert!(!clamped.buffer[..clamped.buffer.len() - 1].contains(&0));
     }
 
-    /// A name that is only whitespace or only control characters is not a name. Blanking the
-    /// character's name instead would trip the game's own
-    /// `ReplaceCharacterNameWithDefaultIfEmpty`, which renames it to a stock string.
+    /// A name of only whitespace or control characters is not a name; blanking it would trip the
+    /// game's `ReplaceCharacterNameWithDefaultIfEmpty`.
     #[test]
     fn an_unusable_name_is_refused_rather_than_blanked() {
         assert!(clamp_to_field("").is_none());
@@ -168,8 +151,7 @@ mod tests {
         let clamped = clamp_to_field("Steelovsky Malenia Killer").expect("a usable name");
         assert_eq!(clamped.text, "Steelovsky Malen");
         assert!(clamped.truncated);
-        // The 16th unit of this one is the space, so the trim is what makes the difference between
-        // `"Steelovsky Male"` and `"Steelovsky Male "`.
+        // The 16th unit here is the space.
         let on_a_space = clamp_to_field("Steelovsky Male nia").expect("a usable name");
         assert_eq!(on_a_space.text, "Steelovsky Male");
         assert!(on_a_space.truncated);

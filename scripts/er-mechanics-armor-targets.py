@@ -45,11 +45,8 @@ sys.path.insert(0, str(HERE))
 import er_corpus  # noqa: E402  the corpus floor every mirror read goes through
 CACHE = Path.home() / ".cache/er-build-planner"
 #: The least poise a melee build ships with is one more than the PvP poise damage of a claw's
-#: one-handed R1 #1 (`melee_poise_floor`). User, 2026-10-13: "most people would laugh at me if I
-#: gave them a build that had less than 89 poise without bullgoat, unless it was a mage build",
-#: and, on a hard-coded 89,
-#: "89 poise MUST be informed by some weapon breakpoint else it will not be respected with"
-#: patches to the game. On the RL 140-160 pool that attack is 88.0 (Raptor Talons, Red
+#: one-handed R1 #1 (`melee_poise_floor`): a breakpoint read from the game, so it follows patches
+#: (user, 2026-10-13). On the RL 140-160 pool that attack is 88.0 (Raptor Talons, Red
 #: Bear's Claw, Claws of Night, 1.0% of opening hits), so the floor is 89, read from the
 #: regulation each run rather than written down.
 FLOOR_ANCHOR_WEP_TYPE = 37      # EquipParamWeapon.wepType of the claws

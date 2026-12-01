@@ -115,9 +115,7 @@ require_fresh_dlls() {
 }
 
 # ---------------------------------------------------------------------------------------------
-# Executed directly: self-test. Exercises both verdicts against copies in a temp dir, so it needs
-# neither a game nor cargo, and never touches the real target/ sidecars. A gate nobody has
-# watched refuse is not a gate.
+# Executed directly: self-test, both verdicts against copies in a temp dir.
 # ---------------------------------------------------------------------------------------------
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 	[[ "${1:-}" == "--selftest" ]] || {
@@ -126,9 +124,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 	}
 
 	_erdf_ok=1
-	# Assertions are functions so their status is a command status. Chaining bare `[[ ]]` and
-	# then reading `$?` is shellcheck SC2319, and it is a real trap rather than pedantry: `$?`
-	# silently becomes the status of the last condition instead of the whole assertion.
+	# Functions, so their status is a command status (SC2319).
 	_erdf_is() { [[ "$1" == "$2" ]]; }
 	_erdf_says() { [[ "$1" == *"$2"* ]]; }
 	_erdf_silent_about() { [[ "$1" != *"$2"* ]]; }
@@ -141,18 +137,9 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 		fi
 	}
 
-	# er-crash-logging has the smallest forward closure of the shipped shells, so its source
-	# hash is the cheapest to recompute; any built DLL would do. A real one is required, and a
-	# placeholder file was tried and does not work: `er-dll-provenance.py write` fingerprints the
-	# artifact's code through `dll-code-fingerprint.py`, which parses the PE header and raises on
-	# anything that is not one.
-	#
-	# So the order matters, and check.sh now runs this after `check-rust-build.sh` links the 26
-	# shells rather than ~900 lines before it. Measured 2026-09-01: in a fresh agent worktree --
-	# empty target/, nothing built yet -- this exited 1 with "no built DLL" while the change under
-	# test was fine, red at check.sh line 1643 for want of an artifact produced at line 1660. A
-	# gate that goes red on a clean checkout for a reason unrelated to the change is one people
-	# learn to read past.
+	# er-crash-logging has the cheapest source hash of the shipped shells. A real PE is required
+	# (`dll-code-fingerprint.py` parses the header), so check.sh runs this after
+	# `check-rust-build.sh` links the shells.
 	_erdf_src="$_ERDF_ROOT/target/x86_64-pc-windows-msvc/release/er_crash_logging.dll"
 	if [[ ! -f "$_erdf_src" ]]; then
 		echo "er-dll-freshness --selftest: no built DLL at $_erdf_src"

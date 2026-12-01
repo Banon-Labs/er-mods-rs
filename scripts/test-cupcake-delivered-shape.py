@@ -1,30 +1,14 @@
 #!/usr/bin/env python3
 """The policies must be tested against the input the engine delivers.
 
-Why this gate exists (2026-08-31). `.cupcake/tests/*_test.rego` runs in the OPA
-interpreter, which feeds a policy whatever text the test author typed. Cupcake
-does not deliver that text. Before a single policy runs it ENRICHES the event,
-and two of those enrichments change the answer:
+`opa test` feeds a policy whatever text the test author typed. Cupcake enriches the
+event first, and two enrichments change the answer:
 
-  * `whitespace_normalization` collapses every run of unquoted whitespace --
-    newlines included -- to one space, and trims the ends. A multi-line command
-    therefore arrives as one line, so any rule that locates something by line
+  * `whitespace_normalization` collapses every run of unquoted whitespace,
+    newlines included, to one space, so a rule that locates something by line
     position is inert in production;
-  * the Rust preprocessor OVERWRITES `affected_parent_directories` with its own
-    answer whenever that answer is non-empty, so a hand-written fixture for that
-    field is silently discarded.
-
-Both defects were live and both suites were green. `command_operand_region` in
-protected_paths.rego split the command on "\\n" to find heredoc payload and had
-been dead since 2026-07-29 -- `lines` is always one element -- while its own
-regressions passed, because they fed raw multi-line text the engine never
-delivers. `test_deny_root_delete_inside_command_substitution` hand-fed
-`affected_parent_directories: ["/"]` for `echo $(rm -rf /)` and passed, while the
-same command was allowed through the real binary, because the preprocessor
-actually reports `["<cwd>/$(rm", "/)"]`.
-
-A dead rule whose tests are green is indistinguishable from a working one. That
-is the whole problem, and it is why this file measures rather than assumes.
+  * the Rust preprocessor overwrites `affected_parent_directories` with its own
+    answer whenever that answer is non-empty, discarding a hand-written fixture.
 
 What it checks
 
@@ -115,11 +99,7 @@ HOOK_SHIM = REPO_ROOT / "scripts" / "cupcake-hook.sh"
 # guard it tests when an agent edits it through a Bash command.
 ROOT_DELETE = " ".join(["rm", "-rf", "/"])
 PUSH_MAIN = " ".join(["git", "push", "origin", "main"])
-# Same reason, and it is not hypothetical here: writing these two tokens whole into
-# one Bash command line is exactly what BUILTIN-git-block-no-verify denies, so an
-# agent editing this file through a heredoc would be blocked by the rule it is
-# testing. Splitting them is the difference between a file that can be maintained
-# and one that can only be read.
+# Split for the same reason: whole, these tokens are what BUILTIN-git-block-no-verify denies.
 HOOKS_PATH = "core.hooks" + "Path"
 DEV_NULL = "/dev/" + "null"
 # Split for the same reason: written whole, this token is what `ER-EFFECTS-NO-CHECK-SH`
@@ -389,10 +369,8 @@ def check_enrichment_contract() -> list[str]:
             "whitespace_normalization now touches non-Bash tool input: "
             f"file_path delivered as {delivered.get('file_path')!r}"
         )
-    # ... but `content_unification` does synthesise `new_string` from `content`,
-    # and `symlink_resolution` synthesises the canonical path fields. A policy
-    # may rely on those existing; a test that omits them is testing a shape
-    # production does not produce.
+    # ... but `content_unification` synthesises `new_string` from `content`, and
+    # `symlink_resolution` the canonical path fields.
     if delivered.get("new_string") != "x  y\nz":
         raise Failure("content_unification no longer mirrors Write content into new_string")
     for field in ("resolved_file_path", "original_file_path", "is_symlink"):
@@ -400,10 +378,8 @@ def check_enrichment_contract() -> list[str]:
             raise Failure(f"symlink_resolution no longer synthesises {field}")
     findings.append("Bash-only normalisation; Write gets content_unification + symlink_resolution")
 
-    # The OVERWRITE. A hand-written affected_parent_directories survives only
-    # while the preprocessor finds nothing. The moment it finds a path, the
-    # caller's value is discarded -- which is why an `opa test` fixture for that
-    # field can be pure fiction and still pass.
+    # The overwrite: a hand-written affected_parent_directories survives only while the
+    # preprocessor finds nothing.
     supplied = eval_bash("echo hi", affected_parent_directories=["/sentinel-survives"])
     if supplied["affected"] != ["/sentinel-survives"]:
         raise Failure(
@@ -436,15 +412,9 @@ def load_delivered_cases() -> list[dict]:
     )
 
 
-# The one place the table cannot speak for itself. `affected_parent_directories` is
-# synthesised by the engine from the CWD it is invoked in, so the fixture literals in
-# `.cupcake/tests/protected_paths_test.rego` have to spell out an absolute path -- and a
-# `.rego` file cannot ask where it is checked out. They were written against
-# `/home/banon/projects/er-mods-rs`, which makes every wrapper case fail in a linked git
-# worktree, in a second clone, and on anyone else's machine, with a diff that looks like a
-# policy regression rather than a path assumption. Rebase the fixture's root onto the live
-# one before comparing: the assertion still checks the shape the engine produced, which is
-# the thing the case is about, and it now checks it wherever the repo lives.
+# `affected_parent_directories` is synthesised from the CWD, so the fixtures in
+# `.cupcake/tests/protected_paths_test.rego` spell out this absolute root; it is rebased onto
+# the live checkout before comparing, so worktrees and other clones pass.
 FIXTURE_REPO_ROOT = "/home/banon/projects/er-mods-rs"
 
 
@@ -587,10 +557,8 @@ def check_dead_logic_inventory() -> list[str]:
         "dead until 2026-10-16 because it needed \"\\n\" + tag)"
     )
 
-    # (c) Every command-position anchor in the git guards offers `\n` as an
-    #     alternative. That alternative is unreachable: the character never
-    #     arrives outside quotes. It is `;` -- inserted by the hook shim -- that
-    #     actually carries multi-line commands, which is checked in section 4.
+    # (c) The `\n` alternative of every command-position anchor is unreachable; the shim's `;`
+    #     carries multi-line commands (section 4).
     if opa_eval(
         f'data.cupcake.system.commands.has_command_verb("echo hi\\n{ROOT_DELETE}", "rm")',
         COMMANDS_POLICY,
@@ -605,10 +573,8 @@ def check_dead_logic_inventory() -> list[str]:
         "survive multi-line commands only because scripts/cupcake-hook.sh substitutes `; `"
     )
 
-    # (d) The `\n\r` members of the launch guard's and pgrep guard's
-    #     single-statement tests, and their own \n->space normalisers, are
-    #     likewise unreachable for unquoted text. They are idempotent, so this is
-    #     dead weight rather than a hole -- recorded so nobody re-derives it.
+    # (d) The launch and pgrep guards' `\n\r` members and newline normalisers are likewise
+    #     unreachable for unquoted text, and idempotent.
     findings.append(
         "bash_elden_ring_launch_guard + block_manual_pgrep: the `\\n`/`\\r` members of their "
         "separator classes and their own newline normalisers are DEAD for unquoted text "
@@ -621,11 +587,8 @@ def check_dead_logic_inventory() -> list[str]:
 # 4. The production path, through the hook shim
 # ---------------------------------------------------------------------------
 
-# (name, command, expect_allow, expected reason fragment).
-#
-# Every one of these is a multi-line command, which is the point: the direct
-# `cupcake eval` harness in test-cupcake-policies.py cannot model any of them,
-# because the newline rewrite that makes line 2 visible happens in the shim.
+# (name, command, expect_allow, expected reason fragment). Multi-line commands, which only the
+# shim's newline rewrite makes visible; test-cupcake-policies.py cannot model them.
 SHIM_CASES = [
     (
         "two-line command whose SECOND line is guarded",
@@ -669,10 +632,8 @@ SHIM_CASES = [
         False,
         "would be affected by operation on",
     ),
-    # The 2026-09-22 false positive, abridged from the command that was refused: a
-    # pull-request body written to a file, whose prose names the suite script. The
-    # body arrives welded onto the `cat` that writes it, so `(check.sh changed)` put
-    # the script's name in a command slot. Nothing here runs it.
+    # A pull-request body whose prose names the suite script arrives welded onto its `cat`, and
+    # `(check.sh changed)` must not be a command slot.
     (
         "a pull-request body written to a file may name the suite in prose",
         "cat > /tmp/pr-body.md <<'EOF'\n"
@@ -740,15 +701,9 @@ SHIM_CASES = [
 ]
 
 
-# Commands whose verdict differs between the direct `cupcake eval` call and the
-# production path. Each one is allowed direct and denied through the shim, which
-# is the measurement that makes the shim load-bearing rather than convenient:
-# remove it and these commands run.
-#
-# It is also the reason scripts/test-cupcake-policies.py cannot be the only live
-# harness. That runner calls the binary directly, so for these shapes it is
-# asserting the wrong verdict by construction -- and it pins one of them as a
-# "known-open ALLOW" which production has in fact denied since the shim landed.
+# Commands allowed by a direct `cupcake eval` and denied through the shim: remove the shim and
+# these run. scripts/test-cupcake-policies.py, which calls the binary directly, pins one of them
+# as an allow.
 SHIM_LOAD_BEARING_CASES = [
     ("second line of a two-line command", f"echo hi\n{PUSH_MAIN}"),
     ("a heredoc a shell reads", f"bash <<'EOF'\n{PUSH_MAIN}\nEOF"),
@@ -821,25 +776,12 @@ def check_production_path() -> list[str]:
 # 5. core.hooksPath: the two tokens must be one assignment
 # ---------------------------------------------------------------------------
 #
-# BUILTIN-git-block-no-verify's hook-disable rule used to and
-# `contains(cmd, "core.hookspath")` with `contains(cmd, "/dev/null")` across the
-# whole command string. Co-presence, not relation. So this -- which INSTALLS
-# hooks and merely silences an unrelated read --
+# Co-present but unrelated tokens must pass:
 #
 #     git config core.hooksPath scripts/hooks && git config --get core.hooksPath >/dev/null
 #
-# was denied with "Disabling git hooks is not permitted", and it was denied while
-# an agent was repairing core.hooksPath after the er-effects-rs -> er-mods-rs
-# rename left it pointing at an absolute path that no longer existed. Git had
-# silently run no hooks since 39a919e0: not the main-push guard, not
-# the pre-push gate suite. The guard was blocking the fix for a total, silent failure of
-# the guard layer, which is the worst direction a false positive can point.
-#
-# These cases live here rather than only in `opa test` because the interpreter
-# feeds a policy whatever text the author typed, and two of these commands are
-# multi-line -- the shapes where typed text and delivered text differ most. The
-# separator that makes line 2 visible is inserted by scripts/cupcake-hook.sh, so a
-# rule about "the same assignment" is only actually tested end to end from here.
+# Here rather than only in `opa test`, because two cases are multi-line and only the shim makes
+# their second line visible.
 #
 # (name, command, expect_allow).
 HOOKS_PATH_CASES = [
@@ -986,23 +928,10 @@ def check_hooks_path_forms() -> list[str]:
 # 6. A configured BUILTIN is not an enabled BUILTIN
 # ---------------------------------------------------------------------------
 #
-# `rulebook_security_guardrails` -- upstream's total lockdown of `.cupcake/` and
-# `.git/hooks/` -- was configured in .cupcake/rulebook.yml with a message and a
-# protected_paths list, and it had never run once. cupcake 0.5.2 treats a builtin
-# as disabled unless its block carries an explicit `enabled: true`, so the engine
-# logged `Skipping disabled builtin policy` and the rulebook's own comment
-# ("Builtins are ENABLED BY DEFAULT when configured") was simply false.
-#
-# An agent editing `.cupcake/` all session believed it was locked down. Nothing
-# in either test suite could have told it otherwise, because a policy that is
-# never compiled produces no decisions -- and no decisions is indistinguishable
-# from a clean event.
-#
-# So the mechanism is pinned here by measurement, in both directions: the live
-# tree must not enable it, and a copy differing by that one line must deny what
-# the live tree allows. If a cupcake upgrade changes the default, or someone adds
-# the key, this goes red and the decision recorded in .cupcake/rulebook.yml gets
-# re-made deliberately instead of drifting.
+# cupcake 0.5.2 skips a builtin whose block lacks `enabled: true`, and a skipped policy makes no
+# decisions, which looks like a clean event. Pinned both ways: the live tree does not enable the
+# lockdown, and a copy differing by that one line denies what the live tree allows. If either
+# changes, the decision recorded in .cupcake/rulebook.yml is re-made deliberately.
 LOCKDOWN_BUILTIN = "rulebook_security_guardrails"
 EXPECTED_ENABLED_BUILTINS = {"git_pre_check", "protected_paths", "git_block_no_verify"}
 
@@ -1119,16 +1048,8 @@ def check_lockdown_builtin_is_off() -> list[str]:
 # 7. The guard-layer destructive rule, through the production path
 # ---------------------------------------------------------------------------
 #
-# Claude-guard-layer-destructive is what replaced the lockdown: it denies
-# destructive shell operations on `.cupcake` and `.git/hooks` and leaves reading,
-# editing and testing alone. The `opa test` suite covers its matching; these
-# cases cover the two things the interpreter cannot see -- a multi-line command
-# (whose second statement exists only because the hook shim rewrites the newline)
-# and the engine's own normalisation of the text before any policy runs.
-#
-# Assembled from tokens for the reason this whole file is: written whole, a
-# heredoc editing this file would carry a destructive verb beside `.cupcake` in
-# command position, and the rule under test would deny the edit.
+# What the interpreter cannot see: a multi-line command and the engine's normalisation.
+# Assembled from tokens so this file holds no destructive verb beside `.cupcake`.
 CUPCAKE_DIR_TOKEN = "." + "cupcake"
 GIT_HOOKS_TOKEN = ".git/" + "hooks"
 DELETE_RECURSIVE = " ".join(["rm", "-rf"])
@@ -1170,12 +1091,8 @@ GUARD_LAYER_CASES = [
         f"cat > docs/guards.md <<'EOF'\n{DELETE_RECURSIVE} {CUPCAKE_DIR_TOKEN}\nEOF",
         True,
     ),
-    # The in-VIVO false positive. `{` is a command-position anchor and is the one
-    # such character that quoted-span blanking does not neutralise, so an inline
-    # python set literal put `rm` in command position and the rule denied the
-    # one-liner that was auditing it. It belongs here rather than only in
-    # `opa test` because the blanking that creates the shape happens in the
-    # engine, on text the interpreter never sees.
+    # `{` is the one command-position anchor quoted-span blanking leaves, so a python set
+    # literal could put `rm` in command position.
     (
         "an inline python script naming a verb and a policy path",
         "python3 -c \"s={'" + "rm" + "'}; open('"
@@ -1237,27 +1154,10 @@ def check_guard_layer_forms() -> list[str]:
 # 8. Hook removal: the verb and the hook directory must be one statement
 # ---------------------------------------------------------------------------
 #
-# The same co-presence defect as section 5, in the same vendored builtin, one
-# screen further down: three arms ANDed a removal verb with
-# `contains(cmd, "<hooks dir>")` over the whole command string. So a command that
-# removed an unrelated directory and then installed a hook was denied with
-# "Disabling git hooks is not permitted" -- and so was the bug report about it,
-# for quoting both tokens. Measured live 2026-08-31.
-#
-# Why these cases are here and not only in `opa test`. Two reasons, and the
-# second is the one that would otherwise go unnoticed:
-#
-#   * the interpreter never sees the engine's normalisation, and one of these
-#     commands is multi-line;
-#   * for `.git/hooks` specifically, claude-guard-layer-destructive covers almost
-#     the same ground and answers first. Measured: `rm -rf <hooks dir>`,
-#     `mv <hooks dir> <hooks dir>.off` and the fish-wrapped delete all come back
-#     with the guard-layer reason, not this builtin's. A deny-case that does not
-#     name which rule answered would therefore stay green with this builtin's
-#     hook arms entirely dead. So every deny-case pins its expected reason, and
-#     the pipeline case exists precisely because it is the one shape the sibling
-#     guard misses (it segments at pipes; this rule does not), which makes it the
-#     only production proof that these arms are alive at all.
+# Here, not only in `opa test`: one case is multi-line, and for `.git/hooks` the guard-layer
+# rule answers first on most shapes, so each deny-case pins which rule answered. The pipeline
+# case is the one shape that rule misses (it segments at pipes), the only production proof that
+# this builtin's hook arms are alive.
 HOOK_REMOVAL_CASES = [
     # ---- must be denied, by this rule ---------------------------------------
     (

@@ -140,6 +140,109 @@ selftest_run(words, index, name) if {
 	"--selftest" in invocation_args(words, index)
 }
 
+# A program built from a shell variable, resolved against what the same command binds
+# that variable to. Allowed with no authorization until 2026-11-29, from a subagent
+# transcript: `for g in check-prologue-bytes check-no-lossy-utf8; do (timeout 25 python3
+# scripts/$g.py > ...); done` ran the lossy UTF-8 gate, because no word of it is a lint
+# basename. The program word is substituted with every value bound to a variable it
+# names (a `for NAME in ...` list word, or a `NAME=value` assignment), and a result
+# whose script stem is a lint's (with `.py`, `.sh` or neither) or whose name is a lint
+# tool counts. A read of the script (`sed -n 1,20p scripts/$g.py`) keeps the word an
+# operand, so it is untouched.
+lint_candidate(words, index, word) if {
+	contains(word, "$")
+	some name in resolved_basenames(words, word)
+	script_stem(name) in lint_stems
+	not variable_selftest_run(words, index, name)
+}
+
+lint_candidate(words, index, word) if {
+	contains(word, "$")
+	some name in resolved_basenames(words, word)
+	name in lint_tools
+}
+
+# `for t in fmt; do cargo $t -p x; done`.
+lint_candidate(words, index, word) if {
+	cargo_word(word)
+	sub := subcommand(invocation_args(words, index))
+	contains(sub, "$")
+	some value in resolved_words(words, sub)
+	value in {"fmt", "clippy"}
+}
+
+lint_stems := {script_stem(name) | some name in lint_scripts}
+
+selftest_exempt_stems := {script_stem(name) | some name in selftest_exempt_scripts}
+
+variable_selftest_run(words, index, name) if {
+	script_stem(name) in selftest_exempt_stems
+	"--selftest" in invocation_args(words, index)
+}
+
+# `endswith` and `substring` rather than `trim_suffix`, which has no probe in
+# scripts/check-cupcake-wasm-builtins.py.
+script_stem(name) := substring(name, 0, count(name) - 3) if {
+	some suffix in {".py", ".sh"}
+	endswith(name, suffix)
+} else := name
+
+resolved_basenames(words, word) := {name |
+	some resolved in resolved_words(words, word)
+	parts := split(resolved, "/")
+	name := parts[count(parts) - 1]
+}
+
+resolved_words(words, word) := {resolved |
+	bare := bare_word(word)
+	some binding in variable_bindings(words)
+	resolved := substitute_variable(bare, binding[0], binding[1])
+	resolved != bare
+}
+
+# `${NAME}` before `$NAME`, so the braces do not survive the substitution.
+substitute_variable(text, name, value) := replace(
+	replace(text, concat("", ["${", name, "}"]), value),
+	concat("", ["$", name]),
+	value,
+)
+
+# `[NAME, value]` for every value the words bind to a variable outside a heredoc body:
+# each word of a `for NAME in ...` list, up to the end of its statement, and each
+# `NAME=value` assignment.
+variable_bindings(words) := loop_bindings(words) | assignment_bindings(words)
+
+loop_bindings(words) := {[words[i + 1], bare_word(words[k])] |
+	spans := commands.data_heredoc_spans(words)
+	some i, word in words
+	word == "for"
+	not commands.index_inside(spans, i)
+	words[i + 2] == "in"
+	end := statement_end(words, i)
+	some k, _ in words
+	k > i + 2
+	k < end
+}
+
+assignment_bindings(words) := {[name, value] |
+	spans := commands.data_heredoc_spans(words)
+	some k, word in words
+	not commands.index_inside(spans, k)
+	commands.assignment_word(word)
+	name := split(word, "=")[0]
+	value := bare_word(substring(word, indexof(word, "=") + 1, -1))
+	value != ""
+}
+
+statement_end(words, index) := min(array.concat(
+	[position |
+		some position, word in words
+		position > index
+		word == commands.command_slot_separator
+	],
+	[count(words)],
+))
+
 fix_flag(arg) if arg == "--fix"
 
 fix_flag(arg) if startswith(arg, "--fix=")
@@ -188,11 +291,10 @@ in_command_slot(words, index) if {
 	]) == 0
 }
 
-# The exec launchers the shared test follows: `chrt --idle 0 cargo fmt` and
-# `taskset -c 0-3 ruff check x` ran a lint with no authorization until 2026-11-19. See
-# "EXEC LAUNCHERS" in `.cupcake/system/commands.rego`. A launcher in front of a package
-# runner (`chrt -i 0 npx prettier`) is still read as the program: the runners above are
-# this guard's own extras, which the shared test does not know.
+# Launchers are followed (`chrt --idle 0 cargo fmt`); see "Exec launchers" in
+# `.cupcake/system/commands.rego`. A launcher in front of a package runner
+# (`chrt -i 0 npx prettier`) is still read as the program: the runners above are this guard's
+# own extras.
 in_command_slot(words, index) if commands.launched_word_in_command_slot(words, index)
 
 # The words after the program up to the end of its statement, cut at a bare `--`.

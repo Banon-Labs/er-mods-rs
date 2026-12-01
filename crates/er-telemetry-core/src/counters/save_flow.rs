@@ -7,9 +7,7 @@
 //! `SaveRequest_Profile`, and the commit watchdog that tells a completed write apart from
 //! one nothing observed.
 //!
-//! Split out of `counters.rs` as a pure code move: nothing is renamed and no initial value
-//! changes. Every name here is re-exported from `er_telemetry_core::counters` with a glob, so
-//! each consumer still spells it `er_telemetry_core::counters::<name>`.
+//! Re-exported from `er_telemetry_core::counters` with a glob.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -41,19 +39,16 @@ pub static SAVE_FLOW_COMMIT_VERIFY_FAIL_COUNT: AtomicUsize = AtomicUsize::new(0)
 /// `er_save_suppress::bypass_allowed_total()` sampled at the instant the forced save request was
 /// fired. Stage 8 compares against it to tell "the save enqueue ARRIVED and is being written"
 /// (total advanced -> a real write is in flight, protect it) from "the enqueue never arrived"
-/// (total unchanged -> nothing is in flight and the flow is already dead). Without that
-/// distinction stage 8 held the Save Game row hostage for the full watchdog even when the fire
-/// had silently failed.
+/// (total unchanged -> nothing is in flight and the flow is already dead), so a silently failed
+/// fire does not hold the row for the full watchdog.
 pub static SAVE_FLOW_BYPASS_ALLOWED_AT_FIRE: AtomicUsize = AtomicUsize::new(0);
 /// Save flows whose forced request never produced a save enqueue: the fire reached the native
 /// request flags but no SL save arrived at the suppressor inside the grace window. The user's
 /// save did not happen -- a hard failure oracle, distinct from a user-declined abort.
 pub static SAVE_FLOW_ENQUEUE_MISSING_COUNT: AtomicUsize = AtomicUsize::new(0);
-/// Commits that ended on the stage-8 watchdog instead of on an observed outcome. The
-/// watchdog is a BACKSTOP: it expires a stranded token and frees the UI, but it never learns
-/// what happened, so every one of these is a degraded commit even when the file turns out to
-/// be fine. Non-zero means the write-completion signal did not reach the flow and the reason
-/// has to be found -- silence here used to be indistinguishable from success.
+/// Commits that ended on the stage-8 watchdog instead of on an observed outcome. The watchdog
+/// expires a stranded token and frees the UI but never learns what happened, so each is a degraded
+/// commit even when the file is fine: the write-completion signal did not reach the flow.
 pub static SAVE_FLOW_COMMIT_WATCHDOG_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// `er_save_suppress::save_job_starts()` sampled at the fire. Stage 8 compares against it to
 /// timestamp the tick the SL worker actually began writing.
@@ -87,11 +82,9 @@ pub static SAVE_FLOW_SERIALIZE_CALLS_AT_FIRE: AtomicUsize = AtomicUsize::new(0);
 pub static SAVE_FLOW_SUBMITS_SWALLOWED_AT_FIRE: AtomicUsize = AtomicUsize::new(0);
 /// `GameMan+0xb72` / `+0xb73` sampled immediately before the forced request pair is fired.
 ///
-/// This is what makes a retraction scoped rather than a broad clear. A flag that was
-/// already set before our fire belongs to the game and is left alone; only a flag that went
-/// 0 -> 1 across our own call is ours to take back. Stored as the raw byte, or
-/// [`SAVE_FLOW_FLAG_UNREAD`] when GameMan was not readable at the fire -- which disqualifies
-/// the retraction for that flag, because "we could not see it" is not "it was clear".
+/// Scopes a retraction: only a flag that went 0 -> 1 across our own call is ours to take back. The
+/// raw byte, or [`SAVE_FLOW_FLAG_UNREAD`] when GameMan was unreadable at the fire, which
+/// disqualifies the retraction for that flag.
 pub static SAVE_FLOW_B72_BEFORE_FIRE: AtomicUsize = AtomicUsize::new(SAVE_FLOW_FLAG_UNREAD);
 /// `GameMan+0xb73` sampled immediately before the forced request pair. See
 /// [`SAVE_FLOW_B72_BEFORE_FIRE`].
@@ -100,10 +93,9 @@ pub static SAVE_FLOW_B73_BEFORE_FIRE: AtomicUsize = AtomicUsize::new(SAVE_FLOW_F
 pub const SAVE_FLOW_FLAG_UNREAD: usize = usize::MAX;
 /// Save-request flags this DLL retracted after its own fire provably went nowhere.
 ///
-/// Each retraction ends a per-frame spin: a refused save lane touches nothing, so the
-/// dispatcher re-enters it every frame and re-serializes the whole character (0x280000
-/// bytes) forever. Measured at ~33 serializations/second on a stuck run. Non-zero here is
-/// the flow cleaning up after itself, not an error.
+/// Each ends a per-frame spin: a refused save lane touches nothing, so the dispatcher re-enters it
+/// every frame and re-serializes the whole character (0x280000 bytes; ~33/second measured on a stuck
+/// run). Non-zero is the flow cleaning up, not an error.
 pub static SAVE_FLOW_REQUEST_RETRACTIONS: AtomicUsize = AtomicUsize::new(0);
 /// Retractions the flow declined to perform because it could not prove the latched flags
 /// were its own (or because a return-title sequence was in flight and needs the request to
@@ -111,13 +103,10 @@ pub static SAVE_FLOW_REQUEST_RETRACTIONS: AtomicUsize = AtomicUsize::new(0);
 /// `oracle_save_dispatch_declines` to see the cost.
 pub static SAVE_FLOW_RETRACT_DECLINED: AtomicUsize = AtomicUsize::new(0);
 
-// ---- save-flow confirm box (save-game-flow WP2, reduced to one box 2026-07-31) ----
-/// Number of confirm boxes the save flow can build. It is ONE: "Overwrite this file?", asked
-/// only when the chosen destination already exists. The two up-front confirms this flow used to
-/// open ("Are you sure you want to save?" and "Overwrite your loaded save?") were removed -- they
-/// asked the user to predict a destination before seeing the list, which is the mistake the
-/// reviewer reported. Indexes the per-box counters below; box ids are 1-based so 0 stays the
-/// "no box" sentinel.
+// ---- save-flow confirm box ----
+/// Number of confirm boxes the save flow can build: one, "Overwrite this file?", asked only when
+/// the chosen destination already exists. Indexes the per-box counters below; box ids are 1-based
+/// so 0 stays the "no box" sentinel.
 pub const SAVE_FLOW_BOX_COUNT: usize = 1;
 /// Box id (1..=SAVE_FLOW_BOX_COUNT) the next `CS::MessageBoxDialog` build belongs to, set
 /// immediately before the confirm-box MenuJob is submitted and cleared by the builder hook
@@ -144,10 +133,9 @@ pub static SAVE_FLOW_BOX_NO_COUNTS: [AtomicUsize; SAVE_FLOW_BOX_COUNT] =
 /// recipe failure aborted the chain).
 pub static SAVE_FLOW_ABORT_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// UNDECIDABLE confirm boxes, per box id - 1: the dialog stopped being a MessageBoxDialog
-/// (freed/reused) or reported that it had emitted a result we could not map to a button. These
-/// are failures, deliberately kept out of the No counters: a box we could not read is not the
-/// user pressing No, and conflating the two makes an agent-invented answer indistinguishable
-/// from a real one. An undecidable box always ends the flow without writing.
+/// (freed/reused) or reported a result we could not map to a button. Failures, kept out of the No
+/// counters (an unreadable box is not the user pressing No). An undecidable box always ends the
+/// flow without writing.
 pub static SAVE_FLOW_BOX_UNDECIDABLE_COUNTS: [AtomicUsize; SAVE_FLOW_BOX_COUNT] =
     [const { AtomicUsize::new(0) }; SAVE_FLOW_BOX_COUNT];
 /// Times a captured confirm-box dialog failed its structural identity check (its vtable no
@@ -163,9 +151,8 @@ pub static SAVE_FLOW_BOX_EMIT_STATE: AtomicUsize = AtomicUsize::new(0);
 pub static SAVE_FLOW_BOX_EMIT_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// The confirm box's `MenuJobResult` state as built, sampled the moment the builder hook
 /// captures the dialog (stored as a `u32` bit pattern). The poll only believes that field
-/// once it has changed away from this baseline, and refuses to use it at all when the
-/// baseline is already terminal -- the discipline that the 2026-07-28 defect was missing,
-/// where a value present at construction was mistaken for the user's answer.
+/// once it has changed away from this baseline, and not at all when the baseline is already
+/// terminal, so a value present at construction is never read as the user's answer.
 pub static SAVE_FLOW_BOX_RESULT_BASELINE: AtomicUsize = AtomicUsize::new(0);
 /// Install flag for the `CS::MenuJob::EmitResult` observer hook (0 = not installed).
 pub static MENU_JOB_EMIT_RESULT_INSTALLED: AtomicUsize = AtomicUsize::new(0);
@@ -202,10 +189,9 @@ pub static SAVE_PICKER_SYSTEM_DIALOG: AtomicUsize = AtomicUsize::new(0);
 /// surface has to re-show its Save-As after a declined overwrite.
 pub static SAVE_DEST_OPEN_PICKER_PENDING: AtomicUsize = AtomicUsize::new(0);
 /// Times the menu pump tried to open the destination browser and left the request armed because no
-/// picker ran (a MenuJob the dialog's queue deferred). The direct oracle for the reopen loop:
-/// a picker that ran -- including one the user cancelled -- discharges the
-/// request, so with the OS surface active this must read 0. Any positive value there means a
-/// terminal outcome was retried, which is the loop that trapped the user.
+/// picker ran (a MenuJob the dialog's queue deferred). A picker that ran, cancelled included,
+/// discharges the request, so with the OS surface active this must read 0; positive means a
+/// terminal outcome was retried (the reopen loop).
 pub static SAVE_DEST_PICKER_OPEN_RETRY_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// 1 once a destination has been chosen and confirmed: the save-flow tick closes the menus with
 /// the commit staged as soon as the picker window has finished tearing down.
@@ -267,20 +253,15 @@ pub static SAVE_DEST_COMMIT_FAIL: AtomicUsize = AtomicUsize::new(0);
 /// count kept in [`SAVE_DEST_LIVE_FILE_MUTATED_TOTAL`].
 pub static SAVE_DEST_LIVE_FILE_MUTATED: AtomicUsize = AtomicUsize::new(0);
 /// Every leak this process ever saw: incremented, never cleared, wherever
-/// [`SAVE_DEST_LIVE_FILE_MUTATED`] is raised. The per-commit flag has to be cleared at arm time or
-/// one leak condemns every later commit, and a leak that the snapshot restore then repaired
-/// increments no other cumulative counter -- so without this the worst event the flow can produce
-/// would be erasable by the next arm.
+/// [`SAVE_DEST_LIVE_FILE_MUTATED`] (cleared at each arm) is raised; a leak the snapshot restore
+/// repaired increments no other cumulative counter.
 pub static SAVE_DEST_LIVE_FILE_MUTATED_TOTAL: AtomicUsize = AtomicUsize::new(0);
-// ---- Destination-commit SAFETY ORACLES (2026-07-29) ----
-// Every counter below names a refusal, a deferral, or a fact the commit could not establish.
-// They exist because the previous shape of this flow could destroy the loaded save while its
-// log read "restored pre-fire snapshot ok=true": a decision it got wrong had no name, so no
-// run could report it. Each of these is that missing name.
+// ---- Destination-commit safety oracles: each names a refusal, a deferral, or a fact the commit
+// could not establish. ----
 /// Commits refused because the destination could not be proven either identical to, or distinct
-/// from, the loaded save (a handle-identity probe that neither succeeded nor said "absent").
-/// Firing on an unproven answer is what turns a save into a self-redirect that restores the
-/// pre-save snapshot over the save that just succeeded, so the commit refuses instead.
+/// from, the loaded save (a handle-identity probe that neither succeeded nor said "absent"). An
+/// unproven answer could become a self-redirect that restores the pre-save snapshot over the save
+/// that just succeeded.
 pub static SAVE_DEST_IDENTITY_UNKNOWN_ABORT: AtomicUsize = AtomicUsize::new(0);
 /// Browsed destinations proven to be the loaded save by handle identity while their path strings
 /// differed (the Wine `C:\users\steamuser\...` vs `Z:\...\pfx\drive_c\users\steamuser\...`
@@ -304,9 +285,8 @@ pub static SAVE_DEST_DISARM_DEFERRED: AtomicUsize = AtomicUsize::new(0);
 /// oracle: the commit is over and nothing can say whether the writer will still appear.
 pub static SAVE_DEST_DISARM_UNPROVEN: AtomicUsize = AtomicUsize::new(0);
 /// 1 if the loaded save's stat could not be read at this commit's verification. Distinct from
-/// [`SAVE_DEST_LIVE_FILE_MUTATED`]: unreadable is not changed, and treating it as changed is
-/// what triggered a blind whole-container overwrite of the live save on a transient stat error.
-/// Per-commit: cleared by [`save_dest_reset_commit_verdicts`] at every arm; every occurrence also
+/// [`SAVE_DEST_LIVE_FILE_MUTATED`]: unreadable is not changed (treating it as changed would
+/// overwrite the live save on a transient stat error). Per-commit: cleared by [`save_dest_reset_commit_verdicts`] at every arm; every occurrence also
 /// increments the cumulative [`SAVE_DEST_RESTORE_SUPPRESSED`].
 pub static SAVE_DEST_LIVE_STAT_UNREADABLE: AtomicUsize = AtomicUsize::new(0);
 /// Restores of the pre-fire snapshot that were DECLINED: the loaded save's stamp moved but its
@@ -319,12 +299,9 @@ pub static SAVE_DEST_RESTORE_FAILED: AtomicUsize = AtomicUsize::new(0);
 /// Every 0/1 oracle that describes one destination commit, in a single list so the arm-time reset
 /// and the per-commit export can never disagree about which oracles those are.
 ///
-/// Each is stored only on the branch that observes it and left untouched otherwise, so nothing
-/// clears them by itself: after one verified commit `oracle_save_dest_target_written_ok` and
-/// `..._structure_ok` stayed 1 for the life of the process, and every later failed commit
-/// published a save that did not land as a save that did -- the one direction a proof oracle must
-/// never fail in. The mutation/unreadable oracles latch the same way in reverse and condemn a good
-/// commit for an earlier one's leak.
+/// Each is stored only on the branch that observes it, so without the arm-time reset a verified
+/// commit's 1 would stay for every later failed commit, and an earlier leak would condemn a good
+/// one.
 pub fn save_dest_commit_verdict_oracles() -> [&'static AtomicUsize; 6] {
     [
         &SAVE_DEST_REDIRECT_HITS,
@@ -339,10 +316,9 @@ pub fn save_dest_commit_verdict_oracles() -> [&'static AtomicUsize; 6] {
 /// Clear the previous commit's verdict, so what is exported is always this commit's result.
 ///
 /// Called from every arm site (`save_dest_arm_redirect`, `save_dest_arm_live_overwrite`) -- the
-/// point at which a commit becomes the one being scored. Cumulative history is deliberately not
-/// reset with it: [`SAVE_DEST_COMMIT_FAIL`], [`SAVE_DEST_RESTORE_SUPPRESSED`],
-/// [`SAVE_DEST_RESTORE_FAILED`] and [`SAVE_DEST_LIVE_FILE_MUTATED_TOTAL`] span the whole process,
-/// so a run still reports every failure it ever had alongside the current verdict.
+/// point at which a commit becomes the one being scored. Cumulative history
+/// ([`SAVE_DEST_COMMIT_FAIL`], [`SAVE_DEST_RESTORE_SUPPRESSED`], [`SAVE_DEST_RESTORE_FAILED`],
+/// [`SAVE_DEST_LIVE_FILE_MUTATED_TOTAL`]) is not reset.
 pub fn save_dest_reset_commit_verdicts() {
     for oracle in save_dest_commit_verdict_oracles() {
         oracle.store(0, Ordering::SeqCst);

@@ -1,41 +1,26 @@
-//! Naming the thread that already holds ERSC's session lock.
+//! Naming the thread that already holds ERSC's session lock, and refusing to drive an action whose
+//! lock would not succeed.
 //!
-//! Every ERSC option action opens by locking a `std::mutex` that lives inside the session, and on
-//! 2026-09-07 the first rejected match of a run aborted the process there: `_Mtx_lock` returned
-//! nonzero and Seamless threw `std::system_error` with errno 36. Nothing in this repo takes that
-//! lock, and ERSC holds it across zero calls at all fifteen of its own acquisition sites, so the
-//! owner had no name.
-//!
-//! This module is the reading that gives it one. It logs; it decides nothing, and no caller
-//! branches on it. See [`report_lock_preconditions`] for what the abort already proves on its own
-//! and which two hypotheses are left for the log line to separate.
-//!
-//! It sits in its own file rather than in the parent because the parent was one addition away from
-//! the hard limit `scripts/check-rust-file-sizes.py` enforces.
+//! Every ERSC option action opens by locking a `std::mutex` inside the session; on 2026-09-07 the
+//! first rejected match aborted there (`_Mtx_lock` nonzero, `std::system_error` errno 36). ERSC
+//! holds it across zero calls at all fifteen of its own acquisition sites.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::{SeamlessSession, ersc, osm_tag_matches, plausible_session_pointer, state_name};
 
 /// A handler of ours that ERSC or the game can enter, with the thread it was last entered on and
-/// how many of its frames are live.
-///
-/// [`report_lock_preconditions`] can say which thread owns the lock and nothing more, because a
-/// thread id is all the abort leaves behind. Each handler stamps itself on entry so the log can
-/// turn that number back into a place.
+/// how many of its frames are live, so the log can turn the lock owner's thread id into a place.
 struct HandlerThread {
     what: &'static str,
-    /// The thread most recently seen entering this handler. Never cleared, so a handler that has
-    /// already returned still says which thread ran it.
+    /// The thread most recently seen entering this handler. Never cleared.
     last: AtomicU32,
-    /// Live frames of this handler across every thread. Non-zero means one is on a stack now.
+    /// Live frames of this handler across every thread.
     depth: AtomicU32,
 }
 
-/// Every handler of ours that can be on a stack when an ERSC action is driven.
-///
-/// The index constants below are the only way to address a row, so a handler added here needs a
-/// name and a matching `const` and cannot be stamped by accident.
+/// Every handler of ours that can be on a stack when an ERSC action is driven, addressed by the
+/// index constants below.
 static HANDLER_THREADS: [HandlerThread; 5] = [
     HandlerThread {
         what: "ersc show",
@@ -81,10 +66,8 @@ impl Drop for HandlerScope {
     }
 }
 
-/// Stamp this thread onto a handler for as long as the returned scope lives.
-///
-/// One store and one increment per call, and the game task's is one per frame, so this is cheap
-/// enough to leave on a hot path.
+/// Stamp this thread onto a handler for as long as the returned scope lives (cheap enough for the
+/// per-frame game task).
 #[must_use]
 pub(super) fn enter_handler(handler: usize) -> HandlerScope {
     if let Some(entry) = HANDLER_THREADS.get(handler) {
@@ -94,24 +77,10 @@ pub(super) fn enter_handler(handler: usize) -> HandlerScope {
     HandlerScope(handler)
 }
 
-// Depth of ERSC callbacks this thread is currently inside.
-//
-// # Why a counter and not a flag, and why it is thread-local
-//
-// Re-entering `ersc.dll` from a frame ERSC itself entered means calling its code with whatever
-// locks and half-finished state that call left behind. The handlers of ours that ERSC calls
-// raise this on entry, and [`inside_ersc_callback`] is what [`ersc_action`] consults before it
-// hands out a function pointer, so the refusal sits at the one place every drive site passes
-// through rather than at each of them.
-//
-// A counter rather than a flag because two of the five re-enter each other: `request_lobby_list`
-// drives the string-filter vtable slot directly, which lands in our own filter handler, so a flag
-// would be cleared by the inner frame while the outer one was still live.
-//
-// Thread-local rather than a global because ERSC's Steam handlers and the game's own frame task
-// run on different threads. A global would let a lobby-list query in flight on one thread decline
-// a perfectly safe cancel on another, which is a refusal that costs an unfiltered match for no
-// reason at all.
+// Depth of ERSC callbacks this thread is inside; [`ersc_action`] refuses while it is non-zero, so
+// nothing re-enters `ersc.dll` from a frame ERSC entered. A counter because `request_lobby_list`
+// drives the string-filter slot, which lands in our own filter handler; thread-local because
+// ERSC's Steam handlers and the game's frame task run on different threads.
 //
 // [`ersc_action`]: super::ersc_action
 thread_local! {
@@ -179,8 +148,7 @@ impl std::fmt::Display for HandlersInFlight {
     }
 }
 
-/// The calling thread's id: the value `mtx_do_lock` compares `_Thread_id` against, and therefore
-/// the whole question this instrumentation exists to answer.
+/// The calling thread's id: the value `mtx_do_lock` compares `_Thread_id` against.
 #[cfg(windows)]
 fn current_thread_id() -> u32 {
     unsafe extern "system" {
@@ -189,8 +157,7 @@ fn current_thread_id() -> u32 {
     unsafe { GetCurrentThreadId() }
 }
 
-/// Host builds never reach a real ERSC action, so there is no thread to name. Zero is not a thread
-/// id Windows ever issues, which is what [`handler_for_thread`] reads it as.
+/// Host builds have no thread to name; Windows never issues id zero.
 #[cfg(not(windows))]
 fn current_thread_id() -> u32 {
     0
@@ -198,9 +165,8 @@ fn current_thread_id() -> u32 {
 
 // The `_Mtx_internal_imp_t` field offsets, read out of ersc v2.0.1's own copy of `_Mtx_unlock` at
 // `ersc+0xf9830`: it decrements `+0x4c`, and when that reaches zero writes `-1` into `+0x48` and
-// releases the `SRWLOCK` at `+0x10`. The base of the object is `session+0x100`, which is where
-// `ersc+0x258d0` points `rcx` before its lock call -- and it is derived from the guard offset
-// rather than written down twice, since the `ersc` module already records `guard = mutex+0x4c`.
+// releases the `SRWLOCK` at `+0x10`. The base is `session+0x100` (where `ersc+0x258d0` points
+// `rcx` before its lock call), derived from the guard offset (`guard = mutex+0x4c`).
 const MTX_TYPE_OFFSET: usize = 0x00;
 const MTX_THREAD_ID_OFFSET: usize = 0x48;
 const MTX_COUNT_OFFSET: usize = 0x4c;
@@ -217,39 +183,25 @@ const MTX_TRY: u32 = 0x02;
 /// What `_Mtx_unlock` writes into `_Thread_id` when the last recursion level is released.
 const MTX_THREAD_ID_UNOWNED: u32 = 0xffff_ffff;
 
-/// Where the `CRITICAL_SECTION` starts inside an `_Mtx_internal_imp_t`, and its three live fields.
-///
-/// MSVC lays the type out as `int _Type` at `+0`, a `CRITICAL_SECTION` at `+8`, `long _Thread_id`
-/// at `+0x48` and `int _Count` at `+0x4c`. The lock this module actually blocks on is that
-/// `CRITICAL_SECTION`, not the `_Type` word beside it.
+/// Where the `CRITICAL_SECTION` starts inside an `_Mtx_internal_imp_t` (`int _Type` at `+0`,
+/// `CRITICAL_SECTION` at `+8`, `long _Thread_id` at `+0x48`, `int _Count` at `+0x4c`), and its
+/// three live fields. The section is the lock a caller blocks on.
 const MTX_CRITICAL_SECTION_OFFSET: usize = 0x08;
 const CS_LOCK_COUNT_OFFSET: usize = MTX_CRITICAL_SECTION_OFFSET + 0x08;
 const CS_RECURSION_COUNT_OFFSET: usize = MTX_CRITICAL_SECTION_OFFSET + 0x0c;
 const CS_OWNING_THREAD_OFFSET: usize = MTX_CRITICAL_SECTION_OFFSET + 0x10;
 
-/// The largest value a Wine thread id can plausibly take in `OwningThread`.
-///
-/// Ids here are small: the game task tick reported `0x178` on run br-20260916-040126-e719. The
-/// bound only has to separate an id from a pointer or a float, and every observed id is four
-/// orders of magnitude below it.
+/// The largest value a Wine thread id can plausibly take in `OwningThread` (the game task tick
+/// reported `0x178` on run br-20260916-040126-e719); it only separates an id from a pointer.
 const CS_OWNING_THREAD_MAX: usize = 0x10_0000;
 
-/// Whether the lock at `mutex` is one `InitializeCriticalSection` could have produced.
+/// Whether the lock at `mutex` is one `InitializeCriticalSection` could have produced: "is the lock
+/// I am about to take a lock", not "does this resemble a session".
 ///
-/// # Why this replaces narrowing the session signature again
-///
-/// Every earlier discriminator asked whether an object *resembled* a session, and each one was
-/// beaten by the next run. Run br-20260916-040126-e719 settled the argument: the object
-/// `ersc.dll` itself points at read `_Type=0xc20693b2`, `_Thread_id=0xffffffff`, `_Count=-1` --
-/// values that pass `_Mtx_try`, pass `_Mtx_recursive` and pass the never-held test -- while the
-/// `CRITICAL_SECTION` underneath read `DebugInfo=0x7f7fffee7f7fffee` and
-/// `OwningThread=0xff7fffeeff7fffee`. That is the `±FLT_MAX` pair an axis-aligned bounding box is
-/// initialised to. Float noise satisfies any bit predicate eventually, so narrowing the signature
-/// buys exactly one run each time.
-///
-/// This asks a different question, and it is the question that matters: not "does this look like a
-/// session" but "is the lock I am about to take a lock". Three fields answer it, and uninitialised
-/// heap cannot fake them together:
+/// Run br-20260916-040126-e719: the object `ersc.dll` itself points at read `_Type=0xc20693b2`,
+/// `_Thread_id=0xffffffff`, `_Count=-1` (passing every bit predicate) over a `CRITICAL_SECTION` of
+/// `DebugInfo=0x7f7fffee7f7fffee`, `OwningThread=0xff7fffeeff7fffee`: the `±FLT_MAX` pair an
+/// axis-aligned bounding box is initialised to. Uninitialised heap cannot fake three fields:
 ///
 /// | field | free | held | the AABB buffer |
 /// |---|---|---|---|
@@ -257,8 +209,7 @@ const CS_OWNING_THREAD_MAX: usize = 0x10_0000;
 /// | `RecursionCount` | `0` | `>= 1` | `-1039933411` |
 /// | `OwningThread` | `0` | a thread id | `0xff7fffeeff7fffee` |
 ///
-/// `RecursionCount` and `OwningThread` must also agree with each other: a section with recursion
-/// and no owner, or an owner and no recursion, is torn rather than merely unfamiliar.
+/// `RecursionCount` and `OwningThread` must also agree (recursion with no owner is torn).
 fn critical_section_refusal(mutex: usize) -> Option<&'static str> {
     let lock_count = unsafe { er_game_base::mem::safe_read_i32(mutex + CS_LOCK_COUNT_OFFSET) };
     let recursion = unsafe { er_game_base::mem::safe_read_i32(mutex + CS_RECURSION_COUNT_OFFSET) };
@@ -272,10 +223,7 @@ fn critical_section_refusal(mutex: usize) -> Option<&'static str> {
     critical_section_verdict(lock_count, recursion, owner)
 }
 
-/// The judgement [`critical_section_refusal`] makes, with the reads already done.
-///
-/// Split from the reading half so the measured numbers can be put to it directly in a test. The
-/// reading half needs a live process; the rule does not, and the rule is the part that was wrong.
+/// The judgement [`critical_section_refusal`] makes, with the reads already done (testable).
 fn critical_section_verdict(lock_count: i32, recursion: i32, owner: usize) -> Option<&'static str> {
     if lock_count < -1 {
         return Some(
@@ -312,15 +260,9 @@ fn critical_section_is_initialised(mutex: usize) -> bool {
 
 /// The session states ERSC's own hide-predicate lets its Cancel row through.
 ///
-/// Read out of `ersc+0x26b40`, which is nine instructions: it loads `[this+0x58]` and then
-/// `[session+0x150]`, sets one flag from `state >= 0x13`, sets another from `bt 0x23fff, state`,
-/// and returns the two combined with `or`. So the row is hidden for every state at or above `0x13`
-/// and for every state whose bit is set in `0x23fff`, which is `0x00` through `0x0d` plus `0x11`.
-/// The four values left over are these, and the `or` means the bit test cannot rescue a large
-/// state that the range check already hid.
-///
-/// Driving the action while the state is outside this set is driving a row the user could not have
-/// clicked, which is worth knowing before reading anything else in the line.
+/// Read out of `ersc+0x26b40` (nine instructions): it loads `[this+0x58]` then `[session+0x150]`
+/// and returns `state >= 0x13 || bt 0x23fff, state`, hiding `0x13` and up plus `0x00..=0x0d` and
+/// `0x11`. These four are left.
 const CANCEL_ROW_VISIBLE_STATES: [u32; 4] = [0x0e, 0x0f, 0x10, 0x12];
 
 /// Renders a fault-tolerant read as hex, or says plainly that the read did not land.
@@ -335,10 +277,8 @@ impl<T: std::fmt::LowerHex> std::fmt::Display for Reading<T> {
     }
 }
 
-/// What the mutex header says about who holds the lock, in the words of the hypothesis it settles.
-///
-/// The ordering matters: the shape checks come before the ownership ones, because a `_Type` that is
-/// not a mutex makes `_Thread_id` a coincidence rather than an owner.
+/// What the mutex header says about who holds the lock. Shape is judged before ownership: on an
+/// object that is not a mutex, `_Thread_id` is a coincidence.
 fn lock_verdict(
     kind: Option<u32>,
     thread: Option<u32>,
@@ -380,24 +320,10 @@ fn lock_verdict(
      so an abort after this reading would mean the owner changed between the read and the call"
 }
 
-/// Refuse to drive an ERSC action whose own `_Mtx_lock` would not succeed.
-///
-/// [`report_lock_preconditions`] reads these same fields and decides nothing. This one decides, and
-/// the split is deliberate: the log line has to record the state that killed the process even in
-/// the runs where this gate then declines, or the gate would erase its own evidence.
-///
-/// The three refusals map onto the three ways `mtx_do_lock` ends badly. A header that does not read
-/// back means the session address is not addressable, so the action's own first load would fault. A
-/// `_Type` that is not a shape MSVC's constructors write means the object is not a mutex, so the
-/// pointer identifies something else and every later field is a coincidence. A lock already held is
-/// the abort itself if we hold it, and a blocked game thread if somebody else does -- neither is a
-/// thing to walk into.
-///
-/// `_Mtx_plain` and recursive shapes are let through, because `mtx_do_lock` cannot report either of
-/// them busy: the plain path ends `inc _Count; return _Thrd_success`, and a recursive re-lock on the
-/// owning thread returns success too.
-///
-/// A refusal costs one unfiltered match. Driving into a wrong object costs the session.
+/// Refuse to drive an ERSC action whose own `_Mtx_lock` would not succeed: an unreadable header, a
+/// `_Type` MSVC's constructors never write, or a lock already held (the abort if ours, a blocked
+/// thread if foreign). `_Mtx_plain` and recursive shapes pass, since `mtx_do_lock` cannot report
+/// either busy. [`report_lock_preconditions`] logs the same fields without deciding.
 pub(super) fn lock_shape_refusal(session: &SeamlessSession) -> Option<&'static str> {
     let mutex = session.session + session.abi.session_guard_offset - MTX_COUNT_OFFSET;
     let kind =
@@ -411,9 +337,8 @@ pub(super) fn lock_shape_refusal(session: &SeamlessSession) -> Option<&'static s
             "the mutex header at session+0x100 did not read back, so this address is not a live              session and the action's own first load would fault",
         );
     };
-    // Asked before `_Type`, because this is the field the caller actually blocks on. A `_Type`
-    // word is four bytes that random memory reproduces often; a `CRITICAL_SECTION` is three
-    // agreeing fields that it does not.
+    // Asked before `_Type`: this is what the caller blocks on, and three agreeing fields are far
+    // harder for random memory to reproduce than one four-byte word.
     if let Some(refusal) = critical_section_refusal(mutex) {
         return Some(refusal);
     }
@@ -422,44 +347,26 @@ pub(super) fn lock_shape_refusal(session: &SeamlessSession) -> Option<&'static s
             "_Type at session+0x100 is not a shape MSVC's mutex constructors write, so this is not              a _Mtx_internal_imp_t and the session pointer identifies something else",
         );
     }
-    // A `_Thread_id` of exactly zero means nobody has ever held this lock, and that is decisive.
-    //
-    // `_Mtx_unlock` writes [`MTX_THREAD_ID_UNOWNED`] -- `0xffffffff` -- when the last recursion
-    // level is released, so a mutex that has been used and freed reads that, never zero. Zero is
-    // the value left by the constructor, which means no thread has taken it since the object was
-    // built. Seamless has been running its own session for the whole run; its lock cannot be
-    // untouched.
-    //
-    // Measured on two runs, 2026-09-15, and the difference is the whole bug:
+    // `_Thread_id` zero means no thread has ever held this lock (`_Mtx_unlock` writes
+    // [`MTX_THREAD_ID_UNOWNED`] on release; zero is the constructor's), and Seamless's own session
+    // lock cannot be untouched. Measured 2026-09-15:
     //
     // | run                      | `_Type`    | `_Thread_id` | calling the invade action |
     // |--------------------------|------------|--------------|---------------------------|
     // | br-20260916-030928-9e37  | `0x100c7`  | `0x4`        | returned, state `0x1`->`0xe` |
     // | br-20260916-025336-64fc  | `0x100003` | `0x0`        | never returned            |
     //
-    // The second wedged this module's worker thread and then wedged a plain Frida thread calling
-    // the same address, which rules out thread context and leaves the object itself. `_Type` does
-    // not separate them -- both carry `_Mtx_try`, so `mutex_type_is_constructible` accepts both --
-    // and the owner field does.
+    // The second wedged this module's worker thread and a plain Frida thread alike, so it is the
+    // object, not thread context. Both carry `_Mtx_try`; only the owner field separates them.
     if thread == 0 {
         return Some(
             "`_Thread_id` at session+0x148 is zero, so no thread has ever held this lock.              `_Mtx_unlock` writes 0xffffffff on release, never zero, and Seamless has been using              its session all run -- so this object is not that session. Calling the action here is              what hung a worker thread and a Frida thread alike, both unrecoverably.",
         );
     }
-    // Ownership is read before recursiveness, and that order is the fix for a hard lock.
-    //
-    // This used to return `None` for any recursive or plain mutex before looking at the owner at
-    // all. Recursion only makes a re-lock safe for the thread that already holds it; a different
-    // thread blocks on a recursive mutex exactly as it blocks on a plain one. So the one arm that
-    // recursion changes is the same-thread arm, and skipping the foreign-owner arm with it turned
-    // the deadlock refusal below into dead code.
-    //
-    // Measured 2026-09-15, run `br-20260916-010723-f65a`: a vanilla invasion finger armed a search,
-    // the game task drove ERSC invade while the player's goods use still had ersc's own path inside
-    // this mutex, and the log ends on `about to drive ERSC invade ... state=0x1 IDLE` with no
-    // successor line -- the same signature `lynchpin_use` records for run
-    // `br-20260909-234803-535c`. The refusal text for that case was already written here; nothing
-    // could ever reach it.
+    // Ownership before recursiveness: recursion makes a re-lock safe only for the owning thread,
+    // and a foreign thread blocks either way. Run `br-20260916-010723-f65a` hung on
+    // `about to drive ERSC invade ... state=0x1 IDLE` while the player's goods use held this mutex
+    // (same signature as `br-20260909-234803-535c` in `lynchpin_use`).
     let unowned = count == 0 || thread == MTX_THREAD_ID_UNOWNED;
     if !unowned && thread != current_thread_id() {
         return Some(
@@ -477,18 +384,8 @@ pub(super) fn lock_shape_refusal(session: &SeamlessSession) -> Option<&'static s
     )
 }
 
-/// Whether a `_Type` word is one MSVC's mutex constructors could have written.
-///
-/// The three accepted shapes are the three [`lock_shape_refusal`] lets past its identity arm:
-/// `_Mtx_plain`, anything carrying `_Mtx_recursive`, and anything carrying `_Mtx_try` -- the bit
-/// `std::mutex`'s own constructor adds. Everything else means the object is not an
-/// `_Mtx_internal_imp_t`, so the pointer it was reached through is not a session.
-///
-/// Factored out because it now has two callers that must not be able to disagree: the refusal
-/// below, which runs when an action is about to be driven, and
-/// [`mutex_shape_identifies_a_session`], which runs while the scan is still choosing what to
-/// believe. Two copies of this rule would let the scan accept a pointer the action then refuses,
-/// which is exactly the run this was factored out of.
+/// Whether a `_Type` word is one MSVC's mutex constructors could have written: `_Mtx_plain`,
+/// anything carrying `_Mtx_recursive`, or anything carrying `_Mtx_try`.
 fn mutex_type_is_constructible(kind: u32) -> bool {
     let reduced = kind & !MTX_RECURSIVE;
     reduced == MTX_PLAIN || (kind & MTX_RECURSIVE) != 0 || (reduced & MTX_TRY) != 0
@@ -496,18 +393,9 @@ fn mutex_type_is_constructible(kind: u32) -> bool {
 
 /// Whether `session` carries an `_Mtx_internal_imp_t` where a session carries one.
 ///
-/// The identity half of [`lock_shape_refusal`] with the liveness half left out, for use as a
-/// signature rather than as a gate. A held lock says nothing about whether the object is a
-/// session -- it is a reason not to drive an action this instant, not a reason to reject the
-/// pointer -- so the scan must ask only this much.
-///
-/// # The run that put this here
-///
-/// br-20260908-193258-27ba resolved session `0x860f90f8`, judged one match, and refused to cancel
-/// it because `_Type` at `+0x100` was not a shape MSVC writes. The refusal was right and it came
-/// too late: `cached_scan_for_session` had already latched that pointer, and it revalidates with
-/// the same predicate that accepted it, so the wrong answer held for the process. The discriminator
-/// that catches this existed the whole time; it just ran at the wrong end of the run.
+/// The identity half of [`lock_shape_refusal`] without the liveness half, as a scan signature (a
+/// held lock is no reason to reject the pointer). Run br-20260908-193258-27ba latched `0x860f90f8`
+/// and only the drive refused it, too late for `cached_scan_for_session`.
 pub(super) fn mutex_shape_identifies_a_session(abi: &ersc::Abi, session: usize) -> bool {
     let mutex = session + abi.session_guard_offset - MTX_COUNT_OFFSET;
     let Some(kind) =
@@ -515,44 +403,22 @@ pub(super) fn mutex_shape_identifies_a_session(abi: &ersc::Abi, session: usize) 
     else {
         return false;
     };
-    // Deliberately stricter than `lock_shape_refusal`, which lets `_Mtx_plain` past because
-    // `mtx_do_lock` cannot report a plain mutex busy. That is sound as a liveness gate and
-    // useless as a signature: `_Mtx_plain` is `1`, the most common non-zero dword in memory.
-    //
-    // Live proof, run br-20260908-200726-15d4. The scan accepted `0x451200`, and reading it out
-    // of the running process shows a table with stride `0x50`, every boundary holding
-    // `01 00 00 00 00 00 00 00`. The state field is at `+0x150` and the mutex at `+0x100`, which
-    // are `0x50` apart -- one stride -- so both checks read the same repeating `1` and agreed
-    // with each other about an object that is neither. Two checks that land on one field are one
-    // check.
-    //
-    // `_Mtx_try` is the bit MSVC's `std::mutex` constructor adds, and ERSC's session lock is a
-    // `std::mutex` (`_Verify_ownership_levels` is inlined into the actions -- see
+    // Stricter than `lock_shape_refusal`: `_Mtx_plain` is `1`, the most common non-zero dword.
+    // Run br-20260908-200726-15d4 accepted `0x451200`, a stride-`0x50` table of
+    // `01 00 00 00 00 00 00 00`, so the state (`+0x150`) and mutex (`+0x100`) checks read the same
+    // `1`. ERSC's lock is a `std::mutex` (`_Verify_ownership_levels` inlined, see
     // `ersc::Abi::session_guard_offset`), so a real session reads `0x03`, or `0x103` recursive.
-    // This crate's own `lock_verdict` tests already pin `STD_MUTEX = 0x03`.
     if (kind & MTX_TRY) == 0 {
         return false;
     }
-    // `_Count` on a non-recursive `std::mutex` only ever goes `0 -> 1`, so anything else is not
-    // this object. The same `0x451200` reads `0x6fff` here -- 28,671 nested acquisitions, which
-    // no lock has ever held.
-    // `_Thread_id` of exactly zero means no thread has ever held this lock, and Seamless's own
-    // session cannot be that: it has been holding its session up for the whole run.
-    //
-    // `_Mtx_unlock` writes [`MTX_THREAD_ID_UNOWNED`] -- `0xffffffff` -- on release, so a lock that
-    // has been used and freed reads that value, never zero. Zero is what the constructor leaves.
-    //
-    // This is the same test [`lock_shape_refusal`] makes before driving, moved to where it stops
-    // the object being chosen at all. Run br-20260916-035835-073d shows why both are wanted: the
-    // sweep latched `0xd780038`, the drive refused it for this exact reason, and the search then
-    // sat armed against an object the scan was still perfectly happy with -- a refusal at the door
-    // does not send the sweeper back out, and a signature does.
+    // `_Count` on a non-recursive `std::mutex` only goes `0 -> 1` (the same `0x451200` read
+    // `0x6fff`). `_Thread_id` zero means never held, the same test [`lock_shape_refusal`] makes;
+    // run br-20260916-035835-073d latched `0xd780038`, which the drive refused while the scan kept
+    // it, so the signature asks too.
     let thread = unsafe { er_game_base::mem::safe_read_i32(mutex + MTX_THREAD_ID_OFFSET) };
     if thread.is_none_or(|raw| raw == 0) {
         return false;
     }
-    // The same question the drive asks, asked while the scan is still choosing. A refusal at the
-    // door does not send the sweeper back out; a signature does.
     if !critical_section_is_initialised(mutex) {
         return false;
     }
@@ -566,15 +432,9 @@ pub(super) fn cancel_row_offered(state: u32) -> bool {
     CANCEL_ROW_VISIBLE_STATES.contains(&state)
 }
 
-/// Refuse the Cancel action in a state where ERSC does not draw its own Cancel row.
-///
-/// The set comes from [`CANCEL_ROW_VISIBLE_STATES`], which is ERSC's own hide-predicate rather than
-/// a rule of ours. Driving a row the player could not have clicked is driving the action outside
-/// every precondition its author arranged for it, and the state where the filter judges an incoming
-/// match is measurably outside that set -- the runtime-observed sequence runs `0x0e, 0x0f, 0x12,
-/// 0x13, 0x14, 0x15`, and the row is withdrawn from `0x13` upward.
-///
-/// An unreadable state refuses: not knowing which state we are in is not a licence to drive.
+/// Refuse the Cancel action in a state where ERSC's own hide-predicate
+/// ([`CANCEL_ROW_VISIBLE_STATES`]) withdraws its Cancel row, or where the state is unreadable. The
+/// runtime-observed sequence runs `0x0e, 0x0f, 0x12, 0x13, 0x14, 0x15`; the row goes at `0x13`.
 pub(super) fn cancel_row_refusal(session: &SeamlessSession) -> Option<String> {
     let state = unsafe {
         er_game_base::mem::safe_read_i32(session.session + session.abi.session_state_offset)
@@ -594,14 +454,12 @@ pub(super) fn cancel_row_refusal(session: &SeamlessSession) -> Option<String> {
     ))
 }
 
-/// Read everything the `_Mtx_lock` abort turns on, immediately before an ERSC action is driven.
+/// The last reading [`report_lock_preconditions`] published, hashed, so an unchanged per-frame
+/// drive publishes once (run `br-20260908-185557-aa9c`: 22737 `about to drive` lines from five
+/// invasions). `0` is unreachable (`reading_key` sets bit 0), so it is the empty state.
 ///
-/// Logs and returns. It decides nothing, and no caller branches on it.
-///
-/// # What the abort already proves, and what it does not
-///
-/// The first rejected match aborted the process inside `ersc+0x258d0`. Read out of the installed
-/// v2.0.1 module, that function does six things before it does anything else:
+/// What the line reads: the first rejected match aborted inside `ersc+0x258d0`, which on v2.0.1
+/// opens:
 ///
 /// ```text
 ///   mov  rdi,[rcx+0x58]                 ; the session
@@ -612,35 +470,13 @@ pub(super) fn cancel_row_refusal(session: &SeamlessSession) -> Option<String> {
 ///   cmp  dword [rdi+0x14c],0x7fffffff   ; the guard, which is also the mutex's own _Count
 /// ```
 ///
-/// `ersc+0xf9828` is `_Mtx_lock`: `xor edx,edx; jmp mtx_do_lock`. Reading `mtx_do_lock` through to
-/// its returns leaves exactly one path that hands back a nonzero result -- the caller's own thread
-/// id is already in `_Thread_id`, the incremented `_Count` comes out above 1, and `_Type` does not
-/// carry `MTX_RECURSIVE`. Every other path either takes the `SRWLOCK` and returns `_Thrd_success`
-/// or blocks waiting for it. So the abort is not ambiguous about the owner: it names the calling
-/// thread, and a busy return from a foreign owner is not a thing that function can produce.
-///
-/// That leaves two readings, and this line separates them. Either the session pointer is right and
-/// a frame further up our own stack already took the lock, or the pointer is wrong and
-/// `session+0x148` merely happens to hold this thread's id -- which `_Type` settles, since a live
-/// `_Mtx_internal_imp_t` reads `0x03` or `0x103` there and arbitrary memory does not.
-///
-/// The guard field is worth watching for its own reason: `session+0x14c` is bit for bit the
-/// mutex's `_Count`, so ERSC's `0x7fffffff` sentinel and the recursion count are the same dword.
-/// The last reading published, so a per-frame drive does not publish it per frame.
-///
-/// Measured 2026-09-08 on run `br-20260908-185557-aa9c`: 22737 `about to drive` lines and 22735
-/// refusals in one session, from five invasions. `drive_pending_reinvade` runs on the game task, so
-/// every one of these is once per frame, and the line was written as though it were once per drive.
-/// A log that repeats an unchanged fact twenty thousand times is not evidence, it is cover -- the
-/// two lines that mattered were the two `REJECT`s, and they were three ten-thousandths of the file.
-///
-/// The latch is the reading itself, hashed, not a counter or a timer. An unchanged session
-/// publishes once; the frame the pointer, the state, or the lock's owner moves publishes again,
-/// which is exactly when a reader needs a new line. `0` is not a reachable hash for a real reading
-/// (the verdict string is never empty), so it doubles as the empty state.
+/// `ersc+0xf9828` is `_Mtx_lock` (`xor edx,edx; jmp mtx_do_lock`), whose only nonzero return is
+/// the caller's own thread id already in `_Thread_id`, `_Count` above 1, and no `MTX_RECURSIVE`.
+/// So either a frame on our own stack holds the lock, or the pointer is wrong and `session+0x148`
+/// happens to hold this thread's id, which `_Type` settles (`0x03` or `0x103` on a live mutex).
 static LAST_REPORTED: AtomicU64 = AtomicU64::new(0);
 
-/// Fold one reading into the latch key. Fnv1a, so a changed nibble anywhere changes the answer.
+/// Fold one reading into the latch key (FNV-1a).
 fn reading_key(parts: &[u64]) -> u64 {
     let mut hash = er_game_base::fnv1a::FNV1A64_OFFSET_BASIS;
     for part in parts {
@@ -649,6 +485,8 @@ fn reading_key(parts: &[u64]) -> u64 {
     hash | 1
 }
 
+/// Log everything the `_Mtx_lock` abort turns on, immediately before an ERSC action is driven.
+/// Decides nothing.
 pub(super) fn report_lock_preconditions(session: &SeamlessSession, owner: usize, what: &str) {
     let abi = session.abi;
     let mutex = session.session + abi.session_guard_offset - MTX_COUNT_OFFSET;
@@ -732,21 +570,11 @@ pub(super) fn report_lock_preconditions(session: &SeamlessSession, owner: usize,
     ));
 }
 
-/// The verdict table, pinned so it is a check rather than a claim.
-///
-/// The whole value of the log line is that a reader can map one reading onto one hypothesis, and
-/// the mapping is a chain of early returns whose order is load-bearing: a `_Type` that is not a
-/// mutex has to be answered before `_Thread_id`, because on a wrong object that field is a
-/// coincidence. Reordering the chain would still compile and would still log a confident sentence.
 #[cfg(test)]
 mod critical_section_tests {
     use super::critical_section_verdict;
 
-    /// The exact reading that parked the game, taken from run br-20260916-040126-e719.
-    ///
-    /// `ersc.dll`'s own global pointed at this object, so no better session pointer exists to find
-    /// -- the lock simply had not been initialised. Every field is a fragment of the `±FLT_MAX`
-    /// pair an axis-aligned bounding box starts life as.
+    /// The exact reading that parked the game, from run br-20260916-040126-e719.
     #[test]
     fn the_bounding_box_that_parked_the_game_is_refused() {
         let refusal =
@@ -765,20 +593,18 @@ mod critical_section_tests {
 
     #[test]
     fn a_lock_somebody_holds_is_accepted() {
-        // The game task tick read 0x178 on the same run, which is the scale a thread id has here.
+        // The game task tick read 0x178 on the same run.
         assert_eq!(critical_section_verdict(0, 1, 0x178), None);
     }
 
     #[test]
     fn a_lock_that_claims_recursion_with_no_owner_is_refused() {
-        // Torn rather than unfamiliar: the two fields are written together or not at all.
         assert!(critical_section_verdict(0, 2, 0).is_some());
         assert!(critical_section_verdict(0, 0, 0x178).is_some());
     }
 
     #[test]
     fn an_owner_the_size_of_a_pointer_is_refused() {
-        // The failure mode that started this: a heap pointer sitting where a thread id belongs.
         assert!(critical_section_verdict(-1, 1, 0x1b8e_a6c4_0000).is_some());
     }
 }
@@ -799,7 +625,6 @@ mod tests {
 
     #[test]
     fn an_unchanged_reading_publishes_once_and_a_changed_one_publishes_again() {
-        // The whole point of the latch: 22737 identical lines in one session became one.
         use super::{LAST_REPORTED, reading_key};
         use std::sync::atomic::Ordering;
         LAST_REPORTED.store(0, Ordering::SeqCst);
@@ -832,8 +657,6 @@ mod tests {
                 "{state:#x} is in the predicate's gap"
             );
         }
-        // The range check hides everything from 0x13 up, and the bit mask hides 0x00..=0x0d plus
-        // 0x11. The state the filter judges an incoming match in is on the hidden side of both.
         for state in [0x00, 0x01, 0x0d, 0x11, 0x13, 0x14, 0x15, 0x23] {
             assert!(!cancel_row_offered(state), "{state:#x} should be hidden");
         }
@@ -845,8 +668,7 @@ mod tests {
         let outer = enter_ersc_callback();
         assert!(inside_ersc_callback());
         {
-            // `request_lobby_list_hook` drives the string-filter slot directly, which lands back in
-            // our own filter handler -- a flag would be cleared here while the outer frame is live.
+            // `request_lobby_list_hook` re-enters our own filter handler.
             let _inner = enter_ersc_callback();
             assert!(inside_ersc_callback());
         }
@@ -868,8 +690,7 @@ mod tests {
 
     #[test]
     fn the_shape_of_the_object_is_judged_before_its_owner() {
-        // Both of these carry our own thread id, which on a real mutex would read as a
-        // self-deadlock. Neither may be reported that way, because neither object is a mutex.
+        // Both carry our own thread id, but neither object is a mutex.
         let plain = lock_verdict(Some(0x01), Some(US), Some(1), US);
         assert!(plain.contains("cannot be the one"), "{plain}");
         let garbage = lock_verdict(Some(0x55), Some(US), Some(1), US);

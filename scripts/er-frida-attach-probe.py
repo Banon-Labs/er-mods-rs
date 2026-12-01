@@ -47,13 +47,8 @@ import er_run_lib
 PROCESS_NAME = "eldenring.exe"
 # How long the target is watched after the attach before a verdict is given.
 #
-# This was 3 seconds and that was too short to support the word it produced. On 2026-09-08 the
-# probe reported "attach is survivable on this stack" because the pid was still there three seconds
-# later; the game then died about a minute afterwards. Three seconds cannot distinguish "the attach
-# was harmless" from "the attach left the process damaged and it has not noticed yet", and the
-# stronger claim is the one a reader takes away.
-#
-# The repo caps non-game commands at 30 seconds, so the probe cannot watch for a minute in one
+# A game can die a minute after an attach that left it damaged (2026-09-08), and the repo caps
+# non-game commands at 30 seconds, so the probe cannot watch for a minute in one
 # call. It watches as long as it can and then says what that does and does not establish, rather
 # than rounding a short observation up to a verdict.
 SETTLE_SECONDS = 20

@@ -7,15 +7,8 @@
 #
 # (`opa test .cupcake/` picks it up with everything else.)
 #
-# EVERY DANGEROUS COMMAND HERE IS ASSEMBLED FROM TOKENS rather than written
-# whole, and that is not decoration. The rule under test denies a Bash command
-# that names `.cupcake` next to a destructive verb -- which is exactly the shape
-# of a heredoc that writes this file. An agent editing it through
-# `cat > ... <<'EOF'` would be blocked by the rule the file tests, because the
-# engine collapses the heredoc's newlines onto the reader before any policy runs.
-# Splitting the tokens is the difference between a file that can be maintained
-# and one that can only be read. The same trick, for the same reason, is in
-# scripts/test-cupcake-delivered-shape.py.
+# Dangerous commands are assembled from tokens, or a heredoc writing this file would itself be
+# denied by the rule it tests.
 package cupcake.policies.claude.guard_layer_destructive_guard_test
 
 import rego.v1
@@ -63,11 +56,7 @@ test_deny_delete_by_absolute_path if {
 	denied_bash(concat(" ", [rm_rf, concat("/", [repo, cup])]))
 }
 
-# THE VERB reached by absolute/relative path (2026-08-31), distinct from the
-# operand-side case above: `/bin/rm`, `/usr/bin/rm` and `./rm` were all measured
-# ALLOWED before the fix, because a leading path component is none of
-# command_position_prefix_pattern's anchor characters and the byte immediately
-# before the verb is `/`.
+# The verb reached by absolute or relative path (`/bin/rm`, `./rm`).
 test_deny_verb_invoked_by_bin_absolute_path if {
 	denied_bash(concat(" ", [concat("", ["/bin/", "rm"]), "-rf", cup]))
 }
@@ -174,12 +163,8 @@ test_deny_git_hooks_file_delete_by_absolute_path if {
 }
 
 # ---------------------------------------------------------------------------
-# ALLOW: everything the maintenance of this layer actually requires
-#
-# These are the cases that make the rule usable rather than theatre. Enabling
-# upstream's rulebook_security_guardrails builtin would have denied the first
-# four outright -- which is why it is off. See the block at the bottom of
-# .cupcake/rulebook.yml.
+# Allow: what maintaining this layer requires (the rulebook_security_guardrails builtin would
+# deny the first four; see .cupcake/rulebook.yml).
 # ---------------------------------------------------------------------------
 
 test_allow_running_the_policy_suite if {
@@ -199,12 +184,8 @@ test_allow_reading_a_policy_with_an_inline_script if {
 	]))
 }
 
-# THE REGRESSION THAT WAS CAUGHT IN VIVO (2026-08-31). An inline python script
-# that names a destructive verb inside a set literal AND opens a file in the
-# policy tree. `{` is a command-position anchor and survives quoted-span
-# blanking, so the earlier draft of this rule read `{ rm }` as a running program
-# and denied the command that was auditing it. A guard that blocks inspection of
-# itself is the exact defect this policy replaced.
+# An inline python set literal naming a verb beside a policy path: `{` survives quoted-span
+# blanking and is an anchor.
 test_allow_inline_python_naming_a_verb_and_a_policy_path if {
 	not denied_bash(concat("", [
 		"python3 -c \"s={'", "rm", "'}; open('",
@@ -243,17 +224,8 @@ test_allow_unrelated_delete_beside_a_policy_read if {
 	]))
 }
 
-# Quoted prose that merely NAMES the command executes nothing. This is the false
-# positive that has bitten every guard in this repo at least once.
-#
-# THE LEADING PROSE IS LOad-BEARING, and it is here because a mutation control
-# caught this test passing for the wrong reason. Written as
-# `echo "rm -rf .cupcake"`, the verb sits immediately after the opening quote --
-# so even commands.has_verb, which asks only whether the word appears after
-# WHITESPACE, misses it. The test then stayed green under a mutant that replaced
-# has_command_verb with has_verb, and was proving nothing about command position.
-# With a word in front of the verb, the space is there, has_verb matches, and
-# only the command-position requirement keeps this allowed.
+# Quoted prose that names the command executes nothing. The leading word matters: right after
+# the quote, has_verb would miss the verb too, and the test would pass without command position.
 test_allow_quoted_prose_naming_the_command if {
 	not denied_bash(concat("", [
 		"echo \"cleanup step: ",
@@ -284,8 +256,7 @@ test_allow_delete_of_a_stale_agent_worktree if {
 }
 
 # ---------------------------------------------------------------------------
-# SCRATCH COPIES (2026-10-19): a throwaway copy of the guard tree is not the
-# guard layer. Both measured false positives are pinned first.
+# Scratch copies: a throwaway copy of the guard tree is not the guard layer.
 # ---------------------------------------------------------------------------
 
 scratchpad := "/tmp/claude-1000/-home-banon-projects-er-mods-rs/7651b6f8/scratchpad"
@@ -414,19 +385,13 @@ test_allow_scratch_copy_inside_a_bash_wrapper if {
 	not denied_bash(concat("", ["bash -c '", concat(" ", [rm_rf, concat("", ["/tmp/x/", cup])]), "'"]))
 }
 
-# DOCUMENTED GAP, pinned so it stays a known fact rather than folklore: chmod is
-# not in the verb set, because `chmod +x` on a new signal script is ordinary
-# authoring and the disarming form cannot be told from it without parsing mode
-# operands.
+# Known gap: chmod is not a verb here (`chmod +x` on a new signal is ordinary).
 test_allow_chmod_on_a_signal_script_known_gap if {
 	not denied_bash(concat(" ", ["chmod", "+x", concat("", [cup, "/signals/new.sh"])]))
 }
 
-# KNOWN-OPEN BYPASSES, pinned as ALLOW on purpose. This rule stops a blunt
-# instrument, not a determined agent, and the two cheapest evasions are recorded
-# here so nobody mistakes it for a lockdown: a glob that never spells the path,
-# and a delete run from inside the directory. Closing either needs filesystem
-# knowledge a policy engine does not have.
+# Known-open bypasses, allowed on purpose: a glob that never spells the path, and a delete run
+# from inside the directory. Closing either needs filesystem knowledge.
 test_known_open_glob_spelling_is_not_caught if {
 	not denied_bash(concat(" ", [rm_rf, ".cup*"]))
 }
@@ -436,12 +401,7 @@ test_known_open_delete_from_inside_the_directory_is_not_caught if {
 }
 
 # ---------------------------------------------------------------------------
-# ROUTING: Bash only, PreToolUse only
-#
-# Edit/Write to `.cupcake/` are ALLOWED BY DESIGN. That is the whole difference
-# between this rule and the lockdown it replaces: a guard change should arrive as
-# a reviewable diff, and an agent that cannot edit the policies cannot repair
-# them either.
+# Routing: Bash only, PreToolUse only. Edit/Write to `.cupcake/` are allowed by design.
 # ---------------------------------------------------------------------------
 
 test_allow_write_tool_targeting_the_policy_tree if {

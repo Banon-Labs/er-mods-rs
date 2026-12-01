@@ -1,4 +1,4 @@
-//! Split from lib.rs (pure code reorganization, no behavior change).
+//! Feature and runtime-mode predicates.
 
 use super::*;
 

@@ -54,8 +54,8 @@
 
 # DELETE -- the hook was never codegen'd. title_custom_cover_menu_window_run_hook's only
 #          address-taker (install_title_custom_cover_run_hook) has no callers, so rustc emitted
-#          neither. See crates/er-quickload/src/startup_hooks/loading_cover/
-#          title_scaleform_msgbox.rs:771 and the pinned literals in oracles_title_visuals.rs.
+#          neither. See the pinned literals in
+#          crates/er-quickload/src/telemetry/runtime_oracles/oracles_title_visuals.rs.
 TITLE_CUSTOM_COVER_RUN_INSTALLED
 TITLE_CUSTOM_COVER_RUN_LAST_COVER_JOB
 TITLE_CUSTOM_COVER_RUN_LAST_COVER_WINDOW
@@ -65,9 +65,9 @@ TITLE_CUSTOM_COVER_RUN_ORIG
 
 # DELETE -- the gaitem/GameMan-load-save guards were REVERTED on 2026-07-16 and their installers
 #          deleted: install_system_quit_gaitem_{finalize,lookup,deserialize}_hook had no callers
-#          (er-title-flow/src/title_tick_cover.rs:2835), and the wiring was pulled because the
+#          (er-title-flow/src/title_tick_cover.rs:2826), and the wiring was pulled because the
 #          SKIP path leaves the gaitem singleton inconsistent and the game DL_PANICs
-#          (system_quit_repro_guards.rs:632). These count a guard that must not be re-installed.
+#          (system_quit_repro_guards.rs:180). These count a guard that must not be re-installed.
 SYSTEM_QUIT_GAITEM_DESERIALIZE_ALLOW_COUNT
 SYSTEM_QUIT_GAITEM_DESERIALIZE_INSTALLED
 SYSTEM_QUIT_GAITEM_DESERIALIZE_ORIG
@@ -87,8 +87,9 @@ SYSTEM_QUIT_GAMEMAN_LOAD_SAVE_BLOCK_COUNT
 SYSTEM_QUIT_GAMEMAN_LOAD_SAVE_INSTALLED
 SYSTEM_QUIT_GAMEMAN_LOAD_SAVE_ORIG
 
-# DELETE -- install_system_quit_menu_window_job_run_hook is commented out at its one call site
-#          (startup_hooks/diagnostics/layout_global_hooks.rs:47) and therefore never codegen'd.
+# DELETE -- install_system_quit_menu_window_job_run_hook has no call site (MENU_WINDOW_JOB_RUN_RVA
+#          belongs to the PAB detour, startup_hooks/diagnostics/layout_global_hooks.rs:27) and is
+#          therefore never codegen'd.
 SYSTEM_QUIT_MENU_WINDOW_JOB_RUN_INSTALLED
 SYSTEM_QUIT_MENU_WINDOW_JOB_RUN_ORIG
 
@@ -99,7 +100,7 @@ SYSTEM_QUIT_MENU_WINDOW_JOB_RUN_ORIG
 #          deleted, so these need a look at the state machine before WIRE-or-DELETE.
 
 # DELETE -- recorded as removed behaviour or a duplicate of a live counter.
-#          RAWINPUT_BLOCKED_UNFOCUSED_EVENTS [R]: input_block.rs:806-816 records that the
+#          RAWINPUT_BLOCKED_UNFOCUSED_EVENTS [R]: input_block.rs:819-821 records that the
 #            unfocused keyboard drop was deliberately removed.
 #          SAVE_REDIRECT_SHGFP_DIRECT_FILE_BLOCKS [R]: delete with the unreachable
 #            'blocked_direct_file_mode' arm of shgfp_decision (path_hooks.rs). Its siblings ARE

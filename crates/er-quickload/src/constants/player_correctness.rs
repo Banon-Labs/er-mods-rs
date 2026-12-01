@@ -1,10 +1,8 @@
 // ---- CS::PlayerGameData correctness oracle (read at in-world) ----
 /// `GameDataMan::play_time` (u32, in-game play time in milliseconds, maxed at 999:59:59.999).
 /// World-live LIVENESS signal for the render gate: the game advances this clock only while the
-/// world simulation is actually stepping; it is paused during loads/menus/frozen-world states.
-/// So a rising `oracle_play_time_ms` across a dwell window proves the world is live (not a
-/// render-frozen "present but nothing moving" reload). Bound to the typed layout so it tracks
-/// fromsoftware-rs and fails the build on struct drift.
+/// world simulation is stepping (paused during loads/menus/frozen-world states), so a rising
+/// `oracle_play_time_ms` proves the world is live. Bound to the typed layout.
 pub(crate) const GAME_DATA_MAN_PLAY_TIME_A0_OFFSET: usize =
     core::mem::offset_of!(GameDataMan, play_time);
 pub(crate) const PGD_CURRENT_HP_10_OFFSET: usize =
@@ -28,10 +26,6 @@ pub(crate) const PGD_EQUIP_GAME_DATA_OFFSET: usize =
     core::mem::offset_of!(PlayerGameData, equipment);
 pub(crate) const EQUIP_GAME_DATA_CHR_ASM_OFFSET: usize =
     core::mem::offset_of!(EquipGameData, chr_asm);
-// `CHR_ASM_SIZE`, `CHR_ASM_EQUIPMENT_OFFSET`, `CHR_ASM_GAITEM_HANDLES_OFFSET` and
-// `CHR_ASM_EQUIPMENT_PARAM_IDS_OFFSET` moved to `er_loading_portrait_core::chr_asm_layout` with the
-// loading-cover crate extraction; `constants.rs`'s `er_loading_portrait_core::*` glob re-exports
-// them, so every reference below and across the root crate resolves unchanged.
 pub(crate) const PGD_ARCHETYPE_BF_OFFSET: usize = core::mem::offset_of!(PlayerGameData, archetype);
 pub(crate) const PGD_VOICE_TYPE_C2_OFFSET: usize =
     core::mem::offset_of!(PlayerGameData, voice_type);
@@ -46,20 +40,6 @@ pub(crate) const PGD_MAX_CRIMSON_FLASK_101_OFFSET: usize =
 pub(crate) const PGD_MAX_CERULEAN_FLASK_102_OFFSET: usize =
     core::mem::offset_of!(PlayerGameData, max_fp_flask);
 pub(crate) const PGD_FACE_DATA_OFFSET: usize = core::mem::offset_of!(PlayerGameData, face_data);
-// `FACE_DATA_BUFFER_OFFSET`, `FACE_DATA_BUFFER_MAGIC_OFFSET`, `FACE_DATA_BUFFER_VERSION_OFFSET`,
-// `FACE_DATA_BUFFER_SIZE_OFFSET`, `FACE_DATA_BUFFER_PAYLOAD_OFFSET`,
-// `FACE_DATA_BUFFER_PAYLOAD_SIZE`, `FACE_DATA_BUFFER_TOTAL_SIZE`,
-// `FACE_DATA_COPY_FROM_BUFFER_RVA` and `CHR_ASM_COPY_RVA` moved to
-// `er_profile_summary_core::face_data` with the ProfileSummary crate extraction (same values, same
-// doc comments): a record's `face_data` (+0x38) and `chr_asm` (+0x1a8) blocks are ProfileSummary
-// fields, written by that crate's serialized-slot reader and read by nothing else. The
-// `constants.rs` glob re-exports them into this flat namespace, exactly as the `CHR_ASM_*` move
-// below already does.
-// `CHR_ASM_PROTECTOR_HEAD_INDEX`, `CHR_ASM_PROTECTOR_SLOT_COUNT`, `CHR_ASM_EQUIPMENT_ENTRY_COUNT`,
-// `CHR_ASM_UNK0_OFFSET`, `CHR_ASM_UNKD4_OFFSET`, `CHR_ASM_UNKD8_OFFSET` and
-// `CHR_ASM_OVERRIDE_ABSENT` moved to `er_loading_portrait_core::chr_asm_layout` with the
-// loading-cover crate extraction (same values, same doc comments); the `constants.rs` glob
-// re-exports them into this flat namespace.
 /// The per-category addends 1.16.2 `FUN_1409e6fb0` applies to a non-negative `unkd8`/`unk0`
 /// (`lea 0x64(%rax),%ebx`, `lea 0xc8(%rax),%ebx`, `lea 0x12c(%rax),%ebx`). Head takes the override
 /// value verbatim, so it has no addend.
@@ -77,8 +57,6 @@ pub(crate) const CHR_ASM_OVERRIDE_LEGS_ADDEND: i32 = 300;
 pub(crate) const PROTECTOR_DEFAULT_PARAM_ID_BASE: i32 = 10000;
 #[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
 pub(crate) const PROTECTOR_DEFAULT_PARAM_ID_STRIDE: i32 = 100;
-// `PROFILE_RENDERER_CHR_ASM_LIVE_OFFSET` moved to `er_loading_portrait_core::chr_asm_layout` with
-// the loading-cover crate extraction, beside the sampler that is its only reader.
 /// Face-body values are the face payload that begins at FaceDataBuffer::buffer.
 pub(crate) const FACE_BODY_FIELD_FACE_MODEL_OFFSET: usize = FACE_DATA_BUFFER_PAYLOAD_OFFSET;
 pub(crate) const FACE_BODY_FIELD_HAIR_MODEL_OFFSET: usize =
@@ -132,10 +110,8 @@ pub(crate) const PGD_STAT_END_OFFSET: usize =
 pub(crate) const PGD_STAT_COUNT: usize =
     (PGD_STAT_END_OFFSET - PGD_STAT_BASE_3C_OFFSET) / core::mem::size_of::<u32>();
 /// GameMan last field: `character_name_is_empty` (a cheap blank/new-game discriminator).
-/// Resolved (autoresearch 2026-06-18) via static RE of `eldenring-deobf.bin`: the in-game
-/// getter at 1.16.2 0x140679d90 is `mov rax,[GameMan]; movzbl 0xe70(rax),eax; ret`, so the field is
-/// at +0xe70 -- our prior hand-decoded offset was 8 bytes too far (read padding past the field),
-/// a real bug. Now bound to the upstream typed field, which the disassembly confirms correct.
+/// Static RE of `eldenring-deobf.bin`: the getter at 1.16.2 0x140679d90 is
+/// `mov rax,[GameMan]; movzbl 0xe70(rax),eax; ret`, matching the upstream typed field at +0xe70.
 pub(crate) const GAME_MAN_NAME_IS_EMPTY_E70_OFFSET: usize =
     core::mem::offset_of!(GameMan, character_name_is_empty);
 /// One-shot latch for the in-world load-correctness dump.

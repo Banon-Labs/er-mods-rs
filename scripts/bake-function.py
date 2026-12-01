@@ -347,9 +347,8 @@ WINE_BUDGET_SECONDS = 90
 
 def wine_exit(exe):
     # run wine directly and read the real process exit code (wine propagates the
-    # Windows exit code; Unix returncode is it & 0xff). nb: an earlier version used
-    # `bash -c "...; echo EX=$?"` which the outer shell expanded before wine ran ->
-    # always 0 -> vacuous ref==recompiled. Do not reintroduce that.
+    # Windows exit code; Unix returncode is it & 0xff). Not `bash -c "...; echo EX=$?"`: the
+    # outer shell expands that before wine runs, so it is always 0.
     try:
         r = run_bounded(["wine", exe], WINE_BUDGET_SECONDS, text=False,
                         env={**os.environ, "WINEPREFIX": WINEPREFIX, "WINEDEBUG": "-all"})

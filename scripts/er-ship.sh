@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 # Commit-then-build-then-run-then-push, in that order, because the other order does not work.
 #
-# The DLL stamps the git hash at build time. Build first and then commit, and the artifact carries
-# the previous commit -- so `scripts/check-runtime-evidence.sh` correctly refuses the push, naming
-# a run that predates the code being pushed. That is not the guard being awkward: it is the guard
-# catching an ordering mistake, and on 2026-09-10 it caught the same one four times in a row
-# because the ordering lived in an agent's head instead of in a script.
+# The DLL stamps the git hash at build time, so a build before the commit carries the previous
+# commit and `scripts/check-runtime-evidence.sh` refuses the push.
 #
 # Usage:
 #   bash scripts/er-ship.sh            check the ordering and push if it holds
@@ -18,15 +15,9 @@ runs_dir="${ER_ME3_RUNS_DIR:-$HOME/.cache/er-me3-runs}"
 
 # The git hash the newest run's DLLs were built from, or empty.
 #
-# Every shell in the run writes its own `build git=` first line -- four of them in a typical
-# profile -- so this reads whichever one has appeared rather than one named file. It used to read
-# only er-invasion-warp.log, which made the answer depend on a DLL being in the profile at all.
-#
-# `+dirty` disqualifies a log here, which is stricter than the push guard: since 2026-09-11
-# `scripts/er-runtime-evidence.py` accepts a dirty build line when a provenance record proves the
-# shell's own dependency closure was committed, and this reader does not implement that proof. The
-# difference only ever makes this rebuild when the guard would not have asked for one, which is the
-# safe direction for a script whose job is to order commit-build-run-push.
+# Whichever shell's `build git=` first line has appeared. `+dirty` disqualifies a log, stricter
+# than `scripts/er-runtime-evidence.py` (which accepts one with a provenance proof): at worst an
+# unneeded rebuild.
 newest_run_dir() {
 	find "$runs_dir" -maxdepth 1 -name 'br-*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2- || true
 }
@@ -50,14 +41,9 @@ newest_run_build() {
 
 # Wait for the relaunched run to write a build line, then answer.
 #
-# er-run-branch.py returns once the QUICKLOAD dll's own log line confirms it loaded; the other
-# shells write their first line a moment later. Reading once at that instant is a race, and it
-# lost twice on 2026-09-10 -- both times reporting `<none>` and refusing to push a run that was
-# seconds away from proving itself.
-#
-# The waiting is done by scripts/wait-for-run-build-line.py, which blocks on inotify rather than
-# polling: a poll loop is a sleep, and scripts/check-no-timeouts.py bans those in every language
-# here, correctly -- the readiness signal is the file changing, and 30s is only the cap.
+# er-run-branch.py returns when the quickload DLL's log confirms it loaded; the other shells write
+# a moment later. scripts/wait-for-run-build-line.py blocks on inotify (check-no-timeouts.py bans
+# poll sleeps), with 30s only as the cap.
 await_run_build() {
 	local newest
 	newest="$(newest_run_dir)"

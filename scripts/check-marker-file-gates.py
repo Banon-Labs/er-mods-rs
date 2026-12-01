@@ -134,9 +134,7 @@ DIAGNOSTIC_TOKENS = (
 )
 
 # STRUCTURAL: must be real Rego logic. Checked against the policy text with `#` comments and
-# string bodies blanked, because a requirement a comment can satisfy is not a requirement. This
-# is the `has_minhook` shape from `check-reload-trace-policy.py`, where a required fact was true
-# only because a comment titled "NO RAW MinHook FFI HERE" named the very API it forbade.
+# string bodies blanked, because a requirement a comment can satisfy is not a requirement.
 POLICY_REQUIRED_STRUCTURAL_SNIPPETS = (
     "package auto.marker_file_gate",
     "default allow := false",
@@ -518,9 +516,8 @@ def selftest() -> int:
     # a frozen literal, not composed from MARKER_JOIN_RE or BEHAVIORAL_TOKENS: widening either list
     # must not silently widen this control too, or "the gate still catches the real thing" stops
     # being provable. `fn f<'a>` is here on purpose -- `'a` is a lifetime, not a char literal, and a
-    # naive blanker that does not know the difference (the exact bug `audit-1170-gate-bypass.py`
-    # shipped with, erasing live code in 42 files) treats the opening `'` as an unterminated char
-    # literal and blanks everything after it, including both the toggle and the write below. One
+    # naive blanker treats the opening `'` as an unterminated char literal and blanks everything
+    # after it, including both the toggle and the write below. One
     # fixture, both halves: a real behavioral violation and proof of no over-blanking.
     real_violation = (
         "fn f<'a>(dir: &'a Path, target: *mut u8) -> bool {\n"
@@ -569,8 +566,8 @@ def selftest() -> int:
     )
 
     # ------------------------------------------------------------ The silent direction
-    # a real toggle the old gate could not see: the `.exists()` window stopped at the `;` inside
-    # the trailing comment. Frozen. This is the false negative -- the shape nothing surfaces.
+    # a real toggle whose `.exists()` window would stop at the `;` inside the trailing comment.
+    # Frozen. This is the false negative -- the shape nothing surfaces.
     comment_truncated_gate = (
         "fn gate(dir: &Path) -> bool {\n"
         "    dir\n"
@@ -596,8 +593,7 @@ def selftest() -> int:
     )
 
     # ------------------------------------------------------------ Classification from code only
-    # 15 live functions classified `behavioral` off prose alone when this was measured. Frozen
-    # reproduction: every behavioral token here sits in a comment saying the code no longer does it.
+    # Frozen: every behavioral token here sits in a comment saying the code does not do it.
     prose_classified_behavioral = (
         "fn diagnostic_only(dir: &Path) -> bool {\n"
         "    // Historical: this used to transmute the ptr and write_volatile a byte, and it\n"

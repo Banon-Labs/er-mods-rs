@@ -1,33 +1,21 @@
 //! Unsafe sampling + telemetry publication half of the loading-screen portrait armor oracle.
 //!
-//! Moved verbatim from er-quickload `experiments/startup_hooks/loading_cover/
-//! portrait_equip_oracle.rs` with the loading-cover extraction. The pure classification logic it
-//! calls has lived in [`crate::portrait_equip`] since the portrait crate split; this is the half
-//! that reads live game memory and folds each frame into the per-window accumulators.
+//! The pure classification is [`crate::portrait_equip`]; this half reads live game memory and folds
+//! each frame into the per-window accumulators.
 
 use crate::prelude::*;
 
-// Loading-screen portrait armor oracle -- Layer 1.
+// Loading-screen portrait armor oracle, layer 1:
+//   * it samples stage 0 at +0x130, which `STEP_Wait_Play` re-reads every frame, not the +0x548
+//     inbox `STEP_Init_Setup` snapshots once;
+//   * it samples every game tick a portrait model exists;
+//   * it publishes through per-window accumulators (adds for bad frames, first-value latches) and a
+//     session total, so a later good sample cannot erase a bad one;
+//   * it replicates `FUN_1409e86f0`'s override of `equipment_param_ids` from
+//     `unkd4`/`unkd8`/`unk0` and publishes the effective ids.
 //
-// Why the previous oracle is gone rather than tuned. `oracle_portrait_equip_slot_resolved` reported a
-// clean 4/4 pass on the 2026-07-31 run the user saw render entirely nude. It was structurally
-// incapable of catching the class, in four independent ways, and each one is inverted here:
-//   (a) it read the renderer's ChrAsm at +0x548 -- the inbox, which `STEP_Init_Setup` snapshots once
-//       and never dereferences again. The value the model is built from is stage 0 at +0x130, which
-//       `STEP_Wait_Play` re-reads every frame. This samples +0x130.
-//   (b) it sampled once, microseconds after our own write, so nothing that changed the ChrAsm
-//       afterwards could be seen. This samples every game tick a portrait model exists.
-//   (c) it published through a bare `.store()`, so the emitted value belonged to no particular load
-//       and a later good sample erased an earlier bad one. This publishes through per-window
-//       accumulators: `fetch_add` for bad frames, `compare_exchange`-from-zero for first values, plus
-//       a session total that nothing can decrement.
-//   (d) it measured `equipment_param_ids`, which `FUN_1409e86f0` OVERRIDES from `unkd4`/`unkd8`/`unk0`
-//       -- a field with no causal power over the rendered result in the failing case. This replicates
-//       the override arithmetic and publishes the effective ids the renderer actually resolves.
-//
-// This is a RAM oracle over the game's own memory. It proves which `EquipParamProtector` rows the
-// engine asked for; it does not prove pixels. Layers 2 (per-part `CSPartsModelIns` binding) and 3
-// (torso pixel check on the captured RT) remain open.
+// It proves which `EquipParamProtector` rows the engine asked for, not pixels. Layers 2 (per-part
+// `CSPartsModelIns` binding) and 3 (torso pixel check) remain open.
 
 pub use crate::portrait_equip::{
     PORTRAIT_EQUIP_CAPTURE_BAD, PORTRAIT_EQUIP_CAPTURE_CLEAN, PORTRAIT_EQUIP_CAPTURE_NOT_SAMPLED,
@@ -93,21 +81,17 @@ pub fn portrait_equip_roll_window(window: usize) {
 ///   * the pool entry is null or does not carry the `CSMenuProfModelRend` vtable;
 ///   * no model instance exists at +0x778 -- nothing is being resolved, so there is no rendered
 ///     outcome to judge;
-///   * stage 0 is still ctor-fresh (every protector id `-1`). The native feed always equips the
-///     bare-body defaults into hands and legs, so a configured stage 0 always has at least those two
-///     non-negative; counting the pre-feed frames would report a failure for a renderer that simply
-///     has not been fed yet;
-///   * any of the fault-guarded reads comes back unmapped, including the one-per-window read of the
-///     target record's own protector ids (the next tick simply retries).
+///   * stage 0 is still ctor-fresh (every protector id `-1`; the feed always equips at least the
+///     bare-body hands and legs);
+///   * any guarded read comes back unmapped (the next tick retries).
 ///
 /// A window that produces zero samples is itself a failure verdict -- see `oracle_portrait_equip_sampled_frames`.
 ///
 /// # Safety
 ///
-/// `base` must be the game module base and `summary` a live `CS::ProfileSummary`. Every read of
-/// game memory below goes through the fault-guarded `safe_read_*` helpers and every pointer is
-/// vtable- or null-checked before use, so a stale `summary` yields `None` rather than a fault --
-/// but a pointer into a different object would be read as one, and the verdict would be wrong.
+/// `base` must be the game module base and `summary` a live `CS::ProfileSummary`. Every read is
+/// guarded, so a stale `summary` yields `None`; a pointer to a different object yields a wrong
+/// verdict.
 pub unsafe fn portrait_equip_read_sample(
     base: usize,
     summary: usize,
@@ -146,10 +130,8 @@ pub unsafe fn portrait_equip_read_sample(
     if param_ids.iter().all(|id| *id < 0) {
         return None; // ctor-fresh stage 0: the renderer has not been fed yet.
     }
-    // The record's own ids are read once per window and then served from the latch. Two reasons, and
-    // the second is the load-bearing one: it keeps 4 `ReadProcessMemory` calls off a per-tick path
-    // that already runs dozens, and it freezes the pass criterion for the whole window, so a mid-window
-    // rewrite of the record cannot retroactively make an earlier bad frame look correct.
+    // The record's ids are read once per window: that freezes the pass criterion, so a mid-window
+    // rewrite cannot make an earlier bad frame look correct.
     let mut record_ids = [CHR_ASM_OVERRIDE_ABSENT; CHR_ASM_PROTECTOR_SLOT_COUNT];
     let cached = PORTRAIT_EQUIP_RECORD_PARAM_ID[0].load(Ordering::SeqCst) != 0;
     let record = profile_summary_record_address(summary, slot as usize);
@@ -184,15 +166,11 @@ pub unsafe fn portrait_equip_read_sample(
 
 /// Sample the live stage-0 `ChrAsm` of the profile renderer the loading-screen pipeline is driving,
 /// and fold the result into this load window's accumulators. Called from `force_profile_render_tick`
-/// on every game tick the pipeline runs, with the same `target_slot` the tick kicks and captures --
-/// so the oracle can never end up measuring a renderer other than the displayed one.
+/// on every game tick the pipeline runs, with the `target_slot` the tick kicks and captures.
 ///
-/// The mandatory capture-frame sample rides the same tick loop: when `PROFILE_BAKE_RGBA_CAPTURED`
-/// reads set and this window has not recorded a capture verdict yet, the sample is additionally
-/// latched into the `..._capture_*` oracles. Stated plainly, that is the first game tick on which the
-/// latch is observable, not literally the worker's own frame -- the readback worker sets the latch off
-/// the game thread and must not read game memory. Stage 0 only changes at `STEP_Finish_Setup`, so a
-/// one-tick skew cannot straddle a rebuild without `sampled_frames` also showing it.
+/// The first tick that sees `PROFILE_BAKE_RGBA_CAPTURED` set also latches the `..._capture_*`
+/// oracles: the first observable tick, not the worker's own frame. Stage 0 changes only at
+/// `STEP_Finish_Setup`, so the skew shows in `sampled_frames` if it straddles a rebuild.
 ///
 /// # Safety
 ///
@@ -209,17 +187,15 @@ pub unsafe fn portrait_equip_oracle_sample(base: usize, summary: usize, target_s
     if sampled == 1 {
         PORTRAIT_EQUIP_WINDOWS_SAMPLED.fetch_add(1, Ordering::SeqCst);
         PORTRAIT_EQUIP_ORACLE_SLOT.store((target_slot + 1) as usize, Ordering::SeqCst);
-        // The model the window opened against. If every bad frame carries this value and the clean
-        // ones carry a different one, the mismatch is a pre-propagation sampling artifact and the
-        // counting edge is `model_ins != this`. If a bad frame carries a different model, it is a
-        // real post-rebuild defect. One run decides it; nothing here assumes which.
+        // The model the window opened against: bad frames on it alone are a pre-propagation sampling
+        // artifact, bad frames on another model a real post-rebuild defect.
         PORTRAIT_EQUIP_WINDOW_OPEN_MODEL_INS.store(sample.model_ins, Ordering::SeqCst);
     }
     // The armament half, read off the same live ChrAsm. `FUN_1409e86f0` resolves weapons
     // (`EquipParamWeapon::GetEntry`) and handedness
     // (`getSelectedWeaponSlotIndex(&equipment.armStyle, 0|1)` -> `selectedWeaponSlotIndex`) from
-    // exactly this object, so a non-empty id here is the model build being asked for a weapon.
-    // `ChrAsmEquipment` is `{ armStyle @ +0 (4 bytes), selectedSlots @ +4 }` and sits at ChrAsm+0x08.
+    // this object. `ChrAsmEquipment` is `{ armStyle @ +0 (4 bytes), selectedSlots @ +4 }` at
+    // ChrAsm+0x08.
     unsafe {
         let mut right = PORTRAIT_EQUIP_OVERRIDE_ABSENT;
         let mut left = PORTRAIT_EQUIP_OVERRIDE_ABSENT;

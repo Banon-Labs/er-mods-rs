@@ -84,7 +84,7 @@ registers through `er_hook::register_union_hook`, and both companions through \
 and chains into that one instance (falling back to its own union when the product is absent). \
 Both companions also moved the install off the FrameBegin tick onto their own thread, because \
 `register_shared_hook` polls for that export for up to a second."""
-evidence = """crates/er-quickload/src/input_blocker.rs:271 `register_union_hook(keyboard_addr, \
+evidence = """crates/er-quickload/src/input_blocker.rs:294 `register_union_hook(keyboard_addr, \
 dinput_kb_get_state_hook, &DINPUT_KB_GET_STATE_ORIG)`; \
 crates/er-net-effects/src/input_suppression.rs:488 `register_shared_hook(keyboard_addr, \
 dinput_kb_get_state_hook, &DINPUT_KB_GET_STATE_ORIG)`; \
@@ -116,7 +116,7 @@ registers through `er_hook::register_union_hook`, and both companions through \
 and chains into that one instance (falling back to its own union when the product is absent). \
 Both companions also moved the install off the FrameBegin tick onto their own thread, because \
 `register_shared_hook` polls for that export for up to a second."""
-evidence = """crates/er-quickload/src/input_blocker.rs:271 `register_union_hook(keyboard_addr, \
+evidence = """crates/er-quickload/src/input_blocker.rs:294 `register_union_hook(keyboard_addr, \
 dinput_kb_get_state_hook, &DINPUT_KB_GET_STATE_ORIG)`; \
 crates/er-net-effects/src/input_suppression.rs:488 `register_shared_hook(keyboard_addr, \
 dinput_kb_get_state_hook, &DINPUT_KB_GET_STATE_ORIG)`; \
@@ -148,7 +148,7 @@ registers through `er_hook::register_union_hook`, and both companions through \
 and chains into that one instance (falling back to its own union when the product is absent). \
 Both companions also moved the install off the FrameBegin tick onto their own thread, because \
 `register_shared_hook` polls for that export for up to a second."""
-evidence = """crates/er-quickload/src/input_blocker.rs:271 `register_union_hook(keyboard_addr, \
+evidence = """crates/er-quickload/src/input_blocker.rs:294 `register_union_hook(keyboard_addr, \
 dinput_kb_get_state_hook, &DINPUT_KB_GET_STATE_ORIG)`; \
 crates/er-net-effects/src/input_suppression.rs:488 `register_shared_hook(keyboard_addr, \
 dinput_kb_get_state_hook, &DINPUT_KB_GET_STATE_ORIG)`; \
@@ -314,7 +314,7 @@ and the table has no way to say "conflicts only when that row is configured" (bd
 er-effects-rs-38gi), so the pair is declared for every configuration. Over-declaring costs a \
 profile someone has to justify; under-declaring costs a save the player asked for and did not \
 get."""
-evidence = "crates/er-reload-trace/src/lib.rs (rva: 0x748180); crates/er-quit-menu-core/src/save_flow_boxes.rs:916"
+evidence = "crates/er-reload-trace/src/lib.rs (rva: 0x748180); crates/er-quit-menu-core/src/save_flow_boxes.rs:888"
 
 [[conflict]]
 a = "er-quit-menu"
@@ -379,7 +379,7 @@ and `er_gfx::options_02_040::quit6` fail-closes when handed bytes it has already
 whichever runs second refuses. The product is the side to keep; the shell exists for profiles that \
 do not load it. Tracked as bd er-effects-rs-ye3q, which is the extraction that would make both \
 hosts behave identically and is not what this entry waits on."""
-evidence = "crates/er-quickload/src/startup_hooks/diagnostics/layout_global_hooks.rs:153; crates/er-quit-menu/src/lib.rs (arm_build_rows); crates/er-quit-menu-core/src/row_registry.rs; ~/.cache/er-me3-runs/br-20260917-205031-edd3/er-quit-menu.log"
+evidence = "crates/er-quickload/src/startup_hooks/diagnostics/layout_global_hooks.rs:103;crates/er-quit-menu/src/lib.rs (arm_build_rows); crates/er-quit-menu-core/src/row_registry.rs; ~/.cache/er-me3-runs/br-20260917-205031-edd3/er-quit-menu.log"
 
 [[conflict]]
 a = "er-build-import"

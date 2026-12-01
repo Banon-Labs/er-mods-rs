@@ -1,30 +1,15 @@
 //! The settings panel, and joining whatever imgui already exists in the process. The band census
 //! panel (`band_panel`) is drawn from the same draw callback.
 //!
-//! This DLL never installs a second `Present` hook. If another module in this workspace already
-//! hosts the overlay it registers as a guest and draws through that; if nobody does, it hosts and
-//! dispatches guests itself. Two `Hudhook::apply()` calls in one process double-hook `Present`
-//! and the second silently renders nothing.
+//! This DLL never installs a second `Present` hook (a second `Hudhook::apply()` renders nothing):
+//! it joins an existing host as a guest, or hosts and dispatches guests itself. In
+//! `release-invasion-warp.me3` it is a guest (`er_build_watermark.dll` at index 8 wins the mutex),
+//! so clicks are kept off the game through `er-dinput-suppress-core`, not the host-only
+//! `MessageFilter`.
 //!
-//! # Which case this DLL is actually in
-//!
-//! A guest, in every profile a player would use: `release-invasion-warp.me3` loads
-//! `er_build_watermark.dll` at index 8 and `er_invasion_path.dll` at 9 against this one at 10, so
-//! the watermark wins the mutex. That is why the panel takes its clicks through
-//! `er-dinput-suppress-core` rather than through `MessageFilter`, which is a method on the
-//! `ImguiRenderLoop` trait and therefore host-only. Reading the mouse needs no host status at
-//! all -- a guest draws inside the host's single imgui context, so imgui's own per-window
-//! hit-testing answers `is_mouse_clicked` normally. Only keeping that click off the game needs
-//! the DirectInput half.
-//!
-//! # Which thread owns what
-//!
-//! The game task owns the config and every mutation; this module owns nothing. Each tick the task
-//! publishes an owned [`SettingsView`] and the renderer clones it, so a frame that does not run
-//! the tick leaves the last snapshot on screen rather than tearing. Edits travel the other way as
-//! [`SettingEdit`] intents, drained by the next tick and applied through the same
-//! reload-clone-mutate-save sequence a key press already uses -- which keeps `fs::write` off the
-//! render thread, where hudhook runs inside `Present`.
+//! The game task owns the config: it publishes a [`SettingsView`] each tick, and edits come back as
+//! [`SettingEdit`] intents applied through reload-clone-mutate-save, keeping `fs::write` off the
+//! render thread.
 
 #![cfg(windows)]
 
@@ -56,10 +41,7 @@ pub(crate) struct SettingRow {
     pub(crate) key: &'static str,
     pub(crate) value: String,
     pub(crate) control: RowControl,
-    /// Shown beside the row, so a row that does nothing says why instead of looking broken.
-    ///
-    /// Owned rather than `&'static str` since the bracket rows describe what is actually picked
-    /// (`RL126-150 at +21 and up`), which is not a string that can be written at compile time.
+    /// Shown beside the row (e.g. `RL126-150 at +21 and up`), so a row that does nothing says why.
     pub(crate) note: Option<String>,
 }
 
@@ -72,10 +54,8 @@ pub(crate) enum RowControl {
     Cycle,
     /// A list to pick from, with a prefix of it greyed out.
     ///
-    /// `first_enabled` is where the selectable entries start, which is how the bracket rows refuse
-    /// to offer anything below the player's own without having to know what a bracket is. Greying
-    /// rather than omitting, because a list that silently dropped its first five rows would make
-    /// the player's own position in it unreadable.
+    /// `first_enabled` is where the selectable entries start (the bracket rows grey out those below
+    /// the player's own).
     Choose {
         options: Vec<String>,
         selected: usize,
@@ -91,10 +71,6 @@ pub(crate) enum SettingEdit {
     /// Flip the boolean named by this key.
     Toggle(&'static str),
     /// Advance the row this key names to its next value.
-    ///
-    /// Keyed rather than one variant per setting: `mode` was the only cycling row when this was
-    /// written, and hard-coding it meant the next one -- `prefilter_radius`, which steps 0..3 --
-    /// could not be added to the panel at all without touching the renderer.
     Cycle(&'static str),
     /// Set the row this key names to the entry at this index.
     Choose(&'static str, usize),
@@ -137,12 +113,9 @@ pub(crate) fn drain_edits() -> Vec<SettingEdit> {
 
 /// Open or close the panel.
 ///
-/// Opening takes the game's input the way the band census panel does: the camera stops following
-/// the mouse, the cursor is freed, and the keyboard, mouse buttons and pad stop reaching the
-/// character. It never did, and the player's report on 2026-10-22 was exactly that -- "opening er
-/// invasion warp with F4 doesn't lock my camera, doesn't make my mouse cursor appear". Both panels
-/// live in this DLL and share one copy of `er_overlay_input`'s state, so input is taken while
-/// either is open; closing one must not hand the game its input back under the other.
+/// Opening takes the game's input as the band census panel does (camera, cursor, keyboard, mouse
+/// buttons, pad). Both panels share `er_overlay_input`'s state, so input is taken while either is
+/// open.
 pub(crate) fn set_open(open: bool) {
     OPEN.store(open, Ordering::Relaxed);
     er_overlay_input::set_taking(open || crate::band_panel::is_open());
@@ -184,9 +157,7 @@ const TITLE: &str = "er-invasion-warp settings";
 
 /// The lines under the header, one string per rendered line.
 ///
-/// Split by hand rather than left to imgui's wrapping, because the panel is sized to fit these
-/// lines: a wrapped line means the width calculation below was wrong, which is visible and ugly.
-/// Keep each line short enough to stay a line.
+/// Split by hand: the panel is sized to fit these lines, so keep each short.
 const HEADER: [&str; 2] = [
     "Changes are written to er-invasion-warp.toml, beside the DLL.",
     "That file is rebuilt from the template, so comments you add to it are not kept.",
@@ -209,14 +180,9 @@ static OPEN_FRAMES: AtomicU32 = AtomicU32::new(0);
 /// the last opening's height).
 const ANCHORED_FRAMES: u32 = 2;
 
-/// Draw the panel. The only drawing path, taken identically whether this module hosts the imgui
-/// context or draws as a guest, so the two cannot drift. It is drawn in `er-overlay-theme`'s look,
-/// as the render-scale panel is: the theme's window and panel styles, its faces, its helpers.
-///
-/// A guest passes the frame the host handed it, which carries the frame's scale and the panel's
-/// fonts in the host's atlas. When this module hosts it draws outside any frame and passes null:
-/// the scale is then the display's own, and the text is in the host's default font scaled to the
-/// panel's size, because only a frame can name the fonts in the atlas.
+/// Draw the panel in `er-overlay-theme`'s look; the only drawing path, host or guest. A guest
+/// passes the host's frame (scale and atlas fonts); a host passes null and uses the display scale
+/// and the default font.
 ///
 /// # Safety
 ///
@@ -255,13 +221,8 @@ unsafe fn draw(ui: &Ui, frame: *const OverlayFrame) {
     ));
     let pointer_owned = draw_panel(ui, &view);
 
-    // `want_capture_mouse` is the question actually being asked -- "is imgui using the mouse right
-    // now" -- and it is the flag imgui maintains for precisely this decision. The hover test above
-    // answers a narrower one and goes false the moment an item inside the window becomes active,
-    // which is exactly when a click is happening. Measured 2026-09-15: the panel drew 1652 frames
-    // and counted zero clicks while its own buttons were firing, so every press both worked the
-    // row and swung the sword. Keeping the hover as well costs nothing and covers the frame after
-    // a release, when capture has already been handed back.
+    // The hover test goes false while an item is active, i.e. during a click (2026-09-15: 1652
+    // frames, zero clicks counted while buttons fired), so `want_capture_mouse` is asked too.
     let pointer_owned = pointer_owned || ui.io().want_capture_mouse;
 
     // The click still reaches imgui -- hudhook feeds that from the window procedure. This keeps
@@ -298,10 +259,7 @@ fn draw_panel(ui: &Ui, view: &SettingsView) -> bool {
         _ => t.px(BODY_HEIGHT_GUESS).round(),
     }
     .min(room);
-    // Bottom centre, re-applied every time the panel opens rather than only the first time: a
-    // player who dragged it somewhere and closed it expects the key to put it back where the key
-    // always puts it. Applied on the frame after as well, when the body first has its measured
-    // height, so the bottom edge lands on the margin rather than where the guess put it.
+    // Bottom centre on every open, and again the frame after, once the body has its measured height.
     let shown = OPEN_FRAMES.load(Ordering::Relaxed);
     let anchor = if shown < ANCHORED_FRAMES {
         OPEN_FRAMES.store(shown + 1, Ordering::Relaxed);
@@ -488,10 +446,7 @@ impl ImguiRenderLoop for SettingsOverlay {
     }
 
     fn render(&mut self, ui: &mut Ui) {
-        // Guests first and before any early return: this module would host the only imgui context
-        // in the process, so returning early here draws nothing for every other overlay too. This
-        // module's own panels, settings and band census, are one guest, registered when this
-        // module became the host.
+        // Guests first, before any early return (this module's own panels are one guest).
         er_build_watermark_core::overlay_host::dispatch_guests(ui);
         er_build_watermark_core::draw_rows(ui, standalone_log);
     }
@@ -508,10 +463,7 @@ pub(crate) fn remember_module(hmodule_raw: usize) {
 
 /// Join the process's overlay from the installer thread.
 ///
-/// Never call this from `DllMain`. hudhook's install takes locks and enumerates modules, and the
-/// guest probe resolves an export out of whichever module hosts; under the loader lock that is a
-/// deadlock, and the shape it takes is the worst one to diagnose -- the process stays alive and
-/// busy and no window ever appears.
+/// Never from `DllMain`: hudhook's install and the guest probe deadlock under the loader lock.
 pub(crate) fn install_from_installer_thread() {
     install(MODULE.load(Ordering::SeqCst));
 }
@@ -528,10 +480,8 @@ fn install(hmodule_raw: usize) {
         ));
         return;
     }
-    // The claim below waits for the game's window before touching the mutex, and every other
-    // would-be host waits on that same window. The probe above therefore ran before anyone could
-    // have designated themselves host, so losing the mutex here means one appeared in between --
-    // ask again rather than giving up on a stale answer.
+    // The claim waits for the game's window, so losing the mutex means a host appeared since the
+    // probe: ask again.
     match er_build_watermark_core::claim_overlay_ownership() {
         er_build_watermark_core::OverlayClaim::Won => {}
         er_build_watermark_core::OverlayClaim::LostToAnotherModule => {

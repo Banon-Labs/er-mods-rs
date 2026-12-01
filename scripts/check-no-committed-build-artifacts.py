@@ -112,7 +112,7 @@ def selftest() -> None:
     ], build
     # Must not match: `target_resolver.rs` is a substring, not a path component, and
     # `crates/target/` is a crate named target whose child is `src` -- source, not a
-    # build directory. Both were live false positives in this checker's first draft.
+    # build directory.
     assert binary == ["tools/prebuilt/helper.pdb"], binary
 
     # An untracked build output git does not ignore is what `git add -A` sweeps in next, so it is

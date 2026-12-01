@@ -3,8 +3,7 @@ use er_game_base::fnv1a::fnv1a64;
 
 // DLC virtual root self-heal -- the profile-switch reload softlock fix.
 //
-// Proven cause (bd `FORK-RESOLVED-refill-job-never-enqueued-on-reload-fix-is-gated-self-heal-2026-07-30`):
-// the title start-game flow re-registers the 13 `*_dlc2` DLIO aliases with an empty root on every
+// Cause (measured 2026-07-30): the title start-game flow re-registers the 13 `*_dlc2` DLIO aliases with an empty root on every
 // pass (`0x140e099f0`, `DLC_ROOTS_BLANK_RVA`), but the job that repopulates them (`0x140e09510`,
 // `DLC_ROOTS_REFILL_RVA`, via the MenuFunctorJob whose `_Do_call` is `0x1408383d0`,
 // `DLC_ROOTS_JOB_RVA`) is enqueued only on boot. The RE was done on 1.16.2, where the three are
@@ -14,17 +13,16 @@ use er_game_base::fnv1a::fnv1a64;
 // A `mapstudio_dlc2:/m28_*.msb` read then resolves against an empty root and returns 0 bytes, the
 // sole `msbResCap` writer short-circuits on null content, and `WorldBlockRes` case 2 waits forever.
 //
-// Why this calls a native function instead of ENQUEUEING the native JOB: the enqueue chain is a
+// Why this calls the native refill instead of enqueueing the native job: the enqueue chain is a
 // closed loop -- `0x1408383d0` is the `_Do_call` of a functor that `0x140830f90` (1.16.2
 // `FUN_14082faf0`) builds, and that builder is reachable only from that same loop. Every link is
-// data-dispatched with no static call site, so there is no enqueue owner to invoke (independently
-// reproduces the July finding "dynamically-built std::function, no static registration").
+// data-dispatched with no static call site, so there is no enqueue owner to invoke.
 // The refill `0x140e09510` is
 // self-contained -- it re-queries Steam DLC ownership through `dlcPlatform` vtable[8]/[0xb]/[0xc],
 // rewrites every root 0..0x31 via `AddVirtualFileRoots`, and sets the `+0x45` valid latch -- so
 // calling it is not a private per-frame pump of a MenuJob queue.
 //
-// GATE: the observed populated -> empty transition, not a timer and not `CSDlcImp+0x45` alone.
+// Gate: the observed populated -> empty transition, not a timer and not `CSDlcImp+0x45` alone.
 //   * `+0x45` is legitimately 0 during early boot before the game's own first refill, so gating on
 //     it would fire before Steam DLC ownership is established.
 //   * That earliness is not cosmetic: `AddVirtualFileRoots` silently substitutes `L"system:/"` when
@@ -34,7 +32,7 @@ use er_game_base::fnv1a::fnv1a64;
 // Requiring a prior good observation means we only ever act on a root the game itself had already
 // populated correctly, and only after it was destroyed.
 //
-// Proof OBLIGATION: "we called the refill" is not success. The heal verifies the resulting string
+// "We called the refill" is not success. The heal verifies the resulting string
 // equals the expected `map_dlc2:/mapstudio` -- `L"system:/"` is non-empty and wrong, so a
 // non-empty check would pass the exact failure this gate exists to prevent.
 
@@ -43,11 +41,8 @@ use er_game_base::fnv1a::fnv1a64;
 pub unsafe fn dlc_root_entry_addr(base: usize) -> Option<usize> {
     let cached = DLC_ROOT_ENTRY_ADDR.load(Ordering::SeqCst);
     if cached > 0x10000 {
-        // RE-validate, do not trust the cache blindly. The alias table grows (measured: the title's
-        // registration takes it from 87 to 100 entries), and a growing vector reallocates -- which
-        // would leave this pointer dangling in a per-frame game-thread path. Confirming the name
-        // still reads back is one short string read and turns a potential wild write into a
-        // re-resolve.
+        // Re-validate the cache: the alias table grows (the title's registration takes it from 87
+        // to 100 entries) and a growing vector reallocates, which would leave this pointer dangling.
         if unsafe { dlstring_wide_ascii(cached) } == DLC_ROOT_ALIAS_NAME {
             return Some(cached);
         }
@@ -90,11 +85,9 @@ pub unsafe fn dlc_roots_self_heal_tick() {
 
     if length != 0 {
         // Populated. Arm the heal and record what "good" actually looks like, as a hash of the
-        // live string. Self-CALIBRATING on PURPOSE: a hard-coded literal transcribed from the
-        // decompile was wrong in exactly this spot -- the native stores `map_dlc2:/mapstudio/`
-        // (trailing slash) while `AddVirtualRootMapEntry`'s source literal has none, so the heal
-        // reported wrong-root on roots it had restored correctly and the alarm counter became
-        // meaningless. Comparing against what the game itself produced cannot drift like that.
+        // live string. Self-calibrating on purpose: the native stores `map_dlc2:/mapstudio/`
+        // (trailing slash) while `AddVirtualRootMapEntry`'s source literal has none, so a literal
+        // from the decompile would misreport correct roots as wrong.
         DLC_ROOT_SEEN_POPULATED.store(1, Ordering::SeqCst);
         let good = unsafe { dlstring_wide_ascii(path_str) };
         DLC_ROOT_GOOD_PATH_HASH.store(fnv1a64(good.as_bytes()) as usize, Ordering::SeqCst);

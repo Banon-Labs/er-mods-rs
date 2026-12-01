@@ -34,12 +34,12 @@ case "$event" in
 *) exit 0 ;;
 esac
 
-# Same budget as `push_authorization.sh`: cupcake drops a discovered signal after 5 s. On the 202 MB
-# transcript of session 5ec7b779 up to its 2026-11-28 TaskStop on an agent, the reader took 2.7 s
-# wall and 2.6 s of CPU on an idle machine, and was cut off at 4.5 s under a 50% CPU quota (measured
-# 2026-11-30: a pre-push run that was also building DLLs and running the game failed a replay test
-# that way). After `agent_events` it spends 1.6 to 1.8 s of CPU there (1.8 s against eight busy
-# loops on this 4-thread machine), and is still cut off under a 30% CPU quota.
+# Same budget as `push_authorization.sh`: cupcake drops a discovered signal after 5 s. On the
+# 202 MB transcript of session 5ec7b779 and its 367 subagent transcripts the reader spent about
+# 3.9 s of CPU on an agent, parsing the whole transcript, and ran past this cap even on a quiet
+# machine; it now parses only the lines naming the task, about 0.6 s of CPU for an agent and 0.75 s
+# for a shell (measured 2026-11-29, `agent_events` in the reader). A pre-push run that was also
+# building DLLs and running the game still cut an older reader off at 4.5 s (2026-11-30).
 #
 # Cut off, the reader prints nothing, which the policy reads as nothing to judge. So a timeout says
 # so: `UNJUDGED|reason=timeout|budget=4.5`, a line the policy does not deny on (it still fails open)

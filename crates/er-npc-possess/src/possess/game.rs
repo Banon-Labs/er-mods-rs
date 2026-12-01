@@ -1,39 +1,17 @@
 //! Every touch of live game memory the engine makes, and nothing that decides anything.
 //!
-//! An address or `FUN_`/`DAT_` name in this module's comments is a 1.16.2 dump one, where it was
-//! reversed, unless labelled with another build; the one function address it calls is 2.7.2.0.
+//! An address or `FUN_`/`DAT_` name here is from the 1.16.2 dump unless labelled with another
+//! build; the one function address it calls is 2.7.2.0.
 //!
-//! # What is deliberately not here
+//! Every lever is a field write except [`PLAY_ANIMATION_BY_BEHAVIOR_NAME_RVA`]: `EnableInvincible`'s
+//! whole body is `chrFlags1c5 = (chrFlags1c5 & 0xef) | (state << 4)`, `SetDisableFallDamage`'s is
+//! `MOV [RCX+0x1B],DL; RET`, the move is the engine's per-frame proxy drain, and firing an attack
+//! is a write to `CSChrEventModule+0x18`. `WorldChrMan` and `WorldChrManDbg` come from
+//! `FromStatic`, resolved by name through the game's DLRF reflection data, so no RVA.
 //!
-//! **Almost no native calls: One game function address in the whole module, and no detour.** Every
-//! lever the possession itself needs turned out to be a field: `EnableInvincible`'s whole body is
-//! `chrFlags1c5 = (chrFlags1c5 & 0xef) | (state << 4)`, `SetDisableFallDamage`'s is
-//! `MOV [RCX+0x1B],DL; RET`, the move is the engine's own per-frame proxy drain rather than a
-//! teleport call, and firing an attack is a write to `CSChrEventModule+0x18`.
-//!
-//! The single exception is [`PLAY_ANIMATION_BY_BEHAVIOR_NAME_RVA`], and it was not a free choice.
-//! The field write formats `W_Event%04d` and nothing else, and `W_Event` is a broad alias layer
-//! rather than a total one -- so every dodge in the game (2,252 of them, spelled `W_Step`) is
-//! unreachable without it. Keeping the property would have meant shipping a possession that cannot
-//! roll. That address is a 2.7.2.0 rva resolved through `game_rva_named`, so on any other build
-//! the fallback goes quiet rather than jumping into whatever now occupies those bytes.
-//!
-//! Everything else here holds no code address; what it can be broken by is a struct offset,
-//! which is why [`crate::possess::layout`] is one module and why the assertions below exist.
-//!
-//! # The two singletons, and why neither is an address either
-//!
-//! `WorldChrMan` and `WorldChrManDbg` come from `fromsoftware-rs`'s `FromStatic`, which resolves
-//! them through the game's own DLRF reflection data by name. That is build-independent by
-//! construction: there is no RVA to go stale.
-//!
-//! # Reads fault, writes do not get the chance
-//!
-//! Every read of game memory goes through `er_game_base::mem::safe_read_*`, which is
-//! `ReadProcessMemory` against the current-process pseudo-handle -- a despawned character or a
-//! half-constructed pointer chain answers `None` instead of raising an access violation. A write
-//! cannot be made fault-tolerant that way, so every write here reads the same address first and
-//! skips when the read fails. That turns a stale pointer into a missed frame rather than a crash.
+//! Reads go through `er_game_base::mem::safe_read_*` (`ReadProcessMemory` on the current process),
+//! so a broken pointer chain answers `None`; every write first reads its address and skips when the
+//! read fails.
 
 use eldenring::cs::{
     CSChrActionRequestModule, CSChrBehaviorModule, CSChrDataModule, CSChrEventModule,
@@ -57,10 +35,8 @@ use crate::possess::layout::{
 use crate::possess::netdamage;
 use crate::settings::{TargetMode, TargetSettings};
 
-/// One frame of the creature's TimeAct queue: what it is animating, and where in the clip.
-///
-/// Only ever built from an entry the engine pushed this frame -- see
-/// [`Chr::current_anim_frame`], which answers `None` rather than handing back a stale one.
+/// One frame of the creature's TimeAct queue, built only from an entry the engine pushed this
+/// frame (see [`Chr::current_anim_frame`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AnimFrame {
     /// `animQueue[readIdx].animId`.
@@ -72,14 +48,9 @@ pub(crate) struct AnimFrame {
     pub(crate) anim_length: Option<f32>,
 }
 
-/// Compile-time cross-check of two independently derived layouts.
-///
-/// The left side is this crate's reverse engineering; the right is `fromsoftware-rs`'s model of
-/// the same struct. They were derived separately, so an assertion failing here means one of them
-/// moved and somebody has to go and find out which -- which is a build error, and exactly the
-/// noise that is wanted. Only the crate's `pub` fields can be checked; the constants it spells
-/// `unkNNN` (`ChrCtrl+0x100/+0x110/+0x3b0`, `CSChrPhysicsModule+0x150`) carry no assertion and are
-/// marked RE-only in `layout`.
+/// Compile-time cross-check of this crate's reverse engineering against `fromsoftware-rs`'s
+/// independently derived structs. Fields it spells `unkNNN` (`ChrCtrl+0x100/+0x110/+0x3b0`,
+/// `CSChrPhysicsModule+0x150`) cannot be checked and are marked RE-only in `layout`.
 const _: () = {
     assert!(core::mem::offset_of!(CsChrIns, chr_ctrl) == chr_ins::CHR_CTRL);
     assert!(core::mem::offset_of!(CsChrIns, team_type) == chr_ins::TEAM_TYPE);
@@ -96,11 +67,7 @@ const _: () = {
         core::mem::offset_of!(CsChrIns, tint_alpha_multiplier_modifier)
             == chr_ins::TINT_ALPHA_MULTIPLIER_MODIFIER
     );
-    // The sibling mirror models the 1.17 position of `debugFlags` since it was refreshed on
-    // 2026-09-08 (upstream `b080915`, adopted at `16d2661`), which is also the 2.7.2.0 one. The
-    // day this assertion fails is the day the mirror moved, which is precisely when every
-    // `offset_of!` answer in the crate changed and somebody has to look. Measured, not assumed:
-    // 0x538 came out of a type error, the same way the `PlayerGameData` size did.
+    // The mirror models the 1.17 (and 2.7.2.0) `debugFlags` position since upstream `b080915`.
     assert!(core::mem::offset_of!(CsChrIns, debug_flags) == chr_ins::DEBUG_FLAGS);
     assert!(core::mem::offset_of!(CsChrCtrl, owner) == chr_ctrl::OWNER);
     assert!(core::mem::offset_of!(CsChrCtrl, manipulator) == chr_ctrl::MANIPULATOR);
@@ -132,12 +99,8 @@ const _: () = {
             == chr_time_act_module::ANIM_LENGTH
     );
     assert!(core::mem::size_of::<CSChrTimeActModuleAnim>() == chr_time_act_module::ANIM_STRIDE);
-    // `localTime` is the third field, and upstream keeps it private under the name `play_time2`
-    // -- so it cannot be reached by `offset_of!` and is pinned by arithmetic against the two
-    // public neighbours instead. `anim_length` is at +0xC and the entry is 0x10 wide, so the
-    // private field between `play_time` (+0x4) and `anim_length` sits at +0x8; if upstream ever
-    // repacks the entry, this stops matching and says so at compile time rather than reading a
-    // float out of the wrong quarter of the record.
+    // Upstream keeps `localTime` private (`play_time2`), so it is pinned against the public
+    // `anim_length` neighbour instead.
     assert!(
         chr_time_act_module::ANIM_LENGTH == chr_time_act_module::ANIM_LOCAL_TIME + size_of::<f32>()
     );
@@ -150,11 +113,8 @@ const _: () = {
         core::mem::offset_of!(CSChrPhysicsModule, standing_on_solid_ground)
             == chr_physics_module::STANDING_ON_SOLID_GROUND
     );
-    // Not `orientation_euler`, which upstream places at `+0x2d0` and which this crate read until
-    // 2026-09-02. That name is a guess -- the named 1.16.2 dump types the same bytes as
-    // `ChrPhysicsModuleInitData.initialOrientation`, and it reads `(0,0,0,0)` on a live character
-    // -- so asserting one guessed name against another proved nothing. This pins the live
-    // quaternion instead, whose offset is byte-proven on both builds.
+    // Not upstream's `orientation_euler` (`+0x2d0`, really `initData.initialOrientation`); see
+    // `Q_INTERPOLATED_ORIENTATION`.
     assert!(
         core::mem::offset_of!(CSChrPhysicsModule, interpolated_orientation)
             == chr_physics_module::Q_INTERPOLATED_ORIENTATION
@@ -165,41 +125,30 @@ const _: () = {
     );
 };
 
-/// `CS::PlayAnimationByBehaviorName`, 2.7.2.0 RVA.
+/// `CS::PlayAnimationByBehaviorName`, 2.7.2.0 RVA; the only game function address this crate
+/// resolves.
 ///
-/// The only game function address this crate resolves. Layers 1 and 2 resolve none at all -- every
-/// lever they need turned out to be a field -- and layer 3 keeps that for everything the
-/// `W_Event%04d` field write can spell -- 4,667 of the 6,921 shipped moves. This exists for the
-/// remainder, which is almost entirely the 2,252 dodges: they are spelled `W_Step` and have no
-/// `W_Event` name at all, so without this they are simply not in the game.
-///
-/// The function is 80 bytes, byte-identical to its 1.16.2 counterpart (both of its callees moved
-/// with it). [`game_rva_named`] refuses it on any build other than 2.7.2.0, and the fallback then
-/// goes quiet rather than jumping into whatever now occupies those bytes.
+/// The `W_Event%04d` field write reaches 4,667 of the 6,921 shipped moves; this reaches the rest,
+/// almost all the 2,252 dodges, which are spelled `W_Step` with no `W_Event` name. The function is
+/// 80 bytes, byte-identical to its 1.16.2 counterpart. [`game_rva_named`] refuses it on any build
+/// but 2.7.2.0.
 const PLAY_ANIMATION_BY_BEHAVIOR_NAME_RVA: u32 = 0x00c1_5f70;
 
 /// `void PlayAnimationByBehaviorName(hkbCharacter** slot, const wchar_t* name)`.
 ///
-/// The first argument is a pointer to the slot, not the character -- the function opens with
-/// `CMP qword ptr [RCX],0x0` and later `MOV RCX,[RBX]`. Ghidra types it `hkbCharacter*`, which is
-/// wrong and would have been a null-deref on the first call.
+/// The first argument points at the slot, not the character (the function opens with
+/// `CMP qword ptr [RCX],0x0` and later `MOV RCX,[RBX]`); Ghidra's `hkbCharacter*` typing is wrong.
 type PlayAnimationByBehaviorNameFn = unsafe extern "system" fn(*mut usize, *const u16);
 
 /// A `FloatVector4` in the engine's layout, `align(16)` because `ForceSetPosition` loads its
-/// argument with `MOVAPS`, which `#GP`s on an unaligned address.
-///
-/// Shared with `er-invasion-warp-core`, which carries the alignment test and discovered the
-/// requirement; the dependency exists for this one type rather than duplicating a `repr` whose
-/// whole point is a property nobody would notice was missing until the game died.
+/// argument with `MOVAPS`, which `#GP`s on an unaligned address. `er-invasion-warp-core` carries
+/// the alignment test.
 pub(crate) use er_invasion_warp_core::warp::FloatVector4;
 
 /// Read all four floats of a `FloatVector4`.
 ///
-/// `w` is not decoration here. `[vt+0x50]` computes it as `dot(direction, modelMatrix.row4)` --
-/// row4 being the translation row -- so on a body at `(5.04, 5.06, 0.44)` moving along `-X` it is
-/// `-5.04`, a number that changes as the creature walks. That looks exactly like a bug and is not:
-/// it is what the engine itself writes, and matching it is the point. It was invisible until now
-/// because the telemetry printed three components.
+/// `[vt+0x50]` computes `w` as `dot(direction, modelMatrix.row4)` (the translation row), so it
+/// changes as the creature walks; that is the engine's own value.
 fn read_vec4(at: usize) -> Option<[f32; 4]> {
     let [x, y, z] = read_vec3(at)?;
     let w = unsafe { safe_read_f32(at + 12) }?;
@@ -223,10 +172,8 @@ fn write_u32(at: usize, value: u32) -> bool {
     true
 }
 
-/// Write a signed 32-bit field, but only after proving the address reads.
-///
-/// Separate from [`write_u32`] because `AiIns.turnTarget` is an `AiTargetPointType`, whose
-/// `TARGET_SELF` is `-1`. Spelling that as a `u32` at every call site is how a sign gets lost.
+/// Write a signed 32-bit field (`AiIns.turnTarget`'s `TARGET_SELF` is `-1`), but only after
+/// proving the address reads.
 fn write_i32(at: usize, value: i32) -> bool {
     if unsafe { safe_read_i32(at) }.is_none() {
         return false;
@@ -272,11 +219,8 @@ fn write_vec4(at: usize, value: FloatVector4) -> bool {
     true
 }
 
-/// One live `ChrIns`, addressed by number rather than by reference.
-///
-/// A `usize` and not a `&ChrIns`: the possessed creature can despawn between frames, and a Rust
-/// reference to it would be a claim of validity this code cannot make. Every accessor re-walks the
-/// pointer chain through `safe_read_*` and answers `None` when a link has gone.
+/// One live `ChrIns`, by address rather than reference, because it can despawn between frames.
+/// Every accessor re-walks the pointer chain and answers `None` when a link has gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Chr(usize);
 
@@ -290,10 +234,6 @@ impl Chr {
     }
 
     /// The `ChrCtrl`, verified to point back at this `ChrIns`.
-    ///
-    /// The back-check is not ceremony: `ChrCtrl+0x3b0` is a write into a structure this code found
-    /// by following two pointers, and `owner` is a free proof that the second one landed where it
-    /// was supposed to.
     pub(crate) fn chr_ctrl(self) -> Option<usize> {
         let ctrl = unsafe { safe_read_usize(self.0 + chr_ins::CHR_CTRL) }?;
         if !unsafe { is_heap_aligned_ptr(ctrl) } {
@@ -316,23 +256,14 @@ impl Chr {
         self.module(modules::PHYSICS)
     }
 
-    /// Physics-space position. The same field `ForceSetPosition` writes, so reading one
-    /// character's and writing another's needs no conversion at all.
+    /// Physics-space position, the field `ForceSetPosition` writes.
     pub(crate) fn position(self) -> Option<[f32; 3]> {
         read_vec3(self.physics()? + chr_physics_module::POSITION)
     }
 
-    /// Heading in radians, derived from the body's live orientation quaternion.
-    ///
-    /// The quaternion, not a euler field: the euler field this used to read
-    /// (`+0x2d0`) is `ChrPhysicsModuleInitData.initialOrientation`, a spawn-time constant that
-    /// reads all-zero on a live character, so this answered `0.0` for every creature and every
-    /// player. `+0x60` is what `CS::ChrCtrl::GetPhysicsOrientation` -- the body of `GetForward` --
-    /// reads, and the offset is byte-proven on 1.16.2 and 1.17 alike; see
-    /// [`chr_physics_module::Q_INTERPOLATED_ORIENTATION`].
-    ///
-    /// `None` when the sixteen bytes are not a unit quaternion, which doubles as a liveness check
-    /// on the physics module.
+    /// Heading in radians from the live orientation quaternion
+    /// ([`chr_physics_module::Q_INTERPOLATED_ORIENTATION`]). `None` when the bytes are not a unit
+    /// quaternion.
     pub(crate) fn yaw(self) -> Option<f32> {
         let at = self.physics()? + chr_physics_module::Q_INTERPOLATED_ORIENTATION;
         let x = unsafe { safe_read_f32(at) }?;
@@ -359,17 +290,11 @@ impl Chr {
         unsafe { safe_read_i32(data + chr_data_module::HP) }
     }
 
-    /// Fire an animation, which for this crate means writing one `int`.
+    /// Fire an animation by writing `requestAnimationId` (see [`chr_event_module`]).
     ///
-    /// `CSChrEventModule::RequestAnimation`'s entire lasting effect is this store; see
-    /// [`chr_event_module`] for why the other half of it does not need doing. The engine picks the
-    /// request up in its next `CSChrEventModule::Update`, turns the id into the behaviour-graph
-    /// event `W_Event%04d`, and resets the field to -1.
-    ///
-    /// Returns whether the store landed -- Not whether the animation played. Nothing in the
-    /// process can answer the second question: an id the graph does not consume resolves cleanly
-    /// and does nothing. That is what the offline fireability gate and the watchdog are between
-    /// them for.
+    /// Returns whether the store landed, not whether the animation played: an id the graph does not
+    /// consume resolves cleanly and does nothing, which the offline fireability gate and the
+    /// watchdog cover.
     pub(crate) fn request_animation(self, animation: i32) -> bool {
         let Some(event) = self.module(modules::EVENT) else {
             return false;
@@ -380,10 +305,8 @@ impl Chr {
         )
     }
 
-    /// Is a request still waiting to be consumed?
-    ///
-    /// Used to avoid stacking two requests in one frame: the field holds one id, so a second
-    /// write before `Update` runs silently discards the first.
+    /// Is a request still waiting to be consumed? The field holds one id, so a second write before
+    /// `Update` discards the first.
     pub(crate) fn animation_request_pending(self) -> bool {
         let Some(event) = self.module(modules::EVENT) else {
             return false;
@@ -409,15 +332,12 @@ impl Chr {
         let read = unsafe { safe_read_i32(time_act + chr_time_act_module::READ_IDX) }?;
         let write = unsafe { safe_read_i32(time_act + chr_time_act_module::WRITE_IDX) }?;
         if read == write {
-            // Nothing was driven this frame. Not an error, and not "still playing whatever was
-            // there before" -- the creature is animating nothing.
+            // Nothing was driven this frame.
             return None;
         }
         let index = u32::try_from(read).ok()?;
         if index >= chr_time_act_module::ANIM_QUEUE_LEN {
-            // The cursor is a `u32` the engine wraps itself, so an out-of-range value means the
-            // pointer chain landed somewhere wrong. Reading past the ring would be reading
-            // whatever follows it.
+            // The engine wraps the cursor itself, so out of range means a bad pointer chain.
             return None;
         }
         let entry = time_act
@@ -434,14 +354,11 @@ impl Chr {
 
     /// Did the animation request this crate wrote actually get dispatched?
     ///
-    /// The engine's own answer rather than "we wrote the field last frame".
     /// `CS::CSChrEventModule::Update` clears bit 0 of `+0x24` at entry
     /// (`and dword [rcx+0x24], 0xfffffffe`, 1.16.2 `0x14043a597`) and sets it only on the branch
-    /// that actually reaches the behaviour world (`or dword [rdi+0x24], 1`, unique in
-    /// `eldenring-deobf.bin` at `0x14043a688` and in `eldenring-deobf-1.17.bin` at `0x14043abe8`).
-    /// So a set bit means the request became a graph event, and a clear bit after a write means
-    /// one of `Update`'s four gates dropped it silently -- which nothing in this crate could see
-    /// before.
+    /// that reaches the behaviour world (`or dword [rdi+0x24], 1`, unique in `eldenring-deobf.bin`
+    /// at `0x14043a688` and in `eldenring-deobf-1.17.bin` at `0x14043abe8`). A clear bit after a
+    /// write means one of `Update`'s four gates dropped it.
     pub(crate) fn animation_request_dispatched(self) -> bool {
         let Some(event) = self.module(modules::EVENT) else {
             return false;
@@ -452,19 +369,15 @@ impl Chr {
 
     /// May the animation being played be cancelled into another attack right now?
     ///
-    /// The engine's own answer, not this crate's: the two tests are exactly the ones
-    /// `CS::CSAiFunc::IsEnableCancelAttack` applies before letting a creature's AI chain out of a
-    /// swing. `None` means the module chain did not read, which is a different answer from "no"
-    /// and the caller treats it as such -- see [`crate::moveset::chain`].
+    /// The same two tests `CS::CSAiFunc::IsEnableCancelAttack` applies. `None` means the module
+    /// chain did not read, distinct from "no" (see [`crate::moveset::chain`]).
     ///
-    /// One frame late, and that is fine. The possession ticks in `CSTaskGroupIndex::FrameBegin`,
-    /// while `PreBehaviorSafe` clears the transient bits and the TimeAct events re-set them
-    /// during the behaviour update -- both later in the same frame. So this reads the window the
-    /// previous frame established, 16 ms of latency on a window whose median width is 800 ms.
+    /// One frame late: the possession ticks in `CSTaskGroupIndex::FrameBegin`, before
+    /// `PreBehaviorSafe` clears the bits and the TimeAct events re-set them, so this reads the
+    /// previous frame's window (16 ms on a median window of 800 ms).
     pub(crate) fn attack_cancel_allowed(self) -> Option<bool> {
         let module = self.module(modules::ACTION_REQUEST)?;
-        // `safe_read_u32` is not in `er_game_base::mem`; the field is a `u32` and the cast is
-        // the whole difference, so the bits are the same bits either way.
+        // No `safe_read_u32` in `er_game_base::mem`; the cast keeps the bits.
         let flags =
             unsafe { safe_read_i32(module + chr_action_request_module::TAE_CANCELS) }? as u32;
         Some(
@@ -473,13 +386,7 @@ impl Chr {
         )
     }
 
-    /// The creature's `hkbCharacter`, by two loads.
-    ///
-    /// `CSChrEventModule::Update` gets this by calling `FUN_14041aef0(behaviorModule, &slot)`,
-    /// which calls `FUN_140c07a40(behaviorModule->field_0x10, &slot)`, whose whole body is
-    /// `slot = *(field_0x10 + 0x30)` behind a null check. Both calls are pure loads, so this does
-    /// the loads and resolves neither address -- the moveset layer ends up needing exactly one
-    /// game function address, and this is not it.
+    /// The creature's `hkbCharacter`, by the two loads [`chr_behavior_module`] documents.
     fn hkb_character(self) -> Option<usize> {
         let behavior = self.module(modules::BEHAVIOR)?;
         let owner = unsafe { safe_read_usize(behavior + chr_behavior_module::HKB_OWNER) }?;
@@ -492,16 +399,10 @@ impl Chr {
 
     /// Fire an animation by name -- the fallback for ids the field write cannot spell.
     ///
-    /// `requestAnimationId` formats `W_Event%04d` and nothing else, and `W_Event` is a broad alias
-    /// layer rather than a total one: c2120's dodges exist only as `W_Step6000`..`W_Step6011` and
-    /// have no `W_Event` spelling at all. This builds the name the graph actually declares --
-    /// `<prefix><id>` at `%04d` -- and hands it to `PlayAnimationByBehaviorName`, which resolves it
-    /// through the same behaviour world and reaches the same `fireHkbEvent_C`.
-    ///
-    /// **this is the one game function address the whole crate resolves**, and it is on this path
-    /// only. Everything the `W_Event` spelling can reach goes through
-    /// [`Self::request_animation`], which is a field write. Refusing costs the dodges; calling an
-    /// unresolved address costs the session, so a refusal returns `false` and the caller logs it.
+    /// `requestAnimationId` can only spell `W_Event%04d`, and e.g. c2120's dodges exist only as
+    /// `W_Step6000`..`W_Step6011`. This passes the graph's own name (`<prefix><id>` at `%04d`) to
+    /// `PlayAnimationByBehaviorName`, which reaches the same `fireHkbEvent_C`. Returns `false` when
+    /// the address does not resolve for the running build.
     pub(crate) fn play_animation_by_name(self, name: &[u16]) -> bool {
         debug_assert_eq!(
             name.last(),
@@ -517,10 +418,9 @@ impl Chr {
         ) else {
             return false;
         };
-        // Safety: the address was resolved for the running build immediately above, and the
-        // signature is read out of the function's own disassembly rather than inferred --
-        // `CMP qword ptr [RCX],0x0` proves the first argument is a pointer to the slot holding the
-        // `hkbCharacter`, not the character itself, which is why `character` is passed by address.
+        // Safety: the address was resolved for the running build above, and the signature comes
+        // from the function's disassembly: `CMP qword ptr [RCX],0x0` makes the first argument a
+        // pointer to the slot holding the `hkbCharacter`, so `character` is passed by address.
         let play: PlayAnimationByBehaviorNameFn = unsafe { core::mem::transmute(address) };
         unsafe { play(&raw mut character, name.as_ptr()) };
         true
@@ -528,15 +428,9 @@ impl Chr {
 
     /// The creature's chr id -- `4500` for a Flying Dragon -- from its `NpcParam` row.
     ///
-    /// `NpcParam` rows are `<chr><4 digits>`, so the id is the row divided by ten thousand. That
-    /// is the same arithmetic `scripts/er-moveset-table-gen.py` uses to key the shipped table, and
-    /// it is the reason the table can be keyed by an integer at all.
-    ///
-    /// The offset comes from `offset_of!` rather than from [`crate::possess::layout`], unlike
-    /// every other field here. The layout module exists for offsets the `eldenring` crate does
-    /// not model, where a hand-derived constant is the only option and a cross-check is the best
-    /// available guard. This field is modelled, so taking the offset from the type is strictly
-    /// better than writing the number down twice and asserting they match.
+    /// `NpcParam` rows are `<chr><4 digits>`, so the id is the row divided by ten thousand, the
+    /// same arithmetic `scripts/er-moveset-table-gen.py` keys the shipped table by. The offset
+    /// comes from `offset_of!` because the `eldenring` crate models this field.
     pub(crate) fn npc_param_id(self) -> Option<u32> {
         let at = self.0 + core::mem::offset_of!(CsChrIns, npc_param_id);
         let row = unsafe { safe_read_i32(at) }?;
@@ -545,32 +439,12 @@ impl Chr {
 
     /// `CSChrBehaviorModule+0x30 rootMotion`, squared magnitude -- telemetry only.
     ///
-    /// Restored after being deleted as dead code. It was dead for one merge: the chaining layer
-    /// stopped using it when the watchdog's liveness test moved from "did the BODY move" to "did
-    /// the animation advance" -- which was the right change, because with locomotion broken every
-    /// attack translated nothing and the old test denied the whole moveset one clip at a time.
-    ///
-    /// The locomotion layer then needed the same field for a different question, and it is the
-    /// discriminator that separates the three surviving movement hypotheses. Read beside `staged`
-    /// and `published`: staged-but-not-published means `[vt+0x50]` never ran; published with zero
-    /// root motion means the vector never became a locomotion clip; published with root motion
-    /// while the position does not change means a clip is playing and something is holding the
-    /// body, which is the co-located player capsule the user suspected.
-    ///
-    /// **that last case is live, and it was wrongly closed once.** An earlier note eliminated the
-    /// capsule on the grounds that this field read zero -- so no clip was playing, so nothing
-    /// could be holding anything. A later run read `0.0031356404` here with the creature's
-    /// position identical to five decimals across thirteen seconds. One zero sample is not the
-    /// property "always zero", and treating it as one closed the user's own hypothesis on
-    /// evidence that did not support it.
-    ///
-    /// What still separates the two readings is which CLIP: |rootMotion| of `0.056` per frame is
-    /// walking pace at 60 fps, but an idle sway or a turn-in-place also translates a little. That
-    /// is why `anim` now prints on the same line -- a locomotion id there makes the body held,
-    /// an idle id makes it merely swaying, and neither needs another argument to settle.
-    ///
-    /// Squared, because nothing here needs the magnitude itself and a square root would be a
-    /// wasted instruction sixty times a second in service of a log line.
+    /// Read beside `staged` and `published`: staged-but-not-published means `[vt+0x50]` never
+    /// ran; published with zero root motion means the vector never became a locomotion clip;
+    /// published with root motion and a still position means a clip plays while something holds
+    /// the body (one run read `0.0031356404` with the position unchanged to five decimals for 13 s).
+    /// `0.056` per frame is walking pace at 60 fps, but idle sway also translates a little, so the
+    /// `anim` id printed on the same line tells the two apart.
     pub(crate) fn root_motion_squared(self) -> Option<f32> {
         let behavior = self.module(modules::BEHAVIOR)?;
         let [x, y, z] = read_vec3(behavior + chr_behavior_module::ROOT_MOTION)?;
@@ -603,8 +477,8 @@ impl Chr {
         self.chr_ctrl().is_some() && self.position().is_some()
     }
 
-    /// The creature's real `ComManipulator`, read from `ChrCtrl+0x18` -- never from `+0x3b0`,
-    /// which is where our thunk goes.
+    /// The creature's real `ComManipulator`, read from `ChrCtrl+0x18`, never from the `+0x3b0`
+    /// override.
     pub(crate) fn real_manipulator(self) -> Option<usize> {
         let ctrl = self.chr_ctrl()?;
         let manip = unsafe { safe_read_usize(ctrl + chr_ctrl::MANIPULATOR) }?;
@@ -613,12 +487,9 @@ impl Chr {
 
     /// Point the creature's real `ComManipulator` at our patched vtable.
     ///
-    /// # Why this replaced the `ChrCtrl+0x3b0` override
-    ///
-    /// The override worked -- `[vt+0x48]` really was no-oped through it -- but it created a second
-    /// object, and the engine does not only dispatch through that slot. Fourteen sites resolve
-    /// `chrManipulator ?? manipulator` and then use the answer as an object. The publish and the
-    /// consume are a matched pair, and they end up on opposite sides of that split:
+    /// Not a second object in the `ChrCtrl+0x3b0` override: fourteen sites resolve
+    /// `chrManipulator ?? manipulator` and use the answer as an object, which splits the matched
+    /// publish/consume pair across two objects:
     ///
     /// ```text
     /// publish:  FUN_1403cdc20(manip, vec)   writes ChrManipulator +0x10 AND +0x70
@@ -627,26 +498,11 @@ impl Chr {
     ///                                       then calls FUN_1403cd770 on the result
     /// ```
     ///
-    /// The old forwarding stub swapped `rcx` to the real manipulator, so `[vt+0x50]` published
-    /// into that object while `FUN_1403cbff0` read `+0x10` off the override's zeroes.
-    /// `FUN_1403cd4c0`, called on the same pointer two lines later, reads `+0x20`..`+0x50` and is
-    /// starved the same way.
+    /// (`FUN_1403cd4c0`, called on the same pointer, reads `+0x20`..`+0x50`.) So `+0x3b0` stays
+    /// `NULL`, which also avoids the `ChrCtrl::Unref` `DLPanic`.
     ///
-    /// **A correction to an earlier version of this note**, kept because the mistake is repeatable:
-    /// it cited `FUN_1403cbff0` as reading `+0x70` at `0x1403cc0b9`. That load is `ChrCtrl+0x70` --
-    /// `FUN_1403cbff0` takes a `ChrCtrl*`, not a manipulator. The citation came from a displacement
-    /// scan, which is exactly the inference `find-deobf-field-access.py` warns about in its own
-    /// help text: a displacement is not a struct. The mechanism survived the correction; the
-    /// evidence for it had to be re-derived through the getter above.
-    ///
-    /// One object cannot diverge from itself. `ChrCtrl+0x3b0` is now left NULL -- which also
-    /// retires the `ChrCtrl::Unref` DLPanic hazard the old design had to tiptoe around.
-    ///
-    /// # What this refuses
-    ///
-    /// The manipulator must still be the one this creature owns, and must still hold the exact
-    /// vptr the copy was taken from. Anything else means either a second copy of this mod or an
-    /// assumption that has stopped holding, and both are worse to overwrite than to decline.
+    /// Refuses unless the manipulator is still this creature's and still holds the exact vptr the
+    /// copy was taken from.
     pub(crate) fn install_manipulator_vtable(
         self,
         real_com: usize,
@@ -656,10 +512,8 @@ impl Chr {
         if self.real_manipulator() != Some(real_com) {
             return false;
         }
-        // `ChrCtrl+0x3b0` must be empty. This design deliberately leaves it null, so a non-null
-        // slot means something else owns this creature -- an older build of this mod, or another
-        // mod using the override the same way this one used to. Swizzling underneath that would
-        // give the creature two owners and one of them a stale vtable.
+        // A non-null `ChrCtrl+0x3b0` means another owner (an older build of this mod, or another
+        // mod) already drives this creature.
         let Some(ctrl) = self.chr_ctrl() else {
             return false;
         };
@@ -669,22 +523,16 @@ impl Chr {
         if unsafe { safe_read_usize(real_com) } != Some(original) {
             return false;
         }
-        // A pointer-sized store into a live game object, at an address just proven readable and
-        // proven to hold the value we expect. The engine reads it on its next virtual dispatch.
+        // Just proven readable and holding the expected vptr.
         unsafe { (real_com as *mut usize).write(patched) };
         true
     }
 
-    /// Put the creature's original vtable pointer back. The step that must happen.
+    /// Put the creature's original vtable pointer back.
     ///
-    /// Our patched table lives in a page we free, so a creature left pointing at it dispatches
-    /// through unmapped memory on its next tick. [`crate::possess::teardown`] orders this before
-    /// the `Thunk` is dropped for exactly that reason.
-    ///
-    /// An associated function, addressed by the recorded `real_com` rather than through the
-    /// `ChrIns`: the creature can be freed while possessed -- 23 release/retake cycles happened in
-    /// one session -- and a pointer chain that no longer resolves must not stop us putting the
-    /// vptr back. Four outcomes, and only one is a failure:
+    /// Our patched table lives in a page we free, so [`crate::possess::teardown`] orders this
+    /// before the `Thunk` is dropped. Addressed by the recorded `real_com` rather than through the
+    /// `ChrIns`, which can be freed while possessed. Four outcomes, one a failure:
     ///
     /// * the address will not read -- the object is gone, nothing to undo, success;
     /// * it holds our table -- restore it, success;
@@ -709,19 +557,13 @@ impl Chr {
     /// Co-locate: ask the engine to move this character to `position` facing `yaw`, on its own
     /// next `updatePos`.
     ///
-    /// **Nothing is called.** This fills the same request buffer the engine already drains every
-    /// frame for network ghosts -- `ChrCtrl::UpdatePositions` reads `chrProxyFlags`, calls
-    /// `ForceSetPosition` and `SetOrientation`, syncs the havok proxies, zeroes the accumulated
-    /// delta matrix and clears the flags. Two consequences worth naming:
+    /// Fills the request buffer the engine drains every frame for network ghosts:
+    /// `ChrCtrl::UpdatePositions` reads `chrProxyFlags`, calls `ForceSetPosition` and
+    /// `SetOrientation`, syncs the havok proxies, zeroes the delta matrix and clears the flags.
+    /// `ForceSetPosition` snaps `prevUpdatePosition` too (no per-frame fall delta), and the drain
+    /// pushes into `WorldChrManImp::GetNetChrSyncPositionUpdateBuffer`, so unmodded clients see it.
     ///
-    /// * **No fall damage.** `ForceSetPosition` snaps `prevUpdatePosition` as well as `position`,
-    ///   so the per-frame fall delta is zero rather than the distance we just moved.
-    /// * **Other players see it.** The same drain pushes the result into
-    ///   `WorldChrManImp::GetNetChrSyncPositionUpdateBuffer`, so an UNMODDED client sees the
-    ///   possessing player genuinely standing at the creature.
-    ///
-    /// `yaw` is EULER RADIANS in `.y`, not a quaternion: the drain feeds `SetOrientation`, which
-    /// feeds `EulerToQuat`.
+    /// `yaw` is Euler radians in `.y`: the drain feeds `SetOrientation`, which feeds `EulerToQuat`.
     pub(crate) fn request_move(self, position: [f32; 3], yaw: Option<f32>) -> bool {
         let Some(ctrl) = self.chr_ctrl() else {
             return false;
@@ -751,18 +593,15 @@ impl Chr {
 
     /// `ChrIns+0x6c teamType`, or `None` when the byte does not read.
     pub(crate) fn team_type(self) -> Option<u8> {
-        // Safety: as everywhere else here -- the read goes through `ReadProcessMemory`, so an
-        // unmapped address answers `None` instead of faulting.
+        // Safety: `ReadProcessMemory`-backed; an unmapped address answers `None`.
         unsafe { safe_read_u8(self.0 + chr_ins::TEAM_TYPE) }
     }
 
-    /// Put this character on `team`, which is what decides who its lock-on can and cannot see.
+    /// Put this character on `team`, which decides who its lock-on can see.
     ///
-    /// One byte, and `CS::ChrIns::GetTeamType` reads it directly -- but with two overrides above
-    /// it, and one of them can make this write invisible. A `SpecialEffect` carrying state info
-    /// `0x84` forces [`chr_ins::TEAM_TYPE_CHARMED`] anyway, which agrees with what possession
-    /// writes; a `ChrSlotSys` `TemporaryTeamType` slot, which is network state, wins outright. On
-    /// an ordinary offline enemy there is no such slot and this byte is the answer.
+    /// `CS::ChrIns::GetTeamType` has two overrides above this byte: a `SpecialEffect` with state
+    /// info `0x84` forces [`chr_ins::TEAM_TYPE_CHARMED`] (agreeing with possession), and a
+    /// `ChrSlotSys` `TemporaryTeamType` slot (network state) wins outright.
     pub(crate) fn set_team_type(self, team: u8) -> bool {
         write_u8(self.0 + chr_ins::TEAM_TYPE, team)
     }
@@ -770,10 +609,9 @@ impl Chr {
     /// `ChrIns+0xd0 lockOnTargetPos` -- where the lock-on system last put this character's lock
     /// point, in physics space.
     ///
-    /// Meaningful on the possessed creature because `camOverrideChrIns` has made it the lock-on
-    /// subject, so `FUN_140716260` writes this field on it every frame a lock is held. **Nothing
-    /// clears it when the lock is dropped**, so the value alone is not evidence that a lock exists;
-    /// [`crate::possess::intent::aim`] is where that is dealt with.
+    /// `camOverrideChrIns` makes the possessed creature the lock-on subject, so `FUN_140716260`
+    /// writes this every frame a lock is held. Nothing clears it on release; see
+    /// [`crate::possess::intent::aim`].
     pub(crate) fn lock_on_target_pos(self) -> Option<[f32; 3]> {
         read_vec3(self.0 + chr_ins::LOCK_ON_TARGET_POS)
     }
@@ -788,11 +626,8 @@ impl Chr {
         }
     }
 
-    /// Set the tint alpha and zero its modifier.
-    ///
-    /// Both, because the modifier is a per-frame DECAY: `SetFadeInOut` writes `-alpha/duration`
-    /// into it, which is why calling that function fades rather than holds. Writing the alpha
-    /// alone would work for one frame and then drift.
+    /// Set the tint alpha and zero its modifier, a per-frame decay (`SetFadeInOut` writes
+    /// `-alpha/duration` into it).
     pub(crate) fn set_alpha(self, alpha: f32) -> bool {
         let held = write_f32(self.0 + chr_ins::TINT_ALPHA_MULTIPLIER_MODIFIER, 0.0);
         write_f32(self.0 + chr_ins::TINT_ALPHA_MULTIPLIER, alpha) && held
@@ -818,12 +653,8 @@ impl Chr {
 
     /// Set or clear the no-attack debug flag, and always clear no-move.
     ///
-    /// `offset` comes from `layout::debug_flags_offset`, which answers `None` on a build nobody
-    /// measured -- so an unrecognised build never reaches this function and never writes eight
-    /// bytes off target into a live field.
-    ///
-    /// No-move is cleared unconditionally rather than left alone: the body is driven by
-    /// [`Self::request_move`], and a zeroed move vector would fight that write every frame.
+    /// `offset` comes from `layout::debug_flags_offset`. No-move is always cleared because the body
+    /// is driven by [`Self::request_move`].
     pub(crate) fn set_no_attack(self, offset: usize, on: bool) -> bool {
         let at = self.0 + offset;
         let Some(current) = (unsafe { safe_read_i32(at) }) else {
@@ -838,20 +669,12 @@ impl Chr {
         write_u32(at, flags)
     }
 
-    /// The creature's `AiIns`, proven to be the live AI object of this body.
+    /// The creature's `AiIns`, proven by an identity round trip to be the live AI object of this
+    /// body; the layout canary for every `AiIns` write.
     ///
-    /// **the layout canary, and it is an identity proof rather than a plausibility screen.** The
-    /// version this replaced checked only that `pathData` was a heap-aligned pointer to three
-    /// finite floats. That passed on every frame of a possession in which nothing moved, and it
-    /// was cited as evidence the offsets were right -- a canary that cannot fail is worse than no
-    /// canary, because it launders a guess into a fact.
-    ///
-    /// What makes an exact check possible is that `ComManipulator` **embeds** its
-    /// `CSComThinkOwner` at `+0xc8` instead of pointing at one. So the pointer `AiIns+0x0` holds
-    /// is not merely "a live object": it must equal `manipulator + 0xc8` to the byte. Walking on
-    /// from there, `CSComThinkOwner+0x10` must be the `ChrCtrl` we started from, and
-    /// `ChrManipulator+0xa8` must be the `ChrIns` we started from. Four addresses, three exact
-    /// equalities, one closed loop:
+    /// `ComManipulator` embeds its `CSComThinkOwner` at `+0xc8`, so `AiIns+0x0` must equal
+    /// `manipulator + 0xc8` exactly; `CSComThinkOwner+0x10` must be our `ChrCtrl` and
+    /// `ChrManipulator+0xa8` our `ChrIns`:
     ///
     /// ```text
     /// ChrIns --+0x58--> ChrCtrl --+0x18--> ComManipulator --+0xc0--> AiIns
@@ -861,21 +684,12 @@ impl Chr {
     ///                        +-- CSComThinkOwner+0x10 +--- == manip+0xc8 <-+
     /// ```
     ///
-    /// The manipulator is the real one, from `ChrCtrl+0x18`, never the thunk this crate installs
-    /// at `+0x3b0`: `ChrIns::GetAiInsFromManipulator` and `EnemyIns::GetChrManipulator` do not
-    /// consult the override, so the AI side of the engine still sees the creature's own
-    /// `ComManipulator` -- which is exactly what lets us write intent into fields the forwarded
-    /// `[vt+0x50]` then consumes. The thunk would fail leg three anyway, since it is a byte copy
-    /// whose embedded `comManipOwner` still names the object it was copied from.
-    ///
-    /// Every offset in that loop comes from the named 1.16.2 dump, and a build that moved any of
-    /// them cannot close it by accident -- which is exactly the failure mode
-    /// [`Self::write_move_intent`] must not have, because `AiIns` is `0xf0d0` bytes and a stray
-    /// write inside it faults on nothing and reports success.
+    /// The manipulator is the real one from `ChrCtrl+0x18`, which `ChrIns::GetAiInsFromManipulator`
+    /// and `EnemyIns::GetChrManipulator` also use. A build that moved any offset cannot close the
+    /// loop by accident; a stray write inside the `0xf0d0`-byte `AiIns` would fault on nothing.
     ///
     /// The `walkType` range check is the one soft conjunct: `CSAiFunc::MoveTo` writes `2 - walk`
-    /// and `ClearMoveRequest` writes `0`, so a live field holds `0..=2` and sixteen thousand other
-    /// values say the offset is not the field.
+    /// and `ClearMoveRequest` writes `0`, so a live field holds `0..=2`.
     fn validated_ai_ins(self) -> Option<usize> {
         let ctrl = self.chr_ctrl()?;
         let manip = self.real_manipulator()?;
@@ -900,7 +714,6 @@ impl Chr {
         if unsafe { safe_read_usize(owner + com_think_owner::CHR_CTRL) }? != ctrl {
             return None;
         }
-        // ...and the field the gate is written into currently holds a value the engine writes.
         let walk = unsafe { safe_read_i32(ai + ai_ins::WALK_TYPE) }?;
         if !(ai_ins::WALK_TYPE_STOP..=ai_ins::WALK_TYPE_RUN).contains(&walk) {
             return None;
@@ -918,12 +731,8 @@ impl Chr {
         read_vec3(target).map(|_| target)
     }
 
-    /// Read `AiIns.walkType` back, for telemetry only.
-    ///
-    /// A read-back is the half of the instrument that a write-side check cannot supply: a write
-    /// that "succeeded" and a field that holds the value are different claims, and the difference
-    /// is exactly the difference between "the engine ignored us" and "we never wrote". `None`
-    /// means the AI object did not validate this frame, which is itself the answer.
+    /// Read `AiIns.walkType` back, for telemetry only. `None` means the AI object did not validate
+    /// this frame.
     pub(crate) fn read_walk_type(self) -> Option<i32> {
         let ai = self.validated_ai_ins()?;
         unsafe { safe_read_i32(ai + ai_ins::WALK_TYPE) }
@@ -935,68 +744,35 @@ impl Chr {
         read_vec3(ai + ai_ins::WANT_TO_MOVE_TO)
     }
 
-    /// Write this frame's movement intent -- All four fields `CSAiFunc::MoveTo` writes.
+    /// Write this frame's movement intent -- all four fields `CSAiFunc::MoveTo` writes.
     ///
-    /// `wantToMoveTo` and `pathData->target` get the same point, because neither wins in every
-    /// branch of `AiIns::UpdateMovement`. That point is [`IntentWrite::aim`], which is the walk
-    /// target until something has called [`IntentWrite::aiming_at`] -- the two fields are what the
-    /// body faces. `walkType` is the gate that decides whether the engine builds a move vector
-    /// from them at all, and `turnTarget` is what makes the facing follow them; see
-    /// [`crate::possess::intent`] for the direction those point in and why it was backwards until
-    /// 2026-09-02.
-    ///
-    /// Gated on [`Self::validated_ai_ins`], so a build whose `AiIns` layout has moved gets no
-    /// writes at all rather than four wrong ones. It returns whether the stores happened, not
-    /// whether they survived: see [`Self::read_move_intent`] for why surviving is not this
-    /// function's business any more.
+    /// `wantToMoveTo` and `pathData->target` both get [`IntentWrite::aim`] (the walk target until
+    /// [`IntentWrite::aiming_at`] is called), because neither wins in every branch of
+    /// `AiIns::UpdateMovement`; the body faces it. The walk direction itself is staged by the driver
+    /// at `ComManipulator+0x140`. Gated on [`Self::validated_ai_ins`]; returns whether the stores
+    /// happened, not whether they survived (see [`Self::read_move_intent`]).
     pub(crate) fn write_move_intent(self, write: IntentWrite) -> bool {
         let Some(ai) = self.validated_ai_ins() else {
             return false;
         };
-        // The aim point, not the walk target, and the two are the same value until something has
-        // called `IntentWrite::aiming_at`. Both fields get it because neither wins in every branch
-        // of `AiIns::UpdateMovement`, and because what the body faces is derived from
-        // `wantToMoveTo` -- see [`crate::possess::intent::aim`]. The walk target reaches the engine
-        // by a different route entirely: the driver measures the move direction from
-        // `IntentWrite::target` and stages it at `ComManipulator+0x140`.
         let value = FloatVector4::new(write.aim[0], write.aim[1], write.aim[2], 1.0);
-        // `pathData->target` is a bonus and is no longer a precondition. It is the answer to
-        // branch two of `AiIns::UpdateMovement` and costs one store, but the request is
-        // `wantToMoveTo` + `walkType` + `turnTarget`; gating all three on the optional fourth is
-        // how one bad frame becomes permanent. `CS::AiIns::ClearMoveRequest` calls
-        // `FUN_1402e7640(pathData)` -> `AiPathData::ClearFollowPathParams`, and the crate never
-        // rebuilds a path (that is `FUN_1402c65e0`, the third thing `CSAiFunc::MoveTo` does and
-        // the one this crate does not reproduce) -- so anything that made this resolve `None` used
-        // to silence the whole move request for the rest of the possession.
+        // Optional: `CS::AiIns::ClearMoveRequest` calls `FUN_1402e7640(pathData)` ->
+        // `AiPathData::ClearFollowPathParams`, and this crate never rebuilds a path
+        // (`FUN_1402c65e0`), so the other three must not depend on it.
         let path = self
             .ai_path_target()
             .is_some_and(|target_at| write_vec4(target_at, value));
         let want = write_vec4(ai + ai_ins::WANT_TO_MOVE_TO, value);
-        // Every one of the four, every frame, and none of them short-circuited: a gait written
-        // without a target walks the body somewhere stale, and a target written without a gait is
-        // the failure this function shipped with.
+        // None short-circuited: each field is written every frame.
         let walk = write_i32(ai + ai_ins::WALK_TYPE, write.walk_type);
         let turn = write_i32(ai + ai_ins::TURN_TARGET, write.turn_target);
-        // `path` is deliberately not in the verdict: it is the optional store above, and a
-        // creature whose path data has been cleared still takes a perfectly good move request.
         let _ = path;
         want && walk && turn
     }
 
-    /// What `walkType` and `wantToMoveTo.x` hold right now -- the read-back instrument, kept
-    /// deliberately separate from [`Self::write_move_intent`]'s verdict.
-    ///
-    /// It used to be part of that verdict, on the reasoning that the game thread cannot write
-    /// between our store and our load. That reasoning was wrong and the instrument is what proved
-    /// it: on roughly half of all frames the pair reads back as `walkType = 0` with
-    /// `wantToMoveTo` equal to the body's own position, which is `AiIns::ClearMoveRequest`'s exact
-    /// signature. The goal machine is a genuine competing writer and losing that race is now
-    /// expected, not a fault -- so folding it into a boolean made the caller log "the layout is
-    /// wrong" about a healthy possession.
-    ///
-    /// It stays because it is the only instrument this problem has ever had, and because it is how
-    /// anyone checks that the manipulator path in [`Self::write_manipulator_move`] is carrying the
-    /// movement the AI path keeps losing.
+    /// What `walkType` and `wantToMoveTo.x` hold right now -- telemetry, not part of
+    /// [`Self::write_move_intent`]'s verdict: on about half of frames the goal machine has already
+    /// run `AiIns::ClearMoveRequest` (`walkType = 0`, `wantToMoveTo` at the body's position).
     pub(crate) fn read_move_intent(self) -> Option<(i32, f32)> {
         let ai = self.validated_ai_ins()?;
         let walk = unsafe { safe_read_i32(ai + ai_ins::WALK_TYPE) }?;
@@ -1004,11 +780,8 @@ impl Chr {
         Some((walk, target_x))
     }
 
-    /// What sits in the staging slot the engine publishes from, all four components.
-    ///
-    /// This crate no longer writes it -- the manual stage was a workaround for the starvation the
-    /// vtable swizzle removed, and leaving it in was what made movement unnatural. Reading it is
-    /// still the cheapest proof that `[vt+0x50]` is computing a move vector of its own.
+    /// What sits in the staging slot the engine publishes from, all four components; proof that
+    /// `[vt+0x50]` is computing a move vector.
     pub(crate) fn staged_move_vector(self) -> Option<[f32; 4]> {
         read_vec4(self.real_manipulator()? + manipulator::PENDING_MOVE_VECTOR)
     }
@@ -1016,22 +789,16 @@ impl Chr {
     /// What the engine has published at `ChrManipulator+0x10`, all four components.
     ///
     /// The consume side is `FUN_1403cd770` -- `MOVUPS XMM0,[RCX+0x10]; MOVAPS [RDX],XMM0; RET` --
-    /// called by `FUN_1403cbff0` on `chrManipulator ?? manipulator`. With the swizzle that is one
-    /// object, so this is the same field `FUN_1403cdc20` publishes into and the divergence that
-    /// starved locomotion cannot recur.
-    ///
-    /// `w` is `dot(direction, modelMatrix.row4)`, row4 being the translation row, so it tracks the
-    /// creature's position and is meant to. `[vt+0x50]` computes the same value.
+    /// called by `FUN_1403cbff0` on `chrManipulator ?? manipulator`, which with the vtable swizzle
+    /// is the object `FUN_1403cdc20` publishes into. For `w`, see [`read_vec4`].
     pub(crate) fn published_move_vector(self) -> Option<[f32; 4]> {
         read_vec4(self.real_manipulator()? + manipulator::PUBLISHED_MOVE_VECTOR)
     }
 
-    /// `ChrCtrl.chrProxyFlags` -- kept as a logged control, not a suspect.
+    /// `ChrCtrl.chrProxyFlags`, logged as a control.
     ///
-    /// `CS::ChrCtrl::ShouldUpdateAi` returns false when this is non-zero, and `[vt+0x50]` returns
-    /// on it before publishing anything, so a latched value would starve movement while every
-    /// write reported success. It reads `0` on a possessed creature, measured. It stays visible so
-    /// nobody re-derives the suspicion.
+    /// `CS::ChrCtrl::ShouldUpdateAi` returns false when it is non-zero, and `[vt+0x50]` returns on
+    /// it before publishing. Measured `0` on a possessed creature.
     pub(crate) fn chr_proxy_flags(self) -> Option<u32> {
         let at = self.chr_ctrl()? + chr_ctrl::CHR_PROXY_FLAGS;
         unsafe { safe_read_i32(at) }.map(|flags| flags as u32)
@@ -1039,11 +806,8 @@ impl Chr {
 
     /// Stop the creature, the way `CS::AiIns::ClearMoveRequest` stops one.
     ///
-    /// Called on release rather than left to the AI. Goal selection comes back the moment
-    /// `ChrCtrl+0x3b0` is cleared and its next `Activate` writes `walkType` itself -- but "next"
-    /// is a frame or more away, and until then a released creature would still be carrying our
-    /// last run order toward a point the player picked, which looks exactly like the mod failing
-    /// to let go.
+    /// Called on release: goal selection's next `Activate` writes `walkType` itself, but a frame
+    /// or more later, and until then the creature would keep our last run order.
     pub(crate) fn stop_move_intent(self) -> bool {
         let Some(at) = self.position() else {
             return false;
@@ -1053,14 +817,9 @@ impl Chr {
 
     /// The physics capsule's horizontal half-extent, in metres -- `CSChrPhysicsModule+0x344`.
     ///
-    /// The field that decides overlap, which is why the spawn layer reads it and why the camera
-    /// layer (which cares how tall the subject is) reads its neighbour instead. Both offsets are
-    /// the camera layer's, deliberately: they are one pair of numbers with one proof, and a second
-    /// copy here would be a second thing to be wrong about.
-    ///
-    /// Populated by `CSChrPhysicsModule::InitForEnemy` from `NpcParam.hitRadius`, so it does not
-    /// read until the character is built -- which is exactly why the spawn layer places the
-    /// creature after readiness rather than at creation.
+    /// The field that decides overlap; the offset is the camera layer's. Populated by
+    /// `CSChrPhysicsModule::InitForEnemy` from `NpcParam.hitRadius`, so the spawn layer places the
+    /// creature after readiness.
     pub(crate) fn hit_radius(self) -> Option<f32> {
         let at = self.physics()? + crate::camera::layout::chr_physics_module::HIT_RADIUS;
         unsafe { safe_read_f32(at) }.filter(|v| v.is_finite())
@@ -1069,10 +828,8 @@ impl Chr {
     /// The capsule height, `CSChrPhysicsModule+0x340` -- what `ChrIns::GetPhysicsHitHeight`
     /// returns.
     ///
-    /// Named in [`crate::camera::layout`] alongside the radius above, for the same reason: the
-    /// two are one pair of numbers with one proof, and this crate keeps exactly one copy of them.
-    /// The camera layer reads it to size the framing; [`crate::possess::body_size`] reads it on
-    /// both characters, because what it needs is the ratio.
+    /// Named in [`crate::camera::layout`] with the radius. [`crate::possess::body_size`] reads it
+    /// on both characters for the ratio.
     pub(crate) fn hit_height(self) -> Option<f32> {
         let at = self.physics()? + crate::camera::layout::chr_physics_module::HIT_HEIGHT;
         unsafe { safe_read_f32(at) }.filter(|v| v.is_finite())
@@ -1080,24 +837,18 @@ impl Chr {
 
     /// The render scale on this character's `ChrCtrl`, `{X, Y, Z}`.
     ///
-    /// Read at possession start so release can put back what was actually there rather than
-    /// assuming `1.0`. That is the constructor's value and what a stock body carries, but it is
-    /// not what a body some other mod has already scaled carries.
+    /// Read at possession start so release restores what was there (another mod may have scaled
+    /// it from the constructor's `1.0`).
     pub(crate) fn body_scale(self) -> Option<[f32; 3]> {
         read_vec3(self.chr_ctrl()? + chr_ctrl::SCALE_SIZE)
     }
 
     /// Set the render scale, writing both copies the way `ChrCtrl::SetScaleSize` does.
     ///
-    /// **Nothing is called**, and that is the same trade this crate makes everywhere else: the
-    /// function's entire body is two three-float stores, one into `ChrCtrl` and one into the
-    /// `CSChrDataModule` it reaches through `owner->modules[0]`, so writing the fields is calling
-    /// it -- and the crate spends no game address for it. The byte proof, including that both
-    /// displacements are identical on 1.16.2 and 1.17, is on
-    /// [`super::layout::chr_ctrl::SCALE_SIZE`].
-    ///
-    /// This is the render transform only. It does not move the physics capsule, so the body's
-    /// collision and hurtbox stay exactly where they were -- see [`crate::possess::body_size`].
+    /// The function's whole body is two three-float stores, into `ChrCtrl` and into the
+    /// `CSChrDataModule` at `owner->modules[0]` (byte proof on
+    /// [`super::layout::chr_ctrl::SCALE_SIZE`]). Render transform only; collision and hurtbox do not
+    /// move -- see [`crate::possess::body_size`].
     pub(crate) fn set_body_scale(self, scale: [f32; 3]) -> bool {
         if !scale.iter().all(|v| v.is_finite() && *v > 0.0) {
             return false;
@@ -1117,12 +868,11 @@ impl Chr {
         wrote
     }
 
-    /// Tell the engine this character was last standing here.
+    /// Tell the engine this character was last standing here, a fall-death safety write.
     ///
-    /// **this is a fall-death SAFETY write and not a cosmetic one.** `CSChrFallModule`'s landing
-    /// handler computes the fall it is about to charge for as
-    /// `lastGroundedPosition.y - GetPosition().y` -- byte-proven in both images, uniquely, at
-    /// 1.16.2 `0x14044dd1f` and 1.17 `0x14044e27f`:
+    /// `CSChrFallModule`'s landing handler charges a fall of
+    /// `lastGroundedPosition.y - GetPosition().y` -- byte-proven, unique in both images, at 1.16.2
+    /// `0x14044dd1f` and 1.17 `0x14044e27f`:
     ///
     /// ```text
     /// 48 8b 88 90 01 00 00   MOV RCX,[RAX+0x190]     ; ChrIns->modules
@@ -1133,37 +883,17 @@ impl Chr {
     /// f3 0f 5c 70 04         SUBSS  XMM6,[RAX+0x4]   ; - position.y
     /// ```
     ///
-    /// -- and above `DAT_14329e658` (`0.30 m`) `CSChrFallModule::Update` dispatches the landing
-    /// notification through the character's manipulator vtable slot `+0x80`, and above the damage
-    /// thresholds it charges `hpMax * ratio` through `CSChrDataModule::ChangeHP` with
-    /// `deathType = Fall`.
+    /// Above `DAT_14329e658` (`0.30 m`) `CSChrFallModule::Update` dispatches the landing
+    /// notification through manipulator vtable slot `+0x80`, and above the damage thresholds it
+    /// charges `hpMax * ratio` through `CSChrDataModule::ChangeHP` with `deathType = Fall`. The
+    /// damage is gated by `FUN_14044e730` on `IsImmuneToAttack` (`CALL [R9+0x1d8]` at
+    /// `0x14044e866`), so [`chr_ins::INVINCIBLE`] covers a running possession; this write covers
+    /// the frames either side, when the bit is off. [`Self::request_move`] leaves this field alone.
     ///
-    /// **corrected 2026-09-02: the damage half does consult `IsImmuneToAttack`, and this doc said
-    /// the opposite.** `FUN_14044e730` gates it, and at `0x14044e866` it is
-    /// `MOV RCX,RAX ; MOV R9,[RAX] ; CALL [R9+0x1d8] ; TEST AL,AL ; JNZ 0x14044e79a`, where
-    /// `0x14044e79a` is `XOR EAX,EAX; RET` -- and `[vtable+0x1d8]` is the slot
-    /// [`chr_ins::INVINCIBLE`] already documents as `ChrIns::IsImmuneToAttack`. So the bit alone
-    /// stops a possessed body being charged for a fall, and this write is not what keeps the body
-    /// alive while a possession is running.
-    ///
-    /// It is what keeps it alive on the frames either side of one, when the bit is off and the
-    /// field still names whatever height the possession left it at -- which is why the value
-    /// written is clamped rather than copied. See [`fall`].
-    ///
-    /// [`Self::request_move`] snaps `position` and `prevUpdatePosition` and leaves this field
-    /// alone, so a body carried through a leaping creature's arc lands reading a fall it never
-    /// took. Writing it alongside the move is not a lie to the engine: the body is being put here,
-    /// so here is where it last stood.
-    ///
-    /// # The clamp, which is the part that survives a body the world has moved
-    ///
-    /// `Y` is pinned at the co-location target or at the body's own current height, whichever is
-    /// lower -- [`fall::grounded_pin`], which carries the reasoning and the tests. The body keeps
-    /// its own full-size character proxy while it is being carried (`ChrCtrl::updatePos` runs a
-    /// whole `CSChrPhysicsModule::doUpdates` immediately after draining our teleport), so it can
-    /// end up below the point we placed it on. Pinning the field at the creature's height in that
-    /// state stores a fall the body never took, and the engine charges for it the moment the bit
-    /// that currently hides it comes off.
+    /// `Y` is clamped by [`fall::grounded_pin`] to the lower of the target and the body's own
+    /// height: the body keeps its full-size proxy while carried (`ChrCtrl::updatePos` runs
+    /// `CSChrPhysicsModule::doUpdates` right after draining our teleport), so it can sit below the
+    /// placed point.
     pub(crate) fn pin_last_grounded(self, position: [f32; 3]) -> bool {
         let Some(physics) = self.physics() else {
             return false;
@@ -1171,8 +901,6 @@ impl Chr {
         if !position.iter().all(|v| v.is_finite()) {
             return false;
         }
-        // The body's own `Y`, read straight out of `position.y` rather than through
-        // `Self::position` so the module pointer chain is walked once.
         let body_y = unsafe { safe_read_f32(physics + chr_physics_module::POSITION + 4) };
         let pinned = fall::grounded_pin(position, body_y);
         write_vec4(
@@ -1181,12 +909,8 @@ impl Chr {
         )
     }
 
-    /// Everything the fall path reads off this character, in one pointer walk.
-    ///
-    /// For the co-location telemetry, and for nothing else: no decision in this crate is taken on
-    /// it. A body whose physics module does not resolve reports every field as `None` rather than
-    /// failing the caller, because the line is worth writing either way -- "the body did not read"
-    /// is the single most useful thing it can say on the frame a possession goes wrong.
+    /// Everything the fall path reads off this character, in one pointer walk; co-location
+    /// telemetry only. An unresolved physics module reports every field as `None`.
     pub(crate) fn fall_state(self) -> FallState {
         let Some(physics) = self.physics() else {
             return FallState::default();
@@ -1224,8 +948,7 @@ pub(crate) fn main_player() -> Option<Chr> {
 /// `WorldChrManImp::GetMainPlayerIns` and four siblings read. `PlayerIns::IsMainPlayerIns`
 /// compares against the raw `WorldChrManImp+0x1e508` and ignores the override, so the ~670
 /// identity, damage and save consumers keep pointing at the real player while the ~40 camera and
-/// lock-on consumers follow the creature. **That split is the safety property**; repointing
-/// `mainPlayerIns` instead is a proven hard blocker (`PlayerIns` is `0x740` and `EnemyIns` is
+/// lock-on consumers follow the creature. Repointing `mainPlayerIns` instead is a hard blocker (`PlayerIns` is `0x740` and `EnemyIns` is
 /// `0x5e0`, and `PlayerIns.playerGameData@+0x580` aliases `EnemyIns.manipulator@+0x580`, so null
 /// guards never fire).
 ///
@@ -1255,12 +978,9 @@ pub(crate) fn camera_override_is(chr: Chr) -> bool {
 
 /// Metres from the possessed creature to the nearest other live enemy.
 ///
-/// What the moveset dispatcher bands on. Not a lock-on distance: `CSLockTgtMan` is not modelled by
-/// this crate and reaching it would need an offset nobody here has verified on 1.17, so this is
-/// the nearest hostile instead and the module docs say so rather than implying otherwise.
-///
-/// The player's own body is excluded for free -- it is `ChrType::Player`, and co-located with the
-/// creature anyway, so including it would report every attack as point-blank.
+/// What the moveset dispatcher bands on. Not a lock-on distance: `CSLockTgtMan` is not modelled
+/// and has no offset verified on 1.17. The player's co-located body is `ChrType::Player`, so it is
+/// excluded.
 ///
 /// `None` means nothing is within the fifty-unit search radius, which the dispatcher reads as
 /// [`crate::moveset::dispatch::Band::Far`]. Called only on a frame with a press, because it walks
@@ -1270,16 +990,14 @@ pub(crate) fn nearest_hostile_distance(creature: Chr) -> Option<f32> {
         mode: TargetMode::Nearest,
         ..TargetSettings::default()
     };
-    // `pick_target` excludes the character it is given by address, so passing the creature makes
-    // it "nearest enemy to the creature, that is not the creature".
+    // `pick_target` excludes the character it is given.
     let (target, _) = pick_target(settings, creature);
     let (from, to) = (creature.position()?, target?.position()?);
     let squared = (to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2) + (to[2] - from[2]).powi(2);
     squared.is_finite().then(|| squared.sqrt())
 }
 
-/// Why a target could not be found. Carried into the refusal so the player is told which of the
-/// four modes looked and what it saw, rather than "no target".
+/// Why a target could not be found, by mode, for the refusal message.
 pub(crate) fn describe_no_target(mode: TargetMode, candidates: usize) -> String {
     match mode {
         TargetMode::LockOn => {
@@ -1289,11 +1007,7 @@ pub(crate) fn describe_no_target(mode: TargetMode, candidates: usize) -> String 
             format!("no enemy within reach ({candidates} loaded)")
         }
         TargetMode::ChrId => format!("no loaded enemy matches chr_id ({candidates} loaded)"),
-        // UNREACHABLE in practice, and spelled out rather than swept under a `_` arm. The engine
-        // returns into `begin_spawn` before any search happens, so `spawn` never reaches a
-        // target-not-found path -- but a wildcard here would also silently swallow the next mode
-        // somebody adds, and this is the message that would be printed if the interception ever
-        // stopped working.
+        // Unreachable while the engine diverts spawn mode into `begin_spawn` before any search.
         TargetMode::Spawn => {
             "spawn mode creates a character rather than searching for one, so this refusal means \
              the spawn path was not taken"
@@ -1304,9 +1018,7 @@ pub(crate) fn describe_no_target(mode: TargetMode, candidates: usize) -> String 
 
 /// How far a `nearest`/`crosshair` search will reach, in physics-space units squared.
 ///
-/// Bounded rather than global: possessing something on the other side of the map because it
-/// happened to be the closest thing loaded is not a feature, it is a bug the player cannot see the
-/// cause of. Fifty units is comfortably past melee range and short of the next encounter.
+/// Fifty units: past melee range and short of the next encounter.
 const MAX_TARGET_DISTANCE_SQUARED: f32 = 50.0 * 50.0;
 
 /// Find the character `settings` selects, and count what was considered.
@@ -1316,18 +1028,12 @@ pub(crate) fn pick_target(settings: TargetSettings, player: Chr) -> (Option<Chr>
     let Ok(world_chr_man) = (unsafe { WorldChrMan::instance() }) else {
         return (None, 0);
     };
-    // The lock-on handle lives on the `PlayerIns`, and `main_player` is an `OwnedPtr`, so the
-    // dereference is explicit rather than inferred -- a `&OwnedPtr<PlayerIns>` and a `&PlayerIns`
-    // are different things and the compiler is right to say so.
     let locked_on = world_chr_man
         .main_player
         .as_ref()
         .map(|player| player.locked_on_enemy);
 
-    // The four ChrSets that hold no enemies, excluded by address rather than by index -- an index
-    // would be one more reverse-engineered constant to be wrong about. This is the same walk
-    // `er-enemynpc-effects` uses, which is the only enemy enumeration in this repo with runtime
-    // evidence behind it.
+    // The four ChrSets that hold no enemies, by address; the same walk `er-enemynpc-effects` uses.
     let excluded = [
         core::ptr::from_ref(&world_chr_man.player_chr_set) as usize,
         core::ptr::from_ref(&world_chr_man.ghost_chr_set) as usize,
@@ -1354,9 +1060,8 @@ pub(crate) fn pick_target(settings: TargetSettings, player: Chr) -> (Option<Chr>
             if at == player.address() || chr_ins.chr_type != ChrType::Npc {
                 continue;
             }
-            // The game leaves `special_effect` null on a character that is still being
-            // constructed, and reading through it is a live crash this repo has already captured.
-            // Read it as a raw pointer so a half-built character is a skip.
+            // `special_effect` is null on a character still being constructed, and reading
+            // through it crashes; read it as a raw pointer and skip.
             let special_effect =
                 unsafe { *(core::ptr::from_ref(&chr_ins.special_effect).cast::<usize>()) };
             if special_effect == 0 {
@@ -1382,11 +1087,7 @@ pub(crate) fn pick_target(settings: TargetSettings, player: Chr) -> (Option<Chr>
                         return (Some(chr), candidates);
                     }
                 }
-                // CROSSHAIR is nearest today, and says so rather than pretending. Picking what the
-                // camera centre is pointed at needs the camera's own forward vector, which is a
-                // piece of reverse engineering this layer does not have; `nearest` is the honest
-                // fallback and the mode is kept so the config does not have to change when it
-                // lands.
+                // Crosshair behaves as nearest until the camera's forward vector is reversed.
                 TargetMode::Nearest | TargetMode::Crosshair => {
                     let (Some(from), Some(to)) = (player_position, chr.position()) else {
                         continue;
@@ -1400,9 +1101,7 @@ pub(crate) fn pick_target(settings: TargetSettings, player: Chr) -> (Option<Chr>
                         best = Some((distance, chr));
                     }
                 }
-                // Spawn mode has no search to do: the engine intercepts it before this walk. The
-                // arm is explicit rather than a wildcard so that adding a mode that does search is
-                // a compile error here instead of a mode that silently matches nothing.
+                // Intercepted by the engine before this walk.
                 TargetMode::Spawn => {}
             }
         }
@@ -1413,9 +1112,7 @@ pub(crate) fn pick_target(settings: TargetSettings, player: Chr) -> (Option<Chr>
 /// Read the left thumbstick as a movement request. `None` when no pad is connected, or when the
 /// stick is inside the deadzone.
 pub(crate) fn read_move_stick(movement: &crate::settings::MovementSettings) -> Option<Stick> {
-    // The pad wins when it is deflected, so a player holding both does not fight themselves.
-    // `read_left_stick` answering `None` means no pad is attached at all; a resting stick answers
-    // `Some` and then falls inside the deadzone, and both end up here.
+    // A deflected pad wins over the keys; no pad and a resting stick both fall through.
     if let Some(stick) = crate::input::read_left_stick().and_then(|(x, y)| Stick::from_xinput(x, y))
     {
         return Some(stick);
@@ -1431,13 +1128,9 @@ pub(crate) fn read_move_stick(movement: &crate::settings::MovementSettings) -> O
 
 /// Everyone else in the session, reduced to what the net-damage ledger needs.
 ///
-/// Walks `WorldChrMan.player_chr_set` -- the set that holds player characters, which is precisely
-/// the population `FUN_14044a1b0` sorts into categories 1 and 2. Nothing here resolves a game
-/// address: the main player is identified by pointer against `WorldChrMan.main_player`, and
-/// everything else in that set is another human's character.
-///
-/// The set holds a handful of entries at most, but the caller still samples on a cadence rather
-/// than per frame -- see [`crate::possess::netdamage::Ledger::due`].
+/// Walks `WorldChrMan.player_chr_set`, the population `FUN_14044a1b0` sorts into categories 1
+/// and 2; the main player is identified by pointer against `WorldChrMan.main_player`. Sampled on
+/// a cadence, see [`crate::possess::netdamage::Ledger::due`].
 pub(crate) fn players_in_world() -> Vec<netdamage::Seen> {
     let Ok(world_chr_man) = (unsafe { WorldChrMan::instance() }) else {
         return Vec::new();
@@ -1449,9 +1142,7 @@ pub(crate) fn players_in_world() -> Vec<netdamage::Seen> {
     let mut seen = Vec::new();
     for player in world_chr_man.player_chr_set.characters() {
         let at = core::ptr::from_ref(&player.chr_ins) as usize;
-        // Same guard the target search uses: the game leaves `special_effect` null on a character
-        // that is still being constructed, and reading through a half-built one is a live crash
-        // this repo has already captured.
+        // Same half-built-character guard as `pick_target`.
         let special_effect =
             unsafe { *(core::ptr::from_ref(&player.chr_ins.special_effect).cast::<usize>()) };
         if special_effect == 0 {
@@ -1471,23 +1162,12 @@ pub(crate) fn players_in_world() -> Vec<netdamage::Seen> {
 
 /// The last player-versus-player damage packet this process received.
 ///
-/// `WorldChrManImp`'s packet pump dequeues every arriving `Packet15` into one function-static
-/// buffer and never clears it, so reading that buffer answers the question no amount of local
-/// telemetry could: when nobody's HP moves, did the other player's damage arrive?
-///
-/// Read-only, and the only game address this module resolves for the net-damage watch -- one
-/// 2.7.2.0 data RVA, refused rather than guessed on any other build. See
-/// [`crate::possess::layout::packet15_receive`] for the pump's own instruction sequence and for
-/// why the damage is an `i16`.
-///
-/// `None` means the build is unmeasured or the read faulted, which the ledger reports as such
-/// rather than as an absence of packets.
+/// Read-only, from one 2.7.2.0 data RVA refused on any other build; see
+/// [`crate::possess::layout::packet15_receive`]. `None` means the build is unmeasured or the read
+/// faulted, which the ledger reports as such rather than as no packets.
 pub(crate) fn last_received_damage_packet() -> Option<netdamage::ReceivedPacket> {
-    // Refused on any build other than 2.7.2.0.
     let base = game_rva_named(packet15_receive::BUFFER_RVA, "PACKET15_RECEIVE_BUFFER_RVA").ok()?;
-    // Handles are two `u32`s side by side; read them as one `usize` so a partial read is a miss
-    // rather than half a handle. `safe_read_usize` is `ReadProcessMemory`, so an address that has
-    // somehow gone bad answers `None` instead of raising.
+    // Each handle is two `u32`s read as one `usize`, so a partial read is a miss.
     let dealer = unsafe { safe_read_usize(base + packet15_receive::DEALER_HANDLE) }? as u64;
     let victim = unsafe { safe_read_usize(base + packet15_receive::VICTIM_HANDLE) }? as u64;
     let damage = unsafe { safe_read_u16(base + packet15_receive::DAMAGE) }? as i16;

@@ -1,10 +1,7 @@
 use crate::prelude::*;
 
-/// `base + rva`, or `None` on any build but 2.7.2.0.
-///
-/// Every portrait call below used to transmute a hand-built `base + rva`, which on another build
-/// calls whatever occupies the 2.7.2.0 address with nothing to refuse it. A refusal costs one
-/// portrait frame; the alternative executes an arbitrary address on the render path.
+/// `base + rva`, or `None` on any build but 2.7.2.0, so another build never calls an arbitrary
+/// address on the render path.
 #[cfg(windows)]
 fn portrait_fn(rva: usize, what: &'static str) -> Option<usize> {
     er_game_base::mem::game_rva_named(rva as u32, what).ok()
@@ -14,13 +11,7 @@ fn portrait_fn(rva: usize, what: &'static str) -> Option<usize> {
 ///
 /// # Safety
 ///
-/// No precondition on the address: every game read goes through the fault-tolerant
-/// `safe_read_*` helpers, so 0, a freed pointer, or wholly unmapped memory returns the
-/// empty/`None` result rather than faulting.
-///
-/// What the caller owns is INTERPRETATION: a successful read only proves those bytes
-/// were mapped at that instant, not that they are the object this expects, and another
-/// thread may overwrite them immediately afterwards. Treat the result as a sample.
+/// Any address is accepted (every read is `safe_read_*`); a successful read is only a sample.
 pub unsafe fn read_quat(addr: usize) -> Option<[f32; 4]> {
     Some([
         f32::from_bits(unsafe { safe_read_i32(addr) }? as u32),
@@ -35,9 +26,8 @@ pub unsafe fn read_quat(addr: usize) -> Option<[f32; 4]> {
 /// `updateBoneModelSpace` original we are about to call rebuilds the final rendered pose with the
 /// look-at baked in. Runs on the render thread inside the hook; every read is fault-guarded + bounded.
 unsafe fn lookat_write_local(holder: usize) {
-    // Realtime mode owns the write+recompute+draw from the draw-phase task (composing from a latched
-    // base). The detour must then be a pure passthrough -- a second post-multiply here would double-apply
-    // the rotation onto the same frame's local pose. See `profile_lookat_realtime_draw_tick`.
+    // Realtime mode writes from the draw-phase task; a second post-multiply here would apply the
+    // rotation twice.
     if PROFILE_LOOKAT_REALTIME.load(Ordering::SeqCst) {
         return;
     }
@@ -114,16 +104,9 @@ unsafe fn lookat_write_local(holder: usize) {
 ///
 /// # Safety
 ///
-/// Do not call this directly. It is the detour body MinHook installs over the game's
-/// `updateBoneModelSpace`, so it may only be entered by that patched call site, on the game thread
-/// that made the call, with the arguments and `extern "system"` ABI the original declares.
-///
-/// It calls the saved original through a `transmute` of the trampoline address held in
-/// `PROFILE_LOOKAT_HOOK_ORIG`; that static must hold the trampoline this detour was installed with,
-/// or the call transfers to an arbitrary address.
-///
-/// `holder` is only written to when it matches a holder this crate itself registered in
-/// `PROFILE_LOOKAT_HOLDERS`; any other value is passed straight through untouched.
+/// MinHook detour over `updateBoneModelSpace`; only the patched call site may enter it.
+/// `PROFILE_LOOKAT_HOOK_ORIG` must hold this detour's trampoline. Only holders registered in
+/// `PROFILE_LOOKAT_HOLDERS` are written.
 pub unsafe extern "system" fn update_bone_model_space_hook(holder: usize) {
     if holder != 0 {
         let ours = PROFILE_LOOKAT_HOLDERS
@@ -170,9 +153,7 @@ pub fn install_lookat_hook() {
                 ));
                 return;
             }
-            // The handle is deliberately dropped here without ceremony: `MhHook` is three raw
-            // pointers with no `Drop`, and MinHook owns the installed detour keyed by target
-            // address -- so letting the handle go does not uninstall the hook.
+            // Dropping the handle does not uninstall: `MhHook` has no `Drop`.
         }
         Err(status) => {
             append_autoload_debug(format_args!("lookat-hook: MhHook::new failed: {status:?}"));
@@ -214,15 +195,13 @@ unsafe fn lookat_recompute_fn() -> Option<unsafe extern "system" fn(usize)> {
 ///
 /// # Safety
 ///
-/// `holder` is read through fault-guarded helpers, but on success this writes bone
-/// quaternions and dirty flags into the game's live `PoseHolder` and then calls the game's
-/// `updateBoneModelSpace`. The caller must guarantee:
+/// Writes bone quaternions and dirty flags into the live `PoseHolder`, then calls
+/// `updateBoneModelSpace`. The caller guarantees:
 ///
-/// * `holder` is a live Havok `PoseHolder` whose model is currently built -- writing pose
-///   bytes into an arbitrary address is corruption, and the recompute call dereferences it;
-/// * the call happens on the render thread inside the draw phase, between the engine's own
-///   pose update and the draw that skins from it, so the write is not raced;
-/// * `slot_idx` is a valid index into `PROFILE_LOOKAT_SLOTS` (out of range panics).
+/// * `holder` is a live Havok `PoseHolder` whose model is built;
+/// * the call is on the render thread in the draw phase, between the engine's pose update and
+///   the draw that skins from it;
+/// * `slot_idx` indexes `PROFILE_LOOKAT_SLOTS` (out of range panics).
 pub unsafe fn lookat_apply_realtime(holder: usize, slot_idx: usize, yaw: f32, pitch: f32) -> bool {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let valid = |p: usize| p != 0 && p != null;
@@ -237,7 +216,7 @@ pub unsafe fn lookat_apply_realtime(holder: usize, slot_idx: usize, yaw: f32, pi
         return false;
     }
     let count = count as usize;
-    // Pull this slot's resolved indices + latched base (copy out, release the lock before any game read).
+    // Copy out, releasing the lock before any game read.
     let (head, neck, spine2, mut base, latched) = {
         let guard = match PROFILE_LOOKAT_SLOTS.lock() {
             Ok(g) => g,
@@ -272,8 +251,8 @@ pub unsafe fn lookat_apply_realtime(holder: usize, slot_idx: usize, yaw: f32, pi
             Some(local + bidx as usize * BONE_DATA_STRIDE + BONE_DATA_Q_OFFSET)
         }
     };
-    // Latch the clean idle base once (the slot is reset to None on each rebuild, so `local` here is the
-    // freshly-rebuilt idle pose -- captured before this frame's look-at write contaminates it).
+    // Latch the idle base once per rebuild (the slot resets to None on rebuild), before this
+    // frame's write.
     if !latched {
         for (bidx, _, _, bslot) in drives {
             if let Some(addr) = q_addr(bidx)
@@ -321,7 +300,6 @@ pub unsafe fn lookat_apply_realtime(holder: usize, slot_idx: usize, yaw: f32, pi
     unsafe {
         core::ptr::write_volatile((holder + POSEHOLDER_IS_UPDATED_OFFSET) as *mut u8, 0);
     }
-    // Recompute model-space from the local pose so the upcoming draw skins from the look-at rotation.
     if let Some(recompute) = unsafe { lookat_recompute_fn() } {
         unsafe { recompute(holder) };
     }
@@ -329,21 +307,13 @@ pub unsafe fn lookat_apply_realtime(holder: usize, slot_idx: usize, yaw: f32, pi
     true
 }
 
-/// The native offscreen command path (`0x141a88900` -> `0x141a06340`) only checks the four wrapper
-/// pointers at `off+0x40..0x58`; `0x141a06340` then blindly loads each wrapper's underlying GX resource
-/// from `wrapper+0x40` and passes it to the GX state classifier. On the Windows crash report from
-/// 2026-07-14, the second wrapper existed but `wrapper+0x40 == 0`, so the classifier saw rcx=0x20 and
-/// faulted reading `[rcx+0x10]`. Match the native wrapper-presence check and add the missing inner-resource
-/// readiness check before we enqueue our extra profile draw.
-/// Settle-frames the four inner GX resources must be non-null and pointer-stable before we trust them
-/// enough to drive (deep-RE 2026-07-15, bd portrait-drive-crash-mechanism-re). The 2026-07-14 crash is a
-/// cross-thread TOCTOU that a point-in-time non-null check cannot close: the engine's async build worker
-/// (a different thread than our render-thread drive) seeds `wrapper` first and its inner `wrapper+0x40`
-/// later, and re-seeds them on every rebuild. Our old per-frame refresh kept triggering rebuilds, so the
-/// worker was perpetually mid-build and `wrapper+0x40` could go null between our readiness check and the
-/// submit. Requiring the same four inner pointers for K consecutive frames proves the worker is not
-/// mid-rebuild right now (any rebuild churns the pointers -> resets the counter), which is the missing
-/// serialization the bare non-null guard lacked.
+/// Frames the four inner GX resources must stay non-null and unchanged before we drive.
+///
+/// The native offscreen path (`0x141a88900` -> `0x141a06340`) checks only the wrapper pointers at
+/// `off+0x40..0x58`, then loads each wrapper's resource from `wrapper+0x40` unchecked. A
+/// `wrapper+0x40 == 0` faulted the GX state classifier at rcx=0x20 (Windows crash 2026-07-14).
+/// The async build worker seeds `wrapper` first and `wrapper+0x40` later, on another thread and on
+/// every rebuild, so only pointers stable across consecutive frames show it is not mid-rebuild.
 const PROFILE_OFFSCREEN_SETTLE_FRAMES: usize = 8;
 static PROFILE_OFFSCREEN_SETTLE_INNERS: [AtomicUsize; 4] = [
     AtomicUsize::new(0),
@@ -373,9 +343,6 @@ unsafe fn profile_offscreen_gx_resources_ready(off: usize) -> bool {
         }
         inners[i] = resource;
     }
-    // Cross-thread settle gate: the four inner resource pointers must be identical to last frame's. A
-    // change means the async build worker re-seeded them (mid-rebuild) -> reset the settle counter and
-    // withhold the drive. Only after K identical frames do we treat the offscreen as settled/worker-idle.
     let mut changed = false;
     for (i, &inner) in inners.iter().enumerate() {
         if PROFILE_OFFSCREEN_SETTLE_INNERS[i].swap(inner, Ordering::SeqCst) != inner {
@@ -390,23 +357,16 @@ unsafe fn profile_offscreen_gx_resources_ready(off: usize) -> bool {
         >= PROFILE_OFFSCREEN_SETTLE_FRAMES
 }
 
-/// Live loading portrait draw tick -- registered as a recurring task in a draw phase
-/// (`CSTaskGroupIndex::GameSceneDraw`), so it runs on the render thread inside an actively-recording GX
-/// frame (unlike the FrameBegin game task, where the GX subcontext pool is still empty -> a black no-op).
-/// Each frame: keep the loaded-character portrait renderer alive, run the safe draw/publish pump, and
-/// deliberately publish a neutral pose. Cursor/head tracking is retired; this path never reads or warps
-/// the OS cursor for portrait motion.
+/// Loading portrait draw tick, a recurring `CSTaskGroupIndex::GameSceneDraw` task: it runs on the
+/// render thread inside a recording GX frame (in FrameBegin the GX subcontext pool is empty and
+/// the draw is a black no-op). Each frame it keeps the portrait renderer alive, runs the
+/// draw/publish pump, and publishes a neutral pose.
 ///
 /// # Safety
 ///
-/// `base` must be the running `eldenring.exe` image base -- every RVA constant this drives
-/// is added to it and the results are called or written, so a wrong base turns a draw into
-/// a jump to an arbitrary address.
-///
-/// `task_data` must be the live `FD4TaskData` the engine handed to a `GameSceneDraw`-phase
-/// task, and this must run on that render thread inside an actively-recording GX frame.
-/// Driven from the game task phase, its GX subcontext pool is empty and the draw is a
-/// black no-op; driven from any other thread it races the engine's own recording.
+/// `base` must be the running `eldenring.exe` image base: RVAs added to it are called and
+/// written. `task_data` must be the live `FD4TaskData` of a `GameSceneDraw` task, on its render
+/// thread; from any other thread the draw races the engine's own recording.
 pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4TaskData) {
     if !portrait_overlay_enabled() {
         return;
@@ -415,43 +375,16 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
     if base == 0 || base == null {
         return;
     }
-    // FPS parity (bd FPS-BISECT-present-composite-not-killer-next-is-lookat-drawphase-pipeline-2026-07-21):
-    // the portrait look-at is a loading-screen feature. Once the current fresh_deser epoch is genuinely
-    // in-world (world-clock live for it), stop all its per-frame work (cursor read, pose publish,
-    // draw_step) and clear PROFILE_LOOKAT_REALTIME so the per-frame push hook detour (`per_frame_push_hook`,
-    // whose work is gated on it) becomes a cheap passthrough. Per-epoch stop (BOOT_VIEW_EPOCH_WORLD_LIVE
-    // == cur), not the stale one-shot IN_WORLD_REACHED latch that never fires for load2.
+    // The portrait stops when the cover stops (`BOOT_VIEW_STOPPED`), the semaphore the bar, the
+    // background and `portrait_loadwin_try_release_window_state` share. The world clock goes live
+    // while the plate is still filling, so stopping on it froze the head mid-screen; on the
+    // ProfileSelect path `fresh_deser` stays 0 all session.
     //
-    // Boot-epoch exemption (`cur != 0` -- the same exemption
-    // composite_on_game_swapchain already carries): epoch 0 spans DLL attach -> title -> the boot
-    // loading screen, and the world clock can genuinely go live mid boot screen (the loading-screen
-    // playtime stat ticks while the cover is still up), which stopped this tick ~2s into the boot
-    // screen -- render_drives frozen, gx samples 0, zero publishes for the whole ~12.7s cover (run
-    // product-continue-direct-20260729-205115). The boot epoch's in-world idle is already enforced by
-    // `portrait_pipeline_idle_in_gameplay` (IN_WORLD_REACHED is reliable for the first load; its known
-    // flaw is only subsequent loads), and load1 in-world was measured clean without this gate (bd
-    // FPS-root-...-2026-07-22: portrait scan 8x on load1 vs ~3400x on reloads). Switch epochs
-    // (cur != 0) keep the per-epoch stop exactly as merged.
-    //
-    // The portrait now stops when the cover stops, and not before (2026-09-05, user goal: "the
-    // animated portrait lives as long as the rest of the loading screen elements, and animates for
-    // as long as it lives"). The portrait, the bar and the background are one surface to the person
-    // watching, so they must share one liveness semaphore, and `BOOT_VIEW_STOPPED` is the one the
-    // other two already use: `portrait_loadwin_try_release_window_state` defers its state teardown
-    // on it (measured 12 ms after the cover stop on br-20260906-000112-021a), and the compositor
-    // itself is gated on it.
-    //
-    // The condition this replaces stopped the tick on a different event -- the current fresh-deser
-    // epoch's world clock going live -- which is strictly earlier than the cover release: the world
-    // clock ticks while the load plate is still filling, so the head froze partway through a screen
-    // that stayed up for seconds afterwards. It also could not fire at all on the user-driven
-    // ProfileSelect path, where `fresh_deser` is measured at 0 for an entire session, so the two
-    // paths disagreed about when the portrait should stop.
-    //
-    // The BACKSTOP is kept, because the FPS reason for the old early-out is real: this is a
-    // loading-screen feature and it must not keep driving a render/readback in gameplay. If the
-    // cover never armed at all -- no draws, so its stop latch will never be set -- fall back to the
-    // old world-live rule, exactly as the portrait window's own release does for the same case.
+    // Backstop, so the pipeline never runs in gameplay: if the cover never armed (no draws, so it
+    // never stops), stop once a switch epoch's (`cur != 0`) world goes live. Epoch 0 is exempt:
+    // the world clock goes live mid boot screen (run product-continue-direct-20260729-205115
+    // published nothing for the whole ~12.7s cover), and `portrait_pipeline_idle_in_gameplay`
+    // covers it. Stopping clears PROFILE_LOOKAT_REALTIME, so `per_frame_push_hook` passes through.
     {
         if er_telemetry_core::counters::BOOT_VIEW_STOPPED.load(Ordering::SeqCst) != 0 {
             PROFILE_LOOKAT_REALTIME.store(false, Ordering::SeqCst);
@@ -473,25 +406,16 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
         crate::host::boot_view_epoch_ms().max(1) as usize,
         Ordering::SeqCst,
     );
-    // The 0x16568b0 detour stays a passthrough (the per-frame push hook owns the pose write now).
+    // The 0x16568b0 detour passes through; the per-frame push hook owns the pose write.
     PROFILE_LOOKAT_REALTIME.store(true, Ordering::SeqCst);
-    // Ensure the per-frame push hook is installed -- it writes our pose into the importer + lets the
-    // engine propagate it to the GPU-skinned submodels each frame (the actual head movement).
     install_per_frame_push_hook();
     let _frame = PROFILE_LOOKAT_DRAW_FRAME.fetch_add(1, Ordering::SeqCst);
-    // Cursor/head tracking is retired. Keep the portrait render/readback/publish pump alive, but publish
-    // a neutral pose drive and never read or warp the OS cursor for portrait motion.
     let (yaw, pitch) = (0.0f32, 0.0f32);
     PROFILE_LOOKAT_YAW_BITS.store(yaw.to_bits() as usize, Ordering::SeqCst);
     PROFILE_LOOKAT_PITCH_BITS.store(pitch.to_bits() as usize, Ordering::SeqCst);
-    // Rasterize all profile offscreen RTs on the render thread inside the live GX frame, so the pose the
-    // push hook propagated this frame is re-rendered (the engine does not redraw thumbnails per frame).
-    // The draw step skips null slots and fail-closes if the GX pool is empty, so it is safe every frame.
-    // draw_step (0x1409ab8e0 -> per-slot 0x140bb8e90) is a clear-render-target, not a rasterize
-    // (0x141e8e4c0 = ClearRTV; RE-confirmed). Post-Continue the offscreen is a single texture (RT==SRV,
-    // proven: find_d3d12_resource(off)==find_d3d12_resource(srv_gx)), so clearing it every frame wipes the
-    // rendered head before GFx samples it -> the now-loading background reads mostly-black. Once our own
-    // table is built, skip the clear so the last-rendered portrait persists in the sampleable texture.
+    // draw_step (0x1409ab8e0 -> per-slot 0x140bb8e90) is a ClearRTV (0x141e8e4c0), not a
+    // rasterize. After Continue the offscreen is one texture (RT == SRV), so clearing it every
+    // frame wipes the head before GFx samples it: skip it once our own table is built.
     if PROFILE_LOADSCREEN_TABLE_BUILDS.load(Ordering::SeqCst) == 0
         && let Some(address) = portrait_fn(PROFILE_DRAW_STEP_RVA, "PROFILE_DRAW_STEP_RVA")
     {
@@ -499,41 +423,26 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
         unsafe { draw_step() };
         PROFILE_LOOKAT_RENDER_DRIVES.fetch_add(1, Ordering::SeqCst);
     }
-    // The ProfileSelect/menu renderer is not the product source. Until our loading-screen-owned table is
-    // built, do not RT->SRV copy/readback/publish it; otherwise a pre-Continue 256x256 static renderer can
-    // become the visible source before the animated loading renderer exists.
+    // Until our loading-screen table is built, the ProfileSelect renderer (a static 256x256) must
+    // not become the published source.
     if PROFILE_LOADSCREEN_TABLE_OWNED.load(Ordering::SeqCst) == 0 {
         return;
     }
-    // Force the RT->SRV RESOLVE: the engine's per-frame resolve almost never fires post-Continue (the
-    // offscreen render target holds the rendered head but the sampleable SRV the forge binds stays black),
-    // so D3D12-copy the target slot's RT into its SRV every render-thread frame. src = renderer+0xa8
-    // (offscreen; find_d3d12_resource reaches the content RT), dst = offscreen+0x10's CSGxTexture (the SRV
-    // GFx samples). Render-thread context (same as the readback), bounded + fail-closed.
+    // The engine's RT->SRV resolve almost never fires after Continue, so copy the target slot's RT
+    // (renderer+0xa8) into its SRV (offscreen+0x10's CSGxTexture) ourselves, every frame.
     {
-        // Target-slot binding (frozen-on-prior-character fix, attribution soak 2026-07-03). This
-        // draw tick (pump + rasterize + RT->SRV + readback + publish) used portrait_loaded_slot()
-        // = ac0, which still names the old character until the switch deserialize flips it. In
-        // windows where the flip came late, the whole tick bound the old slot's rebuilt (model-
-        // less) renderer and published its stale RT ~92 frames -- a static prior-character head,
-        // exactly the user-observed freeze (publish[clean=92, no dominant skip class]); the
-        // window-4 tear=39-40 storm was the two producers competing during the flip. Bind to
-        // portrait_target_slot() -- the make-before-break source every other portrait site
-        // (spare/retarget/display) already uses: selected slot from the confirm press (known
-        // before ac0 flips), falling back to loaded/ac0 when no switch is pending (boot window
-        // unchanged). Early-window table[target] is legitimately null (the spare nulled it), so
-        // the tick idles on the bridge until the target build lands instead of driving the wrong
-        // character.
+        // The target slot, not `portrait_loaded_slot()` (ac0): ac0 names the old character until
+        // the switch deserialize flips it, and binding it published a frozen prior-character head.
+        // table[target] may be null early (the spare nulled it); the tick then idles.
         let slot = portrait_target_slot();
-        // Tag the live portrait character incarnation (slot + 1; 0 = unset) for the mask stale-reuse
-        // desync semaphore: apply_depth_alpha_key records this on a fresh mask and trips
-        // PROFILE_MASK_STALE_REUSE if a later frame reuses a mask computed for a different incarnation.
+        // Incarnation (slot + 1; 0 = unset): apply_depth_alpha_key trips PROFILE_MASK_STALE_REUSE
+        // when a mask from another incarnation is reused.
         crate::PROFILE_PORTRAIT_INCARNATION.store(
             if slot >= 0 { slot as usize + 1 } else { 0 },
             Ordering::SeqCst,
         );
         let r = unsafe { safe_read_usize(portrait_renderer_table_entry(base, slot)) }.unwrap_or(0);
-        // Pump-block attribution (run #7 stall): name the failing gate, don't skip silently.
+        // Count which gate blocked the pump.
         if r == 0 || r == null {
             PORTRAIT_PUMP_BLOCK_R.fetch_add(1, Ordering::SeqCst);
         } else if unsafe { safe_read_usize(r) }.unwrap_or(0)
@@ -561,13 +470,10 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
             if off == 0 || off == null {
                 PORTRAIT_PUMP_BLOCK_OFF.fetch_add(1, Ordering::SeqCst);
             }
-            // Stability gate (subsequent-load crash + cascade fix, 2026-07-02, static-RE grounded). Driving
-            // the live model render / RT copy / readback while the game's Load Profile menu has multiple
-            // character models live (all 10 thumbnails + its teardown churn) dereferenced a freed render
-            // object deep in the GX accessor chain (crash, 1.16.1 dump names: game FUN_141214c80 ->
-            // FUN_141140ce0, read of 0x7ffe00000011) and read back the wrong character (cascade). Run the whole live-drive block
-            // only when the loaded character is the single live profile model -- i.e. past the menu, in the
-            // stable target-only post-Continue window. During churn: skip entirely (leave the artwork up).
+            // Drive only while ours is the single live profile model. With the Load Profile menu's
+            // models live, the drive dereferenced a freed render object in the GX accessor chain
+            // (1.16.1 dump: FUN_141214c80 -> FUN_141140ce0, read of 0x7ffe00000011) and read back
+            // the wrong character.
             let live_models = unsafe { count_live_profile_models(base) };
             let stable_target_only = off != 0 && off != null && live_models == 1;
             if off != 0 && off != null && !stable_target_only {
@@ -586,40 +492,22 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                     ));
                 }
             }
-            // State-machine pump -- runs even with the model dead (run anim-bind6 deadlock fix,
-            // 2026-07-03). The update task is the renderer's engine-designed per-frame tick (state
-            // machine + anim step + transforms); ResMan runs it continuously in the menu era but
-            // under-schedules it post-Continue, and the kick's +0x755 reset->rebuild pipeline only
-            // advances on these ticks. Gating the pump on a live model deadlocked run #6: the
-            // rebuild needed ticks, the gate needed the rebuild finished (rgba_version=1,
-            // publish_skips=241). Pump every frame the renderer is vtable-valid and the table is
-            // not in multi-model (menu) churn; the task bodies self-guard on model/X, so ticking
-            // any state is engine-normal. Readback/publish/bind keep the stricter gates below.
+            // The update task (state machine + anim step + transforms) is under-scheduled after
+            // Continue, and the kick's +0x755 rebuild only advances on its ticks, so pump it even
+            // with the model dead: gating on a live model deadlocked the rebuild. The task bodies
+            // self-guard on model/X.
             //
-            // Freeze-after-capture relaxed (bug #1 fix, 2026-07-03). The old
-            // per-window latch stopped this drive after the first keyed+clean publish because the
-            // per-frame deep GX deref could race a game-thread renderer teardown: a renderer freed
-            // between our vtable check and the deep deref (TOCTOU) surfaced as three crash flavors
-            // (Scaleform dtor, GX-queue null, garbage-vtable RIP). That trade froze the portrait
-            // ~6-13 frames into a ~400-frame window -- the user-visible bug #1. The race is now
-            // closed structurally by the TEARDOWN fence instead of by not driving: the pump sets
-            // its busy flag (PROFILE_IN_OUR_DRIVE) first and only drives if
-            // PROFILE_RENDERER_TEARDOWN_FENCE is down, while the game-thread teardown raises the
-            // fence and waits for the busy flag to drop before any delete-enqueue runs (both
-            // SeqCst -- one side always yields; see profile_renderer_teardown_spare_hook). The
-            // PROFILE_BAKE_RGBA_CAPTURED latch itself is unchanged: publish/overlay/readback
-            // consumers still key on "first capture landed"; it just no longer stops the drive.
+            // A game-thread renderer teardown can race this drive; the teardown fence closes it:
+            // the pump raises PROFILE_IN_OUR_DRIVE, then drives only while
+            // PROFILE_RENDERER_TEARDOWN_FENCE is down, while the teardown raises the fence and
+            // waits for the busy flag (both SeqCst; see profile_renderer_teardown_spare_hook).
             if portrait_render_drive_enabled()
                 && off != 0
                 && off != null
                 && off_resources_ready
                 && live_models <= 1
             {
-                // Build-duration semaphore: one log line on the null->valid model transition. Run
-                // #9 implies the mid-load async build takes ~13s (kick +16.8s -> stable gate first
-                // passes ~+29.5s) from world-streaming contention -- vs the boot-era 133ms build on
-                // an idle title screen. This stamps the exact completion so the theory is measured,
-                // not inferred.
+                // Log the null->valid model transition, to time the async build.
                 {
                     pub use er_telemetry_core::counters::MODEL_WAS_LIVE;
                     let m = unsafe { safe_read_usize(r + PROFILE_RENDERER_MODEL_INS_OFFSET) }
@@ -634,9 +522,8 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                 }
                 let captured = PROFILE_DRAW_TASK_CTX.load(Ordering::SeqCst);
                 let own = task_data as *const FD4TaskData as usize;
-                // A captured engine ctx whose +8 delta-time reads 0 freezes the anim no matter how
-                // often we pump (run #7: dt=0.0000, anim_t stuck at 0.153s) -- prefer our own live
-                // draw-phase task_data whenever the captured dt is not a sane frame delta.
+                // A captured ctx whose +8 delta-time is 0 freezes the anim; use our own task_data
+                // when the captured dt is not a sane frame delta.
                 let td = if captured != 0 && captured != null {
                     let cap_dt = f32::from_bits(
                         (unsafe { safe_read_usize(captured + 8) }.unwrap_or(0) & 0xffff_ffff)
@@ -650,16 +537,10 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                 } else {
                     own
                 };
-                // NOTE (run #14 diagnostic): the anim entry's +0x54 field cycles 0.1->2.1->1.1
-                // mod 3.0 -- the menu-context idle loops natively (3.0s cycle); the earlier
-                // "anim_t frozen at 2.550" was ALIASING (the motion log samples every ~6.0s = two
-                // full loops, always landing on the same phase). No loop-restart is needed; the
-                // sustained alpha_motion ~1000 is the idle's real (subtle) breathing amplitude,
-                // and the early ~3237 spike is the one-off menu-pose -> idle transition.
+                // The menu idle loops natively on a 3.0s cycle (anim entry +0x54), so no restart
+                // is needed.
                 PROFILE_IN_OUR_DRIVE.store(true, Ordering::SeqCst);
-                // Fence check must come after the busy-flag store (Dekker order): the teardown
-                // either already sees us busy and is waiting (we bail out immediately), or it
-                // raised the fence first and we never touch the renderer this frame.
+                // Fence check after the busy-flag store (Dekker order).
                 let cs_cloth = unsafe {
                     safe_read_usize(er_game_base::mem::game_data_addr(
                         base,
@@ -672,14 +553,10 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                     PROFILE_IN_OUR_DRIVE.store(false, Ordering::SeqCst);
                     PROFILE_DRIVE_FENCE_SKIPS.fetch_add(1, Ordering::SeqCst);
                 } else if cs_cloth == 0 || cs_cloth == null {
-                    // World CSCloth singleton gone (shutdown / return-to-title tears it down before our
-                    // draw-phase task stops). Driving the profile model's update/draw here runs its cloth
-                    // release (0x1409f18c0), which DLPanics "accessed an uninitialized singleton" on the
-                    // null manager -> hard CTD. DLPanic is a native abort, so the catch_unwind below can't
-                    // save us; the only fix is to not drive when the manager is absent. (The profile model
-                    // only reaches the cloth path when it actually has a cloth instance + the manager is
-                    // live, so this never skips a legitimate in-menu render -- CSCloth is up throughout the
-                    // title/ProfileSelect/in-world eras and only null during teardown.)
+                    // CSCloth is torn down (shutdown or return to title) before our task stops. The
+                    // model's cloth release (0x1409f18c0) then DLPanics "accessed an uninitialized
+                    // singleton", a native abort catch_unwind cannot stop. CSCloth is live in every
+                    // other era, so this skips no real render.
                     PROFILE_IN_OUR_DRIVE.store(false, Ordering::SeqCst);
                     let skips = PROFILE_DRIVE_CLOTH_SKIPS.fetch_add(1, Ordering::SeqCst) + 1;
                     if skips <= 4 {
@@ -689,11 +566,8 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                     }
                 } else {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        // (Scene-alpha clear disabled pending the backdrop-node hide: run 7eefdbd
-                        // proved the clear executes crash-free (556/556) but the backdrop is live
-                        // scene content redrawn each frame, so the clear alone keys nothing and
-                        // starves the overlay. portrait_alpha0_clear + the GX RVAs stay for the
-                        // next phase.)
+                        // Scene-alpha clear disabled: the backdrop is redrawn each frame, so the
+                        // clear alone keys nothing (run 7eefdbd).
                         let _ = crate::portrait_alpha0_clear;
                         if let Some(address) = portrait_fn(
                             PROFILE_MODEL_UPDATE_TASK_RVA,
@@ -703,35 +577,19 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                                 unsafe { core::mem::transmute(address) };
                             unsafe { update(r, td) };
                         }
-                        // The draw task is the fn per_frame_push_hook detours; calling the hook
-                        // directly applies the look-at then runs the original body via its
-                        // trampoline.
+                        // The draw task is what per_frame_push_hook detours; the hook runs the
+                        // original through its trampoline.
                         unsafe { per_frame_push_hook(r, td) };
                     }));
                     PROFILE_IN_OUR_DRIVE.store(false, Ordering::SeqCst);
                     PROFILE_PERFRAME_MODEL_DRAWS.fetch_add(1, Ordering::SeqCst);
-                    // Animation-stall semaphore: this frame the drive actually rendered
-                    // (animated). With the freeze relaxed this should track display frames ~1:1;
-                    // drive << display in the window-reset snapshot means the head froze early.
+                    // Should track display frames ~1:1; far fewer means the head froze.
                     PROFILE_DRIVE_FRAMES_WINDOW.fetch_add(1, Ordering::SeqCst);
                 }
             }
             if stable_target_only {
-                // (Removed 2026-07-03: the per-scene environment lever "proof pass" that wrote gamma(+0x60)=1.0
-                // and exposure(filter+0x8c)=8.0 into the portrait tonemap filter every drive frame. That 8x
-                // overexposure blew out the portrait for the few drive frames per window -- the user-observed
-                // luminosity spike "a few frames pre/post transition" -- and its blown-out colours also broke
-                // the mask/head IoU classification. The RE finding (filter = *(*( *(off+0x48) +0x38) +0xbf50),
-                // exposure at +0x8c) is preserved in bd; the portrait now renders with the game's own tonemap.)
-                // RE-RASTERIZE the posed model into our built renderer's offscreen RT each render-thread
-                // frame. draw_step (the per-slot rasterize loop over the title table) does not include our
-                // own-built renderer, and the engine only redraws on profile data-change -- so without this
-                // the look-at bone writes never reach the RT and the captured head is a stale render (proven:
-                // cursor left vs right dumps were 95% identical, head centroid did not move). The offscreen
-                // thunk (FUN_140bba880) submits FUN_140bb8e90(*(r+0xa8)) using the live global GxDrawContext;
-                // we own this renderer (force_profile_render built it) so its model+deps are alive (unlike the
-                // teardown-freed spared renderer this crashes on). Runs before the RT->SRV copy + readback so
-                // they capture the fresh pose. Gated by the existing render-drive lever; bumps the hits oracle.
+                // RE: the portrait tonemap filter is *(*(*(off+0x48)+0x38)+0xbf50), gamma at +0x60,
+                // exposure at +0x8c. Left at the game's values.
                 let trc = unsafe {
                     safe_read_usize(off + TITLE_CUSTOM_COVER_PROFILE_OFFSCREEN_TEX_RESCAP_OFFSET)
                 }
@@ -744,49 +602,24 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                 } else {
                     0
                 };
-                // (The H2-vs-H3 deferred-readback diagnostic that lived here has been removed now that the
-                // cause is settled: the cached-resource readback went stale [~10% nonblack] while a
-                // fresh-resolved readback saw the head [~73%] -- see readback_offscreen_fast below. Keeping a
-                // second per-frame readback would just waste GPU bandwidth on the now-known-bad cached path.)
-                // disabled (2026-06-30): drive(r) = 0x140bba880 -> 0x140bb8e90 is only a ClearRTV of the
-                // offscreen RT (RE-confirmed by decompile), not a re-rasterize as the original author believed.
-                // Running it every frame (render_drives~206) wipes the offscreen RT to black every frame, so
-                // the engine's ~4x genuine head renders get cleared on the ~200 intervening frames -> the
-                // readback reads black ~97%. The engine's own offscreen pass does its own clear before its
-                // draw, so removing our standalone clear cannot starve the engine renders -- it only stops us
-                // erasing them. TEST: with this off the last engine-rendered head should persist in the RT so
-                // the readback returns it every frame. Keep the no-op behind the gate for telemetry parity.
+                // Not called: 0x140bba880 -> 0x140bb8e90 only ClearRTVs the offscreen RT (decompile),
+                // and every frame it erased the engine's own head renders. The counter stays.
                 let _ = PROFILE_OFFSCREEN_DRIVE_RVA;
                 if portrait_render_drive_enabled() {
                     PROFILE_RENDER_DRIVE_HITS.fetch_add(1, Ordering::SeqCst);
                 }
-                // Per-frame model RASTERIZE (the actual fix). The ~4x head refresh is not pool contention
-                // (free_min=18) nor a readback race (deferred read was also 4x) -- it is that the engine's
-                // own profile update+draw CSEzUpdateTasks (0x140bbc310 / 0x140bbc2c0) are under-scheduled
-                // post-Continue (~4-19x/loading screen) by their ResMan driver, so the model only re-skins +
-                // re-enqueues into the offscreen RT that few times. drive(r) above is only a ClearRTV (RE-
-                // confirmed: 0x140bb8e90). Here we drive the real per-frame render ourselves, on the render
-                // thread inside the live GX frame, passing our task's FD4TaskData as the `frame` arg (its +8
-                // delta-time is the only scalar consumed; the GX submit routes via the global frame/GX ctx):
-                //   1. Update task 0x140bbc310(r, td): runs the FD4 stepper + refreshes model transform/anim.
-                //   2. Draw task (== per_frame_push_hook's target 0x140bbc2c0): we call per_frame_push_hook
-                //      directly so it applies the live look-at pose then calls the original body (skin submodels
-                //      + GX-enqueue = the rasterize). Guard on model_ins(+0x778) && X(+0x948) (the state machine
-                //      reached STEP_Wait_Play) so a half-built renderer can't fault the draw. catch_unwind so a
-                //      bad frame degrades to the old behaviour instead of crashing the render thread.
+                // The engine's profile update and draw CSEzUpdateTasks (0x140bbc310 / 0x140bbc2c0)
+                // run only ~4-19 times per loading screen after Continue, so the drive above calls
+                // them each frame with our FD4TaskData (only its +8 delta-time is read). Guarded on
+                // model_ins (+0x778) and X (+0x948), i.e. STEP_Wait_Play reached.
                 if portrait_render_drive_enabled() {
                     let model_ins =
                         unsafe { safe_read_usize(r + PROFILE_RENDERER_MODEL_INS_OFFSET) }
                             .unwrap_or(0);
                     let loc = unsafe { safe_read_usize(r + 0x948) }.unwrap_or(0);
                     if model_ins != 0 && model_ins != null && loc != 0 && loc != null {
-                        // Model-parts ENUMERATOR (scene-alpha phase 2, one-shot per run): the
-                        // model submit (0x1409eb100) draws every non-null slot of the
-                        // model's node array (+0x28..+0x100, 27 slots). One of those parts is the
-                        // per-frame-redrawn backdrop box (run 7eefdbd: alpha-0 clear + full-scene
-                        // redraw left every frame opaque). Log each slot's pointer + vtable RVA so
-                        // the backdrop part class is identifiable in the dump; the hide lever is
-                        // nulling that slot on our built model.
+                        // One-shot: log the model's node array (+0x28..+0x100, 27 slots), each of
+                        // which the model submit (0x1409eb100) draws; one is the backdrop box.
                         if PROFILE_MODEL_PARTS_DUMPED.swap(1, Ordering::SeqCst) == 0 {
                             let mut parts = String::new();
                             for s in 0..27usize {
@@ -804,11 +637,9 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                                 "model-parts: model_ins=0x{model_ins:x} nodes(+0x28..+0x100):{parts}"
                             ));
                         }
-                        // Rebuild-driver TRIPWIRE (see PORTRAIT_FACEDATA_NEQ_TICKS): sample the
-                        // step-machine latches and re-run STEP_Wait_Play's own FaceData compare
-                        // each drive frame. A ~100% mismatch rate convicts the FaceData loop (the
-                        // step invalidates the model every tick we drive it); nonzero latch bytes
-                        // convict a latch raiser.
+                        // Rebuild tripwire: sample the step-machine latches and re-run
+                        // STEP_Wait_Play's FaceData compare. A ~100% mismatch rate means the step
+                        // invalidates the model every tick; nonzero latch bytes mean a latch raiser.
                         PORTRAIT_DRIVE_TICKS.fetch_add(1, Ordering::SeqCst);
                         let l754 = unsafe { safe_read_u8(r + 0x754) }.unwrap_or(0xff);
                         let l755 = unsafe { safe_read_u8(r + 0x755) }.unwrap_or(0xff);
@@ -819,8 +650,7 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                                 "PROFILE_FACEDATA_BUFFER_RVA",
                             )
                             .unwrap_or(0);
-                            // No verified address means the comparison cannot be made; "not
-                            // different" is the answer that changes nothing downstream.
+                            // Without a verified address, answer "not different".
                             let buf = if get_buf_addr == 0 {
                                 0
                             } else {
@@ -849,16 +679,11 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                         if fd_neq {
                             PORTRAIT_FACEDATA_NEQ_TICKS.fetch_add(1, Ordering::SeqCst);
                         }
-                        // Idle-ANIM BIND (per model incarnation). The native pipeline binds anim
-                        // id 0 = the static menu pose, so the per-frame anim step below has nothing
-                        // to move; re-bind a real idle on our renderer so the same step animates it
-                        // at frame rate (RE: bd portrait-anim-bind-RE-corrects-6hz-gate-2026-07-03).
-                        // Same call shape as the engine's binds (force=1, mode=0); success/failure
-                        // judged by the +0x96c handle leaving the null sentinel -- exactly the gate
-                        // the update task itself uses. Keyed to the live (renderer, anim-holder)
-                        // pair, not a one-shot: the loading window rebuilds the model (run
-                        // 20260703-074216 saw 2 pin moves after a one-shot bind, leaving the
-                        // displayed model on the static pose). A fresh renderer or fresh X rebinds.
+                        // Idle anim bind. The native pipeline binds anim id 0, the static menu
+                        // pose; bind a real idle so the anim step moves it. Same call shape as the
+                        // engine's binds (force=1, mode=0); success is the +0x96c handle leaving
+                        // the null sentinel, the update task's own gate. Keyed to the (renderer,
+                        // anim-holder) pair, because the loading window rebuilds the model.
                         if PORTRAIT_ANIM_BOUND_RENDERER.load(Ordering::SeqCst) != r
                             || PORTRAIT_ANIM_BOUND_LOC.load(Ordering::SeqCst) != loc
                         {
@@ -881,20 +706,16 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                             PORTRAIT_ANIM_HANDLE_BEFORE.store(before, Ordering::SeqCst);
                             let id968_pre =
                                 unsafe { safe_read_usize(r + 0x968) }.unwrap_or(0) & 0xffff_ffff;
-                            // Which idle: the save record's arm style decides. Not the renderer's live
-                            // stage -- measured 2026-09-07, that reads 1 for a character whose record
-                            // says 3 (`RightBothHands`) and who loads into the world two-handing, so the
-                            // grip is lost somewhere between the record and `renderer+0x130`. The build
-                            // kick latches the record's value; `portrait_idle_anim_ids` turns it into a
-                            // candidate list, because the model build itself never reads armStyle.
+                            // The idle follows the save record's arm style, not the renderer's stage
+                            // (`renderer+0x130`), which read 1 for a record saying 3
+                            // (`RightBothHands`), measured 2026-09-07. The model build never reads
+                            // armStyle.
                             let arm_style = portrait_equip_unpack(
                                 PORTRAIT_EQUIP_RECORD_ARM_STYLE.load(Ordering::SeqCst),
                             );
-                            // And tell the model instance, which is what actually places the weapons. The idle animation
-                            // alone leaves the off-hand held out to the side: `CSChrAsmModelIns` owns
-                            // `chrAsmArmStyle` (+0x328) next to its dummy-poly location proxies and parts array, and
-                            // nothing in our path had ever written it. Same source as the idle choice -- the record --
-                            // so the pose and the placement cannot disagree.
+                            // The model instance places the weapons: `CSChrAsmModelIns` owns
+                            // `chrAsmArmStyle` (+0x328). Without it the off-hand is held out to the
+                            // side. Same source as the idle, so pose and placement agree.
                             if let Some(model_ins) =
                                 unsafe { safe_read_usize(r + PROFILE_RENDERER_MODEL_INS_OFFSET) }
                                     .filter(|m| {
@@ -903,8 +724,7 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                                     })
                             {
                                 let at = model_ins + CHR_ASM_MODEL_INS_ARM_STYLE_OFFSET;
-                                // Read first: it proves the dword is mapped before anything is stored into it, the
-                                // same read-then-write shape the equipment restore uses.
+                                // Read first to prove the dword is mapped.
                                 if unsafe { safe_read_i32(at) }.is_some() {
                                     // SAFETY: `model_ins` is the renderer's own live `CSChrAsmModelIns` (880 bytes),
                                     // heap-aligned and just proven readable at this offset, on the game thread.
@@ -955,20 +775,16 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                                 },
                             ));
                         }
-                        // (update+push live in the unconditional state-machine pump above --
-                        // running them here too would double-step the anim.)
                     }
                 }
-                // src_start = off (the offscreen nest, which contains both the content RT and the SRV);
-                // the copy resolves the SRV from srv_gx and then the largest other texture in off as the
-                // content source, so the RT/SRV ambiguity is handled inside the copy.
+                // The copy takes the SRV from srv_gx and the largest other texture in the offscreen
+                // nest as the content RT.
                 if srv_gx != 0 && srv_gx != null {
                     if unsafe { copy_offscreen_rt_to_srv(off, srv_gx) } {
                         PROFILE_RT_SRV_COPIES.fetch_add(1, Ordering::SeqCst);
                         PROFILE_RT_SRV_COPIES_WINDOW.fetch_add(1, Ordering::SeqCst);
                     }
-                    // One-shot dump of the excluding-SRV content texture (slot 102) so we can see whether
-                    // the largest non-SRV texture in the offscreen nest is the portrait (and at what res).
+                    // One-shot dump (slot 102) of the largest non-SRV texture in the nest.
                     if PROFILE_CONTENT_EXCL_DUMPED.swap(1, Ordering::SeqCst) == 0 {
                         if let Some((cw, ch, cpx)) =
                             unsafe { readback_excluding_rgba8(off, srv_gx) }
@@ -978,37 +794,21 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
                             PROFILE_CONTENT_EXCL_DUMPED.store(0, Ordering::SeqCst);
                         }
                     }
-                    // Live portrait publish -- Every frame. Fix (2026-06-30): use readback_offscreen_fast, which
-                    // RE-resolves the live content RT fresh each frame (find_d3d12_resource(off)) -- the exact
-                    // path the in-process RT sample uses (proven nonblack ~63% with the clear disabled) -- but
-                    // copies via the cached RB_FAST_* objects so it still succeeds every frame. The previous
-                    // readback_cached_content_rgba8 cached the resource once and went stale: it read black ~98%
-                    // (the offscreen RT is recreated by the 1024 resize so the cached handle dangled), while
-                    // the freshly-resolved RT held the head. We are inside the model_ins/loc + vtable validated
-                    // block, so the per-frame resolve cannot race a teardown free.
+                    // Publish every frame. The content RT is resolved fresh each frame: the 1024 resize
+                    // recreates it, so a cached handle dangled and read black ~98%. Inside the
+                    // validated block a resolve cannot race a teardown free.
                     if portrait_render_drive_enabled() {
-                        // Coherent color+depth (bug #3 fix), staged (step 2): the render thread resolves the
-                        // color RT + its depth sibling on one fence, records both copies, and waits -- but
-                        // does not de-swizzle. It returns a ring-slot index + footprint metadata; the worker
-                        // maps that slot and de-swizzles color + depth from the same frame. On a slot-busy
-                        // or resolve failure it returns None and this frame's publish is simply skipped.
+                        // The render thread resolves color and depth on one fence, copies both into a
+                        // ring slot and waits, so the game RT is released here. The worker de-swizzles,
+                        // masks and publishes from our staging buffers, never a game pointer. A busy
+                        // slot or failed resolve skips this frame.
                         if let Some(staged) =
                             unsafe { crate::readback_offscreen_color_depth_staged(off) }
                         {
-                            // Worker OFFLOAD (readback-stall step 2, 2026-07-06). The render thread did the
-                            // D3D12 resolve + record-copy + wait synchronously inside the staged readback
-                            // above (so the game RT is released here -- no async game-resource lifetime
-                            // hazard), leaving the raw copy in ring slot `staged.slot`. It now hands the
-                            // worker that slot + footprint metadata; the worker maps the slot, de-swizzles
-                            // color + depth, then masks/classifies/publishes -- all off the render thread
-                            // over our staging buffers + plain Vecs, never a game pointer.
                             let incarnation =
                                 crate::PROFILE_PORTRAIT_INCARNATION.load(Ordering::SeqCst);
                             let pipeline_gen = PORTRAIT_PIPELINE_GEN.load(Ordering::SeqCst);
-                            // Motion-log diagnostic scalars: snapshot the game-derived values here (the
-                            // render thread owns base/renderer/task_data); the worker cannot read game
-                            // memory. Cheap non-destructive reads; the worker's throttled log consumes
-                            // these snapshots instead of live pointers.
+                            // Motion-log scalars, snapshotted here: the worker cannot read game memory.
                             let (anim_t, dt_cap, scene_reg) = {
                                 let r_now = unsafe {
                                     safe_read_usize(portrait_renderer_table_entry(
@@ -1103,34 +903,15 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
             }
         }
     }
-    // Fast-fail (user directive 2026-07-06), anchored on the RT->SRV copy, not the drive frame. The
-    // copy runs synchronously in this tick right after the rasterize, so "the render landed" == "the
-    // copy succeeded". A driven frame whose copy succeeded (copies_window > 0) but still did not publish
-    // is only the inherent 1-frame GPU-pipeline latency (the boot window -- publishes next frame, not a
-    // failure). A driven window whose copy never succeeds (copies_window == 0) is a genuine never-renders
-    // (Da BEAST: the RT resolve fails / RT stays black all window). So fail the instant we have driven
-    // frames and the copy has never succeeded and nothing published -- frame-exact, no grace fudge, and
-    // it does not false-trip the boot window (whose copy succeeds the frame it drives). Anchoring on the
-    // drive frame instead (proven 2026-07-06 run seamless-fastfail) tripped the healthy boot on frame 1.
+    // Mid-window fast-fail: driven frames, no successful RT->SRV copy, nothing published.
     //
-    // Currently UNREACHABLE, and deliberately left that way (run br-20260831-160354-2513). Both of
-    // its distinguishing arms read 0 unconditionally on this build:
-    //   * `PROFILE_DRIVE_FRAMES_WINDOW` only increments in the pose-drive block above, which sits
-    //     behind `off_resources_ready` -- shut for the entire run
-    //     (`oracle_portrait_pump_block_off_resource = 710`, and eleven `profile-drive-resource-skip`
-    //     lines at #1,#2,#3,#4,#8,#16,#32,#64,#128,#256,#512). So the trigger never arms.
-    //   * `PROFILE_RT_SRV_COPIES_WINDOW` read 0 at every window close of that run, including the
-    //     two windows that published 181 and 268 clean portraits. So the "copy succeeded == the
-    //     render landed" premise this gate is built on does not hold here: publishing plainly does
-    //     not depend on that copy.
-    // Repointing the first arm at `PROFILE_RENDER_DRIVE_HITS` (the tick that really feeds publishes)
-    // without first fixing the second would make this fire on tick 1 of every healthy window --
-    // exactly the frame-1 false trip the comment above records as already having been made once.
-    // The window-close BACKSTOP in `loading_portrait_window_reset` has been repointed instead: it is
-    // evaluated once, after the window, where `published == 0` is a settled fact rather than a
-    // not-yet. Re-arming this mid-window gate needs a live run that first establishes why
-    // `copy_offscreen_rt_to_srv` never reports success; the cumulative count is now printed on the
-    // window-reset line (`copies_total=`) so the next run answers it without new instrumentation.
+    // Unreachable on this build (run br-20260831-160354-2513): `PROFILE_DRIVE_FRAMES_WINDOW` sits
+    // behind `off_resources_ready`, shut all run (`oracle_portrait_pump_block_off_resource = 710`),
+    // and `PROFILE_RT_SRV_COPIES_WINDOW` read 0 even in windows that published 181 and 268 clean
+    // portraits, so publishing does not depend on that copy. Repointing the first arm at
+    // `PROFILE_RENDER_DRIVE_HITS` alone would trip every healthy window on tick 1. The window-close
+    // check in `loading_portrait_window_reset` is the live one; `copies_total=` on the window-reset
+    // line records why `copy_offscreen_rt_to_srv` never succeeds.
     if PORTRAIT_WINDOW_PUBLISH_FAIL_LATCHED.load(Ordering::SeqCst) == 0
         && PROFILE_PUBLISH_CLEAN_WINDOW.load(Ordering::SeqCst) == 0
         && PROFILE_DRIVE_FRAMES_WINDOW.load(Ordering::SeqCst) > PORTRAIT_PUBLISH_FAIL_GRACE_DRIVES
@@ -1152,33 +933,18 @@ pub unsafe fn profile_lookat_realtime_draw_tick(base: usize, task_data: &FD4Task
             }
         ));
     }
-    // Spared-RENDERER drive disabled (subsequent-load cascade fix, 2026-07-02). The spared renderer's model
-    // is freed by the Continue teardown (re-attach crashes -- see the note below), so this drive rasterized a
-    // stale / garbage RT of the previous character. During a character switch that stale RT competed with the
-    // rebuilt-own target renderer in the readback scan, so the display flashed the old/other character before
-    // the target resolved (user-observed "other char -> first char -> target" cascade) and the RT pin bounced
-    // between the two. The live render now comes solely from building our own renderer post-Continue
-    // (force_profile_render_tick, which owns its model+deps with our lifetime), so the spare is no longer a
-    // render source -- it stays only as the table-protection artifact its hook creates. Keeping the RVA + a
-    // vtable read for reference; Not calling the thunk.
-    // (Re-attach history: run 2026-06-30 AV in the ResMan/offscreen-draw path +28ms after writing the model
-    // into the spared renderer's +0x778 -- the teardown frees the model's deeper render deps. See bd
-    // portrait-live-render-reattach-crashes-build-own-2026-06-30.)
+    // The spared renderer is not driven: the Continue teardown frees its model's render deps
+    // (writing a model into its +0x778 faulted 28ms later), so it rendered a stale previous
+    // character. The live render comes only from our own renderer (`force_profile_render_tick`).
     let _ = (
         LOADING_BG_PORTRAIT_SPARED_RENDERER.load(Ordering::SeqCst),
         null,
     );
     let _ = PROFILE_OFFSCREEN_DRIVE_RVA;
-    // Q4 KEEPALIVE ORACLE: read the GX render-pass queue (non-destructively) each draw frame to learn
-    // whether a GX pass is queued -- the precondition for any offscreen render producing pixels. Sanity:
-    // it should be non-empty during the menu (things render); the decisive question is whether it stays
-    // non-empty during the now-loading screen (post-Continue).
+    // Sample whether a GX render pass is queued, the precondition for any offscreen pixels.
     unsafe { profile_gx_queue_sample(base) };
-    // In-process pixel oracle (selftest only): after the draw, sample the live slot's offscreen RT and
-    // record nonblack% + same-slot hash-change% -- the numbers that replace the human eyeball. Called
-    // every frame but self-gates on a live model (no readback cost when none is present), so it catches
-    // the sparse frames a menu model actually exists. The LOOKAT_RT_SAMPLE_INTERVAL const is retained for
-    // reference but no longer throttles (model presence is the natural throttle).
+    // Selftest pixel oracle: nonblack% and hash-change% of the live slot's RT. It self-gates on a
+    // live model; LOOKAT_RT_SAMPLE_INTERVAL no longer throttles it.
     let _ = LOOKAT_RT_SAMPLE_INTERVAL;
     if PROFILE_LOOKAT_SELFTEST_ON.load(Ordering::SeqCst) {
         unsafe { profile_lookat_rt_sample(base) };

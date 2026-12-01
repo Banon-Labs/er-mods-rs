@@ -1,18 +1,11 @@
 //! The dependency-injection seam between this feature crate and its host DLL.
 //!
-//! The moved pipeline used to read product state (gates, slot resolution, logging, the
-//! shared boot-view rasterizer) directly out of the er-quickload flat namespace. Those
-//! reads now go through function pointers installed once at DLL attach via
-//! [`install_host`] (the same pattern as `er_d3d12_compositor::set_frame_provider`).
-//! Crate-internal wrapper fns keep the exact original names/signatures, so the moved code
-//! compiles unchanged. Until a host installs, every seam answers a neutral default
-//! (logging is a no-op, all gates are off, slot lookups report "nothing loaded"), so the
-//! crate is inert rather than wrong.
-// The `pub(crate)` seam wrappers at the bottom of this file exist for the feature modules,
-// every one of which is `#[cfg(windows)]`. On a host build those modules are compiled out, so
-// the wrappers are unused by construction rather than by neglect -- deleting them would delete
-// the seam. This is scoped to `not(windows)` deliberately: the shipping target
-// (x86_64-pc-windows-msvc) keeps full dead-code enforcement over this file.
+//! Product state (gates, slot resolution, logging, the shared boot-view rasterizer) is read
+//! through function pointers installed once at DLL attach via [`install_host`] (the
+//! `er_d3d12_compositor::set_frame_provider` pattern). Until a host installs, every seam answers
+//! a neutral default (no-op logging, gates off, nothing loaded).
+// The `pub(crate)` wrappers below serve the `#[cfg(windows)]` feature modules, so they are dead
+// only on host builds; the shipping target keeps full dead-code enforcement.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::path::PathBuf;
@@ -21,8 +14,7 @@ use std::sync::OnceLock;
 use crate::layout::STATS_ATTR_COUNT;
 
 /// The rendered boot/loading frame: CPU RGBA plus where to place it on a `bw`x`bh`
-/// backbuffer. (Moved from er-quickload `experiments/gpu_readback/boot_progress.rs`;
-/// the product's shared boot-view rasterizer still constructs it, through the shim.)
+/// backbuffer. The product's shared boot-view rasterizer constructs it.
 pub struct BootViewFrame {
     pub rgba: Vec<u8>,
     pub w: usize,
@@ -72,16 +64,14 @@ pub struct PortraitHost {
     /// Highest-level real save slot, or -1 (`OWN_STEPPER_SLOT_NONE`) when none.
     pub best_active_slot: unsafe fn() -> i32,
     /// The slot this boot is configured to autoload (`er-quickload.toml` / its per-run sidecar),
-    /// or `None` when nothing configured one. A hint, never an observation -- the portrait window
-    /// deliberately refuses it. The stats panel takes it only ahead of
-    /// `best_active_slot`, whose answer is the highest-level slot and is unrelated to the load.
+    /// or `None`. A hint, not an observation: the portrait window refuses it, and the stats panel
+    /// takes it only ahead of `best_active_slot`.
     pub configured_autoload_slot: fn() -> Option<i32>,
     /// Populate the per-slot stats cache from the on-disk `.sl2` (once per session).
     pub ensure_profile_slot_stats_cached: unsafe fn(usize) -> bool,
     /// The name of the character in save `slot` as decoded from the container's slot body, or
-    /// `None`. Body-derived on purpose: the live record is filled from the container's
-    /// `USER_DATA010` table, which can name a different character than the body that loads.
-    /// Same cache as the attributes below.
+    /// `None`. From the body, because the live record comes from `USER_DATA010`, which can name
+    /// another character.
     pub profile_slot_name: fn(i32) -> Option<String>,
     /// The Rune Level of the character in save `slot` from the same body-derived cache as
     /// [`Self::profile_slot_name`], or `None`.
@@ -94,9 +84,7 @@ pub struct PortraitHost {
     /// attributes; values are read, never derived.
     pub profile_slot_vitals: fn(i32) -> Option<[u32; 3]>,
     /// The highest weapon upgrade level (`matchmakingWeaponLevel`) of the character in
-    /// save `slot`, or `None` when the slot is empty/unreadable or the byte is
-    /// implausible. Same `.sl2` cache as the attributes and vitals. `Some(0)` is a real
-    /// answer (nothing upgraded) and is distinct from `None` ("we do not know").
+    /// save `slot`, or `None` when unreadable or implausible. `Some(0)` means nothing upgraded.
     pub profile_slot_weapon_level: fn(i32) -> Option<u8>,
     /// The `CS::GameDataMan` singleton pointer, or 0.
     pub game_data_man_ptr_or_null: fn() -> usize,
@@ -231,7 +219,7 @@ fn host() -> &'static PortraitHost {
     HOST.get().unwrap_or(&DEFAULT_HOST)
 }
 
-// --- crate-internal wrappers bearing the exact original product names/signatures ------
+// --- crate-internal wrappers ---------------------------------------------------------
 
 pub(crate) fn append_autoload_debug(args: std::fmt::Arguments<'_>) {
     (host().append_autoload_debug)(args)

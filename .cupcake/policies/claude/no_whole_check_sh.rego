@@ -45,34 +45,17 @@ import rego.v1
 
 import data.cupcake.system.commands
 
-# The executed decomposition, not the raw command string, for the reason recorded
-# at length in `.cupcake/system/commands.rego`: anchoring on lexical position is
-# wrong in both directions at once. It misses `bash -c 'bash scripts/check.sh'`,
-# a wrapper form AGENTS.md actively recommends for fish, and it fires on a `bd`
-# memory body, a commit message or a doc that merely quotes the command.
-#
-# That second half is what makes this file writable at all. `require_scoped_cargo`
-# records a first draft of itself that "did deny the gate by name and immediately
-# blocked the edit that was removing it, because the file being edited contains
-# the string", and concludes that a guard naming this script cannot be written.
-# It can, on this decomposition, and the tests pin both directions -- including a
-# commit message and a `bd remember` body naming the command.
+# The executed decomposition, so `bash -c 'bash scripts/check.sh'` is seen and a commit message
+# or bd body naming the command is not a run.
 executed_texts := commands.input_executed_texts
 
 # `check.sh` reached from a command slot, however it is spelled: `bash
 # scripts/check.sh`, `sh ./scripts/check.sh`, an absolute path, the script invoked
 # directly, or any of those behind `timeout`/`env`/an assignment.
 #
-# Token operations rather than one pattern. The engine evaluates policies as wasm
-# modules, and a regex in a rule crashed every policy at once on 2026-09-14 (bd
-# `a-regex-in-a-rego-rule-can-crash-opa-wasm-and-silence-every-policy-2026-09-14`);
-# `teardown_must_relaunch` was rewritten off regexes for the same reason.
-#
-# The file is `check.sh` as a whole path component, not any name that ends in those
-# letters. The suffix test this replaced refused `.cupcake/signals/rego_compile_check.sh`
-# on 2026-11-11 as a run of the suite, and with it `scripts/act-check.sh` and
-# `scripts/run-save-oracle-check.sh`. A bare `check.sh` is still the suite once a `cd` or
-# an `env -C` has put the shell in `scripts/`, so the bare name stays denied.
+# Token operations, no regex (see the header of commands.rego). `check.sh` as a whole path
+# component, so `rego_compile_check.sh` and `act-check.sh` are not the suite; a bare `check.sh`
+# is, after a `cd` or `env -C` into `scripts/`.
 check_script_word(word) if check_script_path(word)
 
 # A word quoted whole, `bash "scripts/check.sh"`, is the same path. Only a balanced pair is
@@ -90,11 +73,6 @@ check_script_path(path) if path == "check.sh"
 
 check_script_path(path) if endswith(path, "/check.sh")
 
-# The word split and the command-slot test were written here first and now live in
-# `.cupcake/system/commands.rego`, because the next two policies that needed them were
-# about to transcribe them (`teardown_must_relaunch`, `bash_no_python_file_write`) and a
-# second copy of a decomposition is the divergence bug that package's own header warns
-# about. The behaviour is unchanged; the reasoning that produced it is recorded there.
 runs_check_sh if {
 	some text in executed_texts
 	words := commands.command_slot_words(text)
@@ -120,25 +98,16 @@ runs_check_sh_in(words) if {
 	# for that walk once per mention.
 	not commands.index_inside(spans, index)
 	not commands.operand_shaped(words, index)
-	# `launched_`: `chrt --idle 0 bash scripts/check.sh` and `taskset -c 0-3 bash
-	# scripts/check.sh` ran the suite and were allowed until 2026-11-19, the launcher read as
-	# the program. See "EXEC LAUNCHERS" in `.cupcake/system/commands.rego`.
+	# `launched_`, so `chrt --idle 0 bash scripts/check.sh` counts; see "Exec launchers" in
+	# `.cupcake/system/commands.rego`.
 	commands.launched_word_in_command_slot(words, index)
 	not read_without_executing(words, index)
 }
 
-# A shell handed `-n` reads the script and executes none of it: `man bash` documents the
-# flag as "Read commands but do not execute them. This may be used to check a shell script
-# for syntax errors", and `-o noexec` as "Same as -n". `bash -n scripts/check.sh` is a
-# syntax check, and it was denied on 2026-10-13 as a run of the suite.
-#
-# The exemption is narrow on purpose. The shell must be the nearest one before the script
-# in the same command, and every word between them must be one of that shell's own options,
-# so `nice -n 10 bash scripts/check.sh` and `sudo -n bash scripts/check.sh` still deny: the
-# `-n` there belongs to the wrapper. Anything this cannot read as an option -- a `+n` that
-# switches the flag back off, a word it does not recognise -- leaves the deny standing.
-# Each mention of the script is judged on its own, so a syntax check chained in front of a
-# real run does not excuse the run.
+# `bash -n` (or `-o noexec`) reads the script without executing it (`man bash`). Only when the
+# shell is the nearest before the script and every word between is that shell's option, so
+# `nice -n 10 bash scripts/check.sh` still denies; a `+n` or an unknown word keeps the deny. Each
+# mention is judged on its own.
 read_without_executing(words, index) if {
 	start := commands.command_slot_start(words, index)
 	shells := [position |
@@ -220,11 +189,7 @@ interactive_option(options) if {
 	not option_value(options, position)
 }
 
-# A heredoc body no shell reads is prose (2026-09-22): a pull-request body written with
-# `cat > <file> <<'EOF' ... EOF` once handed this rule a command slot per parenthesis.
-# The span computation was written here first and now lives in
-# `.cupcake/system/commands.rego` as `data_heredoc_spans`, beside the measured denial
-# that produced it and its residue, because `require_scoped_cargo` needed the same answer.
+# A heredoc body no shell reads is prose (`commands.data_heredoc_spans`).
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"

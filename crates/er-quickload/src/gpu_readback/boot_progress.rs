@@ -1,15 +1,12 @@
 use super::*;
 use er_game_base::fnv1a::fnv1a64;
-// Boot-progress view -- our own pre-Continue cover content, drawn from the first presented frame.
+// Boot-progress view: our own pre-Continue cover, drawn from the first presented frame.
 //
-// With the splash/logo/title visuals suppressed, every frame the game presents between its first
-// `Present` (~+3.5s after attach) and the post-Continue loading window (~+15.5s) is pure black. The
-// Present-hook VMT swap is already installed before the first present (task tick ~+3.0s), so the
-// black gap is a draw-gating matter, not a hook-timing one: this module opens the gate at Present
-// hit #1 with content that needs nothing from the game -- a hairline loading bar in the game's own
-// understated presentation plus a small milestone label (5x7 embedded font, procedurally
-// rasterized, no game-derived assets), progress driven purely by our own already-latched RAM
-// semaphores:
+// With splash/logo/title suppressed, every frame between the first `Present` (~+3.5s after attach)
+// and the post-Continue loading window (~+15.5s) is black. The Present-hook VMT swap is installed
+// before the first present (task tick ~+3.0s), so this module draws from Present hit #1: a hairline
+// bar plus a milestone label (5x7 embedded font, no game-derived assets), driven by our own
+// latched RAM semaphores:
 //
 //   Boot     -- drawing at all (present hook + swapchain live)
 //   game     -- `game_man_ptr_or_null() != 0` (GameMan constructed)
@@ -21,24 +18,17 @@ use er_game_base::fnv1a::fnv1a64;
 //   loading  -- forced Continue/native CS::LoadingScreen update -> HANDOFF. Early profile/keyed
 //               semaphores only keep the cover drawing; they do not start the bail clock.
 //
-// Reached milestones are latched into a monotonic bitmask (a latch that later reads 0 cannot walk
-// the bar backwards), and the fill within a milestone comes from that phase's own substep
-// semaphores -- never from a clock. A clock-driven creep used to sit here and was deleted on
-// 2026-09-04 by user directive; see the `NEVER ESTIMATE` block at `boot_view_progress`. The
-// consequence is load-bearing and is the whole point: a phase whose substeps stop advancing holds,
-// so a frozen bar means frozen work rather than a bar that ran out of animation. Do not read a held
-// value as a cosmetic estimate. The draw is a single submit on our own queue (transition
-// present->COPY_DEST, CopyTextureRegion upload->backbuffer strip rect, transition back, CPU fence
-// wait) -- no backbuffer readback: the pre-Continue frames are the content-free black this view
-// exists to replace, and the strip rect is entirely ours.
+// Reached milestones latch into a monotonic bitmask (a latch that later reads 0 cannot walk the bar
+// backwards); the fill within a milestone comes from that phase's substep semaphores, never from a
+// clock. A phase whose substeps stop advancing holds, so a frozen bar means frozen work. The draw is
+// one submit on our own queue (present->COPY_DEST, CopyTextureRegion upload->strip rect, transition
+// back, CPU fence wait); no readback, since the pre-Continue frames are black and the rect is ours.
 
 /// Cover-window measurability + FPS-bail resume state: why the
 /// cover last stopped, when the window armed, the last window's arm->stop duration, and the
 /// publish-version/slot-key snapshots + once-per-epoch latch behind the publish-triggered resume.
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_COVER_WINDOW_MS_LAST;
-/// Diagnostic (bd ab-portrait-disabled-load2-fps-still-low-boot-view-composite-is-killer-2026-07-20):
-/// last process-ms the per-frame boot-view stop decision was logged, so the log is rate-limited to
-/// ~1/s while we diagnose why neither stop path fires for the incomplete load2.
+/// Last process-ms the per-frame boot-view stop decision was logged (rate-limits that log to ~1/s).
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_DECISION_LOG_MS;
 /// Per-frame composite counter (RAM semaphore: the boot view is actually reaching the backbuffer).
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_DRAW_HITS;
@@ -53,11 +43,9 @@ pub(crate) use er_telemetry_core::counters::BOOT_VIEW_LAST_PERMILLE;
 /// Baseline `PROFILE_LOADSCREEN_TABLE_BUILDS` when the own-menu switch rearmed the boot view; a later
 /// increment is this switch's loading-window handoff. Default 0 preserves first-start behavior.
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_LOADSCREEN_TABLE_BASELINE;
-/// Monotonic-display clamp for the (phase idx, substep) label numbers (user 2026-07-19): the visible
-/// numbers must only advance within one load epoch -- never repeat a value already passed nor
-/// decrement -- or the loading text reads as jumpy/looping. Ordinal = idx*ORD_SCALE + sub (phase idx
-/// dominates). Held label is a `&'static str` (all sub-labels come from const tables, so its ptr/len
-/// stay valid forever). Reset per load epoch.
+/// Monotonic-display clamp for the (phase idx, substep) label numbers: within one load epoch they
+/// only advance. Ordinal = idx*ORD_SCALE + sub. The held label is a `&'static str` from const
+/// tables, so its ptr/len stay valid. Reset per load epoch.
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_MONO_EPOCH;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_MONO_LABEL_LEN;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_MONO_LABEL_PTR;
@@ -112,8 +100,8 @@ pub(crate) use er_telemetry_core::counters::BOOT_VIEW_DRAWN_IDX;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_DRAWN_PERMILLE;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_FADE_COMPLETE_MS;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_FADE_FAILURES;
-/// One-way release fade (2026-08-22): how long the fade was paused by an honored hold, the pause
-/// accumulator's own previous-frame stamp, and the re-assert tallies the pause is decided from.
+/// One-way release fade: how long the fade was paused by an honored hold, the pause accumulator's
+/// previous-frame stamp, and the re-assert tallies the pause is decided from.
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_FADE_HELD_MS;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_FADE_HITS;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_FADE_HOLD_HONORED;
@@ -134,8 +122,7 @@ pub(crate) use er_telemetry_core::counters::BOOT_VIEW_HANDOFF_NATIVE_HITS_BASELI
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_HANDOFF_SEEN_MS;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_NATIVE_GFX_FADE_HOLD_COMPLETE_MS;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_NATIVE_GFX_FADE_HOLD_HITS;
-/// The defect counter for the 2026-08-22 "portrait comes back if I press escape too quickly"
-/// report: opaque cover draws that happened while the release fade was already running. Expected 0.
+/// Defect counter: opaque cover draws while the release fade was already running. Expected 0.
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_NONFADE_DRAW_DURING_FADE;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_NONFADE_DRAW_DURING_FADE_FIRST_MS;
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_PRE_WORLD_STOP_FAILURES;
@@ -163,12 +150,8 @@ static BOOT_VIEW_FIRST_LOAD_REQUEST_REARMED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 pub(crate) use er_telemetry_core::counters::BOOT_VIEW_IDX_CHANGED_MS;
 
-/// Optional, pre-decoded local screenshot background, resolved once per process.
-///
-/// Where to look, how to decode it, and the two pixel passes that put it behind the bar all live in
-/// `er-boot-background`. That code reads no game memory, writes no counter and installs no hook, so
-/// it had no claim on the DLL crate; what stays here is the cache and the host's answer to "where do
-/// I look" -- the configured path and the game directory.
+/// Optional, pre-decoded local screenshot background, resolved once per process. Decoding and the
+/// pixel passes live in `er-boot-background`; this holds the cache and the lookup paths.
 static BOOT_BG_IMAGE: std::sync::OnceLock<Option<er_boot_background::BootBgImage>> =
     std::sync::OnceLock::new();
 
@@ -186,13 +169,8 @@ fn boot_view_phase_set() -> &'static er_loading_bar_core::PhaseSet {
 /// creep tops out near here). `boot_view_progress` clamps the fill here while a pick is pending, then
 /// lifts it the frame the pick clears the latch.
 const BOOT_VIEW_SAVE_CHECK_PERMILLE: usize = 470;
-/// Asymptotic creep time-constant: creep = gap * since/(since + K). At `since == K` the bar is halfway to
-/// the next milestone; it keeps approaching but never reaches it, so the bar never fully freezes during a
-/// long phase (user 2026-07-15: Starting up ~23s and the title load ~32s made a 70%-capped bar look stuck).
-/// Seamless handoff (user 2026-07-06, replacing the earlier fade-out design): at the loading
-/// handoff the cover holds fully lit over the game's black gap and the loading screen's own
-/// fade-in-from-black, then stops in a single cut once the native loading screen is fully lit --
-/// a lit-to-lit scene cut with no black and no fade. Measured (run 194254 pixel telemetry): the
+/// Seamless handoff: the cover holds fully lit over the game's black gap and the loading screen's
+/// fade-in, then cuts once the native loading screen is lit. Measured (run 194254 pixel telemetry):
 /// native fade-in luminance plateaus around CS::LoadingScreen update hit ~12, ~1.8s after the
 /// loading-table build.
 const BOOT_VIEW_NATIVE_LIT_UPDATE_HITS: usize = 12;
@@ -207,87 +185,43 @@ const BOOT_VIEW_RELEASE_FADE_MS: u64 = 640;
 /// gameplay instead of the loading art.
 const BOOT_VIEW_NATIVE_GFX_FADEOUT_HOLD_MS: u64 = 600;
 const BOOT_VIEW_NATIVE_LOADING_QUIET_HOLD_MS: u64 = 900;
-/// Largest single-frame step the fade's pause accumulator will credit.
-///
-/// The step is a frame period, and Elden Ring presents as slowly as ~5 fps while loading, so 250 ms
-/// accepts every real frame. Its job is the pathological one: if the render thread is descheduled
-/// for seconds between two paused frames, that whole gap must not be credited as pause and silently
-/// stretch a 640 ms fade into a multi-second one.
+/// Largest single-frame step the fade's pause accumulator will credit. ER presents as slowly as
+/// ~5 fps while loading, so 250 ms accepts every real frame, while a render thread descheduled for
+/// seconds cannot stretch the 640 ms fade.
 const BOOT_VIEW_FADE_HOLD_MAX_STEP_MS: u64 = 250;
-/// Total pause the release fade will absorb before it proceeds regardless.
+/// Total pause the release fade absorbs before it proceeds regardless. A honored hold clears once
+/// `CS::LoadingScreen::Update` has been quiet for `BOOT_VIEW_NATIVE_LOADING_QUIET_HOLD_MS`, well
+/// inside this. The fade is the only exit from a world-handoff cover window, so an unbounded pause
+/// would be an unbounded cover.
 ///
-/// A honored hold clears once `CS::LoadingScreen::Update` has been quiet for
-/// `BOOT_VIEW_NATIVE_LOADING_QUIET_HOLD_MS`, so a genuine one is always well inside this. The cap
-/// exists because the fade is the only exit from a world-handoff cover window, so an unbounded
-/// pause would be an unbounded cover and the per-frame GPU readback behind it would sit on the
-/// frame rate forever.
-///
-/// Correction (2026-08-30). The reasoning above is sound but it only ever asked the question one
-/// way round: what bounds the window once `world_handoff` is true. It never asked the converse --
-/// what bounds the window when `world_handoff` is never true -- and the answer was nothing. This
-/// cap is not, and cannot become, a lifetime bound: a fade that is never entered is never paused,
-/// so there is nothing here to cap. That hole is what [`boot_view_absolute_backstop`] closes; the
-/// two are complementary, this one bounding a running fade and that one bounding the window.
-///
-/// Correction (2026-08-31). The paragraph above this one used to add "the FPS bail below is
-/// reachable only through the `own_menu_active` branch this code never falls to once
-/// `world_handoff` is true". That is false, and run br-20260831-160354-2513 measured it false:
-/// `world_handoff` went true at 224208 ms, the native-loading hold kept the fade from starting, and
-/// every frame fell straight past the `native_gfx_hold_pending && !fade_started` arm into the FPS
-/// bail, which stopped the window at 239858 ms with `reason=2`. A true `world_handoff` does not
-/// keep this code out of the bail; only a fade that has actually started does. That is why the
-/// composite cap has to be able to tell a finished gauge from a frozen one
-/// ([`er_loading_portrait_core::native_loading_progress`]) rather than relying on never being
-/// reached.
+/// This bounds a running fade only; a fade never entered is bounded by
+/// [`boot_view_absolute_backstop`]. A true `world_handoff` does not keep frames out of the FPS bail,
+/// only a started fade does (run br-20260831-160354-2513: handoff at 224208 ms, the native-loading
+/// hold kept the fade from starting, the bail stopped the window at 239858 ms with `reason=2`), so
+/// the composite cap must tell a finished gauge from a frozen one
+/// ([`er_loading_portrait_core::native_loading_progress`]).
 const BOOT_VIEW_FADE_MAX_HELD_MS: u64 = 2_000;
 
-// ---- Absolute cover BACKSTOP (user report 2026-08-30) ----
+// ---- Absolute cover backstop ----
 //
-// Thresholds, chosen from measured numbers rather than taste. A backstop that fires during a
-// legitimately slow load is a regression, not a safety net: it would tear the cover off mid-load
-// and show the user the black gap the cover exists to hide. Every value below is therefore set
-// well past the slowest legitimate load this repo has evidence for.
-//
-//   * the reported failure's own load: `handoff_seen_ms = 19117`, last real phase label `+20449ms`;
-//   * `BOOT_VIEW_EPOCH_COMPOSITE_CAP_MS` = 20_000, the own-menu epoch's existing composite cap;
-//   * `RELOAD_STALL_BACKSTOP_SECONDS = 120.0` in `scripts/capture-samechar-3x.py`, the repo's
-//     existing defensive reload backstop, whose comment reads "Generous so a slow-but-progressing
-//     load is never cut" -- the same job, the same reasoning, so the same number;
-//   * `BOOT_TIMEOUT_SECONDS = 300.0` in the same file, raised from 110 precisely because ER's
-//     asset load is slow-but-progressing under load and must not be torn down early.
-/// Wall-clock lifetime of a single cover window, measured from `BOOT_VIEW_WINDOW_ARM_MS` (the
-/// user's load request, not process start). The pure last resort: it is the only arm that still
-/// works when the world clock itself cannot be read. Expiry raises the load-error screen rather
-/// than fading the cover off, unless the world turned out to be live after all.
-///
-/// 120 s is ~6x the reported failure's 19.1 s handoff and 6x the own-menu composite cap, matches
-/// the repo's existing 120 s reload-stall backstop, and sits well inside the 300 s boot budget --
-/// so a slow-but-progressing load cannot reach it, while a window with no exit at all cannot
-/// outlive it. The user in the reported session waited 7+ minutes; this bounds that at two.
+// A backstop that fires during a slow but progressing load tears the cover off mid-load, so every
+// threshold sits well past the slowest load on record: a failing run's handoff at
+// `handoff_seen_ms = 19117`, the 20 s own-menu composite cap, and the 120 s / 300 s reload and boot
+// backstops in `scripts/capture-samechar-3x.py`.
+/// Wall-clock lifetime of one cover window, from `BOOT_VIEW_WINDOW_ARM_MS` (the load request). The
+/// last resort, and the only arm that works when the world clock cannot be read. Expiry raises the
+/// load-error screen unless the world turned out to be live. 120 s is ~6x the 19.1 s handoff above.
 const BOOT_VIEW_BACKSTOP_LIFETIME_MS: u64 = 120_000;
-/// How long `GameDataMan::play_time` must rise continuously, while the cover is still opaque,
-/// before the world counts as demonstrably live. This is the primary arm: it does not wait for a
-/// clock to run out, it observes that the game is already being played underneath us.
-///
-/// 5 s against the repo's own `PLAY_TIME_LIVE_THRESHOLD_MS` of 1_000 (`input_trace.rs`,
-/// `write_game_module_oracles.rs`), i.e. 5x the margin the rest of the codebase calls "the world
-/// is genuinely live". A healthy release lands within ~1 s of the world coming up (both of its
-/// latches are set by then and the fade is 640 ms), so five seconds of live world under an opaque
-/// full-screen cover cannot be a healthy window. The reported failure ran 186 s past this.
+/// How long `GameDataMan::play_time` must rise continuously under the opaque cover before the world
+/// counts as live (the primary arm). 5x the repo's `PLAY_TIME_LIVE_THRESHOLD_MS` of 1_000; a
+/// healthy release lands within ~1 s of the world coming up.
 const BOOT_VIEW_BACKSTOP_WORLD_LIVE_MS: u64 = 5_000;
-/// Largest single-sample rise in `play_time` this treats as one frame of world simulation.
-///
-/// A presented frame cannot advance the world clock by two seconds -- Elden Ring presents as
-/// slowly as ~5 fps under the cover's readback, which is 200 ms, so this is 10x headroom. Its real
-/// job is the discontinuity: a character switch replaces the clock wholesale with a different
-/// character's playtime, which can jump by hours in either direction, and crediting that jump as
-/// world simulation would fire the backstop in the middle of the switch's load.
+/// Largest single-sample `play_time` rise counted as one frame of world simulation (~5 fps under
+/// readback is 200 ms, so 10x headroom). A character switch replaces the clock with another
+/// character's playtime, a jump of hours either way, which must not count as simulation.
 const BOOT_VIEW_BACKSTOP_PT_MAX_STEP_MS: usize = 2_000;
-/// A world clock that has not risen for this long ends the current live run.
-///
-/// This is the repo's own definition of a load boundary read back the other way round: a sustained
-/// flat `play_time` window is a load (`er_telemetry_core::read::epoch`), so a run of rises
-/// interrupted by one was not continuous gameplay and must not be summed across the gap.
+/// A world clock flat for this long ends the current live run: a flat `play_time` window is a load
+/// (`er_telemetry_core::read::epoch`), so rises across it are not summed.
 const BOOT_VIEW_BACKSTOP_FLAT_RESET_MS: u64 = 1_000;
 /// `BOOT_VIEW_BACKSTOP_TRIGGER` values (0 = never tripped).
 const BOOT_VIEW_BACKSTOP_TRIGGER_WORLD_LIVE: usize = 1;
@@ -305,15 +239,10 @@ static BOOT_VIEW_BACKSTOP_PT_LAST: AtomicUsize = AtomicUsize::new(0);
 static BOOT_VIEW_BACKSTOP_PT_RISE_FIRST_MS: AtomicUsize = AtomicUsize::new(0);
 static BOOT_VIEW_BACKSTOP_PT_RISE_LAST_MS: AtomicUsize = AtomicUsize::new(0);
 
-// Strip geometry (pixels; text is the 5x7 font at 2x = 10x14). ER-idiomatic minimal presentation
-// (user 2026-07-05: the panel/border/percent styling clashed with the game): a hairline bar on a
-// dark track near the bottom of the screen -- the game's own now-loading bar language -- with a
-// small dim label above it. Everything else in the copied strip rect is pure black, which is
-// indistinguishable from the black boot frames underneath, so only the bar + label are visible.
-// (The game's real loading-bar widget/asset cannot be reused here: its menu resources are not in
-// game memory until ~+12.7s and the DLL must not unpack assets from disk itself.)
-// The scale rule itself moved to `er_loading_bar_core::boot_text_scale`, which the save picker's
-// overlay also calls, so the two surfaces drawn on one frame cannot size their text differently.
+// Strip geometry (pixels; text is the 5x7 font at 2x = 10x14): a hairline bar on a dark track near
+// the bottom with a dim label above; the rest of the strip is black, matching the boot frames. The
+// game's own loading-bar widget cannot be reused: its menu resources are not in memory until
+// ~+12.7s and the DLL must not unpack assets from disk.
 pub(crate) const BOOT_VIEW_GLYPH_H: usize = er_loading_bar_core::GLYPH_H;
 /// Advance per character (5px glyph + 1px gap, pre-scale).
 #[allow(dead_code)] // Retained: Glyph metric pair with the live BOOT_VIEW_GLYPH_H; kept so the two are read together.
@@ -330,8 +259,7 @@ fn boot_view_strip_height(text_scale: usize) -> usize {
 }
 
 fn boot_view_text_scale(backbuffer_h: u32) -> usize {
-    // One rule, shared with the save picker's overlay, so two surfaces on the same frame cannot
-    // disagree about how tall a line of text is.
+    // Shared with the save picker's overlay so both surfaces size text alike.
     er_loading_bar_core::boot_text_scale(backbuffer_h as usize)
 }
 /// Strip width = backbuffer width * NUM/DEN (clamped to a sane minimum).
@@ -342,8 +270,7 @@ const BOOT_VIEW_STRIP_MIN_W: u32 = 220;
 const BOOT_VIEW_STRIP_Y_NUM: u32 = 91;
 const BOOT_VIEW_STRIP_Y_DEN: u32 = 100;
 
-// Palette (R, G, B) -- the game's understated loading-bar language: off-white hairline fill over a
-// near-black track, dim warm-grey caption text. Black elsewhere (invisible over the boot frames).
+// Palette (R, G, B): off-white fill over a near-black track, dim warm-grey text, black elsewhere.
 const BOOT_VIEW_RGB_BLACK: [u8; 3] = [0, 0, 0];
 const BOOT_VIEW_RGB_TRACK: [u8; 3] = [26, 26, 26];
 const BOOT_VIEW_RGB_FILL: [u8; 3] = [226, 223, 214];
@@ -358,9 +285,8 @@ fn boot_view_epoch_delta(
     counter.load(Ordering::SeqCst) != baseline.load(Ordering::SeqCst)
 }
 
-/// True once this epoch's load request has been committed. All four sources are sticky for the whole
-/// process, so each is measured against its rearm-time baseline (the unbaselined
-/// `!= 0` form re-latched loading save on the reload's very first frame).
+/// True once this epoch's load request has been committed. Every source is process-sticky, so each
+/// is measured against its rearm-time baseline.
 fn boot_view_load_confirmed_this_epoch() -> bool {
     boot_view_epoch_delta(
         &SYSTEM_QUIT_CONTINUE_CONFIRM_ALLOW_COUNT,
@@ -374,22 +300,18 @@ fn boot_view_load_confirmed_this_epoch() -> bool {
             &SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT,
             &BOOT_VIEW_FRESH_DESER_BASELINE,
         )
-        // The game's own announcement, added 2026-09-13. The four above are all Continue-confirm
-        // counters, so a load the game commits itself -- configured-save commit, native save-data
-        // read, its own LoadGame builder, then this transition -- asserted none of them. Measured
-        // on run br-20260913-044416-2748: the character reached the world at `+25463ms` while the
-        // label sat on `PREPARING SAVE 6/11` and the fill ran to 1000 permille from the world
-        // gauge underneath it.
+        // The game's own PlayGame transition. The four above are Continue-confirm counters, so a
+        // load the game commits itself asserts none of them (run br-20260913-044416-2748: world at
+        // `+25463ms` with the label still on `PREPARING SAVE 6/11`).
         || boot_view_epoch_delta(
             &er_telemetry_core::counters::TITLE_SETSTATE_PLAY_GAME_COUNT,
             &er_telemetry_core::counters::BOOT_VIEW_PLAY_GAME_BASELINE,
         )
 }
 
-/// True once `phase`'s semaphore has asserted for the current epoch. Every predicate is a pure
-/// atomic/pointer read that is safe from the render thread. Keyed on the phase identity rather than a
-/// table index so the boot and reload sequences cannot drift apart: a phase means the same thing in
-/// both, it just occupies a different slot.
+/// True once `phase`'s semaphore has asserted for the current epoch. Pure atomic/pointer reads,
+/// safe from the render thread. Keyed on phase identity, not table index, so the boot and reload
+/// sequences cannot drift apart.
 fn boot_phase_reached(phase: er_loading_bar_core::LoadPhase) -> bool {
     use er_loading_bar_core::LoadPhase as P;
     let reload = BOOT_VIEW_EPOCH_KIND.load(Ordering::SeqCst) == BOOT_VIEW_EPOCH_KIND_RELOAD;
@@ -400,13 +322,10 @@ fn boot_phase_reached(phase: er_loading_bar_core::LoadPhase) -> bool {
         // A reload epoch exists because a slot was confirmed; the rearm is that confirmation.
         P::SwitchConfirmed => true,
         P::GameSystems => game_man_ptr_or_null() != 0,
-        // Acquiring ASSETS: the title menu starts acquiring its Scaleform resources (~12.7s), right
-        // after GameMan. First of three title-asset ramps; splitting the old single ~32s "asset load"
-        // label into three keeps the bar/label advancing across that long stretch.
+        // The title menu starts acquiring its Scaleform resources (~12.7s), right after GameMan.
         P::AcquiringAssets => TITLE_MENU_RESOURCE_ACQUIRE_HITS.load(Ordering::SeqCst) != 0,
-        // Opening / building menu UI: the .gfx file-open counter climbs to ~113 across the load, so
-        // keying these off ascending count thresholds (not `!= 0`) spreads the two labels through the
-        // stretch instead of both flipping the instant the first file opens.
+        // The .gfx file-open counter climbs to ~113 across the load; ascending thresholds spread
+        // these two labels through it.
         P::OpeningMenuUi => TITLE_SCALEFORM_FILE_OPEN_HITS.load(Ordering::SeqCst) >= 30,
         P::BuildingMenuUi => TITLE_SCALEFORM_FILE_OPEN_HITS.load(Ordering::SeqCst) >= 70,
         // Returning to TITLE: the switch wrote menuData+0x5d and the quickload FSM left the confirm.
@@ -417,9 +336,7 @@ fn boot_phase_reached(phase: er_loading_bar_core::LoadPhase) -> bool {
                 // latches below are sticky for the whole process and would assert instantly.
                 quick_phase >= SYSTEM_QUIT_QUICKLOAD_PHASE_TITLE_OWNER_SEEN
             } else {
-                // Press start is bound (~40s, the title is actually up internally) -- Or the fade-in
-                // skip fired (backstop). We cover the title itself; this only reflects the engine
-                // reaching it.
+                // Press start is bound (~40s, the title is up internally), or the fade-in skip fired.
                 TITLE_PRESS_START_BIND_HITS.load(Ordering::SeqCst) != 0
                     || TITLE_FADEIN_SKIP_FIRED.load(Ordering::SeqCst)
                         != TITLE_OWNER_SCAN_START_ADDRESS
@@ -429,18 +346,15 @@ fn boot_phase_reached(phase: er_loading_bar_core::LoadPhase) -> bool {
             if reload {
                 quick_phase >= SYSTEM_QUIT_QUICKLOAD_PHASE_AUTOLOAD_HANDOFF
             } else {
-                // Menu opened internally -- the own-stepper latch when that task runs, or'd with the
-                // network-check shortcircuit which fires ~10ms after the title-accept-byte natural
-                // menu-open on the product path.
+                // Menu opened internally: the own-stepper latch, or the network-check shortcircuit
+                // (~10ms after the natural menu-open on the product path).
                 PRODUCT_CORE_LAST_MENU_OPENED_LATCH.load(Ordering::SeqCst) != 0
                     || NETWORK_CHECK_SHORTCIRCUIT_COUNT.load(Ordering::SeqCst) != 0
             }
         }
         P::LoadingSave => boot_view_load_confirmed_this_epoch(),
-        // World-load phases, keyed off the game's native CS::LoadingScreen so they assert on every
-        // load path. The counters behind them are cleared by the epoch reset, so they are already
-        // epoch-relative. The boot epoch additionally gates on a real load request so the bar cannot
-        // sit at 100% from the boot-to-title loading screen before the user starts loading.
+        // Epoch-relative (the epoch reset clears their counters). The boot epoch also gates on a
+        // load request so the boot-to-title loading screen cannot fill the bar.
         P::BuildingWorld | P::StreamingWorld | P::FinalizingWorld | P::EnteringWorld => {
             (reload || boot_view_load_flow_requested()) && boot_world_phase_reached(phase)
         }
@@ -456,25 +370,15 @@ fn boot_world_phase_reached(phase: er_loading_bar_core::LoadPhase) -> bool {
     let progress = LOADING_SCREEN_BAR_PROGRESS_PERMILLE.load(Ordering::SeqCst);
     let close_hits = LOADING_SCREEN_CLOSE_SENT_HITS.load(Ordering::SeqCst);
     match phase {
-        // Building WORLD: the native loading screen has appeared -> the world build has begun.
         P::BuildingWorld => update_hits != 0,
-        // Streaming WORLD: the native world-load gauge is actively streaming.
         P::StreamingWorld => progress > 0,
-        // FINALIZING WORLD: the gauge is past the midpoint, splitting the long stream into two labels.
         P::FinalizingWorld => progress >= 500,
-        // Entering WORLD: the gauge is near-complete, or a close arrived on a gauge that is finished
-        // (or that never existed).
-        //
-        // A bare `close_hits != 0` is not enough. A reload's loading screen sends a close while its
-        // gauge is still at frame 1/500 -- a transient screen closing, not the world handing off -- and
-        // trusting it fired entering world ~1s into the reload, jumping the fill from 48% to 91% and
-        // collapsing STREAMING/FINALIZING world into the same instant (measured run
-        // samechar-3x-threedll-20260730-082930).
+        // Gauge near-complete, or a close on a finished (or absent) gauge. A reload's loading
+        // screen sends a close at gauge frame 1/500, so a bare `close_hits != 0` fires early (run
+        // samechar-3x-threedll-20260730-082930: fill jumped 48% -> 91% ~1s into the reload).
         P::EnteringWorld => {
             let max_frame = LOADING_SCREEN_BAR_MAX_FRAME.load(Ordering::SeqCst);
             let cur_frame = LOADING_SCREEN_BAR_CURRENT_FRAME.load(Ordering::SeqCst);
-            // Through the shared definition, not a local copy. The copy at the release predicate
-            // below was never made in the first place, and that omission was the defect.
             progress >= 900 || (close_hits != 0 && np::gauge_done(cur_frame, max_frame))
         }
         _ => false,
@@ -493,11 +397,8 @@ fn boot_view_player_render_ready() -> bool {
         && player.chr_ins.chr_flags1c5.enable_render()
 }
 
-/// The local player exists and carries a real loaded character (model + controller both built).
-///
-/// Weaker than [`boot_view_player_render_ready`] on purpose: it says a character is resident, not
-/// that it is currently render-enabled, and unlike the render flags it is persistent once true
-/// rather than a ~2 s spike at the tail of a load. Same pointer walk, no hook anywhere in it.
+/// The local player carries a loaded character (model + controller built). Unlike the render flags
+/// of [`boot_view_player_render_ready`], which spike for ~2 s at a load's tail, this stays true.
 fn boot_view_player_loaded() -> bool {
     unsafe { PlayerIns::local_player_mut() }
         .map(|player| {
@@ -507,119 +408,60 @@ fn boot_view_player_loaded() -> bool {
         .unwrap_or(false)
 }
 
-/// Has the cover's job finished -- is the game ready to be revealed?
+/// Is the game ready to be revealed?
 ///
-/// The two facts that answer this are "the player model is render-enabled" and "the native loading
-/// screen is finishing". Both occur in a normal session, but at different times: `render_ready` is
-/// an instantaneous read of the player's render flags and goes true early (measured +27491ms in run
-/// slot-portrait-proof-20260731-115718), while the native close/fadeout lands seconds later. The
-/// previous predicate `render_ready && (close_sent || permille >= 998)` required them in the same
-/// frame, so it never fired in product -- all 57 `boot-view DECISION` lines of that run read
-/// `world_handoff=false` while the loads completed normally. With no reachable release, the FPS bail
-/// became the cover's only stop, and its heuristic predicate is what the user saw as the vanilla
-/// loading screen flashing through.
-///
-/// So latch each fact for the window and release once both have been observed. `can_move_handoff`
-/// stays as an immediate release: it is the strongest possible proof the world is playable, but it
-/// is written only by the proof-only can-move probe (`can_move_probe.rs:277` -- "never fires in a
-/// normal user session"), so it can never be the product path on its own.
+/// The two facts are "the player model is render-enabled" and "the native loading screen is
+/// finishing", and they occur seconds apart (render-ready at +27491ms in run
+/// slot-portrait-proof-20260731-115718, the native close later), so each is latched for the window
+/// and the release fires once both were seen. `can_move_handoff` is an immediate release, written
+/// only by the proof-only can-move probe, never in a normal session.
 fn boot_view_cover_release_ready(can_move_handoff: bool) -> bool {
     use er_telemetry_core::counters::{
         BOOT_VIEW_RELEASE_NATIVE_DONE_SEEN, BOOT_VIEW_RELEASE_READY_MS,
         BOOT_VIEW_RELEASE_RENDER_READY_SEEN, BOOT_VIEW_SEMANTIC_RELEASES,
     };
-    // Second-screen gate, and it is deliberately above `can_move_handoff` (2026-09-05).
+    // Second-screen gate, above `can_move_handoff` on purpose: at a switch's arm frame
+    // `CAN_MOVE_CONFIRMED && MOVE_PROBE_EPOCH == cur_load_epoch` still describes the outgoing world
+    // (br-20260905-234626-ce9a: `can_move_handoff=true fresh_deser=0 move_epoch=0` at arm, cover
+    // stopped after 689 ms, before the incoming loading screen opened).
     //
-    // `can_move_handoff` short-circuiting first is what actually released the cover, and it is a
-    // false positive by construction rather than a rare race. It reads `CAN_MOVE_CONFIRMED &&
-    // MOVE_PROBE_EPOCH == cur_load_epoch`, and at the arm frame of a switch both still describe the
-    // outgoing world: the player is genuinely still standing in it, and neither epoch counter has
-    // moved yet. Measured at the arm frame of two separate switches on
-    // br-20260905-234626-ce9a -- `can_move_handoff=true fresh_deser=0 move_epoch=0` -- so
-    // `world_handoff` was true on the cover window's first frame, the fade started immediately, and
-    // `stop cover ... cover_window_ms=689` landed 350 ms before the incoming loading screen opened.
-    // The character-load gate below was written for exactly this and never got to run.
-    //
-    // The gate here is the one the user described in product terms: cover from the moment the first
-    // plate comes up to the moment the character load's plate fades out.
-    // `LOADING_SCREEN_COMPLETED_CLOSE_HITS` is reset per cover window and latched at each finish
-    // whose gauge is at 500/500, so `>= 1` is "the character load's own screen has finished" --
-    // stated as the fact rather than as an ordinal, which is the 2026-09-06 correction (see
-    // `BOOT_VIEW_SWITCH_COMPLETED_NATIVE_SCREENS`). On the one switch whose cover survived long
-    // enough to log the whole sequence that moment was +178101ms, 12.9 s after the arm -- the
-    // correct release, against the 682 ms the code actually took.
+    // Cover from the first plate to the character load's plate fading out.
+    // `LOADING_SCREEN_COMPLETED_CLOSE_HITS` is reset per window and counts finishes whose gauge is at
+    // 500/500, so `>= 1` means the character load's own screen finished.
     if er_telemetry_core::counters::BOOT_VIEW_RELEASE_REQUIRE_SECOND_SCREEN.load(Ordering::SeqCst)
         != 0
     {
-        // Completed native loading screens a switch must show before the cover may let go: one, the
-        // character load's own plate, identified by its gauge being at 500/500 when it finishes.
-        //
-        // This used to be `2` and count all plates, and that is what kept the cover up (2026-09-06). The
-        // switch shape it was written from -- teardown plate, then load plate -- is not the shape the
-        // user's ProfileSelect path actually produces. Measured across both switches of the run in
-        // er-quickload-autoload-debug.log: `loadscreen_builds` advanced by exactly one per cover window
-        // (1 -> 2, then 2 -> 3) and each window's single `finish/result sent` reported `frame=500/500`.
-        // One plate, already the character load's. `screens < 2` was therefore unsatisfiable, every
-        // decision line of both windows read `world_handoff=false`, and the only thing that ever stopped
-        // the cover was the 35 s FPS bail: `cover_window_ms=35005` at +82240ms and `cover_window_ms=35017`
-        // at +263339ms -- 15.3 s and 18.9 s after the bar filled. That is the "loading view does not fade
-        // out at the right time" the user reported, with the world's fade-in audible behind it.
-        //
-        // Counting completed plates asks the question the ordinal was standing in for. On the two-plate
-        // run this gate was written from (br-20260905-235624-a149) the teardown finishes at `frame=1/500`
-        // and does not count, the load finishes at `frame=500/500` and does -- the same release instant as
-        // `>= 2`. On a one-plate switch it is reachable instead of never.
+        // Counts completed plates, not all plates: the ProfileSelect switch shows one plate per
+        // window (`loadscreen_builds` +1 per window, `frame=500/500`), while a two-plate switch's
+        // teardown finishes at `frame=1/500` (br-20260905-235624-a149) and does not count.
         let screens =
             er_telemetry_core::counters::LOADING_SCREEN_COMPLETED_CLOSE_HITS.load(Ordering::SeqCst);
         er_telemetry_core::counters::BOOT_VIEW_NATIVE_SCREENS_SEEN.store(screens, Ordering::SeqCst);
         if !er_loading_portrait_core::native_loading_progress::switch_cover_may_release(screens) {
             er_telemetry_core::counters::BOOT_VIEW_RELEASE_HELD_FOR_SECOND_SCREEN
                 .fetch_add(1, Ordering::SeqCst);
-            // Same reason the confirm gate clears its latches: both release facts are readily true
-            // during the teardown plate, so one observed then would fire the release the instant
-            // this gate opened -- the identical bug, one screen later.
+            // Both release facts are true during the teardown plate; clear them so they must be
+            // observed again against the character load.
             BOOT_VIEW_RELEASE_RENDER_READY_SEEN.store(0, Ordering::SeqCst);
             BOOT_VIEW_RELEASE_NATIVE_DONE_SEEN.store(0, Ordering::SeqCst);
             return false;
         }
-        // And it releases. It does not fall through to the gates below, and that is the whole
-        // correction of 2026-09-05's second attempt.
-        //
-        // What falling through cost, measured on br-20260905-235624-a149. The span half worked --
-        // the cover held across both plates, `LS FINISH hits=1 frame=1/500` at +86721ms (the unload)
-        // and `hits=2 frame=500/500` at +103626ms (the load) -- and then the cover never came down.
-        // Not late: never. It stayed up 54 s, until the next switch's rearm at +157331ms tore the
-        // window down for its own reasons, and the user heard the character load in behind it.
-        //
-        // The blocker was `BOOT_VIEW_RELEASE_REQUIRE_CONFIRM` immediately below, which holds until
-        // `SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT` advances past its arm-time baseline. On
-        // the user-driven ProfileSelect path that counter never moves: `fresh_deser=0` in every one
-        // of that run's decision lines, from the first to the last, so `0 <= 0` held forever while
-        // the bar sat at `permille=1000` and `render_ready=true`.
-        //
-        // The two gates were asking the same question. The confirm counter is a proxy for "this
-        // switch's character load has begun"; the second plate finishing is that load having
-        // finished, observed directly, on the same path the user is on. A proxy that disagrees with
-        // the thing it stands for is not a second opinion, so the stronger fact answers for both.
+        // Release without falling through: the confirm gate below waits on
+        // `SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT`, which never moves on the ProfileSelect
+        // path (`fresh_deser=0` throughout br-20260905-235624-a149), and the finished plate already
+        // proves the character load it stands for.
         er_telemetry_core::counters::BOOT_VIEW_RELEASE_REQUIRE_CONFIRM.store(0, Ordering::SeqCst);
         return true;
     }
     if can_move_handoff {
         return true;
     }
-    // Character-load gate. A switch shows two native loading screens -- the
-    // return-to-title teardown, then the character load after continue_confirm -- and both satisfy
-    // the two facts below. Measured (run slot-portrait-proof-20260731-122038): the cover armed at
-    // ~25490ms, released at 28047ms while still in the teardown, and the character load that began
-    // at ~42513ms ran uncovered. So hold the release until this switch's character load has
-    // actually begun: the fresh-deser count bumps at the reload's deserialize, and is documented to
-    // not have incremented yet at arm time (see the composite-clock note in
-    // `rearm_boot_progress_for_own_menu_load`).
-    //
-    // While held, the latches are cleared rather than left standing. Both facts are readily true
-    // during the teardown/title -- the player is still resident and the teardown bar fills -- so a
-    // latch kept from that phase would fire the release the instant the confirm landed, which is
-    // the same bug one screen later. They must be observed again against the character load.
+    // Character-load gate. A two-screen switch (return-to-title teardown, then the character load)
+    // satisfies both facts during the teardown (run slot-portrait-proof-20260731-122038: released at
+    // 28047ms in the teardown, the load at ~42513ms ran uncovered). Hold until the fresh-deser count
+    // bumps at the reload's deserialize; it has not at arm time (see
+    // `rearm_boot_progress_for_own_menu_load`). While held, clear both latches so they must be seen
+    // again against the character load.
     if er_telemetry_core::counters::BOOT_VIEW_RELEASE_REQUIRE_CONFIRM.load(Ordering::SeqCst) != 0 {
         let baseline =
             er_telemetry_core::counters::BOOT_VIEW_RELEASE_CONFIRM_BASELINE.load(Ordering::SeqCst);
@@ -633,65 +475,28 @@ fn boot_view_cover_release_ready(can_move_handoff: bool) -> bool {
             return false;
         }
     }
-    // "The game is ready to be revealed." This needs a signal that is still true once the
-    // character-load gate above opens, which rules out the obvious one.
-    //
-    // `boot_view_player_render_ready()` is not wrong, it is TRANSIENT: measured across runs
-    // 20260731-115718, -122038 and -125800 it reads true for only ~2 sampled seconds at the tail of
-    // each load (permille 990-1000) and false everywhere else, twice per load. The gate is still
-    // holding during that window -- it clears both latches every frame until this switch's
-    // fresh-deser bump -- so the transient is discarded, and it never comes back. Gating on it
-    // alone therefore left the release permanently unsatisfiable once the teardown path was closed:
-    // 0 semantic releases, both switches riding the 20s cap (run -125800).
-    //
-    // (An earlier revision of this comment called it "inverted, true at the title and false
-    // in-world". That was drawn from the last 8 decision lines of one run -- all post-load steady
-    // state -- and is wrong. The full logs show the tail-of-load spikes above.)
-    //
-    // The per-epoch world-live signal is the semantically ideal answer -- play time advancing for
-    // this load epoch is the game saying the world is running, and it is what the Present hook's
-    // in-world composite skip already trusts -- but it is not reachable in every run: it needs play
-    // time to advance past a threshold, and a probe that tears down shortly after the world appears
-    // never gets there (runs -125800 and -130326 both ended `play_time_live=false`,
-    // `play_time_advanced_ms=0`). Kept as the preferred signal for real sessions, not relied on.
+    // The ready signal must still be true once the gate above opens. Render-ready is transient:
+    // true for ~2 sampled seconds at each load's tail (permille 990-1000; runs 20260731-115718,
+    // -122038, -125800), which the gate discards while holding. Per-epoch world-live is preferred
+    // when present, but a probe that tears down soon after the world appears never reaches it
+    // (runs -125800, -130326: `play_time_live=false`).
     let cur_load_epoch =
         crate::constants::SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst);
     let epoch_world_live = cur_load_epoch != 0
         && crate::constants::BOOT_VIEW_EPOCH_WORLD_LIVE.load(Ordering::SeqCst) == cur_load_epoch;
-    // The fact that is both reachable and persistent -- so it survives the gate's hold window,
-    // unlike the render-flag spike -- is the one the proof harness itself trusts to declare LOADED:
-    // the local player exists and carries a real loaded character. Runs -125800 and -130326 both
-    // ended `player_present=true` with a valid name/level while world-live stayed false. Reading it
-    // here in-process is the same evidence one layer earlier.
-    //
-    // It cannot reveal the game early despite being broad: the character-load gate above still
-    // blocks everything before this switch's confirm, and the release also requires the native-done
-    // latch, which only sets when the load screen is actually finishing.
+    // A loaded local character is reachable and persistent (runs -125800 and -130326 ended
+    // `player_present=true` while world-live stayed false). It cannot reveal early: the gate above
+    // blocks everything before the confirm, and the release also needs the native-done latch.
     let player_loaded = boot_view_player_loaded();
     if epoch_world_live || player_loaded || boot_view_player_render_ready() {
         BOOT_VIEW_RELEASE_RENDER_READY_SEEN.store(1, Ordering::SeqCst);
     }
-    // The game's own "this loading screen is going away" signals.
-    //
-    // The Scaleform GFx fadeout is deliberately not one of them. It looked like the earliest honest
-    // end-of-screen signal, but the run that validated this release proves it contributed nothing:
-    // in both windows the window's first fadeout landed after the release had already fired
-    // (release 28047ms vs fadeout 28569ms; release 52351ms vs fadeout 52875ms) -- the release
-    // latched on the native bar instead. It is also unsafe here. `scaleform_label_goto_hook`
-    // stamps on any timeline label merely containing "fadeout", and a burst of 64 such stamps
-    // lands during the return-to-title transition (42834ms in that run). Once the cover is armed
-    // earlier to close the re-arm gap, that burst would latch native-done at
-    // window open, and with the player still resident from the previous world render-ready latches
-    // too -- releasing the cover instantly and defeating that fix.
-    //
-    // And it must ask the gauge. This read `close_hits != 0 || permille >= 998`
-    // until 2026-08-31 -- the exact bare-close form `boot_world_phase_reached(EnteringWorld)` above
-    // already refuses, and refuses for the same measured reason: a reload's transient loading screen
-    // sends its finish while its gauge is still at frame 1 of 500. In run br-20260831-160354-2513
-    // that close (boot-view 217892 ms, `frame=1/500`) latched this release at 224208 ms, 17 s before
-    // the gauge reached 500/500 -- and because `boot_view_absolute_backstop` stands down while the
-    // release is reachable, it also DISARMED the window's 120 s lifetime bound. Both sites now go
-    // through `np::release_native_done` / `np::gauge_done`, so they cannot drift apart again.
+    // The game's own "this loading screen is going away" signals. The Scaleform fadeout is not one:
+    // it landed after the release in both windows of the validating run (release 28047ms vs
+    // fadeout 28569ms), and a burst of 64 "fadeout" label stamps lands during return-to-title. The
+    // gauge must be asked, as in `boot_world_phase_reached(EnteringWorld)`: a reload's transient
+    // screen closes at `frame=1/500` (run br-20260831-160354-2513 latched a release 17 s early, which
+    // also stood the backstop down).
     if np::release_native_done(
         LOADING_SCREEN_CLOSE_SENT_HITS.load(Ordering::SeqCst),
         LOADING_SCREEN_BAR_PROGRESS_PERMILLE.load(Ordering::SeqCst),
@@ -706,8 +511,7 @@ fn boot_view_cover_release_ready(can_move_handoff: bool) -> bool {
         let now_ms = boot_view_epoch_ms().max(1) as usize;
         BOOT_VIEW_RELEASE_READY_MS.store(now_ms, Ordering::SeqCst);
         let n = BOOT_VIEW_SEMANTIC_RELEASES.fetch_add(1, Ordering::SeqCst) + 1;
-        // A4: a release that lands without its switch's character load having begun is the q6vk
-        // defect recurring. Counted, not merely logged, so the harness can gate on it.
+        // A release before the switch's character load began is a defect; counted for the harness.
         let require =
             er_telemetry_core::counters::BOOT_VIEW_RELEASE_REQUIRE_CONFIRM.load(Ordering::SeqCst);
         let baseline =
@@ -729,16 +533,12 @@ fn boot_view_cover_release_ready(can_move_handoff: bool) -> bool {
 /// Wall-clock ms over which `GameDataMan::play_time` has been rising continuously, sampled once per
 /// composited frame. 0 whenever there is no such run.
 ///
-/// A total delta would have been simpler and wrong. The baseline for a delta has to come from
-/// somewhere, and on an own-menu switch the clock at arm time belongs to the outgoing character:
-/// when the incoming one has more playtime the delta jumps by hours the instant it deserializes --
-/// mid-load, with the loading screen still up. Measuring the span of a run of plausible rises
-/// instead makes that jump self-cancelling: it is one implausible step, the run resets, and the
-/// clock has to earn its five seconds again from the world that is actually running.
+/// A span of plausible rises, not a total delta: on an own-menu switch the arm-time clock belongs to
+/// the outgoing character, so the incoming one's deserialize is one implausible step that resets the
+/// run.
 fn boot_view_backstop_world_live_dwell_ms(now_ms: u64) -> u64 {
     let gdm = crate::game_data_man_ptr_or_null();
-    // Pointer walk off the game's own singleton -- the same class of read as
-    // `boot_view_player_render_ready`, and deliberately not any counter a detour writes.
+    // A pointer walk, not a counter any detour writes.
     let play_time = if gdm == 0 {
         0
     } else {
@@ -749,8 +549,7 @@ fn boot_view_backstop_world_live_dwell_ms(now_ms: u64) -> u64 {
     let now = now_ms.max(1) as usize;
     let step = play_time.saturating_sub(prev);
     let rose = play_time != 0 && prev != 0 && step != 0;
-    // Unreadable, gone backwards, or moved further in one frame than a frame can move it: this is
-    // not a clock we can reason about (no character yet, or a different one). Drop the run.
+    // Unreadable, backwards, or a jump no frame can make (no character yet, or a different one).
     if play_time == 0 || play_time < prev || step > BOOT_VIEW_BACKSTOP_PT_MAX_STEP_MS {
         BOOT_VIEW_BACKSTOP_PT_RISE_FIRST_MS.store(0, Ordering::SeqCst);
         BOOT_VIEW_BACKSTOP_PT_RISE_LAST_MS.store(0, Ordering::SeqCst);
@@ -770,8 +569,7 @@ fn boot_view_backstop_world_live_dwell_ms(now_ms: u64) -> u64 {
     if first == 0 || last == 0 {
         return 0;
     }
-    // A step of 0 is ordinary (two presents inside one game tick) and must not end the run on its
-    // own; a sustained flat window is the load boundary, and it does.
+    // A step of 0 is ordinary (two presents in one game tick); only a sustained flat window ends it.
     if now_ms.saturating_sub(last) >= BOOT_VIEW_BACKSTOP_FLAT_RESET_MS {
         BOOT_VIEW_BACKSTOP_PT_RISE_FIRST_MS.store(0, Ordering::SeqCst);
         BOOT_VIEW_BACKSTOP_PT_RISE_LAST_MS.store(0, Ordering::SeqCst);
@@ -783,15 +581,11 @@ fn boot_view_backstop_world_live_dwell_ms(now_ms: u64) -> u64 {
 /// The backstop's world-live arm, as of this frame's sample: the world has simulated for
 /// `BOOT_VIEW_BACKSTOP_WORLD_LIVE_MS` with a character loaded.
 ///
-/// Switch gate, reusing the q6vk character-load gate rather than inventing a second one. An
-/// own-menu switch arms this window from the in-world System menu, so the outgoing world is still
-/// simulating when the cover goes up and its play_time keeps rising through the return-to-title
-/// teardown. Crediting that as "the world is live underneath our cover" would fire the world-live
-/// arm on the teardown and reveal the exact screen the cover exists to hide. So on a window that is
-/// waiting for a character load, the world-live arm stays shut until that load has actually begun
-/// -- the same fresh-deser advance `boot_view_cover_release_ready` holds its release on. The boot
-/// epoch clears `BOOT_VIEW_RELEASE_REQUIRE_CONFIRM`, so it is unaffected. The wall clock is not
-/// gated this way: it is the last resort and must survive a switch that never deserializes at all.
+/// On an own-menu switch the outgoing world keeps simulating through the return-to-title teardown,
+/// so this arm stays shut until the character load has begun (the same fresh-deser advance
+/// `boot_view_cover_release_ready` holds on). The boot epoch clears
+/// `BOOT_VIEW_RELEASE_REQUIRE_CONFIRM`. The wall-clock arm is not gated: it must survive a switch
+/// that never deserializes.
 fn boot_view_backstop_world_live(world_live_ms: u64) -> bool {
     let confirm_pending = er_telemetry_core::counters::BOOT_VIEW_RELEASE_REQUIRE_CONFIRM
         .load(Ordering::SeqCst)
@@ -821,53 +615,22 @@ fn boot_view_cover_picker() -> np::CoverPicker {
     }
 }
 
-/// Absolute BACKSTOP: has this cover window failed so completely that it must be torn down by
-/// force? Returns the per-window latch, so once true it stays true until the window re-arms.
+/// Absolute backstop: has this cover window failed so completely that it must be torn down by
+/// force? Returns the per-window latch, true until the window re-arms.
 ///
-/// The hole this fills (user report 2026-08-30). A session played 7+ minutes with this cover
-/// black-clearing the whole backbuffer over live gameplay and no way out but killing the process.
-/// The proximate cause was a game-image detour that failed to install -- but the reason a single
-/// failed detour was catastrophic rather than cosmetic is structural: on the boot epoch this
-/// window had no backstop of any kind, because both of its exits are downstream of that same
-/// detour.
+/// Both normal exits sit downstream of the CS::LoadingScreen detour: the release fade needs
+/// [`boot_view_cover_release_ready`]'s native-done half, fed only by that detour, and the FPS bail
+/// runs only for own-menu epochs. With that detour uninstalled a boot-epoch cover full-cleared every
+/// Present indefinitely (`present_full_clear_hits = 5001` vs `present_hook_hits = 4794`,
+/// `release_native_done_seen = 0`). So both arms here are pointer walks, never detour-written
+/// counters: `GameDataMan::play_time` rising (flat during loads, `er_telemetry_core::read::epoch`)
+/// with a loaded character, and the wall clock as last resort. A window whose only expired arm is
+/// the clock gets the load-error screen (`np::cover_exit_verdict`).
 ///
-///   * The release fade needs `world_handoff`, i.e. [`boot_view_cover_release_ready`], whose
-///     `NATIVE_DONE_SEEN` half is written only from `LOADING_SCREEN_CLOSE_SENT_HITS` or
-///     `LOADING_SCREEN_BAR_PROGRESS_PERMILLE`, both fed by the CS::LoadingScreen detour. Measured
-///     in the reported run: `release_native_done_seen = 0`, `fade_hits = 0`, `fade_start_ms = 0`.
-///   * The FPS bail lives inside `if own_menu_active`, and the boot epoch is not an own-menu one
-///     (`oracle_boot_view_epoch_kind = 0`), so that whole block is skipped.
-///   * `can_move_handoff` is not a third exit: it needs `CAN_MOVE_CONFIRMED`, which only the
-///     proof-only can-move probe writes, and its own comment says it never fires in a normal
-///     session.
-///
-/// So: `stop_ms = 0`, `stop_reason = 0`, `semantic_releases = 0`, and
-/// `present_full_clear_hits = 5001` against `present_hook_hits = 4794` -- full-clearing essentially
-/// every Present, indefinitely.
-///
-/// Why these signals and not the obvious ones. A backstop keyed on anything a detour writes would
-/// share the failure mode it exists to survive, which is the whole defect repeated one layer up.
-/// Everything below is a pointer walk into game memory:
-///
-///   * `GameDataMan::play_time` rising is the game itself saying the world is simulating. It is
-///     flat during loads -- this repo detects load boundaries by that flatness
-///     (`er_telemetry_core::read::epoch`) -- so it cannot be true during the load the cover is for.
-///   * the local player carrying a loaded character. The same class of read as the render-ready
-///     path that DEMONSTRABLY kept working throughout the failure
-///     (`release_render_ready_seen = 1` is exactly such a read succeeding).
-///
-/// The wall clock is the second arm and the pure last resort: it is the only one left when the
-/// world clock itself cannot be read at all. Since 2026-10-13 it never reveals the game by itself:
-/// a window whose only expired arm is this clock gets the load-error screen, because time running
-/// out is not a world arriving (see `np::cover_exit_verdict`).
-///
-/// It cannot PREEMPT a healthy release. `release_reachable` is `world_handoff`; while that is true
-/// the normal path owns the window and this only samples, never trips. And the thresholds are set
-/// so far past any measured legitimate load (see `BOOT_VIEW_BACKSTOP_LIFETIME_MS`) that a
-/// slow-but-progressing load reaches neither arm.
+/// While `release_reachable` (`world_handoff`) is true the normal path owns the window and this only
+/// samples.
 fn boot_view_absolute_backstop(now_ms: u64, release_reachable: bool) -> bool {
-    // Sample every frame, including the frames the healthy path owns: the dwell is the span of a
-    // continuous run of rises, so skipping frames would put holes in the run it measures.
+    // Sample every frame: skipping frames would put holes in the continuous-rise run.
     let world_live_ms = boot_view_backstop_world_live_dwell_ms(now_ms);
     let world_live = boot_view_backstop_world_live(world_live_ms);
     BOOT_VIEW_BACKSTOP_WORLD_LIVE_NOW.store(world_live, Ordering::SeqCst);
@@ -877,10 +640,8 @@ fn boot_view_absolute_backstop(now_ms: u64, release_reachable: bool) -> bool {
     if release_reachable {
         return false;
     }
-    // From the load request, not process start: `BOOT_VIEW_WINDOW_ARM_MS` is 0 until
-    // `boot_view_reset_cover_window` stamps it, and on the boot epoch that is the frame the user's
-    // load flow was requested. A 0 here means the cover is still over the pre-Continue title,
-    // where dwelling as long as the user likes is correct behaviour and not a defect to cut short.
+    // `BOOT_VIEW_WINDOW_ARM_MS` is 0 until the load request stamps it; 0 means the cover is still
+    // over the pre-Continue title, where the user may dwell indefinitely.
     let arm_ms = BOOT_VIEW_WINDOW_ARM_MS.load(Ordering::SeqCst) as u64;
     let armed_ms = if arm_ms == 0 {
         0
@@ -913,9 +674,7 @@ fn boot_view_absolute_backstop(now_ms: u64, release_reachable: bool) -> bool {
     );
     let n =
         er_telemetry_core::counters::BOOT_VIEW_BACKSTOP_RELEASES.fetch_add(1, Ordering::SeqCst) + 1;
-    // Once per window by construction (the latch above), and a window that reaches here is already
-    // a defect -- so this is the one place in the cover's per-frame path where a full log line is
-    // unconditionally worth the IO.
+    // Once per window (the latch above), so an unconditional log line is affordable.
     append_autoload_debug(format_args!(
         "boot-view: ABSOLUTE BACKSTOP #{n} at {now}ms -- THIS IS A DEFECT, NOT A HEALTHY RELEASE. The cover window had no reachable exit and is being force-released through the fade (trigger={trigger} world_live_ms={world_live_ms} armed_ms={armed_ms} arm_ms={arm_ms} epoch_kind={} epoch_seq={} own_menu={} render_ready_seen={} native_done_seen={} handoff_seen_ms={} fade_start_ms={} draws={} full_clears={} permille={}). native_done_seen=0 here means the CS::LoadingScreen detour never wrote; investigate the hook install, not the cover.",
         BOOT_VIEW_EPOCH_KIND.load(Ordering::SeqCst),
@@ -935,13 +694,10 @@ fn boot_view_absolute_backstop(now_ms: u64, release_reachable: bool) -> bool {
 /// Has a real load been asked for this epoch -- the gate that stops the world phases asserting from
 /// the boot-to-title loading screen, before anyone has chosen a character.
 ///
-/// Every clause but the last is a Continue-confirm counter, and the autoload path commits none of
-/// them: it commits the configured save, reads the save data natively, and lets the game's own
-/// LoadGame builder run. So the last clause is the game's own announcement that it is leaving the
-/// title for the world, the same signal [`boot_view_load_confirmed_this_epoch`] takes. Measured on
-/// run br-20260913-044703-9d8c: the native gauge ran 0 -> 1000 permille between `+25654ms` and
-/// `+39942ms` while the label sat on `LOADING SAVE 7/11`, because all eight clauses below were
-/// false and the four world phases were unreachable.
+/// The autoload path commits none of the Continue-confirm counters, so the last clause is the
+/// game's own PlayGame transition, as in [`boot_view_load_confirmed_this_epoch`] (run
+/// br-20260913-044703-9d8c: without it the gauge ran to 1000 permille with the label on
+/// `LOADING SAVE 7/11`).
 fn boot_view_load_flow_requested() -> bool {
     BOOT_VIEW_OWN_MENU_LOAD_ACTIVE.load(Ordering::SeqCst) != 0
         || SYSTEM_QUIT_CONTINUE_CONFIRM_ALLOW_COUNT.load(Ordering::SeqCst) != 0
@@ -958,9 +714,8 @@ fn boot_view_load_flow_requested() -> bool {
 }
 
 /// Clear the native CS::LoadingScreen counters so the next loading window is measured on its own.
-/// These are cumulative for the whole process: without this the world phases inherit the previous
-/// screen's finished state and the bar stays full with a frozen label for the entire next load
-/// (user-reported 2026-07-16: "I don't know what's going on for 30s").
+/// They are process-cumulative; without this the world phases inherit the previous screen's
+/// finished state for the whole next load.
 fn boot_view_reset_native_loading_semaphores() {
     LOADING_SCREEN_UPDATE_HITS.store(0, Ordering::SeqCst);
     LOADING_SCREEN_BAR_PROGRESS_PERMILLE.store(0, Ordering::SeqCst);
@@ -977,54 +732,24 @@ fn boot_view_reset_native_loading_semaphores() {
     LOADING_SCREEN_GFX_FADEOUT_LAST_MS.store(0, Ordering::SeqCst);
 }
 
-/// One-way release fade (user report 2026-08-22, second round: "I still see my portrait come back
-/// very briefly if I press escape too quickly after getting in game").
+/// One-way release fade: record a native-loading hold that went true again after the fade started.
 ///
-/// The mechanism, confirmed in source rather than assumed. `native_gfx_hold_pending` is rebuilt
-/// every frame from two RECENCY predicates -- a Scaleform fade-out stamped within
-/// `BOOT_VIEW_NATIVE_GFX_FADEOUT_HOLD_MS`, or a `CS::LoadingScreen::Update` tick within
-/// `BOOT_VIEW_NATIVE_LOADING_QUIET_HOLD_MS`. Neither can become true again on its own as time
-/// passes; both need a fresh stamp. One of the two writers used to take any stamp at all:
-/// `scaleform_label_goto_hook` called `stamp_loading_gfx_fadeout` for any timeline label merely
-/// containing "fadeout", on any movie, matched case-insensitively (`bounded_ascii_contains`
-/// lowercases). Opening the in-world menu was enough, and that is measured rather than assumed: of
-/// the 106 vanilla menu `.gfx` movies in the local extraction, 98 carry a frame label literally
-/// named `FadeOut` -- including `02_000_ingametop.gfx`, the pause menu Escape opens, whose label
-/// table reads `FadeIn` / `Loop` / `FadeOut`, and `01_000_fe.gfx`, the HUD that fades out when it
-/// does. So the stamp was not a loading-screen signal at all; almost any menu transition refreshed
-/// it. The hold then re-asserted mid-fade and the old code fell through to the opaque cover path,
-/// which rasterizes with
-/// `draw_portrait: true` where the fade frame is built with `draw_portrait: false` -- so the head
-/// was not riding the fade down, it was being re-drawn at full alpha, and then the fade finished
-/// and took it away again. Reappear and tear down, exactly as reported.
+/// `native_gfx_hold_pending` is rebuilt every frame from two recency predicates: a Scaleform
+/// fade-out stamp within `BOOT_VIEW_NATIVE_GFX_FADEOUT_HOLD_MS`, or a `CS::LoadingScreen::Update`
+/// tick within `BOOT_VIEW_NATIVE_LOADING_QUIET_HOLD_MS`. 98 of the 106 vanilla menu `.gfx` movies
+/// carry a `FadeOut` label (including `02_000_ingametop.gfx`, the pause menu), so a label match is
+/// no loading-screen signal; falling back to the opaque path (`draw_portrait: true`) mid-fade
+/// redrew the portrait at full alpha. Once `BOOT_VIEW_FADE_START_MS` is set the fade owns the
+/// window:
 ///
-/// The rule. The hold was written as a start gate ("is it safe to begin fading yet?") and it is now
-/// only asked as one. Once `BOOT_VIEW_FADE_START_MS` is set, the fade owns the rest of the window
-/// and can never hand it back to the opaque path. But the gate is not simply switched off, because
-/// it defends a real case: fading out while the game's own loading screen is still on the
-/// backbuffer is the vanilla flash-through. So the two halves are
-/// separated by what they can actually prove:
+///   * the Scaleform half is a start gate only; it stamps only for
+///     `LOADING_SCREEN_LAST_THIS + LOADING_SCREEN_FADEOUT_CLIP_OFFSET`, and other movies' labels land
+///     in `LOADING_SCREEN_GFX_FADEOUT_FOREIGN_HITS`.
+///   * the `CS::LoadingScreen::Update` half stays live, but only for ticks past
+///     `BOOT_VIEW_FADE_START_LS_UPDATE_HITS` (only the loading-screen detour writes that counter).
 ///
-///   * the Scaleform half is a start gate only. Narrowed 2026-09-05: it now stamps only for
-///     `LOADING_SCREEN_LAST_THIS + LOADING_SCREEN_FADEOUT_CLIP_OFFSET`, the one clip the image
-///     shows the screen playing its own fade on, so it can tell the loading screen's fade from a
-///     menu's. It stays a start gate anyway -- the fade is one-way because of the fall-through
-///     bug below, not because the signal was noisy -- and every other movie's label now lands in
-///     `LOADING_SCREEN_GFX_FADEOUT_FOREIGN_HITS`, which holds nothing.
-///   * the `CS::LoadingScreen::Update` half stays live during the fade, but only for ticks past
-///     `BOOT_VIEW_FADE_START_LS_UPDATE_HITS`. Only the loading-screen detour writes that counter, so
-///     a tick past the snapshot is the game's loading screen running again, with no ambiguity.
-///
-/// A honored hold pauses the fade at its current alpha (see [`boot_view_fade_hold_tick`]) instead of
-/// cancelling it, so the cover stays as opaque as it already was, never brighter, and the full ramp
-/// still plays once the loading screen goes quiet.
-///
-/// Why a genuine hold is almost UNREACHABLE here, and why that is not an argument for skipping it.
-/// The fade only starts once the loading screen has been quiet for 900 ms, and a genuinely new load
-/// re-arms the cover window -- `boot_view_reset_cover_window` clears `BOOT_VIEW_FADE_START_MS`, so
-/// "mid-fade" cannot survive into a new load. The honored path is therefore expected to stay at 0,
-/// which is precisely why it is cheap to keep: it costs one comparison per fade frame and removes
-/// the need to argue that no such case exists.
+/// An honored hold pauses the fade at its current alpha ([`boot_view_fade_hold_tick`]). It is
+/// expected to stay at 0: the fade starts after 900 ms of quiet, and a new load re-arms the window.
 fn boot_view_note_fade_hold_reassert(
     now_ms: usize,
     honored: bool,
@@ -1044,9 +769,7 @@ fn boot_view_note_fade_hold_reassert(
     } else {
         BOOT_VIEW_FADE_HOLD_REFUSED.fetch_add(1, Ordering::SeqCst);
     }
-    // First frame of each contiguous run only. A single stamp keeps the recency window true for up
-    // to 600 ms, which at 60 fps is ~36 frames from one Escape press; this is inside Present, so
-    // that would be a log line per frame of a render stall. One press, one line.
+    // Log the first frame of each contiguous run only: one stamp holds the window for up to 600 ms.
     if BOOT_VIEW_FADE_HOLD_REASSERT_RUN.fetch_add(1, Ordering::SeqCst) != 0 {
         return;
     }
@@ -1061,15 +784,9 @@ fn boot_view_note_fade_hold_reassert(
 /// Accumulate the time the release fade spends paused by an honored hold, and return the total the
 /// fade clock should subtract.
 ///
-/// Differencing consecutive paused frames, rather than timing the hold from its start, is what makes
-/// this safe to call from Present: there is no state to unwind if the hold ends on a frame that
-/// never runs, and a hold that stops and restarts simply contributes two runs. `_TICK_MS` is cleared
-/// on every unpaused frame so the first frame of a new pause contributes nothing (it has no
-/// predecessor to difference against) instead of crediting the whole gap since the last pause.
-///
-/// The returned total is clamped to `BOOT_VIEW_FADE_MAX_HELD_MS` while the stored one is not: the
-/// cap is a safety bound on the fade, not a claim about how long the game held us, and the honest
-/// number is the one worth reading afterwards.
+/// Differences consecutive paused frames, so nothing needs unwinding when a hold ends; `_TICK_MS` is
+/// cleared on unpaused frames so a new pause's first frame credits nothing. The returned total is
+/// clamped to `BOOT_VIEW_FADE_MAX_HELD_MS`; the stored one is not.
 fn boot_view_fade_hold_tick(now_ms: u64, held: bool) -> u64 {
     let stamp = if held { now_ms.max(1) as usize } else { 0 };
     let prev = BOOT_VIEW_FADE_HOLD_TICK_MS.swap(stamp, Ordering::SeqCst) as u64;
@@ -1085,20 +802,12 @@ fn boot_view_fade_hold_tick(now_ms: u64, held: bool) -> u64 {
 }
 
 /// Count an opaque cover draw that reached the backbuffer while this window's release fade was
-/// already running and had not yet completed.
+/// already running and had not yet completed. [`boot_view_note_draw_after_stop`] and the
+/// `cover_plate_visible_after_release` watch open only once `BOOT_VIEW_STOPPED` latches, so they
+/// cannot see this (run br-20260822-184123-fa3d: ten opaque draws inside a fade window).
 ///
-/// This is the number the previous round of detectors could not produce. Both of them --
-/// [`boot_view_note_draw_after_stop`] and the `cover_plate_visible_after_release` watch -- open only
-/// once `BOOT_VIEW_STOPPED` latches, and the reported defect happens before that, during the fade.
-/// So they were structurally incapable of firing on it and duly returned 0, which read as "our
-/// compositor did not draw what the user saw". It did. In run br-20260822-184123-fa3d the menu
-/// opened at log +39905 ms, inside a fade window of +39281 to +40554, and across it
-/// `boot_view_draw_hits` went 528 -> 538: ten opaque draws this counter would have named
-/// immediately.
-///
-/// Expected 0 now that the fade is one-way; a nonzero value means a path back to the opaque
-/// rasterizer survived, and `_FIRST_MS` minus `oracle_boot_view_fade_start_ms` says how far into the
-/// fade it was.
+/// Expected 0; a nonzero value means a path back to the opaque rasterizer survived, and `_FIRST_MS`
+/// minus `oracle_boot_view_fade_start_ms` says how far into the fade it was.
 fn boot_view_note_nonfade_draw_during_fade() {
     if BOOT_VIEW_FADE_START_MS.load(Ordering::SeqCst) == 0
         || BOOT_VIEW_STOPPED.load(Ordering::SeqCst) != 0
@@ -1113,8 +822,7 @@ fn boot_view_note_nonfade_draw_during_fade() {
         Ordering::SeqCst,
         Ordering::SeqCst,
     );
-    // First of the window only: this runs inside Present, and if the fade has lost the frame once it
-    // will lose every frame until it completes.
+    // First of the window only: this runs inside Present.
     if n == 1 {
         append_autoload_debug(format_args!(
             "boot-view: NON-FADE DRAW DURING FADE at {now_ms}ms -- the OPAQUE cover path (draw_portrait=true) drew {}ms into the release fade, which is the 2026-08-22 \"portrait comes back briefly\" defect (fade_start_ms={} last_alpha={} hold_reasserts={} refused={} honored={})",
@@ -1128,25 +836,15 @@ fn boot_view_note_nonfade_draw_during_fade() {
     }
 }
 
-/// NULL detector for the 2026-08-22 "loading screen briefly reappears after Escape" report.
+/// Detector for a cover draw after the window latched stopped; expected 0 for the process.
 ///
-/// Called at both boot-view composite counter sites, reading `BOOT_VIEW_STOPPED` before the frame
-/// makes its own store, so a nonzero read means the cover latched stopped on an earlier frame and
-/// this one drew anyway. `BOOT_VIEW_STOPPED` deliberately, not `BOOT_VIEW_FADE_COMPLETE_MS`: the
-/// FPS-bail exit never sets the latter, so a bail-stopped window would look armed forever.
+/// Called at both composite counter sites, reading `BOOT_VIEW_STOPPED` before the frame's own store.
+/// `BOOT_VIEW_STOPPED`, not `BOOT_VIEW_FADE_COMPLETE_MS`, because the FPS-bail exit never sets the
+/// latter.
 ///
-/// It is expected to stay 0 for the life of the process, and that is precisely the point. The
-/// diagnosis of that report rests on the claim that our compositor did not draw what the user saw
-/// (`oracle_boot_view_stop_reason=1`, epoch_seq 0, fps_bail_resumes 0 -- none of the clearing paths
-/// ran). If this ever fires, that claim is false and the next reader learns it from one number
-/// instead of re-deriving it.
-///
-/// One known way it could over-report, so a single hit is read and not merely believed: both stop
-/// stores happen before `BOOT_VIEW_DRAW_BUSY` is taken, so if the self-present pump thread and the
-/// render thread were ever inside the composite together, one could latch the stop while the other
-/// was already past the entry guard. That needs the pump still running at a release fade, and the
-/// pump stops at the game's first present ~30 s earlier -- but the log line carries `stop_ms` for
-/// exactly this reason: a same-instant stop is that race, a stop seconds earlier is not.
+/// It can over-report: both stop stores precede taking `BOOT_VIEW_DRAW_BUSY`, so the pump and
+/// render threads inside the composite together could race. The log carries `stop_ms`: a
+/// same-instant stop is that race.
 fn boot_view_note_draw_after_stop(site: &str) {
     if BOOT_VIEW_STOPPED.load(Ordering::SeqCst) == 0 {
         return;
@@ -1161,8 +859,7 @@ fn boot_view_note_draw_after_stop(site: &str) {
         Ordering::SeqCst,
         Ordering::SeqCst,
     );
-    // First of the window only. This runs inside Present; if the latch is ever wrong it is wrong
-    // every frame, and a per-frame log would turn a render stall into an IO storm.
+    // First of the window only: this runs inside Present.
     if n == 1 {
         append_autoload_debug(format_args!(
             "boot-view: DRAW AFTER STOP at {now_ms}ms site={site} -- the cover composited a frame with BOOT_VIEW_STOPPED already set (stop_reason={} stop_ms={} epoch_seq={}); the 2026-08-22 \"our compositor did not draw it\" diagnosis does not hold",
@@ -1174,15 +871,11 @@ fn boot_view_note_draw_after_stop(site: &str) {
 }
 
 /// Snapshot everything the post-release watch measures deltas against, at the instant the cover
-/// latches stopped. Called from both stop sites (release fade and FPS bail) so the watch behaves
-/// the same whichever way the window ended.
+/// latches stopped. Called from both stop sites (release fade and FPS bail).
 fn boot_view_stamp_stop_baselines(now_ms: usize) {
     er_telemetry_core::counters::BOOT_VIEW_STOP_MS.store(now_ms.max(1), Ordering::SeqCst);
-    // A new watch starts with a clean run. The watch only samples inside its window, so a run left
-    // part-way through when the previous window's watch expired would otherwise be continued by the
-    // next one -- and `_max_run` is exactly the number that tells a brief reappearance apart from a
-    // plate that never went down, so carrying a stale count into it corrupts the one reading it is
-    // for. The cumulative frame/first/last counters are session totals and deliberately survive.
+    // A new watch starts with a clean run, or a stale count would corrupt `_max_run`. The
+    // cumulative frame/first/last counters are session totals and survive.
     er_telemetry_core::counters::COVER_PLATE_VISIBLE_AFTER_RELEASE_CUR_RUN
         .store(0, Ordering::SeqCst);
     er_telemetry_core::counters::BOOT_VIEW_STOP_LS_UPDATE_BASELINE.store(
@@ -1193,21 +886,18 @@ fn boot_view_stamp_stop_baselines(now_ms: usize) {
         LOADING_SCREEN_GFX_FADEOUT_HITS.load(Ordering::SeqCst),
         Ordering::SeqCst,
     );
-    // The total-load witness, so a world load started after this stop is a delta. Read only by
-    // `er_telemetry_core::counters::cover_owns_current_loading_screen`, which carries the argument.
+    // Total-load witness, read only by `er_telemetry_core::counters::cover_owns_current_loading_screen`.
     er_telemetry_core::counters::BOOT_VIEW_STOP_LOAD_WITNESS.store(
         SYSTEM_QUIT_CONTINUE_CONFIRM_ALLOW_COUNT.load(Ordering::SeqCst),
         Ordering::SeqCst,
     );
 }
 
-/// Re-arm the cover drawing WINDOW: stop latch, window clock, handoff/fade/dark-gap state, draw cache.
-/// This is "start covering again", independent of whether the phase walk is also starting over.
+/// Re-arm the cover drawing window: stop latch, window clock, handoff/fade/dark-gap state, draw cache.
+/// Independent of whether the phase walk also starts over.
 fn boot_view_reset_cover_window() {
     BOOT_VIEW_STOPPED.store(0, Ordering::SeqCst);
-    // Snapshot the cumulative draw count so `title_visual_suppression_active` can tell whether this
-    // epoch has composited anything. Clearing BOOT_VIEW_DRAW_HITS itself is not an option -- several
-    // readers depend on the running total -- so the baseline carries the per-window answer instead.
+    // Baseline for `title_visual_suppression_active`; the running total has other readers.
     er_telemetry_core::counters::BOOT_VIEW_DRAW_HITS_ARM_BASELINE
         .store(BOOT_VIEW_DRAW_HITS.load(Ordering::SeqCst), Ordering::SeqCst);
     BOOT_VIEW_STOP_REASON.store(0, Ordering::SeqCst);
@@ -1227,12 +917,8 @@ fn boot_view_reset_cover_window() {
     BOOT_VIEW_FADE_HITS.store(0, Ordering::SeqCst);
     BOOT_VIEW_FADE_LAST_ALPHA.store(0, Ordering::SeqCst);
     BOOT_VIEW_FADE_FAILURES.store(0, Ordering::SeqCst);
-    // One-way-fade state. All per-window: the snapshot describes this window's fade start, and the
-    // pause accumulator must not carry a previous window's pause into the next fade's clock.
-    // The re-assert TALLIES (`BOOT_VIEW_FADE_HOLD_REASSERTS` / `_REFUSED` / `_HONORED` / `_FIRST_MS`)
-    // and `BOOT_VIEW_NONFADE_DRAW_DURING_FADE*` are deliberately not cleared here, for the reason
-    // given at `BOOT_VIEW_DRAW_AFTER_STOP_TOTAL`: a detector a rearm can silently empty is not a
-    // detector, and a run with several loads must still be able to report the first occurrence.
+    // Per-window one-way-fade state. The re-assert tallies and `BOOT_VIEW_NONFADE_DRAW_DURING_FADE*`
+    // are detectors and survive a rearm.
     BOOT_VIEW_FADE_START_LS_UPDATE_HITS.store(0, Ordering::SeqCst);
     BOOT_VIEW_FADE_HELD_MS.store(0, Ordering::SeqCst);
     BOOT_VIEW_FADE_HOLD_TICK_MS.store(0, Ordering::SeqCst);
@@ -1242,10 +928,8 @@ fn boot_view_reset_cover_window() {
     BOOT_VIEW_DARK_GAP_FAILURES.store(0, Ordering::SeqCst);
     BOOT_VIEW_DARK_GAP_LAST_HELD_MS.store(0, Ordering::SeqCst);
     BOOT_VIEW_DARK_GAP_LAST_NATIVE_HITS.store(0, Ordering::SeqCst);
-    // Absolute-backstop sampling state. The trip latch belongs to one window, and the world-clock
-    // run must not span a rearm: the load the new window covers is exactly the gap in that run.
-    // The `BOOT_VIEW_BACKSTOP_RELEASES` / `_FIRST_MS` / `_TRIGGER` counters are deliberately not
-    // cleared here, for the reason given at `BOOT_VIEW_DRAW_AFTER_STOP_TOTAL`.
+    // Backstop sampling state is per-window; `BOOT_VIEW_BACKSTOP_RELEASES` / `_FIRST_MS` /
+    // `_TRIGGER` survive a rearm.
     BOOT_VIEW_BACKSTOP_TRIPPED_MS.store(0, Ordering::SeqCst);
     BOOT_VIEW_BACKSTOP_PT_LAST.store(0, Ordering::SeqCst);
     BOOT_VIEW_BACKSTOP_PT_RISE_FIRST_MS.store(0, Ordering::SeqCst);
@@ -1254,51 +938,39 @@ fn boot_view_reset_cover_window() {
     er_telemetry_core::counters::BOOT_VIEW_RELEASE_RENDER_READY_SEEN.store(0, Ordering::SeqCst);
     er_telemetry_core::counters::BOOT_VIEW_RELEASE_NATIVE_DONE_SEEN.store(0, Ordering::SeqCst);
     er_telemetry_core::counters::BOOT_VIEW_RELEASE_READY_MS.store(0, Ordering::SeqCst);
-    // Default OFF: boot's single load has no teardown screen in front of it, so it must not wait
-    // for a fresh-deser bump that will never come. `rearm_boot_progress_for_own_menu_load` turns it
-    // back on after calling through here, which is the only path that faces two screens.
+    // Off by default: boot's single load has no teardown screen and no fresh-deser bump.
+    // `rearm_boot_progress_for_own_menu_load` turns these on after calling through here.
     er_telemetry_core::counters::BOOT_VIEW_RELEASE_REQUIRE_CONFIRM.store(0, Ordering::SeqCst);
     er_telemetry_core::counters::BOOT_VIEW_RELEASE_REQUIRE_SECOND_SCREEN.store(0, Ordering::SeqCst);
     er_telemetry_core::counters::BOOT_VIEW_NATIVE_SCREENS_SEEN.store(0, Ordering::SeqCst);
-    // Draw cache: force a re-rasterize on the first frame of the new window.
     BOOT_VIEW_DRAWN_PERMILLE.store(usize::MAX, Ordering::SeqCst);
     BOOT_VIEW_DRAWN_IDX.store(usize::MAX, Ordering::SeqCst);
     BOOT_VIEW_DRAWN_BG_ACTIVE.store(usize::MAX, Ordering::SeqCst);
 }
 
 #[cfg(feature = "quit-rows")]
-/// Start a new load EPOCH: everything `boot_view_reset_cover_window` does, plus the state that only a
-/// genuinely new load may reset -- the phase walk, the displayed fill, the label high-water, and the
-/// baselines for counters that are sticky for the whole process.
+/// Start a new load epoch: everything `boot_view_reset_cover_window` does, plus the phase walk, the
+/// displayed fill, the label high-water, and the baselines for process-sticky counters.
 ///
-/// The epoch boundary is the REARM, not the TEARDOWN. A teardown-side clear
-/// only runs on the path that actually tore down, and the cover has several exits (release fade, FPS
-/// bail, world handoff, and a load abandoned mid-flight), so clearing there leaves half-cleared state
-/// behind whenever an epoch ends by a path that was not carrying the clear. The rearm is the single
-/// mandatory gate every drawing epoch passes through, so resetting here makes an epoch start from a
-/// known-zero state no matter how -- or whether -- the previous one finished.
+/// Reset at the rearm, not the teardown: the cover has several exits, and the rearm is the one gate
+/// every drawing epoch passes.
 fn boot_view_reset_epoch_state(kind: usize) {
     let seq = BOOT_VIEW_EPOCH_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     BOOT_VIEW_EPOCH_KIND.store(kind, Ordering::SeqCst);
     boot_view_reset_cover_window();
     boot_view_reset_native_loading_semaphores();
-    // Phase walk + displayed fill. The mask starts at literally zero: phase 0 latches on this epoch's
-    // first sample and is reported, instead of being pre-seeded and silently skipped.
+    // The mask starts at zero so phase 0 latches on the first sample and is reported.
     BOOT_VIEW_REACHED_MASK.store(0, Ordering::SeqCst);
     BOOT_VIEW_MILESTONE_IDX.store(0, Ordering::SeqCst);
     BOOT_VIEW_LAST_PERMILLE.store(0, Ordering::SeqCst);
     BOOT_VIEW_IDX_CHANGED_MS.store(boot_view_epoch_ms(), Ordering::SeqCst);
-    // Label monotonic high-water, stamped with the epoch SEQ so a new epoch drops it wholesale. It used
-    // to be keyed on the fresh-deser counter, which only bumps at the reload's DESERIALIZE -- seconds
-    // into the load -- so the previous epoch's high-water was still clamping the new one and the visible
-    // label bounced between two different denominators mid-load.
+    // Label high-water, keyed on the epoch seq (the fresh-deser counter bumps seconds into the load).
     BOOT_VIEW_MONO_EPOCH.store(seq, Ordering::SeqCst);
     BOOT_VIEW_MONO_ORD.store(0, Ordering::SeqCst);
     BOOT_VIEW_MONO_LABEL_PTR.store(0, Ordering::SeqCst);
     BOOT_VIEW_MONO_LABEL_LEN.store(0, Ordering::SeqCst);
     BOOT_VIEW_LAST_LABEL_HASH.store(0, Ordering::SeqCst);
-    // BASELINES for counters that stay set for the whole process, so this epoch's phases assert from
-    // what happens next rather than from what a previous load left behind.
+    // Baselines for process-sticky counters.
     BOOT_VIEW_CONTINUE_ALLOW_BASELINE.store(
         SYSTEM_QUIT_CONTINUE_CONFIRM_ALLOW_COUNT.load(Ordering::SeqCst),
         Ordering::SeqCst,
@@ -1319,10 +991,8 @@ fn boot_view_reset_epoch_state(kind: usize) {
     );
 }
 
-/// The boot epoch's user-started load begins mid-sequence, not at a new epoch: the same walk that
-/// started at starting up continues into loading save and the world phases. So this re-arms the cover
-/// window and drops the stale boot-to-title native loading counters, and deliberately leaves the phase
-/// walk alone -- resetting it here would re-report every phase the boot already passed.
+/// The boot epoch's user-started load continues the same phase walk, so this re-arms the cover
+/// window and drops the stale boot-to-title native loading counters but leaves the walk alone.
 fn boot_view_rearm_for_first_load_request_if_needed() {
     if BOOT_VIEW_OWN_MENU_LOAD_ACTIVE.load(Ordering::SeqCst) != 0
         || !boot_view_load_flow_requested()
@@ -1341,73 +1011,43 @@ fn boot_view_rearm_for_first_load_request_if_needed() {
     ));
 }
 
-// The clock every telemetry `*_ms` field is measured against, re-exported rather than defined.
-//
-// It moved to `er_telemetry_core::boot_view_clock` on 2026-09-20, which is where the counters it
-// stamps already live. It had been inlined here since the boot view was the only thing reading it,
-// and it stopped being that long ago: the System>Quit switch guards, the input block, the
-// own-stepper and the native loading-screen exposure all stamp against it and none of them draws a
-// cover. Keeping it in this module made `loading-cover` a feature seven unrelated callers would
-// have depended on, which is the coupling the `er-quit-rows` fork hit first -- it was the only
-// build where that feature gated anything, so it extracted the clock, and deleting the fork would
-// have deleted the extraction.
-//
-// Re-exported at this path, and not moved to a new one, because `crate::*` globs
-// through here: every `crate::boot_view_epoch_ms()` caller resolves unchanged, and the
-// move is not a rename.
-//
-// The doc comment that used to sit above these two described the milestone/permille computation
-// further down the file, not the clock. It went with the move rather than travelling with it.
+// The clock every telemetry `*_ms` field is measured against. Re-exported at this path because
+// `crate::*` globs through here, so `crate::boot_view_epoch_ms()` callers resolve unchanged.
 pub(crate) use er_telemetry_core::boot_view_clock::{
     boot_view_epoch_ms, boot_view_epoch_ms_if_anchored,
 };
 
 #[cfg(feature = "quit-rows")]
-/// Reopen the first-start custom loading bar for an own-menu character switch. The original boot view
-/// deliberately stops forever once the first loading window/world takes over; the custom System->Quit
-/// ProfileSelect path reuses the title/autoload pipeline later in the same process, so it needs a
-/// per-switch rearm with baselines for persistent portrait semaphores.
+/// Reopen the loading bar for an own-menu character switch: the System->Quit ProfileSelect path
+/// reuses the title/autoload pipeline later in the same process.
 pub(crate) fn rearm_boot_progress_for_own_menu_load(selected_slot: i32, source: &str) {
     let slot_key = selected_slot.saturating_add(1).max(0) as usize;
     let table_baseline = PROFILE_LOADSCREEN_TABLE_BUILDS.load(Ordering::SeqCst);
     BOOT_VIEW_OWN_MENU_LOAD_ACTIVE.store(slot_key, Ordering::SeqCst);
     BOOT_VIEW_LOADSCREEN_TABLE_BASELINE.store(table_baseline, Ordering::SeqCst);
     boot_view_reset_epoch_state(BOOT_VIEW_EPOCH_KIND_RELOAD);
-    // FPS-bail composite clock: force re-init at the first composite of this window. The clock is
-    // keyed on the fresh-deser epoch, which has not incremented yet at rearm time (it bumps at the
-    // reload's deserialize), so switch #2+ inherited the previous window's first-composite timestamp
-    // and instantly tripped the 20s cap (measured run samechar-3x-threedll-20260729-203842: bail at
-    // cover_window_ms=36 with composite_ms=24582). The usize::MAX sentinel never equals a real epoch,
-    // so the next composite's swap re-stamps BOOT_VIEW_COMPOSITE_FIRST_MS.
+    // Force the FPS-bail composite clock to re-init: it is keyed on the fresh-deser epoch, which has
+    // not bumped yet at rearm (run samechar-3x-threedll-20260729-203842: switch #2 bailed at
+    // cover_window_ms=36). The usize::MAX sentinel never equals a real epoch.
     crate::constants::BOOT_VIEW_COMPOSITE_EPOCH.store(usize::MAX, Ordering::SeqCst);
     BOOT_VIEW_PUMP_STOP_MS.store(0, Ordering::SeqCst);
     BOOT_VIEW_PUMP_STOP_REASON.store(0, Ordering::SeqCst);
-    // Character-load release gate. This arm happens at the switch trigger,
-    // before the return-to-title teardown -- so the character load this cover exists for has not
-    // started yet. Snapshot the fresh-deser count here; the release stays held until it advances,
-    // which is exactly when the reload deserializes. Set after boot_view_reset_epoch_state above,
-    // which resets the per-window release latches.
+    // Character-load release gate: this arm precedes the teardown, so snapshot the fresh-deser count
+    // and hold the release until the reload deserializes. Set after the epoch reset above.
     er_telemetry_core::counters::BOOT_VIEW_RELEASE_CONFIRM_BASELINE.store(
         crate::constants::SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst),
         Ordering::SeqCst,
     );
     er_telemetry_core::counters::BOOT_VIEW_RELEASE_REQUIRE_CONFIRM.store(1, Ordering::SeqCst);
-    // Second-screen gate, armed here and only here: the boot load shows one native plate, a switch
-    // shows two, so this is the one flow that needs it. `boot_view_reset_epoch_state` ran above and
-    // zeroed `LOADING_SCREEN_CLOSE_SENT_HITS`, so the count this gate reads describes this switch.
+    // Second-screen gate, armed only for a switch; the epoch reset above zeroed the plate counters.
     er_telemetry_core::counters::BOOT_VIEW_RELEASE_REQUIRE_SECOND_SCREEN.store(1, Ordering::SeqCst);
     er_telemetry_core::counters::BOOT_VIEW_RELEASE_HELD_FOR_SECOND_SCREEN
         .store(0, Ordering::SeqCst);
     er_telemetry_core::counters::BOOT_VIEW_NATIVE_SCREENS_SEEN.store(0, Ordering::SeqCst);
-    // Clear the previous character's portrait/render state immediately when a new load arms (2026-07-16,
-    // user-reported: the old character lingered on the new load screen). The portrait window is otherwise
-    // only reset on load completion, so the just-loaded character carried into the next switch's cover.
-    // Resetting here rebinds the portrait pipeline for the incoming slot so the cover shows the new
-    // character (or a clean black/bar) instead of the prior one. Same-identity variant:
-    // when the incoming slot+name-hash matches the published head's
-    // identity tag, the bridge + crop envelope are kept (a same-character reload cannot show a wrong
-    // head); an identity mismatch keeps the full 2026-07-16/2026-07-06 clear above. Game thread
-    // (confirm-press hook), so the summary-record identity read is safe here.
+    // Clear the previous character's portrait state now (it is otherwise reset only on load
+    // completion). When the incoming slot+name-hash matches the published head's identity tag, the
+    // bridge + crop envelope are kept. Game thread (confirm-press hook), so the summary-record read
+    // is safe.
     unsafe { loading_portrait_window_reset_for_switch(selected_slot, "own-menu-switch-rearm") };
     append_autoload_debug(format_args!(
         "boot-view: rearmed for own-menu character load selected_slot={selected_slot} source={source} table_baseline={table_baseline} epoch={} kind=reload phases={}",
@@ -1419,29 +1059,13 @@ pub(crate) fn rearm_boot_progress_for_own_menu_load(selected_slot: i32, source: 
 fn boot_view_progress() -> (usize, usize) {
     boot_view_rearm_for_first_load_request_if_needed();
     let set = boot_view_phase_set();
-    // Highest phase this epoch has evidence for, then downward closure over 0..=highest.
+    // Highest phase with evidence, then downward closure over 0..=highest: the sequence is ordered,
+    // so reaching phase k proves every earlier phase.
     //
-    // The sequence is strictly ordered, so reaching phase k proves the load passed through every phase
-    // before it -- whether or not that phase's own detector ever published. Closing the run is what
-    // makes the reported walk hole-free: the old "set bit i iff predicate i" form left gaps whenever a
-    // later detector fired first, and the bar reported 7 -> 8 -> 11, never naming streaming world or
-    // FINALIZING world even though the load plainly went through them.
-    // Epoch fence, opened before the phase predicates are read and checked again before the result is
-    // published. `boot_view_reset_epoch_state` runs on the game thread at the switch arm and zeroes
-    // both the reached-mask and every `LOADING_SCREEN_*` counter the world-load predicates key on;
-    // this samples on the render thread. Without the fence a sample that read the outgoing load's
-    // finished counters could store its mask after the reset had zeroed it, and because the mask is
-    // monotonic within an epoch that pins the whole switch at a bar it never earned.
-    //
-    // Measured, run br-20260905-221201-969c, three loads and three different amounts of phantom fill:
-    //   switch #1 (+55.6s)  every one of the nine milestones fired in the same millisecond as the arm,
-    //                       first line already `mask 0x1ff` -- the bar sat full at entering world 8/8
-    //                       for the whole 4s the load actually took
-    //   switch #2 (+71.0s)  seven fired at once, `mask 0x7f`, entering at streaming world 6/8
-    //   switch #3 (+387.0s) `mask 0x3`, a real walk: Returning to title -> title ready -> ...
-    // Three different answers for the same code path is the signature of a race, not of a phase
-    // predicate that is merely too loose; the amount of inherited fill is just where the render thread
-    // happened to be standing relative to the game thread's reset.
+    // Epoch fence: the game thread's epoch reset zeroes the mask and the `LOADING_SCREEN_*` counters
+    // while this samples on the render thread, so a sample of the outgoing load must not store its
+    // mask after the reset (run br-20260905-221201-969c: three switches inherited `mask 0x1ff`,
+    // `0x7f` and `0x3`).
     let epoch_at_sample = BOOT_VIEW_EPOCH_SEQ.load(Ordering::SeqCst);
     let mut highest = 0usize;
     for i in 0..set.len() {
@@ -1449,10 +1073,7 @@ fn boot_view_progress() -> (usize, usize) {
             highest = i;
         }
     }
-    // The epoch reset runs on the game thread while this samples on the render thread, so a single
-    // frame can straddle the swap and read a wider epoch's mask against a narrower epoch's phase set.
-    // Masking to the active set's width keeps `idx` inside the set instead of resolving a phase this
-    // epoch does not have; the next frame is consistent either way.
+    // A frame can straddle the epoch swap; masking to the active set's width keeps `idx` in range.
     let set_mask = (1usize << set.len()) - 1;
     let prev_mask = BOOT_VIEW_REACHED_MASK.load(Ordering::SeqCst) & set_mask;
     let mask = prev_mask | ((1usize << (highest + 1)) - 1);
@@ -1460,7 +1081,6 @@ fn boot_view_progress() -> (usize, usize) {
     let now_ms = boot_view_epoch_ms();
     if mask != prev_mask && BOOT_VIEW_EPOCH_SEQ.load(Ordering::SeqCst) == epoch_at_sample {
         BOOT_VIEW_REACHED_MASK.store(mask, Ordering::SeqCst);
-        // Report every phase that just became reached, in order -- not only the new top one.
         for i in 0..set.len() {
             if mask & (1 << i) != 0 && prev_mask & (1 << i) == 0 {
                 append_autoload_debug(format_args!(
@@ -1477,46 +1097,23 @@ fn boot_view_progress() -> (usize, usize) {
     let base = set.base_permille(idx);
     let next = set.next_permille(idx);
     let gap = next.saturating_sub(base);
-    // SUBSTEP-driven FILL: the active phase's own parenthesized sub-progression paces the bar across
-    // its span. This is the real pacing source -- the phase's substeps are concrete RAM semaphores, so
-    // the fill tracks actual work instead of a clock. `sub_i` is 1-based (the substep in progress), so
-    // `sub_i - 1` is the count completed and the fill can never reach the next phase's target early.
+    // Substep-driven fill: the active phase's substeps are RAM semaphores. `sub_i` is 1-based (the
+    // substep in progress), so `sub_i - 1` is the count completed.
     let (_, sub_i, sub_max) = boot_view_phase_submilestone(set.phase(idx));
     let done = sub_i.saturating_sub(1).min(sub_max);
     let sub_fill = base + gap * done / sub_max.max(1);
-    // Never estimate (user directive 2026-09-04). An asymptotic clock-driven creep used to sit here
-    // -- `gap * since / (since + BOOT_VIEW_CREEP_K_MS)` -- so that "a phase with no finer RAM
-    // granularity still inches forward instead of freezing". It advanced the bar on wall time, with
-    // no relation to work performed, which makes it an estimate presented as a measurement. Its own
-    // stated purpose was to stop a stalled phase looking stalled: that is the one thing a progress
-    // readout must never do, because this project's whole runtime debugging turns on telling a slow
-    // load apart from a frozen one, and a bar that inches forward regardless erases the difference
-    // for the user and for the agent reading the log afterwards.
-    //
-    // What remains is `sub_fill`, which is measured: the active phase's substeps are RAM semaphores,
-    // so the fill moves when the game does and holds when it does not. A phase with no substep
-    // granularity now holds at its base, and AGENTS.md already says how to render that honestly --
-    // a labelled `<phase-specific label> 1/1` in the parenthesised sub-progression, codifying the
-    // ignorance rather than smoothing over it.
+    // Never estimate from a clock: a stalled phase must look stalled. A phase with no substeps holds
+    // at its base, labelled `<phase-specific label> 1/1`.
     let pm = sub_fill.min(next).min(1000);
-    // While the startup save picker holds the boot, clamp the fill so it pauses at the preparing save edge
-    // (the phase creep would otherwise drift past it); the clamp lifts the frame the pick clears the latch,
-    // so the bar resumes toward loading save / the world phases.
+    // While the startup save picker holds the boot, pause at the preparing-save edge.
     let pm = if missing_save_selection_pending() {
         pm.min(BOOT_VIEW_SAVE_CHECK_PERMILLE)
     } else {
         pm
     };
-    // World-load tail: once the world phases are the active region, drive the product bar from the
-    // game's real Gauge_3 progress on all runtimes. The previous native-Windows-only gate made
-    // Wine/user-launch keep showing the stale pre-handoff milestone (~46%) while the real loading gauge
-    // reached 100%. The floor is this epoch's building world target, so the gauge maps onto whichever
-    // slice of the bar the world tail owns in this epoch's phase sequence.
-    //
-    // The trigger is the phase walk reaching building world (whose own predicate is the native loading
-    // screen appearing), not the cover's separate handoff latch. That latch can assert within a frame
-    // of a reload arming -- long before any world work starts -- and using it here yanked the fill up
-    // to the world floor before the bar had reported a single pre-world phase.
+    // World-load tail: drive the fill from the game's Gauge_3 progress, mapped above this epoch's
+    // building-world floor. Triggered by the phase walk, not the handoff latch, which can assert
+    // within a frame of a reload arming.
     let native = LOADING_SCREEN_BAR_PROGRESS_PERMILLE
         .load(Ordering::SeqCst)
         .min(1000);
@@ -1536,16 +1133,9 @@ fn boot_view_progress() -> (usize, usize) {
     (idx, shown)
 }
 
-/// Is a Terms of Service prompt on screen right now?
-///
-/// Read from the dialog the game built, not from a counter of how many it has asked for: the ToS
-/// ctor hook latches the object and its vtable, so the object still carrying that vtable is the
-/// prompt still being alive. When it is torn down the slot no longer reads back as its own vtable
-/// and this answers false on the next frame -- which is what lets the cover return the instant the
-/// player accepts rather than at the end of the load.
-///
-/// `safe_read_usize` tolerates the read landing on freed memory, which is exactly the case this has
-/// to survive.
+/// Is a Terms of Service prompt on screen right now? The ToS ctor hook latches the object and its
+/// vtable; the object still carrying that vtable is the prompt alive. `safe_read_usize` tolerates
+/// the read landing on freed memory after teardown.
 fn boot_view_tos_prompt_is_live() -> bool {
     let this = er_title_flow::POLICY_TOS_TITLE_LAST_THIS.load(Ordering::SeqCst);
     let vtable = er_title_flow::POLICY_TOS_TITLE_LAST_VTABLE.load(Ordering::SeqCst);
@@ -1646,8 +1236,7 @@ fn boot_view_entering_world_submilestone() -> (&'static str, usize, usize) {
 
 fn boot_view_load_save_submilestone() -> (&'static str, usize, usize) {
     if BOOT_VIEW_EPOCH_KIND.load(Ordering::SeqCst) == BOOT_VIEW_EPOCH_KIND_RELOAD {
-        // All three counters are sticky for the process, so a reload reads them as deltas since this
-        // epoch's rearm -- otherwise every substep reports complete on the reload's first frame.
+        // Process-sticky counters, read as deltas since this epoch's rearm.
         boot_view_first_pending_substep(&[
             (
                 SYSTEM_QUIT_PROFILE_LOAD_ACTIVATE_COUNT.load(Ordering::SeqCst) != 0,
@@ -1683,31 +1272,22 @@ fn boot_view_load_save_submilestone() -> (&'static str, usize, usize) {
     }
 }
 
-/// Starting up (phase 0) sub-progression: the render/display bring-up chain, every step a concrete
-/// RAM semaphore set by our own present path (swapchain resolve + Present detour install, our D3D12
-/// command objects, our loading cover reaching the backbuffer, the game's own render loop presenting)
-/// -- never the game's boot state, which is not yet observable this early. Each predicate ORs in every
-/// later signal so an earlier step can never read false once a later stage has fired (keeps the
-/// reported step monotonic even when a counter path is skipped, e.g. no self-present pump on Wine).
-/// The reported step is the first not-yet-satisfied one (the stage in progress); once all are done we
-/// hold the final milestone label. All labels are 5x7 font-safe (uppercase A-Z + space).
+/// Starting up (phase 0) sub-progression: the render bring-up chain, each step a semaphore our own
+/// present path sets. Each predicate ORs in every later signal so the step stays monotonic when a
+/// path is skipped (no self-present pump on Wine). Labels are 5x7 font-safe (uppercase A-Z + space).
 fn boot_view_starting_up_submilestone() -> (&'static str, usize, usize) {
     use er_telemetry_core::counters as c;
-    // 1: the game swapchain is resolved and our Present detour is installed (the display path exists).
     let swapchain = c::GAME_SWAPCHAIN.load(Ordering::SeqCst) != 0
         || c::PRESENT_HOOK_INSTALLED.load(Ordering::SeqCst) != 0
         || BOOT_VIEW_SWAPCHAIN_FOUND_MS.load(Ordering::SeqCst) != 0
         || c::PRESENT_HOOK_HITS.load(Ordering::SeqCst) != 0;
-    // 2: our own D3D12 device + command objects are up (derived from the backbuffer) -- we can draw.
     let device = BOOT_VIEW_DRAW_STATE.load(Ordering::SeqCst) == 1
         || BOOT_VIEW_DRAW_HITS.load(Ordering::SeqCst) != 0
         || BOOT_VIEW_SELF_PRESENTS.load(Ordering::SeqCst) != 0
         || c::PRESENT_HOOK_HITS.load(Ordering::SeqCst) != 0;
-    // 3: our loading cover has actually reached the backbuffer / been presented at least once.
     let cover = BOOT_VIEW_DRAW_HITS.load(Ordering::SeqCst) != 0
         || BOOT_VIEW_SELF_PRESENTS.load(Ordering::SeqCst) != 0
         || c::PRESENT_HOOK_HITS.load(Ordering::SeqCst) != 0;
-    // 4: the game's own render loop is presenting frames now (the engine is live behind our cover).
     let engine_frames = c::PRESENT_HOOK_HITS.load(Ordering::SeqCst) != 0
         || BOOT_VIEW_PUMP_STOP_REASON.load(Ordering::SeqCst) == 1;
     let steps: [(bool, &'static str); 4] = [
@@ -1726,22 +1306,14 @@ fn boot_view_starting_up_submilestone() -> (&'static str, usize, usize) {
     (steps[current - 1].1, current, steps.len())
 }
 
-/// Game systems (phase 1) sub-progression = the game's own top-level boot state machine,
-/// CS::CSSystemStep. Its `current_state` (states 0..20 of CSSystemStepState) names the exact
-/// subsystem the boot thread is constructing / waiting on -- this is the singleton + manager
-/// construction sequence this phase covers, so the sublabel tracks the real substep instead of a
-/// single placeholder. One guaranteed-ordered RAM read: base + global -> current_state (u32 low
-/// dword), at the offset owned by `er_game_base::rva`.
-/// The global staying null very early, or an out-of-range value, falls back to the coarse label so a
-/// state number is never fabricated. RVA/state names from the Ghidra 1.16.2 dump (CSSystemStep
-/// ctor @0x140dec7c0, singleton @base+0x3d85680 -- 2.7.2.0 base+0x3d8c720) and the game's own 21-entry StepperFn table
-/// (initializer 0x1400b16f0); the offset is measured, see
-/// `er_game_base::rva::CS_SYSTEM_STEP_CURRENT_STATE_OFFSET` -- it was 0x40 here until 2026-08-31,
-/// which read a pointer field and pinned this sub-progression to its fallback label.
-/// The Wait* states map to the ctor child steps
-/// (res/file/pad/sound/graphics). InitBoot/WaitBoot pairs are the early core-boot sub-phases (each
-/// InitBootN kicks the work, the paired WaitBootN blocks on it) -- named generically because their
-/// per-index subsystem was not statically pinned. Labels are 5x7 font-safe (uppercase + digits).
+/// Game systems (phase 1) sub-progression: the game's top-level boot state machine,
+/// CS::CSSystemStep. `current_state` (0..20 of CSSystemStepState, u32 low dword) names the subsystem
+/// the boot thread is constructing. A null global or out-of-range value falls back to the coarse
+/// label. RVA/state names from the Ghidra 1.16.2 dump (CSSystemStep ctor @0x140dec7c0, singleton
+/// @base+0x3d85680 -- 2.7.2.0 base+0x3d8c720) and the game's 21-entry StepperFn table (initializer
+/// 0x1400b16f0); the offset is measured, see `er_game_base::rva::CS_SYSTEM_STEP_CURRENT_STATE_OFFSET`.
+/// The Wait* states map to the ctor child steps (res/file/pad/sound/graphics). InitBootN/WaitBootN
+/// pairs are early core-boot sub-phases whose per-index subsystem was not statically pinned.
 const BOOT_SYS_STEP_GLOBAL_RVA: usize = er_game_base::rva::CS_SYSTEM_STEP_GLOBAL_RVA;
 const BOOT_SYS_STEP_STATE_OFFSET: usize = er_game_base::rva::CS_SYSTEM_STEP_CURRENT_STATE_OFFSET;
 const BOOT_SYS_STEP_STATE_COUNT: usize = 21;
@@ -1787,21 +1359,17 @@ fn boot_view_game_systems_submilestone() -> (&'static str, usize, usize) {
         .map(|v| v & 0xffff_ffff);
     match state {
         Some(s) if s < BOOT_SYS_STEP_STATE_COUNT => (BOOT_SYS_STEP_SUBLABELS[s], s, total),
-        // Not resolvable yet (very early) or unexpected: keep the coarse label, fabricate nothing.
         _ => boot_view_single_submilestone("GAME CORE UP"),
     }
 }
 
-/// Switching save (reload phase 0) sub-progression. Between the confirm press and the return-title
-/// request there is no finer RAM granularity we can honestly claim, so this phase declares that
-/// ignorance with a single explicit substep rather than borrowing a label from a neighbouring phase.
+/// Switching save (reload phase 0): no finer RAM granularity exists before the return-title request.
 fn boot_view_switch_confirmed_submilestone() -> (&'static str, usize, usize) {
     boot_view_single_submilestone("SLOT CONFIRMED")
 }
 
-/// Returning to title (reload) sub-progression: the two switch-teardown semaphores that actually gate
-/// this phase -- the menuData+0x5d teardown request we write, then the quickload FSM observing the
-/// title owner. Both are phase-relevant: nothing about the incoming save can be true yet.
+/// Returning to title (reload) sub-progression: the menuData+0x5d teardown request we write, then
+/// the quickload FSM observing the title owner.
 fn boot_view_returning_to_title_submilestone() -> (&'static str, usize, usize) {
     let quick_phase = SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst);
     boot_view_first_pending_substep(&[
@@ -1816,10 +1384,8 @@ fn boot_view_returning_to_title_submilestone() -> (&'static str, usize, usize) {
     ])
 }
 
-/// Sub-progression for the active phase, keyed on the phase identity so both epochs' sequences resolve
-/// through the same table. Every returned label is a substep of that PHASE: a phase with known RAM
-/// granularity exposes its real substeps, and a phase without any exposes exactly one explicit
-/// phase-specific substep (`<label> 1/1`) instead of borrowing an unrelated one.
+/// Sub-progression for the active phase, keyed on phase identity. A phase without RAM granularity
+/// exposes one phase-specific substep (`<label> 1/1`).
 fn boot_view_phase_submilestone(
     phase: er_loading_bar_core::LoadPhase,
 ) -> (&'static str, usize, usize) {
@@ -1849,8 +1415,7 @@ fn boot_view_phase_submilestone(
         P::ReturningToTitle => boot_view_returning_to_title_submilestone(),
         P::TitleReady => {
             if BOOT_VIEW_EPOCH_KIND.load(Ordering::SeqCst) == BOOT_VIEW_EPOCH_KIND_RELOAD {
-                // The boot latches below are sticky; on a reload the switch FSM is the only honest
-                // evidence that the title has come back up for this epoch.
+                // The boot latches below are process-sticky; the switch FSM is the reload's evidence.
                 boot_view_single_submilestone("TITLE OWNER UP")
             } else {
                 boot_view_first_pending_substep(&[
@@ -1870,19 +1435,8 @@ fn boot_view_phase_submilestone(
             if BOOT_VIEW_EPOCH_KIND.load(Ordering::SeqCst) == BOOT_VIEW_EPOCH_KIND_RELOAD {
                 boot_view_single_submilestone("AUTOLOAD HANDOFF")
             } else {
-                // The Terms of Service is a substep of this phase, and leaving it out is what let
-                // the bar print `PREPARING SAVE 6/11 (COMPLETE 2/2)` and hold there forever.
-                //
-                // Measured on run br-20260913-041749-def1: both substeps below had latched, the
-                // bar said `COMPLETE 2/2` at `+14411ms`, and the game asked for
-                // `06_000_TermOfService_BNE` at `+15520ms` -- so the label claimed the phase was
-                // finished one second before its real blocker even appeared, and then never
-                // changed again. A held bar is supposed to mean held work, which it did; what it
-                // could not say was which work, and the answer was a prompt nobody could see.
-                //
-                // `POLICY_TOS_TITLE_WRAPPER_HITS` counts the game asking. It is the ask, not the
-                // answer, so the substep clears when the title moves on to `LoadingSave` -- which
-                // is exactly the shape the other substeps here have.
+                // The Terms of Service prompt blocks this phase (run br-20260913-041749-def1: the
+                // game asked for `06_000_TermOfService_BNE` after the other substeps latched).
                 boot_view_first_pending_substep(&[
                     (
                         PRODUCT_CORE_LAST_MENU_OPENED_LATCH.load(Ordering::SeqCst) != 0,
@@ -1893,11 +1447,7 @@ fn boot_view_phase_submilestone(
                         "NETWORK CHECK",
                     ),
                     (
-                        // The dialog's liveness, not the count of asks. `WRAPPER_HITS` only ever
-                        // counts up, so gating on it left this substep permanently pending and the
-                        // parenthesised label frozen on `TERMS OF SERVICE 3/3` for the rest of the
-                        // boot -- a stuck label is exactly the defect this substep was added to
-                        // cure, so it must clear the moment the prompt is answered.
+                        // Liveness, not `POLICY_TOS_TITLE_WRAPPER_HITS`, which only counts up.
                         !boot_view_tos_prompt_is_live(),
                         "TERMS OF SERVICE",
                     ),
@@ -1913,17 +1463,14 @@ fn boot_view_phase_submilestone(
     }
 }
 
-/// 5x7 glyphs for the milestone labels + percent readout. Each row byte uses bit 4 as the LEFTMOST
-/// pixel. Hand-authored for this module (our own asset; nothing game-derived). Unknown chars render
-/// as blanks rather than failing.
+/// Pixel width of `text` in the 5x7 label font at `scale`.
 #[allow(dead_code)] // Retained: Measurement half of the boot-view text API, beside the live draw half.
 pub(crate) fn boot_text_width(text: &str, scale: usize) -> usize {
     er_loading_bar_core::text_width(text, scale)
 }
 
 /// Blit `text` into the tight RGBA buffer at (x, y), scaled by `scale`.
-// Argument-for-argument pass-through of `er_loading_bar_core::draw_text_rgb`. Grouping these into a
-// struct would only unpack it again one line later; the argument count belongs to that API.
+// Pass-through of `er_loading_bar_core::draw_text_rgb`; the argument count belongs to that API.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn boot_draw_text_rgb(
     buf: &mut [u8],
@@ -1973,8 +1520,7 @@ fn boot_draw_text_shadowed(
 }
 
 /// Axis-aligned opaque fill into the tight RGBA buffer (clamped).
-// Argument-for-argument pass-through of `er_loading_bar_core::fill_rect_rgb`; same reasoning as
-// `boot_draw_text_rgb` above.
+// Pass-through of `er_loading_bar_core::fill_rect_rgb`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn boot_fill_rect(
     buf: &mut [u8],
@@ -2003,15 +1549,10 @@ fn boot_bg_image() -> Option<&'static er_boot_background::BootBgImage> {
         .as_ref()
 }
 
-// BootViewFrame moved to er_loading_portrait_core::host (portrait crate split); the struct
-// flows back in through the glob shim at the top of gpu_readback.rs, so this shared
-// rasterizer still constructs the same type the crate's native overlay consumes.
-
-/// Render the boot/loading-screen frame once, device-agnostically: the loading bar (milestone label,
-/// ticks, text scaling, progress creep) and -- when the startup save picker is armed -- its browser panel
-/// composited on top. This is the shared rasterizer for both the Wine in-swapchain composite
-/// (composite_boot_progress_inner) and the native-Windows separate-window overlay, so the loading screen
-/// is identical on both. The caller uploads `rgba` and copies it to its backbuffer at `(dx, dy)`.
+/// Render the boot/loading-screen frame once, device-agnostically: the loading bar and, when armed,
+/// the save picker, load-error screen, stats or portrait. Shared by the Wine in-swapchain composite
+/// and the native-Windows separate-window overlay. The caller uploads `rgba` and copies it to its
+/// backbuffer at `(dx, dy)`.
 pub(crate) fn boot_view_render_frame(bw: usize, bh: usize) -> BootViewFrame {
     let bw32 = bw as u32;
     let bh32 = bh as u32;
@@ -2023,15 +1564,11 @@ pub(crate) fn boot_view_render_frame(bw: usize, bh: usize) -> BootViewFrame {
     let strip_dx = (bw32 - strip_w) / 2;
     let strip_dy = (bh32 * BOOT_VIEW_STRIP_Y_NUM / BOOT_VIEW_STRIP_Y_DEN).min(bh32 - strip_h);
     let bg = boot_bg_image();
-    // A load that cannot finish owns the whole frame: the bar, the portrait and any picker armed
-    // underneath it all describe a load that is not happening.
+    // A load that cannot finish owns the whole frame.
     let load_error = load_error_screen_active();
     let picker_active = !load_error && save_picker_overlay_active();
-    // Loading-screen character stats (game menu font) also need the full-screen canvas so they land at
-    // their expected 5%/60% location; force full_frame when they are shown, exactly like picker_active.
+    // Stats (5%/60%) and the portrait (upper-left) need the full-screen canvas, like the picker.
     let stats_active = stats_overlay_active();
-    // Captured character portrait (from LOADING_BG_PORTRAIT_RGBA) also needs the full-screen canvas so the
-    // head lands at its upper-left rect; force full_frame when a portrait is published, like picker/stats.
     let portrait_active = portrait_overlay_active();
     let full_frame = load_error || bg.is_some() || picker_active || stats_active || portrait_active;
     let (region_w, region_h, dx, dy, content_x, content_y, content_w) = if full_frame {
@@ -2056,7 +1593,6 @@ pub(crate) fn boot_view_render_frame(bw: usize, bh: usize) -> BootViewFrame {
         )
     };
     let (ms_idx, permille) = boot_view_progress();
-    // Portrait draws inside the rasterizer (behind the bar) when active and the picker is not up.
     let draw_portrait = portrait_active && !picker_active && !load_error;
     let mut rgba = boot_view_rasterize(
         BootViewRaster {
@@ -2073,13 +1609,10 @@ pub(crate) fn boot_view_render_frame(bw: usize, bh: usize) -> BootViewFrame {
         bg,
     );
     if load_error {
-        // Draws over every pixel, so whatever the rasterizer put underneath is gone.
         let _ = overlay_load_error_onto(&mut rgba, region_w, region_h);
     } else if picker_active {
-        // Picker owns the screen exclusively (no character context to portrait/stat yet).
         let _ = overlay_save_picker_onto(&mut rgba, region_w, region_h);
     } else if stats_active {
-        // Stats stay in front of the portrait; the game-font block sits at 5%/60%.
         let _ = overlay_stats_onto(&mut rgba, region_w, region_h);
     }
     BootViewFrame {
@@ -2108,9 +1641,8 @@ pub(crate) fn boot_view_d3d12_compositor_frame(
     }
 }
 
-/// Everything `boot_view_rasterize` rasterizes into, named. Three consecutive `usize` geometry
-/// pairs cannot be read safely at a positional call site, and there is no order the compiler
-/// would have caught.
+/// Everything `boot_view_rasterize` rasterizes into, named so positional `usize` arguments cannot
+/// be swapped.
 struct BootViewRaster {
     w: usize,
     h: usize,
@@ -2147,20 +1679,15 @@ fn boot_view_rasterize(
     } else {
         boot_fill_rect(&mut buf, w, h, 0, 0, w, h, BOOT_VIEW_RGB_BLACK);
     }
-    // Character portrait behind the bar/label: composite it right after the background so the bar, its
-    // shadow band, and the phase label all draw in front (user 2026-07-15 "behind the loading bar").
+    // The portrait goes right after the background so the bar and label draw in front of it.
     if draw_portrait {
         let _ = portrait_onto(&mut buf, w, h);
     }
-    // Label = "<PHASE NAME> <i>/<N> (<SUBMILESTONE> <x>/<y>)". The main `i/N` is this epoch's phase
-    // sequence, and the parenthesized subprogression belongs to the active phase: a phase with no known
-    // finer RAM granularity says so with its own 1/1 substep, world-gauge phases use the native Gauge_3
-    // frame, and entering-world uses only the handoff semaphores that are relevant once the world exists.
+    // Label = "<PHASE NAME> <i>/<N> (<SUBMILESTONE> <x>/<y>)".
     let set = boot_view_phase_set();
     let (raw_sub_label, raw_sub_i, sub_max) = boot_view_phase_submilestone(set.phase(idx));
-    // MONOTONIC display clamp (user 2026-07-19): within one load epoch the visible substep number must
-    // only advance -- never repeat a passed value nor decrement. idx (main phase) is already monotonic;
-    // clamp the substep to a per-phase high-water and hold the last-advanced label on a regression.
+    // Clamp the substep to a per-phase high-water within the epoch; on a regression hold the
+    // last-advanced label.
     let (sub_label, sub_i) = {
         let epoch = BOOT_VIEW_EPOCH_SEQ.load(Ordering::SeqCst);
         if BOOT_VIEW_MONO_EPOCH.swap(epoch, Ordering::SeqCst) != epoch {
@@ -2177,7 +1704,6 @@ fn boot_view_rasterize(
             BOOT_VIEW_MONO_LABEL_LEN.store(raw_sub_label.len(), Ordering::SeqCst);
             (raw_sub_label, raw_sub_i)
         } else if hw / BOOT_VIEW_MONO_ORD_SCALE == idx {
-            // Regressed within the same phase -> hold the high-water substep + its (still-valid) label.
             let held_sub = hw % BOOT_VIEW_MONO_ORD_SCALE;
             let ptr = BOOT_VIEW_MONO_LABEL_PTR.load(Ordering::SeqCst);
             let len = BOOT_VIEW_MONO_LABEL_LEN.load(Ordering::SeqCst);
@@ -2196,22 +1722,14 @@ fn boot_view_rasterize(
             (raw_sub_label, raw_sub_i)
         }
     };
-    // Surface the GameMan load-in-progress FSM (b80 == save_state) when a load is active (b80 > 0):
-    // READING/RESIDENT. It stays visible through streaming and, notably, exposes the finalize-time
-    // b80=resident stall (the case-7 blocker) directly on the bar. Hidden when idle (b80 <= 0).
+    // GameMan load FSM (b80 == save_state) while a load is active (b80 > 0): shows the
+    // finalize-time b80=resident stall on the bar.
     let b80 = SWITCH_ORACLE_B80.load(Ordering::SeqCst);
     let mms_step = SWITCH_ORACLE_MMS_STEP.load(Ordering::SeqCst);
     let finalize = SWITCH_ORACLE_FINALIZE_12A.load(Ordering::SeqCst);
-    // The engine's live MoveMapStep step/finalize-substate name rides in the suffix, not in the main
-    // `N/M`. It used to replace the main phase label with a second, 22-long step sequence -- which both
-    // changed the visible denominator mid-load and let a stale in-world step from the previous epoch
-    // read as 96% progress the instant a reload armed. As a suffix it keeps its
-    // whole diagnostic value (the bar still freezes on the exact stuck step by name during a softlock)
-    // without pretending to be the phase sequence.
-    // The MoveMapStep detail only means something once the world phases are running. Before then the
-    // switch oracle still holds the previous epoch's values, and showing them decorated an early reload
-    // phase with a stale substate (`TITLE READY 2/8 (TITLE OWNER UP 1/1 - IDLE/DONE)`, measured run
-    // samechar-3x-threedll-20260730-082930) -- the same stale-oracle leak this issue is about.
+    // The MoveMapStep step/finalize-substate name rides in the suffix, and only in the world phases:
+    // before them the switch oracle still holds the previous epoch's values (run
+    // samechar-3x-threedll-20260730-082930).
     let world_phase = matches!(
         set.phase(idx),
         er_loading_bar_core::LoadPhase::BuildingWorld
@@ -2248,8 +1766,7 @@ fn boot_view_rasterize(
     let strip_h = boot_view_strip_height(text_scale);
     let bar_y = content_y + BOOT_VIEW_GLYPH_H * text_scale + BOOT_VIEW_TEXT_BAR_GAP;
     if has_bg {
-        // Local shadow band only around the UI, plus globally dimmed screenshot: keeps the hairline bar
-        // readable on bright screenshots without turning the boot screen back into a heavy panel.
+        // Shadow band around the UI keeps the bar readable on bright screenshots.
         er_boot_background::boot_darken_bar_shadow(
             &mut buf, w, h, content_x, content_y, content_w, strip_h,
         );
@@ -2259,8 +1776,6 @@ fn boot_view_rasterize(
     } else {
         boot_draw_text(&mut buf, w, h, content_x, content_y, label, text_scale);
     }
-    // No tick markers/labels (user 2026-07-15 "remove all of the markers ... remove other tick markers and
-    // labels"): all phase information is carried by the single left-aligned granular label above the bar.
     boot_fill_rect(
         &mut buf,
         w,
@@ -2284,11 +1799,8 @@ fn boot_view_rasterize(
     buf
 }
 
-/// Draw one release-fade frame. The GPU half -- the command objects, the root signature/PSO/texture
-/// slot and the alpha-blended full-screen draw -- moved to `er-cover-fade`, which has no product
-/// decision in it. What stays here is everything that is a product decision: taking the draw-busy
-/// latch this file shares with the opaque composite path, rasterizing the frame from the current
-/// strip geometry and progress reading, and this cover window's own bookkeeping on success.
+/// Draw one release-fade frame. The GPU draw lives in `er-cover-fade`; this takes the draw-busy
+/// latch shared with the opaque path, rasterizes the frame, and does the window's bookkeeping.
 unsafe fn composite_boot_release_fade_frame(swapchain_raw: usize, alpha: u8) -> bool {
     if BOOT_VIEW_DRAW_BUSY.swap(1, Ordering::SeqCst) != 0 {
         return false;
@@ -2329,10 +1841,8 @@ unsafe fn composite_boot_release_fade_frame(swapchain_raw: usize, alpha: u8) -> 
 }
 
 /// Composite the boot-progress strip onto the swapchain backbuffer. Called from the Present detour
-/// for every pre-loading-window frame. This path must full-clear the backbuffer first: after the
-/// self-present pump yields to Elden Ring's render loop, a strip-only copy lets the title/menu/world
-/// render around the loading bar. Full-clear + strip copy keeps the bar persistent and tells the rest
-/// of the frame, politely, to die in a fire.
+/// for every pre-loading-window frame. It full-clears first: once the game renders, a strip-only
+/// copy would let the title/menu/world show around the bar.
 pub(crate) unsafe fn composite_boot_progress_on_swapchain(
     _base: usize,
     swapchain_raw: usize,
@@ -2361,16 +1871,11 @@ impl Drop for BootViewBusyGuard {
     }
 }
 
-/// FPS-bail resume on publish. The permille arm of the FPS bail
-/// latches on a healthy fast switch load ~2s after confirm (measured run product-continue-direct-
-/// 20260729-194759: bail at +136108 with permille=960, publish at +138063 -- the cover was dead 2.0s
-/// before the head arrived). When a new portrait publish (version bump past the bail-time snapshot)
-/// lands while the native loading screen is still active (update ticked / fadeout+close within the
-/// same hold windows the release path uses), clear the bail stop once per cover window so the head
-/// composites for the remainder; the release fade / world handoff still owns the real end. Safe by
-/// the frozen-load2 insight: a genuinely frozen load never publishes a portrait, so this can never
-/// re-open the cover on the pathology the bail protects against. The 20s composite cap stays armed
-/// post-resume as the FPS backstop (only the permille re-bail is suppressed).
+/// FPS-bail resume on publish. The permille arm of the bail latches on a fast switch load ~2s after
+/// confirm (run product-continue-direct-20260729-194759: bail at +136108 permille=960, publish at
+/// +138063). A portrait publish past the bail-time version while the native loading screen is still
+/// active (same hold windows as the release path) clears the stop once per window. A frozen load
+/// never publishes a portrait, and the 20s composite cap stays armed.
 fn boot_view_try_fps_bail_resume_on_publish() -> bool {
     if BOOT_VIEW_STOP_REASON.load(Ordering::SeqCst) != BOOT_VIEW_STOP_REASON_FPS_BAIL
         || BOOT_VIEW_FPS_BAIL_RESUMED.load(Ordering::SeqCst) != 0
@@ -2399,16 +1904,14 @@ fn boot_view_try_fps_bail_resume_on_publish() -> bool {
     if BOOT_VIEW_FPS_BAIL_RESUMED.swap(1, Ordering::SeqCst) != 0 {
         return false;
     }
-    // The bail cleared BOOT_VIEW_OWN_MENU_LOAD_ACTIVE; restore it so the resumed cover keeps the
-    // own-menu stop semantics (table-baseline handoff + release fade) instead of first-boot ones.
+    // The bail cleared BOOT_VIEW_OWN_MENU_LOAD_ACTIVE; restore it for own-menu stop semantics.
     BOOT_VIEW_OWN_MENU_LOAD_ACTIVE.store(
         BOOT_VIEW_FPS_BAIL_SLOT_KEY.load(Ordering::SeqCst),
         Ordering::SeqCst,
     );
     BOOT_VIEW_STOP_REASON.store(0, Ordering::SeqCst);
     BOOT_VIEW_STOPPED.store(0, Ordering::SeqCst);
-    // The window is drawing again, so the post-release watch must close with it -- otherwise a
-    // resumed cover would keep sampling against a stop that has been taken back.
+    // Drawing again: close the post-release watch.
     er_telemetry_core::counters::BOOT_VIEW_STOP_MS.store(0, Ordering::SeqCst);
     let n = BOOT_VIEW_FPS_BAIL_RESUMES.fetch_add(1, Ordering::SeqCst) + 1;
     append_autoload_debug(format_args!(
@@ -2426,31 +1929,15 @@ unsafe fn composite_boot_progress_inner(
     {
         return false;
     }
-    // Stand aside while the game is asking for the Terms of Service.
-    //
-    // The prompt is a native dialog on the title, and this cover paints opaque black over the whole
-    // strip until the world handoff -- so on run br-20260913-042753-9767 the bar correctly read
-    // `PREPARING SAVE 6/11 (TERMS OF SERVICE 3/3)` and the dialog it was naming was invisible
-    // underneath it. A prompt the player cannot see is no better than the suppressed build it
-    // replaced.
-    //
-    // This yields rather than stops: `BOOT_VIEW_STOPPED` is untouched, so the cover comes back on
-    // the very next frame after the prompt is answered, and the window's own release path still
-    // owns the ending.
-    //
-    // The condition is the dialog's own liveness, not the fact that it was asked for. Gating on
-    // the ask alone (`POLICY_TOS_TITLE_WRAPPER_HITS != 0`) would hold the cover off from the first
-    // prompt until the world arrived, which is the whole rest of the load -- and the Terms of
-    // Service is answered in two parts, so the cover has to survive the gap between them and
-    // return the moment the last one closes.
+    // Yield (not stop) while the native Terms of Service dialog is live, or the opaque cover hides
+    // it (run br-20260913-042753-9767). Liveness, not the ask count: the prompt comes in two parts
+    // and the cover must return between and after them.
     if boot_view_tos_prompt_is_live() {
         return false;
     }
-    // HANDOFF: first start stops when the loading window / published keyed head / world takes over.
-    // During an own-menu switch, the old-world and prior-keyed-frame latches are intentionally still
-    // set, so stop only when this switch builds a fresh loading-screen table (baseline comparison).
-    // NOTE: `now_loading_active` is deliberately not consulted: its `load_done` latch is false during
-    // boot too, so it cannot distinguish "booting" from "loading".
+    // Handoff. On an own-menu switch the old-world and keyed-frame latches are still set, so only a
+    // fresh loading-screen table counts. `now_loading_active` is not consulted: its `load_done`
+    // latch is false during boot too.
     let own_menu_active = BOOT_VIEW_OWN_MENU_LOAD_ACTIVE.load(Ordering::SeqCst) != 0;
     let loadscreen_builds = PROFILE_LOADSCREEN_TABLE_BUILDS.load(Ordering::SeqCst);
     let table_baseline = BOOT_VIEW_LOADSCREEN_TABLE_BASELINE.load(Ordering::SeqCst);
@@ -2459,34 +1946,20 @@ unsafe fn composite_boot_progress_inner(
     } else {
         loadscreen_builds != 0 || PROFILE_HAVE_KEYED_FRAME.load(Ordering::SeqCst) != 0
     };
-    // FPS fix (bd fps-killer-rootcaused-per-frame-gpu-readback-boot-view-not-stopping-inworld-load2):
-    // for the FIRST/boot load, IN_WORLD_REACHED (a one-shot latch) is the world-reached signal. For an
-    // own-menu switch (load2+) that latch is stale (already set from load1), so it can never stop the
-    // per-frame GPU readback in-world -- the compositor kept readback-stalling the pipeline (~20-40fps).
-    // Use the per-epoch world-live signal instead: play_time advancing for the current fresh_deser epoch
-    // means this switch's world is genuinely playable, so stop compositing (the loading cover is done).
+    // IN_WORLD_REACHED is a one-shot latch already set by load 1, so a switch uses per-epoch signals.
     let cur_load_epoch =
         crate::constants::SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst);
     let can_move_handoff = crate::constants::CAN_MOVE_CONFIRMED.load(Ordering::SeqCst)
         && crate::constants::MOVE_PROBE_EPOCH.load(Ordering::SeqCst) == cur_load_epoch;
     let render_release_handoff = boot_view_cover_release_ready(can_move_handoff);
     let _epoch_world_handoff = render_release_handoff;
-    // Absolute BACKSTOP -- see [`boot_view_absolute_backstop`] for the whole argument. False in
-    // every healthy window: while `world_handoff` is true the normal path owns the window and this
-    // only samples, and its thresholds sit far past any measured legitimate load.
-    //
-    // It does not stop the cover itself. It routes the window down the same release fade a healthy
-    // release uses, so the user gets the 640 ms fade rather than a hard pop, and the only thing it
-    // overrides on the way is the native-loading hold below -- which cannot be evidence here,
-    // because it is a recency read of counters a dead loading-screen detour never writes.
+    // See [`boot_view_absolute_backstop`]. It routes the window down the normal release fade and
+    // overrides only the native-loading hold, whose counters a dead loading-screen detour never writes.
     let backstop_tripped =
         boot_view_absolute_backstop(boot_view_epoch_ms(), render_release_handoff);
-    // Every exit asks `np::cover_exit_verdict` before it may stop the cover (2026-10-13). A picker
-    // with something to choose keeps the cover, because the player is choosing. An armed picker
-    // with nothing listed, or a lifetime that ran out with no live world behind it, is a load that
-    // cannot finish, and the load-error screen says so. Fading the cover off in either case
-    // revealed a title whose logo and menu this mod hides -- the black screen -- while the picker
-    // kept taking presses it no longer drew.
+    // Every exit asks `np::cover_exit_verdict`. A picker with entries keeps the cover; an empty armed
+    // picker, or an expired lifetime with no live world, raises the load-error screen (fading off
+    // would reveal the hidden title as a black screen).
     let clock_only = backstop_tripped
         && !render_release_handoff
         && er_telemetry_core::counters::BOOT_VIEW_BACKSTOP_TRIGGER.load(Ordering::SeqCst)
@@ -2512,8 +1985,7 @@ unsafe fn composite_boot_progress_inner(
     let exit_stops = exit_verdict == Some(np::CoverVerdict::Stop);
     let world_handoff = render_release_handoff && exit_stops;
     let backstop = backstop_tripped && !render_release_handoff && exit_stops;
-    // The world arrived after all, so whatever raised the load-error screen was wrong and the
-    // normal release owns the frame again.
+    // The world arrived after all: the normal release owns the frame again.
     if world_handoff || backstop {
         disarm_load_error_screen(if world_handoff {
             "world-handoff"
@@ -2521,9 +1993,7 @@ unsafe fn composite_boot_progress_inner(
             "world-live-backstop"
         });
     }
-    // Diagnostic (bd ab-portrait-disabled-load2-fps-still-low-boot-view-not-stopping): log the actual
-    // stop gates. The product cover must not stop at player-present/native-loading; only the same
-    // can_move epoch-gated proof used by the watcher is allowed to uncover the game.
+    // Log the stop gates, rate-limited to ~1/s.
     {
         let now_log = boot_view_epoch_ms();
         let last_log = BOOT_VIEW_DECISION_LOG_MS.load(Ordering::SeqCst);
@@ -2567,17 +2037,12 @@ unsafe fn composite_boot_progress_inner(
         > BOOT_VIEW_HANDOFF_NATIVE_HITS_BASELINE.load(Ordering::SeqCst);
     let real_loading_handoff = forced_continue_handoff || native_loading_seen;
     if loading_handoff && !real_loading_handoff && !world_handoff {
-        // Early profile/keyed-frame semaphores can assert while the game is still between title/menu
-        // work and the forced Continue transition. They mean "keep covering", not "start the
-        // handoff bail clock"; starting the clock here caused the cover to bail before CS::LoadingScreen
-        // appeared, producing the user-visible black/loading gap.
-        // Fall through and keep compositing.
+        // Early profile/keyed-frame semaphores mean "keep covering", not "start the handoff clock"
+        // (starting it here bailed before CS::LoadingScreen appeared). Keep compositing.
     }
     if real_loading_handoff || world_handoff || backstop {
-        // Product cover (user 2026-07-25): native CS::LoadingScreen becoming lit is not a stop
-        // condition. The product loading bar owns the full backbuffer until the game is actually
-        // world/playable-ready. Native loading updates only prove the handoff happened and drive the
-        // bar; the rest of the frame stays black-cleared.
+        // A lit native CS::LoadingScreen is not a stop condition; the bar owns the backbuffer until
+        // the world is ready.
         let now_ms = boot_view_epoch_ms().max(1) as usize;
         let mut seen_ms = BOOT_VIEW_HANDOFF_SEEN_MS.load(Ordering::SeqCst);
         if seen_ms == 0 {
@@ -2624,23 +2089,14 @@ unsafe fn composite_boot_progress_inner(
             let update_quiet_pending = loading_update_last != 0
                 && (now_ms as u64).saturating_sub(loading_update_last as u64)
                     < BOOT_VIEW_NATIVE_LOADING_QUIET_HOLD_MS;
-            // One-way release fade (2026-08-22). Ask the hold as the start gate it was written to
-            // be. Once the fade has begun, only a `CS::LoadingScreen::Update` tick past the
-            // fade-start snapshot can still hold. That used to be because the Scaleform half was
-            // untrustworthy mid-fade -- it stamped on any movie's "fadeout" label, so opening the
-            // in-world menu refreshed it. The narrowing on 2026-09-05 removed that reason, and the
-            // rule stays anyway: what put the portrait back on screen was the fall-through to the
-            // opaque path, which is a bug about honouring a mid-fade hold at all, not about which
-            // movie raised it. See [`boot_view_note_fade_hold_reassert`] for the whole argument.
+            // The hold is a start gate; once the fade has begun only a `CS::LoadingScreen::Update`
+            // tick past the fade-start snapshot can pause it (see
+            // [`boot_view_note_fade_hold_reassert`]).
             let start_gate_hold = fadeout_pending || update_quiet_pending;
             let fade_started = BOOT_VIEW_FADE_START_MS.load(Ordering::SeqCst) != 0;
             let native_gfx_hold_pending = if backstop {
-                // No hold survives the BACKSTOP. Both halves of the hold are recency reads of
-                // counters the CS::LoadingScreen detour writes, and a dead detour is the failure
-                // this arrived to survive -- so an honest hold cannot exist here. Since 2026-09-05
-                // a dishonest one cannot either: the Scaleform half only stamps for the loading
-                // screen's own clip, which a dead detour never publishes. Kept regardless, because
-                // the whole point of a backstop is not to depend on the thing that failed.
+                // No hold survives the backstop: both halves read counters the CS::LoadingScreen
+                // detour writes, and a dead detour is what the backstop survives.
                 false
             } else if fade_started {
                 let ls_ticked_since_fade_start = LOADING_SCREEN_UPDATE_HITS.load(Ordering::SeqCst)
@@ -2679,13 +2135,8 @@ unsafe fn composite_boot_progress_inner(
                         BOOT_VIEW_LAST_PERMILLE.load(Ordering::SeqCst),
                     ));
                 }
-                // Fall through to the normal full-clear + boot-bar path. The custom alpha fade is
-                // deliberately delayed until native loading has both started its authored fade and stopped
-                // updating long enough that the backbuffer behind our fade is gameplay, not loading art.
-                //
-                // Reachable only before the fade starts. A hold that arrives once the fade is
-                // running never comes here: it pauses the fade below instead, because falling
-                // through from mid-fade is what put the portrait back on screen at full alpha.
+                // Fall through to the opaque path until native loading has faded and gone quiet, so
+                // our fade reveals gameplay. Reachable only before the fade starts.
             } else if !native_gfx_hold_pending
                 && BOOT_VIEW_NATIVE_GFX_FADE_HOLD_COMPLETE_MS
                     .compare_exchange(0, now_ms, Ordering::SeqCst, Ordering::SeqCst)
@@ -2701,8 +2152,7 @@ unsafe fn composite_boot_progress_inner(
                     loading_close_ms,
                 ));
             }
-            // The commitment. `fade_started` is enough on its own to enter: once the fade owns the
-            // window a hold can pause it but can never send it back to the opaque path above.
+            // Once the fade owns the window a hold can pause it but never return to the opaque path.
             if !native_gfx_hold_pending || fade_started {
                 let fade_start = match BOOT_VIEW_FADE_START_MS.compare_exchange(
                     0,
@@ -2712,9 +2162,7 @@ unsafe fn composite_boot_progress_inner(
                 ) {
                     Ok(_) => {
                         BOOT_VIEW_STOP_NATIVE_HITS.store(native_hits, Ordering::SeqCst);
-                        // The baseline every later hold is tested against. Taken here, in the same
-                        // compare-exchange that decides which frame starts the fade, so exactly one
-                        // frame writes it and it can never describe a different window.
+                        // Hold baseline, written by the one frame that wins the compare-exchange.
                         BOOT_VIEW_FADE_START_LS_UPDATE_HITS.store(
                             LOADING_SCREEN_UPDATE_HITS.load(Ordering::SeqCst),
                             Ordering::SeqCst,
@@ -2728,11 +2176,8 @@ unsafe fn composite_boot_progress_inner(
                     }
                     Err(start) => start,
                 };
-                // A honored hold pauses rather than cancels: the elapsed clock stops, so the alpha
-                // freezes where it is and the full ramp still plays once the game's loading screen
-                // goes quiet again. Capped, because the fade is this window's only exit.
-                // Named apart from the outer `held_ms` (which is arm-to-now for the handoff log);
-                // these are different clocks and shadowing them would be a trap for the next reader.
+                // An honored hold stops the elapsed clock (capped). Not the outer `held_ms`, which is
+                // arm-to-now for the handoff log.
                 let fade_held_ms = boot_view_fade_hold_tick(now_ms as u64, native_gfx_hold_pending);
                 let fade_elapsed = (now_ms as u64)
                     .saturating_sub(fade_start as u64)
@@ -2741,14 +2186,8 @@ unsafe fn composite_boot_progress_inner(
                     if BOOT_VIEW_STOPPED.swap(1, Ordering::SeqCst) == 0 {
                         BOOT_VIEW_FADE_COMPLETE_MS.store(now_ms, Ordering::SeqCst);
                         boot_view_stamp_stop_baselines(now_ms);
-                        // Cover-window measurability: stop reason
-                        // (can-move world proof vs render-release) + arm->stop duration.
-                        //
-                        // The backstop is checked first and unconditionally. A window that needed
-                        // it was pathological long enough to trip it, and that stays the truth
-                        // even if the healthy release became reachable during the fade it forced;
-                        // filing such a window as reason 1 would hide the defect behind its own
-                        // late recovery.
+                        // Stop reason + arm->stop duration. The backstop is checked first: a window
+                        // that tripped it stays a defect even if the release became reachable later.
                         BOOT_VIEW_STOP_REASON.store(
                             if backstop {
                                 BOOT_VIEW_STOP_REASON_ABSOLUTE_BACKSTOP
@@ -2777,11 +2216,7 @@ unsafe fn composite_boot_progress_inner(
                 let alpha = ((remaining * 255 + BOOT_VIEW_RELEASE_FADE_MS / 2)
                     / BOOT_VIEW_RELEASE_FADE_MS)
                     .clamp(1, 255) as u8;
-                // MONOTONE. The pause above already keeps the ramp from brightening, so this is the
-                // invariant stated rather than a second mechanism: from the first fade frame to the
-                // last, the cover only ever gets more transparent. It is what makes "the portrait
-                // cannot come back" a property of the code and not of the clock arithmetic -- and it
-                // still holds on the frame the pause cap expires.
+                // Monotone: the cover only ever gets more transparent, even when the pause cap expires.
                 let ceiling = BOOT_VIEW_FADE_LAST_ALPHA.load(Ordering::SeqCst);
                 let alpha = if ceiling == 0 {
                     alpha
@@ -2796,34 +2231,15 @@ unsafe fn composite_boot_progress_inner(
                 return false;
             }
         }
-        // Native loading exists; that is not permission to reveal the game. Fall through and keep
-        // full-clearing + drawing the bar until the character render path is ready (or can-move proves
-        // control on probe runs). If this stops early, the pre-world-stop/full-clear oracles fail.
+        // Native loading is not permission to reveal: keep drawing until the release is ready.
     }
-    // FPS bail (bd fps-killer-rootcaused-per-frame-gpu-readback-boot-view-not-stopping-inworld-load2):
-    // when an own-menu reload stalls at the finalize (frozen load2), it builds no new loadscreen table
-    // and its play_time never advances, so neither loading_handoff nor world_handoff ever fires and the
-    // per-frame GPU readback-with-wait above would run forever (~20fps). The loading bar itself still
-    // fills (world resident/present at mms18), so stop the composite once the bar is essentially full or
-    // the composite has run past the per-epoch cap -- the readback must never permanently tank FPS.
-    //
-    // Scope, stated so it is not MISREAD as general (2026-08-30): this is the own-menu epoch's cap
-    // and nothing else. The `if own_menu_active` below is the whole reason the boot epoch had no
-    // bound at all, which is what [`boot_view_absolute_backstop`] now supplies for every epoch. The
-    // 20 s cap here still fires first on a switch, so this path is unchanged in practice.
-    //
-    // What the cap does when it fires depends on why (2026-10-13). It used to stop the cover in
-    // every case, and on a frozen switch that revealed a title whose logo and menu this mod hides --
-    // pure black, with the missing-save picker still taking presses it no longer drew. Now:
-    //   * the gauge finished, or froze over a loaded character: stop, as before, because there is a
-    //     world to reveal;
-    //   * the gauge froze with no character loaded: the load cannot finish, so raise the load-error
-    //     screen and keep compositing it;
-    //   * the gauge froze while a picker with something to choose is up, or the gauge is still
-    //     moving: keep covering, because the player can still act or the load is still going;
-    //   * a picker is armed with nothing listed: it holds world entry and offers nothing, so the
-    //     load cannot go on -- the load-error screen. The cover never stops over a picker it draws.
-    // The rules live in `np::cap_verdict`, beside their tests.
+    // FPS bail, own-menu epochs only (every epoch is bounded by [`boot_view_absolute_backstop`]): a
+    // reload frozen at the finalize builds no loadscreen table and its play_time never advances, so
+    // no handoff fires and the per-frame composite would run forever (~20fps). The per-epoch
+    // composite cap decides by `np::cap_verdict`:
+    //   * gauge finished, or frozen over a loaded character: stop;
+    //   * frozen with no character loaded, or a picker armed with nothing listed: load-error screen;
+    //   * frozen under a picker with entries, or still moving: keep covering.
     if own_menu_active && !load_error_screen_active() {
         let cur_epoch =
             crate::constants::SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst);
@@ -2836,17 +2252,8 @@ unsafe fn composite_boot_progress_inner(
         let first_ms = crate::constants::BOOT_VIEW_COMPOSITE_FIRST_MS.load(Ordering::SeqCst) as u64;
         let composite_ms = now_ms.saturating_sub(first_ms);
         let permille = BOOT_VIEW_LAST_PERMILLE.load(Ordering::SeqCst);
-        // PERMILLE arm removed. It stopped the cover the moment the bar read
-        // ~full, which on a healthy switch happens ~1.3s in, long before the first portrait publish
-        // -- a progress reading standing in for a freeze predicate. With no reachable semantic
-        // release (see boot_view_cover_release_ready) this arm was the cover's de facto end
-        // condition, and it produced the vanilla flash-through on every switch: run
-        // slot-portrait-proof-20260731-115718 logged 4 bail stops, 0 semantic stops, 144 and 142
-        // native-exposure frames with holes of 81 and 127 consecutive frames. The composite-time cap
-        // stays and is now the bail's whole job: the guarantee that a genuinely frozen load can
-        // never leave the per-frame GPU readback running forever.
-        // Both still feed the stop log below -- they describe the state the cap fired in, they no
-        // longer decide it.
+        // No permille arm: a healthy switch reads ~full ~1.3s in, before the portrait publishes.
+        // `permille` and `resumed` only feed the stop log.
         let resumed = BOOT_VIEW_FPS_BAIL_RESUMED.load(Ordering::SeqCst) != 0;
         let decision = np::cap_fired(cur_epoch, now_ms, composite_ms, COMPOSITE_CAP);
         let player_loaded = decision.is_some() && boot_view_player_loaded();
@@ -2875,8 +2282,7 @@ unsafe fn composite_boot_progress_inner(
         let stop = verdict.and_then(|(d, v)| (v == np::CoverVerdict::Stop).then_some(d));
         if let Some(cap) = stop {
             if BOOT_VIEW_STOPPED.swap(1, Ordering::SeqCst) == 0 {
-                // Phase-1/2 measurability: stop reason + window duration + the publish-version and
-                // slot-key snapshots the publish-triggered resume compares/restores against.
+                // Snapshots the publish-triggered resume compares and restores against.
                 BOOT_VIEW_STOP_REASON.store(BOOT_VIEW_STOP_REASON_FPS_BAIL, Ordering::SeqCst);
                 boot_view_stamp_stop_baselines(now_ms as usize);
                 BOOT_VIEW_COVER_WINDOW_MS_LAST.store(
@@ -2905,8 +2311,7 @@ unsafe fn composite_boot_progress_inner(
     if BOOT_VIEW_DRAW_STATE.load(Ordering::SeqCst) == 2 {
         return false;
     }
-    // Mutual exclusion between the self-present pump thread and the game render thread (Present
-    // detour): both use the same allocator/list/upload; the loser skips its frame.
+    // The pump thread and the render thread share the allocator/list/upload; the loser skips.
     if BOOT_VIEW_DRAW_BUSY.swap(1, Ordering::SeqCst) != 0 {
         return false;
     }

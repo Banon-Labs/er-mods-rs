@@ -1,16 +1,9 @@
-/// The shared `EffectsState`, published so a thread that is not the game task can attempt a
-/// telemetry flush.
+/// The shared `EffectsState`, published so a thread that is not the game task can flush telemetry
+/// (for example just before `ExitProcess`, which the game task never sees).
 ///
-/// Publishing shared mutable state as a global is a real cost and it is paid for one reason: the
-/// only writer of the telemetry file was the game task, so the file could only ever describe events
-/// the game task lived to see. When the terminal event of a feature is `ExitProcess`, that is not a
-/// theoretical limit -- run pr109-boot-oscancel-20260730-110704 shipped a telemetry file that was
-/// 12 seconds stale at the moment it became the only surviving record.
-///
-/// The only sanctioned access is [`try_write_telemetry_off_game_task`], and it uses `try_lock`.
-/// Never add a blocking `lock()` on this handle: the thread that reaches for it is typically doing
-/// so because the game task may be wedged, and a wedged task holding this mutex would convert a
-/// stale-file problem into a hung process.
+/// The only sanctioned access is [`try_write_telemetry_off_game_task`], which uses `try_lock`.
+/// Never add a blocking `lock()` here: the caller usually reaches for it because the game task may
+/// be wedged, and a wedged task holding this mutex would turn a stale file into a hung process.
 static PUBLISHED_EFFECTS_STATE: std::sync::OnceLock<Arc<Mutex<EffectsState>>> =
     std::sync::OnceLock::new();
 
@@ -22,16 +15,14 @@ pub(crate) fn publish_effects_state(state: &Arc<Mutex<EffectsState>>) {
 /// Flush the telemetry file from a thread that does not own `EffectsState`. Returns whether it
 /// actually wrote.
 ///
-/// NON-BLOCKING BY CONSTRUCTION. `try_lock` fails rather than waits, so a game task frozen mid-tick
-/// costs a stale file (recorded as `oracle_save_picker_boot_telemetry_flushed = 0`) instead of
-/// costing the caller its ability to finish. A short bounded retry covers the ordinary case where
-/// the task merely holds the lock for the microseconds of its own tick.
+/// Non-blocking: a game task frozen mid-tick costs a stale file (recorded as
+/// `oracle_save_picker_boot_telemetry_flushed = 0`), not the caller. The short bounded retry covers
+/// the task holding the lock for its own tick.
 pub(crate) fn try_write_telemetry_off_game_task(player_available: bool, attempts: usize) -> bool {
     let Some(handle) = PUBLISHED_EFFECTS_STATE.get() else {
         return false;
     };
-    // Held-but-never-sent channel: the repo's sanctioned bounded wait (see the dim overlay and the
-    // window observer). Not synchronization -- the loop exits the instant the lock is free.
+    // Held-but-never-sent channel: the repo's sanctioned bounded wait, not synchronization.
     let (_pace_tx, pace_rx) = std::sync::mpsc::channel::<()>();
     for attempt in 0..attempts.max(1) {
         if let Ok(state) = handle.try_lock() {
@@ -95,26 +86,22 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
     body.push_str(&format!("  \"player_seen\": {player_seen},\n"));
     body.push_str(&format!("  \"runtime_mode\": \"{runtime_mode}\",\n"));
     body.push_str(&format!("  \"seamless_coop_loaded\": {seamless_loaded},\n"));
-    // The VEH stack-overflow semaphore. Non-zero means describing one fault faulted again on the
-    // same thread and the re-entrancy latch caught it. Before the latch that descent cost 4704
-    // bytes of stack per level and killed the process with no crash record at all -- Wine cannot
-    // raise an exception it has no stack to build a frame for, so it calls `abort_thread` instead.
-    // A run reporting a fault and a non-zero refusal count is saying the first `access-violation`
-    // line in the crash log is the real one and the rest were the handler tripping over itself.
+    // Non-zero: describing one fault faulted again on the same thread and the VEH re-entrancy
+    // latch caught it (unlatched, each level cost 4704 bytes of stack until Wine's `abort_thread`
+    // killed the process with no crash record). With a non-zero count, the first
+    // `access-violation` line in the crash log is the real fault.
     body.push_str(&format!(
         "  \"oracle_veh_reentrant_refusals\": {},\n",
         VEH_REENTRANT_REFUSALS.load(Ordering::SeqCst)
     ));
-    // Loading-screen portrait fail-fast semaphore state: 0 = healthy / never
-    // tripped; nonzero packs (loaded_slot<<16)|(render_target_slot<<8)|cond (cond bit0=wrong-slot,
-    // bit1=null loaded renderer). On diagnostic runs a violation also crashes the run (crash log).
+    // 0 = never tripped; nonzero packs (loaded_slot<<16)|(render_target_slot<<8)|cond
+    // (cond bit0 = wrong slot, bit1 = null loaded renderer). Diagnostic runs also crash on it.
     body.push_str(&format!(
         "  \"oracle_portrait_render_semaphore\": {},\n",
         PORTRAIT_RENDER_SEMAPHORE_STATE.load(Ordering::SeqCst)
     ));
-    // In-world ProfileSelect table guard: repairs = native-setup rebuilds of a
-    // fully-empty renderer table at builder entry; guard_skips = native builder calls dropped
-    // because a slot would still null-deref at [entry+0x754].
+    // repairs = native-setup rebuilds of a fully-empty renderer table at builder entry;
+    // guard_skips = builder calls dropped because a slot would null-deref at [entry+0x754].
     body.push_str(&format!(
         "  \"oracle_profileselect_table_repairs\": {},\n  \"oracle_profileselect_table_guard_skips\": {},\n",
         PROFILE_SELECT_TABLE_REPAIR_COUNT.load(Ordering::SeqCst),
@@ -164,24 +151,19 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         "  \"title_handoff_complete\": {},\n",
         TITLE_HANDOFF_COMPLETE.load(Ordering::SeqCst) != TITLE_HANDOFF_INCOMPLETE
     ));
-    // Cold-char-mount progress as phase+1 (0 = never ran, 5 = PHASE_DONE = terminal/evidence
-    // collected). The readiness watcher tears down on the terminal value instead of the cap.
+    // phase+1: 0 = never ran, 5 = PHASE_DONE (the readiness watcher tears down on it).
     body.push_str(&format!(
         "  \"oracle_cold_char_mount_phase\": {},\n",
         crate::COLD_CHAR_MOUNT_PHASE_PUB.load(Ordering::SeqCst)
     ));
-    // Own-load verify-only probe progress as phase+1 (0 = never ran, 2 = PHASE_DONE = terminal,
-    // evidence collected). The readiness watcher tears down on the terminal value, not the cap.
+    // phase+1: 0 = never ran, 2 = PHASE_DONE (the readiness watcher tears down on it).
     body.push_str(&format!(
         "  \"oracle_own_load_phase\": {},\n",
         crate::OWN_LOAD_PHASE_PUB.load(Ordering::SeqCst)
     ));
-    // Own-load per-frame world-stream stall telemetry (own-load-reaches-loading-screen-2026-06-22 /
-    // full-pipeline-traced-to-worldreswait-map-block-streaming). After own_load_continue fires
-    // continue_confirm/SetState5 the engine reaches the real-char loading screen but stalls; these
-    // mirror the deepest world-load pump values so the readiness watcher / agent can see whether any
-    // advances (progress) or all are frozen (genuine stall). UNREAD sentinel -> JSON null (the chain
-    // pointer was null / RPM faulted, distinct from a real 0). All hex except the count fields.
+    // Own-load world-stream values, mirrored per frame so a reader can tell a stalled load (all
+    // frozen) from a slow one. The UNREAD sentinel becomes JSON null: the pointer chain was null or
+    // the read faulted, distinct from a real 0.
     let fmt_stream = |v: i64, hex: bool| -> String {
         if v == crate::OWN_LOAD_STREAM_FIELD_UNREAD {
             "null".to_owned()
@@ -264,8 +246,7 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         ),
         crate::OWN_LOAD_PUMP_DONE.load(Ordering::SeqCst),
     ));
-    // RequestMoveMap BlockId fix: fixups>=1 == the render-handoff fix fired on
-    // this load (substituted last_c30 for the invalid last_before target BlockId).
+    // fixups >= 1: the render-handoff fix substituted last_c30 for the invalid last_before BlockId.
     body.push_str(&format!(
         "  \"oracle_request_move_map_hook_calls\": {},\n  \"oracle_request_move_map_hook_fixups\": {},\n  \"oracle_request_move_map_last_before\": \"0x{:x}\",\n  \"oracle_request_move_map_last_c30\": \"0x{:x}\",\n",
         crate::REQUEST_MOVE_MAP_HOOK_CALLS.load(Ordering::SeqCst),
@@ -366,30 +347,19 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
             (title_owner_state_bits as u32 as i32).to_string()
         }
     ));
-    // Ending-latch residual, as a RAM oracle (2026-09-04, re-grounded on 1.17 the same day).
+    // Ending-latch residual. `menuData+0x5e` is the MoveMapStep ending flag: on 1.17
+    // (`eldenring-deobf-1.17.bin`) the evaluator `FUN_140afb9f0` writes it on every call as
+    // `MOV byte ptr [RAX + 0x5e], BL` @ `0x140afbd0c`, `RAX = *(CSMenuMan + 8)`, with `+0x5d`
+    // (return-title request) among its inputs. Once `case 8` of its `0x12a` walk consumes the warp
+    // (`FUN_14067bcf0(0)` = `*(GameMan + 0x10) = 0`), nothing re-evaluates the flag, so `+0x5e` = 1
+    // with `+0x5d` = 0 is a residual, not a live request (pairing evidence and single-writer scan:
+    // `task_registration.rs`). `_residual_live` is that shape; `_clears` counts the guard removing it.
     //
-    // `menuData+0x5e` is the MoveMapStep ending flag. Confirmed on the then-installed 1.17 build (1.17
-    // dump on :8767, identity-checked against `eldenring-deobf-1.17.bin`, shift 0): the evaluator
-    // `FUN_140afb9f0` writes it unconditionally on every call as `MOV byte ptr [RAX + 0x5e], BL`
-    // @ `0x140afbd0c`, where `RAX = *(CSMenuMan + 8)`; `+0x5d` (return-title request) is one of the
-    // inputs to the value written. Once `case 8` of its `0x12a` walk consumes the warp
-    // (`FUN_14067bcf0(0)` = `*(GameMan + 0x10) = 0`), nothing re-evaluates the flag, so a `+0x5e` of
-    // 1 with `+0x5d` of 0 is a residual rather than a live request. See the long RE note in
-    // `task_registration.rs` for the pairing evidence and the single-writer scan.
-    //
-    // Until now that condition was visible only as a line in the debug log, so a run could revert
-    // with nothing in telemetry to say why -- and the two clears meant to prevent it could report
-    // zero fires without any oracle noticing. `_residual_live` is the residual shape itself;
-    // `_clears` is whether the guard that removes it ever ran.
-    //
-    // What this oracle does **not** mean (settled 2026-09-04). It is not a pending-teardown signal.
-    // The revert `SetState(6 -> 2=BeginLogo)` is decided by `STEP_GameStepWait`
-    // (1.16.2 `0x140b0cde0` / 1.17 `FUN_140b0e480`) from exactly `InGameStep+0xd8 == 0`,
-    // `GameMan+0xb7c == 0` and `GameMan+0xb7d == 0` -- `menuData+0x5e` is not read on that path.
-    // The only reader of the byte anywhere is `AddEntry(SummonMsgQueue*, SummonMsgData*)`, which
-    // gates summon-message enqueue. Read this oracle as "the flag is stale and nothing is
-    // re-evaluating it", never as "a world teardown is scheduled"; for that, read the
-    // `GAMESTEPWAIT[req_d8 b7c b7d]` fields now emitted by `title-setstate-trace`.
+    // Not a pending-teardown signal: the revert `SetState(6 -> 2=BeginLogo)` is decided by
+    // `STEP_GameStepWait` (1.16.2 `0x140b0cde0` / 1.17 `FUN_140b0e480`) from exactly
+    // `InGameStep+0xd8 == 0`, `GameMan+0xb7c == 0` and `GameMan+0xb7d == 0`; `menuData+0x5e` is not
+    // read there. Its only reader is `AddEntry(SummonMsgQueue*, SummonMsgData*)` (summon-message
+    // enqueue). For teardown, read `GAMESTEPWAIT[req_d8 b7c b7d]` from `title-setstate-trace`.
     let menu_data_ending_flag_5e =
         if csmenuman_menu_data != TITLE_OWNER_SCAN_START_ADDRESS && csmenuman_menu_data != 0 {
             unsafe { safe_read_u8(csmenuman_menu_data + CS_MENU_DATA_ENDING_FLAG_5E_OFFSET) }
@@ -399,18 +369,12 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
     body.push_str(&format!(
         "  \"oracle_menu_data_ending_flag_5e\": {},\n  \"oracle_menu_data_ending_residual_live\": {},\n  \"oracle_menu_data_ending_residual_clears\": {},\n",
         format_optional_u8(menu_data_ending_flag_5e),
-        // The residual shape: ending flag set with no return-title request behind it. This is the
-        // state the scrub removes. It correlated with the observed revert but does not cause it
-        // (see the note above), so this stays a staleness indicator, not a teardown predictor.
         menu_data_ending_flag_5e == Some(1) && csmenuman_menu_data_flag_5d == Some(0),
         ENDING_REQUEST_SET_COUNT.load(Ordering::SeqCst)
     ));
-    // Stale-switch-latch recovery, as an oracle (2026-09-04). `_resets` is the one that matters: it
-    // stays 0 for the whole life of a healthy session, and a 1 means a switch-load was torn down and
-    // left `SYSTEM_QUIT_QUICKLOAD_PHASE` stuck at TITLE_OWNER_SEEN -- the latch that silently killed
-    // `Load Character from File` for the rest of the process. `_ticks` is the live debounce counter,
-    // so a non-zero value with `_resets` still 0 means the contradiction is being observed right now
-    // and has not yet held long enough to act on.
+    // `_resets` stays 0 in a healthy session; 1 means a torn-down switch-load left
+    // `SYSTEM_QUIT_QUICKLOAD_PHASE` stuck at TITLE_OWNER_SEEN (which disables `Load Character from
+    // File` for the process). `_ticks` is the live debounce counter.
     body.push_str(&format!(
         "  \"oracle_switch_phase_stale_latch_ticks\": {},\n  \"oracle_switch_phase_stale_latch_resets\": {},\n",
         er_telemetry_core::counters::SWITCH_PHASE_TITLE_OWNER_SEEN_STALE_TICKS
@@ -418,20 +382,12 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_telemetry_core::counters::SWITCH_PHASE_TITLE_OWNER_SEEN_STALE_RESETS
             .load(Ordering::SeqCst)
     ));
-    // Did a network disconnect force the return to title? (2026-09-04)
-    //
+    // Did a network disconnect force the return to title?
     // `CS::CSLuaEventScriptImitation::RegistReturnTitle` (1.17 `0x14059e700`) sets `CSMenuMan+0x494`
-    // to 1, and all six of its callers are disconnect handlers -- `OnDisconnectEOSServer`,
+    // to 1, and all six of its callers are disconnect handlers (`OnDisconnectEOSServer`,
     // `OnDisconnectGameServer`, `OnFailedGetBlockNum`, `OnLanCutError`, `OnNpServerSignOut`,
-    // `OnSuspendResumeLanDisconnect`. So this one byte discriminates between the two live theories
-    // for the black screen: a 1 means the engine was told to go back to the title because the
-    // session dropped, and nothing in our switch/cover code is on that path at all.
-    //
-    // Measured shape it is meant to explain (run br-20260904-165518-e3be): `InGameStep+0xd8` went
-    // 1 (healthy in-world resting request) -> 2 (return-to-title) at +748450ms, 17.2s after the
-    // world loaded, with no submit of ours behind it; `STEP_GameStepWait` then tore the world down
-    // correctly when it drained to 0. A pure read -- no detour, no patched byte, so it cannot
-    // itself perturb the run it is measuring.
+    // `OnSuspendResumeLanDisconnect`). A 1 means the session dropped; our code is not on that path.
+    // A pure read, so it cannot perturb the run it measures.
     let regist_return_title_flag_494 = if csmenuman != TITLE_OWNER_SCAN_START_ADDRESS
         && csmenuman != 0
     {
@@ -443,10 +399,9 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         "  \"oracle_regist_return_title_disconnect_flag\": {},\n",
         format_optional_u8(regist_return_title_flag_494)
     ));
-    // The dim behind the link field. `_derived` is the asset half (the bytes handed to Scaleform
-    // carried the placement) and `_resolved` is the live half (the running movie's root still has
-    // it); `_stage_rect` names the screen region a luma probe should sample. None of the four is a
-    // pixel, which is why the rectangle is emitted with them.
+    // The dim behind the link field: `_derived` = the bytes handed to Scaleform carried the
+    // placement, `_resolved` = the running movie's root still has it, `_stage_rect` = the screen
+    // region a luma probe should sample.
     #[cfg(feature = "quit-rows")]
     body.push_str(&crate::build_url_backdrop_telemetry());
     body.push_str(&format!(
@@ -525,12 +480,10 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         SYSTEM_QUIT_LOAD_BUILD_URL_REJECTED_COUNT.load(Ordering::SeqCst),
         SYSTEM_QUIT_LOAD_BUILD_URL_CANCELLED_COUNT.load(Ordering::SeqCst),
         SYSTEM_QUIT_LOAD_BUILD_URL_LAST_REJECTION.load(Ordering::SeqCst),
-        // The character panel's portrait after an import. `_equip_verdict` is the one that
-        // says whether the model is being built from the imported gear (0 unmeasured, 1 the
-        // renderer stage agrees with the record, 2 it is still on the previous loadout); the
-        // kick count only says a rebuild was asked for. `_record_slot_plus1` names the slot the
-        // record was re-derived for, which is what distinguishes a character in slot 0 -- whose
-        // record is the one the panel's renderer binds -- from one in any other slot.
+        // The character panel's portrait after an import. `_equip_verdict`: 0 unmeasured, 1 the
+        // renderer stage agrees with the record, 2 still on the previous loadout; kicks only say a
+        // rebuild was asked for. `_record_slot_plus1` is the slot the record was re-derived for
+        // (the panel's renderer binds slot 0's record).
         BUILD_URL_PORTRAIT_REFRESH_ATTEMPTS.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_RECORD_SYNC_STATE.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_RECORD_SYNCS.load(Ordering::SeqCst),
@@ -541,11 +494,9 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         BUILD_URL_PORTRAIT_EQUIP_VERDICT.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_KICKS.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_KICK_REFUSALS.load(Ordering::SeqCst),
-        // The headline. `_equip_verdict` above only says the renderer was handed the right gear,
-        // which on run br-20260911-002901-a7e0 was true over a screen that had not changed; a
-        // state write is not a draw. `_render_verdict` reaches 1 only when the model object was
-        // also torn down and rebuilt with different parts: 0 unproven, 1 proven, 2 the input took
-        // and the image is stale, 3 rebuilt unchanged, 4 the input was wrong.
+        // The headline: a right `_equip_verdict` is not a draw. `_render_verdict` reaches 1 only
+        // when the model object was also torn down and rebuilt with different parts: 0 unproven,
+        // 1 proven, 2 the input took and the image is stale, 3 rebuilt unchanged, 4 input wrong.
         BUILD_URL_PORTRAIT_RENDER_VERDICT.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_REBUILD_VERDICT.load(Ordering::SeqCst),
         format_scan_ptr(BUILD_URL_PORTRAIT_MODEL_INS_BEFORE.load(Ordering::SeqCst)),
@@ -553,41 +504,33 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         BUILD_URL_PORTRAIT_MODEL_ABSENT_SEEN.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_PARTS_BEFORE.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_PARTS_AFTER.load(Ordering::SeqCst),
-        // Where the step machine went, and whether anything would draw the result.
         // `_steps_seen` is a bitmask of `renderer+0x40` values: a rebuild walks 6,7,8,1,2,3,4,5,6,
-        // so a mask holding only bit 6 is a renderer that never moved and bits 2 and 4 are the
-        // setup steps. `_draw_bits`: bit0 the per-frame submit task is registered, bit1 the
-        // offscreen scene is registered with the render system, bit2 the model's parts are in a
-        // scene. All three are required before `_render_verdict` may read 1.
+        // so only bit 6 means the renderer never moved; bits 2 and 4 are the setup steps.
+        // `_draw_bits`: bit0 per-frame submit task registered, bit1 offscreen scene registered with
+        // the render system, bit2 the model's parts are in a scene. `_render_verdict` = 1 needs all.
         BUILD_URL_PORTRAIT_STEPS_SEEN.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_DRAW_BITS.load(Ordering::SeqCst),
-        // Registration is not execution. `_draw_task_calls` counts runs of the draw task
-        // (1.16.1 dump `FUN_140bba7d0`) for the renderer that was kicked, and only a delta over
-        // `_draw_calls_at_kick` proves the offscreen was rasterized after the rebuild. The
-        // `_modelres_*` pair separates "loaded the old rows" from "the new rows are still
-        // loading": while resolved and requested disagree the parts file has not arrived and
-        // the resource request early-outs.
+        // `_draw_task_calls` counts runs of the draw task (1.16.1 dump `FUN_140bba7d0`) for the
+        // kicked renderer; only a delta over `_draw_calls_at_kick` proves the offscreen was
+        // rasterized after the rebuild. While `_modelres_resolved` and `_requested` disagree, the
+        // parts file has not arrived and the resource request early-outs.
         BUILD_URL_PORTRAIT_DRAW_TASK_CALLS.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_DRAW_CALLS_AT_KICK.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_MODELRES_RESOLVED.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_MODELRES_REQUESTED.load(Ordering::SeqCst),
         BUILD_URL_PORTRAIT_MODELRES_PENDING.load(Ordering::SeqCst),
-        // The System>Quit panel's own portrait, a different renderer from every field above: the
-        // `CS::CSMenuFaceModelRend` at `OptionSettingTopDialog+0x1890` that fills
-        // `SYSTEX_Menu_StatusFace`. `_armed` counts imports that owed it a refresh and
-        // `_refresh_owed` is what the latch still has left; a non-zero `_armed` with zero `_calls`
-        // and zero `_refusals` means the panel was simply never on screen while the latch was live,
-        // which is not a failure -- reopening it runs the constructor. `_refusal_reason` names
-        // which gate closed when it was: 1 an address with no mapping for this build, 2 the window
-        // is not a `CS::OptionSettingTopDialog`, 3 that dialog was built with no portrait, 4 its
-        // renderer slot is empty, 5 the slot holds another class, 6 `CSMenuMan` is absent.
+        // The System>Quit panel's own portrait: the `CS::CSMenuFaceModelRend` at
+        // `OptionSettingTopDialog+0x1890` that fills `SYSTEX_Menu_StatusFace`. `_armed` counts
+        // imports that owed it a refresh, `_refresh_owed` what the latch has left; `_armed` > 0
+        // with no `_calls` or `_refusals` means the panel was never on screen (not a failure).
+        // `_refusal_reason`: 1 address unmapped for this build, 2 window is not a
+        // `CS::OptionSettingTopDialog`, 3 dialog built with no portrait, 4 renderer slot empty,
+        // 5 slot holds another class, 6 `CSMenuMan` absent.
         //
-        // `_render_verdict` is the field this surface is judged on and it is the same conjunction
-        // as `oracle_build_url_portrait_render_verdict`: only 1 is a pass, and it needs the input
-        // to have taken and the model object to have been torn down and rebuilt. The input here is
-        // `_fingerprint_after` against `_live_fingerprint` -- the renderer keeps its own copy of the
-        // face buffer at `+0x630`, so that is two objects compared, not a value against itself, and
-        // `_fingerprint_before` is the appearance the panel was rendering when the import landed.
+        // `_render_verdict` uses the same conjunction as `oracle_build_url_portrait_render_verdict`
+        // (only 1 passes). Its input compares `_fingerprint_after` with `_live_fingerprint`, the
+        // renderer's own copy of the face buffer at `+0x630`; `_fingerprint_before` is what the
+        // panel rendered when the import landed.
         BUILD_URL_QUIT_FACE_ARMED.load(Ordering::SeqCst),
         BUILD_URL_QUIT_FACE_REFRESH_OWED.load(Ordering::SeqCst),
         BUILD_URL_QUIT_FACE_ATTEMPTS.load(Ordering::SeqCst),
@@ -611,10 +554,8 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         BUILD_URL_QUIT_FACE_DRAW_BITS.load(Ordering::SeqCst),
         BUILD_URL_QUIT_FACE_DRAW_TASK_CALLS.load(Ordering::SeqCst),
         BUILD_URL_QUIT_FACE_DRAW_CALLS_AT_CALL.load(Ordering::SeqCst),
-        // Generate Build Link. `encoded` counts URLs built, `clipboard`/`opened` count the two
-        // things that can independently fail afterwards, and `stale_latch` counts presses that
-        // recovered a latch nothing owned -- so "the row did nothing" always has a number
-        // distinguishing which of those it was.
+        // Generate Build Link: `encoded` counts URLs built, `clipboard`/`opened` the two steps
+        // that can fail afterwards, `stale_latch` presses that recovered a latch nothing owned.
         SYSTEM_QUIT_GENERATE_BUILD_LINK_ACTION_COUNT.load(Ordering::SeqCst),
         SYSTEM_QUIT_GENERATE_BUILD_LINK_REQUEST_COUNT.load(Ordering::SeqCst),
         SYSTEM_QUIT_GENERATE_BUILD_LINK_REFUSED_COUNT.load(Ordering::SeqCst),
@@ -629,23 +570,16 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         SYSTEM_QUIT_REQUEST_LOAD_SLOT_ALLOW_COUNT.load(Ordering::SeqCst),
         SYSTEM_QUIT_INWORLD_LOAD_SKIP_COUNT.load(Ordering::SeqCst)
     ));
-    // System->Quit row identity oracles. `oracle_system_quit_quit_refused_ambiguous_row_count` is the
-    // P0 gate firing (an instant ExitProcess refused because the activated row could not be
-    // positively identified as Return to Desktop);
-    // `oracle_system_quit_row_last_discriminator` records which evidence resolved the row. There is
-    // exactly one source -- the dialog's list cursor -- so it reads 1 for every resolution regardless
-    // of input kind (`..._last_input_kind`: 1 pad/keyboard, 2 mouse), and
-    // `oracle_system_quit_row_resolved_by_cursor_row_count` must equal
-    // `resolve_count - ambiguous_count`. `oracle_system_quit_row_last_ambiguity` says why a row could
-    // not be named; `..._refused_disagreement_count` counts the subset where the captured row table
-    // and the label read live at the cursor CONTRADICTED each other, so the row ran nothing.
-    // `oracle_system_quit_grid_*` is the navigability evidence read live off the dialog's
-    // `CS::GridControl`. The tab now has six rows in a 2x3 grid, and the three numbers must agree:
-    // `navigable_cells == 6` (the bound of the native mouse hit-test loop, i.e. `cols * rows`),
-    // `item_count == 6` (the cursor bound, set through `GridControl::SetItemCount`) and `rows >= 2`
-    // (what enables the up/down axis at all). `navigable_cells > item_count` used to be the normal
-    // state -- five rows in a six-cell grid left a ragged corner -- so a run where they now differ
-    // means a row failed to build, not that the geometry is merely uneven.
+    // System->Quit row identity. `_quit_refused_ambiguous_row_count` counts ExitProcess refused
+    // because the activated row was not positively Return to Desktop. The only discriminator is the
+    // dialog's list cursor, so `_row_last_discriminator` reads 1 for every resolution
+    // (`_last_input_kind`: 1 pad/keyboard, 2 mouse) and `_resolved_by_cursor_row_count` must equal
+    // `resolve_count - ambiguous_count`. `_refused_disagreement_count` counts rows where the
+    // captured row table and the live label at the cursor contradicted each other (nothing ran).
+    // `_grid_*` is read live off the dialog's `CS::GridControl`; with six rows in a 2x3 grid,
+    // `navigable_cells == 6` (the mouse hit-test bound, `cols * rows`), `item_count == 6` (the
+    // cursor bound, `GridControl::SetItemCount`) and `rows >= 2` (enables up/down). Differing
+    // values mean a row failed to build.
     body.push_str(&format!(
         "  \"oracle_system_quit_row_table_dialog\": {},\n  \"oracle_system_quit_row_index_save_game\": {},\n  \"oracle_system_quit_row_index_return_desktop\": {},\n  \"oracle_system_quit_row_index_load_profile\": {},\n  \"oracle_system_quit_row_index_load_save_profiles\": {},\n  \"oracle_system_quit_row_index_load_build_url\": {},\n  \"oracle_system_quit_row_index_generate_build_link\": {},\n  \"oracle_system_quit_row_resolve_count\": {},\n  \"oracle_system_quit_row_resolved_by_cursor_row_count\": {},\n  \"oracle_system_quit_row_ambiguous_count\": {},\n  \"oracle_system_quit_row_refused_disagreement_count\": {},\n  \"oracle_system_quit_grid_cols\": {},\n  \"oracle_system_quit_grid_rows\": {},\n  \"oracle_system_quit_grid_navigable_cells\": {},\n  \"oracle_system_quit_grid_item_count\": {},\n  \"oracle_system_quit_row_last_discriminator\": {},\n  \"oracle_system_quit_row_last_resolved_row\": {},\n  \"oracle_system_quit_row_last_ambiguity\": {},\n  \"oracle_system_quit_row_last_cursor\": {},\n  \"oracle_system_quit_row_last_cursor_label_kind\": {},\n  \"oracle_system_quit_row_last_input_kind\": {},\n  \"oracle_system_quit_quit_refused_ambiguous_row_count\": {},\n  \"oracle_system_quit_quit_authorized_count\": {},\n  \"oracle_system_quit_action_alias_false_quit_claims\": {},\n",
         format_scan_ptr(SYSTEM_QUIT_ROW_TABLE_DIALOG.load(Ordering::SeqCst)),
@@ -687,15 +621,11 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         SYSTEM_QUIT_QUIT_AUTHORIZED_COUNT.load(Ordering::SeqCst),
         SYSTEM_QUIT_ACTION_ALIAS_FALSE_QUIT_CLAIMS.load(Ordering::SeqCst)
     ));
-    // `oracle_save_picker_surface` states which picker this session runs (0 in-game, 1 OS dialog)
-    // regardless of whether one ever opened, so a report never has to guess the mode.
-    //
-    // Read `_row_records_restored` against `_open_count`. The picker renders by writing its
-    // browse-row labels into the live `CS::ProfileSummary`, so every session that opens must also
-    // restore. Fewer restores than opens means the game's records are still holding UI strings --
-    // the 2026-08-29 defect, which was diagnosed by the absence of restore lines in the log and is
-    // a number here precisely so absence never has to be inferred again. `_restore_unwritable`
-    // counts restores that had to skip the write because the summary allocation moved.
+    // `_surface`: which picker this session runs (0 in-game, 1 OS dialog), whether or not it opened.
+    // The picker writes its browse-row labels into the live `CS::ProfileSummary`, so
+    // `_row_records_restored` must keep up with `_open_count`; fewer restores means the game's
+    // records still hold UI strings. `_restore_unwritable` counts restores skipped because the
+    // summary allocation moved.
     body.push_str(&format!(
         "  \"oracle_save_picker_surface\": {},\n  \"oracle_save_picker_mode_active\": {},\n  \"oracle_save_picker_open_count\": {},\n  \"oracle_save_picker_repopulate_count\": {},\n  \"oracle_save_picker_pick_count\": {},\n  \"oracle_save_picker_pick_reject_count\": {},\n  \"oracle_save_picker_resubmit_count\": {},\n  \"oracle_save_picker_cancel_count\": {},\n  \"oracle_save_picker_staged_row_count\": {},\n  \"oracle_save_picker_row_records_restored\": {},\n  \"oracle_save_picker_row_records_restore_unwritable\": {},\n  \"oracle_save_picker_row_records_restore_deferred\": {},\n",
         SAVE_PICKER_SURFACE.load(Ordering::SeqCst),
@@ -713,23 +643,15 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_telemetry_core::counters::SAVE_PICKER_ROW_RECORDS_RESTORE_DEFERRED
             .load(Ordering::SeqCst)
     ));
-    // OS file-dialog surface. Only meaningful while `oracle_save_picker_surface` is 1, and that is
-    // the point: with the default key they are all 0, which is the non-regression proof for the
-    // in-game path. `_ticks_frozen` is the load-bearing one -- it is the only thing that answers
-    // whether the game task kept ticking while the menu pump was blocked, which nothing static can.
-    // A `> 0` says the freeze saved the flow; a `0` with a dialog demonstrably open says the whole
-    // frame stalled instead. `_savelike_opens` attributes shell browsing traffic that would
-    // otherwise pollute the save CreateFileW diagnostics.
+    // OS file-dialog surface; all 0 unless `oracle_save_picker_surface` is 1. `_ticks_frozen` says
+    // whether the game task kept ticking while the menu pump was blocked: `> 0` the freeze saved
+    // the flow, `0` with a dialog open means the whole frame stalled. `_savelike_opens` attributes
+    // shell browsing traffic that would otherwise pollute the save CreateFileW diagnostics.
     //
-    // `_owner_hwnd` must be non-zero, and read it with `_owner_is_cover` -- what it is required to
-    // be changed on 2026-07-31. It used to have to be the game window; a System>Quit open should
-    // now show `_owner_is_cover = 1` and an `_owner_hwnd` equal to `_dim_hwnd`, because owning the
-    // dialog to the cover is what makes "the picker is in front of the blur" a z-order invariant
-    // instead of a race (an owned window is always above its owner). `_owner_is_cover = 0` on a
-    // System>Quit open means the cover did not come up inside the arm handshake and the stacking
-    // for that open was unguaranteed; at the missing-save boot it is simply correct, since that arm
-    // raises no cover at all. It must still never be `ErEffectsLoadingOverlay`, which is a
-    // different window entirely.
+    // `_owner_hwnd` must be non-zero. A System>Quit open owns the dialog to the cover
+    // (`_owner_is_cover = 1`, `_owner_hwnd == _dim_hwnd`), since an owned window is always above its
+    // owner; 0 there means the cover missed the arm handshake. At the missing-save boot 0 is
+    // correct (no cover). It must never be `ErEffectsLoadingOverlay`.
     body.push_str(&format!(
         "  \"oracle_save_picker_os_dialog_open\": {},\n  \"oracle_save_picker_os_open_count\": {},\n  \"oracle_save_picker_os_closed_with_path\": {},\n  \"oracle_save_picker_os_cancel_count\": {},\n  \"oracle_save_picker_os_error_count\": {},\n  \"oracle_save_picker_os_last_error\": {},\n  \"oracle_save_picker_os_reject_count\": {},\n  \"oracle_save_picker_os_last_reject_reason\": {},\n  \"oracle_save_picker_os_reopen_count\": {},\n  \"oracle_save_picker_os_reopen_exhausted\": {},\n  \"oracle_save_picker_os_ticks_frozen\": {},\n  \"oracle_save_picker_os_owner_hwnd\": {},\n  \"oracle_save_picker_os_owner_is_cover\": {},\n  \"oracle_save_picker_os_savelike_opens\": {},\n  \"oracle_save_dest_confirm_pending\": {},\n",
         er_telemetry_core::counters::SAVE_PICKER_OS_DIALOG_OPEN.load(Ordering::SeqCst),
@@ -748,28 +670,17 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_telemetry_core::counters::SAVE_PICKER_OS_SAVELIKE_OPENS.load(Ordering::SeqCst),
         SAVE_DEST_CONFIRM_PENDING.load(Ordering::SeqCst)
     ));
-    // The OS dialog at the missing-save boot. Separate from the fields above because that intent's
-    // outcomes are not the System>Quit ones: a cancel there quits the game, and a terminal step has
-    // to be readable from a file rather than from watching the screen.
+    // The OS dialog at the missing-save boot, where a cancel quits the game.
     //
-    // Read `_boot_telemetry_flushed` first. It is the field that tells you whether the rest of this
-    // file is about the run's end or about some earlier moment. `0` means the picker thread could
-    // not take the state mutex before quitting, so every field here predates the cancel and
-    // `er-quickload-bootstrap.jsonl` (`boot_picker_cancel_exit`) is the authoritative record instead.
+    // Read `_boot_telemetry_flushed` first: `0` means the picker thread could not take the state
+    // mutex before quitting, so every field here predates the cancel and
+    // `er-quickload-bootstrap.jsonl` (`boot_picker_cancel_exit`) is the authoritative record.
+    // Without it, a working cancel and a dialog that never returned leave identical fields.
     //
-    // That distinction is not hypothetical. Run pr109-boot-oscancel-20260730-110704 ended with
-    // `boot_state = OPEN`, `boot_cancel_exit_count = 0` on a run where the cancel worked -- byte for
-    // byte what a dialog that never returned would have left behind, because the game task had
-    // stopped writing this file 12s before the user answered. The old published signature ("open
-    // count advances while state stays open") could not tell those apart, and reported a working
-    // feature as broken.
-    //
-    // `_boot_game_ticks_at_open` / `_at_answer` are sampled by the picker thread on both sides of
-    // the blocking dialog, so their difference is the game task's liveness across it: equal values
-    // mean the game did not tick once while the dialog was up. `_boot_open_count > 1` means the
-    // one-shot open latch leaked and the reopen loop came back. `_boot_fallback_count > 0` says
-    // comdlg32 could not be used and the in-game browser took over -- a degraded surface, not a
-    // failed boot.
+    // `_boot_game_ticks_at_open` / `_at_answer` are sampled on both sides of the blocking dialog:
+    // equal values mean the game did not tick while it was up. `_boot_open_count > 1` means the
+    // one-shot open latch leaked. `_boot_fallback_count > 0`: comdlg32 was unusable and the in-game
+    // browser took over.
     body.push_str(&format!(
         "  \"oracle_save_picker_os_boot_state\": {},\n  \"oracle_save_picker_os_boot_open_count\": {},\n  \"oracle_save_picker_os_boot_pick_count\": {},\n  \"oracle_save_picker_os_boot_cancel_exit_count\": {},\n  \"oracle_save_picker_os_boot_exit_performed\": {},\n  \"oracle_save_picker_boot_telemetry_flushed\": {},\n  \"oracle_save_picker_boot_game_ticks_at_open\": {},\n  \"oracle_save_picker_boot_game_ticks_at_answer\": {},\n  \"oracle_game_task_ticks_total\": {},\n  \"oracle_save_picker_os_boot_fallback_count\": {},\n  \"oracle_save_picker_os_boot_defer_ticks\": {},\n",
         er_telemetry_core::counters::SAVE_PICKER_OS_BOOT_STATE.load(Ordering::SeqCst),
@@ -784,16 +695,10 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_telemetry_core::counters::SAVE_PICKER_OS_BOOT_FALLBACK_COUNT.load(Ordering::SeqCst),
         er_telemetry_core::counters::SAVE_PICKER_OS_BOOT_DEFER_TICKS.load(Ordering::SeqCst)
     ));
-    // The screen dim raised over the game while an OS dialog is blocking the menu thread.
-    //
-    // `_frames` is the product proof and nothing else in this file can stand in for it. The game
-    // renders nothing for the dialog's whole life, so a frame count that advanced across the
-    // interval bracketed by the dialog's own OPENED/CLOSED log lines is the only evidence that the
-    // animation actually ran -- on a thread we own, which is the entire reason this feature has its
-    // own window. `_arm_count == _disarm_count` with `_armed == 0` is the teardown proof; the
-    // opposite means a fullscreen dim is stranded over a game the user can still play. `_z_self`
-    // must land between `_z_foreign` (comdlg32) and `_z_game`, which is how the stacking is checked
-    // without anyone looking at a screenshot.
+    // The screen dim raised while an OS dialog blocks the menu thread. The game renders nothing
+    // meanwhile, so `_frames` advancing between the dialog's OPENED/CLOSED log lines is the proof
+    // the dim (on our own thread) animated. `_arm_count == _disarm_count` with `_armed == 0` proves
+    // teardown. `_z_self` must land between `_z_foreign` (comdlg32) and `_z_game`.
     body.push_str(&format!(
         "  \"oracle_save_picker_dim_armed\": {},\n  \"oracle_save_picker_dim_arm_count\": {},\n  \"oracle_save_picker_dim_disarm_count\": {},\n  \"oracle_save_picker_dim_frames\": {},\n  \"oracle_save_picker_dim_alive_ms\": {},\n  \"oracle_save_picker_dim_teardown_reason\": {},\n  \"oracle_save_picker_dim_stage\": {},\n  \"oracle_save_picker_dim_selftest\": {},\n  \"oracle_save_picker_dim_hwnd\": {},\n  \"oracle_save_picker_dim_game_hwnd\": {},\n  \"oracle_save_picker_dim_update_fails\": {},\n  \"oracle_save_picker_dim_z_self\": {},\n  \"oracle_save_picker_dim_z_game\": {},\n  \"oracle_save_picker_dim_z_foreign\": {},\n  \"oracle_save_picker_dim_full_pushes\": {},\n  \"oracle_save_picker_dim_foreign_fg_hwnd\": {},\n  \"oracle_save_picker_dim_owner_set\": {},\n  \"oracle_save_picker_dim_owner_readback\": {},\n  \"oracle_save_picker_dim_arm_wait_ms\": {},\n  \"oracle_save_picker_dim_arm_wait_timeouts\": {},\n  \"oracle_save_picker_dim_reanchor_count\": {},\n",
         er_telemetry_core::counters::SAVE_PICKER_DIM_ARMED.load(Ordering::SeqCst),
@@ -818,21 +723,12 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_telemetry_core::counters::SAVE_PICKER_DIM_ARM_WAIT_TIMEOUTS.load(Ordering::SeqCst),
         er_telemetry_core::counters::SAVE_PICKER_DIM_REANCHOR_COUNT.load(Ordering::SeqCst)
     ));
-    // The Z-order verdict, and it is two VERDICTS, not one. These replace the
-    // single fused `oracle_save_picker_dim_z_violations`, which scored "the cover is behind the
-    // game" and "the cover is over the dialog" into the same atomic even though they are opposite
-    // failures. A run came back with 130 of them across 424 dim frames and could therefore neither
-    // confirm nor refute the ownership fix it existed to test. Read them AS:
-    //
-    //   `_z_covering_dialog` > 0  -- Real failure of the z-order fix. Our cover was nearer the front
-    //       than comdlg32 for that many frames, i.e. laid over the controls the user has to click.
-    //   `_z_behind_game` > 0      -- a separate, lower-severity cosmetic bug: the cover was invisible
-    //       for that many frames. The dialog still worked; file it on its own, do not block on it.
-    //
-    // Both exclude unknown ordinals, so a frame from before comdlg32 existed is never counted. The
-    // `_first_*` quartets carry the first offending sample of each kind and how many milliseconds
-    // into that arm's cover it happened -- `-1` means that kind never fired, and the `_ms` is what
-    // separates a bring-up transient the compositor settles from a stacking that never took.
+    // Two opposite z-order failures, counted in frames:
+    //   `_z_covering_dialog` > 0  -- the cover was in front of comdlg32, over its controls.
+    //   `_z_behind_game` > 0      -- cosmetic: the cover was invisible; the dialog still worked.
+    // Unknown ordinals (before comdlg32 existed) are not counted. Each `_first_*` quartet holds the
+    // first offending sample and its ms into the arm's cover (`-1` = never fired); the `_ms`
+    // separates a bring-up transient from a stacking that never took.
     body.push_str(&format!(
         "  \"oracle_save_picker_dim_z_behind_game\": {},\n  \"oracle_save_picker_dim_z_behind_game_first_self\": {},\n  \"oracle_save_picker_dim_z_behind_game_first_game\": {},\n  \"oracle_save_picker_dim_z_behind_game_first_foreign\": {},\n  \"oracle_save_picker_dim_z_behind_game_first_ms\": {},\n  \"oracle_save_picker_dim_z_covering_dialog\": {},\n  \"oracle_save_picker_dim_z_covering_dialog_first_self\": {},\n  \"oracle_save_picker_dim_z_covering_dialog_first_game\": {},\n  \"oracle_save_picker_dim_z_covering_dialog_first_foreign\": {},\n  \"oracle_save_picker_dim_z_covering_dialog_first_ms\": {},\n",
         er_telemetry_core::counters::SAVE_PICKER_DIM_Z_BEHIND_GAME.load(Ordering::SeqCst),
@@ -854,23 +750,15 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_telemetry_core::counters::SAVE_PICKER_DIM_Z_COVERING_DIALOG_FIRST_MS.load(Ordering::SeqCst)
             as isize
     ));
-    // The z-order of the `05_010_ProfileSelect` surface both Load rows open, read from the game's
-    // own per-frame draw bit rather than from whether this DLL called its own hide. `_samples` is
-    // the honest gate: 0 means the menu pump never ran and nothing was measured, which is a
-    // different answer from "the ordering was fine" -- pair it with
-    // `oracle_system_quit_row_resolve_count`, because a run with row presses and zero samples is a
-    // picker that went on screen with no pump behind it (run br-20260913-155423-2fe7:
-    // 13 presses, `oracle_profile_select_window_run_ticks = 0`). With samples present, read them as:
-    //
+    // Z-order of the `05_010_ProfileSelect` surface both Load rows open, from the game's own
+    // per-frame draw bit. `_samples` = 0 means the menu pump never ran (nothing measured); with row
+    // presses in `oracle_system_quit_row_resolve_count` that is a picker on screen with no pump.
     //   `_occluded_frames` > 0 late in a run -- `02_040_OptionSetting` is still drawn over the
-    //       picker, which is the user-reported defect. A small count at the start is the frames
-    //       before the hide fires and is expected.
-    //   `_clear_frames` rising -- the picker is the frontmost of the two, which is the fixed state.
-    //
-    // `_first_occluded_flags` and `_last_flags` are the raw bytes; `-1` means that sample never
-    // happened. A hidden `02_040_OptionSetting` reads 0x1 and a drawn one 0x7. `_top_alive_frames`
-    // is `02_000_IngameTop` only, and is aliveness rather than visibility -- that window reports
-    // `menu_id = 0xffff`, so it has no flag byte and no draw bit to read.
+    //       picker (a few at the start, before the hide fires, are expected).
+    //   `_clear_frames` rising -- the picker is frontmost.
+    // `_first_occluded_flags` / `_last_flags` are raw bytes (`-1` = never sampled): a hidden
+    // `02_040_OptionSetting` reads 0x1, a drawn one 0x7. `_top_alive_frames` is `02_000_IngameTop`
+    // aliveness only: it reports `menu_id = 0xffff` and has no flag byte or draw bit.
     body.push_str(&format!(
         "  \"oracle_profile_select_z_samples\": {},\n  \"oracle_profile_select_z_occluded_frames\": {},\n  \"oracle_profile_select_z_clear_frames\": {},\n  \"oracle_profile_select_z_first_occluded_flags\": {},\n  \"oracle_profile_select_z_last_flags\": {},\n  \"oracle_profile_select_z_last_menu_id\": {},\n  \"oracle_profile_select_z_top_alive_frames\": {},\n",
         er_telemetry_core::counters::PROFILE_SELECT_Z_SAMPLES.load(Ordering::SeqCst),
@@ -893,31 +781,27 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         PROFILE_ROW_SLOT_INFO_NON_DISPLAY.load(Ordering::SeqCst),
         PROFILE_ROW_SLOT_INFO_LAST_DATATYPE.load(Ordering::SeqCst) as isize
     ));
-    // Whose menu each summary POPULATE belonged to. `CS::MenuSaveDataSummary`'s populate is shared by
-    // every character-summary surface, the game's own System>Quit `GameEnd` panel included, so
-    // `_foreign` > 0 with `_missing_field` > 0 is this mod correctly declining to draw on a movie it
-    // never edited. `_own` is the ProfileSelect rows it does own. `_own` at zero while the profile
-    // list is on screen would mean the probe field stopped resolving, i.e. the GFX edit is not live.
+    // `CS::MenuSaveDataSummary`'s populate is shared by every character-summary surface (the
+    // System>Quit `GameEnd` panel included), so `_foreign` with `_missing_field` is this mod
+    // declining to draw on a movie it never edited. `_own` = 0 while the profile list is on screen
+    // means the probe field stopped resolving (the GFX edit is not live).
     body.push_str(&format!(
         "  \"oracle_profile_own_summary_rows\": {},\n  \"oracle_profile_foreign_summary_rows\": {},\n  \"oracle_profile_stats_push_missing_field\": {},\n",
         PROFILE_OWN_SUMMARY_ROWS.load(Ordering::SeqCst),
         PROFILE_FOREIGN_SUMMARY_ROWS.load(Ordering::SeqCst),
         PROFILE_STATS_PUSH_MISSING_FIELD.load(Ordering::SeqCst)
     ));
-    // Live-editor SAFETY gate. `_window_run_ticks` rises once per rendered frame of the
-    // ProfileSelect view; `_deferred_applies` counts web-UI edits the frame thread refused to write
-    // while that view was on screen, leaving them for the in-band row populate. Deferrals are the
-    // guard working: each one is a crash that did not happen.
+    // Live-editor guard. `_window_run_ticks` rises once per rendered ProfileSelect frame;
+    // `_deferred_applies` counts web-UI edits the frame thread left for the in-band row populate
+    // because that view was on screen (each one a crash avoided).
     body.push_str(&format!(
         "  \"oracle_profile_select_window_run_ticks\": {},\n  \"oracle_profile_editor_deferred_applies\": {},\n",
         er_telemetry_core::counters::PROFILE_SELECT_WINDOW_RUN_TICKS.load(Ordering::SeqCst),
         er_telemetry_core::counters::PROFILE_EDITOR_DEFERRED_APPLIES.load(Ordering::SeqCst)
     ));
-    // Do the rows describe the save on screen? The per-slot name/attribute caches were a
-    // process-lifetime latch, so a session's first save described every row forever. `_reloads`
-    // counts refills from the picker's own bytes when a save is previewed; `_invalidations` counts
-    // drops when that preview is withdrawn. Both at zero after a save swap means the rows are
-    // describing a save the user is no longer looking at.
+    // Per-slot name/attribute caches: `_reloads` counts refills from the picker's bytes when a save
+    // is previewed, `_invalidations` drops when the preview is withdrawn. Both 0 after a save swap
+    // means the rows describe a save no longer on screen.
     body.push_str(&format!(
         "  \"oracle_profile_slot_cache_preview_reloads\": {},\n  \"oracle_profile_slot_cache_invalidations\": {},\n",
         er_telemetry_core::counters::PROFILE_SLOT_CACHE_PREVIEW_RELOADS.load(Ordering::SeqCst),
@@ -931,26 +815,17 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         PROFILE_ROW_LAST_SAVED_ROWS.load(Ordering::SeqCst),
         PROFILE_ROW_LAST_SAVED_STAGE_FAILURES.load(Ordering::SeqCst)
     ));
-    // AUTOLOAD slot rejection -- the semaphore the post-boot picker fallback is ordered against.
-    // Counts ticks on which the product autoload fingerprinted its Continue slot as empty-like and
-    // refused to submit it. It is the same counter the escalation reads to decide when to give up
-    // and hand the choice to the user, not a parallel one, so a run can never show an arm that its
-    // own rejection count does not justify. NOTE the reset: a single tick on which the slot reads
-    // real puts it back to 0, because "consecutive" is what makes it a correct arming input -- a
-    // boot whose ProfileSummary is merely still filling must not accumulate toward the hand-back.
-    // Rising above 0 is therefore "the dead end was reached", and its first non-zero poll is
-    // strictly earlier than oracle_save_picker_overlay_armed on a working fallback.
+    // Consecutive ticks on which the autoload fingerprinted its Continue slot as empty-like and
+    // refused to submit it; the same counter the picker fallback escalation reads. One tick with a
+    // real slot resets it to 0, so a ProfileSummary still filling never accumulates. On a working
+    // fallback its first non-zero poll precedes oracle_save_picker_overlay_armed.
     body.push_str(&format!(
         "  \"oracle_autoload_empty_slot_rejections\": {},\n",
         er_telemetry_core::counters::PRODUCT_CONTINUE_EMPTY_PROFILE_TICKS.load(Ordering::SeqCst)
     ));
-    // Why the picker is up, and whether anyone said. `_reason` is an
-    // `er_save_picker_core::reason::MissingSaveReason` code: eight arming sites used to be
-    // indistinguishable in telemetry, so a probe could see the picker armed and could not tell a
-    // boot with no save on disk from a boot whose load this mod never issued. `_unrecorded` is a
-    // defect count -- the picker replaced the title and no caller claimed it -- and `_repick`
-    // counts the times a save the user chose failed and the picker came back instead of leaving a
-    // dead title.
+    // Why the picker is up. `_reason` is an `er_save_picker_core::reason::MissingSaveReason` code
+    // naming the arming site. `_unrecorded` counts arms no caller claimed (a defect); `_repick`
+    // counts chosen saves that failed and brought the picker back.
     body.push_str(&format!(
         "  \"oracle_missing_save_reason\": {},\n  \"oracle_missing_save_reason_arms\": {},\n  \"oracle_missing_save_reason_unrecorded\": {},\n  \"oracle_missing_save_repick_count\": {},\n",
         er_telemetry_core::counters::MISSING_SAVE_PICKER_ARM_REASON.load(Ordering::SeqCst),
@@ -989,14 +864,10 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         SYSTEM_QUIT_CONTINUE_CONFIRM_WORLD_UP_COUNT.load(Ordering::SeqCst),
         SYSTEM_QUIT_CONTINUE_CONFIRM_UNPROVEN_FORWARD_COUNT.load(Ordering::SeqCst)
     ));
-    // Load count, stated rather than implied. Six existing counters describe "loads" with four
-    // different values because each counts a different event class; a reader who picks one and
-    // divides gets a wrong total (a captured 3-load session reads activate=4, allow=3, epoch=2,
-    // pick=2). `oracle_total_world_loads` is the answer; `oracle_load_count_witness_signature` shows
-    // every witness side by side so the composition never has to be reconstructed by hand again; and
-    // `oracle_load_count_mismatches` is nonzero the moment those witnesses contradict each other, so
-    // a future run reports the contradiction itself instead of waiting to be noticed.
-    // See er_telemetry_core::load_count for the decomposition and why the epoch is an index, not a count.
+    // Six counters describe "loads" by different event classes (a 3-load session reads activate=4,
+    // allow=3, epoch=2, pick=2). `oracle_total_world_loads` is the load count; the signature shows
+    // every witness and `_mismatches` is nonzero when they contradict each other. Decomposition, and
+    // why the epoch is an index: er_telemetry_core::load_count.
     {
         let witnesses = er_telemetry_core::load_count::LoadCountWitnesses {
             continue_confirm_forwards: SYSTEM_QUIT_CONTINUE_CONFIRM_ALLOW_COUNT
@@ -1032,43 +903,29 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
             witnesses.signature()
         ));
     }
-    // Full-read chain terminal disarm: count > 0 proves a non-commit exit
-    // cleared the pending native slot request, so the in-game save manager cannot service a stale
-    // request into the live world (the gaitem free-queue AV at 1.16.2 0x67141a). `_last_prev_slot` is the
-    // i32 slot value the last clear removed, u32-packed (0xffffffff == the no-request sentinel, i.e.
-    // nothing needed clearing on that exit).
+    // count > 0: a non-commit full-read exit cleared the pending native slot request, so the save
+    // manager cannot service a stale request into the live world (the gaitem free-queue AV at
+    // 1.16.2 0x67141a). `_last_prev_slot` is the cleared i32 slot, u32-packed (0xffffffff = none).
     body.push_str(&format!(
         "  \"oracle_fullread_req_disarm_count\": {},\n  \"oracle_fullread_req_disarm_last_prev_slot\": {},\n",
         FULLREAD_REQ_DISARM_COUNT.load(Ordering::SeqCst),
         FULLREAD_REQ_DISARM_LAST_PREV_SLOT.load(Ordering::SeqCst) as u32 as i32
     ));
-    // LoadGame builder slot override. `overrides` > 0 means the save container's stored last-used
-    // slot disagreed with the user's pick and we redirected the job to the pick -- i.e. the wrong
-    // character would have loaded. `last_native_slot` is the slot we replaced (u32-packed i32).
-    // Read with `game_save_slot` / `oracle_char_name`: a correct run has the picked character in
-    // world, and `overrides` tells you whether the container tried to send you elsewhere.
+    // `overrides` > 0: the save container's stored last-used slot disagreed with the user's pick and
+    // the LoadGame job was redirected to the pick. `last_native_slot` is the replaced slot
+    // (u32-packed i32).
     body.push_str(&format!(
         "  \"oracle_loadgame_builder_slot_overrides\": {},\n  \"oracle_loadgame_builder_last_native_slot\": {},\n",
         LOADGAME_BUILDER_SLOT_OVERRIDES.load(Ordering::SeqCst),
         LOADGAME_BUILDER_LAST_NATIVE_SLOT.load(Ordering::SeqCst) as u32 as i32
     ));
-    // Per-window portrait target latch. `retargets_suppressed` > 0 means the precedence ordering
-    // tried to change the on-screen character mid-loading-screen and was refused -- each one is a
-    // face change the user did not see. It was exactly 1 in the 2026-08-02 21:05 repro (0 -> 9).
-    // `window_target_slot` is the committed slot +1, or 0 between windows.
-    // `pick_promotions` > 0 means a window latch adopted from a guess was replaced by the user's
-    // explicit pick. That promotion is what stops the boot window -- which commits at ~+1s, before
-    // the picker has been answered -- from pinning the loading screen to the autoload's guessed
-    // slot. Measured 2026-08-26: latched 0 at +1061ms with every source invalid, user picked 1 at
-    // +1084597ms, retarget refused, slot 0's character rendered. `target_from_pick` says which kind
-    // of source the current latch came from (1 = the user's pick, and then nothing may replace it).
-    //
-    // `target_source` is that same question at full resolution -- 0 = uncommitted, 1 = ac0, 2 = the
-    // b78 load-request register, 3 = the user's pick -- and it is the value the yield rule actually
-    // compares. The boolean cannot distinguish a latch taken off a stale ac0 from one the user
-    // clicked, which is how a wrong-face bug stayed open: across save files the window latched
-    // slot 0 off an obsolete ac0 and then refused the b78 that named the real slot 1. A window that
-    // ends a load at 1 has never seen anything better than ac0 about the face it showed.
+    // Per-window portrait target latch. `retargets_suppressed` counts refused mid-loading-screen
+    // character changes. `window_target_slot` is the committed slot +1, or 0 between windows.
+    // `pick_promotions` counts guessed latches replaced by the user's explicit pick (the boot window
+    // commits at ~+1s, before the picker is answered). `target_from_pick` = 1: latched from the
+    // pick, nothing may replace it. `target_source` is what the yield rule compares: 0 uncommitted,
+    // 1 ac0, 2 the b78 load-request register, 3 the user's pick; a load ending at 1 never saw
+    // better than ac0 for the face it showed.
     body.push_str(&format!(
         "  \"oracle_portrait_window_target_slot\": {},\n  \"oracle_portrait_window_retargets_suppressed\": {},\n  \"oracle_portrait_window_target_from_pick\": {},\n  \"oracle_portrait_window_target_source\": {},\n  \"oracle_portrait_window_target_pick_promotions\": {},\n",
         PORTRAIT_WINDOW_TARGET_SLOT.load(Ordering::SeqCst),
@@ -1077,20 +934,14 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         PORTRAIT_WINDOW_TARGET_SOURCE.load(Ordering::SeqCst),
         PORTRAIT_WINDOW_TARGET_PICK_PROMOTIONS.load(Ordering::SeqCst)
     ));
-    // Missing-save picker menu-open hold: count > 0 proves the native
-    // title auto-menu-open was suppressed while the pick was pending, so the menu rows build post-pick
-    // with the save present. On a fast/early pick this stays 0 (nothing to suppress).
+    // `_suppressed_count` > 0: the title's auto menu-open was suppressed while a missing-save pick
+    // was pending (0 on an early pick). A suppressed call is dropped, not queued, so the rows build
+    // post-pick only if the title re-issues `open_menu`; `_passthrough_after_suppress_count` = 0
+    // after a late pick means it never did.
     //
-    // The pass-through side is what makes the suppressed count readable. A suppressed call is
-    // dropped, not queued, so "the menu will build post-pick" rests entirely on the native title
-    // re-issuing `open_menu` afterwards. `passthrough_after_suppress_count` is that claim as a
-    // number: 0 after a late pick means the title never asked again and the rows can never be
-    // rebuilt with the save present -- the pick would then have to TRIGGER the open itself.
-    //
-    // `boot_save_container_matches_runtime`: 0 = undecided, 1 = the boot default-save check
-    // accepted the container this runtime opens (or accepted nothing and armed the picker),
-    // 2 = mismatch. 2 is the 2026-08-26 failure -- the check took `ER0000.sl2` while ersc.dll went
-    // on to open a blank `ER0000.co2`, so the boot answer was about a file nothing would read.
+    // `boot_save_container_matches_runtime`: 0 undecided, 1 the boot default-save check accepted the
+    // container this runtime opens (or armed the picker), 2 mismatch (e.g. the check took
+    // `ER0000.sl2` while ersc.dll opened `ER0000.co2`).
     body.push_str(&format!(
         "  \"oracle_title_open_menu_suppressed_count\": {},\n  \"oracle_title_open_menu_passthrough_count\": {},\n  \"oracle_title_open_menu_passthrough_after_suppress_count\": {},\n  \"oracle_boot_save_container_matches_runtime\": {},\n",
         TITLE_OPEN_MENU_SUPPRESSED_COUNT.load(Ordering::SeqCst),
@@ -1114,12 +965,10 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         SYSTEM_QUIT_GAITEM_RESET_LAST_SLACK_BEFORE.load(Ordering::SeqCst),
         SYSTEM_QUIT_GAITEM_RESET_LAST_SLACK_AFTER.load(Ordering::SeqCst)
     ));
-    // SAVE-FLOW / SAVE-SUPPRESS oracles (save-game-flow WP1): suppression state and the
-    // one-shot bypass counters come straight from the er-save-suppress crate accessors
-    // (the product wires that crate's publish sink to a no-op because this writer is the
-    // export path); the flow stage/counters are the product-side state machine. Probes
-    // must key on oracle_save_flow_stage, not on msgbox/modal oracles, for save-flow
-    // progress. oracle_save_bypass_final_status is null until the first bypassed save
+    // Suppression state and bypass counters come from er-save-suppress accessors (its publish sink
+    // is a no-op in the product; this writer is the export path); the flow stage/counters are the
+    // product-side state machine. Key save-flow progress on oracle_save_flow_stage, not on
+    // msgbox/modal oracles. oracle_save_bypass_final_status is null until the first bypassed save
     // reports a terminal status, then latched (0 = success).
     let bypass_final_status = er_save_suppress::bypass_final_status_raw();
     body.push_str(&format!(
@@ -1143,27 +992,19 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         SAVE_FLOW_STAGE.load(Ordering::SeqCst),
         SAVE_FLOW_GATE_LATCH_BLOCKED_COUNT.load(Ordering::SeqCst),
         SAVE_FLOW_COMMIT_COMPLETE_COUNT.load(Ordering::SeqCst),
-        // One arm + one commit per press: this is what separates "the user pressed Save Game
-        // twice" from "the flow armed the bypass twice for one press".
+        // Separates two presses from two bypass arms for one press.
         SAVE_FLOW_ROW_PRESS_COUNT.load(Ordering::SeqCst),
-        // The game said the save succeeded and the file check disagreed. Hard product failure.
+        // The game said the save succeeded and the file check disagreed.
         SAVE_FLOW_COMMIT_VERIFY_FAIL_COUNT.load(Ordering::SeqCst),
     ));
-    // Write-completion oracles (2026-07-28). `oracle_save_job_*` come from the observer on
-    // `SaveLoad2::SLSaveSession`'s job body: the SL worker picking a save up (`starts`),
-    // putting it down (`completions`) and the result the game recorded for it
-    // (`last_result`, 0 = success, 4294967295 = the result object was unreadable). They are
-    // the reason a successful commit no longer has to wait for a poll consumer that may not
-    // exist. Read them like this:
-    //
-    //   * `observer_installed == false` -> completion detection is back to the watchdog for
-    //     the whole session; treat every commit in that run as degraded.
-    //   * `final_status_source` names which observation ended the last commit
-    //     ("worker-job-completion", "native-poll", "native-enqueue-failed", or "none").
-    //   * `commit_watchdog_count > 0` -> that many commits ended without ever being
-    //     observed. That is a failure of this instrumentation even when the file is fine,
-    //     and `commit_job_start_tick` (the tick the writer began, 0 = never seen to start)
-    //     is the first thing to look at.
+    // Write completion. `oracle_save_job_*` come from the observer on `SaveLoad2::SLSaveSession`'s
+    // job body: `starts`, `completions`, and `last_result` (0 = success, 4294967295 = the result
+    // object was unreadable).
+    //   * `observer_installed == false` -> completion falls back to the watchdog all session.
+    //   * `final_status_source` names what ended the last commit ("worker-job-completion",
+    //     "native-poll", "native-enqueue-failed", or "none").
+    //   * `commit_watchdog_count > 0` -> commits that ended unobserved (an instrumentation failure);
+    //     check `commit_job_start_tick` (0 = never seen to start) first.
     body.push_str(&format!(
         "  \"oracle_save_job_observer_installed\": {},\n  \"oracle_save_job_starts\": {},\n  \"oracle_save_job_completions\": {},\n  \"oracle_save_job_last_result\": {},\n  \"oracle_save_job_no_trampoline\": {},\n  \"oracle_save_bypass_final_status_source\": \"{}\",\n  \"oracle_save_bypass_completed_via_job\": {},\n  \"oracle_save_bypass_completed_via_poll\": {},\n  \"oracle_save_flow_commit_watchdog_count\": {},\n  \"oracle_save_flow_commit_job_start_tick\": {},\n",
         er_save_suppress::save_job_observer_installed(),
@@ -1179,28 +1020,19 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         SAVE_FLOW_COMMIT_WATCHDOG_COUNT.load(Ordering::SeqCst),
         SAVE_FLOW_COMMIT_JOB_START_TICK.load(Ordering::SeqCst),
     ));
-    // Which write branch ran (2026-07-29; the `FUN_` names in this block are 1.16.2's).
-    // `SaveLoad2::SLSaveSession`'s job body `FUN_14240fd70` has two mutually exclusive write paths and picks between them on the
-    // result of a probe (`FUN_142413230`) that mounts the container already on disk and asks
-    // whether every supplied block still fits its existing entry:
+    // Which write branch ran (`FUN_` names are 1.16.2's). `SaveLoad2::SLSaveSession`'s job body
+    // `FUN_14240fd70` picks one of two write paths from a probe (`FUN_142413230`) that mounts the
+    // container on disk and asks whether every supplied block still fits its entry:
+    //   * `_in_place_calls` -- `FUN_1424142e0`, the per-block patcher, when everything fits;
+    //     counts once per block, so it is not a save count.
+    //   * `_full_rebuild_calls` -- `FUN_142413860`, one whole-buffer write from offset 0, when a
+    //     block outgrew its entry or no usable container existed (rare per the decompile).
     //
-    //   * `oracle_save_write_in_place_calls` -- `FUN_1424142e0`, the per-block patcher, the
-    //     branch taken when everything fits. Counts once per supplied block, so it normally
-    //     climbs by more than one per save and its magnitude is not a save count.
-    //   * `oracle_save_write_full_rebuild_calls` -- `FUN_142413860`, one whole-buffer write
-    //     from offset 0, taken when a block outgrew its entry or no usable container existed.
-    //     The decompile says this should be rare in the steady state; nothing had ever
-    //     measured it, and a non-zero value on an ordinary repeat save falsifies that.
+    // Read `_observers_installed` first: below 2, a missing observer's counter reads 0 without
+    // meaning no write. At 2, both 0 means no save was written.
     //
-    // Read `oracle_save_write_branch_observers_installed` first. At 0 (or 1) the missing
-    // observer's counter can only read 0, and that is the absence of an observation, not the
-    // absence of a write. At 2, both counters reading 0 means no save was written during the
-    // run -- a third outcome, distinct from either branch having fired.
-    //
-    // `oracle_save_write_branch_no_trampoline` must stay 0. Non-zero means an observer ran
-    // before its own trampoline was stored and reported the writers' failure code (6) rather
-    // than falsely reporting success (0) -- the file is untouched, but that save was refused
-    // by this instrument.
+    // `_no_trampoline` must stay 0: non-zero means an observer ran before its trampoline was stored
+    // and returned the writers' failure code (6); the file is untouched but that save was refused.
     body.push_str(&format!(
         "  \"oracle_save_write_branch_observers_installed\": {},\n  \"oracle_save_write_full_rebuild_calls\": {},\n  \"oracle_save_write_in_place_calls\": {},\n  \"oracle_save_write_branch_no_trampoline\": {},\n",
         er_save_suppress::write_branch_observers_installed(),
@@ -1208,29 +1040,21 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_save_suppress::write_in_place_calls(),
         er_save_suppress::write_branch_no_trampoline(),
     ));
-    // Save-dispatch attribution. These read the native chain between "the request flags are
-    // set" and "an SL enqueue arrives", which the enqueue-side counters above cannot see: a
-    // save lane that returns 0 touches nothing, so the request stays latched, the dispatcher
-    // re-enters it every frame, and `oracle_save_bypass_expired_total` is the only trace --
-    // identical to the case where nothing consumed the request at all.
+    // Save-dispatch attribution: the native chain between "request flags set" and "SL enqueue
+    // arrives". A save lane returning 0 touches nothing, so the request stays latched and is
+    // re-entered every frame, leaving only `oracle_save_bypass_expired_total` as a trace.
     //
-    // Read them as: observers_installed == 0 -> the rest are meaningless (not "no dispatch");
-    // dispatch_calls == 0 -> the dispatcher never ran; declines > 0 -> it ran and refused.
+    // observers_installed == 0 -> the rest are meaningless; dispatch_calls == 0 -> the dispatcher
+    // never ran; declines > 0 -> it ran and refused.
     //
-    // serialize_calls is the alloc/serializer discriminator. A lane only calls the serializer
-    // (0x14067ef00; 1.16.2 FUN_14067dc00) after its MainHeap buffer allocations have been
-    // null-checked, so
-    // serialize_calls climbing proves the 0x280000 (and, on the combined lane, 0x60000)
-    // allocations succeeded; declines climbing while serialize_calls stands still means the
-    // lane bailed before the serializer.
+    // A lane calls the serializer (0x14067ef00; 1.16.2 FUN_14067dc00) only after null-checking its
+    // MainHeap buffers, so serialize_calls climbing proves the 0x280000 (combined lane: also
+    // 0x60000) allocations succeeded; declines climbing without it means the lane bailed earlier.
     //
-    // serialize_failures > 0 -> the character serializer is what refused, and
-    // serialize_last_fail_step names the step it refused at (decoded from
-    // serialize_last_fail_bytes = _DAT_143d69920, the stream position where the cascade
-    // stopped). The raw byte count is kept beside it. The step name is "byte-counter-
-    // unreadable" only when the counter could not be read -- it is not a game outcome, and
-    // in particular it does not mean the serializer's first gate rejected the call: that
-    // gate is unreachable here (see SAVE_SERIALIZE_BYTES_RVA in er-save-suppress).
+    // serialize_failures > 0 -> the character serializer refused, at serialize_last_fail_step
+    // (decoded from serialize_last_fail_bytes = _DAT_143d69920, the stream position where the
+    // cascade stopped). "byte-counter-unreadable" means only that the counter could not be read;
+    // the serializer's first gate is unreachable here (SAVE_SERIALIZE_BYTES_RVA in er-save-suppress).
     body.push_str(&format!(
         "  \"oracle_save_dispatch_observers_installed\": {},\n  \"oracle_save_dispatch_calls\": {},\n  \"oracle_save_dispatch_declines\": {},\n  \"oracle_save_dispatch_declines_with_bypass\": {},\n  \"oracle_save_dispatch_last_lane\": {},\n  \"oracle_save_serialize_calls\": {},\n  \"oracle_save_serialize_failures\": {},\n  \"oracle_save_serialize_last_fail_bytes\": {},\n  \"oracle_save_serialize_last_fail_step\": \"{}\",\n",
         er_save_suppress::dispatch_observers_installed(),
@@ -1243,23 +1067,18 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_save_suppress::serialize_last_fail_bytes(),
         er_save_suppress::serialize_last_fail_step(),
     ));
-    // The SL request slot -- the operands of the submit builders' own precondition,
-    // `iodev+0x10 == 0 && iodev+0x20 == 0` (`FUN_140e6ef60` / `FUN_140e6ec70`, 1.16.2).
-    //
-    // Read them only when `oracle_save_dispatch_declines_with_bypass` is non-zero: that is
-    // the case they were built for, a lane that allocated, serialized successfully, and
-    // still returned 0 -- where the builder's other four operands are statically guaranteed
-    // by the call site, so the guard can only have failed on these two fields.
+    // The SL request slot: the operands of the submit builders' precondition
+    // `iodev+0x10 == 0 && iodev+0x20 == 0` (`FUN_140e6ef60` / `FUN_140e6ec70`, 1.16.2). Meaningful
+    // when `oracle_save_dispatch_declines_with_bypass` is non-zero (a lane that allocated and
+    // serialized yet returned 0): the call site guarantees the builder's other four operands.
     //
     //   save-content-latched-0x10               a previous save request was never released
     //   load-job-latched-0x18+0x20              a completed load still owns the shared job slot
     //   orphan-job-latched-0x20                 a job whose poll never reached a terminal case
     //   precondition-clear-builder-alloc-refused the guard passed; the NetworkHeap alloc refused
     //
-    // `oracle_save_swallow_release_left_dirty` is the self-incrimination oracle and is
-    // decisive on its own: non-zero means this DLL's swallow left the precondition failing,
-    // and `oracle_save_swallow_slot_after_*` names the field it left populated. Zero, with
-    // swallows recorded, clears the swallow and points the finger at the load side.
+    // `oracle_save_swallow_release_left_dirty` non-zero: this DLL's swallow left the precondition
+    // failing (`_swallow_slot_after_*` names the field). Zero with swallows recorded clears it.
     let slot_hex = |field: Option<usize>| -> String {
         field.map_or_else(|| "null".to_owned(), |value| format!("\"0x{value:x}\""))
     };
@@ -1273,23 +1092,12 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_save_suppress::swallow_iodev_mismatch(),
         er_save_suppress::slot_read_failures(),
         er_save_suppress::decline_bail_reason_label(),
-        // A positive control whose expected value is 0, not a DISAMBIGUATOR. Do not read a 0 here
-        // as a finding: the call graph already forces it. `FUN_14067b940` has exactly one caller,
-        // `FUN_140afb880`, and that caller gates the whole dispatch on
-        // `cVar6 = FUN_14067a080(); if (cVar6 == 0) return;` -- and `FUN_14067a080` is literally
-        // `MOV RAX,[0x143d69918]; CMP dword [RAX+0xb80],0; SETZ AL; RET` (1.16.2), i.e. `saveState == 0`.
-        // So every game-originated decline is PROVEN idle one call earlier, and this field can only
-        // ever report 0 for one. What it therefore measures is the INSTRUMENT: 0 says the sampler
-        // ran and agrees with the call graph, `u32::MAX` says it never sampled at all.
-        //
-        // The one value that would be a finding is a non-zero one, and it would not implicate the
-        // game -- it would isolate a dispatch this DLL made itself, outside the native gate.
-        // (`er-save-loader`'s three direct calls are the only such call sites in the workspace, and
-        // each is already behind its own `save_state() != 0` early return; a non-zero reading here
-        // would mean one of them raced the native tick between that check and the call.)
-        //
-        // It is kept because a control that can only read one value still fails loudly when the
-        // instrument breaks, and because the reason string above is trustworthy only while it holds.
+        // A positive control, expected 0. `FUN_14067b940`'s only caller `FUN_140afb880` gates the
+        // dispatch on `cVar6 = FUN_14067a080(); if (cVar6 == 0) return;`, and `FUN_14067a080` is
+        // `MOV RAX,[0x143d69918]; CMP dword [RAX+0xb80],0; SETZ AL; RET` (1.16.2), i.e.
+        // `saveState == 0`, so a game-originated decline always reads 0. `u32::MAX` = never
+        // sampled. Non-zero isolates a dispatch this DLL made outside the native gate
+        // (`er-save-loader`'s three direct calls, each behind `save_state() != 0`, racing the tick).
         er_save_suppress::decline_save_state(),
         slot_hex(decline_slot.map(|slot| slot.save_content)),
         slot_hex(decline_slot.map(|slot| slot.load_content)),
@@ -1304,39 +1112,20 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         SAVE_FLOW_REQUEST_RETRACTIONS.load(Ordering::SeqCst),
         SAVE_FLOW_RETRACT_DECLINED.load(Ordering::SeqCst),
     ));
-    // The birth of the wedge, as opposed to its plateau. Everything above is last-writer-wins: on
-    // 2026-08-31 the published decline sample was taken on entry 8,638 of 8,638, four minutes after
-    // the state it describes formed, and byte-identical to the 8,637 before it because nothing in
-    // that loop can change the device. These four are first-writer-wins over
-    // `iodev+0x10 != 0 && saveState == 0`, so they timestamp the moment instead. (The `FUN_` names
-    // below are 1.16.2's.)
+    // The wedge's birth. The fields above are last-writer-wins; these are first-writer-wins over
+    // `iodev+0x10 != 0 && saveState == 0` (`FUN_` names are 1.16.2's).
+    //   _first_latched_save_content  the `SLSaveContent` still on the device; an exact match in the
+    //                                accept records of er-quickload-continue-trace.log names the
+    //                                submit that wedged.
+    //   _first_latched_job           `iodev+0x20`. Non-zero: the submit reached `FUN_140e6fb50`;
+    //                                zero: it never enqueued (the `FUN_140e6ec70`
+    //                                latch-without-accept shape; `saveState` never written).
+    //   _first_latched_ms            host log epoch (the debug log's `[+<n>ms]`);
+    //                                `18446744073709551615` = never seen or no clock sink.
+    //   _first_latched_call          1-based dispatch entry it happened on.
     //
-    //   oracle_save_dispatch_first_latched_save_content  the `SLSaveContent` still on the device.
-    //                                                    Compare it against the accept records in
-    //                                                    er-quickload-continue-trace.log: an exact
-    //                                                    match names the submit that wedged.
-    //   oracle_save_dispatch_first_latched_job           `iodev+0x20`. Non-zero = the submit
-    //                                                    reached `FUN_140e6fb50` and has a real
-    //                                                    job; zero = it never enqueued, which is
-    //                                                    the `FUN_140e6ec70` latch-without-accept
-    //                                                    shape (a save that owns the device and was
-    //                                                    never accepted, so `saveState` was never
-    //                                                    written at all).
-    //   oracle_save_dispatch_first_latched_ms            host log epoch, the same `[+<n>ms]` the
-    //                                                    debug log prefixes every line with, so the
-    //                                                    event lands between two named lines.
-    //                                                    `18446744073709551615` = never seen, or no
-    //                                                    clock sink -- the save_content field says
-    //                                                    which.
-    //   oracle_save_dispatch_first_latched_call          which dispatch entry it was, 1-based. Says
-    //                                                    how early the wedge formed with no log.
-    //
-    // `oracle_save_dispatch_latched_declines` is the plateau: read against
-    // `oracle_save_dispatch_declines`, near-equality means the wedge stood for the whole run, and
-    // zero with declines recorded rules the wedge out as their cause instead of leaving it open.
-    //
-    // Read `oracle_save_dispatch_observers_installed` first, as always: at 0 every field here can
-    // only read "never seen", and that is the absence of an observer, not the absence of a wedge.
+    // `_latched_declines` near `oracle_save_dispatch_declines` means the wedge stood all run; zero
+    // with declines recorded rules the wedge out. With observers_installed == 0 all read "never".
     let first_latched = er_save_suppress::dispatch_first_latched_slot();
     body.push_str(&format!(
         "  \"oracle_save_dispatch_latched_declines\": {},\n  \"oracle_save_dispatch_first_latched_save_content\": {},\n  \"oracle_save_dispatch_first_latched_job\": {},\n  \"oracle_save_dispatch_first_latched_ms\": {},\n  \"oracle_save_dispatch_first_latched_call\": {},\n  \"oracle_save_dispatch_first_latched_lane\": {},\n",
@@ -1347,30 +1136,18 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_save_suppress::dispatch_first_latched_call(),
         er_save_suppress::dispatch_first_latched_lane(),
     ));
-    // The load consumer -- the other owner of the shared `iodev+0x20` job, and the reason a
-    // save can be refused by something that is not a save. (1.16.2 `FUN_` names throughout.)
-    //
-    // A completed load is released only by its consumer (`FUN_14067b100` ->
-    // `FUN_140e6e380` -> `FUN_140e6f200`); `FUN_140e6e080` case 0x14 deliberately returns
-    // success without releasing, and that same return is what drives `GameMan+0xb80` to
-    // resident(3). The switch reload substitutes that consumer to feed the engine its own
-    // sliced `.sl2` body, so it must run the native consumer for the device side effect --
-    // these oracles say whether it did.
-    //
-    //   oracle_save_load_consumer_stranded > 0  decisive failure. A completed load kept the
-    //                                           shared job and the payload was substituted
-    //                                           anyway: from that moment no save in the
-    //                                           process can be built, and
-    //                                           oracle_save_dispatch_last_decline_reason
-    //                                           latches at "load-job-latched-0x18+0x20".
-    //   oracle_save_load_consumer_releases > 0  the slot was freed, by the native consumer,
-    //                                           at the substitution site.
-    //   oracle_save_load_consumer_still_held    times the native guard kept a load that had
-    //                                           not finished. This is the race oracle: the
-    //                                           release is the game's own, so a live load is
-    //                                           never taken -- a non-zero value here with a
-    //                                           zero `stranded` means we asked early and
-    //                                           correctly got nothing.
+    // The load consumer, the other owner of the shared `iodev+0x20` job (1.16.2 `FUN_` names).
+    // A completed load is released only by its consumer (`FUN_14067b100` -> `FUN_140e6e380` ->
+    // `FUN_140e6f200`); `FUN_140e6e080` case 0x14 returns success without releasing, which is what
+    // drives `GameMan+0xb80` to resident(3). The switch reload substitutes that consumer, so it must
+    // still run the native one for the device side effect.
+    //   _stranded > 0      a completed load kept the job and the payload was substituted anyway:
+    //                      no save can be built for the rest of the process, and
+    //                      oracle_save_dispatch_last_decline_reason latches at
+    //                      "load-job-latched-0x18+0x20".
+    //   _releases > 0      the native consumer freed the slot at the substitution site.
+    //   _still_held        the native guard kept an unfinished load (asked early, correctly got
+    //                      nothing when `_stranded` is 0).
     let consumer_after = er_save_suppress::load_consumer_slot_after();
     body.push_str(&format!(
         "  \"oracle_save_load_consumer_calls\": {},\n  \"oracle_save_load_consumer_releases\": {},\n  \"oracle_save_load_consumer_still_held\": {},\n  \"oracle_save_load_consumer_stranded\": {},\n  \"oracle_save_load_consumer_last_outcome\": \"{}\",\n  \"oracle_save_load_consumer_after_iodev_load_content\": {},\n  \"oracle_save_load_consumer_after_iodev_job\": {},\n",
@@ -1382,31 +1159,21 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         slot_hex(consumer_after.map(|slot| slot.load_content)),
         slot_hex(consumer_after.map(|slot| slot.job)),
     ));
-    // The forgotten save request -- the state in which the game has lost track of a save it
-    // submitted, and therefore the state in which saving is dead for the rest of the process.
-    // (1.16.2 `FUN_` names throughout.)
-    //
-    // `iodev+0x10`/`+0x20` are freed by `FUN_140e6f200` alone, and on the save side only the
-    // poll `FUN_140e6e430` reaches it -- from `DoSaveStuff`, gated on `GameMan::IsSaveState1()`,
-    // or from the "saving..." MenuJob. Every submit path sets `saveState = 1` at its commit
-    // tail, so `+0x10 != 0` with `saveState == 0` means nothing will ever poll the device
-    // again and every later submit fails `iodev+0x10 == 0 && iodev+0x20 == 0`. Measured
-    // 2026-08-31 after one System->Quit->Load Character reload: 6,177 refusals in 6,186
-    // dispatches, four minutes, byte-identical operands.
-    //
-    //   oracle_save_orphan_detections > 0       the process entered that state at least once.
-    //   oracle_save_orphan_released             times the game's own poll brought it back.
-    //                                           This is the "saving survived the reload"
-    //                                           oracle -- detections > 0 with released == 0
-    //                                           is a run that lost the user's save system.
-    //   oracle_save_orphan_still_latched        the native guard kept a job it does not
-    //                                           consider finished. Transient is normal (the
-    //                                           dispatcher retries next frame); persistent
-    //                                           means the job never goes terminal.
-    //   oracle_save_orphan_shared_device_skips  a latched save the drain refused to touch
-    //                                           because the load side owned the device too.
-    //   oracle_save_orphan_poll_unavailable     the poll address never resolved for this
-    //                                           build: unrecoverable, and loud.
+    // The forgotten save request, after which saving is dead for the process (1.16.2 `FUN_` names).
+    // `iodev+0x10`/`+0x20` are freed only by `FUN_140e6f200`, reached on the save side only by the
+    // poll `FUN_140e6e430` (from `DoSaveStuff`, gated on `GameMan::IsSaveState1()`, or the
+    // "saving..." MenuJob). Every submit sets `saveState = 1` at its commit tail, so `+0x10 != 0`
+    // with `saveState == 0` means nothing polls the device again and every later submit fails
+    // `iodev+0x10 == 0 && iodev+0x20 == 0` (measured 2026-08-31 after one System->Quit->Load
+    // Character reload: 6,177 refusals in 6,186 dispatches).
+    //   _detections > 0          the process entered that state.
+    //   _released                times the game's own poll recovered it; detections > 0 with 0
+    //                            released lost the save system.
+    //   _still_latched           the native guard kept an unfinished job (transient is normal;
+    //                            persistent means it never goes terminal).
+    //   _shared_device_skips     latched saves the drain left because the load side owned the
+    //                            device too.
+    //   _poll_unavailable        the poll address never resolved for this build.
     let orphan_after = er_save_suppress::save_orphan_slot_after();
     body.push_str(&format!(
         "  \"oracle_save_orphan_detections\": {},\n  \"oracle_save_orphan_drains\": {},\n  \"oracle_save_orphan_released\": {},\n  \"oracle_save_orphan_still_latched\": {},\n  \"oracle_save_orphan_shared_device_skips\": {},\n  \"oracle_save_orphan_poll_unavailable\": {},\n  \"oracle_save_orphan_last_status\": {},\n  \"oracle_save_orphan_last_outcome\": \"{}\",\n  \"oracle_save_orphan_after_iodev_save_content\": {},\n  \"oracle_save_orphan_after_iodev_job\": {},\n",
@@ -1421,40 +1188,27 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         slot_hex(orphan_after.map(|slot| slot.save_content)),
         slot_hex(orphan_after.map(|slot| slot.job)),
     ));
-    // The load lane'S half of the same device. The orphan above kills saving through the save
-    // builders' `iodev+0x10 == 0 && iodev+0x20 == 0`; `+0x20` is shared, so it kills loading
-    // through the load builders' `iodev+0x18 == 0 && iodev+0x20 == 0` at the same instant. The
-    // switch reload's submit gate is the load lane's point of use and now reads that
-    // precondition instead of `GameMan+0xb80` alone.
-    //
-    //   oracle_load_gate_refusals > 0   a load submit was about to be offered a device that
-    //                                   would have refused it -- the state that armed an
-    //                                   unsatisfiable drain on 2026-08-31.
-    //   oracle_load_gate_repairs        times the game's own poll opened it again. refusals > 0
-    //                                   with repairs == 0 is a load nothing could unblock.
+    // The load lane's half: `+0x20` is shared, so the orphan also fails the load builders'
+    // `iodev+0x18 == 0 && iodev+0x20 == 0`. The switch reload's submit gate reads that precondition.
+    //   oracle_load_gate_refusals > 0   a load submit would have been refused by the device.
+    //   oracle_load_gate_repairs        times the game's own poll reopened it; refusals > 0 with no
+    //                                   repairs is a load nothing could unblock.
     body.push_str(&format!(
         "  \"oracle_load_gate_refusals\": {},\n  \"oracle_load_gate_repairs\": {},\n",
         er_save_suppress::load_gate_refusals(),
         er_save_suppress::load_gate_repairs(),
     ));
-    // Save-state witness oracles -- the cause side of the orphan above. The drain repairs the state;
-    // these say who created it, which the field values alone cannot, because three different native
-    // writes produce the identical signature.
-    //
-    //   oracle_save_state_abandoning_writes > 0   a save was stranded in this run. The finding.
-    //   oracle_save_state_first_site              which wrapper did it first (the two send a reader
-    //                                             to different functions, so they are named apart).
-    //   oracle_save_state_first_caller_rva        the game RVA that called it. 0 = unattributed.
-    //   oracle_save_state_first_after             saveState right after: 0 completes the orphan on
-    //                                             the spot, 3 needs a second writer to finish it.
-    //   oracle_save_state_*_calls                 forwarding counts. Both zero means the witness
-    //                                             never installed, which is not "nothing happened".
-    //   oracle_save_state_owner_restores          repairs performed: the load poll's `saveState = 0`
-    //                                             put back to 1 so the game's own pump finishes the
-    //                                             save. Equal to `abandoning_writes` at that site
-    //                                             means every wedge was intercepted.
-    //   oracle_save_state_owner_restore_failures  wedges the repair could not write (GameMan
-    //                                             unaddressable). Non-zero means saving died anyway.
+    // Save-state witnesses: who created the orphan (three native writes leave the same signature).
+    //   _abandoning_writes > 0        a save was stranded in this run.
+    //   _first_site                   which wrapper did it first.
+    //   _first_caller_rva             the game RVA that called it (0 = unattributed).
+    //   _first_after                  saveState right after: 0 completes the orphan, 3 needs a
+    //                                 second writer.
+    //   _*_calls                      forwarding counts; both 0 means the witness never installed.
+    //   _owner_restores               the load poll's `saveState = 0` put back to 1 so the game's
+    //                                 pump finishes the save; equal to `_abandoning_writes` at that
+    //                                 site means every wedge was intercepted.
+    //   _owner_restore_failures       wedges the repair could not write (GameMan unaddressable).
     let witness_slot = er_save_suppress::save_state_first_slot();
     body.push_str(&format!(
         "  \"oracle_save_state_load_poll_calls\": {},\n  \"oracle_save_state_save_lane_calls\": {},\n  \"oracle_save_state_abandoning_writes\": {},\n  \"oracle_save_state_first_site\": \"{}\",\n  \"oracle_save_state_first_caller_rva\": \"0x{:x}\",\n  \"oracle_save_state_first_after\": {},\n  \"oracle_save_state_first_iodev_save_content\": {},\n  \"oracle_save_state_first_iodev_job\": {},\n  \"oracle_save_state_owner_restores\": {},\n  \"oracle_save_state_owner_restore_failures\": {},\n",
@@ -1469,40 +1223,23 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_save_suppress::save_state_owner_restores(),
         er_save_suppress::save_state_owner_restore_failures(),
     ));
-    // The rest of the writer set (`save_state_writers.rs`), and the counter that makes a negative
-    // mean something. The two oracles above watch two wrappers; these watch the other three stores
-    // that can take `saveState` off 1, which completes the set the image byte-scan found on both
-    // builds (22 stores each, pairing exactly at +0xE50). The `FUN_` names below are 1.16.2's.
-    //
-    //   oracle_save_state_writer_sites_installed  how many of the three chained. Zero means nothing
-    //                                             below was watching, and every other field here
-    //                                             reads zero for that reason rather than a measured
-    //                                             one. Read it first.
-    //   oracle_save_state_menujob_loadwait_calls  FUN_140678e00, the MenuJob load-save-data wait
-    //                                             step -- the writer whose caller is exactly the
-    //                                             pipeline the 2026-08-31 wedge window contains.
-    //   oracle_save_state_save_lane_alt_calls     FUN_1406794b0. Its caller FUN_14082a0f0 picks
-    //                                             between it and FUN_140679510 on a float, so a
-    //                                             save-side write could always land where the
-    //                                             original witness was not looking.
-    //   oracle_save_state_setter_calls            GameMan::SetSaveState. Non-zero means the
-    //                                             MoveMapStep 210-second watchdog FIRED: it is the
-    //                                             only caller in the image, and it forces the field
-    //                                             without touching the SL device.
-    //   oracle_save_state_setter_first_arg        what it was asked to write (4294967295 = never
-    //                                             called). The watchdog always passes 0.
-    //   oracle_save_state_setter_first_ms         host log epoch, or 18446744073709551615 for never
-    //                                             called / no clock sink.
-    //   oracle_save_state_writer_state_exits      witnessed calls across which saveState left 1,
-    //                                             device irrelevant. Healthy completions count too,
-    //                                             which is what makes a zero say something.
-    //   oracle_save_state_writer_exits_at_wedge   that count frozen at the wedge's birth
-    //                                             (18446744073709551615 = no wedge this run).
-    //                                             Zero, with sites installed, is the decisive
-    //                                             NEGATIVE: the write came through none of the six
-    //                                             stores this crate watches.
-    //   oracle_save_state_wedge_writer_verdict    that reading in one sentence, so a probe and the
-    //                                             log cannot disagree about what the pair means.
+    // The other three stores that can take `saveState` off 1 (`save_state_writers.rs`), completing
+    // the set the image byte-scan found on both builds (22 stores each, pairing at +0xE50).
+    // `FUN_` names are 1.16.2's.
+    //   _writer_sites_installed   how many of the three chained; read first (0 = none watching).
+    //   _menujob_loadwait_calls   FUN_140678e00, the MenuJob load-save-data wait step.
+    //   _save_lane_alt_calls      FUN_1406794b0; its caller FUN_14082a0f0 picks it or
+    //                             FUN_140679510 on a float.
+    //   _setter_calls             GameMan::SetSaveState. Its only caller is the MoveMapStep
+    //                             210-second watchdog, which forces the field without the SL device.
+    //   _setter_first_arg         what it was asked to write (4294967295 = never called; the
+    //                             watchdog passes 0).
+    //   _setter_first_ms          host log epoch (18446744073709551615 = never / no clock sink).
+    //   _writer_state_exits       witnessed calls across which saveState left 1, healthy included.
+    //   _writer_exits_at_wedge    that count frozen at the wedge's birth (18446744073709551615 =
+    //                             no wedge). 0 with sites installed: the write came through none
+    //                             of the six watched stores.
+    //   _wedge_writer_verdict     that reading as one sentence.
     body.push_str(&format!(
         "  \"oracle_save_state_writer_sites_installed\": {},\n  \"oracle_save_state_menujob_loadwait_calls\": {},\n  \"oracle_save_state_save_lane_alt_calls\": {},\n  \"oracle_save_state_setter_calls\": {},\n  \"oracle_save_state_setter_first_arg\": {},\n  \"oracle_save_state_setter_first_ms\": {},\n  \"oracle_save_state_writer_calls\": {},\n  \"oracle_save_state_writer_state_exits\": {},\n  \"oracle_save_state_writer_calls_at_wedge\": {},\n  \"oracle_save_state_writer_exits_at_wedge\": {},\n  \"oracle_save_state_wedge_writer_verdict\": \"{}\",\n",
         er_save_suppress::save_state_writer_sites_installed(),
@@ -1517,41 +1254,28 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_save_suppress::save_state_writer_exits_at_wedge(),
         er_save_suppress::wedge_writer_verdict(),
     ));
-    // Which submit LATCHED the device, and did its lane accept (`save_submit_latch.rs`). The block
-    // above watches every store to `saveState`; this one watches the SL device's `+0x10`/`+0x20`
-    // and the submit builders that write them, because the 2026-08-31 wedge formed with the writer
-    // set complete and silent. The shape that produces exactly that is a submit that latched the
-    // device and whose lane never accepted -- `saveState` was never written to 1, so no writer was
-    // ever needed to bring it back down. The `FUN_` names below are 1.16.2's.
-    //
-    //   oracle_save_submit_sites_installed        how many of FUN_140e6ef60 / FUN_140e6ec70 /
-    //                                             FUN_140e6fb50 chained. Zero means nothing here
-    //                                             was watching and every field below reads zero for
-    //                                             that reason. Read it first. The enqueue refuses
-    //                                             to chain while suppression is armed (it binds its
-    //                                             own bare detour there), so 2 is expected then.
-    //   oracle_save_submit_*_calls                forwarding counts per site.
-    //   oracle_save_submit_latches                observed iodev+0x10 transitions 0 -> pointer.
-    //   oracle_save_submit_latches_without_accept the count that MATTERS: latches whose builder
-    //                                             then returned 0 with the content still resident.
-    //   oracle_save_submit_latches_self_released  builders that latched and undid it via
-    //                                             FUN_140e6f200 before returning, so a zero above
-    //                                             means "none stranded", not "none ever failed".
-    //   oracle_save_submit_wedge_latch_match      whether the content wedged on the device is the
-    //                                             one an observed latch installed. Only
-    //                                             `same-content-attributed` licenses reading the
-    //                                             site/return fields as its attribution.
-    //   oracle_save_submit_wedge_latch_site       which submit put it there.
-    //   oracle_save_submit_wedge_builder_return   what that builder returned (RAX; the game reads
-    //                                             AL). 18446744073709551615 = never observed.
-    //   oracle_save_submit_wedge_lane_return      what the lane that called it returned.
-    //   oracle_save_submit_wedge_lane_state       GameMan.saveState after that lane returned. 1 is
-    //                                             the accept; 0 with a latched device is the wedge.
-    //                                             4294967295 = unsampled.
-    //   oracle_save_submit_wedge_lane_accepted    the pair above as one answer; `null` when the
-    //                                             lane was one of the two `observe_dispatch` does
-    //                                             not wrap, which is unmeasured rather than "no".
-    //   oracle_save_submit_verdict                the whole block in one sentence.
+    // Which submit latched the SL device's `+0x10`/`+0x20`, and did its lane accept
+    // (`save_submit_latch.rs`). A submit that latched and whose lane never accepted never wrote
+    // `saveState = 1`, so the writer set above stays silent. `FUN_` names are 1.16.2's.
+    //   _sites_installed          how many of FUN_140e6ef60 / FUN_140e6ec70 / FUN_140e6fb50
+    //                             chained; read first. 2 is expected while suppression is armed
+    //                             (the enqueue binds its own bare detour then).
+    //   _*_calls                  forwarding counts per site.
+    //   _latches                  observed iodev+0x10 transitions 0 -> pointer.
+    //   _latches_without_accept   latches whose builder returned 0 with the content resident.
+    //   _latches_self_released    builders that latched and undid it via FUN_140e6f200.
+    //   _wedge_latch_match        whether the wedged content is one an observed latch installed;
+    //                             only `same-content-attributed` makes the site/return fields its
+    //                             attribution.
+    //   _wedge_latch_site         which submit put it there.
+    //   _wedge_builder_return     that builder's RAX (the game reads AL); 18446744073709551615 =
+    //                             never observed.
+    //   _wedge_lane_return        what the calling lane returned.
+    //   _wedge_lane_state         GameMan.saveState after that lane: 1 accept, 0 with a latched
+    //                             device the wedge, 4294967295 unsampled.
+    //   _wedge_lane_accepted      the pair as one answer; `null` for the two lanes
+    //                             `observe_dispatch` does not wrap.
+    //   _verdict                  the whole block as one sentence.
     body.push_str(&format!(
         "  \"oracle_save_submit_sites_installed\": {},\n  \"oracle_save_submit_combined_calls\": {},\n  \"oracle_save_submit_char_calls\": {},\n  \"oracle_save_submit_enqueue_calls\": {},\n  \"oracle_save_submit_latches\": {},\n  \"oracle_save_submit_latches_without_accept\": {},\n  \"oracle_save_submit_latches_self_released\": {},\n  \"oracle_save_submit_last_latch_content\": {},\n  \"oracle_save_submit_last_latch_site\": \"{}\",\n  \"oracle_save_submit_wedge_latch_match\": \"{}\",\n  \"oracle_save_submit_wedge_latch_content\": {},\n  \"oracle_save_submit_wedge_latch_site\": \"{}\",\n  \"oracle_save_submit_wedge_latch_ms\": {},\n  \"oracle_save_submit_wedge_builder_return\": {},\n  \"oracle_save_submit_wedge_lane_return\": {},\n  \"oracle_save_submit_wedge_lane_state\": {},\n  \"oracle_save_submit_wedge_lane_accepted\": {},\n  \"oracle_save_submit_verdict\": \"{}\",\n",
         er_save_suppress::submit_sites_installed(),
@@ -1572,23 +1296,15 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         er_save_suppress::wedge_latch_lane_state(),
         match er_save_suppress::wedge_lane_accepted() {
             Some(accepted) => accepted.to_string(),
-            // Not `false`: the two lanes `observe_dispatch` does not wrap leave this unmeasured,
-            // and reporting that as a refusal would manufacture the finding.
+            // Not `false`: the two lanes `observe_dispatch` does not wrap leave this unmeasured.
             None => "null".to_owned(),
         },
         er_save_suppress::submit_latch_verdict(),
     ));
-    // SAVE-FLOW CONFIRM oracles. There is ONE confirm box in the flow -- "Are you sure you want to
-    // overwrite this file?" -- so there is one set of counters. The three-box spelling
-    // (`oracle_save_flow_box1/2/3_*`) is gone with the two up-front confirms it described; a probe
-    // written against those names will not silently read zeros from a renamed field, it will fail
-    // to find them, which is the intended way to learn the flow changed.
-    //
-    // A save-flow probe must key on `oracle_save_flow_stage` + these counters, not on the msgbox
-    // oracles: the confirm box is captured into the flow's own dialog slot and deliberately does
-    // not feed `MSGBOX_LAST_DIALOG` / `oracle_blocking_modal_present`, so the startup auto-accept
-    // can never reach a user-facing save confirm and an expected, wanted confirm never reads as a
-    // blocking-modal failure.
+    // The flow's one confirm box ("Are you sure you want to overwrite this file?"). It is captured
+    // into the flow's own dialog slot and does not feed `MSGBOX_LAST_DIALOG` /
+    // `oracle_blocking_modal_present`, so the startup auto-accept never reaches it; key save-flow
+    // probes on `oracle_save_flow_stage` and these counters.
     body.push_str(&format!(
         "  \"oracle_save_flow_overwrite_box_open_count\": {},\n  \"oracle_save_flow_overwrite_box_yes_count\": {},\n  \"oracle_save_flow_overwrite_box_no_count\": {},\n  \"oracle_save_flow_abort_count\": {},\n  \"oracle_save_flow_box_build_timeout_count\": {},\n  \"oracle_save_flow_recipe_unavailable\": {},\n  \"oracle_save_dest_overwrite_unconfirmable_count\": {},\n",
         SAVE_FLOW_BOX_OPEN_COUNTS[0].load(Ordering::SeqCst),
@@ -1601,44 +1317,34 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         // verification, and the overwrite was refused rather than performed unconfirmed.
         SAVE_DEST_OVERWRITE_UNCONFIRMABLE_COUNT.load(Ordering::SeqCst),
     ));
-    // Confirm-box failure oracles (2026-07-28). `..._undecidable_count` is the box the DLL
-    // could not read an answer out of; it is deliberately not folded into the No counts, so a
-    // run can always tell "the user declined" from "we failed to read the user's answer".
-    // Non-zero is a failure even though nothing was written. `..._emit_count` is how many times
-    // the `CS::MenuJob::EmitResult` observer attributed a native verdict to a live confirm box
-    // (>= 1 per answered box once the hook is installed), and `..._emit_installed` says whether
-    // that observer is live at all.
+    // `_undecidable_count`: boxes whose answer could not be read (a failure, kept out of the No
+    // counts). `_emit_count`: native verdicts the `CS::MenuJob::EmitResult` observer attributed to
+    // a live confirm box (>= 1 per answered box); `_emit_installed`: whether that observer is live.
     body.push_str(&format!(
         "  \"oracle_save_flow_overwrite_box_undecidable_count\": {},\n  \"oracle_save_flow_box_identity_lost_count\": {},\n  \"oracle_save_flow_box_emit_count\": {},\n  \"oracle_save_flow_box_emit_installed\": {},\n  \"oracle_save_flow_enqueue_missing_count\": {},\n",
         SAVE_FLOW_BOX_UNDECIDABLE_COUNTS[0].load(Ordering::SeqCst),
         SAVE_FLOW_BOX_IDENTITY_LOST_COUNT.load(Ordering::SeqCst),
         SAVE_FLOW_BOX_EMIT_COUNT.load(Ordering::SeqCst),
         MENU_JOB_EMIT_RESULT_INSTALLED.load(Ordering::SeqCst),
-        // Non-zero = a Save Game press fired but the save never reached the writer. A hard
-        // failure: the user believes they saved and nothing was written.
+        // Non-zero = a Save Game press fired but the save never reached the writer.
         SAVE_FLOW_ENQUEUE_MISSING_COUNT.load(Ordering::SeqCst),
     ));
-    // SAVE-DESTINATION oracles (save-game-flow WP3): the Box2-"No" browser and the scoped
-    // write-open redirect that makes the chosen destination -- not the loaded save -- receive the
-    // container the native writer emits. `redirect_hits` is one per dirty block (the native
-    // in-place writer opens the container once per block), so any positive count is normal and
-    // zero is the failure. `seeded_count` is the fix that makes those block writes land in a real
-    // container; `target_structure_ok` is the proof the result is a complete BND4, not merely a
-    // file of the right length. `live_file_mutated` is the hard failure oracle that says the
-    // redirect leaked and the loaded save was overwritten anyway, and `live_overwrite_count` names
-    // the opposite case: a commit that was supposed to rewrite the loaded save.
+    // Save destination: the browser and the scoped write-open redirect that sends the native
+    // writer's container to the chosen destination instead of the loaded save. `redirect_hits` is
+    // one per dirty block (the in-place writer opens the container per block); 0 is the failure.
+    // `seeded_count` makes those block writes land in a real container; `target_structure_ok`
+    // proves a complete BND4. `live_file_mutated` means the redirect leaked onto the loaded save;
+    // `live_overwrite_count` counts commits meant to rewrite the loaded save.
     //
-    // `picker_open_retry_count` is the reopen-loop oracle: opens where no
-    // picker ran and the menu pump kept the request armed. A deferred in-game MenuJob submit is the
-    // only legitimate source, so with the OS surface active this must read 0 -- a positive value
-    // there means a terminal outcome (a Cancel) was retried, which reopens comdlg32 forever.
+    // `picker_open_retry_count`: opens where no picker ran and the menu pump kept the request
+    // armed. Only a deferred in-game MenuJob submit legitimately causes one, so with the OS surface
+    // it must be 0 (positive = a Cancel retried, reopening comdlg32 forever).
     //
-    // Per-commit vs cumulative, because reading one as the other is how a failed save reads as a
-    // successful one. `redirect_hits`, `target_written_ok`, `target_structure_ok`,
-    // `live_file_mutated`, `live_bak_mutated` and `live_stat_unreadable` describe the commit that
-    // armed last and nothing before it -- `er_telemetry_core::counters::save_dest_reset_commit_verdicts`
-    // clears all six at every arm. The process-wide history is in the `*_count` /`commit_fail` /
-    // `restore_*` counters and in `live_file_mutated_total`, none of which are ever cleared.
+    // Per-commit: `redirect_hits`, `target_written_ok`, `target_structure_ok`, `live_file_mutated`,
+    // `live_bak_mutated` and `live_stat_unreadable` describe the last-armed commit
+    // (`er_telemetry_core::counters::save_dest_reset_commit_verdicts` clears them at every arm).
+    // Cumulative, never cleared: the `*_count` / `commit_fail` / `restore_*` counters and
+    // `live_file_mutated_total`.
     body.push_str(&format!(
         "  \"oracle_save_dest_picker_open_count\": {},\n  \"oracle_save_dest_picker_open_retry_count\": {},\n  \"oracle_save_dest_target_existing_count\": {},\n  \"oracle_save_dest_target_new_count\": {},\n  \"oracle_save_dest_commit_count\": {},\n  \"oracle_save_dest_cancel_count\": {},\n  \"oracle_save_dest_redirect_armed\": {},\n  \"oracle_save_dest_redirect_hits\": {},\n  \"oracle_save_dest_seeded_count\": {},\n  \"oracle_save_dest_seed_fail_count\": {},\n  \"oracle_save_dest_target_written_ok\": {},\n  \"oracle_save_dest_target_structure_ok\": {},\n  \"oracle_save_dest_commit_fail\": {},\n  \"oracle_save_dest_live_file_mutated\": {},\n  \"oracle_save_dest_live_file_mutated_total\": {},\n  \"oracle_save_dest_live_bak_mutated\": {},\n  \"oracle_save_dest_live_overwrite_count\": {},\n",
         SAVE_DEST_PICKER_OPEN_COUNT.load(Ordering::SeqCst),
@@ -1659,20 +1365,17 @@ pub(crate) fn write_telemetry(state: &EffectsState, player_available: bool) {
         SAVE_DEST_LIVE_BAK_MUTATED.load(Ordering::SeqCst),
         SAVE_DEST_LIVE_OVERWRITE_COUNT.load(Ordering::SeqCst),
     ));
-    // Destination-commit SAFETY ORACLES (2026-07-29). Every one names a decision the commit
-    // refused to guess at, or a fact it could not establish, so a run can report it instead of
-    // leaving it to be inferred from a file that changed when it should not have:
-    //   * `identity_unknown_abort` / `no_writer_observer_abort` -- commits that did NOT fire;
-    //   * `self_redirect_blocked` -- a destination proven to be the loaded save under a different
-    //     spelling, which the old string compare would have redirected onto itself;
-    //   * `foreign_open_passed` -- write-opens of a same-named save container elsewhere on the
-    //     machine that were left alone instead of rerouted into the user's destination;
+    // Destination-commit decisions the commit refused to guess at:
+    //   * `identity_unknown_abort` / `no_writer_observer_abort` -- commits that did not fire;
+    //   * `self_redirect_blocked` -- a destination proven to be the loaded save under another
+    //     spelling;
+    //   * `foreign_open_passed` -- write-opens of a same-named save container elsewhere, left alone;
     //   * `disarm_deferred` / `disarm_unproven` -- the redirect window waiting for the writer, and
-    //     the one case where it had to be dropped without proof the writer ever ran;
+    //     dropped without proof the writer ran;
     //   * `live_stat_unreadable` / `restore_suppressed` / `restore_failed` -- the loaded save's
-    //     read-only guarantee, and every time the snapshot restore was declined or failed.
-    // `degraded_*` describe a commit fired with suppression unarmed, whose completion comes from
-    // the SL writer's own job signal because no bypass token exists to watch.
+    //     read-only guarantee and declined or failed snapshot restores.
+    // `degraded_*`: a commit fired with suppression unarmed, completed by the SL writer's own job
+    // signal (no bypass token to watch).
     body.push_str(&format!(
         "  \"oracle_save_dest_identity_unknown_abort\": {},\n  \"oracle_save_dest_self_redirect_blocked\": {},\n  \"oracle_save_dest_no_writer_observer_abort\": {},\n  \"oracle_save_dest_foreign_open_passed\": {},\n  \"oracle_save_dest_disarm_deferred\": {},\n  \"oracle_save_dest_disarm_unproven\": {},\n  \"oracle_save_dest_live_stat_unreadable\": {},\n  \"oracle_save_dest_restore_suppressed\": {},\n  \"oracle_save_dest_restore_failed\": {},\n  \"oracle_save_flow_degraded_fire\": {},\n  \"oracle_save_flow_degraded_complete_count\": {},\n  \"oracle_save_flow_degraded_unobserved_count\": {},\n",
         SAVE_DEST_IDENTITY_UNKNOWN_ABORT.load(Ordering::SeqCst),

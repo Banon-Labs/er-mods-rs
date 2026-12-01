@@ -87,10 +87,9 @@ def newest_push_pid() -> int | None:
     return best[1] if best else None
 
 
-# The window paints the log as it reads it (user, 2026-10-19: "Our skill doesn't provide color output
-# for the push in the kitty tab?"). A push's output goes to a file, so neither git nor check.sh
-# colours it, and check.sh writes its stage verdicts as plain words even on a terminal. Painting in
-# the viewer covers every producer at once. Order matters: a line that is red is red even if it also
+# The window paints the log as it reads it (user, 2026-10-19). A push's output goes to a file, so
+# neither git nor check.sh colors it, and check.sh writes its stage verdicts as plain words even
+# on a terminal. Painting in the viewer covers every producer at once. Order matters: a line that is red is red even if it also
 # says "ok" somewhere.
 RED_RE = re.compile(
     r"\bRED\b|\bFAIL(?:ED|URE)?\b|\bREFUS(?:ED|ING)\b|\berror\b|\[rejected\]|PUSH FAILED|Traceback"

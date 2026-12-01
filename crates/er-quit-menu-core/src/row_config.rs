@@ -8,15 +8,10 @@
 //!
 //! # Why a file rather than a cargo feature
 //!
-//! Three cdylibs used to spell three row sets -- `er-quit-menu` armed all four cloned rows,
-//! `er-quit-load-character` armed the character pair, `er-save-game-row` armed the Save Game row --
-//! and every pair among them was a declared conflict, because each cdylib links its own copy of
-//! this crate and two copies is two owners of one tab. A cargo feature would have merged the
-//! packages and kept the problem one layer down: the installer would ship a build per row set, and
-//! a player who wanted a different set would have to be handed a different file.
-//!
-//! A file beside the game executable is the one form the player can change and the installer does
-//! not have to predict. See `docs/plans/menus-and-saves-consolidation.md`, phase 2.
+//! Each cdylib links its own copy of this crate, and two copies are two owners of one tab, so one
+//! DLL serves every row set. A file beside the game executable is the one form the player can
+//! change and the installer does not have to predict. See
+//! `docs/plans/menus-and-saves-consolidation.md`, phase 2.
 //!
 //! # The shape it accepts
 //!
@@ -59,10 +54,9 @@ impl RowSelection {
 
     /// The four cloned rows a shell with no config file arms.
     ///
-    /// This is what `er-quit-menu` shipped as `RowSet::ALL` before the three shells merged, so a
-    /// player who had that DLL and no file sees the tab they already had. The Save Game row is
-    /// absent for the same reason it is absent from `RowSet::ALL`: it is the one row with two
-    /// spellings, and choosing between them is what the file is for.
+    /// The same rows as `RowSet::ALL`. The Save Game row is absent for the same reason it is absent
+    /// there: it is the one row with two spellings, and choosing between them is what the file is
+    /// for.
     pub const DEFAULT: Self = Self {
         load_character: true,
         load_character_from_file: true,

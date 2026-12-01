@@ -111,8 +111,7 @@ def main() -> int:
         settle(POLL_SECONDS)
 
     # A result record is one query, and the lobbies it returned are nested under `lobbies` -- each
-    # already carrying whatever the agent read off it. Reading the record itself as a lobby is what
-    # made the first version of this report "no advertising host answered" against a live population.
+    # already carrying whatever the agent read off it; the record itself is not a lobby.
     records = search.exports_sync.results() or []
     ids: list[str] = []
     for record in records:

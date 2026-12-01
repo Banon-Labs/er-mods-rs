@@ -34,6 +34,15 @@ test_reason_says_a_waiting_agent_is_not_closed if {
 	contains(d.reason, "waiting on its own background work is not closed until it finishes")
 }
 
+test_reason_names_workflow_task_and_run_id if {
+	halts := guard.halt with input as stop_event("UNCLOSEDAGENTS:w7o94dimq (\"workflow wf_015a442b-193: Find and fix the Golden Land s...\")")
+	some d in halts
+	contains(d.reason, "w7o94dimq")
+	contains(d.reason, "wf_015a442b-193")
+	contains(d.reason, "workflow runs you launched have finished")
+	contains(d.reason, "TaskStop")
+}
+
 test_halt_on_object_signal if {
 	halts := guard.halt with input as {
 		"hook_event_name": "Stop",

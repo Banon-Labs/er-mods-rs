@@ -1,25 +1,17 @@
 //! Companion dressing, game side: fetch each companion's build, resolve it against the game's own
 //! tables, and hold the `CharaInitParam` values its summon is built with.
 //!
-//! Three stages, split by what each may touch:
+//! * [`configure`] (config reload) starts one fetch thread per new URL; a generation number drops
+//!   stale results.
+//! * The fetch thread does the HTTPS get and `er_build_import_core::model::parse`, touching no game
+//!   state.
+//! * [`tick`] (game task), once params and messages are up, builds the importer's catalog, turns
+//!   each build into row values (`er_npc_summons_core::dress`) and clamps armament levels against
+//!   `ReinforceParamWeapon`.
 //!
-//! * [`configure`] runs on a config reload. It reads each companion's URL with the importer's
-//!   gate and starts one fetch thread per new URL. A changed URL makes the old fetch's result
-//!   stale, which the generation number drops.
-//! * The fetch thread does the HTTPS get and the parse (`er_build_import_core::model::parse`, the
-//!   same parser the Load Build from URL row uses). It touches no game state.
-//! * [`tick`] runs on the game task. Once the param tables and the message repository are up, it
-//!   builds the importer's catalog once (names to item ids, from the game's own FMGs and params),
-//!   turns each parsed build into row values (`er_npc_summons_core::dress`) and clamps every
-//!   armament level against `ReinforceParamWeapon`.
-//!
-//! [`gear_for`] is what the `CreateSummonChr` detour asks. Every outcome, applied or not, is a
-//! line in `er-npc-summons.log`.
-//!
-//! The same table holds the builds other players' companions wear, keyed by share id instead of
-//! slot: [`prefetch_remote`] starts their fetches as soon as a summoner's roster arrives
-//! ([`crate::net`]), so the build is usually resolved before that summoner's companion is ever
-//! built here, and [`remote_gear_for`] answers the detour for a companion built from the network.
+//! [`gear_for`] answers the `CreateSummonChr` detour. Peers' companions' builds are keyed by share
+//! id: [`prefetch_remote`] starts their fetches when a roster arrives ([`crate::net`]), and
+//! [`remote_gear_for`] answers for a companion built from the network.
 
 #![cfg(windows)]
 

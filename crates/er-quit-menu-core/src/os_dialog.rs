@@ -150,7 +150,7 @@ pub unsafe fn os_open_save_picker_load(action_obj: usize) -> PickerOpenOutcome {
                 Err(OsPickAbort::NotOpened) => PickerOpenOutcome::NotOpened,
                 // A dialog ran and produced nothing. `SAVE_PICKER_CANCEL_COUNT` is the
                 // surface-agnostic "a picker was abandoned" counter, and both halves belong in it;
-                // Which half it was is already separated one layer down, by
+                // which half it was is already separated one layer down, by
                 // `SAVE_PICKER_OS_CANCEL_COUNT` and `SAVE_PICKER_OS_ERROR_COUNT`. Nothing on this
                 // surface acts on the difference -- only the boot arm does.
                 Err(OsPickAbort::Cancelled | OsPickAbort::Failed) => {
@@ -166,7 +166,7 @@ pub unsafe fn os_open_save_picker_load(action_obj: usize) -> PickerOpenOutcome {
     }
 }
 
-/// OS-mode save DESTINATION: the Save-As dialog is the destination browser.
+/// OS-mode save destination: the Save-As dialog is the destination browser.
 ///
 /// Menu-pump owned, exactly like the in-game destination open: called from
 /// `system_quit_menu_window_run_post` after the save-flow tick stages
@@ -178,15 +178,13 @@ pub unsafe fn os_open_save_picker_load(action_obj: usize) -> PickerOpenOutcome {
 ///    the System dialog to that helper would dispatch the MenuWindow cancel-close vfunc on a
 ///    `PropertyEditDialog` -- the exact mistake `system_quit_dialog_handlers` warns about. It stages
 ///    `SAVE_DEST_COMMIT_PENDING` and stops; stage 3 then sees no picker window and proceeds.
-///  * it never writes `SAVE_FLOW_STAGE`. The in-game arm does, from the menu thread, bypassing
-///    `save_flow_enter_stage` -- a known defect. Adding a second
-///    instance of a known defect is not "keeping the modes symmetric". It sets
-///    `SAVE_DEST_CONFIRM_PENDING` and the tick performs the transition.
-///  * it stages nothing at all on cancel. Dropping the dialog claim with no latch set is precisely
-///    what stage 3 reads as "the user abandoned the save". That was true of the latches and false
-///    of the request: the menu pump's `SAVE_DEST_OPEN_PICKER_PENDING` stayed armed through the
-///    cancel and reopened the dialog on the next pump, ~57 ms later, forever. The cancel path still needs no latch of its own -- what it needs is to
-///    say `Dismissed` rather than "the open failed", which is what discharges that request.
+///  * it never writes `SAVE_FLOW_STAGE` (the in-game arm does, from the menu thread, bypassing
+///    `save_flow_enter_stage` -- a known defect). It sets `SAVE_DEST_CONFIRM_PENDING` and the tick
+///    performs the transition.
+///  * it stages nothing at all on cancel: dropping the dialog claim with no latch set is what
+///    stage 3 reads as "the user abandoned the save". It does return `Dismissed` rather than "the
+///    open failed", which is what discharges `SAVE_DEST_OPEN_PICKER_PENDING` (otherwise the menu
+///    pump reopens the dialog after every cancel).
 ///
 /// # Safety
 ///

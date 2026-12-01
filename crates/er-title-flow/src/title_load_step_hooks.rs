@@ -1,9 +1,5 @@
-// FD4FileCap / DLString / DLIO virtual-root readers moved down to `er_game_base::filecap`
-// (2026-08-25). The msb-parse, DLC-root and loadlist-wait traces that used to compile into the
-// product DLL now live in the `er-diag-harness` shell, and they name file caps and virtual roots
-// in every log line -- so a second image needed these walks. Copying them would have put two
-// literal declarations on one address; `crate::filecap_readers` re-exports the single owner
-// instead, and every call site in this crate is unchanged.
+// FD4FileCap / DLString / DLIO virtual-root readers live in `er_game_base::filecap`, re-exported
+// through `crate::filecap_readers`.
 
 /// Read the TitleTopDialog FD4 state machine by name (is_in_state) given the title `owner` (rcx of
 /// STEP_MenuJobWait). Returns `(dialog_ptr, in_fadein, in_loop, in_textfadeout, menu_opened_latch)` or
@@ -41,14 +37,13 @@ unsafe fn title_dialog_sm_state(
 /// clear), drive the FD4 state machine FadeIn->Loop by calling the game's own transition `SetState`
 /// (0x14074ace0, `TITLE_FD4_SETSTATE_RVA`; 1.16.2 0x1407499e0) with
 /// `(sm = dialog+0xa60, desc = Loop 0x142a94b58)`. This is exactly
-/// the call `CS::TitleTopDialog::update`'s input-skip branch makes on a confirm/cancel press (Ghidra: bd
-/// fadein-* RE), so it is save-safe and routes through the SM's own vtable[0x150] request path (no
+/// the call `CS::TitleTopDialog::update`'s input-skip branch makes on a confirm/cancel press (Ghidra),
+/// so it is save-safe and routes through the SM's own vtable[0x150] request path (no
 /// struct stomp) -- but zero input. `SetState` internally no-ops unless the current node is settled
 /// (`[node+0x20]&0x8f >= 2`), so an early call before the node is eligible cannot corrupt the SM.
-/// One-shot via `TITLE_FADEIN_SKIP_FIRED`; the dt-scale / frame-burst / anim-complete-predicate levers
-/// were all runtime-falsified (bd title-anim-framedelta / pab-to-menuopen-real-breakdown / fadein-
-/// predicate-75cea0). The FadeIn is frame-paced animation -- it is just skipped by the state transition,
-/// not by pacing.
+/// One-shot via `TITLE_FADEIN_SKIP_FIRED`. The FadeIn is frame-paced animation; dt-scale,
+/// frame-burst and anim-complete-predicate levers do not shorten it at runtime, only the state
+/// transition skips it.
 unsafe fn title_anim_fadein_skip(owner: usize) {
     if TITLE_FADEIN_SKIP_FIRED.load(Ordering::SeqCst) != TITLE_OWNER_SCAN_START_ADDRESS {
         return; // one-shot: already transitioned
@@ -93,11 +88,8 @@ unsafe fn title_anim_fadein_skip(owner: usize) {
     };
     let set_state: unsafe extern "system" fn(usize, usize) =
         unsafe { std::mem::transmute(set_state_addr) };
-    // The argument needs resolving too. The call target is gated by `title_fn`, and the Loop state
-    // DESCRIPTOR goes through the same build check because `set_state` dereferences it: on a build
-    // the rva was not measured on, the slot holds something else and the FD4 state machine would be
-    // told to transition to whatever it found there. A refusal returns instead: the fade is not
-    // skipped, which is cosmetic, where the wrong descriptor is not.
+    // The Loop state descriptor goes through the build check too, because `set_state` dereferences
+    // it. A refusal only leaves the fade unskipped.
     let Some(loop_desc) = er_game_base::game_build::resolve_game_address(
         base + TITLE_STATE_DESC_LOOP_RVA,
         "TITLE_STATE_DESC_LOOP_RVA",
@@ -303,8 +295,8 @@ pub unsafe fn install_movemapstep_step_move_map_gate_hook(base: usize) {
 /// early-return: while the MoveMapStep finalize substate is in [1..=8] (finalize in progress) it skips
 /// the original, so the advancer (pumped elsewhere -- STEP_MoveMap_Update does not pump it, confirmed by
 /// decompile) gets the frames to reach 9; then the original runs and advances normally. Bounded by
-/// INGAMESTEP_MOVEMAP_UPDATE_DEFER_MAX (fail-soft) and scoped to a committed reload epoch so the proven
-/// boot load is untouched. Default behavior (no marker/env toggle); scoped to a committed reload epoch.
+/// INGAMESTEP_MOVEMAP_UPDATE_DEFER_MAX (fail-soft) and scoped to a committed reload epoch so the boot
+/// load is untouched. The defer itself is disabled (see the body): skipping the update deadlocks load2.
 pub unsafe extern "system" fn ingamestep_step_movemap_update_defer_detour(
     ingame_step: usize,
     param2: usize,
@@ -315,8 +307,7 @@ pub unsafe extern "system" fn ingamestep_step_movemap_update_defer_detour(
     if orig_addr == TITLE_OWNER_SCAN_START_ADDRESS {
         return 0;
     }
-    // Instrument (bd root-load2-finalize-advancer-not-ticked-fun140afa7c0): count STEP_MoveMap_Update
-    // calls per reload epoch. The finalize advancer (0x140afbeb0; 1.16.1 dump FUN_140afa7c0) is
+    // Instrument: count STEP_MoveMap_Update calls per reload epoch. The finalize advancer (0x140afbeb0; 1.16.1 dump FUN_140afa7c0) is
     // ticked ~145x for load1 but ~1x for
     // load2. This detour runs on every STEP_MoveMap_Update call, so if this counter climbs for epoch>=1
     // (load2) while the advancer stays at 1, STEP_MoveMap_Update runs but skips the advancer call
@@ -354,18 +345,12 @@ pub unsafe extern "system" fn ingamestep_step_movemap_update_defer_detour(
         .filter(|&m| m > PAB_MIN_HEAP_PTR) else {
             return false;
         };
-        // The finalize substate at +0x12a is a single byte (the switch-oracle reads it with
-        // safe_read_u8 at the same offset). Reading it as i32 folds in the adjacent bytes so the value
-        // is almost never in [1..=8] -- the cause of the 0-firings inert run (DLL 63e70e0e). Read u8.
+        // The finalize substate at +0x12a is a single byte; an i32 read folds in the adjacent bytes.
         let fin = unsafe { safe_read_u8(mms + MOVEMAPSTEP_FINALIZE_SUBSTATE_12A_OFFSET) }
             .map(|v| v as i32)
             .unwrap_or(-1);
-        // Disabled (bd load2-mms18-real-cause-my-defer-detour-deadlock-2026-07-19): deferring
-        // STEP_MoveMap_Update while finalize is in [1..=8] DEADLOCKED load2. The premise ("the advancer
-        // posts substate 9, pumped elsewhere") is WRONG: STEP_MoveMap_Update itself is what advances the
-        // finalize, so skipping it strands load2 at mms=18/finalize=7 forever (log 'finalize-defer #64
-        // held finalize=7'). load1 (untouched, epoch 0) advances mms 18->done fine. So never defer --
-        // run the update every frame like load1 does, so it sets requestCode=2 and the world completes.
+        // Never defer: STEP_MoveMap_Update itself advances the finalize, so skipping it strands load2
+        // at mms=18/finalize=7 forever (2026-07-19, 'finalize-defer #64 held finalize=7').
         let _ = fin;
         INGAMESTEP_MOVEMAP_UPDATE_DEFER_TICKS.store(0, Ordering::SeqCst);
         let _ = &INGAMESTEP_MOVEMAP_UPDATE_DEFER_COUNT;
@@ -412,9 +397,8 @@ pub unsafe fn install_ingamestep_step_movemap_update_defer_hook(base: usize) {
 /// After-original override for the child-done query (rva 0xeb8a90; 1.16.1 dump FUN_140eb5550).
 /// STEP_MoveMap_Update tears the MoveMapStep child down (0x140eb8a20 + requestCode+0xd8=2) when
 /// this returns done; for
-/// load2 it returns done prematurely (field25=0) -> advancer stops -> frozen (bd complete-chain-load2-
-/// child-torndown-early-fun140eb5550-done-premature). Isolate the MoveMapStep child's call
-/// (rcx == current MoveMapStep + 0x108, bd mms-child-ezchildstepbase-at-plus0x108) and, on a committed
+/// load2 it returns done prematurely (field25=0) -> advancer stops -> frozen. Isolate the MoveMapStep
+/// child's call (rcx == current MoveMapStep + 0x108) and, on a committed
 /// reload while the finalize is mid-walk (field25 in 0..=8), force the result not-done so
 /// STEP_MoveMap_Update takes its `if(!done) return` branch (keeps the child, no teardown) while the
 /// FD4-ticked child keeps ticking the advancer 0x140afbeb0 until field25 reaches 9; then the real
@@ -438,10 +422,9 @@ pub unsafe extern "system" fn child_done_query_override_detour(
     if SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst) != 0
         && child_base > PAB_MIN_HEAP_PTR + MOVEMAPSTEP_CHILD_EZSTEP_BASE_OFFSET
     {
-        // UNGATED: log every committed-reload child-done call whose return is done (ret!=0), with the
-        // mms_state + field25 that child_base-0x108 points to. Reveals the actual child_base<->MoveMapStep
-        // relationship for the reload freeze (run13: the ==18 gate never matched, so the single run11
-        // mms+0x108 data point does not generalize). Also probe the reliable-oracle mms for comparison.
+        // Ungated: log every committed-reload child-done call whose return is done (ret!=0), with the
+        // mms_state + field25 that child_base-0x108 points to, and the reliable-oracle mms for
+        // comparison, to pin the child_base<->MoveMapStep relationship.
         if (ret & 0xff) != 0 {
             let mms_d = child_base - MOVEMAPSTEP_CHILD_EZSTEP_BASE_OFFSET;
             let st_d = unsafe { safe_read_i32(mms_d + INGAMESTEP_STEP_STATE_OFFSET) }.unwrap_or(-999);
@@ -459,8 +442,7 @@ pub unsafe extern "system" fn child_done_query_override_detour(
         }
     }
     let hold = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // Phase-3 (bd PHASE3-render-release-is-CommonFinalize): while the outgoing-teardown fix is active,
-        // never force the child not-done. This hold exists only to keep the old in-place reload's reused
+        // While the outgoing-teardown drive is active, never force the child not-done. This hold exists only to keep the old in-place reload's reused
         // WorldChrMan alive by suppressing the finalize; once the outgoing world is torn down first and the
         // reload rebuilds fresh, the hold must not fire (else it strands the child + keeps the render heavy).
         // It re-engages automatically on fail-soft (outgoing_teardown_suppresses_holds -> false).
@@ -472,7 +454,7 @@ pub unsafe extern "system" fn child_done_query_override_detour(
         {
             return false;
         }
-        // Release post-stabilization (bd correction-STEP4-finalize-substate-is-0): the override only needs to
+        // Release post-stabilization: the override only needs to
         // prevent premature child teardown during the load. Once the reloaded world has been genuinely live
         // (play_time advancing) for a sustained window, the load is complete -- stop holding so the
         // MoveMapStep child tears down like vanilla (else it is stranded alive forever = ez10-set + ~4fps
@@ -485,8 +467,7 @@ pub unsafe extern "system" fn child_done_query_override_detour(
             return false;
         }
         // Derive the MoveMapStep from the query's own child_base (child EzChildStepBase = mms+0x108),
-        // self-consistently -- no dependence on the telemetry-published pointer (which raced/mismatched
-        // in run11). Validate it is the MoveMapStep at step 18 (state @ +0x48 == 18) so other children's
+        // self-consistently, not from the telemetry-published pointer (which races). Validate it is the MoveMapStep at step 18 (state @ +0x48 == 18) so other children's
         // queries (whose child_base-0x108 is not a step-18 MoveMapStep) are never held.
         if child_base <= PAB_MIN_HEAP_PTR + MOVEMAPSTEP_CHILD_EZSTEP_BASE_OFFSET {
             return false;
@@ -542,14 +523,12 @@ pub unsafe fn install_child_done_query_override_hook(base: usize) {
 /// `worldloadlistlistVirtualPath.size != 0` (InGameStep+0x108, a DlFixedString<wchar_t,128> inline:
 /// +0x00 union{pointer when capacity>7 / inline}, +0x08 size(wchars), +0x10 capacity). When that
 /// string is empty the game skips building the loadlist -> no block-res -> WorldResWait hangs ->
-/// mms stuck 18. This must be a product hook (the union chains a base MinHook the product owns; the
-/// trace-DLL copy never fired). Read-only for now: it logs the DlFixedString per load epoch so a run
-/// settles whether the stalled load's path was empty (empty-loadlist root confirmed) or populated
-/// (root is downstream/contention). The capture-replay write is added once the layout is confirmed.
-// 1.16.2 deobf entry 0x140aec570 (== dump 0x140aec570; shift 0 for this fn -- the dump-deobf-shift
-// tool mislanded at 0xaec480 in the -0xf0 sub-region). Verified (1.16.2) by prologue
-// mov [rsp+0x10],rbx; push rsi; sub rsp,0x20; mov rbx,rcx then the DAT_143d5db09=1 store (0x140aec57d) + CreateLoadlistlistFileCap
-// call (0x140aec5f0). bd loadlist-capture-hook-wrong-address-0xaec480-midfunction-refind-entry.
+/// mms stuck 18. This must be a product hook (the union chains a base MinHook the product owns).
+/// Read-only: it logs the DlFixedString per load epoch to tell whether the stalled load's path was
+/// empty or populated.
+// 1.16.2 deobf entry 0x140aec570 (== dump; shift 0 for this fn, not the -0xf0 of its sub-region).
+// Verified (1.16.2) by prologue mov [rsp+0x10],rbx; push rsi; sub rsp,0x20; mov rbx,rcx then the
+// DAT_143d5db09=1 store (0x140aec57d) + CreateLoadlistlistFileCap call (0x140aec5f0).
 pub const LOADLIST_INIT_RVA: usize = er_game_base::rva::STEP_MOVEMAP_LOADLIST_INIT_RVA;
 const INGAMESTEP_WORLDLOADLIST_VPATH_OFFSET: usize = 0x108;
 pub static LOADLIST_INIT_ORIG: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
@@ -568,7 +547,7 @@ pub unsafe extern "system" fn loadlist_init_capture_detour(
         let epoch = SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst);
         // worldloadlistlistVirtualPath = InGameStep+0x108, DlFixedString<wchar_t,128> (Ghidra getStructure):
         //   field+0x00 string_buffer[128] inline text; field+0x108 DLString union; field+0x118 size;
-        //   field+0x120 capacity. The gate is size!=0. (My earlier field+0x08 read landed mid-text.)
+        //   field+0x120 capacity. The gate is size!=0.
         let field = ingamestep + INGAMESTEP_WORLDLOADLIST_VPATH_OFFSET;
         let size = unsafe { safe_read_usize(field + 0x118) }.unwrap_or(usize::MAX);
         let cap = unsafe { safe_read_usize(field + 0x120) }.unwrap_or(usize::MAX);
@@ -626,11 +605,9 @@ pub unsafe fn install_loadlist_init_capture_hook(base: usize) {
 }
 /// Read-only trace detour for the title step-setter `SetState(owner, int state)` (0x140b0f530).
 /// Logs every native state transition with a timestamp + the current owner+0xe0 (TitleTopDialog
-/// holder) liveness, then calls the original unchanged. Pure observation -- this is the
-/// "look before acting" instrument for the menu-build-overlap lever: it reveals the exact wall-clock
-/// at which BeginTitle(3) fires natively (and the full state sequence during boot), so we can decide
-/// whether the 05_000_Title build has any headroom to be started earlier (overlap with init) before
-/// risking a forced SetState (which has no double-build guard). bd menu-build-overlap-lever-2026-06-24.
+/// holder) liveness, then calls the original unchanged. Pure observation: it shows when
+/// BeginTitle(3) fires natively and the full boot state sequence (a forced SetState has no
+/// double-build guard).
 pub unsafe extern "system" fn title_setstate_trace_detour(
     owner: usize,
     state_arg: usize,
@@ -676,7 +653,7 @@ pub unsafe extern "system" fn title_setstate_trace_detour(
                     }
                 }
             }
-        // Blocker attribution (2026-07-19): a post-finalize SetState(owner,2) from committed_was=6
+        // Blocker attribution: a post-finalize SetState(owner,2) from committed_was=6
         // tears down the just-entered reload world. To decide native-vs-ours without a return-address
         // capture, log the concurrent state: our return-title chain is the only way our code can cause
         // a native SetState(2) (we never call the setter with state 2 directly -- we submit the game's
@@ -694,28 +671,18 @@ pub unsafe extern "system" fn title_setstate_trace_detour(
         let quickload_phase = SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst);
         let rt_submit = SYSTEM_QUIT_DIRECT_RETURN_TITLE_CHAIN_SUBMIT_COUNT.load(Ordering::SeqCst);
         let own_phase = OWN_STEPPER_PHASE.load(Ordering::SeqCst);
-        // Ending-condition snapshot at the exact SetState frame.
-        //
-        // This snapshot used to log the wrong function'S inputs, and that is how we MISDIAGNOSED the
-        // revert (2026-09-04). It sampled the MoveMapStep *ending evaluator*'s cVar10 inputs -- warp,
-        // menuData+0x5d/0x5e, b73, bc4 -- but a `SetState(owner, 2=BeginLogo)` from committed=6 is
-        // not decided by that evaluator at all. It is decided by `STEP_GameStepWait`
-        // (1.16.2 `0x140b0cde0` / 1.17 `FUN_140b0e480`, both size 437, delta +0x16a0), which reads
-        // exactly three things and nothing else:
+        // Ending-condition snapshot at the exact SetState frame: the MoveMapStep ending evaluator's
+        // cVar10 inputs (warp, menuData+0x5d/0x5e, b73, bc4). These do not decide a
+        // `SetState(owner, 2=BeginLogo)` from committed=6; `STEP_GameStepWait` (1.16.2 `0x140b0cde0`
+        // / 1.17 `FUN_140b0e480`, both size 437) does, reading only:
         //
         //     if (InGameStep->requestCode_0xd8 == 0)      // else: no SetState at all
         //       if (GameMan+0xb7c == 0)                   // else: state 7
         //         if (GameMan+0xb7d == 0)  -> state 2 = BeginLogo   // else: state 9
         //
-        // `menuData+0x5e` is not read on that path -- verified on the then-installed 1.17 build and
-        // identity-checked (shift 0). Because b7c/b7d were missing from this line, the only field
-        // that happened to be set at the revert was md5e, which is how a byte with no role in the
-        // decision became the prime suspect. b7c/b7d are logged now so the trace can name the branch.
+        // `menuData+0x5e` is not read on that path (1.17, identity-checked shift 0). b7c/b7d are read
+        // in their own block below.
         let gm_rt = game_man_ptr_or_null();
-        // b7c/b7d are not read here. They belong to STEP_GameStepWait's own decision and are
-        // read in their own block below, beside the +0x798 half of that decision -- the shape
-        // `main` settled on. Reading them twice per call is what the rebase of this branch
-        // briefly produced, and clippy caught it as two unused bindings.
         let (warp_req, b73_now, bc4_now) = if gm_rt > PAB_MIN_HEAP_PTR {
             (
                 unsafe { safe_read_u8(gm_rt + GAME_MAN_WARP_REQUESTED_10_OFFSET) }
@@ -743,14 +710,9 @@ pub unsafe extern "system" fn title_setstate_trace_detour(
                 )
             })
             .unwrap_or((-1, -1));
-        // STEP_GameStepWait's own inputs, at the frame it decides (bd
-        // setstate-beginlogo-is-gamestepwait-b7c-b7d-not-menudata-5e-2026-09-04). Its whole decision is
-        // `if (InGameStep+0xd8 == 0) { if (GameMan+0xb7c == 0) { if (GameMan+0xb7d == 0) -> state 2 } }`,
-        // and `req_code` above is that d8 -- but b7c/b7d were never logged, so every teardown frame so
-        // far had to be inferred from a 20ms gm-snap sampler whose values are identical in runs that do
-        // not tear down (measured: br-20260904-165518-e3be shows `ig_d8=2 menu_job=0x0` and never loses
-        // the world). +0x798 rides along because `STEP_RequestWait` -- the only writer that can clear d8
-        // -- returns early while it is non-null, so it is the upstream half of the same decision.
+        // STEP_GameStepWait's own inputs, at the frame it decides (`req_code` above is its d8).
+        // +0x798 rides along because `STEP_RequestWait` -- the only writer that can clear d8 --
+        // returns early while it is non-null, so it is the upstream half of the same decision.
         let (b7c_now, b7d_now) = if gm_rt > PAB_MIN_HEAP_PTR {
             (
                 unsafe { safe_read_u8(gm_rt + GAME_MAN_ENDING_FLAG_B7C_OFFSET) }
@@ -787,9 +749,8 @@ pub unsafe extern "system" fn title_setstate_trace_detour(
     // world-load entry states (RE-verified 2026-07-07: every path into the world -- Continue,
     // Load-slot confirm, New Game, NG+ -- funnels through SetState(4=BeginNewGame) or
     // SetState(5=PlayGame); menu states 0..3/10/11 must flow or the title never becomes
-    // interactive). The old behavior condvar-blocked every SetState here, which froze the title
-    // thread; now the title boots to its native no-save menu and the picker rides it. Skipping
-    // the call (not waiting) keeps the title thread alive; the request is simply dropped.
+    // interactive). Skipping the call (not waiting) keeps the title thread alive; the request is
+    // simply dropped, and the title boots to its native no-save menu with the picker on it.
     if crate::boot_hold::should_deny_world_entry(missing_save_selection_pending(), state) {
         append_autoload_debug(format_args!(
             "title-setstate-trace: DENIED SetState(owner=0x{owner:x}, state={state}) -- world entry blocked until the missing-save picker resolves"

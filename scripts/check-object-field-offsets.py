@@ -244,10 +244,8 @@ PAD_DEVICE_POLL = dict(va=0x141F6F030, len=2911, bases=("rdi", "rcx"))
 # 0x143d89700).
 CS_SYSTEM_STEP_TEMPLATE_CTOR = dict(va=0x140DEFC30, len=226, bases=("rsi", "rcx"))
 # ---- the name-provenance sweep of 2026-08-31 ------------------------------------------------
-# Six more constructors, added because the constants they settle had a name for provenance rather
-# than a measurement -- the shape that produced the 0x40 error below. Each 1.17 pair came from the
-# whole-image 1.16.2 -> 1.17 function map of the time and was corroborated by identical body length
-# and a full instruction alignment.
+# Constructors for constants whose provenance was a name, not a measurement. Each 1.17 pair was
+# corroborated by identical body length and a full instruction alignment.
 #
 # `CS::ChrAsm::ChrAsm`. `this` is rcx, then rsi after `mov %rcx,%rsi`. It constructs the whole
 # object front to back, so its offset set is the layout: 0x0, 0x4, 0x24, 0x7c, 0xd4, 0xdc, ending
@@ -258,11 +256,9 @@ CHR_ASM_CTOR = dict(va=0x1403BE1C0, len=161, bases=("rcx", "rsi"))
 # "held" readings for foreign objects -- it reported 101 offsets instead of the true 98, three of
 # which were nested members' own fields.
 FIELD_AREA_CTOR = dict(va=0x140619EF0, len=1566, bases=("rsi", "rcx"))
-# `CS::CSMenuManImp::CSMenuManImp`. `this` is rcx, then rbx after `mov %rcx,%rbx`. NOTE it is 552
-# bytes for a 0x8a0 object, so it does not touch every field: `disableSaveMenu` at 0x13c is a real
-# member of Ghidra's type and has no access here at all. Absence from this witness's offset set is
-# therefore not evidence that a byte is not a field -- unlike the step-template ctor above, which
-# accounts for its whole base sub-object and is why 0x40's absence there meant something.
+# `CS::CSMenuManImp::CSMenuManImp`. `this` is rcx, then rbx after `mov %rcx,%rbx`. It is 552
+# bytes for a 0x8a0 object, so it does not touch every field (`disableSaveMenu` at 0x13c has no
+# access here): absence from its offset set is not evidence that a byte is not a field.
 CS_MENU_MAN_IMP_CTOR = dict(va=0x1407663A0, len=552, bases=("rcx", "rbx"))
 # `CS::GameMan::GameMan`. `this` is rcx, then rsi. 1296 instructions, 142 field offsets, zero
 # moved -- the largest object in this table and the one with the most repo constants on it.
@@ -362,13 +358,10 @@ WITNESSES = (
         "vtable slot 154 of CS::PlayerIns",
     ),
     # ---- FD4::FD4PadDevice ------------------------------------------------------------------
-    # The virtual-key array the input harness writes. A write through a moved offset does not
-    # return a wrong value, it corrupts whatever now lives there -- and this is the path every
-    # agent-driven menu navigation runs on, so a wrong write poisons runtime evidence rather than
-    # producing one bad log line.
+    # The virtual-key array the input harness writes, on the path every agent-driven menu
+    # navigation runs on: a write through a moved offset corrupts whatever now lives there.
     #
-    # The census could not settle this row (`CS::CSInGamePad` yields 2 usable paired bodies out of
-    # 40) because the owner was misattributed. It is `FD4::FD4PadDevice`: all four call sites of
+    # The owner is `FD4::FD4PadDevice`, not `CS::CSInGamePad`: all four call sites of
     # the writer below load `rcx` from `FD4PadManager::padDevices[dev]`, and `FD4PadManager::Init`
     # fills that array with `HeapAlloc(0x3c0)` + `FD4PadDevice::FD4PadDevice` + its vftable.
     (
@@ -450,12 +443,9 @@ WITNESSES = (
         "the capacity 4 comes from",
     ),
     # ---- DLUID::PadDevice<DLKR::DLMultiThreadingPolicy> --------------------------------------
-    # The rows that settle a "THIS LOOKS LIKE AN OUT-OF-BOUNDS WRITE" report.
-    #
-    # `can_move_probe` writes two floats at `+0x89c`/`+0x8a0`, and read beside the FD4PadDevice
-    # rows above -- `HeapAlloc(0x3c0)` = 960 bytes -- that reads as 1244 bytes past the end of a
-    # live allocation, i.e. exactly the `stamp_vk_direct` defect again. It is not. They are two
-    # different classes that both end in "PadDevice", and the FD4 one holds the DLUID ones:
+    # `can_move_probe` writes two floats at `+0x89c`/`+0x8a0`, which beside the FD4PadDevice rows
+    # above (`HeapAlloc(0x3c0)`) looks out of bounds. They are two different classes that both end
+    # in "PadDevice", and the FD4 one holds the DLUID ones:
     #
     #     FD4::FD4PadDevice                 HeapAlloc(0x3c0),  vftable 0x143295998
     #       +0x08  -> DLUID::VirtualMultiDevice   HeapAlloc(0x7f8)   (factory type 7)
@@ -466,9 +456,7 @@ WITNESSES = (
     # 0x8a4 fits in only the 0xa68 one. The rows here are the other half: that `0x89c` and `0x8a0`
     # are fields of that class in both builds, and that the game itself stores to them.
     #
-    # "The game itself stores to them" is the decisive form of the argument. An offset the engine's
-    # own code writes on this same `this` is in-bounds by construction -- no allocation arithmetic
-    # required to believe it, and no way for the repo to be writing into padding or off the end.
+    # An offset the engine's own code writes on this same `this` is in-bounds by construction.
     (
         "DLUID::PadDevice",
         "left_stick_x (PAD_STICK_LX_OFFSET)",
@@ -509,23 +497,11 @@ WITNESSES = (
         "out (0x8f0 KeyboardDevice, 0x810, 0x7f8 VirtualMultiDevice)",
     ),
     # ---- CS::CSSystemStep (its FD4StepTemplateBase base sub-object) --------------------------
-    # The row that exists because a constant was never measured at all.
-    #
-    # Every other row here answers "did 1.17 move this field". This one answers the question that
-    # comes first and had been skipped: is the offset a field of this object in either build.
-    # `CS_SYSTEM_STEP_CURRENT_STATE_OFFSET` said 0x40 from its introduction until 2026-08-31. The
-    # constructor never writes 0x40; it writes 0x48. 0x40 is
-    # `FD4ComponentAttachSystem_Step::allocator`, a live `DLAllocator*`, so `oracle_system_step_
-    # label` read a pointer's low half, failed the `0..=20` range test and emitted `"?"` with
-    # `oracle_system_step_state = -95247096` (= 0xfa52a508) forever. Nothing faulted: a legal i32
-    # out of a legal read is exactly the silent class this gate exists for, and it was silent on
-    # 1.16.2 too -- so a drift-only check (this gate's usual question) could never have caught it.
-    #
-    # The wrong value came from back-solving the layout off a field name. The sibling
-    # `fromsoftware-rs` `FD4StepTemplateBase` has a member spelled `unk48` right after
-    # `requested_state`; "unk48 is at 0x48" puts `current_state` at 0x40. That member is misnamed
-    # (it sits at 0x50) and the Rust struct's own computed layout was right. The measurement below
-    # is what a name cannot be.
+    # Not a drift question: is the offset a field of this object in either build. The constructor
+    # writes 0x48 and never 0x40; 0x40 is `FD4ComponentAttachSystem_Step::allocator`, a live
+    # `DLAllocator*` whose low half reads as a legal i32 (-95247096), silent on every build. The
+    # sibling `fromsoftware-rs` `FD4StepTemplateBase` member `unk48` sits at 0x50, so a layout
+    # back-solved from that name is wrong.
     (
         "CSSystemStep",
         "current_state (CS_SYSTEM_STEP_CURRENT_STATE_OFFSET); requested_state is the adjacent +0x4c",
@@ -564,16 +540,13 @@ WITNESSES = (
         "is what bounds this object's SAFE_REGIONS entry",
     ),
     # ---- The name-provenance sweep (2026-08-31) ---------------------------------------------
-    # Every row below settles a constant whose stated provenance was a NAME: a sibling-crate
-    # member, an `offset_of!` the compiler evaluated against that binding, or a hand walk down a
-    # `#[repr(C)]` declaration counting `unkNN` members. All of them turned out right. They are
-    # frozen anyway, because "right" and "measured" were two different states until now, and the
-    # gap between them is exactly where 0x40 lived for months.
+    # Every row below measures a constant whose stated provenance was a name: a sibling-crate
+    # member, an `offset_of!` against that binding, or a walk down a `#[repr(C)]` declaration
+    # counting `unkNN` members. All were right; the rows make them measured.
     #
     # ---- CS::ChrAsm -------------------------------------------------------------------------
     # `CHR_ASM_UNKD4_OFFSET` is computed as `equipment_param_ids + 22 * 4` because the member is
-    # private upstream and cannot be reached by `offset_of!` -- a layout walk, the same argument
-    # shape that produced 0x40. The number is right; the argument was never evidence.
+    # private upstream and cannot be reached by `offset_of!`: a layout walk, measured here.
     (
         "ChrAsm",
         "unk4 (0x4) -- the lower bracket for CHR_ASM_EQUIPMENT_OFFSET",
@@ -623,9 +596,8 @@ WITNESSES = (
         "layout walk that mis-sized the param-id array would land here instead of on 0xd4",
     ),
     # ---- CS::FieldArea ----------------------------------------------------------------------
-    # `FIELD_AREA_WORLD_INFO_OWNER_OFFSET`'s comment said "both the CI-pinned and local binding
-    # layouts pin this field at the same offset" -- two copies of one declaration agreeing with
-    # each other, which is not a measurement. 0x10 and 0x18 are each other's frozen negative: they
+    # `FIELD_AREA_WORLD_INFO_OWNER_OFFSET`: two bindings agreeing is not a measurement. 0x10 and
+    # 0x18 are each other's frozen negative: they
     # are adjacent `WorldInfoOwner*` members and are not interchangeable (the native block lookups
     # take the second).
     (
@@ -647,9 +619,8 @@ WITNESSES = (
         "row above -- a matcher confusing the two would fail here",
     ),
     # ---- CS::WorldBlockInfo -----------------------------------------------------------------
-    # The most literal instance of the failure shape the sweep found: the comment derives 0x48 by
-    # walking the upstream `#[repr(C)]` and counting members -- `unk3c 0x3c`, `unk40 0x40`,
-    # `unk41[7] 0x41` -> `msb_res_cap 0x48`. That chain is only as good as the `unkNN` names in it.
+    # 0x48 was derived by walking the upstream `#[repr(C)]` and counting members (`unk3c 0x3c`,
+    # `unk40 0x40`, `unk41[7] 0x41` -> `msb_res_cap 0x48`), only as good as the `unkNN` names.
     (
         "WorldBlockInfo",
         "msb_res_cap (WORLD_BLOCK_INFO_MSB_RES_CAP_OFFSET)",
@@ -671,8 +642,7 @@ WITNESSES = (
     ),
     # ---- CS::GameDataMan --------------------------------------------------------------------
     # `GAME_DATA_MAN_PLAYER_OFFSET` is a bare 0x08 in three crates, and the same field is reached
-    # a fourth time as `offset_of!(GameDataMan, main_player_game_data)`. Four homes, one of them
-    # the compiler's answer to the same 1.16.2 binding, and no measurement behind any of them.
+    # a fourth time as `offset_of!(GameDataMan, main_player_game_data)`.
     (
         "GameDataMan",
         "main_player_game_data (GAME_DATA_MAN_PLAYER_OFFSET)",
@@ -692,9 +662,8 @@ WITNESSES = (
         "move 0x8 and 0x60 together and neither did",
     ),
     # ---- CS::GameMan ------------------------------------------------------------------------
-    # `GAME_MAN_SAVE_STATE_B80_OFFSET` cited `offset_of!(GameMan, save_state)` in the Ghidra type
-    # plus "the same +0xb80 store in every 1.17 wrapper body" -- half a measurement, with no
-    # address attached to it. Here is the address.
+    # `GAME_MAN_SAVE_STATE_B80_OFFSET` (`offset_of!(GameMan, save_state)`, the +0xb80 store), with
+    # the address of the store.
     (
         "GameMan",
         "save_state (GAME_MAN_SAVE_STATE_B80_OFFSET)",
@@ -722,9 +691,9 @@ WITNESSES = (
         "0xbc9(%rax),%eax ; ret`, a byte-width read at 0xbc9 off the GameMan singleton that is "
         "unique in the image; Ghidra names the field `serverConnectionEnabled` there",
     ),
-    # The rest of `CS::GameMan` (2026-08-31). Seventeen more GameMan offsets were spelled by hand
-    # across six crates with no provenance at all. All seventeen are accounted for by the one
-    # constructor pairing below and none of them moved. Seven are not displacements of their own:
+    # The rest of `CS::GameMan` (2026-08-31): seventeen offsets spelled by hand across six crates,
+    # all accounted for by the one constructor pairing below; none moved. Seven are not
+    # displacements of their own:
     # a wider store covers them, which is the distinction `--cover` exists to make and the reason
     # each row below names the byte its store covers.
     (
@@ -905,29 +874,21 @@ WITNESSES = (
 # --------------------------------------------------------------------------------------------
 # The object, not just the offset.
 #
-# Everything above measures where a field sits. That is the wrong half of the question for a
-# write. A wrong offset misinforms -- `*(this + 0xNN)` returns the neighbouring member. A wrong
-# object corrupts the heap: `stamp_vk_direct` wrote `object + 0x88 + (id - 1000) * 2` for ids up to
-# 1080, which reaches byte 0x128, into an object that turned out to be `HeapAlloc(0x98)` = 152
-# bytes. The offset 0x88 was correct and had not moved. The class was wrong, and nothing in this
-# tree checked the class.
-#
-# So each row below pins an object this repo writes into by the only two facts that can refute a
-# misattribution:
+# Everything above measures where a field sits. For a write that is half the question: a right
+# offset into the wrong object corrupts the heap (`object + 0x88 + (id - 1000) * 2` for ids up to
+# 1080 reaches byte 0x128 of a `HeapAlloc(0x98)` object). So each row below pins an object this
+# repo writes into by the only two facts that can refute a misattribution:
 #
 #   * its size -- the literal operand of the allocation the game makes for it, re-decoded from
 #     the image every run. Not Ghidra's inferred `getStructure` size, which is an analysis
 #     guess: the number the allocator is actually called with.
 #   * its identity -- an anchor within the same decoded window tying that allocation to this
-#     class: the constructor the allocation is handed to, or the vtable it is stamped with. A size
-#     without an identity anchor is just a number at an address, and an address is exactly what
-#     was wrong last time.
+#     class: the constructor the allocation is handed to, or the vtable it is stamped with.
 #
 # `WRITE_REACH` below then asserts the arithmetic that actually matters: the highest byte this
 # repo's writes can reach in that object, recomputed from the repo's own live literals, is inside
 # the measured allocation. Two of these have almost no slack (`CS::ProfileSummary` reaches its
-# final byte exactly; `CS::MoveMapStep` leaves 7 bytes), which is the whole reason to compute the
-# reach rather than eyeball it.
+# final byte exactly; `CS::MoveMapStep` leaves 7 bytes).
 ALLOC_IMM = "mov reg32, imm32"
 ALLOC_DISP = "lea reg32, [reg + disp]"
 IDENT_CALL = "call"
@@ -1047,13 +1008,12 @@ ALLOC_WITNESSES = (
         0x140AF40A0,
         "`mov $0x4c0,%ecx` then `MoveMapStep::MoveMapStep`, in `STEP_MoveMap_Init`",
     ),
-    # ---- the pad device family, which is where both of this branch's heap overruns lived --------
+    # ---- the pad device family ---------------------------------------------------------------
     # `DLUserInputManagerImpl`'s device factory (1.16.2 0x141f28a80 -> 1.17 0x141f2a880) hands out
     # four differently-sized classes from one call, and a write ending at 0x8a4 fits in only two of
-    # them. That is the entire bug: `+0x89c`/`+0x8a0` are fields of `DLUID::PadDevice`, and
-    # `can_move_probe` was writing them into the object at `FD4PadDevice + 0x8`, which the
-    # FD4PadDevice constructor fills from the factory with type 7 -- the 0x7f8 VirtualMultiDevice.
-    # Both sizes are frozen here so the pair can never silently converge or diverge unnoticed.
+    # them: `+0x89c`/`+0x8a0` are fields of `DLUID::PadDevice`, not of the 0x7f8
+    # VirtualMultiDevice the FD4PadDevice constructor puts at `FD4PadDevice + 0x8` (factory type 7).
+    # Both sizes are frozen here.
     alloc_row(
         "DLUID::PadDevice",
         0xA68,
@@ -1237,9 +1197,8 @@ PINNED_CONSTANTS = (
     ("PAD_MGR_DEVICES_18_OFFSET", "crates/er-input-harness/src/pad_inject.rs", 0x18, "FD4PadManager"),
     ("PAD_DEVICES_COUNT_40_OFFSET", "crates/er-input-harness/src/pad_inject.rs", 0x40, "FD4PadManager"),
     # The loading-substep oracle's field. Two crates read it (the telemetry emitter and the
-    # loading-bar sub-progression) and both now alias this one definition, so there is exactly one
-    # literal in the tree to watch -- which is the state the 0x40 bug did not have: it was written
-    # twice, in two crates, and drifted from nothing because it was born wrong.
+    # loading-bar sub-progression) and both alias this one definition, so there is one literal in
+    # the tree to watch.
     ("CS_SYSTEM_STEP_CURRENT_STATE_OFFSET", "crates/er-game-base/src/rva.rs", 0x48, "CSSystemStep"),
     # The frozen negative that is not about this object at all. These sit numerically inside the
     # band where PlayerGameData moved +4 (0x960..0xa78) and belong to `CS::CSMenuProfModelRend`,
@@ -1285,8 +1244,8 @@ PINNED_CONSTANTS = (
     # The pointer walk that reaches those two floats: FD4PadManager -> padDevices[i] ->
     # FD4PadDevice -> devices[slot] -> DLUID::PadDevice. `er-input-harness` spells the manager's
     # two offsets under different names (pinned above), and this gate looks a name up tree-wide, so
-    # the can_move_probe copies were unwatched until 2026-09-01 despite being the base half of a
-    # write. The capacity is here for the same reason `VK_ID_MAX` is: it is a bound, and the loop
+    # the can_move_probe copies are pinned by their own names. The capacity is here for the same
+    # reason `VK_ID_MAX` is: it is a bound, and the loop
     # that clamps to it is what keeps the walk inside the game's own DLFixedVector<_,4>.
     ("PAD_MGR_DEVICES_OFFSET", "crates/er-quickload/src/can_move_probe.rs", 0x18, "FD4PadManager"),
     ("PAD_MGR_DEVICE_COUNT_OFFSET", "crates/er-quickload/src/can_move_probe.rs", 0x40, "FD4PadManager"),
@@ -1294,9 +1253,8 @@ PINNED_CONSTANTS = (
     ("FD4PADDEVICE_DEVICE_COUNT_OFFSET", "crates/er-quickload/src/can_move_probe.rs", 0x38, "FD4PadDevice"),
     ("FD4PADDEVICE_DEVICES_CAPACITY", "crates/er-quickload/src/can_move_probe.rs", 4, "FD4PadDevice"),
     # ---- The name-provenance sweep (2026-08-31) ---------------------------------------------
-    # Constants whose only stated provenance was a name. The sweep measured all of them and all of
-    # them were right, so nothing here is a correction -- these rows exist so that the next edit
-    # to one of them has to produce a witness instead of a declaration. Four of the ChrAsm names
+    # Constants whose only stated provenance was a name, all measured right: the next edit to one
+    # of them has to produce a witness instead of a declaration. Four of the ChrAsm names
     # have no literal at their definition (`offset_of!` / a layout-walk expression), so their pin
     # is the `const _: () = assert!(NAME == 0x..)` this sweep added beside them, which this gate
     # reads as a definition in its own right.
@@ -1322,10 +1280,8 @@ PINNED_CONSTANTS = (
     ("CS_MENU_MAN_IN_GAME_MENU_JOB_798_OFFSET", "crates/er-title-flow/src/constants_moved.rs", 0x798, "CS::CSMenuManImp"),
     ("CS_MENU_MAN_MENU_DATA_OFFSET", "crates/er-game-base/src/rva.rs", 0x08, "CS::CSMenuManImp"),
     # ---- The UNPROVENANCED-offset sweep (2026-08-31) ----------------------------------------
-    # `CS::GameMan` carried more hand-spelled offsets with no stated provenance than any other
-    # object in the tree -- seventeen, across six crates. The witness rows above measured all of
-    # them against the same constructor pairing; these pins stop the literals drifting away from
-    # that measurement, wherever in the tree they are spelled.
+    # The seventeen hand-spelled `CS::GameMan` offsets the witness rows above measured: these pins
+    # stop the literals drifting from that measurement, wherever in the tree they are spelled.
     ("GAME_MAN_WARP_REQUESTED_10_OFFSET", "crates/er-title-flow/src/constants_moved.rs", 0x10, "CS::GameMan"),
     ("GAME_MAN_SAVE_SLOT_AC0_OFFSET", "crates/er-reload-trace/src/lib.rs", 0xAC0, "CS::GameMan"),
     ("GAME_MAN_LOAD_TARGET_MAP_ID_AC8_OFFSET", "crates/er-title-flow/src/constants_return_title.rs", 0xAC8, "CS::GameMan"),
@@ -1345,8 +1301,7 @@ PINNED_CONSTANTS = (
     ("GAME_MAN_QUIT_PHASE_BC4_OFFSET", "crates/er-save-suppress/src/lib.rs", 0xBC4, "CS::GameMan"),
     ("GAME_MAN_SERVER_CONNECTION_ENABLED_BC9_OFFSET", "crates/er-title-flow/src/constants_return_title.rs", 0xBC9, "CS::GameMan"),
     ("GAME_MAN_EVENT_WORLD_TYPE_BCA_OFFSET", "crates/er-reload-trace/src/lib.rs", 0xBCA, "CS::GameMan"),
-    # Pinned 2026-08-31 with the rename off GAME_MAN_LOADING_MODE_BF5_OFFSET: the ctor's
-    # two-byte `mov $0x100,0xbf4(%rsi)` is the covering witness row above.
+    # The ctor's two-byte `mov $0x100,0xbf4(%rsi)` is the covering witness row above.
     ("GAME_MAN_LOADING_SCREEN_TEXT_STATE_BF5_OFFSET", "crates/er-title-flow/src/constants_moved.rs", 0xBF5, "CS::GameMan"),
     ("GAME_MAN_STAY_IN_MULTIPLAY_AREA_BLOCK_ID_C30_OFFSET", "crates/er-reload-trace/src/lib.rs", 0xC30, "CS::GameMan"),
     ("GAME_MAN_SUBMIT_GATE_CB1_OFFSET", "crates/er-reload-trace/src/lib.rs", 0xCB1, "CS::GameMan"),
@@ -1355,9 +1310,8 @@ PINNED_CONSTANTS = (
 )
 
 # Every `PlayerGameData` field this workspace reaches through `offset_of!`, with the offset the
-# 1.16.2 binding computes for it. A field not in this table fails the gate: that is the whole
-# point -- a new field reference must be measured against the images before it may be used, not
-# trusted because the compiler was willing to compute it.
+# 1.16.2 binding computes for it. A field not in this table fails the gate: a new field reference
+# must be measured against the images before it may be used.
 #
 # The 25 marked `pinned` are additionally const-asserted in crates/er-game-base/src/pgd.rs. The 8
 # marked `bracketed` are not const-asserted there and deliberately so: the 1.17 image never

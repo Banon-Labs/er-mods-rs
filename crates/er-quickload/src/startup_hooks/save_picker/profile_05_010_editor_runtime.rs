@@ -1,14 +1,10 @@
 use super::*;
-// The Scaleform proxy primitives these surfaces share moved to `er-quit-menu-core` with the
-// System>Quit link field, which needs them with no product DLL behind it. One declaration, three
-// readers: the loading-screen stats text, this editor runtime, and that field.
 use er_gfx::TWIPS_PER_PIXEL_F32;
 use er_gfx::profile_05_010_protocol::{
     CONTROL_FILE_NAME, ProfileEditorCommand, ProfileEditorStatus, RenderMode, STATUS_FILE_NAME,
     SelectedKind,
 };
-// Only the build-url field places its own window and parks its own caret, and that field is a
-// cloned row.
+// Only the build-url field, a cloned row, places its own window and parks its own caret.
 #[cfg(feature = "quit-rows")]
 pub(crate) use er_quit_menu_core::scaleform_proxy::{
     apply_build_url_editor_window_position, place_text_input_02_990_caret_at_end,
@@ -30,9 +26,8 @@ static PROFILE_EDITOR_LAST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// MenuWindow with a separate root proxy.
 static PATH_EDITOR_PENDING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static PROFILE_EDITOR_STATUS_THROTTLE: AtomicU64 = AtomicU64::new(0);
-/// Separate from [`PROFILE_EDITOR_STATUS_THROTTLE`] on purpose: that one paces the
-/// first-few-then-powers-of-two "no command" writes, and a heartbeat sharing it would make both
-/// cadences depend on how often the other fired.
+/// Separate from [`PROFILE_EDITOR_STATUS_THROTTLE`], which paces the "no command" writes, so
+/// neither cadence depends on the other.
 static PROFILE_EDITOR_HEARTBEAT_TICKS: AtomicU64 = AtomicU64::new(0);
 /// `PROFILE_SELECT_WINDOW_RUN_TICKS` as of the previous necromancy poll. The delta is the signal:
 /// an absolute value cannot distinguish "the view is up" from "the view was up an hour ago".
@@ -46,8 +41,8 @@ static PROFILE_EDITOR_LAST_LAYOUT: OnceLock<
     Mutex<er_gfx::profile_05_010_layout::Profile05_010Layout>,
 > = OnceLock::new();
 
-/// Font size currently authored for a synthetic ProfileSelect field. Text payload builders use the
-/// same editor schema as the GFX box, so changing drive/path font size is no longer a dead control.
+/// Font size currently authored for a synthetic ProfileSelect field; text payload builders use the
+/// same editor schema as the GFX box.
 pub(crate) fn profile_editor_field_font_height(field_name: &str) -> i32 {
     PROFILE_EDITOR_LAST_LAYOUT
         .get()
@@ -100,14 +95,8 @@ fn write_status_text(dir: &PathBuf, text: &str) {
     }
 }
 
-/// Re-stamp `status.txt` so its mtime says this process is still reading the control file.
-///
-/// The status file used to be written only when a new command arrived, so the last status of a dead
-/// game sat on disk saying `connected = true` forever and the editor badge believed it. Two saves
-/// were made against that ghost before anyone doubted the badge (2026-08-07: control sequence 62,
-/// ack frozen at 57, game relaunched an hour earlier without `ER_PROFILE_05_010_EDITOR_DIR`, so
-/// nothing in the process was reading the directory at all). Liveness has to be something the live
-/// process keeps saying, not something a file once claimed.
+/// Re-stamp `status.txt` so its mtime says this process is still reading the control file: a status
+/// written only per command left a dead game's `connected = true` on disk.
 fn heartbeat_status(dir: &PathBuf) {
     let ticks = PROFILE_EDITOR_HEARTBEAT_TICKS.fetch_add(1, Ordering::SeqCst) + 1;
     if !ticks.is_multiple_of(2) {
@@ -239,11 +228,8 @@ pub(crate) fn remember_profile_editor_field_target(
 /// Drop every cached live component belonging to `active_surface`, because that surface is being
 /// torn down and its GFx objects are about to stop existing.
 ///
-/// Without this the cache was append-only: nothing removed an entry on movie teardown or screen
-/// close, while `profile_editor_necromancy_tick` runs off `FrameBegin` in every game state. A save
-/// made after backing out of Load Game would revalidate the stale pointer with a bounds check only
-/// -- which proves a vtable lands inside the game image, not that the object is alive -- then call
-/// through it and `write_unaligned` an f32 into what it believes is a text document.
+/// The vtable bounds check on a cached entry proves only that the vtable is inside the game image,
+/// not that the object is alive.
 pub(crate) fn forget_profile_editor_field_targets(active_surface: &str) {
     let Some(targets) = PROFILE_EDITOR_FIELD_TARGETS.get() else {
         return;
@@ -287,10 +273,8 @@ fn utf16_status_preview(utf16: &[u16]) -> String {
         .collect()
 }
 
-/// Poll the live editor away from row-populate call stacks and re-animate the last known field
-/// component directly. The row-populate parent `SceneObjProxy` is a short-lived stack proxy, so using
-/// it after native teardown is a UAF trap. The component object returned by the field component's
-/// native GetValue path is the stable body we cache; every tick revalidates its vtable before using it.
+/// Poll the live editor off `FrameBegin`, away from row-populate call stacks. It touches no GFx
+/// object: commands are queued for `profile_editor_runtime_tick` inside the native row populate.
 pub(crate) unsafe fn profile_editor_necromancy_tick(_base: usize) {
     let Some(dir) = editor_dir() else {
         return;
@@ -332,10 +316,8 @@ pub(crate) unsafe fn profile_editor_necromancy_tick(_base: usize) {
         heartbeat_status(&dir);
         return;
     }
-    // Data-only handoff: unlike cached GFx component pointers, copying the schema under a mutex is
-    // safe from FrameBegin. The live 02_990 MenuWindow reads this on its own Run and follows a
-    // dragged CurrentPath immediately; the underlying ProfileSelect row still waits for its owned
-    // row-populate rebuild below.
+    // Data only, safe from FrameBegin: the 02_990 MenuWindow reads it on its own Run and follows a
+    // dragged CurrentPath immediately; the ProfileSelect row waits for its row populate.
     if let Ok(mut layout) = PROFILE_EDITOR_LAST_LAYOUT
         .get_or_init(|| Mutex::new(command.layout.clone()))
         .lock()
@@ -346,28 +328,12 @@ pub(crate) unsafe fn profile_editor_necromancy_tick(_base: usize) {
         defer_path_editor_command(&dir, &command);
         return;
     }
-    // This path no longer touches GFX objects at all. It queues, and the row populate applies.
-    //
-    // It ran off `FrameBegin` and wrote through component pointers cached on earlier frames. That is
-    // unsound in both directions, and the user found both within half an hour on 2026-08-07:
-    //
-    //   * view on screen (16:39:16) -- writing to components the menu thread is simultaneously
-    //     laying out. Died in 1.16.2 `FUN_14075dc30`.
-    //   * view gone (17:03:32) -- writing to components whose owner has been destructed. Died in
-    //     `_purecall` -> `purecall_crash_handler`, a deliberate write of 0xdead to NULL. The
-    //     liveness check could not see it coming, because a destructed object's vtable slots hold
-    //     `_purecall`, which is inside the game image.
-    //
-    // Gating the first case was treating a symptom; the second one crashed a user who had done
-    // exactly what the guard asked of them. There is no "safe moment" for a pointer we cached and do
-    // not own. The command is left un-ACKED and applied by `profile_editor_runtime_tick`, which runs
-    // inside the native row populate -- the one place the game hands us a proxy it is holding alive
-    // on that very frame. Cost: an edit lands on the next populate (scroll the list or reopen Load
-    // Character) rather than instantly. That is the price of not killing the process.
-    //
-    // `PROFILE_SELECT_WINDOW_RUN_TICKS` is kept, no longer as a gate but as the thing that tells the
-    // user which nudge will make their edit appear: rising means the view is up, so a scroll applies
-    // it now; flat means reopen the view.
+    // Queue only. Writing through cached component pointers from `FrameBegin` crashed both with the
+    // view on screen (racing the menu thread's layout, 1.16.2 `FUN_14075dc30`) and after it closed
+    // (a destructed object's vtable slots hold `_purecall`, which is inside the game image). The
+    // command stays un-acked until `profile_editor_runtime_tick` applies it inside the native row
+    // populate, where the game holds the proxy alive. `PROFILE_SELECT_WINDOW_RUN_TICKS` rising means
+    // a scroll applies it; flat means reopen the view.
     let window_runs = PROFILE_SELECT_WINDOW_RUN_TICKS.load(Ordering::SeqCst);
     let previous_runs =
         PROFILE_EDITOR_LAST_SEEN_WINDOW_RUNS.swap(window_runs as u64, Ordering::SeqCst);
@@ -387,9 +353,8 @@ pub(crate) unsafe fn profile_editor_necromancy_tick(_base: usize) {
     } else {
         "the profile view is closed: reopen Load Character and it appears"
     };
-    // Not `status_for`: that reports "accepted" whenever nothing was unsupported, and a queued
-    // command is neither accepted nor failed. `ack_sequence` stays at the last applied sequence so
-    // the editor keeps showing the edit as outstanding.
+    // Not `status_for`: a queued command is neither accepted nor failed, and `ack_sequence` stays at
+    // the last applied sequence.
     write_status(
         &dir,
         ProfileEditorStatus {
@@ -418,11 +383,9 @@ pub(crate) unsafe fn profile_editor_necromancy_tick(_base: usize) {
 /// what the live runtime can currently do. This is intentionally inert unless
 /// `ER_PROFILE_05_010_EDITOR_DIR` points at a Windows-visible editor directory.
 ///
-/// The exact live visual integration point is here: the row proxy is alive, the native named-child
-/// binder is known-good, and `push_stats_text_on_row` already proves field proxies can be resolved
-/// safely from this stack frame. The remaining hard part is the display-transform setter: no stable
-/// `CSScaleformValue::SetDisplayInfo` wrapper has been proven in this repo yet, so transform writes
-/// fail closed instead of guessing a vtable slot and turning the game into modern art.
+/// Here the row proxy is alive and field proxies resolve safely from this stack frame. No
+/// `CSScaleformValue::SetDisplayInfo` wrapper is proven yet, so transform writes fail closed rather
+/// than guess a vtable slot.
 pub(crate) unsafe fn profile_editor_runtime_tick(
     base: usize,
     row_proxy: usize,
@@ -482,10 +445,8 @@ pub(crate) unsafe fn profile_editor_runtime_tick(
         defer_path_editor_command(&dir, &command);
         return;
     }
-    // Drive-button/path commands are meaningful on exactly one picker-owned row. Ordinary rows
-    // populate first and used to ACK the sequence with applied_count=0 plus a "deferred" detail;
-    // the browser then claimed success while the visible drive highlight kept its previous shape.
-    // Leave the sequence outstanding until the actual drive row owns the setter-valid proxies.
+    // Drive-button/path commands apply only on the picker's drive row, so the sequence stays
+    // outstanding until that row owns the setter-valid proxies.
     let live_drive_cell_count = usize::try_from(native_slot)
         .ok()
         .and_then(super::save_picker_row_slot_info)
@@ -547,10 +508,9 @@ unsafe fn apply_profile_editor_command(
     if row_proxy == 0 || row_proxy == TITLE_OWNER_SCAN_START_ADDRESS {
         return (0, 1, "row_proxy unavailable".to_owned());
     }
-    // A native slot number alone does not mean this is our browse row: ordinary character lists use
-    // the same 0..9 values. The picker model is the ownership oracle and says exactly how many drive
-    // buttons this row currently exposes. Transforming all 26 hidden buttons on every vanilla row
-    // acknowledged successfully, then the process died when the next picker movie opened.
+    // Ordinary character lists use the same 0..9 slot values; the picker model says how many drive
+    // buttons this row exposes (transforming all 26 on a vanilla row killed the process when the
+    // next picker movie opened).
     let live_drive_cell_count = usize::try_from(native_slot)
         .ok()
         .and_then(super::save_picker_row_slot_info)
@@ -854,9 +814,8 @@ fn drive_cell_cursor_transform(
     TransformLayout {
         x: field_x - 2.0 + width * 0.5 + nudge_x,
         y: field_y - 2.0 + height * 0.5 + nudge_y,
-        // CursorBody is already scaled to full-row width inside this wrapper. Shrinking the outer
-        // Cursor is equivalent to shrinking its body, but uses the setter path that runtime proved
-        // valid. The nested CursorBody setter failed in both pre- and post-populate contexts.
+        // CursorBody is scaled to full-row width inside this wrapper; the outer Cursor's setter works
+        // where the nested CursorBody setter failed both before and after the populate.
         scale_x: ((width / DRIVE_BUTTON_NATIVE_ART_WIDTH_PX) * button_scale_x) / body_scale_x,
         scale_y: ((height / DRIVE_BUTTON_NATIVE_ART_HEIGHT_PX) * button_scale_y) / body_scale_y,
         opacity: 1.0,
@@ -1052,18 +1011,14 @@ pub(crate) unsafe fn apply_path_editor_window_position(base: usize, menu_window:
 }
 
 #[cfg(feature = "quit-rows")]
-/// Applications of the end-caret per editor open. The field is not guaranteed to be focused on the
-/// frame the window first runs, and taking focus is what would reset a caret we set too early, so the
-/// request is repeated over the same short window the positioning pass uses. It stays far shorter
-/// than any human can type into a box that has only just appeared, so it can never fight the user's
-/// own Home/End.
+/// Applications of the end-caret per editor open: taking focus resets an early caret, so it is
+/// repeated over the positioning pass's short window, too short to fight the user's own Home/End.
 const PATH_EDITOR_CARET_APPLY_FRAMES: usize = 8;
 static PATH_EDITOR_CARET_APPLIES: AtomicUsize = AtomicUsize::new(0);
 static PATH_EDITOR_CARET_RESOLVED: AtomicUsize = AtomicUsize::new(0);
 
-/// Re-arm the end-caret for a newly opened path editor. Keyed off the window's open transition rather
-/// than a window pointer, because the allocator reuses that address across opens and a pointer-keyed
-/// latch would silently skip every editor after the first.
+/// Re-arm the end-caret for a newly opened path editor. Keyed off the open transition: the allocator
+/// reuses the window address across opens.
 pub(crate) fn reset_path_editor_caret_latch() {
     PATH_EDITOR_CARET_APPLIES.store(0, Ordering::SeqCst);
     PATH_EDITOR_CARET_RESOLVED.store(0, Ordering::SeqCst);
@@ -1072,19 +1027,17 @@ pub(crate) fn reset_path_editor_caret_latch() {
 #[cfg(feature = "quit-rows")]
 /// Put the caret at the end of the prefilled path when the editor opens.
 ///
-/// The editor is prefilled with the current path and the caret sits at index 0, so typing prepends to
-/// the path instead of appending to it. No native object owns that caret: the SoftwareKeyboard config
-/// holds only a prompt string, a max length and flags, and its set-initial path is a pure `DLString`
-/// assign. The caret is Scaleform's, and [`GFX_TEXT_FIELD_SET_SELECTION_RVA`] is what moves it -- the
-/// same primitive ActionScript's `Selection.setSelection` calls after its own type check.
+/// The prefilled caret sits at index 0. No native object owns it: the SoftwareKeyboard config holds
+/// only a prompt string, a max length and flags, and its set-initial path is a pure `DLString`
+/// assign. The caret is Scaleform's, moved by [`GFX_TEXT_FIELD_SET_SELECTION_RVA`], the primitive
+/// ActionScript's `Selection.setSelection` calls after its own type check.
 unsafe fn apply_path_editor_caret_to_end(base: usize, menu_window: usize) {
     let applies = PATH_EDITOR_CARET_APPLIES.fetch_add(1, Ordering::SeqCst);
     if applies >= PATH_EDITOR_CARET_APPLY_FRAMES {
         return;
     }
     let outcome = unsafe { place_text_input_02_990_caret_at_end(base, menu_window) };
-    // Log the first resolution either way, then stay quiet: this runs every frame of the open window
-    // and a per-frame line would bury the rest of the editor's trace.
+    // Logged once: this runs every frame of the open window.
     if PATH_EDITOR_CARET_RESOLVED
         .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
@@ -1102,12 +1055,8 @@ unsafe fn apply_path_editor_caret_to_end(base: usize, menu_window: usize) {
 
 /// Apply every field in the layout, not just the one selected in the browser.
 ///
-/// The selected field is a UI notion -- which control panel is open -- and was wrongly being used
-/// as the set of things to push live. Because the native row populate rewrites all fields from the
-/// baked asset on every rebuild, applying only the selected one meant each save reverted every
-/// other field to its asset position. That produced the toggle the user hit: nudge A, save, nudge
-/// B, save, and A snaps back; save A again and B snaps back. Only ever one live edit at a time,
-/// and it looked like an ordering bug rather than a scope bug.
+/// The selected field is only which control panel is open: the native row populate rewrites every
+/// field from the baked asset on each rebuild, so applying one field reverts the rest.
 unsafe fn apply_profile_editor_field_probe(
     base: usize,
     row_proxy: usize,
@@ -1147,11 +1096,8 @@ unsafe fn apply_profile_editor_field_probe(
         selected_detail = format!("selected field {selected} is not a known row text field");
         unsupported_total += 1;
     }
-    // DriveCell clip_height/width are shared authored cell geometry. The field setter can move and
-    // reflow the drive text live, but the visible cell is the separate DriveButton_* native frame.
-    // Not applying that group made every height command truthfully update the schema while changing
-    // no visible button pixels. Keep this inside row-populate, where the game's child proxies are
-    // owned and alive; the frame-thread cached-proxy path is deliberately forbidden above.
+    // DriveCell clip_height/width are shared cell geometry, and the visible cell is the separate
+    // DriveButton_* native frame, so the button group is applied too, here in the row populate.
     if er_gfx::title_05_010::is_drive_cell_field_name(selected) && live_drive_cell_count > 0 {
         let (applied, unsupported, detail) = unsafe {
             apply_profile_editor_drive_button_probe(base, row_proxy, live_drive_cell_count, command)
@@ -1160,10 +1106,8 @@ unsafe fn apply_profile_editor_field_probe(
         unsupported_total += unsupported;
         selected_detail = format!("{selected_detail} | {detail}");
     }
-    // CurrentPath is also a two-object control: a text field plus the separate native button frame.
-    // Resizing only the text document changes no visible outline, which made a successfully-acked
-    // width edit look like a no-op. Apply the button from the same field bounds on the same owned
-    // drive-row populate; the native focused Cursor uses this layout too.
+    // CurrentPath is a text field plus a separate native button frame (the visible outline); the
+    // button takes the same field bounds, and the focused Cursor uses this layout too.
     if selected == "CurrentPath" && live_drive_cell_count > 0 {
         let (applied, unsupported, detail) =
             unsafe { apply_profile_editor_path_button_probe(base, row_proxy, command) };
@@ -1363,14 +1307,8 @@ unsafe fn set_text_field_width_probe(
             "text doc bounds are not finite: left={left} right={old_right} doc=0x{text_doc:x}"
         ));
     }
-    // `left` came out of the text document, whose source bounds are TWIPS; `width_px` is the
-    // schema's pixel width. Without the conversion this wrote pixels into a twips field and made
-    // the box 20x too narrow: PlayerName's 1200 px became -40 + 1200 = 1160 twips = 58 px instead
-    // of -40 + 1200*20 = 23960 twips, which is exactly the x_max the asset generator emits
-    // (make_05_010_stats.rs: `bounds.x_max = bounds.x_min + field.width * TW`). The name then
-    // word-wrapped inside a 56 px layout area -- observed live as `records=4 content=929x2064`
-    // (twips: 46.45 x 103.20 px, i.e. three 34.383 px line boxes) -- and only the first wrapped
-    // line fit the field's height, which reads on screen as a truncated name.
+    // `left` is in the text document's twips; `width_px` is schema pixels. Matches the asset
+    // generator (make_05_010_stats.rs: `bounds.x_max = bounds.x_min + field.width * TW`).
     let new_right = left + width_px as f32 * TWIPS_PER_PIXEL_F32;
     unsafe {
         ((text_doc + GFX_TEXT_DOC_SOURCE_RIGHT_OFFSET) as *mut f32).write_unaligned(new_right);
@@ -1393,9 +1331,7 @@ unsafe fn set_text_field_width_probe(
     let content_height =
         unsafe { safe_read_i32(text_doc + GFX_TEXT_DOC_CONTENT_HEIGHT_OFFSET) }.unwrap_or(-1);
     Ok(format!(
-        // Every one of these is TWIPS. The old message labelled content "px", which cost real
-        // diagnosis time: `content=929x2064px` reads as an absurd 2064-pixel-tall line, whereas
-        // 2064 twips = 103.20 px = exactly three line boxes, which is what pointed at wrapping.
+        // All twips, with the content size also in px.
         "doc=0x{text_doc:x} source_right {old_right:.2}->{new_right:.2}tw layout [{old_layout_left:.2},{old_layout_right:.2}]->[{new_layout_left:.2},{new_layout_right:.2}]tw render_layout records={layout_record_count} content={content_width}x{content_height}tw ({:.2}x{:.2}px)",
         content_width as f32 / TWIPS_PER_PIXEL_F32,
         content_height as f32 / TWIPS_PER_PIXEL_F32,

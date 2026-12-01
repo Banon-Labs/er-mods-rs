@@ -299,8 +299,7 @@ def selftest() -> int:
                               text=True, timeout=20)
         # The probe prints exactly one line, so read only the last one. Whatever runs `node` may
         # print first: the proto shim writes "Detected an AI agent environment, printing as NDJSON"
-        # to stdout on some invocations when AI_AGENT is set (measured 2026-10-19, which failed
-        # this selftest in a pre-push run with `Extra data: line 2 column 1`).
+        # to stdout on some invocations when AI_AGENT is set (measured 2026-10-19).
         lines = [line for line in done.stdout.splitlines() if line.strip()]
         if not lines:
             raise AssertionError(f'node printed nothing; stderr: {done.stderr.strip()}')

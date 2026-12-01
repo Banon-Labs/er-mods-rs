@@ -44,11 +44,9 @@ pub unsafe extern "system" fn own_stepper_idx6(owner: usize, framectx: usize) {
         }
     };
     let _ = phase;
-    // No-write checkpoint. The Path A re-target (re-plant b78 / re-SetState(5) on c30=real)
-    // is REMOVED: it MISFIRED on the native new-game default c30=0xa010000 and reloaded an
-    // m10 null character (pathA-b78-route-falsified-b80-stuck-latch-gate-2026). idx10 no
-    // longer SetState(5)s, so this idx6 (state 6) is not reached in normal flow; it remains a
-    // pure read-only watcher (no writes) for any future in-context load comparison.
+    // No-write checkpoint. Do not re-target here (re-plant b78 / re-SetState(5) on c30=real): it
+    // fires on the native new-game default c30=0xa010000 and reloads an m10 null character. idx10
+    // does not SetState(5), so state 6 is not reached in normal flow; this is a read-only watcher.
     let _ = (
         &OWN_STEPPER_RETARGETED,
         OWN_STEPPER_RETARGET_NO,
@@ -105,8 +103,6 @@ pub unsafe extern "system" fn own_stepper_idx6(owner: usize, framectx: usize) {
     pass6();
 }
 
-// (The 0x1407b2020 "finished-poll" auto-accept hook (1.16.2 0x1407b0cf0) was removed: RE showed
-// it is a "has >= 2 buttons" layout query, not a finished-poll -- it is never called for the
-// connection-error dialog, and writing +0x25e0/+0x25e8 corrupts the dialog (+0x25e8 is the
-// button count). The dismiss is force_dismiss_startup_dialog -> OnDecide 0x1409291f0
-// (`MsgBoxRva::OnDecide`; 1.16.2 0x140927ba0).)
+// The startup-dialog dismiss is force_dismiss_startup_dialog -> OnDecide 0x1409291f0
+// (`MsgBoxRva::OnDecide`; 1.16.2 0x140927ba0). 0x1407b2020 is a "has >= 2 buttons" query, not a
+// finished-poll, and writing +0x25e0/+0x25e8 corrupts the dialog.

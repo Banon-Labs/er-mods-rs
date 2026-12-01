@@ -1,10 +1,9 @@
 // Positive row identity for the five-row System -> Quit dialog.
 //
-// # Why the previous identity was wrong
+// # Why the "action object" pointer is not an identity
 //
-// The Quit-tab routing keyed every decision on an "action object" pointer read from
-// `controller + PROPERTY_NEW_BUTTON_CONTROLLER_ACTION_OBJECT_OFFSET` (`+0xa8`). That pointer is
-// **not an object of its own** -- it is a fixed-offset alias of the controller:
+// `controller + PROPERTY_NEW_BUTTON_CONTROLLER_ACTION_OBJECT_OFFSET` (`+0xa8`) is **not an object
+// of its own** -- it is a fixed-offset alias of the controller:
 //
 // `CS::PropertyNewButtonController` is a 0x300-byte heap object (`HeapAlloc(0x300, 8, ...)` in
 // `0x14086bdf0`) whose constructor `0x14086b740` copy-constructs the caller's
@@ -15,14 +14,11 @@
 // agrees on all four rows: `0x23517880+0x70 = 0x235178f0`, `0x23517580+0x70 = 0x235175f0`,
 // `0x23518180+0x70 = 0x235181f0`, `0x23517b80+0x70 = 0x23517bf0`.
 //
-// Therefore `action_obj == captured_action` is exactly `controller == captured_controller` wearing
-// a disguise, and it carries no row information whatsoever. Worse, the visible buttons are
-// dispatched through only two controllers: in the measured run only the two native row controllers
-// ever reached `PropertyNewButtonController::Activate` (0x23517880 with index 0, 0x23517580 with
-// index 1, twice per frame), and the two cloned rows' controllers never appeared at all. So a click
-// on the fourth visible button ("Load Character from File") arrives carrying the second native row's
-// controller -- and the old gate read that as "the user confirmed Return to Desktop" and called
-// `ExitProcess(0)`.
+// So `action_obj == captured_action` is `controller == captured_controller` and carries no row
+// information. And the visible buttons are dispatched through only two controllers: in the
+// measured run only the two native row controllers ever reached
+// `PropertyNewButtonController::Activate` (0x23517880 with index 0, 0x23517580 with index 1), so a
+// click on a cloned row arrives carrying the second native row's controller (Return to Desktop).
 //
 // # The identity used instead
 //
@@ -31,11 +27,9 @@
 // `EditProperty.label` at `+0x8` is a `CS::MenuHelpLabelComponent` whose first field is the
 // `MenuString`'s raw UTF-16 pointer (`CS::MenuString::MenuString` stores the pointer it is given).
 // The cloned rows are built from this DLL's own process-lifetime label arrays, so they match by
-// exact pointer equality; every row also matches by text. That is measured, not assumed: a run of
-// the four-row build reported `oracle_optionsetting_active_row_count = 4` with
-// `oracle_optionsetting_active_row_quit_label_mask = 15`, i.e. all four rows' labels were readable
-// and each matched one of the four known Quit labels, on the very dialog (`0x175842080`) the fatal
-// click came from. `cloned_mask = 12` and `native_save_mask = 1` pin the order: row 0 Save Game,
+// exact pointer equality; every row also matches by text (measured: a four-row build reported
+// `oracle_optionsetting_active_row_count = 4` with `oracle_optionsetting_active_row_quit_label_mask
+// = 15` on dialog `0x175842080`). `cloned_mask = 12` and `native_save_mask = 1` pin the order: row 0 Save Game,
 // row 1 Return to Desktop, row 2 Load Character, row 3 Load Character from File -- and the fifth
 // row, Load Build from URL, is appended after them by the same cloner in the same pass.
 //
@@ -418,13 +412,9 @@ impl QuitRowFacts {
     ///
     /// A `-1` is "this row was never captured", and for a cloned row that is a legitimate state,
     /// not a broken table: a shell arming only the two build rows never clones Load Character or
-    /// Load Character from File, so their indices stay `-1` for the life of the dialog. This
-    /// predicate used to require all six to be present, which made every activation in such a
-    /// profile `RowTableIncomplete` -- the refusal forwards the native activation, so both build
-    /// rows ran Save Game and Return to Desktop instead. Measured on the shell-only profile,
-    /// 2026-09-10: `row=AMBIGUOUS reason=row-table-incomplete` on every press.
+    /// Load Character from File.
     ///
-    /// What has to hold is narrower, and it is what the guard was always for. The two native rows
+    /// The two native rows
     /// are on the tab whether or not anything is cloned, so they must be captured. Every captured
     /// row must be in range and must claim an index no other row claims -- absent rows are skipped
     /// rather than compared, since several `-1`s are not a collision. An absent row can then never
@@ -494,9 +484,7 @@ impl QuitRowFacts {
 /// maintains for every input kind: its list cursor.
 ///
 /// There is deliberately no per-input-kind branch, no screen-geometry rectangle and no controller /
-/// action-object comparison. Those were three parallel interpretations beside the game's own model,
-/// and preferring one over another is how a mouse click on Return to Desktop came to open the save
-/// picker. The cursor's two halves (captured row table, live label) must still agree; anything else
+/// action-object comparison beside the game's own model. The cursor's two halves (captured row table, live label) must still agree; anything else
 /// is `Ambiguous`, which runs nothing and never quits.
 pub fn resolve_quit_row(facts: &QuitRowFacts) -> QuitRowVerdict {
     if !facts.table_complete_and_distinct() {
@@ -566,12 +554,9 @@ pub enum NativeRowAction {
 /// Decide what a native Quit row's press does, from the four facts that bear on it.
 ///
 /// The rule this encodes: **a load that does not implement a native row must leave that row
-/// alone.** Suppressing it instead produces a row that does nothing -- measured 2026-09-11 on a
-/// standalone shell, where the tab's first row read "Quit Game" and was inert because the router
-/// swallowed the native action and had no Save Game flow to put in its place. For Return to Desktop
-/// the same gap is worse than inert: the product's instant `ExitProcess(0)` is only safe because it
-/// persists the character first, so a load with no save request that took that path would terminate
-/// on unsaved progress.
+/// alone.** Suppressing it produces a row that does nothing; for Return to Desktop, taking the
+/// product's instant `ExitProcess(0)` without its save request would terminate on unsaved
+/// progress.
 ///
 /// Forwarding is gated on both halves of the row's identity, never on the cursor alone.
 /// `dispatching_controller` must be the controller captured for this row when the tab was built,
@@ -677,21 +662,9 @@ pub struct QuitExitFacts {
 /// The other three facts are live: each is written by machinery that is running, and each returns
 /// to its resting value on its own. `profile_load_requested` does not -- it is a latch set at the
 /// click, and the only code that clears it is `reset_profile_select_state`, reached from a
-/// `MenuWindowJob::Run` owner. A load with no such owner sets it once and never clears it, and the
-/// latch then reads as "a switch is in flight" for the rest of the session.
-///
-/// Measured on run `br-20260913-155423-2fe7`, a `quit-rows` module build carrying no
-/// `MenuWindowJob::Run` owner: `Load Character` at `+97s` set the latch, the player backed out, and
-/// the `Return to Desktop` press at `+239s` was refused with `switch_in_flight=true` while the
-/// quickload phase read 0 and `oracle_profile_select_window_run_ticks` read 0. The refusal forwarded
-/// the native activation, whose confirm box the product's own message-box suppression then ate under
-/// that same latch (`msgbox-skip ... scope=switch-active`), so the row was dead in both directions.
-/// The full product build of the same tree took the identical path with `run_ticks = 59` and refused
-/// nothing.
-///
-/// So the latch blocks only while `profile_select_window_observed` says somebody is watching those
-/// windows and will end the request. With an owner the guard is exactly what it was; without one it
-/// cannot wedge, because a request nothing can retract is not evidence of anything.
+/// `MenuWindowJob::Run` owner. A load with no such owner sets it once and never clears it (run
+/// `br-20260913-155423-2fe7`), so the latch blocks only while `profile_select_window_observed`
+/// says somebody is watching those windows and will end the request.
 #[must_use]
 pub fn quit_exit_block(facts: &QuitExitFacts) -> Option<QuitExitBlock> {
     if facts.save_flow_active {
@@ -962,9 +935,7 @@ mod system_quit_row_identity_tests {
     ///
     /// This is the shell case: `er_quit_menu.dll` arming `RowSet::BUILD_ROWS_ONLY` never clones
     /// Load Character or Load Character from File, so those two indices stay `-1` for the life of
-    /// the dialog. Requiring all six made every activation in that profile `RowTableIncomplete`,
-    /// and the refusal forwards the native activation -- so both build rows ran Save Game and
-    /// Return to Desktop. Measured on the shell-only profile 2026-09-10.
+    /// the dialog.
     #[test]
     fn an_uncloned_row_does_not_refuse_the_rows_that_were_cloned() {
         let mut f = facts();
@@ -1174,7 +1145,7 @@ mod system_quit_row_identity_tests {
     /// The reported defect, as its facts. Run `br-20260913-155423-2fe7`: a `quit-rows` module build
     /// with no `MenuWindowJob::Run` owner, so `run_ticks` stayed 0 and the click-time latch set at
     /// `+97s` was still 1 when `Return to Desktop` was pressed at `+239s` -- with the quickload
-    /// phase idle and no picker window on screen. Before the second term this refused the quit.
+    /// phase idle and no picker window on screen. The quit must be allowed.
     #[test]
     fn a_latch_with_no_owner_to_clear_it_never_blocks_the_quit() {
         let facts = QuitExitFacts {

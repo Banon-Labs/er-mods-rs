@@ -6,10 +6,9 @@
 //! walk. No hooks, no MinHook trampolines, no D3D12 device/queue/command-list
 //! touch, no game-code / vtable-fn calls -- so they are safe to run while
 //! RenderDoc is capturing (RPM/VirtualQuery never touch the GPU device or call
-//! game code). See the ORACLES/SEMAPHORES specs + phase-A build plan (bd
-//! decoupled-diagnostics-architecture-buildplan-2026-07-24).
+//! game code).
 //!
-//! DECOUPLING CONTRACT: this module depends only on `er-game-base`
+//! Decoupling: this module depends only on `er-game-base`
 //! (`game_module_base`, `safe_read_*`, `vtable_in_game_image`) + `eldenring`
 //! typed singletons + `fromsoftware-shared` (the `FromStatic` singleton trait),
 //! never on the product (`er-quickload`) crate or any product static. Each

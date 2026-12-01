@@ -3,12 +3,8 @@
 //! The picker's drive strip wants four directions and gets them from
 //! [`SavePickerMenuHooks`](crate::save_picker_menu::SavePickerMenuHooks). In the product that seam
 //! is filled by an `InputBlocker`-backed latch fed from rawinput, DInput and XInput. A standalone
-//! shell has none of that, so every one of those fields was `None`, `take_nav_edges_for` answered
-//! `0` forever, and left/right did nothing on the drive strip while the mouse worked -- the shape
-//! reported from run `br-20260912-212001-9610`.
-//!
-//! This module is the answer a shell can have: ask the engine which way the player pressed, by
-//! calling the same function the game's own `CS::GridControl` calls to step its cursor.
+//! shell has none of that, so this module asks the engine which way the player pressed, by calling
+//! the same function the game's own `CS::GridControl` calls to step its cursor.
 //!
 //! # The function, and how it was identified (1.16.2 dump on `:8765`)
 //!
@@ -112,24 +108,11 @@ struct MoveDir {
 /// menu input. Anything nonzero does, and the global gates still decide whether the frame counts.
 const MENU_INPUT_ACCEPTED: u8 = 1;
 
-/// The directions this reader answers for: all four.
-///
-/// Vertical was withheld at first, on the reasoning that
+/// The directions this reader answers for: all four. In a shell this is the only source, and
+/// without vertical edges
 /// [`save_picker_menu_pump_edge_scroll`](crate::save_picker_menu::save_picker_menu_pump_edge_scroll)
-/// is tuned around the native list moving its own cursor -- it defers a press at an extreme row to
-/// the wrap the list is about to make, ages that deferral out, and tells a wrap from a mouse sweep
-/// by whether the direction is still held -- and that handing it a second vertical source would
-/// change all of those judgements at once.
-///
-/// That reasoning holds for the product and is backwards for a shell, where this reader is not a
-/// second source but the only one. Starved of vertical edges the handler never recognises the wrap,
-/// so the list does what the native `GridControl` does at its tenth item: it wraps to the top with
-/// the window standing still. Run br-20260912-224834-8fb6 shows `native selection move 9 -> 0
-/// scroll_offset=0/7` -- seven offsets left below and the cursor back at the first row -- alongside
-/// zero edge-scroll lines and not one vertical `move_dir` in the whole log.
-///
-/// The seam decides which source is live, so this widening reaches shells only: a product installs
-/// its own three hooks and those win, exactly as they did before this module existed.
+/// never recognises the native wrap, so the list wraps to the top with the window standing still.
+/// A product installs its own three hooks and those win.
 const NATIVE_NAV_SUPPLIED_MASK: usize = SAVE_PICKER_NAV_LEFT_MASK
     | SAVE_PICKER_NAV_RIGHT_MASK
     | SAVE_PICKER_NAV_UP_MASK
@@ -150,9 +133,8 @@ static NAV_ENGINE_EDGE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Resolve the resolver for the running build, announcing the address once.
 ///
-/// A refusal is announced once too. The previous behaviour of this seam was silence, and silence
-/// is what let a dead left/right survive a run: nothing in the log distinguished "no nav source"
-/// from "the player pressed nothing".
+/// A refusal is announced once too, so the log distinguishes "no nav source" from "the player
+/// pressed nothing".
 fn move_dir_fn() -> Option<unsafe extern "system" fn(*const u8, *mut MoveDir) -> *mut MoveDir> {
     let resolved = game_rva_named(MENU_MOVE_DIR_REPEAT_RVA as u32, "MENU_MOVE_DIR_REPEAT_RVA");
     if NAV_READER_ANNOUNCED.swap(1, Ordering::SeqCst) == 0 {
@@ -254,19 +236,11 @@ pub fn ensure_nav_reader() {
 /// Drain the requested directions from the keyboard's device state, and from `CS::MoveDir` for
 /// whatever the keyboard is not answering for.
 ///
-/// # The pad, and the fall-through that was only in the prose
+/// # The pad
 ///
-/// [`crate::save_picker_dinput_nav`]'s module doc ends "a controller falls through to the
-/// `CS::MoveDir` reader and its pulse semantics". This function used to `return` the keyboard's
-/// edges the moment that reader went live, so there was no fall-through: `sample` was never
-/// called again and the engine's direction was never read. The reader goes live the first frame
-/// the game polls the DirectInput keyboard, which it does whether or not anyone is holding a pad,
-/// so on any machine with a keyboard attached a d-pad could not reach the drive strip at all.
-///
-/// Measured in the live run of 2026-09-19, pid 1828121, `er-save-game-row.log`: `drive-strip pump
-/// mouse` fourteen times, switching between four drives, against `drive-strip pump key` zero times
-/// and `save-picker-nav: native move_dir` zero times -- in a run whose list cursor moved twelve
-/// times, so directions were certainly being pressed.
+/// The keyboard reader goes live the first frame the game polls the DirectInput keyboard, whether
+/// or not anyone holds a pad, so `CS::MoveDir` is always sampled too; otherwise a d-pad could not
+/// reach the drive strip on any machine with a keyboard attached.
 ///
 /// # Why two sources here are not a double step
 ///
@@ -308,9 +282,7 @@ pub fn take_nav_edges_for(mask: usize) -> usize {
 
 /// Say once which reader owns the latch.
 ///
-/// The gap this closes is why the pad defect survived a whole run: the log named both readers as
-/// they installed and then never said which of them was answering, so a log with no direction
-/// lines in it could not be told from the log of a player who pressed nothing.
+/// Without it a log with no direction lines cannot be told from a player who pressed nothing.
 fn announce_nav_owner(keyboard_live: bool) {
     if !keyboard_live || NAV_OWNER_ANNOUNCED.swap(1, Ordering::SeqCst) != 0 {
         return;
@@ -324,12 +296,11 @@ fn announce_nav_owner(keyboard_live: bool) {
 ///
 /// The device read is a true hold: down on every tick the key is down. `CS::MoveDir` is the menu's
 /// resolved direction for the frame, so it pulses with the auto-repeat and reads as released
-/// between repeats -- which is why the pump's wrap rule, that only accepts a wrap while the
-/// direction is held, could almost never accept one in a shell that had only the fallback.
+/// between repeats.
 ///
 /// Both, unioned, for the same reason [`take_nav_edges_for`] consults both: the keyboard reader
-/// goes live on any machine with a keyboard attached, and returning only its answer reported a pad
-/// as holding nothing. Where the keyboard is the device, its bit is already set on every tick the
+/// goes live on any machine with a keyboard attached, and alone it reports a pad as holding
+/// nothing. Where the keyboard is the device, its bit is already set on every tick the
 /// key is down and the engine's pulse adds nothing that is not true.
 pub fn nav_held() -> usize {
     let keyboard = if crate::save_picker_dinput_nav::dinput_nav_reader_live() {

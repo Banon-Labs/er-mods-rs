@@ -232,11 +232,9 @@ def resolve_conflicts(
     unresolvable: list[dict] = []
     accepted: list[dict] = []
 
-    # OPT-in-only DLLs come out first, before any conflict ranking. They are co-loadable --
-    # nothing about them corrupts a run -- but they change the game the user sees, and a
-    # dependency-closure walk is not consent. A gameplay mod nobody asked for arriving because
-    # it happens to depend on a crate this branch touched is how a run stops being the run the
-    # user wanted. `--with` is the consent, and it is the only way in.
+    # Opt-in-only DLLs come out first, before any conflict ranking. They are co-loadable but
+    # change the game the user sees, and a dependency-closure walk is not consent: `--with` is
+    # the consent, and it is the only way in.
     for name in sorted(set(table.get("opt_in_only", {})) & kept):
         if name in pinned:
             continue
@@ -251,12 +249,8 @@ def resolve_conflicts(
         )
 
     # Product-ranked conflicts first, and a pair whose members are already gone is no longer a
-    # pair. The single pass this replaced evaluated every conflict against the set as it stood
-    # before any exclusion, so two shells that conflict with each other were reported
-    # unresolvable even when the product had already displaced both of them -- a refusal to emit
-    # any profile at all, over two DLLs the profile was never going to carry. Measured on
-    # 2026-09-11 with `er-build-import` and `er-quit-menu`, which conflict with the product and,
-    # since that day, with each other.
+    # pair: two shells that conflict with each other are not unresolvable when the product has
+    # already displaced both.
     ranked = [c for c in find_conflicts(kept, table) if PRODUCT_PACKAGE in (c["a"], c["b"])]
     unranked = [c for c in find_conflicts(kept, table) if PRODUCT_PACKAGE not in (c["a"], c["b"])]
     for conflict in ranked + unranked:
@@ -341,14 +335,11 @@ def compute(
         raise ClosureError(
             f"named by BOTH --with and --without: {', '.join(sorted(both))}"
         )
-    # Dropping the product used to be refused outright, on the grounds that every companion chains
-    # onto its hook union. `er-hook` says otherwise and always did: `HookRoute::LocalUnion` is
-    # documented as "this DLL's own union -- the product is absent, or this is the product", and
-    # `register_union_hook` installs the dispatcher for whichever DLL registers first. So a profile
-    # without the product is a real configuration, and refusing it is what kept a single-feature
-    # shell from ever being launched on its own.
+    # A profile without the product is a real configuration: `HookRoute::LocalUnion` is "this DLL's
+    # own union -- the product is absent, or this is the product", and `register_union_hook`
+    # installs the dispatcher for whichever DLL registers first.
     #
-    # What is still refused is dropping it and leaving nothing: a run has to load a DLL to be a run.
+    # What is refused is dropping it and leaving nothing: a run has to load a DLL to be a run.
     # The caller also loses the product's own `runtime-config: loaded` testimony, and the launcher
     # already knows that -- `await_any_dll_log` is the weaker witness it falls back to, and it
     # reports `confirmed-weak` rather than claiming a load it cannot see.
@@ -374,17 +365,9 @@ def compute(
             "no changed file feeds any cdylib; falling back to the product DLL as the baseline"
         )
     elif PRODUCT_PACKAGE not in candidates:
-        # The product is never optional (fixed 2026-09-04). `--with X` on a tree whose changes
-        # feed no cdylib used to produce a closure of exactly X: naming any package made
-        # `candidates` non-empty, which skipped the fallback above, and the product left the
-        # profile without a word. That run is not merely surprising, it is unreadable -- the
-        # staged sidecar is still `er-quickload.toml` and the launcher's testimony step still
-        # waits for the product's own `runtime-config: loaded` line, so the run either hangs at
-        # testimony or prints a block crediting the product for a load that was not its.
-        #
-        # Unioning it in rather than refusing, unless the caller explicitly dropped it: a shell
-        # launched on its own is exactly the case `--without er-quickload` now expresses, and
-        # re-adding the product there would quietly do the opposite of what was asked.
+        # The product is never optional: the staged sidecar is `er-quickload.toml` and the
+        # launcher's testimony step waits for the product's own `runtime-config: loaded` line.
+        # It is unioned in unless the caller explicitly dropped it with `--without er-quickload`.
         if PRODUCT_PACKAGE not in dropped:
             candidates.add(PRODUCT_PACKAGE)
         fallback = (
@@ -407,17 +390,12 @@ def compute(
 
     # `--without` is applied after `[always]` and before conflict ranking. After, so a default-on
     # package cannot walk back in; before, because a conflict against a DLL the caller already
-    # removed is not a conflict this run has. It used to be applied last, and the cost was exact:
-    # `--with er-save-game-row --without er-quit-menu` reported the two shells as an unresolvable
-    # pair and staged nothing, having ranked a conflict between a package that was going to load
-    # and one that was not. (Those two packages merged on 2026-09-20; the ordering bug they found
-    # is unchanged, and `--with er-quit-menu --without er-quickload` is the same shape today.)
+    # removed is not a conflict this run has.
     #
-    # Either way it is recorded in `excluded` with the same shape as a conflict drop, so the run
-    # block says which DLL was withheld. A silent omission is how an A/B turns into two runs nobody
-    # can tell apart. Its use case is the param-patching class: any DLL that mutates a param row at
-    # runtime moves the Seamless lobby-key fingerprint and drops the player out of matchmaking, and
-    # the only way to prove which one is to re-run without it.
+    # It is recorded in `excluded` with the same shape as a conflict drop, so the run block says
+    # which DLL was withheld and an A/B stays two runs one can tell apart. Its use case is the
+    # param-patching class: any DLL that mutates a param row at runtime moves the Seamless
+    # lobby-key fingerprint and drops the player out of matchmaking, and the only way to prove which one is to re-run without it.
     withheld = sorted(dropped & candidates)
     candidates -= dropped
 
@@ -436,11 +414,9 @@ def compute(
 
     # Product first, then the rest alphabetically. me3 loads natives in profile order, and the
     # companions resolve the product's `er_effects_union_register_2720` export to chain onto prologues it
-    # already owns (scripts/me3-launch-lib.sh says the same). A plain `sorted()` put
-    # `er-armament-icons` ahead of `er-quickload`, so the companion's install thread could run
-    # before the product image was even loaded -- it would then find no export, fall back to its own
-    # MinHook instance, and recreate the collision the [[shared]] entry exists to prevent. The
-    # companion still polls briefly, so this is belt-and-braces rather than the sole guarantee.
+    # already owns (scripts/me3-launch-lib.sh says the same). A companion loaded first would find
+    # no export and fall back to its own MinHook instance, the collision the [[shared]] entry exists
+    # to prevent; the companion also polls briefly.
     selected = sorted(kept)
     if PRODUCT_PACKAGE in kept:
         selected = [PRODUCT_PACKAGE] + [p for p in selected if p != PRODUCT_PACKAGE]
@@ -642,9 +618,8 @@ def selftest() -> int:
         ),
         "naming one DLL with both --with and --without refuses instead of guessing",
     )
-    # Dropping the product is legal since 2026-09-12, and is how a single-feature shell gets
-    # launched on its own -- but only when something else was named to load. The two halves are
-    # checked separately so a regression on either one is legible.
+    # Dropping the product is how a single-feature shell gets launched on its own -- but only when
+    # something else was named to load. The two halves are checked separately.
     check(
         "leaves nothing to load" in refuses(dropped={PRODUCT_PACKAGE}),
         "--without the product alone refuses: a run has to load a DLL",
@@ -705,17 +680,11 @@ def selftest() -> int:
     )
 
     # --- [always]: the standing half of --with ------------------------------------------
-    # The regression these controls pin was reported on 2026-09-08: a DLL classified
-    # [opt_in_only] was absent from every launch that did not name it, so the user was
-    # describing vanilla behaviour without knowing the shell was never in the process.
-    # Reclassifying it [compatible] is not enough on its own -- `er-quickload` has no reverse
-    # dependents, so a branch editing only the product closes over one shell and the companion
-    # goes missing again. Hence [always].
-    #
-    # These run against a synthetic table, which is why they kept working when the live
-    # [always] table emptied on 2026-09-11 (its one member, er-lockon-filter, was deleted by
-    # user directive). The mechanism is covered here; the table's contents are gated by
-    # check-me3-dll-conflicts.py, which refuses a member that is not a shipped shell.
+    # A default-on shell must be in every launch: [compatible] is not enough, since `er-quickload`
+    # has no reverse dependents and a branch editing only the product closes over one shell.
+    # These run against a synthetic table, so they hold while the live [always] table is empty;
+    # its contents are gated by check-me3-dll-conflicts.py, which refuses a member that is not a
+    # shipped shell.
     always_table = {"always": {"tag": "on by user directive"}}
     always_live = set(always_table["always"])
     candidates = {PRODUCT_PACKAGE}

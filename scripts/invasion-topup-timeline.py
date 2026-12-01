@@ -43,9 +43,7 @@ EVENTS: list[tuple[str, re.Pattern[str]]] = [
     ("reserved", re.compile(r"reserved (\d+)/(\d+) dormant row")),
     ("harvest", re.compile(r"read (\d+) newly resident map\(s\)")),
     ("merge", re.compile(r"(\d+) legacy invasion point\(s\) across (\d+) map\(s\) -> (\d+) separable")),
-    # Matches both wordings: the line said "fresh block(s)" before the count was corrected to be
-    # per-point. A matcher pinned to one wording made this tool report "NO top-up claimed anything"
-    # on a run whose log said it claimed 9 of 9 -- the tool lying is worse than no tool.
+    # Matches both wordings: older logs say "fresh block(s)", newer ones count per point.
     ("claimed", re.compile(r"TOP-UP claimed (\d+) of (\d+) fresh (?:block|POINT)")),
     ("declined", re.compile(r"top-up declined -- (.*)$")),
     ("restyle_declined", re.compile(r"restyle declined.*?-- (.*)$")),

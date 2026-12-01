@@ -13,9 +13,8 @@ use er_save_redirect::{
 
 type ShGetFolderPathWFn = unsafe extern "system" fn(isize, i32, isize, u32, *mut u16) -> i32;
 
-/// SHGetFolderPathW detour: for CSIDL_APPDATA, return our staged root instead of the real %APPDATA%,
-/// so the game's save-dir builder produces `<our_root>\EldenRing\<steamid>\...` and reads our gold
-/// save's character natively. All other folders pass through unchanged.
+/// SHGetFolderPathW detour: for CSIDL_APPDATA, return our staged root, so the game's save-dir
+/// builder produces `<our_root>\EldenRing\<steamid>\...`. All other folders pass through.
 pub(super) unsafe extern "system" fn save_redirect_shgetfolderpathw_hook(
     hwnd: isize,
     csidl: i32,
@@ -24,8 +23,7 @@ pub(super) unsafe extern "system" fn save_redirect_shgetfolderpathw_hook(
     path: *mut u16,
 ) -> i32 {
     const S_OK: i32 = 0;
-    // One-shot: after the first gold load, revert to the real %APPDATA% so writes + subsequent loads
-    // use the proper default C: dir (the Z: redirect only serves the first read of the gold).
+    // After the first load, revert to the real %APPDATA% (see `SAVE_FIRST_LOAD_DONE`).
     if shgetfolderpath_is_appdata_request(csidl) && !path.is_null() {
         SAVE_REDIRECT_SHGFP_APPDATA_REQUESTS.fetch_add(1, Ordering::SeqCst);
         let first_load_done = SAVE_FIRST_LOAD_DONE.load(Ordering::SeqCst);
@@ -74,8 +72,8 @@ type NtCreateFileFn = unsafe extern "system" fn(
 ) -> i32;
 
 /// NtCreateFile diagnostic detour: logs save-like opens (path contains "eldenring" or ends .sl2),
-/// including whether the open is relative to a RootDirectory handle (the invisible-to-Win32 path the
-/// game uses for the boot save read). Pure logging -- always calls the original unchanged.
+/// including whether the open is relative to a RootDirectory handle (the boot save read happens
+/// below Win32). Calls the original unchanged.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe extern "system" fn save_ntcreatefile_diag_hook(
     handle: *mut isize,
@@ -92,15 +90,10 @@ pub(super) unsafe extern "system" fn save_ntcreatefile_diag_hook(
 ) -> i32 {
     // OBJECT_ATTRIBUTES (x64): +0x08 RootDirectory (handle), +0x10 ObjectName (PUNICODE_STRING).
     // UNICODE_STRING (x64): +0x00 Length(u16 bytes), +0x08 Buffer(PWSTR).
-    // Captured pre-call (path, is_sl2); logged with the NTSTATUS result after the original returns so
-    // a failing save-commit open is unambiguous (the prior diag logged only the request, never ret).
-    // RE-ENTRANCY (see `reentry.rs`): this is the lowest layer of the family -- kernel32's own
-    // `CreateFileW` calls it, so it fires again under every Win32 open a detour above already
-    // handled, and again under every `fs::read`/`fs::write` those detours perform. A nested entry
-    // here is by definition the ntdll leg of an open that was already observed and logged upstairs,
-    // so it carries no new information: pass straight through. This token adds no depth on purpose
-    // -- ntdll sits beneath the Win32 detours rather than beside them, and counting it would put a
-    // perfectly healthy open at depth 2 and make the max-depth alarm useless.
+    // Captured pre-call, logged with the NTSTATUS after the original returns.
+    // Re-entrancy (see `reentry.rs`): kernel32's `CreateFileW` calls this, so a nested entry is the
+    // ntdll leg of an open already handled above; pass straight through. The token adds no depth,
+    // or every healthy open would read depth 2 and defeat the max-depth alarm.
     let ntdll_detour = SaveNtCreateDetourGuard::enter();
     if ntdll_detour.is_reentrant() {
         let orig = SAVE_REDIRECT_ORIG_NTCREATEFILE.load(Ordering::SeqCst);
@@ -130,9 +123,8 @@ pub(super) unsafe extern "system" fn save_ntcreatefile_diag_hook(
             if !buf.is_null() && (2..0x2000).contains(&len_bytes) {
                 let nwch = len_bytes / 2;
                 let path = unsafe { std::slice::from_raw_parts(buf, nwch) };
-                // Focus the (capped) budget on ER0000.sl2 opens only -- early boot churns hundreds
-                // of "eldenring"-dir opens (graphicsconfig.xml, etc.) that otherwise exhaust the cap
-                // before the boot save READ/WRITE we care about. The .sl2 opens are the save commit.
+                // The capped log budget goes to ER0000.sl2 opens: early boot churns hundreds of
+                // "eldenring"-dir opens (graphicsconfig.xml, etc.).
                 let diag = classify_nt_create_file_save_path(path, access);
                 if diag.should_wait_for_missing_save_dialog() {
                     wait_for_missing_save_dialog_if_pending(path);
@@ -176,12 +168,10 @@ pub(super) unsafe extern "system" fn save_ntcreatefile_diag_hook(
         )
     };
     if let Some((p, is_sl2, is_write)) = save_diag {
-        // Rate-limit: log the first 8 .sl2 opens, then only at power-of-two hit counts (the capture
-        // pre-gate above still bounds this counter at SAVE_NTCREATE_DIAG_MAX).
+        // First 8 .sl2 opens, then power-of-two hit counts (bounded at SAVE_NTCREATE_DIAG_MAX).
         let hits = SAVE_NTCREATE_DIAG_LOGGED.fetch_add(1, Ordering::SeqCst) + 1;
         if nt_createfile_diag_hit_should_log(hits) {
-            // ret is NTSTATUS (0 == STATUS_SUCCESS). is_write keys off GENERIC_WRITE (0x40000000)
-            // or FILE_WRITE_DATA (0x2) so a failing save commit is unambiguous in the log.
+            // is_write keys off GENERIC_WRITE (0x40000000) or FILE_WRITE_DATA (0x2).
             append_autoload_debug(format_args!(
                 "save-override: NtCreateFile diag access=0x{access:x} disp={disposition} opts=0x{options:x} write={is_write} sl2={is_sl2} diag_hits={hits} '{p}'"
             ));
@@ -190,18 +180,16 @@ pub(super) unsafe extern "system" fn save_ntcreatefile_diag_hook(
     ret
 }
 
-/// GetDiskFreeSpaceExW detour: for the EldenRing save dir, report ample free space (Wine returns
-/// bogus 0 on the Z:->/home drive, which fails the save-commit free-space precheck -> corrupted-save
-/// loop). Everything else passes through unchanged.
+/// GetDiskFreeSpaceExW detour: report ample free space (Wine returns 0 on the Z:->/home drive,
+/// failing the save-commit precheck with a corrupted-save loop).
 pub(super) unsafe extern "system" fn save_redirect_getdiskfreew_hook(
     lp_dir: *const u16,
     free_avail: *mut u64,
     total: *mut u64,
     total_free: *mut u64,
 ) -> i32 {
-    // Override every call (the game's save-commit precheck may pass the bare drive root, not an
-    // EldenRing path -- diag showed it never matched the eldenring filter). Returning ample free is
-    // benign for a probe and guarantees the `free < needed` precheck passes. Log the first few paths.
+    // Every call: the precheck may pass the bare drive root (diag: it never matched an eldenring
+    // filter). Logs the first few paths.
     unsafe { fill_get_disk_free_space_ex_outputs(free_avail, total, total_free) };
     let d = SAVE_DISKFREE_LOGGED.fetch_add(1, Ordering::SeqCst);
     if d < 6 {
@@ -222,7 +210,7 @@ pub(super) unsafe extern "system" fn save_redirect_getdiskfreew_hook(
 type NtQueryVolumeInfoFn = unsafe extern "system" fn(isize, *mut u8, *mut u8, u32, u32) -> i32;
 
 /// NtQueryVolumeInformationFile detour: override the available free-space units for the size info
-/// classes so the save-commit precheck passes (Wine reports bogus 0 free on the Z: staged drive).
+/// classes (Wine reports 0 free on the Z: staged drive).
 pub(super) unsafe extern "system" fn save_redirect_ntqueryvolinfo_hook(
     handle: isize,
     iosb: *mut u8,
@@ -234,9 +222,8 @@ pub(super) unsafe extern "system" fn save_redirect_ntqueryvolinfo_hook(
     let call: NtQueryVolumeInfoFn =
         unsafe { std::mem::transmute::<usize, NtQueryVolumeInfoFn>(orig) };
     let ret = unsafe { call(handle, iosb, fs_info, length, fs_class) };
-    // DIAGNOSTIC: log only the free-space classes (3/7), capped. Logging every class exhausts the cap
-    // on early-boot class=1 spam before the save-time free-space precheck fires; the precheck is the
-    // only thing that matters for the corrupted-save loop. pre_avail_units = the bogus Wine value.
+    // Log only the free-space classes (3/7), capped; early boot spams class=1.
+    // pre_avail_units is Wine's value.
     if is_ntquery_volume_free_space_class(fs_class) {
         let d = SAVE_VOLINFO_LOGGED.load(Ordering::SeqCst);
         if d < 40 {
@@ -259,9 +246,8 @@ pub(super) unsafe extern "system" fn save_redirect_ntqueryvolinfo_hook(
     ret
 }
 
-/// True when running under Wine/Proton (ntdll exports `wine_get_version`, which native Windows does
-/// not). The free-space-precheck workaround is a Wine-specific bug fix (Wine reports bogus 0 free for
-/// the Z:->/home drive mapping); on native Windows it must not run (it would mask a real disk-full).
+/// True under Wine/Proton (ntdll exports `wine_get_version`). The free-space overrides run only
+/// there; on native Windows they would mask a real disk-full.
 pub(crate) fn running_under_wine() -> bool {
     unsafe { module_proc(b"ntdll.dll\0", b"wine_get_version\0") != HOOK_ORIGINAL_UNSET }
 }
@@ -284,14 +270,10 @@ unsafe fn kernel32_proc(name: &[u8]) -> usize {
     unsafe { module_proc(b"kernel32.dll\0", name) }
 }
 
-/// Install the CreateFileW detour alone, unconditionally, in every save mode (save-game-flow WP3).
-///
-/// The detour body is pass-through-safe on its own: every redirect decision it makes needs either
-/// `SAVE_REDIRECT_DIR_W` (unset in default game-owned-APPDATA mode) or the save-flow's armed
-/// destination window, so without those it only observes. The save-destination commit rides this
-/// hook, which is why it can no longer be gated on the redirect mode. Everything else in
-/// `install_save_redirect_hooks` -- and especially the Wine-only free-space overrides -- stays
-/// behind its own gate. Idempotent; safe to call from both installers.
+/// Install the CreateFileW detour alone, in every save mode: the save-destination commit rides it.
+/// Without `SAVE_REDIRECT_DIR_W` or an armed destination window it only observes. The rest of
+/// `install_save_redirect_hooks`, including the Wine-only free-space overrides, stays gated.
+/// Idempotent.
 pub(crate) fn install_save_file_core_hooks() {
     unsafe {
         install_core_createfilew_hook(
@@ -305,21 +287,15 @@ pub(crate) fn install_save_file_core_hooks() {
 
 /// True once the core `kernel32!CreateFileW` detour is live.
 ///
-/// The OS file dialog gates on this. A modal common dialog performs a great deal of shell file I/O
-/// on the calling thread, which re-enters that detour; installing a MinHook while a thread is parked
-/// inside comdlg32 is the one shape that could deadlock, because `MH_ApplyQueued` suspends every
-/// other thread and allocates while they are frozen. Every installer in this DLL is attach-time and
-/// long finished before a user can reach System>Quit, so refusing to open a dialog until the detour
-/// has settled removes the overlap entirely rather than reasoning about it.
+/// The OS file dialog waits on this: `MH_ApplyQueued` suspends every other thread and allocates
+/// while they are frozen, which could deadlock against a thread parked inside comdlg32.
 pub(crate) fn save_file_core_hooks_live() -> bool {
     SAVE_HOOK_INSTALL_STATE.core_createfilew_installed()
 }
 
 pub(crate) fn install_save_redirect_hooks() {
-    // While the in-game missing-save picker is pending the hooks stay UNINSTALLED on purpose:
-    // native save IO must flow so the title completes its no-save boot and the 05_010 file
-    // browser can present itself. `complete_missing_save_selection_from_picker` re-invokes this
-    // installer right after activating the picked source (the install body is Once-guarded).
+    // Not installed while the missing-save picker is pending (the title must finish its no-save
+    // boot); `complete_missing_save_selection_from_picker` calls this again (Once-guarded).
     unsafe {
         install_redirect_save_hooks_when_ready(
             &SAVE_HOOK_INSTALL_STATE,

@@ -75,9 +75,8 @@ pub unsafe fn system_quit_open_profile_load_dialog(action_obj: usize) -> bool {
 }
 
 /// Submit the native `05_010_ProfileSelect` window against an already-resolved System/Quit
-/// `PropertyEditDialog`. Split out of the action-object form (save-game-flow WP3) because the save
-/// flow opens the destination browser from the dialog it captured at the row press -- it never has
-/// a row action object of its own.
+/// `PropertyEditDialog`, for the save flow, which opens the destination browser from the dialog it
+/// captured at the row press and has no row action object of its own.
 ///
 /// # Safety
 ///
@@ -126,19 +125,13 @@ pub unsafe fn system_quit_open_profile_load_dialog_on(system_dialog: usize) -> b
     // The window this is about to submit renders character models, and the refresh that draws them
     // (`PROFILE_RENDERER_REFRESH_RVA`, 2.7.2.0 `0x1409abcd0`) walks the profile model renderer table
     // at `PROFILE_MODEL_REND_TABLE_RVA` without checking it. When that table is null the refresh
-    // reads `[null + 0x754]` and the process dies.
+    // reads `[null + 0x754]` and the process dies (2026-09-11, 1.17.1: AV at
+    // `eldenring.exe+0x9ab874`, refresh `0x1409ab820` + `0x54`; 2.7.2.0 `+0x9abd24`; table global
+    // 1.17.1 `0x143d71940`, 2.7.2.0 `0x143d74960`). The table is built by the loading-cover
+    // pipeline, reached only through `QuitMenuHost::maybe_build_profile_table_for_loading`, whose
+    // neutral default does nothing.
     //
-    // Measured 2026-09-11 on 1.17.1, three runs on a shell-only profile: press Load Character, and
-    // the game takes `0xc0000005` at `eldenring.exe+0x9ab874` (1.17.1 refresh `0x1409ab820` +
-    // `0x54`; 2.7.2.0 `+0x9abd24`) reading `0x754`, with `rdi = *(0x143d71940) = 0` in the crash
-    // record (the 1.17.1 table global; 2.7.2.0 `0x143d74960`). The table is built by the
-    // loading-cover pipeline, which reaches this crate only through
-    // `QuitMenuHost::maybe_build_profile_table_for_loading` -- a product-owned entry whose neutral
-    // default does nothing. So a load with no product behind it submits a window that cannot draw.
-    //
-    // Ask the host to build it before refusing: a product whose table is simply not up yet gets it
-    // built and proceeds exactly as before, and only a load that has no way to produce one declines.
-    // Declining costs the row a press; submitting anyway costs the player their session.
+    // Ask the host to build it before refusing: only a load that has no way to produce one declines.
     let renderer_table_ptr = unsafe {
         safe_read_usize(er_game_base::mem::game_data_addr(
             base,
@@ -152,11 +145,8 @@ pub unsafe fn system_quit_open_profile_load_dialog_on(system_dialog: usize) -> b
         // want to build it its own way. A shell's neutral default does nothing and answers false,
         // which is not a refusal -- it just means nobody else is going to do it.
         let host_built = unsafe { maybe_build_profile_table_for_loading(base) };
-        // Then build it here. This is the call that actually closes the loop: the refresh detour
-        // can repair a table only once the refresh is entered, and the refresh is entered only
-        // after this window is submitted, so a submit gated on a repair that needs the submit can
-        // never happen. Measured 2026-09-11 before this line existed: four presses, each
-        // `build_requested=false`, and no picker.
+        // Then decide here: the refresh detour runs only once this window is submitted, so it
+        // cannot gate the submit.
         let ready = unsafe { crate::profile_table_guard::ensure_profile_table_ready(base) };
         if !ready {
             append_autoload_debug(format_args!(

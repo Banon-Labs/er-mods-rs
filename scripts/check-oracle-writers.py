@@ -50,9 +50,8 @@ DEF_RE = re.compile(
     r"(?:pub(?:\([a-z()]+\))?\s+)?static ([A-Z0-9_]+)\s*:\s*(?:Atomic\w+|\[\s*Atomic\w+)",
     re.MULTILINE,
 )
-# `fetch_xor` / `fetch_nand` / `fetch_update` were missing until 2026-08-24 and cost a false
-# positive: a boolean toggled with `ENABLED.fetch_xor(true, ..)` -- the idiomatic atomic flip --
-# was reported as read-but-never-written. Every atomic RMW is a write; the list is the whole set.
+# Every atomic RMW is a write (a boolean toggled with `ENABLED.fetch_xor(true, ..)` included); the
+# list is the whole set.
 WRITE_OPS = (
     "store|fetch_add|fetch_sub|fetch_max|fetch_min|fetch_or|fetch_and|fetch_xor"
     "|fetch_nand|fetch_update|swap"
@@ -72,14 +71,9 @@ def write_re(name: str) -> re.Pattern[str]:
 BY_REF_QUALIFIER = r"(?:(?:raw\s+(?:const|mut)\s+)?(?:(?:crate|self|super|[A-Za-z_]\w*)\s*::\s*)*)"
 
 
-# ...but only a real reference. Two shapes look like `&NAME` and write nothing, and both were
-# concealing live offenders from this gate until 2026-08-31:
+# ...but only a real reference. Two shapes look like `&NAME` and write nothing:
 #   `&& NAME.load(..)`  -- the second `&` of a boolean and, immediately followed by the counter.
-#                          TITLE_CUSTOM_COVER_RUN_CALLS hid here. It is the fifth and-term of
-#                          `oracle_title_loaded_character_portrait_rendered`, so this gate's silence
-#                          is why an oracle that could never be true kept being emitted.
 #   `let _ = &NAME;`    -- a discard binding written only to silence an unused warning.
-#                          PROFILE_ALPHA0_CLEARS hid here while its clear was compiled off.
 # scripts/check-counter-writers.py carries the identical pair.
 def by_ref_re(name: str) -> re.Pattern[str]:
     return re.compile(rf"(?<!&)&\s*{BY_REF_QUALIFIER}{re.escape(name)}\b")

@@ -1,48 +1,26 @@
-//! The world-map detours.
+//! The world-map detours: the ctor handler, the row-filter handler, the injection they drive, and
+//! the row/list layout those three agree on. [`install`] places the detours (once, from the game
+//! task); [`msb_catalog`] holds the session-lifetime caches (MSB invasion points, block -> place
+//! names).
 //!
-//! # Where the rest of it lives
-//!
-//! Two child modules came out of this file on 2026-08-30, when it stood 29 lines under the
-//! 3200-line fail threshold in `scripts/check-rust-file-sizes.py` with more than one writer still
-//! appending to it. Both are children rather than siblings so that nothing had to be made more
-//! public than it was:
-//!
-//! * [`install`] -- where the three detours go and whether they may go there. Installed once,
-//!   from the game task thread, and the three installs are independent of each other.
-//! * [`msb_catalog`] -- the two session-lifetime caches (MSB invasion points, block -> place
-//!   names). No detour of any kind; the injection and the local-invasion filter both read them.
-//!
-//! What stays here is what runs inside a detour: the ctor handler, the row-filter handler, the
-//! injection they drive, and the row/list layout those three agree on.
-//!
-//! # The injection, and why it is gated the way it is
+//! # The injection
 //!
 //! The seam is the `CS::WorldMapViewModel` constructor: the pin-row list at `+0x2d8` is populated
 //! there and nowhere else. Appending anywhere else is unsafe -- `CS::WorldMapWarpData+0x08` holds
-//! raw pointers into this buffer, and the reserve relocates it, so a later append dangles every
-//! live dialog row pointer. At the ctor epilogue no dialog exists yet.
+//! raw pointers into this buffer, and the reserve relocates it. At the ctor epilogue no dialog
+//! exists yet.
 //!
-//! **The ViewModel is not built once per session.** The RE said it was, and a first run appeared
-//! to confirm it (`ctor #1`). A later run measured `ctor #1 this=0x2d41be80` followed by
-//! `ctor #2 this=0x8400a580` -- a second, different instance, with its own freshly-built
-//! 420-row list, and that second one got nothing. That single log is both reported symptoms at
-//! once: the markers vanish when the map is reopened, and views other than the first are bare.
+//! The ViewModel is built once per world entry, not once per session (measured `ctor #1
+//! this=0x2d41be80` then `ctor #2 this=0x8400a580`, each with a fresh 420-row list), so injection
+//! runs on every constructor call and remembers nothing per instance. The catalog-derived registry
+//! and the synthetic param rows are built once and shared (a 7073-point catalog walk).
 //!
-//! So injection runs on every constructor call and remembers nothing between them. The ctor
-//! builds a fresh list each time, which makes re-injection the correct behaviour rather than a
-//! hazard, and makes bookkeeping the only thing that can be wrong -- as it twice was, first as a
-//! process-wide flag and then as a `this`-pointer table that a recycled menu-heap address
-//! defeats. What is shared is the catalog-derived registry and the synthetic param rows, built
-//! once: a pin does not own its param row, and rebuilding them per open would both leak and drag
-//! a 7073-point catalog walk into the frame where the player opens the map.
+//! First measurement before any write: rows=420, capacity=474, 54 spare, vftable `0x142ad82a8`,
+//! `356160 / 0x350` dividing exactly. So the append reserves rather than assuming room.
 //!
-//! The observation that shipped first measured the list before anything was written: rows=420,
-//! capacity=474, **54 spare**, vftable `0x142ad82a8`, and `356160 / 0x350` dividing exactly. That
-//! is why the append reserves rather than assuming room.
+//! Every step is fail-closed:
 //!
-//! Every step is fail-closed, because the failure modes here are not soft:
-//!
-//! * allocation failure inside the reserve is a **hard `DLPanic`**, not a null return, and both
+//! * allocation failure inside the reserve is a hard `DLPanic`, not a null return, and both
 //!   buffers are alive during it -- so the pin set is capped per-block (365, ~310 KB) rather
 //!   than per-point (7073, ~5.8 MB);
 //! * the reserve happens **once** with the final count; per-row reserves copy-construct every
@@ -52,27 +30,22 @@
 //! * the temp row is destroyed with the engine's dtor, never `free`;
 //! * `end` is re-read every iteration and written back, exactly as the ctor's own append does.
 //!
-//! If any check fails the append is skipped and the reason is logged. A map without invasion
-//! pins is a disappointment; a corrupted MenuHeap is a crash.
+//! If any check fails the append is skipped and the reason is logged.
 //!
-//! # Hooking rules this module obeys
+//! # Hooking rules
 //!
-//! * Every detour goes through the `er_hook` union, never a bare `MhHook`. Two MinHook instances
-//!   patching one prologue corrupt each other's trampolines, and `er_quickload.dll` may be
-//!   loaded alongside this DLL.
+//! * Every detour goes through the `er_hook` union: two MinHook instances patching one prologue
+//!   corrupt each other's trampolines, and `er_quickload.dll` may be loaded alongside.
 //! * Nothing is patched until [`crate::map_seams::verify_seam`] has re-read the live prologue.
 //! * A handler that finds no trampoline does not invent a return value -- see
 //!   [`worldmap_viewmodel_ctor_hook`].
 //!
 //! # Open hazard
 //!
-//! The RE contract says to enter the ctor trampoline by JMP, never CALL: the prologue is
-//! `mov rax, rsp` and later frame references derive from it, so a pushed return address shifts
-//! the frame. This handler CALLs the trampoline and it worked live (the ctor ran, the list read
-//! back coherent, the world loaded) -- most likely because the ctor takes <= 4 register args and
-//! builds its own frame with `sub rsp, 0x170`, leaving a shifted-but-self-consistent anchor. One
-//! success is not proof. If a fifth stack argument or a caller-frame-relative read is ever found
-//! in this ctor, the call form breaks and this must become a JMP-entry trampoline.
+//! The ctor prologue is `mov rax, rsp`, so the RE contract says enter its trampoline by JMP. This
+//! handler CALLs it and that worked live, `INFERRED` because the ctor takes <= 4 register args and
+//! builds its own frame with `sub rsp, 0x170`. A fifth stack argument or a caller-frame-relative
+//! read in this ctor would break the call form.
 //!
 //! # Addresses
 //!
@@ -85,21 +58,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use er_game_base::fnv1a::{fnv1a64, fnv1a64_mix};
 
 use crate::map_seams::WORLDMAP_VIEWMODEL_CTOR;
-// `verify_seam` reads live process memory, so it only exists on the game target. The import has
-// to be gated with it: an ungated `use` of a `cfg(windows)` item fails the host build outright,
-// which took this crate's unit tests -- the pin-list geometry and span-table checks that need no
-// game at all -- out of reach on Linux.
+// Gated like the item, or the host test build fails.
 #[cfg(windows)]
 use crate::map_seams::verify_seam;
 
 mod install;
 mod msb_catalog;
 
-// The two extracted modules are children, not siblings, so nothing here had to change visibility
-// to be reachable from them -- a child sees its parent's private items. Only the reverse needs
-// spelling out, which is what these re-exports are. Every path a caller outside this module used
-// before the split still resolves: `crate::map_hooks::msb_coverage`, `::install_map_observers`,
-// `::record_place_name` and the rest are unmoved as far as any caller can tell.
 #[cfg(windows)]
 pub use install::install_map_observers;
 use msb_catalog::msb_has_observed;
@@ -127,38 +92,27 @@ pub const PIN_ROW_STRIDE: usize = 0x350;
 /// Trampoline to the original ViewModel ctor, installed by the union.
 static ORIG_WORLDMAP_VIEWMODEL_CTOR: AtomicUsize = AtomicUsize::new(0);
 
-/// How many times the ctor hook has fired. Measured >1 in practice, which refuted the original
-/// "once per session" assumption -- but the replacement "once per map view" was wrong too. The
-/// static call graph pins it: one ViewModel per world entry, destroyed with `MoveMapStep`. So a
-/// value above 1 counts map moves, not layer toggles or map opens.
+/// How many times the ctor hook has fired: one ViewModel per world entry, destroyed with
+/// `MoveMapStep` (static call graph), so this counts map moves, not opens or layer toggles.
 static VIEWMODEL_CTOR_HITS: AtomicUsize = AtomicUsize::new(0);
-/// The ViewModel the last injection wrote into. Exactly one is ever alive.
-///
-/// Kept only to recognise the object the recorded span belongs to. It is never the authority --
-/// see [`authoritative_view_model`], which reads the engine's own slot.
+/// The ViewModel the last injection wrote into, kept only to recognise the object the recorded
+/// span belongs to; [`authoritative_view_model`] is the authority.
 pub(crate) static LIVE_VIEW_MODEL: AtomicUsize = AtomicUsize::new(0);
 
 /// `CSPopupMenu+0x250` -- `CS::WorldMapViewModel*`, the engine's single authoritative slot.
-///
-/// Allocated by `FUN_1407ed840` only when this field is NULL, and freed and NULLED by
-/// `FUN_1407ed790` from `~MoveMapStep`. So reading it live cannot return a destroyed ViewModel,
-/// which a stored pointer very much can: MenuHeap recycles a freed 0x450 block at the same size
-/// class, and its pages stay mapped, so no amount of fault-tolerant reading detects the swap.
-/// That is exactly how 456 rows got written inside other objects on 2026-08-05.
+/// Allocated by `FUN_1407ed840` only when null, freed and nulled by `FUN_1407ed790` from
+/// `~MoveMapStep`, so reading it live cannot return a destroyed ViewModel. A stored pointer can:
+/// MenuHeap recycles a freed 0x450 block and its pages stay mapped (456 rows written inside other
+/// objects, 2026-08-05).
 pub const POPUP_MENU_WORLD_MAP_VIEW_MODEL_OFFSET: usize = 0x250;
 
 /// `WorldMapViewModel+0x08` -- the currently attached `CS::WorldMapDialog`, or null.
-///
-/// `FUN_140886750(viewModel, dialog)` is a compare-and-clear on this field and is called from the
-/// dialog's destructor, so the slot is the engine's own "is the map open" answer. Reading it needs
-/// no hook of ours, which matters: the obvious place to hook (`FUN_1409cef10`) takes seven
-/// arguments, and the union dispatcher forwards four.
+/// `FUN_140886750(viewModel, dialog)` compare-and-clears it from the dialog's destructor, so the
+/// slot is the engine's own "is the map open" answer (the obvious hook, `FUN_1409cef10`, takes
+/// seven arguments; the union forwards four).
 pub const VIEW_MODEL_ATTACHED_DIALOG_OFFSET: usize = 0x08;
 
-/// The live ViewModel, read from the engine's own slot rather than remembered.
-///
-/// `None` means there is no world map right now (no `MoveMapStep`), which is a refusal, not an
-/// error.
+/// The live ViewModel, read from the engine's own slot. `None` means no world map right now.
 #[cfg(windows)]
 pub(crate) fn authoritative_view_model() -> Option<usize> {
     use fromsoftware_shared::FromStatic;
@@ -177,26 +131,15 @@ pub(crate) fn authoritative_view_model() -> Option<usize> {
     None
 }
 
-/// Whether a world-map dialog is currently attached to `view_model`.
+/// Whether a world-map dialog is currently attached to `view_model`. A dialog holds raw row
+/// pointers (`CS::WorldMapWarpData+0x08`) and its clip pool caches the list base, so rows must not
+/// be retargeted while one is alive.
 ///
-/// A dialog holds raw row pointers (`CS::WorldMapWarpData+0x08`) and its clip pool caches the list
-/// base, so it is the thing that must not be alive while rows are being retargeted.
-///
-/// The field is written by exactly two functions, a matched compare-and-set pair, both proven
-/// against the 1.16.2 image: the attach `0x140886540` (`MOV [RCX+0x8],RDX` at `0x14088654a`), whose
-/// only caller is `CS::WorldMapDialogBase`'s constructor at `0x1409beeba`, and the detach
-/// `0x140886750` (`MOV [RCX+0x8],0`) from that dialog's destructor. The `WorldMapViewModel`
-/// constructor (2.7.2.0 `0x140886a50`, 1.16.2 `0x1408855b0`) zeroes it unconditionally four
-/// instructions in. So the slot is null exactly while no world-map dialog object is alive --
-/// opening the map, not entering the world, is what closes this gate.
-///
-/// # It fails closed, and the first version did not
-///
-/// An unreadable slot returns `true`. Reading it with `is_some_and` instead reported an unreadable
-/// slot as "no dialog attached" and let the caller write rows -- inverted, because a read that
-/// fails is the case where it is least known whether a dialog is holding raw row pointers into the
-/// buffer about to be retargeted. The `cfg(not(windows))` stub below has always returned `true`;
-/// this is the Windows path agreeing with it.
+/// Written by exactly two functions (1.16.2 image): attach `0x140886540` (`MOV [RCX+0x8],RDX` at
+/// `0x14088654a`, only caller `CS::WorldMapDialogBase`'s ctor at `0x1409beeba`) and detach
+/// `0x140886750` (`MOV [RCX+0x8],0`) from its destructor; the `WorldMapViewModel` ctor (2.7.2.0
+/// `0x140886a50`, 1.16.2 `0x1408855b0`) zeroes it four instructions in. An unreadable slot fails
+/// closed (`true`), as the host stub does.
 #[cfg(windows)]
 pub(crate) fn map_dialog_is_attached(view_model: usize) -> bool {
     unsafe { er_game_base::mem::safe_read_usize(view_model + VIEW_MODEL_ATTACHED_DIALOG_OFFSET) }
@@ -303,19 +246,13 @@ pub const ROW_PARAM_POINTER_OFFSET: usize = 0x240;
 /// Row field `+0x50` -- the bonfire entity id the ctor copies from param `+0x08`.
 pub const ROW_ENTITY_ID_OFFSET: usize = 0x50;
 /// Row field `+0x248` -- the icon id (a GFx frame number), copied from param `+0x1C` when the row
-/// is built.
-///
-/// Writing it on a live row is the only way to change a pin that already exists. Rebuilding is not
-/// available: measured 2026-08-05, closing and reopening the world map does not re-run the
-/// ViewModel constructor (`opens=2` with no `ctor #3`), so the pin list outlives every open. The
-/// ctor fires on a world entry (travel / area transition) -- not on open, and not on a layer switch.
-///
-/// This is one of four, and writing only it is why the map did not change. See
+/// is built. Writing live rows is the only way to change an existing pin: reopening the map does
+/// not re-run the ctor (2026-08-05, `opens=2` with no `ctor #3`). One of four; see
 /// [`ROW_ICON_DESCRIPTOR_OFFSETS`].
 pub const ROW_ICON_ID_OFFSET: usize = 0x248;
 
 /// Every icon descriptor a pin row carries. The drawn frame is the first DWORD of one of them, and
-/// the engine — not us — decides which.
+/// the engine decides which.
 ///
 /// `CS::WorldMapWarpPinData` (vftable `0x142ad8228`, `sizeof == 0x350`, which is the row stride)
 /// embeds four 0x40-byte icon descriptors, seeded by its constructor (2.7.2.0 `0x14088cc50`,
@@ -340,24 +277,15 @@ pub const ROW_ICON_ID_OFFSET: usize = 0x248;
 ///
 /// `FUN_140d25b30` walks slots 0..7 of the row's `BonfireWarpParam*` (`+0x240`), checking an event
 /// flag id at `param+0x30/0x3c/0x48/0x54/0x60/0x6c/0x78/0x84` and returning 1 when the matching
-/// byte at `param+0x90+i` is 1. Our synthetic param rows do not model those fields, so which
-/// descriptor the engine reads from is not something this DLL controls.
-///
-/// So every icon write goes to all four. A row we injected should show our marker whatever the
-/// engine concludes about it, and overwriting the "forbidden" variants costs nothing: they exist to
-/// grey out a warp the player has not unlocked, which is meaningless for a pin we invented.
-///
-/// Writing only `0x248` — and as a `u16` — is what produced the reported symptom: the log showed
-/// correct tiers on every pin (`chosen=0 untouched=486 excluded=48`), the rows were rebuilt from
-/// scratch by a fresh injection, and the map still looked identical.
+/// byte at `param+0x90+i` is 1. Our synthetic param rows do not model those fields, so every icon
+/// write goes to all four (the "forbidden" variants grey out unlocked-only warps, meaningless for
+/// an injected pin).
 pub const ROW_ICON_DESCRIPTOR_OFFSETS: [usize; 4] = [0x248, 0x288, 0x2c8, 0x308];
 
 /// Set every icon descriptor on a row, so the drawn frame changes whichever one the engine picks.
-///
-/// The field is a full `u32`: the constructor stores the param's `u16` zero-extended
-/// (`*(uint *)&this->field_0x248 = (uint)iconId`) and the consumer reads a whole dword
-/// (`0x140749cf4: mov edx,[rdx]`). A `u16` write only ever worked by accident, because the upper
-/// half happened to be zero.
+/// A full `u32`: the ctor stores the param's `u16` zero-extended
+/// (`*(uint *)&this->field_0x248 = (uint)iconId`) and the consumer reads a dword
+/// (`0x140749cf4: mov edx,[rdx]`).
 ///
 /// # Safety
 /// `row` must be a pin row this DLL owns, already verified against the param slab.
@@ -370,18 +298,13 @@ pub(crate) unsafe fn write_row_icon(row: usize, icon: u16) {
     }
 }
 
-/// The icon the engine would draw from the normal descriptor, as a full dword.
-///
-/// Read back as `u32` to match the write. A `u16` read cannot tell a correctly-written row from one
-/// whose upper half is stale, which would make the "did this stick?" comparison lie.
+/// The icon the engine would draw from the normal descriptor, as a full dword to match the write.
 ///
 /// # Safety
 /// `row` must be a readable pin row.
 #[cfg(windows)]
 pub(crate) unsafe fn read_row_icon(row: usize) -> Option<u32> {
-    // Read as i32 and reinterpret: the field is a dword and `safe_read_u32` does not exist. The
-    // sign is meaningless here -- an icon id is a small positive frame number, and a negative
-    // reading is a value that will simply never equal the id being compared against.
+    // `safe_read_u32` does not exist; the sign is meaningless for a frame number.
     unsafe { er_game_base::mem::safe_read_i32(row + ROW_ICON_ID_OFFSET) }
         .map(|value| value.cast_unsigned())
 }
@@ -389,17 +312,12 @@ pub(crate) unsafe fn read_row_icon(row: usize) -> Option<u32> {
 /// 2 Shadow Lands). `UpdateVisible` clears the draw flag unless the active layer's bit is set, so
 /// zero here is an invisible row on every layer.
 pub const ROW_LAYER_MASK_OFFSET: usize = 0x60;
-/// Row field `+0x08` -- `CS::WorldMapPinDataBase`'s per-row id.
-///
-/// Assigned from a global counter by the base constructor, but copied by the copy-ctor, which
-/// is how every injected row ends up sharing one value unless it is stamped. The marker draw
-/// treats it as a change-detection token, not as an identity: see the stamp in [`inject_pins`].
+/// Row field `+0x08` -- `CS::WorldMapPinDataBase`'s per-row id, from a global counter in the base
+/// ctor but copied by the copy-ctor, so injected rows are stamped ([`inject_pins`]). The marker
+/// draw uses it as a change-detection token.
 pub const ROW_ID_OFFSET: usize = 0x08;
-/// First id stamped into an injected row's `+0x08`.
-///
-/// Chosen far above the engine's own counter, which starts at 0 and increments per constructed
-/// pin (a map holds a few hundred), so an injected row's id can never alias a shipped one. It is
-/// deliberately not `-1`: the engine treats `-1` as its counter's wrap sentinel.
+/// First id stamped into an injected row's `+0x08`: far above the engine's counter (from 0, a few
+/// hundred pins), and not `-1`, the counter's wrap sentinel.
 pub const INJECTED_ROW_ID_BASE: i32 = 0x4000_0000;
 
 /// `WorldMapCoordinates` -- the 8 bytes a pin renders at (`row+0x10`).
@@ -423,12 +341,9 @@ pub struct BonfireLookupResult {
 #[repr(C, align(8))]
 struct TempPinRow([u8; PIN_ROW_STRIDE]);
 
-/// Fields sampled off a real row so synthetic pins behave like shipped ones.
-///
-/// Sampling beats guessing: the subcategory id decides which tab a row lands in, the category
-/// bits decide whether it survives the caller's mask, and the label text id is re-resolved from
-/// the live param row by vtable `+0x38` -- so a fabricated text id blanks the name later even
-/// when construction looked right.
+/// Fields sampled off a real row so synthetic pins behave like shipped ones: the subcategory id
+/// picks the tab, the category bits decide the caller's mask, and the label text id is re-resolved
+/// from the live param row by vtable `+0x38`.
 #[derive(Clone, Copy, Debug)]
 struct DonorParamFields {
     subcategory_id: i32,
@@ -439,33 +354,20 @@ struct DonorParamFields {
     donor_row_index: usize,
 }
 
-/// How far to scan for a usable donor. The shipped list is ~420 rows and a filter-passing grace
-/// appears far earlier; an unbounded scan on the game thread is not worth the risk.
+/// How far to scan for a usable donor (the shipped list is ~420 rows; a grace appears far earlier).
 const MAX_DONOR_SCAN_ROWS: usize = 128;
 
-/// Half-open address spans covering the rows we appended, one entry per injection.
-///
-/// A filter callback is "ours" when the row falls inside any recorded span -- an address test,
-/// which stays correct even though the reserve relocated the buffer, because a span is recorded
-/// after the reserve.
-///
-/// A table rather than one pair, because more than one ViewModel is alive at a time and each has
-/// its own row buffer. With a single pair, the newest injection overwrote the span of every older
-/// live view, so the filter observer stopped recognising that view's rows and under-counted
-/// `ours` -- turning the visibility oracle into a source of false negatives exactly when there is
-/// more than one map view to explain. Oldest entries are overwritten once the table is full,
-/// which is harmless: a ViewModel that old has been destroyed and its rows freed.
+/// Half-open address spans covering the rows we appended, one entry per injection, recorded after
+/// the reserve so the test stays correct after relocation. Oldest entries are overwritten once the
+/// table is full.
 const MAX_INJECTED_SPANS: usize = 16;
 static INJECTED_SPANS: [(AtomicUsize, AtomicUsize); MAX_INJECTED_SPANS] =
     [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; MAX_INJECTED_SPANS];
 /// Next span slot to write, monotonically increasing and taken modulo the table size.
 static INJECTED_SPAN_CURSOR: AtomicUsize = AtomicUsize::new(0);
 
-/// Write one span into `spans`, wrapping at the end of the table.
-///
-/// Split from [`record_injected_span`] so the wrap and containment rules can be tested against a
-/// caller-owned table: the global one is shared process-wide, and tests that mutate it would
-/// evict each other's entries when the harness runs them in parallel.
+/// Write one span into `spans`, wrapping at the end of the table. Takes the table so tests use
+/// their own rather than racing on the global.
 fn record_span(
     spans: &[(AtomicUsize, AtomicUsize)],
     cursor: &AtomicUsize,
@@ -473,8 +375,7 @@ fn record_span(
     end: usize,
 ) {
     let slot = cursor.fetch_add(1, Ordering::SeqCst) % spans.len();
-    // End first: a concurrent reader that sees a non-zero begin must already see a valid end,
-    // otherwise it would test against an empty span and report a row of ours as not ours.
+    // End first: a reader that sees a non-zero begin must already see a valid end.
     spans[slot].1.store(end, Ordering::SeqCst);
     spans[slot].0.store(begin, Ordering::SeqCst);
 }
@@ -497,29 +398,17 @@ fn row_is_ours(row: usize) -> bool {
     span_contains(&INJECTED_SPANS, row)
 }
 
-/// The ViewModel whose rows the last injection appended to, and the exact span it appended.
-///
-/// One slot, not a table, and it crashed the game to learn why. There is exactly one ViewModel
-/// alive at a time (`CSPopupMenu+0x250`, built in `STEP_MoveMap_Init`, freed in `~MoveMapStep` --
-/// see [`crate::map_seams::WORLDMAP_VIEWMODEL_CTOR`]). A version of this module walked every
-/// recorded span on the belief that several views were live at once; three of the four spans then
-/// pointed into freed MenuHeap, and a live run repainted 456 rows inside memory that had been handed
-/// to something else. Freed heap pages stay mapped, so a fault-tolerant read succeeds and returns
-/// whatever now lives there -- the read cannot be the safety net.
+/// The ViewModel whose rows the last injection appended to, and the exact span it appended. One
+/// slot: exactly one ViewModel is alive at a time (`CSPopupMenu+0x250`, built in
+/// `STEP_MoveMap_Init`, freed in `~MoveMapStep`), and older spans point into freed MenuHeap that
+/// still reads fine (456 rows repainted inside other objects once).
 pub(crate) static LIVE_LIST_BEGIN: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static LIVE_SPAN_BEGIN: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static LIVE_SPAN_END: AtomicUsize = AtomicUsize::new(0);
 
-/// Bounds of the leaked synthetic param-row slab, used as the row-ownership test.
-///
-/// A row of ours points at a param row inside a single contiguous allocation this module leaked and
-/// never frees. Requiring `row+0x240` to land inside it is a full 64-bit pointer match against an
-/// address only we hand out.
-///
-/// The previous test -- "is `row+0x08` in `[0x4000_0000, 0x5000_0000)`" -- sounded specific and was
-/// worth about four BITS: it accepts any word whose high byte is `0x40..0x4F`, i.e. roughly one
-/// garbage word in sixteen. Against ~1500 stale rows that is ~90 false positives per pass, and the
-/// live run produced far more than that. Calling it self-validating did not make it so.
+/// Bounds of the leaked synthetic param-row slab, used as the row-ownership test: `row+0x240`
+/// inside it is a full 64-bit pointer match against an address only we hand out. (The id stamp
+/// range alone accepts about one garbage word in sixteen.)
 pub(crate) fn param_slab_bounds() -> Option<(usize, usize)> {
     let begin = SHARED_PARAM_ROWS_PTR.load(Ordering::SeqCst);
     let len = SHARED_PARAM_ROWS_LEN.load(Ordering::SeqCst);
@@ -532,10 +421,8 @@ pub(crate) fn param_slab_bounds() -> Option<(usize, usize)> {
     ))
 }
 
-/// Whether `row` is genuinely one of ours: it points into our param slab and carries our stamp.
-///
-/// Both, not either. The slab test is what makes it safe; the stamp test is what keeps the index
-/// recoverable.
+/// Whether `row` is genuinely one of ours: it points into our param slab (safety) and carries our
+/// stamp (recoverable index).
 pub(crate) fn row_is_verifiably_ours(row: usize, slab: (usize, usize)) -> Option<usize> {
     let param = unsafe { er_game_base::mem::safe_read_usize(row + ROW_PARAM_POINTER_OFFSET) }?;
     if param < slab.0 || param >= slab.1 {
@@ -551,32 +438,20 @@ pub(crate) fn row_is_verifiably_ours(row: usize, slab: (usize, usize)) -> Option
     Some((param - slab.0) / er_invasion_warp_core::param_row::SYNTHETIC_PARAM_ROW_LEN)
 }
 
-/// Whether a `+0x08` id is one this module stamped. Split out so the range rule is testable
-/// without a live row to read.
-///
-/// Not an ownership test on its own -- see [`param_slab_bounds`].
+/// Whether a `+0x08` id is one this module stamped. Not an ownership test on its own -- see
+/// [`param_slab_bounds`].
 pub(crate) const fn id_is_our_stamp(id: i32) -> bool {
     let delta = id.wrapping_sub(INJECTED_ROW_ID_BASE);
     delta >= 0 && delta < STAMP_SPACE
 }
 
-/// The id to stamp into row `index` for restyle generation `generation`.
-///
-/// The generation is what makes a RESTYLE visible. The marker draw treats `row+0x08` as a
-/// change-detection token: it rebinds a clip to a row -- and only then re-reads the icon and issues
-/// `GotoAndStop(frame)` -- when its cached id for that sprite slot differs from the row's. So
-/// rewriting `row+0x248` on its own changes a field nothing will look at again, and the clip keeps
-/// drawing the frame it was bound with. That is why marking a location and reopening the map
-/// changed nothing on screen: the icon byte was being rewritten, correctly, into a row the renderer
-/// had already finished with.
-///
-/// Bumping the generation alongside the icon forces the mismatch, so the next draw rebinds and
-/// picks the new frame up. Each row keeps a distinct id within a generation, which the same draw
-/// path requires for a different reason: duplicate ids make it skip the rebind and leave one pin's
-/// icon on another pin's coordinates.
+/// The id to stamp into row `index` for restyle generation `generation`. The marker draw rebinds a
+/// clip (re-reading the icon and issuing `GotoAndStop(frame)`) only when its cached id for that
+/// sprite slot differs from `row+0x08`, so a restyle bumps the generation. Ids are distinct within
+/// a generation: duplicates make the draw skip the rebind and put one pin's icon on another's
+/// coordinates.
 pub(crate) const fn stamped_row_id(generation: u32, index: usize) -> i32 {
-    // Low 20 bits index (the largest list measured is ~1000 rows), next 8 the generation. The whole
-    // field stays inside the positive space above the base, far from the engine's own counter.
+    // Low 20 bits index (largest list measured ~1000 rows), next 8 the generation.
     let packed = ((generation as usize & 0xff) << 20) | (index & 0x000f_ffff);
     INJECTED_ROW_ID_BASE.wrapping_add(packed as i32)
 }
@@ -589,25 +464,15 @@ pub(crate) static DORMANT_SPAN_BEGIN: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static DORMANT_SPAN_END: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static DORMANT_NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
 
-/// Rows appended beyond the real pin set, held invisible until a later harvest claims one.
+/// Rows appended beyond the real pin set, held invisible until a later harvest claims one. The pin
+/// row vector can only be grown by `FUN_140888aa0` (2.7.2.0 `0x140889f40`), whose two call sites
+/// are both inside the ViewModel ctor, and growing frees the old buffer under every raw row pointer
+/// a `CS::WorldMapWarpData` holds. So every row that could be needed exists from the ctor, and a
+/// later change is an in-place field write.
 ///
-/// This is the whole answer to "WITHOUT A WORLD ENTRY". The pin row vector can only be grown by
-/// `FUN_140888aa0` (2.7.2.0 `0x140889f40`), which has exactly two call sites, both inside the
-/// ViewModel constructor -- and growing frees the old buffer, dangling every raw row pointer a
-/// `CS::WorldMapWarpData` holds. So there is no safe moment to APPEND later, and 20 independent
-/// adversarial reviews of a late-append design all converged on the same conclusion. Refusing to
-/// relocate is a property; guarding a relocation is a check, and a check is what failed on
-/// 2026-08-05.
-///
-/// Instead every row that could ever be needed exists from the constructor, and a later change is a
-/// plain in-place field write to a row that is already there. Nothing moves, so nothing dangles.
-///
-/// Sized from what a top-up must absorb: only what becomes resident between two world entries.
-/// Warping into a dungeon is a world entry, so the case that needs headroom is the reported one --
-/// the constructor runs during the loading screen, before the destination's `MsbResCap`s exist, and
-/// that map's points arrive seconds later. The largest single map is 168 raw points; 512 rows
-/// covers it several times over at 0x350 bytes each, i.e. ~424 KiB of MenuHeap against the
-/// ~402 KiB the shipped 420 rows already occupy.
+/// Sized for what becomes resident between two world entries (the ctor runs before the
+/// destination's `MsbResCap`s exist): the largest single map is 168 raw points; 512 rows at 0x350
+/// bytes is ~424 KiB of MenuHeap beside the ~402 KiB the shipped 420 rows occupy.
 pub(crate) const DORMANT_ROW_COUNT: usize = 512;
 
 /// Restyle generation, bumped every time the pin tiers actually change.
@@ -616,8 +481,7 @@ pub(crate) static RESTYLE_GENERATION: AtomicUsize = AtomicUsize::new(0);
 /// Filter verdicts for our rows: how many were asked about, and how many were accepted.
 static FILTER_QUERIES_OURS: AtomicUsize = AtomicUsize::new(0);
 static FILTER_PASSES_OURS: AtomicUsize = AtomicUsize::new(0);
-/// Same for the shipped rows, as a control: if the shipped rows also fail, the mask being used
-/// is simply not one our rows were ever going to match, and the fault is not in our fields.
+/// Same for the shipped rows, as a control for the mask.
 static FILTER_QUERIES_SHIPPED: AtomicUsize = AtomicUsize::new(0);
 static FILTER_PASSES_SHIPPED: AtomicUsize = AtomicUsize::new(0);
 /// Log only the first few verdicts; the filter runs once per row per list build.
@@ -628,36 +492,25 @@ static ORIG_ROW_FILTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Pins appended by the most recent injection.
 static PINS_INJECTED: AtomicUsize = AtomicUsize::new(0);
-/// Injections that actually appended at least one pin, for the whole session. Paired with
-/// [`VIEWMODEL_CTOR_HITS`] this is the oracle for "every map open got pins": the two must stay
-/// equal. A gap is the bug, and it is visible in RAM without looking at the screen.
+/// Injections that appended at least one pin this session; must stay equal to
+/// [`VIEWMODEL_CTOR_HITS`].
 static INJECTIONS_PERFORMED: AtomicUsize = AtomicUsize::new(0);
-/// Ctor calls that reached [`inject_pins`] and appended nothing. Non-zero means a map view was
-/// left bare, and the log line above the increment says why.
+/// Ctor calls that reached [`inject_pins`] and appended nothing (each logs why).
 static INJECTIONS_SKIPPED: AtomicUsize = AtomicUsize::new(0);
 
-/// The leaked param rows and registry, built once and shared by every ViewModel.
-///
-/// A pin does not own its param row, so one immutable set serves every view. Building them per
-/// injection would leak a fresh copy of both on every single map open -- and now that injection
-/// runs on every ctor rather than once, that is a per-open leak of ~365 param rows plus a
-/// 365-entry registry, which is a slow but real memory bleed for a player who opens the map a
-/// hundred times.
+/// The leaked param rows and registry, built once and shared by every ViewModel (a pin does not
+/// own its param row; per-injection copies would leak ~365 rows per world entry).
 static SHARED_PARAM_ROWS_PTR: AtomicUsize = AtomicUsize::new(0);
 static SHARED_PARAM_ROWS_LEN: AtomicUsize = AtomicUsize::new(0);
-/// Icon frame the cached rows currently carry, so a change can be detected and re-stamped.
-/// `usize::MAX` until the first stamp, which no real frame number can collide with.
+/// Icon frame the cached rows currently carry; `usize::MAX` until the first stamp.
 static SHARED_PARAM_ROWS_ICON: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// Signature of the spawn table the cached registry was built from.
 static CATALOG_SIGNATURE: AtomicUsize = AtomicUsize::new(0);
 
-/// A cheap fingerprint of a pin set, used to notice that the loaded spawn table changed.
-///
-/// It folds every target's block and its position, because a mod can move a spawn without
-/// changing how many there are -- counting alone would call an ersc-rewritten table identical to
-/// the vanilla one and keep serving stale pins. This is not a cryptographic digest and does not
-/// need to be; it needs to change when the data changes.
+/// A cheap (non-cryptographic) fingerprint of a pin set, used to notice that the loaded spawn
+/// table changed. Folds every target's block and position, since a mod can move a spawn without
+/// changing the count.
 fn catalog_signature(registry: &er_invasion_warp_core::map_surface::InvasionRowRegistry) -> usize {
     let mut hash = fnv1a64(b"");
     let mut mix = |value: u64| {
@@ -674,28 +527,11 @@ fn catalog_signature(registry: &er_invasion_warp_core::map_surface::InvasionRowR
     hash as usize
 }
 
-// There is deliberately no "already injected" bookkeeping.
-//
-// (Section rationale for the injection strategy below -- Not documentation for `sample_donor`.
-// Written as `///` it was silently attached to that function as its doc comment.)
-//
-// Two earlier shapes both failed, and they failed for the same underlying reason:
-//
-// * a process-wide flag left every map view after the first with no pins;
-// * keying on the ViewModel's `this` pointer fixed the *observed* case (two live instances at
-//   different addresses) but is only as good as the assumption that a later ViewModel never
-//   lands where an earlier one was. These objects are allocated out of a menu heap and freed
-//   when the map closes, so a reopen reusing the address is not exotic -- it is the normal
-//   behaviour of a size-bucketed allocator. Under that dedupe, the reopen is silently skipped
-//   and the map is bare, which is precisely the reported symptom.
-//
-// Injection is idempotent-by-construction instead: the ctor builds a fresh row list every time
-// it runs (measured -- `rows=420` on both observed instances, never 785), so "has this list
-// already got our pins" is answerable from the list itself and the answer is always "no" at the
-// ctor epilogue. Nothing needs to be remembered between calls, so nothing can be remembered
-// wrong.
+// No "already injected" bookkeeping: the ctor builds a fresh row list every time (`rows=420` on
+// both observed instances, never 785), and a recycled menu-heap address defeats `this`-keyed
+// dedupe.
 
-/// Read the donor fields off the first existing row.
+/// Read the donor fields off the first existing row that would pass the row filter.
 ///
 /// # Safety
 /// Game thread; `begin` must point at a constructed row.
@@ -705,10 +541,8 @@ unsafe fn sample_donor(begin: usize, row_count: usize) -> Option<DonorParamField
         CATEGORY_BITS_MASK, PARAM_CATEGORY_BITS_OFFSET, PARAM_ICON_ID_OFFSET,
         PARAM_LABEL_TEXT_ID_BASE, PARAM_SUBCATEGORY_ID_OFFSET,
     };
-    // Scan -- do not just take row 0. Measured live, the first shipped row has
-    // `category_bits == 0x0` and `subcategory == 0`, and cloning it produces pins the row
-    // filter discards: FUN_14088be50 requires `(row+0x60 & category_mask) != 0`. A donor is
-    // only useful if it would itself survive that test.
+    // Not row 0: it has `category_bits == 0x0`, and FUN_14088be50 requires
+    // `(row+0x60 & category_mask) != 0`.
     for index in 0..row_count.min(MAX_DONOR_SCAN_ROWS) {
         let row = begin + index * PIN_ROW_STRIDE;
         let Some(param) =
@@ -759,13 +593,8 @@ unsafe fn sample_donor(begin: usize, row_count: usize) -> Option<DonorParamField
 
 /// Project a block-local `.aip` point into map space by looping the ViewModel's converters,
 /// exactly as the engine does. `None` when no converter owns the area -- a free fail-closed
-/// filter, so an unplaceable point never becomes a pin.
-///
-/// # Why the address is a parameter
-///
-/// It was `base + CONVERT_MSB_COORDS_TO_MAP_COORDS.rva`, transmuted per target, ~365 times per
-/// world load -- 365 calls into whatever 1.17 put at a 1.16.2 address. It is now resolved once by
-/// [`crate::map_seams::call_target`] in `inject_pins`, the one place that can refuse for free.
+/// filter, so an unplaceable point never becomes a pin. The address is resolved once by
+/// [`crate::map_seams::call_target`] in `inject_pins`.
 ///
 /// # Safety
 /// Game thread; `view_model` live; `convert_address` must be the resolved address of
@@ -797,9 +626,6 @@ pub(crate) unsafe fn project_to_map(
             )
         } {
             // `refBlock` sits at converter+0x08; its area is byte 3 of the packed BlockId.
-            // Reporting it distinguishes "an area-61 point matched a DLC converter" from "an
-            // area-61 point was accepted by a base converter and is now drawn at a meaningless
-            // place on the base map" -- the leading hypothesis for the missing DLC pins.
             let converter_area = unsafe { er_game_base::mem::safe_read_u8(converter + 0x0b) };
             return Some((out, index, converter_area.unwrap_or(0)));
         }
@@ -834,9 +660,7 @@ unsafe fn legacy_map_regions_for_view(
         let walked = unsafe {
             er_invasion_warp_core::legacy_map_regions::legacy_regions_for_converter(converter)
         };
-        // The container keeps its own count, so the walk can be checked against the engine
-        // rather than against nothing. Bounded by the same guard the walk uses, so a garbage
-        // read cannot turn into a huge claimed figure.
+        // The container's own count, to check the walk against; bounded like the walk.
         let says = unsafe {
             er_invasion_warp_core::legacy_map_regions::legacy_entry_count_for_converter(converter)
         }
@@ -872,27 +696,17 @@ unsafe fn legacy_map_regions_for_view(
     Vec::new()
 }
 
-/// The legacy projection table, read once and kept for the rest of the process.
-///
-/// One entry per legacy block naming the overworld tile it projects into. Held because the search
-/// needs it on a path the map hooks do not run: `search_ring::ring_with_legacy` is what gives a
-/// player standing in a dungeon a neighbourhood to search, and it is called from the game task
-/// whenever the player's block changes, not when a map is drawn.
-///
-/// Caching for the process is correct rather than a shortcut. The table is the shipped game's own
-/// list of where dungeons sit on the world map: it does not vary with the player, the save, or
-/// which maps are resident. The ViewModel that holds it is rebuilt per world entry, so an
-/// uncached read would also return nothing during the load that a search is most likely to follow.
+/// The legacy projection table (one entry per legacy block naming the overworld tile it projects
+/// into), read once for the process: it is shipped game data, and `search_ring::ring_with_legacy`
+/// needs it from the game task when no ViewModel may exist.
 #[cfg(windows)]
 static LEGACY_REGIONS: Mutex<
     Option<Vec<er_invasion_warp_core::legacy_map_regions::LegacyMapRegion>>,
 > = Mutex::new(None);
 
-/// Every legacy dungeon the world map can place, for the search to build a ring from.
-///
-/// Empty while no world map exists -- before the first `MoveMapStep`, or if the converter tree is
-/// unreadable. An empty answer degrades the ring to grid arithmetic, which is exactly the
-/// behaviour that was there before this existed, so a caller needs no separate path for it.
+/// Every legacy dungeon the world map can place, for the search to build a ring from. Empty while
+/// no world map exists or the converter tree is unreadable, which degrades the ring to grid
+/// arithmetic.
 #[cfg(windows)]
 #[must_use]
 pub(crate) fn legacy_regions_for_search()
@@ -932,22 +746,14 @@ pub(crate) fn legacy_regions_for_search()
 }
 
 /// `DAT_142add468` on 2.7.2.0 (1.16.2 `DAT_142ad82f8`) -- the engine's converter-index ->
-/// map-layer-id table, `{0, 1, 10}` in both images.
-///
-/// Read live rather than hard-coded: if a patch ever reorders the converters, a baked table would
-/// keep assigning confidently wrong layers, whereas a live read that fails its shape check
-/// assigns none.
+/// map-layer-id table, `{0, 1, 10}` in both images. Read live and shape-checked, so a reordered
+/// table assigns no layer rather than wrong ones.
 pub const LAYER_ID_TABLE_RVA: usize = 0x2ad_d468;
-/// Converter slots that have a layer entry. The engine gates every use on `(byte)i < 3`, so a
-/// pin projected by slot 3..7 can never be drawn on any map.
+/// Converter slots that have a layer entry: the engine gates every use on `(byte)i < 3`.
 pub const LAYERED_CONVERTER_COUNT: usize = 3;
 
-/// The single `row+0x60` bit a pin projected by converter `converter_index` must carry.
-///
-/// `None` means "this pin cannot be drawn anywhere" -- an unlayered converter slot, or a table
-/// that is not the `{0, 1, 10}` the RE describes. Both are refusals, not defaults: giving such a
-/// pin a bit anyway is how a marker ends up painted onto a map whose coordinate space it was
-/// never projected into.
+/// The single `row+0x60` bit a pin projected by converter `converter_index` must carry, or `None`
+/// when it cannot be drawn anywhere (unlayered slot, or a table that is not `{0, 1, 10}`).
 #[cfg(windows)]
 #[must_use]
 pub(crate) fn layer_bit_for_converter(
@@ -974,13 +780,10 @@ pub(crate) fn layer_bit_for_converter(
         return None;
     }
     let mut layer_id = table[converter_index];
-    // The underground has no converter of its own. Siofra, Ainsel, Deeproot and Mohgwyn are area
-    // 12, and they reach map space by having the legacy converter rewrite them into an overworld
-    // block, which slot 0 then accepts -- so they arrive here looking like layer 0. The engine
-    // corrects that with exactly this test (`FUN_140887870`: `if (mapId == 0 && areaId == 0x0C)
-    // mapId = 1`), and it is mirrored rather than skipped so the mapping stays right if a catalog
-    // ever does contain area-12 points. The shipped one does not, which is why the underground
-    // map honestly has no invasion pins.
+    // The underground (area 12) has no converter of its own; the legacy converter rewrites it into
+    // an overworld block that slot 0 accepts. The engine corrects it with this test
+    // (`FUN_140887870`: `if (mapId == 0 && areaId == 0x0C) mapId = 1`). The shipped catalog has no
+    // area-12 points.
     if layer_id == 0 && block_area == er_invasion_warp_core::param_row::AREA_UNDERGROUND {
         layer_id = 1;
     }
@@ -997,37 +800,15 @@ pub(crate) fn layer_bit_for_converter(
 /// borrowing a name whose coordinates live in the DLC's frame.
 pub const PARAM_AREA_NO_OFFSET: usize = 0x20;
 
-/// The `PlaceName` text id of the shipped warp row nearest `coords`, or `-1` when there is none.
+/// The `PlaceName` text id of the shipped warp row nearest `coords` (225 shipped warp rows in
+/// areas 60/61 carry one, already projected into map space), same area first, then anywhere, then
+/// `WorldMapPieceParam`. The game has no block-to-place-name function.
 ///
-/// Every injected pin previously carried the donor row's label, so all 365 read "Godrick the
-/// Grafted" -- the donor is a Site of Grace and its name was copied wholesale. The game has no
-/// block-to-place-name function to ask instead, but it does not need one: 225 of the shipped warp
-/// rows in areas 60/61 carry a valid `PlaceName` text id, and they are already sitting in the
-/// list being appended to, already projected into map space by the engine. Naming a pin after the
-/// nearest one costs a walk over resident memory and no engine calls at all.
-///
-/// `-1` is not a harmless "NO NAME". A pin whose eight label text ids are all negative is not
-/// drawn at all: `CS::WorldMapPinData::UpdateVisible` (0x14087afa0) computes the clip's visible
-/// flag at `row+0x0c` as `A && B && C && D`, and for a warp pin `D` reduces to
-/// `FUN_14088bcd0` -- a loop over the 8 labels that returns false unless some
-/// `param+0x30+12i >= 0`. `SetTo` then passes `row+0x0c` straight to the clip. So a nameless pin is
-/// an invisible pin, and the comment that used to sit here ("only -1 produces an empty label") was
-/// describing a label that never gets the chance to be empty.
-///
-/// This is why legacy dungeons were the family that lost icons. The search below is area-locked,
-/// and a legacy block's area byte is its own (10/11/12/13/15/28/30..39/...), so its candidate pool
-/// is only that area's warpable graces. An area with no grace row carrying label kind 0 and a
-/// positive text id yields `-1` for every pin in every dungeon of that area -- all of them
-/// invisible, all of them counted as placed.
-///
-/// So the area lock is now a preference, not a requirement. Its original reason -- keeping a base
-/// pin from borrowing a DLC name whose coordinates live in another frame -- does not apply to a
-/// legacy pin at all: by the time it is projected, `ConvertLegacyDungeonPositionToOverworldPositionForMap`
-/// has already rebased it into the 60/61 overworld frame, so the nearest row in that frame is the
-/// right neighbour to take a name from. Same area first, then anywhere, then `-1`.
-///
-/// A fallback id is still never invented: an id that resolves in no FMG renders the literal
-/// `?PlaceName?` on the pin, so only a real shipped row's id is ever used.
+/// A nameless pin is invisible: `CS::WorldMapPinData::UpdateVisible` (0x14087afa0) computes the
+/// visible flag at `row+0x0c` as `A && B && C && D`, and for a warp pin `D` is `FUN_14088bcd0`, a
+/// loop over the 8 labels that is false unless some `param+0x30+12i >= 0`. A legacy pin may take
+/// a name from another area: `ConvertLegacyDungeonPositionToOverworldPositionForMap` has already
+/// rebased it into the 60/61 frame. An id is never invented (one in no FMG renders `?PlaceName?`).
 ///
 /// # Safety
 /// Game thread; `begin` must point at the first constructed row. Every read is fault-tolerant.
@@ -1044,12 +825,7 @@ pub(crate) unsafe fn nearest_place_name_text_id(
     {
         return text_id;
     }
-    // Both pin scans came up empty, which is the case that used to produce an invisible pin:
-    // a legacy dungeon whose area ships no grace row carrying a positive `PlaceName` label
-    // yields nothing for every pin in that area, and a pin whose eight labels are all negative
-    // is not drawn at all. `WorldMapPieceParam` does not depend on any pin existing, so it
-    // answers where the scan cannot -- at region granularity, which is the right answer for a
-    // dungeon that has no nearer name of its own.
+    // No pin carries a usable name: `WorldMapPieceParam` answers at region granularity.
     unsafe { crate::map_piece_live::place_name_text_id_at(coords.x, coords.z) }
 }
 
@@ -1114,11 +890,8 @@ pub const fn block_area(block_id: u32) -> u8 {
     ((block_id >> 24) & 0xFF) as u8
 }
 
-/// Append the invasion pins to a freshly-constructed ViewModel's row list.
-///
-/// Runs at the ctor epilogue and nowhere else: `CS::WorldMapWarpData+0x08` holds raw pointers
-/// into this buffer, and the reserve below relocates it. At ctor time no dialog exists, so
-/// nothing can be holding a stale pointer.
+/// Append the invasion pins to a freshly-constructed ViewModel's row list, at the ctor epilogue
+/// only (see the module docs).
 ///
 /// # Safety
 /// Game task thread, immediately after the original ctor returned.
@@ -1158,8 +931,7 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
         ));
         return;
     }
-    // Enumerate the icon ids the shipped rows actually use, so a distinct one can be chosen
-    // from what the game has rather than guessed at.
+    // Log the icon ids the shipped rows use.
     {
         use er_invasion_warp_core::param_row::PARAM_ICON_ID_OFFSET;
         let mut seen: Vec<u16> = Vec::new();
@@ -1215,20 +987,9 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
         return;
     };
 
-    // The catalog is RE-read on every injection, and the derived registry is rebuilt only when
-    // the data actually changed.
-    //
-    // The spawn table is not a constant. Seamless Co-op's `ersc.dll` rewrites the invasion spawn
-    // regions the vanilla game ships, and the whole point of reading `CSAutoInvadePoint` live is
-    // that the pins show whatever is actually loaded: vanilla points under a vanilla profile,
-    // ersc's under a Seamless one. An earlier version cached the registry for the session to stop
-    // a per-injection leak, which quietly broke that -- read once before ersc patched and the map
-    // shows the wrong spawns for the rest of the session, with nothing to indicate it.
-    //
-    // The leak is avoided by comparing a cheap signature instead of by refusing to look. Only a
-    // genuine change re-leaks, and injection runs per world load (the ViewModel is built in
-    // `MoveMapStep`), not per frame and not per map open -- so the walk sits inside a load the
-    // player is already waiting through.
+    // The catalog is re-read on every injection (`ersc.dll` rewrites the vanilla invasion spawn
+    // regions, so `CSAutoInvadePoint` must be read live), and the registry is rebuilt (leaking
+    // once more) only when its signature changes. Injection runs per world load.
     let catalog =
         match unsafe { er_invasion_warp_core::invasion_warp::collect_invasion_warp_catalog() } {
             Ok(catalog) => catalog,
@@ -1241,14 +1002,8 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
                 return;
             }
         };
-    // Is this the shipped table, or has a mod rewritten it in memory?
-    //
-    // The count oracle cannot tell: Seamless Co-op modifies invasion locations at runtime, and a
-    // mod that moves points without adding or removing any leaves 365 blocks / 7073 points
-    // looking untouched. This folds every position and yaw into the same canonical form the
-    // on-disk containers hash to, so a moved point is visible. It is also the measurement that
-    // decides whether on-disk data could ever describe what a player will actually encounter --
-    // if the live table differs, offline sources are wrong by construction.
+    // Shipped table or rewritten in memory? Counts (365 blocks / 7073 points) cannot tell, so every
+    // position and yaw is folded into the canonical form the on-disk containers hash to.
     {
         let content: Vec<_> = catalog
             .targets()
@@ -1268,34 +1023,19 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
             }
         ));
     }
-    // The `.aip` table covers areas 60 and 61 only, so on its own it can never put a marker in
-    // Leyndell, Stormveil, Farum Azula, the Haligtree or any cave/catacomb/tunnel. Those maps
-    // carry their invasion spawns as MSB `InvasionPoint` regions instead, which is the branch
-    // `CSBreakInPointManager` takes when `PlayRegionParam.isAutoIntrudePoint` is clear.
-    //
-    // Those regions are per-map and are evicted with the map, so there is no moment at which all
-    // of them are readable. Coverage therefore ACCUMULATES: whatever is resident now is folded in
-    // and remembered, and a map contributes from the first time the player has been near it.
+    // The `.aip` table covers areas 60 and 61 only. Legacy dungeons and caves carry their spawns as
+    // MSB `InvasionPoint` regions (the branch `CSBreakInPointManager` takes when
+    // `PlayRegionParam.isAutoIntrudePoint` is clear), evicted with the map, so coverage
+    // accumulates over the session.
     let (msb_points_now, msb_blocks_now) = unsafe { refresh_msb_catalog() };
     let mut targets = InvasionRowRegistry::from_catalog(&catalog, PinGranularity::PerBlock)
         .targets()
         .to_vec();
     let aip_pins = targets.len();
-    // The two sources overlap. `.aip` is areas 60/61 only, but the MSB harvest reads whatever is
-    // resident -- which includes the overworld blocks the player is standing in. Both sides emit one
-    // representative per block, so an m60 block present in both would stack two markers on the same
-    // spot, and the second would be indistinguishable from the first in the UI while carrying a
-    // different synthetic entity id. Let the `.aip` table win where it has an entry: it is the
-    // table the engine's own auto-invasion path uses for those areas.
-    //
-    // The suppression set is restricted to non-legacy areas. It is keyed on block, but the MSB side
-    // it filters is keyed per point for a legacy dungeon -- so one `.aip` entry for a legacy block
-    // would delete that entire dungeon's per-point set and leave a single representative behind.
-    // That is precisely the "warped into the Haligtree and found one marker where there should have
-    // been dozens" defect the granularity fix was written to end, reachable again through the other
-    // source. The shipped table is areas 60/61 only, but `collect_invasion_warp_catalog` reads
-    // whatever is loaded and Seamless Co-op rewrites that table at runtime -- which is why the
-    // digest check above exists. Deduping overworld blocks is all this was ever for.
+    // The MSB harvest also covers resident overworld blocks, so `.aip` (the engine's own
+    // auto-invasion table there) wins on overworld blocks. Legacy blocks are excluded from the
+    // suppression set: their MSB side is per point, and a runtime-rewritten table could otherwise
+    // delete a whole dungeon's set.
     let aip_blocks: std::collections::BTreeSet<u32> = targets
         .iter()
         .map(|t| t.block.raw())
@@ -1309,20 +1049,10 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
             .filter(|t| !aip_blocks.contains(&t.block.raw())),
     );
     let msb_pins = targets.len() - aip_pins;
-    // A legacy dungeon the player has never entered contributes nothing above: its invasion
-    // points are in its MSB, and an MSB is only readable while its map is resident. That used to
-    // be the end of it -- no marker for Leyndell, Farum Azula, the Haligtree or any catacomb
-    // until the player had physically walked there.
-    //
-    // It does not have to be. The world map already knows where every legacy dungeon sits: the
-    // `WorldMapLegacyConverter` tree carries one entry per legacy block with the map-space origin
-    // the converter adds to. And a warp to such a block needs no coordinate, because
-    // `MoveMapStep` resolves the destination's own spawn after the load. So a block we know
-    // nothing about the inside of is still both drawable and reachable.
-    //
-    // These are placed at the block origin, which the engine's own converter turns into the
-    // dungeon's centre on the map. They are superseded the moment the real points arrive: the
-    // filter below drops any block the precise sources already cover.
+    // A legacy dungeon never entered has no readable MSB yet, but the `WorldMapLegacyConverter`
+    // tree carries one entry per legacy block, and a warp there needs no coordinate (`MoveMapStep`
+    // resolves the destination spawn after the load). So it gets a provisional marker at the block
+    // origin, dropped once precise points cover the block.
     let covered: std::collections::BTreeSet<u32> = targets.iter().map(|t| t.block.raw()).collect();
     let legacy_regions = unsafe { legacy_map_regions_for_view(view_model) };
     let legacy_offered = legacy_regions.len();
@@ -1335,8 +1065,7 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
                 already_precise += 1;
                 return false;
             }
-            // Visited, read, and it genuinely has no invasion points. A marker here would promise
-            // a spawn that does not exist, so retract it rather than leave it standing.
+            // Visited and read with no invasion points: no marker.
             if msb_has_observed(region.block) {
                 read_and_empty += 1;
                 return false;
@@ -1371,15 +1100,7 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
          all, so this is the ONLY source that can mark them)"
     ));
     let fresh = InvasionRowRegistry::from_targets(targets);
-    // The param rows carry a per-location icon, so the cache that serves them has to notice the
-    // user's marks changing -- not just the spawn table.
-    //
-    // This is the bug that made the map look frozen. `catalog_signature` hashes blocks, point
-    // indices and positions; marking a location changes none of those, so the signature matched,
-    // the leaked rows were reused verbatim, and every reopen served icon ids computed at the first
-    // injection. Measured live: three marker frames provably installed, four re-injections, zero
-    // visible change. The pin count did change across those runs (467 -> 500 -> 587) precisely
-    // because those were catalog changes, which is what made the cache look like it was working.
+    // The rows carry a per-location icon, so the cache key includes the user's marks.
     let signature =
         catalog_signature(&fresh) ^ crate::local_invasion_filter::pin_choice_signature();
     let cached_registry = INJECTED_REGISTRY.load(Ordering::SeqCst);
@@ -1414,13 +1135,8 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
         return;
     }
 
-    // Resolve every native call before any work, and refuse as one unit. Five game functions are
-    // called below and each was a hand-built `base + rva` transmuted into a function pointer --
-    // i.e. a call into whatever 1.17 put at a 1.16.2 address. Resolved together and here because
-    // partial success is worse than none: the grow helper runs first and RELOCATES the list's
-    // buffer, so a per-use resolve could enlarge the ViewModel and then find the row ctor
-    // unmapped. Here a refusal is also free -- before the leaked param-row slab and before the
-    // projection loop's ~365 native calls.
+    // Resolve all five native calls before any work and refuse as one unit: the grow helper
+    // relocates the buffer, so partial success is worse than none.
     let (
         Some(convert_address),
         Some(grow_address),
@@ -1444,9 +1160,7 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
         return;
     };
 
-    // Project first. The layer bit a pin must carry is decided by which converter accepted it,
-    // not by anything readable off the block on its own, so the projection has to run before the
-    // param rows are authored rather than after them.
+    // Project first: the layer bit is decided by which converter accepted the pin.
     let projections: Vec<Option<(MapCoordinates, usize, u8)>> = registry
         .targets()
         .iter()
@@ -1460,26 +1174,16 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
         })
         .collect();
 
-    // One param row per pin, leaked on purpose: the pin does not own it, its dtor never touches
-    // it, but IsOpen / the row filter / the label refresh all dereference it on demand for the
-    // rest of the session.
-    // Build the param rows once and share them across every map view. A pin does not own its
-    // param row, so one immutable set serves all views; rebuilding per view would leak a fresh
-    // copy every time the player switched between the overworld, underground and Shadow Lands.
+    // One param row per pin, leaked on purpose and shared: the pin does not own it, but IsOpen,
+    // the row filter and the label refresh dereference it for the rest of the session.
     let cached = SHARED_PARAM_ROWS_PTR.load(Ordering::SeqCst);
     let param_rows: &'static [[u8; SYNTHETIC_PARAM_ROW_LEN]] = if cached != 0 {
         let len = SHARED_PARAM_ROWS_LEN.load(Ordering::SeqCst);
         // SAFETY: leaked on the first injection and never freed or mutated.
         unsafe { core::slice::from_raw_parts(cached as *const [u8; SYNTHETIC_PARAM_ROW_LEN], len) }
     } else {
-        // Pre-sized with dormant HEADROOM, and never grown again.
-        //
-        // Every live row's `+0x240` points into this slab, and `row_is_verifiably_ours` -- the
-        // ownership test that exists because the last crash happened without one -- is a 64-bit
-        // containment check against its bounds. A later `Vec` push and re-leak would REALLOCATE,
-        // leaving every existing row pointing at freed Rust heap and making the ownership test
-        // reject every row it should accept. So the headroom is allocated here, once, at the only
-        // moment anything may move.
+        // Pre-sized with dormant headroom and never grown: every row's `+0x240` points into this
+        // slab, and `row_is_verifiably_ours` checks containment against its bounds.
         let mut rows: Vec<[u8; SYNTHETIC_PARAM_ROW_LEN]> =
             Vec::with_capacity(wanted + DORMANT_ROW_COUNT);
         let (mut tier_chosen, mut tier_untouched, mut tier_excluded) = (0_usize, 0, 0);
@@ -1487,10 +1191,8 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
             let Some(entity_id) = registry.entity_id_at(index) else {
                 break;
             };
-            // The layer bit follows the converter that accepted this pin, because a row carries
-            // exactly one coordinate and that coordinate only means anything on the map whose
-            // converter produced it. A pin nothing accepted gets no bit at all -- it is dropped
-            // below rather than given a default that would draw it somewhere arbitrary.
+            // The layer bit follows the accepting converter (a row has one coordinate); a pin
+            // nothing accepted gets no bit and is dropped below.
             let block_area_byte = registry
                 .targets()
                 .get(index)
@@ -1501,21 +1203,14 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
                     layer_bit_for_converter(base, *converter_index, block_area_byte)
                 })
                 .unwrap_or(0);
-            // Name the pin after the nearest shipped warp row in its own area, instead of
-            // cloning the donor's name onto all 365.
             let place_name_text_id = projection.map_or(-1, |(coords, _, _)| unsafe {
                 nearest_place_name_text_id(before.begin, existing_rows, block_area_byte, *coords)
             });
-            // Keep the name. It is resolved here from the shipped rows, which only exist while the
-            // map is being built; the local-invasion filter needs it much later, when a match
-            // arrives.
+            // Kept for the local-invasion filter, which needs it long after the map is built.
             if let Some(target) = registry.targets().get(index) {
                 record_place_name(target.block.raw(), place_name_text_id);
             }
-            // Whether the user chose, excluded or ignored this location -- a property of the
-            // location, not of where they are standing. Asked at injection time because that is
-            // when the row is built; the map re-injects on every open, so marking a place and
-            // reopening the map shows the new tier.
+            // Whether the user chose, excluded or ignored this location.
             let appearance = crate::local_invasion_filter::pin_appearance_for(
                 registry
                     .targets()
@@ -1531,18 +1226,14 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
                 SyntheticParamSpec {
                     entity_id,
                     subcategory_id: donor.subcategory_id,
-                    // Deliberately not the donor's icon: the donor is a grace, and the id is a
-                    // GFx frame number, so copying it draws a Site of Grace.
+                    // Not the donor's icon, which is a Site of Grace frame.
                     icon_id: er_invasion_warp_core::param_row::invasion_pin_icon_id_for(
                         appearance,
                         crate::map_gfx::red_pin_frame_installed(),
                         er_invasion_warp_core::warp::invasion_attempt_in_flight(),
                     ),
-                    // Not the donor's bits, and not all three. These are per-map-layer
-                    // visibility bits over a row that holds one coordinate, so all-three drew
-                    // every Shadow Lands pin on the Lands Between map too -- at Shadow Lands
-                    // coordinates, i.e. out in the sea, while still warping correctly because
-                    // the warp reads the block id and never the map position.
+                    // One per-map-layer visibility bit: all three drew Shadow Lands pins out in
+                    // the sea on the Lands Between map.
                     category_bits: layer_bits,
                     place_name_text_id,
                 }
@@ -1561,15 +1252,8 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
                     ) > 0
                 })
                 .count();
-            // Unnamed is UNDRAWN, not "drawn without a caption": `UpdateVisible`'s label term is a
-            // hard gate on the clip's visible flag.
-            //
-            // But this count is not the oracle, and publishing it as one read 12 on every injection
-            // for a reason that had nothing to do with drawing. A param row is built for every
-            // target, including targets that no converter will place; an unprojected target has no
-            // coordinates to name itself from, so it gets -1 -- and is then dropped before the
-            // append. Counting unnamed rows here therefore counts pins that never existed. The
-            // oracle is published after the append instead, over the rows that actually landed.
+            // Unnamed rows here include unprojected targets that are dropped before the append;
+            // the undrawable oracle is measured over appended rows instead.
             let unnamed = rows.len() - named;
             crate::standalone_log(format_args!(
                 "map-inject: named {named}/{} param rows from the nearest shipped warp row. {unnamed} \
@@ -1579,15 +1263,8 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
                 rows.len()
             ));
         }
-        // The dormant entries. Built here so the slab's length is final before it is leaked --
-        // `into_boxed_slice` shrinks capacity to length, so a slab built with `wanted` entries has
-        // exactly zero spare no matter what capacity was reserved, and a top-up that needed one
-        // would refuse forever without ever saying why.
-        //
-        // Their param carries no layer bit and no label, which is belt and braces: `UpdateVisible`
-        // clears the draw flag when the row's layer mask misses the active map layer, and again
-        // when no label has a non-negative text id. A dormant row is invisible on both counts until
-        // it is claimed.
+        // The dormant entries, built before the leak (`into_boxed_slice` shrinks capacity to
+        // length). No layer bit and no label: `UpdateVisible` hides them on both counts.
         for _ in 0..DORMANT_ROW_COUNT {
             rows.push(
                 SyntheticParamSpec {
@@ -1614,29 +1291,11 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
         SHARED_PARAM_ROWS_LEN.store(leaked.len(), Ordering::SeqCst);
         leaked
     };
-    // Re-stamp the icon frame every injection rather than trusting the one baked in at the first.
-    //
-    // The frame depends on whether the edited world-map movie has been served, which is an
-    // observed fact that starts out false. Both live runs parsed the movie during boot, before
-    // any world load, so the first injection already saw `true` -- but that ordering is the
-    // loader's business, not ours. If a world ever loads first, the cached rows would be frozen
-    // on the fallback icon for the whole session and no later swap could rescue them.
-    //
-    // Writing the param bytes is safe at any time: a pin copies the icon out of its param at
-    // construction (`param+0x1C` -> `pin+0x248`), so a re-stamp cannot disturb a pin that already
-    // exists -- it only decides what the next ViewModel's pins are built with, which is exactly
-    // the scope wanted.
-    // The re-stamp is per row, and that is the whole point of it now.
-    //
-    // It used to write one icon id over every row, which silently defeated the tiers: they were
-    // computed correctly at build time -- a live run logged `chosen=3` and then `chosen=96` as
-    // marks were added -- and then flattened here to frame 300 for every pin, so the map never
-    // changed no matter what the user marked. A single-icon re-stamp cannot coexist with a
-    // per-location icon; it has to recompute the same decision the build did.
+    // Re-stamp each row's icon when the marker frames' availability or the user's lists change.
+    // Safe at any time: a pin copies the icon at construction (`param+0x1C` -> `pin+0x248`), so
+    // this decides only what the next ViewModel's pins are built with.
     {
         let installed = crate::map_gfx::red_pin_frame_installed();
-        // Re-stamp when either input changes: whether the marker frames are in front of Scaleform
-        // (the late-swap rescue this block was written for), or the user's lists (the tiers).
         let stamp_signature = crate::local_invasion_filter::pin_choice_signature()
             ^ usize::from(installed).wrapping_mul(0x9e37_79b9);
         let stamped = SHARED_PARAM_ROWS_ICON.swap(stamp_signature, Ordering::SeqCst);
@@ -1668,11 +1327,7 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
                     installed,
                     er_invasion_warp_core::warp::invasion_attempt_in_flight(),
                 );
-                // All four icon slots, via the one stamper. Writing only `+0x1c` here -- which is
-                // what this line used to do -- left the other three holding the icon from the first
-                // build, and the engine reads whichever descriptor its own event-flag predicate
-                // selects. That is why marking a location changed every count in the log and
-                // nothing on the map.
+                // All four icon slots (see `ROW_ICON_DESCRIPTOR_OFFSETS`).
                 er_invasion_warp_core::param_row::stamp_icon_id(row, desired);
             }
             crate::standalone_log(format_args!(
@@ -1691,16 +1346,12 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
     }
     let wanted = wanted.min(param_rows.len());
 
-    // Reserve once with the final count. Each reserve copy-constructs every existing element
-    // into a new block and destructs the originals, so per-row reserves are O(N*size) and
-    // transiently double the peak menu-heap footprint.
+    // Reserve once with the final count, dormant rows included: each reserve copy-constructs every
+    // element, and this is the buffer's only safe relocation (no dialog exists yet).
     type ReserveFn = unsafe extern "system" fn(usize, usize);
     // SAFETY: resolved for the running build at the top of this function.
     let reserve: ReserveFn = unsafe { core::mem::transmute(grow_address) };
     let vector = view_model + PIN_VECTOR_OFFSET;
-    // Reserve for the dormant rows in the same call. This is the only relocation that will ever
-    // happen to this buffer, and it happens at the one moment it is provably safe: no map dialog
-    // exists yet, so no `CS::WorldMapWarpData+0x08` raw row pointer can be left dangling.
     unsafe { reserve(vector, wanted + DORMANT_ROW_COUNT) };
 
     // Re-read: the reserve moved the buffer.
@@ -1734,46 +1385,28 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
 
     let mut injected = 0_usize;
     let mut unplaceable = 0_usize;
-    // Per-area and per-converter tallies. The "0 CROSS-AREA" line was reassuring and nearly
-    // meaningless: area 60 covers both the surface and the underground, so an area match cannot
-    // tell a Siofra block from a Limgrave one. Counting which converter actually accepted each
-    // pin is the measurement that can, because the converters are what differ per map.
+    // Per-converter tallies: area 60 covers both surface and underground, so only the accepting
+    // converter tells a Siofra block from a Limgrave one.
     let mut per_area: [usize; 2] = [0, 0]; // [area 60, area 61]
     let mut per_converter: [usize; 8] = [0; 8];
-    // How many pins were accepted by a converter belonging to a different area than the
-    // target's own -- those land in the wrong map's coordinate space.
+    // Pins accepted by a converter of another area: drawn in the wrong map's coordinate space.
     let mut cross_area_projections = 0_usize;
     let mut cross_area_trace = 4_usize;
     let mut area_trace = 4_usize;
-    // Legacy-dungeon accounting, kept separate from the `.aip` totals.
-    //
-    // Areas other than 60/61 can only come from the MSB `InvasionPoint` source, and they are the
-    // whole point of that source. Folding them into one `unplaceable` number would make the two
-    // failures indistinguishable: "the dungeon's MSB was never read" and "it was read and the
-    // converter refused to place it" need completely different fixes, and the second one is
-    // specifically a claim about `WorldMapAreaConverter::legacyConverter` being null.
+    // Legacy-dungeon accounting, separate from `.aip`: "MSB never read" and "converter refused"
+    // need different fixes.
     let mut legacy_seen = 0_usize;
     let mut legacy_placed = 0_usize;
-    // Which blocks were refused, not the first six refusals. A per-refusal line budget was written
-    // when a legacy target meant one whole dungeon; now that legacy targets are per point, a single
-    // unplaceable dungeon spends the entire budget on its own first six points and every other
-    // refused dungeon goes unnamed -- while "which dungeons are missing" is the exact question the
-    // symptom asks. A set of block ids answers it in one line and is bounded by the ~245-entry
-    // legacy converter tree.
+    // Which blocks were refused (bounded by the ~245-entry legacy converter tree).
     let mut refused_blocks: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     let mut refused_points = 0_usize;
-    // Rows abandoned by the append itself rather than refused by a converter. Counted so the
-    // summary can assert `injected + unplaceable + aborted == wanted`; without it a mid-append read
-    // failure silently drops an arbitrary suffix of the set -- and the targets are ordered .aip
-    // first, then legacy points, then provisional markers, so the suffix lost is precisely the
-    // legacy pins.
+    // Rows abandoned by the append itself, so `injected + unplaceable + aborted == wanted` (targets
+    // are ordered .aip, legacy points, provisional, so a lost suffix is the legacy pins).
     let mut aborted = 0_usize;
     // Appended rows that cannot draw for want of a label. Must be zero.
     let mut undrawable = 0_usize;
     for (index, target) in registry.targets().iter().enumerate() {
-        // Reuse the projection computed above rather than re-running it: the layer bit and the
-        // coordinate must come from the same converter decision, and projecting twice invites
-        // them to disagree as well as doubling 365 native calls inside a world load.
+        // The projection from above, so the layer bit and coordinate share one converter decision.
         let is_legacy = !matches!(
             block_area(target.block.raw()),
             er_invasion_warp_core::param_row::AREA_SHADOW_LANDS | 60
@@ -1791,23 +1424,8 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
             }
             continue;
         };
-        // A legacy pin accepted by a 60/61 converter is correct, not cross-area (user-observed
-        // 2026-08-04, and it reverses a "fix" made earlier the same day). `ConvertMsbCoordsToMapCoords`
-        // calls `ConvertLegacyDungeonPositionToOverworldPositionForMap` first and area-matches the
-        // REMAPPED block, so a dungeon necessarily arrives through the ordinary overworld converter
-        // and its converter area necessarily differs from the block's own. Requiring them to be equal
-        // made the counter unsatisfiable for exactly the maps it exists to measure: the Haligtree pin
-        // logged `m15_00_00_00 (area 15) accepted by converter #0 (area 60)` and reported 0/2 placed,
-        // while the user watched it render on the Haligtree warp point.
-        // NOTE: `legacy_placed` is not incremented here. Being accepted by a converter is not being
-        // placed -- the layer-bit test below and the append itself can both still drop this pin, and
-        // counting it as placed at this point made the oracle structurally unable to report the very
-        // failure it exists to catch (it read N/N placed while N rows were dropped). It is counted
-        // next to `injected` instead.
-        //
-        // A pin whose converter carries no layer entry can never be drawn on any map, so it is
-        // dropped rather than appended with a zero mask that would make it permanently invisible
-        // while still occupying a row and a clip-pool slot.
+        // `legacy_placed` counts appended rows, not converter acceptance. A converter with no
+        // layer entry can never draw the pin, so it is dropped here.
         if layer_bit_for_converter(base, converter_index, block_area(target.block.raw())).is_none()
         {
             unplaceable += 1;
@@ -1826,19 +1444,16 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
         if let Some(slot) = per_converter.get_mut(converter_index) {
             *slot += 1;
         }
-        // Cross-area is only meaningful for a pin that was not remapped: an area-60/61 target
-        // accepted by a converter of the other area really is drawn in the wrong space. A legacy
-        // block reaching a 60/61 converter went through the legacy remap and is where it belongs.
+        // A legacy pin accepted by a 60/61 converter is not cross-area:
+        // `ConvertMsbCoordsToMapCoords` calls `ConvertLegacyDungeonPositionToOverworldPositionForMap`
+        // first and area-matches the remapped block (`m15_00_00_00 (area 15) accepted by converter
+        // #0 (area 60)` renders on the Haligtree warp point).
         let legacy_remap_expected = is_legacy
             && matches!(
                 converter_area,
                 60 | er_invasion_warp_core::param_row::AREA_SHADOW_LANDS
             );
         if converter_area != target_area && !legacy_remap_expected {
-            // The converter that accepted this point belongs to a different area, so the map
-            // coordinates are in that area's space and the pin renders somewhere meaningless.
-            // This is the leading explanation for "markers on the base map, none on the DLC map,
-            // and not where I'd expect".
             cross_area_projections += 1;
             if cross_area_trace > 0 {
                 cross_area_trace -= 1;
@@ -1861,11 +1476,7 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
                 target.position[2]
             ));
         }
-        // `param_rows.get`, not `param_rows[index]`. The clamp above (`wanted.min(param_rows.len())`)
-        // advertises "injecting only what is backed", but this loop iterates `registry.targets()`,
-        // not `wanted` -- so the clamp only ever shrank the reserve and the log line, and the case
-        // it claims to handle would have been an out-of-bounds panic on the game thread inside a
-        // hooked engine constructor. Enforce it where the indexing actually happens.
+        // `get`, not indexing: this loop iterates `registry.targets()`, not `wanted`.
         let Some(param_row) = param_rows.get(index) else {
             aborted += registry.targets().len() - index;
             break;
@@ -1882,41 +1493,24 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
         let Some(end) = (unsafe { er_game_base::mem::safe_read_usize(vector + VECTOR_END_OFFSET) })
         else {
             unsafe { dtor(temp.0.as_mut_ptr()) };
-            // Everything from here on is lost, and the ordering makes that the legacy and
-            // provisional pins specifically. Count it or the summary silently disagrees with itself.
             aborted += registry.targets().len() - index;
             break;
         };
         if end != 0 {
             unsafe { copy_ctor(end as *mut u8, temp.0.as_ptr()) };
-            // Stamp a distinct row id. The base ctor draws `+0x8` from the engine's counter
-            // (`CS::WorldMapPinDataBase::WorldMapPinDataBase`), but the copy-ctor copies it
-            // verbatim and never re-runs that ctor -- so every row cloned from one temp would
-            // otherwise carry the same id.
-            //
-            // That is not cosmetic. The marker draw uses `+0x8` purely as a change-detection
-            // token: a clip slot is re-bound (`SetTo`, which is what sets the icon and the
-            // visibility) only when `idCache[slot] != row+0x8`. With duplicate ids the engine
-            // concludes the slot already shows this row, skips the re-bind, and then moves the
-            // clip to the new row's coordinates -- leaving the previous pin's icon sitting at
-            // this pin's position. Distinct ids are what make each pin render as itself.
-            //
-            // Stamped at the current restyle generation so a later restyle can bump it and force
-            // the same re-bind deliberately -- see `stamped_row_id`.
+            // Stamp a distinct row id: the copy-ctor copies `+0x8` verbatim (the counter lives in
+            // `CS::WorldMapPinDataBase::WorldMapPinDataBase`), and `SetTo` re-binds a clip only
+            // when `idCache[slot] != row+0x8` (see `stamped_row_id`).
             unsafe {
                 *((end + ROW_ID_OFFSET) as *mut i32) =
                     stamped_row_id(RESTYLE_GENERATION.load(Ordering::SeqCst) as u32, index);
             }
             unsafe { *((vector + VECTOR_END_OFFSET) as *mut usize) = end + PIN_ROW_STRIDE };
             injected += 1;
-            // Placed means APPENDED. Counting it earlier is what let the oracle report 100%
-            // placement for a set that had rows dropped after acceptance.
             if is_legacy {
                 legacy_placed += 1;
             }
-            // An APPENDED row with no non-negative label occupies a list slot and never draws.
-            // Measured here, over rows that actually landed, so the number cannot be inflated by
-            // targets that were dropped before they became pins.
+            // An appended row with no non-negative label occupies a slot and never draws.
             {
                 use er_invasion_warp_core::param_row::PARAM_LABEL_TEXT_ID_BASE;
                 if i32::from_le_bytes(
@@ -1935,10 +1529,8 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
         unsafe { dtor(temp.0.as_mut_ptr()) };
     }
 
-    // APPEND the dormant rows. Same engine ctor/copy-ctor path as a real pin, into capacity the
-    // single reserve above already claimed, so `end` only advances and the buffer never moves.
-    // Their param carries no layer bit and no label, so `UpdateVisible` leaves the draw flag clear
-    // and none of them is visible until a top-up claims it.
+    // Append the dormant rows the same way, into the capacity already reserved; invisible until a
+    // top-up claims one.
     let mut dormant = 0_usize;
     let dormant_first = unsafe { er_game_base::mem::safe_read_usize(vector + VECTOR_END_OFFSET) };
     for slot in 0..DORMANT_ROW_COUNT {
@@ -1950,9 +1542,7 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
             pad: 0,
             param_row: param_row.as_ptr(),
         };
-        // Position is irrelevant while the row is invisible, and a top-up overwrites `+0x10`
-        // before it makes the row visible. Zero is used rather than a real coordinate so a row that
-        // somehow drew without being claimed would be obviously wrong rather than subtly misplaced.
+        // A top-up overwrites `+0x10` before showing the row; zero makes a stray draw obvious.
         let coords = MapCoordinates { x: 0.0, z: 0.0 };
         let mut temp = TempPinRow([0_u8; PIN_ROW_STRIDE]);
         unsafe { make_row(temp.0.as_mut_ptr(), &raw const coords, &raw const lookup) };
@@ -1974,9 +1564,7 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
         }
         unsafe { dtor(temp.0.as_mut_ptr()) };
     }
-    // The previous world entry's top-up claims describe rows that no longer exist, and the registry
-    // just rebuilt covers those blocks itself. Dropping them here keeps the claim table and the slot
-    // counter describing the same set of rows.
+    // The previous world entry's top-up claims describe rows that no longer exist.
     clear_top_up_targets();
     if let Some(first) = dormant_first
         && dormant > 0
@@ -2002,16 +1590,14 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
     } else {
         INJECTIONS_SKIPPED.fetch_add(1, Ordering::SeqCst);
     }
-    // Record the span after the appends: the reserve already relocated the buffer, so these are
-    // the final addresses the filter will be asked about.
+    // Record the span after the appends, at the final addresses.
     if injected > 0
         && let Some(final_geometry) = unsafe { read_pin_list(view_model) }
     {
         let first = final_geometry.begin + existing_rows * PIN_ROW_STRIDE;
         record_injected_span(first, first + injected * PIN_ROW_STRIDE);
-        // The current span, kept separately from the wrap-around table. The table exists for the
-        // filter observer's counters, where a stale entry costs a wrong tally; the restyle writes,
-        // where a stale entry costs the player their game.
+        // The current span, separate from the wrap-around table: the restyle writes through it,
+        // so it must never be stale.
         LIVE_LIST_BEGIN.store(final_geometry.begin, Ordering::SeqCst);
         LIVE_SPAN_BEGIN.store(first, Ordering::SeqCst);
         LIVE_SPAN_END.store(first + injected * PIN_ROW_STRIDE, Ordering::SeqCst);
@@ -2023,9 +1609,7 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
          because its single coordinate is only valid in that converter's space",
         per_area[0], per_area[1]
     ));
-    // The legacy line is emitted unconditionally, including when the count is zero. A silent
-    // absence would read as "legacy dungeons are handled" when the truth is "no dungeon map has
-    // been resident yet, so none were even offered".
+    // Emitted even at zero (no dungeon map resident yet).
     er_invasion_warp_core::oracles::publish_legacy_pin_oracles(legacy_seen, legacy_placed);
     er_invasion_warp_core::oracles::publish_undrawable_pin_count(undrawable);
     if undrawable > 0 {
@@ -2042,9 +1626,7 @@ unsafe fn inject_pins(base: usize, view_model: usize) {
          seen=0 means no such map has been resident this session yet (coverage accumulates as \
          maps load); seen>0 with placed=0 means the converters refused them."
     ));
-    // Name every refused dungeon, once. `refused_points` and the size of this set answer different
-    // questions -- 168 refused points can be one dungeon or eight -- and only the set can say which
-    // dungeon has no icon, which is the question the symptom actually asks.
+    // Name every refused dungeon, once (168 refused points can be one dungeon or eight).
     if !refused_blocks.is_empty() {
         let names: Vec<String> = refused_blocks
             .iter()
@@ -2089,20 +1671,10 @@ pub(crate) static INJECTED_REGISTRY: AtomicUsize = AtomicUsize::new(0);
 /// distinct harvest outcome instead of once per frame.
 static MERGE_REPORTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(u64::MAX);
 
-/// Warp destinations for pins a live top-up claimed, which the registry cannot describe.
-///
-/// # Why a second table exists at all
-///
-/// [`InvasionRowRegistry::target_for_entity_id`] is a dense index: entity id `BASE + i` means
-/// "element `i`". A top-up claims a dormant row after the registry was leaked, so the only ids left
-/// to hand it are past the end -- and the lookup then misses. The confirm hook, correctly, refuses
-/// to pass an unresolvable synthetic id to the native assembler (that is a loading-screen hang), so
-/// without this table a topped-up marker would draw on the map and then do nothing when selected: a
-/// pin that is visible but dead, which is worse than an absent one because it looks like a feature.
-///
-/// The id is stored explicitly rather than derived from a position, so it stays correct no matter
-/// what the registry's length does afterwards. Cleared wherever the dormant span is re-established,
-/// because that is the moment every claim it describes stops existing.
+/// Warp destinations for pins a live top-up claimed. [`InvasionRowRegistry::target_for_entity_id`]
+/// is a dense index (`BASE + i`), and top-up ids lie past its end; the confirm hook refuses an
+/// unresolvable synthetic id (it would hang the loading screen), so without this a topped-up pin
+/// draws and does nothing. Cleared when the dormant span is re-established.
 pub(crate) static TOP_UP_TARGETS: Mutex<
     Vec<(
         i32,
@@ -2140,13 +1712,8 @@ pub(crate) fn top_up_target_for_entity_id(
         .map(|(_, target)| *target)
 }
 
-/// Points a top-up examined and could not place, for this ViewModel.
-///
-/// All three refusal reasons -- no converter accepted the position, no map layer bit, no nearby
-/// named place -- are decided by the converter set and shipped rows of the ViewModel currently on
-/// screen, and neither changes while it lives. Remembering them lets the freshness test empty out,
-/// so the function reaches its cheap early return instead of re-deriving the same refusal on every
-/// frame. Cleared with the claims, because the next ViewModel gets its own answer.
+/// Points a top-up examined and could not place, for this ViewModel (every refusal reason is fixed
+/// for its lifetime), so the freshness test empties out. Cleared with the claims.
 static TOP_UP_REFUSED: Mutex<std::collections::BTreeSet<(u32, u32)>> =
     Mutex::new(std::collections::BTreeSet::new());
 
@@ -2168,12 +1735,8 @@ pub(crate) fn top_up_refused_points() -> std::collections::BTreeSet<(u32, u32)> 
     refused.clone()
 }
 
-/// The `(block, point_index)` pairs a top-up has already placed on the live map.
-///
-/// The registry is immutable once leaked, so a claim leaves no trace in it. Without this the
-/// freshness test would keep reporting the same points as new on every single frame and burn a
-/// dormant row each time -- 512 of them gone in about a second, and 512 duplicate markers stacked
-/// on the map before they ran out.
+/// The `(block, point_index)` pairs a top-up has already placed on the live map (the leaked
+/// registry cannot record a claim, so without this every frame would burn a dormant row).
 pub(crate) fn top_up_claimed_points() -> std::collections::BTreeSet<(u32, u32)> {
     let table = match TOP_UP_TARGETS.lock() {
         Ok(table) => table,
@@ -2202,13 +1765,9 @@ pub(crate) fn clear_top_up_targets() {
 
 /// Union handler for the fast-travel list filter `FUN_14088be50` (2.7.2.0 `0x14088d2f0`).
 ///
-/// Observation only -- it forwards the original verdict untouched.
-///
-/// It was installed believing it was the map-marker visibility gate. It is not: its callers all
-/// build the fast-travel list and the bookmark dialog, so `ours 0/0` here means "our rows were
-/// never offered to the warp list", which is a different question from "are the pins drawn".
-/// The counters are kept because that first question is still worth answering, but nothing may
-/// conclude from them that the markers are missing.
+/// Observation only -- it forwards the original verdict untouched. Not the map-marker visibility
+/// gate: its callers build the fast-travel list and the bookmark dialog, so its counters say
+/// whether our rows were offered to the warp list, not whether pins are drawn.
 ///
 /// # Safety
 /// Installed by the union on a byte-verified prologue; ABI is `(row, mask, allowUnvisited)`.
@@ -2286,10 +1845,7 @@ unsafe extern "system" fn worldmap_viewmodel_ctor_hook(
 ) -> usize {
     let orig = ORIG_WORLDMAP_VIEWMODEL_CTOR.load(Ordering::SeqCst);
     if orig == 0 {
-        // No trampoline means the original never ran. Returning a fabricated value would hand
-        // the game a ViewModel that was never constructed. `a` is the `this` the ctor returns,
-        // which is the least-wrong thing available, and the counter makes the situation visible
-        // instead of silent.
+        // The original never ran; `a` (the `this` the ctor returns) is the least-wrong value.
         crate::standalone_log(format_args!(
             "map-hooks: BUG -- WorldMapViewModel ctor handler ran with no trampoline; the \
              ViewModel was NOT constructed"
@@ -2351,13 +1907,8 @@ pub fn pins_injected() -> usize {
     PINS_INJECTED.load(Ordering::SeqCst)
 }
 
-/// `(ctor_hits, injections_performed, injections_skipped)`.
-///
-/// The oracle for "the pins come back every time the map is opened". Every ViewModel
-/// construction must be followed by an injection that appended rows, so a healthy session has
-/// `injections_performed == ctor_hits` and `injections_skipped == 0`. Any gap means some map view
-/// or some map open was left bare, and it is readable from memory without deciding anything from
-/// a screenshot.
+/// `(ctor_hits, injections_performed, injections_skipped)`. A healthy session has
+/// `injections_performed == ctor_hits` and `injections_skipped == 0`.
 #[must_use]
 pub fn injection_tallies() -> (usize, usize, usize) {
     (
@@ -2401,9 +1952,7 @@ mod tests {
         }
     }
 
-    /// A live top-up hands out ids the registry's dense index cannot describe. If those ids have no
-    /// destination the confirm hook swallows the warp and the pin is visible but dead -- so the
-    /// fallback table is the difference between a marker and a decoration.
+    /// A top-up id past the registry's dense index still resolves.
     #[test]
     fn an_id_past_the_registrys_range_is_still_resolvable_after_a_top_up_records_it() {
         clear_top_up_targets();
@@ -2431,8 +1980,7 @@ mod tests {
         clear_top_up_targets();
     }
 
-    /// The claims describe rows in one ViewModel's dormant span. Once that span is re-established
-    /// those rows are gone, and a stale answer would warp a new pin to an old destination.
+    /// A re-established dormant span inherits no stale destination.
     #[test]
     fn clearing_forgets_every_claim_so_a_rebuilt_span_cannot_inherit_a_stale_destination() {
         clear_top_up_targets();
@@ -2557,16 +2105,8 @@ mod tests {
 
     #[test]
     fn the_id_stamp_is_far_too_weak_to_be_an_ownership_test_on_its_own() {
-        // This test exists because the stamp was used as one and it crashed the game.
-        //
-        // `id_is_our_stamp` accepts every value whose high byte lands in 0x40..0x4F -- one word in
-        // sixteen. A freed MenuHeap page stays mapped, so a fault-tolerant read of it succeeds and
-        // returns whatever now lives there; roughly 6% of that garbage passes. Applied to ~1500
-        // stale rows a live run repainted 456 of them inside memory belonging to other objects.
-        //
-        // Ownership is established by `row_is_verifiably_ours`, which requires the row's +0x240 to
-        // point into our own leaked param slab -- a full 64-bit match on an address only we hand
-        // out. The stamp's job is only to carry the row index.
+        // It accepts any high byte in 0x40..0x4F, one word in sixteen; ownership is
+        // `row_is_verifiably_ours`.
         let accepted = (0..=u8::MAX)
             .filter(|high| id_is_our_stamp(i32::from_be_bytes([*high, 0x11, 0x22, 0x33])))
             .count();
@@ -2579,10 +2119,7 @@ mod tests {
 
     #[test]
     fn a_restyle_generation_changes_every_rows_id_while_keeping_rows_distinct() {
-        // Both halves matter. The generation must change the id -- that is the whole mechanism that
-        // forces the renderer to re-bind and pick up the new icon. And rows must stay distinct
-        // within a generation, because duplicate ids make the draw skip the re-bind and leave one
-        // pin's icon sitting on another pin's coordinates.
+        // See `stamped_row_id` for why both halves matter.
         let before: Vec<i32> = (0..1000).map(|index| stamped_row_id(3, index)).collect();
         let after: Vec<i32> = (0..1000).map(|index| stamped_row_id(4, index)).collect();
         for (index, (b, a)) in before.iter().zip(after.iter()).enumerate() {
@@ -2610,9 +2147,6 @@ mod tests {
 
     #[test]
     fn a_row_in_any_recorded_span_is_recognised_as_ours() {
-        // The defect this pins: one live ViewModel's injection used to overwrite the recorded
-        // span of every other live one, so the filter observer reported `ours 0/0` for views it
-        // had genuinely injected -- a false negative in the visibility oracle.
         let (spans, cursor) = span_table();
         record_span(&spans, &cursor, 0x1000, 0x2000);
         record_span(&spans, &cursor, 0x9000, 0xA000);

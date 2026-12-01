@@ -1,21 +1,13 @@
 //! The dependency-injection seam between this feature crate and its host DLL.
 //!
 //! Same pattern as `er_loading_portrait_core::host`: function pointers installed once at DLL
-//! attach, neutral defaults until then, crate-internal wrappers bearing the exact names
-//! the moved code already calls.
+//! attach, neutral defaults until then, crate-internal wrappers bearing the product's names.
 //!
-//! This seam is larger than `er-save-picker-core`'s because the quit menu genuinely shares
-//! state with the rest of the product: the ProfileSummary save-swap ledger is read by the
-//! loading-cover slot resolution, the portrait slot is read by the loading-screen
-//! pipeline, and the save-suppression bypass belongs to `er-save-suppress`. Every field
-//! below is one measured cross-call with a consumer outside the quit-menu feature -- a
-//! cross-call whose only consumers are inside the feature is a move, not a seam entry, per
-//! the 2026-07-30 rule that no extracted crate reaches back into `er-quickload`.
-//!
-//! Fields land per slice: this scaffold carries the entries that cross with std/primitive
-//! types. Entries needing a reshaped type (the save-swap ledger, the serialized-slot
-//! reader) are specified in docs/plans/save-picker-crate-extraction.md and land with the
-//! slice that moves their caller.
+//! The quit menu shares state with the rest of the product: the ProfileSummary save-swap ledger
+//! is read by the loading-cover slot resolution, the portrait slot by the loading-screen
+//! pipeline, and the save-suppression bypass belongs to `er-save-suppress`. Every field below is a
+//! cross-call with a consumer outside the quit-menu feature; this crate never reaches back into
+//! `er-quickload`.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -165,11 +157,8 @@ fn default_seamless(_reason: &str) -> bool {
 /// The game's own active save container, found by looking where the game puts it.
 ///
 /// A host that owns a save redirect answers this from the redirect's own state and this default
-/// never runs. A shell has no redirect, and refusing here would be a refusal to *read* -- it would
-/// stop a file browser opening at all, which is what left the standalone **Load Character from
-/// File** row inert on 2026-09-11 (`save-picker: refused to open -- no host installed`).
-///
-/// So it looks: `%APPDATA%/EldenRing/<steamid>/ER0000.{sl2,co2}`, where `<steamid>` is the numeric
+/// never runs. A shell has no redirect, and refusing here would stop a file browser opening at all,
+/// so it looks: `%APPDATA%/EldenRing/<steamid>/ER0000.{sl2,co2}`, where `<steamid>` is the numeric
 /// account directory the game creates. The newest container wins when an account has both, which
 /// is the one the running session is using. Nothing is written here and nothing is guessed -- an
 /// account directory that holds no container is skipped, and no directory at all is still an
@@ -219,14 +208,12 @@ fn default_normalize(_bytes: &mut [u8]) -> bool {
 ///
 /// A default rather than a refusal, for the same reason the save root is: this is a fault-guarded
 /// read of the game's own allocation, not a product setting, and answering 0 stops a file browser
-/// from staging a single row -- which is what left the standalone **Load Character from File** row
-/// inert with `cannot stage rows -- live ProfileSummary unavailable` (2026-09-11). A host that
+/// from staging a single row. A host that
 /// tracks the allocation itself still overrides it.
 ///
 /// The body reads the game's memory through `er-game-base`, which is a `cfg(windows)`-only
 /// dependency, so the host build gets the same answer the windows build gives when there is no
-/// game module: zero. Without the split, a host `cargo test -p er-quit-menu-core` fails to
-/// compile on five unresolved paths rather than running the crate's tests.
+/// game module: zero.
 #[cfg(not(windows))]
 unsafe fn default_summary_ptr() -> usize {
     0
@@ -306,11 +293,8 @@ unsafe fn default_ingest_save(_selected_path: &str) -> bool {
 /// Built from three answers this seam already gives without a host: [`system_quit_env_save_path`],
 /// [`system_quit_env_save_dir`] and [`default_save_root`]. A host that redirects the save writer
 /// overrides it, because only that host knows which directory its redirect is using; a shell gets
-/// the game's own container, which is the file it would be overwriting anyway.
-///
-/// Returning `None` here is what left the standalone **Save Game** row opening nothing in run
-/// br-20260912-194412-7743: the flow reached stage 3, found no directory to browse, and timed out
-/// 180 ticks later without writing the player's save.
+/// the game's own container, which is the file it would be overwriting anyway. A `None` here
+/// leaves stage 3 with no directory to browse.
 #[cfg(windows)]
 fn default_save_dest_origin() -> Option<SaveDestOrigin> {
     let save_path = match system_quit_env_save_path() {

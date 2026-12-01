@@ -1,19 +1,8 @@
 //! Crate-internal flat-namespace prelude.
 //!
-//! The moved modules were `include!`-concatenated flat namespaces inside er-quickload
-//! (experiments/gpu_readback.rs, experiments/startup_hooks.rs, constants.rs), where every
-//! file saw every other file's items plus the module's shared import block. Each moved
-//! module now starts with `use crate::prelude::*;`, and this prelude re-creates that flat
-//! namespace: every crate module's items plus the shared std/windows/game imports the old
-//! include! parents provided.
-//!
-//! It used to be deliberately liberal, backed by `#![allow(unused_imports)]` at the crate
-//! root. That blanket is gone (workspace lint parity, 2026-08-21): a crate-wide allow made
-//! the crate's clean bill of health unreadable, because it hid stale imports in the feature
-//! modules as readily as intentional ones here. Every re-export below is now one rustc
-//! agrees something resolves through, on the cfg it is declared for -- which is why several
-//! of them carry `#[cfg(windows)]`: their only consumers are the Windows-gated modules, and
-//! off Windows those modules are not compiled at all.
+//! Each module starts with `use crate::prelude::*;`, which gives it a flat namespace: every crate
+//! module's items plus the shared std/windows/game imports. Every re-export is one something
+//! resolves through on its cfg, which is why several carry `#[cfg(windows)]`.
 
 // --- every crate module, glob (cyclic glob re-imports are legal) --------------------
 pub(crate) use crate::bridge::*;
@@ -81,7 +70,7 @@ pub(crate) const MENU_TRACE_UNSEEN_SEQ: usize = 0;
 #[cfg(windows)]
 pub(crate) const OWN_STEPPER_CALL_INC: usize = true as usize;
 
-// --- shared std imports (union of the old include! parents' import blocks) ----------
+// --- shared std imports --------------------------------------------------------------
 pub(crate) use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(windows)]
@@ -108,8 +97,7 @@ pub(crate) use er_game_base::profile_summary::{
 #[cfg(windows)]
 pub(crate) use er_hook::{MH_ApplyQueued, MH_Initialize, MH_STATUS, MhHook};
 
-// --- shared windows imports (union of experiments/mod.rs + the gpu_readback flat
-// --- namespace header that used to live in resource_readback.rs) --------------------
+// --- shared windows imports ----------------------------------------------------------
 #[cfg(windows)]
 pub(crate) use windows::{
     Win32::{

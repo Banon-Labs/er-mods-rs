@@ -130,11 +130,7 @@ PREFIXES = (
 #: They are also semantically wrong for this mod even when they are the only spelling:
 #: `W_Ridden_Enemy_Step` is what a mount plays while somebody is riding it, and a
 #: possessed creature is not being ridden. Firing one is a softlock the watchdog would
-#: have to clean up.
-#:
-#: Left here as a named constant rather than deleted, because "we tried the ride families
-#: and they bought nothing" is the finding, and a future agent reading a five-entry
-#: PREFIXES tuple would otherwise re-derive it.
+#: have to clean up. Kept as a named constant so the finding is not re-derived.
 RIDE_PREFIXES_MEASURED_USELESS = (
     'W_Ride_Attack_',
     'W_RideStep',
@@ -152,11 +148,9 @@ ABILITY_ARG = {1: 2, 2: 2, 5: 1, 123: 1, 304: 1, 307: 2}
 RAW_BEHAVIOR_TYPES = {5}
 #: TAE event type 304 `ThrowAttackBehavior` marks the throw-result clip, not the grab.
 #:
-#: This constant used to be called the grab carrier, and reading it that way is what made
-#: `allow_grabs` gate nothing. 304 is 573 sites across 90 chrs and 100% of the 4000 band --
-#: and swept over the whole corpus, zero of the 108 animations carrying it are fireable
-#: under any prefix. That is not a wall the graph puts up; it is that these clips are never
-#: addressed by id. `CSChrThrowModule::PlayThrowAnim` reaches them through the two bare
+#: 304 is 573 sites across 90 chrs and 100% of the 4000 band -- and swept over the whole corpus,
+#: zero of the 108 animations carrying it are fireable under any prefix. That is not a wall the
+#: graph puts up; it is that these clips are never addressed by id. `CSChrThrowModule::PlayThrowAnim` reaches them through the two bare
 #: names `W_ThrowAtk` (attacker) and `W_ThrowDef` (defender), and which clip that lands on
 #: is `ThrowParam.atkAnimId` / `defAnimId` for the row the throw system already picked.
 #:
@@ -208,12 +202,9 @@ DENY_UNRESOLVED_BEHAVIOR = 6
 #: is a different and more useful thing to be told than `not-fireable`. See
 #: [`throw_result_clip`]; measured at 108 animations, all in the 4000 band, none fireable.
 DENY_THROW_RESULT_CLIP = 10
-#: Retired. Reason 7 was `prefix-unreachable`: reachable by the graph but not spellable by
-#: the `W_Event%04d` field write. It existed for one commit and is gone because the class is
-#: gone -- those ids are now fired, through `PlayAnimationByBehaviorName` with a name built
-#: from the prefix this generator resolved. An id that no prefix reaches is `not-fireable`,
-#: which it always was. The number is left unused rather than recycled so a table written
-#: before the fallback cannot be misread by a parser written after it.
+#: Retired: reason 7 (`prefix-unreachable`) ids are fired through `PlayAnimationByBehaviorName`
+#: with a name built from the resolved prefix, and an id that no prefix reaches is `not-fireable`.
+#: The number is left unused rather than recycled so an older table cannot be misread.
 DENY_UNUSABLE_AT_RUNTIME = 9
 
 #: A TAE event that runs to the end of its animation stores `FLT_MAX` as its end time.
@@ -673,14 +664,10 @@ def classify_chr(fireable, declared, tae, regulation, variation, chr_num):
     # creature, and there are a lot of those -- every chr's behbnd carries roughly the same
     # declared vocabulary whether or not this one has states for it.
     #
-    # Measured, both times this trim was widened. `not-fireable` alone was 62 KB, half the
-    # table, of 270 near-identical copies of one list. Widening the prefix set then produced
-    # 9,298 `no-damage-window` rows, of which 791 are in-span and 8,507 are not -- ids past
-    # everything the creature can do, reachable only because `W_Attack` spans 3000-4602 and
-    # carrying no damage window because they are not that creature's animations.
-    #
-    # The in-span 791 are kept in full, which is the set that existed before the prefix work,
-    # so nothing a player could act on has been dropped to save bytes.
+    # Measured: untrimmed, `not-fireable` was 62 KB, half the table, of 270 near-identical copies
+    # of one list, and of 9,298 `no-damage-window` rows only 791 are in-span (the rest are ids past
+    # everything the creature can do, reachable only because `W_Attack` spans 3000-4602). The
+    # in-span rows are kept in full.
     if entries:
         low, high = entries[0][0], entries[-1][0]
         denials = [(a, r) for a, r in denials if low <= a <= high]

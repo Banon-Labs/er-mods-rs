@@ -1,32 +1,19 @@
 //! Making the profile model render, so the loading screen has a portrait to show.
 //!
-//! `force_profile_render_tick` and the three hooks beside it stood in
-//! `quit_menu/save_swap_profile_table.rs`, sharing a file with the save-swap ledger they have
-//! nothing to do with. They resolve the offscreen render target for the slot being loaded, drive
-//! the native profile renderer until it has built a head, and keep the spare renderer and the
-//! table builder from tearing that work down underneath it. The callers are `bootstrap.rs`,
-//! `task_registration.rs`, `loading_cover_save_slot.rs` and `profile_table_gfx_files.rs` -- not a
-//! cloned row among them.
-//!
-//! Pure move, no behaviour change.
+//! Resolves the offscreen render target for the slot being loaded, drives the native profile
+//! renderer until it has built a head, and keeps the spare renderer and the table builder from
+//! tearing that work down underneath it.
 
 use super::*;
 
 /// Patch the target slot's profile offscreen RT size before any post-Continue profile renderer is
 /// constructed. The constructor snapshots this table; patching after `PROFILE_TABLE_BUILDER_RVA` runs is
-/// too late and produces the 256x256 loading-screen portrait (Bug A). Returns true only when the target
+/// too late and produces the 256x256 loading-screen portrait. Returns true only when the target
 /// slot is known and its row is confirmed at the configured target size.
 ///
-/// Target slot, not loaded slot (2026-07-30, deterministic different-slot no-portrait root cause).
-/// During a System->Quit->Load-Profile switch the confirmed loaded slot still names the old character,
-/// whose row was already patched at boot -- so this function silently early-returned true while the
-/// newly-selected slot's row stayed native 128 (x2 supersample = the observed 256x256 capture, run
-/// 20260730-202840: kick #2/#3 renderers for slot 1 both built 256 while `portrait-res` only logged
-/// slot 2 at boot and slot 1 too late at +41246ms, after both builds). Every switch-window capture was
-/// then small -> pixelated when published, rejected (no portrait at all) once the small-capture gate
-/// landed. Resolve the row for the selected slot as soon as the switch names it, so every later build
-/// (our loading-owned rebuild and the native mid-window TitleTopDialog rebuild) constructs the target
-/// RT at full size.
+/// During a switch this is the selected slot, not the loaded one: the loaded slot still names the
+/// old character, whose row was patched at boot, while the selected row stayed native 128 (x2
+/// supersample = 256x256; run 20260730-202840).
 pub(crate) unsafe fn patch_profile_offscreen_size_for_loaded_slot(base: usize) -> bool {
     if !portrait_real_pixels_enabled() {
         return true;
@@ -58,11 +45,9 @@ pub(crate) unsafe fn patch_profile_offscreen_size_for_slot(base: usize, target: 
     if PROFILE_SIZE_PATCHED.load(Ordering::SeqCst) & bit != 0 {
         return true;
     }
-    // Resolved, not added (2026-08-30): this is a `.data` table and it is written below. A stale
-    // RVA on another build does not fault -- the `cur == PROFILE_OFFSCREEN_SIZE_INIT` check would
-    // have to false-positive first -- but the value check is a filter, not a build gate, and the cost of
-    // it passing on the wrong table is a 16-byte store into an unknown global. `_offset` keeps the
-    // refusal answering 0 for every row rather than turning it into the address `row_index * 16`.
+    // Resolved, not added: this `.data` table is written below, and the
+    // `PROFILE_OFFSCREEN_SIZE_INIT` value check is a filter, not a build gate. `_offset` keeps a
+    // refusal at 0 for every row rather than `row_index * 16`.
     let row = er_game_base::mem::game_data_addr_offset(
         base,
         PROFILE_OFFSCREEN_SIZE_TABLE_RVA,
@@ -114,30 +99,21 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
     if base == 0 || base == null {
         return;
     }
-    // RE-engage on every loading screen (subsequent-character-load fix): pause the build pipeline only
-    // during active gameplay, not permanently after the first world -- so a System Quit character switch's
-    // loading screen re-builds + re-captures the new character's portrait.
-    // Native portrait (2026-07-15): but keep running while the native now-loading screen is actively
-    // rendering, even after PlayerIns resolves -- IN_WORLD_REACHED flips ~1.7s early on a fast load, so
-    // portrait_pipeline_idle_in_gameplay went true mid-load and this tick returned before building the table
-    // (run32: force_profile_render_tick never reached maybe_build). The model must build + render during the
-    // loading screen we own, so gate the idle return on the native loading screen being gone.
+    // Paused only during gameplay, and never while the native loading screen renders:
+    // IN_WORLD_REACHED flips ~1.7s early on a fast load.
     if unsafe { portrait_pipeline_idle_in_gameplay(base) } && !native_loading_screen_active() {
         return;
     }
     let valid = |p: usize| p != 0 && p != null;
-    // Post-continue PORTRAIT: before the table-ready guard below (which would early-return on the
-    // torn-down post-Continue table), repopulate the table during now-loading so the rest of this tick
-    // (mark+refresh feed) and the draw/oracle run on the loading screen.
+    // Before the table-ready guard below, which would early-return on the torn-down post-Continue
+    // table.
     unsafe { maybe_build_profile_table_for_loading(base) };
-    // Build the player-stats text bitmap (game menu font) once the stats + font are readable, for the
-    // loading cover to composite alongside the portrait in place of the native tips.
+    // The stats text bitmap (game menu font) the loading cover composites in place of the tips.
     if portrait_overlay_enabled() {
         unsafe { maybe_build_stats_text() };
     }
-    // Product source ownership: the pre-Continue/ProfileSelect renderer is not our loading portrait
-    // source. Ignore it completely (no kick, no spare candidate, no bake-capture/dump) until the
-    // loading-screen-owned table has been built by maybe_build_profile_table_for_loading above.
+    // The pre-Continue/ProfileSelect renderer is not our portrait source: nothing below runs until
+    // the loading-screen-owned table exists.
     if PROFILE_LOADSCREEN_TABLE_OWNED.load(Ordering::SeqCst) == 0 {
         return;
     }
@@ -150,14 +126,10 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
     if !valid(summary) {
         return;
     }
-    // Slot->name dump, once per run (attribution): the anomaly hypothesis is
-    // character-specific (Patches' boot/menu-path lifecycle differs on reload), so per-window
-    // anomalies must be joinable to which character each retarget slot holds -- readable here from
-    // the ProfileSummary records the pipeline already uses.
+    // Slot->name dump, once per run, so per-window anomalies can be joined to characters.
     if PROFILE_SLOT_NAMES_DUMPED.load(Ordering::SeqCst) == 0 {
-        // Only consume the one-shot once at least one real name is readable: this runs before the
-        // boot ProfileSummary save read (~+16s), and latching on the pre-read table logged ten
-        // "(empty)" slots (run 2026-07-03 ~21:14). Keep retrying until the records are populated.
+        // Latched only once a real name is readable: this runs before the boot ProfileSummary read
+        // (~+16s).
         let mut names: Vec<String> = Vec::with_capacity(TITLE_PROFILE_SLOT_COUNT);
         let mut any_real = false;
         for s in 0..TITLE_PROFILE_SLOT_COUNT {
@@ -176,11 +148,9 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
             append_autoload_debug(format_args!("profile-slot-names: {}", names.join(" ")));
         }
     }
-    // Guard (crash fix): only call refresh once the renderer table is live -- it is populated at
-    // TitleTopDialog ctor (main menu), not at early title. Calling refresh before the table exists
-    // AVs inside refresh (observed crash rva 0x9aa6d4 on 1.16.2 = refresh+0x54 at +8939ms; the same
-    // instruction is 0x9abd24 on 2.7.2.0). Require slot-0's table entry to be a valid
-    // CSMenuProfModelRend before marking/refreshing.
+    // The renderer table is populated at the TitleTopDialog ctor (main menu); refresh before then
+    // AVs at refresh+0x54 (2.7.2.0 0x9abd24, 1.16.2 0x9aa6d4). Slot 0 must be a valid
+    // CSMenuProfModelRend.
     let probe = unsafe { safe_read_usize(portrait_renderer_table_entry(base, 0)) }.unwrap_or(0);
     if !valid(probe)
         || unsafe { safe_read_usize(probe) }.unwrap_or(0)
@@ -192,30 +162,16 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
     {
         return;
     }
-    // Immediate build kick (regression fix -- goal issue 1, grounded in the 06-29 vs 06-30 capture diff):
-    // the 240-tick / feed cadence below can fire before the native boot ProfileSummary read makes the
-    // autoload target slot real (~+17s). When it does, the mark loop marks 0 real slots, refresh requests
-    // nothing, the renderer's +0x754 "load-requested" latch stays 0, and the model never builds in the
-    // brief now-loading window -> nothing to capture (06-30 runs: req754=0 req755=0 model=0x0). 06-29 runs
-    // that captured a portrait marked the slot while refresh ran (req755=1 -> model=0x<nonzero>); the
-    // all-slots-mark removal (correctly gated on a real fingerprint to avoid contaminating empty slots'
-    // saveSlotsStates) lost that build-request for slot 0 because the cadence no longer coincides with the
-    // moment the slot goes real. So here, edge-triggered: the instant a slot's fingerprint is real and its
-    // renderer's +0x754 is still 0, mark + refresh it immediately (off-cadence) and open the feed window to
-    // drive the async build to completion. Idempotent -- once +0x754 latches to 1 this no-ops, so no churn.
-    // Only marks real slots (post-read), identical to the cadence loop's gate, so it can't pre-empt the read.
-    // Only the target slot (2026-07-30): during System->Quit->Load Profile, `GameMan.save_slot`
-    // still names the old resident character when the loading-cover portrait must build the newly
-    // selected incoming row. The 19:54 softlock repro proved the drift: target slot=1 but this path
-    // kicked "LOADED slot 2", so the first other-slot load displayed no matching profile render. Use the
-    // selected switch target when present, otherwise fall back to the confirmed loaded slot for boot/load1.
+    // Immediate build kick: the cadence below can run before the boot ProfileSummary read makes the
+    // target slot real (~+17s), leaving +0x754 at 0 and no model in the brief loading window
+    // (req754=0 req755=0 model=0x0). Edge-triggered: once the slot's fingerprint is real and +0x754
+    // is still 0, mark and kick it off-cadence and open the feed window; idempotent once +0x754 is
+    // set. Target slot only: during a switch `GameMan.save_slot` still names the outgoing character.
     let quickload_phase = SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst);
     let selected_slot = SYSTEM_QUIT_QUICKLOAD_SELECTED_SLOT.load(Ordering::SeqCst);
     let fresh_deser = SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_DONE.load(Ordering::SeqCst);
-    // The phase can transiently return to idle during the clean-title handoff, before the selected
-    // slot's deserialize. The old phase-only gate then fell back to ac0 (the outgoing character)
-    // and latched that stale slot for the entire incoming loading window. Keep the explicit selected
-    // slot authoritative until its fresh deserialize completes, regardless of phase churn.
+    // The phase can return to idle during the clean-title handoff before the selected slot's
+    // deserialize, so the selected slot stays authoritative until that deserialize completes.
     let target_slot = if incoming_portrait_slot_pending(quickload_phase, selected_slot, fresh_deser)
     {
         portrait_target_slot()
@@ -228,18 +184,12 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
     if !(0..TITLE_PROFILE_SLOT_COUNT as i32).contains(&target_slot) {
         return;
     }
-    // Fail-fast SEMAPHORE: only compare against the live loaded character once a load has actually
-    // completed. The old gate was `portrait_loaded_slot_confirmed() == Some(target_slot)` -- i.e.
-    // it asked ac0 (`GameMan.save_slot`) whether the target slot was resident. That gate is
-    // defeated by our own write: `own_load/loaders.rs` calls the native `SetSaveSlot(picked)`
-    // (2.7.2.0 0x14067bb10 -- a pure field store with no load semantics) before submitting, ~5s
-    // before the deserialize. Three milliseconds later ac0 already equalled the target, the gate
-    // opened, and the semaphore compared our incoming record against the character still resident
-    // from the previous session. Gate on the deserialize instead:
+    // Compare against the live character only once a load has completed. ac0 is not that signal:
+    // `own_load/loaders.rs` calls `SetSaveSlot(picked)` (2.7.2.0 0x14067bb10, a pure field store)
+    // ~5s before the deserialize. Instead:
     //   * switch: the picked slot's fresh deserialize completed;
-    //   * boot:   c30 is a real saved map (not the m10 new-game default) and the native slot
-    //             request register (`GameMan+0xb78`) is back at its no-request sentinel, i.e. no
-    //             load is still in flight.
+    //   * boot:   c30 is a real saved map (not the m10 new-game default) and `GameMan+0xb78` is back
+    //             at its no-request sentinel.
     let deserialize_completed =
         if incoming_portrait_slot_pending(quickload_phase, selected_slot, fresh_deser) {
             fresh_deser == 1
@@ -254,11 +204,8 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
     if deserialize_completed {
         unsafe { portrait_render_slot_semaphore(base, target_slot) };
     }
-    // Armor-resolution oracle (Layer 1). Every tick, read the live stage-0
-    // ChrAsm of the renderer this tick is driving and publish the four EquipParamProtector rows the
-    // model build will actually request. It reads the same `target_slot` the kick and the bake capture
-    // use, so it can never score a renderer other than the displayed one. Read-only, fault-guarded,
-    // and it re-resolves the pool pointer itself on every call.
+    // Armor-resolution oracle: publishes the four EquipParamProtector rows the model build will
+    // request, from the same `target_slot` the kick and bake capture use. Read-only.
     unsafe { portrait_equip_oracle_sample(base, summary, target_slot) };
     {
         let mark: unsafe extern "system" fn(usize, i32) -> u8 = unsafe {
@@ -273,7 +220,7 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
         let mut kicked = 0u32;
         let mut kicked_mask = 0u32;
         for s in 0..10i32 {
-            // One slot (GX-overflow revert): immediate-kick only the target (see cadence loop).
+            // Target only (see the cadence loop).
             if s != target_slot {
                 continue;
             }
@@ -291,21 +238,17 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
             {
                 continue;
             }
-            // +0x754 = the refresh's "load-requested" idempotency latch. 0 = the async model build was
-            // never kicked for this slot -> kick it now. Non-zero -> already requested, skip.
+            // +0x754 is the refresh's "load-requested" latch; non-zero means already kicked.
             if unsafe { safe_read_u8(r + 0x754) }.unwrap_or(0xff) != 0 {
                 continue;
             }
             let _ = unsafe { mark(summary, s) };
-            // Per-slot kick replica (not the engine's global refresh, which would kick every marked
-            // slot and build all the save's characters mid-load -> the cross-slot portrait swap).
             if unsafe { kick_target_profile_slot(base, summary, r, s) } {
                 kicked += 1;
                 kicked_mask |= 1 << s;
             }
         }
         if kicked > 0 {
-            // Drive the freshly-requested build to completion + keep it latched through the loading screen.
             PROFILE_LOADSCREEN_FEED_TICKS
                 .store(PROFILE_LOADSCREEN_FEED_WINDOW_TICKS, Ordering::SeqCst);
             if PROFILE_REAL_SLOT_KICK_LOGGED.swap(1, Ordering::SeqCst) == 0 {
@@ -315,20 +258,15 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
             }
         }
     }
-    // Model BUILD: every ~240 ticks, mark all 10 profile slots used + call the refresh that kicks the
-    // async character-model build. refresh is IDEMPOTENT per slot via the +0x754 "load-requested" latch,
-    // so by default this builds each model once and then leaves it -- the model stays live every frame,
-    // which is what the realtime look-at draw needs (an invalid/rebuilding pose-holder fails the draw).
+    // Model build cadence: mark + kick every 240 ticks, every 8 while the post-Continue feed window
+    // is open. Idempotent via +0x754, so each model builds once and stays live, as the draw needs.
     let counter = PROFILE_FORCE_TICK_COUNTER.fetch_add(1, Ordering::SeqCst);
-    // Post-Continue feed window: while it is open, run the (idempotent) mark+refresh every 8 ticks so the
-    // freshly-built renderers' async model build is driven to completion and stays latched -- the once-per-
-    // 240 baseline is too sparse for the brief now-loading window. Outside the window keep the 240 cadence.
     let feed_window = PROFILE_LOADSCREEN_FEED_TICKS.load(Ordering::SeqCst) > 0;
     if feed_window {
         PROFILE_LOADSCREEN_FEED_TICKS.fetch_sub(1, Ordering::SeqCst);
     }
     if counter.is_multiple_of(240) || (feed_window && counter.is_multiple_of(8)) {
-        let log_this = counter.is_multiple_of(240); // throttle the in-window feed log to once per 240
+        let log_this = counter.is_multiple_of(240);
         let mark: unsafe extern "system" fn(usize, i32) -> u8 = unsafe {
             core::mem::transmute(
                 match crate::gated_game_fn(PROFILE_MARK_SLOT_USED_RVA, "PROFILE_MARK_SLOT_USED_RVA")
@@ -340,17 +278,14 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
         };
         let mut marked = 0u32;
         for s in 0..10i32 {
-            // One slot (GX-overflow revert, user 2026-07-03): build only the autoload target. Rendering
-            // every saved slot overran the 192-slot GX command queue (null-slot-write crash at
-            // 0x1aeaf05 on 1.16.2, 0x1aee465 on 2.7.2.0) -- 10 concurrent live renderers' draw tasks,
-            // independent of RT size (target-only 1024 didn't help). All-slots menu portraits will be
-            // handled at the GFX/surface layer (remove the DummyProfileFace surface) instead of
-            // driving all 10 renderers.
+            // Target only: ten live renderers' draw tasks overran the 192-slot GX command queue
+            // (null-slot-write crash at 0x1aee465 on 2.7.2.0, 0x1aeaf05 on 1.16.2), whatever the RT
+            // size.
             if s != target_slot {
                 continue;
             }
-            // Real-character gate (per the native boot ProfileSummary read: level>=1 + non-empty name).
-            // Never mark before the read populates the slot (can't pre-empt it / contaminate saveSlotsStates).
+            // Real character (level>=1, non-empty name): never mark before the boot ProfileSummary
+            // read populates the slot, or empty slots' saveSlotsStates get contaminated.
             if !unsafe { profile_slot_fingerprint(s).0 } {
                 continue;
             }
@@ -363,17 +298,12 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
                         "TITLE_CUSTOM_COVER_PROFILE_RENDERER_VTABLE_RVA",
                     );
             let _ = unsafe { mark(summary, s) };
-            // Per-slot kick replica in place of the engine's global refresh: the global form kicked
-            // every marked slot (all the save's characters) -- the cross-slot portrait swap source.
-            // Idempotent via the +0x754/+0x755 gate inside, so the feed cadence just re-tries until
-            // the record is real and then no-ops.
             if r_valid {
                 let _ = unsafe { kick_target_profile_slot(base, summary, r, s) };
             }
             marked += 1;
         }
-        // TRIPWIRE oracle: count non-target renderers holding a live model during our feed window.
-        // Expected 0 with one-slot render -- any foreign live model is the swap-bug precondition.
+        // Tripwire: non-target renderers holding a live model. Expected 0.
         let mut foreign = 0usize;
         for s in 0..TITLE_PROFILE_SLOT_COUNT as i32 {
             if s == target_slot {
@@ -399,17 +329,13 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
                 "force-profile-render: build cycle (counter={counter}) feed_window={feed_window} -- marked {marked} real slot(s) + per-slot kicked (summary=0x{summary:x} foreign_models={foreign})"
             ));
         }
-        // No forced rebuild happens any more, so the model (and its skeleton) persist -> keep the
-        // cached look-at indices/base; the look-at keeps driving every frame with no re-resolve gap.
     }
-    // ~80 ticks after each rebuild kick, reset the dump mask so the freshly-rebuilt models (not the
-    // stale pre-clear model_ins) get re-dumped. Each cycle's dumps overwrite the per-slot files.
+    // Re-dump ~80 ticks into each 240-tick cycle; each cycle overwrites the per-slot files.
     if counter % 240 == 80 {
         PROFILE_SLOT_DUMP_MASK.store(0, Ordering::SeqCst);
     }
-    // Camera LEVER: every tick, override each live renderer's orbit camera with our custom viewport.
-    // Re-applied so a refresh that re-runs the engine camera setup can't win; the dump loop below then
-    // captures the custom-framed RT. Gated under the same `portrait_real_pixels` diagnostic as the dump.
+    // Override each live renderer's orbit camera every tick, so a refresh that re-runs the engine
+    // camera setup cannot win.
     if portrait_real_pixels_enabled() {
         for s in 0..TITLE_PROFILE_SLOT_COUNT as i32 {
             let r = unsafe { safe_read_usize(portrait_renderer_table_entry(base, s)) }.unwrap_or(0);
@@ -425,9 +351,8 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
             }
         }
     }
-    // Cursor/head tracking is intentionally retired. Keep the loading portrait renderer alive and
-    // refreshed, but do not rotate character bones toward the mouse. Still pre-record the target
-    // renderer as the teardown spare once its model is built so the loading portrait survives Continue.
+    // Pre-record the target renderer as the teardown spare once its model is built, so the loading
+    // portrait survives Continue.
     for s in 0..TITLE_PROFILE_SLOT_COUNT as i32 {
         let r = unsafe { safe_read_usize(portrait_renderer_table_entry(base, s)) }.unwrap_or(0);
         if valid(r)
@@ -455,9 +380,8 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
             }
         }
     }
-    // Per-slot: once a slot's model (+0x778) has built, readback its color offscreen RT and dump to
-    // portrait-capture-slot{N}.bin once (tracked via PROFILE_SLOT_DUMP_MASK). Inspect the 10 dumps
-    // offline and match to the known disk characters to map renderer-slot -> character.
+    // Once a slot's model (+0x778) has built, read back its color offscreen RT and dump it to
+    // portrait-capture-slot{N}.bin once per cycle.
     if portrait_real_pixels_enabled() {
         for s in 0..10i32 {
             let bit = 1usize << s;
@@ -499,19 +423,10 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
             if let Some((w, h, px)) = unsafe { readback_offscreen_rgba8(off) } {
                 let nb = portrait_center_nonblack(w, h, &px);
                 let checker = portrait_looks_like_checker(w, h, &px);
-                // Bake SOURCE: store the target slot's menu portrait into LOADING_BG_PORTRAIT_RGBA so the
-                // now-loading forge bakes it into the static TPF (the proven decode-time display path) and the
-                // present-overlay composite (gated on PROFILE_BAKE_RGBA_CAPTURED) displays it. Only latch on a
-                // real FACE: nonblack alone false-passes the magenta/white checker (an unrendered RT or our
-                // cover placeholder) -- latching that is exactly what put a center checker square on screen and
-                // made oracle_..._gx_nonblack a false success. Requiring !checker means we keep re-checking each
-                // dump cycle and latch only once a real shaded head has actually rendered into the offscreen
-                // (which needs the render-thread offscreen drive -- see portrait_render_drive). One-shot via swap.
-                // No silent slot-0 FALLBACK. This used to read
-                // `portrait_loaded_slot()`, which collapses "no source names a slot" to 0 via
-                // `unwrap_or(0)` -- so with nothing confirmed, slot 0's head was published as
-                // though it were the loaded character. Publish nothing instead: a missing portrait
-                // is a visible, diagnosable absence; a confidently wrong one is not.
+                // Bake source: the loaded slot's menu portrait goes to LOADING_BG_PORTRAIT_RGBA for the
+                // now-loading forge (static TPF) and the present-overlay composite. Only a real face:
+                // nonblack alone passes the magenta/white checker of an unrendered RT. With no
+                // confirmed slot nothing is published.
                 if portrait_loaded_slot_confirmed() == Some(s)
                     && nb
                     && !checker
@@ -519,25 +434,11 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
                 {
                     let _ = ibl_region;
                     dump_portrait_rgba(110, w, h, &px);
-                    // Mask gate (user 2026-08-21: "do not render the portrait until we mask out the
-                    // background"). This writer is the one that put an unmasked head on screen.
-                    //
-                    // `readback_offscreen_rgba8` reads the colour offscreen and nothing else -- it never
-                    // touches the depth sibling, so `apply_depth_alpha_key` never runs on this path and
-                    // every texel it returns has alpha 255. The gates above are all colour tests
-                    // (`nonblack`, `!checker`) and cannot see that; the resulting fully opaque buffer went
-                    // into LOADING_BG_PORTRAIT_RGBA, and the compositor drew the character together with
-                    // its whole scene background. It does not even bump LOADING_BG_PORTRAIT_RGBA_VERSION,
-                    // so no reader downstream could have noticed the buffer had changed.
-                    //
-                    // Refuse rather than key it here. Masking on this path would mean acquiring and
-                    // reading back the matching depth target on the game thread at FrameBegin, i.e.
-                    // duplicating the worker's staged colour+depth pipeline on the wrong thread -- and
-                    // the worker publishes a correctly keyed frame moments later anyway. A refused bake
-                    // costs only that the portrait appears when it is actually ready.
-                    //
-                    // Un-consume the one-shot on refusal, exactly as the readiness gate below does, so a
-                    // later capture can still bake if one ever arrives already keyed.
+                    // Mask gate: `readback_offscreen_rgba8` reads only the color offscreen, never the
+                    // depth sibling, so every texel has alpha 255 and the head would be drawn with its
+                    // scene background. Keying here would duplicate the worker's color+depth pipeline on
+                    // the game thread, and the worker publishes a keyed frame moments later, so an
+                    // unmasked bake is refused and the one-shot un-consumed.
                     if !portrait_frame_is_masked(&px) {
                         PORTRAIT_BAKE_PUBLISH_REFUSED_UNMASKED.fetch_add(1, Ordering::SeqCst);
                         PROFILE_BAKE_RGBA_CAPTURED.store(0, Ordering::SeqCst);
@@ -545,14 +446,10 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
                             "loading-portrait: BAKE REFUSED slot={s} dims={w}x{h} -- colour-only readback is unmasked (alpha cut < {PORTRAIT_MIN_TRANSPARENT_PCT}%); holding for the depth-keyed worker publish"
                         ));
                     } else if note_ls_portrait_capture(w, h, &px) {
-                        // Readiness gate: hold back neutral/too-small transient captures (Bug A/B). On
-                        // rejection, un-consume the one-shot (the swap fired in the condition above) so a
-                        // later full-size head still bake-captures.
                         if let Ok(mut g) = LOADING_BG_PORTRAIT_RGBA.lock() {
                             *g = Some((w, h, px.clone()));
                         }
-                        // Identity tag rides with every bridge write.
-                        // Game thread: hash slot `s`'s summary record directly.
+                        // Identity tag for every bridge write.
                         LS_PORTRAIT_PUBLISHED_SLOT.store((s + 1) as usize, Ordering::SeqCst);
                         LS_PORTRAIT_PUBLISHED_NAME_HASH
                             .store(unsafe { portrait_slot_name_hash(s) }, Ordering::SeqCst);
@@ -560,6 +457,7 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
                             "loading-portrait: BAKE-CAPTURED real menu portrait slot={s} dims={w}x{h} ibl_region=0x{ibl_region:x} -> LOADING_BG_PORTRAIT_RGBA (forge will bake it)"
                         ));
                     } else {
+                        // Readiness gate refused a neutral or too-small transient capture.
                         PROFILE_BAKE_RGBA_CAPTURED.store(0, Ordering::SeqCst);
                     }
                 }
@@ -576,27 +474,20 @@ pub(crate) unsafe fn force_profile_render_tick(base: usize, _slot: i32) {
 
 /// Hook on the CSMenuProfModelRend teardown-all (`PROFILE_RENDERER_TEARDOWN_RVA`, 0x1409b44b0;
 /// 1.16.1 dump `FUN_1409b2f00`, 1.16.2 0x1409b2db0 -- 1.16.2 0x1409b2f00 is a different function).
-/// One-shot: before the original
-/// runs, save slot-0's renderer and null its table entry so the original's null-guarded delete
-/// enqueue skips it -- sparing the loaded character's portrait renderer from the Continue teardown so
-/// we can keep rendering it into the now-loading screen. The original then tears down slots 1-9.
+/// One-shot: before the original runs, save the target slot's renderer and null its table entry so
+/// the original's null-guarded delete enqueue skips it, keeping the portrait renderer alive into the
+/// loading screen.
 pub(crate) unsafe extern "system" fn profile_renderer_teardown_spare_hook() {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let valid = |p: usize| p != 0 && p != null;
-    // TEARDOWN fence (freeze relaxation): raise the fence before any
-    // delete-enqueue below (both the orphan reclaim and the native table teardown in original()),
-    // then wait out a render-thread pump caught mid-drive. The pump is one model update+draw
-    // (sub-ms), so the 10ms cap is generous; a timeout is counted, not fatal -- worst case equals
-    // the old per-frame TOCTOU exposure for exactly one frame instead of every frame. The fence is
-    // lowered at the end of this hook, after the native teardown returns.
+    // Teardown fence: raised before any delete-enqueue below, then wait out a render-thread pump
+    // caught mid-drive (one sub-ms model update+draw, so 10ms is generous; a timeout is counted, not
+    // fatal). Lowered after the native teardown returns.
     PROFILE_RENDERER_TEARDOWN_FENCE.store(1, Ordering::SeqCst);
     if PROFILE_IN_OUR_DRIVE.load(Ordering::SeqCst) {
         PROFILE_TEARDOWN_FENCE_WAITS.fetch_add(1, Ordering::SeqCst);
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(10);
-        // Backed off rather than a bare yield per attempt: this runs on the game thread while the
-        // render thread finishes one pump, and a yield per attempt is a wineserver round trip per
-        // attempt. `back_off` spins in user space and yields once per call, so the 10ms cap is
-        // still the bound and the wait no longer costs the wineserver a syscall storm to hold it.
+        // `back_off`, not a bare yield: a yield per attempt is a wineserver round trip.
         let mut attempt = 0_u64;
         while PROFILE_IN_OUR_DRIVE.load(Ordering::SeqCst) {
             if std::time::Instant::now() > deadline {
@@ -607,31 +498,22 @@ pub(crate) unsafe extern "system" fn profile_renderer_teardown_spare_hook() {
             attempt += 1;
         }
     }
-    // Repeated-switch GX overflow fix (0x1aee465, ~switch #4): destroy the prior window's spared
-    // renderer now, on the game thread, before sparing this switch's renderer. The load-complete
-    // reset (render thread) moved it into PROFILE_SPARE_ORPHAN instead of dropping it; the spare
-    // excluded it from the native delete (nulled its table slot), so without this it stayed alive
-    // with its ResMan offscreen draw task filling the 192-slot GX command queue every frame,
-    // accumulating +1 leaked renderer per switch. delay_delete_enqueue_renderer is the exact native
-    // delete path (vtable-guarded), run here on the correct thread.
+    // Destroy the prior window's spared renderer before sparing this one: excluded from the native
+    // delete, it kept its ResMan draw task, leaking one renderer per switch until the 192-slot GX
+    // command queue overflowed (0x1aee465, ~switch #4). delay_delete_enqueue_renderer is the native
+    // delete path, on the game thread.
     let orphan = PROFILE_SPARE_ORPHAN.swap(0, Ordering::SeqCst);
     if orphan != 0 {
         let deleted = unsafe { delay_delete_enqueue_renderer(orphan) };
-        // Ownership ledger: discharge our responsibility for the spared renderer (paired with the
-        // ownership_take at the spare site). Released whether or not the enqueue took -- either we
-        // handed it to delay-delete or it was already stale/gone; either way it is no longer ours.
+        // Released whether or not the enqueue took: either way it is no longer ours.
         ownership_release(OwnedClass::SparedRenderer);
         append_autoload_debug(format_args!(
             "loading-portrait: reclaimed prior spared renderer 0x{orphan:x} via CSDelayDeleteMan enqueued={deleted} (repeated-switch GX command-queue leak fix)"
         ));
     }
-    // If the native title/menu code tries to run the teardown-all again after we have already rebuilt the
-    // loading-screen-owned portrait table, do not let it delete the live animated source mid-load. This is
-    // the exact failure exposed by the leading-gap fix: early build at LoadingScreen start, model animates,
-    // then a later stale native teardown clears the renderer table (0x143d74960; 1.16.2 DAT_143d6d8d0)
-    // and the overlay keeps displaying the last
-    // snapshot frozen (r_bad climbs, drive/display diverges). The builder's own internal teardown still runs
-    // normally because PROFILE_LOADSCREEN_TABLE_OWNED is set only after the builder returns.
+    // A stale native teardown-all after our loading-screen table was built would clear the renderer
+    // table (0x143d74960; 1.16.2 DAT_143d6d8d0) mid-load and freeze the portrait. The builder's own
+    // internal teardown still runs: PROFILE_LOADSCREEN_TABLE_OWNED is set only after it returns.
     if PROFILE_LOADSCREEN_TABLE_OWNED.load(Ordering::SeqCst) != 0
         && LOADING_SCREEN_UPDATE_HITS.load(Ordering::SeqCst) != 0
         && LOADING_SCREEN_CLOSE_SENT_HITS.load(Ordering::SeqCst) == 0
@@ -642,35 +524,21 @@ pub(crate) unsafe extern "system" fn profile_renderer_teardown_spare_hook() {
         PROFILE_RENDERER_TEARDOWN_FENCE.store(0, Ordering::SeqCst);
         return;
     }
-    // Gate on the live-portrait overlay feature or product autoload -- the native-continue path does not set
-    // PRODUCT_AUTOLOAD_ARMED, so gating on product_autoload alone never spared anything there.
+    // The native-continue path does not set PRODUCT_AUTOLOAD_ARMED, hence the overlay term.
     if LOADING_BG_PORTRAIT_SPARED_RENDERER.load(Ordering::SeqCst) == 0
         && (product_autoload_enabled() || portrait_overlay_enabled())
-        // Disable-on-reload FALLBACK (user 2026-07-23): do not spare the portrait renderer on a
-        // System->Quit->Load switch reload. A spared renderer whose GX resource goes stale across the
-        // reload crashed load2 near completion (null native GX resource wrapper -> 1.16.2 FUN_141e90290 rcx=0x20
-        // AV; spared[model_ok=0]; lookat off_resource_bad climbing 68->128). Skipping the spare lets the
-        // native teardown free it with the world -- no stale spared renderer, so the per-frame profile-draw
-        // never runs against a dead resource. LOAD1/first-load is unaffected (switch_reload_active()==false
-        // there), so the loading-portrait still shows on the initial load, just not on reloads. This is the
-        // user-chosen fallback ahead of the full Root A teardown fix (unregister the ResMan draw task +
-        // free per reload). bd rootB-fd4io-fix-works-load2-resubmits-but-exposes-rootA-spared-renderer-crash-2026-07-23.
+        // No spare on a switch reload: a spared renderer whose GX resource went stale across the
+        // reload crashed load2 (null GX resource wrapper -> 1.16.2 FUN_141e90290 rcx=0x20 AV). The
+        // native teardown frees it with the world, so reloads show no portrait until the ResMan
+        // draw task is unregistered per reload.
         && !crate::gating::switch_reload_active()
         && let Ok(base) = game_module_base()
     {
-        // The slot we render: the newly-selected character on a switch
-        // (SELECTED_SLOT), else the loaded slot (ac0). portrait_target_slot() is what makes the
-        // loading portrait show the character just picked, not the one still resident.
         let slot = portrait_target_slot();
-        // Prefer the pre-recorded candidate (captured at the menu on a model-built frame -- robust to
-        // the menu's model_ins cycling). Find its table slot and protect it. Fall back to reading
-        // table[slot] + a model-built guard if no candidate was recorded.
+        // The pre-recorded candidate (captured on a model-built frame) is used only while it still
+        // sits in the target slot; otherwise table[slot] with a built model.
         let candidate = PROFILE_SPARE_CANDIDATE.load(Ordering::SeqCst);
         let target_te = portrait_renderer_table_entry(base, slot);
-        // Honor the pre-recorded candidate only if it still sits in the target slot. A candidate
-        // captured for the old character before a switch confirm must not be spared over the
-        // newly-selected one -- in that case fall back to table[target] (its model is built, the
-        // menu rendered all 10 slots). Prevents the loading portrait showing the prior character.
         let candidate_in_target =
             valid(candidate) && unsafe { safe_read_usize(target_te) }.unwrap_or(0) == candidate;
         let (renderer, table, spared_slot) = if candidate_in_target {
@@ -693,14 +561,12 @@ pub(crate) unsafe extern "system" fn profile_renderer_teardown_spare_hook() {
         {
             LOADING_BG_PORTRAIT_SPARED_RENDERER.store(renderer, Ordering::SeqCst);
             PROFILE_RENDERER_SPARE_HITS.fetch_add(1, Ordering::SeqCst);
-            // Ownership ledger: we just excluded this renderer from the native delete, so we own
-            // its destruction now. Paired with the ownership_release on the drain path below.
+            // Excluded from the native delete, so its destruction is ours now.
             ownership_take(OwnedClass::SparedRenderer);
-            // Null the table entry so the original's null-guarded delete-enqueue skips it.
             if table != 0 {
                 unsafe { (table as *mut usize).write_volatile(0) };
             }
-            // Re-latch the look-at base from the post-Continue model (a different model instance).
+            // The post-Continue model is a different instance.
             if (0..TITLE_PROFILE_SLOT_COUNT as i32).contains(&spared_slot) {
                 let mut guard = match PROFILE_LOOKAT_SLOTS.lock() {
                     Ok(g) => g,
@@ -723,30 +589,23 @@ pub(crate) unsafe extern "system" fn profile_renderer_teardown_spare_hook() {
         let f: unsafe extern "system" fn() = unsafe { std::mem::transmute(orig) };
         unsafe { f() };
     }
-    // Native teardown done -- the table entries are delete-enqueued/nulled, so the next pump
-    // invocation's per-frame table re-read + vtable probe fails closed until the new window's
-    // rebuild. Safe to let the drive back in.
+    // The pump's per-frame table re-read and vtable probe fail closed on the nulled entries.
     PROFILE_RENDERER_TEARDOWN_FENCE.store(0, Ordering::SeqCst);
 }
 
 /// Diagnostic + repair detour on the native profile-portrait builder (`PROFILE_RENDERER_REFRESH_RVA`,
 /// 0x1409abcd0; 1.16.1 dump `FUN_1409aa7d0`, 1.16.2 0x1409aa680 -- 1.16.2 0x1409aa7d0 is a different
 /// function). The builder derefs `table[slot]+0x754` with no null check for every slot whose profile
-/// record exists (Ghidra, 1.16.1 dump: `FUN_140261c30(summary,slot) != 0` gates the
-/// walk, the entry itself is never checked), and its 10-slot table setup is called from exactly one
-/// native site -- the TitleTopDialog constructor -- so our cloned in-world ProfileSelect reopens run
-/// it against whatever the last teardown left; the 3rd in-session open found the table fully empty
-/// and AV'd at `[null+0x754]`. Three layers, all fault-guarded + catch_unwind:
-///   1. DIAG: log the full table once per distinct degraded (mask, caller) pattern.
-///   2. REPAIR: a fully-empty table (the proven crash state) is rebuilt via the engine's own no-arg
-///      setup (`PROFILE_TABLE_BUILDER_RVA`; its internal teardown is a no-op on an all-null table),
-///      satisfying the native invariant exactly as the TitleTopDialog ctor would. Gated on
-///      `PROFILE_TABLE_WAS_POPULATED` (engine/ResMan up -- the setup AVs at boot title) and on
-///      fully-empty ONLY: a mixed table is the intentional teardown-spare state during Continue
-///      loading and must not be rebuilt over.
-///   3. GUARD: if any slot is still null/invalid after the (possible) repair, skip chaining the
-///      original this call (fail-soft; the per-frame builder retries) instead of letting the native
-///      walk AV.
+/// record exists (Ghidra, 1.16.1 dump: `FUN_140261c30(summary,slot) != 0` gates the walk, the entry
+/// is never checked), and its 10-slot table setup is called only from the TitleTopDialog
+/// constructor, so in-world ProfileSelect reopens run it against whatever the last teardown left
+/// (the 3rd open AV'd at `[null+0x754]`). Fault-guarded and under catch_unwind:
+///   1. Diag: log the table once per distinct degraded (mask, caller) pattern.
+///   2. Repair: a fully empty table is rebuilt with the engine's no-arg setup
+///      (`PROFILE_TABLE_BUILDER_RVA`), gated on `PROFILE_TABLE_WAS_POPULATED` (the setup AVs at the
+///      boot title). A mixed table is the intentional teardown-spare state and is left alone.
+///   3. Guard: if a slot is still invalid, skip the original this call (the builder retries), unless
+///      the refresh's mid hook is armed to skip null slots itself.
 pub(crate) unsafe extern "system" fn profile_select_table_diag_hook() {
     let chain = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let Ok(base) = game_module_base() else {
@@ -774,10 +633,7 @@ pub(crate) unsafe extern "system" fn profile_select_table_diag_hook() {
         };
         let mut ptrs = [0usize; TITLE_PROFILE_SLOT_COUNT];
         let (valid_mask, mut null_mask) = scan_table(&mut ptrs);
-        // Degraded = any slot lost its renderer while the builder is about to run. A healthy table
-        // is all 10 valid (native setup allocs all 10 unconditionally); any null is the crash-prone
-        // state, including all-null (the fully-empty table that caused the 3rd-open crash -- the
-        // earlier "mixed only" check missed it). Log per distinct (mask, caller) so it never spams.
+        // The native setup allocates all 10, so any null slot, all-null included, is degraded.
         let degraded = null_mask != 0;
         let caller_rva = crate::crashlog::trace_first_game_caller_rva();
         let key =
@@ -790,9 +646,8 @@ pub(crate) unsafe extern "system" fn profile_select_table_diag_hook() {
             ));
         } else if !degraded {
             PROFILE_SELECT_TABLE_DIAG_LAST.store(0, Ordering::SeqCst);
-            // A fully-valid table at builder entry proves the engine built renderers successfully --
-            // the same "engine/ResMan up" evidence the loading-screen path latches; latching it here
-            // too arms the repair even when the loading-portrait feature is disabled.
+            // A fully valid table proves ResMan is up; latched here too so the repair is armed with
+            // the loading portrait disabled.
             PROFILE_TABLE_WAS_POPULATED.store(1, Ordering::SeqCst);
         }
         if null_mask == PROFILE_TABLE_ALL_SLOTS_MASK

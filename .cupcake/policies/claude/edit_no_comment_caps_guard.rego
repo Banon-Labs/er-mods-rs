@@ -14,46 +14,27 @@ import rego.v1
 
 import data.cupcake.system.commands
 
-# WHY A GUARD WHEN `scripts/check-comment-caps.py` ALREADY GATES THIS.
+# Refuses the write itself while the author still holds the sentence; `scripts/check-comment-caps.py`
+# (the full English list, every comment and docstring, the exemptions) is the authority at
+# `check.sh` time.
 #
-# That gate is the authority: it carries 24,627 English words, reads every comment and Python
-# docstring in the tree, and knows the exemptions. It also runs at `check.sh` time, which is
-# minutes-to-hours after the sentence was written and often a whole session later, and by then the
-# shouting is spread across a dozen files. This refuses the write itself, while the author is still
-# holding the sentence.
+# It under-reports on purpose, since a false positive is an edit the author cannot make: a short
+# list of English function words that are never acronyms, registers or mnemonics here, read only up
+# to the first backtick or double quote on a line. Also:
 #
-# It is DELIBERATELY NARROWER THAN THE GATE, in one direction only: it under-reports. It carries a
-# short list of English function words that are never acronyms, never registers and never mnemonics
-# in this repo, and it stops reading a line at the first backtick or double quote rather than
-# tracking spans. So `the ONLY writer` is refused, `` `NOT` is the x86 instruction `` is not read at
-# all, and a shouted word after a quotation on the same line is missed. A miss costs a red gate
-# later, which is the status quo; a false positive costs a refused edit the author cannot fix, which
-# is worse. The asymmetry is the design.
+#   * Fenced code in a Rust comment is not read, toggled on the gate's own fence regex (`FENCE`,
+#     `drop_code`), and only in `.rs`. Checked over all 1017 tracked `.rs` files on 2026-10-23
+#     against the script's `comment_spans` and `drop_code`: no line read that the gate drops, none
+#     skipped that it reads.
+#   * An Edit is refused only for a shouted word it adds: a word already in `old_string` as often is
+#     not new writing (so the baseline's contract text stays editable around). A Write counts all.
 #
-# Two more places where it reads less than the gate, both measured false positives:
+# An Edit starting inside a fence whose opening marker sits above `old_string` is judged as
+# unfenced; the reason says to widen the edit to take in the opening fence.
 #
-#   * Fenced code in a Rust comment is not read. The gate drops every comment line between a pair of
-#     ``` markers (`FENCE` and `drop_code` in the script), so an asm listing in a `//!` block may
-#     annotate `; free the node -- on both paths` in capitals. This toggles on the same regex, line
-#     by line, and only in `.rs`: the gate's `#` comment stream never toggles, and this guard reads
-#     no Python docstrings. Over all 1017 tracked `.rs` files on 2026-10-23, compared against the
-#     script's own `comment_spans` and `drop_code`, a whole-file Write judged by this model read no
-#     line the gate drops and skipped no line the gate reads.
-#   * An Edit is refused only for a shouted word it adds. Each edit carries the text it replaces,
-#     so a word already in `old_string` the same number of times is not new writing: the edit that
-#     ported `freelist_shutdown_assert.rs` to 2.7.2.0 rewrote every address of a fenced listing that
-#     ends in `on BOTH paths`, and the word was refused although nobody typed it. The same count
-#     keeps the baseline's contract text (`do NOT call TitleTopDialog::open_menu ...`) editable
-#     around. A Write replaces a file whose previous text this guard cannot see, so all of it counts.
-#
-# What it still cannot know is whether an Edit starts inside a fence: the opening marker may sit
-# above `old_string`. A new shouted word written there is refused, and the reason says to widen the
-# edit to take in the opening fence, which this guard then sees.
-#
-# The word list is the head of the measured distribution, from the sweep that took this tree to
-# zero: `NOT` 1637, `THE` 1603, `IS` 750, `THIS` 518, `ONLY` 483, `ONE` 465, `BEFORE` 302, `SAME`
-# 286, `EVERY` 241, `FIRST` 240. Excluded on purpose: `AND`, `OR`, `SET`, `CALL`, `TEST`, `PUSH`,
-# `OUT`, `IN` -- all x86 mnemonics this repo quotes constantly.
+# The word list is the head of the measured distribution from the sweep: `NOT` 1637, `THE` 1603,
+# `IS` 750, `THIS` 518, `ONLY` 483, `ONE` 465, `BEFORE` 302, `SAME` 286, `EVERY` 241, `FIRST` 240.
+# Excluded: `AND`, `OR`, `SET`, `CALL`, `TEST`, `PUSH`, `OUT`, `IN`, x86 mnemonics quoted here.
 shouted_words_re := `\b(NOT|THE|THIS|THAT|ONLY|ONE|TWO|EVERY|NEVER|ALWAYS|MUST|SAME|BOTH|OWN|WHY|HOW|WHAT|WHICH|WHO|BEFORE|AFTER|FIRST|SECOND|NOTHING|ANY|ALL|HERE|ACTUALLY|EXACTLY|REAL|WRONG|INSTEAD|WITHOUT|WHOLE|ONCE|STILL|EITHER|NEITHER|RATHER|ITSELF|EACH|THEN|THAN|BECAUSE|CANNOT|ALREADY|DELIBERATELY|GENUINELY|SILENTLY|MEASURED|PROVEN|IDENTICAL|IS|WAS|ARE|SHOULD|WOULD|COULD)\b`
 
 # The file types `scripts/check-comment-caps.py` scans. Vendored upstream source is excluded there

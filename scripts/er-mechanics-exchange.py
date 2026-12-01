@@ -70,7 +70,6 @@ regulation and the corpus, `INFERRED` = a modelling choice. Every weight below i
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -84,6 +83,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import er_corpus  # noqa: E402  the corpus floor every mirror read goes through
+import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
 CACHE = Path.home() / ".cache/er-build-planner"
 
 
@@ -389,18 +389,15 @@ def _corpus_builds(mirror: Path, rl_lo: int, rl_hi: int) -> tuple[list[dict], Co
     return out, why
 
 
-#: Modules whose output the cached pool holds: a change to any of them rebuilds it. Measured
-#: 2026-09-29: `er-mechanics-reach.py` changed its `front_contact_frame_real` between two
-#: ranking runs, and the pool cached before the change kept the old frames while the scored
-#: slots read the new ones (676 of 13303 slots got a different `f_exchange`).
+#: Modules whose output the cached pool holds: a change to any of them rebuilds it, so the pool
+#: and the scored slots never read different frames.
 POOL_SOURCES = ("er-mechanics-exchange.py", "er-mechanics-reach.py", "er-mechanics-attacks.py", "er_corpus.py")
 
 
-def _source_stamp() -> str:
-    h = hashlib.sha256()
-    for name in POOL_SOURCES:
-        h.update((HERE / name).read_bytes())
-    return h.hexdigest()[:16]
+def _source_stamp(root: Path = HERE) -> str:
+    """16 hex digits over `POOL_SOURCES` under `root`, each as `er_source_stamp.source_sha256`:
+    a comment-only edit keeps the pool."""
+    return er_source_stamp.sources_sha256([root / name for name in POOL_SOURCES])[:16]
 
 
 def opponent_pool(reg, mirror: Path = CACHE / "builds.jsonl", rl_lo: int = 140, rl_hi: int = 160,
@@ -985,6 +982,8 @@ def selftest() -> int:
         print(("ok   " if cond else "FAIL ") + msg)
         ok = ok and bool(cond)
 
+    # The pool's file name and stamp (`_source_stamp`) ignore a comment and move on code.
+    er_source_stamp.stamp_selftest_check(check, _source_stamp, POOL_SOURCES, HERE, "the pool's source stamp")
     # A synthetic pool: one fast light R1 (frame 10, poise 60) and one slow heavy R1 with
     # hyperarmor (frame 20, poise 300, window 5-25 +100 at 0.45), both at armor poise 80.
     syn = Pool({"profiles": {"fast": {"startup": 10.0, "poise": 60.0, "hyper": [], "stamina": 10},

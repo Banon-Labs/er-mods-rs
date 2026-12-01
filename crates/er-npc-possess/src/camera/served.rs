@@ -1,46 +1,26 @@
-//! The camera's own `LockCamParam` row, and the id it is served under: the decisions, without the
-//! game, so `cargo test` proves them on the host.
+//! The camera's own `LockCamParam` row and the id it is served under; pure, tested on the host.
 //!
-//! # Why the row is served rather than written
+//! Seamless Co-op's `lobby_key` fingerprints the resident param tables (bd
+//! `death-persist-is-the-lobby-key-mover-seamless-201-2720-2026-10-22`), so the row is this DLL's
+//! copy, handed out by [`crate::camera::getter`] (a detour on `LookupLockCamParam(out, id)`, which
+//! `ApplyZoomLerp` calls every frame) for one id.
 //!
-//! Seamless Co-op matches players on `lobby_key`, a fingerprint of the param tables as they sit in
-//! memory, compared for equality. Any write to a resident row moves that fingerprint and puts the
-//! player in a matchmaking pool of one (bd
-//! `death-persist-is-the-lobby-key-mover-seamless-201-2720-2026-10-22`). So the follow camera's row
-//! is this DLL's copy, and the game is handed it by [`crate::camera::getter`], a detour on
-//! `LookupLockCamParam(out, id)` -- the getter `ApplyZoomLerp` calls every frame -- which replaces
-//! the row pointer in `out` for one id. The tables Seamless hashes are never touched.
+//! The id goes into `ChrExFollowCam+0x468` and must be one nothing else asks for, since the detour
+//! cannot tell callers apart. From the 2.7.2.0 image, a real row id fails that:
 //!
-//! # Why an id the table does not contain
+//! * The `ChrExFollowCam` constructor caches rows 0, 1000 and 1001 at `+0x470`, `+0x478` and
+//!   `+0x480` for the camera's life (the mount blend reads them).
+//! * The lock-on manager looks up ids from its state and the target (callers at `0x140716aa3`,
+//!   `0x1407176af`, `0x14071818c`), and the map region picks one through `+0x464`.
+//! * On a miss the getter writes a null row and `ApplyZoomLerp` skips its update, so no shipped
+//!   content can name an absent id.
 //!
-//! The id goes into `ChrExFollowCam+0x468`, and it has to be one nothing else ever asks the getter
-//! for, because the detour cannot tell callers apart. A row id of the table is the wrong kind of id
-//! for that, for three reasons read out of the 2.7.2.0 image:
+//! Release puts `+0x468` back before it stops serving, so at most one in-flight frame misses (and
+//! keeps the previous framing).
 //!
-//! * The `ChrExFollowCam` constructor looks up rows 0, 1000 and 1001 and caches the pointers it
-//!   gets back at `+0x470`, `+0x478` and `+0x480` for the camera's whole life (the mount blend reads
-//!   them). Row 1000 was this mod's old default, so a camera rebuilt mid-possession would have kept
-//!   the possession's row as its Torrent row after release. An id the table lacks is never asked
-//!   for there.
-//! * The lock-on manager looks up ids out of its own state and out of the target character (the
-//!   getter's callers at `0x140716aa3`, `0x1407176af` and `0x14071818c`), and the map region picks
-//!   one through `+0x464`. "No `NpcParam` or `RideParam` names it" was never the same as "nothing
-//!   asks for it".
-//! * On a miss the getter writes a null row and `ApplyZoomLerp` skips the whole update, so no
-//!   shipped content can ever name an id the table lacks: the camera would freeze. That makes such
-//!   an id private to whoever serves it.
-//!
-//! The cost is the same miss: a frame that asks for the id while nothing is served gets a null row
-//! and skips one update, keeping the previous frame's distance and pivot. Release puts `+0x468`
-//! back before it stops serving, so at most one frame in flight can see that.
-//!
-//! # Why nothing is ever freed
-//!
-//! A frame in flight holds the row pointer the detour handed it until `ApplyZoomLerp` returns, on
-//! whichever thread the camera updates on. Nothing synchronises that with the possession task, so a
-//! copy is leaked rather than freed or reused: [`Served::withdraw`] only stops new lookups from
-//! getting it. One copy is `0x80` bytes plus the id, made once per possession and once per config
-//! edit that moves the framing.
+//! A frame in flight holds the row pointer until `ApplyZoomLerp` returns, unsynchronized with the
+//! possession task, so copies are leaked, never freed: [`Served::withdraw`] only stops new lookups.
+//! One copy (`0x80` bytes plus the id) per possession or framing change.
 
 // Pure state handling; ungated so its tests run on the host.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -69,10 +49,8 @@ pub(crate) fn pick_served_id(table_has: impl Fn(u32) -> bool) -> Option<u32> {
 
 /// What `ChrExFollowCam+0x468` held before a possession, as the value to put back on release.
 ///
-/// The constructor writes -1 ("no override") and nothing in the game writes the field again, so
-/// a value in this mod's served range can only be left over from a release that could not restore
-/// it. Putting that back would leave the camera asking for an id nobody serves, which freezes it,
-/// so it is read as the -1 it replaced.
+/// The constructor writes -1 and nothing else in the game does, so a value in the served range is
+/// a leftover and is read as -1 (restoring it would freeze the camera).
 pub(crate) fn original_override(read: i32) -> i32 {
     let ours = u32::try_from(read)
         .is_ok_and(|id| (SERVED_ID_FIRST..SERVED_ID_FIRST + SERVED_ID_TRIES).contains(&id));
@@ -99,8 +77,7 @@ impl<R> ServedRow<R> {
 
 /// The copy the getter detour hands out, if any.
 ///
-/// One atomic pointer, so the detour -- which runs on every `LockCamParam` lookup, from whatever
-/// thread the camera updates on -- reads the id and the row it answers with as one value.
+/// One atomic pointer, so the detour reads the id and its row as one value from any thread.
 pub(crate) struct Served<R: 'static> {
     current: AtomicPtr<ServedRow<R>>,
 }
@@ -137,8 +114,7 @@ impl<R: Sync + 'static> Served<R> {
 
     /// The copy to answer a lookup of `asked` with, or `None` to leave the game's answer alone.
     ///
-    /// `asked` is the getter's second argument as the union hands it over: the id is in `edx`, so
-    /// the upper half of `rdx` is not part of it.
+    /// `asked` is the union's second argument; the id is in `edx` only.
     pub(crate) fn answer(&self, asked: usize) -> Option<&'static ServedRow<R>> {
         let current = self.current.load(Ordering::Acquire);
         // SAFETY: the pointer is null or came from `Box::leak` in `publish`, and nothing frees it.

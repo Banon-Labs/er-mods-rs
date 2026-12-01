@@ -341,6 +341,134 @@ def conflict_resolution_verdict(event: dict) -> str | None:
     return f"CONFLICT-RESOLUTION op={operation} path={file_path}"
 
 
+RAW_STRING_START = re.compile(r'(?:b|c)?r(#*)"')
+IDENT_CHAR = re.compile(r"[A-Za-z0-9_]")
+
+
+def rust_code_words(text: str) -> list[str] | None:
+    """`text` with its comments removed, as whitespace-separated words; `None` if it cannot be lexed.
+
+    A comment, doc comments included, counts as whitespace, as it does to rustc. String, byte,
+    raw and char literals are kept whole, so a `//` inside one is never read as a comment, and a
+    lifetime is told from a char literal by its missing closing quote. Two sources with equal
+    words compile to the same program; only `line!()`, `column!()` and doctests can tell them apart.
+    """
+    words: list[str] = []
+    word: list[str] = []
+    i, n = 0, len(text)
+
+    def end_word() -> None:
+        if word:
+            words.append("".join(word))
+            word.clear()
+
+    while i < n:
+        ch = text[i]
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            end_word()
+        elif text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while depth:
+                if i >= n:
+                    return None
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            end_word()
+        elif ch.isspace():
+            end_word()
+            i += 1
+        elif (raw := RAW_STRING_START.match(text, i)) and not (
+            i and IDENT_CHAR.match(text[i - 1])
+        ):
+            closing = '"' + raw.group(1)
+            end = text.find(closing, raw.end())
+            if end < 0:
+                return None
+            word.append(text[i : end + len(closing)])
+            i = end + len(closing)
+        elif ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                return None
+            word.append(text[i : j + 1])
+            i = j + 1
+        elif ch == "'":
+            if text.startswith("\\", i + 1):
+                end = text.find("'", i + 3)
+                if end < 0:
+                    return None
+            elif i + 2 < n and text[i + 2] == "'":
+                end = i + 2
+            else:
+                end = i
+            word.append(text[i : end + 1])
+            i = end + 1
+        else:
+            word.append(ch)
+            i += 1
+    end_word()
+    return words
+
+
+def text_after_event(event: dict, current: str) -> str | None:
+    """The file text an Edit, MultiEdit or Write would leave, or `None` if it would not apply."""
+    tool_input = event.get("tool_input") or {}
+    tool = event.get("tool_name")
+    if tool == "Write":
+        content = tool_input.get("content")
+        return content if isinstance(content, str) else None
+    edits = tool_input.get("edits") if tool == "MultiEdit" else [tool_input]
+    if not isinstance(edits, list):
+        return None
+    text = current
+    for edit in edits:
+        old, new = edit.get("old_string"), edit.get("new_string")
+        if not isinstance(old, str) or not isinstance(new, str) or not old or old not in text:
+            return None
+        text = text.replace(old, new) if edit.get("replace_all") else text.replace(old, new, 1)
+    return text
+
+
+def comment_only_verdict(event: dict) -> str | None:
+    """`COMMENT-ONLY path=<file_path>` when the event changes only comments and whitespace.
+
+    The measurement this gate asks for is of a change to what the game runs, and an edit that
+    leaves every code word of an existing file as it was changes nothing the game runs. A new
+    file, a Bash write, and anything the lexer cannot read are left to the ordinary verdict.
+    """
+    if event.get("tool_name") not in CONFLICT_RESOLUTION_TOOLS:
+        return None
+    tool_input = event.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    file_path = tool_input.get("file_path")
+    if not isinstance(file_path, str) or not file_path.endswith(".rs") or "\n" in file_path:
+        return None
+    target = pathlib.Path(file_path)
+    if not target.is_absolute():
+        cwd = event.get("cwd")
+        target = (pathlib.Path(cwd) if isinstance(cwd, str) and cwd else REPO_ROOT) / target
+    try:
+        current = target.read_text("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    after = text_after_event(event, current)
+    if after is None:
+        return None
+    before_words = rust_code_words(current)
+    if before_words is None or before_words != rust_code_words(after):
+        return None
+    return f"COMMENT-ONLY path={file_path}"
+
+
 def record(agent: str, pid: int, messages: int, seconds: float) -> int:
     path = log_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -844,6 +972,87 @@ def selftest() -> int:
             conflict_resolution_verdict(edit(absolute)) is None,
         )
 
+        # --- an edit that changes only comments changes nothing the game runs ------------
+        source = git_repo / "crates/measured/src/comments.rs"
+        source.write_text(
+            "//! Module doc.\n"
+            "/* outer /* nested */ still */\n"
+            'const URL: &str = "http://x"; // trailing\n'
+            "const RAW: &str = r#\"a // b \"# ;\n"
+            "fn f<'a>(s: &'a str) -> char { let _ = s; '/' }\n",
+            "utf-8",
+        )
+
+        def change(old: str, new: str, tool: str = "Edit") -> dict:
+            if tool == "Write":
+                text = source.read_text("utf-8").replace(old, new)
+                return {"tool_name": "Write", "tool_input": {"file_path": str(source), "content": text}}
+            return {
+                "tool_name": tool,
+                "tool_input": {"file_path": str(source), "old_string": old, "new_string": new},
+            }
+
+        def admitted(event: dict) -> bool:
+            return comment_only_verdict(event) == f"COMMENT-ONLY path={source}"
+
+        ok("deleting a line comment is comment-only", admitted(change(" // trailing", "")))
+        ok("deleting a doc comment is comment-only", admitted(change("//! Module doc.\n", "")))
+        ok(
+            "deleting a nested block comment is comment-only",
+            admitted(change("/* outer /* nested */ still */\n", "")),
+        )
+        ok("a Write that only cuts comments is comment-only", admitted(change(" // trailing", "", "Write")))
+        ok(
+            "a MultiEdit that only cuts comments is comment-only",
+            comment_only_verdict(
+                {
+                    "tool_name": "MultiEdit",
+                    "tool_input": {
+                        "file_path": str(source),
+                        "edits": [
+                            {"old_string": " // trailing", "new_string": ""},
+                            {"old_string": "//! Module doc.\n", "new_string": ""},
+                        ],
+                    },
+                }
+            )
+            == f"COMMENT-ONLY path={source}",
+        )
+        ok("a rename is not comment-only", not admitted(change("fn f<", "fn g<")))
+        ok("a changed literal is not comment-only", not admitted(change('"http://x"', '"http://y"')))
+        ok(
+            "a // inside a string is code, not a comment",
+            not admitted(change('"http://x"', '"http:"')),
+        )
+        ok(
+            "a // inside a raw string is code, not a comment",
+            not admitted(change("a // b ", "a ")),
+        )
+        ok(
+            "turning code into a comment is not comment-only",
+            not admitted(change("const URL", "// const URL")),
+        )
+        ok("joining two words is not comment-only", not admitted(change("let _", "let_")))
+        ok("an Edit whose old_string is absent is not admitted", not admitted(change("nowhere", "")))
+        ok(
+            "a Bash write is never comment-only",
+            comment_only_verdict(
+                {"tool_name": "Bash", "tool_input": {"command": f"sed -i '/^\\/\\//d' {source}"}}
+            )
+            is None,
+        )
+        ok(
+            "a new file is never comment-only",
+            comment_only_verdict(
+                {
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": str(source) + ".new.rs", "content": "// x\n"},
+                }
+            )
+            is None,
+        )
+        ok("an unterminated block comment cannot be lexed", rust_code_words("a /* b") is None)
+
         ok("the log lives outside the repo by default", REPO_ROOT not in state_dir().parents)
         os.environ.pop("ER_FRIDA_EVIDENCE_LOG", None)
 
@@ -904,6 +1113,10 @@ def main(argv: list[str]) -> int:
             conflict = conflict_resolution_verdict(event)
             if conflict is not None:
                 print(conflict)
+                return 0
+            comment_only = comment_only_verdict(event)
+            if comment_only is not None:
+                print(comment_only)
                 return 0
             targets += targets_from_event(event)
         return check(REPO_ROOT, targets)

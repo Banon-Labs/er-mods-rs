@@ -17,19 +17,15 @@ use crate::{crashlog::*, ffi::*, hooks::*, telemetry::*};
 
 /// Runtime-derived stats-panel 05_010_profileselect movie: computed once at first ProfileSelect
 /// file-open from the native MemoryFile's vanilla payload, then reused for every later open.
-/// Process-lifetime for the same data-pointer-validity reason as the 05_000 buffer above.
+/// Process-lifetime so the data pointer handed to the game stays valid.
 pub(crate) static PROFILE_05_010_RUNTIME_EDITED: OnceLock<Vec<u8>> = OnceLock::new();
 /// Runtime-derived 4-button System->Quit OptionSetting movie: computed once at first
-/// `02_040_optionsetting` file-open from the native MemoryFile's vanilla payload, then reused
-/// for later opens. This keeps the DLL self-contained: no shipped GFx, only in-memory edits
-/// against the game's own loaded bytes.
+/// `02_040_optionsetting` file-open from the native MemoryFile's vanilla payload (no shipped GFx),
+/// then reused for later opens.
 #[cfg(feature = "quit-rows")]
 pub(crate) static OPTIONS_02_040_QUIT6_RUNTIME_EDITED: OnceLock<Vec<u8>> = OnceLock::new();
 
-/// Diagnostic detour for the dialog builder 0x140928c00 (4 register args rcx/rdx/r8/r9 -> dialog
-/// in rax). Calls the original, then (pre-world, capped) logs the built dialog's vtable/class +
-/// the 4 args (the FMG message id is one of them) + caller, so we can identify the actual
-/// connection-error dialog without guessing. Read-only; never mutates the dialog.
+/// `(record_id, stack_arg0, backing_flag_ptr)` from a policy/ToS record (+0x0, +0x4, +0x8).
 pub(crate) unsafe fn policy_tos_record_fields(record: usize) -> (usize, usize, usize) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     if record == null {
@@ -45,46 +41,17 @@ pub(crate) unsafe fn policy_tos_record_fields(record: usize) -> (usize, usize, u
     (record_id, stack_arg0, backing_flag_ptr)
 }
 
-/// Operator gate for zero-input ToS-modal suppression. Default OFF: the wrapper builds the
-/// TosMultiLangDialog as the game normally would. When enabled (only on a profile where the
-/// Terms of Service is already accepted), `policy_tos_title_ctor_wrapper_hook` skips the
-/// build and returns null, so the unnecessary startup ToS modal is never constructed -- no
-/// input, no auto-accept of an un-accepted policy, no MessageBox.
+/// Whether `policy_tos_title_ctor_wrapper_hook` skips building the TosMultiLangDialog. Always
+/// false: the ToS dialog is built, and the wrapper stays hooked so the oracles record every build.
 ///
-/// Seamless co-OP (2026-07-06): auto-enabled under Seamless when the product autoload is armed.
-/// ERSC re-establishes the game's online service after our offline patches, so ~1.4s after the
-/// forced Continue the base game builds the online-service ToS (`06_000_TermOfService_BNE`,
-/// TosTitle ctor 0x1409b7070) -- gated by a "ToS-accepted" flag our offline forcing never touches
-/// (GameMan+0xBC8 only gates connection-loss popups). With no path past it the zero-input autoload
-/// stalls forever at the title. Suppressing the redundant re-prompt (the user's profile has already
-/// accepted the ToS) lets the autoload reach Continue and load the .co2 save. Evaluated per-call at
-/// build time (~+16.9s), so it does not depend on the early-DllMain Seamless false-negative. This is
-/// tied to existing autoload state (no new env/file gate); the env/file switch remains for diagnostics.
+/// Suppressing it removes the prompt without answering it, so the title waits forever. Under
+/// Seamless the `.co2` container makes the game request `06_000_TermOfService_BNE` (TosTitle ctor
+/// 0x1409b7070) and the `.sl2` does not (runs br-20260913-040611-5d26, br-20260913-041749-def1,
+/// br-20260913-041408-1e3a). An acceptance cannot be forged: the record fields read here are
+/// message ids (200/201), and the "ToS flag setter" `0x1409b8230` is a language setter (writes the
+/// localization code at `+0x29c0` and refreshes the Scaleform text, all the "status predicate"
+/// `0x1409b89b0` reads back).
 pub(crate) fn policy_tos_suppress_enabled() -> bool {
-    // Measured false on 2026-09-13, and the premise in the doc above is the part that was wrong.
-    //
-    // The condition was `product_autoload_enabled() && seamless_coop_loaded()`, which never asked
-    // the question the doc says it asks -- whether this profile has already accepted the Terms of
-    // Service. It had not. Three runs, same DLL, same build:
-    //
-    //   br-20260913-040611-5d26  .co2 slot 1 Hero rl150   acquired 06_000_TermOfService_BNE, build suppressed, stalled
-    //   br-20260913-041749-def1  .co2 slot 3 Vagabond rl9 acquired 06_000_TermOfService_BNE, build suppressed, stalled
-    //   br-20260913-041408-1e3a  .sl2 slot 3 Vagabond rl9 never requested it,                                 loaded
-    //
-    // So the stall was never about the character or the slot, and never about the container being
-    // damaged: it was about which container makes the game ask for the Terms of Service. The user
-    // then launched the same `.co2` with Seamless alone and none of this DLL, was shown the prompt,
-    // accepted it, and loaded the level 150 character immediately.
-    //
-    // Suppressing the build removes the prompt without answering it, so the title waits on a
-    // dialog that will never return. Forging an acceptance is not available either: the record
-    // fields this hook reads are message ids (200/201), and the function this repo calls the "ToS
-    // flag setter" (`0x1409b8230`) is a language setter -- it writes the localisation code at
-    // `+0x29c0` and refreshes the scaleform text, which is also all the "status predicate"
-    // `0x1409b89b0` reads back. Neither is an acceptance flag.
-    //
-    // So the dialog is built. A prompt the player can answer is strictly better than a title that
-    // never moves, and the wrapper stays hooked so the oracles still record every build.
     false
 }
 
@@ -109,12 +76,8 @@ pub(crate) unsafe extern "system" fn policy_tos_title_ctor_wrapper_hook(
     };
     let orig = POLICY_TOS_TITLE_CTOR_WRAPPER_ORIG.load(Ordering::SeqCst);
     let ret = if policy_tos_suppress_enabled() {
-        // Replace the native "show ToS" stepper with our own no-op: skip building the
-        // TosMultiLangDialog and return null, mimicking the wrapper's native allocation-
-        // failure path (caller-tolerated). The ToS ctor 0x1409b7070 -- whose only caller is
-        // this wrapper -- never runs, so the policy/ToS ctor hook never fires and
-        // POLICY_TOS_TITLE_TOTAL_BUILDS stays 0: the unnecessary startup modal is never
-        // constructed. Zero input, no auto-accept.
+        // Returning null mimics the wrapper's native allocation-failure path (caller-tolerated);
+        // the ToS ctor 0x1409b7070, whose only caller is this wrapper, never runs.
         POLICY_TOS_TITLE_SUPPRESSED_BUILDS.fetch_add(OWN_STEPPER_CALL_INC, Ordering::SeqCst);
         append_autoload_debug(format_args!(
             "policy-oracle: SUPPRESSED TosMultiLangDialog build (wrapper 0x{:x}) -> returned null (native alloc-fail path) record=0x{record:x} backing_flag_ptr=0x{backing_flag_ptr:x} backing_flag_value={backing_flag_value} -- zero-input ToS-modal suppression",
@@ -391,18 +354,9 @@ pub(crate) fn install_policy_tos_title_hook() {
             return;
         }
     }
-    // One row per hook, and a refusal skips only its own row (2026-08-30).
-    //
-    // This was six sequential `let Ok(addr) = game_rva(..) else { log; return; }` blocks, so a
-    // single unmapped address on 1.17 took the other five down with it -- the whole Privacy/ToS
-    // surface oracle, which exists to say a run's proof is invalid, going dark because one of its
-    // six functions moved. Same shape and same fix as `er-better-refills` and the System->Quit
-    // installer; see bd `one-refused-hook-must-not-abort-the-installer-2026-08-30`.
-    //
-    // Armed / refused / failed are three different outcomes and are logged as three different
-    // words: refused means there is no game module base to add the RVA to, failed means
-    // `MhHook::new` would not take the address -- which includes er-hook refusing it on a build
-    // other than 2.7.2.0 or off the detour allowlist.
+    // One row per hook; a refusal skips only its own row. Refused = no game module base; failed =
+    // `MhHook::new` would not take the address (including er-hook refusing it off 2.7.2.0 or off
+    // the detour allowlist).
     let plan: [(&str, u32, *mut c_void, &AtomicUsize); 6] = [
         (
             "ToS ctor wrapper",
@@ -608,7 +562,7 @@ pub(crate) fn install_server_status_hook() {
 /// Read a DLW (UTF-16 / char16_t) `basic_string` at `s` and return up to `max_chars` of its text.
 /// Layout: [+0x10]=length (chars), [+0x18]=capacity (chars); the text is inline at `s` when capacity
 /// < 8, else `*(s)` points at the heap buffer. Every read is fault-guarded so a garbage Spec field can
-/// never AV the game thread. UTF-16 lossy decode (the repo no-lossy lint targets from_utf8_lossy only).
+/// never AV the game thread.
 pub(crate) unsafe fn read_dlw_string(s: usize, max_chars: usize) -> Option<String> {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     if s <= null {
@@ -643,10 +597,9 @@ pub(crate) unsafe fn read_dlw_string(s: usize, max_chars: usize) -> Option<Strin
 }
 
 /// Diagnostic: dump a builder argument to name the modal. Pass both `r8` and `r9`: the wrapper
-/// (2.7.2.0 0x1407b1720) calls `builder(dialog, sfObj, param_3, text)`,
-/// so `r8` is `param_3` and the message is `r9` -- dumping only `r8` is why run
-/// br-20260831-160354-2513 logged a suppressed build with no `spec #0:` line. Tries the reported
-/// MenuString offset (+0x8e0) plus a scan of early offsets. Read-only; logs each decoded string.
+/// (2.7.2.0 0x1407b1720) calls `builder(dialog, sfObj, param_3, text)`, so `r8` is `param_3` and the
+/// message is `r9`. Tries the reported MenuString offset (+0x8e0) plus a scan of early offsets.
+/// Read-only; logs each decoded string.
 pub(crate) unsafe fn dump_msgbox_spec(c: usize, n: usize, reg: &str) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     if c <= null {
@@ -671,6 +624,9 @@ pub(crate) unsafe fn dump_msgbox_spec(c: usize, n: usize, reg: &str) {
     }
 }
 
+/// Detour for the MessageBoxDialog builder 0x140928c00 (rcx/rdx/r8/r9 -> dialog in rax): forwards
+/// the save-flow confirm box, suppresses builds during the boot autoload and a switch, and latches
+/// the rest for telemetry.
 pub(crate) unsafe extern "system" fn msgbox_builder_hook(
     a: usize,
     b: usize,
@@ -678,13 +634,10 @@ pub(crate) unsafe extern "system" fn msgbox_builder_hook(
     d: usize,
 ) -> usize {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // SAVE-FLOW CONFIRM BOX (save-game-flow WP2) -- checked FIRST, before any suppression.
-    // `save_flow_submit_box` tags the box id here immediately before submitting its MenuJob,
-    // so this build is the dialog the user must answer. Forward it unconditionally and stash
-    // the pointer in the flow's own slot: `MSGBOX_LAST_DIALOG`/`CONNECTION_ERROR_DIALOG` feed
-    // the startup auto-accept, which must never reach a user-facing save confirm. Running
-    // ahead of the suppression branch is what keeps a latched
-    // `SYSTEM_QUIT_PROFILE_SELECT_WINDOW`/`PROFILE_LOAD_FLOW_ACTIVE` from eating our box.
+    // The save-flow confirm box, checked before any suppression: `save_flow_submit_box` tags the box
+    // id here just before submitting its MenuJob, so this is a dialog the user must answer. It goes
+    // in the flow's own slot, not `MSGBOX_LAST_DIALOG`/`CONNECTION_ERROR_DIALOG`, and a latched
+    // `SYSTEM_QUIT_PROFILE_SELECT_WINDOW`/`PROFILE_LOAD_FLOW_ACTIVE` cannot eat it.
     let expected_box = SAVE_FLOW_BOX_EXPECTED.load(Ordering::SeqCst);
     if expected_box != SAVE_FLOW_BOX_NONE {
         let orig = MSGBOX_BUILDER_ORIG.load(Ordering::SeqCst);
@@ -696,10 +649,9 @@ pub(crate) unsafe extern "system" fn msgbox_builder_hook(
             null
         };
         let base = game_module_base().unwrap_or(null);
-        // Structural identity, not a single vtable equality (2026-07-28): the box must be
-        // recognised by every vtable it can legitimately carry -- the base
-        // `CS::MessageBoxDialog` and every subclass/wrapper-swapped vtable -- so the same
-        // check the decision poll uses also gates the capture.
+        // Structural identity, not one vtable equality: the box may carry the base
+        // `CS::MessageBoxDialog` vtable or a subclass/wrapper-swapped one. Same check as the
+        // decision poll.
         let (vt, update_slot, identity_ok) = if ret != null && base != null {
             save_flow_box_identity(ret, base)
         } else {
@@ -708,16 +660,12 @@ pub(crate) unsafe extern "system" fn msgbox_builder_hook(
         if identity_ok {
             save_flow_box_note_build(expected_box, ret);
         } else {
-            // Failure path: log + publish on first occurrence (log-noise rule 3). The stage
-            // machine's build timeout turns this into an abort so the flow never wedges.
+            // The stage machine's build timeout turns this into an abort.
             append_autoload_debug(format_args!(
                 "save-flow-box: expected build for {} produced dialog=0x{ret:x} vt=0x{vt:x} vt[2]=0x{update_slot:x} (want vt[2]=0x{:x}) -- NOT captured",
                 save_flow_box_label(expected_box),
-                // The same address `save_flow_box_identity` compared against, resolved for the
-                // running build. `base.wrapping_add(MSGBOX_DIALOG_UPDATE_RVA)` printed the 1.16.2
-                // slot while the check used the 1.17 one, so the line reporting a mismatch named
-                // a value that was not the one it wanted -- and `.wrapping_add` kept it out of
-                // reach of every gate that looks for `base + CONST`.
+                // The address `save_flow_box_identity` compared against, resolved for the
+                // running build.
                 er_game_base::mem::game_data_addr(
                     base,
                     MSGBOX_DIALOG_UPDATE_RVA,
@@ -727,22 +675,15 @@ pub(crate) unsafe extern "system" fn msgbox_builder_hook(
         }
         return ret;
     }
-    // Scope the blanket product msgbox suppression to the sensitive windows only:
-    // boot autoload (pre-world -- connection-error / EULA / warning popups) and an active
-    // System->Quit->Load-Profile switch (any stray ProfileSelect load-confirm). Do not suppress during
-    // free in-world play: the user's own menu confirmations -- notably the Quit Game / Return-to-Desktop
-    // "are you sure?" dialog -- are legitimate product UI and must render, else those rows silently do
-    // nothing because the suppression ate their confirmation MessageBox (observed: Quit Game / Return to
-    // Desktop dead on the 2nd quit menu; a msgbox-skip fired ~18ms after the forwarded click). The
-    // character-load zero-MessageBox proof is unaffected: boot + switch still suppress, and the quit
-    // confirm is not on the character-load path.
+    // Suppression only during the boot autoload (pre-world connection-error / EULA / warning popups)
+    // and an active switch (a stray ProfileSelect load-confirm). In-world menu confirmations, such
+    // as Quit Game / Return to Desktop's "are you sure?", must render or their rows do nothing.
     let in_world = IN_WORLD_REACHED.load(Ordering::SeqCst) == IN_WORLD_REACHED_YES;
     let switch_active = SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst)
         != SYSTEM_QUIT_QUICKLOAD_PHASE_IDLE
         || SYSTEM_QUIT_PROFILE_SELECT_WINDOW.load(Ordering::SeqCst) != 0
-        // Covers the gap before the MenuWindowJob::Run hook sets PROFILE_SELECT_WINDOW: the own_stepper
-        // self-pump can build the load-confirm MessageBox first, and without this flag it escapes
-        // suppression and crashes (2026-07-15). Set at the Load-Profile click, cleared on ProfileSelect reset.
+        // Covers the gap before the MenuWindowJob::Run hook sets PROFILE_SELECT_WINDOW, in which the
+        // own_stepper self-pump can build the load-confirm MessageBox (crash, 2026-07-15).
         || SYSTEM_QUIT_PROFILE_LOAD_FLOW_ACTIVE.load(Ordering::SeqCst) != 0;
     if product_autoload_enabled() && (!in_world || switch_active) {
         MSGBOX_LAST_ARG_RCX.store(a, Ordering::SeqCst);
@@ -765,15 +706,10 @@ pub(crate) unsafe extern "system" fn msgbox_builder_hook(
             unsafe { dump_msgbox_spec(c, n, "r8") };
             unsafe { dump_msgbox_spec(d, n, "r9") };
         }
-        // Seamless post-PAB popup: the box is nulled (never shown), but the MenuWindowJob whose Run is
-        // building it would then sit on MenuJobResult(Continue) forever (ERSC's post-PAB MessageBox
-        // stall). The latch that was meant to record that job read CURRENT_MENU_WINDOW_JOB_RUN_JOB,
-        // which was only ever written by system_quit_menu_window_job_run_hook -- a detour whose only
-        // address-taker (install_system_quit_menu_window_job_run_hook) had no callers, so rustc never
-        // codegen'd it and the counter read 0 in every shipped build. The latch could therefore never
-        // fire; removing it changes nothing at runtime. Re-arming the stall fix means writing the job
-        // from the detour that actually wins MenuWindowJob::Run (the PAB one in
-        // product_core_own_stepper.rs) -- tracked separately, not done here.
+        // Seamless post-PAB popup: with the box nulled, the MenuWindowJob building it sits on
+        // MenuJobResult(Continue) forever (ERSC's post-PAB MessageBox stall). Recording that job
+        // needs the detour that wins MenuWindowJob::Run (the PAB one in
+        // product_core_own_stepper.rs); nothing records it yet.
         return null;
     }
     let orig = MSGBOX_BUILDER_ORIG.load(Ordering::SeqCst);
@@ -801,10 +737,8 @@ pub(crate) unsafe extern "system" fn msgbox_builder_hook(
                 "MSGBOX_DIALOG_VTABLE_RVA",
             );
         let in_world = IN_WORLD_REACHED.load(Ordering::SeqCst) == IN_WORLD_REACHED_YES;
-        // Capture the startup MessageBoxDialog (connection-error / EULA / warning) pre-world so
-        // the game task can dismiss it via the real OK handler. Post-load/in-world dialogs are
-        // never auto-dismissed; they are only latched for telemetry so the oracle fails instead of
-        // reporting a false 1400 when a blocking popup remains on screen.
+        // Captured for the startup-modal blocking oracle and the save-flow poll, never answered,
+        // so the oracle fails instead of reporting a false 1400 while a popup blocks the screen.
         if is_msgbox {
             MSGBOX_LAST_DIALOG.store(ret, Ordering::SeqCst);
             MSGBOX_LAST_ARG_RCX.store(a, Ordering::SeqCst);

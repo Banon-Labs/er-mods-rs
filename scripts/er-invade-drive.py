@@ -45,9 +45,8 @@ _spec.loader.exec_module(_watch)
 AGENT = pathlib.Path(__file__).resolve().parent / "frida" / "ersc-handoff.js"
 RUNS = pathlib.Path.home() / ".cache" / "er-me3-runs"
 # The DLL says where the pair is, in its own log, the moment its scan succeeds. Reading that line
-# is better than reimplementing the scan a third time -- and on 2026-09-08 the Frida-side scan
-# found nothing across all of ersc.dll's writable data while this line was already sitting in the
-# log with both addresses in it.
+# is better than reimplementing the scan a third time (a Frida-side scan of ersc.dll's writable
+# data found nothing while this line held both addresses, 2026-09-08).
 OWNER_LINE = re.compile(
     r"session resolved WITHOUT hooking Seamless -- found at 0x([0-9a-f]+).*?owner 0x([0-9a-f]+)"
 )

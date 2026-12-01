@@ -295,15 +295,11 @@ def render_sidecar(save: dict, run_id: str) -> str:
     if save:
         # State the actual protection, not the intended one. The DLL stages a private copy and
         # should never write the source -- but 45 of the 89 corpus saves are writable on disk,
-        # so a file claiming "read-only" over a writable source would be a comforting lie in
-        # the one artifact someone reads while diagnosing a corrupted save.
-        # Reported, never configured (user directive 2026-09-12). The sidecar used to write
-        # `save_file` and `slot` here, and both were harmful. `save_file` made the DLL stage a
-        # private copy that the reaper deletes at exit, so every write the game made -- Terms of
-        # Service acceptance included -- was discarded and the prompt returned on the next boot
-        # with the source's mtime unchanged. `slot` was a second slot channel fighting the one in
-        # the game-directory toml. That toml is the single owner of both; this file only records
-        # which character it selects, so the artifact still names an identity.
+        # so "read-only" would be untrue.
+        # Reported, never configured (user directive 2026-09-12): a `save_file` here makes the DLL
+        # stage a private copy the reaper deletes at exit, discarding every write the game made,
+        # and a `slot` is a second slot channel. The game-directory toml owns both; this file only
+        # records which character it selects, so the artifact still names an identity.
         note = (
             "No save_file is configured, so the DLL takes its DEFAULT-USER-SAVE path: the game "
             "reads and writes its own APPDATA container and a save made this run survives it."
@@ -472,24 +468,18 @@ def selftest() -> int:
             "/corpus/ER0000.sl2" in overlay and save["name"] in overlay,
             "the sidecar RECORDS the decoded identity, so the artifact names a character",
         )
-        # The inversion of the old assertion, and the reason it inverted (user directive
-        # 2026-09-12). A `save_file` here made the DLL stage a private copy that the next boot
-        # overwrote from the source, discarding every write the game made -- Terms of Service
-        # acceptance included. A `slot` here was a second slot channel fighting the game-directory
-        # toml. That toml owns both; this file may only describe what it chose.
+        # No `save_file` and no `slot` in the sidecar (user directive 2026-09-12, the comment at
+        # `note` above): the game-directory toml owns both; this file only describes what it chose.
         check(
             assigned_keys(overlay) == set(),
             f"the sidecar ASSIGNS nothing -- the game-directory toml owns save_file and slot "
             f"(got {sorted(assigned_keys(overlay))})",
         )
 
-        # The second slot channel, still live and now the only reason this guard exists. It was
-        # written for `--save-default`, which is gone (2026-09-04, user directive: "--save default
-        # should be removed as a feature ... I don't care what save slot you load"). The hazard it
-        # names outlived the mode: the game-directory autoload request file is a slot channel the
-        # per-run sidecar cannot see, so a stale `slot=` there can still contradict the decoded
-        # slot this run staged. Run br-20260831-014208-b1d6 is the cost -- a nine-day-old `slot=0`
-        # steered the loading-screen face while the load used the container's own slot 2.
+        # The second slot channel: the game-directory autoload request file is a slot channel the
+        # per-run sidecar cannot see, so a stale `slot=` there can contradict the decoded slot this
+        # run staged (a stale `slot=0` once steered the loading-screen face while the load used
+        # slot 2).
         game = tmp / "Game"
         game.mkdir()
         check(autoload_file_slot(game) is None, "no autoload request file means no slot channel")

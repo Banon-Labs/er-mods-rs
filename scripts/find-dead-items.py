@@ -506,12 +506,6 @@ REAL_CONTROLS = (
         "scripts/*.py",
     ),
     (
-        "RENDER_FRAME_COUNT",
-        "crates/er-telemetry-core/src/counters.rs",
-        "docs/plans/experiments-crate-targets.md",
-        "docs/**/*.md",
-    ),
-    (
         "wgpu_layout",
         "crates/er-flver/src/layout.rs",
         "crates/er-objectkit/Cargo.toml",

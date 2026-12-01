@@ -15,18 +15,10 @@ use er_telemetry_core::counters::{
     PRODUCT_CONTINUE_NO_PLAYER_PICKER_OFFERED, PRODUCT_CONTINUE_NO_PLAYER_TICKS,
 };
 
-/// Does the container the game will actually read hold a character in the configured slot?
-///
-/// The parse lives in `er_save_loader::bnd4::container_holds_character`, which owns the
-/// `USER_DATA010.active_slot` bitmap and the reason it, not a decodable body, is the authority.
-/// What is shim-only is the two things that cannot leave the DLL: which container this process
-/// resolved, and the caching.
-///
-/// CACHED, and it has to be: the caller is a per-frame boot path and the container is ~29 MB, so an
-/// uncached read here would be a 29 MB read per frame on the game thread -- the same shape as the
-/// per-call log open that already cost framerate once. The answer cannot change during a boot
-/// (the file is whatever the game opened; the slot comes from a `OnceLock`), and `None` is cached
-/// too so an unreadable container is not retried sixty times a second.
+/// Does the container the game will read hold a character in the configured slot? The parse is
+/// `er_save_loader::bnd4::container_holds_character` (the `USER_DATA010.active_slot` bitmap).
+/// Cached, `None` included: the caller runs per frame, the container is ~29 MB, and the answer
+/// cannot change during a boot.
 fn configured_slot_holds_a_character(slot: i32) -> Option<bool> {
     static ANSWER: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     *ANSWER.get_or_init(|| {
@@ -41,21 +33,11 @@ fn configured_slot_holds_a_character(slot: i32) -> Option<bool> {
     })
 }
 
-/// The configured slot's fingerprint, having first repaired a `CS::ProfileSummary` the game's own
-/// boot read left empty.
-///
-/// The game deserializes that table exactly once per boot. Measured run 2026-09-05 20:58:51: the
-/// wait step polled four times, got the "completed, result code 0" answer instead of the `3` that
-/// fills, advanced without calling `GetProfileSummary`, and all ten records stayed zeroed for the
-/// rest of the boot -- while the container the runtime had open held all ten characters and our own
-/// decoder read every one of them. Waiting out `EMPTY_PROFILE_ESCALATE_TICKS` cannot recover that:
-/// there is no second native read to wait for.
-///
-/// So when the container on disk says this slot holds a character and the live record still says it
-/// does not, rebuild the records from that container -- the same writer, throttle and drift watch
-/// the picked path already ships. Both guards matter: `profile_real` skips this entirely on a boot
-/// whose native read worked, and `Some(true)` from the container means a genuinely vacant slot still
-/// takes the old escalate-to-picker path rather than being rewritten from nothing.
+/// The configured slot's fingerprint, after repairing a `CS::ProfileSummary` the game's boot read
+/// left empty. The game deserializes it once per boot; run 2026-09-05 20:58:51 got "completed,
+/// result code 0" instead of `3`, skipped `GetProfileSummary`, and left all ten records zeroed. When
+/// the container says the slot holds a character and the live record does not, rebuild the records
+/// from the container (the picked path's writer). A genuinely vacant slot still escalates.
 unsafe fn fingerprint_slot_repairing_an_empty_summary(slot: i32) -> (bool, i32, u32, usize) {
     let live = unsafe { profile_slot_fingerprint(slot) };
     if live.0 || configured_slot_holds_a_character(slot) != Some(true) {
@@ -81,9 +63,7 @@ pub(crate) unsafe fn product_continue_action_ready(
         return false;
     }
     let dialog_vt = unsafe { safe_read_usize(ready.title_dialog) }.unwrap_or(null);
-    // `null` is `usize::MIN` = 0, and so is a refused `game_data_addr`: without the screen an
-    // unreadable dialog and an unmapped RVA agree at zero and this reports ready at a title with
-    // no dialog at all.
+    // Both sides are 0 on failure, so 0 must not count as a match.
     let want_dialog_vt = er_game_base::mem::game_data_addr(
         base,
         TITLE_TOP_DIALOG_VTABLE_RVA,
@@ -94,10 +74,9 @@ pub(crate) unsafe fn product_continue_action_ready(
 /// `CS::MenuItem`'s constant-false accept predicate: a 3-byte `xor eax,eax; ret` leaf a row carries
 /// at `+0xf8` while it is not accept-ready.
 ///
-/// 2.7.2.0 rva `0x7af0a0` (`33 c0 c3`). It is a `.pdata`-less leaf and nothing calls it: its
-/// address is only ever taken, by the one rip-relative `lea` (`48 8d 05 44 0d 00 00`) at +0xa5
-/// inside the idle ctor `0x1407ae2b0`. A 3-byte body is too short for MinHook, so it is only ever
-/// compared, never hooked -- which is all this site needs.
+/// 2.7.2.0 rva `0x7af0a0` (`33 c0 c3`), a `.pdata`-less leaf nothing calls: its address is taken
+/// only by the rip-relative `lea` (`48 8d 05 44 0d 00 00`) at +0xa5 in the idle ctor `0x1407ae2b0`.
+/// Too short to hook; only compared.
 const MENU_ITEM_ACCEPT_IDLE_RVA: usize = 0x007af0a0;
 
 /// `CS::MenuItem`'s real accept predicate: the row is selectable. 2.7.2.0 rva.
@@ -178,9 +157,7 @@ pub(crate) unsafe fn product_continue_item_action(base: usize) -> Option<NativeC
     }
     let functor_vt = unsafe { safe_read_usize(functor) }?;
     let do_call = unsafe { safe_read_usize(functor_vt + DOCALL_VTABLE_SLOT_10) }?;
-    // Resolved, and never satisfied by zero (`game_data_addr` answers 0 on a build other than
-    // 2.7.2.0). An unresolved raw comparison once rejected every native Continue MenuWindowJob here
-    // silently, on a stale address rather than on anything about the item.
+    // Resolved, and never satisfied by zero (`game_data_addr` answers 0 off 2.7.2.0).
     let expected_do_call = er_game_base::mem::game_data_addr(
         base,
         MENU_TITLE_CONTINUE_DOCALL_RVA,
@@ -195,8 +172,7 @@ pub(crate) unsafe fn product_continue_item_action(base: usize) -> Option<NativeC
     const MENU_ITEM_ACCEPT_PREDICATE_F8_OFFSET: usize = 0xf8;
     let accept_predicate = unsafe { safe_read_usize(item + MENU_ITEM_ACCEPT_PREDICATE_F8_OFFSET) }?;
     record_continue_candidate(item, accept_predicate, base);
-    // The idle predicate is a rejection, and the native-accept check below rejects the same items
-    // for the same reason, so a refusal here costs the precise log line and not the decision.
+    // The native-accept check below also rejects these; this one only gives the precise log line.
     if accept_predicate_is_idle(base, accept_predicate) {
         append_autoload_debug(format_args!(
             "product-core-autoload: native Continue MenuWindowJob rejected item=0x{item:x} accept_predicate=0x{accept_predicate:x} (constant false idle predicate) -- not a semantic accept-ready Continue item"
@@ -297,39 +273,10 @@ pub(crate) unsafe fn submit_native_continue_item_action(
     ));
     Some(diagnostic_mode)
 }
-/// Hand the user the save picker when the boot is provably dead rather than merely slow.
-///
-/// # Why a contradiction rather than a timeout
-///
-/// The four facts `read_boot_progress_facts` returns are read out of the running game: a local
-/// player, the `InGameStep` request code, the live `MenuJob` pointer and the loading-screen mode.
-/// If all four say nothing is happening, nothing is queued that could ever produce a character, so
-/// waiting longer cannot change the answer -- and the tick count is only a three-frame debounce
-/// against sampling a gap between two handoffs, never a duration.
-///
-/// A timeout was written here first and was wrong for the reason a timeout is always wrong on this
-/// path: it cannot tell a slow load from a dead one, so it either fires on a machine that was
-/// still working or hides a real gap behind minutes of waiting during development. A slow load
-/// keeps its loading screen up and its request pending the whole way through, which is exactly
-/// what this reads.
-///
-/// # Safety
-///
-/// Game task thread, the context `product_continue_autoload_tick` already requires.
-/// What is actually wrong with the save this boot gave up on, in a sentence the player can act on.
-///
-/// "Nothing was ever queued for it" describes our own loader and leaves the player with no move to
-/// make. The container on disk answers the question they are really asking -- is my save broken,
-/// or is this mod broken -- and it answers it in the only place that can: by opening the file and
-/// looking at its slots. Three outcomes, three different actions:
-///
-/// * unreadable, or no characters at all -- the file is the problem, pick another;
-/// * characters, but not in the slot this run asked for -- name the slots that do exist;
-/// * the requested slot holds a real character -- then the save is fine and this mod failed, which
-///   is worth saying plainly rather than implying the player's save is bad.
-///
-/// Reading 28 MB on the game task would be unacceptable on a live boot. This one is already dead
-/// by four independent measurements, and the picker it is about to raise reads the same file.
+/// What is wrong with the save this boot gave up on, in a sentence the player can act on, read from
+/// the container: unreadable or empty (pick another file), no character in the requested slot (name
+/// the slots that exist), or a real character there (the save is fine; this mod failed). The 28 MB
+/// read on the game task is acceptable only because the boot is already dead.
 fn picker_detail_for_configured_save(slot: i32) -> ConfiguredSaveTruth {
     let Some(path) = crate::configured_or_default_save_file() else {
         return ConfiguredSaveTruth::nothing_to_load(
@@ -370,14 +317,10 @@ fn picker_detail_for_configured_save(slot: i32) -> ConfiguredSaveTruth {
     }
 }
 
-/// What the configured save actually holds in the slot this run asked for.
-///
-/// One read of the container answers two different questions, and before this only the second one
-/// was asked. `detail` is the sentence the picker shows when the user has to choose; `loadable` is
-/// the save and slot the mod can commit by itself when there is nothing to choose between --
-/// the configured character is right there and the user already named it.
+/// What the configured save holds in the slot this run asked for.
 struct ConfiguredSaveTruth {
-    /// The configured container and the slot in it that holds a character, when one does.
+    /// The configured container and the slot in it holding a character, which the mod can commit
+    /// without asking.
     loadable: Option<(std::path::PathBuf, usize)>,
     /// Why the picker is being raised, in a sentence the player can act on.
     detail: String,
@@ -392,6 +335,14 @@ impl ConfiguredSaveTruth {
     }
 }
 
+/// Offer the save picker when the boot is provably dead, not merely slow: the four facts
+/// `read_boot_progress_facts` reads (local player, `InGameStep` request code, live `MenuJob`,
+/// loading-screen mode) all say nothing is running or queued. The tick count is a three-frame
+/// debounce, not a timeout; a timeout cannot tell slow from dead.
+///
+/// # Safety
+///
+/// Game task thread, the context `product_continue_autoload_tick` already requires.
 unsafe fn product_continue_offer_picker_if_boot_is_dead(
     base: usize,
     owner: usize,
@@ -425,17 +376,9 @@ unsafe fn product_continue_offer_picker_if_boot_is_dead(
     append_autoload_debug(format_args!(
         "product-core-autoload: dead-boot picker arm requested for slot={slot} -> armed_by_this_call={armed}"
     ));
-    // ...and then answer it ourselves, when the answer is not in doubt.
-    //
-    // The arm is what makes the boot's save-data job wait and re-read, so it has to happen; what
-    // does not have to happen is asking the user to pick the save they already configured. Every
-    // 1.17.1 boot measured on 2026-09-13 reached here -- both of the autoload's row
-    // identifications are unsatisfiable on this build -- and exactly one run went on to a live
-    // character: br-20260913-030551-d8d9, where a save was committed through this same completion.
-    // So the commit is the loader, and the picker is its fallback rather than its only path.
-    //
-    // A refusal leaves the picker up carrying its own reason, which is the case where the user
-    // genuinely does have to choose.
+    // The arm makes the save-data job wait and re-read; when the configured slot holds a character,
+    // commit it rather than ask. On 1.17.1 this commit is the loader (br-20260913-030551-d8d9);
+    // a refusal leaves the picker up with its reason.
     let Some((path, picked_slot)) = truth.loadable else {
         return;
     };
@@ -474,18 +417,8 @@ pub(crate) unsafe fn product_continue_autoload_tick(
     let phase = FULLREAD_PHASE.load(Ordering::SeqCst);
     let read_i32 = |off: usize| unsafe { safe_read_i32(gm + off) }.unwrap_or(GAME_MAN_C30_UNSET);
 
-    // Before any phase branch, because the case this covers reaches none of them. Every other
-    // hand-back in this file and in `slot_resolution` fires from a branch that decided "this save
-    // cannot be loaded" -- so a boot that never gets far enough to decide anything has no exit at
-    // all, and the player is left at a title that will never move. Measured on run
-    // br-20260913-023348-3b9d: `SWITCH-ORACLE #1980 slot=1 player=false`, `boot-view DECISION` with
-    // every handoff false, 388 title-logo hide calls, no further progress of any kind.
-    //
-    // The recourse is the one the other exits already use: `arm_missing_save_picker_after_boot`
-    // arms the game's own in-game picker and is one-shot by construction, so a per-frame tick
-    // cannot re-arm or spam it. Nothing is written into game state here -- the native picker owns
-    // the choice and the retry runs through the native full-read chain, exactly as it does when a
-    // configured save is missing.
+    // Before any phase branch: a boot that never gets far enough to decide anything reaches none of
+    // the other picker hand-backs (run br-20260913-023348-3b9d sat at the title for good). One-shot.
     unsafe { product_continue_offer_picker_if_boot_is_dead(base, owner, slot, tick) };
 
     if phase == FULLREAD_PHASE_DONE {
@@ -493,14 +426,9 @@ pub(crate) unsafe fn product_continue_autoload_tick(
     }
 
     if phase == FULLREAD_PHASE_SUBMIT {
-        // Switch-SAFETY (System->Quit->Load-Profile): for the in-world character switch (not a boot
-        // autoload), the return-title chain we submitted is still tearing down the old world. Firing
-        // the Continue-load now sets `GameMan::saveState=2` and DoSaveStuff deserializes the picked
-        // slot into the still-live world -> crash in CSGaitemImp::Deserialize (live 1.16.2 0x67141a). Defer
-        // until the old world is actually gone (local player absent), so the load runs at a clean
-        // title exactly like the boot autoload does. The boot path has no System-Quit phase, and at a
-        // fresh title there is no local player, so this gate passes immediately there.
-        // See bd system-quit-load-profile-trigger-resolved.
+        // On a switch, wait until the old world is gone (no local player): firing now sets
+        // `GameMan::saveState=2` and DoSaveStuff deserializes into the live world, crashing in
+        // CSGaitemImp::Deserialize (1.16.2 0x67141a). Passes at once on boot.
         if SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst) != SYSTEM_QUIT_QUICKLOAD_PHASE_IDLE
             && unsafe { PlayerIns::local_player_mut() }.is_ok()
         {
@@ -532,20 +460,15 @@ pub(crate) unsafe fn product_continue_autoload_tick(
         }
         let (profile_real, profile_map, profile_level, profile_name_len) =
             unsafe { fingerprint_slot_repairing_an_empty_summary(slot) };
-        // Consecutive, and reset by a single real read. A boot whose ProfileSummary is still
-        // filling can reach this check before the save-data job has parsed it, so the count has to
-        // measure an unbroken run of empty-like reads -- not how long the autoload has been alive.
+        // Consecutive empty-like reads, reset by one real read (the summary may still be filling).
         let empty_ticks = PRODUCT_CONTINUE_EMPTY_PROFILE_TICKS.load(Ordering::SeqCst) as u64;
         let empty_ticks =
             er_title_flow::boot_hold::empty_profile_next_ticks(empty_ticks, profile_real);
         PRODUCT_CONTINUE_EMPTY_PROFILE_TICKS.store(empty_ticks as usize, Ordering::SeqCst);
         if !profile_real {
             let escalated = PRODUCT_CONTINUE_EMPTY_PROFILE_ESCALATED.load(Ordering::SeqCst) != null;
-            // Ask the container before spending the patience. The 1800-tick wait exists to tell a
-            // ProfileSummary that is still filling apart from a slot that is genuinely vacant, and
-            // it is the right answer for the first case. For the second the container on disk knows
-            // already, so waiting is pure loss -- see `configured_slot_holds_a_character` for the
-            // 2026-09-03 run this cost. Unreadable (`None`) keeps the old behaviour exactly.
+            // A container that says the slot is vacant skips the 1800-tick wait, which only tells a
+            // filling summary from a vacant slot. Unreadable (`None`) waits.
             let action = if !escalated && configured_slot_holds_a_character(slot) == Some(false) {
                 er_title_flow::boot_hold::EmptyProfileAction::Escalate
             } else {
@@ -557,12 +480,8 @@ pub(crate) unsafe fn product_continue_autoload_tick(
             };
             match action {
                 er_title_flow::boot_hold::EmptyProfileAction::Escalate => {
-                    // The dead end ends here. Waiting longer cannot help: this branch has
-                    // republished the identical fingerprint every tick for the whole threshold
-                    // window, so the profile is not filling, it is absent. Reject our own selection
-                    // and hand the choice to the user -- the picker's pick supersedes it, and the
-                    // retry runs through the native full-read chain (which reads the picked
-                    // container directly) instead of re-fingerprinting this slot.
+                    // The profile is absent, not filling. The picker's pick supersedes this slot and
+                    // retries through the native full-read chain.
                     PRODUCT_CONTINUE_EMPTY_PROFILE_ESCALATED
                         .store(OWN_STEPPER_CALL_INC, Ordering::SeqCst);
                     append_autoload_debug(format_args!(
@@ -586,26 +505,18 @@ pub(crate) unsafe fn product_continue_autoload_tick(
             return;
         }
         let Some(action) = (unsafe { product_continue_item_action(base) }) else {
-            // The continue latch is UNSATISFIABLE at the title, so this is not a wait -- it is the
-            // path. `MENU_CONTINUE_ITEM` latches only on a MenuWindowJob whose docall matches
-            // `MENU_TITLE_CONTINUE_DOCALL_RVA` and whose accept predicate is
-            // `MENU_ITEM_ACCEPT_NATIVE_RVA`, and the 1.16.2 curated dump names both (2.7.2.0
-            // addresses here):
+            // The Continue latch cannot be satisfied at the title, so this is the path, not a wait.
+            // Its two identifiers name the wrong things (1.16.2 curated dump, 2.7.2.0 addresses):
             //   * 0x140765e80 is an adjustor thunk (`ADD RCX,8 ; JMP 0x1407652c0`) onto a function
-            //     that allocates 0xaa0 and constructs **CS::BackScreen** (a CS::FullScreenMenu)
-            //     with a "Fade" proxy -- the black fade screen, built by the `L"01_900_Black"`
-            //     factory 0x140765590 whose only code xref is CSMenuManImp::Update;
-            //   * 0x1407aeb40 is `GLOBAL_CSMenuMan != 0 && !FUN_140765f20(GLOBAL_CSMenuMan)` (1.16.2 callee) -- a
-            //     global "menu manager not busy" check, stored by the generic MenuWindowJob ctors,
-            //     so it says nothing about Continue.
-            // Measured 2026-09-05 21:32: 416/416 candidate observations idle,
-            // `native_accept_hits = 0`, `accept_changes = 0`, and the autoload parked forever.
-            //
-            // `title_menu_action_ready` is the identification that is grounded: TitleTopDialog
-            // vtable, the [dialog+0xa48] registry, a MenuMemberFuncJob vtable, and a member_fn that
-            // resolves through at most six thunk hops to the live Load-Game dialog factory. Firing
-            // its node through the native run 0x1409ac1f0 is the game's own path -- no forged
-            // context, no input, no direct deserialize.
+            //     that allocates 0xaa0 and constructs CS::BackScreen (a CS::FullScreenMenu) with a
+            //     "Fade" proxy, built by the `L"01_900_Black"` factory 0x140765590;
+            //   * 0x1407aeb40 is `GLOBAL_CSMenuMan != 0 && !FUN_140765f20(GLOBAL_CSMenuMan)`, a
+            //     "menu manager not busy" check stored by the generic MenuWindowJob ctors.
+            // (2026-09-05 21:32: 416/416 candidates idle, `native_accept_hits = 0`.)
+            // `title_menu_action_ready` is the grounded identification: TitleTopDialog vtable, the
+            // [dialog+0xa48] registry, a MenuMemberFuncJob vtable, and a member_fn that reaches the
+            // Load-Game dialog factory within six thunk hops; its node fires through the native run
+            // 0x1409ac1f0.
             let owner = {
                 let latched = TITLE_OWNER_PTR.load(Ordering::SeqCst);
                 if latched != null {
@@ -846,14 +757,7 @@ pub(crate) unsafe fn fire_product_title_load_action(
     OWN_STEPPER_SELECTOR_STEP.store(null, Ordering::SeqCst);
     OWN_STEPPER_SELECTOR_CTX.store(null, Ordering::SeqCst);
     reset_phase_timer(&OWN_STEPPER_S2_PHASE_STARTED_MS);
-    // Check the resolution before it becomes a function pointer. `game_data_addr` answers 0 when
-    // the running build is not 2.7.2.0, and `mem.rs` says of it in as many
-    // words: "never use this for a call target. Zero is a safe address to fail a read at and a
-    // fatal one to jump to." This transmuted the result straight into a fn pointer and called it.
-    //
-    // On 2.7.2.0 MENU_MEMBER_FUNC_JOB_RUN_RVA (0x9ac1f0) resolves, so the address that arrives here
-    // is the right one; on any other build it is 0, and without this check the call would jump to
-    // address 0.
+    // Checked before it becomes a function pointer: `game_data_addr` answers 0 off 2.7.2.0.
     let run_addr = er_game_base::mem::game_data_addr(
         base,
         MENU_MEMBER_FUNC_JOB_RUN_RVA,
@@ -880,24 +784,8 @@ pub(crate) unsafe fn fire_product_title_load_action(
         "product-core-autoload: native TitleTopDialog Load-Game run returned; waiting for ProfileLoadDialog factory hook capture"
     ));
 }
-// The DETERMINISTIC menu input probe driver (`menu_input_probe`) stood here: a per-frame
-// Down->Confirm schedule injected at the native keystate bitmap, used as a measurement oracle
-// for whether the d180 leaf-Update ticks on highlight alone. Its only caller was the
-// `input_probe_enabled()` branch in product_core_own_stepper/fallback_drives.rs, and that gate
-// has returned a literal `false` since it was written, so the probe never ran. Deleted with the
-// branch rather than left as an orphan that reads like a live input path.
-/// Observe-only native-load tick (native_load_enabled(), gated off by default). Runs each frame
-/// instead of the own_stepper forcing logic, then the caller pass-throughs to OWN_STEPPER_ORIG_IDX10
-/// so the native title machine advances untouched (the user drives past press-any-button + modals).
-/// Keep vs the normal own_stepper: it does not SetState(owner,2/3), does not clear the beginlogo
-/// gate, does not self-fire the registrar 0x1409b3be0, does not run direct_build / cold_char_mount.
-/// It ONLY: (1) read-only checks whether the live TitleTopDialog menu/action is rendered and
-/// semantically validated (TitleTopDialog vtable, [dialog+0xa48] registry, Load-Game
-/// MenuMemberFuncJob node/action chain); (2) one-SHOT: fires that native run
-/// MENU_MEMBER_FUNC_JOB_RUN_RVA (0x1409ac1f0, rcx=node) -- which builds the live registered
-/// ProfileLoadDialog the native pump drives. After firing it observes (the caller keeps writing the
-/// golden oracle as the native pump hopefully loads the char). Pure read-only until the single fire.
-#[allow(dead_code)] // Retained: Staged-save slot seeder for the deprecated staged-save probe path; the RE it encodes (ProfileSummary slot layout, FaceData::CopyFromBuffer, ChrAsm copy) is the reason it stays.
+/// Seed a `CS::ProfileSummary` slot from the staged save file (the retired staged-save probe path).
+#[allow(dead_code)] // kept for the RE it encodes: ProfileSummary slot layout, FaceData::CopyFromBuffer, ChrAsm copy
 unsafe fn seed_profile_summary_slot_from_staged_save(
     base: usize,
     profile_summary: usize,
@@ -905,14 +793,11 @@ unsafe fn seed_profile_summary_slot_from_staged_save(
 ) -> bool {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;
     const SAVE_BODY_PLAYER_GAME_DATA_OFFSET: usize = 0xebae;
-    // Native ProfileSummary slot layout: `FaceData` wrapper at slot+0x38; its inner
-    // `FaceDataBuffer` (`FACE` magic) starts at slot+0x40. 2026-06-27 native row dumps showed
-    // the staged SL2 inner `FaceDataBuffer` bytes match the native row exactly, but the saved
-    // `FaceData` wrapper header does not. Mirror `FUN_14025f9b0`: call
-    // `FaceData::CopyFromBuffer` (FACE_DATA_COPY_FROM_BUFFER_RVA, shared constant) instead of
-    // memcpy'ing the saved wrapper over the live slot. The native row builder passes slot+0x1a8
-    // to the equipment renderer (CHR_ASM_COPY_RVA, shared constant) instead of leaving a
-    // zero/default `ChrAsm` that only proves renderer plumbing.
+    // ProfileSummary slot layout: `FaceData` wrapper at slot+0x38, inner `FaceDataBuffer` (`FACE`
+    // magic) at slot+0x40. The staged SL2's inner buffer matches the native row but its wrapper
+    // header does not (row dumps 2026-06-27), so mirror `FUN_14025f9b0` and call
+    // `FaceData::CopyFromBuffer` (FACE_DATA_COPY_FROM_BUFFER_RVA) rather than memcpy the wrapper.
+    // The native row builder passes slot+0x1a8 to the equipment copy (CHR_ASM_COPY_RVA).
     if profile_summary == NULL
         || slot < OWN_STEPPER_SLOT_ZERO
         || slot as usize >= TITLE_PROFILE_SLOT_COUNT

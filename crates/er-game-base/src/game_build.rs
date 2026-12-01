@@ -1,26 +1,17 @@
 //! Which ELDEN RING this DLL is loaded into, read from the running image's own version resource,
 //! and the gate every game address passes through before it is called, read or detoured.
 //!
-//! # Why this exists
-//!
 //! Every game address in this workspace is a 2.7.2.0 rva, measured on the de-Arxan'd image
-//! `eldenring-deobf-1.17.2.bin`. An address only means something on the build it was measured on:
-//! when 1.17 shipped on 2026-08-27 a detour installed at an address from the previous patch landed
-//! in the middle of a different function (`0x1407ada40` was `push rbp; push rsi; push rdi` on the
-//! old build, 1.16.2, and `xor r15d, r15d` on the new one, 1.17.0), and the game died 3.5 seconds into boot with a
-//! fabricated pointer in `rcx` and a backtrace that pointed into game code. A call through a stale
-//! address is worse still: it transfers control into whatever now occupies those bytes, with no
-//! unwind information and no exception record naming anything of ours.
+//! `eldenring-deobf-1.17.2.bin`, and means something only on that build (when 1.17 shipped,
+//! `0x1407ada40` went from `push rbp; push rsi; push rdi` to `xor r15d, r15d`, and a detour there
+//! killed boot at 3.5 s with a backtrace into game code).
 //!
-//! So nothing here translates. On 2.7.2.0 an address is used as written; on any other build, or
-//! when the version resource cannot be read, every game-image address is refused, once, loudly.
-//! The next patch is a re-measurement of the constants, not a table that carries them.
+//! Nothing here translates. On 2.7.2.0 an address is used as written; on any other build, or when
+//! the version resource cannot be read, every game-image address is refused, once, loudly. The
+//! next patch is a re-measurement of the constants.
 //!
-//! # What it does not do
-//!
-//! It does not gate `er-hook`'s `write_code_byte`, which takes an absolute address its caller
-//! discovered by scanning; a scanned address is already the running build's, so there is nothing
-//! for a build check to protect.
+//! `er-hook`'s `write_code_byte` is not gated: it takes an absolute address its caller found by
+//! scanning the running build.
 
 // Reading the running image's own PE headers is a Windows-only operation, and these externs are
 // undefined at link time on the host -- which host-unit-tested crates hit through `describe_build`.
@@ -87,10 +78,9 @@ const RESOURCE_NAME_IS_STRING_FLAG: u32 = 0x8000_0000;
 /// The running game image's `FileVersion`, or `None` when the headers or the version resource
 /// cannot be read (which is itself a reason to treat the build as unrecognised).
 ///
-/// A host build has no running game image, so it answers `None` -- the same answer, for the same
-/// reason, as a Windows build whose headers are unreadable. It is a separate function body rather
-/// than an early return because the Win32 externs below are undefined at link time on the host,
-/// and crates that are host-unit-tested (`er-save-loader`) reach this through `describe_build`.
+/// A host build answers `None`. A separate body rather than an early return: the Win32 externs are
+/// undefined at link time on the host, and host-tested crates (`er-save-loader`) reach this through
+/// `describe_build`.
 #[cfg(not(windows))]
 pub fn game_file_version() -> Option<FileVersion> {
     None
@@ -211,10 +201,8 @@ fn resource_entry(
 /// `[base, base + SizeOfImage)` of the running game module, or `None` if the headers are
 /// unreadable.
 ///
-/// This is what separates "an address measured on one build" from "an address that has nothing
-/// to do with the game build". A detour on `user32!CreateWindowExW` or `kernel32!ExitProcess` is
-/// resolved through `GetProcAddress` at runtime and is equally correct on every ELDEN RING
-/// version; only addresses inside this range carry a version assumption.
+/// Only addresses inside this range carry a version assumption; an import such as
+/// `user32!CreateWindowExW`, resolved through `GetProcAddress`, is correct on every version.
 #[cfg(windows)]
 pub fn game_image_range() -> Option<(usize, usize)> {
     let base = game_module_base().ok()?;
@@ -272,13 +260,8 @@ pub fn describe_build() -> String {
     }
 }
 
-// ============================================================================
-// the address gate.
-//
-// It lives here rather than in `er-hook` because the danger is not specific to detours. A stale
-// address is reachable as a call (`transmute(base + RVA)`) and as a data pointer as much as a
-// hook target, and neither of the first two goes anywhere near MinHook.
-// ============================================================================
+// The address gate. Here rather than in `er-hook`: a stale address is reachable as a call
+// (`transmute(base + RVA)`) or a data pointer as much as a hook target.
 
 use crate::detour_allowlist::DETOUR_ALLOWLIST;
 
@@ -343,18 +326,15 @@ fn supported_or_announce(what: core::fmt::Arguments<'_>) -> bool {
 ///   build it was measured on.
 /// * `None` -- the game is another build. The caller must not proceed.
 ///
-/// `what` names the caller in the log line, because a refusal is only actionable if a reader can
-/// tell which feature just went inert.
+/// `what` names the caller in the log line, so a reader can tell which feature went inert.
 pub fn resolve_game_address(address: usize, what: &str) -> Option<usize> {
     resolve_game_address_fmt(address, format_args!("{what}"))
 }
 
 /// [`resolve_game_address`], with the label built by the caller's own `format_args!`.
 ///
-/// The label is the only thing a reader of a refusal line has to go on, and the useful ones are
-/// composite -- `er_game_base::mem::game_rva` wants to print the constant's name and the source
-/// line that asked for it. Taking `Arguments` rather than `&str` lets it do that without a
-/// `format!` allocation on every resolution, including the overwhelming majority that succeed.
+/// `Arguments` rather than `&str` so composite labels (`er_game_base::mem::game_rva` prints the
+/// constant's name and the asking source line) cost no `format!` on resolutions that succeed.
 pub fn resolve_game_address_fmt(address: usize, what: core::fmt::Arguments<'_>) -> Option<usize> {
     #[cfg(windows)]
     {
@@ -379,17 +359,11 @@ fn detour_allowed(rva: u32) -> bool {
 
 /// The address to detour for `address` on the running build, or `None`.
 ///
-/// # Why this is not [`resolve_game_address`]
-///
-/// Being the right address and being a safe place to write five bytes are different claims. A
-/// call or a read needs the first; a detour needs the second as well -- that the destination is a
-/// real function entry with a relocatable prologue -- and a constant says nothing about that by
-/// itself. So a game-image address is detoured only if its rva is in [`DETOUR_ALLOWLIST`], where
-/// each row was compared instruction by instruction and both images agreed on the entry. A data
-/// global, a vtable, or a mid-function call site stays callable and readable and is refused here.
-///
-/// Measured 2026-08-29: when weaker rows were allowed to carry detours, er-armament-icons installed
-/// five of them and the game died 2.0 seconds in, at the first overlay draw.
+/// A detour also needs a real function entry with a relocatable prologue, so a game-image address
+/// is detoured only if its rva is in [`DETOUR_ALLOWLIST`], where each row was compared instruction
+/// by instruction and both images agreed on the entry. A data global, a vtable or a mid-function
+/// call site stays callable and readable but is refused here. (2026-08-29: five detours on weaker
+/// rows killed the game 2.0 s in, at the first overlay draw.)
 ///
 /// A hook on an address the caller found at runtime goes through `er_hook`'s `*_runtime_derived`
 /// entry points instead, which audit the live `.pdata` rather than consulting this list.
@@ -488,29 +462,15 @@ pub fn resolve_call_site_band(
     (start < end).then_some(start..end)
 }
 
-// ============================================================================
-// a detour refusal is a failure signal. Bound its repetition; never silence it.
-//
-// A missing licence must cost a feature loudly while a wrong one corrupts silently, so a refusal
-// is written every time it first happens. The refusal path emits a formatted file append per call
-// at whatever rate its caller runs, though, and a per-frame caller of a refused address once wrote
-// 628 lines in one session. So the first [`REFUSALS_LOGGED_PER_ADDRESS`] refusals of an address
-// are logged in full, unconditionally (12 rather than 1, because several callers refusing one
-// address are several dead features and each gets its own line); refusal 13 logs a went-quiet
-// marker, so a reader can tell "it stopped happening" from "it stopped being written down"; after
-// that the address logs again at each power of ten with the running count, so the magnitude still
-// reaches the log while its growth stays logarithmic.
-//
-// Every one of those lines keeps the `ADDRESS REFUSED FOR DETOUR (<label>): 0x<addr>` prefix.
-// ============================================================================
+// Detour refusals: bounded, never silenced (a per-frame caller once wrote 628 lines in a session).
+// The first [`REFUSALS_LOGGED_PER_ADDRESS`] refusals of an address are logged in full; refusal 13
+// logs a went-quiet marker; then each power of ten logs the running count. Every line keeps the
+// `ADDRESS REFUSED FOR DETOUR (<label>): 0x<addr>` prefix.
 
 /// Refusals of one address logged in full before it goes quiet.
 ///
-/// 12 matches `er_hook::detour_site::MAX_REFUSAL_LINES`, the existing in-repo precedent for this
-/// shape. It is deliberately not 1: a refusal names its caller, and one address is refused by
-/// several callers whose labels differ, so a cap of 1 would report one dead feature and hide the
-/// rest. `what` cannot be keyed on without formatting it into a `String` on the failure path, so
-/// a loose per-address cap is how caller diversity survives.
+/// 12, as `er_hook::detour_site::MAX_REFUSAL_LINES`: several callers can refuse one address, each
+/// a dead feature with its own label (keying on `what` would format a `String` per failure).
 const REFUSALS_LOGGED_PER_ADDRESS: u64 = 12;
 
 /// Slots in the refusal ledger.
@@ -646,17 +606,11 @@ fn note_refusal(slots: &[AtomicU64], overflow: &AtomicU64, rva: u32) -> u64 {
 
 /// Is Seamless Co-op (`ersc.dll`) resident in this process?
 ///
-/// A monotonic latch, not a sample. me3 defers native loading until after Arxan init and loads
-/// Seamless through its me2 compatibility shim, so `ersc.dll` is not yet registered in the PEB when
-/// a `DllMain` runs (+1ms) -- a raw module handle returns false that early and would wrongly gate
-/// every Seamless decision to "vanilla". So this re-polls on each call until the module first
-/// resolves, then latches true forever and never re-samples. That makes the answer correct at the
-/// moment each call site needs it (title terms-of-service build ~+16.9s, save read on the first
-/// game-task tick), regardless of the early false negative, and it never flaps back to false.
-///
-/// It lives here rather than in a product telemetry module because it has no product state at all,
-/// and because the System>Quit row cloner reads it to decide which help line the
-/// **Load Character from File** row advertises -- from `er-quit-menu-core`, across a crate boundary.
+/// A monotonic latch: me3 loads Seamless through its me2 compatibility shim after Arxan init, so
+/// `ersc.dll` is not in the PEB when a `DllMain` runs (+1ms). This re-polls on each call until the
+/// module resolves, then latches true (correct by the title terms-of-service build ~+16.9s and the
+/// save read on the first game-task tick). Also read by `er-quit-menu-core` for the Load Character
+/// from File row's help line.
 #[cfg(windows)]
 pub fn seamless_coop_loaded() -> bool {
     use core::sync::atomic::AtomicUsize;

@@ -1,26 +1,13 @@
-//! Reading the live character back out of the game -- the exact inverse of the importer.
+//! Reading the live character back out of the game -- the inverse of the importer.
 //!
-//! # Why this is the easy direction
+//! Every read produces an id, and naming an id is one call to the game's own getter
+//! ([`crate::catalog::name_for`]), so no catalog inversion is needed.
 //!
-//! The importer's hard problem is name -> id: the planner payload identifies every item by display
-//! name, the game answers only id -> name, so [`crate::catalog`] enumerates several thousand rows
-//! and inverts the result. Nothing here needs that. Every read below produces an ID, and turning an
-//! id into a name is one call to the game's own getter ([`crate::catalog::name_for`]).
+//! The scope is the loadout (worn, held, memorised, levelled), not every crafting material: the
+//! share link carries its payload in the URL.
 //!
-//! # What is read, and what is deliberately not
-//!
-//! The scope is the LOADOUT: what the character is wearing, holding, has memorised, and is levelled
-//! to. Not the whole inventory. That is a product decision with two independent justifications --
-//! "my build" means the loadout rather than the six hundred crafting materials in the pouch, and the
-//! share link carries its payload in the URL, so every item is bytes a browser has to swallow.
-//!
-//! # Every value here is a read-back, never an assumption
-//!
-//! The equipment slots are read through `CS::EquipGameData::GetParamIdInSlot`, which is the same
-//! oracle the importer verifies its own writes with -- and for the same reason recorded in
-//! `equip_native`: the engine's equip call returns void and declines silently, so only the slot's
-//! contents are evidence. An id that resolves to no name is dropped rather than guessed at, which
-//! makes a garbage read produce a smaller build rather than a wrong one.
+//! Equipment slots are read through `CS::EquipGameData::GetParamIdInSlot`, the oracle the importer
+//! verifies its writes with. An id that resolves to no name is dropped, never guessed at.
 
 use er_build_import_core::catalog::Kind;
 use er_build_import_core::equip::{
@@ -32,10 +19,8 @@ use er_build_import_core::plan::{ARMAMENT_LEVEL_STEP, split_armament_id};
 use crate::catalog::{ReinforceLevels, name_for};
 use crate::character::player_game_data;
 
-// Every game address this module calls is declared once in `er-game-base::rva` and derived here.
-// They are all shared: the importer verifies its writes through the same equipment and spell
-// getters, and `er-armament-icons` walks the same three-hop gem chain for the HUD badge. See that
-// module for what each one is and for the two out-parameter signatures that are easy to get wrong.
+// Every game address here is declared once in `er-game-base::rva`, shared with the importer's
+// read-backs and `er-armament-icons`' gem chain. See that module for the out-parameter signatures.
 use er_game_base::rva::{
     GET_EQUIP_MAGIC_ID_RVA as GET_EQUIP_MAGIC_ID,
     GET_EQUIPPED_GREATRUNE_RVA as GET_EQUIPPED_GREATRUNE,
@@ -47,12 +32,11 @@ use er_game_base::rva::{
 
 use crate::gaitem::{GaitemLookupResult, worn_weapon_handle};
 
-/// `CS::EquipMagicData` pointer inside `EquipGameData`. Declared beside its only two readers
-/// rather than centrally: it is a field offset of one struct, not a cross-cutting singleton.
+/// `CS::EquipMagicData` pointer inside `EquipGameData`.
 const EQUIP_GAME_DATA_MAGIC_OFFSET: usize = 0x280;
 
-/// `PlayerGameData` field offsets. Bound to the upstream typed layout so a struct change fails the
-/// build rather than reading the wrong bytes at runtime.
+/// `PlayerGameData` field offsets, bound to the upstream typed layout so a struct change fails the
+/// build.
 pub(crate) mod pgd {
     use eldenring::cs::PlayerGameData;
 
@@ -73,11 +57,9 @@ pub(crate) mod pgd {
     pub const MAX_HP_FLASK: usize = core::mem::offset_of!(PlayerGameData, max_hp_flask);
     pub const MAX_FP_FLASK: usize = core::mem::offset_of!(PlayerGameData, max_fp_flask);
 
-    // The character name is a fixed UTF-16 array with no length field, so its bounds are the two
-    // fields on either side of it. Derived here rather than taken from `er_game_base::pgd` because
-    // this crate depends on `er-game-base` without the `game-types` feature that compiles that
-    // module -- and enabling a feature to reach two constants would change the feature graph of
-    // every DLL this crate is linked into.
+    // The name is a fixed UTF-16 array with no length field, bounded by its neighbours. Derived
+    // here because `er_game_base::pgd` needs the `game-types` feature, which this crate does not
+    // enable.
     pub const NAME: usize = core::mem::offset_of!(PlayerGameData, chr_type)
         + core::mem::size_of::<eldenring::cs::ChrType>();
     pub const NAME_LEN_U16: usize =
@@ -91,27 +73,21 @@ pub(crate) mod pgd {
     pub const GENDER: usize = core::mem::offset_of!(PlayerGameData, gender);
 
     /// `PlayerGameData::face_data.face_data_buffer` -- the character's appearance, magic first.
-    ///
-    /// Bound to the upstream layout the same way every other offset here is, so a struct change
-    /// breaks the build instead of exporting 288 bytes of something else.
     pub const FACE_DATA_BUFFER: usize = core::mem::offset_of!(PlayerGameData, face_data)
         + core::mem::offset_of!(eldenring::cs::FaceData, face_data_buffer);
 
     /// Its length: `FACE` + version + declared size + the payload itself.
     pub const FACE_DATA_BUFFER_LEN: usize = core::mem::size_of::<eldenring::cs::FaceDataBuffer>();
 
-    // The buffer the game serialises into a save slot is 288 bytes and starts with `FACE`. Both
-    // are asserted rather than assumed because the export writes them into a share link, where a
-    // silently shorter blob would be indistinguishable from a valid one.
+    // 288 bytes starting with `FACE`, asserted because a shorter blob in a share link would look
+    // valid.
     const _: () = assert!(FACE_DATA_BUFFER_LEN == 0x120);
 }
 
-/// The four bytes every `FaceDataBuffer` begins with. A read that does not start with them is not
-/// face data, and exporting it anyway would publish whatever happened to be at that address.
+/// The four bytes every `FaceDataBuffer` begins with.
 const FACE_DATA_MAGIC: [u8; 4] = *b"FACE";
 
-/// Highest upgrade level `matching_weapon_level` can legitimately hold. A byte above this means we
-/// are not looking at live save data, so the field is reported as unknown rather than exported.
+/// Highest upgrade level `matching_weapon_level` can hold; above it the field is reported unknown.
 const MATCHING_WEAPON_LEVEL_MAX: u8 = 25;
 
 /// One equipped item, as the planner names it.
@@ -123,33 +99,22 @@ pub struct ReadSlot {
     pub infusion: Option<String>,
     /// Ash of war on this armament, if the equipped gem resolved to one.
     pub weapon_art: Option<String>,
-    /// Upgrade level for armaments, as the game counts it -- 0..=25, or 0..=10 for a somber
-    /// armament -- which is the scale the planner's per-slot `upgrade` uses too. `None` for
-    /// anything that is not an armament.
+    /// Upgrade level for armaments on the game's scale (0..=25, or 0..=10 somber), which the
+    /// planner's per-slot `upgrade` also uses. `None` for anything else.
     pub upgrade: Option<u16>,
-    /// The engine's own acquisition-order key for this inventory entry
-    /// (`EquipInventoryDataListEntry::sort_id`), or 0 for something read off an equipment slot
-    /// rather than out of the inventory. The list is ordered by it, which is what makes the
-    /// planner's "Acquisition" sort agree with the game's.
+    /// The engine's acquisition-order key (`EquipInventoryDataListEntry::sort_id`), or 0 for an
+    /// equipment-slot read. The list is ordered by it so the planner's "Acquisition" sort agrees.
     pub sort_id: u32,
-    /// The `EquipParamWeapon` row (affinity included, level stripped) this armament came from.
-    /// Armaments only; carried for the diagnostics that need to ask the param table about it.
+    /// The `EquipParamWeapon` row (affinity included, level stripped), armaments only.
     pub row_with_affinity: Option<u32>,
-    /// The highest level this armament can reach -- 25 for a regular one, 10 for a somber one, 0
-    /// for something that does not upgrade at all (ammunition). Measured off the live
-    /// `ReinforceParamWeapon` table, and the only sound way to tell somber from regular.
+    /// The highest level this armament can reach (25 regular, 10 somber, 0 ammunition), measured
+    /// off the live `ReinforceParamWeapon` table.
     pub max_upgrade: Option<u16>,
-    /// The instance this slot names: its `GaitemHandle`, whole, exactly as the engine stores it.
+    /// The instance's whole `GaitemHandle`, as the engine stores it. Armaments only: it matches a
+    /// carried copy to its equipment slot (copies share an id) and asks the instance for its gem.
     ///
-    /// Present for armaments only, and for two jobs -- matching a carried armament to the
-    /// equipment slot holding it (several copies of one armament share an item id and differ only
-    /// by the ash on them, so the id cannot pick a copy), and asking that instance which gem it
-    /// carries.
-    ///
-    /// Not rebuilt from parts. A handle packs a selector, a category and an indexed flag, and a
-    /// version of this that reassembled `(category << 28) | (1 << 31) | selector` silently dropped
-    /// bits 27:24 -- which resolves a different instance, and a different instance's ash of war is
-    /// how an armament ends up reported carrying a skill it cannot take.
+    /// Never reassembled from parts: `(category << 28) | (1 << 31) | selector` drops bits 27:24 and
+    /// resolves a different instance.
     pub gaitem_handle: Option<u32>,
     /// Position within its category, which is also the planner's `equipIndex` -- `None` for an
     /// item the character is merely carrying.
@@ -158,10 +123,8 @@ pub struct ReadSlot {
 
 /// What one equipment slot held.
 ///
-/// Three outcomes, not two: a slot can be empty, which is nothing to report, or it can be occupied
-/// by an item the message repository would not name, which is a build that comes out short and has
-/// to say so. Collapsing those two into `None` is what let the count of unnameable slots sit at
-/// zero no matter what happened.
+/// An occupied slot the message repository will not name is distinct from an empty one, so the
+/// shortfall is counted.
 enum SlotRead {
     /// Nothing equipped here.
     Empty,
@@ -192,13 +155,9 @@ pub struct CharacterRead {
     pub talismans: Vec<ReadSlot>,
     /// Memorised spells, in slot order.
     pub spells: Vec<ReadSlot>,
-    /// Arrows and bolts the character is wearing, in `ChrAsmSlot` order -- `Arrow1, Bolt1,
-    /// Arrow2, Bolt2`, the engine's interleave, which is also
-    /// [`er_build_import_core::model::AMMO_POSITION_KEYS`]'s order. `None` for an empty position.
-    ///
-    /// Distinct from [`CharacterRead::carried_ammunition`], which counts the quiver in the
-    /// backpack and exports nothing. These four are the equipped ones, and they are the only
-    /// ammunition the planner has anywhere to put.
+    /// Arrows and bolts worn, in `ChrAsmSlot` order -- `Arrow1, Bolt1, Arrow2, Bolt2`, as
+    /// [`er_build_import_core::model::AMMO_POSITION_KEYS`]. `None` for an empty position. The
+    /// backpack quiver is only counted ([`CharacterRead::carried_ammunition`]).
     pub ammo: Vec<Option<String>>,
     /// Quickbar contents by position, [`QUICKBAR_SLOTS`] long; `None` for an unassigned position.
     pub quickbar: Vec<Option<String>>,
@@ -213,32 +172,23 @@ pub struct CharacterRead {
     /// Crimson and cerulean flask counts.
     pub flask_crimson: u32,
     pub flask_cerulean: u32,
-    /// Memory slots the game says the character has -- reported so a truncated spell list is
-    /// visibly a capacity limit rather than a failed read.
+    /// Memory slots the game reports, so a truncated spell list reads as a capacity limit.
     pub magic_capacity: u32,
-    /// Slots that held an item whose id resolved to no name. Never silently dropped: a build that
-    /// came out short says so.
+    /// Slots that held an item whose id resolved to no name.
     pub unnamed_slots: usize,
-    /// The character's appearance, exactly as the game holds it: the whole `FaceDataBuffer`, magic
-    /// first. `None` when the read failed or the magic was wrong, which is the only two ways this
-    /// can be anything other than the player's own face.
+    /// The character's appearance as the game holds it: the whole `FaceDataBuffer`, magic first.
+    /// `None` when the read failed or the magic was wrong.
     pub face_data: Option<Vec<u8>>,
     /// `PlayerGameData::gender`, which is what the exported appearance's `bodyType` is set from.
     ///
-    /// Not derivable from the face buffer. The planner's own AOB importer hardcodes `bodyType:
-    /// "A"` whatever it parsed, so a shared build shows the right body only if the writer says
-    /// which one it is.
+    /// Not derivable from the face buffer; the planner's AOB importer hardcodes `bodyType: "A"`.
     pub gender: u8,
-    /// Arrows and bolts the character is carrying. Counted, not exported -- see the ammunition
-    /// note in `read_carried`.
+    /// Arrows and bolts carried. Counted, not exported (see `read_carried`).
     pub carried_ammunition: usize,
-    /// Consumables, crafting materials and key items the character is carrying. Counted, not
-    /// exported: they are the bulk of an inventory and the planner models only the handful that
-    /// sit in the quickbar, so shipping them would put several thousand characters of crafting
-    /// material into a URL to say nothing. Counted rather than ignored so the omission is visible.
+    /// Consumables, crafting materials and key items carried. Counted, not exported: the planner
+    /// models only the quickbar ones, and they would bloat the URL.
     pub carried_goods: usize,
-    /// Whether the carried-inventory read ran at all. `false` means the lists above are the worn
-    /// loadout only -- the honest state to report rather than an empty backpack.
+    /// Whether the carried-inventory read ran. `false` means the lists are the worn loadout only.
     pub read_whole_inventory: bool,
 }
 
@@ -249,15 +199,10 @@ type SlotsCountFn = unsafe extern "system" fn(usize, usize) -> u32;
 
 /// Read one equipment slot and name it.
 ///
-/// # The level has to come off the id before anything is named
-///
-/// `GetParamIdInSlot` answers with the id of the instance in the slot, and for an armament that id
-/// carries the upgrade level in its last two digits (`16110217` = Cross-Naginata + Keen `200` +
-/// `17`). `EquipParamWeapon` has no row for that -- only for `16110200` -- and the game's name
-/// getter is an exact `MsgRepositoryImp::LookupEntry`, so asking it about the levelled id answers
-/// NULL. That is not a slightly wrong name, it is no name, and this function used to report the
-/// slot as unnameable and drop it. Every armament on a finished character is upgraded, so every
-/// armament on a finished character vanished from the exported build.
+/// `GetParamIdInSlot` answers with the instance's id, which for an armament carries the level in
+/// its last two digits (`16110217` = Cross-Naginata + Keen `200` + `17`). `EquipParamWeapon` has
+/// only `16110200`, and the name getter is an exact `MsgRepositoryImp::LookupEntry`, so the level
+/// comes off first.
 ///
 /// # Safety
 ///
@@ -271,15 +216,11 @@ unsafe fn read_slot(
     kind: Kind,
     equip_index: Option<u32>,
 ) -> SlotRead {
-    // The GETTER is resolved by the caller, not here, and that is the point. This function is
-    // called once per equipment slot; resolving inside it would ask the same question ~30 times
-    // per export and, on a build with no mapping, would answer `SlotRead::Empty` thirty times --
-    // an exported character wearing nothing, which is a plausible-looking document rather than a
-    // failure. `read_character` resolves once and refuses the whole export instead.
+    // The getter is resolved once by `read_character`, which refuses the whole export when it has
+    // no mapping, rather than exporting a character wearing nothing.
     // Safety: the caller's contract.
     let raw = unsafe { get(egd, slot) };
-    // An empty slot reads as -1, and the engine also uses large sentinels for "nothing"; anything
-    // that is not a plausible row id is simply not an item.
+    // Empty reads as -1, and the engine uses large sentinels for "nothing".
     let Ok(param_id) = u32::try_from(raw) else {
         return SlotRead::Empty;
     };
@@ -288,16 +229,13 @@ unsafe fn read_slot(
     }
     let (row_id, infusion, upgrade) = if kind == Kind::Weapon {
         let split = split_armament_id(param_id);
-        // An empty hand is not an armament. It reads as row 110000 ("Unarmed"), which names
-        // itself perfectly well -- see `UNARMED_ARMAMENT_ROW`.
+        // An empty hand reads as row 110000 ("Unarmed"); see `UNARMED_ARMAMENT_ROW`.
         if split.row == UNARMED_ARMAMENT_ROW {
             return SlotRead::Empty;
         }
-        // Verbatim, on the game's own scale. The planner's per-slot `upgrade` is on that same
-        // scale -- its editor caps the input at the armament's real maximum (10 for a somber one)
-        // and stores what was typed -- so no mapping belongs here. Only its character-wide
-        // `weaponUpgrade` is on the regular-stone scale, and that field is written from
-        // `matching_weapon_level`, which is already regular.
+        // Verbatim: the planner's per-slot `upgrade` is on the game's scale too. Only its
+        // character-wide `weaponUpgrade` is on the regular scale, written from
+        // `matching_weapon_level`.
         (split.row, split.infusion, Some(split.level))
     } else {
         (param_id, None, None)
@@ -343,8 +281,7 @@ unsafe fn read_slot(
 
 /// The gaitem handle of the armament worn in `slot`, as `(selector, category)`.
 ///
-/// The same pair the inventory entries carry, so the merge can tell which copy of an armament is
-/// the worn one -- several copies share an item id and differ only by the ash mounted on them.
+/// The pair inventory entries carry, so the merge can tell the worn copy from its twins.
 ///
 /// # Safety
 ///
@@ -406,13 +343,7 @@ unsafe fn read_weapon_art(
 }
 
 /// What the armament worn in `slot` actually is: the instance's own item id, and the
-/// `SwordArtsParam` row it carries.
-///
-/// Both halves matter, and reporting only the second is what made the last failure unreadable.
-/// A slot that holds the right item but the wrong ash and a slot that holds a different armament
-/// entirely produce the same "wrong arts row" -- and several copies of one armament, differing
-/// only by the ash mounted on them, share one item id, so even the id alone cannot pick a copy.
-/// With both in hand the log line adjudicates itself instead of listing what it might have been.
+/// `SwordArtsParam` row it carries. Both, so a wrong ash and a wrong armament are told apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WornArmament {
     /// Category-tagged item id of the instance in the slot.
@@ -424,10 +355,8 @@ pub struct WornArmament {
 impl WornArmament {
     /// The upgrade level the player sees on this armament, read off the id's last two digits.
     ///
-    /// This is the oracle for "+25 or +0", and it is deliberately not
-    /// `GaitemLookupResult::GetReinforcement`: that field can read 25 on a weapon the player sees
-    /// as +0, which is exactly the failure it hid once. The id is what the menu renders from --
-    /// the character's own weapons come back as `12531125`, base `12530000` + Blood `1100` + `25`.
+    /// Not `GaitemLookupResult::GetReinforcement`, which can read 25 on a weapon the player sees as
+    /// +0. The menu renders from the id: `12531125` is base `12530000` + Blood `1100` + `25`.
     #[must_use]
     pub fn level(self) -> u16 {
         (self.item_id % 100) as u16
@@ -435,9 +364,7 @@ impl WornArmament {
 
     /// The armament's identity without its upgrade level: base row plus affinity.
     ///
-    /// The game's own normalisation (`EquipParamWeapon::GetEntry` looks up `(paramId / 100) * 100`)
-    /// and the only sound way to ask "is this the armament the plan placed here", since the plan
-    /// names an armament and the level is a separate dimension of it.
+    /// The game's normalisation (`EquipParamWeapon::GetEntry` looks up `(paramId / 100) * 100`).
     #[must_use]
     pub fn armament_identity(self) -> u32 {
         self.item_id / 100 * 100
@@ -446,14 +373,11 @@ impl WornArmament {
 
 /// Read the armament worn in `slot`, or `None` when the slot is empty.
 ///
-/// Three native hops, none of them skippable: the slot names a gaitem handle, the handle names a
-/// gaitem instance, and only the instance knows which gem is in the weapon. Deriving the arts id
-/// from the weapon id instead (the menu path's `arts_id * 100` heuristic) misses every weapon whose
-/// gem id is not derived that way.
+/// Three native hops: slot -> gaitem handle -> instance -> gem. Deriving the arts id from the
+/// weapon id (`arts_id * 100`) misses gems not numbered that way.
 ///
-/// `slot` is a `ChrAsmSlot` in exactly the numbering [`ARMAMENT_CHR_ASM_SLOTS`] and
-/// `GetParamIdInSlot` use -- the handle getter bottoms out in a single
-/// `chrAsm->equipmentGaItemHandles[slot]`, so the two read-backs are asking about the same slot.
+/// `slot` uses the [`ARMAMENT_CHR_ASM_SLOTS`] / `GetParamIdInSlot` numbering; the handle getter
+/// reads `chrAsm->equipmentGaItemHandles[slot]`.
 ///
 /// # Safety
 ///
@@ -481,8 +405,7 @@ pub unsafe fn worn_armament(module_base: usize, slot: i32) -> Option<WornArmamen
     };
     // Safety: the caller's contract; the slot came from the caller's fixed table.
     let handle = unsafe { worn_weapon_handle(module_base, player, slot) }?;
-    // Safety: as above. The record is the engine's own, at the engine's own length -- see
-    // `crate::gaitem` for what a short one costs.
+    // Safety: as above. The record is the engine's own length (see `crate::gaitem`).
     let mut lookup = unsafe { GaitemLookupResult::from_handle(module_base, handle) }?;
     // Safety: as above.
     let arts_id = unsafe { lookup.sword_arts_id(module_base) };
@@ -504,9 +427,8 @@ pub unsafe fn equipped_weapon_arts_id(module_base: usize, slot: i32) -> Option<u
 
 /// Read the whole character.
 ///
-/// Returns `None` only when the character is not in the world at all -- every finer-grained failure
-/// leaves a field empty and is counted in [`CharacterRead::unnamed_slots`], because a build that is
-/// missing one talisman is still worth sharing and a build that is silently missing one is not.
+/// `None` only when the character is not in the world; finer failures leave a field empty and are
+/// counted in [`CharacterRead::unnamed_slots`].
 ///
 /// # Safety
 ///
@@ -515,11 +437,8 @@ pub unsafe fn equipped_weapon_arts_id(module_base: usize, slot: i32) -> Option<u
 pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Option<CharacterRead> {
     // Safety: the caller's contract.
     let pgd = unsafe { player_game_data() }?;
-    // Resolved once, before anything is read. Every equipment slot below is answered by this one
-    // getter, so on a build where it has no mapping the honest answer is that the character
-    // cannot be read at all -- `None`, which the caller reports. Answering slot by slot would
-    // produce a fully-formed export document of a character wearing nothing, and a wrong document
-    // is worse than no document because it can be uploaded and shared.
+    // Resolved once: without it the character cannot be read at all, and a document of a
+    // character wearing nothing could be uploaded and shared.
     let param_in_slot = crate::native::resolve(
         module_base,
         GET_PARAM_ID_IN_SLOT,
@@ -536,7 +455,7 @@ pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Opti
             ("rl", read_i32(pgd::LEVEL)),
             ("vig", read_i32(pgd::VIGOR)),
             ("mnd", read_i32(pgd::MIND)),
-            // The planner calls Endurance "vit". Verified, not inferred.
+            // The planner calls Endurance "vit".
             ("vit", read_i32(pgd::ENDURANCE)),
             ("str", read_i32(pgd::STRENGTH)),
             ("dex", read_i32(pgd::DEXTERITY)),
@@ -552,8 +471,7 @@ pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Opti
         out.flask_crimson = u32::from(*((pgd + pgd::MAX_HP_FLASK) as *const u8));
         out.flask_cerulean = u32::from(*((pgd + pgd::MAX_FP_FLASK) as *const u8));
     }
-    // Safety: the name is read through the fault-checked reader, so an unmapped page yields a
-    // short name rather than a fault.
+    // Safety: fault-checked, so an unmapped page yields a short name rather than a fault.
     out.name = unsafe { read_character_name(pgd) };
     // Safety: as above -- a fault-checked read of a fixed-length field at a derived offset.
     out.face_data = unsafe { read_face_data(pgd) };
@@ -626,14 +544,9 @@ pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Opti
         }
     }
 
-    // Ammunition, through the same getter every other ChrAsm equipment slot goes through -- and
-    // in the engine's order, `Arrow1 = 6, Bolt1 = 7, Arrow2 = 8, Bolt2 = 9`, which interleaves the
-    // two kinds while the planner's UI groups them. Walking this loop in the planner's grouped
-    // order would put every bolt in an arrow position, so the order is the shared table's.
-    //
-    // `Kind::Ammo` rather than `Kind::Weapon` on purpose: arrows are `EquipParamWeapon` rows, but
-    // they carry no upgrade level in the last two digits and no ash of war, so the armament split
-    // has nothing to do and the gem chain has nothing to find. The name getter is the same one.
+    // Ammunition, in the engine's order `Arrow1 = 6, Bolt1 = 7, Arrow2 = 8, Bolt2 = 9` (the
+    // planner groups them, so the shared table's order is used). `Kind::Ammo`: arrows carry no
+    // level digits and no ash.
     for index in 0..AMMO_SLOTS {
         let slot = CHR_ASM_SLOT_AMMO_1 + index as i32;
         // Safety: as above.
@@ -645,8 +558,7 @@ pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Opti
                 egd,
                 slot,
                 Kind::Ammo,
-                // Ammo has no `equipIndex` in the payload at all -- the key is the position -- so
-                // there is nothing for the read to carry here.
+                // Ammo has no `equipIndex`; the position is the key.
                 None,
             )
         };
@@ -661,18 +573,15 @@ pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Opti
     }
 
     // Quickbar and pouch, read straight out of `EquipGameData::equipmentEntries`.
-    // Safety: as above -- fault-checked reads at offsets the compiler derived from the upstream
-    // struct and pinned to the engine's own getter, see `entries`.
+    // Safety: fault-checked reads at compiler-derived offsets pinned to the engine's getter
+    // (see `entries`).
     unsafe { read_quick_and_pouch(module_base, msg, egd, &mut out, &mut unnamed) };
 
-    // Spells. The capacity is asked for rather than assumed: it accounts for Memory Stones and
-    // talismans, and the engine clamps it to 14.
+    // Spells. The capacity is asked for: it counts Memory Stones and talismans, clamped to 14.
     // Safety: one pointer read at the verified EquipGameData offset.
     let emd = unsafe { *((egd + EQUIP_GAME_DATA_MAGIC_OFFSET) as *const usize) };
-    // Resolved for the running build, and only once a character actually has magic data. A
-    // refusal leaves `magic_capacity` at zero and the spell list empty, which is the same shape
-    // as a character with no spells -- so it is said, once, by `crate::native`, rather than left
-    // to be read off a silently short list.
+    // Resolved only once magic data exists. A refusal looks like a character with no spells, so
+    // `crate::native` logs it.
     if emd != 0
         && let Ok([slots_count, magic_id]) = crate::native::resolve_all(
             module_base,
@@ -706,8 +615,7 @@ pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Opti
                     name,
                     infusion: None,
                     weapon_art: None,
-                    // Memorisation order is the slot index, which the loop below carries in
-                    // `equip_index`; a spell is not an inventory entry and has no acquisition key.
+                    // Memorisation order is `equip_index`; a spell has no acquisition key.
                     sort_id: 0,
                     upgrade: None,
                     row_with_affinity: None,
@@ -720,13 +628,9 @@ pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Opti
         }
     }
 
-    // Physick. The field holds category-tagged ids (a game-filled flask reads back as e.g.
-    // `0x40001FC1`), so the nibble is masked off before the row is named.
-    // Resolved for the running build; an out-parameter getter, which is why the destination is
-    // ours. On a refusal the two tear slots are pushed as `None` -- the same value an empty flask
-    // produces. That is a known imprecision and it is bounded by the fact that `crate::native`
-    // has already logged the getter as unavailable for this session; there is no third state in
-    // `Vec<Option<String>>` to put a refusal in without changing the exported document's shape.
+    // Physick. The field holds category-tagged ids (e.g. `0x40001FC1`), so the nibble is masked
+    // off before naming. Out-parameter getter. A refusal pushes `None`, the same as an empty flask:
+    // `Vec<Option<String>>` has no third state, and `crate::native` has logged it.
     let get_tear = crate::native::resolve(
         module_base,
         GET_PHYSIC_TEAR_BY_SLOT,
@@ -750,11 +654,9 @@ pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Opti
         out.crystal_tears.push(tear);
     }
 
-    // Great rune. Three arguments: the outer wrapper never writes R8, so the slot passes straight
-    // through to `GetEquippedGreatrune(EquipItemData*, int *out, int slot)`, whose body begins
-    // `*out = -1; if (slot == 0 && ...)`. Calling it with two leaves R8 holding whatever the call
-    // site had and it reports -1 no matter what is equipped.
-    // Resolved for the running build; the out slot is ours and outlives the call.
+    // Great rune. Three arguments: the wrapper never writes R8, so the slot passes through to
+    // `GetEquippedGreatrune(EquipItemData*, int *out, int slot)`
+    // (`*out = -1; if (slot == 0 && ...)`).
     out.great_rune = crate::native::resolve(
         module_base,
         GET_EQUIPPED_GREATRUNE,
@@ -775,7 +677,7 @@ pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Opti
             })
     });
 
-    // Two-handing, from the same `ChrAsm::equipment.arm_style` the engine renders from.
+    // Two-handing, from `ChrAsm::equipment.arm_style`.
     // Safety: a read of one enum-sized field at an offset bound to the upstream layout.
     out.two_handing = unsafe { read_arm_style(egd) }.is_some_and(|style| {
         style == ARM_STYLE_LEFT_BOTH_HANDS || style == ARM_STYLE_RIGHT_BOTH_HANDS
@@ -789,27 +691,17 @@ pub unsafe fn read_character(module_base: usize, msg: usize, egd: usize) -> Opti
 
 /// `EquipGameData::equipmentEntries`, and the two runs of it the quickbar and the pouch occupy.
 ///
-/// # A struct offset is the only failure here that says nothing
+/// A wrong field offset returns the neighbouring field silently, so these agree three ways:
 ///
-/// A wrong function address is refused by the resolver and logged; a wrong field offset returns
-/// the neighbouring field, plausible and silent, forever. So these are derived three ways and all
-/// three agree:
+/// 1. `offset_of!` over the upstream `ChrAsmEquipEntries` / `EquipGameData`.
+/// 2. `CS::EquipGameData::GetItemIdByQuickSlotIndex` (`0x140247ee0`) is `add rcx, 0x348` and a tail
+///    call to `0x14024ba10` (`cmp r8d, 9 / ja / lea eax, [r8+0x16] / mov eax, [rcx+r8*4]`); the
+///    pouch reader two instructions later uses `cmp r8d, 5 / lea eax, [r8+0x20]`. Byte-identical in
+///    `eldenring-deobf.bin` (1.16.2) and `eldenring-deobf-1.17.bin`.
+/// 3. The 38 `int`s end at `0x348 + 0x98 = 0x3e0`, and `EquipGameData::physicTears` at `0x3e4` is
+///    proven at runtime by `equip_native::EQUIP_GAME_DATA_PHYSIC_TEARS`.
 ///
-/// 1. **The upstream typed layout.** `offset_of!` computes them, so a `ChrAsmEquipEntries` or
-///    `EquipGameData` change upstream breaks the build instead of the read.
-/// 2. **The engine's own getter, on both images.** `CS::EquipGameData::GetItemIdByQuickSlotIndex`
-///    (`0x140247ee0`) is `add rcx, 0x348` and a tail call to `0x14024ba10`, whose body is
-///    `cmp r8d, 9 / ja / lea eax, [r8+0x16] / mov eax, [rcx+r8*4]` -- and the pouch reader two
-///    instructions later is the same with `cmp r8d, 5 / lea eax, [r8+0x20]`. Disassembled out of
-///    `eldenring-deobf.bin` (1.16.2) and `eldenring-deobf-1.17.bin` and byte-identical in both, so
-///    the base is `0x348`, the quickbar run starts at entry `0x16` and the pouch run at `0x20` on
-///    the installed build as well as the one the symbols came from.
-/// 3. **The neighbour.** The struct's 38 `int`s end at `0x348 + 0x98 = 0x3e0`, and
-///    `EquipGameData::physicTears` at `0x3e4` is already proven at runtime by
-///    `equip_native::EQUIP_GAME_DATA_PHYSIC_TEARS`.
-///
-/// The `assert!`s below are that agreement made executable: (1) is what computes the values and
-/// (2) is what they are checked against, so the two cannot drift apart quietly.
+/// The `assert!`s check (1) against (2).
 mod entries {
     use eldenring::cs::{ChrAsmEquipEntries, EquipGameData};
     use er_build_import_core::equip::{CHR_ASM_SLOT_QUICK_BASE, QUICKBAR_SLOTS};
@@ -826,29 +718,24 @@ mod entries {
     /// `ChrAsmSlot` of quickbar position 0, as an array index.
     const QUICKBAR_ENTRY: usize = CHR_ASM_SLOT_QUICK_BASE as usize;
 
-    // The literals here are the engine's, read off both flat images in the doc comment above; the
-    // values they are compared against are the compiler's, from the upstream struct. Neither side
-    // can move without the other noticing.
+    // Engine literals from the doc comment above, against the compiler's values.
     const _: () = assert!(BASE == 0x348);
     const _: () = assert!(QUICKBAR_ENTRY == 0x16);
     const _: () = assert!(QUICKBAR == BASE + QUICKBAR_ENTRY * STRIDE);
-    // The pouch follows the quickbar with no gap, which is what makes the planner's single
-    // `equipIndex` axis (`0..10` quickbar, `10..16` pouch) a contiguous run of native slots.
+    // The pouch follows the quickbar with no gap, so the planner's `equipIndex` axis (`0..10`
+    // quickbar, `10..16` pouch) is contiguous.
     const _: () = assert!(POUCH == QUICKBAR + QUICKBAR_SLOTS * STRIDE);
     const _: () = assert!(POUCH == BASE + 0x20 * STRIDE);
 }
 
 /// The item-category nibble of a category-tagged item id, and the value that means goods.
 ///
-/// `ItemCategory::Goods = 4`, in the top four bits. Every quickbar and pouch entry is a goods row
-/// -- consumables, the flasks, the crafting kit -- so a category that is not goods is not
-/// something the goods name getter can name, and asking it anyway would answer with whatever row
-/// of `EquipParamGoods` happens to share the number.
+/// `ItemCategory::Goods = 4`, top four bits. Quickbar and pouch entries are goods rows; anything
+/// else would be misnamed by the goods getter.
 const ITEM_ID_CATEGORY_MASK: u32 = 0xF000_0000;
 const ITEM_ID_CATEGORY_GOODS: u32 = 0x4000_0000;
 
-/// What one `ChrAsmEquipEntries` position held. The same three outcomes as [`SlotRead`], without
-/// the payload a ChrAsm equipment entry carries: a quickbar position is a name and nothing else.
+/// What one `ChrAsmEquipEntries` position held, as [`SlotRead`] without the payload.
 enum EntryRead {
     /// Nothing assigned here.
     Empty,
@@ -864,22 +751,19 @@ enum EntryRead {
 ///
 /// Game thread, `egd` live, `msg` a live `MsgRepositoryImp*`.
 unsafe fn read_entry(module_base: usize, msg: usize, address: usize) -> EntryRead {
-    // Safety: fault-checked; an unmapped page answers `None` instead of taking the game down.
+    // Safety: fault-checked; an unmapped page answers `None`.
     let Some(raw) = (unsafe { er_game_base::mem::safe_read_i32(address) }) else {
         return EntryRead::Empty;
     };
-    // REINTERPRETED, not converted. The field is an `OptionalItemId`, i.e. a `u32` whose top
-    // nibble is the category, and the only 32-bit fault-checked reader available returns `i32`.
-    // A `try_from` would reject every id with bit 31 set -- the Gem tag, `0x8` -- and report it
-    // as an empty position, which is the one answer that is never worth reporting. The empty
-    // sentinel is exactly `OptionalItemId::NONE`, and it is tested for by value below.
+    // Reinterpreted, not converted: the field is an `OptionalItemId` (`u32`, category in the top
+    // nibble) and the fault-checked reader returns `i32`; `try_from` would reject the Gem tag
+    // `0x8`. The empty sentinel is `OptionalItemId::NONE`, tested by value below.
     let item_id = raw as u32;
     if item_id == 0 || item_id == u32::MAX {
         return EntryRead::Empty;
     }
     if item_id & ITEM_ID_CATEGORY_MASK != ITEM_ID_CATEGORY_GOODS {
-        // Not empty and not nameable by this GETTER, which is a read worth counting rather than
-        // one worth guessing at.
+        // Not empty and not nameable by this getter: counted.
         return EntryRead::Unnamed;
     }
     // Safety: the caller's contract.
@@ -891,10 +775,7 @@ unsafe fn read_entry(module_base: usize, msg: usize, address: usize) -> EntryRea
 
 /// Fill [`CharacterRead::quickbar`] and [`CharacterRead::pouch`], counting what could not be named.
 ///
-/// Both lists come out at their full length with holes for the empty positions, because the
-/// position is the whole meaning here -- an item's index in this vector is the `equipIndex` the
-/// planner will be given, so a list that skipped the empties would shift every later item onto
-/// somebody else's slot.
+/// Full length with holes: the index is the `equipIndex` the planner will be given.
 ///
 /// # Safety
 ///
@@ -911,8 +792,8 @@ unsafe fn read_quick_and_pouch(
         (entries::POUCH, POUCH_SLOTS, &mut out.pouch),
     ] {
         for index in 0..count {
-            // Safety: the caller's contract; the address is one entry inside a fixed-size array of
-            // a live struct, at an offset the compiler derived and the asserts pinned.
+            // Safety: the caller's contract; one entry of a fixed-size array at a compiler-derived,
+            // asserted offset.
             let read =
                 unsafe { read_entry(module_base, msg, egd + base + index * entries::STRIDE) };
             into.push(match read {
@@ -929,8 +810,7 @@ unsafe fn read_quick_and_pouch(
 
 /// Read the character's name out of `PlayerGameData`.
 ///
-/// Stops at the first NUL and at the field's own bound, so neither a name that fills the array nor
-/// one whose terminator was never written can run past it.
+/// Stops at the first NUL and at the field's own bound.
 ///
 /// # Safety
 ///
@@ -953,21 +833,12 @@ pub(crate) unsafe fn read_character_name(pgd: usize) -> String {
 
 /// Everything in the character's inventory, named -- the backpack, not just what is worn.
 ///
-/// # Why this is a second pass rather than a replacement for the equipment read
+/// A second pass: the inventory is the list and the equipment slots annotate it (a worn item is in
+/// the inventory too). If the inventory cannot be read the loadout still exports;
+/// [`CharacterRead::read_whole_inventory`] says which happened.
 ///
-/// The equipment slots say what is worn and in which position; the inventory says what is held.
-/// Elden Ring keeps a worn item in the inventory too, so the two overlap, and the merge below
-/// takes the inventory as the list and the equipment slots as the annotation. Written this way
-/// round, a character whose inventory cannot be read still exports its loadout exactly as before
-/// -- [`CharacterRead::read_whole_inventory`] says which of the two happened.
-///
-/// # What is left out, and counted instead
-///
-/// Goods -- consumables, crafting materials, key items -- are counted into
-/// [`CharacterRead::carried_goods`] and not exported. A finished character carries several hundred
-/// of them, the planner models only the few that sit in the quickbar, and the payload rides in a
-/// URL. Gems (ashes of war) are skipped for the same reason: the ash that matters is the one
-/// mounted on an armament, and that is exported with the armament.
+/// Goods are counted into [`CharacterRead::carried_goods`], not exported. Gems are skipped: the
+/// ash that matters is exported with its armament.
 ///
 /// # Safety
 ///
@@ -979,8 +850,7 @@ unsafe fn read_carried(module_base: usize, msg: usize, egd: usize, out: &mut Cha
     /// `EquipGameData::equip_inventory_data`, from the upstream typed layout.
     const INVENTORY_OFFSET: usize = core::mem::offset_of!(EquipGameData, equip_inventory_data);
 
-    // Safety: the caller's contract -- `egd` is the live `EquipGameData` and the inventory is a
-    // by-value member of it, so this is a field address rather than a pointer to follow.
+    // Safety: the caller's contract; the inventory is a by-value member of `egd`.
     let inventory = unsafe { &*((egd + INVENTORY_OFFSET) as *const EquipInventoryData) }
         .items_data
         .items();
@@ -1000,11 +870,9 @@ unsafe fn read_carried(module_base: usize, msg: usize, egd: usize, out: &mut Cha
         match item_id.category() {
             ItemCategory::Weapon => {
                 let split = split_armament_id(row);
-                // Ammunition is not an armament. Arrows and bolts are `EquipParamWeapon` rows, so
-                // they arrive in this list, and a quiver of them is most of a real inventory --
-                // 68 of the 123 entries the first whole-inventory export produced. The planner
-                // keeps ammo in its own `items.ammo` map, drops it from `inventory` on import,
-                // and the only thing it does in a share link is make the URL longer.
+                // Ammunition is not an armament: arrows are `EquipParamWeapon` rows (68 of 123
+                // entries in the first whole-inventory export), and the planner keeps ammo in
+                // `items.ammo`, dropping it from `inventory`.
                 let known = facts.get(&split.row_with_affinity).copied();
                 if known.is_some_and(|facts| is_ammunition(facts.wep_type)) {
                     out.carried_ammunition += 1;
@@ -1018,15 +886,14 @@ unsafe fn read_carried(module_base: usize, msg: usize, egd: usize, out: &mut Cha
                 if split.row == UNARMED_ARMAMENT_ROW {
                     continue;
                 }
-                // The raw 32 bits, read off the entry itself: `EquipInventoryDataListEntry` is
-                // `#[repr(C)]` with the handle first, so this is the field, not a reconstruction.
+                // The raw 32 bits off the entry: `EquipInventoryDataListEntry` is `#[repr(C)]` with
+                // the handle first.
                 // Safety: `entry` is a live engine record and the read is of its first word.
                 let handle = unsafe {
                     *(std::ptr::from_ref::<eldenring::cs::EquipInventoryDataListEntry>(entry)
                         .cast::<u32>())
                 };
-                // Safety: the handle came out of the engine's own inventory entry, and the whole
-                // lookup chain is null-checked inside.
+                // Safety: an engine-owned handle; the lookup chain is null-checked inside.
                 let weapon_art = unsafe {
                     mounted_ash(
                         module_base,
@@ -1108,20 +975,13 @@ unsafe fn read_carried(module_base: usize, msg: usize, egd: usize, out: &mut Cha
         }
     }
 
-    // Acquisition order is the engine'S, not the array'S. The inventory array is in slot order --
-    // pick two items up and discard the first and the next one lands in the hole -- while the game
-    // sorts the equipment menu's "Order of Acquisition" by `sort_id`, a counter it hands out as
-    // items arrive. The planner's own "Acquisition" sort is `(a.order || 0) - (b.order || 0)`,
-    // i.e. it renders whatever order this export writes, so ordering by `sort_id` here is what
-    // makes the two agree.
+    // Acquisition order is `sort_id`, the counter the engine's "Order of Acquisition" uses; the
+    // array is in slot order. The planner renders the order this export writes.
     armaments.sort_by_key(|item| item.sort_id);
     talismans.sort_by_key(|item| item.sort_id);
     protectors.sort_by_key(|(_, item)| item.sort_id);
 
-    // Every copy is exported, duplicates included. Two identical armaments is a real build -- it
-    // is how a character dual-wields one weapon -- and rows of the same armour piece are what the
-    // player sees in their own inventory. Collapsing them made a shorter link that described a
-    // different character, which is not a trade this export is allowed to make.
+    // Every copy is exported: two identical armaments is how one weapon is dual-wielded.
     crate::log_line(&format!(
         "[build-export] inventory: {} armament rows, {} talisman rows, {} armour rows (a stacked \
          entry is expanded into one row per copy, the way the equipment menu draws it)",
@@ -1163,21 +1023,11 @@ unsafe fn read_carried(module_base: usize, msg: usize, egd: usize, out: &mut Cha
 /// Every `SwordArtsParam` row that some `EquipParamGem` row grants -- i.e. every skill that is an
 /// ash of war, as opposed to a skill an armament simply has.
 ///
-/// # The technical shape of the bug this closes
-///
-/// `GetSwordArtsParamIdForWeapon` answers for every armament, gem or no gem: with a gem, that
-/// gem's `swordArtsParamId`; with none, the armament's own. The two are indistinguishable at the
-/// call, and the second is not an ash of war -- there is no gem item that grants it, so no ash
-/// exists by that name in any catalogue built from the gem table. That is the class:
-///
-/// * armaments that refuse ashes entirely (`Ringed Finger` -> `Claw Flick`, `Rivers of Blood` ->
-///   `Corpse Piler`, every boss and DLC unique);
-/// * armaments that allow one but have none mounted, which report the same way.
-///
-/// Exporting either as `weaponArt` names something the planner cannot resolve, and its build page
-/// throws while looking it up -- which is what made a build unsaveable. So the export asks the
-/// gem table whether the skill is an ash at all, which is the same question the planner's own
-/// (gem-derived) ash list answers, rather than testing one armament's default and hoping.
+/// `GetSwordArtsParamIdForWeapon` answers for every armament: with a gem, the gem's
+/// `swordArtsParamId`; without, the armament's own (`Ringed Finger` -> `Claw Flick`, `Rivers of
+/// Blood` -> `Corpse Piler`, unique armaments, or an empty ash slot). Exporting that as `weaponArt`
+/// names something the planner cannot resolve and its page throws, so the export checks the gem
+/// table, as the planner's own ash list does.
 fn ash_of_war_arts_rows() -> std::collections::BTreeSet<u32> {
     use eldenring::cs::{EquipParamGem, SoloParamRepository};
     use fromsoftware_shared::FromStatic;
@@ -1188,9 +1038,7 @@ fn ash_of_war_arts_rows() -> std::collections::BTreeSet<u32> {
         return rows;
     };
     for (_, row) in repo.rows::<EquipParamGem>() {
-        // Row 0 stays in. It is `No Skill`, an ash the player can mount to take a weapon's own
-        // skill away, so filtering it out here made the export drop `weaponArt: "No Skill"` from
-        // every build that used it -- the same blind spot that made the import ignore it.
+        // Row 0 stays in: `No Skill` is a mountable ash.
         if let Ok(arts_id) = u32::try_from(row.sword_arts_param_id()) {
             rows.insert(arts_id);
         }
@@ -1198,8 +1046,7 @@ fn ash_of_war_arts_rows() -> std::collections::BTreeSet<u32> {
     rows
 }
 
-/// [`WeaponFacts`] for one armament row, for the worn read, which has no reason to build the
-/// whole table the carried read needs.
+/// [`WeaponFacts`] for one armament row, for the worn read.
 fn weapon_facts_for(row_with_affinity: u32) -> Option<WeaponFacts> {
     use eldenring::cs::{EquipParamWeapon, SoloParamRepository};
     use fromsoftware_shared::FromStatic;
@@ -1216,14 +1063,8 @@ fn weapon_facts_for(row_with_affinity: u32) -> Option<WeaponFacts> {
 
 /// How many copies of an item one inventory entry stands for.
 ///
-/// An entry carries a `quantity`, and the equipment menu draws that many rows: gear the player
-/// holds several of can arrive as one entry saying five rather than as five entries. Exporting the
-/// entry alone loses the other four, which is exactly "rows of duplicates missing" -- so the entry
-/// is expanded here.
-///
-/// The bound is a sanity rail, not a policy: gear quantities are small, and a five-figure one
-/// means the read is wrong rather than that the player is carrying a five-figure pile. A clamp is
-/// logged by the caller rather than applied quietly.
+/// The menu draws `quantity` rows, so one entry saying five is expanded to five. The bound is a
+/// sanity rail: a five-figure gear quantity is a bad read. The caller logs a clamp.
 const MAX_COPIES_PER_ENTRY: u32 = 999;
 
 /// The number of rows one entry becomes, and whether that number had to be clamped.
@@ -1237,18 +1078,15 @@ fn copies_of(quantity: u32) -> (u32, bool) {
 
 /// `EquipParamWeapon::wepType` values that are ammunition rather than armaments.
 ///
-/// Measured, not assumed. The field sits at row offset 422 and every one of the game's 3554 weapon
-/// rows was tabulated against its own name (`scripts/regulation-params.py` +
-/// `scripts/er-item-name.py`): 81 is `Arrow`, 83 `Great Arrow`, 85 `Bolt`, 86 `Ballista Bolt`, and
-/// no other type carries any of those four. 33 is `Unarmed`, alone in its type.
+/// The field sits at row offset 422; all 3554 weapon rows were tabulated against their names
+/// (`scripts/regulation-params.py` + `scripts/er-item-name.py`): 81 `Arrow`, 83 `Great Arrow`,
+/// 85 `Bolt`, 86 `Ballista Bolt`, and no other type has any of those. 33 is `Unarmed`.
 const AMMUNITION_WEAPON_TYPES: [u16; 4] = [81, 83, 85, 86];
 
 /// Whether a `wepType` is one of the four ammunition types.
 ///
-/// Shared with [`crate::catalog::Quivers`], which classifies the same rows by `weaponCategory` --
-/// the field the engine's quantity gate reads -- and compares its answer against this one. Two
-/// independent offsets agreeing is what stands in for the compile-time offset pin that
-/// `EQUIP_PARAM_WEAPON_ST`'s private fields make impossible.
+/// [`crate::catalog::Quivers`] classifies the same rows by `weaponCategory` and compares, standing
+/// in for the offset pin `EQUIP_PARAM_WEAPON_ST`'s private fields prevent.
 pub(crate) fn is_ammunition(wep_type: u16) -> bool {
     AMMUNITION_WEAPON_TYPES.contains(&wep_type)
 }
@@ -1258,8 +1096,7 @@ pub(crate) fn is_ammunition(wep_type: u16) -> bool {
 #[derive(Clone, Copy)]
 struct WeaponFacts {
     wep_type: u16,
-    /// `swordArtsParamId` -- the armament's own skill. An armament reporting this row is an
-    /// armament with no ash on it.
+    /// `swordArtsParamId` -- the armament's own skill, reported when no ash is mounted.
     default_arts: u32,
 }
 
@@ -1305,23 +1142,16 @@ fn max_upgrade(
 
 /// `EquipParamWeapon` row 0x1adb0 -- "Unarmed", the item an empty hand holds.
 ///
-/// An empty weapon slot does not read as nothing: `GetParamIdInSlot` answers 110000, which is a
-/// real row with a real name, so a character wielding one armament exported as six -- the armament
-/// and five copies of "Unarmed". The planner deletes them on import (its catalogue has no such
-/// item), which is why they were invisible on the site and present in every payload.
+/// `GetParamIdInSlot` answers 110000 for an empty hand, a real named row; the planner drops it on
+/// import.
 const UNARMED_ARMAMENT_ROW: u32 = 110_000;
 
 /// The ash of war mounted on the instance a gaitem handle names, or `None` when it is carrying
 /// nothing but its own skill.
 ///
-/// # An armament's own skill is not an ash of war, and saying it is breaks the planner
-///
-/// `GetSwordArtsParamIdForWeapon` always answers: with a gem, the gem's row; without one, the
-/// armament's `swordArtsParamId`. Exporting that second answer as `weaponArt` names a skill the
-/// planner has no ash for -- Ringed Finger reports `Claw Flick`, which is a weapon skill and not
-/// in its ashes-of-war table (`allow_ash_of_war: !1` on that armament) -- and the page throws
-/// while looking it up. A build carrying one cannot be saved. So the default is filtered out
-/// here, which is also what it MEANS: nothing was mounted.
+/// `GetSwordArtsParamIdForWeapon` falls back to the armament's own `swordArtsParamId`; exported as
+/// `weaponArt` that breaks the planner (Ringed Finger reports `Claw Flick`;
+/// `allow_ash_of_war: !1`). So the default is filtered out: nothing was mounted.
 ///
 /// # Safety
 ///
@@ -1341,17 +1171,13 @@ unsafe fn mounted_ash(
     if !is_ash_of_war(arts_id, default_arts, ashes) {
         return None;
     }
-    // And the game has to allow it on this armament. An ash reaches an armament as a gem, and
-    // nothing in a grant path checks whether that gem may be mounted there -- a build asking for
-    // a shield ash on a katana gets one, and the character then carries a pairing the game itself
-    // would never let a player make. `CheckIfWepTypeCanEquipGem` is the rule, and it is applied to
-    // the gem actually mounted rather than to the one a catalogue would have picked for the skill.
+    // The game must allow it on this armament: no grant path checks the gem is mountable there.
+    // `CheckIfWepTypeCanEquipGem` is applied to the gem actually mounted.
     if let Some(wep_type) = wep_type {
         // Safety: the caller's contract; the record is the engine's own.
         match unsafe { lookup.mounted_gem_row(module_base) } {
             Some(gem_row) if !crate::gem_mount::gem_can_mount(gem_row, wep_type) => return None,
-            // No gem at all means the skill is the armament's own, which `is_ash_of_war` already
-            // refused; anything else is a gem the game is happy with.
+            // No gem: the skill is the armament's own, already refused by `is_ash_of_war`.
             _ => {}
         }
     }
@@ -1359,13 +1185,11 @@ unsafe fn mounted_ash(
     unsafe { name_for(Kind::AshOfWar, msg, module_base, arts_id) }
 }
 
-/// Whether a skill an armament reports is an ASH of war that was mounted on it.
+/// Whether a skill an armament reports is an ash of war that was mounted on it.
 ///
-/// Two tests, and the first is the class-wide one: a skill no `EquipParamGem` row grants is not an
-/// ash, whatever armament is carrying it. The second catches the remaining case -- an armament
-/// whose own skill happens to also exist as an ash (many do: `Square Off` is both the Longsword's
-/// default and a purchasable ash) and which has nothing mounted, where reporting the ash would
-/// claim an item the player does not have.
+/// A skill no `EquipParamGem` row grants is not an ash. Otherwise, an armament whose own skill also
+/// exists as an ash (`Square Off`: Longsword default and a purchasable ash) with nothing mounted is
+/// not reported as carrying it.
 fn is_ash_of_war(
     arts_id: u32,
     default_arts: Option<u32>,
@@ -1377,9 +1201,8 @@ fn is_ash_of_war(
 /// Merge the worn list into the held one: every held item, with the worn ones carrying their
 /// equip index.
 ///
-/// A worn item that matched nothing held is kept rather than dropped -- it is on the character, so
-/// leaving it out because the inventory did not list it would export a loadout the player is not
-/// wearing.
+///
+/// A worn item that matched nothing held is kept: it is on the character.
 fn merge_worn(
     worn: Vec<ReadSlot>,
     held: Vec<ReadSlot>,
@@ -1396,8 +1219,7 @@ fn merge_worn(
             {
                 claimed[index] = true;
                 slot.equip_index = worn_slot.equip_index;
-                // The worn read knows the ash the instance carries; keep it when the held read
-                // could not answer.
+                // Keep the worn read's ash when the held read had none.
                 if slot.weapon_art.is_none() {
                     slot.weapon_art = worn_slot.weapon_art.clone();
                 }
@@ -1415,9 +1237,8 @@ fn merge_worn(
 
 /// Which body part every `EquipParamProtector` row is worn on.
 ///
-/// Read from the live param table rather than inferred from the id, because the id ranges are not
-/// contiguous per part. Built once per export: the table is ~800 rows and a carried inventory can
-/// hold a hundred pieces.
+///
+/// Read from the live table: id ranges are not contiguous per part. Built once per export.
 fn protector_parts() -> std::collections::BTreeMap<u32, &'static str> {
     use eldenring::cs::{EquipParamProtector, SoloParamRepository};
     use fromsoftware_shared::FromStatic;
@@ -1446,11 +1267,9 @@ fn protector_parts() -> std::collections::BTreeMap<u32, &'static str> {
 
 /// Read the character's appearance out of `PlayerGameData`.
 ///
-/// Returns the buffer whole -- `FACE`, version, declared size, payload -- because that is the unit
-/// the game serialises into a save slot and the unit every appearance-editing tool exchanges. A
-/// read that does not begin with the magic is reported as no face data at all rather than as a
-/// blob: the failure mode this guards against is publishing 288 bytes of unrelated heap into a
-/// share link, which nothing downstream could tell from a real face.
+///
+/// The whole buffer (`FACE`, version, declared size, payload), the unit the game serialises into a
+/// save slot. Without the magic it is reported as no face data, never as 288 bytes of heap.
 ///
 /// # Safety
 ///
@@ -1486,9 +1305,8 @@ const EQUIP_GAME_DATA_ARM_STYLE_OFFSET: usize = {
 ///
 /// Game thread, `egd` live.
 unsafe fn read_arm_style(egd: usize) -> Option<u32> {
-    // Safety: a fault-checked read of one field at an offset the compiler derived from the
-    // upstream struct, so a layout change breaks the build rather than the read. Read as `i32`
-    // because that is the width the fault-checked reader offers; the enum has four values.
+    // Safety: a fault-checked read at a compiler-derived offset. `i32` is the reader's width; the
+    // enum has four values.
     unsafe { er_game_base::mem::safe_read_i32(egd + EQUIP_GAME_DATA_ARM_STYLE_OFFSET) }
         .map(|value| value as u32)
 }

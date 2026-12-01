@@ -14,19 +14,9 @@ import rego.v1
 
 import data.cupcake.system.commands
 
-# Shell-wrapper decomposition (2026-08-26). This policy recognises its verbs
-# through commands.has_verb, whose `(^|\s)verb(\s|$)` boundary a quote does not
-# satisfy -- so a hook bypass wrapped as `bash -c 'git commit --no-verify -m x'`
-# produced ZERO denials, measured.
-#
-# The scan set below is STRICTLY ADDITIVE on purpose: it is the executed-text
-# decomposition (which makes wrapper payloads visible) UNION the raw command
-# exactly as this policy saw it before. Nothing this builtin used to deny can
-# stop being denied. That is deliberately narrower than the repo-owned git
-# guards, which also had their quoted-prose false positives fixed: this file is
-# a vendored Cupcake builtin, and its own false-positive surface -- an unanchored
-# `contains(cmd, "--no-verify")` that fires on a doc, commit message or heredoc
-# merely NAMING the flag -- is a separate defect, filed rather than changed here.
+# The executed texts (so `bash -c 'git commit --no-verify -m x'` is seen) plus the raw command,
+# so nothing this vendored builtin denied stops being denied. Its unanchored
+# `contains(cmd, "--no-verify")` still fires on text that only names the flag.
 no_verify_scan_texts := commands.input_executed_texts | {input.tool_input.command}
 
 # Block git commands that bypass verification hooks
@@ -58,10 +48,7 @@ contains_git_no_verify(cmd) if {
 }
 
 contains_git_no_verify(cmd) if {
-	# Check for git commit with -n (shorthand for --no-verify), but only
-	# inside the actual git-commit command segment. A later command like
-	# `| sed -n ...` must not make `git commit -h | sed -n` look like a
-	# no-verify commit.
+	# `-n` only inside the git-commit segment, so `git commit -h | sed -n` is not a no-verify.
 	some segment in commands.shell_segments(cmd)
 	contains(segment, "commit")
 	words := [word | some word in split(replace(segment, "\t", " "), " "); word != ""]
@@ -69,25 +56,10 @@ contains_git_no_verify(cmd) if {
 	short_no_verify_flag(flag)
 }
 
-# The arguments of `git commit` run to the end of its segment -- `;`, `&`, `|` or a newline,
-# as `commands.shell_segments` cuts them -- or to a heredoc opener, after which the delivered
-# command carries the message body, which is stdin and not arguments. `-n` is `--no-verify`
-# for `commit` only: for `push` it is `--dry-run`, and for `merge` and `rebase` it is
-# `--no-stat`, so those three are matched on the long spelling alone.
-#
-# Refused 2026-10-15 although nothing in it skipped a hook:
-#
-#     git commit -q -F - <<'EOF' > log 2>&1; echo exit=$?; tail -n 12 log; ...
-#
-# with a message carrying one apostrophe. The fault was mostly not here:
-# `commands.heredoc_body_blanked` blanked the opener line's tail along with the body, so the `;`
-# in front of `tail` was gone before this ran, and that function keeps the tail now. What was
-# here is the regex this replaced, which ran from `commit` across the blanked body as well, so a
-# message line such as "pass -n to tail" read as the flag. Words stop at the `<<`.
-#
-# Words rather than a pattern also takes one regex call site out of every Bash evaluation, which
-# is the remedy bd `cupcake-wasm-regex-cache-reuse-oob-2026-09-16` records for the wasm runtime's
-# regex cache.
+# The arguments of `git commit` run to the end of its segment or to a heredoc opener, after which
+# comes the message body (stdin, not arguments), so "pass -n to tail" in a message is not the flag.
+# `-n` is `--no-verify` for `commit` only (`--dry-run` for push, `--no-stat` for merge and rebase).
+# Words, not a regex, to keep regex call sites out of every Bash evaluation.
 commit_arguments(words) := array.slice(words, commit + 1, end) if {
 	git := git_word_index(words)
 	commit := git_subcommand_index(words, git)
@@ -165,44 +137,14 @@ deny contains decision if {
 }
 
 # ---------------------------------------------------------------------------
-# core.hooksPath (2026-08-31, bd committed-state-compile-gate-2026-08-31)
-#
-# This rule used to AND `contains(cmd, "core.hookspath")` with
-# `contains(cmd, "/dev/null")` over the WHOLE command string, so the two only had
-# to be CO-PRESENT, not related. That denied
-#
-#     git config core.hooksPath scripts/hooks && git config --get core.hooksPath >/dev/null
-#
-# -- a command that INSTALLS hooks and merely silences an unrelated read -- with
-# "Disabling git hooks is not permitted". Measured live, and it fired on an agent
-# REPAIRING core.hooksPath after the er-effects-rs -> er-mods-rs rename left it
-# pointing at an absolute path that no longer existed, so git had silently run NO
-# hooks since 39a919e0. A guard that blocks the repair of its own total failure is
-# worse than a guard that is merely noisy.
-#
-# The fix is not to drop the `/dev/null` half -- `git config core.hooksPath
-# /dev/null` is a real way to disable hooks and must stay denied. It is to require
-# the two to be THE SAME ASSIGNMENT: only whitespace, an `=`, quotes, or a
-# line-continuation backslash may stand between the key and the value. A `>`, a
-# `2>`, a `|` or a `;` in that gap means they belong to different commands, which
-# is exactly what the false positive was.
-#
-# WHY THOSE GAP CHARACTERS AND NO OTHERS, against the shape the engine actually
-# delivers (bd cupcake-tests-vs-delivered-input-shape-and-wrapper-payload-hole):
-#   * space/tab -- `git config core.hooksPath /dev/null`, and the engine's
-#     whitespace_normalization has already collapsed any run of them to one;
-#   * `=` -- the `git -c core.hooksPath=/dev/null <cmd>` form, which the old rule
-#     ALLOWED outright because it carries no `config` verb (measured);
-#   * quotes -- `core.hooksPath "/dev/null"`; commands.scan_text blanks a quoted
-#     span's ANCHORS but leaves the quote characters themselves in place;
-#   * backslash + newline -- a continued command line, `git config core.hooksPath \`
-#     newline `/dev/null`, which the shim leaves as a newline (it is a join, not a
-#     boundary) and the engine then collapses to `\ `.
-#
-# The `git` requirement is kept, loosened to admit `/usr/bin/git`: it is what stops
-# prose that merely NAMES the setting from being read as an attempt to apply it.
-# The trailing-slash form is written the same way as commands.shell_name_pattern so
-# a word merely ENDING in git (`legit`) cannot satisfy it.
+# core.hooksPath set to /dev/null, as one assignment: only these may stand between key and value,
+# so `git config core.hooksPath scripts/hooks && git config --get core.hooksPath >/dev/null`
+# (installing hooks) is allowed:
+#   * space/tab (collapsed to one by the engine);
+#   * `=`, for `git -c core.hooksPath=/dev/null <cmd>`;
+#   * quotes, which scan_text leaves in place;
+#   * backslash + newline, a continued line the engine delivers as `\ `.
+# A `git` word is required (also `/usr/bin/git`, not `legit`) so prose naming the setting passes.
 hooks_path_dev_null_pattern := `core\.hookspath[ \t\r\n\\'"]*=?[ \t\r\n\\'"]*/dev/null`
 
 git_invocation_pattern := `(^|[ \t;&|(){}])([^ \t;&|(){}'"]*/)?git([ \t]|$)`
@@ -215,16 +157,11 @@ contains_hook_disable(cmd) if {
 	regex.match(hooks_path_dev_null_pattern, cmd)
 }
 
-# The GIT_CONFIG_* environment form is the documented way to set a config value
-# without `git config` and without `-c`, and nothing here reasoned about it before:
+# The GIT_CONFIG_* environment form keeps key and value in separate assignments:
 #
 #     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit
 #
-# Its key and value live in SEPARATE assignments, so no same-assignment pattern can
-# reach it; it needs its own clause. The captured index must MATCH on both sides, so
-# a command that legitimately sets core.hooksPath at index 0 and some unrelated key
-# to /dev/null at index 1 is not swept up. No `git` requirement here: the variable
-# names already say git, and requiring the verb would miss `/usr/bin/git`.
+# The index must match on both sides. No `git` word is required; the variable names say git.
 git_config_env_key_pattern := `git_config_key_([0-9]+)[ \t]*=[ \t]*['"]*core\.hookspath`
 
 git_config_env_value_pattern := `git_config_value_([0-9]+)[ \t]*=[ \t]*['"]*/dev/null`
@@ -236,47 +173,17 @@ contains_hook_disable(cmd) if {
 }
 
 # ---------------------------------------------------------------------------
-# HOOK REMOVAL: THE VERB AND THE HOOK DIRECTORY MUST BE THE SAME COMMAND
-# (2026-08-31)
+# Hook removal: the verb and the hook directory must be in the same command, so
+# `rm -rf <dir> && cp shim <hooks dir>/pre-push` (installing a hook) is allowed.
 #
-# Three arms used to live in contains_hook_disable, each ANDing a verb test with
-# `contains(cmd, ".git/hooks")` over the WHOLE command string. Co-presence, not
-# relation -- the identical defect the core.hooksPath block above was narrowed to
-# fix, in the identical file, one screen further down. So this
+#   * Per statement, not per segment: `echo <hooks dir>/pre-commit | xargs rm -f` deletes a hook
+#     across a pipe. The cost, `rm -rf /tmp/x | tee <hooks dir>/log`, is a narrow over-denial
+#     affordable because the verb sets are tiny (see "Shell segments" in commands.rego);
+#   * over commands.executed_texts, so wrapper payloads are split on their own;
+#   * the verb from the statement with quotes removed, in command position;
+#   * the path from the raw statement, so `rm -rf "$repo/.git/hooks"` is caught.
 #
-#     rm -rf <an unrelated dir> && mkdir -p <hooks dir> && cp shim <hooks dir>/pre-push
-#
-# was denied with "Disabling git hooks is not permitted" while INSTALLING a hook,
-# because a removal verb aimed at one path in one statement met a hooks-directory
-# operand in a different statement. Measured live on 2026-08-31 -- and then again
-# on the bug report about it, which was denied for quoting both tokens. A guard
-# that blocks its own bug report has stopped being evidence about commands.
-#
-# THE SHAPE, taken from guard_layer_destructive_guard.rego rather than reinvented
-# (its segmenter now lives in commands.rego so there is exactly one):
-#
-#   * PER STATEMENT, so tokens in different statements cannot combine. Statement
-#     and not segment: a PIPE carries data, so `echo <hooks dir>/pre-commit |
-#     xargs rm -f` really does delete a hook with the path in one stage and the
-#     verb in the next. The old whole-string test caught that by accident and
-#     segment granularity would have dropped it -- a false-positive fix that
-#     opens a hole is a worse bug than the one it fixes. The cost is a narrow
-#     over-denial (`rm -rf /tmp/x | tee <hooks dir>/log`), which is affordable
-#     only because these verb sets are tiny; see the note in commands.rego for
-#     why the destructive guard takes the opposite trade;
-#   * over commands.executed_texts, so a `fish -c '<payload>'` wrapper is still
-#     decomposed and its payload split into statements on its own;
-#   * VERB from commands.quotes_removed(statement) in COMMAND POSITION, so a `rm`
-#     inside a quoted argument -- a commit message, a bd description, a python
-#     one-liner -- is the data it is, not a program. This is what un-denies the
-#     bug report;
-#   * PATH from the RAW statement, quotes and all, because quoting a path is
-#     ordinary: `rm -rf "$repo/.git/hooks"` must still be caught.
-#
-# WHAT WAS DELIBERATELY NOT WIDENED. The verb set stays exactly {rm, unlink,
-# trash} + mv + chmod: `rmdir`/`shred` were never caught here and adding them is
-# a different change with a different risk. The one addition is the find arm
-# below, and it exists to PREVENT a regression rather than to extend reach.
+# The verb set is {rm, unlink, trash} + mv + chmod; `rmdir`/`shred` were never in it.
 hooks_dir := ".git/hooks"
 
 hook_scan_statements := {statement |
@@ -318,16 +225,8 @@ hook_removal_statement(statement) if {
 	regex.match(`-x|-[0-9]*0[0-9]*`, statement) # Removing execute permission
 }
 
-# `find <hooks dir> -exec rm {}` puts the removal verb after an option, where
-# COMMAND POSITION cannot see it -- the old whole-string has_verb caught that
-# shape by accident, and tightening to command position would have dropped it.
-# So it is caught deliberately here, together with `-delete`, which nothing
-# caught before.
-#
-# Scoped to an actual removal rather than to `-exec` in general: the destructive
-# guard's broader `-(delete|exec|execdir)` arm would also deny
-# `find .git/hooks -type f -exec ls -l {} +`, and denying an audit of the hook
-# directory is the same class of false positive this block exists to remove.
+# `find <hooks dir> -exec rm {}` puts the verb after an option, out of command position, so it is
+# matched here with `-delete`. Only a removal, so `find .git/hooks -type f -exec ls -l {} +` passes.
 find_removal_pattern := `(^|[ \t])(-delete([ \t]|$)|-(exec|execdir|ok)[ \t]+(rm|unlink|trash|shred)([ \t]|$))`
 
 hook_removal_statement(statement) if {

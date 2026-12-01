@@ -1,21 +1,15 @@
 //! This player's companions' outfits, sent to every other player through the game's own packet,
 //! so a player without this DLL sees them dressed too.
 //!
-//! The vanilla Mimic Tear shows the summoner's gear to the other players through packet 0x29
-//! subtype 4: `CS::PlayerIns::CopyAnother` (2.7.2.0 `0x140654ac0`) fills a `PcInfo` (level and
-//! stats, weapons with their ashes, armour, talismans, quick items, spells, face, voice) and
-//! broadcasts it, and each other player's handler (`0x1404e8080`) applies it to its copy of the
-//! character with `PopulateFromPcInfo`. The handler checks only that the copy is an NPC whose
-//! `PlayerGameData+0xab8` is set, which the copy has because the request named a sync-target
-//! `CharaInitParam` row ([`er_npc_summons_core::mimic::SYNC_CHARA_INIT`]). Nothing names the
-//! sender's DLL, so this needs none on the other side. The name is not in a `PcInfo`.
+//! Packet 0x29 subtype 4: `CS::PlayerIns::CopyAnother` (2.7.2.0 `0x140654ac0`) fills and
+//! broadcasts a `PcInfo` (stats, weapons, armor, talismans, items, spells, face, voice; not the
+//! name), and each peer's handler (`0x1404e8080`) applies it with `PopulateFromPcInfo` if the copy
+//! is an NPC with `PlayerGameData+0xab8` set, which the sync-target row
+//! ([`er_npc_summons_core::mimic::SYNC_CHARA_INIT`]) gives it.
 //!
-//! `CopyAnother(chr, chr)` re-applies a companion's own outfit and broadcasts it. It runs a few
-//! frames after the companion is built, because `BuddyGenerator` broadcasts the summon itself
-//! (packet 78) only after `CreateSummonChr` returns and an outfit for a character the other player
-//! has not built yet is dropped. It runs again a few seconds later, in case the summon reached
-//! them late, and twice more after anyone joins the session, since a joiner has no copy until the
-//! game sends them the summon. Static RE only, bd
+//! `CopyAnother(chr, chr)` runs a few frames after the companion is built (packet 78 goes out only
+//! after `CreateSummonChr` returns, and an outfit for an unbuilt copy is dropped), again a few
+//! seconds later, and twice more after anyone joins. Static RE only, bd
 //! `npc-pcinfo-packet41-gear-sync-to-vanilla-peers-2720-2026-10-26`; whether Seamless Co-op
 //! relays packet 0x29 is unmeasured.
 

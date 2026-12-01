@@ -2,13 +2,10 @@ use crate::prelude::*;
 
 // === Loading-screen player-stats text ============================================================
 //
-// Pivot (user 2026-07-06): rather than fight to layer the head under the native tips, we control the
-// surface -- suppress the native loading tips + "press to advance" key guide, and render our own text
-// (the local character's stats) on top of the head in the Present overlay, using the game'S own menu
-// font via `er_gfx::raster::RasterFont`. The font-independent pieces (the unified line format and the
-// CPU text raster) live in the cross-platform `stats_lines` module so the one-layout-everywhere
-// guarantee is host-tested; this module wires the font capture, the stats
-// read, and the overlay composite around them.
+// The native loading tips and "press to advance" key guide are suppressed, and the local
+// character's stats are drawn over the head in the Present overlay with the game's own menu font
+// (`er_gfx::raster::RasterFont`). The line format and CPU raster live in the host-tested
+// `stats_lines`; this module wires the font capture, the stats read and the composite.
 
 // --- Game menu font: captured at runtime from the game's own Scaleform file-open, or from an env
 // --- diagnostic .gfx on disk. Nothing is embedded (per the no-game-derived-binaries rule).
@@ -24,15 +21,10 @@ static MENU_FONT_RASTER: std::sync::OnceLock<er_gfx::raster::RasterFont> =
 ///
 /// # Safety
 ///
-/// `base` must be the running `eldenring.exe` image base: the candidate is accepted only
-/// if its vtable equals `base + SCALEFORM_MEMORY_FILE_VTABLE_RVA`, and a wrong base makes
-/// that check meaningless rather than merely wrong.
-///
-/// `file` needs no precondition for the header reads (all guarded), but once the vtable,
-/// length and both end bytes have been probed, the payload is copied with a single
-/// `slice::from_raw_parts` over up to 64 MiB -- an UNGUARDED bulk read. The caller must
-/// therefore call this only from the Scaleform file-open hook, while the `MemoryFile` the
-/// game just produced is still alive and its buffer is not being freed on another thread.
+/// `base` must be the running `eldenring.exe` image base (the vtable check is
+/// `base + SCALEFORM_MEMORY_FILE_VTABLE_RVA`). The header reads are guarded, but the payload (up to
+/// 64 MiB) is copied with one unguarded `slice::from_raw_parts`, so call only from the Scaleform
+/// file-open hook while the game's `MemoryFile` is alive.
 pub unsafe fn capture_menu_font_gfx(base: usize, file: usize) {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     if MENU_FONT_GFX_CAPTURED.get().is_some()
@@ -96,13 +88,8 @@ pub fn menu_font() -> Option<&'static er_gfx::raster::RasterFont> {
 ///
 /// # Safety
 ///
-/// Every game access is a guarded read or a host-seam call, so no argument-level
-/// precondition exists -- an absent GameDataMan or an unpopulated slot returns `None`.
-///
-/// Game thread only. The values it reads (GameDataMan, the slot's ProfileSummary record,
-/// the live PlayerGameData) are the ones the save deserialize rewrites; sampling them from
-/// another thread yields a torn mix of the outgoing and incoming character rather than a
-/// fault, which is exactly the wrong-stats bug the ownership checks here exist to prevent.
+/// Every game access is guarded. Game thread only: the save deserialize rewrites these values, and
+/// another thread reads a torn mix of the outgoing and incoming character.
 pub unsafe fn read_loading_screen_stats() -> Option<LoadingScreenStats> {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let valid = |p: usize| p != 0 && p != null;
@@ -110,12 +97,8 @@ pub unsafe fn read_loading_screen_stats() -> Option<LoadingScreenStats> {
     if !valid(gdm) {
         return None;
     }
-    // Slot source = the make-before-break portrait target (second-character fix, user-reported
-    // 2026-07-06): during a System-Quit switch the user-picked slot (SYSTEM_QUIT_QUICKLOAD_SELECTED_SLOT,
-    // set at the confirm press) names the character being loaded, while ac0 still names the resident old
-    // character until the deserialize flips it -- so the ac0-first read rendered character 1's record
-    // (which the still-resident char-1 PGD then "validated" as live) under character 2's loading screen.
-    // Same priority as portrait_target_slot(), keeping the boot-time best_active_slot fallback.
+    // The slot the portrait targets: during a switch, ac0 names the old character until the
+    // deserialize flips it, while SYSTEM_QUIT_QUICKLOAD_SELECTED_SLOT names the one loading.
     let sel = SYSTEM_QUIT_QUICKLOAD_SELECTED_SLOT.load(Ordering::SeqCst);
     let slot = match crate::portrait_identity::loading_screen_stats_slot_source(
         sel,
@@ -136,9 +119,7 @@ pub unsafe fn read_loading_screen_stats() -> Option<LoadingScreenStats> {
     } else {
         return None;
     };
-    // ProfileSummary record: name / level (populated before the load). The record also carries a
-    // playtime at PROFILE_SUMMARY_PLAYTIME_OFFSET, which this panel no longer shows (user
-    // 2026-08-07: line 2 is RL + WL); that offset is still live for the save-slot writer.
+    // ProfileSummary record: name / level (populated before the load).
     let summary = unsafe { safe_read_usize(gdm + SLOT_MANAGER_CONTAINER_OFFSET) }.unwrap_or(0);
     if !valid(summary) {
         return None;
@@ -148,39 +129,15 @@ pub unsafe fn read_loading_screen_stats() -> Option<LoadingScreenStats> {
     let record_name = String::from_utf16_lossy(&units[..len]);
     let record_level = unsafe { safe_read_i32(rec + PROFILE_SUMMARY_LEVEL_OFFSET) }.unwrap_or(0);
     let map = unsafe { safe_read_i32(rec + PROFILE_SUMMARY_MAP_OFFSET) }.unwrap_or(0);
-    // Whose name and LEVEL: The body'S, not the record'S.
-    //
-    // The record is filled by `CS::ProfileSummary::Deserialize` from the container's `USER_DATA010`
-    // table; the character that actually loads comes from the slot body, and a container can
-    // disagree with itself -- measured 2026-09-03, 6 of 10 slots, including `slot 4 body 'Hero'
-    // lvl 7` against `USER_DATA010 'Vagabond' lvl 9`. The user watched `Vagabond RL 9` sit above
-    // `Hero`'s own attributes for a whole loading screen, because the attributes below already come
-    // from the body cache while these two lines did not. The record still gates the read (below):
-    // it is what catches picker-row garbage, and a slot with no body cache still falls back to it.
+    // Name and level from the slot body, not the record: `CS::ProfileSummary::Deserialize` fills
+    // the record from the container's `USER_DATA010`, which can disagree with the body (measured
+    // 2026-09-03, 6 of 10 slots, e.g. body 'Hero' lvl 7 vs `USER_DATA010` 'Vagabond' lvl 9). The
+    // record still gates the read, and a slot with no body cache falls back to it.
     let name = profile_slot_name(slot).unwrap_or_else(|| record_name.clone());
     let level = profile_slot_level(slot).unwrap_or(record_level);
-    // The record must be a character before any of it is rendered (2026-08-30).
-    //
-    // These bytes are game-owned and this mod writes them. The in-game save picker stages its
-    // browse rows straight into the live records -- `save_picker_write_row_records` memsets each
-    // 0x2a0-byte record to zero and copies the row label into the name field -- so a record can
-    // hold `[..] EldenRing` or `[ new ]` with every other field zero. The user watched exactly
-    // those two strings render as character names beside `RL 0` on three loading screens, because
-    // the picker's restore was gated behind a sticky `committed` flag and never ran (fixed in
-    // `save_swap_profile_table.rs`; this gate is the independent second half, and it holds
-    // whatever else ever writes these records).
-    //
-    // Two things the failure proved, worth not RE-DERIVING:
-    //  * the attribute lines were byte-identical across each garbage/live pair (`HP 522 FP 78
-    //    Stamina 97`, `VIG 15 MND 10 end 11 STR 14`) because they come from the decoded `.sl2`
-    //    slot cache below, not from this record. "Wrong stats" was only the name plus `RL 0`.
-    //  * the `pgd_validated` filter below worked exactly as designed: it refused the live PGD
-    //    *because* this record was garbage (no name/level match), which is why the panel fell back
-    //    to the correct cached attributes instead of the level-9 default template.
-    //
-    // So refuse the whole read and draw nothing, as the portrait already refuses to publish a head
-    // it cannot attribute. The counter is what keeps that blank distinguishable from the feature
-    // being switched off.
+    // The record must be a character before any of it is rendered: the save picker stages its
+    // browse rows into these records (see `profile_record_character_verdict`). Draw nothing
+    // otherwise; the counter tells that blank from the feature being off.
     let verdict =
         crate::portrait_identity::profile_record_character_verdict(&record_name, record_level, map);
     if !verdict.is_character() {
@@ -193,11 +150,9 @@ pub unsafe fn read_loading_screen_stats() -> Option<LoadingScreenStats> {
         }
         return None;
     }
-    // Live PlayerGameData only if it provably holds the loading slot's character. Before the save
-    // deserializes, PGD is the game's default level-9 template (name empty, stats
-    // [15,10,11,14,13,9,9,7]) -- Not the slot being loaded -- so trusting it renders another
-    // character's stats under the right name (user-reported 2026-07-06). Prove ownership by matching
-    // the slot-scoped ProfileSummary record: identical non-empty name and identical level.
+    // Live PlayerGameData only if it provably holds the loading slot's character: before the save
+    // deserializes it is the default level-9 template (name empty, stats [15,10,11,14,13,9,9,7]).
+    // Ownership = identical non-empty name and level to the slot's ProfileSummary record.
     let pgd = unsafe { safe_read_usize(gdm + GAME_DATA_MAN_PLAYER_GAME_DATA_08_OFFSET) }
         .filter(|&p| valid(p));
     let pgd_validated = pgd.filter(|&pgd| {
@@ -217,10 +172,7 @@ pub unsafe fn read_loading_screen_stats() -> Option<LoadingScreenStats> {
                 unsafe { safe_read_i32(pgd + PGD_CURRENT_MAX_FP_20_OFFSET) }.unwrap_or(0) as u32,
                 unsafe { safe_read_i32(pgd + PGD_CURRENT_MAX_STAMINA_30_OFFSET) }.unwrap_or(0)
                     as u32,
-                // Weapon level off the same validated PGD as the attributes and vitals: the pointer has
-                // already been proved to own the loading slot's character (name + level match the
-                // slot-scoped ProfileSummary record), so this cannot pair one character's stats with
-                // another's `WL`. An implausible byte reads as unknown rather than being rendered.
+                // Weapon level off the same validated PGD; an implausible byte reads as unknown.
                 unsafe { safe_read_u8(pgd + PGD_MATCHING_WEAPON_LEVEL_E2_OFFSET) }
                     .filter(|&v| v <= PGD_MATCHING_WEAPON_LEVEL_MAX),
                 true,
@@ -231,17 +183,12 @@ pub unsafe fn read_loading_screen_stats() -> Option<LoadingScreenStats> {
                 let _ = unsafe { ensure_profile_slot_stats_cached(base) };
             }
             let attrs = profile_slot_attributes(slot).unwrap_or([0; 8]);
-            // Unified layout: pre-mount, the effective max vitals come
-            // from the save slot's serialized PlayerGameData (stored MaxHealth/MaxFP/MaxSP ==
-            // runtime current_max_*; located by the same rune-level-invariant scan as the
-            // attributes) so the boot loading screen renders the same five-line panel as
-            // subsequent live loads. [0,0,0] (rendered as `--`) only when the save is unreadable.
+            // Before mount, max vitals come from the slot's serialized PlayerGameData (stored
+            // MaxHealth/MaxFP/MaxSP == runtime current_max_*), so the boot screen shows the same
+            // panel as live loads. [0,0,0] (`--`) only when the save is unreadable.
             let [hp, fp, stam] = profile_slot_vitals(slot).unwrap_or([0; 3]);
-            // Same `.sl2` slot cache the attributes and vitals come from, so the whole panel describes
-            // one decode of one slot. `er_save_loader::stats` already rejects an implausible byte, so
-            // `None` here genuinely means "not decodable" and renders as `--`. There is no live
-            // fallback: pre-deserialize PlayerGameData is the game's default template, whose weapon
-            // level belongs to no character on screen.
+            // The same `.sl2` slot decode as the attributes; `None` renders as `--`. No live
+            // fallback: pre-deserialize PlayerGameData is the default template.
             let wl = profile_slot_weapon_level(slot);
             (attrs, hp, fp, stam, wl, false)
         };
@@ -258,10 +205,8 @@ pub unsafe fn read_loading_screen_stats() -> Option<LoadingScreenStats> {
 }
 
 /// The rendered loading-screen stats text, keyed by the exact display `lines` it renders. The game
-/// thread rebuilds it whenever the loading slot's lines differ (character switch, record->live
-/// upgrade); the render thread composites it. One mutex guards bitmap + key together so a window
-/// reset racing a build can never strand a key without its bitmap (which would suppress rebuilds and
-/// blank the text for the whole window).
+/// thread rebuilds it whenever the lines differ; the render thread composites it. One mutex guards
+/// bitmap and key, so a racing window reset cannot strand a key without its bitmap.
 pub struct StatsTextCache {
     pub w: u32,
     pub h: u32,
@@ -271,9 +216,8 @@ pub struct StatsTextCache {
 }
 pub static STATS_TEXT_CACHE: std::sync::Mutex<Option<StatsTextCache>> = std::sync::Mutex::new(None);
 
-/// Screen-resolution text bitmap cache for the Present overlay. The stats lines still come from the
-/// game thread (safe slot/stat reads), but the final bitmap is sized from the actual backbuffer so the
-/// text is no longer baked into, and then upscaled with, the lower-resolution animated portrait RT.
+/// Screen-resolution text bitmap cache for the Present overlay, sized from the backbuffer rather
+/// than upscaled with the portrait RT.
 struct StatsTextScreenCache {
     w: u32,
     h: u32,
@@ -291,28 +235,18 @@ pub use er_telemetry_core::counters::STATS_TEXT_SCREEN_VERSION;
 pub use er_telemetry_core::counters::STATS_RECORD_NOT_A_CHARACTER;
 /// Cumulative stats-bitmap build count (telemetry oracle `oracle_stats_text_built`; never reset).
 pub use er_telemetry_core::counters::STATS_TEXT_BUILT;
-/// `(name, level, live)` of the last logged build -- gates the debug log so repeat builds of the same
-/// identity don't spam it, while identity changes (new character, record->live upgrade) still log.
+/// `(name, level, live)` of the last logged build: only identity changes log.
 static STATS_TEXT_LOGGED: std::sync::Mutex<Option<(String, i32, bool)>> =
     std::sync::Mutex::new(None);
 
 /// Build the stats-text bitmap from the slot's stats + game menu font, into `STATS_TEXT_CACHE`.
-/// Content-KEYED (second-character fix, user-reported 2026-07-06): rebuild exactly when the loading
-/// slot's formatted lines differ from what is currently rendered, never a per-window one-shot latch.
-/// The old `STATS_TEXT_LIVE` latch re-armed after the window reset (this tick keeps running until
-/// load_done + cover-down go idle) with the previous character's still-resident PlayerGameData, so a
-/// System-Quit switch showed character 1's stats through character 2's entire loading screen. With
-/// content keying a stale bitmap self-heals the moment the new slot's record reads differently, and
-/// identical ticks stay cheap no-ops. Called on the loading screen from the game thread; silently waits
-/// until both the captured font and readable stats exist.
+/// Keyed by content: rebuilds whenever the loading slot's lines differ from what is rendered (a
+/// one-shot latch re-armed with the previous character's PlayerGameData), so a stale bitmap heals
+/// as soon as the new slot reads differently. Waits until the font and stats both exist.
 ///
 /// # Safety
 ///
-/// Game thread only, for the same reason as `read_loading_screen_stats`, which it calls:
-/// the stats it rasterises must come from one consistent sample of the loading slot.
-///
-/// It performs no unguarded game access of its own -- the rasteriser works on the captured
-/// font copy and on plain Rust data -- so there is no address precondition.
+/// Game thread only, as `read_loading_screen_stats`. No unguarded game access of its own.
 pub unsafe fn maybe_build_stats_text() {
     let Some(font) = menu_font() else {
         return;
@@ -332,16 +266,9 @@ pub unsafe fn maybe_build_stats_text() {
     if unchanged {
         return;
     }
-    // Proportional font size (user 2026-07-06): the stats text is composited into the head render target,
-    // which is then aspect-cover UPSCALED to the backbuffer -- so a fixed-pixel em_px changes its on-screen
-    // size whenever the render resolution changes (halving the RT 2056->1028 doubled the on-screen text).
-    // Size the font as a constant fraction of the RT height instead (shared consts in `stats_lines`, so
-    // every build path uses the same em sizing). rt_dim is the offscreen size we patch the portrait RT
-    // to (confirmed == oracle_ls_portrait_h).
-    // The render's height, which is what the paragraph above has always sized against. It read the
-    // low dword by mistake, and the two agreed only while the render was square. They no longer do:
-    // the width now follows the display's aspect (`profile_offscreen_size_target`), so reading the
-    // wrong half would grow the text by however wide the player's monitor is.
+    // The text is composited into the portrait RT and upscaled with it, so the em is a constant
+    // fraction of the RT height (shared consts in `stats_lines`). The height is the high dword; the
+    // low dword is the display-dependent width.
     let rt_dim = PROFILE_OFFSCREEN_SIZE_HEIGHT as f32;
     let em_px = rt_dim * (STATS_TEXT_EM_PX_AT_REF_RT / STATS_TEXT_REF_RT_DIM);
     let (w, h, rgba) = render_lines_to_rgba(font, &lines, em_px, [238, 228, 202, 255]);
@@ -374,11 +301,9 @@ pub unsafe fn maybe_build_stats_text() {
     }
 }
 
-/// Return a stats-text bitmap sized for the actual backbuffer. This is the high-resolution product path:
-/// the animated character stays at the current portrait RT resolution, while text is rasterized directly
-/// at screen scale and drawn as a second Present-overlay texture. The returned `version` is stable while
-/// both the display lines and requested backbuffer scale are unchanged, so the D3D texture uploads only on
-/// content/size changes.
+/// A stats-text bitmap rasterized at screen scale, drawn as a second Present-overlay texture. The
+/// returned `version` changes only with the lines or the backbuffer scale, so the texture uploads
+/// only then.
 pub fn stats_text_screen_bitmap(screen_max_dim: u32) -> Option<(u32, u32, Vec<u8>, usize)> {
     if screen_max_dim == 0 {
         return None;
@@ -418,10 +343,8 @@ pub fn stats_text_screen_bitmap(screen_max_dim: u32) -> Option<(u32, u32, Vec<u8
     Some((w, h, rgba, version))
 }
 
-/// Cheap presence check: true once the game-thread build (`maybe_build_stats_text`) has produced
-/// loading-screen stats lines. The native isolated overlay uses this as a full-frame/composite gate so
-/// it never pays the screen-scale raster (`stats_text_screen_bitmap`) just to decide whether to show
-/// anything. Only the `lines` matter -- the screen bitmap is re-rastered from them at screen scale.
+/// True once `maybe_build_stats_text` has produced lines: the native overlay's composite gate,
+/// cheaper than the screen-scale raster.
 pub fn stats_text_available() -> bool {
     STATS_TEXT_CACHE
         .lock()
@@ -430,9 +353,8 @@ pub fn stats_text_available() -> bool {
 }
 
 /// Reset the per-load stats-text cache so the next load starts from a clean (no-text) frame and its
-/// first build logs. Correctness does not depend on this reset: the content key in
-/// `maybe_build_stats_text` rebuilds on any line change even if a post-reset tick re-caches the old
-/// character. `STATS_TEXT_BUILT` is a cumulative oracle and is deliberately not reset.
+/// first build logs. Correctness rests on the content key, not this reset. `STATS_TEXT_BUILT` is
+/// cumulative and not reset.
 pub fn stats_text_window_reset() {
     if let Ok(mut g) = STATS_TEXT_CACHE.lock() {
         *g = None;
@@ -451,18 +373,9 @@ pub fn stats_text_window_reset() {
 ///
 /// # Safety
 ///
-/// Do not call this directly. It is the detour body MinHook installs over the game's knowledge-tip
-/// refresh, so it may only be entered by that patched call site, on the game thread that made the
-/// call, with the arguments and `extern "system"` ABI the original declares.
-///
-/// It calls the saved original through a `transmute` of the trampoline address held in
-/// `KNOWLEDGE_TIP_REFRESH_ORIG`; that static must hold the trampoline this detour was installed
-/// with, or the call transfers to an arbitrary address.
-///
-/// After calling through, it blanks the tip's title/body text handles. Those writes go
-/// through the game's own SetText core, which gates on the handle type, so a stale handle
-/// is a no-op -- but they still assume `this` is the tip window the detour was installed
-/// for.
+/// MinHook detour over the knowledge-tip refresh; only the patched call site may enter it.
+/// `KNOWLEDGE_TIP_REFRESH_ORIG` must hold this detour's trampoline. The text-handle blanking goes
+/// through the game's SetText core (a stale handle is a no-op) but assumes `this` is the tip window.
 pub unsafe extern "system" fn knowledge_tip_refresh_hook(this: usize) {
     let orig = KNOWLEDGE_TIP_REFRESH_ORIG.load(Ordering::SeqCst);
     if orig != TITLE_OWNER_SCAN_START_ADDRESS && orig != HOOK_ORIGINAL_UNSET {
@@ -472,9 +385,7 @@ pub unsafe extern "system" fn knowledge_tip_refresh_hook(this: usize) {
     if !portrait_overlay_enabled() {
         return;
     }
-    // Suppress: after the movie set the tip, blank the title + body handles so no native tip renders --
-    // our overlay player-stats text owns the region. Fault-guarded (the SetText core gates on the handle
-    // type, so a stale handle is a safe no-op). Runs on the game/render thread.
+    // After the movie set the tip, blank the title and body handles.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let null = TITLE_OWNER_SCAN_START_ADDRESS;
         let Ok(base) = game_module_base() else {
@@ -514,16 +425,9 @@ pub unsafe extern "system" fn knowledge_tip_refresh_hook(this: usize) {
 ///
 /// # Safety
 ///
-/// Do not call this directly. It is the detour body MinHook installs over the game's tip-advance
-/// enabled predicate, so it may only be entered by that patched call site, on the game thread that
-/// made the call, with the arguments and `extern "system"` ABI the original declares.
-///
-/// It calls the saved original through a `transmute` of the trampoline address held in
-/// `KNOWLEDGE_TIP_ADVANCE_ENABLED_ORIG`; that static must hold the trampoline this detour was
-/// installed with, or the call transfers to an arbitrary address.
-///
-/// When the portrait path is enabled it returns 0 without touching `functor` at all, so
-/// that argument is only dereferenced by the original on the pass-through path.
+/// MinHook detour over the tip-advance enabled predicate; only the patched call site may enter it.
+/// `KNOWLEDGE_TIP_ADVANCE_ENABLED_ORIG` must hold this detour's trampoline. `functor` is touched only
+/// by the original, on the pass-through path.
 pub unsafe extern "system" fn knowledge_tip_advance_enabled_hook(functor: usize) -> u8 {
     if portrait_overlay_enabled() {
         KNOWLEDGE_TIP_ADVANCE_SUPPRESSED_HITS.fetch_add(1, Ordering::SeqCst);
@@ -554,11 +458,7 @@ pub fn install_tip_suppression_hook() {
             return;
         }
     }
-    // Two independent DETOURS (2026-08-30). This was a bare `let Ok(..) else { return; }` with no
-    // log, so a refused tip-refresh RVA silently took the tip-advance detour with it -- the
-    // one whose own comment says its failure is meant to "log and continue rather than abort the
-    // batch". A refusal is now local and named, and the pair is honestly reported.
-    // bd `one-refused-hook-must-not-abort-the-installer-2026-08-30`.
+    // Two independent detours: a refusal of one is logged and does not take the other with it.
     let refresh_target = match game_rva(KNOWLEDGE_TIP_REFRESH_RVA as u32) {
         Ok(addr) => Some(addr),
         Err(_) => {
@@ -586,9 +486,7 @@ pub fn install_tip_suppression_hook() {
                 } else {
                     refresh_queued = true;
                 }
-                // The handle is deliberately dropped here without ceremony: `MhHook` is three raw
-                // pointers with no `Drop`, and MinHook owns the installed detour keyed by target
-                // address -- so letting the handle go does not uninstall the hook.
+                // Dropping the handle does not uninstall: `MhHook` has no `Drop`.
             }
             Err(status) => {
                 append_autoload_debug(format_args!(
@@ -597,8 +495,7 @@ pub fn install_tip_suppression_hook() {
             }
         }
     }
-    // Second detour in the same apply batch: the advance enabled-predicate. A failure here degrades to
-    // tips-blank-but-keyguide-visible, so log and continue rather than abort the batch.
+    // The advance predicate; its failure leaves tips blank but the keyguide visible.
     let mut advance_target = 0usize;
     if let Ok(target2) = game_rva_for_hook(KNOWLEDGE_TIP_ADVANCE_ENABLED_RVA as u32) {
         match unsafe {
@@ -612,9 +509,7 @@ pub fn install_tip_suppression_hook() {
                     .store(hook.trampoline() as usize, Ordering::SeqCst);
                 if unsafe { hook.queue_enable() }.is_ok() {
                     advance_target = target2;
-                    // The handle is deliberately dropped here without ceremony: `MhHook` is three raw
-                    // pointers with no `Drop`, and MinHook owns the installed detour keyed by target
-                    // address -- so letting the handle go does not uninstall the hook.
+                    // Dropping the handle does not uninstall: `MhHook` has no `Drop`.
                 } else {
                     append_autoload_debug(format_args!(
                         "stats-text: tip-advance queue_enable failed for 0x{target2:x}"
@@ -654,8 +549,7 @@ pub fn install_tip_suppression_hook() {
 }
 
 /// A tightly-packed RGBA8 source image: the pixel bytes together with the width/height they are
-/// laid out for. Carrying the three as one value keeps the blend's parameter list honest -- the
-/// bytes and the dimensions that describe them cannot be passed out of step.
+/// laid out for, kept together so they cannot be passed out of step.
 pub struct Rgba8Src<'a> {
     pub px: &'a [u8],
     pub w: u32,

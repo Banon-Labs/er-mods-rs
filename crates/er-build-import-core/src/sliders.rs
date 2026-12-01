@@ -1,9 +1,8 @@
 //! The character's appearance, as the planner's Cosmetics tab carries it.
 //!
-//! # Where the bytes come from, and where they go
+//! # Where the bytes live
 //!
-//! Elden Ring keeps a character's appearance in `PlayerGameData::face_data.face_data_buffer`, a
-//! 288-byte `FaceDataBuffer`:
+//! `PlayerGameData::face_data.face_data_buffer` is a 288-byte `FaceDataBuffer`:
 //!
 //! ```text
 //! 0x000  magic[4]     "FACE"
@@ -12,24 +11,19 @@
 //! 0x00c  buffer[276]  the appearance itself
 //! ```
 //!
-//! The planner models the same appearance as `character.sliders`, and its byte format is
-//! **`buffer[0..264]`** -- the payload, without the header, and twelve bytes short of its end.
-//! Their offset 0 is the whole buffer's offset 12. That alignment is measured rather than
-//! assumed: scoring all 25 plausible base offsets on how many `list` fields land on a value their
-//! own option tables admit, across 18 characters from real saves, put base 12 at 138 of 144 and
-//! the next best at 98. The prefix `0A 00 00 00 69 00 00 00` that their import box shows as a
-//! placeholder decodes at that base as `faceModelId = 10, hairModelId = 105`.
+//! The planner's `character.sliders` byte format is **`buffer[0..264]`**: its offset 0 is the
+//! whole buffer's offset 12. Measured: scoring all 25 plausible base offsets by how many `list`
+//! fields land on values their option tables admit, over 18 characters from real saves, put base
+//! 12 at 138 of 144 and the next best at 98. Their import box's placeholder
+//! `0A 00 00 00 69 00 00 00` decodes there as `faceModelId = 10, hairModelId = 105`.
 //!
-//! The twelve bytes their format omits, `buffer[264..276]`, are zero in all 18 of those
-//! characters. This module never writes them anyway: [`encode_into`] is given the character's own
-//! buffer and overwrites only the range the layout covers, so the tail, the magic, the version
-//! and the declared size all survive a round trip through a share link untouched.
+//! The omitted `buffer[264..276]` is zero in all 18. [`encode_into`] overwrites only the covered
+//! range of the character's own buffer, so the tail and header survive a round trip.
 //!
 //! # The value shapes
 //!
 //! [`LAYOUT`] is the planner's `q9` table, generated from `data/planner-sliders-layout.json` by
-//! `build.rs`. It tiles `0..264` exactly -- no gap, no overlap -- which the generator asserts.
-//! Three encodings appear in it:
+//! `build.rs`, which asserts it tiles `0..264` exactly. Three encodings:
 //!
 //! | layout type | bytes | JSON |
 //! |---|---|---|
@@ -37,13 +31,12 @@
 //! | `colour` | 3 | a three-element array of numbers |
 //! | `list` | 4 | a number, little-endian |
 //!
-//! `boolean` is folded into the one-byte case on purpose; `build.rs` says why.
+//! `build.rs` explains why `boolean` is folded into the one-byte case.
 //!
 //! # `faceModelId` is three keys on the way out
 //!
-//! The one field the planner does not carry under its own name. It splits the value across
-//! `age`, `boneStructure` and `musculature`, and this module mirrors that split exactly so a
-//! document written here is one its Cosmetics tab can render:
+//! The planner splits it across `age`, `boneStructure` and `musculature`, mirrored exactly so its
+//! Cosmetics tab can render the document:
 //!
 //! ```text
 //! musculature   = (id >= 100) as u32
@@ -51,18 +44,14 @@
 //! boneStructure = (id - 100 * musculature) / 10 * 10
 //! ```
 //!
-//! and back, `id = boneStructure + age + 100 * musculature`. The split is lossless for every
-//! value: 141 becomes `(1, 40, 1)` and 500 becomes `(0, 400, 1)`, both of which recompose.
+//! and back, `id = boneStructure + age + 100 * musculature`. Lossless: 141 becomes `(1, 40, 1)` and
+//! 500 becomes `(0, 400, 1)`.
 //!
-//! # One bug of theirs is deliberately not reproduced
+//! # A planner bug not reproduced
 //!
-//! Their `importAOB` reads a **single byte** for a `list` field (`let r = i[e]`) while their
-//! `exportAOB` writes four little-endian bytes for it. A character whose `faceModelId` is 500
-//! therefore survives their export and comes back from their import as 244. This module reads and
-//! writes four bytes in both directions. It costs nothing in practice: our export writes the
-//! decoded `sliders` object into the share payload rather than an AOB string, so their AOB parser
-//! is not in the path at all, and a build of ours opened on their site is read straight off the
-//! object.
+//! Their `importAOB` reads a **single byte** for a `list` field (`let r = i[e]`) while `exportAOB`
+//! writes four, so a `faceModelId` of 500 comes back as 244. This module uses four bytes both ways;
+//! our export writes the decoded object, so their AOB parser is not in the path.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -123,9 +112,9 @@ pub const FACE_BUFFER_MAGIC: [u8; 4] = *b"FACE";
 
 /// The only `FaceDataBuffer.version` the game's own writer accepts.
 ///
-/// `CS::FaceData::CopyFromBuffer` begins `if (buffer->version == 4)` and returns having done
-/// nothing otherwise -- no fault, no report. So a buffer that fails this check is refused here,
-/// where the reason can be said, rather than passed to a native that will silently ignore it.
+///
+/// `CS::FaceData::CopyFromBuffer` begins `if (buffer->version == 4)` and silently does nothing
+/// otherwise, so such a buffer is refused here, where the reason can be said.
 pub const FACE_BUFFER_VERSION: u32 = 4;
 
 /// The key the planner splits into [`AGE_KEY`], [`BONE_STRUCTURE_KEY`] and [`MUSCULATURE_KEY`].
@@ -142,28 +131,19 @@ const MUSCULATURE_STEP: u32 = 100;
 /// The divisor separating [`AGE_KEY`] from [`BONE_STRUCTURE_KEY`].
 const AGE_MODULUS: u32 = 10;
 
-// A `list` field is written as the full four bytes, unclamped, and that is a decision with
-// evidence behind it rather than an omission.
+// A `list` field is written as the full four bytes, unclamped.
 //
 // `CS::FaceData::ValidateFaceData` (2.7.2.0 `0x1402525e0`) requires the magic, `version == 4`,
-// `buffer_size == 0x120`, and the eight leading `i32`s to be non-negative -- and those eight are
-// exactly this layout's eight `list` rows, 8 fields of 4 bytes tiling `buffer[0..32]`, from
-// `faceModelId` through `eyelashModelId`. Clamping to `i32::MAX` to satisfy that check is what
-// this code did first, and the save corpus rejected it: of 62 real characters, one carries
-// `faceModelId = 0x8d000228`, whose high bit is set. The clamp rewrote that character's face.
-//
-// Two facts settle it. The writer this crate actually calls is
-// `CS::PlayerGameData::CopyFaceDataFromBuffer`, whose only gate is `version == 4` -- it never
-// calls `ValidateFaceData`. And the character above lives in a save the game loads. So a value
-// the game itself stores has to survive a share link; refusing to reproduce it would be this
-// codec deciding it knows better than the save does.
+// `buffer_size == 0x120`, and the eight leading `i32`s (this layout's eight `list` rows,
+// `buffer[0..32]`, `faceModelId` through `eyelashModelId`) to be non-negative. But one of 62 real
+// characters carries `faceModelId = 0x8d000228` (high bit set) in a save the game loads, and the
+// writer this crate calls, `CS::PlayerGameData::CopyFaceDataFromBuffer`, gates only on
+// `version == 4` and never calls `ValidateFaceData`. So the value must survive.
 
 /// A decoded appearance: the planner's `character.sliders.sliders` object.
 ///
-/// A map of JSON values rather than two hundred named fields, and that is the shape the planner
-/// itself holds -- its importer builds the object key by key from the same table. It also means a
-/// row added to a future `q9` flows through both directions the moment the JSON is re-captured,
-/// with no Rust to write.
+/// A map of JSON values, the shape the planner itself builds key by key from the same table, so a
+/// row added to a future `q9` flows through once the JSON is re-captured.
 pub type SliderMap = BTreeMap<String, Value>;
 
 /// The planner's `character.sliders` -- the appearance plus the presentation around it.
@@ -178,9 +158,8 @@ pub struct SlidersDoc {
     pub id: String,
     /// Which body the sliders are shown on.
     ///
-    /// Not derivable from the bytes: their importer hardcodes `"A"` regardless of what it parsed,
-    /// so the only way a shared build shows the right body is for the writer to set it. Ours is
-    /// set from `PlayerGameData::gender`.
+    /// Not derivable from the bytes (their importer hardcodes `"A"`); ours is set from
+    /// `PlayerGameData::gender`.
     #[serde(default)]
     pub body_type: BodyType,
     /// The preset's display name.
@@ -208,9 +187,8 @@ impl SlidersDoc {
 
 /// Which body the planner renders the sliders on.
 ///
-/// Lenient in both directions on purpose: a share link is untrusted input, and an unknown spelling
-/// must not fail the whole document's parse when the worst it can cost is a preview rendered on
-/// the other body.
+/// Lenient both ways: a share link is untrusted input, and an unknown spelling costs at most a
+/// preview on the other body.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(from = "String", into = "String")]
 pub enum BodyType {
@@ -266,7 +244,7 @@ pub struct SliderImageGeometry {
     /// Cropped height.
     #[serde(default)]
     pub height: f64,
-    /// Zoom factor. One in the planner's default, which is why this type is not `Default`-derived.
+    /// Zoom factor; one in the planner's default, hence no derived `Default`.
     #[serde(default = "one")]
     pub zoom: f64,
 }
@@ -290,9 +268,8 @@ impl Default for SliderImageGeometry {
 
 /// Why a character's appearance could not be read out of a build document.
 ///
-/// Each variant carries the one sentence a player sees, in the same shape as
-/// [`crate::UrlRejection`]: the reason a thing was rejected lives with the rejection rather than
-/// being reconstructed at the call site.
+///
+/// Each variant carries the sentence a player sees, as [`crate::UrlRejection`] does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlidersRejection {
     /// The build carries no `sliders` key, or one with no slider values in it.
@@ -345,9 +322,9 @@ impl SlidersRejection {
 
 /// Check a whole `FaceDataBuffer` before anything reads or writes its payload.
 ///
-/// The three things the game's own writer requires and does not report on: the length, the magic
-/// and the version. Run on the character's live buffer rather than on the document, because the
-/// document carries no buffer -- it carries sliders, which are written into the character's.
+///
+/// The length, magic and version the game's writer requires without reporting. Run on the
+/// character's live buffer: the document carries sliders, not a buffer.
 ///
 /// # Errors
 ///
@@ -396,9 +373,9 @@ pub fn decode_face_buffer(buffer: &[u8]) -> Result<SliderMap, SlidersRejection> 
 
 /// Read the sliders out of the planner's own [`SLIDER_BYTES`]-byte range.
 ///
-/// A shorter slice is read as far as it goes and the rest reads as zero, which is what the
-/// planner's own importer does when an AOB runs out early. Callers with a whole buffer should use
-/// [`decode_face_buffer`], which checks the header first.
+///
+/// A shorter slice reads the rest as zero, as the planner's importer does. Use
+/// [`decode_face_buffer`] for a whole buffer, which checks the header first.
 pub fn decode(payload: &[u8]) -> SliderMap {
     let byte = |at: usize| payload.get(at).copied().unwrap_or(0);
     let mut out = SliderMap::new();
@@ -440,16 +417,11 @@ pub fn decode(payload: &[u8]) -> SliderMap {
 
 /// Write the sliders back over a character's own `FaceDataBuffer`, in place.
 ///
-/// Only `buffer[12..276]` is touched. The magic, the version, the declared size and the twelve
-/// bytes past the planner's range keep whatever the character already had -- which is what makes
-/// the result a buffer the game's own writer will accept rather than one assembled from a
-/// document.
+/// Only `buffer[12..276]` is touched; the header and the tail keep the character's values, so the
+/// game's writer accepts the result.
 ///
-/// A key the document does not carry, or carries with the wrong JSON shape, writes zero, exactly
-/// as the planner's own exporter does with `r || 0`. That is a real decision and not a
-/// convenience: a slider set is dense and a missing key is the planner's own way of spelling the
-/// minimum, so refusing the whole appearance over one absent key would reject documents its
-/// Cosmetics tab writes.
+/// A missing or wrongly-shaped key writes zero, as the planner's exporter does with `r || 0`: a
+/// missing key is its spelling of the minimum.
 ///
 /// # Errors
 ///
@@ -492,8 +464,8 @@ pub fn encode_into(sliders: &SliderMap, buffer: &mut [u8]) -> Result<(), Sliders
 
 /// One key as a number, treating an absent or wrongly-shaped value as zero.
 ///
-/// `true` reads as 1 so that a document written by something that took the planner's `boolean`
-/// type literally still encodes, rather than silently flattening that slider to zero.
+///
+/// `true` reads as 1, so a document that took the planner's `boolean` type literally still encodes.
 fn number(sliders: &SliderMap, key: &str) -> u32 {
     match sliders.get(key) {
         Some(Value::Number(found)) => found.as_u64().unwrap_or(0).min(u64::from(u32::MAX)) as u32,
@@ -517,12 +489,10 @@ mod tests {
 
     /// A buffer whose payload is a deterministic, fully-populated pattern.
     ///
-    /// Every byte distinct-ish and non-zero so that a field read from the wrong offset cannot
-    /// coincide with the right one, which an all-zero or all-equal payload would hide.
     ///
-    /// The eight leading `i32` model ids are written separately, in the three-digit range real
-    /// characters use, so that this fixture reads as a plausible face rather than as noise. The
-    /// extremes are covered by `a_model_id_survives_the_full_four_bytes` instead.
+    /// Bytes are distinct-ish and non-zero so a wrong-offset read cannot coincide with the right
+    /// one. The eight leading `i32` model ids use the three-digit range real characters use; the
+    /// extremes are in `a_model_id_survives_the_full_four_bytes`.
     fn populated() -> Vec<u8> {
         let mut out = buffer();
         for (index, byte) in out[FACE_BUFFER_PAYLOAD_OFFSET..].iter_mut().enumerate() {
@@ -530,8 +500,7 @@ mod tests {
         }
         for index in 0..8u32 {
             let at = FACE_BUFFER_PAYLOAD_OFFSET + index as usize * 4;
-            // 141 is the first, so `faceModelId` exercises the hundreds digit rather than a value
-            // whose musculature is always zero.
+            // 141 first, so `faceModelId` exercises the hundreds digit.
             out[at..at + 4].copy_from_slice(&(141 + index * 37).to_le_bytes());
         }
         // The tail past the planner's range, which nothing should ever write.
@@ -562,8 +531,8 @@ mod tests {
     }
 
     /// The decomposition has to survive every value the field can hold, not just the small ones.
-    /// 500 is the case their own AOB importer gets wrong -- it reads one byte and comes back with
-    /// 244 -- and a real character in the save corpus has it.
+    /// 500 is the case their own AOB importer gets wrong (it reads 244), and a real character has
+    /// it.
     #[test]
     fn every_face_model_id_survives_the_three_key_split() {
         for id in (0u32..=1000).chain([0xFFFF, 0x1_0000, 60_000]) {
@@ -582,8 +551,7 @@ mod tests {
         let original = populated();
         let decoded = decode_face_buffer(&original).expect("well formed");
         let mut written = populated();
-        // Scrub the range the encoder owns, so a field it never writes shows up as a difference
-        // rather than as the value that happened to be there already.
+        // Scrub the encoder's range, so a field it never writes shows up as a difference.
         written[FACE_BUFFER_PAYLOAD_OFFSET..FACE_BUFFER_PAYLOAD_OFFSET + SLIDER_BYTES].fill(0);
         encode_into(&decoded, &mut written).expect("well formed");
         assert_eq!(written, original);
@@ -630,8 +598,7 @@ mod tests {
             Err(SlidersRejection::BufferVersion { got: 5 })
         );
 
-        // And the write path refuses the same three, instead of writing a buffer the game's own
-        // `CopyFromBuffer` would silently ignore.
+        // The write path refuses the same three, which `CopyFromBuffer` would silently ignore.
         let sliders = decode_face_buffer(&buffer()).expect("well formed");
         assert!(encode_into(&sliders, &mut wrong_version).is_err());
     }
@@ -657,9 +624,7 @@ mod tests {
     }
 
     /// The eight `list` rows are the eight leading `i32`s of the payload, and every one of them
-    /// survives whole -- including a value whose high bit is set, which one of the 62 real
-    /// characters in the save corpus carries and which an earlier `i32::MAX` clamp here silently
-    /// rewrote.
+    /// survives whole -- including a high-bit value, which one of the 62 corpus characters carries.
     #[test]
     fn a_model_id_survives_the_full_four_bytes() {
         let lists: Vec<&SliderField> = layout()

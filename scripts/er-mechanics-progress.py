@@ -70,10 +70,17 @@ class Count:
     time left wall-clock rather than the items' seconds end to end (`left`): `start(i)` says item
     `i` started, and each call names the item that ended (`i`) and its own seconds (`s`). Without
     them, the rest of the weight at the pace so far: the first line of 2026-11-21's attack sets,
-    whose first set ran alone, put 3 workers' work end to end."""
+    whose first set ran alone, put 3 workers' work end to end.
+
+    `whole` is `(before, after)` when the counter is one stage of a longer run: the seconds the run
+    spent before the counter was made and the seconds its later stages are expected to take. The
+    share and the time left then name this stage as theirs, and the line adds the whole run's share
+    done and its time left, at N/N as well: "99.5% of the estimated work, ~0s left" on the last of
+    143 attack sets told nothing of the checks still to come (user, 2026-11-29: they "cannot tell
+    what percent of the overall work still remains")."""
 
     def __init__(self, total: int, unit: str, clock=time.monotonic, out=None, weight=None,
-                 wall=time.time, older=None, jobs=None, sizes=None):
+                 wall=time.time, older=None, jobs=None, sizes=None, whole=None):
         self.total, self.unit, self.clock, self.out, self.wall = max(0, total), unit, clock, out, wall
         self.weight = weight if weight and weight > 0 else None
         self.older = older if self.weight is not None and older and older > 0 else None
@@ -84,6 +91,7 @@ class Count:
         self.jobs = max(1, int(jobs)) if self.sizes is not None else None
         self.open = set(range(self.total)) if self.sizes is not None else set()
         self.flight, self.spent, self.timed = {}, 0.0, 0.0
+        self.whole = whole
         self.start = clock()
 
     def started(self, i: int) -> None:
@@ -106,6 +114,10 @@ class Count:
             self.last = now
             at, left = self.wall(), self.left(now)
             ends = "" if left is None else f", ends ~{hms(at + left)}"
+            if self.whole is not None:
+                stage = "" if left is None else f", this stage ends ~{hms(at + left)}"
+                run = "" if left is None and self.i < self.total else f", the run ~{hms(at + (left or 0.0) + self.whole[1])}"
+                ends = stage + run
             print(f"  {self.i}/{self.total} {self.unit}  {self.pace(now)}  [{hms(at)}{ends}]",
                   file=self.out or sys.stderr, flush=True)
 
@@ -145,13 +157,20 @@ class Count:
         each = f"{per:.0f}" if per >= 100 else f"{per:.3g}" if per >= 0.001 or per == 0 else "<0.001"
         out = f"{span(t)}, {each} s/item"
         if self.i < self.total and self.weight is not None:
-            out += f", {100 * min(1.0, self.done / self.weight):.1f}% of the estimated work"
+            whose = "this stage's" if self.whole is not None else "the"
+            out += f", {100 * min(1.0, self.done / self.weight):.1f}% of {whose} estimated work"
         left = self.left(now)
+        # Every item still open running past its estimate leaves the rest unknown, not none.
+        past = left is not None and left <= 0 and self.sizes is not None and bool(self.open)
         if left is not None:
-            out += f", ~{span(left)} left"
+            out += ", past the estimate" if past else f", ~{span(left)} left"
             if self.older is not None and self.weight > self.done and self.older > self.odone:
                 share = min(1.0, (self.older - self.odone) / (self.weight - self.done))
                 out += f", {100 * share:.0f}% of the estimate from older code's times"
+        if self.whole is not None and (left is not None or self.i >= self.total):
+            ran, rest = self.whole[0] + t, (left or 0.0) + self.whole[1]
+            done = 100 * ran / (ran + rest) if ran + rest > 0 else 100.0
+            out += f"; the run {done:.1f}% done, ~{span(rest)}{'+' if past else ''} left"
         return out
 
     def running(self, label: str, ran: float, expected: float | None = None,
@@ -325,6 +344,31 @@ def selftest() -> int:
           (early, at40, bare(err), late),
           (None, 70.0, ["  1/4 sets  10s, 10 s/item, 5.0% of the estimated work, ~1m40s left",
                         "  2/4 sets  1m00s, 30 s/item, 30.0% of the estimated work, ~50s left"], 40.0))
+    # With `whole` (600 s before the stage, 300 s expected after it) the stage's share is named as
+    # the stage's and the run's share and time left follow. At 100 s one of two 10-weight items has
+    # ended in 100 s: the stage has ~1m40s left, the run 700 of 1100 s done. Once the open item runs
+    # past its estimate it reads so, and the run's time left is a lower bound; at N/N the run's
+    # later stages are still left.
+    clk, wal = [0.0], [36000.0]
+    err = io.StringIO()
+    cnt = Count(2, "attack sets", clock=lambda: clk[0], out=err, weight=20.0, wall=lambda: wal[0],
+                jobs=1, sizes=[10.0, 10.0], whole=(600.0, 300.0))
+    cnt.started(0)
+    clk[0], wal[0] = 100.0, 36100.0
+    cnt(w=10.0, i=0, s=100.0)
+    cnt.started(1)
+    past = cnt.pace(250.0)
+    clk[0], wal[0] = 300.0, 36300.0
+    cnt(w=10.0, i=1, s=200.0)
+    check("Count(whole=): the stage's share as the stage's, then the run's share and time left",
+          (err.getvalue().splitlines(), past),
+          ([f"  1/2 attack sets  1m40s, 100 s/item, 50.0% of this stage's estimated work, ~1m40s left; "
+            f"the run 63.6% done, ~6m40s left  [{hms(36100)}, this stage ends ~{hms(36200)}, "
+            f"the run ~{hms(36500)}]",
+            f"  2/2 attack sets  5m00s, 150 s/item; the run 75.0% done, ~5m00s left  "
+            f"[{hms(36300)}, the run ~{hms(36600)}]"],
+           "4m10s, 250 s/item, 50.0% of this stage's estimated work, past the estimate; "
+           "the run 73.9% done, ~5m00s+ left"))
     check("Count: without jobs and sizes, the weight left at the pace so far",
           Count(2, "sets", clock=lambda: 0.0, weight=10.0, jobs=2).sizes, None)
     check("hms: a wall-clock time", hms(time.mktime((2026, 11, 19, 13, 39, 2, 0, 0, -1))), "13:39:02")

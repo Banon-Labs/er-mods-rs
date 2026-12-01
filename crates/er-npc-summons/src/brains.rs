@@ -2,31 +2,25 @@
 //!
 //! NPC AI runs in a stock Lua 5.0.2 state (bd `ai-lua-state-and-loader-1171-static-2026-10-05`;
 //! the state chain was confirmed live on 2026-10-06 by `scripts/frida/npc-summons-gaps-probe.js`).
-//! Lua is not thread-safe, so nothing here runs on a thread of its own: `lua_pcall` is detoured,
-//! and when the game itself calls it on the AI state, the brains are loaded first, on that thread,
-//! inside that call:
+//! Lua is not thread-safe, so the brains load inside the game's own `lua_pcall` on the AI state,
+//! via a detour:
 //!
 //! 1. `lua_gettop` is saved;
 //! 2. each chunk is compiled with `luaL_loadbuffer` and run through the trampoline with
 //!    `(L, 0, 0, 0)`, so a nested `pcall` inside the chunk is the game's own;
-//! 3. `lua_settop` puts the stack back to the saved index. Never the raw top pointer: a chunk can
-//!    grow the stack, which reallocates it, and writing an old pointer back crashed the game twice
-//!    in `luaV_execute` (2026-10-05);
+//! 3. `lua_settop` restores the saved index, never the raw top pointer: a chunk can reallocate
+//!    the stack, and writing an old pointer back crashed in `luaV_execute` (2026-10-05);
 //! 4. the game's own call runs.
 //!
-//! The chunks are the framework (`lua/brain-framework.lua`, compiled into the DLL), then per brain
-//! a one-line prelude naming it and its think id followed by
-//! `<game dir>/er-npc-summons/brains/<name>.lua`, then `brain_wrap_all()`, then a drain of the
-//! framework's log into `er-npc-summons.log`. An apply happens when the state pointer changes (a
-//! world load builds a new state) and every [`REAPPLY_FRAMES`] frames, because battle scripts load
-//! lazily and overwrite the globals the framework wraps.
+//! Chunks: the framework (`lua/brain-framework.lua`, compiled in), then per brain a prelude naming
+//! it and its think id plus `<game dir>/er-npc-summons/brains/<name>.lua`, then `brain_wrap_all()`,
+//! then a drain of the framework's log. An apply happens when the state pointer changes and every
+//! [`REAPPLY_FRAMES`] frames, because battle scripts load lazily and overwrite wrapped globals.
+//! World facts from `facts` run as one more chunk (`LAB_WORLD.<key> = <value>`) when the store
+//! changes, and in full after every apply.
 //!
-//! Between applies, the world facts producers set through `facts` run as one more chunk
-//! (`LAB_WORLD.<key> = <value>`), in the same detour and with the same saved-index restore,
-//! whenever the store has changed since the last injection, and in full after every apply.
-//!
-//! A brain is keyed by think id. Every character running that think, world NPCs included, runs
-//! it; the Mimic Tear's own think (100000010) is used by nothing else.
+//! A brain is keyed by think id, so every character running that think runs it; the Mimic Tear's
+//! own think (100000010) is used by nothing else.
 
 #![cfg(windows)]
 

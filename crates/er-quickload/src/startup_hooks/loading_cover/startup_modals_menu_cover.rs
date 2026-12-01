@@ -1,46 +1,9 @@
 use super::*;
 
-// `force_dismiss_startup_dialog()` was deleted here on 2026-09-13, with its only caller in
-// `lib_parts/dll_entry_parts/task_registration.rs`. It read the dialog the builder hook below had
-// captured, wrote `+0x25e8` (the button count) and `+0x25e0` (the default cursor index) so the
-// dialog would dispatch its first button instead of taking the cancel arm, copied the fade target
-// over the fade current so the commit landed on the same frame, and then called the game's own
-// `MsgBoxRva::OkHandler` on it. That is a synthetic press of the first button, once per pre-world
-// game-task tick, on every `CS::MessageBoxDialog` the builder had captured.
-//
-// Its caller was gated on `!product_autoload_enabled()`, whose comment read "the legacy
-// OK-handler dismiss path remains only for non-product probes". A composition is not a probe. A
-// build made with `--no-default-features --features quit-rows,menu-trace` has no boot autoload,
-// so nothing arms `PRODUCT_AUTOLOAD_ARMED`, so the negation was true for a player sitting at the
-// keyboard with no probe anywhere. Measured in run br-20260913-154820-c63f (game 1.17), that build's
-// own log:
-//
-//   `[+13980ms] msgbox-builder #0: dialog=0x202ab880 ... captured=true in_world=false`
-//   `[+13993ms] auto-accept: OK-handler 0x14078eeb0(MessageBoxDialog 0x202ab880) -- real OK-press`
-//   `[+14010ms] auto-accept: MessageBoxDialog 0x202ab880 closing (latch+0x3b0=1) -- dismissed`
-//   `[+14502ms] save-override: CORRUPTED-SAVE SEMAPHORE ... GetGR_System_Message id=401106`
-//
-// and `product_autoload_armed = false` in the same run's telemetry, which is the whole reason the
-// branch was taken. The box that appeared and vanished 30 ms later was the one telling the player
-// their save data is corrupted.
-//
-// Nothing replaced the gate, because no composition wants the press:
-//
-//   * the boot autoload never took this branch. `arm_product_autoload_from_request` runs at
-//     `DllMain`, so `product_autoload_enabled()` is already true on the first pre-player tick of a
-//     default build and the negation is false for the whole run. Deleting the call therefore
-//     leaves the default build's behaviour where it was;
-//   * it must not start taking it either. `policy_tos_suppress_enabled` went back to false on
-//     2026-09-12 (commit cc0a6ae4) precisely so the player answers the Terms of Service prompt
-//     themselves -- suppressing a prompt without answering it stalled the title, and answering one
-//     on the player's behalf is the same defect wearing the other face;
-//   * a pre-world box a default build does raise is nulled at the builder instead, by the
-//     `product_autoload_enabled() && (!in_world || switch_active)` arm of `msgbox_builder_hook`,
-//     which never needed this function.
-//
-// So the capture stays and the press goes. `tests/no_message_box_is_answered.rs` pins that: a
-// deletion cannot be proven by a run, because nothing happening is what every broken build also
-// looks like.
+// Nothing in this crate presses a button on a `CS::MessageBoxDialog` for the player; the builder
+// hook only captures. A pre-world box in a default build is nulled at the builder by the
+// `product_autoload_enabled() && (!in_world || switch_active)` arm of `msgbox_builder_hook`.
+// `tests/no_message_box_is_answered.rs` pins it.
 
 /// Install the startup-popup capture hook once (minhook on the MessageBoxDialog builder
 /// 0x140928c00). The builder hook captures each created MessageBoxDialog into
@@ -98,8 +61,8 @@ pub(crate) fn install_auto_accept_hook() {
 }
 
 /// Diagnostic gate (GAME_DIR file `er-quickload-grsysmsg-log.txt` or `ER_QUICKLOAD_GRSYSMSG_LOG=1`):
-/// arm the GR_System_Message id-logger so a probe can definitively name which message(s) the
-/// menu-open MessageBoxDialogs carry (instead of guessing connection vs save). Reusable tool.
+/// arm the GR_System_Message id-logger so a probe can name which messages the menu-open
+/// MessageBoxDialogs carry.
 pub(crate) fn grsysmsg_log_enabled() -> bool {
     matches!(
         std::env::var("ER_QUICKLOAD_GRSYSMSG_LOG").as_deref(),
@@ -115,25 +78,16 @@ pub(crate) use er_telemetry_core::counters::GR_SYSMSG_LOG_INSTALLED;
 pub(crate) use er_telemetry_core::counters::GR_SYSMSG_LOG_ORIG;
 /// `CS::GetGR_System_Message` (2.7.2.0 entry 0x140764050): `MenuString* (rcx=out, edx=int messageId)`.
 /// It loads L"GR_System_Message"+L"SM" and calls `MsgRepository::GetAndFormat` (0x1407646d0) with
-/// the id in edx.
-// Corrected 2026-06-23 (corrupted-save-re-findings): the nearby function at 2.7.2.0
-// 0x140764130 is GetTextEmbedImageName -- it does id += 900 (+0x384) and reads the FMG repo
-// global [0x143d84588] -- not GetGR_System_Message. Hooking that one is why the 401106 corrupted-
-// save id was never seen (oracle stayed 0). This RVA must be the real getter for the semaphore.
+/// the id in edx. Not the nearby 2.7.2.0 0x140764130, which is GetTextEmbedImageName (id += 900
+/// (+0x384), reads the FMG repo global [0x143d84588]); hooking that one never saw id 401106.
 pub(crate) const GR_SYSTEM_MESSAGE_RVA: u32 = er_game_base::rva::GR_SYSTEM_MESSAGE_RVA as u32;
 pub(crate) const GR_SYSMSG_LOG_MAX: usize = 64;
 
-/// Diagnostic detour for GetGR_System_Message 0x140764050. Once the main menu has opened (skip the
-/// boot-time message flood), log the integer message id (the `edx`/`rdx` arg) + first game caller RVA
-/// for each call, capped. The id maps 1:1 to GR_System_Message_win64 (e.g. 4101 "Cannot connect to
-/// network", 4102 "connection to game server lost", 4190 "network error", 70000 save-data notice,
-/// 4191 "Failed to save game"), so the menu-open modals can be named without guessing. Read-only
-/// passthrough; never mutates.
 /// GR_System_Message ids the game fetches when it builds a "save data is corrupted" dialog (verified
 /// from menu.msgbnd GR_System_Message_win64.fmg). 4191/4192/4193/401106 = "Failed to save game --
 /// save data is corrupted"; 401721 = "Failed to load save data -- corrupted"; 401107 = "delete
-/// corrupted data and create a new save?". Detecting any of these in GetGR_System_Message is the
-/// memory-read semaphore for the corrupted-save popup (privacy-policy/char-presence-confirmed loop).
+/// corrupted data and create a new save?". Seeing one in GetGR_System_Message is the memory-read
+/// semaphore for the corrupted-save popup.
 pub(crate) const CORRUPTED_SAVE_MSG_IDS: &[i32] = &[4191, 4192, 4193, 401106, 401107, 401721];
 pub(crate) const CORRUPTED_SAVE_LOAD_FAILED_MSG_IDS: &[i32] = &[401721];
 /// The corrupted-save message id last seen (0 = none). Exposed as `oracle_corrupted_save_seen_id`.
@@ -146,14 +100,18 @@ pub(crate) static CORRUPTED_SAVE_SEEN_CALLER_RVA: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub(crate) use er_telemetry_core::counters::CORRUPTED_SAVE_SEEN_COUNT;
 
+/// Diagnostic detour for GetGR_System_Message 0x140764050. After the main menu opens (skipping the
+/// boot-time flood), logs each message id (`edx`) and first game caller RVA, capped. Ids map 1:1 to
+/// GR_System_Message_win64 (e.g. 4101 "Cannot connect to network", 4102 "connection to game server
+/// lost", 4190 "network error", 70000 save-data notice, 4191 "Failed to save game"). Read-only
+/// passthrough.
 pub(crate) unsafe extern "system" fn gr_sysmsg_log_hook(
     rcx: usize,
     rdx: usize,
     r8: usize,
     r9: usize,
 ) -> usize {
-    // Corrupted-save SEMAPHORE: always check (independent of the menu-open-gated logging below) so a
-    // load probe records the corrupted-save popup as RAM-read telemetry, not just an on-screen image.
+    // The corrupted-save check runs regardless of the menu-open gate below.
     let msg_id_now = (rdx & 0xffff_ffff) as i32;
     if CORRUPTED_SAVE_MSG_IDS.contains(&msg_id_now) {
         let caller_rva = trace_first_game_caller_rva();
@@ -250,21 +208,18 @@ pub(crate) const FD4_TIME_TEMPLATE_FLOAT_VFTABLE_RVA: usize = 0x29cde48;
 /// `MenuJobState::Continue` (the no-modal result), verified from the deobf clean leaf (`lea edx,[r8+1]`).
 pub(crate) const MENU_JOB_STATE_CONTINUE: i32 = 1;
 
-/// pub(crate): the boot-progress view reads this as its menu-open-era milestone (the shortcircuit
-/// fires within ~10ms of the title-accept-byte natural menu-open on the product path).
+/// The boot-progress view's menu-open milestone (fires within ~10ms of the title-accept-byte
+/// menu-open on the product path).
 pub(crate) use er_telemetry_core::counters::NETWORK_CHECK_SHORTCIRCUIT_COUNT;
 pub(crate) use er_telemetry_core::counters::NETWORK_CHECK_SHORTCIRCUIT_INSTALLED;
 
-/// The milestone-3 fix (zero-input, save-safe). `CS::NetworkCheckJob::Run` is a title-flow MenuJob the
-/// TitleTopDialog registrar chains unconditionally at menu-open. Offline, its Steam-holder check
-/// (1.16.1 dump FUN_140cab320: all 3 holders field@0x10==2) and EOS check (1.16.1 dump FUN_140ddfb90)
-/// never pass, so every
-/// decision-tree leaf builds a GR_System_Message MessageBoxDialog -- Except one leaf that does
-/// `MenuJobResult::SetResult(Continue)` with no modal (decompile-verified). This detour replaces Run
-/// with exactly that clean leaf, skipping the entire tree, so zero modals are ever enqueued regardless
-/// of CSNetMan/CSCheatEOS readiness. The original is never called (its only outputs are the result +
-/// the FD4Time vtable, both replicated). No input, no save write; only armed when offline is forced,
-/// so it never alters an online (Seamless Co-op) network check.
+/// `CS::NetworkCheckJob::Run` is a title-flow MenuJob the TitleTopDialog registrar chains at
+/// menu-open. Offline, its Steam-holder check (1.16.1 dump FUN_140cab320: all 3 holders
+/// field@0x10==2) and EOS check (1.16.1 dump FUN_140ddfb90) never pass, and every leaf but one
+/// builds a GR_System_Message MessageBoxDialog; that one does `MenuJobResult::SetResult(Continue)`
+/// (decompile-verified). This detour is that leaf, replicating both outputs (the result and the
+/// FD4Time vtable) without calling the original. Armed only when offline is forced, so an online
+/// (Seamless Co-op) check is untouched.
 pub(crate) unsafe extern "system" fn network_check_job_run_hook(
     rcx: usize,
     rdx: usize,
@@ -273,19 +228,9 @@ pub(crate) unsafe extern "system" fn network_check_job_run_hook(
 ) -> usize {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let result = rdx;
-    // Always exit to the no-modal Continue (offline modal suppression). This job is REPLACED either
-    // way, so no real check / modal runs -> save-safe + online-safe.
-    //
-    // Regression fix (2026-06-30): a prior "PORTRAIT HOLD" held this job in a running state (>1, so
-    // MenuJobResult::ShouldContinue keeps it polling) until the menu portrait was captured. That was
-    // self-defeating: holding NetworkCheckJob stalls the title-flow check chain, so the save-data
-    // ShowProgressJob (the boot ProfileSummary read) never runs -> the profile stays empty -> the
-    // autoload starts a new game instead of loading the real character (and the stalled flow crashed
-    // the world-load). The hold waited on a capture that could not happen until the read it was
-    // blocking completed. Runtime-confirmed: with the hold gone, the boot read fires (showprog pass),
-    // the real character loads, and the world reaches `player_present`. The portrait-capture timing is
-    // owned downstream by `portrait_render_window` instead, which holds the load commit after menu-open
-    // (i.e. After the boot read has populated the slot). bd autoload-regression-lookat-breaks-bootread-2026-06-30.
+    // Always Continue, never held: holding this job stalls the title-flow check chain, so the
+    // save-data ShowProgressJob (the boot ProfileSummary read) never runs and the autoload starts a
+    // new game. Portrait-capture timing is held downstream by `portrait_render_window`.
     let state = MENU_JOB_STATE_CONTINUE;
     // MenuJobResult::SetResult(result, state, 0): state @ +0 (i32), field1 @ +4 (i32). The native
     // SetResult 0x1407aa510 only writes these two fields, so replicate inline. Readability-guarded.
@@ -300,10 +245,8 @@ pub(crate) unsafe extern "system" fn network_check_job_run_hook(
         && r8 > null
         && unsafe { safe_read_usize(r8) }.is_some()
     {
-        // Never store a refusal. `game_data_addr` answers 0 when the running build
-        // is not 2.7.2.0, the build this vftable rva belongs to, and a 0 here is not a
-        // degraded value -- it is a NULL vptr in an object the engine will later
-        // call through. Leaving the field as the native left it is strictly safer.
+        // `game_data_addr` answers 0 off 2.7.2.0; storing it would leave a null vptr the engine
+        // later calls through, so the field keeps its native value.
         let vftable = er_game_base::mem::game_data_addr(
             base,
             FD4_TIME_TEMPLATE_FLOAT_VFTABLE_RVA,
@@ -388,10 +331,9 @@ pub(crate) const MENU_JOB_STATE_SUCCESS: i32 = 2;
 
 pub(crate) use er_telemetry_core::counters::SHOW_PROGRESS_SHORTCIRCUIT_COUNT;
 pub(crate) use er_telemetry_core::counters::SHOW_PROGRESS_SHORTCIRCUIT_INSTALLED;
-/// Original CS::ShowProgressJob::Run trampoline (MinHook). Needed so the save-data progressType can be
-/// passed through to its real delegate -- that delegate is the boot ProfileSummary read (SLLoadSession
-/// -> ER0000.sl2). Blanket-suppressing every type (the prior behavior) killed the save read, leaving
-/// an empty profile -> Bandai privacy policy. bd boot-profile-read-STEP_InitMenu-blocked-by-showprogress-shortcircuit-2026-06-23.
+/// Original CS::ShowProgressJob::Run trampoline, so the save-data progressType reaches its real
+/// delegate: the boot ProfileSummary read (SLLoadSession -> ER0000.sl2). Suppressing it leaves an
+/// empty profile and the privacy-policy prompt.
 pub(crate) static SHOW_PROGRESS_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 /// ShowProgressJob progressType at [job+0x18] (RE-confirmed). 10 = save-data check/load (must run its
 /// delegate); 20=network, 30/31=sign-in, 60=login (offline-modal types we still short-circuit).
@@ -400,29 +342,13 @@ pub(crate) const SHOW_PROGRESS_SAVE_TYPE: u32 =
     er_title_flow::boot_hold::SHOW_PROGRESS_SAVE_CHECK_TYPE;
 pub(crate) use er_telemetry_core::counters::SHOW_PROGRESS_TYPE_LOGGED;
 
-/// The milestone-3 fix, part 2 (zero-input, save-safe). `CS::ShowProgressJob::Run` (2.7.2.0 0x140835e60)
-/// is the shared Run for the offline title-flow check steps (save=10/network=20/sign-in=30,31/
-/// login=60) the registrar chains at menu-open. Each runs a check delegate (job+0x20, slot +0x10);
-/// offline the delegate returns an error result, which ShowProgressJob::Run propagates so the pump
-/// enqueues a GR_System_Message MessageBox. The 3 observed menu-open modals all come from these
-/// ShowProgressJobs (not NetworkCheckJob, which is a separate job already hooked). This detour replaces
-/// Run with a passing-check exit: result = {state=Success, field1=0} (exactly what 1.16.1 dump FUN_1407a7340's
-/// SetResult(Success) clean leaf yields) + the FD4Time vtable, skipping the delegate -> the job
-/// completes successfully, the flow advances, and zero modals are enqueued. One hook covers all the
-/// check steps. Offline-gated (no effect on an online Seamless Co-op check).
-/// Deterministic clean-title active-save-slot override for the System-Quit->Load-Profile switch.
+/// Clean-title active-save-slot override for the System-Quit->Load-Profile switch.
 ///
-/// The clean-title reload is the game's native most-recent Continue: the ShowProgressJob save-data
-/// delegate (the boot ProfileSummary read) derives+selects the most-recent save slot and writes it to
-/// the active-slot field GameMan+0xac0, and the reload deserializes 0xac0 immediately afterward. On a
-/// switch that makes it re-load the original character (proven 2026-07-02: picked slot 4 'Speed Bean'
-/// but ac0 re-derived to 5 -> loaded 'Patches'). Repointing ac0 to the picked slot on a per-tick poll
-/// loses the race -- the derivation and the load happen inside one game-task tick, so the tick-set
-/// landed after the load committed. Calling this right after the delegate (before the load) wins it
-/// deterministically. Gated on a torn-down world (local player absent) so it only ever fires at the
-/// clean-title reload, never while the old world is live -- where it would misdirect the return-title
-/// quit-save to the picked slot. Save-safe: a pure active-slot write, no save-file mutation. See bd
-/// system-quit-ac0-fix-insufficient-cleantitle-load-is-native-mostrecent-2026-07-02.
+/// The clean-title reload is the game's most-recent Continue: the ShowProgressJob save-data delegate
+/// writes the most-recent slot to GameMan+0xac0 and the reload deserializes 0xac0 in the same
+/// game-task tick (2026-07-02: picked slot 4, ac0 re-derived to 5, loaded slot 5's character). So
+/// this runs right after the delegate, before the load. Only with the old world torn down, where
+/// ac0 no longer selects the slot the return-title quit-save writes. No save-file mutation.
 pub(crate) unsafe fn system_quit_repoint_active_slot_at_clean_title(source: &str) {
     if SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst)
         < SYSTEM_QUIT_QUICKLOAD_PHASE_RETURN_TITLE_REQUESTED
@@ -437,8 +363,7 @@ pub(crate) unsafe fn system_quit_repoint_active_slot_at_clean_title(source: &str
     if picked < 0 {
         return;
     }
-    // Clean-title only: an old world still up means the return-title quit-save has not run yet, and
-    // ac0 selects the slot it writes -- repointing now would corrupt (overwrite) the picked slot.
+    // With the old world up, ac0 selects the slot the pending quit-save writes.
     if unsafe { PlayerIns::local_player_mut() }.is_ok() {
         return;
     }
@@ -473,6 +398,11 @@ pub(crate) unsafe fn system_quit_repoint_active_slot_at_clean_title(source: &str
     ));
 }
 
+/// `CS::ShowProgressJob::Run` (2.7.2.0 0x140835e60) is the shared Run for the title-flow check steps
+/// (save=10/network=20/sign-in=30,31/login=60) chained at menu-open. Each runs a check delegate
+/// (job+0x20, slot +0x10); offline the delegate fails and the pump enqueues a GR_System_Message box.
+/// The save step goes to the original (or is held while a save pick is pending); every other step
+/// exits Success with the FD4Time vtable, skipping the delegate. Offline-gated.
 pub(crate) unsafe extern "system" fn show_progress_job_run_hook(
     rcx: usize,
     rdx: usize,
@@ -481,11 +411,7 @@ pub(crate) unsafe extern "system" fn show_progress_job_run_hook(
 ) -> usize {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let result = rdx;
-    // progressType ([job+0x18], low 32 bits). 10 = the save-data check/load: its delegate is the boot
-    // ProfileSummary read, so it must run -- pass it through to the original. Suppressing it (as the
-    // prior blanket short-circuit did) leaves the profile empty -> privacy policy, and the save is
-    // never read. All other types (network/sign-in/login) still get the Success short-circuit so the
-    // offline connection modals stay suppressed.
+    // progressType at [job+0x18], low 32 bits.
     let ptype = if rcx > null {
         unsafe { safe_read_usize(rcx + SHOW_PROGRESS_TYPE_OFFSET) }
             .map(|v| (v & 0xffff_ffff) as u32)
@@ -504,16 +430,10 @@ pub(crate) unsafe extern "system" fn show_progress_job_run_hook(
         ));
     }
     if ptype == Some(SHOW_PROGRESS_SAVE_TYPE) {
-        // Missing-save HOLD: while no save has been selected, loop this save-data job with
-        // continue every frame. This holds the title-flow FixOrderJobSequence open at the
-        // save-check without freezing any thread -- the boot loading bar sticks at its SAVE_CHECK
-        // marker, and the DLL-drawn overlay picker (`save_picker_overlay.rs`) composites on top.
-        // The game task keeps ticking (so the overlay reads input) and Present keeps firing (so
-        // the overlay + bar draw). Making the native title menu input-dead is irrelevant: the
-        // picker is a DLL-drawn overlay with its own OS-read input, not a native menu. The pick
-        // installs the save redirect and clears `missing_save_selection_pending()`, so the very
-        // next frame this job passes through to the delegate with the redirected save present and
-        // the boot resumes -- the bar advances past SAVE_CHECK and the overlay disarms.
+        // Missing-save hold: Continue every frame until a save is picked. The title-flow
+        // FixOrderJobSequence waits at the save check with no thread frozen, so the DLL-drawn
+        // overlay picker (`save_picker_overlay.rs`) keeps reading input and drawing. The pick
+        // installs the save redirect, and the next frame passes through to the delegate.
         if er_title_flow::boot_hold::should_hold_save_check(ptype, missing_save_selection_pending())
         {
             if result > null && unsafe { safe_read_usize(result) }.is_some() {
@@ -526,10 +446,7 @@ pub(crate) unsafe extern "system" fn show_progress_job_run_hook(
                 && r8 > null
                 && unsafe { safe_read_usize(r8) }.is_some()
             {
-                // Never store a refusal. `game_data_addr` answers 0 when the running build
-                // is not 2.7.2.0, the build this vftable rva belongs to, and a 0 here is not a
-                // degraded value -- it is a NULL vptr in an object the engine will later
-                // call through. Leaving the field as the native left it is strictly safer.
+                // Never store `game_data_addr`'s off-build 0 as a vptr.
                 let vftable = er_game_base::mem::game_data_addr(
                     base,
                     FD4_TIME_TEMPLATE_FLOAT_VFTABLE_RVA,
@@ -561,10 +478,7 @@ pub(crate) unsafe extern "system" fn show_progress_job_run_hook(
                 >(orig)
             };
             let ret = unsafe { call(rcx, rdx, r8, r9) };
-            // The delegate above just selected the most-recent save slot into GameMan+0xac0. On a
-            // System-Quit->Load-Profile switch the reload deserializes 0xac0 next, so override it to
-            // the picked slot here -- after the native derivation, before the load. Deterministic, no
-            // tick-race. No-ops off the switch path / while the old world is up (see the helper).
+            // After the delegate's most-recent derivation into GameMan+0xac0, before the load.
             unsafe { system_quit_repoint_active_slot_at_clean_title("show-progress-delegate") };
             return ret;
         }
@@ -579,10 +493,7 @@ pub(crate) unsafe extern "system" fn show_progress_job_run_hook(
         && r8 > null
         && unsafe { safe_read_usize(r8) }.is_some()
     {
-        // Never store a refusal. `game_data_addr` answers 0 when the running build
-        // is not 2.7.2.0, the build this vftable rva belongs to, and a 0 here is not a
-        // degraded value -- it is a NULL vptr in an object the engine will later
-        // call through. Leaving the field as the native left it is strictly safer.
+        // Never store `game_data_addr`'s off-build 0 as a vptr.
         let vftable = er_game_base::mem::game_data_addr(
             base,
             FD4_TIME_TEMPLATE_FLOAT_VFTABLE_RVA,
@@ -631,8 +542,7 @@ pub(crate) fn install_show_progress_shortcircuit_hook() {
         )
     } {
         Ok(hook) => {
-            // Store the trampoline before enabling so the save-data progressType can be passed through
-            // to the original delegate (the boot ProfileSummary read).
+            // Before enabling: the save-data progressType calls through it.
             SHOW_PROGRESS_ORIG.store(hook.trampoline() as usize, Ordering::SeqCst);
             if let Err(status) = unsafe { hook.queue_enable() } {
                 append_autoload_debug(format_args!(
@@ -659,16 +569,11 @@ pub(crate) fn install_show_progress_shortcircuit_hook() {
 }
 
 // ---- Missing-save picker: hold the title at press-any-button until the pick ----
-// The native title auto-opens its menu ~25-38s into a parked press-any-button boot (the online->
-// offline sign-in flow timing out chains the menu-open check steps). If that happens before the user
-// picks a save, the Continue/Load rows build against an empty ProfileSummary (no save yet) -> disabled
-// rows -> no character ever loads and the boot idles forever on a null pump (softlock on a late
-// pick). The save-check ShowProgressJob hold is too late -- it holds the
-// bar after menu-open. This detour suppresses `TitleTopDialog::open_menu` while the picker is pending,
-// so the menu is only ever built after the pick installs the redirect (save present -> rows enabled),
-// where the normal post-pick accept-byte flow opens it fresh -- identical to the working early-pick
-// path, regardless of how long the user waits. Self-gates on `missing_save_selection_pending()`, so it
-// is a pure pass-through on an early pick and on any run without the missing-save picker armed.
+// The native title auto-opens its menu ~25-38s into a parked press-any-button boot (the sign-in
+// flow timing out chains the menu-open check steps). Opened before a save is picked, the
+// Continue/Load rows build against an empty ProfileSummary and stay disabled. So
+// `TitleTopDialog::open_menu` is suppressed while `missing_save_selection_pending()`, and the
+// post-pick accept-byte flow opens it fresh; otherwise a pass-through.
 pub(crate) use er_telemetry_core::counters::TITLE_OPEN_MENU_SUPPRESS_INSTALLED;
 pub(crate) static TITLE_OPEN_MENU_SUPPRESS_ORIG: AtomicUsize =
     AtomicUsize::new(HOOK_ORIGINAL_UNSET);
@@ -685,8 +590,6 @@ pub(crate) unsafe extern "system" fn title_open_menu_suppress_hook(
 ) -> usize {
     if er_title_flow::boot_hold::should_suppress_title_open_menu(missing_save_selection_pending()) {
         let n = TITLE_OPEN_MENU_SUPPRESSED_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-        // Log the first suppression and then sparsely (power-of-two) so a repro shows the hold firing
-        // without flooding the log across the whole pending window.
         if n == 1 || n.is_power_of_two() {
             append_autoload_debug(format_args!(
                 "title-open-menu: SUPPRESSED native open_menu #{n} while missing-save picker pending (dialog=0x{rcx:x}) -- menu must build post-pick with the save present"
@@ -694,29 +597,14 @@ pub(crate) unsafe extern "system" fn title_open_menu_suppress_hook(
         }
         return 0;
     }
-    // Log the pass-through too. Only the dropped calls used to be recorded, which made "did the
-    // native title ever open its menu again after the hold released" unanswerable from the log --
-    // the ambiguity that cost the 2026-08-26 softlock its diagnosis. A pass-through counted after a
-    // suppression is the decisive one: it proves the title re-issues `open_menu` on its own, so
-    // dropping a request is a deferral rather than a loss.
+    // A pass-through counted after a suppression shows the title re-issues `open_menu` on its own,
+    // so a suppressed request is deferred, not lost.
     let suppressed = TITLE_OPEN_MENU_SUPPRESSED_COUNT.load(Ordering::SeqCst);
     let n = TITLE_OPEN_MENU_PASSTHROUGH_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-    // Observe the a40 edge as an event, not by sampling.
-    //
-    // `OWN_STEPPER_MENU_OPENED` used to be latched in one place: `product_core_autoload_tick`, which
-    // sets it only on a tick that happens to read `dialog+0xa40 == 1`. But a40 is set inside
-    // `open_menu` and back to 0 by the follow-up `TitleTopDialog::update` -- the comment beside that
-    // latch says so -- so the window can be shorter than one game-task tick at ~28fps. Miss it and
-    // the tick re-arms the accept byte instead, which restarts the menu transition, which closes the
-    // window again: the title loops forever at press-any-button and the semantic Continue row is
-    // never driven. Measured 2026-09-05 on the autoload path: core readiness `ready` with
-    // ready_successes climbing past 400, phase pinned at menu, `title_open_menu_passthrough_count=1`
-    // (open_menu did run) and `menu_opened_latch=0` -- the edge happened and nobody saw it.
-    //
-    // This detour cannot miss it. It is the call, so a pass-through is the edge, observed from
-    // inside the native frame with no sampling window at all. Only pass-throughs latch: a suppressed
-    // call is one we dropped while the missing-save picker is pending, and the menu genuinely has
-    // not opened then, so the picker path is untouched.
+    // The a40 edge as an event: `dialog+0xa40` is set inside `open_menu` and cleared by the next
+    // `TitleTopDialog::update`, which can be shorter than one game-task tick, and a tick that misses
+    // it re-arms the accept byte and loops at press-any-button (measured 2026-09-05:
+    // `title_open_menu_passthrough_count=1`, `menu_opened_latch=0`). Only pass-throughs latch.
     if OWN_STEPPER_MENU_OPENED
         .compare_exchange(
             OWN_STEPPER_MENU_OPENED_NO,
@@ -808,15 +696,10 @@ pub(crate) fn install_title_open_menu_suppress_hook() {
 
 /// Latch detour for the CS::SceneObjProxy ctor 0x14074ba00 (rcx=proxy[this], rdx=MenuWindow*,
 /// r8/r9 forwarded). Disasm-verified: the ctor does `mov %rdx,%rbx` (0x14074ba20) then
-/// `mov %rbx,0x20(%rsi)` (0x14074ba35) -- so the incoming RDX is the engine-verified MenuWindow it
-/// stores at proxy+0x20 (probe-6 proved the old TitleTopDialog-factory rdx was a std::function
-/// delegate, not the MenuWindow). Runtime showed the old MenuWindow/MenuWindowProxy vtable constants
-/// are stale for this ctor's engine-provided rdx, but static disassembly still proves the game stores
-/// rdx as proxy+0x20. Treat the engine-provided heap-aligned rdx as the trust boundary and OVERWRITE
-/// LATCHED_MENU_WINDOW on every valid call (most-recent live host window wins -- the title's host
-/// window is latched by the time STAGE2 runs). Then pure passthrough: call the original trampoline
-/// with all args preserved + return its result, never perturbing the build.
-/// bd live-dialog-probe6-factory-fires-returns-dialog-rdx-not-menuwindow-2026.
+/// `mov %rbx,0x20(%rsi)` (0x14074ba35), so the incoming RDX is the MenuWindow it stores at
+/// proxy+0x20. The old MenuWindow/MenuWindowProxy vtable constants do not match it, so the trust
+/// boundary is a heap-aligned rdx, and LATCHED_MENU_WINDOW takes the most recent one (the title's
+/// host window is latched by the time STAGE2 runs). Otherwise a pure passthrough.
 pub(crate) unsafe extern "system" fn scene_obj_proxy_ctor_hook(
     rcx: usize,
     rdx: usize,
@@ -969,8 +852,7 @@ pub(crate) unsafe extern "system" fn title_pab_information_visual_hook(
     TITLE_PAB_INFORMATION_VISUAL_LAST_JOB.store(native_job, Ordering::SeqCst);
     TITLE_PAB_INFORMATION_VISUAL_LAST_WINDOW.store(native_window, Ordering::SeqCst);
     TITLE_PAB_INFORMATION_VISUAL_LAST_CALLER_RVA.store(caller_rva, Ordering::SeqCst);
-    // Identity layer: this job is now masquerade-preserved; its destructor
-    // must apply the strict owningMenuWindow lifetime predicate instead of the state heuristic.
+    // Its destructor then applies the strict owningMenuWindow lifetime predicate.
     masquerade_preserved_job_note(native_job);
     append_autoload_debug(format_args!(
         "title-cover-part-a: PRESERVED native {TITLE_PAB_INFORMATION_VISUAL_NAME} wrapper 0x{:x}; latched job=0x{native_job:x} window=0x{native_window:x} for PAB cover (out_slot=0x{out_slot:x} rdx=0x{rdx:x} r8=0x{r8:x} caller_rva=0x{caller_rva:x})",
@@ -985,10 +867,9 @@ pub(crate) unsafe extern "system" fn title_pab_information_visual_hook(
 
 /// Detour for BeginTitle's `05_000_Title` visual wrapper (2.7.2.0 0x140820d20). Static RE shows the
 /// wrapper constructs a CSScaleformLoadInfo with filename `05_000_Title` and calls factory
-/// 0x1407ade30 to allocate/return a MenuWindowJob. For the title-cover masquerade we now preserve
-/// that native MenuWindowJob and only latch it for the render-only FadeIn suppressor below. This keeps
-/// TitleStep, FixOrderJobSequence, native Continue, STEP_PlayGame, and the resident-UI CSMenuMan+0x21
-/// gate untouched; the draw bit is cleared later only for this preserved native title window.
+/// 0x1407ade30 to allocate/return a MenuWindowJob. The native job is preserved and only latched for
+/// the render-only FadeIn suppressor, leaving TitleStep, FixOrderJobSequence, native Continue,
+/// STEP_PlayGame and the resident-UI CSMenuMan+0x21 gate untouched.
 pub(crate) unsafe extern "system" fn title_native_menu_visual_begin_title_hook(
     out_slot: usize,
     rdx: usize,
@@ -1028,11 +909,8 @@ pub(crate) unsafe extern "system" fn title_native_menu_visual_begin_title_hook(
     };
     TITLE_NATIVE_MENU_VISUAL_NATIVE_JOB.store(native_job, Ordering::SeqCst);
     TITLE_NATIVE_MENU_VISUAL_NATIVE_WINDOW.store(native_window, Ordering::SeqCst);
-    // Identity layer: this job is now masquerade-preserved; its destructor
-    // must apply the strict owningMenuWindow lifetime predicate instead of the state heuristic.
-    // (On the return-to-title rebuild this latch is overwritten with the new job ~1ms before the
-    // stale job's ~MenuWindowJob runs, so the single-latch atomics cannot identify the stale job --
-    // the set can.)
+    // A set, not the single latch above: on the return-to-title rebuild the latch is overwritten
+    // ~1ms before the stale job's ~MenuWindowJob runs.
     masquerade_preserved_job_note(native_job);
     append_autoload_debug(format_args!(
         "title-cover-part-b: independent 01_900_Black build disabled; prior pump proof stalled title flow (no completion epilogue)"
@@ -1069,19 +947,13 @@ pub(crate) unsafe fn force_hide_title_logo_surface(
     }
     let orig = TITLE_LOGO_SET_VISIBLE_ORIG.load(Ordering::SeqCst);
     let target = if orig != 0 && orig != HOOK_ORIGINAL_UNSET {
-        // A MinHook trampoline. Already correct for the running build by construction, and not an
-        // address to resolve -- it does not live in the game image at all.
+        // A MinHook trampoline: not in the game image, nothing to resolve.
         orig
     } else {
-        // The FALLBACK that crashed the 1.17 boot at ~11s, three runs running. It called the
-        // 1.16.2 rva of this thunk raw: on 2.7.2.0 `TITLE_LOGO_BACK_VIEW_PARTS_SET_VISIBLE_RVA` is
-        // the thunk (`add rcx,0x70; jmp ...` at 0x1409a7910), but on another build the same rva
-        // is the middle of an unrelated function. The 1.17 crash record proved the landing: the
-        // return address was +0xe into it, with rcx holding `logo`, and RIP ended up on the heap
-        // -- an execute fault (access kind 8) in no module.
-        //
-        // Resolving means another build refuses and the logo simply is not hidden. A title logo
-        // left visible is a cosmetic defect; this was a boot-killer.
+        // Resolved, never raw: on 2.7.2.0 `TITLE_LOGO_BACK_VIEW_PARTS_SET_VISIBLE_RVA` is the thunk
+        // (`add rcx,0x70; jmp ...` at 0x1409a7910), on another build the middle of an unrelated
+        // function (the 1.17 boot crashed with RIP on the heap). Another build leaves the logo
+        // visible.
         match er_game_base::game_build::resolve_game_address(
             base + TITLE_LOGO_BACK_VIEW_PARTS_SET_VISIBLE_RVA,
             "title-logo SetVisible",
@@ -1095,24 +967,9 @@ pub(crate) unsafe fn force_hide_title_logo_surface(
             }
         }
     };
-    // Release the force-hide once the cover is done with it.
-    //
-    // This used to force `visible = 0` unconditionally and forever. `boot_view_cover_release_ready`
-    // already decides when the cover has served its purpose and latches the moment in
-    // `BOOT_VIEW_RELEASE_READY_MS`, but nothing downstream of the cover consulted it, so the logo
-    // stayed suppressed for the rest of the process no matter what the game asked for.
-    //
-    // Measured 2026-09-03: a session whose world unloaded one heartbeat after loading (an
-    // invasion-warp `warp=1 -> Committed` that never came back) then sat on a black screen for 72
-    // minutes with this detour still answering every native `SetVisible(logo, 1)` with a 0, ~107
-    // times a second, 508,460 times in total. With no world and no title, nothing was left to draw.
-    //
-    // After release, honour what the game asked for. Before release, keep forcing hidden -- that is
-    // the whole point of the cover, and the pre-release behaviour is unchanged.
-    // A cover that stopped without releasing must still lift the suppression (2026-09-04). The
-    // condition moved into `title_visual_suppression_active`, which carries the measurement, because
-    // the two PressStart force-hides had no release gate at all and a black title has to lift all
-    // of them or it is still a black title.
+    // Forced hidden only while the cover suppresses title visuals; afterwards the game's own request
+    // goes through (an ungated hide left a black screen for 72 minutes on 2026-09-03). The
+    // condition and its measurements live in `title_visual_suppression_active`.
     let cover_released = !er_telemetry_core::counters::title_visual_suppression_active();
     let effective_visible = if cover_released {
         u8::try_from(requested_visible).unwrap_or(1)
@@ -1123,7 +980,7 @@ pub(crate) unsafe fn force_hide_title_logo_surface(
         unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(usize, u8)>(target) };
     unsafe { set_visible(logo, effective_visible) };
     if cover_released {
-        // Not a forced hide, so it does not belong in the forced-hide count or its log family.
+        // Not a forced hide.
         return;
     }
     let calls = TITLE_LOGO_GFX_HIDE_CALLS.fetch_add(OWN_STEPPER_CALL_INC, Ordering::SeqCst)
@@ -1162,13 +1019,8 @@ pub(crate) unsafe extern "system" fn title_logo_ctor_force_hidden_hook(
     } else {
         logo
     };
-    // Only while the cover owns the screen. This detour supplies its own `visible = 0` instead of
-    // relaying one the game asked for, so after release it hides a logo nobody asked to hide -- and
-    // does it silently, because `force_hide_title_logo_surface` returns before the log line and the
-    // counter once the cover is gone. That is what left the logo missing on the title the player
-    // quits back to while `oracle_title_logo_gfx_hide_calls` stayed frozen at its boot value
-    // (user report 2026-09-12: logo absent until the save-check dialog was dismissed, at which
-    // point a later native `SetVisible(1)` finally reached the surface).
+    // Only while the cover owns the screen: this detour supplies its own `visible = 0`, which after
+    // release would hide the logo on the title the player quits back to.
     if er_telemetry_core::counters::title_visual_suppression_active() {
         unsafe { force_hide_title_logo_surface(base, logo, 0, "ctor detour") };
     }
@@ -1190,9 +1042,7 @@ pub(crate) unsafe extern "system" fn title_top_start_login_hide_hook(
     if base == null || dialog == null || dialog == TITLE_OWNER_SCAN_START_ADDRESS {
         return;
     }
-    // The native start-login path just made the logo visible, and undoing that is the cover's
-    // business alone. This hide had no release gate at all, so it was the second way a title built
-    // after the cover stopped came up without its logo.
+    // The native start-login path just made the logo visible; only the cover may undo that.
     if !er_telemetry_core::counters::title_visual_suppression_active() {
         return;
     }
@@ -1200,8 +1050,7 @@ pub(crate) unsafe extern "system" fn title_top_start_login_hide_hook(
     if unsafe { safe_read_usize(logo) }.is_none() {
         return;
     }
-    // Same raw call, same address, same crash if left ungated. See
-    // `force_hide_title_logo_surface` for the record that proved it.
+    // Resolved for the reason given in `force_hide_title_logo_surface`.
     let Some(target) = er_game_base::game_build::resolve_game_address(
         base + TITLE_LOGO_BACK_VIEW_PARTS_SET_VISIBLE_RVA,
         "title-logo SetVisible (start-login)",

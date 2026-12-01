@@ -1,13 +1,10 @@
-// === Anti-anti-debug (ported from Dasaav-dsv/ProDebug, corrected for ER 1.16.1) ===========
-// FromSoft's Arxan inserts timed anti-debug checks that detect a debugger/VEH and swallow debug
-// exceptions (which is why our INT3 #BP never reached our VEH). ProDebug patches these checks out
-// by pattern. The GitHub ProDebug.dll crashes 1.16.1 because it scans GetModuleHandle(NULL) (the
-// wrong module base under the LazyLoader/wine -> wild +0x140000000 deref). We port the same
-// patterns but scan our correctly-resolved game_module_base()'s .text only. Each entry is
-// (find_pattern, patch_pattern) as hex strings with "??" wildcards; in the patch, every non-??
-// byte overwrites the matched bytes at that offset (so no numeric literals -> no magic-number
-// lint). Patches neutralize the timed-check branches (e.g. force the conditional jumps to fall
-// through). Verified offline match counts on 1.16.1: check1s=181, check1l=1, check2=138, check3=10.
+// === Anti-anti-debug (ported from Dasaav-dsv/ProDebug) ===========================================
+// Arxan's timed anti-debug checks detect a debugger/VEH and swallow debug exceptions. These are
+// ProDebug's patterns, scanned over game_module_base()'s .text (ProDebug itself scans
+// GetModuleHandle(NULL), the wrong base under the LazyLoader/wine). Each entry is
+// (find_pattern, patch_pattern) as hex with "??" wildcards; every non-?? patch byte overwrites the
+// match at that offset, neutralizing the timed-check branches. Match counts are pinned by
+// scripts/verify-aob-patterns.py.
 pub(crate) static ANTI_ANTIDEBUG_CHECKS: &[(&str, &str)] = &[
     (
         "7A ?? 75 ?? B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? F3 0F 11 05",
@@ -68,10 +65,8 @@ pub(crate) const BOOTSTRAP_EVENT_GAME_TASK_INSTANCE_READY: &str = "game_task_ins
 pub(crate) const BOOTSTRAP_EVENT_GAME_TASK_RECURRING_REGISTERED: &str =
     "game_task_recurring_registered";
 pub(crate) const BOOTSTRAP_EVENT_TELEMETRY_WRITE: &str = "telemetry_write";
-/// Boot missing-save picker cancel -> quit. Recorded here, and not only in the telemetry JSON,
-/// because this channel is append-only, lock-free and reachable from any thread: it is the one
-/// record that survives a game task frozen while holding the state mutex, which is exactly the
-/// condition under which the cancel path runs.
+/// Boot missing-save picker cancel -> quit. Also recorded on this append-only, lock-free channel
+/// because the cancel runs while the game task may hold the state mutex.
 pub(crate) const BOOTSTRAP_EVENT_BOOT_PICKER_CANCEL_EXIT: &str = "boot_picker_cancel_exit";
 pub(crate) const BOOTSTRAP_EVENT_POLICY_TELEMETRY_SNAPSHOT: &str = "policy_telemetry_snapshot";
 pub(crate) const BOOTSTRAP_EVENT_CONTINUE_TRACE_STARTED: &str = "continue_trace_started";
@@ -106,10 +101,8 @@ pub(crate) const DIRECT_INPUT_DEVICE_GET_STATE_VTBL_INDEX: usize = 9;
 pub(crate) const HRESULT_SUCCESS_FLOOR: i32 = 0;
 #[cfg(feature = "autoload")]
 pub(crate) const SAFE_INPUT_DIRECT_INPUT_WAIT_TICKS: u64 = 300;
-// The 2.7.2.0 TitleStep ctor (0x140b0cd90) stores this derived vtable to owner+0
-// (`lea rax,[0x142b68d40]; mov [rdi],rax` at 0x140b0cdb5). A vtable 0x10 lower
-// is the base/parent one, which an earlier value used by mistake, so the owner
-// scan never matched the live object.
+// The 2.7.2.0 TitleStep ctor (0x140b0cd90) stores the derived vtable to owner+0
+// (`lea rax,[0x142b68d40]; mov [rdi],rax` at 0x140b0cdb5); the one 0x10 lower is the base's.
 pub(crate) use er_title_flow::TitleSessionRva;
 
 pub(crate) use er_title_flow::TitleOwnerLayout;
@@ -229,21 +222,14 @@ pub(crate) use er_title_flow::TITLE_NATIVE_JOB_NOT_CALLED;
 
 
 
-// ── Title-animation speedup lever (pab_dismiss -> menu_open) ─────────────────────────────────
-// The title/menu transition is a Scaleform/GFx animation advanced by the FD4 frame-delta f32 the
-// STEP_MenuJobWait tick (2.7.2.0 0x140b0efd0) reads from its task_data+0x08 and forwards to
-// CS::TitleTopDialog::update. FadeIn->Loop / TextFadeOut completion is frame-count checked
-// (current==total), not time-gated, so scaling this delta makes the animation reach its end frame
-// in fewer wall-clock frames -- every downstream predicate (Scaleform tick, completion compare,
-// (flags&0x8f)>1 settle gate) is satisfied naturally; nothing is bypassed and the load does not
-// desync. bd autoload-menu-speed-lever-framedelta-2026-06-22.
+// ── Title-animation speedup (pab_dismiss -> menu_open) ───────────────────────────────────────
+// The STEP_MenuJobWait tick (2.7.2.0 0x140b0efd0) forwards the FD4 frame-delta f32 at
+// task_data+0x08 to CS::TitleTopDialog::update.
 #[allow(dead_code)] // Retained RE constant: no live reader today, kept with the table it was decoded into.
 pub(crate) const TITLE_ANIM_SPEEDUP_MAX: f32 = 16.0;
-/// Default-on for real autoload runs (no opt-in). Any value > 1.0 arms the FadeIn skip; the magnitude
-/// no longer scales anything (the dt-scale and frame-burst levers were both runtime-falsified -- bd
-/// title-anim-framedelta-lever-FALSIFIED-runtime-2026-06-24 + pab-to-menuopen-real-breakdown-build-not-
-/// anim-2026-06-24 -- the FadeIn is wall-clock/present-bound, so we skip it at the completion predicate
-/// instead). Kept as an f32 toggle so the existing env/file override (set to 1.0 = off) still works.
+/// Default-on for autoload runs. Any value > 1.0 arms the FadeIn skip at its completion predicate;
+/// the magnitude scales nothing (the FadeIn is wall-clock/present-bound: bd
+/// title-anim-framedelta-lever-FALSIFIED-runtime-2026-06-24). 1.0 = off via the env/file override.
 pub(crate) const TITLE_ANIM_SPEEDUP_DEFAULT: f32 = 4.0;
 /// Part-A title-cover masquerade: `STEP_BeginTitle`'s only native visual side effect is wrapper
 /// 0x140820d20 building the `05_000_Title` MenuWindowJob through factory 0x1407ade30. Suppressing
@@ -252,8 +238,7 @@ pub(crate) const TITLE_ANIM_SPEEDUP_DEFAULT: f32 = 4.0;
 /// touch the global resident-UI flag (CSMenuMan+0x21 / STEP_Wait). 2.7.2.0 rvas.
 pub(crate) const TITLE_NATIVE_MENU_VISUAL_BEGIN_TITLE_RVA: usize = 0x820d20;
 pub(crate) const TITLE_NATIVE_MENU_VISUAL_TITLE_INFORMATION_RVA: usize = 0x820c00;
-/// The factory is `MENU_WINDOW_JOB_NATIVE_CTOR_B_RVA`, and is spelled as that constant rather than
-/// as a second literal. Its only consumer is a log line.
+/// The factory, `MENU_WINDOW_JOB_NATIVE_CTOR_B_RVA`. Its only consumer is a log line.
 pub(crate) const TITLE_NATIVE_MENU_VISUAL_FACTORY_RVA: usize =
     MENU_WINDOW_JOB_NATIVE_CTOR_B_RVA as usize;
 pub(crate) const TITLE_NATIVE_MENU_VISUAL_NAME: &str = "05_000_Title";
@@ -294,10 +279,9 @@ pub(crate) static TITLE_PAB_INFORMATION_VISUAL_LAST_CALLER_RVA: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 /// Render-only Part-A suppression: `MenuWindowJob::Run` writes the native window visible flags at
 /// `GLOBAL_CSMenuMan->field106_0x90[id]`: the Run body sets `|=1` before calling FadeIn, and the
-/// FadeIn helper at 0x1407460d0 sets `|=3`. User-visible runtime falsified the old `0x2`
-/// draw-bit-only assumption: the title logo / PAB / Continue can still show with flags==1. Therefore
-/// product suppression clears the full native-visible mask for the preserved `05_000_Title` window.
-/// 2.7.2.0 rva.
+/// FadeIn helper at 0x1407460d0 sets `|=3`. The title logo / PAB / Continue still show with
+/// flags==1, so suppression clears the full native-visible mask for the preserved `05_000_Title`
+/// window. 2.7.2.0 rva.
 pub(crate) const TITLE_NATIVE_MENU_VISUAL_WINDOW_FADEIN_RVA: usize = 0x7460d0;
 /// Offset, within `MenuWindowJob::Run` ([`MENU_WINDOW_JOB_RUN_RVA`]), of the return after its call
 /// to the FadeIn helper above: 2.7.2.0 has `call 0x1407460d0` at `0x1407ae85b`, ending at
@@ -337,15 +321,11 @@ pub(crate) const CS_MENU_MAN_GLOBAL_RVA: usize = er_game_base::rva::CS_MENU_MAN_
 /// pane (`composite+0xb8 = cache[tabIndex]`, building via the switch dispatch only if the cache slot is
 /// null), then iterates the 10 cached pane dialogs at `composite+0x68` and calls `SetVisible(dialog+0x1200,
 /// current==dialog)` on each -- showing only the active tab's pane, hiding the rest. This is the game's
-/// own per-tab visibility application. Re-invoking it on restore re-shows the active OptionSetting pane
-/// that our hide/restore left with DisplayInfo.Visible=0 (the blank Game Options pane).
+/// own per-tab visibility application.
 #[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
 pub(crate) const OPTIONSETTING_TAB_SELECT_VISIBILITY_RVA: usize = 0x93cdb0;
-// The OptionSetting composite layout now lives in `er-title-flow`, so the standalone quit-menu
-// shells can read the same offsets the product does rather than keeping a second copy.
-// The three composite offsets below are walked only by the rows' OptionSetting pane
-// hide/restore; the visible-flags mask is read by the title-visual suppression, which ships
-// either way. One import for each lifetime rather than a gate inside a brace group.
+// The composite offsets are used only by the rows' OptionSetting pane hide/restore; the
+// visible-flags mask by the title-visual suppression, which ships either way.
 #[cfg(feature = "quit-rows")]
 pub(crate) use er_title_flow::{
     OPTIONSETTING_COMPOSITE_CURRENT_PANE_OFFSET, OPTIONSETTING_COMPOSITE_OFFSET,
@@ -372,14 +352,11 @@ pub(crate) static TITLE_NATIVE_MENU_VISUAL_RENDER_LAST_CALLER_RVA: AtomicUsize =
 /// `MENU_DummyProfileFace_01..10` symbols that the profile renderer maps to
 /// `SYSTEX_Menu_Profile00..09` (via CSMenuProfModelRend / active-screen render targets). The wrapper
 /// below is the native `05_010_ProfileSelect` MenuWindowJob builder (its neighbour that builds
-/// L"05_000_Title" is a different function, not a shifted copy). We use it as the initial custom
-/// cover surface instead of trying to remap `05_001_Title_Logo`, which has no dummy-profile symbol.
+/// L"05_000_Title" is a different function). `05_001_Title_Logo` has no dummy-profile symbol.
 pub(crate) const TITLE_CUSTOM_COVER_PROFILE_SELECT_WRAPPER_RVA: usize = PROFILE_SELECT_WRAPPER_RVA as usize;
 pub(crate) const TITLE_CUSTOM_COVER_PROFILE_SELECT_NAME: &str = "05_010_ProfileSelect";
 /// Native full-screen black Scaleform/MenuWindowJob surface. 2.7.2.0 0x140794e50 builds
-/// `01_900_Black` with the same MenuWindow/SceneProxy host ABI as the title wrappers. This is the
-/// first diagnostic carrier for proving an engine-owned custom surface can stay above press any
-/// button / Continue.
+/// `01_900_Black` with the same MenuWindow/SceneProxy host ABI as the title wrappers.
 pub(crate) const TITLE_CUSTOM_COVER_BLACK_WRAPPER_RVA: usize = 0x794e50;
 pub(crate) const TITLE_CUSTOM_COVER_BLACK_NAME: &str = "01_900_Black";
 pub(crate) const TITLE_CUSTOM_COVER_DUMMY_PROFILE_SYMBOL: &str = "MENU_DummyProfileFace_01";
@@ -409,19 +386,15 @@ pub(crate) const MENU_WINDOW_JOB_RUN_RVA: usize = 0x7ae4f0;
 /// `TitleStep+0xe0` that `STEP_MenuJobWait` pumps through 1.16.2 `FUN_140733f20`.
 ///
 /// Zeroed in the `TitleStep` constructor, grown as the title builds its windows, decremented by
-/// `MENU_WINDOW_LIST_REMOVE_RVA` (0x140735070; 1.16.2 `FUN_140733d70`) inside the teardown. Read in
-/// a live world it is the whole defect as a number: a
-/// non-zero count while a real map is mounted means title windows are still being updated over it,
-/// which is what the drain in `own_load::loaders::load_drive` waits on before it lets a switch
-/// commit. Derived from `er-title-flow`'s `TitleOwnerLayout` rather than re-declared, so the two
-/// cannot disagree about where the count sits.
+/// `MENU_WINDOW_LIST_REMOVE_RVA` (0x140735070; 1.16.2 `FUN_140733d70`) inside the teardown.
+/// Non-zero while a real map is mounted means title windows are still updated over it; the drain
+/// in `own_load::loaders::load_drive` waits for 0 before a switch commits.
 pub(crate) use er_title_flow::TITLE_OWNER_MENU_WINDOW_COUNT_128_OFFSET;
 #[allow(dead_code)] // Retained diagnostic state: no live reader today, kept with its sibling telemetry.
 pub(crate) static TITLE_CUSTOM_COVER_RUN_ORIG: AtomicUsize = AtomicUsize::new(HOOK_ORIGINAL_UNSET);
 pub(crate) use er_telemetry_core::counters::TITLE_CUSTOM_COVER_RUN_RECURSION;
-/// PAB detour -> system_quit_menu_window_run_post call count. Confirms the deterministic-winner wiring
-/// (2026-07-15 install-race fix) is live at runtime: >0 means PAB is driving run_post on MenuWindowJob::Run
-/// passes, so the hide + slot-activation-gate latches get written regardless of the MinHook race.
+/// PAB detour -> system_quit_menu_window_run_post call count: >0 means PAB drives run_post on
+/// MenuWindowJob::Run passes, so the hide and slot-activation-gate latches are written.
 pub(crate) use er_telemetry_core::counters::PAB_RUN_POST_CALLS;
 #[allow(dead_code)] // Retained diagnostic state: no live reader today, kept with its sibling telemetry.
 pub(crate) static TITLE_CUSTOM_COVER_RUN_LAST_NATIVE_JOB: AtomicUsize =
@@ -438,8 +411,7 @@ pub(crate) static TITLE_CUSTOM_COVER_RUN_LAST_RET: AtomicUsize =
 #[allow(dead_code)] // Retained RE offset: decoded struct layout, no live reader today.
 pub(crate) const TITLE_CUSTOM_COVER_GX_TEXTURE_RESOURCE_OFFSET: usize = 0x10;
 
-// Mechanism and its version-anchored Scaleform identities live in `er-scaleform-hooks` (R8).
-// The product retains only the telemetry readers used by its runtime-oracle writer.
+// The mechanism lives in `er-scaleform-hooks`; only its telemetry readers are here.
 pub(crate) use er_telemetry_core::counters::SCALEFORM_DESC_ADVANCE_INSTALLED;
 pub(crate) use er_telemetry_core::counters::SCALEFORM_DESC_PROVIDER_NULL_HITS;
 /// Read-only latch of the native CSFakeLoadingScreen singleton visible during the black/progress
@@ -468,9 +440,8 @@ pub(crate) use er_telemetry_core::counters::RENDER_LOADING_LAYER_VISIBLE_SLOTS_M
 /// hide the world teardown/rebuild behind the now-loading UI. RE'd from its ctor (1.16.2 0x140bbeee0,
 /// vtable 0x142b803b8; not re-measured on 2.7.2.0) which is called from `CSDrawStep`, so this object lives in the render pipeline, not
 /// the menu system. `visible` (+0x8) is the byte the draw step checks to decide whether to draw the cover;
-/// the ctor inits it to 0 and the map-load system raises it while a load is in flight. Clearing it exposes
-/// whatever the renderer is drawing underneath (the "disable the loading screen, watch the world pop in"
-/// experiment). Singleton = `*(base + RuntimeGlobalRva::FakeLoadingScreenSingleton)`.
+/// the ctor inits it to 0 and the map-load system raises it while a load is in flight.
+/// Singleton = `*(base + RuntimeGlobalRva::FakeLoadingScreenSingleton)`.
 #[repr(C)]
 pub(crate) struct CSFakeLoadingScreenImp {
     pub(crate) vftable: usize,
@@ -495,21 +466,14 @@ const _: () = assert!(core::mem::offset_of!(CSFakeLoadingScreenImp, visible) == 
 /// /rdx/) -> u8` (1 = bound; producer then lists the rti).
 #[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
 pub(crate) const LOADING_BG_REPLACE_BIND_RVA: usize = 0xd6cc70;
-// `CREATE_TPF_RESCAP_RVA` moved to `er_loading_portrait_core::tpf_textures` with the loading-cover
-// crate extraction, beside `CREATE_TPF_RES_CAP_RVA` (its only alias) and the cover texture keys
-// that are its only readers. `constants.rs`'s glob puts it back in this flat namespace.
 /// `CS::TpfFileCap::TpfFileCap` ctor (2.7.2.0 0x140225f60, same rva as 1.16.2). `fn(this: *mut /0x98
 /// from MainHeap/, loadTask=0) -> this`; only inits the FD4FileCap base and zeroes `+0x90`.
 #[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
 pub(crate) const TPF_FILE_CAP_CTOR_RVA: usize = 0x225f60;
-// `GAME_HEAP_ALLOC_RVA` moved to `er_game_base::rva` with the software keyboard, its only caller,
-// which now lives in `er-quit-menu-core` so a standalone quit-menu shell can open the link field.
 /// `DLString<wchar_t>::substr` (2.7.2.0 0x140116c70, same rva as 1.16.2). `fn(dest /rcx/, src /rdx/,
 /// start /r8 = 0/, count /r9 = usize::MAX = to-end/) -> dest`; copies the symbol into the rti symbol.
 #[allow(dead_code)] // Retained RE address: decoded from the game binary, no live caller today.
 pub(crate) const DLSTRING_WCHAR_SUBSTR_RVA: usize = 0x116c70;
-// `GLOBAL_TpfRepository` singleton pointer (deref -> rcx for CreateTpfResCap) is defined below as
-// the existing `GLOBAL_TPF_REPOSITORY_RVA` (2.7.2.0 0x3d7b048).
 /// `GLOBAL_MainHeapAllocator` singleton pointer (data, 2.7.2.0 0x143d8e380; identical RVA to the repo's
 /// `runtime_heap_allocator`). Deref -> the allocator object for the 0x98-byte TpfFileCap allocation.
 pub(crate) const GLOBAL_MAIN_HEAP_ALLOCATOR_RVA: usize =
@@ -543,8 +507,6 @@ pub(crate) const TPF_FILE_CAP_ALLOC_ALIGN: usize = 8;
 
 
 
-// Relocated from constants/portrait_lookat.rs (portrait crate split): the title-cover
-// Scaleform bind-observer block is title-cover domain and stays product-side.
 /// Passive observer for native Scaleform image-symbol -> system texture bindings.
 /// 2.7.2.0 `FUN_1407464c0`. It receives an owning resource/list field
 /// in rcx and a pair of DLString<char> values in rdx. Do not call it from product code; observe native
@@ -563,11 +525,6 @@ pub(crate) static TITLE_SCALEFORM_BIND_OBSERVER_LAST_SYMBOL_PTR: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub(crate) static TITLE_SCALEFORM_BIND_OBSERVER_LAST_TARGET_PTR: AtomicUsize =
     AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
-/// Experimental visible-surface bind rewrite for the replayed ProfileSelect cover: the native
-/// SYSTEX profile texture normally targets `MENU_DummyProfileFace_01`; rewrite slot0 to the
-/// visibly placed `MENU_FL_40135_Profile` surface and expose it as a distinct oracle.
+/// The visibly placed ProfileSelect profile surface (the native SYSTEX profile texture targets
+/// `MENU_DummyProfileFace_01`).
 pub(crate) const TITLE_PROFILE_VISIBLE_SURFACE_SYMBOL: &str = "MENU_FL_40135_Profile";
-// The four counters that were meant to record that rewrite -- _BIND_REWRITES, _BIND_LAST_OWNER,
-// _BIND_LAST_PAIR, _BIND_LAST_SYMBOL_PTR -- were removed 2026-08-31. The rewrite above was never
-// implemented, so none of them had a write site and the five oracles they fed reported absence
-// forever. The symbol constant is kept: title_resources_stats_text.rs genuinely uses it.

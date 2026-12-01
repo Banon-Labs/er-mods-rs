@@ -1,11 +1,9 @@
 use crate::prelude::*;
 
 // ---------------------------------------------------------------------------------------------------
-// Camera lever (custom profile-portrait viewport). Verified RE 2026-06-29 -- bd
-// `camera-lever-RE-VERIFIED-offsets-and-call-addrs-2026-06-29`. The interactive-face roadmap's camera
-// function addresses were garbled (dump-vs-deobf space confusion). The RE was read on the 1.16.1
-// Ghidra runtime dump (`pc_eldenring_runtime.1.16.1.exe`); every address in this file is the 2.7.2.0
-// function with the same bytes.
+// Custom profile-portrait camera. RE read 2026-06-29 on the 1.16.1 Ghidra runtime dump
+// (`pc_eldenring_runtime.1.16.1.exe`); every address here is the 2.7.2.0 function with the same
+// bytes.
 //
 // The `CSMenuProfModelRend` ctor (0x140bbfb20) sets the orbit camera once from
 // `MenuOffscrRendParam` via `0x140bbfca0`, which (a) writes the orbit fields below, (b) builds a view
@@ -21,9 +19,8 @@ pub const PROFILE_CAM_TARGET_W_OFFSET: usize = 0x9c0;
 /// Orbit distance (f32). Consumed sign-flipped by the matrix builder (camera sits behind the target);
 /// a smaller value = closer.
 pub const PROFILE_CAM_DISTANCE_OFFSET: usize = 0x9c4;
-/// Orbit yaw (f32, radians) -- horizontal turn (Y-axis rotation in the matrix builder). Confirmed by
-/// the 2026-06-29 runtime smoke: a large delta on the other field (+0x9cc) shifted the framing
-/// vertically, so +0x9c8 is yaw and +0x9cc is pitch (corrects the initial swapped labels).
+/// Orbit yaw (f32, radians) -- horizontal turn (Y-axis rotation in the matrix builder). Runtime
+/// check 2026-06-29: a large delta on +0x9cc shifted the framing vertically, so +0x9cc is pitch.
 pub const PROFILE_CAM_YAW_OFFSET: usize = 0x9c8;
 /// Orbit pitch (f32, radians) -- vertical tilt (X-axis rotation in the matrix builder).
 pub const PROFILE_CAM_PITCH_OFFSET: usize = 0x9cc;
@@ -47,33 +44,18 @@ pub const PROFILE_CAM_BUILD_MATRIX_RVA: usize = 0xbbff90;
 /// pure CPU state (no GPU submit / allocation / lock) -- safe on the CSTaskImp game thread; it is the
 /// exact path the engine runs at renderer construction.
 pub const PROFILE_CAM_PUSH_RVA: usize = 0xbbc040;
-/// Custom-viewport transform applied to the engine's latched baseline orbit. Produces a visibly closer,
-/// tilted portrait framing vs the engine's straight-on default. These exact values are the framing the
-/// user approved in the 2026-06-29 runtime smoke (a tight zoom with a strong upward pitch into the
-/// face); the deltas are correctly named after the pitch/yaw fix and remain free knobs to retune.
-// Zoom-out (2026-06-30, user: loading-screen face was way too zoomed -- only forehead/eyes visible).
-// Pull the camera back past the engine baseline (>1.0) to a head-and-shoulders product shot, and drop the
-// strong upward pitch that framed the forehead. Free knobs -- retune from the user's image.
-// Zoom-out again (2026-07-06, user): a character with a massive-head helmet filled the entire frame at
-// 1.7, leaving no background -- so the depth mask cut nothing (unkeyed) and every frame was rejected, i.e.
-// the render was fine but the framing starved the keyer. Pull back generously so even the biggest head
-// leaves background margin for the depth key. The overlay aspect-covers the keyed RT, so a smaller head
-// in the RT still composites; a head with no surrounding background does not.
-// Zoom out for the body (2026-09-07, user: "All I wanted to do was see more of the character's
-// legs"). At 6.0 the character's alpha filled 1540 of the offscreen render's 1542 rows (measured:
-// `box=(270,0)-(1167,1539)` in a 1542-square RT), so the legs were not merely mis-composited -- they
-// were outside the render entirely and no amount of blit arithmetic could recover them. This is the
-// only knob that changes what the RT contains.
+/// Transform applied to the engine's latched baseline orbit. The distance scale is the only knob
+/// that changes what the RT contains: the depth key needs background margin around even a large
+/// helmet, and at 6.0 the character filled 1540 of the RT's 1542 rows (measured
+/// `box=(270,0)-(1167,1539)`), cutting off the legs.
 pub const PROFILE_CAM_DISTANCE_SCALE: f32 = 8.0;
-/// Slight vertical tilt only (was 0.40 = a forehead close-up).
+/// Slight vertical tilt only.
 pub const PROFILE_CAM_PITCH_DELTA_RAD: f32 = 0.05;
-/// Head-on by default (2026-06-30, user): zero horizontal turn so the camera faces the character
-/// straight-on (was -0.06, a slight off-axis turn).
+/// Head-on: no horizontal turn.
 pub const PROFILE_CAM_YAW_DELTA_RAD: f32 = 0.0;
 pub const PROFILE_CAM_FOV_SCALE: f32 = 1.0;
-/// Per-slot latched baseline orbit, captured once (before the first override write) so every per-tick
-/// override is derived from an immutable baseline -- drift-free and clobber-proof even if a refresh
-/// re-runs the engine camera setup. `Copy` so the array-repeat initializer below is const.
+/// Per-slot baseline orbit, latched once before the first override write, so every override
+/// derives from it even if a refresh re-runs the engine camera setup.
 #[derive(Clone, Copy, Debug)]
 pub struct ProfileCamBaseline {
     pub target: [f32; 3],
@@ -91,12 +73,8 @@ pub use er_telemetry_core::counters::PROFILE_CAM_LATCHED_MASK;
 pub static PROFILE_CAM_LAST_SLOT: AtomicUsize = AtomicUsize::new(TITLE_OWNER_SCAN_START_ADDRESS);
 pub use er_telemetry_core::counters::PROFILE_CAM_LAST_MATRIX_OK;
 
-/// The camera values the last apply actually wrote, as `f32` bits (see the counters' own docs for the
-/// transport). The mask/apply counters above prove the override ran; these say what it ran with, which
-/// is the only way an artifact set can answer "is the portrait camera identical for every character?".
-/// The engine baseline they derive from comes from `MenuOffscrRendParam` row 20 for all ten slots, so
-/// the expectation is that every slot reports the same seven numbers -- and a slot that does not is
-/// the interesting one.
+/// The camera values the last apply wrote, as `f32` bits. The baseline comes from
+/// `MenuOffscrRendParam` row 20 for all ten slots, so every slot should report the same seven.
 pub use er_telemetry_core::counters::PROFILE_CAM_LAST_DISTANCE_BITS;
 pub use er_telemetry_core::counters::PROFILE_CAM_LAST_FOV_BITS;
 pub use er_telemetry_core::counters::PROFILE_CAM_LAST_PITCH_BITS;
@@ -110,12 +88,10 @@ pub use er_telemetry_core::counters::PROFILE_CAM_LAST_YAW_BITS;
 /// `0x141adca20` -> `0x140ccd190(dst = *(offscreenRend+0x20) + 0xd0, src = *(offscreenRend+0x28))`.
 /// The leading 4x4 view matrix at +0x00 is written by `0x141a56bf0` (copies exactly 0x40 bytes); the
 /// 1280x720 (0x500x0x2d0) viewport rects and the fov/aspect copies are written by `0x140b13d40`.
-/// Fields named where the RE is confident; the rest are kept as offset-named `u32`/`f32` so the exact
-/// layout is preserved and editable as future RE resolves them. This represents the 0xc4 bytes
-/// `0x140ccd190` copies; the containing allocation may be larger. `#[repr(C)]` with all-4-byte fields
+/// Fields are named where the RE is confident, offset-named otherwise. This is the 0xc4 bytes
+/// `0x140ccd190` copies; the allocation may be larger. `#[repr(C)]` with all-4-byte fields
 /// keeps every field naturally aligned at its true offset (the engine reads some as unaligned u64).
-/// Documentary/layout type: never constructed at runtime (the engine populates the real block) -- kept
-/// for future view/use/edit, with the size/align asserts below as the compile-time layout guard.
+/// Layout record only, never constructed; the asserts below guard it.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]

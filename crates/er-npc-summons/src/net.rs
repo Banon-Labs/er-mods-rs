@@ -1,7 +1,6 @@
-//! Companions across a Seamless session, game side: the summoner tells the other players running
-//! this DLL what each of its companions is, and a peer dresses and names the copies the game
-//! builds from packet 78. What is said and how it is matched is `er_npc_summons_core::net`; this
-//! module carries it over Steam ([`crate::steam`]) and into the `CreateSummonChr` detour.
+//! Companions across a Seamless session, game side: carries `er_npc_summons_core::net` over Steam
+//! ([`crate::steam`]) and into the `CreateSummonChr` detour, so peers dress and name the copies the
+//! game builds from packet 78.
 //!
 //! * Summoner: [`set_roster`] on every config read, [`announce_built`] from inside the detour for
 //!   each companion built (before `BuddyGenerator` reaches its own broadcast), and a state message

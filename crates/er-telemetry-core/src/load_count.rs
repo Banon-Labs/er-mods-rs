@@ -1,61 +1,41 @@
-//! Load-count witnesses and the cross-check that makes them contradict each other out loud.
+//! Load-count witnesses, the session's total world loads, and the cross-check that flags their
+//! contradictions.
 //!
-//! Why this exists. A captured 3-load session (boot Continue + two System->Quit->Load-Profile
-//! reloads of the same save slot) produced these numbers in one telemetry file:
+//! The narrow counts and what they are, from a captured 3-load session (boot Continue + two
+//! System->Quit->Load-Profile reloads of the same slot):
 //!
 //! ```text
 //! system_quit_profile_load_activate_count  4   2 picker browse/pick steps + 2 slot arms
-//! system_quit_continue_confirm_allow_count 3   forwarded confirms == THE TOTAL, boot included
+//! system_quit_continue_confirm_allow_count 3   forwarded confirms == the total, boot included
 //! oracle_current_load_epoch                2   switch-machine commits only; boot never counted
 //! oracle_save_picker_pick_count            2   picker file-picks; the boot load has none
 //! oracle_save_picker_resubmit_count        2   window resubmits after a pick
-//! oracle_switch_reload_committed           1   a BOOLEAN LATCH, reset per switch -- not a count
+//! oracle_switch_reload_committed           1   a boolean latch, reset per switch -- not a count
 //! ```
 //!
-//! Six fields, four values, all reachable when asking "how many loads". Every one was correct for
-//! its own event class -- and precisely because each was individually correct, nothing in the run
-//! noticed that recovering the number 3 required already knowing all six definitions. Two
-//! independent hand-derivations from that file landed on 2 and on ">=3". Neither is the answer.
+//! There is no same-slot dedupe in the load path (that run picked the same file twice, identical
+//! `len=28967888 hash=0x394158714daf526b`, both counted). `oracle_switch_reload_committed` is a
+//! one-shot `compare_exchange(0, 1)` latch cleared at the start of every switch, never a count.
 //!
-//! No counter was under-reporting. There is no same-slot dedupe anywhere in the load path: nothing
-//! keys on the loaded identity, and the captured run proves it -- the same save file was picked
-//! twice, at `+39864ms` and `+66532ms`, with identical `len=28967888 hash=0x394158714daf526b`, and
-//! both picks counted. The 2s are narrower event classes than the 3s, not lost loads.
-//!
-//! `oracle_switch_reload_committed` deserves its own warning: it is a one-shot `compare_exchange(0,
-//! 1)` latch cleared at the start of every switch, so it can never exceed 1 and can never agree with
-//! any count. Reading it as "1 reload" is not an off-by-N, it is a category error.
-//!
-//! The defect was never a miscount. The file published six narrow event counts, no total, and no
-//! statement of how the narrow counts compose into the total -- so the composition had to be
-//! reconstructed by hand, and a hand reconstruction is exactly what nobody audits.
-//!
-//! The decomposition. Every world load in a session is one forwarded `continue_confirm` call.
-//! That hook classifies each forward into exactly one of three buckets:
+//! Every world load in a session is one forwarded `continue_confirm` call, classified into exactly
+//! one of three buckets:
 //!
 //!   * `switch_reload_commits` -- a System->Quit->Load-Profile reload committed a fresh deserialize
 //!     (the switch machine was mid-flight). This is the only bucket the load epoch counts.
 //!   * `non_switch_forwards`   -- a Continue outside the switch machine: the boot/title load.
 //!   * `world_up_forwards`     -- a confirm that arrived while the previous world was still up (a
-//!     state we never drive; previously logged and counted by nothing).
+//!     state we never drive).
 //!
-//! so `forwards == switch_commits + non_switch + world_up`, exactly, by construction. That identity
-//! is the load-count audit: violate it and a load landed in no bucket or was counted twice.
+//! so `forwards == switch_commits + non_switch + world_up` by construction; a violation means a
+//! load landed in no bucket or was counted twice.
 //!
-//! The epoch is an index, not a count. `oracle_current_load_epoch` is
-//! `SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT`, incremented only inside the switch machine.
-//! The boot load does not increment it. So in a session whose loads are (boot, reload, reload) it
-//! reads 2 -- which is simultaneously "2 switch reloads committed" and "the current load is index 2,
-//! zero-based". `total = epoch + 1` therefore holds only while a session performs exactly one
-//! non-switch load, and silently lies otherwise (a telemetry-only run with no character load, or any
-//! second non-switch Continue). Read [`LoadCountWitnesses::total_world_loads`] instead; it needs no
-//! such assumption.
+//! The epoch is an index, not a count: `oracle_current_load_epoch` is
+//! `SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT`, incremented only inside the switch machine, so
+//! `total = epoch + 1` holds only with exactly one non-switch load. Read
+//! [`LoadCountWitnesses::total_world_loads`] instead.
 //!
-//! What the epoch still cannot tell YOU: whether those loads succeeded. Two captured runs both read
-//! `oracle_current_load_epoch = 2`; one reached world residency three times, the other reached it
-//! once and softlocked. The epoch counts commits, not outcomes, so equal epochs across runs mean
-//! "both reached a third load attempt" and nothing whatsoever about whether the worlds came up. Any
-//! cross-run claim resting on epoch equality alone is void.
+//! The epoch counts commits, not outcomes: two captured runs both read epoch 2, one reaching world
+//! residency three times, the other once and softlocking.
 
 /// One failed load-count invariant. Bit flags rather than a message so the set survives as a single
 /// integer in telemetry and can be asserted on exactly in tests.
@@ -74,13 +54,8 @@ impl LoadCountMismatch {
     /// `picker_activations > 0`. Each in-game-picker activation produces at most one of those
     /// outcomes, so their sum cannot exceed the activation count.
     ///
-    /// The zero-activation exemption is not laziness -- it is measured. A captured run on the
-    /// OS-native picker surface recorded 2 picks with 0 picker activations, because an OS file-dialog
-    /// pick never passes through the ProfileLoadDialog activate hook that increments the activation
-    /// counter. Asserting unconditionally would fire on every OS-picker run and make this whole
-    /// mismatch field untrustworthy on arrival, which is precisely the failure being fixed. Zero
-    /// picker activations therefore means "the picks came from another surface, so the in-game
-    /// invariant does not apply", not "the invariant held".
+    /// Zero activations is exempt: an OS file-dialog pick never passes through the
+    /// ProfileLoadDialog activate hook (a captured OS-picker run recorded 2 picks, 0 activations).
     pub const PICKER_OUTCOMES: u32 = 1 << 2;
     /// `switch_commits > 0` while `forwards == 0`. Every commit forwards a confirm, so a commit with
     /// no forward behind it means the total-load witness itself stopped counting.
@@ -166,11 +141,8 @@ pub struct LoadCountWitnesses {
 }
 
 impl LoadCountWitnesses {
-    /// The number this whole module exists to publish: world loads this session, boot included.
-    ///
-    /// Do not derive this from the activation count. Activations are per browse step and per slot
-    /// arm, so `activations / 2` matches the load count only in a session with zero directory
-    /// navigation -- true of the captured run by luck (`repopulates == 0`), false in general.
+    /// World loads this session, boot included. Not `activations / 2`: activations are per browse
+    /// step and per slot arm.
     pub fn total_world_loads(&self) -> usize {
         self.continue_confirm_forwards
     }
@@ -412,7 +384,7 @@ mod tests {
     /// The OS-native picker surface: picks arrive from an OS file dialog, never through the
     /// ProfileLoadDialog activate hook, so `picker_activations` is 0 while `picks` is not. Taken from
     /// a captured run (`oracle_save_picker_surface = 1`, picks 2, activations 0 of 2 total, all
-    /// slot). Must not fire -- an unconditional check here would alarm on every OS-picker run.
+    /// slot). Must not fire.
     #[test]
     fn os_picker_picks_without_in_game_activations_do_not_fire() {
         let os_surface = LoadCountWitnesses {
