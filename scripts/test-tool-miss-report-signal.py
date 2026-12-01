@@ -82,6 +82,11 @@ def chain_after(prompt: str, tool_use_id: str) -> Chain:
 
 
 def main() -> int:
+    # Cap the cores and Go threads the evaluations below take (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-tool-miss-report-signal")
     tmp = Path(tempfile.mkdtemp(prefix="tool-miss-test-"))
     try:
         p = chain_after(REPORT, "toolu_a").write(tmp / "a.jsonl")

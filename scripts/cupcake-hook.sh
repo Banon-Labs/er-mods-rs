@@ -108,6 +108,16 @@ set -uo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 CUPCAKE_BIN="${CUPCAKE_BIN:-cupcake}"
 
+# Cap what this takes: every tool call runs this evaluation, and the `opa build` inside it took most
+# of the machine while the user played (2026-10-16). Idle I/O and a cap on Go's threads, but no
+# lowered priority, which starves a guard past the harness's timeout; see `cpu_courtesy_hook`.
+# Best effort, like the rest of the courtesy: a missing library leaves the hook as it was.
+if [ -r "$repo_root/scripts/lib/cpu-courtesy.sh" ]; then
+	# shellcheck source=lib/cpu-courtesy.sh
+	# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+	. "$repo_root/scripts/lib/cpu-courtesy.sh" && cpu_courtesy_hook
+fi
+
 # The whole normalisation, as one program so the hook still costs a single python start.
 # `--normalize-only` runs it and stops, which is how scripts/test-cupcake-hook-shim.py gets
 # at the real code for its span cases instead of a second transcription that could drift.

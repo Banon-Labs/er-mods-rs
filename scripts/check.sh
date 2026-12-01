@@ -1350,6 +1350,11 @@ bash "$repo_root/scripts/test-er-push-watched-ref-carries-work.sh"
 # make that true are invisible from the process that sets them. See the header of
 # scripts/test-cpu-courtesy.sh.
 bash "$repo_root/scripts/test-cpu-courtesy.sh"
+# ...and a script that starts cupcake or opa applies that courtesy itself, because an agent runs
+# the cupcake suites directly: on 2026-10-16 two of them, uncapped, took the load average to 93
+# on 16 cores while the user played. See the header of scripts/check-cupcake-courtesy.py.
+python3 "$repo_root/scripts/check-cupcake-courtesy.py" --selftest
+python3 "$repo_root/scripts/check-cupcake-courtesy.py"
 # Telemetry honesty: no counter may be read to emit an oracle while written nowhere. Selftest first,
 # so the gate is never trusted on its own say-so.
 python3 "$repo_root/scripts/check-oracle-writers.py" --selftest

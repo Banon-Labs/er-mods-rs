@@ -118,6 +118,11 @@ def blocked(reply: dict) -> bool:
 
 
 def main() -> int:
+    # Cap the cores and Go threads the hook runs below take (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-cupcake-hook-engine-failure")
     if shutil.which("cupcake") is None or shutil.which("git") is None:
         print("SKIP cupcake or git not on PATH")
         return 0

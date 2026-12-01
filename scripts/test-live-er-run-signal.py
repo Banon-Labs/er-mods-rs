@@ -92,6 +92,11 @@ def denied(event: dict) -> bool:
 
 
 def main() -> int:
+    # Yield the CPU before the first evaluation (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-live-er-run-signal")
     fails = 0
     with tempfile.TemporaryDirectory() as tmp:
         profile = Path(tmp) / "signal-test.me3"

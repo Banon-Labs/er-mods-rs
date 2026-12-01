@@ -912,6 +912,13 @@ def main() -> int:
     # Flushed, and first: buffered output does not survive SIGKILL, and this notice is worth
     # nothing if the cap eats it.
     print(FOREGROUND_CAP_NOTICE, flush=True)
+    # Yield the CPU before the first of 176 evaluations (scripts/check-cupcake-courtesy.py).
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-cupcake-policies")
     # First and cheapest: a signal that cannot be exec'd turns its policies off in production while
     # every other gate here stays green, so there is no point spending 237 CPU-seconds before
     # asking whether the signals can run at all.
