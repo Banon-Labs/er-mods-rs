@@ -1010,6 +1010,67 @@ def main() -> int:
         live=("bboard1",), **stop,
     )
 
+    # A blank reply answering a halt (~/AGENTS.md, user directive 2026-11-17: one U+00A0 when nothing
+    # new can be done) names nothing by construction. Measured 2026-11-30, session 9853a628: halted
+    # here as UNNAMEDPAUSE again and again. It is judged by the stop loop's latest message that said
+    # something, and anything started after that message still has to be named.
+    nbsp = " "
+    named_pause = board_run + [assistant_text("Blocked on bboard1, the board run.")]
+    unnamed_pause = board_run + [assistant_text("Blocked on the board run.")]
+    reprompt = {"type": "user", "isMeta": True, "message": {"role": "user", "content":
+                "[Your previous response had no visible output. Please continue and produce a "
+                "user-visible response.]"}}
+    expect(
+        "blank-reply-after-a-halt-that-followed-a-naming-pause-is-clean",
+        named_pause + [stop_feedback_meta("some other guard"), assistant_text(nbsp)],
+        lambda o: o == "",
+        "the message before the halt named bboard1; the lone U+00A0 adds nothing to name",
+        live=("bboard1",), **stop,
+    )
+    expect(
+        "blank-reply-blank-again-after-the-visible-output-reprompt-is-clean",
+        named_pause + [stop_feedback_meta("some other guard"), assistant_text(" "), reprompt,
+                       assistant_text(" ")],
+        lambda o: o == "",
+        "the 2026-11-30 shape as stored: U+0020, then the harness's reprompt, then U+0020 again",
+        live=("bboard1",), **stop,
+    )
+    expect(
+        "blank-reply-after-a-halt-on-a-pause-that-named-nothing-gets-the-report",
+        unnamed_pause + [stop_feedback_meta("Your closing message pauses but names nothing"),
+                         assistant_text(nbsp)],
+        lambda o: o.startswith("UNNAMEDPAUSE:") and "bboard1 (main session:" in o,
+        "no message of the stop loop named bboard1, so the blank reply is still halted",
+        live=("bboard1",), **stop,
+    )
+    # A backgrounded Bash or an Agent in the blank reply's own turn is substantive work, which is
+    # not a pause at all; a Monitor is not, and an agent launched in an earlier turn of the loop
+    # is still after the naming message.
+    expect(
+        "blank-reply-after-a-monitor-started-in-its-own-turn-gets-the-report",
+        named_pause + [stop_feedback_meta("some other guard")] + monitor_launch
+        + [assistant_text(nbsp)],
+        lambda o: o.startswith("UNNAMEDPAUSE:") and "bboard1 (main session:" in o,
+        "Monitor bmon7 started after the message that named bboard1, which cannot have named it",
+        live=("bboard1",), **stop,
+    )
+    expect(
+        "blank-reply-after-an-agent-started-earlier-in-the-loop-gets-the-report",
+        named_pause + [stop_feedback_meta("some other guard")]
+        + agent_launch("toolu_agent2", "a7ee0011223344bb", "Port the guard")
+        + [assistant_text(" "), stop_feedback_meta("some other guard"), assistant_text(nbsp)],
+        lambda o: o.startswith("UNNAMEDPAUSE:") and "a7ee0011223344bb" in o,
+        "an agent launched after the naming message is new work the loop never named",
+        live=("bboard1",), **stop,
+    )
+    expect(
+        "blank-reply-to-the-users-own-prompt-gets-the-report",
+        named_pause + [typed("How is it going?"), assistant_text(nbsp)],
+        lambda o: o.startswith("UNNAMEDPAUSE:") and "bboard1" in o,
+        "only a halt opens a stop loop; a blank answer to the user is judged as itself",
+        live=("bboard1",), **stop,
+    )
+
     # (24) 2026-10-30: the harness logs an `api-request-blob` copy of each message it sends, written
     # after that message's tool_result. A `run_in_background` Bash that finished ("exit 0") was booked
     # again from its blob copy, never got a second result, and stayed "live"; the closing report after

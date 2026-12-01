@@ -930,6 +930,46 @@ CASES = [
         "the same copier still running, and the closing message names b31ydejza with the reason "
         "it is still needed -- must NOT halt",
     ),
+    # A Stop loop answered with a lone no-break space (user directive 2026-11-17, ~/AGENTS.md
+    # "Retrospectives And Blockers"): after a halt that nothing new in the turn can satisfy, the reply
+    # is U+00A0 and nothing else. In session 9853a628 on 2026-11-30 the reply was halted again, by
+    # no_unexplained_running_tasks and by `ER-EFFECTS-PAUSE-NAMES-BLOCKER`, though the message before
+    # the halt had named what ran. scan.stop_loop_blank_reply finds that earlier message.
+    Case(
+        "nbsp_reply_after_named_task.jsonl",
+        None,
+        "a lone U+00A0 after a Stop hook halt, where the closing message before the halt named the "
+        "copier b31ydejza with its reason and nothing has started since: the stop loop already "
+        "accounted for it, so it must NOT halt",
+    ),
+    Case(
+        "nbsp_reply_after_named_task.jsonl",
+        None,
+        "the same reply while a real process writes tasks/b31ydejza.output: the pause-names-blocker "
+        "half reads the process table, and the earlier message named that shell, so it must NOT halt",
+        live=("b31ydejza",),
+    ),
+    Case(
+        "nbsp_reply_after_reprompt.jsonl",
+        None,
+        "the 2026-11-30 shape as the transcript stores it: the blank reply is one U+0020, and the "
+        "harness answered the first with '[Your previous response had no visible output ...]', which "
+        "made the second a pause to ER-EFFECTS-PAUSE-NAMES-BLOCKER. The loop's earlier message named "
+        "b31ydejza, so it must NOT halt",
+        live=("b31ydejza",),
+    ),
+    Case(
+        "nbsp_reply_unnamed_task.jsonl",
+        "Background tasks you started are still running",
+        "a lone U+00A0 answering the halt that asked for b31ydejza to be named, when no message of "
+        "the stop loop ever named it: the blank reply hides an unaccounted task, so it halts",
+    ),
+    Case(
+        "nbsp_reply_after_new_task.jsonl",
+        "bp6zx2fcc",
+        "a lone U+00A0 after a halt where the earlier message named b31ydejza, but the reply's own "
+        "turn started Monitor bp6zx2fcc that no message names: it halts and the reason lists it",
+    ),
     Case(
         "unclosed_finished_agent.jsonl",
         "Subagents you launched have finished and you have not closed them: a4d14f2d4d71a5ba0",

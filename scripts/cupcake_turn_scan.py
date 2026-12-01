@@ -284,6 +284,99 @@ def last_text_turn(turns: list[Turn]) -> Turn | None:
     return None
 
 
+# --- a Stop loop answered with a blank reply --------------------------------------------------
+#
+# ~/AGENTS.md, "Retrospectives And Blockers" (user directive 2026-11-17): when a Stop hook halts
+# again with the same feedback and nothing new can be done this turn, the reply is exactly one
+# no-break space (U+00A0) and nothing else. A guard whose demand is that the closing message name
+# something finds nothing to read in that reply and halts it again. Measured in session 9853a628 on
+# 2026-11-30: the reply was halted by ER-EFFECTS-NO-UNEXPLAINED-RUNNING-TASKS and
+# ER-EFFECTS-PAUSE-NAMES-BLOCKER, turn after turn.
+#
+# Blank means whitespace only, of any kind. Every whitespace-only reply in the 250 newest
+# transcripts under ~/.claude/projects (13, surveyed 2026-11-30) is stored as one U+0020, and no
+# assistant text in them holds a U+00A0, so the transcript does not keep the no-break space the
+# instruction asks for. str.strip() removes both.
+#
+# The stop loop. The harness opens the turn after a halt with the Stop hook's feedback, an `isMeta`
+# user event "Stop hook feedback:\n...", and answers a blank reply it did not halt with another
+# `isMeta` one, "[Your previous response had no visible output. Please continue and produce a
+# user-visible response.]" (both measured in session 9853a628). A turn opened by either belongs to
+# the same loop as the turn before it; the loop's first turn is the one opened by anything else.
+STOP_LOOP_OPENER_RE = re.compile(
+    r"\A\s*(?:Stop hook feedback:|\[Your previous response had no visible output\b)"
+)
+
+
+def is_blank_reply(text: str) -> bool:
+    """Non-empty text that is whitespace only (U+00A0 and U+0020 alike)."""
+    return bool(text) and not text.strip()
+
+
+def opens_stop_loop_turn(ev: dict | None) -> bool:
+    """The harness's own `isMeta` prompt that continues a stop loop: a Stop hook's feedback, or its
+    request for visible output after a blank reply."""
+    if not isinstance(ev, dict) or not ev.get("isMeta"):
+        return False
+    content = ev.get("message", {}).get("content")
+    if isinstance(content, list):
+        content = "\n".join(
+            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+        )
+    return isinstance(content, str) and bool(STOP_LOOP_OPENER_RE.match(content))
+
+
+@dataclass
+class StopLoopReply:
+    """A blank reply ending a turn of a stop loop, and what the loop said before it."""
+
+    earlier: str     # the loop's latest closing message that is not blank
+    earlier_at: int  # event index of that message's last text block
+
+
+def stop_loop_blank_reply(events: list[dict]) -> StopLoopReply | None:
+    """When the transcript's last turn ends on a blank reply and was opened by a Stop hook's
+    feedback (or the harness's request for visible output), return the latest closing message of an
+    earlier turn of the same stop loop that is not blank. None otherwise: the last turn did not end
+    on a blank reply, it is not part of a stop loop, or nothing in the loop said anything.
+
+    A guard that halts a closing message for not naming something judges `earlier` in place of the
+    blank reply, and still halts for anything that started after `earlier_at`: the earlier message
+    cannot have named it. A blank reply to the user's own prompt is never admitted this way.
+    """
+    # Each turn: [opening event, runs, ends on text]; a run is [text, index of its last block].
+    turns: list[list] = [[None, [], False]]
+    for index, ev in enumerate(events):
+        if is_real_user_prompt(ev):
+            turns.append([ev, [], False])
+            continue
+        if ev.get("type") != "assistant":
+            continue
+        for block in ev.get("message", {}).get("content", []) or []:
+            if not isinstance(block, dict):
+                continue
+            cur = turns[-1]
+            if block.get("type") == "text" and block.get("text"):
+                if cur[2]:
+                    cur[1][-1][0] += "\n\n" + block["text"]
+                    cur[1][-1][1] = index
+                else:
+                    cur[1].append([block["text"], index])
+                    cur[2] = True
+            elif block.get("type") == "tool_use":
+                cur[2] = False
+    last = turns[-1]
+    if not last[2] or not is_blank_reply(last[1][-1][0]) or not opens_stop_loop_turn(last[0]):
+        return None
+    for j in range(len(turns) - 2, -1, -1):
+        opener, runs, _ = turns[j]
+        if runs and not is_blank_reply(runs[-1][0]):
+            return StopLoopReply(runs[-1][0], runs[-1][1])
+        if not opens_stop_loop_turn(opener):
+            break
+    return None
+
+
 # --- replay over past transcripts -------------------------------------------------------------
 #
 # A Stop classifier's `--replay` judges every closing message of the newest transcripts, to find

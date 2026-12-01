@@ -21,6 +21,11 @@
 # sentence (or line) that names it carries at least four other words -- the reason it is still
 # needed. A bare id list ("bx1 bx2") is not a reason. Ids are matched as whole tokens anywhere in
 # the closing run, backticks included, since that is how an id is normally written.
+#
+# A blank reply that answers a Stop hook's halt -- the lone U+00A0 ~/AGENTS.md asks for when nothing
+# new can be done (stored as whitespace; see cupcake_turn_scan.stop_loop_blank_reply) -- is judged by
+# the latest closing message of the same stop loop that said something, and any task launched after
+# that message still halts.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT
@@ -51,6 +56,13 @@ turns = scan.split_turns(events)
 turn = turns[-1] if turns else None
 closing = turn.text_runs[-1] if turn is not None and turn.text_runs else ""
 
+# A blank reply answering a Stop hook's halt (~/AGENTS.md: one U+00A0 when nothing new can be done)
+# is judged by the stop loop's latest closing message that said something: a task it named with a
+# reason stays accounted for. A task started after that message is never accounted for by it.
+blank = scan.stop_loop_blank_reply(events)
+if blank is not None:
+    closing = blank.earlier
+
 MIN_REASON_WORDS = 4
 WORD_RE = re.compile(r"[A-Za-z][A-Za-z'-]*")
 
@@ -68,7 +80,10 @@ def justified(task_id: str) -> bool:
     return False
 
 
-unexplained = [t for t in running if not justified(t.task_id)]
+unexplained = [
+    t for t in running
+    if not justified(t.task_id) or (blank is not None and t.launched_at > blank.earlier_at)
+]
 if not unexplained:
     sys.exit(0)
 
