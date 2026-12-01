@@ -3668,6 +3668,54 @@ def main() -> int:
             tool_name="Write",
         ))
 
+    # --- the same gate's one Rust exemption: an edit that only moves a `cfg` line ----------
+    #
+    # Neither instrument the gate accepts can measure which items a feature set compiles, so a
+    # `dead_code` repair used to need a game launch to license an attribute. The carve-out is
+    # decided from the Edit's own `old_string`/`new_string`, and its opa suite proves the
+    # comparison; these two prove it survives cupcake's WASM runtime, which is the half this
+    # policy has already watched go inert once.
+    #
+    # The allow case is the load-bearing one and it depends on no verdict at all -- that is the
+    # point of the carve-out. The deny case rests on the same assumption as the Bash denials
+    # above: a commit spends the measurement, so an unproven verdict is the normal state of a
+    # checkout.
+    gated_constant = (
+        "pub(crate) const TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA: usize =\n"
+        "    er_game_base::rva::TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA;"
+    )
+    gated_file = REPO_ROOT / "crates" / "er-quickload" / "src" / "constants" / "stats_panel_background.rs"
+    cases.extend([
+        PolicyCase(
+            "allow-edit-that-only-adds-a-feature-gate",
+            "",
+            True,
+            extra_tool_input={
+                "file_path": str(gated_file),
+                "old_string": gated_constant,
+                "new_string": '#[cfg(feature = "quit-rows")]\n' + gated_constant,
+            },
+            include_timeout=False,
+            tool_name="Edit",
+        ),
+        PolicyCase(
+            "deny-edit-that-carries-a-body-change-beside-a-feature-gate",
+            "",
+            False,
+            "no Frida measurement behind it",
+            extra_tool_input={
+                "file_path": str(gated_file),
+                "old_string": gated_constant,
+                "new_string": (
+                    '#[cfg(feature = "quit-rows")]\n'
+                    "pub(crate) const TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA: usize = 0x74b140;"
+                ),
+            },
+            include_timeout=False,
+            tool_name="Edit",
+        ),
+    ])
+
     # The GitHub attribution guard is machine-global (XDG config, Banon-Labs/cupcake-config), not
     # repo-local, so CI checkouts do not have it and a footerless gh body is (correctly) allowed
     # there. Exercise its heredoc-substitution fallback only where that policy is installed.
