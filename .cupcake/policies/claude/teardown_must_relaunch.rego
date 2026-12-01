@@ -253,7 +253,7 @@ teardown_alone_after_measurement if {
 invalid_run_reason_prefix := "--reason=invalid-run-"
 
 teardown_alone_declaring_invalid_run if {
-	teardown_alone_declaring(invalid_run_reason_prefix)
+	teardown_alone_declaring_allowing(invalid_run_reason_prefix, invalid_run_extra_flags)
 }
 
 # A standalone teardown that ends the run which stamped the commit about to be pushed. AGENTS.md
@@ -329,6 +329,11 @@ push_teardown_note := concat("", ["\n\n`push_teardown` signal: ", push_teardown]
 # The whole command is one teardown segment declaring `prefix`, optionally behind a `cd` and
 # followed by an output trim.
 teardown_alone_declaring(prefix) if {
+	teardown_alone_declaring_allowing(prefix, set())
+}
+
+# The same, with `extra_flags` admitted as words of the teardown segment.
+teardown_alone_declaring_allowing(prefix, extra_flags) if {
 	segments := [segment |
 		some segment in standalone_segments_for(tool_command())
 		norm_command_for(segment) != ""
@@ -339,9 +344,18 @@ teardown_alone_declaring(prefix) if {
 		not output_trim_segment(segment)
 	]
 	count(non_cd) == 1
-	teardown_segment_alone(non_cd[0])
+	teardown_segment_alone_allowing(non_cd[0], extra_flags)
 	declares_reason(non_cd[0], prefix)
 }
+
+# `--walked` overrides er-teardown.py's own refusal to kill a wedged game whose threads were never
+# walked, and an invalid run can be exactly that. Refused 2026-10-17 on `er-teardown.py --walked
+# --reason=invalid-run-unsupported-bmp-dll 2>&1 | tail -4`: a husk at 0 cpu ticks with a known
+# cause (a bettermultiplayer.dll built for 2.7.0.x loaded into 2.7.1.0), a kill the user ordered,
+# and no stall walk possible because the frida server was stale. The flag changes what the script
+# does, not what else the command does, so it is admitted for the invalid-run form only; the
+# measured, stamped and push forms still count it as trailing work.
+invalid_run_extra_flags := {"--walked"}
 
 declares_reason(segment, prefix) if {
 	some tok in split(norm_command_for(segment), " ")
@@ -385,6 +399,10 @@ cd_segment(segment) if {
 # command whose teardown is prose. What is left for the exception to decide is narrower, and
 # unchanged by either side: that this segment's only unexcused word is the script itself.
 teardown_segment_alone(segment) if {
+	teardown_segment_alone_allowing(segment, set())
+}
+
+teardown_segment_alone_allowing(segment, extra_flags) if {
 	contains(segment, "er-teardown.py")
 	words := [tok |
 		some tok in split(norm_command_for(segment), " ")
@@ -398,6 +416,7 @@ teardown_segment_alone(segment) if {
 		not redirect_word(words[i])
 		not reason_word(words, words[i])
 		not reason_value_at(words, i)
+		not words[i] in extra_flags
 	]
 	count(rest) == 1
 	token_names_teardown(rest[0])
