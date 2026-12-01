@@ -290,8 +290,8 @@ def last_text_turn(turns: list[Turn]) -> Turn | None:
 # again with the same feedback and nothing new can be done this turn, the reply is exactly one
 # no-break space (U+00A0) and nothing else. A guard whose demand is that the closing message name
 # something finds nothing to read in that reply and halts it again. Measured in session 9853a628 on
-# 2026-11-30: the reply was halted by ER-EFFECTS-NO-UNEXPLAINED-RUNNING-TASKS and
-# ER-EFFECTS-PAUSE-NAMES-BLOCKER, turn after turn.
+# 2026-11-30: the reply was halted by `ER-EFFECTS-NO-UNEXPLAINED-RUNNING-TASKS` and
+# `ER-EFFECTS-PAUSE-NAMES-BLOCKER`, turn after turn.
 #
 # Blank means whitespace only, of any kind. Every whitespace-only reply in the 250 newest
 # transcripts under ~/.claude/projects (13, surveyed 2026-11-30) is stored as one U+0020, and no
