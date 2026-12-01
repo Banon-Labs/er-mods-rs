@@ -563,22 +563,28 @@ def check_dead_logic_inventory() -> list[str]:
         "heredoc_terminated_between + protected_paths.heredoc_tag: DEAD (need an unquoted newline)"
     )
 
-    # (b) commands.heredoc_body_blanked finds a body by looking for "\n" + tag.
-    #     No unquoted newline survives, so it never fires, and a data heredoc's
-    #     body keeps its command-position characters.
-    blanked = opa_eval(
-        f"data.cupcake.system.commands.heredoc_body_blanked({json.dumps(delivered)})",
+    # (b) Revived, and kept here as the opposite assertion.
+    #     commands.heredoc_body_blanked found a body by looking for "\n" + tag, so it
+    #     never fired on delivered text and every data heredoc body reached the guards
+    #     as shell -- a commit message quoting `cargo check | grep error` was refused.
+    #     Its replacement, commands.heredoc_resolved, reads the delivered shape. This
+    #     asserts it still does, on the engine's own output: the body's pipe is gone.
+    typed_body = "git commit -q -F - <<'EOF'\nfix: x | y\nEOF"
+    delivered_body = eval_bash(typed_body)["delivered"]
+    if "\n" in delivered_body or "|" not in delivered_body:
+        raise Failure(f"the delivered shape of a commit heredoc changed: {delivered_body!r}")
+    resolved = opa_eval(
+        f"data.cupcake.system.commands.heredoc_resolved({json.dumps(delivered_body)})",
         COMMANDS_POLICY,
     )
-    if blanked is not UNDEFINED:
+    if not isinstance(resolved, str) or "|" in resolved:
         raise Failure(
-            "commands.heredoc_body_blanked now resolves a DELIVERED heredoc; the inventory "
-            f"says it cannot.\n  {blanked!r}"
+            "commands.heredoc_resolved no longer reads a DELIVERED heredoc body as data; "
+            f"the body's pipe is still there.\n  delivered {delivered_body!r}\n  resolved  {resolved!r}"
         )
     findings.append(
-        "commands.heredoc_body_blanked: DEAD for the delivered shape (need \"\\n\" + tag); "
-        "heredoc_resolved reads a delivered body only through heredoc_body_by_terminator, which "
-        "takes a quoted tag's body that carries a substitution, and otherwise falls through to the raw text"
+        "commands.heredoc_resolved: LIVE for the delivered shape (formerly heredoc_body_blanked, "
+        "dead until 2026-10-16 because it needed \"\\n\" + tag)"
     )
 
     # (c) Every command-position anchor in the git guards offers `\n` as an
@@ -689,6 +695,47 @@ SHIM_CASES = [
         f"cat <<'EOF' | bash\nbash {CHECK_SUITE}\nEOF",
         False,
         "The agent does not run",
+    ),
+    # Measured 2026-10-16: a commit message passed through
+    # `git commit -F -` was refused because its body quoted a build piped into grep in
+    # backticks. The body is the message, not shell. Written to a file here, because the
+    # commit gate (2026-10-17) refuses any commit carrying a heredoc, which would answer this
+    # case before the reading it pins.
+    (
+        "a message heredoc may quote a pipeline in backticks",
+        "cat > target/msg.txt <<'EOF'\nfix(x): stop reading this as shell\n\n"
+        "The old check ran `cargo check | grep error` and then rm -rf target.\nEOF",
+        True,
+        "",
+    ),
+    # Allowed in production before the same change: the backtick made the shim pass the
+    # command through untouched, the engine collapsed the newline after the terminator,
+    # and the push on the next line had no command position.
+    (
+        "a command after a heredoc whose body has a backtick is still a command",
+        f"cat > f.md <<'EOF'\nnotes `x`\nEOF\n{PUSH_MAIN}",
+        False,
+        "push",
+    ),
+    # Also allowed in production before: `| bash` on the opener line kept the body's
+    # newlines as data, so the body's push arrived as an argument to bash.
+    (
+        "a heredoc piped into a shell is a program for the push guard too",
+        f"cat <<'EOF' | bash\n{PUSH_MAIN}\nEOF",
+        False,
+        "push",
+    ),
+    (
+        "a command chained on a heredoc's opener line is still a command",
+        f"cat <<'EOF' notes && {PUSH_MAIN}\nbody\nEOF",
+        False,
+        "push",
+    ),
+    (
+        "a heredoc that never closes keeps every later line visible",
+        f"cat > f.md <<'EOF'\nbody\n{PUSH_MAIN}",
+        False,
+        "push",
     ),
 ]
 

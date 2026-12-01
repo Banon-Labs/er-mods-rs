@@ -279,9 +279,11 @@ tool_name := object.get(input, "tool_name", "")
 #     `for f in $(git diff --name-only); do sed -i ... $f; done` -- because refusing every
 #     computed destination would refuse every `> $LOG` in the repo;
 #   * a writer started from inside `$(...)`, whose program sits behind an assignment word;
-#   * a heredoc body in the delivered command, which arrives welded to the line that opens
-#     it, so a body line such as `> $W/lib.rs` reads as a write and is refused. That is
-#     the over-refusal direction; write such a body with the Write tool instead.
+#   * a heredoc body the shared decomposition keeps as typed (see "A heredoc body is data"
+#     in `.cupcake/system/commands.rego`), which arrives welded to the line that opens it,
+#     so a body line such as `> $W/lib.rs` reads as a write and is refused. That is the
+#     over-refusal direction; write such a body with the Write tool instead. A data body
+#     the decomposition reads has its redirects blanked and writes nothing here.
 # The first two are mechanical transformations rather than the guessed change this gate
 # exists to stop. The third is a reviewed script, which is the same argument.
 
@@ -379,10 +381,10 @@ quoted_spaces_protected(false, segment) := segment
 # point. A substitution or an escaped quote is never in a resolved text, and is excluded first
 # because a raw text carrying one can still balance by accident.
 #
-# `blank_spans` and not the whole of `operands_blanked`, on purpose: the latter runs the heredoc
-# regexes over the whole command a second time, and the wasm runtime's regex cache is the defect
-# described above. Nothing in this file calls a `commands` helper that reaches a regex over the
-# whole command.
+# `blank_spans` and not the whole of `scan_text`, on purpose: the latter reads the heredocs of the
+# whole command a second time, and every copy of a long body is wasm memory (see "A heredoc body
+# is data" in `.cupcake/system/commands.rego`). Nothing in this file calls a `commands` helper that
+# re-reads the whole command.
 cleanly_quoted(text) := true if {
 	not contains(text, "$(")
 	not contains(text, "`")
