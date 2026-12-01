@@ -77,6 +77,14 @@ CASES = [
         "turn ends on 'I'll re-run the gate...' with no tool call, no background work, no handoff",
     ),
     Case(
+        "unexecuted_promise_bare_present.jsonl",
+        "promise nothing is going to keep",
+        "turn ends on 'Next I wire the write-back...' -- a BARE PRESENT with a leading temporal "
+        "adverb, no auxiliary and no gerund. It walked through the guard in production 2026-09-06 "
+        "and the USER caught it; the signal test proves the clause is emitted, this proves the WASM "
+        "policy still halts on it through the real hook",
+    ),
+    Case(
         "described_next_step.jsonl",
         "describing a next step instead of starting it",
         "turn names the mechanism, the target and the tool for the next step and begins none of it "
