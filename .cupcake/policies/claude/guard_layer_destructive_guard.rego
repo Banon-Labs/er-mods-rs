@@ -7,7 +7,7 @@
 #   id: CLAUDE-GUARD-LAYER-DESTRUCTIVE
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 
 # Destructive shell operations against the guard layer (`.cupcake`, `.git/hooks`) are denied, so
 # a policy change arrives as a reviewable diff rather than a deletion. Reading, grepping, editing
@@ -32,7 +32,7 @@ destructive_verbs := {"rm", "rmdir", "shred", "truncate", "mv"}
 
 halt contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 
 	# Every executed text, so `bash -c "rm -rf .cupcake"` is seen and a quoted mention is not.
 	some text in commands.input_executed_texts

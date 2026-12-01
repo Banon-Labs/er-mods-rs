@@ -9,6 +9,24 @@ import rego.v1
 # rule crashed the opa wasm runtime and silenced every policy at once, and `regex.replace` does
 # not work there at all (`scripts/check-cupcake-wasm-builtins.py`).
 
+# Harnesses disagree on the case of `tool_name` (Claude Code sends `Bash`, other callers `bash`),
+# so a rule comparing the raw string guards one spelling: on 2026-09-14 `git push origin main` was
+# denied under `Bash` and allowed under `bash`. Every policy asks tool identity through these, with
+# `lower` and `==` only. Routing cannot live here: `required_tools` matches case-sensitively and an
+# unrouted policy gets no signals, so every policy lists both spellings in its routing block.
+tool_name(event) := lower(object.get(event, "tool_name", ""))
+
+# True when the event's tool is `wanted`, whatever case either is written in.
+is_tool(event, wanted) if {
+	tool_name(event) == lower(wanted)
+}
+
+# The same test against a set or array of acceptable tool names.
+is_any_tool(event, wanted) if {
+	some candidate in wanted
+	tool_name(event) == lower(candidate)
+}
+
 # The verb as a whole word anywhere in the command, so extra whitespace cannot hide it.
 has_verb(command, verb) if {
 	pattern := concat("", ["(^|\\s)", verb, "(\\s|$)"])

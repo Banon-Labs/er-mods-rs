@@ -17,7 +17,7 @@
 #     named as an operand of `sed`, `grep`, `cat`, `git`, `bd` or any other program is not a run.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 package cupcake.policies.claude.require_jobs_er_builds_pvp
 
 import rego.v1
@@ -88,7 +88,7 @@ block_reason := "🧁 Cupcake blocked an er-builds-pvp.py run with no `--jobs`. 
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	pvp_invoked
 	not has_jobs
 	not non_ranking_mode

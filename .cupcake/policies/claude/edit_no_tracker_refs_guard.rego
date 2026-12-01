@@ -7,7 +7,7 @@
 #   id: ER-EFFECTS-NO-TRACKER-REFS-GUARD
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Write", "Edit", "MultiEdit"]
+#     required_tools: ["Write", "Edit", "MultiEdit", "write", "edit", "multiedit"]
 #     required_signals: ["tracker_ref_scope"]
 package cupcake.policies.claude.edit_no_tracker_refs_guard
 

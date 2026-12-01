@@ -12,10 +12,11 @@ package cupcake.policies.bash_elden_ring_launch_guard
 
 import rego.v1
 
+import data.cupcake.system.commands
+
 command := object.get(input.tool_input, "command", "")
 code := object.get(input.tool_input, "code", "")
-tool_name := object.get(input, "tool_name", "")
-lower_tool_name := lower(tool_name)
+lower_tool_name := commands.tool_name(input)
 
 # Non-command tool fields too, so ctx_execute/run_experiment/batch payloads are covered.
 other_text := concat("\n", [json.marshal(value) |
@@ -74,7 +75,7 @@ deny contains decision if {
 }
 
 guarded_executable_tool if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 }
 
 guarded_executable_tool if {
@@ -86,11 +87,11 @@ guarded_executable_tool if {
 }
 
 guarded_executable_tool if {
-	tool_name == "run_experiment"
+	commands.is_tool(input, "run_experiment")
 }
 
 guarded_executable_tool if {
-	tool_name == "tracebreakpoint"
+	commands.is_tool(input, "tracebreakpoint")
 }
 
 steam_app_launch_detected if {
@@ -304,7 +305,7 @@ ersc_naming_statement_tokens contains tokens if {
 # ---------------------------------------------------------------------------
 
 ersc_bd_text_mention_only if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	regex.match(`^[[:space:]]*((\$HOME|\$\{HOME\}|~|/home/[[:alnum:]._-]+|/root|/Users/[[:alnum:]._-]+)/\.local/bin/)?bd[[:space:]]+(create|update|comment|comments|remember|close)([[:space:]]|$)`, proc_scan_norm_command)
 
 	# No shell control outside quotes (test_deny_bd_home_var_chained_ersc_copy). The
@@ -315,7 +316,7 @@ ersc_bd_text_mention_only if {
 }
 
 ersc_reference_archive_copy_command if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	not contains(command, "$(")
 	not contains(command, "`")
 	quote_parts := split(ersc_restore_quote_normalized, "'")
@@ -328,7 +329,7 @@ ersc_reference_archive_copy_command if {
 }
 
 ersc_user_restore_rename_command if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	not contains(command, "$(")
 	not contains(command, "`")
 	quote_parts := split(ersc_restore_quote_normalized, "'")
@@ -354,7 +355,7 @@ ersc_restore_quote_normalized := replace(proc_scan_norm_command, `"`, "'")
 # ---------------------------------------------------------------------------
 
 ersc_interpreter_gameinstall_scan_only if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	not contains(command, "$(")
 	not contains(command, "`")
 	not regex.match(`[;|&()<>\n\r]`, scrubbed_command)
@@ -405,7 +406,7 @@ ersc_scan_repo_destination_marker if {
 # ---------------------------------------------------------------------------
 
 ersc_live_module_name_only if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	not contains(command, "$(")
 	not contains(command, "`")
 	not regex.match(`[;|&()<>\n\r]`, scrubbed_command)
@@ -470,7 +471,7 @@ scrubbed_command := concat(" ", [launch_single_parts[idx] |
 # ---------------------------------------------------------------------------
 
 bd_text_command if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	regex.match(`^[[:space:]]*["']?((\$HOME|\$\{HOME\}|~|/home/[[:alnum:]._-]+|/root|/Users/[[:alnum:]._-]+)/\.local/bin/)?bd["']?[[:space:]]+(create|update|comment|comments|remember|close)([[:space:]]|$)`, command)
 	not regex.match(`[;|&()<>\x60\n\r]`, scrubbed_command)
 	not contains(command, "$(")
@@ -484,7 +485,7 @@ marker_scan_text := lower(scrubbed_command) if {
 }
 
 gh_text_body_command if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	regex.match(`(?is)(^|[[:space:];|&()])gh[[:space:]]+(pr[[:space:]]+(create|comment)|issue[[:space:]]+comment)([[:space:]]|.|\n)*--body-file([[:space:]]|=)`, command)
 }
 
@@ -495,7 +496,7 @@ marker_scan_text := lower(scrubbed_command) if {
 # A command of only git add/commit invocations records a message. Plain form: no heredoc,
 # `$(` or backtick, segments joined by `&&`, and no smuggled mover or launcher token.
 git_commit_text_command if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	not contains(command, "$(")
 	not contains(command, "`")
 	not contains(command, "<<")
@@ -506,7 +507,7 @@ git_commit_text_command if {
 # Heredoc form: exactly one `-m "$(cat <<'TAG'`, and the command ends at the terminator
 # followed by `)"`.
 git_commit_text_command if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	not contains(command, "`")
 	count(split(command, "$(")) == 2
 	count(proc_scan_heredoc_parts) == 2
@@ -519,7 +520,7 @@ git_commit_text_command if {
 # `git commit -F -` form: one heredoc after git add/commit ending in `-F -`, the
 # terminator last, no substitution, and no smuggled token.
 git_commit_text_command if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	not contains(command, "$(")
 	not contains(command, "`")
 	count(proc_scan_heredoc_parts) == 2
@@ -581,7 +582,7 @@ start_protected_process_detection_only if {
 }
 
 proc_scan_detection_or_teardown_command if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	proc_scan_python_shape
 	contains(lower(command), "/proc/")
 	not contains(command, "$(")
@@ -747,7 +748,7 @@ proc_scan_exec_marker if {
 # ---------------------------------------------------------------------------
 
 launcher_named_only_as_nested_string_literal if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	not contains(command, "$(")
 	not contains(command, "`")
 	not contains(lower(other_text), "start_protected_game.exe")
@@ -829,7 +830,7 @@ launcher_named_only_as_data if {
 }
 
 launcher_data_command_shape if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	not contains(command, "$(")
 	not contains(command, "`")
 	not contains(command, "<<")
@@ -931,7 +932,7 @@ launcher_inert_heads := {
 # ---------------------------------------------------------------------------
 
 launcher_heredoc_program_data if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	launcher_heredoc_program_shape
 	launcher_mention_total > 0
 	not contains(detection_unquoted_command, "start_protected_game.exe")
@@ -962,7 +963,7 @@ launcher_dynamic_dispatch_marker if {
 # Python shelling out to exact `pgrep -x` (the runtime preflight): exactly one
 # subprocess.run, the pgrep call, and no other execution or launch marker.
 pgrep_subprocess_detection_command if {
-	tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	pgrep_subprocess_python_shape
 	not contains(command, "$(")
 	not contains(command, "`")

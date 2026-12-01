@@ -7,7 +7,7 @@
 #   id: ER-EFFECTS-BLOCK-MAIN-PUSH
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 #     required_signals: ["current_branch", "worktree_branches"]
 package cupcake.policies.claude.git_block_main_push
 
@@ -32,7 +32,7 @@ import data.cupcake.system.commands
 # texts at once, so one unrecognised push anywhere, a wrapper included, still denies.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	any_executed_push
 	blocked_push_context
 
@@ -47,7 +47,7 @@ deny contains decision if {
 # command names both `git` and `push`. A payload naming neither is beyond any text policy.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	opaque_push_payload
 
 	decision := {

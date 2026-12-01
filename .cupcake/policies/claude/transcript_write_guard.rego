@@ -7,10 +7,12 @@
 #   id: ER-EFFECTS-TRANSCRIPT-WRITE-GUARD
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"]
+#     required_tools: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "write", "edit", "multiedit", "notebookedit", "bash"]
 package cupcake.policies.claude.transcript_write_guard
 
 import rego.v1
+
+import data.cupcake.system.commands
 
 # The push authorization (`git_block_any_push`, user directive 2026-10-07) is
 # read from the session transcript under ~/.claude/projects: the user's own
@@ -41,7 +43,7 @@ edited_path := object.get(tool_input, "file_path", object.get(tool_input, "noteb
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name in {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+	commands.is_any_tool(input, {"Write", "Edit", "MultiEdit", "NotebookEdit"})
 	contains(edited_path, transcript_dir)
 	endswith(edited_path, ".jsonl")
 
@@ -50,7 +52,7 @@ deny contains decision if {
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	bash_rewrites_transcript
 
 	decision := denial

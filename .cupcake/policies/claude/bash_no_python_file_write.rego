@@ -22,7 +22,7 @@
 #     file are visible in the command itself. Only python doing the writing is.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 #     required_signals: ["python_script_writes"]
 package cupcake.policies.claude.bash_no_python_file_write
 
@@ -459,7 +459,7 @@ block_reason := "🧁 Cupcake blocked a python file write from Bash. Editing a f
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	python_file_write_detected
 
 	decision := {
@@ -471,7 +471,7 @@ deny contains decision if {
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	not python_file_write_detected
 	some verdict in python_exec_detected
 

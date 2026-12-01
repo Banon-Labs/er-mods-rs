@@ -7,7 +7,7 @@
 #   id: ER-EFFECTS-BLOCK-ANY-PUSH
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 #     required_signals: ["push_authorization"]
 package cupcake.policies.claude.git_block_any_push
 
@@ -28,7 +28,7 @@ import data.cupcake.system.commands
 # the background. The reason text uses string splits, no new regex.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	any_executed_push
 	not authorized_push
 
@@ -46,7 +46,7 @@ deny contains decision if {
 # `watched_helper_executes`).
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	watched_helper_runs
 
 	decision := watched_helper_decision
@@ -56,7 +56,7 @@ deny contains decision if {
 # as the substring match did for it.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	commands.input_unparsed_shell_payload
 	contains(lower(input.tool_input.command), "er-push-watched")
 
@@ -283,7 +283,7 @@ watched_helper_extra_wrapper(word) if startswith(trim_left(word, "\"'"), "$")
 # Fail closed on an unreadable payload (`bash -c $CMD`) when the text names `git` and `push`.
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	opaque_push_payload
 
 	decision := {

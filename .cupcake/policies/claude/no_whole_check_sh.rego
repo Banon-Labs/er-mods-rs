@@ -38,7 +38,7 @@
 #     never the user's terminal.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 package cupcake.policies.claude.no_whole_check_sh
 
 import rego.v1
@@ -193,7 +193,7 @@ interactive_option(options) if {
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	runs_check_sh
 
 	decision := {

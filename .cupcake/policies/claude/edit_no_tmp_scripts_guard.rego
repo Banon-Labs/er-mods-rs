@@ -7,7 +7,7 @@
 #   id: ER-EFFECTS-NO-TMP-SCRIPTS-GUARD
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"]
+#     required_tools: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "write", "edit", "multiedit", "notebookedit", "bash"]
 package cupcake.policies.claude.edit_no_tmp_scripts_guard
 
 import rego.v1
@@ -36,7 +36,7 @@ preprocessor_directives := {"#include", "#define", "#pragma", "#if"}
 tool_input := object.get(input, "tool_input", {})
 file_path := object.get(tool_input, "file_path", object.get(tool_input, "path", ""))
 command := object.get(tool_input, "command", "")
-lower_tool_name := lower(object.get(input, "tool_name", ""))
+lower_tool_name := commands.tool_name(input)
 hook_cwd := object.get(input, "cwd", "")
 
 # The text a Write, Edit, MultiEdit or NotebookEdit puts into the file.

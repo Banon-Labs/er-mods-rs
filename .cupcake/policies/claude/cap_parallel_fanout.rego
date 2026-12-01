@@ -29,7 +29,7 @@
 #     slot of an executed text counts, and a quoted operand never stands in one.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 package cupcake.policies.claude.cap_parallel_fanout
 
 import rego.v1
@@ -363,7 +363,7 @@ block_reason := "🧁 Cupcake blocked a fan-out of more than 4 parallel workers 
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	uncapped_fanout
 
 	decision := {

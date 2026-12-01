@@ -7,7 +7,7 @@
 #   id: ER-EFFECTS-COLOR-SPELLING-GUARD
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Edit", "MultiEdit"]
+#     required_tools: ["Edit", "MultiEdit", "edit", "multiedit"]
 package cupcake.policies.claude.edit_color_spelling_guard
 
 import rego.v1
