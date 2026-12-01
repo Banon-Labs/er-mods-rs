@@ -2,7 +2,7 @@
 """Every starting class's best stat spread and R1 string damage per second on every melee weapon,
 one- and two-handed, at one rune level, written as one CSV row per (weapon, grip, class).
 
-    python3 scripts/er-mechanics-class-by-weapon.py --out data/class-by-weapon-rl150.csv
+    python3 scripts/er-mechanics-class-by-weapon.py --out target/er-mechanics/class-by-weapon-rl150.csv
     python3 scripts/er-mechanics-class-by-weapon.py --rl 125 --vig 50 --end 35 --out <csv>
 
 Per row: the class's base stats raised to the Vigor and Endurance floors and every requirement of

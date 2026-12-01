@@ -3,7 +3,7 @@
 that takes one, every starting class, one- and two-handed, at one rune level, scored on the R1
 string's damage plus its status per second (`er-mechanics-string-score`).
 
-    python3 scripts/er-mechanics-status-infusions.py --out data/status-infusions-rl150.csv
+    python3 scripts/er-mechanics-status-infusions.py --out target/er-mechanics/status-infusions-rl150.csv
     python3 scripts/er-mechanics-status-infusions.py --rl 125 --vig 50 --end 35 --out <csv>
 
 Per (weapon, infusion, grip, class) the build is made as `er-mechanics-class-by-weapon.py` makes

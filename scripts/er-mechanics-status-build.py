@@ -2,7 +2,7 @@
 """An example build around one status (bleed, frost or poison): the weapon, class and stat spread
 that get the most out of it, and the four talismans that add the most to that weapon's R1 string.
 
-    python3 scripts/er-mechanics-status-build.py bleed --sweep data/status-infusions-rl150.csv
+    python3 scripts/er-mechanics-status-build.py bleed --sweep target/er-mechanics/status-infusions-rl150.csv
     python3 scripts/er-mechanics-status-build.py bleed --sweep <csv> --json out.json
 
 Weapons, two sources, one score (`er-mechanics-string-score`: the R1 string's PvP damage plus
