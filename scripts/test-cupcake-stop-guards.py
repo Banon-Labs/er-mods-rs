@@ -920,7 +920,41 @@ CASES = [
         "the same ask, 'Once you mark #642 and #643 ready, I'll merge them, ...', while a background "
         "`until [ \"$(gh pr view 642 --json isDraft ...)\" = false ]` loop still runs, tailed in a "
         "split and named by task id in the closer -- its exit is the undraft, so it must NOT halt. "
-        "The ask leads the message, so no_unexecuted_promise's BURIED arm does not fire either",
+        "The ask leads the message, so no_unexecuted_promise's BURIED arm does not fire either. The "
+        "closer also links both PRs, which ready_ask_needs_link requires of it",
+    ),
+    Case(
+        "ready_ask_no_link.jsonl",
+        "without a way to do it from this message",
+        "the 2026-12-01 closer, verbatim: 'b7ml62pxe is waiting for you to mark cupcake-config #9 "
+        "ready.' with no link and no split holding `gh pr ready 9`. The poll that receives the "
+        "undraft is live, so only the missing link halts it (2026-12-01 correction)",
+    ),
+    Case(
+        "ready_ask_pronoun_no_link.jsonl",
+        "without a way to do it from this message",
+        "'I opened the frida fix as draft #667. It needs you to mark it ready, and bk2kbut7f will "
+        "notice when you do.' -- the 2026-12-01 20:01Z closer with its link dropped, as later "
+        "closers dropped it. The PR is named only in the sentence before the ask",
+    ),
+    Case(
+        "ready_ask_with_link.jsonl",
+        None,
+        "the 2026-12-01 20:30Z closer, verbatim, with cupcake-config #9's full pull link beside the "
+        "ask -- the link is in the message, so it must NOT halt",
+    ),
+    Case(
+        "ready_ask_split_open.jsonl",
+        None,
+        "the same unlinked ask after kitty-user-command.py opened split 1590 with `gh pr ready 9 "
+        "--repo Banon-Labs/cupcake-config` typed in and nothing consumed it -- the command is in "
+        "front of the user, so it must NOT halt",
+    ),
+    Case(
+        "ready_ask_pr_mentioned_no_ask.jsonl",
+        None,
+        "'#658 is merged, and cupcake-config #9 is marked ready.' names PRs and readiness but asks "
+        "the user for nothing, so it must NOT halt",
     ),
     Case(
         "ask_external_state_unrelated_wait.jsonl",
