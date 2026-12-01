@@ -14,8 +14,10 @@ agent session's own tab; `--tab` opens a new tab as before.
     python3 scripts/kitty-tail-push.py --selftest
 
 After opening the window it also prints the Monitor command that wakes the agent on a red stage
-(`tail -n +1 --pid=<pid> -F <log> | grep ... RED ... | python3 .../monitor-throttle.py 10`): the
-split is the user's view and wakes nobody. See `monitor_command` below.
+(`tail -n +1 --pid=<pid> -F <log> | grep --line-buffered -E <filter> | python3
+.../monitor-throttle.py 10`): the split is the user's view and wakes nobody. The filter is
+`MONITOR_FILTER` in scripts/cupcake_red_stage_watch.py, defined there once. See `monitor_command`
+below.
 
 Without `--pid`, the newest `git ... push` process this user owns is the one followed, found by
 reading `/proc` (raw `pgrep` is guard-denied here). The window runs `tail --pid`, so it follows the
@@ -227,9 +229,41 @@ def selftest() -> int:
         print(f"FAIL the Monitor command does not follow the log with --pid through RED and the throttle:\n{monitor}")
     else:
         print(f"ok   monitor command: {monitor}")
+    failures += filter_selftest(monitor)
     failures += launch_selftest()
     print("selftest:", "FAIL" if failures else "ok")
     return 1 if failures else 0
+
+
+def filter_selftest(monitor: str) -> list:
+    """The grep stage of the printed Monitor command is the shared filter
+    (cupcake_red_stage_watch.MONITOR_FILTER), and the real `grep -E` it runs wakes on a red stage
+    and a rustc error but not on `Compiling thiserror` (2026-11-30: the old filter's bare `error`
+    woke a session on that crate name during a push's cargo run)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cupcake_red_stage_watch as watch
+
+    failures = []
+    stage = monitor.split(" | ")[1]
+    pattern = shlex.split(stage)[-1]
+    if pattern != watch.MONITOR_FILTER:
+        failures.append(("filter", "shared", pattern))
+        print(f"FAIL the printed filter is not cupcake_red_stage_watch.MONITOR_FILTER: {pattern!r}")
+    cases = [
+        ("   Compiling thiserror v1.0.69", False),
+        ("   Compiling thiserror-impl v1.0.69", False),
+        (">>> stage lint           RED (exit 1)    107s   /run/x/lint.log", True),
+        ("error[E0425]: cannot find value `x` in this scope", True),
+    ]
+    for line, want in cases:
+        got = subprocess.run(["grep", "-E", "-q", "--", pattern], input=line + "\n", text=True,
+                             capture_output=True, timeout=10).returncode == 0
+        if got != want:
+            failures.append(("filter", line, got))
+            print(f"FAIL grep -E with the printed filter {'passes' if got else 'drops'} {line!r}")
+        else:
+            print(f"ok   grep -E {'passes' if want else 'drops'} {line!r}")
+    return failures
 
 
 def launch_selftest() -> list:
