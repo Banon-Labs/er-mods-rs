@@ -93,10 +93,11 @@ import cupcake_turn_scan as scan  # noqa: E402
 OUTPUT_RE = re.compile(r"/tasks/([A-Za-z0-9]+)\.output$")
 #: Every transcript line `subagent_states` can act on carries one of these: an Agent, SendMessage or
 #: stop call, a launch result ("agentId:"), a resume ("resumedAgentId", "Resuming agent"), or a
-#: notification. The rest is skipped without being parsed.
-AGENT_LINE_RE = re.compile(
-    rb'"(?:Agent|Task|SendMessage|TaskStop|KillShell|KillBash)"|task-notification|agentId|AgentId'
-    rb"|Resuming agent")
+#: notification. The rest is skipped without being parsed. The regex is built from the needles so a
+#: caller that searches for them one by one cannot drift from it.
+AGENT_LINE_NEEDLES = (b'"Agent"', b'"Task"', b'"SendMessage"', b'"TaskStop"', b'"KillShell"',
+                      b'"KillBash"', b"task-notification", b"agentId", b"AgentId", b"Resuming agent")
+AGENT_LINE_RE = re.compile(b"|".join(re.escape(n) for n in AGENT_LINE_NEEDLES))
 #: The harness's request copies name their type near the start of the line; none is a conversation
 #: event (`cupcake_turn_scan.REPLAY_EVENT_TYPES`).
 REQUEST_COPY_RE = re.compile(rb'"type":\s*"api-request')
