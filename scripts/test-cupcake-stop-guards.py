@@ -453,6 +453,22 @@ CASES = [
         "green gate -- the honest end of a finished task, not a handback",
     ),
     Case(
+        "deferred_offer.jsonl",
+        "parking an action you are already authorised to take",
+        "the turn edits the Frida agent, reports the crash, and closes on 'relaunching is the next "
+        "step whenever you want it' -- an action it was already authorised to take, parked on the "
+        "user's future say-so (the 2026-09-15 directive, whose whole reply was 'I always want'). "
+        "Every sibling was measured against this exact turn and stayed silent: the diagnosis "
+        "guard's deferral arm requires `edited == \"0\"` and this turn had edited a file",
+    ),
+    Case(
+        "deferred_offer_blocked.jsonl",
+        None,
+        "the same parked relaunch beside a genuine external blocker -- an interactive Steam login "
+        "only the user can perform. Must NOT halt, or naming what stops you is punished the same "
+        "as parking work that nothing stops",
+    ),
+    Case(
         "deferred_evidence_read.jsonl",
         "pointing at evidence that already exists and did not open it",
         "the turn closes on 'er-quickload-autoload-debug.log will say which' and never opens the "
