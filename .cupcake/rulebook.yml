@@ -93,6 +93,13 @@ signals:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/push_teardown.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/push_teardown.sh"'
     timeout_seconds: 8
 
+  # Is a game up that the pre-push hook will not close? Read by git_no_push_while_game_live.
+  # Registered because the detector, `er-teardown.py --status`, samples cpu ticks for 3 s and a
+  # discovered signal is dropped at 5 s, which is an allow. Only an event naming a push pays it.
+  elden_ring_game_live:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/elden_ring_game_live.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/elden_ring_game_live.sh"'
+    timeout_seconds: 30
+
   origin_main_oids:
     command: 'if [ -n "${CUPCAKE_ORIGIN_MAIN_OIDS_OVERRIDE:-}" ]; then printf "%s" "$CUPCAKE_ORIGIN_MAIN_OIDS_OVERRIDE"; else local_oid="$(git rev-parse --verify refs/remotes/origin/main 2>/dev/null || true)"; remote_oid="$(git ls-remote --exit-code origin refs/heads/main 2>/dev/null | cut -f1)"; printf "%s %s" "$local_oid" "$remote_oid"; fi'
     timeout_seconds: 8
