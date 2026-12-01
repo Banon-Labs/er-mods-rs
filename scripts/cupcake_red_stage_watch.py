@@ -29,7 +29,7 @@ The shape the report names (`monitor_command`) is the one the main session armed
 correction, with the end of the stream tied to the push when its pid is known:
 
     tail -n +1 [--pid=<git push pid>] -F <output> \\
-        | grep --line-buffered -E <MONITOR_FILTER> \\
+        | grep --line-buffered -E <MONITOR_FILTER, defined once below> \\
         | python3 <repo>/scripts/monitor-throttle.py 10
 
 `tail -n +1` replays a red that landed before the Monitor was armed. `--pid` ends `tail`, and so
@@ -98,10 +98,110 @@ _HOLD_BY_DESIGN = {"tail", "head", "sort", "wc", "uniq", "tac", "less", "more"}
 _STDIO_BUFFERED = {"grep", "egrep", "fgrep", "sed", "awk", "gawk", "mawk", "cut", "tr", "column"}
 _LIVE = {"cat", "tee"}
 
-# The filter `monitor_command` writes. Every terminal state a push can reach, not only the red
-# stage: a refusal before the suite, a compile error in check-committed-compiles, a rejected ref,
-# and the harness's own `[exited with code <n>]` line at the end of the output file.
-MONITOR_FILTER = "RED|FAIL|error|REFUSED|rejected|exited with code"
+# The filter `monitor_command` writes, and so the one `scripts/kitty-tail-push.py` prints: the
+# lines of a push's output the agent acts on, and no others. Every terminal state a push can reach
+# is here, not only the red stage: a refusal before the suite, a compile error in
+# check-committed-compiles, a rejected ref, and the harness's own `[exited with code <n>]` line.
+#
+# It is anchored to the shapes the producers print, because the bare words wake on noise. The
+# filter before 2026-11-30 (LEGACY_MONITOR_FILTER) woke a session on `Compiling thiserror v1.0.69`
+# and `Compiling thiserror-impl v1.0.69` ("error" inside a crate name) during a push whose
+# pre-push ran cargo; over this repo's recorded push outputs it also matched `rust work  NOT
+# REQUIRED` (RED inside REQUIRED), check-stage-report's `stage  steps  passed  FAILED ...` table
+# header, and `SELECTED ... no_grep_for_build_errors.rego` (a file name).
+#
+# Written in the subset of ERE that GNU `grep -E` and Python's `re` read the same way (no `\s`,
+# `\b` or POSIX classes), so `_grep_passes` judges it as grep runs it; the selftest runs both over
+# the same lines and requires them to agree.
+_MONITOR_FILTER_PARTS = (
+    # `_check_run_stage` in scripts/check.sh: `>>> stage policy  RED (exit 1)  1702s  <log>`.
+    # Unanchored: on a terminal the live fan-out prefixes it with `\r\033[K`.
+    r">>> stage +[^ ]+ +RED",
+    # scripts/check-stage-report.py's merged verdict: `RED -- 1 step(s) failed or ...`.
+    r"^RED --",
+    # The rows naming each bad step: check-stage-report's `  FAILED  policy  line 1597  <cmd>` and
+    # check.sh's own summary table `  FAILED  line 2496  <cmd>`.
+    r"^ +(FAILED|INCONCLUSIVE|NOT_RUN|NOT RUN|NO REPORT) +([a-z][a-z-]* +)?line [0-9]",
+    # The summary counts, only when not zero (check.sh prints `FAILED : 0` on every run).
+    r"^FAILED +: *[1-9]",
+    # check.sh's live step verdicts (`>>> check.sh FAILED at line 2496: <cmd>`) and early exit.
+    r">>> check\.sh (FAILED|INCONCLUSIVE) at line",
+    r"^!! THE SUITE DID NOT REACH THE END",
+    # `pre-push: REFUSED -- ...`, `check.sh: REFUSED -- ...` (er-pre-push-clear.py's too).
+    r": REFUSED --",
+    # The agent-worktree ledger gates: `pre-push:   <tip>: RED python3 <gate> (exit 1):`.
+    r"^pre-push: +.*: RED python3",
+    # scripts/check-committed-compiles.sh: `[committed-compiles] FAIL: commit <sha> does not ...`.
+    r"\[committed-compiles\] (SELFTEST )?FAIL:",
+    # rustc and cargo (`error[E0425]: ...`, `error: could not compile ...`, a clippy deny) and git
+    # (`error: failed to push some refs to ...`).
+    r"^error(\[[A-Z][0-9]+\])?:",
+    # git's refused ref (` ! [rejected]`, ` ! [remote rejected]`) and its fatal errors.
+    r"^ ! \[",
+    r"^fatal:",
+    # The harness's own last line of the task's output file.
+    r"^\[exited with code [0-9]+\]",
+)
+MONITOR_FILTER = "|".join(_MONITOR_FILTER_PARTS)
+
+# The filter Monitors were armed with before 2026-11-30. A Monitor still running with it keeps
+# counting as a watch: `watches` judges a filter by whether it passes a red stage line
+# (RED_SAMPLE), not by its spelling, and this one does. It is kept here for the selftest only.
+LEGACY_MONITOR_FILTER = "RED|FAIL|error|REFUSED|rejected|exited with code"
+
+# Lines from this repo's recorded push outputs (and the producers' format strings) that the filter
+# must pass, and lines it must not. The selftest runs both through Python and through `grep -E`.
+FILTER_MUST_PASS = (
+    RED_SAMPLE,
+    ">>> stage lint           RED (exit 1)    107s   /run/user/1000/er-mods-rs-pre-push/53b7/lint.log",
+    "\r\033[K>>> stage product        RED (exit 1)    146s   /run/x/product.log",
+    "RED -- 1 step(s) failed or produced no verdict. See the list above.",
+    '  FAILED        policy         line 1597  python3 "$repo_root/scripts/test-cupcake-stop-guards.py"',
+    '  FAILED        runtime-tools  line 2163  python3 "$repo_root/scripts/check-x.py"',
+    "  FAILED        line 2496  python3 x.py",
+    "  INCONCLUSIVE  line 2496  python3 x.py",
+    "  NO REPORT     policy         line 1597  python3 x.py",
+    "FAILED        : 1",
+    ">>> check.sh FAILED at line 2496: python3 x.py",
+    "!! THE SUITE DID NOT REACH THE END. The 3 step(s) marked NOT RUN above have",
+    "pre-push: REFUSED -- the working tree differs from the commit being pushed (bb41d002).",
+    "pre-push: REFUSED -- Elden Ring is running, and this push carries no live `authorize <sha>` record",
+    "check.sh: REFUSED -- Elden Ring is running.",
+    "pre-push:   working tree: RED python3 scripts/check-stages.py --check (exit 1):",
+    "pre-push:   e1cb0a86b6c2: RED python3 scripts/ci-gate-portability.py --check (exit 2):",
+    "[committed-compiles] FAIL: commit e1cb0a86 does not compile or fails clippy (exit 101)",
+    "error[E0425]: cannot find value `x` in this scope",
+    "error: could not compile `er-quickload` (lib) due to 1 previous error",
+    "error: unused import: `std::fmt`",
+    "error: failed to push some refs to 'https://github.com/Banon-Labs/er-mods-rs.git'",
+    " ! [rejected]        fix/x -> fix/x (fetch first)",
+    " ! [remote rejected] fix/x -> fix/x (pre-receive hook declined)",
+    "fatal: unable to access 'https://github.com/Banon-Labs/er-mods-rs.git/': Could not resolve host",
+    "[exited with code 1]",
+    "[exited with code 0]",
+)
+FILTER_MUST_DROP = (
+    "   Compiling thiserror v1.0.69",
+    "   Compiling thiserror-impl v1.0.69",
+    "    Checking er-hook v0.1.0 (/home/banon/projects/er-mods-rs/crates/er-hook)",
+    "rust work       NOT REQUIRED",
+    "stage          steps  passed  FAILED  INCONC  SKIPPED  NOTRUN   secs",
+    "  SELECTED      lint           reads 3 changed path(s): "
+    ".cupcake/policies/claude/no_grep_for_build_errors.rego",
+    ">>> stage docs           green             6s   /run/x/docs.log",
+    ">>> stage docs           NOT SELECTED -- it did NOT run, and that is not a pass",
+    "FAILED        : 0",
+    "  passed        line 2496  python3 x.py",
+    "  SKIPPED       line 2206  needs image-1162",
+    "pre-push:   e1cb0a86b6c2: ok  python3 scripts/check-stages.py --check",
+    "pre-push: refused before any gate judged the content (dirty-tree), so the user's "
+    "authorization for bb41d00235f6 is NOT spent",
+    "[committed-compiles] ok: e1cb0a86",
+    "warning: `er-quickload` (lib) generated 1 warning",
+    "scripts/check.sh: line 723: printf: write error: Broken pipe",
+    " * [new branch]      fix/x -> fix/x",
+    "   1a2b3c4..5d6e7f8  fix/x -> fix/x",
+)
 
 # A command's own redirect of both streams to a file, which is where its output then goes.
 _BOTH_STREAMS_RE = re.compile(r"2>&1|&>")
@@ -764,6 +864,38 @@ def selftest() -> int:
         MONITOR_FILTER, "[exited with code 1]")), True)
     check("the filter drops a green stage line", bool(re.search(
         MONITOR_FILTER, ">>> stage docs           green             6s   /run/x/docs.log")), False)
+    check("the filter drops `Compiling thiserror` (the 2026-11-30 false wake)",
+          bool(re.search(MONITOR_FILTER, "   Compiling thiserror v1.0.69")), False)
+    check("the filter passes `>>> stage lint RED`",
+          bool(re.search(MONITOR_FILTER, ">>> stage lint RED (exit 1) 107s /run/x/lint.log")), True)
+    check("the filter passes a rustc `error[E0425]` line",
+          bool(re.search(MONITOR_FILTER, "error[E0425]: cannot find value `x` in this scope")), True)
+    for line in FILTER_MUST_PASS:
+        check("the filter passes %r" % line, bool(re.search(MONITOR_FILTER, line)), True)
+    for line in FILTER_MUST_DROP:
+        check("the filter drops %r" % line, bool(re.search(MONITOR_FILTER, line)), False)
+    # The Monitor runs `grep -E`, not Python: the two must agree on every sample.
+    lines = FILTER_MUST_PASS + FILTER_MUST_DROP
+    try:
+        # Bytes, not text: text mode would turn the `\r` of the live stage line into a line break.
+        r = subprocess.run(["grep", "-E", "-n", "--", MONITOR_FILTER],
+                           input=("\n".join(lines) + "\n").encode(), capture_output=True,
+                           timeout=10)
+        by_grep = {int(row.split(b":", 1)[0]) - 1 for row in r.stdout.split(b"\n") if row}
+        check("grep -E reads the filter (exit 0 or 1)", r.returncode in (0, 1), True)
+        check("grep -E passes exactly the lines Python passes",
+              sorted(lines[i] for i in by_grep),
+              sorted(ln for ln in lines if re.search(MONITOR_FILTER, ln)))
+    except (OSError, subprocess.SubprocessError) as exc:
+        check("grep -E runs", str(exc), "")
+    # A Monitor armed before 2026-11-30 with the old filter still counts, so a session whose
+    # Monitor is in flight is not halted; and the new one counts.
+    legacy = "tail -n +1 -F %s | grep --line-buffered -E %s | python3 %s 10" % (
+        OUT, shlex.quote(LEGACY_MONITOR_FILTER), REPO_ROOT / "scripts" / "monitor-throttle.py")
+    check("a Monitor armed with the legacy filter still clears it",
+          ids(_push_events(_monitor("tu_m", "bm1", legacy))), [])
+    check("the legacy filter is not the one the halt names", MONITOR_FILTER in signal_line(
+        _push_events()) and LEGACY_MONITOR_FILTER not in signal_line(_push_events()), True)
 
     for f in failures:
         print("FAIL " + f, file=sys.stderr)
