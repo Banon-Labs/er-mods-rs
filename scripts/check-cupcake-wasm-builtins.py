@@ -62,6 +62,7 @@ PROBES: dict[str, str] = {
     "endswith": 'cond:endswith("abc", "c")',
     "format_int": "str:format_int(255, 16)",
     "indexof": 'str:format_int(indexof("abc", "c"), 10)',
+    "is_array": "cond:is_array([])",
     "is_object": "cond:is_object({})",
     "is_string": 'cond:is_string("a")',
     "json.marshal": 'str:json.marshal({"a": [1, "b"]})',

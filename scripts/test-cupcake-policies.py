@@ -303,6 +303,47 @@ _CONFLICT_FIXTURE_DIR = Path(
 atexit.register(shutil.rmtree, _CONFLICT_FIXTURE_DIR, True)
 CONFLICTED_RUST, CLEAN_RUST_IN_CONFLICTED_REPO = _make_conflict_fixture(_CONFLICT_FIXTURE_DIR)
 
+# The conflict an Edit was refused for resolving on 2026-10-13, in
+# `crates/er-npc-summons/src/addr.rs` while replaying 4d0d7801 onto
+# the other branch. The Frida gate admits a resolution built only from lines of
+# the two sides, decided from the edit alone, so these cases need no stopped operation on disk:
+# the file they name is clean and the Frida log is absent.
+ADDR_RS_ONTO_SIDE = [
+    "/// `EquipGameData::AddInventoryEquip(egd, u32* handle, u32 quantity, bool, bool) -> i32`, the",
+    "/// grant the lab's food and heal restock used (1.17.1 `0x140246480`, unmoved). The build importer",
+    "/// declares it for its own grants.",
+    "#[cfg(windows)]",
+    "pub(crate) const ADD_INVENTORY_EQUIP: u32 =",
+    "    er_build_import_runtime::grant::ADD_INVENTORY_EQUIP_RVA as u32;",
+]
+ADDR_RS_GET_SPAWN_POS = [
+    "/// `SummonBuddyManager::GetSpawnPos_(mgr, u32 npcParamId, FloatVector4* in, FloatVector4* out)`:",
+    "/// the summon reveal's ground snap, a sphere cast down through the point that leaves `out` equal",
+    "/// to `in` on a miss (1.17.1 `0x1404bc950`, `IDENTICAL-WHOLE`).",
+    "pub(crate) const GET_SPAWN_POS: u32 = 0x004b_c430;",
+]
+ADDR_RS_COMMIT_SIDE = [
+    "/// `EquipGameData::AddInventoryEquip(egd, u32* handle, u32 quantity, bool, bool) -> i32`, the",
+    "/// grant the lab's food and heal restock used (1.17.1 `0x140246480`, unmoved).",
+    "pub(crate) const ADD_INVENTORY_EQUIP: u32 = 0x0024_6480;",
+    *ADDR_RS_GET_SPAWN_POS,
+    "",
+    "/// `CSWorldGeomMan*` global (1.17.1 `0x143d6dc18`), carried by the data map, whose row for it",
+    "/// (`WORLD_SINGLETON_B_RVA`, 389/394 votes) another crate declares.",
+    "pub(crate) const CS_WORLD_GEOM_MAN_GLOBAL_RVA: usize = 0x3d6_9ba8;",
+]
+ADDR_RS_CONFLICT = "\n".join(
+    [
+        "<<<<<<< HEAD",
+        *ADDR_RS_ONTO_SIDE,
+        "=======",
+        *ADDR_RS_COMMIT_SIDE,
+        ">>>>>>> 4d0d7801 (fix(er-npc-summons): build ledge-side companions on ground, log their reveal)",
+    ]
+)
+ADDR_RS_RESOLUTION = "\n".join([*ADDR_RS_ONTO_SIDE, *ADDR_RS_GET_SPAWN_POS])
+ADDR_RS = REPO_ROOT / "crates" / "er-npc-summons" / "src" / "addr.rs"
+
 # The read-only listing denied on the native-Linux dev box on 2026-09-26, verbatim: a check for
 # running cargo/rustc builds and agent sessions before a disk cleanup deleted Rust target/ dirs.
 # It tripped two guards, neither of whose premise held -- the WSL pgrep false-negative, and a
@@ -3573,6 +3614,33 @@ def main() -> int:
             'gh pr edit 421 --title "bad"',
             False,
             "title : bad",
+        ),
+        # The edit itself is the evidence here: no stopped operation, no Frida log, and the
+        # verdict path above cannot answer. The pair differs by one line found on neither side.
+        PolicyCase(
+            "allow-edit-resolving-a-conflict-from-its-own-sides",
+            "",
+            True,
+            extra_tool_input={
+                "file_path": str(ADDR_RS),
+                "old_string": ADDR_RS_CONFLICT,
+                "new_string": ADDR_RS_RESOLUTION,
+            },
+            include_timeout=False,
+            tool_name="Edit",
+        ),
+        PolicyCase(
+            "deny-edit-resolving-a-conflict-with-a-line-on-neither-side",
+            "",
+            False,
+            "replaces a git conflict block",
+            extra_tool_input={
+                "file_path": str(ADDR_RS),
+                "old_string": ADDR_RS_CONFLICT,
+                "new_string": ADDR_RS_RESOLUTION + "\npub(crate) const GET_SPAWN_POS_FALLBACK: u32 = 0x004b_c500;",
+            },
+            include_timeout=False,
+            tool_name="Edit",
         ),
     ])
 
