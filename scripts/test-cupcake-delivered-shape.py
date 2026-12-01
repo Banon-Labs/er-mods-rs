@@ -1612,6 +1612,12 @@ def selftest_lockdown_flip() -> int:
 
 
 def main(argv: list[str]) -> int:
+    # Yield the CPU before the pools start (scripts/check-cupcake-courtesy.py); `_pool_width` then
+    # reads the narrowed mask.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-cupcake-delivered-shape")
     if "--selftest" in argv:
         return selftest()
     verbose = "--verbose" in argv

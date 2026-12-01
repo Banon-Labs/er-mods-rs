@@ -1593,6 +1593,13 @@ def run_context_case(case: ContextCase, argv: list[str]) -> str | None:
 
 def main() -> int:
     global ATTEMPTS
+    # Cap the cores and Go threads before the first evaluation (scripts/check-cupcake-courtesy.py).
+    # It leaves the priority alone: this test times hooks against hard deadlines (see
+    # leave_sched_idle, which undoes check.sh's `SCHED_IDLE`).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-cupcake-stop-guards")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", action="append", default=[], metavar="FIXTURE",
                         help="run only the cases for this fixture (repeatable)")

@@ -287,6 +287,8 @@ portable	-	test-pre-push-authorized-teardown.sh	builds its own repo under mktemp
 portable	-	test-pre-push-agent-worktree-ledger.sh	builds its own repo under mktemp at a path ending .claude/worktrees/agent-*, copies in check.sh, the ledger and their gate scripts, stubs the earlier gates, and drives the real hook; touches no repo but its own	suite
 portable	-	test-er-push-watched-ref-carries-work.sh	builds its own bare remote plus working clone under mktemp; every fetch and push names that fixture, so it needs no network and no origin/main	suite
 portable	-	test-cpu-courtesy.sh	runs renice/taskset on itself; every number is derived from nproc, so a 2-core runner asserts 1	suite
+portable	-	check-cupcake-courtesy.py --selftest	synthetic scripts written under a temp dir	lint
+portable	-	check-cupcake-courtesy.py	source text of scripts/ only	lint
 portable	-	check-save-disable-warnings.py	lint-checks two crates with cargo-xwin under the check profile, after the cargo xwin check warm-up step before it	cargo-build
 portable	-	conventional-commit-subject.py --selftest	source/AST/text analysis only	suite
 portable	-	test-described-next-step-signal.py	drives the signal script under mktemp; source/text only	policy

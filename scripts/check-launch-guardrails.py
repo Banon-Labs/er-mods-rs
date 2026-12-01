@@ -259,6 +259,11 @@ def audit_historical_launches() -> list[dict[str, object]]:
 
 
 def main() -> int:
+    # Yield the CPU before any evaluation (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("check-launch-guardrails")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="Emit machine-readable findings.")
     parser.add_argument("--audit", action="store_true", help="Also report historical forbidden launch/bundle incidents.")

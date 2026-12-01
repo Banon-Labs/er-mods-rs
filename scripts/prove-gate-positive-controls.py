@@ -1514,6 +1514,11 @@ def _hold_quiet_tree_lock():
 
 
 def main() -> int:
+    # Yield the CPU before any control runs (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("prove-gate-positive-controls")
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", help="substring filter over control names")

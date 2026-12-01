@@ -997,6 +997,12 @@ def print_table() -> int:
 
 
 def main() -> int:
+    # Yield the CPU before the first hook runs (scripts/check-cupcake-courtesy.py). Its starved-
+    # window timeout below is what makes `SCHED_IDLE` safe here.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-cupcake-hook-shim")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--table",
