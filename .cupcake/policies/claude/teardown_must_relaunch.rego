@@ -254,7 +254,7 @@ teardown_alone_after_measurement if {
 invalid_run_reason_prefix := "--reason=invalid-run-"
 
 teardown_alone_declaring_invalid_run if {
-	teardown_alone_declaring(invalid_run_reason_prefix)
+	teardown_alone_declaring_allowing(invalid_run_reason_prefix, invalid_run_extra_flags)
 }
 
 # A standalone teardown that ends the run which stamped the commit about to be pushed. AGENTS.md
@@ -358,8 +358,9 @@ teardown_alone_declaring(prefix) if {
 }
 
 # The one segment of a command that is a teardown and nothing else, when a `cd` and an output trim
-# are all that ride along with it; undefined for any other command. Shared by every excused form
-# except the measured one, which predates the trim admission and is left as it was.
+# are all that ride along with it; undefined for any other command. Shared by the stamped, push and
+# user-asked forms; the measured one predates the trim admission and is left as it was, and the
+# invalid-run one admits extra flags through `teardown_alone_declaring_allowing`.
 lone_teardown_segment := non_cd[0] if {
 	non_cd := [segment |
 		some segment in standalone_segments_for(tool_command())
@@ -370,6 +371,28 @@ lone_teardown_segment := non_cd[0] if {
 	count(non_cd) == 1
 	teardown_segment_alone(non_cd[0])
 }
+
+# `teardown_alone_declaring`, with `extra_flags` admitted as words of the teardown segment.
+teardown_alone_declaring_allowing(prefix, extra_flags) if {
+	non_cd := [segment |
+		some segment in standalone_segments_for(tool_command())
+		norm_command_for(segment) != ""
+		not cd_segment(segment)
+		not output_trim_segment(segment)
+	]
+	count(non_cd) == 1
+	teardown_segment_alone_allowing(non_cd[0], extra_flags)
+	declares_reason(non_cd[0], prefix)
+}
+
+# `--walked` overrides er-teardown.py's own refusal to kill a wedged game whose threads were never
+# walked, and an invalid run can be exactly that. Refused 2026-10-17 on `er-teardown.py --walked
+# --reason=invalid-run-unsupported-bmp-dll 2>&1 | tail -4`: a husk at 0 cpu ticks with a known
+# cause (a bettermultiplayer.dll built for 2.7.0.x loaded into 2.7.1.0), a kill the user ordered,
+# and no stall walk possible because the frida server was stale. The flag changes what the script
+# does, not what else the command does, so it is admitted for the invalid-run form only; the
+# measured, stamped and push forms still count it as trailing work.
+invalid_run_extra_flags := {"--walked"}
 
 declares_reason(segment, prefix) if {
 	some tok in split(norm_command_for(segment), " ")
@@ -413,6 +436,10 @@ cd_segment(segment) if {
 # command whose teardown is prose. What is left for the exception to decide is narrower, and
 # unchanged by either side: that this segment's only unexcused word is the script itself.
 teardown_segment_alone(segment) if {
+	teardown_segment_alone_allowing(segment, set())
+}
+
+teardown_segment_alone_allowing(segment, extra_flags) if {
 	contains(segment, "er-teardown.py")
 	words := [tok |
 		some tok in split(norm_command_for(segment), " ")
@@ -426,6 +453,7 @@ teardown_segment_alone(segment) if {
 		not redirect_word(words[i])
 		not reason_word(words, words[i])
 		not reason_value_at(words, i)
+		not words[i] in extra_flags
 	]
 	count(rest) == 1
 	token_names_teardown(rest[0])
@@ -465,7 +493,7 @@ reason_value_at(words, i) if {
 	words[i - 1] == "--reason"
 }
 
-block_reason := "🧁 Cupcake blocked a teardown that does not relaunch. `scripts/er-teardown.py` belongs immediately before a launch and nowhere else -- stapled to the front of a build it reads as hygiene and is actually a kill. On 2026-09-12 exactly that ended run br-20260912-204637-08ba while the user was driving it, one line after the run logged the fix they were inspecting. Put the launch in the SAME command:\n\n    python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py > /dev/null 2>&1; python3 /home/banon/projects/er-mods-rs/scripts/er-run-branch.py --with <pkg> ...\n\nBuild FIRST, in its own command, then tear down and relaunch together -- the build does not need the game stopped. `--status`, `--help` and `-h` are read-only and always allowed. A `--dry-run` launch does not count: it stages nothing and still leaves the user with no game.\n\nA teardown that is the WHOLE command is allowed once this run has produced the measurement that justified having the game up -- the `frida_evidence` signal has to read `PROVEN`, the same evidence the live-source-edit guard demands before an edit. That is also the form to hand the user when they ask for one:\n\n    python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=<one-token-why>\n\nA run that has become INVALID needs no measurement, and stopping it is an obligation, not an option: AGENTS.md (\"Elden Ring Runtime Probe Hygiene\") says that when structured evidence shows a required DLL/runtime patch did not apply, the wrong build is loaded, or the test state cannot answer the user's question, the agent must stop the agent-launched run before continuing implementation. Declare it in the reason, as the whole command (a trailing `| tail -<n>` or `| head -<n>` is allowed):\n\n    python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=invalid-run-<one-token-why>\n\nA run launched to stamp a commit for its push has to end before that push, because `scripts/check.sh`, which the pre-push hook runs, refuses while the game is up. Once its stamp is in, end it as the whole command, with the same trim allowed:\n\n    python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=stamped-<one-token-why>\n\nThat form needs the `stamped_run` signal to read `PROVEN`: the newest `br-*` run is up, it was launched on a branch some checkout holds, its own log opens with a `build git=` line on that branch, and that checkout's `scripts/check-runtime-evidence.sh` passes for the tip on this run's evidence. Its answer is quoted below when it was asked.\n\nA push the user authorized needs the game closed too, whatever the run was for. When the user's last message is exactly `authorize <sha>` for a branch tip whose push is still waiting, end it as the whole command, with the same trim allowed:\n\n    python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=push-<one-token-why>\n\nThat form needs the `push_teardown` signal to read `AUTHORIZED`.\n\nThe same whole-command form, with any one-token reason, is also allowed when the user's last typed message asks to close, quit, kill or tear down the game: the `user_asked_teardown` signal has to read `ASKED`. It never excuses a teardown chained with other work.\n\nSpell it absolutely there. The user's shell is not in the repo root, so `python3 scripts/er-teardown.py` names nothing for them. `--reason` takes ONE token: a quoted multi-word value is trailing work to this guard and is denied."
+block_reason := "🧁 Cupcake blocked a teardown that does not relaunch. `scripts/er-teardown.py` belongs immediately before a launch and nowhere else -- stapled to the front of a build it reads as hygiene and is actually a kill. On 2026-09-12 exactly that ended run br-20260912-204637-08ba while the user was driving it, one line after the run logged the fix they were inspecting. Put the launch in the SAME command:\n\n    python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py > /dev/null 2>&1; python3 /home/banon/projects/er-mods-rs/scripts/er-run-branch.py --with <pkg> ...\n\nBuild FIRST, in its own command, then tear down and relaunch together -- the build does not need the game stopped. `--status`, `--selftest`, `--help` and `-h` are read-only and always allowed. A `--dry-run` launch does not count: it stages nothing and still leaves the user with no game.\n\nA teardown that is the WHOLE command is allowed once this run has produced the measurement that justified having the game up -- the `frida_evidence` signal has to read `PROVEN`, the same evidence the live-source-edit guard demands before an edit. That is also the form to hand the user when they ask for one:\n\n    python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=<one-token-why>\n\nA run that has become INVALID needs no measurement, and stopping it is an obligation, not an option: AGENTS.md (\"Elden Ring Runtime Probe Hygiene\") says that when structured evidence shows a required DLL/runtime patch did not apply, the wrong build is loaded, or the test state cannot answer the user's question, the agent must stop the agent-launched run before continuing implementation. Declare it in the reason, as the whole command (a trailing `| tail -<n>` or `| head -<n>` is allowed):\n\n    python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=invalid-run-<one-token-why>\n\nA run launched to stamp a commit for its push has to end before that push, because `scripts/check.sh`, which the pre-push hook runs, refuses while the game is up. Once its stamp is in, end it as the whole command, with the same trim allowed:\n\n    python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=stamped-<one-token-why>\n\nThat form needs the `stamped_run` signal to read `PROVEN`: the newest `br-*` run is up, it was launched on a branch some checkout holds, its own log opens with a `build git=` line on that branch, and that checkout's `scripts/check-runtime-evidence.sh` passes for the tip on this run's evidence. Its answer is quoted below when it was asked.\n\nA push the user authorized needs the game closed too, whatever the run was for. When the user's last message is exactly `authorize <sha>` for a branch tip whose push is still waiting, end it as the whole command, with the same trim allowed:\n\n    python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=push-<one-token-why>\n\nThat form needs the `push_teardown` signal to read `AUTHORIZED`.\n\nThe same whole-command form, with any one-token reason, is also allowed when the user's last typed message asks to close, quit, kill or tear down the game: the `user_asked_teardown` signal has to read `ASKED`. It never excuses a teardown chained with other work.\n\nSpell it absolutely there. The user's shell is not in the repo root, so `python3 scripts/er-teardown.py` names nothing for them. `--reason` takes ONE token: a quoted multi-word value is trailing work to this guard and is denied."
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"

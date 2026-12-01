@@ -303,6 +303,80 @@ test_verb_named_repo_scripts_in_a_loop_are_denied if {
 	denied("for s in lint policy; do bash scripts/check.sh --stage $s; done 2>&1 | grep FAIL")
 }
 
+# --- 2026-10-14: "build" the noun as the last word of a script name ----------------------------
+#
+# The exact command denied: `er-weapon-build.py` writes a planner character build, and its `--help`
+# was grepped for a flag. The program in command position was the script, correctly; what was wrong
+# was reading the trailing `build` of its name as a verb the way the trailing `check` of
+# `act-check.sh` is read. Every script here whose name ends in `build` is a character build:
+# `er-mechanics-status-build.py`, `planner-copy-build.py`, `er-weapon-build.py`.
+test_the_2026_10_14_weapon_build_help_grep_is_allowed if {
+	not denied("cd /home/banon/projects/er-mods-rs/.worktrees/weapon-build && timeout 28 python3 scripts/er-weapon-build.py --selftest 2>&1 | tail -1; python3 scripts/check-comment-caps.py scripts/er-weapon-build.py && echo caps-ok; timeout 20 python3 scripts/er-weapon-build.py --help | grep -A2 -- --fight")
+}
+
+test_build_noun_ending_a_script_name_is_allowed if {
+	not denied("python3 scripts/er-weapon-build.py --help | grep -A2 -- --fight")
+	not denied("timeout 20 python3 scripts/er-weapon-build.py | grep Sword")
+	not denied("python3 scripts/planner-build-x.py | grep foo")
+	not denied("python3 scripts/planner-copy-build.py 123 | grep -i link")
+	not denied("python3 scripts/er-mechanics-status-build.py bleed --sweep x.csv | grep -i talisman")
+	not denied("python3 /home/banon/projects/er-mods-rs/.worktrees/weapon-build/scripts/er-weapon-build.py --help | grep fight")
+}
+
+# The same name rule still reads a trailing `check` or `test` as the verdict it names, and a leading
+# `build` as the verb it is.
+test_verdict_named_scripts_are_still_denied if {
+	denied("cargo check -p x 2>&1 | grep -E 'error' -A6 | head -20")
+	denied("cargo xwin build --release | grep error")
+	denied("bash scripts/er-build-dlls.sh er-quickload | grep -i error")
+	denied("bash scripts/check-rust-build.sh | rg error")
+	denied("python3 scripts/er-pool-check.py --lobby 1 | grep -i fail")
+	denied("bash scripts/run-save-oracle-check.sh 2>&1 | grep FAIL")
+	denied("python3 scripts/build-whitepaper.py | grep -i error")
+	denied("bash /home/banon/projects/er-mods-rs/.worktrees/weapon-build/scripts/check.sh --stage lint | grep FAIL")
+}
+
+# --- 2026-10-16: a repo script's report filtered by subject ------------------------------------
+#
+# The exact command denied while building nothing. `check-overlay-theme.py --report` prints
+# file:line findings and exits 0 whatever it finds, and the `rg` picks crate names out of a count
+# per crate. The script name begins with `check`, which made it a build; after a repo script only a
+# matcher that looks for a verdict string denies now.
+test_the_2026_10_16_overlay_theme_report_filter_is_allowed if {
+	not denied(`cd /home/banon/projects/er-mods-rs/.worktrees/overlay-unified-theme && python3 scripts/check-overlay-theme.py --selftest 2>&1 | tail -2; python3 scripts/check-overlay-theme.py --report | awk -F'[][]' '{split($1,a,":"); print a[1]" "$2}' | sort | uniq -c | rg 'hotkey|watermark|invasion-path|duel'`)
+}
+
+test_repo_script_filtered_by_subject_is_allowed if {
+	not denied("python3 scripts/check-overlay-theme.py --report | rg -c hotkey")
+	not denied("python3 scripts/check-comment-caps.py crates/er-r3-view 2>&1 | grep board.rs")
+	not denied("python3 scripts/er-weapon-build.py --top 5 | grep Sword")
+	not denied("for f in a b; do python3 scripts/check-overlay-theme.py --report $f; done | rg hotkey")
+}
+
+# The same scripts grepped for what a failure prints are still the incident.
+test_repo_script_grepped_for_a_verdict_is_still_denied if {
+	denied(`python3 scripts/check-overlay-theme.py --report | awk '{print $1}' | sort | uniq -c | rg -i fail`)
+	denied("python3 scripts/check-comment-caps.py crates/er-r3-view 2>&1 | grep -q ok")
+	denied("python3 scripts/check-overlay-theme.py 2>&1 | grep -c violation")
+	denied("python3 scripts/test-cupcake-policies.py 2>&1 | grep -E 'passed|FAILED'")
+	denied("python3 scripts/check-overlay-theme.py 2>&1 | grep -v hotkey | grep -i error")
+	denied("for f in a b; do python3 scripts/check-overlay-theme.py $f; done 2>&1 | grep -i error")
+}
+
+# `ok` counts only as a word, so a subject that merely contains it is a subject.
+test_ok_inside_a_subject_is_not_a_verdict if {
+	not denied("python3 scripts/check-overlay-theme.py --report | rg hotkey")
+	not denied("python3 scripts/check-overlay-theme.py --report | grep -i token")
+}
+
+# A toolchain verb keeps the old reading: any matcher over its diagnostics is the incident, a file
+# name or a crate name included, because an empty result reads as "clean" either way.
+test_toolchain_into_any_matcher_is_still_denied if {
+	denied("cargo xwin build --release --target x86_64-pc-windows-msvc -p er-hook 2>&1 | rg error")
+	denied("cargo check -p er-quickload 2>&1 | grep -A6 'src/lib.rs'")
+	denied("cargo build -p er-quickload 2>&1 | sort | uniq -c | rg hotkey")
+}
+
 # --- ...and every real build piped into a matcher still denies ---------------------------------
 
 test_build_by_absolute_path_is_denied if {
@@ -456,7 +530,7 @@ test_builds_around_a_substitution_are_still_denied if {
 	denied(`cargo build $(echo --release; echo -q) 2>&1 | grep error`)
 	denied(`cargo build 2> >(tee err.log) | grep error`)
 	denied(`cat <(cargo build 2>&1) | grep error`)
-	denied(`python3 scripts/check-comment-caps.py $(git diff --name-only | grep -E '\.rs$') 2>&1 | grep -c caps`)
+	denied(`python3 scripts/check-comment-caps.py $(git diff --name-only | grep -E '\.rs$') 2>&1 | grep -c violation`)
 	denied(`files=$(git ls-files | grep -E '\.rs$'); python3 scripts/check-comment-caps.py $files 2>&1 | grep -v OK`)
 }
 

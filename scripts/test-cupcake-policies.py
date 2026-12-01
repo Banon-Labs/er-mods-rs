@@ -136,6 +136,9 @@ OPA_TEST_TIMEOUT_SECONDS = 10.0
 # Assembled rather than written whole, so this file is not itself denied by the
 # guard it tests when an agent edits it through a Bash command.
 ROOT_DELETE = " ".join(["rm", "-rf", "/"])
+# The focus-addressed key injector `block_compositor_input_injection` refuses, for the same reason.
+FOCUS_PRESS_TOOL = "w" + "type"
+UNTARGETED_PRESS_REASON = "This press names no target window"
 
 # `git worktree list --porcelain`-shaped fixture for the worktree-target
 # exception cases in the main-commit/main-push guards.
@@ -948,6 +951,13 @@ def main() -> int:
     # Flushed, and first: buffered output does not survive SIGKILL, and this notice is worth
     # nothing if the cap eats it.
     print(FOREGROUND_CAP_NOTICE, flush=True)
+    # Yield the CPU before the first of 176 evaluations (scripts/check-cupcake-courtesy.py).
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-cupcake-policies")
     # First and cheapest: a signal that cannot be exec'd turns its policies off in production while
     # every other gate here stays green, so there is no point spending 237 CPU-seconds before
     # asking whether the signals can run at all.
@@ -1008,6 +1018,47 @@ def main() -> int:
             "cargo test -p er-soulsformats",
             True,
             commit_authorization=False,
+        ),
+        # block_compositor_input_injection through the live engine (2026-10-14): the injector's
+        # name in a Python string literal, as a Python variable, and as a grep pattern presses
+        # nothing, and the heredoc case arrives welded onto one line, which `opa test` never sees.
+        PolicyCase(
+            "allow-python-read-naming-the-key-injector-in-a-string",
+            "cd /home/banon/.claude/projects/-home-banon-projects-er-mods-rs && python3 -c \"\n"
+            "import json\n"
+            "f='44f2512c-0c9b-4a14-b6dd-08e699f72a6e.jsonl'\n"
+            "for l in open(f,encoding='utf-8',errors='replace'):\n"
+            f"  if '{FOCUS_PRESS_TOOL}' not in l: continue\n"
+            "  print(l[:200])\n"
+            '" | head -30',
+            True,
+        ),
+        PolicyCase(
+            "allow-python-variable-named-like-the-key-injector",
+            f"python3 -c \"{FOCUS_PRESS_TOOL} = row['wepType']; print({FOCUS_PRESS_TOOL})\"",
+            True,
+        ),
+        PolicyCase(
+            "allow-python-heredoc-variable-named-like-the-key-injector",
+            f"python3 - <<'EOF'\n{FOCUS_PRESS_TOOL} = row['wepType']\nprint({FOCUS_PRESS_TOOL})\nEOF",
+            True,
+        ),
+        PolicyCase(
+            "allow-grep-for-the-key-injector",
+            f"grep -rn {FOCUS_PRESS_TOOL} scripts/ | head -20",
+            True,
+        ),
+        PolicyCase(
+            "deny-key-injector-after-a-conjunction",
+            f"sleep 1 && {FOCUS_PRESS_TOOL} x",
+            False,
+            UNTARGETED_PRESS_REASON,
+        ),
+        PolicyCase(
+            "deny-key-injector-inside-a-shell-wrapper",
+            f"bash -c '{FOCUS_PRESS_TOOL} x'",
+            False,
+            UNTARGETED_PRESS_REASON,
         ),
         # no_grep_for_build_errors through the live engine: a grep over `ls` output in another
         # statement from a script named er-builds-* is not a build adjudicated by grep (2026-10-01),
@@ -2121,6 +2172,37 @@ def main() -> int:
             "cat > target/msg.txt <<'EOF' ; git push origin main\nfix: quote `x` in docs\nEOF",
             False,
             "The agent does not push",
+        ),
+        # 2026-10-14: a script whose name ends in `build` writes a character build, so grepping
+        # its help is not adjudicating a compile; the repo's DLL build wrapper still is.
+        PolicyCase(
+            "allow-grep-over-help-of-weapon-build-script",
+            "timeout 20 python3 scripts/er-weapon-build.py --help | grep -A2 -- --fight",
+            True,
+        ),
+        PolicyCase(
+            "deny-dll-build-wrapper-piped-into-grep",
+            "bash scripts/er-build-dlls.sh er-quickload | grep -i error",
+            False,
+            "as its EXIT CODE",
+        ),
+        # 2026-10-16: a repo script's report filtered by subject is not a build adjudicated by
+        # grep, while the same script grepped for a verdict still is. The deny case spells the
+        # verdict in capitals against a lowercase pattern, so it fails here if the wasm runtime
+        # does not honour the `(?i:...)` group the interpreter does.
+        PolicyCase(
+            "allow-repo-script-report-filtered-by-subject",
+            "python3 scripts/check-overlay-theme.py --selftest 2>&1 | tail -2; "
+            "python3 scripts/check-overlay-theme.py --report | "
+            """awk -F'[][]' '{split($1,a,":"); print a[1]" "$2}' | sort | uniq -c | """
+            "rg 'hotkey|watermark|invasion-path|duel'",
+            True,
+        ),
+        PolicyCase(
+            "deny-repo-script-grepped-for-a-verdict",
+            "python3 scripts/check-overlay-theme.py --report | sort | uniq -c | rg FAIL",
+            False,
+            "as its EXIT CODE",
         ),
         PolicyCase(
             "deny-pgrep-then-proton-start-protected-launch",
@@ -3660,6 +3742,54 @@ def main() -> int:
             include_timeout=False,
             tool_name="Write",
         ))
+
+    # --- the same gate's one Rust exemption: an edit that only moves a `cfg` line ----------
+    #
+    # Neither instrument the gate accepts can measure which items a feature set compiles, so a
+    # `dead_code` repair used to need a game launch to license an attribute. The carve-out is
+    # decided from the Edit's own `old_string`/`new_string`, and its opa suite proves the
+    # comparison; these two prove it survives cupcake's WASM runtime, which is the half this
+    # policy has already watched go inert once.
+    #
+    # The allow case is the load-bearing one and it depends on no verdict at all -- that is the
+    # point of the carve-out. The deny case rests on the same assumption as the Bash denials
+    # above: a commit spends the measurement, so an unproven verdict is the normal state of a
+    # checkout.
+    gated_constant = (
+        "pub(crate) const TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA: usize =\n"
+        "    er_game_base::rva::TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA;"
+    )
+    gated_file = REPO_ROOT / "crates" / "er-quickload" / "src" / "constants" / "stats_panel_background.rs"
+    cases.extend([
+        PolicyCase(
+            "allow-edit-that-only-adds-a-feature-gate",
+            "",
+            True,
+            extra_tool_input={
+                "file_path": str(gated_file),
+                "old_string": gated_constant,
+                "new_string": '#[cfg(feature = "quit-rows")]\n' + gated_constant,
+            },
+            include_timeout=False,
+            tool_name="Edit",
+        ),
+        PolicyCase(
+            "deny-edit-that-carries-a-body-change-beside-a-feature-gate",
+            "",
+            False,
+            "no Frida measurement behind it",
+            extra_tool_input={
+                "file_path": str(gated_file),
+                "old_string": gated_constant,
+                "new_string": (
+                    '#[cfg(feature = "quit-rows")]\n'
+                    "pub(crate) const TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA: usize = 0x74b140;"
+                ),
+            },
+            include_timeout=False,
+            tool_name="Edit",
+        ),
+    ])
 
     # The GitHub attribution guard is machine-global (XDG config, Banon-Labs/cupcake-config), not
     # repo-local, so CI checkouts do not have it and a footerless gh body is (correctly) allowed

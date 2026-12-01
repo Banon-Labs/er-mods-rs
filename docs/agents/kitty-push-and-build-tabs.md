@@ -31,12 +31,22 @@ in the same turn, with `timeout_ms` 1800000:
 
 ```bash
 tail -n +1 --pid=<git push pid> -F <the push task's output file> \
-    | grep --line-buffered -E 'RED|FAIL|error|REFUSED|rejected|exited with code' \
+    | grep --line-buffered -E '<MONITOR_FILTER>' \
     | python3 /home/banon/projects/er-mods-rs/scripts/monitor-throttle.py 10
 ```
 
-`kitty-tail-push.py` prints this exact command, with the pid filled in, after it opens the split
-(`--monitor-command` prints only the command). `--pid` ends the Monitor when the push ends; without
+`kitty-tail-push.py` prints this exact command, with the pid and the filter filled in, after it
+opens the split (`--monitor-command` prints only the command). The filter is `MONITOR_FILTER` in
+`scripts/cupcake_red_stage_watch.py`, defined there once and used by both the helper and the Stop
+guard below; copy it from the helper's output rather than from here. It matches the lines the
+agent acts on, each by the shape its producer prints: a `>>> stage <name> RED` line, check.sh's
+FAILED rows and `RED --` verdict, a `REFUSED --` refusal, a `[committed-compiles] FAIL:`, a
+rustc, cargo or git `error:` / `error[E...]:` line, a rejected ref, a `fatal:`, and the task's
+own `[exited with code <n>]`. Bare words do not: the filter before 2026-11-30,
+`RED|FAIL|error|REFUSED|rejected|exited with code`, woke a session on `Compiling thiserror
+v1.0.69` during a push's cargo run. A Monitor still armed with that old filter counts as a watch,
+since the guard judges a filter by whether it passes a red stage line. `--pid` ends the Monitor
+when the push ends; without
 it, stop the Monitor with TaskStop once the push is over. A Monitor lasts 30 minutes at most, so
 re-arm it on its expiry notice while the suite still runs. When it reports a red stage, read that
 stage's log (the path on the line) and start the fix at once. The Stop guard
