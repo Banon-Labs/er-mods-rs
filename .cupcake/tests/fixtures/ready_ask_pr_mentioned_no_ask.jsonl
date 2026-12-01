@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "where are the PRs at?"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "#658 is merged, and cupcake-config #9 is marked ready."}]}}

@@ -1631,6 +1631,7 @@ python3 "$repo_root/scripts/test-correction-first-signal.py"
 python3 "$repo_root/scripts/test-cupcake-correction-classifier.py"
 python3 "$repo_root/scripts/cupcake_filed_not_started.py" --selftest
 python3 "$repo_root/scripts/cupcake_negated_opener.py" --selftest
+python3 "$repo_root/scripts/cupcake_ready_ask_link.py" --selftest
 python3 "$repo_root/scripts/cupcake_task_stop_waiting_agent.py" --selftest
 python3 "$repo_root/scripts/test-task-stop-waiting-agent-signal.py"
 python3 "$repo_root/scripts/cupcake_rego_compile_check.py" --selftest
@@ -1642,6 +1643,7 @@ python3 "$repo_root/scripts/test-inline-user-command-signal.py"
 python3 "$repo_root/scripts/test-authorize-run-stamp-signal.py"
 python3 "$repo_root/scripts/test-live-er-run-signal.py"
 opa test "$repo_root/.cupcake/policies/claude/no_ask_without_receiver.rego" "$repo_root/.cupcake/tests/no_ask_without_receiver_test.rego"
+opa test "$repo_root/.cupcake/policies/claude/ready_ask_needs_link.rego" "$repo_root/.cupcake/tests/ready_ask_needs_link_test.rego"
 # The push escape hatch (user directive 2026-10-07): the signal against fixture transcripts and a
 # throwaway repository, then the policy, then the guard that keeps transcripts unwritten.
 python3 "$repo_root/scripts/test-push-authorization-signal.py"

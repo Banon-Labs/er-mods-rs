@@ -278,6 +278,20 @@ Enforced by `.cupcake/policies/claude/no_ask_without_receiver.rego` over
 `.cupcake/signals/last_assistant_ask_without_receiver.sh`, tested by
 `scripts/test-ask-without-receiver-signal.py` and `scripts/test-cupcake-stop-guards.py`.
 
+An ask to mark a PR ready also hands the user the way to do it (user correction 2026-12-01:
+"waiting for you to provide me links to PRs you want made ready or a kitty tab/split that has the
+command prefilled and for me to not have to remind you of this ever again"). That day's closers
+said "b7ml62pxe is waiting for you to mark cupcake-config #9 ready" with no link, after one earlier
+closer had carried it. For every PR a closing message asks to have marked ready, or says it waits
+on the user to, the same message holds its full `https://github.com/<owner>/<repo>/pull/<N>` link,
+or the session has an open split from `scripts/kitty-user-command.py` with `gh pr ready <N> --repo
+<owner>/<repo>` typed in, opened after the PR was created and not yet consumed. The Stop guard
+`.cupcake/policies/claude/ready_ask_needs_link.rego` (ER-EFFECTS-READY-ASK-NEEDS-LINK) over
+`.cupcake/signals/last_assistant_ready_ask_link.sh` (`scripts/cupcake_ready_ask_link.py
+--selftest`; `--replay` judges recent closers) halts a closer that does neither and names the PRs
+and both remedies. Tested by `.cupcake/tests/ready_ask_needs_link_test.rego` and the
+`ready_ask_*.jsonl` fixtures in `scripts/test-cupcake-stop-guards.py`.
+
 A monitor or loop that is no longer needed is stopped first, before anything else (user directive
 2026-10-07: "any time you have a monitor that runs after you don't need it, the first thing you
 should do is stop it"). A turn may not end while a background Bash or Monitor task this session
