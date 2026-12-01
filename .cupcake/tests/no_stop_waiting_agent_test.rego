@@ -116,6 +116,12 @@ test_allow_without_signal if {
 	count(guard.deny) == 0 with input as {"hook_event_name": "PreToolUse", "tool_name": "TaskStop"}
 }
 
+# A reader cut off by the signal's 4.5 s budget (2026-11-30, under a loaded pre-push run) says so
+# instead of printing nothing; the guard still fails open on it.
+test_allow_on_unjudged_timeout_line if {
+	count(guard.deny) == 0 with input as stop_event("UNJUDGED|reason=timeout|budget=4.5")
+}
+
 test_allow_on_untagged_signal if {
 	count(guard.deny) == 0 with input as stop_event("UNCLOSEDAGENTS:abce87a3bda959d98")
 }
