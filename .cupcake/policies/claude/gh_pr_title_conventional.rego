@@ -12,7 +12,7 @@
 #     check suite; nothing local said so until the red X arrived.
 #   routing:
 #     required_events: ["PreToolUse"]
-#     required_tools: ["Bash"]
+#     required_tools: ["Bash", "bash"]
 package cupcake.policies.claude.gh_pr_title_conventional
 
 import rego.v1
@@ -338,7 +338,7 @@ offending_titles contains t if {
 
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
-	input.tool_name == "Bash"
+	commands.is_tool(input, "Bash")
 	some subject in offending_titles
 
 	decision := {
