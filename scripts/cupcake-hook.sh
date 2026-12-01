@@ -108,6 +108,16 @@ set -uo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 CUPCAKE_BIN="${CUPCAKE_BIN:-cupcake}"
 
+# Cap what this takes: every tool call runs this evaluation, and the `opa build` inside it took most
+# of the machine while the user played (2026-10-16). Idle I/O and a cap on Go's threads, but no
+# lowered priority, which starves a guard past the harness's timeout; see `cpu_courtesy_hook`.
+# Best effort, like the rest of the courtesy: a missing library leaves the hook as it was.
+if [ -r "$repo_root/scripts/lib/cpu-courtesy.sh" ]; then
+	# shellcheck source=lib/cpu-courtesy.sh
+	# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+	. "$repo_root/scripts/lib/cpu-courtesy.sh" && cpu_courtesy_hook
+fi
+
 # The whole normalisation, as one program so the hook still costs a single python start.
 # `--normalize-only` runs it and stops, which is how scripts/test-cupcake-hook-shim.py gets
 # at the real code for its span cases instead of a second transcription that could drift.
@@ -129,42 +139,76 @@ ANCHORS = set("\n\r;&|()'\"")
 # the substitution refusal below reads the text.
 BODY_SUBSTITUTION = set("`$")
 
-# commands.rego's shell_heredoc_reader_pattern, verbatim. Rego's regex.match is an
-# unanchored search, so re.search is the faithful translation.
-SHELL_HEREDOC_READER = re.compile(
-    r"""(?i)(^|[ \t;&|(])(command[ \t]+)?(([^ \t;&|()'"]*/)?(ba|z|k|da|a|fi|c|tc)?sh|eval|source|\.)([ \t]+-{1,2}[a-z][a-z0-9-]*)*[ \t]*$"""
-)
-# commands.rego's heredoc_opener pattern, verbatim (anchored there, so re.match here).
-# Group 1 is the quote that makes the body literal -- `'`, `"` or the backslash of
-# `<<\EOF` -- and is None for a bare tag; group 2 is the tag.
+# commands.rego's heredoc_reader_word: a word that reads a heredoc body as a program. The
+# shells by name or by path, the three words that read a program without being a shell,
+# and xargs, which turns each body line into a command's arguments.
+HEREDOC_SHELLS = {"sh", "bash", "zsh", "ksh", "dash", "ash", "fish", "csh", "tcsh"}
+HEREDOC_READERS = HEREDOC_SHELLS | {"eval", "source", ".", "xargs", "parallel"}
+HEREDOC_READER_PATHS = tuple("/" + name for name in HEREDOC_SHELLS | {"xargs"})
+# commands.rego's heredoc_command_breaks: where the command that opens a heredoc begins.
+COMMAND_BREAK = re.compile(r"[;&|(`\r\n]")
+# commands.rego's heredoc_word_wrapping: what comes off a word before it is compared.
+WORD_WRAPPING = str.maketrans("", "", "'\"(){}")
+# The spellings of a heredoc tag this reads: `EOF`, `'EOF'`, `"EOF"` and `\EOF`, with an
+# optional `-` (commands.rego's heredoc_operator). Group 1 is the quote that makes the body
+# literal -- `'`, `"` or the backslash of `<<\EOF` -- and is None for a bare tag; group 2 is
+# the tag.
 HEREDOC_TAG = re.compile(r"""^-?[ \t]*(["']|\\)?([A-Za-z_][A-Za-z0-9_]*)["']?""")
-
-# commands.rego's heredoc_shell_name: the programs that read a heredoc body as a program.
-HEREDOC_SHELL_NAMES = {"sh", "bash", "zsh", "ksh", "dash", "ash", "fish", "csh", "tcsh", "eval", "source", "."}
-
-
-def heredoc_shell_name(word):
-    if word in HEREDOC_SHELL_NAMES:
-        return True
-    return any(word.endswith("/" + name) for name in HEREDOC_SHELL_NAMES if name not in {"eval", "source", "."})
-
-
-def opener_line_feeds_a_shell(opener_tail):
-    """commands.rego's opener_line_feeds_a_shell: a shell anywhere on the opener's line.
-
-    `cat <<'EOF' | bash` hands the body to a shell, so the body is a program.
-    """
-    for separator in ";&|(":
-        opener_tail = opener_tail.replace(separator, " ")
-    return any(heredoc_shell_name(word) for word in opener_tail.split(" ") if word)
 
 UNRESOLVABLE = "unresolvable"
 SHELL_READ = "shell"
 NO_HEREDOC = None
 
 
+def heredoc_reader_word(word):
+    """commands.rego's heredoc_reader_word."""
+    return word in HEREDOC_READERS or word.endswith(HEREDOC_READER_PATHS)
+
+
+def opener_reads_program(before):
+    """commands.rego's heredoc_opener_reads_program: a reader anywhere in the opener command,
+    or a heredoc on the close of a compound command (`done <<EOF`, `} <<EOF`).
+
+    `bash -s x <<EOF` and `sudo sh <<EOF` hand the body to a shell as surely as `bash <<EOF`
+    does. The pattern this replaced matched only a shell standing directly before `<<`, so
+    those two kept their newlines as data and the engine welded their lines into arguments.
+    """
+    unredirected = before.replace(">&", "> ").replace("<&", "< ").replace("&>", " >")
+    opener = COMMAND_BREAK.split(unredirected)[-1]
+    words = [word.translate(WORD_WRAPPING) for word in opener.replace("\t", " ").split(" ")]
+    if any(heredoc_reader_word(word) for word in words):
+        return True
+    named = [word for word in words if word]
+    if named and named[0] in {"done", "fi", "esac"}:
+        return True
+    return opener.lstrip(" \t").startswith((")", "}"))
+
+
+def is_redirect(token):
+    if token.startswith("<<"):
+        return False
+    if token.startswith((">", "<", "&>")):
+        return True
+    return len(token) > 1 and token[0].isdigit() and token[1] in "<>"
+
+
+def redirect_only(line):
+    """True when the rest of the opener's line holds nothing but redirections."""
+    tokens = line.split()
+    i = 0
+    while i < len(tokens):
+        if not is_redirect(tokens[i]):
+            return False
+        if tokens[i][-1] in "<>|&":
+            i += 1  # the target is the next word
+            if i >= len(tokens):
+                return False
+        i += 1
+    return True
+
+
 def heredoc_region(text):
-    """Mirror commands.rego's heredoc_body_blanked: which slice of TEXT is a heredoc body.
+    """Which slice of TEXT is a heredoc body that a non-shell command reads.
 
     HEREDOC DECISION (deliberate, and the direction matters):
 
@@ -172,17 +216,21 @@ def heredoc_region(text):
         `git commit -F - <<'EOF'` -- is DATA, and is treated exactly like a quoted span:
         its newlines are left as newlines. This repo's agents write those constantly, and
         one containing a line-anchored `git push origin main` is documentation, not a push.
-        It is also what keeps this shim from breaking the policies' own heredoc handling:
-        commands.rego finds the body by looking for "\n" + tag, so rewriting the
-        terminator's newline to `;` would make the heredoc unrecognisable there, drop the
-        text back to its raw form, and deny every doc heredoc. The terminator newline is
-        therefore inside the preserved region.
+        The engine then collapses those newlines to spaces, and commands.rego's
+        heredoc_resolved reads that delivered shape: the body starts at the first word
+        after the operator and its redirections, and ends at the first standalone tag.
 
-      * a body a SHELL reads -- `bash <<EOF` -- is a PROGRAM, and its newlines become
-        separators like any other command text. commands.rego already refuses to blank
-        those bodies for the same reason; this is that stance carried to the shim, and it
-        closes the shell-read-heredoc case pinned as known-open in
-        scripts/test-cupcake-policies.py.
+      * a body a SHELL reads -- `bash <<EOF`, `bash -s x <<EOF`, `xargs ... <<EOF` -- is a
+        PROGRAM, and its newlines become separators like any other command text.
+        commands.rego refuses to blank those bodies for the same reason.
+
+      * a body whose opener line holds anything besides redirections after the tag --
+        `cat <<'EOF' | bash`, `cat <<'EOF' notes && <command>`, `<<'EOF' > log; tail log`
+        -- is read as a program too. After the engine has collapsed the newlines, the rest
+        of that line and the first line of the body are one run of words that commands.rego
+        cannot split. Turning the body's newlines into `; ` is what tells it: it refuses a
+        terminator behind a `;`, and the line's commands, and the body's, stay in command
+        position.
 
       * a backtick or a `$(` in a data body does not stop the caller's scan, and the third
         element of the result says where the body begins (the line after the opener) so
@@ -191,7 +239,7 @@ def heredoc_region(text):
         and a statement behind it -- a push, a build piped into grep -- arrived with no
         command position (measured through this shim and through `cupcake eval`). The
         body of a quoted tag (`<<'EOF'`, `<<"EOF"`, `<<\\EOF`) is literal; a bare tag's
-        expands, and commands.rego keeps that one raw. Here the two are the same on
+        expands, and commands.rego keeps that one as typed. Here the two are the same on
         purpose: this function only decides which newlines become `; `, and finding the
         terminator can only add one.
 
@@ -202,30 +250,38 @@ def heredoc_region(text):
     if len(parts) == 1:
         return NO_HEREDOC
     if len(parts) != 2:
-        # More than one heredoc. commands.rego understands exactly one and keeps scanning
-        # the raw text; this stops instead (see the UNRESOLVABLE note in rewrite_command),
-        # because the bodies it can no longer locate are usually documentation.
+        # More than one heredoc. commands.rego reads up to four in order; this stops instead
+        # (see the UNRESOLVABLE note in rewrite_command), because the bodies it can no longer
+        # locate are usually documentation.
         return UNRESOLVABLE
     before, after = parts
-    if SHELL_HEREDOC_READER.search(before):
+    if opener_reads_program(before):
         return SHELL_READ
     matched = HEREDOC_TAG.match(after)
     if not matched:
         # `<<<` here-strings, `$((x << 2))`, `<<$VAR`: there is no multi-line body here at
-        # all, so there is nothing to protect and the quote scan can carry on. This is what
-        # commands.rego does with the same input, and it is the one UNRESOLVABLE-shaped case
-        # where carrying on cannot put a heredoc body at risk.
+        # all, so there is nothing to protect and the quote scan can carry on. This is the
+        # one UNRESOLVABLE-shaped case where carrying on cannot put a heredoc body at risk.
         return NO_HEREDOC
     tag = matched.group(2)
-    terminator = "\n" + tag
-    if after.count(terminator) != 1:
-        # A body whose terminator never appears, or appears more than once (a line of the
-        # body starting with the tag). The body is multi-line and cannot be located, so this
-        # stops rather than guess where it ends.
-        return UNRESOLVABLE
-    opener_end = after.index("\n")
-    if opener_line_feeds_a_shell(after[matched.end():opener_end]):
+    if not redirect_only(after[matched.end():].split("\n", 1)[0]):
         return SHELL_READ
+    terminator = "\n" + tag
+    if after.count(terminator) == 0:
+        # No line starts with the tag, so the heredoc is never closed. Bash reads such a body
+        # to the end of input, which makes every later line data -- and reading it that way
+        # here would hide every one of them. Its newlines become separators instead: the
+        # direction that can only deny more. commands.rego keeps an unterminated body as
+        # typed for the same reason.
+        return SHELL_READ
+    if after.count(terminator) != 1:
+        # A terminator that appears more than once (a line of the body starting with the
+        # tag). This stops rather than guess where the body ends; commands.rego takes the
+        # first standalone tag in the collapsed text, which can only end the body sooner.
+        return UNRESOLVABLE
+    # The opener's line holds only redirections (checked above), so a shell on it, or a pipe
+    # into one, has already made this a program.
+    opener_end = after.index("\n")
     start = len(before) + 2
     end = start + after.index(terminator) + 1  # through the newline that closes the body
     body_start = start + opener_end + 1
@@ -297,13 +353,13 @@ def rewrite_command(command):
 
     region = heredoc_region(command)
     if region == UNRESOLVABLE:
-        # Known-open residue, and deliberately the safe direction. A multi-line heredoc body
+        # Known residue, and deliberately the safe direction here. A multi-line heredoc body
         # this cannot locate (two heredocs, a terminator that never appears) leaves the whole
-        # command untouched, which is exactly today's behaviour: the engine collapses those
-        # newlines and the lines after the first stay invisible. That is a divergence from
-        # commands.rego, which keeps scanning the raw text -- but it diverges in the one
-        # direction that is safe, since passing a text through can only under-deny, never
-        # invent a boundary inside a documentation heredoc.
+        # command untouched: the engine collapses those newlines, and inventing a boundary
+        # inside a documentation heredoc is the failure this must avoid. commands.rego's
+        # heredoc_resolved reads up to four heredocs in the collapsed text and writes a
+        # separator after each terminator, so a command on the line after one is still in
+        # command position for every guard that reads the shared decomposition.
         return None
     if isinstance(region, tuple):
         start, end, body_start = region
@@ -323,7 +379,8 @@ def rewrite_command(command):
     # because substitution inside double quotes really does execute. Same refusal here, and
     # for the same reason -- disagreeing with the policies about what is quoted is worse
     # than leaving this shape alone. It is checked after the heredoc blanking, so a `$(` in
-    # a documentation heredoc does not disqualify the whole command (its `(` is gone).
+    # a documentation heredoc does not disqualify the whole command (its `(` is gone, and
+    # under a quoted tag its backticks are too).
     resolved = "".join(work)
     if "$(" in resolved or "`" in resolved:
         return None

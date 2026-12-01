@@ -16,11 +16,19 @@ Each case writes a crafted transcript, and the subagent transcripts beside it un
 does. The launch, notification and stop texts are the harness's own, copied from session 5ec7b779.
 The replay cases run that session's own transcript up to each incident's TaskStop calls, and are
 skipped when the transcript is not on this machine.
+
+The signal cuts its reader off after 4.5 s and then prints `UNJUDGED|reason=timeout|budget=4.5`.
+On 2026-11-30 a pre-push run that was also building DLLs and running the game had the reader cut off
+on the 202 MB replay; the signal printed nothing then, and this test reported a wrong verdict. A
+timeout is now reported as one (a `note:` line) and the verdict is read from the reader run without
+the budget, so the result does not depend on load. Whether the reader fits its budget is checked on
+its CPU time, which other load barely changes, on the largest replay.
 """
 from __future__ import annotations
 
 import json
 import os
+import resource
 import subprocess
 import sys
 import tempfile
@@ -28,6 +36,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "task_stop_waiting_agent.sh"
+READER = REPO_ROOT / "scripts" / "cupcake_task_stop_waiting_agent.py"
 
 A1 = "abce87a3bda959d98"
 D1 = "Strip losing rules, merge dnok, test"
@@ -136,7 +145,7 @@ def chained(events: list[dict], sidechain: bool = False, agent: str = "") -> lis
 
 
 def run_signal(events: list[dict], task: str, extra: dict | None = None,
-               subs: dict[str, list[dict]] | None = None) -> str:
+               subs: dict[str, list[dict]] | None = None, label: str = "") -> str:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "session.jsonl"
         path.write_text("".join(json.dumps(e) + "\n" for e in chained(events)), encoding="utf-8")
@@ -148,13 +157,40 @@ def run_signal(events: list[dict], task: str, extra: dict | None = None,
         event = {"session_id": "s", "transcript_path": str(path), "cwd": str(REPO_ROOT),
                  "hook_event_name": "PreToolUse", "tool_name": "TaskStop",
                  "tool_input": {"task_id": task}, "tool_use_id": STOP_ID, **(extra or {})}
-        return run_event(event)
+        return run_event(event, label)
 
 
-def run_event(event: dict) -> str:
+#: The cases the signal ran out of its time budget on, whose verdict was read from the reader run
+#: without one. A loaded machine cuts the signal off (2026-11-30: a pre-push run also building DLLs
+#: and running the game got an empty line on the 202 MB replay and reported it as a wrong verdict),
+#: so a timeout is reported as a timeout, never scored as an allow.
+TIMED_OUT: list[str] = []
+UNJUDGED_LINE = "UNJUDGED|reason=timeout|budget=4.5"
+#: The CPU the reader may spend on the largest replay: half the signal's 4.5 s budget, so it still
+#: finishes with half a core. CPU, not wall time, because wall time is what other load changes; the
+#: reader that failed under load on 2026-11-30 spent 2.6 s of CPU there, and spends 1.6 s since
+#: `agent_events`.
+READER_CPU_BUDGET_S = 2.25
+
+
+def run_reader(event: dict) -> tuple[str, float]:
+    """The reader's output outside the signal's 4.5 s budget (capped at 30 s), and its CPU seconds."""
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    proc = subprocess.run([sys.executable, str(READER)], input=json.dumps(event), cwd=REPO_ROOT,
+                          text=True, capture_output=True, timeout=30)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+    return proc.stdout.strip(), cpu
+
+
+def run_event(event: dict, label: str = "") -> str:
     proc = subprocess.run(["bash", str(SIGNAL)], input=json.dumps(event), cwd=REPO_ROOT, text=True,
                           capture_output=True, timeout=25)
-    return proc.stdout.strip()
+    out = proc.stdout.strip()
+    if out == UNJUDGED_LINE:
+        TIMED_OUT.append(label or str(event.get("tool_input")))
+        out, _cpu = run_reader(event)
+    return out
 
 
 DENY, OVERRIDE, ALLOW = "deny", "override", "allow"
@@ -243,6 +279,20 @@ CASES = [
     ("stopped with the user's word, killed notification, stopped again",
      [*BASE, waiting(A1, D1), stop_call("s0", A1), result("s0", '{"message":"Successfully stopped"}'),
       note(A1, D1, "was stopped by Claude", "killed")], A1, ALLOW, (), None),
+    # The reader parses only the lines that can change an agent's state, and the result of a stop
+    # names neither the tool nor the agent: it is picked up by the stop's tool_use id. Without it the
+    # earlier stop would read as one that never got a result, and this second stop would be refused.
+    ("stopped, its result naming nothing but the call id, no notification yet, stopped again",
+     [*BASE, waiting(A1, D1), stop_call("s0", A1), result("s0", '{"message":"Successfully stopped"}')],
+     A1, ALLOW, (), None),
+    # The harness's request copies carry the same result block; one written before the real result
+    # line must not end the search for it.
+    ("stopped, a request copy of its result before the result itself, stopped again",
+     [*BASE, waiting(A1, D1), stop_call("s0", A1),
+      {"type": "api-request-blob", "message": {"content": [
+          {"type": "tool_result", "tool_use_id": "s0", "content": "Successfully stopped"}]}},
+      result("s0", '{"message":"Successfully stopped"}')],
+     A1, ALLOW, (), None),
     ("two agents: the finished one may be stopped while the other waits",
      [*BASE, *launch("l2", A2, D2), waiting(A1, D1), finished(A2, D2)], A2, ALLOW, (), None),
     ("two agents: the waiting one is refused", [*BASE, *launch("l2", A2, D2), waiting(A1, D1),
@@ -269,11 +319,12 @@ def replay_cases() -> list[tuple[str, str, str]]:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "5ec7b779.jsonl"
             path.write_text("".join(lines[:keep]), encoding="utf-8")
+            name = f"replay of session 5ec7b779 at the TaskStop on {A1}, {label}"
             got = run_event({"session_id": "5ec7b779-1950-45a6-84dd-ef5b2c3e9082",
                              "transcript_path": str(path), "cwd": "/home/banon/projects/er-mods-rs",
                              "hook_event_name": "PreToolUse", "tool_name": "TaskStop",
-                             "tool_input": {"task_id": A1}, "tool_use_id": REPLAY_STOP_ID})
-        out.append((f"replay of session 5ec7b779 at the TaskStop on {A1}, {label}", DENY, got))
+                             "tool_input": {"task_id": A1}, "tool_use_id": REPLAY_STOP_ID}, name)
+        out.append((name, DENY, got))
     out += replay_question_cases()
     return out
 
@@ -303,22 +354,54 @@ def replay_question_cases() -> list[tuple[str, str, str]]:
             return [("replay: transcript line 80821 is not the TaskStop on a21ecbf", DENY, "line moved")]
         out = []
         for task, uid, must in ((S3, REPLAY2_SHELL_ID, f"owner={A3}"), (A3, REPLAY2_AGENT_ID, "state=waiting")):
-            got = run_event({"session_id": "5ec7b779-1950-45a6-84dd-ef5b2c3e9082",
-                             "transcript_path": str(path), "cwd": "/home/banon/projects/er-mods-rs",
-                             "hook_event_name": "PreToolUse", "tool_name": "TaskStop",
-                             "tool_input": {"task_id": task}, "tool_use_id": uid})
+            name = f"replay of session 5ec7b779 at the 2026-11-28 TaskStop on {task}"
+            event = {"session_id": "5ec7b779-1950-45a6-84dd-ef5b2c3e9082",
+                     "transcript_path": str(path), "cwd": "/home/banon/projects/er-mods-rs",
+                     "hook_event_name": "PreToolUse", "tool_name": "TaskStop",
+                     "tool_input": {"task_id": task}, "tool_use_id": uid}
+            got = run_event(event, name)
             ok = must in got and "question=1" in got and INCIDENT in got
-            out.append((f"replay of session 5ec7b779 at the 2026-11-28 TaskStop on {task}", DENY,
-                        got if ok else f"lacks {must!r}, question=1 or the prompt: {got}"))
+            out.append((name, DENY, got if ok else f"lacks {must!r}, question=1 or the prompt: {got}"))
+            if task == A3:
+                # The largest transcript any case reads: the reader has to fit the budget here with
+                # room to spare, whatever else the machine is doing.
+                _out, cpu = run_reader(event)
+                over = cpu > READER_CPU_BUDGET_S
+                out.append((f"{name}: reader CPU {cpu:.2f} s within {READER_CPU_BUDGET_S} s", DENY,
+                            f"lacks: over budget, {cpu:.2f} s" if over else got))
     return out
+
+
+def timeout_case() -> str:
+    """The signal's output when its reader overruns the budget: a `python3` that only sleeps is put
+    first on `PATH`, so the real `timeout 4.5` in the signal cuts it off."""
+    with tempfile.TemporaryDirectory() as tmp:
+        fake = Path(tmp) / "python3"
+        fake.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+        fake.chmod(0o755)
+        event = {"session_id": "s", "transcript_path": str(Path(tmp) / "session.jsonl"),
+                 "hook_event_name": "PreToolUse", "tool_name": "TaskStop",
+                 "tool_input": {"task_id": A1}, "tool_use_id": STOP_ID}
+        env = {**os.environ, "PATH": f"{tmp}:{os.environ.get('PATH', '')}"}
+        proc = subprocess.run(["bash", str(SIGNAL)], input=json.dumps(event), cwd=REPO_ROOT, text=True,
+                              capture_output=True, timeout=25, env=env)
+        return proc.stdout.strip()
 
 
 def main() -> int:
     failures = 0
     total = 0
+    total += 1
+    out = timeout_case()
+    if out != UNJUDGED_LINE:
+        failures += 1
+        print(f"FAIL a reader cut off by the budget says so: want {UNJUDGED_LINE!r}, got {out!r}",
+              file=sys.stderr)
+    else:
+        print(f"ok   [unjudged] a reader cut off by the budget says so: {out}")
     for name, events, task, want, must, extra, *subs in CASES:
         total += 1
-        out = run_signal(events, task, extra, subs[0] if subs else None)
+        out = run_signal(events, task, extra, subs[0] if subs else None, name)
         got = verdict(out)
         problems = [] if got == want else [f"want {want}, got {got}"]
         problems += [f"output lacks {s!r}" for s in must if s not in out]
@@ -338,6 +421,9 @@ def main() -> int:
             print(f"FAIL {name}: want {want}, got {got} ({out[:200]!r})", file=sys.stderr)
         else:
             print(f"ok   [{want}] {name}: {out[:160]}")
+    for name in TIMED_OUT:
+        print(f"note: the signal ran out of its 4.5 s budget on '{name}' (printed {UNJUDGED_LINE!r}); "
+              "its verdict above is the reader's, run without the budget")
     if failures:
         print(f"test-task-stop-waiting-agent-signal: {failures} failure(s) of {total}", file=sys.stderr)
         return 1

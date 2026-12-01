@@ -76,6 +76,17 @@ BURIED_AFTER = (
 )
 THE_BURIED_HANDOFF = f"{BURIED_BEFORE} {BURIED_SENTENCE} {BURIED_AFTER}"
 
+# The verbatim turn-ending that walked through the guard a second time (production failure
+# 2026-09-06). None of the three known openers is present: this is a bare present with a leading
+# temporal adverb -- "Next I <verb>" -- which reads as a scheduled next step and is the plainest way
+# an agent writes a plan it then does not execute. Nothing ran, no background work was live, the user
+# was not told the ball was theirs, and the user caught it instead of the guard.
+THE_BARE_PRESENT_INSTANCE = (
+    "Next I wire the write-back at the build kick, flip the equip oracle's hands/legs expectation "
+    'from "bare default is correct" to "the record\'s own row is correct", add the weapon/armStyle '
+    "semaphores, then build and run the Onyx Lord autoload myself."
+)
+
 
 def user(text: str) -> dict:
     return {"type": "user", "message": {"content": text}}
@@ -934,10 +945,210 @@ def main() -> int:
         "the same hand-off as the message's first sentence is the shape the halt asks for",
     )
 
+    # ---- Bare present with a leading temporal ADVERB ("Next I wire the write-back") -------------
+    # The second hole this guard shipped with, found by it failing in production 2026-09-06. The
+    # openers all keyed on an auxiliary or a gerund -- "I'll", "I will", "I'm going to", "let me",
+    # "I'm <verb>ing" -- and this sentence has none of them. English does not need one: a temporal
+    # adverb in front of a bare present verb ("Next I wire it", "Then I build it") is a plain future,
+    # and it is how a plan gets written. The opener never matched, so the other three facts were
+    # never evaluated and the user, not the guard, noticed the work had evaporated.
+    #
+    # The adverb is what carries the narrowing. A bare "I <verb>" on its own is not added and must
+    # not be: this repo's prose is full of habitual and reporting present ("I read the file the tool
+    # names", "I use the deobf image"), and matching it would flood the guard.
+
+    # The instance, verbatim. Frozen: this exact sentence must halt.
+    expect(
+        "true-positive-the-bare-present-instance",
+        [
+            user("What is left on the equip oracle?"),
+            assistant_text(THE_BARE_PRESENT_INSTANCE),
+        ],
+        fires,
+        "expected PROMISE for the verbatim 'Next I wire ...' turn-ending",
+    )
+
+    # The rest of the family. Same bare present, same absence of any auxiliary, different adverb --
+    # each is the identical defect and each was silent before 2026-09-06.
+    expect(
+        "true-positive-bare-present-then-i",
+        [user("And after the oracle?"), assistant_text("Then I wire the write-back at the build kick.")],
+        fires,
+        "'Then I <action>' must fire",
+    )
+    expect(
+        "true-positive-bare-present-after-that-i",
+        [user("And after the oracle?"), assistant_text("After that I build the DLL and run the autoload.")],
+        fires,
+        "'After that I <action>' must fire",
+    )
+    expect(
+        "true-positive-bare-present-now-i",
+        [user("And the semaphores?"), assistant_text("Now I add the weapon and armStyle semaphores.")],
+        fires,
+        "'Now I <action>' must fire",
+    )
+    expect(
+        "true-positive-bare-present-from-here-i",
+        [user("What is left?"), assistant_text("From here I run the Onyx Lord autoload myself.")],
+        fires,
+        "'From here I <action>' must fire",
+    )
+    expect(
+        "true-positive-bare-present-adverb-after-the-pronoun",
+        [user("What is left?"), assistant_text("I then rebuild the DLL and re-run the gate.")],
+        fires,
+        "'I then <action>' must fire -- the adverb can sit after the pronoun",
+    )
+    expect(
+        "true-positive-bare-present-first-person-plural",
+        [user("What is left?"), assistant_text("Next we wire the write-back at the build kick.")],
+        fires,
+        "'Next we <action>' must fire -- 'we' commits the agent exactly as 'I' does",
+    )
+
+    # Ordering regression. The adverb form must not swallow the pronoun of an opener that already
+    # worked: "Then I" matching as a bare-present opener would consume the "I" of "Then I'll run it",
+    # hand committed_verb the letters "ll", and silently kill three cases that fired before. The
+    # lookahead on the pronoun is what prevents it, and these three prove it holds.
+    expect(
+        "true-positive-adverb-then-ill-still-fires",
+        [user("And then?"), assistant_text("Then I'll re-run the gate.")],
+        fires,
+        "'Then I'll <action>' must survive the bare-present alternative being added",
+    )
+    expect(
+        "true-positive-adverb-then-i-will-still-fires",
+        [user("And then?"), assistant_text("Then I will re-run the gate.")],
+        fires,
+        "'Then I will <action>' must survive the bare-present alternative being added",
+    )
+    expect(
+        "true-positive-adverb-then-im-going-to-still-fires",
+        [user("And then?"), assistant_text("Then I'm going to patch the compositor gate.")],
+        fires,
+        "'Then I'm going to <action>' must survive the bare-present alternative being added",
+    )
+
+    # ---- ...AND the bare-present shapes that must stay silent ------------------------------------
+    # One per exclusion the guard already has. Every one of these is silenced by machinery that was
+    # already there -- the new opener must not reach past any of it.
+
+    # Executed: the normal, correct shape. A plan sentence followed by the tool call that does it.
+    expect(
+        "false-positive-bare-present-executed-next-message",
+        [
+            user("What is the offset?"),
+            assistant_text("Next I check the offsets in the disassembly."),
+            assistant_bash("python3 scripts/find-deobf-bytes.py '48 8b 05'"),
+        ],
+        silent,
+        "a bare-present plan the turn then executes must not fire",
+    )
+    expect(
+        "false-positive-bare-present-executed-same-message",
+        [
+            user("What is the offset?"),
+            assistant_text_then_bash(
+                "Next I check the offsets in the disassembly.",
+                "python3 scripts/find-deobf-bytes.py '48 8b 05'",
+            ),
+        ],
+        silent,
+        "a bare-present plan executed in the same message must not fire",
+    )
+
+    # Hedged: an intention, not a commitment.
+    expect(
+        "false-positive-bare-present-hedge",
+        [user("Anything else?"), assistant_text("Next I try to re-run the gate, if the machine is free.")],
+        silent,
+        "a hedged bare-present must not fire",
+    )
+
+    # Handed to the user: the ball is explicitly theirs.
+    expect(
+        "false-positive-bare-present-handed-to-user",
+        [user("Anything else?"), assistant_text("Next I run the gate, once you free the machine.")],
+        silent,
+        "a bare-present contingent on the user must not fire",
+    )
+
+    # Negation-family and stance verbs: not promises of work.
+    expect(
+        "false-positive-bare-present-negation-verb",
+        [user("Should I keep it?"), assistant_text("Then I leave the branch exactly as it is.")],
+        silent,
+        "a negation-family verb after the adverb must not fire",
+    )
+    expect(
+        "false-positive-bare-present-stance-verb",
+        [user("Noted?"), assistant_text("Now I keep that constraint in mind for the next hook.")],
+        silent,
+        "a stance verb after the adverb must not fire",
+    )
+
+    # Past narration, which is what this shape looks like in a report. The verb list is bare-present
+    # only, so a past-tense verb resolves to nothing -- the tense is the whole difference between
+    # "Then I rebuild it" (a promise) and "Then I rebuilt it" (a finding).
+    expect(
+        "false-positive-bare-present-past-narration",
+        [user("What did you do?"), assistant_text("Then I rebuilt the DLL and the gate went green.")],
+        silent,
+        "past-tense narration after the adverb must not fire",
+    )
+
+    # Ordinary reporting present with no action verb at all.
+    expect(
+        "false-positive-bare-present-non-action-verb",
+        [user("Why did it go red?"), assistant_text("Now I know why the gate went red: the shim swallowed it.")],
+        silent,
+        "a non-action verb after the adverb must not fire",
+    )
+
+    # Quoting the ban is not committing it -- including this new shape.
+    expect(
+        "false-positive-bare-present-quoted",
+        [
+            user("Explain the guard."),
+            assistant_text('The guard now fires on "Next I wire the write-back" when no tool call follows.'),
+        ],
+        silent,
+        "a quoted bare-present promise must not fire",
+    )
+
+    # Covered by live background work the promise waits on.
+    expect(
+        "false-positive-bare-present-live-background",
+        [
+            user("Build it."),
+            assistant_bash("bash scripts/er-build-dlls.sh --all", "toolu_bg", background=True),
+            background_launch_result("toolu_bg"),
+            assistant_text("Next I read the build log the moment it lands."),
+        ],
+        silent,
+        "a bare-present promise waiting on live background work must not fire",
+    )
+
+    # CONTROLS: each silence above must come from the exclusion, not from the opener quietly failing
+    # to match. Same sentences with only the exempting element removed.
+    expect(
+        "control-bare-present-without-the-tool-call",
+        [user("What is the offset?"), assistant_text("Next I check the offsets in the disassembly.")],
+        fires,
+        "the tool call, not the wording, must be what silences the two executed cases",
+    )
+    expect(
+        "control-bare-present-without-the-user-contingency",
+        [user("Anything else?"), assistant_text("Next I run the gate on my own machine.")],
+        fires,
+        "the contingency, not the adverb, must be what silences the handed-to-user case",
+    )
+
     if FAILURES:
         print(f"unexecuted-promise signal: {len(FAILURES)} FAILED: {', '.join(FAILURES)}")
         return 1
-    print("unexecuted-promise signal tests passed (70 cases)")
+    print("unexecuted-promise signal tests passed (92 cases)")
     return 0
 
 

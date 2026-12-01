@@ -134,6 +134,7 @@ portable	-	test-unexecuted-promise-signal.py	source/AST/text analysis only	polic
 portable	-	test-native-ownership-vocab-signal.py	source/AST/text analysis only	policy
 portable	-	test-stall-on-friction-signal.py	source/AST/text analysis only	policy
 portable	-	test-wall-of-text-signal.py	source/AST/text analysis only	policy
+portable	-	test-unscoped-state-claim-classifier.py	source/AST/text analysis only	policy
 portable	-	test-cupcake-delivered-shape.py --selftest	source/AST/text analysis only	policy
 portable	-	test-cupcake-delivered-shape.py	source/AST/text analysis only	policy
 portable	-	cupcake_push_target_repo.py --selftest	builds a linked working tree and a stranger repository in a temp dir; no game image, no network	policy
@@ -286,6 +287,8 @@ portable	-	test-pre-push-authorized-teardown.sh	builds its own repo under mktemp
 portable	-	test-pre-push-agent-worktree-ledger.sh	builds its own repo under mktemp at a path ending .claude/worktrees/agent-*, copies in check.sh, the ledger and their gate scripts, stubs the earlier gates, and drives the real hook; touches no repo but its own	suite
 portable	-	test-er-push-watched-ref-carries-work.sh	builds its own bare remote plus working clone under mktemp; every fetch and push names that fixture, so it needs no network and no origin/main	suite
 portable	-	test-cpu-courtesy.sh	runs renice/taskset on itself; every number is derived from nproc, so a 2-core runner asserts 1	suite
+portable	-	check-cupcake-courtesy.py --selftest	synthetic scripts written under a temp dir	lint
+portable	-	check-cupcake-courtesy.py	source text of scripts/ only	lint
 portable	-	check-save-disable-warnings.py	lint-checks two crates with cargo-xwin under the check profile, after the cargo xwin check warm-up step before it	cargo-build
 portable	-	conventional-commit-subject.py --selftest	source/AST/text analysis only	suite
 portable	-	test-described-next-step-signal.py	drives the signal script under mktemp; source/text only	policy
@@ -330,6 +333,7 @@ portable	-	cupcake_negated_opener.py --selftest	classifier cases held in the scr
 portable	-	test-inline-user-command-signal.py	drives the signal script over transcripts it writes to a temp dir; source/text only	policy
 portable	-	test-authorize-run-stamp-signal.py	a throwaway git repo with fixture run-root and game-dir logs, plus this checkout's own HEAD and worktree list; no game, no network	policy
 portable	-	test-live-er-run-signal.py	runs the real signal and sentinel against a throwaway profile; needs opa, no game	policy
+portable	-	test-deferred-offer-signal.py	drives the signal script under mktemp; source/text only	policy
 portable	-	check-shared-detour-signatures.py --selftest	source/AST/text analysis only	addresses
 portable	-	check-shared-detour-signatures.py	source/AST/text analysis only	addresses
 portable	-	er-run-natives-history.py --selftest	source/AST/text analysis only	runtime-tools

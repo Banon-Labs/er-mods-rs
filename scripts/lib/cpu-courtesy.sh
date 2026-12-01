@@ -181,3 +181,30 @@ cpu_courtesy() {
 	echo "[$who] cpu courtesy: nice $current -> $(nice), CARGO_BUILD_JOBS=$cap of $cores cores, SWEEP_JOBS=$SWEEP_JOBS, sched=${sched:-unknown}" >&2
 	echo "[$who]   override with ER_BUILD_JOBS=<n> ER_NICE_FLOOR=<n> ER_SCHED_IDLE=0; see scripts/lib/cpu-courtesy.sh" >&2
 }
+
+# Threads one `opa build` may run inside a hook. Two, because a hook evaluation is on the critical
+# path of every tool call and a single thread doubles its wall time, while Go's default -- a thread
+# per core -- is how one evaluation reached 300% CPU.
+: "${ER_HOOK_GOMAXPROCS:=2}"
+
+# The courtesy for a cupcake hook evaluation: cap what it takes without ever starving it.
+#
+# Every tool call runs `cupcake eval` twice (the global hook and the project's), and each compiles
+# the whole policy bundle to WebAssembly with `opa build`, a Go program that starts a thread per
+# core. Measured 2026-10-16: with nothing capping them, those compiles took most of a 16-core box
+# while the user played two games. So the hook takes idle-class I/O and caps Go's threads, and its
+# children inherit both.
+#
+# It does not lower its priority or narrow its mask, unlike `cpu_courtesy`. A hook is on the
+# critical path of every tool call, and a guard starved past the harness's hook timeout fails open,
+# so starving it would trade a slow machine for an unguarded one. `SCHED_IDLE` runs it only when
+# nothing else wants a core: measured 2026-10-08 (scripts/test-cupcake-hook-shim.py), one
+# evaluation costing 0.6s of CPU took more than 25s under 16 busy loops at nice 0. A nice floor
+# of 10 does the same more slowly: measured 2026-11-29, beside 8 busy loops at the agent's nice -4
+# on its 4 cores, test-cupcake-hook-shim.py and test-cupcake-delivered-shape.py each timed a hook
+# out at 25 s while the hook reniced itself to 10. Silent, because a hook's stderr reaches the
+# session.
+cpu_courtesy_hook() {
+	command -v ionice >/dev/null 2>&1 && ionice -c 3 -p $$ >/dev/null 2>&1 || true
+	export GOMAXPROCS="${GOMAXPROCS:-$ER_HOOK_GOMAXPROCS}"
+}

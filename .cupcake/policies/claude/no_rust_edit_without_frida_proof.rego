@@ -56,6 +56,32 @@
 #     description above says every carve-out is a door and the failure it exists to stop
 #     was the agent walking through the door it argued for itself; this one nobody argued
 #     for.
+#
+#     A third instrument did arrive later the same day, and unlike the two above it attaches to
+#     nothing: it is the compiler. One change moved the loading-cover detour off the variadic
+#     named-child binder, which left `TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA` with one reader
+#     in `er-quickload`, inside a module gated behind feature `quit-rows`. The cross-compile
+#     without that feature then failed with `error: constant ... is never used`, and the repair
+#     was one `#[cfg(feature = "quit-rows")]` line -- the same one `constants/profile_render.rs`
+#     already carries on two constants of its own. This gate refused it and left no way out.
+#     Frida has no address for a constant nothing references and which that feature set does not
+#     compile at all; the telemetry path wants a verbatim line out of a live run's log, and no
+#     run prints which items a `cfg` removed. The only route left open was to launch the game and
+#     attach Frida in order to earn the right to type an attribute -- spending the teardown, the
+#     build and the relaunch this file exists to prevent, on an error `cargo xwin check`
+#     reproduces offline with nothing running.
+#
+#     That is a hole in the coverage model rather than a door somebody argued open. Tests, doc
+#     comments and host-only crates are arguments an agent makes about its own edit, which the
+#     policy has to take on trust. This one is decided from the tool input and nothing else:
+#     delete every line of the Edit's `old_string` and `new_string` that is nothing but a
+#     `#[cfg(...)]` attribute, and what is left must match byte for byte. A body change smuggled
+#     into the same edit moves a non-attribute line, so it does not match and it is refused.
+#     `#[cfg_attr(...)]` is not in the class, because it injects some other attribute rather than
+#     deciding whether an item exists, and `path = "other.rs"` is not something the compiler has
+#     an opinion about. It reaches the Edit tool alone -- a Write carries no diff to compare, a
+#     MultiEdit is n edits that can each be typed on their own, and a Bash call has no
+#     `old_string` at all, so a `sed -i` inserting the same line is refused exactly as before.
 #   routing:
 #     required_events: ["PreToolUse"]
 #     required_tools: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"]
@@ -351,7 +377,7 @@ licensed_crate := name if {
 	name := matches[0][1]
 }
 
-block_reason := "🧁 Cupcake blocked a Rust edit with no Frida measurement behind it. AGENTS.md: \"The order is Frida, then Frida, then Frida, and only then a DLL: prototype with it, run the experiment with it, and fix the thing with it if a hook can. Build a DLL when the mechanism is already known and the code is the product, never to find something out.\"\n\nGo and look first:\n  python3 scripts/er-frida-up.py\n  uv run --with frida python3 scripts/er-frida-watch.py --agent scripts/frida/<agent>.js\n\nThe watch records what it saw on exit, and `python3 scripts/er-frida-evidence.py --check` is what opens this gate. It needs a session that attached to a pid and received at least one message -- a watch that observed nothing did not look at anything. A commit spends the evidence, so the next change needs its own measurement.\n\nIf the mechanism is inside one of OUR DLLs rather than in the game -- an unexported static, a `pub(crate)` seam, which of our functions calls which of our setters -- Frida has nothing to attach to, and the instrument that reaches it is the shell's own in-process telemetry from a live run:\n  python3 scripts/er-frida-evidence.py --record-telemetry --crate <crate> --log <the run's log> --line '<a line from it, verbatim>'\nThe line must be in that log word for word and the log must be newer than the last committed Rust change. It opens that ONE crate.\n\nIf neither instrument can reach it, say so in one sentence and say what can. Do not edit around this by narrowing the change until it looks harmless.\n\nEditable without proof: `scripts/`, `.cupcake/`, docs, and every non-Rust file."
+block_reason := "🧁 Cupcake blocked a Rust edit with no Frida measurement behind it. AGENTS.md: \"The order is Frida, then Frida, then Frida, and only then a DLL: prototype with it, run the experiment with it, and fix the thing with it if a hook can. Build a DLL when the mechanism is already known and the code is the product, never to find something out.\"\n\nGo and look first:\n  python3 scripts/er-frida-up.py\n  uv run --with frida python3 scripts/er-frida-watch.py --agent scripts/frida/<agent>.js\n\nThe watch records what it saw on exit, and `python3 scripts/er-frida-evidence.py --check` is what opens this gate. It needs a session that attached to a pid and received at least one message -- a watch that observed nothing did not look at anything. A commit spends the evidence, so the next change needs its own measurement.\n\nIf the mechanism is inside one of OUR DLLs rather than in the game -- an unexported static, a `pub(crate)` seam, which of our functions calls which of our setters -- Frida has nothing to attach to, and the instrument that reaches it is the shell's own in-process telemetry from a live run:\n  python3 scripts/er-frida-evidence.py --record-telemetry --crate <crate> --log <the run's log> --line '<a line from it, verbatim>'\nThe line must be in that log word for word and the log must be newer than the last committed Rust change. It opens that ONE crate.\n\nIf neither instrument can reach it, say so in one sentence and say what can. Do not edit around this by narrowing the change until it looks harmless.\n\nEditable without proof: `scripts/`, `.cupcake/`, docs, and every non-Rust file. And one shape of Rust edit, because the compiler is the instrument for it rather than either of the two above: an Edit whose only difference is a `#[cfg(...)]` line added, removed or reworded, with every other line byte-identical on both sides. A feature-gate repair for a `dead_code` error is that shape; a body change carried alongside one is not, and is refused here."
 
 # What the refusal quotes back. The three cases are worth telling apart: a verdict line is the
 # reader answering, an absent signal is nobody having asked, and a failure record is the reader
@@ -427,9 +453,11 @@ tool_name := object.get(input, "tool_name", "")
 #     `for f in $(git diff --name-only); do sed -i ... $f; done` -- because refusing every
 #     computed destination would refuse every `> $LOG` in the repo;
 #   * a writer started from inside `$(...)`, whose program sits behind an assignment word;
-#   * a heredoc body in the delivered command, which arrives welded to the line that opens
-#     it, so a body line such as `> $W/lib.rs` reads as a write and is refused. That is
-#     the over-refusal direction; write such a body with the Write tool instead.
+#   * a heredoc body the shared decomposition keeps as typed (see "A heredoc body is data"
+#     in `.cupcake/system/commands.rego`), which arrives welded to the line that opens it,
+#     so a body line such as `> $W/lib.rs` reads as a write and is refused. That is the
+#     over-refusal direction; write such a body with the Write tool instead. A data body
+#     the decomposition reads has its redirects blanked and writes nothing here.
 # The first two are mechanical transformations rather than the guessed change this gate
 # exists to stop. The third is a reviewed script, which is the same argument.
 
@@ -527,10 +555,10 @@ quoted_spaces_protected(false, segment) := segment
 # point. A substitution or an escaped quote is never in a resolved text, and is excluded first
 # because a raw text carrying one can still balance by accident.
 #
-# `blank_spans` and not the whole of `operands_blanked`, on purpose: the latter runs the heredoc
-# regexes over the whole command a second time, and the wasm runtime's regex cache is the defect
-# described above. Nothing in this file calls a `commands` helper that reaches a regex over the
-# whole command.
+# `blank_spans` and not the whole of `scan_text`, on purpose: the latter reads the heredocs of the
+# whole command a second time, and every copy of a long body is wasm memory (see "A heredoc body
+# is data" in `.cupcake/system/commands.rego`). Nothing in this file calls a `commands` helper that
+# re-reads the whole command.
 cleanly_quoted(text) := true if {
 	not contains(text, "$(")
 	not contains(text, "`")
@@ -1188,11 +1216,98 @@ rust_extension_continues(piece) if {
 	contains(commands.shell_name_chars, substring(piece, 0, 1))
 }
 
+# ---------------------------------------------------------------------------
+# The compiler as an instrument: an edit that only moves a `cfg` line
+#
+# Frida measures the game; the telemetry path measures one of our own shells at its own branch.
+# Neither can measure which Rust items a feature set compiles, and that is a question this
+# workspace asks constantly -- `er-quickload` is checked in CI under several
+# `--no-default-features` combinations and the workspace denies warnings, so an item whose only
+# reader sits behind a feature is a build error in every combination that omits it. The answer
+# comes from `cargo xwin check` in about ninety seconds with no game running, which is neither
+# instrument this rule accepts, and the repair is an attribute rather than a mechanism.
+#
+# The shape of the carve-out is the whole of it: strip the lines that are nothing but a `cfg`
+# attribute out of both sides of the Edit, and the rest has to be identical text. The policy
+# decides that from the tool input; it takes no claim from the agent about what the edit means.
+# See the METADATA description for the run this came from.
+#
+# Residue, stated rather than hidden. These are refused and each one for its own reason:
+#   * the Write tool, which replaces a whole file and offers no diff to compare;
+#   * MultiEdit, because n edits in one call are n edits and each can be typed on its own;
+#   * every Bash spelling, which carries no `old_string`, so a `sed -i` inserting the same
+#     line stays refused -- the shell path cannot show what it would replace;
+#   * an inner `#![cfg(...)]`, which removes a whole file rather than one item;
+#   * an attribute wrapped across several physical lines, none of which is a complete
+#     attribute, so it falls through to the refusal;
+#   * anything near `no_mangle`, `export_name`, `link_section` or `#[used]`. Those items are
+#     live because something outside Rust names them, which makes the compiler precisely the
+#     instrument that cannot speak for them.
+
+edit_old_string := object.get(object.get(input, "tool_input", {}), "old_string", null)
+
+edit_new_string := object.get(object.get(input, "tool_input", {}), "new_string", null)
+
+# A line that is nothing but a `#[cfg(...)]` attribute. The trimmed line has to open the
+# attribute and close it, and carry no `;`, `{` or `}` -- so
+# `#[cfg(feature = "x")] pub const SMUGGLED: usize = 0;` is not one of these. It lands in the
+# remainder below, where it changes the comparison and the edit is refused.
+#
+# `#[cfg_attr(...)]` is deliberately not one of these either, and that is where the reasoning
+# stops rather than where it got tired. A `cfg` decides whether an item exists, and every
+# consequence of that decision reaches the author as a compile error or as nothing at all --
+# which is what makes the compiler the instrument. A `cfg_attr` injects some other attribute,
+# and `path = "other.rs"` or `repr(C)` changes what the build means without the compiler having
+# anything to say about it.
+cfg_attribute_line(line) if {
+	trimmed := trim_space(line)
+	startswith(trimmed, "#[cfg(")
+	endswith(trimmed, ")]")
+	not contains(trimmed, ";")
+	not contains(trimmed, "{")
+	not contains(trimmed, "}")
+}
+
+# Everything the edit may not move, joined back into text. Text rather than a set, so that
+# reordering two lines is a difference: a set would call a swap no change at all.
+without_cfg_lines(text) := concat("\n", [line |
+	some line in split(text, "\n")
+	not cfg_attribute_line(line)
+])
+
+cfg_line_count(text) := count([line |
+	some line in split(text, "\n")
+	cfg_attribute_line(line)
+])
+
+# Items that are live because something outside Rust names them. The compiler cannot see that a
+# loader still wants one, so it is not the instrument here and this carve-out makes no claim.
+externally_named_markers := {"no_mangle", "export_name", "link_section", "link_name", "#[used]"}
+
+names_something_externally(text) if {
+	some marker in externally_named_markers
+	contains(text, marker)
+}
+
+# Defaulted at both levels and type-checked for the same reason everything else in this file is:
+# an absent or non-string key must leave this undefined rather than true, so the unreadable input
+# is refused instead of waved through.
+cfg_only_edit if {
+	tool_name == "Edit"
+	is_string(edit_old_string)
+	is_string(edit_new_string)
+	without_cfg_lines(edit_old_string) == without_cfg_lines(edit_new_string)
+	cfg_line_count(edit_old_string) + cfg_line_count(edit_new_string) > 0
+	not names_something_externally(edit_old_string)
+	not names_something_externally(edit_new_string)
+}
+
 deny contains decision if {
 	input.hook_event_name == "PreToolUse"
 	not read_only_tools[tool_name]
 	rust_under_crates
 	not proven
+	not cfg_only_edit
 
 	decision := {
 		"rule_id": "ER-EFFECTS-NO-RUST-EDIT-WITHOUT-FRIDA-PROOF",
