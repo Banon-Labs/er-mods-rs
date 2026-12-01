@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         OnceLock,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -1006,7 +1006,53 @@ fn configured_active_steam_id64_env() -> Option<u64> {
 type SteamApiSteamUserV021Fn = unsafe extern "system" fn() -> *mut c_void;
 type SteamApiISteamUserGetSteamIdFn = unsafe extern "system" fn(*mut c_void) -> u64;
 
+/// The thread running this DLL's `DLL_PROCESS_ATTACH`, or 0 when no attach is in progress.
+///
+/// That thread holds the loader lock, and Steam must not be asked anything from it. The first
+/// `SteamAPI_SteamUser_v021` call goes through steam_api64's `SteamInternal_ContextInit`, which
+/// takes a process-wide critical section and calls into steamclient while holding it (read out of
+/// the installed `steam_api64.dll`: `EnterCriticalSection` at `+0x7b90`, the init callback at
+/// `+0x7ba7`, `GetISteamGenericInterface` through the client vtable at `+0x7c67`). Any other thread
+/// that holds that section and needs the loader lock -- Seamless or the game initialising a Steam
+/// interface, steamclient starting a worker thread -- closes the cycle. Run
+/// br-20261014-225918-1523 wedged in that window of `DllMain`: its log ends on the line before the
+/// one the SteamAPI resolution writes, with 21 threads, no CPU, and no thread able to start.
+static DLL_ATTACH_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+
+/// One-shot latch for the line saying Steam was not asked from `DllMain`.
+static STEAM_API_REFUSED_IN_DLL_ATTACH_LOGGED: AtomicUsize = AtomicUsize::new(0);
+
+/// Marks the calling thread as the one inside `DllMain` until it is dropped.
+pub(crate) struct DllAttachScope(());
+
+impl DllAttachScope {
+    pub(crate) fn enter() -> Self {
+        DLL_ATTACH_THREAD_ID.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for DllAttachScope {
+    fn drop(&mut self) {
+        DLL_ATTACH_THREAD_ID.store(0, Ordering::SeqCst);
+    }
+}
+
+/// True on the thread that is inside this DLL's `DllMain`, which holds the loader lock.
+fn on_dll_attach_thread() -> bool {
+    let attaching = DLL_ATTACH_THREAD_ID.load(Ordering::SeqCst);
+    attaching != 0 && attaching == unsafe { GetCurrentThreadId() }
+}
+
 fn steam_api_active_steam_id64() -> Option<u64> {
+    if on_dll_attach_thread() {
+        if STEAM_API_REFUSED_IN_DLL_ATTACH_LOGGED.swap(1, Ordering::SeqCst) == 0 {
+            append_autoload_debug(format_args!(
+                "save-override: SteamAPI not asked for the active account -- this thread is in DllMain and holds the loader lock (er-effects-rs-7p5l); the account is learned off the lock"
+            ));
+        }
+        return None;
+    }
     let steam_user_addr =
         unsafe { module_proc(b"steam_api64.dll\0", b"SteamAPI_SteamUser_v021\0") };
     let get_steam_id_addr =
@@ -1444,8 +1490,16 @@ fn activate_save_redirect_source(
                 SAVE_STEAM_ID_ENV_NORMALIZE_DONE.store(1, Ordering::SeqCst);
                 ensure_direct_stage_for_steam_id(steam_id);
             }
+            // From `DllMain` only the env override can name the account (see `DLL_ATTACH_THREAD_ID`);
+            // otherwise the save detours learn it from the game's first save-path open and stage
+            // before redirecting that open (`observe_steam_id64_from_save_path`).
+            let staging = if explicit_steam_id.is_some() {
+                "staged now"
+            } else {
+                "account not known yet, so staging waits for the first save-path open to name it"
+            };
             append_autoload_debug(format_args!(
-                "save-override: ENFORCED -- staging supplied save source '{shown}' into private native save root '{stage_shown}' source={source_label} active_steamid={} (source is never a write target)",
+                "save-override: ENFORCED -- staging supplied save source '{shown}' into private native save root '{stage_shown}' source={source_label} active_steamid={} (source is never a write target); {staging}",
                 explicit_steam_id.map(|(steam_id, _)| steam_id).unwrap_or(0)
             ));
             SaveOverrideMode::Redirect
@@ -1454,8 +1508,10 @@ fn activate_save_redirect_source(
 }
 
 /// Called early in `DllMain` (before any save IO). Explicit save sources still install the
-/// redirect hook. With no explicit source, a plausible active Steam-user default save is accepted and
-/// the game reads it normally. If neither source exists, the user can choose a save file or quit.
+/// redirect hook. With no explicit source, the default-save decision is deferred to the first
+/// game-task tick ([`resolve_deferred_save_override`]) unless the env override already names the
+/// active account, because naming it otherwise means asking SteamAPI, which this thread may not do
+/// under the loader lock. If neither source exists, the user can choose a save file or quit.
 pub(crate) fn enforce_save_override_or_abort() -> SaveOverrideMode {
     if save_override_telemetry_only() {
         append_autoload_debug(format_args!(
@@ -1484,6 +1540,18 @@ pub(crate) fn enforce_save_override_or_abort() -> SaveOverrideMode {
         SAVE_OVERRIDE_DECISION_DEFERRED.store(1, Ordering::SeqCst);
         append_autoload_debug(format_args!(
             "save-override: DEFERRED -- {}, and the ERSC module latch has not settled yet (ersc.dll loads after our DllMain, so a read here answers a false negative and would name ER0000.sl2 on a Seamless run). Accepting no default save and arming no picker; the first game-task tick decides.",
+            configured_save_file_absence_reason()
+        ));
+        return SaveOverrideMode::Deferred;
+    }
+    // Only SteamAPI or the env override can name the active account, and SteamAPI may not be asked
+    // from here (see `DLL_ATTACH_THREAD_ID`). The candidate-folder fallback is no substitute: with
+    // two accounts' folders on disk it answers "unresolved" and would arm the picker for a save
+    // that exists. So defer to the same tick as the container question above.
+    if configured_save_file().is_none() && configured_active_steam_id64_env().is_none() {
+        SAVE_OVERRIDE_DECISION_DEFERRED.store(1, Ordering::SeqCst);
+        append_autoload_debug(format_args!(
+            "save-override: DEFERRED -- {}, and the active account is SteamAPI's to name, which DllMain may not ask under the loader lock (er-effects-rs-7p5l). Accepting no default save and arming no picker; the first game-task tick decides.",
             configured_save_file_absence_reason()
         ));
         return SaveOverrideMode::Deferred;

@@ -303,6 +303,63 @@ def active_slot_bitmap(data: bytes) -> list[bool] | None:
     return None
 
 
+# The menu-save blob that `active_slot_bitmap` skips over is a stream of `[u32 id][u32 size]
+# [size bytes]` chunks -- the serialized `CS::CSMenuSystemSaveLoad`. Chunk 1 is
+# `CSMenuSimpleSaveDataChunk<1, CS::MENU_TITLEFLOW_SAVEDATA, 0>`, whose 0x20-byte payload the
+# game restores into `CSMenuSystemSaveLoad+0x1200`; the payload's first dword is the slot.
+MENU_SAVE_CHUNK_HEADER_SIZE = 8
+MENU_SAVE_TITLEFLOW_CHUNK_ID = 1
+# Every container read so far ends its stream with a zero-id, zero-size chunk.
+MENU_SAVE_END_CHUNK = (0, 0)
+
+
+def last_used_slot(data: bytes) -> int | None:
+    """The slot the title's Continue row loads, as the container stores it, or None.
+
+    The Continue row's LoadGame builder takes its slot from `CSMenuSystemSaveLoad+0x1200` and
+    from nothing else. 1.16.2 `FUN_1409ac760` @0x1409ac9c6:
+    `CALL GetMenuSystemSaveLoad; MOV R8D,[RAX+0x1200]; CALL 0x140826510`.
+    That field is not derived at boot from play time or
+    from which slot was written last -- it is a stored index, restored by the chunk deserialize
+    of this blob, and it is what vanilla's Continue means by "the character you played last".
+    So a boot that nothing steers loads this slot, and it can be read before the game starts.
+
+    Runtime agreement, 2026-08-03: the builder logged `built for slot=2` on a container whose
+    chunk 1 read 2 offline, while the picker had asked for slot 0.
+
+    None when the entry, the blob, chunk 1, or an in-range slot is missing. Occupancy is a
+    separate question: a stored slot whose character was deleted reads here as a number, and
+    `active_slot_bitmap` is what says whether anything lives in it.
+    """
+    for entry in bnd4_entries(data):
+        if entry["name"] != USER_DATA010_NAME:
+            continue
+        body_start = entry["offset"] + ENTRY_MD5_LEN
+        menu_len = read_u32_le(data, body_start + USER_DATA010_MENU_SAVE_LOAD_LEN_OFF)
+        if menu_len is None:
+            return None
+        blob_start = body_start + USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF
+        blob = data[blob_start : blob_start + menu_len]
+        if len(blob) != menu_len:
+            return None
+        offset = 0
+        while offset + MENU_SAVE_CHUNK_HEADER_SIZE <= len(blob):
+            chunk_id, size = struct.unpack_from("<II", blob, offset)
+            payload = offset + MENU_SAVE_CHUNK_HEADER_SIZE
+            if payload + size > len(blob):
+                return None  # a size running off the blob means this is not a chunk stream
+            if chunk_id == MENU_SAVE_TITLEFLOW_CHUNK_ID:
+                if size < U32_SIZE:
+                    return None
+                slot = struct.unpack_from("<i", blob, payload)[0]
+                return slot if 0 <= slot < SLOT_COUNT else None
+            if (chunk_id, size) == MENU_SAVE_END_CHUNK:
+                return None
+            offset = payload + size
+        return None
+    return None
+
+
 def extract_slot(data: bytes, slot: int) -> tuple[bytes, dict[str, Any]]:
     entries = bnd4_entries(data)
     if entries:

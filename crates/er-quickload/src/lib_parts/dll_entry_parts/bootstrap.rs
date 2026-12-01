@@ -204,6 +204,9 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
     if reason != DLL_PROCESS_ATTACH {
         return DLL_MAIN_SUCCESS;
     }
+    // Everything below runs under the loader lock. The scope marks this thread so SteamAPI refuses
+    // to be called from it for as long as the attach lasts.
+    let _attach_scope = DllAttachScope::enter();
     // Route the shared er-hook union/registry-collision logging to this DLL's autoload debug log --
     // the exact sink the union used before it moved into the er-hook crate. Installed here, before any
     // hook is registered, so no union-chain or collision line is ever missed.

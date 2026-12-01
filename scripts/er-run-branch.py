@@ -42,6 +42,8 @@ Usage:
     python3 scripts/er-run-branch.py                      # random save, ersc loaded
     python3 scripts/er-run-branch.py --seed 4242          # reproduce a pick
     python3 scripts/er-run-branch.py --vanilla            # no ersc; .sl2 saves only
+    python3 scripts/er-run-branch.py --default-save       # the player's own APPDATA save, the
+                                                          # character its Continue would load
     python3 scripts/er-run-branch.py --monitor DP-1       # move the ER window when it appears
     python3 scripts/er-run-branch.py --dry-run            # stage and report, launch nothing
     python3 scripts/er-run-branch.py --with <pkg> --stamp-only   # stamp `HEAD` for a push, then close
@@ -514,6 +516,18 @@ def await_any_dll_log(watch_dirs, launcher_pid: int, started_at: float) -> dict:
                 watch.wait(slice_seconds)
 
 
+def default_save_block_lines(save: dict) -> list[str]:
+    """The `--default-save` part of the run block: what chose the character."""
+    return [
+        "  chosen by     --default-save. er-quickload.toml's save_file and slot are cleared for",
+        "                this run only (sidecar save_file_default = true); the toml is not touched.",
+        f"  slot rule     slot {save['slot']} is the slot this container stores as last used",
+        "                (USER_DATA010 menu-save chunk 1 -> CSMenuSystemSaveLoad+0x1200), the one",
+        "                the title's Continue loads. The sidecar pins it, because with no slot",
+        "                configured er_quickload never presses Continue and nothing would load.",
+    ]
+
+
 def running_block(context: dict) -> str:
     save = context.get("save")
     lines = [
@@ -562,15 +576,18 @@ def running_block(context: dict) -> str:
             f"  save          {save['save_file']}",
             f"  container     .{save['container']}"
             + ("   SOURCE WRITABLE" if save.get("source_writable") else "   source read-only"),
+        ]
+        if save.get("save_file_default"):
+            lines += default_save_block_lines(save)
+        else:
             # No flag chose this character, so there is no flag to name. The toml did, and that
             # is where anyone wanting a different one has to go.
-            (
+            lines.append(
                 "  chosen by     er-quickload.toml -- no save_file, so the game's own APPDATA "
                 "container,\n                which it also WRITES, so a save made this run survives it"
                 if save.get("default_user_save")
                 else f"  chosen by     er-quickload.toml  save_file + slot {save['slot']}"
-            ),
-        ]
+            )
     else:
         # UNREACHABLE by construction: every save path is decoded now (see `--save`). Kept as a
         # refusal rather than deleted, because the thing this block used to print --
@@ -811,6 +828,8 @@ def preflight(args) -> tuple[dict, dict | None]:
             + "\n".join(missing)
         )
 
+    if getattr(args, "default_save", False):
+        return closure, resolve_default_save(vanilla=args.vanilla)
     return closure, resolve_configured_save()
 
 
@@ -930,6 +949,127 @@ def resolve_configured_save() -> dict:
     }
 
 
+VANILLA_SAVE_EXTENSION = "sl2"
+# ERSC's shipped `save_file_extension`, a default and never an invariant -- mirrors
+# `er_save_redirect::DEFAULT_SEAMLESS_SAVE_FILE_EXTENSION`.
+DEFAULT_SEAMLESS_SAVE_EXTENSION = "co2"
+# ERSC's own documented ceiling for that value ("limit = 120").
+MAX_SAVE_FILE_EXTENSION_LEN = 120
+# The extensions `er-pick-save.py --container` can name. A custom ERSC extension is refused
+# rather than decoded under a name the tool cannot filter on.
+DECODABLE_SAVE_EXTENSIONS = (VANILLA_SAVE_EXTENSION, DEFAULT_SEAMLESS_SAVE_EXTENSION)
+
+
+def parse_ersc_save_file_extension(ini: str) -> str | None:
+    """`[SAVE] save_file_extension` out of `ersc_settings.ini`, or None.
+
+    A line-for-line mirror of `er_save_redirect::parse_ersc_save_file_extension`, because the
+    question it answers -- which container a Seamless boot opens -- has to get the same answer here
+    as in the DLL, or the character decoded before launch is not the one that loads.
+    """
+    in_save_section = False
+    for raw in ini.splitlines():
+        line = raw.split(";", 1)[0].strip()
+        if line.startswith("["):
+            in_save_section = line.lower() == "[save]"
+            continue
+        if not in_save_section:
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or key.strip().lower() != "save_file_extension":
+            continue
+        value = value.strip()
+        usable = 1 <= len(value) <= MAX_SAVE_FILE_EXTENSION_LEN and value.isascii() and value.isalnum()
+        return value if usable else None
+    return None
+
+
+def default_save_extension(vanilla: bool) -> str:
+    """The extension of the container a no-`save_file` boot opens in this run's mode.
+
+    The DLL's boot acceptance is container-exact (`default_save_boot_container_names`): vanilla
+    opens `ER0000.sl2`, a Seamless boot opens ERSC's configured container and nothing else. The
+    newest file in the account directory is not the answer -- on 2026-10-14 that was the `.sl2`,
+    while every non-`--vanilla` run loads ersc and reads the `.co2`.
+    """
+    if vanilla:
+        return VANILLA_SAVE_EXTENSION
+    ini = game_dir() / "SeamlessCoop" / "ersc_settings.ini"
+    try:
+        text = ini.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return DEFAULT_SEAMLESS_SAVE_EXTENSION
+    return parse_ersc_save_file_extension(text) or DEFAULT_SEAMLESS_SAVE_EXTENSION
+
+
+def resolve_default_save(vanilla: bool) -> dict:
+    """Decode the character a `--default-save` boot loads, before anything launches.
+
+    The run ignores the toml's `save_file` (the sidecar sets `save_file_default = true`, which
+    clears it and its slot), so the DLL takes `DEFAULT-USER-SAVE` and the game opens the active
+    account's own container. The slot is the one that container stores as last used: chunk 1 of
+    `USER_DATA010`'s menu-save blob, restored into `CSMenuSystemSaveLoad+0x1200`, which the
+    title's Continue row passes to its LoadGame builder and which `cap_builder_hook` leaves alone
+    when nothing configures a slot.
+
+    Nothing configures one by default, and that is the catch: with no slot, `task_registration.rs`
+    never calls `product_core_autoload_tick` and `maybe_accept_title_command_list` returns before
+    its accept, so no code presses Continue at all. The sidecar therefore pins this slot (see
+    `render_sidecar`). It names the character the game itself would continue, so the pin steers
+    nothing the game would not have done; it only makes the autoload happen.
+
+    Refuses -- the Autoload Identity Launch Gate -- when the container, the stored slot, or a
+    character in that slot cannot be decoded.
+    """
+    account = default_user_save_dir()
+    extension = default_save_extension(vanilla)
+    if extension.lower() not in DECODABLE_SAVE_EXTENSIONS:
+        raise RuntimeError(
+            f"ersc_settings.ini names save_file_extension = {extension}, and only "
+            f"{'/'.join(DECODABLE_SAVE_EXTENSIONS)} can be decoded before launch. Refusing rather "
+            "than naming a character from a container this run will not open."
+        )
+    container = account / f"ER0000.{extension}"
+    if not container.is_file():
+        raise RuntimeError(
+            f"{container} does not exist, so a {'vanilla' if vanilla else 'Seamless'} default-save "
+            "boot has no save to load and would arm the missing-save picker. Refusing."
+        )
+    code, out, err = run_script(
+        "er-pick-save.py", "--json", "--last-used", "--container", extension.lower(),
+        "--root", str(account),
+    )
+    if code != 0:
+        raise RuntimeError(f"could not decode {container}: {err.strip() or out.strip()}")
+    result = json.loads(out)
+    slot = result.get("last_used_slot")
+    targets = [
+        target
+        for target in result.get("targets", [])
+        if Path(target["save_file"]).resolve() == container.resolve() and target["slot"] == slot
+    ]
+    if not targets:
+        raise RuntimeError(
+            f"{container} stores slot {slot} as last used, and that slot holds no character "
+            "(USER_DATA010.active_slot says it is empty). The game's Continue has nothing to load, "
+            "so this launch is refused."
+        )
+    return {
+        **targets[0],
+        "seed": None,
+        "draws": 0,
+        "eligible_files": 1,
+        "occupied_slots_in_file": len(targets),
+        "corpus_root": str(account),
+        "default_user_save": True,
+        # Read by `er-gen-me3-profile.py::render_sidecar`: write `save_file_default = true` and pin
+        # this slot.
+        "save_file_default": True,
+        "last_used_slot": slot,
+        "seamless": not vanilla,
+    }
+
+
 def launch(args) -> int:
     collected = er_run_lib.collect_dead_runs()
     for run_id, removed in collected:
@@ -959,7 +1099,10 @@ def launch(args) -> int:
         gen_args += ["--asset-package", package]
     # The decoded identity is reported to the generator, not configured by it: `render_sidecar`
     # writes it as comments only. The sidecar must never carry `save_file` or `slot`, because the
-    # game-directory toml owns both and a second channel fights it.
+    # game-directory toml owns both and a second channel fights it. `--default-save` is the one
+    # exception, and it is not a second channel: `save_file_default = true` clears the toml's
+    # save_file and slot for this run before the sidecar's own slot is applied, so the pinned slot
+    # is the only one left -- and it is the container's own stored slot, not a preference.
     save_json = closure_file.with_name("save.json")
     save_json.write_text(json.dumps(save), encoding="utf-8")
     gen_args += ["--save", str(save_json)]
@@ -2137,6 +2280,94 @@ def selftest() -> int:
         "AGENTS.md's push section names --stamp-only",
     )
 
+    # `--default-save` decodes the container a no-save_file boot opens, so it has to name that
+    # container the way the DLL does: ERSC's `[SAVE] save_file_extension`, else `.co2`, and `.sl2`
+    # for a vanilla run. Mirrors `er_save_redirect::parse_ersc_save_file_extension`.
+    check(
+        parse_ersc_save_file_extension("[SAVE]\nsave_file_extension = co2\n") == "co2",
+        "ersc's [SAVE] save_file_extension is read",
+    )
+    check(
+        parse_ersc_save_file_extension("[MISC]\nsave_file_extension = co2\n") is None,
+        "the key outside [SAVE] does not count",
+    )
+    check(
+        parse_ersc_save_file_extension("[SAVE]\nsave_file_extension = ../x\n") is None,
+        "a non-alphanumeric extension is refused, so it cannot steer a path",
+    )
+    check(
+        parse_ersc_save_file_extension("[save]\n; note\nSave_File_Extension = sav ; tail\n") == "sav",
+        "section and key are case-insensitive and ';' comments are stripped",
+    )
+    check(
+        default_save_extension(vanilla=True) == VANILLA_SAVE_EXTENSION,
+        "a --vanilla default-save run decodes the .sl2, the only container vanilla opens",
+    )
+    installed_ini = game_dir() / "SeamlessCoop" / "ersc_settings.ini"
+    expected_extension = (
+        parse_ersc_save_file_extension(installed_ini.read_text(encoding="utf-8", errors="replace"))
+        if installed_ini.is_file()
+        else None
+    ) or DEFAULT_SEAMLESS_SAVE_EXTENSION
+    check(
+        default_save_extension(vanilla=False) == expected_extension,
+        f"a Seamless default-save run names ersc's configured container (.{expected_extension})",
+    )
+
+    # The stored last-used slot, read off the real containers this flag targets when they exist.
+    # A reader that returned None here would refuse every --default-save launch.
+    try:
+        account = default_user_save_dir()
+    except RuntimeError:
+        account = None
+    if account is None:
+        print("  skip  no APPDATA account directory, so no live container to read")
+    else:
+        spec = importlib.util.spec_from_file_location("save_slot_oracle", SCRIPTS / "save-slot-oracle.py")
+        save_oracle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(save_oracle)
+        for extension in DECODABLE_SAVE_EXTENSIONS:
+            live = account / f"ER0000.{extension}"
+            if not live.is_file():
+                continue
+            live_bytes = live.read_bytes()
+            # A container with no character stores no last-used slot (its menu-save blob is
+            # empty), and `resolve_default_save` refuses it for that reason, so only an occupied
+            # container is held to having one.
+            occupied = save_oracle.active_slot_bitmap(live_bytes)
+            if occupied is not None and not any(occupied):
+                print(f"  skip  {live.name} in the live account holds no character")
+                continue
+            stored_slot = save_oracle.last_used_slot(live_bytes)
+            check(
+                stored_slot is not None and 0 <= stored_slot < save_oracle.SLOT_COUNT,
+                f"{live.name} in the live account stores a readable last-used slot ({stored_slot})",
+            )
+
+    default_block = running_block(
+        {
+            "run_id": "r-default", "pid": 1, "started": "now", "branch": "b", "head": "a" * 40,
+            "merge_base": "b" * 40, "base_ref": "origin/main", "dirty": False,
+            "dlls": [("er_quickload.dll", "c" * 64)], "ersc": "/game/ersc.dll", "excluded": [],
+            "save": {
+                "name": "Ordinary Bean", "level": 713, "slot": 2, "container": "co2",
+                "save_file": "/appdata/EldenRing/1/ER0000.co2", "seed": None,
+                "source_writable": True, "default_user_save": True, "save_file_default": True,
+                "last_used_slot": 2,
+            },
+            "profile": "/p.me3", "sidecar": "/s.toml", "evidence_class": "default-user-save",
+            "testimony": "runtime-config: loaded ...",
+        }
+    )
+    check(
+        "save_file_default = true" in default_block and "stores as last used" in default_block,
+        "a --default-save block names the sidecar key and the slot rule that chose the character",
+    )
+    check(
+        "chosen by     er-quickload.toml" not in default_block,
+        "a --default-save block does not claim the toml chose the character",
+    )
+
     check(LAUNCHER.is_file(), f"the user launcher this delegates to exists ({LAUNCHER})")
     check((SCRIPTS / "er-run-reaper.py").is_file(), "the reaper it detaches exists")
 
@@ -2147,6 +2378,16 @@ def selftest() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vanilla", action="store_true", help="omit ersc.dll; draw .sl2 saves only")
+    parser.add_argument(
+        "--default-save",
+        action="store_true",
+        help="ignore er-quickload.toml's save_file for this run (sidecar save_file_default = true), "
+        "so the DLL takes DEFAULT-USER-SAVE and the game opens the active Steam user's own APPDATA "
+        "container -- .co2 with ersc, .sl2 with --vanilla. The character is the slot that container "
+        "stores as last used (what its Continue loads), decoded before launch and pinned in the "
+        "sidecar, since with no slot er_quickload never presses Continue. The game writes that "
+        "save in place.",
+    )
     parser.add_argument("--monitor", help="Hyprland monitor to move the ER window to when it appears")
     parser.add_argument(
         "--harness-drive",

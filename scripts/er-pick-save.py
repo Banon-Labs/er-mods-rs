@@ -40,6 +40,7 @@ Usage:
     python3 scripts/er-pick-save.py --json --seed 1234
     python3 scripts/er-pick-save.py --container sl2
     python3 scripts/er-pick-save.py --all --json
+    python3 scripts/er-pick-save.py --last-used --container co2 --root <account dir> --json
     python3 scripts/er-pick-save.py --selftest
 """
 
@@ -489,6 +490,35 @@ def targeted(root: Path, container: str, slot: int) -> dict:
     return {"corpus_root": str(root), "count": len(entries), "targets": entries}
 
 
+def targeted_last_used(root: Path, container: str) -> dict:
+    """Decode the slot the container itself names as last used -- the one its Continue loads.
+
+    The slot is not chosen here or by any config: it is chunk 1 of `USER_DATA010`'s menu-save
+    blob, which the game restores into `CSMenuSystemSaveLoad+0x1200` and which the title's
+    Continue row hands to its LoadGame builder (see `save-slot-oracle.py::last_used_slot`). A
+    launcher that wants the character a default-save boot reaches asks for exactly that.
+
+    Same container rule and same occupancy rule as [`targeted`], which this delegates to once the
+    slot is known: a stored slot whose character was deleted decodes to no target, and the caller
+    refuses rather than launching onto it.
+    """
+    module = oracle()
+    expected = expected_save_bytes()
+    active = active_container(root, container, expected)
+    if active is None:
+        raise RuntimeError(
+            f"no eligible {container} saves under {root} "
+            f"(need ER0000.* of exactly {expected} bytes, outside {STAGE_DIR_MARKER}/)"
+        )
+    slot = module.last_used_slot(active.read_bytes())
+    if slot is None:
+        raise RuntimeError(
+            f"{active}: the stored last-used slot (USER_DATA010 menu-save chunk 1) is unreadable, "
+            "so the character its Continue loads is unknown"
+        )
+    return {**targeted(root, container, slot), "last_used_slot": slot, "container_file": str(active)}
+
+
 def inventory(root: Path, container: str) -> dict:
     """Full sweep. Deliberately not the default: it is well past the 30s shell cap."""
     module = oracle()
@@ -749,6 +779,37 @@ def selftest() -> int:
     only_sl2 = pick(root, "sl2", seed=7)
     check(only_sl2["container"] == "sl2", "a container filter is honoured by the pick")
 
+    # `--last-used`: the slot comes out of the container, never out of a default. Every eligible
+    # corpus save must yield one in range -- a reader that returned None here would leave the
+    # default-save launch gate unable to name any character.
+    stored = {path: oracle().last_used_slot(path.read_bytes()) for path in both}
+    check(
+        all(slot is not None and 0 <= slot < 10 for slot in stored.values()),
+        f"every eligible corpus save stores a readable last-used slot ({sorted(set(stored.values()), key=str)})",
+    )
+    sample = sorted(both)[0]
+    sample_container = sample.suffix.lower().lstrip(".")
+    active = active_container(sample.parent, sample_container, expected)
+    result = targeted_last_used(sample.parent, sample_container)
+    check(
+        active is not None and result["container_file"] == str(active),
+        "--last-used reads the same container --slot would decode",
+    )
+    check(
+        result["last_used_slot"] == stored.get(active, oracle().last_used_slot(active.read_bytes())),
+        f"--last-used reports the slot the oracle reads from that container ({result['last_used_slot']})",
+    )
+    check(
+        all(target["slot"] == result["last_used_slot"] for target in result["targets"]),
+        "--last-used decodes the stored slot and no other",
+    )
+    bitmap = oracle().active_slot_bitmap(active.read_bytes()) or []
+    stored_occupied = result["last_used_slot"] < len(bitmap) and bitmap[result["last_used_slot"]]
+    check(
+        bool(result["targets"]) == bool(stored_occupied),
+        "--last-used yields a character exactly when the bitmap says the stored slot holds one",
+    )
+
     print("selftest:", "PASS" if ok else "FAIL")
     return EXIT_OK if ok else EXIT_ERROR
 
@@ -772,15 +833,28 @@ def main() -> int:
         "every occupied slot of every eligible file, which is what keeps a launch gate inside its "
         "step bound.",
     )
+    parser.add_argument(
+        "--last-used",
+        action="store_true",
+        help="decode the slot the newest eligible container stores as last used (the one its "
+        "Continue loads), in the --slot output shape plus `last_used_slot`. Use with --container "
+        "naming the exact container the run will open.",
+    )
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args()
 
     if args.selftest:
         return selftest()
+    if args.last_used and (args.slot is not None or args.all):
+        parser.error("--last-used chooses the slot itself; it cannot be combined with --slot or --all")
 
     try:
         root = resolve_root(args.root)
+        if args.last_used:
+            result = targeted_last_used(root, args.container)
+            print(json.dumps(result, indent=2) if args.json else f"{result['count']} valid targets")
+            return EXIT_OK
         if args.slot is not None:
             result = targeted(root, args.container, args.slot)
             print(json.dumps(result, indent=2) if args.json else f"{result['count']} valid targets")
