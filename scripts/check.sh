@@ -1841,6 +1841,11 @@ python3 "$repo_root/scripts/cupcake_stamped_run.py" --selftest
 # against a real repository.
 python3 "$repo_root/scripts/cupcake_push_teardown.py" --selftest
 python3 "$repo_root/scripts/er-pre-push-clear.py" --selftest
+# Whether the user's last typed message asks for the game to be closed. The user_asked_teardown
+# signal hands this verdict to teardown_must_relaunch, which excuses a whole-command teardown on
+# `ASKED`; a false `ASKED` kills a game the user may be playing, so the reading and the transcript
+# walk are selftested against fixture transcripts.
+python3 "$repo_root/scripts/cupcake_user_asked_teardown.py" --selftest
 # A detour's expected prologue must be generated from named iced-x86 instructions in a build.rs,
 # never hand-typed: `mov rax, rsp` has two legal encodings, the game ships 48 8b c4, an assembler
 # left to choose emits 48 89 e0, and a prologue that is one byte off byte-checks its own hook off
