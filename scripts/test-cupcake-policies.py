@@ -250,6 +250,42 @@ STAMPED_RUN_EVENT = {"cwd": STAMPED_FIXTURE["repo"]}
 STAMPED_FOREIGN_PROJECT_DIR = _STAMPED_RUN_DIR / "project-dir-without-cupcake"
 STAMPED_FOREIGN_PROJECT_DIR.mkdir()
 
+# Transcripts for the `user_asked_teardown` signal, which reads the user's last typed message by
+# walking back from the pending tool call's own transcript line. The default event names a
+# transcript that does not exist, so every other case reads `NOTASKED`; a case about the request
+# names one of these in `extra_event` along with the tool call id the transcript holds.
+TEARDOWN_REQUEST_TOOL_USE_ID = "toolu_policy_regression_teardown"
+
+
+def _teardown_request_transcript(name: str, prompt: str) -> str:
+    path = _FRIDA_FIXTURE_DIR / f"{name}.jsonl"
+    entries = [
+        {"type": "user", "uuid": f"{name}-u", "parentUuid": None,
+         "origin": {"kind": "human"}, "promptSource": "typed",
+         "message": {"role": "user", "content": prompt}},
+        {"type": "assistant", "uuid": f"{name}-a", "parentUuid": f"{name}-u",
+         "message": {"role": "assistant", "content": [
+             {"type": "tool_use", "id": TEARDOWN_REQUEST_TOOL_USE_ID, "name": "Bash",
+              "input": {"command": "python3 scripts/er-teardown.py"}}]}},
+    ]
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    return str(path)
+
+
+# The prompt the guard refused to obey on 2026-10-16, verbatim.
+TEARDOWN_ASKED_EVENT = {
+    "transcript_path": _teardown_request_transcript(
+        "teardown-asked", "do I need to keep the game up? If no, close it"
+    ),
+    "tool_use_id": TEARDOWN_REQUEST_TOOL_USE_ID,
+}
+TEARDOWN_NOT_ASKED_EVENT = {
+    "transcript_path": _teardown_request_transcript(
+        "teardown-not-asked", "Has that branch been merged already?"
+    ),
+    "tool_use_id": TEARDOWN_REQUEST_TOOL_USE_ID,
+}
+
 
 def _make_conflict_fixture(root: Path) -> tuple[Path, Path]:
     """A repo stopped in a merge with one crate source conflicted and one clean.
@@ -3480,6 +3516,38 @@ def main() -> int:
             " > /tmp/claude-1000/-home-banon-projects-er-mods-rs/"
             "e7edaee5-d1da-4868-ab95-fa3613643f52/scratchpad/er-sky-sun-launch.log 2>&1",
             True,
+        ),
+        # The user asked for the game to be closed: refused on 2026-10-16 for want of a Frida
+        # measurement on a run that was never a Frida session. These go through the real
+        # `user_asked_teardown` signal and its transcript walk, not a stubbed word.
+        PolicyCase(
+            "allow-teardown-alone-the-user-asked-for",
+            "python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=user-asked-close",
+            True,
+            extra_event=TEARDOWN_ASKED_EVENT,
+        ),
+        PolicyCase(
+            "deny-teardown-alone-the-user-did-not-ask-for",
+            "python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=user-asked-close",
+            False,
+            "teardown that does not relaunch",
+            extra_event=TEARDOWN_NOT_ASKED_EVENT,
+        ),
+        PolicyCase(
+            "deny-user-asked-teardown-chained-with-a-build",
+            "python3 scripts/er-teardown.py > /dev/null 2>&1; bash scripts/er-build-dlls.sh er-save-game-row",
+            False,
+            "teardown that does not relaunch",
+            extra_event=TEARDOWN_ASKED_EVENT,
+        ),
+        # A run's runtime evidence excuses no teardown: the `stamped-` form and its `stamped_run`
+        # proof end a run that stamped its tip. Pinned through the evidence signal's own override.
+        PolicyCase(
+            "deny-teardown-alone-on-runtime-evidence-alone",
+            "python3 scripts/er-teardown.py --reason=evidence-recorded",
+            False,
+            "teardown that does not relaunch",
+            extra_env=(("CUPCAKE_RUNTIME_EVIDENCE_OVERRIDE", "OK"),),
         ),
         PolicyCase(
             "deny-inline-python-file-write",

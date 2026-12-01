@@ -222,7 +222,7 @@ proven if {
 conflict_tool_input := object.get(input, "tool_input", {})
 
 conflict_edit_pairs := [[object.get(conflict_tool_input, "old_string", null), object.get(conflict_tool_input, "new_string", null)]] if {
-	tool_name == "Edit"
+	commands.is_tool(input, "Edit")
 	is_object(conflict_tool_input)
 }
 
@@ -231,7 +231,7 @@ conflict_edit_pairs := [[object.get(conflict_tool_input, "old_string", null), ob
 conflict_edit_pairs := [[object.get(edit, "old_string", null), object.get(edit, "new_string", null)] |
 	some edit in edits
 ] if {
-	tool_name == "MultiEdit"
+	commands.is_tool(input, "MultiEdit")
 	is_object(conflict_tool_input)
 	edits := object.get(conflict_tool_input, "edits", null)
 	is_array(edits)

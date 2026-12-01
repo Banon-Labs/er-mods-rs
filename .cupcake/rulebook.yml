@@ -93,6 +93,13 @@ signals:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/push_teardown.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/push_teardown.sh"'
     timeout_seconds: 8
 
+  # Does the user's last typed message ask to close the game? Read by teardown_must_relaunch, which
+  # admits a whole-command `er-teardown.py` on `ASKED`. Registered for the reason push_teardown is:
+  # the reader is the same transcript walk, which waits up to 3 s for the tool call's own line.
+  user_asked_teardown:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/user_asked_teardown.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/user_asked_teardown.sh"'
+    timeout_seconds: 8
+
   origin_main_oids:
     command: 'if [ -n "${CUPCAKE_ORIGIN_MAIN_OIDS_OVERRIDE:-}" ]; then printf "%s" "$CUPCAKE_ORIGIN_MAIN_OIDS_OVERRIDE"; else local_oid="$(git rev-parse --verify refs/remotes/origin/main 2>/dev/null || true)"; remote_oid="$(git ls-remote --exit-code origin refs/heads/main 2>/dev/null | cut -f1)"; printf "%s %s" "$local_oid" "$remote_oid"; fi'
     timeout_seconds: 8
