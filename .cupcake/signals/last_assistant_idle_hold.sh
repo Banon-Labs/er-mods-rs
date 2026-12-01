@@ -407,6 +407,11 @@ if (
 # (scripts/audit-idle-hold-replay.py, 40 newest transcripts, 973 Stop boundaries): "Waiting on you to
 # say whether to relaunch Elden Ring." was the one closing message it asked to name an agent that was
 # not waiting on that agent.
+#
+# A blank reply answering a Stop hook's halt (the lone U+00A0 ~/AGENTS.md asks for, stored as
+# whitespace) names nothing by construction. It is judged by the latest closing message of the same
+# stop loop that said something (scan.stop_loop_blank_reply), unless a task or agent started after
+# that message. Measured 2026-11-30 in session 9853a628: such replies were halted here again and again.
 WAITS_ON_USER_RE = re.compile(
     r"\b(?:blocked|waiting|wait)\s+(?:on|for|until)\s+(?:you|your|the\s+user)\b", re.IGNORECASE)
 try:
@@ -430,7 +435,19 @@ if (
         if tasks.live(report):
             runs = turn.text_runs
             closing = runs[-1] if runs else last_turn
-            monitors = [t.task_id for t in scan.running_background_tasks(events) if t.kind == "monitor"]
+            running = scan.running_background_tasks(events)
+            # A blank reply answering a Stop hook's halt (~/AGENTS.md: one U+00A0 when nothing new
+            # can be done) names what the stop loop's latest message that said something named,
+            # unless a task or agent started after that message: it cannot have named that one.
+            blank = scan.stop_loop_blank_reply(events)
+            if blank is not None and not any(
+                t.launched_at > blank.earlier_at for t in running
+            ) and not any(
+                a.state == "running" and a.changed_at > blank.earlier_at
+                for a in scan.subagent_states(events)
+            ):
+                closing = blank.earlier
+            monitors = [t.task_id for t in running if t.kind == "monitor"]
             if not tasks.named_blocker(closing, report, monitors):
                 unnamed = tasks.brief(report)
     except Exception:

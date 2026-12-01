@@ -286,6 +286,10 @@ is still needed. Still running means no finished notification, no Monitor expiry
 it in the transcript. Enforced by `.cupcake/policies/claude/no_unexplained_running_tasks.rego` over
 `.cupcake/signals/last_assistant_unexplained_running_tasks.sh`, tested by
 `scripts/test-unexplained-running-tasks-signal.py` and `scripts/test-cupcake-stop-guards.py`.
+A blank reply answering a Stop hook's halt (the lone U+00A0 of ~/AGENTS.md, which the transcript
+stores as U+0020) passes this guard and ER-EFFECTS-PAUSE-NAMES-BLOCKER when the stop loop's latest
+message that said something named what runs and nothing started after it
+(`scan.stop_loop_blank_reply`, fixtures `nbsp_reply_*.jsonl`).
 
 What runs is read, never inferred (user words 2026-11-11: "I refuse to tell you, and encourge you to
 find a way to self discover what shells you kick off. I didn't run any shells"). The shells of this
