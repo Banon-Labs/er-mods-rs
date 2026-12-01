@@ -626,3 +626,76 @@ test_allow_launched_teardown_with_launched_relaunch if {
 test_allow_launched_teardown_status if {
 	not denied("chrt --idle 0 python3 scripts/er-teardown.py --status")
 }
+
+# --- a teardown the user asked for --------------------------------------------
+
+bash_event_with_signals(cmd, sigs) := object.union(bash_event(cmd), {"signals": sigs})
+
+denied_with_signals(cmd, sigs) if {
+	denials := guard.deny with input as bash_event_with_signals(cmd, sigs)
+	RULE in rule_ids(denials)
+}
+
+ASKED := "ASKED\t6a6d99f4-f901-47af-8988-458a284e3e1b"
+
+NOTASKED := "NOTASKED\tthe user's last message does not ask to close the game"
+
+# The command refused on 2026-10-16 after "do I need to keep the game up? If no, close it".
+REFUSED_2026_10_16 := "python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=user-asked-close"
+
+test_allow_teardown_alone_when_the_user_asked if {
+	not denied_with_signals(REFUSED_2026_10_16, {"user_asked_teardown": ASKED})
+}
+
+test_allow_user_asked_teardown_with_output_trim if {
+	not denied_with_signals(concat("", [REFUSED_2026_10_16, " 2>&1 | tail -3"]), {"user_asked_teardown": ASKED})
+}
+
+test_allow_user_asked_bare_teardown if {
+	not denied_with_signals("python3 scripts/er-teardown.py", {"user_asked_teardown": ASKED})
+}
+
+test_deny_teardown_alone_when_the_user_did_not_ask if {
+	denied_with_signals(REFUSED_2026_10_16, {"user_asked_teardown": NOTASKED})
+}
+
+# A signal that failed is a failure record, not a string, and excuses nothing.
+test_deny_teardown_alone_when_the_request_signal_failed if {
+	denied_with_signals(REFUSED_2026_10_16, {"user_asked_teardown": {"error": "x", "exit_code": 1, "success": false}})
+}
+
+# The original protection: a request to close the game is not a request to build.
+test_deny_user_asked_teardown_stapled_to_a_build if {
+	denied_with_signals(
+		"python3 scripts/er-teardown.py > /dev/null 2>&1; bash scripts/er-build-dlls.sh er-save-game-row",
+		{"user_asked_teardown": ASKED},
+	)
+}
+
+test_deny_user_asked_teardown_and_then_work if {
+	denied_with_signals(concat("", [REFUSED_2026_10_16, " && cargo build"]), {"user_asked_teardown": ASKED})
+}
+
+test_deny_user_asked_teardown_then_tail_of_a_file if {
+	denied_with_signals(concat("", [REFUSED_2026_10_16, "; tail -5 run.log"]), {"user_asked_teardown": ASKED})
+}
+
+test_deny_user_asked_teardown_with_multi_word_reason if {
+	denied_with_signals(`python3 scripts/er-teardown.py --reason="user asked me to close it"`, {"user_asked_teardown": ASKED})
+}
+
+# A request to close the game is not a request to push either.
+test_deny_user_asked_teardown_chained_with_a_push if {
+	denied_with_signals(
+		"python3 scripts/er-teardown.py --reason=push-x; git push origin fix/x",
+		{"user_asked_teardown": ASKED},
+	)
+}
+
+# `runtime_evidence_for_head` is not a teardown signal: it answers `UNKNOWN` for every command
+# that is not a push (`.cupcake/signals/runtime_evidence_for_head.sh`), and the `stamped-` form
+# with its `stamped_run` proof is what ends a run that produced evidence. An `OK` there excuses
+# nothing here.
+test_deny_teardown_alone_on_runtime_evidence_alone if {
+	denied_with_signals(REFUSED_2026_10_16, {"runtime_evidence_for_head": "OK"})
+}
