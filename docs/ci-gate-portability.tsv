@@ -134,6 +134,7 @@ portable	-	test-unexecuted-promise-signal.py	source/AST/text analysis only	polic
 portable	-	test-native-ownership-vocab-signal.py	source/AST/text analysis only	policy
 portable	-	test-stall-on-friction-signal.py	source/AST/text analysis only	policy
 portable	-	test-wall-of-text-signal.py	source/AST/text analysis only	policy
+portable	-	test-unscoped-state-claim-classifier.py	source/AST/text analysis only	policy
 portable	-	test-cupcake-delivered-shape.py --selftest	source/AST/text analysis only	policy
 portable	-	test-cupcake-delivered-shape.py	source/AST/text analysis only	policy
 portable	-	cupcake_push_target_repo.py --selftest	builds a linked working tree and a stranger repository in a temp dir; no game image, no network	policy

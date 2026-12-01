@@ -61,6 +61,7 @@ all_halts contains decision if some decision in data.cupcake.policies.claude.no_
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_unexecuted_promise.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_unexplained_running_tasks.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_unmeasured_estimate.halt
+all_halts contains decision if some decision in data.cupcake.policies.claude.no_unscoped_state_claim.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_untailed_agent.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_untailed_long_run.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.no_unwatched_ci_claim.halt

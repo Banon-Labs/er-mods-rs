@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "are dead features hiding the bug?"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Measured, and for this bug the answer is no: **395 of 417** addresses have a verified 1.17 row, and both of the last two runs contain **zero** REFUSED lines -- nothing on the boot/title/load path is silently switched off, so dead features are not what is hiding this bug."}]}}

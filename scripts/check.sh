@@ -1604,6 +1604,11 @@ python3 "$repo_root/scripts/test-diagnosis-signal.py"
 python3 "$repo_root/scripts/test-future-commitment-signal.py"
 python3 "$repo_root/scripts/test-stall-on-friction-signal.py"
 python3 "$repo_root/scripts/test-wall-of-text-signal.py"
+# The unscoped-universal-state-claim detector (2026-09-06). Pure module, no transcript needed, so it
+# is pinned the way test-wall-of-text-classifier.py pins its classifier: against the code the signal
+# actually imports. It carries the verbatim incident sentence as a frozen true positive, plus the
+# eleven real closing-prose shapes that made an earlier draft halt 5.7% of 438 measured turns.
+python3 "$repo_root/scripts/test-unscoped-state-claim-classifier.py"
 python3 "$repo_root/scripts/test-deferred-evidence-read-signal.py"
 python3 "$repo_root/scripts/test-ask-without-receiver-signal.py"
 python3 "$repo_root/scripts/test-unbacked-claim-signal.py"
@@ -1710,6 +1715,7 @@ opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policie
 # pull request number or branch name to a whole-line comment, and reads less than the gate.
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/edit_no_tracker_refs_guard.rego" "$repo_root/.cupcake/tests/edit_no_tracker_refs_guard_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_unbacked_claim.rego" "$repo_root/.cupcake/tests/no_unbacked_claim_test.rego"
+opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_unscoped_state_claim.rego" "$repo_root/.cupcake/tests/no_unscoped_state_claim_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_described_next_step.rego" "$repo_root/.cupcake/tests/no_described_next_step_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_require_runtime_evidence.rego" "$repo_root/.cupcake/tests/git_require_runtime_evidence_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/block_compositor_input_injection.rego" "$repo_root/.cupcake/tests/block_compositor_input_injection_test.rego"

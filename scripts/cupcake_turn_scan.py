@@ -379,6 +379,16 @@ def _is_structure_line(line: str) -> bool:
     )
 
 
+# Public alias, added 2026-09-06. `_is_structure_line` was private because only `prose_paragraphs`
+# needed it; the unscoped-state-claim guard needs the same answer one line at a time (a universal
+# claim inside a bullet is scanned structure, not prose the user reads). Exporting the existing
+# definition is the point of this module -- a second private copy is how two guards start disagreeing
+# about what a table row is.
+def is_structure_line(line: str) -> bool:
+    """True for a line that is scannable structure rather than prose to read."""
+    return _is_structure_line(line)
+
+
 def prose_paragraphs(text: str) -> list[str]:
     """The blank-line-delimited blocks of the text that are prose the user has to read.
 
