@@ -117,6 +117,33 @@ _REQUEST_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The "instead of" arm of `_COMPLAINT_RES` (its examples and history are with it there). Kept apart
+# because a capability question turns it off (see `_CAPABILITY_RE`).
+_INSTEAD_OF_ARM = (
+    r"(?<!\bif\s)(?<!\bwhether\s)(?<!\bunless\s)\byou\b(?!\s+(?:can|could|may|might)\b)"
+    r"(?:(?!\b(?:if|whether|unless)\s|\b(?:when|whenever|once)\s+(?:we|i|it|they|he|she|this|that|the)\b)"
+    r"[^.?!]){0,80}?\binstead\s+of\b|\binstead\s+of\s+you\b"
+)
+
+# A question that asks whether the agent can work another way, "are you capable, instead of asking for
+# `authorize commit` you either pre-fill my response bar ... or you give me the command instead of
+# authorize commit so I can paste it myself?" (2026-12-01, session 9853a628: the UserPromptSubmit
+# reminder and the Stop guard both read it as a correction, by the "instead of" arm). Its "instead of"
+# names the way it proposes to replace, not something the agent did wrong. The question runs from its
+# opener to its "?", across a "!" or "." that is not followed by a capital: that prompt's shell-mode
+# "! git..." splits it into three `cc.sentences`, and the second "instead of" sits in the third. Only
+# the "instead of" arm is turned off inside it: "are you even ...", "you forgot ..." and the rest still
+# read as complaints there.
+_CAPABILITY_RE = re.compile(
+    r"(?:^|(?<=[.!?;])\s+|\n\s*)"
+    r"(?:(?:also|and|so|but|ok|okay|well|then|now|hey)[,\s]+)*"
+    r"(?:(?:are|were)\s+you\s+(?:\w+\s+)?(?:capable|able)\b|(?:is|would)\s+it\s+(?:be\s+)?possible\b"
+    r"|is\s+there\s+(?:a|any)\s+way\b|(?:can|could|would)\s+you\b)"
+    r"(?:[^?\n.!;]|[.!;](?!\s+(?-i:[A-Z]))){0,600}\?",
+    re.IGNORECASE,
+)
+_INSTEAD_OF_RE = re.compile(_INSTEAD_OF_ARM, re.IGNORECASE)
+
 # A complaint about the agent's behavior: the subject is the agent, or the user's dealings with it.
 # Each arm is a shape measured in this repo's transcripts; the comment names one real prompt per arm.
 _COMPLAINT_RES = [
@@ -147,9 +174,7 @@ _COMPLAINT_RES = [
     # re-run to get the same information if we consider Faith instead of Int?", where the "instead
     # of" belongs to "if we consider". Replayed over the 933 distinct typed prompts of this repo's
     # transcripts, that is the only sentence the narrowing changes.
-    r"(?<!\bif\s)(?<!\bwhether\s)(?<!\bunless\s)\byou\b(?!\s+(?:can|could|may|might)\b)"
-    r"(?:(?!\b(?:if|whether|unless)\s|\b(?:when|whenever|once)\s+(?:we|i|it|they|he|she|this|that|the)\b)"
-    r"[^.?!]){0,80}?\binstead\s+of\b|\binstead\s+of\s+you\b",
+    _INSTEAD_OF_ARM,
     # "You're not allowed to stop", "You're supposed to have objective metrics", "obligated to"
     r"\byou(?:'re|\s+are|\s+were)\s+(?:not\s+(?:allowed|supposed|permitted|blocked)|supposed\s+to|obligated)\b",
     # "You forgot to record it?"
@@ -209,6 +234,10 @@ _COMPLAINT_RES = [
     r"^(?:it|that|this)\s+should\s+(?:be|have\s+been)\s*:",
 ]
 _COMPLAINT_RE = re.compile("|".join(f"(?:{p})" for p in _COMPLAINT_RES), re.IGNORECASE)
+# The same arms less "instead of", for a sentence inside a capability question.
+_COMPLAINT_BUT_INSTEAD_RE = re.compile(
+    "|".join(f"(?:{p})" for p in _COMPLAINT_RES if p is not _INSTEAD_OF_ARM), re.IGNORECASE
+)
 
 # A standing marker turns "you" into a rule about how the agent works from now on: "this needs to be
 # internalized for all future sessions", "something I want you to remember for another session",
@@ -246,6 +275,20 @@ def clean_prompt(prompt: str) -> str:
     return cc.strip_quoted(_HARNESS_RE.sub(" ", _NOISE_RE.sub(" ", prompt or "")))
 
 
+def _sentences_at(text: str) -> list[tuple[int, str]]:
+    """`cc.sentences(text)`, each with the offset in `text` where it starts."""
+    out = []
+    pos = 0
+    for m in list(re.finditer(r"(?<=[.!?;])\s+|\n+", text)) + [None]:
+        end = m.start() if m else len(text)
+        collapsed = " ".join(text[pos:end].split())
+        if collapsed:
+            out.append((pos + len(text[pos:end]) - len(text[pos:end].lstrip()), collapsed))
+        if m:
+            pos = m.end()
+    return out
+
+
 def correction(prompt: str) -> str:
     """The sentence of `prompt` that reads as a correction of how the agent works, or ''.
 
@@ -254,10 +297,13 @@ def correction(prompt: str) -> str:
     by its correction.
     """
     text = clean_prompt(prompt)
-    for sentence in cc.sentences(text):
+    asks = [m.span() for m in _CAPABILITY_RE.finditer(text)]
+    for start, sentence in _sentences_at(text):
         if _REQUEST_RE.match(sentence):
             continue
-        if _COMPLAINT_RE.search(sentence) or _RULE_RE.search(sentence):
+        in_ask = any(a <= start < b for a, b in asks)
+        complaint = _COMPLAINT_BUT_INSTEAD_RE if in_ask else _COMPLAINT_RE
+        if complaint.search(sentence) or _RULE_RE.search(sentence):
             return cc.quote(sentence)
         if _STANDING_RE.search(sentence) and _YOU_RE.search(sentence):
             return cc.quote(sentence)
@@ -1036,6 +1082,11 @@ HELP_READ = "kitty @ get-text --help 2>&1 | grep -A4 -- '--extent' | head -8"
 # the shape the UserPromptSubmit hook received it in, with a local `/login` record and a reminder.
 USAGE_RESET = ("Your claude.ai usage limit has reset. Continue the task you were working on when the limit "
                "was reached; do not repeat work that is already complete.")
+CAPABILITY_ASK = (
+    "are you capable, instead of asking for `authorize commit` you either pre-fill my response bar with "
+    "the proper ! git... command to make the commit, or you give me the command instead of authorize "
+    "commit so I can paste it myself?"
+)
 USAGE_RESET_PROMPT = (
     "<local-command-caveat>Caveat: The messages below were generated by the user while running local "
     "commands. DO NOT respond to these messages or otherwise consider them in your response unless the "
@@ -1086,7 +1137,22 @@ def selftest() -> int:
         (USAGE_RESET_PROMPT + "\nstop redoing finished work, you repeated the run", True),
         ("<command-name>/loop</command-name>\n<command-message>loop</command-message>\n"
          "<command-args>stop narrating your next step</command-args>", True),
+        # 2026-12-01, session 9853a628: a capability question both halves read as a correction by the
+        # "instead of" arm. Its "! git..." splits it into three sentences.
+        (CAPABILITY_ASK, False),
+        ("Is it possible, instead of a tab, that you open a split for it?", False),
+        # Inside a capability question the other arms still read, and outside it "instead of" does.
+        ("Are you even capable of doing this instead of guessing?", True),
+        ("Are you capable of reading what I wrote? You forgot the flag instead of checking it.", True),
+        ("You ran the whole suite instead of the one test. Are you able to run one?", True),
     ]
+    for text in (CAPABILITY_ASK, "a. b!  c\n\nd? e", "  x;y"):
+        clean = clean_prompt(text)
+        if [s for _, s in _sentences_at(clean)] != cc.sentences(clean) or any(
+            not clean[at:].startswith(s.split()[0]) for at, s in _sentences_at(clean)
+        ):
+            bad += 1
+            print(f"FAIL _sentences_at disagrees with cc.sentences: {text[:80]!r}")
     for text, want in prompts:
         got = bool(correction(text))
         if got != want:
