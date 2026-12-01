@@ -426,6 +426,13 @@ test_allow_selftest if {
 	not denied("python3 /home/banon/projects/er-mods-rs/.worktrees/x/scripts/er-teardown.py --selftest")
 }
 
+# The exact command refused on 2026-10-15, while a change to the outcome record needed its own
+# test run.
+test_allow_selftest_with_output_trim_and_exit_echo if {
+	not denied(`python3 scripts/er-teardown.py --selftest 2>&1 | tail -8; echo "exit=$status"`)
+}
+
+# A selftest earlier in the command does not excuse a real kill later in it.
 test_deny_selftest_then_a_real_teardown if {
 	denied("python3 scripts/er-teardown.py --selftest; python3 scripts/er-teardown.py; cargo build")
 }
