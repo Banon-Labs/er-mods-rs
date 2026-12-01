@@ -39,6 +39,12 @@ is the user saying the same thing in their own words, "stop redoing finished wor
 run" (correction; its `source` is `synthetic`, not a transcript message). The corpus now holds 53
 corrections, 54 others and 13 borderline lines.
 
+One `tuned` line was added on 2026-12-01 from session 9853a628, after both halves read "are you
+capable, instead of asking for `authorize commit` you either pre-fill my response bar ... or you give
+me the command instead of authorize commit so I can paste it myself?" as a correction (other: it asks
+whether the agent can work another way). The corpus now holds 53 corrections, 55 others and 13
+borderline lines.
+
 The gate: no `other` prompt may be flagged, and at least 90% of `correction` prompts must be.
 """
 from __future__ import annotations
