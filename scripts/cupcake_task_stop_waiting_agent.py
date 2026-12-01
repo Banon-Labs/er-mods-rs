@@ -280,6 +280,90 @@ def without_void_stops(events: list[dict], task_id: str, tool_use_id: str, stop_
     return out
 
 
+def _lines_holding(buf, needle: bytes, start_at: int = 0):
+    """(start, end) of each line of `buf` from `start_at` on that holds `needle`, in order."""
+    i = buf.find(needle, start_at)
+    while i >= 0:
+        start = buf.rfind(b"\n", 0, i) + 1
+        end = buf.find(b"\n", i)
+        end = len(buf) if end < 0 else end
+        yield start, end
+        i = buf.find(needle, end)
+
+
+def _event_at(buf, start: int, end: int) -> dict | None:
+    """The conversation event on one line, or None for a request copy or a line that is not one."""
+    import cupcake_session_tasks as tasks
+    import cupcake_turn_scan as scan
+
+    raw = buf[start:end]
+    if tasks.REQUEST_COPY_RE.search(raw, 0, 300):
+        return None
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        return None
+    return ev if isinstance(ev, dict) and ev.get("type") not in scan.REPLAY_EVENT_TYPES else None
+
+
+def _blocks(ev: dict) -> list:
+    msg = ev.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def agent_events(path: str, stop_tools, task_id: str) -> list[dict]:
+    """The events `subagent_states` and `without_void_stops` act on, in transcript order: the lines
+    that hold one of `cupcake_session_tasks.AGENT_LINE_NEEDLES` (the filter the session-tasks report
+    reads agents through, whose selftest checks it reads the agents a whole parse does), plus the
+    result of each stop call among them that names `task_id`, found by the call's tool_use id
+    because the result names neither the tool nor the task. `subagent_states` counts a stop as a
+    close whatever its result says, so only `without_void_stops` reads a result, and only for
+    `task_id`. [] when the transcript cannot be read.
+
+    Cost, on the 202 MB transcript of session 5ec7b779 up to its 2026-11-28 TaskStop (cProfile,
+    2026-11-30): parsing every line took 1.8 s of the reader's 3.1 s, and the agent-line regex run on
+    every line still took 1.0 s. Each needle searched for over the whole mapped file, skipping the
+    rest of a line once it is taken, takes 0.7 s. A result is searched for from its call's line on and
+    the search ends at the first line that carries it (the harness's request copies and hook progress
+    lines name the id too, and are passed over): searching the whole file for each of that session's
+    560 stops took 7 s. The signal is cut off after 4.5 s."""
+    import mmap
+    import os
+
+    import cupcake_session_tasks as tasks
+
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return []
+    with fh:
+        if os.fstat(fh.fileno()).st_size == 0:
+            return []
+        with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            ends: dict[int, int] = {}
+            for needle in tasks.AGENT_LINE_NEEDLES:
+                for start, end in _lines_holding(buf, needle):
+                    ends.setdefault(start, end)
+            parsed = {s: ev for s in sorted(ends) if (ev := _event_at(buf, s, ends[s])) is not None}
+            stops: list[tuple[str, int]] = []
+            for start, ev in parsed.items():
+                for block in _blocks(ev):
+                    if block.get("type") != "tool_use" or block.get("name") not in stop_tools:
+                        continue
+                    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                    if block.get("id") and str(inp.get("task_id") or inp.get("shell_id") or "") == task_id:
+                        stops.append((str(block["id"]), ends[start]))
+            for stop_id, after in stops:
+                for start, end in _lines_holding(buf, stop_id.encode(), after):
+                    ev = parsed.get(start) or _event_at(buf, start, end)
+                    if ev is not None and any(b.get("type") == "tool_result" and b.get("tool_use_id") == stop_id
+                                              for b in _blocks(ev)):
+                        parsed[start] = ev
+                        break
+    return [parsed[s] for s in sorted(parsed)]
+
+
 def last_typed_prompt(path: str, tool_use_id: str) -> str | None:
     """The user's last typed message before this call, or None when none can be found."""
     import cupcake_push_authorization as shared
@@ -339,7 +423,8 @@ def judge(event: dict, raw_event: str) -> str:
             return ""
         kind, state, who, description = "shell", "shell", owner[0], owner[1]
     else:
-        events = without_void_stops(scan.load_events(path), task_id, tool_use_id, scan.STOP_TOOLS)
+        events = without_void_stops(agent_events(path, scan.STOP_TOOLS, task_id), task_id,
+                                    tool_use_id, scan.STOP_TOOLS)
         agent = next((a for a in scan.subagent_states(events) if a.agent_id == task_id), None)
         if agent is None or agent.state not in ("running", "waiting"):
             return ""
