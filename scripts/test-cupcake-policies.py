@@ -2130,6 +2130,37 @@ def main() -> int:
             False,
             "The agent does not push",
         ),
+        # 2026-10-14: a script whose name ends in `build` writes a character build, so grepping
+        # its help is not adjudicating a compile; the repo's DLL build wrapper still is.
+        PolicyCase(
+            "allow-grep-over-help-of-weapon-build-script",
+            "timeout 20 python3 scripts/er-weapon-build.py --help | grep -A2 -- --fight",
+            True,
+        ),
+        PolicyCase(
+            "deny-dll-build-wrapper-piped-into-grep",
+            "bash scripts/er-build-dlls.sh er-quickload | grep -i error",
+            False,
+            "as its EXIT CODE",
+        ),
+        # 2026-10-16: a repo script's report filtered by subject is not a build adjudicated by
+        # grep, while the same script grepped for a verdict still is. The deny case spells the
+        # verdict in capitals against a lowercase pattern, so it fails here if the wasm runtime
+        # does not honour the `(?i:...)` group the interpreter does.
+        PolicyCase(
+            "allow-repo-script-report-filtered-by-subject",
+            "python3 scripts/check-overlay-theme.py --selftest 2>&1 | tail -2; "
+            "python3 scripts/check-overlay-theme.py --report | "
+            """awk -F'[][]' '{split($1,a,":"); print a[1]" "$2}' | sort | uniq -c | """
+            "rg 'hotkey|watermark|invasion-path|duel'",
+            True,
+        ),
+        PolicyCase(
+            "deny-repo-script-grepped-for-a-verdict",
+            "python3 scripts/check-overlay-theme.py --report | sort | uniq -c | rg FAIL",
+            False,
+            "as its EXIT CODE",
+        ),
         PolicyCase(
             "deny-pgrep-then-proton-start-protected-launch",
             "pgrep -x start_protected_game.exe >/dev/null; proton run /tmp/start_protected_game.exe",
