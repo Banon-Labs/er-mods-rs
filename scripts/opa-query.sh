@@ -10,4 +10,9 @@
 set -euo pipefail
 query="$1"
 shift
+# Yield the CPU like every other heavy program here (scripts/check-cupcake-courtesy.py); quiet,
+# because the query's output is the whole point of this script.
+# shellcheck source=lib/cpu-courtesy.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib/cpu-courtesy.sh" && cpu_courtesy opa-query 2>/dev/null
 opa eval -f pretty "$@" "$query"

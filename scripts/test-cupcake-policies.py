@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -891,6 +892,55 @@ FOREGROUND_CAP_NOTICE = (
 )
 
 
+# Harnesses spell a tool `Bash` or `bash`, so a policy reads the name through `lower(...)` and
+# compares it with lowercase literals, or calls `commands.is_tool`, which lowercases both sides.
+# On 2026-12-01 `cfg_only_edit` in no_rust_edit_without_frida_proof.rego compared the lowercased
+# `tool_name` with "Edit", never held, and only an opa case on that one rule caught it in CI. These
+# read every policy instead.
+TOOL_NAME_CASED_LITERAL_RE = re.compile(
+    r'\b\w*tool_name\w*\s*(?:==|!=)\s*"[^"]*[A-Z][^"]*"'
+    r'|"[^"]*[A-Z][^"]*"\s*(?:==|!=)\s*\w*tool_name\w*\b'
+    r'|\b\w*tool_name\w*\s+in\s+\{[^}]*"[^"]*[A-Z][^"]*"'
+)
+TOOL_NAME_RAW_READ_RE = re.compile(r'(?<!lower\()object\.get\(input,\s*"tool_name"|\binput\.tool_name\b')
+
+
+def tool_name_spelling_violations(root: Path) -> list[str]:
+    found = []
+    for path in sorted((root / ".cupcake").glob("**/*.rego")):
+        rel = path.relative_to(root)
+        if rel.parts[1] == "tests" or path.name.endswith("_test.rego"):
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("#", 1)[0]
+            if TOOL_NAME_CASED_LITERAL_RE.search(code) or TOOL_NAME_RAW_READ_RE.search(code):
+                found.append(f"{rel}:{n}: {line.strip()}")
+    return found
+
+
+def run_tool_name_spelling_checks() -> None:
+    bad = tool_name_spelling_violations(REPO_ROOT)
+    if bad:
+        raise AssertionError(
+            "a tool name compared or read without lowercasing (use `commands.tool_name(input)` with a"
+            " lowercase literal, or `commands.is_tool(input, ...)`):\n" + "\n".join(bad)
+        )
+    samples = {
+        'tool_name == "Edit"': True,
+        'lower_tool_name != "Write"': True,
+        'tool_name in {"edit", "Write"}': True,
+        'object.get(input, "tool_name", "")': True,
+        'x := input.tool_name': True,
+        'tool_name == "edit"': False,
+        'lower(object.get(input, "tool_name", ""))': False,
+        'commands.is_tool(input, "Bash")': False,
+    }
+    for text, want in samples.items():
+        got = bool(TOOL_NAME_CASED_LITERAL_RE.search(text) or TOOL_NAME_RAW_READ_RE.search(text))
+        if got != want:
+            raise AssertionError(f"tool-name spelling check judged {text!r} {got}, expected {want}")
+
+
 PYTHON_EXEC_FIXTURE_DIR = REPO_ROOT / ".cupcake" / "tests" / "fixtures" / "python_exec"
 PYTHON_EXEC_FIXTURE_ENV = (("CUPCAKE_PYTHON_EXEC_PATH", str(PYTHON_EXEC_FIXTURE_DIR)),)
 READ_ONLY_PY_FIXTURE = PYTHON_EXEC_FIXTURE_DIR / "fixture_reads_stdout.py"
@@ -919,6 +969,13 @@ def main() -> int:
     # Flushed, and first: buffered output does not survive SIGKILL, and this notice is worth
     # nothing if the cap eats it.
     print(FOREGROUND_CAP_NOTICE, flush=True)
+    # Yield the CPU before the first of 176 evaluations (scripts/check-cupcake-courtesy.py).
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-cupcake-policies")
     # First and cheapest: a signal that cannot be exec'd turns its policies off in production while
     # every other gate here stays green, so there is no point spending 237 CPU-seconds before
     # asking whether the signals can run at all.
@@ -926,6 +983,7 @@ def main() -> int:
     run_rulebook_signal_path_checks()
     run_host_platform_signal_checks()
     run_orphaned_rego_suites()
+    run_tool_name_spelling_checks()
     run_runtime_evidence_signal_checks()
     cases = [
         PolicyCase("allow-rtk", "rtk ls", True),
@@ -3743,6 +3801,54 @@ def main() -> int:
             include_timeout=False,
             tool_name="Write",
         ))
+
+    # --- the same gate's one Rust exemption: an edit that only moves a `cfg` line ----------
+    #
+    # Neither instrument the gate accepts can measure which items a feature set compiles, so a
+    # `dead_code` repair used to need a game launch to license an attribute. The carve-out is
+    # decided from the Edit's own `old_string`/`new_string`, and its opa suite proves the
+    # comparison; these two prove it survives cupcake's WASM runtime, which is the half this
+    # policy has already watched go inert once.
+    #
+    # The allow case is the load-bearing one and it depends on no verdict at all -- that is the
+    # point of the carve-out. The deny case rests on the same assumption as the Bash denials
+    # above: a commit spends the measurement, so an unproven verdict is the normal state of a
+    # checkout.
+    gated_constant = (
+        "pub(crate) const TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA: usize =\n"
+        "    er_game_base::rva::TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA;"
+    )
+    gated_file = REPO_ROOT / "crates" / "er-quickload" / "src" / "constants" / "stats_panel_background.rs"
+    cases.extend([
+        PolicyCase(
+            "allow-edit-that-only-adds-a-feature-gate",
+            "",
+            True,
+            extra_tool_input={
+                "file_path": str(gated_file),
+                "old_string": gated_constant,
+                "new_string": '#[cfg(feature = "quit-rows")]\n' + gated_constant,
+            },
+            include_timeout=False,
+            tool_name="Edit",
+        ),
+        PolicyCase(
+            "deny-edit-that-carries-a-body-change-beside-a-feature-gate",
+            "",
+            False,
+            "no Frida measurement behind it",
+            extra_tool_input={
+                "file_path": str(gated_file),
+                "old_string": gated_constant,
+                "new_string": (
+                    '#[cfg(feature = "quit-rows")]\n'
+                    "pub(crate) const TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA: usize = 0x74b140;"
+                ),
+            },
+            include_timeout=False,
+            tool_name="Edit",
+        ),
+    ])
 
     # The GitHub attribution guard is machine-global (XDG config, Banon-Labs/cupcake-config), not
     # repo-local, so CI checkouts do not have it and a footerless gh body is (correctly) allowed

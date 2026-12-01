@@ -421,6 +421,11 @@ def expect(name: str, out: list[str], verdict: str, contains: str = "") -> None:
 
 
 def main() -> int:
+    # Yield the CPU before the first evaluation (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-push-authorization-signal")
     sb = Sandbox()
     try:
         # --- the one allowed shape -----------------------------------------------------------

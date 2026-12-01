@@ -113,12 +113,40 @@ scrubbed = re.sub(r'"[^"]*"', blank, scrubbed)
 # be the -ING form of a verb already on the concrete-action allowlist, so the stative uses this
 # repo's prose is full of ("I'm treating that as unproven", "I'm reporting it rather than fixing it",
 # "I'm not sure", "I'm quoting the failure below") resolve to no action verb and stay silent.
+#
+# The bare present with a leading temporal ADVERB ("Next I wire the write-back") is the second hole
+# this guard shipped with, and it failed in production the same way on 2026-09-06: the turn ended
+# "Next I wire the write-back at the build kick, ... then build and run the Onyx Lord autoload
+# myself", nothing ran it, nothing was live, the user was not told the ball was theirs -- and the
+# user caught it instead of the guard. Every opener above keys on an auxiliary ("will", "am") or a
+# gerund; English needs neither to state a plain future. A temporal adverb in front of a bare present
+# verb is the future tense in ordinary prose, and it is the plainest way an agent writes a plan.
+#
+# The ADVERB is the narrowing, and it is not optional. A bare "I <verb>" is deliberately not added:
+# this repo's prose is full of habitual and reporting present ("I read the file the tool names", "I
+# use the deobf image"), and matching that would flood the guard -- which is worse than no guard.
+# Measured over 916 real turns from the transcript corpus (scripts/audit-unexecuted-promise-false-
+# positives.py), the adverb-gated form adds zero false halts.
+#
+# The pronoun LOOKAHEAD is load-bearing, not decoration. Without it "Then I" would match as a
+# bare-present opener inside "Then I'll re-run the gate", consume the pronoun, hand committed_verb
+# the letters "ll" -- not an action -- and leave finditer past the "I", so the "i'll" alternative
+# could never match. Adding this opener would then have silently disabled three shapes that already
+# worked. The lookahead rejects the adverb form whenever an auxiliary follows the pronoun, so the
+# scan falls through to the opener that owns that sentence.
+#
+# Past tense is what keeps the report shape out: Actions holds bare-present verbs, so "Then I
+# rebuilt the DLL" resolves to nothing while "Then I rebuild the DLL" commits.
 OPENER_RE = re.compile(
     r"\b(?:i['’]?ll"
     r"|i\s+will"
     r"|i['’]?m\s+going\s+to|i\s+am\s+going\s+to"
     r"|i['’]?m\s+about\s+to|i\s+am\s+about\s+to"
     r"|let\s+me"
+    r"|(?:next|then|now|first|finally|afterwards?"
+    r"|after\s+(?:that|this)|from\s+(?:here|there))"
+    r"\s+(?:i|we)(?!['’]|\s+(?:will|am|are|shall|would|could|should|might|may|can|had|have))"
+    r"|(?:i|we)\s+then"
     r"|i['’]?m|i\s+am)\b",
     re.IGNORECASE,
 )

@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "what is left on the equip oracle?"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Next I wire the write-back at the build kick, flip the equip oracle's hands/legs expectation from \"bare default is correct\" to \"the record's own row is correct\", add the weapon/armStyle semaphores, then build and run the Onyx Lord autoload myself."}]}}

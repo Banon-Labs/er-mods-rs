@@ -77,6 +77,14 @@ CASES = [
         "turn ends on 'I'll re-run the gate...' with no tool call, no background work, no handoff",
     ),
     Case(
+        "unexecuted_promise_bare_present.jsonl",
+        "promise nothing is going to keep",
+        "turn ends on 'Next I wire the write-back...' -- a BARE PRESENT with a leading temporal "
+        "adverb, no auxiliary and no gerund. It walked through the guard in production 2026-09-06 "
+        "and the USER caught it; the signal test proves the clause is emitted, this proves the WASM "
+        "policy still halts on it through the real hook",
+    ),
+    Case(
         "described_next_step.jsonl",
         "describing a next step instead of starting it",
         "turn names the mechanism, the target and the tool for the next step and begins none of it "
@@ -375,6 +383,11 @@ CASES = [
         "punished the same as citing nothing",
     ),
     Case(
+        "unscoped_state_claim.jsonl",
+        "UNSCOPED UNIVERSAL claim about system state",
+        "the verbatim 2026-09-06 closing prose: one mechanism measured, every mechanism claimed",
+    ),
+    Case(
         "unbacked_claim.jsonl",
         "claiming an artifact exists that you did not create",
         "the turn claims a gate was built and wired in, and ships one `bd remember` -- the exact "
@@ -443,6 +456,22 @@ CASES = [
         None,
         "'nothing on your side is needed' closing a turn that edited the file and reports the "
         "green gate -- the honest end of a finished task, not a handback",
+    ),
+    Case(
+        "deferred_offer.jsonl",
+        "parking an action you are already authorised to take",
+        "the turn edits the Frida agent, reports the crash, and closes on 'relaunching is the next "
+        "step whenever you want it' -- an action it was already authorised to take, parked on the "
+        "user's future say-so (the 2026-09-15 directive, whose whole reply was 'I always want'). "
+        "Every sibling was measured against this exact turn and stayed silent: the diagnosis "
+        "guard's deferral arm requires `edited == \"0\"` and this turn had edited a file",
+    ),
+    Case(
+        "deferred_offer_blocked.jsonl",
+        None,
+        "the same parked relaunch beside a genuine external blocker -- an interactive Steam login "
+        "only the user can perform. Must NOT halt, or naming what stops you is punished the same "
+        "as parking work that nothing stops",
     ),
     Case(
         "deferred_evidence_read.jsonl",
@@ -929,6 +958,46 @@ CASES = [
         None,
         "the same copier still running, and the closing message names b31ydejza with the reason "
         "it is still needed -- must NOT halt",
+    ),
+    # A Stop loop answered with a lone no-break space (user directive 2026-11-17, ~/AGENTS.md
+    # "Retrospectives And Blockers"): after a halt that nothing new in the turn can satisfy, the reply
+    # is U+00A0 and nothing else. In session 9853a628 on 2026-11-30 the reply was halted again, by
+    # no_unexplained_running_tasks and by `ER-EFFECTS-PAUSE-NAMES-BLOCKER`, though the message before
+    # the halt had named what ran. scan.stop_loop_blank_reply finds that earlier message.
+    Case(
+        "nbsp_reply_after_named_task.jsonl",
+        None,
+        "a lone U+00A0 after a Stop hook halt, where the closing message before the halt named the "
+        "copier b31ydejza with its reason and nothing has started since: the stop loop already "
+        "accounted for it, so it must NOT halt",
+    ),
+    Case(
+        "nbsp_reply_after_named_task.jsonl",
+        None,
+        "the same reply while a real process writes tasks/b31ydejza.output: the pause-names-blocker "
+        "half reads the process table, and the earlier message named that shell, so it must NOT halt",
+        live=("b31ydejza",),
+    ),
+    Case(
+        "nbsp_reply_after_reprompt.jsonl",
+        None,
+        "the 2026-11-30 shape as the transcript stores it: the blank reply is one U+0020, and the "
+        "harness answered the first with '[Your previous response had no visible output ...]', which "
+        "made the second a pause to ER-EFFECTS-PAUSE-NAMES-BLOCKER. The loop's earlier message named "
+        "b31ydejza, so it must NOT halt",
+        live=("b31ydejza",),
+    ),
+    Case(
+        "nbsp_reply_unnamed_task.jsonl",
+        "Background tasks you started are still running",
+        "a lone U+00A0 answering the halt that asked for b31ydejza to be named, when no message of "
+        "the stop loop ever named it: the blank reply hides an unaccounted task, so it halts",
+    ),
+    Case(
+        "nbsp_reply_after_new_task.jsonl",
+        "bp6zx2fcc",
+        "a lone U+00A0 after a halt where the earlier message named b31ydejza, but the reply's own "
+        "turn started Monitor bp6zx2fcc that no message names: it halts and the reason lists it",
     ),
     Case(
         "unclosed_finished_agent.jsonl",
@@ -1524,6 +1593,13 @@ def run_context_case(case: ContextCase, argv: list[str]) -> str | None:
 
 def main() -> int:
     global ATTEMPTS
+    # Cap the cores and Go threads before the first evaluation (scripts/check-cupcake-courtesy.py).
+    # It leaves the priority alone: this test times hooks against hard deadlines (see
+    # leave_sched_idle, which undoes check.sh's `SCHED_IDLE`).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-cupcake-stop-guards")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", action="append", default=[], metavar="FIXTURE",
                         help="run only the cases for this fixture (repeatable)")

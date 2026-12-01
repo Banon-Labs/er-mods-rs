@@ -602,6 +602,41 @@ def _promise_openers():
         expect("unexecuted-promise-openers", "sens/no-de-gerunding", rc, out, True,
                [FROZEN_CASE])
 
+    # The 2026-09-06 failure is a second hole in the same matcher, and it gets the same treatment:
+    # the turn-ending "Next I wire the write-back at the build kick, ... then build and run the Onyx
+    # Lord autoload myself" used no auxiliary and no gerund, so no opener matched and the user caught
+    # the evaporated work instead of the guard. Two arms, because the fix has two independent halves
+    # and a combined control cannot tell which one is carrying the case.
+    BARE_PRESENT_CASE = "true-positive-the-bare-present-instance"
+    ADVERB_ORDERING_CASE = "true-positive-adverb-then-ill-still-fires"
+
+    # Sensitivity 4: the adverb-gated bare present taken back out. Nothing else in the matcher
+    # recognises "Next I <verb>", so the frozen sentence goes silent again -- the production failure,
+    # exactly as it was.
+    with edit_file(s, lambda t: t.replace(
+            '    r"|(?:next|then|now|first|finally|afterwards?"\n'
+            '    r"|after\\s+(?:that|this)|from\\s+(?:here|there))"\n'
+            '    r"\\s+(?:i|we)(?![\'\u2019]|\\s+(?:will|am|are|shall|would|could|should|might|may|can'
+            '|had|have))"\n'
+            '    r"|(?:i|we)\\s+then"\n',
+            "", 1)):
+        rc, out = run(g)
+        expect("unexecuted-promise-openers", "sens/no-adverb-gated-bare-present", rc, out, True,
+               [BARE_PRESENT_CASE])
+
+    # Sensitivity 5: the adverb form kept, its pronoun LOOKAHEAD removed. This one does not open a
+    # hole, it makes a new one: "Then I" then matches inside "Then I'll re-run the gate", consumes
+    # the pronoun, hands committed_verb the letters "ll", and leaves the scan past the "I" so the
+    # "i'll" alternative can never match. Three shapes that fired before this change would have gone
+    # silent. The arm exists because that is the expensive way for a widening to fail -- quietly, in
+    # the cases nobody re-checked.
+    with edit_file(s, lambda t: t.replace(
+            "(?![\'\u2019]|\\s+(?:will|am|are|shall|would|could|should|might|may|can|had|have))",
+            "", 1)):
+        rc, out = run(g)
+        expect("unexecuted-promise-openers", "sens/adverb-form-swallows-the-pronoun", rc, out, True,
+               [ADVERB_ORDERING_CASE])
+
     # SPECIFICITY: a legitimate future broadening of the allowlist. The suite is behavioural, not a
     # checksum over the verb list, so adding a verb no case exercises must leave it green. A gate
     # that reddened here would make every later verb addition look like a regression.
@@ -1479,6 +1514,11 @@ def _hold_quiet_tree_lock():
 
 
 def main() -> int:
+    # Yield the CPU before any control runs (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("prove-gate-positive-controls")
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", help="substring filter over control names")

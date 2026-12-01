@@ -190,6 +190,11 @@ def expect(name: str, out: list[str], commit: str | None, lint: str | None, cont
 
 
 def main() -> int:
+    # Cap the cores and Go threads the evaluations below take (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-commit-authorization-signal")
     sb = Sandbox()
     try:
         authorized_shapes(sb)

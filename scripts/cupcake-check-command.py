@@ -96,6 +96,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str]) -> int:
+    # Yield the CPU before the evaluation (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("cupcake-check-command", quiet=True)
     args = parse_args(argv)
     if args.command_file:
         command = Path(args.command_file).read_text(encoding="utf-8").rstrip("\n")
