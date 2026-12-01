@@ -106,9 +106,10 @@ _LIVE = {"cat", "tee"}
 # It is anchored to the shapes the producers print, because the bare words wake on noise. The
 # filter before 2026-11-30 (LEGACY_MONITOR_FILTER) woke a session on `Compiling thiserror v1.0.69`
 # and `Compiling thiserror-impl v1.0.69` ("error" inside a crate name) during a push whose
-# pre-push ran cargo; over this repo's recorded push outputs it also matched `rust work  NOT
-# REQUIRED` (RED inside REQUIRED), check-stage-report's `stage  steps  passed  FAILED ...` table
-# header, and `SELECTED ... no_grep_for_build_errors.rego` (a file name).
+# pre-push ran cargo; over this repo's recorded push outputs it also matched
+# `rust work  NOT REQUIRED` (the letters r-e-d inside the last word), check-stage-report's table
+# header `stage  steps  passed  FAILED ...`, and `SELECTED ... no_grep_for_build_errors.rego`
+# (a file name).
 #
 # Written in the subset of ERE that GNU `grep -E` and Python's `re` read the same way (no `\s`,
 # `\b` or POSIX classes), so `_grep_passes` judges it as grep runs it; the selftest runs both over
