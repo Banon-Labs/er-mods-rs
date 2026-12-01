@@ -390,8 +390,8 @@ REWRITE_CASES = [
         'bd remember --key k "a\nb"; echo done',
     ),
     # A heredoc a non-shell command reads is data. Its newlines, including the one before
-    # the terminator, stay newlines -- commands.rego finds the body by looking for "\n"+tag,
-    # so breaking that newline would drop the whole text back to its raw form there.
+    # the terminator, stay newlines: a `; ` before the terminator is what tells
+    # commands.rego's heredoc_resolved the body is a program, so it must not appear here.
     RewriteCase(
         "data-heredoc-preserved",
         "cat > docs/guards.md <<'EOF'\ngit push origin main\nEOF",
@@ -444,6 +444,44 @@ REWRITE_CASES = [
         "heredoc-piped-to-a-shell-separated",
         "cat <<'EOF' | bash\ngit push origin main\nEOF",
         "cat <<'EOF' | bash; git push origin main; EOF",
+    ),
+    # ... wherever the shell stands in the opener, not only directly before `<<`.
+    RewriteCase(
+        "shell-with-arguments-reads-the-heredoc",
+        "bash -s x <<'EOF'\ngit push origin main\nEOF",
+        "bash -s x <<'EOF'; git push origin main; EOF",
+    ),
+    RewriteCase(
+        "loop-reads-the-heredoc",
+        "while read f; do echo $f; done <<'EOF'\na\nEOF",
+        "while read f; do echo $f; done <<'EOF'; a; EOF",
+    ),
+    # An opener line with more than redirections after the tag: the body is read as a
+    # program, so the line's own commands and the body's stay in command position once the
+    # engine has collapsed the newlines.
+    RewriteCase(
+        "opener-line-pipe-reads-the-heredoc",
+        "cat <<'EOF' | tee f\ngit push origin main\nEOF",
+        "cat <<'EOF' | tee f; git push origin main; EOF",
+    ),
+    RewriteCase(
+        "opener-line-redirect-only-is-data",
+        "cat <<'EOF' > f.md 2>&1\ngit push origin main\nEOF",
+        "cat <<'EOF' > f.md 2>&1\ngit push origin main\nEOF",
+    ),
+    # A heredoc that never closes runs to the end of input in bash; read as data it would
+    # hide every later line, so its newlines become separators.
+    RewriteCase(
+        "unterminated-heredoc-separated",
+        "cat > f.md <<'EOF'\nbody\ngit push origin main",
+        "cat > f.md <<'EOF'; body; git push origin main",
+    ),
+    # Under a quoted tag a backtick in the body is literal, so it no longer makes the shim
+    # pass the whole command through: the line after the terminator is separated.
+    RewriteCase(
+        "quoted-tag-body-backtick-still-separates-the-next-line",
+        "git commit -F - <<'EOF'\nran `cargo check | grep error`\nEOF\ngit push origin main",
+        "git commit -F - <<'EOF'\nran `cargo check | grep error`\nEOF; git push origin main",
     ),
     # A trailing backslash joins two lines. It is not a boundary and must not become `;`.
     RewriteCase(
@@ -704,6 +742,16 @@ DECISION_CASES = [
         "the shim passes this through, and it already failed CLOSED: the engine keeps the "
         "newline (it reads the rest as quoted) and the policies fall back to the raw text",
     ),
+    # Pinned as known-open `allow` until 2026-10-16. The shim still
+    # passes two heredocs through untouched, but commands.rego's heredoc_resolved reads up to
+    # four in the collapsed text and writes a separator after each terminator, so the push on
+    # the last line is in command position again.
+    DecisionCase(
+        "deny-two-heredocs-then-push-main",
+        "cat <<'A' > x\none\nA\ncat <<'B' > y\ntwo\nB\ngit push origin main",
+        "deny",
+        "two heredocs are read in order and the line after the second terminator is a command",
+    ),
     # --- Known-open, pinned so the residue stays visible ----------------------
     #
     # Each of these is a shape the shim deliberately hands over unchanged because it cannot
@@ -722,12 +770,6 @@ DECISION_CASES = [
         "echo `date`\ngit push origin main",
         "allow",
         "KNOWN-OPEN: same reason as `$(`",
-    ),
-    DecisionCase(
-        "known-open-two-heredocs-then-push-main",
-        "cat <<'A' > x\none\nA\ncat <<'B' > y\ntwo\nB\ngit push origin main",
-        "allow",
-        "KNOWN-OPEN: commands.rego understands exactly one heredoc, and so does the shim",
     ),
 ]
 
@@ -955,6 +997,12 @@ def print_table() -> int:
 
 
 def main() -> int:
+    # Yield the CPU before the first hook runs (scripts/check-cupcake-courtesy.py). Its starved-
+    # window timeout below is what makes `SCHED_IDLE` safe here.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-cupcake-hook-shim")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--table",

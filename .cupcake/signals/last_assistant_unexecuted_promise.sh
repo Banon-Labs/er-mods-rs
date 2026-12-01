@@ -73,12 +73,20 @@ scrubbed = re.sub(r'"[^"]*"', blank, scrubbed)
 # first match, so ahead of "i'm going to" it would hand `committed_verb` the word "going".
 # `committed_verb` keeps it narrow: the next non-filler word must be the -ING form of an allowlisted
 # verb, so "I'm treating that as unproven" stays silent.
+# A temporal adverb before a bare present verb ("Next I wire the write-back") states a plain future;
+# a bare "I <verb>" without one is habitual or reporting prose and stays out. The pronoun lookahead
+# keeps "Then I" from matching inside "Then I'll re-run", where it would hand `committed_verb` the
+# letters "ll" and hide the "i'll" opener. Past tense ("Then I rebuilt") names no allowlisted verb.
 OPENER_RE = re.compile(
     r"\b(?:i['’]?ll"
     r"|i\s+will"
     r"|i['’]?m\s+going\s+to|i\s+am\s+going\s+to"
     r"|i['’]?m\s+about\s+to|i\s+am\s+about\s+to"
     r"|let\s+me"
+    r"|(?:next|then|now|first|finally|afterwards?"
+    r"|after\s+(?:that|this)|from\s+(?:here|there))"
+    r"\s+(?:i|we)(?!['’]|\s+(?:will|am|are|shall|would|could|should|might|may|can|had|have))"
+    r"|(?:i|we)\s+then"
     r"|i['’]?m|i\s+am)\b",
     re.IGNORECASE,
 )

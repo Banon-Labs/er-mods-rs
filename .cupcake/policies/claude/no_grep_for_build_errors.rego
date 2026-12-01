@@ -23,16 +23,20 @@
 #     remembered -- an advisory note would only fire if it were recalled at the right moment, and
 #     this one would not have been.
 #
-#     WHAT IS BLOCKED: a build-ish command (a compiling/verdict cargo subcommand -- build, check,
+#     WHAT IS BLOCKED: a toolchain command (a compiling/verdict cargo subcommand -- build, check,
 #     clippy, test, bench, doc, run, nextest, rustc, miri, fix, fmt, install, the built-in aliases
 #     b/c/t/r/d, `cargo xwin ...` -- or rustc, opa, make, ninja, cmake, go, npm/pnpm/yarn, pytest,
-#     tsc, or one of this repo's own build scripts) piped into grep/rg/egrep/fgrep/ag/ack.
+#     tsc) piped into grep/rg/egrep/fgrep/ag/ack with any pattern; and one of this repo's own
+#     `scripts/` gates or wrappers piped into a matcher whose pattern looks for a verdict string
+#     (error, warning, fail, pass, ok, panic, ...).
 #     WHAT IS NOT: piping into head/tail/sed/awk/wc/jq/sort/uniq/cut/tr/less/python, which shape or
 #     excerpt output rather than adjudicating it; grep ANYWHERE else, including over a build LOG FILE
 #     already on disk, which is reading evidence after the exit code has already been believed; a
 #     build word that is only an argument or pattern of another program (`pgrep -f 'cargo|rustc' |
-#     grep -v pgrep`, `ps aux | grep cargo`); informational cargo (`cargo tree | grep serde`); and
-#     any pipeline whose matcher is not deciding pass/fail because the exit code was captured first.
+#     grep -v pgrep`, `ps aux | grep cargo`); informational cargo (`cargo tree | grep serde`); a
+#     repo script's report filtered by subject (`check-overlay-theme.py --report | ... | rg
+#     'hotkey|duel'`), which asks a question its exit code cannot answer; and any pipeline whose
+#     matcher is not deciding pass/fail because the exit code was captured first.
 #
 #     THE HAPPY PATH is simply to run the command and let a non-zero exit speak, then read the tail
 #     for the message -- `cmd; echo "exit=$?"`, or `cmd || tail -40 build.log`. For a background
@@ -55,9 +59,10 @@ import data.cupcake.system.commands
 # (`timeout 28`, `env`, `bash`, `python3`, `uv run`, shell keywords like `if`/`!`/`do`, `npx`), so
 # a script named as a grep argument is not run.
 #
-# A `scripts/` wrapper needs `build`, `check` or `test` as the first or last word of its name
-# (`check.sh`, `test-cupcake-policies.py`), or is `er-build-dlls.sh` by name: in the middle,
-# `build` here means a character build (`er-builds-*.py`, `decode-build-link.py`).
+# A `scripts/` wrapper needs `build`, `check` or `test` as the first word of its name (`check.sh`,
+# `test-cupcake-policies.py`), `check` or `test` as the last (`act-check.sh`), or is
+# `er-build-dlls.sh` by name: anywhere else, `build` here means a character build
+# (`er-builds-*.py`, `er-weapon-build.py`, `decode-build-link.py`).
 build_launchers := "(([[:alpha:]_][[:alnum:]_]*=[^[:space:]]*|sudo|doas|env|time|nice|exec|command|xargs|bash|sh|python3?|uv[[:space:]]+run|npx|bunx|timeout[[:space:]]+[0-9.]+[smhd]?|if|elif|while|until|do|then|else|!|\\{)[[:space:]]+)*"
 
 # A `(` opens a subshell or process substitution only where a command could start; glued to a word
@@ -70,15 +75,36 @@ build_command_position := concat("", ["(^|[;&|`\\n]|", subshell_opener, "|\\$\\(
 # aliases included (`c`, `b`, `t`, `r`, `d`); `cargo xwin build` has `build` as a later word.
 cargo_verdict_pattern := "cargo([[:space:]]+[^;&|[:space:]]+)*[[:space:]]+(build|check|clippy|test|bench|doc|run|nextest|rustc|miri|fix|fmt|install|b|c|t|r|d)"
 
-# The verb itself, without its command position in front or the word boundary behind it, so the
-# compound-command patterns further down can place it inside an opener and a closer of their own.
-build_verb_core := concat("", [
-	"(/?([[:alnum:]_.-]+/)*)?(",
-	cargo_verdict_pattern,
-	"|rustc|opa|make|ninja|cmake|go|npm|pnpm|yarn|pytest|tsc|scripts/([[:alnum:]_.-]+/)*((build|check|test)([-_.][[:alnum:]_.-]*)?|[[:alnum:]_.-]*[-_](build|check|test)(\\.[[:alnum:]]+)?|er-build-dlls\\.sh))",
+command_path_prefix := "(/?([[:alnum:]_.-]+/)*)?"
+
+verb_end := "($|[^[:alnum:]_-])"
+
+# Two verb families, because they print different things. Each is spelled as the verb itself,
+# without its command position in front or the word boundary behind it, so the compound-command
+# patterns further down can place it inside an opener and a closer of their own.
+#
+# A toolchain verb prints diagnostics, and any matcher over them reads the verdict piecemeal:
+# `cargo check 2>&1 | grep -A6 src/lib.rs` concludes "this file is clean" from an empty result
+# exactly the way the 2026-09-03 grep for `error` did. Every matcher after one denies.
+toolchain_verb_core := concat("", [
+	command_path_prefix,
+	"(", cargo_verdict_pattern, "|rustc|opa|make|ninja|cmake|go|npm|pnpm|yarn|pytest|tsc)",
 ])
 
-build_verb_pattern := concat("", [build_command_position, build_verb_core, "($|[^[:alnum:]_-])"])
+# A repo script prints whatever its author chose. The name rule above accepts 166 of them, and the
+# 90 `check-*` gates among them mostly print findings -- file:line rows, a ranking, a count per
+# crate -- and several have a `--report` mode that exits 0 whatever it finds. Filtering those rows
+# by subject asks a question the exit code cannot answer, so after a repo script only a matcher
+# looking for a verdict string denies (`verdict_matcher_pattern`).
+#
+# Measured 2026-10-16: `python3 scripts/check-overlay-theme.py --report | awk ... | sort | uniq -c |
+# rg 'hotkey|watermark|invasion-path|duel'` was denied. The script name begins with `check`, so it
+# counted as a build, and the `rg` filtered a lint report for crate names. Nothing was built and
+# nothing was looking for an error.
+repo_script_verb_core := concat("", [
+	command_path_prefix,
+	"scripts/([[:alnum:]_.-]+/)*((build|check|test)([-_.][[:alnum:]_.-]*)?|[[:alnum:]_.-]*[-_](check|test)(\\.[[:alnum:]]+)?|er-build-dlls\\.sh)",
+])
 
 # Matchers that decide; head/tail/sed/awk/wc/jq/python only excerpt. The optional `&` is bash's
 # `|&`. The optional `;` is a pipe continued onto the next line, which the hook shim delivers as
@@ -86,6 +112,22 @@ build_verb_pattern := concat("", [build_command_position, build_verb_core, "($|[
 pipe_pattern := `\|&?[[:space:]]*;?[[:space:]]*`
 
 adjudicating_matcher_pattern := concat("", [pipe_pattern, "(/?([[:alnum:]_.-]+/)*)?(grep|egrep|fgrep|rg|ag|ack)($|[[:space:]])"])
+
+# A verdict string, as this repo's gates and cargo print it. Case-insensitive, `ok` only as a word
+# (so `hook` and `token` are subjects); a subject containing one (`rg error-banner`) still denies.
+verdict_word_pattern := `(?i:error|warn|fail|panic|abort|pass|success|clean|violat|refus|denied|mismatch|problem|could not|e[0-9]{4}|(^|[^[:alnum:]])ok($|[^[:alnum:]]))`
+
+# The matcher's own operands (the rest of its stage), so the verdict word belongs to the matcher
+# and not to a later stage.
+matcher_operands_pattern := `([^;&|\n\\]|\\(.|\n)|[<>]&|&>)*`
+
+verdict_matcher_pattern := concat("", [adjudicating_matcher_pattern, matcher_operands_pattern, verdict_word_pattern])
+
+# Each verb family with the matcher that adjudicates it; every shape below is built once per family.
+verb_families := [
+	{"verb": toolchain_verb_core, "matcher": adjudicating_matcher_pattern},
+	{"verb": repo_script_verb_core, "matcher": verdict_matcher_pattern},
+]
 
 # The verb and the matcher in the same pipeline, verb first; plumbing between them counts
 # (`cargo build 2>&1 | tee log | grep error`), a grep in a sibling command does not.
@@ -112,41 +154,47 @@ pipeline_body_pattern := concat("", [
 	"|[<>]&|&>|", substitution_group, "|", backtick_group, ")*",
 ])
 
-build_then_matcher_pattern := concat("", [build_verb_pattern, pipeline_body_pattern, adjudicating_matcher_pattern])
+build_then_matcher_pattern(family) := concat("", [
+	build_command_position, family.verb, verb_end,
+	pipeline_body_pattern, family.matcher,
+])
 
 # A build first inside backticks, whose closing backtick hands its output to the outer command:
 # ``echo `cargo build 2>&1` | grep error``. The body above cannot cross that backtick, because it
 # has no way to tell a closing one from an opening one.
-build_in_backticks_then_matcher_pattern := concat("", [
-	"`[[:space:]]*", build_launchers, build_verb_core,
+build_in_backticks_then_matcher_pattern(family) := concat("", [
+	"`[[:space:]]*", build_launchers, family.verb,
 	"([^[:alnum:]_`-]", pipeline_body_pattern, ")?`",
-	pipeline_body_pattern, adjudicating_matcher_pattern,
+	pipeline_body_pattern, family.matcher,
 ])
 
 # Over the shared decomposition, so a commit message, a bd body or a test script written through
 # `cat > f <<'EOF'` that quotes `cargo check | grep error` is prose, not a pipeline.
 greps_a_build if {
 	some text in commands.input_executed_texts
-	regex.match(build_then_matcher_pattern, text)
+	some family in verb_families
+	regex.match(build_then_matcher_pattern(family), text)
 }
 
 greps_a_build if {
 	some text in commands.input_executed_texts
-	regex.match(build_in_backticks_then_matcher_pattern, text)
+	some family in verb_families
+	regex.match(build_in_backticks_then_matcher_pattern(family), text)
 }
 
 # A compound command piped as a whole (`(cargo build; echo done) | grep error`, `{ ...; } 2>&1 |
 # grep`, `for ...; do cargo test; done | grep FAILED`): the build must sit inside the compound whose
 # closer feeds the matcher, after its opener (`(`, `{`, `if elif then else while until do in`) and
 # before its closer (`)`, `}`, `done`, `fi`, `esac`). A build before the compound or after the pipe
-# is not what the matcher reads.
+# is not what the matcher reads. The verb families split here as above.
 #
 # A subshell interior is `[^()]` plus one level of `$(...)`, a brace group's `[^{}]` plus one level
 # of `${...}`, a keyword compound's anything (a word closer cannot be excluded by a class, so an
 # unrelated `do` ... `done | grep` still denies).
 greps_a_build if {
 	some text in commands.input_executed_texts
-	some pattern in compound_build_then_matcher_patterns
+	some family in verb_families
+	some pattern in compound_build_then_matcher_patterns(family)
 	regex.match(pattern, text)
 }
 
@@ -154,28 +202,28 @@ subshell_char := `([^()]|\$\([^()]*\))`
 
 brace_char := `([^{}]|\$\{[^{}]*\})`
 
-compound_build_then_matcher_patterns := [
+compound_build_then_matcher_patterns(family) := [
 	# `( ... cargo build ... ) | grep`. The opener is `subshell_opener`, so neither a command
 	# substitution's `$(` nor a `(` inside a word or a regex is mistaken for a subshell; the build is
 	# either first inside it or behind one of the build's own command-position separators.
 	concat("", [
 		subshell_opener, `([[:space:]]*`, build_launchers, `|`, subshell_char, `*`, build_command_position, `)`,
-		build_verb_core, `([^[:alnum:]_-]`, subshell_char, `*)?\)`,
-		pipeline_body_pattern, adjudicating_matcher_pattern,
+		family.verb, `([^[:alnum:]_-]`, subshell_char, `*)?\)`,
+		pipeline_body_pattern, family.matcher,
 	]),
 	# `{ ... cargo build ...; } | grep`. The closing `}` is only a keyword after `;`, `&` or a
 	# newline.
 	concat("", [
 		`(^|[;&|(\n])[[:space:]]*\{([[:space:]]+`, build_launchers, `|`, brace_char, `*`, build_command_position, `)`,
-		build_verb_core, `([^[:alnum:]_-]`, brace_char, `*)?[;&\n][[:space:]]*\}`,
-		pipeline_body_pattern, adjudicating_matcher_pattern,
+		family.verb, `([^[:alnum:]_-]`, brace_char, `*)?[;&\n][[:space:]]*\}`,
+		pipeline_body_pattern, family.matcher,
 	]),
 	# `for ...; do ... cargo test ...; done | grep`, and the same for `if`/`while`/`until`/`case`.
 	concat("", [
 		`(^|[;&|(\n[:space:]])(if|elif|then|else|while|until|do|in)([[:space:]]+`, build_launchers,
 		`|([^[:alnum:]_-](.|\n)*)?`, build_command_position, `)`,
-		build_verb_core, `([^[:alnum:]_-](.|\n)*)?[;&\n[:space:]](done|fi|esac)`,
-		pipeline_body_pattern, adjudicating_matcher_pattern,
+		family.verb, `([^[:alnum:]_-](.|\n)*)?[;&\n[:space:]](done|fi|esac)`,
+		pipeline_body_pattern, family.matcher,
 	]),
 ]
 

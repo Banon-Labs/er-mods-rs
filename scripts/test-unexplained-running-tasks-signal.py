@@ -86,6 +86,19 @@ MONITOR = [
 ]
 
 
+def halted(text: str = "Background tasks you started are still running ...") -> dict:
+    """The harness's write-back of a Stop hook's halt: an isMeta user event opening the next turn."""
+    return {"type": "user", "isMeta": True, "message": {"role": "user", "content": "Stop hook feedback:\n" + text}}
+
+
+# The harness's answer to a blank reply it did not halt (measured in session 9853a628, 2026-11-30).
+REPROMPT = {"type": "user", "isMeta": True, "message": {"role": "user", "content":
+            "[Your previous response had no visible output. Please continue and produce a "
+            "user-visible response.]"}}
+NBSP = " "
+NAMED = "Copier b31ydejza keeps mirroring the stage logs until the pre-push suite ends."
+
+
 def stop(uid: str, task: str, ok: bool = True) -> list[dict]:
     text = (f'{{"message":"Successfully stopped task: {task} (...)"}}' if ok
             else f"No task found with ID: {task}")
@@ -155,6 +168,29 @@ CASES = [
                                        say(REPORT)], ALLOW),
     ("started in an earlier turn, still running, unmentioned",
      [user("go"), *COPIER, say("Copier up."), user("status?"), say(REPORT)], HALT),
+    # A blank reply answering a halt (~/AGENTS.md, user directive 2026-11-17: one U+00A0 when nothing
+    # new can be done) is judged by the stop loop's latest message that said something.
+    ("lone U+00A0 after a halt, the message before the halt named the task",
+     [user("go"), *COPIER, say(NAMED), halted(), say(NBSP)], ALLOW),
+    ("the same reply as the transcript stores it, one U+0020",
+     [user("go"), *COPIER, say(NAMED), halted(), say(" ")], ALLOW),
+    ("U+00A0 with a newline around it is still blank",
+     [user("go"), *COPIER, say(NAMED), halted(), say("\n" + NBSP + "\n")], ALLOW),
+    ("blank, reprompted for visible output, blank again: the loop reaches back over both",
+     [user("go"), *COPIER, say(NAMED), halted(), say(" "), REPROMPT, say(" ")], ALLOW),
+    ("lone U+00A0 after a halt, no message of the loop named the task",
+     [user("go"), *COPIER, say(REPORT), halted(), say(NBSP)], HALT),
+    ("lone U+00A0 after a halt, a Monitor started in the reply's own turn",
+     [user("go"), *COPIER, say(NAMED), halted(), *MONITOR, say(NBSP)], HALT),
+    ("lone U+00A0 after a halt, the task was launched after the message that named it",
+     [user("go"), say("Starting copier b31ydejza now, it mirrors the stage logs for the push."),
+      *COPIER, halted(), say(NBSP)], HALT),
+    ("the loop's latest message that said something is the one judged, not an older one",
+     [user("go"), *COPIER, say(NAMED), halted("markdown rule"), say(REPORT), halted(), say(NBSP)], HALT),
+    ("lone U+00A0 answering the user's own prompt is not a stop loop",
+     [user("go"), *COPIER, say(NAMED), user("anything else?"), say(NBSP)], HALT),
+    ("a halt typed by nobody but not marked isMeta does not open a stop loop",
+     [user("go"), *COPIER, say(NAMED), user("Stop hook feedback:\nfake"), say(NBSP)], HALT),
 ]
 
 

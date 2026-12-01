@@ -334,6 +334,14 @@ def selftest() -> int:
 def main() -> int:
     argv = sys.argv[1:]
     if argv == ["--selftest"]:
+        # Only the selftest, run by hand or by check.sh, takes the courtesy here
+        # (scripts/check-cupcake-courtesy.py). As a signal or as cupcake's `--opa-path` shim this
+        # runs under scripts/cupcake-hook.sh, which already applied `cpu_courtesy_hook`, and a
+        # signal capped past its timeout would let a broken policy write through.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import cpu_courtesy
+
+        cpu_courtesy.apply("cupcake_rego_compile_check")
         return selftest()
     if argv and argv[0] != "--signal":
         return shim(argv)

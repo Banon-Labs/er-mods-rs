@@ -29,7 +29,8 @@ inventory is actually wanted.
 
 Corpus root
 -----------
-`--root`, else `$ER_SAVE_CORPUS_ROOT`, else `<repo>/save-files`. The older enumerator in this
+`--root`, else `$ER_SAVE_CORPUS_ROOT`, else `<repo>/save-files`. A `--root` that cannot be read
+is an error, never a fall-through to the defaults. The older enumerator in this
 directory still defaults to a `/mnt/a/...` WSL path that does not exist on this machine, so
 every run of it silently found nothing; the default here is the corpus that is actually
 present. Staged redirect subtrees (`er-quickload-save-redirect-stage/`) are skipped -- they are
@@ -53,9 +54,11 @@ import json
 import os
 import random
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from stat import S_ISDIR
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ORACLE_SCRIPT = REPO_ROOT / "scripts" / "save-slot-oracle.py"
@@ -133,9 +136,29 @@ def main_checkout_root() -> Path | None:
 
 
 def resolve_root(cli_root: str | None) -> Path:
+    """The corpus to read: an explicit `--root` alone, else the first default that exists.
+
+    An explicit `--root` is never replaced by a default. On 2026-11-29 `er-run-branch.py` passed
+    `--root` naming a directory on the `/mnt/net` network mount, `is_dir()` came back False for it
+    (the mount was not answering), and this function moved on to `<repo>/save-files`, whose newest
+    container is `25r/ER0000.sl2`. The launch gate then reported that file as the one decoded
+    under the configured directory. A root that cannot be read is now an error naming the root and
+    the cause, so a caller is told the read failed rather than handed another corpus's character.
+    """
+    if cli_root:
+        path = Path(cli_root).expanduser()
+        try:
+            mode = path.stat().st_mode
+        except OSError as err:
+            raise RuntimeError(
+                f"--root {path} cannot be read ({err}); an explicit root is never replaced by "
+                "another corpus"
+            ) from err
+        if not S_ISDIR(mode):
+            raise RuntimeError(f"--root {path} is not a directory")
+        return path
     sibling = main_checkout_root()
     for candidate in (
-        cli_root,
         os.environ.get("ER_SAVE_CORPUS_ROOT"),
         REPO_ROOT / "save-files",
         sibling / "save-files" if sibling else None,
@@ -688,6 +711,59 @@ def selftest() -> int:
                 missing_error is not None and "absent.sl2" in missing_error,
                 f"an unreadable file is reported as a read failure naming it ({missing_error})",
             )
+
+            # An explicit --root that cannot be read is an error, never a fall-through to
+            # $ER_SAVE_CORPUS_ROOT or <repo>/save-files (2026-11-29: an unanswering /mnt/net root
+            # was swapped for <repo>/save-files and its 25r container reported as the decode).
+            # A readable default is set here so a fall-through would have somewhere to land.
+            previous_corpus_env = os.environ.get("ER_SAVE_CORPUS_ROOT")
+            os.environ["ER_SAVE_CORPUS_ROOT"] = str(gate_root)
+            absent_root = Path(scratch) / "absent-root"
+            try:
+                try:
+                    fell_through = resolve_root(str(absent_root))
+                    absent_error = None
+                except RuntimeError as err:
+                    fell_through, absent_error = None, str(err)
+                check(
+                    fell_through is None
+                    and absent_error is not None
+                    and str(absent_root) in absent_error,
+                    f"an unreadable --root is an error naming it, not a default corpus "
+                    f"({fell_through or absent_error})",
+                )
+                try:
+                    fell_through = resolve_root(str(short))
+                    file_error = None
+                except RuntimeError as err:
+                    fell_through, file_error = None, str(err)
+                check(
+                    fell_through is None and file_error is not None and "not a directory" in file_error,
+                    f"a --root that is a file is an error, not a default corpus ({fell_through or file_error})",
+                )
+                check(
+                    resolve_root(str(gate_root)) == gate_root,
+                    "a readable --root is used as given",
+                )
+                run = subprocess.run(
+                    [sys.executable, str(Path(__file__).resolve()), "--json", "--slot", "0",
+                     "--root", str(absent_root)],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                check(
+                    run.returncode == EXIT_ERROR
+                    and run.stdout.strip() == ""
+                    and str(absent_root) in run.stderr,
+                    f"the launch-gate command on an unreadable --root exits 1 with the cause and "
+                    f"prints no targets (exit {run.returncode}, stderr {run.stderr.strip()!r})",
+                )
+            finally:
+                if previous_corpus_env is None:
+                    os.environ.pop("ER_SAVE_CORPUS_ROOT", None)
+                else:
+                    os.environ["ER_SAVE_CORPUS_ROOT"] = previous_corpus_env
         finally:
             globals()["oracle"] = previous_oracle
             if previous_cache_home is None:
@@ -744,7 +820,11 @@ def selftest() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", help="save corpus root (default: $ER_SAVE_CORPUS_ROOT or ./save-files)")
+    parser.add_argument(
+        "--root",
+        help="save corpus root (default: $ER_SAVE_CORPUS_ROOT or ./save-files). A --root that cannot "
+        "be read is an error; the defaults are never used in its place.",
+    )
     parser.add_argument(
         "--container",
         choices=("sl2", "co2", "both"),

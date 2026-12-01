@@ -1066,3 +1066,290 @@ test_deny_waiver_written_then_run_as_delivered if {
 test_deny_waiver_written_then_sourced if {
 	waived(concat("\n", ["cat > /tmp/w.sh <<'EOF'", WAIVE_LINE, "EOF", "source /tmp/w.sh"]))
 }
+
+# --- the compiler as the instrument: an edit that only moves a `cfg` line ------
+#
+# Neither instrument above can measure which items a feature set compiles: Frida has no address
+# for a constant nothing references, and no live run prints what a `cfg` removed. `cargo xwin
+# check` answers it offline in about ninety seconds, so the gate used to demand a game launch to
+# license an attribute. The carve-out is decided from the tool input -- strip the lines that are
+# nothing but a `cfg` attribute from both sides and the rest must be identical text -- and every
+# test below that denies is a test of that comparison holding.
+#
+# The verdict handed in is deliberately `UNPROVEN_NOTHING` throughout: this class must pass with
+# no measurement at all, or it has changed nothing.
+
+cfg_edit_event(path, old, new) := {
+	"hook_event_name": "PreToolUse",
+	"tool_name": "Edit",
+	"tool_input": {"file_path": path, "old_string": old, "new_string": new},
+	"signals": {"frida_evidence": UNPROVEN_NOTHING},
+}
+
+CONSTANT_BODY := "pub(crate) const TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA: usize =\n    er_game_base::rva::TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA;"
+
+# The edit this carve-out was written for: the loading-cover detour moved off the
+# variadic binder, the only remaining reader sat behind feature `quit-rows`, and the
+# `autoload,loading-cover,portrait,menu-trace` check failed with `constant ... is never used`.
+test_allow_the_feature_gate_that_repairs_a_dead_code_error if {
+	count(guard.deny) == 0 with input as cfg_edit_event(
+		"crates/er-quickload/src/constants/stats_panel_background.rs",
+		CONSTANT_BODY,
+		concat("\n", [`#[cfg(feature = "quit-rows")]`, CONSTANT_BODY]),
+	)
+}
+
+test_allow_the_same_edit_by_absolute_worktree_path if {
+	count(guard.deny) == 0 with input as cfg_edit_event(
+		"/home/u/er-mods-rs/.worktrees/pr475/crates/er-quickload/src/constants/stats_panel_background.rs",
+		CONSTANT_BODY,
+		concat("\n", [`#[cfg(feature = "quit-rows")]`, CONSTANT_BODY]),
+	)
+}
+
+# Removal is the same class. A gate that only allowed adding one would refuse half the repairs.
+test_allow_removing_a_feature_gate if {
+	count(guard.deny) == 0 with input as cfg_edit_event(
+		"crates/er-quickload/src/constants/system_quit.rs",
+		concat("\n", [`#[cfg(feature = "quit-rows")]`, CONSTANT_BODY]),
+		CONSTANT_BODY,
+	)
+}
+
+test_allow_rewording_which_feature_the_gate_names if {
+	count(guard.deny) == 0 with input as cfg_edit_event(
+		"crates/er-quickload/src/constants/system_quit.rs",
+		concat("\n", [`#[cfg(feature = "quit-rows")]`, CONSTANT_BODY]),
+		concat("\n", [`#[cfg(all(feature = "quit-rows", not(feature = "menu-trace")))]`, CONSTANT_BODY]),
+	)
+}
+
+test_allow_an_indented_gate_inside_a_block if {
+	count(guard.deny) == 0 with input as cfg_edit_event(
+		"crates/er-quit-menu-core/src/scaleform_proxy.rs",
+		"    fn row(&self) -> usize {",
+		"    #[cfg(feature = \"quit-rows\")]\n    fn row(&self) -> usize {",
+	)
+}
+
+# `#[cfg_attr(...)]` is not in the class and its absence is load-bearing, not an oversight. A
+# `cfg` decides whether an item exists, which the compiler adjudicates completely; a `cfg_attr`
+# injects some other attribute, and `path = "other.rs"` points a `mod` at a different file
+# without the compiler having anything to say about the substitution.
+test_deny_a_cfg_attr_line if {
+	denied(cfg_edit_event(
+		"crates/er-game-base/src/rva.rs",
+		"pub struct Rva(usize);",
+		"#[cfg_attr(feature = \"serde\", derive(Debug))]\npub struct Rva(usize);",
+	))
+}
+
+test_deny_a_cfg_attr_that_repoints_a_module if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"mod experiments;",
+		"#[cfg_attr(feature = \"quit-rows\", path = \"other.rs\")]\nmod experiments;",
+	))
+}
+
+# --- and every way of carrying something else along with it is refused --------
+#
+# These matter more than the four above. The carve-out is only as narrow as its comparison, so
+# each of these is a way the comparison could have been fooled.
+
+# A body change riding along with the attribute. The constant's value moves, so the remainder
+# differs and the whole edit is refused -- the attribute does not license the line beside it.
+test_deny_a_body_change_smuggled_beside_the_gate if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/constants/stats_panel_background.rs",
+		CONSTANT_BODY,
+		concat("\n", [
+			`#[cfg(feature = "quit-rows")]`,
+			"pub(crate) const TITLE_SCENE_OBJ_PROXY_NAMED_CHILD_BIND_RVA: usize = 0x74b140;",
+		]),
+	))
+}
+
+# An attribute sharing its physical line with an item. It opens with `#[cfg(` and closes with
+# `)]`, so only the `;` check tells it from a real attribute line.
+test_deny_an_attribute_sharing_its_line_with_a_statement if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"pub(crate) const A: usize = 1;",
+		"#[cfg(feature = \"quit-rows\")] pub(crate) const SMUGGLED: usize = 2; #[cfg(feature = \"x\")]\npub(crate) const A: usize = 1;",
+	))
+}
+
+# The same trick with a block instead of a statement, which the brace check is what catches.
+test_deny_an_attribute_sharing_its_line_with_a_block if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"pub(crate) const A: usize = 1;",
+		"#[cfg(feature = \"x\")] fn smuggled() { boom() } #[cfg(feature = \"y\")]\npub(crate) const A: usize = 1;",
+	))
+}
+
+# Deleting a line of real code while adding an attribute.
+test_deny_a_deletion_carried_under_a_gate if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"let a = first();\nlet b = second();",
+		"#[cfg(feature = \"quit-rows\")]\nlet a = first();",
+	))
+}
+
+# Reordering two lines is a code change, and the comparison is over joined text precisely so
+# that it reads as one. If this ever passes, the remainder is being compared as a set.
+test_deny_a_reorder_carried_under_a_gate if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"let a = first();\nlet b = second();",
+		"#[cfg(feature = \"quit-rows\")]\nlet b = second();\nlet a = first();",
+	))
+}
+
+# Whitespace is not nothing in this comparison. The remainder is compared byte for byte, so a
+# re-indent rides in on nobody's attribute.
+test_deny_a_reindent_carried_under_a_gate if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"    let a = first();",
+		"#[cfg(feature = \"quit-rows\")]\n        let a = first();",
+	))
+}
+
+# An item the loader names rather than Rust. The compiler cannot tell that one of these is still
+# wanted, so it is not the instrument and the carve-out steps aside.
+test_deny_a_gate_on_a_no_mangle_export if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"#[no_mangle]\npub extern \"system\" fn DllMain() -> u32 { 1 }",
+		"#[cfg(feature = \"quit-rows\")]\n#[no_mangle]\npub extern \"system\" fn DllMain() -> u32 { 1 }",
+	))
+}
+
+test_deny_a_gate_on_an_export_name if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"#[export_name = \"er_entry\"]\npub extern \"system\" fn entry() {}",
+		"#[cfg(feature = \"quit-rows\")]\n#[export_name = \"er_entry\"]\npub extern \"system\" fn entry() {}",
+	))
+}
+
+# An inner attribute takes the whole file with it, and what the file holds is out of view of an
+# edit that only replaces its first line.
+test_deny_an_inner_crate_level_gate if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"//! The injectable DLL.",
+		"#![cfg(feature = \"quit-rows\")]\n//! The injectable DLL.",
+	))
+}
+
+# An attribute wrapped over several physical lines: none of them is a complete attribute, so the
+# remainder differs and it is refused. The safe direction, and the reason to keep it in a test.
+test_deny_a_gate_wrapped_across_lines if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"pub(crate) const A: usize = 1;",
+		"#[cfg(all(\n    feature = \"quit-rows\",\n    feature = \"autoload\"\n))]\npub(crate) const A: usize = 1;",
+	))
+}
+
+# An ordinary edit with no attribute anywhere in it denies as it always did. The carve-out needs
+# at least one `cfg` line on one side, or an edit that changes nothing would satisfy it.
+test_deny_an_ordinary_edit_with_no_gate_in_it if {
+	denied(cfg_edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"let a = first();",
+		"let a = second();",
+	))
+}
+
+# --- and only the Edit tool, whose input says what it replaces ----------------
+
+# A Write replaces the whole file and hands over no `old_string`, so nothing here can tell a
+# gate from a rewrite.
+test_deny_a_write_of_a_file_whose_content_is_only_a_gate if {
+	denied({
+		"hook_event_name": "PreToolUse",
+		"tool_name": "Write",
+		"tool_input": {
+			"file_path": "crates/er-quickload/src/constants/stats_panel_background.rs",
+			"content": concat("\n", [`#[cfg(feature = "quit-rows")]`, CONSTANT_BODY]),
+		},
+		"signals": {"frida_evidence": UNPROVEN_NOTHING},
+	})
+}
+
+test_deny_a_multiedit_of_the_same_shape if {
+	denied({
+		"hook_event_name": "PreToolUse",
+		"tool_name": "MultiEdit",
+		"tool_input": {
+			"file_path": "crates/er-quickload/src/constants/stats_panel_background.rs",
+			"edits": [{
+				"old_string": CONSTANT_BODY,
+				"new_string": concat("\n", [`#[cfg(feature = "quit-rows")]`, CONSTANT_BODY]),
+			}],
+		},
+		"signals": {"frida_evidence": UNPROVEN_NOTHING},
+	})
+}
+
+# An Edit carrying only half the pair. An absent key is not an empty string here, and the rule
+# has to reach a refusal rather than go undefined on the way.
+test_deny_an_edit_with_no_old_string if {
+	denied({
+		"hook_event_name": "PreToolUse",
+		"tool_name": "Edit",
+		"tool_input": {
+			"file_path": "crates/er-quickload/src/lib.rs",
+			"new_string": `#[cfg(feature = "quit-rows")]`,
+		},
+		"signals": {"frida_evidence": UNPROVEN_NOTHING},
+	})
+}
+
+test_deny_an_edit_whose_strings_are_not_strings if {
+	denied({
+		"hook_event_name": "PreToolUse",
+		"tool_name": "Edit",
+		"tool_input": {"file_path": "crates/er-quickload/src/lib.rs", "old_string": 1, "new_string": 2},
+		"signals": {"frida_evidence": UNPROVEN_NOTHING},
+	})
+}
+
+# --- the Bash spelling is not widened by any of this --------------------------
+#
+# The shell forms carry no `old_string`, so nothing can check what they would replace. A `sed -i`
+# that inserts exactly the attribute above is still refused, and that is the right answer.
+
+test_deny_a_sed_that_inserts_the_same_gate if {
+	denied(bash_event(
+		`sed -i '135i #[cfg(feature = "quit-rows")]' crates/er-quickload/src/constants/stats_panel_background.rs`,
+		UNPROVEN_NOTHING,
+	))
+}
+
+test_deny_a_heredoc_rewrite_that_only_adds_a_gate if {
+	denied(bash_event(
+		"cat > crates/er-quickload/src/constants/stats_panel_background.rs <<'EOF'\n#[cfg(feature = \"quit-rows\")]\nEOF",
+		UNPROVEN_NOTHING,
+	))
+}
+
+# And a measured session still opens an edit that is not of this shape at all, which is the
+# check that the carve-out was added beside the old rule rather than in place of it.
+test_a_frida_verdict_still_opens_an_ordinary_edit if {
+	count(guard.deny) == 0 with input as {
+		"hook_event_name": "PreToolUse",
+		"tool_name": "Edit",
+		"tool_input": {
+			"file_path": "crates/er-quickload/src/lib.rs",
+			"old_string": "let a = first();",
+			"new_string": "let a = second();",
+		},
+		"signals": {"frida_evidence": PROVEN},
+	}
+}

@@ -293,6 +293,11 @@ def selftest() -> int:
 
 
 def main() -> int:
+    # Yield the CPU before compiling anything (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("check-cupcake-wasm-builtins")
     for tool in ("cupcake", "opa"):
         if shutil.which(tool) is None:
             print(f"check-cupcake-wasm-builtins: SKIP ({tool} not installed)")

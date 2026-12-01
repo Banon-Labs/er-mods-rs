@@ -147,8 +147,8 @@ has_output_redirect(command) if {
 # survive. Nothing here depends on an unquoted newline.
 #
 # Limits, all fail-closed (the raw text is kept): a substitution outside single quotes,
-# unbalanced quotes, more than one heredoc or an unresolvable terminator, and wrapper
-# nesting past three levels.
+# unbalanced quotes, a heredoc past the fourth or one with no terminator (heredoc_resolved
+# keeps it as typed), and wrapper nesting past three levels.
 # ---------------------------------------------------------------------------
 
 # Escaped quotes are removed first so they cannot desynchronise quote-index parity.
@@ -199,9 +199,6 @@ shell_payload_unparsed_pattern := concat("", [`(?i)(^|[ \t;&|(])(command[ \t]+)?
 # worth failing closed over.
 shell_wrapper_anywhere_pattern := concat("", [`(?i)(^|[ \t;&|(])(`, shell_name_pattern, `([ \t]+-{1,2}[a-z][a-z0-9-]*)*[ \t]+-[a-z]*c[a-z]*|eval)([ \t]|$)`])
 
-# A heredoc whose READER is a shell: its body is a program, not data.
-shell_heredoc_reader_pattern := concat("", [`(?i)(^|[ \t;&|(])(command[ \t]+)?(`, shell_name_pattern, `|eval|source|\.)([ \t]+-{1,2}[a-z][a-z0-9-]*)*[ \t]*$`])
-
 # Quoted payloads of a shell wrapper, one nesting level. A quoted span (odd split index)
 # is a payload when the text before it ends in a wrapper and its opening quote is not
 # inside a span of the other style, so `git commit -m "... bash -c 'git push'"` is a
@@ -249,157 +246,421 @@ shell_payloads_deep(text) := deep if {
 	deep := (level1 | level2) | level3
 }
 
-# A heredoc body is data for its reader and is blanked like a quoted operand, unless a
-# shell reads it (`bash <<'EOF'`, or `cat <<'EOF' | bash` on the opener line), when it
-# stays raw.
+# ---------------------------------------------------------------------------
+# A heredoc body is data for the command that reads it
 #
-# The body starts on the line after the opener; the rest of the opener's line is code
-# (`git commit -F - <<'EOF' > log 2>&1; tail -n 12 log`) and keeps its separators.
+# The body of a heredoc a non-shell command reads (`git commit -F - <<'EOF'`,
+# `cat > doc.md <<'EOF'`, `python3 - <<'PY'`) is treated like a quoted operand: its words
+# stay and the characters that make a command position are blanked.
 #
-# A quoted tag (`<<'EOF'`, `<<"EOF"`, `<<\EOF`) makes the body literal, so its backticks
-# and `$(` are blanked as prose. An unquoted body carrying either expands, and the text
-# stays raw.
-heredoc_body_blanked(text) := out if {
-	parts := split(text, "<<")
-	count(parts) == 2
-	not regex.match(shell_heredoc_reader_pattern, parts[0])
-	opener := heredoc_opener(parts[1])
-	out := heredoc_body_by_lines(parts[0], parts[1], opener)
+# Two shapes arrive. Typed: the newline ending the opener's line is still there (opa tests,
+# text the engine reads as quoted); the body is the lines after it, up to the first line
+# whose first word is the tag. Delivered: the engine has turned that newline into a space
+# (scripts/test-cupcake-delivered-shape.py); the body starts at the first word after the
+# operator and its redirections, and ends at the first standalone tag. An early terminator
+# is the safe mistake. A separator is written after the terminator so the next line keeps
+# its command position, unless a `(`, `{` or backtick was opened before the operator
+# (`rm -rf $(cat <<'EOF' ... EOF<newline>) <path>`), where it would cut a verb from its
+# operand.
+#
+# Kept as typed, since reading it as data could hide something that runs: a heredoc a
+# program reads (a shell, `eval`, `source`, `.` or `xargs` in the opening command, the close
+# of a compound command, or a pipe, parenthesis, backtick or reader word on the rest of the
+# opener's line); an unquoted tag whose body holds `$(` or a backtick; a heredoc with no
+# terminator; an operator inside a quoted string; and, in the delivered shape, a first word
+# that could still be the opener's line, or a terminator behind the `;` scripts/cupcake-hook.sh
+# leaves on an opener line holding more than redirections.
+#
+# Residue, pinned in commands_test.rego: in the delivered shape the rest of the opener's
+# line and the body's first line are one run of words, so where the hook shim could not
+# rewrite the command, `cat <<'EOF' notes && <command>` reads that command as body.
+#
+# No regex here, and the body is copied a fixed handful of times, never per step, line or
+# caller: running the wasm module out of memory silences every guard at once (see the
+# input_* rules at the end of this file).
+
+# Up to four heredocs, in order. A heredoc that cannot be read stops the reading, and the
+# text from its operator on stays as typed.
+heredoc_resolved(text) := concat("", [done[0], done[1]]) if {
+	done := heredoc_step(heredoc_step(heredoc_step(heredoc_step(["", text, false, ""]))))
 }
 
-heredoc_body_by_lines(before, after_marker, opener) := out if {
-	segments := split(after_marker, concat("", ["\n", opener.tag]))
-	count(segments) == 2
-	lines := split(segments[0], "\n")
-	opener_line := lines[0]
-	not opener_line_feeds_a_shell(opener_line)
-	body := concat("\n", array.slice(lines, 1, count(lines)))
-	heredoc_body_readable(opener, body)
-	out := concat("", [
-		before, "<<", opener_line, " ",
-		literal_body_blanked(opener, blanked_anchors(body)), " ", opener.tag, segments[1],
+# `[read, unread, finished, shell]`: the text already resolved, the text still to read,
+# whether reading has stopped, and the shell text read so far without the bodies.
+heredoc_step(state) := state if {
+	state[2]
+} else := [concat("", [state[0], step[0]]), step[1], false, concat("", [state[3], step[2]])] if {
+	step := heredoc_first(state[3], state[1])
+} else := [state[0], state[1], true, state[3]]
+
+# `[read, unread, shell]` for the first operator in `text`. A here-string (`<<<`) has no
+# body: step past it.
+heredoc_first(_, text) := [prefix, substring(text, i + 3, -1), prefix] if {
+	i := indexof(text, "<<")
+	i >= 0
+	substring(text, i + 2, 1) == "<"
+	prefix := substring(text, 0, i + 3)
+}
+
+heredoc_first(shell_so_far, text) := [read, after[1], shell] if {
+	i := indexof(text, "<<")
+	i >= 0
+	substring(text, i + 2, 1) != "<"
+	before := substring(text, 0, i)
+	heredoc_operator_outside_quotes(escaped_quotes_stripped(before))
+	not heredoc_opener_reads_program(before)
+	op := heredoc_operator(substring(text, i + 2, 128))
+	opener_end := (i + 2) + op.length
+	layout := heredoc_layout(substring(text, opener_end, -1), op)
+	heredoc_body_inert(layout.body, op)
+	opener := substring(text, 0, opener_end)
+	shell := concat("", [opener, layout.visible, " ", op.tag])
+	after := heredoc_after_terminator(concat("", [shell_so_far, shell]), layout.rest)
+	read := concat("", [
+		opener,
+		layout.visible,
+		" ",
+		strings.replace_n(heredoc_body_anchors, layout.body),
+		" ",
+		op.tag,
+		after[0],
 	])
 }
 
-opener_line_feeds_a_shell(opener) if {
-	some word in command_slot_words(opener)
-	heredoc_shell_name(word)
+# Everything that can make a command position, plus the redirect characters, because in a
+# body none of them is shell.
+heredoc_body_anchors := {
+	";": " ", "&": " ", "|": " ", "(": " ", ")": " ", "{": " ", "}": " ", "<": " ",
+	">": " ", "'": " ", `"`: " ", "`": " ", "\n": " ", "\r": " ",
 }
 
-# The opener read from the text after `<<`: the whole token, the quote that makes the
-# body literal (empty for a bare tag), and the tag. No copy of the rest is taken: wasm
-# never frees linear memory within an evaluation, so copies of a long body run it out.
-heredoc_opener(after_marker) := opener if {
-	matched := regex.find_all_string_submatch_n(`^-?[ \t]*(["']|\\)?([A-Za-z_][A-Za-z0-9_]*)["']?`, after_marker, 1)
-	m := matched[0]
-	opener := {"full": m[0], "quote": m[1], "tag": m[2]}
+# `[separator, rest]`. The separator replaces the line break after the terminator, blanks and
+# newline included, so `command_slot_words` does not weld the next word onto it. None is
+# written when the shell before the operator leaves a `(`, `{` or backtick open, or when the
+# terminator already has a separator of its own (`EOF; next`, `EOF)`). `opened` holds no body.
+heredoc_after_terminator(opened, rest) := ["", rest] if {
+	some c in {";", "&", "|", ")"}
+	startswith(trim_left(rest, " \t"), c)
+} else := [" ; ", trimmed] if {
+	count(split(opened, "(")) <= count(split(opened, ")"))
+	count(split(opened, "{")) <= count(split(opened, "}"))
+	count(split(opened, "`")) % 2 == 1
+	trimmed := trim_left(rest, " \t\r\n")
+	trimmed != ""
+} else := ["", rest]
+
+# The operator is shell, not text inside a quoted string: the quotes before it balance, or
+# the last double quote before it opened a span with a `$(` still open
+# (`git commit -m "$(cat <<'EOF' ... EOF<newline>)"`). `"x $(date) <<'EOF' ..."` is refused.
+heredoc_operator_outside_quotes(before) if quote_parity_ok(before)
+
+heredoc_operator_outside_quotes(before) if {
+	count(split(before, "'")) % 2 == 1
+	doubles := split(before, `"`)
+	count(doubles) % 2 == 0
+	inside := doubles[count(doubles) - 1]
+	contains(inside, "$(")
+	count(split(inside, "(")) > count(split(inside, ")"))
 }
 
-heredoc_tag(after_marker) := heredoc_opener(after_marker).tag
+heredoc_body_inert(_, op) if op.quoted
 
-heredoc_body_readable(opener, _) if opener.quote != ""
-
-heredoc_body_readable(opener, body) if {
-	opener.quote == ""
-	not carries_substitution(body)
+heredoc_body_inert(body, op) if {
+	not op.quoted
+	not contains(body, "$(")
+	not contains(body, "`")
 }
 
-literal_body_blanked(opener, body) := body if opener.quote == ""
+# The command the operator belongs to: the text after the last separator before it. A
+# shell or `xargs` among its words reads the body as a program, wherever it stands --
+# `bash -s x <<EOF`, `sudo sh <<EOF`, `xargs -I{} sh -c '{}' <<EOF`, `(bash) <<EOF`.
+heredoc_opener_reads_program(before) if {
+	some word in heredoc_opener_words(before)
+	heredoc_reader_word(word)
+}
 
-literal_body_blanked(opener, body) := replace(replace(body, "`", " "), "$", " ") if opener.quote != ""
+# A heredoc on the close of a compound command feeds the whole compound: `done <<EOF`,
+# `} <<EOF`, `fi <<EOF`. What the loop or group does with each line is shell this does not
+# follow, so the body stays as typed.
+heredoc_opener_reads_program(before) if {
+	words := [word | some word in heredoc_opener_words(before); word != ""]
+	words[0] in {"done", "fi", "esac"}
+}
 
-# ---------------------------------------------------------------------------
-# A literal heredoc body as the engine delivers it
-#
-# In production the newline before the terminator is a space (measured with
-# `--debug-files`; `scripts/test-cupcake-delivered-shape.py` keeps it), so
-# heredoc_body_by_lines never fires and the body arrives welded on:
-#
-#     git commit -F - <<'EOF' fix: quote `echo $(cargo build 2>&1) | grep error` EOF
-#
-# Here the body ends at the first word after the opener that is the tag alone, or the tag
-# and the `;` the hook shim writes. The opener line's end cannot be recovered, so only
-# backticks, `$`, parentheses and quotes are blanked; `;`, `&` and `|` stay, so
-# `<<'EOF' ; git push origin main` still opens a command.
-#
-# Only a quoted tag's body carrying a substitution is read. The text before the first
-# substitution must hold none of `;&|<>` and at least two words. Residue: plain operands
-# on the opener line before a substitution (`cat <<'EOF' a b $(cmd)`) read as body.
-#
-# The cheap refusals come first and read only the opener's neighbourhood; the split is on
-# the terminator marker, not into words, to stay within wasm memory.
-heredoc_body_by_terminator(before, after_marker, opener) := out if {
-	opener.quote != ""
-	start := count(opener.full)
-	first := first_substitution_index(after_marker)
-	first > start
-	heredoc_body_prefix_is_prose(substring(after_marker, start, first - start))
-	marker := concat("", [" ", opener.tag])
-	pieces := split(replace(after_marker, "\n", " "), marker)
+heredoc_opener_reads_program(before) if {
+	opener := heredoc_opener_text(before)
+	some close in {")", "}"}
+	startswith(trim_left(opener, " \t"), close)
+}
+
+heredoc_opener_text(before) := opener if {
+	unredirected := replace(replace(replace(before, ">&", "> "), "<&", "< "), "&>", " >")
+	commands_before := split(strings.replace_n(heredoc_command_breaks, unredirected), "\n")
+	opener := commands_before[count(commands_before) - 1]
+}
+
+# Quotes, parentheses and braces come off each word, so `"bash"` and `(bash)` are read as
+# `bash` and `-I{}` as `-I`.
+heredoc_opener_words(before) := [strings.replace_n(heredoc_word_wrapping, word) |
+	some word in split(replace(heredoc_opener_text(before), "\t", " "), " ")
+]
+
+heredoc_word_wrapping := {"'": "", `"`: "", "(": "", ")": "", "{": "", "}": ""}
+
+# `(` and a backtick open a command; `)`, `{` and `}` do not end one here, so `-I{}` stays a
+# word and a `)` or `}` that closes a group is still seen before the operator.
+heredoc_command_breaks := {";": "\n", "&": "\n", "|": "\n", "(": "\n", "`": "\n", "\r": "\n"}
+
+heredoc_reader_word(word) if heredoc_shell_name(word)
+
+heredoc_reader_word(word) if word in {"xargs", "parallel"}
+
+heredoc_reader_word(word) if endswith(word, "/xargs")
+
+# The operator after `<<`: an optional `-`, blanks, then the tag, quoted (`'EOF'`, `"EOF"`,
+# `\EOF`) or bare. A quoted tag makes the body literal. `length` is how many characters
+# after `<<` the operator takes. `after` is a bounded head of the text, never all of it.
+heredoc_operator(after) := {"tag": tag, "quoted": true, "length": lead + count(tag) + 2} if {
+	lead := heredoc_operator_lead(after)
+	head := substring(after, lead, 64)
+	some quote in {"'", `"`}
+	startswith(head, quote)
+	close := indexof(substring(head, 1, -1), quote)
+	close > 0
+	tag := substring(head, 1, close)
+	count([c |
+		some c in split(tag, "")
+		not contains(heredoc_quoted_tag_chars, c)
+	]) == 0
+}
+
+heredoc_operator(after) := {"tag": tag, "quoted": true, "length": lead + count(tag) + 1} if {
+	lead := heredoc_operator_lead(after)
+	startswith(substring(after, lead, 1), `\`)
+	tag := heredoc_leading_word(substring(after, lead + 1, 64))
+	heredoc_tag_ends(substring(after, (lead + 1) + count(tag), 1))
+}
+
+heredoc_operator(after) := {"tag": tag, "quoted": false, "length": lead + count(tag)} if {
+	lead := heredoc_operator_lead(after)
+	first := substring(after, lead, 1)
+	first != ""
+	contains(heredoc_tag_start_chars, first)
+	tag := heredoc_leading_word(substring(after, lead, 64))
+	heredoc_tag_ends(substring(after, lead + count(tag), 1))
+}
+
+heredoc_operator_lead(after) := count(after) - count(trim_left(trim_prefix(after, "-"), " \t"))
+
+heredoc_tag_start_chars := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"
+
+heredoc_tag_chars := concat("", [heredoc_tag_start_chars, "0123456789"])
+
+heredoc_quoted_tag_chars := concat("", [heredoc_tag_chars, "-."])
+
+# The run of tag characters a bounded head starts with. A tag cut by the bound is followed
+# by another tag character, so `heredoc_tag_ends` refuses it rather than read half a tag.
+heredoc_leading_word(head) := substring(head, 0, end) if {
+	chars := split(head, "")
+	end := min(array.concat(
+		[k |
+			some k, c in chars
+			not contains(heredoc_tag_chars, c)
+		],
+		[count(chars)],
+	))
+	end > 0
+}
+
+# A bare tag ends at a blank, a separator, a redirect or the end of the text. A quote, `$`
+# or `\` straight after it (`<<E"OF"`, `<<$X`) is a spelling this does not read.
+heredoc_tag_ends(next) if next == ""
+
+heredoc_tag_ends(next) if {
+	next != ""
+	not contains(heredoc_tag_chars, next)
+	not next in {"'", `"`, "$", `\`}
+}
+
+# The typed shape: the opener's line ends at a newline, and nothing on it is quoted, so the
+# engine cannot have kept that newline while collapsing the ones before it.
+heredoc_typed_shape(after_tag) if {
+	newline := indexof(after_tag, "\n")
+	newline >= 0
+	line := substring(after_tag, 0, newline)
+	not contains(line, "'")
+	not contains(line, `"`)
+}
+
+heredoc_layout(after_tag, op) := {"visible": line, "body": body, "rest": rest} if {
+	heredoc_typed_shape(after_tag)
+	newline := indexof(after_tag, "\n")
+	line := substring(after_tag, 0, newline)
+	not heredoc_line_feeds_program(line)
+	lines := split(substring(after_tag, newline + 1, -1), "\n")
 	closes := [k |
-		some k, piece in pieces
-		k > 0
-		terminator_follows(piece)
+		some k, candidate in lines
+		heredoc_terminator_line(candidate, op.tag)
 	]
 	count(closes) > 0
-	tag_at := count(concat(marker, array.slice(pieces, 0, min(closes)))) + 1
-	tag_at > first
-	after_tag := substring(after_marker, tag_at + count(opener.tag), -1)
-	out := concat("", [
-		before, "<<", opener.full, welded_body_blanked(substring(after_marker, start, tag_at - start)),
-		opener.tag, terminator_separator(after_tag), after_tag,
-	])
+	close := min(closes)
+	body := concat("\n", array.slice(lines, 0, close))
+	rest := concat("\n", array.concat(
+		[trim_prefix(trim_left(lines[close], " \t"), op.tag)],
+		array.slice(lines, close + 1, count(lines)),
+	))
 }
 
-terminator_follows(piece) if piece == ""
-
-terminator_follows(piece) if substring(piece, 0, 1) in {" ", ";", "&", "|", ")"}
-
-# Whatever follows a terminator starts a new command; put back the `; ` the shim would write.
-terminator_separator(after_tag) := "" if after_tag == ""
-
-terminator_separator(after_tag) := "" if substring(after_tag, 0, 1) in {";", "&", "|", ")"}
-
-terminator_separator(after_tag) := " ;" if {
-	after_tag != ""
-	not substring(after_tag, 0, 1) in {";", "&", "|", ")"}
+# The opener's redirections are read from a bounded head of the text, and the body is cut
+# from the full text once, at the length they took.
+heredoc_layout(after_tag, op) := {"visible": visible, "body": body, "rest": rest} if {
+	not heredoc_typed_shape(after_tag)
+	head := substring(after_tag, 0, 512)
+	start_head := heredoc_skip_redirect(heredoc_skip_redirect(head))
+	consumed := count(head) - count(start_head)
+	visible := substring(head, 0, consumed)
+	quote_parity_ok(escaped_quotes_stripped(visible))
+	first := heredoc_first_token(trim_left(start_head, " \t\r\n"))
+	first != ""
+	not heredoc_continues_opener(first)
+	parts := split(substring(after_tag, consumed, -1), op.tag)
+	closes := [k |
+		some k, part in parts
+		k < count(parts) - 1
+		heredoc_word_ends_before(part)
+		heredoc_word_follows(parts, k + 1)
+	]
+	count(closes) > 0
+	close := min(closes)
+	not heredoc_behind_a_separator(parts[close])
+	body := concat(op.tag, array.slice(parts, 0, close + 1))
+	rest := concat(op.tag, array.slice(parts, close + 1, count(parts)))
 }
 
-first_substitution_index(text) := min([i |
-	some i in [indexof(text, "$("), indexof(text, "`")]
-	i >= 0
-])
-
-heredoc_body_prefix_is_prose(prefix) if {
-	count([c |
-		some c in [";", "&", "|", "<", ">"]
-		contains(prefix, c)
-	]) == 0
-	count([word |
-		some word in split(replace(prefix, "\n", " "), " ")
-		word != ""
-	]) >= 2
+# The text before a terminator ends in `;` and blanks: the hook shim's mark of a body it
+# turned into separate commands.
+heredoc_behind_a_separator(part) if {
+	length := count(part)
+	tail := substring(part, max([0, length - 16]), -1)
+	endswith(trim_right(tail, " \t\r\n"), ";")
 }
 
-welded_body_blanked(body) := out if {
-	no_sub := replace(replace(body, "`", " "), "$", " ")
-	no_paren := replace(replace(no_sub, "(", " "), ")", " ")
-	no_quote := replace(replace(no_paren, "'", " "), `"`, " ")
-	out := replace(replace(no_quote, "\n", " "), "\r", " ")
+# The rest of a typed opener line hands the body to a program: a pipe, a substitution or
+# process substitution, or a shell word (`<<'EOF' bash`, where the redirect comes first).
+heredoc_line_feeds_program(line) if {
+	some c in {"|", "(", ")", "`"}
+	contains(line, c)
 }
 
-heredoc_resolved(text) := out if {
-	parts := split(text, "<<")
-	count(parts) == 2
-	not regex.match(shell_heredoc_reader_pattern, parts[0])
-	opener := heredoc_opener(parts[1])
-	out := heredoc_body_read(parts[0], parts[1], opener)
+heredoc_line_feeds_program(line) if {
+	some word in split(strings.replace_n({";": " ", "&": " ", "\t": " "}, line), " ")
+	heredoc_reader_word(word)
+}
+
+# A line whose first word is the tag. Looser than bash, which wants the tag alone on its
+# line, and looser is the safe side: it can only end the body sooner.
+heredoc_terminator_line(line, tag) if {
+	trimmed := trim_left(line, " \t")
+	startswith(trimmed, tag)
+	after := trim_prefix(trimmed, tag)
+	heredoc_tag_boundary(after)
+}
+
+heredoc_tag_boundary(after) if after == ""
+
+heredoc_tag_boundary(after) if {
+	some c in {" ", "\t", "\r", "\n", ";", ")", "&", "|"}
+	startswith(after, c)
+}
+
+heredoc_word_ends_before(part) if {
+	some c in {" ", "\t", "\r", "\n"}
+	endswith(part, c)
+}
+
+heredoc_word_follows(parts, next) if {
+	next == count(parts) - 1
+	parts[next] == ""
+}
+
+heredoc_word_follows(parts, next) if {
+	parts[next] != ""
+	heredoc_tag_boundary(parts[next])
+}
+
+# One redirection on the opener's line, with its target when it is a separate word: `>
+# out.md`, `2>&1`, `>>log`. Anything else leaves the text as it was.
+heredoc_skip_redirect(text) := substring(trimmed, count(token), -1) if {
+	trimmed := trim_left(text, " \t\r\n")
+	token := heredoc_first_token(trimmed)
+	heredoc_redirect_token(token)
+	not heredoc_redirect_wants_target(token)
+} else := substring(target_text, count(target), -1) if {
+	trimmed := trim_left(text, " \t\r\n")
+	token := heredoc_first_token(trimmed)
+	heredoc_redirect_token(token)
+	heredoc_redirect_wants_target(token)
+	target_text := trim_left(substring(trimmed, count(token), -1), " \t")
+	target := heredoc_first_token(target_text)
+	target != ""
+	not heredoc_target_runs_something(target)
 } else := text
 
-heredoc_body_read(before, after_marker, opener) := out if {
-	out := heredoc_body_by_lines(before, after_marker, opener)
-} else := out if {
-	out := heredoc_body_by_terminator(before, after_marker, opener)
+# A quoted target (`> "$out"`) is a target; one opening with a separator or a substitution
+# is not, and stops the reading. A quoted substitution stays in the visible text, where
+# the `$(` it carries keeps the whole text from being read as quoted spans.
+heredoc_target_runs_something(word) if {
+	some c in {";", "&", "|", "(", ")", "`", "<", ">"}
+	startswith(word, c)
+}
+
+heredoc_target_runs_something(word) if startswith(word, "$(")
+
+heredoc_first_token(text) := split(split(split(split(substring(text, 0, 256), " ")[0], "\t")[0], "\n")[0], "\r")[0]
+
+heredoc_redirect_token(token) if {
+	some prefix in {">", "<", "&>"}
+	startswith(token, prefix)
+	not startswith(token, "<<")
+}
+
+heredoc_redirect_token(token) if {
+	first := substring(token, 0, 1)
+	first != ""
+	contains("0123456789", first)
+	some prefix in {">", "<"}
+	startswith(substring(token, 1, -1), prefix)
+}
+
+heredoc_redirect_wants_target(token) if {
+	some c in {">", "<", "|", "&"}
+	endswith(token, c)
+}
+
+# A first word after the operator that may still be the opener's line rather than the
+# body. Only the delivered shape asks, because only there are the two one run of words.
+heredoc_continues_opener(word) if {
+	some c in {";", "&", "|", "(", ")", "`", "'", `"`, `\`, "<", ">"}
+	startswith(word, c)
+}
+
+heredoc_continues_opener(word) if startswith(word, "$(")
+
+heredoc_continues_opener(word) if heredoc_reader_word(word)
+
+heredoc_continues_opener(word) if word in {"sudo", "doas", "env", "exec", "command", "nohup", "time", "timeout", "nice", "setsid", "stdbuf"}
+
+# `-x` and `--name` are options; a lone `-` (a markdown bullet) and `---` (a rule) are not.
+heredoc_continues_opener(word) if {
+	startswith(word, "-")
+	contains(heredoc_tag_chars, substring(word, 1, 1))
+	substring(word, 1, 1) != ""
+}
+
+heredoc_continues_opener(word) if {
+	startswith(word, "--")
+	contains(heredoc_tag_chars, substring(word, 2, 1))
+	substring(word, 2, 1) != ""
 }
 
 # Blank the outer style's spans, then the inner style's in what survives, checking parity
@@ -421,24 +682,24 @@ blank_spans(text, outer, inner) := out if {
 	])
 }
 
-# One shell text with its quoted operand spans anchor-neutralised; undefined (the caller
-# keeps the raw text) on a substitution or unbalanced quotes. Double-quoted-outer first,
-# single-quoted-outer for `echo 'don"t' ; ...`. `scannable` runs once for both orders.
-operands_blanked(text) := out if {
-	resolved := scannable(text)
-	out := spans_blanked_either_order(resolved)
-}
-
-spans_blanked_either_order(resolved) := out if {
-	out := blank_spans(resolved, `"`, "'")
-} else := out if {
-	out := blank_spans(resolved, "'", `"`)
-}
-
-scannable(text) := stripped if {
-	resolved := heredoc_resolved(text)
+# One shell text, its data heredoc bodies already resolved, with its quoted operand spans
+# anchor-neutralised. On a substitution or unbalanced quotes the spans stay as typed, except
+# single-quoted ones beside a substitution (substitution_single_quotes_blanked), and the
+# resolved bodies are kept. Double-quoted-outer first, single-quoted-outer for
+# `echo 'don"t' ; ...`.
+scan_resolved(resolved) := out if {
 	substitution_free(resolved)
-	stripped := escaped_quotes_stripped(resolved)
+	out := spans_blanked_either_order(escaped_quotes_stripped(resolved))
+} else := out if {
+	out := substitution_single_quotes_blanked(resolved)
+} else := resolved
+
+scan_text(text) := scan_resolved(heredoc_resolved(text))
+
+spans_blanked_either_order(stripped) := out if {
+	out := blank_spans(stripped, `"`, "'")
+} else := out if {
+	out := blank_spans(stripped, "'", `"`)
 }
 
 # No substitution the shell would run: no backtick or `$(` at all, or each one inside a
@@ -448,7 +709,8 @@ scannable(text) := stripped if {
 # apostrophe inside double quotes fools. Tokens: an ordinary character, a backslash
 # escape, a `$` not opening `(`, a single-quoted span, or a double-quoted span
 # (optionally `$"..."`) with no backtick or `$(`. Anything else, `$'...'` included,
-# keeps the raw text. A heredoc is excluded: in an unquoted body a backtick runs.
+# keeps the raw text. A heredoc kept as typed is excluded: in an unquoted body a
+# backtick runs.
 substitution_free(text) if {
 	not contains(text, "$(")
 	not contains(text, "`")
@@ -469,16 +731,10 @@ substitution_only_in_single_quotes_pattern := concat("", [
 	`)*$`,
 ])
 
-scan_text(text) := out if {
-	out := operands_blanked(text)
-} else := out if {
-	out := substitution_single_quotes_blanked(text)
-} else := text
-
 # ---------------------------------------------------------------------------
 # Single quotes beside a substitution
 #
-# A text `scannable` gives up on still has single-quoted spans nothing can escape, so
+# A text `scan_resolved` cannot read as quoted spans still has single-quoted spans nothing can escape, so
 # their anchors are blanked and the rest stays raw: in
 # `F=$(git diff --name-only | grep -E '\.(go|rs)$')` the `(go` is not a subshell
 # running the Go toolchain.
@@ -526,8 +782,15 @@ opens_comment(_, part) if {
 }
 
 # Quoted spans DELETED rather than neutralised, for unanchored substring tests.
-quotes_removed(text) := out if {
-	stripped := escaped_quotes_stripped(heredoc_resolved(text))
+#
+# Heredocs are not read here. The policies pass a statement or a segment of an
+# executed text, whose data bodies are resolved already; reading such a piece again
+# would cost a full copy of a long body per piece, and could read as data a heredoc
+# the whole command kept as typed, because a piece no longer carries the context
+# that refused it. Text that has not been through the decomposition is resolved by
+# the caller (see executed_unquoted_texts).
+quotes_removed(resolved) := out if {
+	stripped := escaped_quotes_stripped(resolved)
 	double := split(stripped, `"`)
 	outside_double := concat(" ", [part |
 		some i
@@ -555,34 +818,48 @@ continuations_joined(text) := out if {
 escaped_backslash_marker := "__cupcake_escaped_backslash__"
 
 # PUBLIC. Every shell text this command executes, quoted operands neutralised.
-executed_texts(raw) := texts if {
-	command := continuations_joined(raw)
-	payloads := shell_payloads_deep(command)
-	texts := {scan_text(command)} | {t |
+#
+# Wrapper payloads are looked for in the resolved text, so a `bash -c '...'` that a
+# commit message merely quotes is not a payload: its quotes went with the rest of the
+# body. A heredoc a shell reads is never resolved, so its payloads are still found.
+executed_texts(raw) := executed_texts_resolved(command_resolved(raw))
+
+executed_texts_resolved(resolved) := texts if {
+	payloads := shell_payloads_deep(resolved)
+	texts := {scan_resolved(resolved)} | {t |
 		some p in payloads
 		t := scan_text(p)
 	}
 }
 
+# The command with its line continuations joined and its data heredoc bodies read.
+command_resolved(raw) := heredoc_resolved(continuations_joined(raw))
+
 # PUBLIC. The same set with quoted spans removed, for substring/flag tests.
-executed_unquoted_texts(raw) := texts if {
-	command := continuations_joined(raw)
-	payloads := shell_payloads_deep(command)
-	texts := {quotes_removed(command)} | {t |
+executed_unquoted_texts(raw) := executed_unquoted_texts_resolved(command_resolved(raw))
+
+executed_unquoted_texts_resolved(resolved) := texts if {
+	payloads := shell_payloads_deep(resolved)
+	texts := {quotes_removed(resolved)} | {t |
 		some p in payloads
-		t := quotes_removed(p)
+		t := quotes_removed(heredoc_resolved(p))
 	}
 }
 
 # PUBLIC. A shell wrapper is present whose payload could not be decomposed.
 # Callers must treat this as "I cannot see what runs", never as an allow.
-unparsed_shell_payload(command) if {
-	regex.match(shell_payload_unparsed_pattern, quotes_removed(command))
+#
+# Read from the resolved text, so an apostrophe in a commit message body does not
+# unbalance the quotes of the command that carries it.
+unparsed_shell_payload(command) if unparsed_resolved_payload(command_resolved(command))
+
+unparsed_resolved_payload(resolved) if {
+	regex.match(shell_payload_unparsed_pattern, quotes_removed(resolved))
 }
 
-unparsed_shell_payload(command) if {
-	not quote_parity_ok(escaped_quotes_stripped(command))
-	regex.match(shell_wrapper_anywhere_pattern, command)
+unparsed_resolved_payload(resolved) if {
+	not quote_parity_ok(escaped_quotes_stripped(resolved))
+	regex.match(shell_wrapper_anywhere_pattern, resolved)
 }
 
 # ---------------------------------------------------------------------------
@@ -1133,23 +1410,26 @@ plain_words_stand_aside(prefix, plain) if {
 #   read as a rule,  100MB                       180,095 bytes
 #
 # `scripts/cupcake-hook.sh` passes `--wasm-max-memory 100MB`. Undefined when the
-# command key is absent.
-input_executed_texts := executed_texts(input.tool_input.command)
+# command key is absent. The heredoc reading the three share is a rule of its own, so a
+# long body is copied once per event rather than once per rule.
+input_command_resolved := command_resolved(input.tool_input.command)
 
-input_executed_unquoted_texts := executed_unquoted_texts(input.tool_input.command)
+input_executed_texts := executed_texts_resolved(input_command_resolved)
+
+input_executed_unquoted_texts := executed_unquoted_texts_resolved(input_command_resolved)
 
 input_unparsed_shell_payload if {
-	unparsed_shell_payload(input.tool_input.command)
+	unparsed_resolved_payload(input_command_resolved)
 }
 
 # ---------------------------------------------------------------------------
 # A heredoc body no shell reads is prose
 #
-# For command-slot guards: in production the body arrives welded onto its reader with
-# its `;`, `&`, `|` and `(` standing (heredoc_body_blanked never fires there), so a
-# pull-request body would offer a command slot per parenthesis. Read per policy through
-# `index_inside`, not in the shared decomposition, so the destructive and protected-path
-# guards see what they did.
+# For command-slot guards, the second line of defence for the bodies heredoc_resolved
+# keeps as typed (more than four heredocs, an operator inside a quote, an opener line it
+# will not guess at), whose `;`, `&`, `|` and `(` would each offer a command slot. Read per
+# policy through `index_inside`, not in the shared decomposition, so the destructive and
+# protected-path guards see what they did.
 #
 # The test is whether a shell is fed the body, not whether it is written to a file
 # (`git commit -F - <<'EOF'` has no redirect):

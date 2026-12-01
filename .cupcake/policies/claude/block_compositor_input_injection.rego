@@ -18,6 +18,8 @@ package cupcake.policies.claude.block_compositor_input_injection
 
 import rego.v1
 
+import data.cupcake.system.commands
+
 # Untargeted input goes wherever focus is. Measured 2026-09-09 with `scripts/frida/keystate-probe.js`
 # while the game polled `GetAsyncKeyState` ~46 times a second: `wtype -k F3`, `xdotool key F3` and
 # `ydotool key 61:1 61:0` produced zero down events in Elden Ring, and two reached another
@@ -34,60 +36,155 @@ import rego.v1
 
 command := object.get(input.tool_input, "command", "")
 
-# The bare `wtype`/`ydotool` name is the token; for `xdotool` only its input verbs (`search`,
-# `getactivewindow`, `getwindowclassname` identify a window and stay allowed). After a separator or
-# quote (so `bash -c '...'` is caught), optionally path-prefixed; a following hyphen or dot ends
-# it, so a script merely named after the tool is not it.
-untargeted_tool_pattern := `(^|[[:space:];|&('"\x60])/?([[:alnum:]_.-]+/)*(wtype|ydotool)($|[^[:alnum:]_.-])`
-
-xdotool_input_pattern := `(^|[[:space:];|&('"\x60])/?([[:alnum:]_.-]+/)*xdotool[[:space:]]+(key|keydown|keyup|type|click|mousedown|mouseup|mousemove|mousemove_relative)($|[^[:alnum:]_.-])`
-
-injection_detected if {
-	regex.match(untargeted_tool_pattern, command)
-	not text_mention_only
-}
-
-injection_detected if {
-	regex.match(xdotool_input_pattern, command)
-	not regex.match(`--window([[:space:]]|=)`, command)
-	not text_mention_only
-}
-
-# --- text exemptions ---------------------------------------------------------
+# --- command position ---------------------------------------------------------
 #
-# As in the pgrep guard: a single unchained text-recording command whose token is only in quotes.
+# A program runs only where a shell would run it, so this looks only at the command slot of each
+# text the command executes, as `commands.rego` decomposes it: quoted operands stay operands, a
+# `bash -c '...'` payload is a text of its own, and a heredoc body no shell reads is data. A
+# Python string, variable or grep pattern that names the tool presses nothing. Not seen: an
+# interpreter spawning the tool from its own code (`os.system(...)` inside `python3 -c`).
 
-text_mention_only if {
-	bd_text_command
-	not regex.match(untargeted_tool_pattern, unquoted_command)
-	not regex.match(xdotool_input_pattern, unquoted_command)
+# The bare `wtype`/`ydotool` name is the token; for `xdotool` only its input verbs (`search`,
+# `getactivewindow`, `getwindowclassname` identify a window and stay allowed).
+focus_addressed_tools := {"wtype", "ydotool"}
+
+xdotool_input_verbs := {
+	"key", "keydown", "keyup", "type", "click",
+	"mousedown", "mouseup", "mousemove", "mousemove_relative",
 }
 
-text_mention_only if {
-	git_commit_text_command
-	not regex.match(untargeted_tool_pattern, unquoted_command)
-	not regex.match(xdotool_input_pattern, unquoted_command)
+# Each executed text as words. A newline, a backtick and `)` each end the command before them
+# here, so they are spelled as `;` first (`$(<tool>)` leaves the tool name bare).
+executed_words contains words if {
+	some text in commands.input_executed_texts
+	words := commands.command_slot_words(separators_spelled(text))
 }
 
-bd_text_command if {
+separators_spelled(text) := replace(replace(replace(replace(text, "\n", ";"), "\r", ";"), "`", ";"), ")", ";")
+
+# Spans once per text, and the cheap tests first: a long body naming the tool hundreds of times
+# would otherwise rescan the word list for each one (see `commands.data_heredoc_spans`).
+injection_detected if {
+	some words in executed_words
+	spans := commands.data_heredoc_spans(words)
+	some index, word in words
+	untargeted_press_at(words, index, word)
+	not commands.index_inside(spans, index)
+	in_command_slot(words, index)
+}
+
+untargeted_press_at(words, index, word) if {
+	some tool in focus_addressed_tools
+	contains(word, tool)
+	program_name(word) == tool
+}
+
+untargeted_press_at(words, index, word) if {
+	contains(word, "xdotool")
+	program_name(word) == "xdotool"
+	words[index + 1] in xdotool_input_verbs
+	not targets_a_window(words, index)
+}
+
+# The last path component, with one pair of enclosing quotes removed, so `/usr/bin/<tool>`,
+# `"$HOME/bin/<tool>"` and `'<tool>'` all name the tool while `<tool>-notes.sh`,
+# `<tool>_table.json` and `self.<tool>` do not.
+program_name(word) := name if {
+	parts := split(unenclosed(word), "/")
+	name := parts[count(parts) - 1]
+}
+
+unenclosed(word) := substring(word, 1, count(word) - 2) if {
+	count(word) > 2
+	some quote in {"'", `"`}
+	startswith(word, quote)
+	endswith(word, quote)
+} else := word
+
+# `--window` counts only between the `xdotool` and the end of that command, so a targeted press
+# beside an untargeted one does not let both through.
+targets_a_window(words, index) if {
+	ends := [position |
+		some position, word in words
+		position > index
+		word == commands.command_slot_separator
+	]
+	end := min(array.concat(ends, [count(words)]))
+	some position, word in words
+	position > index
+	position < end
+	window_option(word)
+}
+
+window_option("--window")
+
+window_option(word) if startswith(word, "--window=")
+
+# The shared test, widened (which can only deny more) for wrappers the shared set does not hold.
+in_command_slot(words, index) if {
+	start := commands.command_slot_start(words, index)
+	count([position |
+		some position, _ in words
+		position >= start
+		position < index
+		not slot_wrapper(words, position)
+	]) == 0
+}
+
+slot_wrapper(words, position) if commands.command_slot_wrapper_at(words, position)
+
+slot_wrapper(words, position) if words[position] in extra_slot_wrappers
+
+# `NAME=value` with any value, including a path, which the shared rule declines.
+slot_wrapper(words, position) if regex.match(`^[A-Za-z_][A-Za-z0-9_]*=`, words[position])
+
+# The value of a wrapper's own option: `sudo -u root <tool>`, `xargs -I {} <tool>`.
+slot_wrapper(words, position) if {
+	position > 1
+	start := commands.command_slot_start(words, position)
+	some wrapper_position, wrapper in words
+	wrapper_position >= start
+	wrapper_position < position - 1
+	words[position - 1] in wrapper_valued_options[wrapper]
+}
+
+extra_slot_wrappers := {"{", "!", "if", "elif", "while", "until", "time", "xargs", "doas", "watch"}
+
+wrapper_valued_options := {
+	"sudo": {"-u", "-g", "-U", "-C", "-h", "-p", "-r", "-t", "-D", "-R"},
+	"doas": {"-u", "-C"},
+	"xargs": {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a"},
+	"timeout": {"-s", "-k"},
+}
+
+# --- text-recording commands -------------------------------------------------
+#
+# In a `bd` memory or a `git commit` the tool may be named only inside quotes; a bare name there
+# still denies.
+
+injection_detected if {
+	text_recording_command
+	tokens := [token | some token in split(unquoted_command, " "); token != ""]
+	some index, token in tokens
+	recorded_tool_name(tokens, index)
+}
+
+recorded_tool_name(tokens, index) if program_name(tokens[index]) in focus_addressed_tools
+
+recorded_tool_name(tokens, index) if {
+	program_name(tokens[index]) == "xdotool"
+	tokens[index + 1] in xdotool_input_verbs
+}
+
+text_recording_command if {
 	regex.match(`^[[:space:]]*((\$HOME|\$\{HOME\}|~|/home/[[:alnum:]._-]+|/root|/Users/[[:alnum:]._-]+)/\.local/bin/)?bd[[:space:]]+(create|update|comment|comments|remember|close)([[:space:]]|$)`, command)
-	single_command
 }
 
-git_commit_text_command if {
+text_recording_command if {
 	regex.match(`^[[:space:]]*(command[[:space:]]+)?git[[:space:]]+commit([[:space:]]|$)`, command)
-	single_command
 }
 
-# No second command may ride along, and no substitution may execute from inside the quotes the
-# exemption is trusting.
-single_command if {
-	not regex.match(`[;|&()<>\x60\n\r]`, unquoted_command)
-	not contains(command, "$(")
-	not regex.match(`\x60`, command)
-}
-
-# Keep only the text OUTSIDE quoted spans: escaped quotes first, then double, then single.
+# Keep only the text outside quoted spans: escaped quotes first, then double, then single.
 escapes_stripped := replace(replace(command, `\"`, ""), `\'`, "")
 
 double_parts := split(escapes_stripped, `"`)

@@ -285,7 +285,8 @@ if (
 # rides along as `UNNAMED:<report>` or alone as `UNNAMEDPAUSE:<report>`.
 #
 # Only on Stop: at UserPromptSubmit what runs has changed (session_tasks_context.rego shows it). An
-# unmeasurable report asks nothing, and neither does a pause that says it waits on the user.
+# unmeasurable report asks nothing, and neither does a pause that says it waits on the user. A blank
+# reply to a Stop hook's halt is judged by the stop loop's latest message that said something.
 WAITS_ON_USER_RE = re.compile(
     r"\b(?:blocked|waiting|wait)\s+(?:on|for|until)\s+(?:you|your|the\s+user)\b", re.IGNORECASE)
 try:
@@ -309,7 +310,19 @@ if (
         if tasks.live(report):
             runs = turn.text_runs
             closing = runs[-1] if runs else last_turn
-            monitors = [t.task_id for t in scan.running_background_tasks(events) if t.kind == "monitor"]
+            running = scan.running_background_tasks(events)
+            # A blank reply answering a Stop hook's halt (~/AGENTS.md: one U+00A0 when nothing new
+            # can be done) names what the stop loop's latest message that said something named,
+            # unless a task or agent started after that message: it cannot have named that one.
+            blank = scan.stop_loop_blank_reply(events)
+            if blank is not None and not any(
+                t.launched_at > blank.earlier_at for t in running
+            ) and not any(
+                a.state == "running" and a.changed_at > blank.earlier_at
+                for a in scan.subagent_states(events)
+            ):
+                closing = blank.earlier
+            monitors = [t.task_id for t in running if t.kind == "monitor"]
             if not tasks.named_blocker(closing, report, monitors):
                 unnamed = tasks.brief(report)
     except Exception:

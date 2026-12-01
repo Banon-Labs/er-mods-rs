@@ -136,6 +136,39 @@ test_allow_invalid_run_teardown_with_leading_cd if {
 	not denied("cd /home/banon/projects/er-mods-rs; python3 scripts/er-teardown.py --reason=invalid-run-wrong-build > /dev/null 2>&1")
 }
 
+# `--walked` rides only on an invalid-run teardown. Refused 2026-10-17 on a wedged husk the user
+# ordered killed, whose stall walk could not run.
+test_allow_invalid_run_teardown_walked if {
+	not denied("python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --walked --reason=invalid-run-unsupported-bmp-dll 2>&1 | tail -4")
+}
+
+test_allow_invalid_run_teardown_walked_after_reason if {
+	not denied("python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=invalid-run-unsupported-bmp-dll --walked")
+}
+
+test_deny_walked_with_undeclared_reason if {
+	denied("python3 scripts/er-teardown.py --walked --reason=measured")
+}
+
+test_deny_bare_walked if {
+	denied("python3 scripts/er-teardown.py --walked")
+}
+
+test_deny_walked_on_measured_path_even_with_evidence if {
+	denied_with_evidence(
+		"python3 scripts/er-teardown.py --walked --reason=measured",
+		"PROVEN telemetry crate=er-title-flow line='measured'",
+	)
+}
+
+test_deny_walked_invalid_run_then_build if {
+	denied("python3 scripts/er-teardown.py --walked --reason=invalid-run-wrong-build; cargo build")
+}
+
+test_deny_invalid_run_with_other_flag if {
+	denied("python3 scripts/er-teardown.py --reason=invalid-run-wrong-build --prefix /tmp/x")
+}
+
 # The exact refused command, without the declaration, still needs evidence.
 test_deny_undeclared_reason_without_evidence if {
 	denied("python3 /home/banon/projects/er-mods-rs/scripts/er-teardown.py --reason=build-import-did-not-apply 2>&1 | tail -3")
@@ -393,6 +426,13 @@ test_allow_selftest if {
 	not denied("python3 /home/banon/projects/er-mods-rs/.worktrees/x/scripts/er-teardown.py --selftest")
 }
 
+# The exact command refused on 2026-10-15, while a change to the outcome record needed its own
+# test run.
+test_allow_selftest_with_output_trim_and_exit_echo if {
+	not denied(`python3 scripts/er-teardown.py --selftest 2>&1 | tail -8; echo "exit=$status"`)
+}
+
+# A selftest earlier in the command does not excuse a real kill later in it.
 test_deny_selftest_then_a_real_teardown if {
 	denied("python3 scripts/er-teardown.py --selftest; python3 scripts/er-teardown.py; cargo build")
 }

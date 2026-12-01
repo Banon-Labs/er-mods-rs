@@ -61,6 +61,14 @@ nothing (a normal quit exits `0xc0000005` under Proton). The `was=` field carrie
 file said beforehand, so nothing is destroyed by being superseded. `running` then finally means
 what it claims: nobody admits to this one.
 
+`was=` holds one level of history: the previous record's own fields, never that record's own
+`was=`. Carrying the whole previous line made each stamp contain every stamp before it, and with
+two stamps per teardown the line gained two levels of nesting every time -- `--status` on
+2026-10-15 printed a record fourteen `was=` levels deep. The second stamp of one teardown also leaves the
+file alone when nothing wrote to it since the first, because the first stamp's `was=` already
+holds what the run said; superseding it with the teardown's own record would drop a
+`fatal-exception` for an agent's footnote.
+
 Usage:
     python3 scripts/er-teardown.py --status     # report, kill nothing
     python3 scripts/er-teardown.py              # SIGTERM, wait, SIGKILL survivors
@@ -507,33 +515,53 @@ def read_run_outcome(game_dir: str | None = None) -> str | None:
     return _read(os.path.join(game_directory(game_dir), RUN_OUTCOME_FILE_NAME))
 
 
+def carried_fields(previous: str | None) -> str:
+    """What `was=` holds: the previous record's own fields, comma-joined, without its `was=`.
+
+    Both writers separate fields with single spaces, and this script's `was=` value never
+    contains one, so a previous record's history -- however deep an older version of this script
+    nested it -- is exactly one whitespace-separated token and is dropped whole. That is what
+    keeps the record bounded: a stamp holds its own fields plus one record's fields, never a
+    chain.
+    """
+    if previous is None:
+        return "-"
+    own = [field for field in previous.split() if not field.startswith("was=")]
+    return ",".join(own) or "-"
+
+
 def format_run_outcome(reason: str, previous: str | None) -> str:
     """The line this script writes. One line, self-describing, same shape as the DLL's.
 
     `was=` carries what the file held before, so superseding a record never destroys one -- and
     on the second stamp it is how a DLL exit-path write that landed mid-sweep stays visible.
     """
-    carried = "-" if previous is None else previous.strip().replace(" ", ",") or "-"
     return (
         f"outcome={RUN_OUTCOME_TORN_DOWN} api=er-teardown code=- "
-        f"reason={reason} was={carried}\n"
+        f"reason={reason} was={carried_fields(previous)}\n"
     )
 
 
-def stamp_run_outcome(reason: str, game_dir: str | None = None) -> str | None:
+def stamp_run_outcome(
+    reason: str, game_dir: str | None = None, ours: str | None = None
+) -> str | None:
     """Record that this script is the reason the process is about to stop existing.
 
     Returns the line written, or `None` when there was nowhere to write it. A failure here is
     reported by the caller and never raises: refusing to tear down because a log could not be
     written would be the instrument breaking the thing it measures.
+
+    `ours` is the line this same teardown already stamped. When the file still holds exactly
+    that, nothing wrote in between and the line is returned untouched: its `was=` is the record
+    the run left, and restamping would replace it with this teardown's own first stamp.
     """
-    directory = game_directory(game_dir)
-    previous = _read(os.path.join(directory, RUN_OUTCOME_FILE_NAME))
+    path = os.path.join(game_directory(game_dir), RUN_OUTCOME_FILE_NAME)
+    previous = _read(path)
+    if ours is not None and previous == ours:
+        return ours
     line = format_run_outcome(reason, previous)
     try:
-        with open(
-            os.path.join(directory, RUN_OUTCOME_FILE_NAME), "w", encoding="utf-8"
-        ) as handle:
+        with open(path, "w", encoding="utf-8") as handle:
             handle.write(line)
     except OSError:
         return None
@@ -580,8 +608,9 @@ def teardown(
 
     # Before the first signal, because SIGKILL leaves nobody to write anything afterwards, and
     # because a teardown that dies half way through should still have said why it started.
+    first_stamp: str | None = None
     if targets:
-        stamped = stamp_run_outcome(reason, game_dir)
+        stamped = first_stamp = stamp_run_outcome(reason, game_dir)
         if verbose:
             print(
                 f"[er-teardown] run outcome: {stamped.strip()}"
@@ -619,8 +648,9 @@ def teardown(
     # rewrite this file with an exit code that on this target diagnoses nothing -- a normal quit
     # exits 0xc0000005 under Proton. Whatever they wrote is carried into `was=` rather than
     # dropped, and the final word is the one fact neither hook could know: an agent did this.
+    # When nothing wrote, the first stamp stands as it is, still carrying what the run said.
     if targets:
-        stamped = stamp_run_outcome(reason, game_dir)
+        stamped = stamp_run_outcome(reason, game_dir, ours=first_stamp)
         if verbose and stamped:
             print(f"[er-teardown] run outcome: {stamped.strip()}")
 
@@ -699,7 +729,7 @@ def selftest() -> int:
         # carried, and the deliberate teardown is still the final word.
         with open(outcome_path, "w", encoding="utf-8") as handle:
             handle.write("outcome=exit-unclassified api=NtTerminateProcess code=0xc0000005\n")
-        second = stamp_run_outcome("rebuilding-a-dll", game_dir)
+        second = stamp_run_outcome("rebuilding-a-dll", game_dir, ours=written)
         check(
             "a mid-sweep exit-hook write is carried into was=, not lost",
             second is not None and "was=outcome=exit-unclassified,api=NtTerminateProcess,code=0xc0000005" in second,
@@ -707,6 +737,70 @@ def selftest() -> int:
         check(
             "...while the final outcome is still the teardown",
             second is not None and second.startswith("outcome=torn-down "),
+        )
+
+        # One level of history. Three successive outcomes, each superseding the last with nothing
+        # written between them: the shape that nested fourteen levels deep on 2026-10-15.
+        with open(outcome_path, "w", encoding="utf-8") as handle:
+            handle.write("outcome=running api=- code=-\n")
+        records = []
+        # Equal-length reasons, so a record that stopped growing measures the same length.
+        for reason in ("teardown-a", "teardown-b", "teardown-c"):
+            before = _read(outcome_path)
+            stamp_run_outcome(reason, game_dir)
+            record = _read(outcome_path) or ""
+            records.append(record)
+            check(
+                f"after the {reason} the stored record holds exactly one was=",
+                record.count("was=") == 1 and record.count("\n") == 1,
+            )
+            check(
+                f"...and that was= is the previous record's own fields ({reason})",
+                record.strip().endswith(" was=" + carried_fields(before))
+                and "was=" not in carried_fields(before),
+            )
+        check(
+            "the record stops growing once it is superseding records of its own shape",
+            len(records[2]) == len(records[1]),
+        )
+        check(
+            "...and the third names the second teardown, not the first or the run",
+            records[2].strip().endswith(
+                "was=outcome=torn-down,api=er-teardown,code=-,reason=teardown-b"
+            ),
+        )
+
+        # A record an older version of this script nested before the fix is flattened by the
+        # next stamp rather than carried forward.
+        nested = "outcome=running api=- code=-"
+        for _ in range(14):
+            nested = (
+                "outcome=torn-down api=er-teardown code=- reason=agent-teardown was="
+                + nested.replace(" ", ",")
+            )
+        with open(outcome_path, "w", encoding="utf-8") as handle:
+            handle.write(nested + "\n")
+        flattened = stamp_run_outcome("agent-teardown", game_dir) or ""
+        check(
+            "a fourteen-level record left by the old writer is flattened to one level",
+            flattened.count("was=") == 1
+            and flattened.strip().endswith(
+                "was=outcome=torn-down,api=er-teardown,code=-,reason=agent-teardown"
+            ),
+        )
+
+        # The second stamp of one teardown with nothing written between the two: the run's own
+        # verdict must survive it, which is the case a crashed game torn down as a husk lands in.
+        with open(outcome_path, "w", encoding="utf-8") as handle:
+            handle.write("outcome=fatal-exception code=0xc0000005 rip=0x141ebb799\n")
+        opening = stamp_run_outcome("husk", game_dir)
+        closing = stamp_run_outcome("husk", game_dir, ours=opening)
+        check(
+            "a second stamp over an untouched first one keeps the run's fatal verdict in was=",
+            opening is not None
+            and closing == opening
+            and _read(outcome_path) == opening
+            and "was=outcome=fatal-exception,code=0xc0000005,rip=0x141ebb799" in opening,
         )
 
     # An unwritable directory must degrade to a report, never to an exception: refusing to kill

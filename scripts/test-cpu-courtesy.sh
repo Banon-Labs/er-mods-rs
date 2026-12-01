@@ -119,6 +119,60 @@ echo "caller's environment wins:"
 read -r _ _ s_sweep _ _ _ < <(probe "ER_BUILD_JOBS=$cores" SWEEP_JOBS=1)
 check "SWEEP_JOBS honoured when preset" 1 "$s_sweep"
 
+# The hook variant: cupcake's evaluation on every tool call. It caps Go's threads and must never
+# lower its priority (nice or SCHED_IDLE) or narrow the mask, because a starved guard times out and
+# fails open. Measured 2026-11-29: at the hook's former nice 10, beside 8 busy loops at the agent's
+# nice -4 on its 4 cores, test-cupcake-hook-shim.py and test-cupcake-delivered-shape.py each timed
+# a hook out at 25 s.
+echo "hook courtesy (cpu_courtesy_hook):"
+# shellcheck disable=SC2016  # the $-expansions belong to the inner shell, deliberately
+read -r k_nice k_go k_sched k_aff < <(env -u GOMAXPROCS -u ER_NICE_FLOOR -u ER_HOOK_GOMAXPROCS bash -c '
+	set -euo pipefail
+	chrt -o -p 0 $$ >/dev/null 2>&1 || true
+	. scripts/lib/cpu-courtesy.sh
+	cpu_courtesy_hook
+	sched=$(chrt -p $$ 2>/dev/null | sed -n "s/.*scheduling policy: //p")
+	printf "%s %s %s %s\n" "$(nice)" "$GOMAXPROCS" "${sched:-none}" \
+		"$(python3 -c "import os; print(len(os.sched_getaffinity(0)))")"
+')
+check "hook GOMAXPROCS" 2 "$k_go"
+if [[ "$k_sched" == "SCHED_IDLE" ]]; then
+	bad "cpu_courtesy_hook took SCHED_IDLE, which can starve a guard past its timeout"
+else
+	ok "hook sched policy is not SCHED_IDLE ($k_sched)"
+fi
+inherited_aff=$(python3 -c "import os; print(len(os.sched_getaffinity(0)))")
+check "hook affinity left whole" "$inherited_aff" "$k_aff"
+check "hook nice left as inherited" "$inherited_nice" "$k_nice"
+
+# The Python courtesy the cupcake suites call (scripts/cpu_courtesy.py): the same mask, and one Go
+# thread per `opa build`, since the pool is the parallelism. It leaves nice and the scheduling
+# class as inherited: every caller times its calls against fixed caps, and nice 10 starved them
+# (measured 2026-11-29, see its docstring).
+echo "python courtesy (scripts/cpu_courtesy.py):"
+read -r p_jobs p_aff p_go p_prio < <(env -u SWEEP_JOBS -u CARGO_BUILD_JOBS -u ER_CPU_COURTESY_APPLIED \
+	-u ER_BUILD_JOBS -u ER_JOB_DIVISOR -u GOMAXPROCS -u ER_SCHED_IDLE "ER_BUILD_JOBS=$small" python3 -c '
+import os, sys
+sys.path.insert(0, "scripts")
+import cpu_courtesy
+before = (os.nice(0), os.sched_getscheduler(0))
+cpu_courtesy.apply("selftest", quiet=True)
+same = (os.nice(0), os.sched_getscheduler(0)) == before
+print(os.environ["CARGO_BUILD_JOBS"], len(os.sched_getaffinity(0)), os.environ["GOMAXPROCS"], int(same))
+')
+check "python CARGO_BUILD_JOBS" "$small" "$p_jobs"
+check "python affinity" "$small" "$p_aff"
+check "python GOMAXPROCS" 1 "$p_go"
+check "python leaves nice and the scheduling class as inherited" 1 "$p_prio"
+read -r q_jobs < <(env ER_CPU_COURTESY_APPLIED=outer CARGO_BUILD_JOBS=7 python3 -c '
+import os, sys
+sys.path.insert(0, "scripts")
+import cpu_courtesy
+cpu_courtesy.apply("inner", quiet=True)
+print(os.environ["CARGO_BUILD_JOBS"])
+')
+check "python leaves an already-applied courtesy alone" 7 "$q_jobs"
+
 if [[ $fail -eq 0 ]]; then
 	echo "[test-cpu-courtesy] passed"
 else

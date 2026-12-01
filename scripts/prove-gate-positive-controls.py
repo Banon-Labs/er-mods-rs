@@ -564,6 +564,32 @@ def _promise_openers():
         expect("unexecuted-promise-openers", "sens/no-de-gerunding", rc, out, True,
                [FROZEN_CASE])
 
+    # The adverb-gated bare present ("Next I wire ...") has two halves, so two arms: a combined
+    # control could not tell which one carries the case.
+    BARE_PRESENT_CASE = "true-positive-the-bare-present-instance"
+    ADVERB_ORDERING_CASE = "true-positive-adverb-then-ill-still-fires"
+
+    # Sensitivity 4: the adverb-gated bare present removed; nothing else matches "Next I <verb>".
+    with edit_file(s, lambda t: t.replace(
+            '    r"|(?:next|then|now|first|finally|afterwards?"\n'
+            '    r"|after\\s+(?:that|this)|from\\s+(?:here|there))"\n'
+            '    r"\\s+(?:i|we)(?![\'\u2019]|\\s+(?:will|am|are|shall|would|could|should|might|may|can'
+            '|had|have))"\n'
+            '    r"|(?:i|we)\\s+then"\n',
+            "", 1)):
+        rc, out = run(g)
+        expect("unexecuted-promise-openers", "sens/no-adverb-gated-bare-present", rc, out, True,
+               [BARE_PRESENT_CASE])
+
+    # Sensitivity 5: the adverb form kept, its pronoun lookahead removed: "Then I" then matches
+    # inside "Then I'll re-run the gate" and hides the "i'll" opener.
+    with edit_file(s, lambda t: t.replace(
+            "(?![\'\u2019]|\\s+(?:will|am|are|shall|would|could|should|might|may|can|had|have))",
+            "", 1)):
+        rc, out = run(g)
+        expect("unexecuted-promise-openers", "sens/adverb-form-swallows-the-pronoun", rc, out, True,
+               [ADVERB_ORDERING_CASE])
+
     # Specificity: adding a verb no case exercises stays green.
     with edit_file(s, lambda t: t.replace(
             '    "close", "archive", "retire", "withdraw", "abandon",\n',
@@ -1277,6 +1303,11 @@ def _hold_quiet_tree_lock():
 
 
 def main() -> int:
+    # Yield the CPU before any control runs (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("prove-gate-positive-controls")
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", help="substring filter over control names")
