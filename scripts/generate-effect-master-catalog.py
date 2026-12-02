@@ -8,6 +8,7 @@ selector catalogs should stay separate and contain only lists of IDs.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -30,18 +31,17 @@ def ancestor_candidates(relative: Path) -> list[Path]:
     return [ancestor / relative for ancestor in (REPO_ROOT, *REPO_ROOT.parents)]
 
 
+# The native-Linux Steam library, as `regulation-params.py` and `er-net-effects-mark-patterns.py`
+# resolve it. The `/mnt/c/SteamLibrary` candidate that used to come first belonged to the
+# retired WSL2 setup and resolves to nothing here.
 DEFAULT_GAME_DIR = Path(
     os.environ.get(
         "ER_GAME_DIR",
-        first_existing_path(
-            [
-                Path("/mnt/c/SteamLibrary/steamapps/common/ELDEN RING/Game"),
-                HOME / ".local/share/Steam/steamapps/common/ELDEN RING/Game",
-                Path("/home/banon/.local/share/Steam/steamapps/common/ELDEN RING/Game"),
-            ],
-        ),
+        Path(os.environ.get("ME3_STEAM_DIR", HOME / ".local/share/Steam"))
+        / "steamapps/common/ELDEN RING/Game",
     )
 )
+DEFAULT_MASTER_NAME = "er-net-effect-master-catalog.json"
 DEFAULT_REGULATION = Path(
     os.environ.get("ER_REGULATION_BIN", DEFAULT_GAME_DIR / "regulation.bin")
 )
@@ -81,7 +81,11 @@ DEFAULT_NAMES = Path(
         ),
     )
 )
-DEFAULT_OUTPUT = DEFAULT_GAME_DIR / "er-net-effect-master-catalog.json"
+DEFAULT_OUTPUT = DEFAULT_GAME_DIR / DEFAULT_MASTER_NAME
+# Each dotnet step is waited on in 30-second slices of its process exit, up to these many slices.
+POLL_SECONDS = 30
+BUILD_WAIT_ROUNDS = 10
+RUN_WAIT_ROUNDS = 10
 DEFAULT_SMITHBOX_BINARY_DIR = Path(
     os.environ.get(
         "SMITHBOX_BINARY_DIR",
@@ -162,8 +166,6 @@ foreach (var row in param.Rows.OrderBy(row => row.ID))
     var applicability = new SortedDictionary<string, object?>();
     var tags = new SortedSet<string>();
     var vfx = new List<int>();
-    var iconId = 0;
-    var stateInfo = 0;
 
     foreach (var cell in row.Cells)
     {
@@ -179,17 +181,6 @@ foreach (var row in param.Rows.OrderBy(row => row.ID))
             {
                 vfx.Add(vfxId);
             }
-        }
-        // Captured here rather than read back out of `fields`, because both carry the paramdef
-        // default 0 and the default-drop below would leave them absent on exactly the rows that
-        // answer "no icon" / "no state" -- the two cases the tags at the end of the loop test.
-        if (name == "iconId")
-        {
-            TryInt(value, out iconId);
-        }
-        else if (name == "stateInfo")
-        {
-            TryInt(value, out stateInfo);
         }
         if (IsApplicabilityField(name))
         {
@@ -224,29 +215,10 @@ foreach (var row in param.Rows.OrderBy(row => row.ID))
         tags.Add("presentation.vfx");
     }
 
-    // Two reasons an effect must not be pushed onto another player, each derived from the game
-    // rather than chosen by hand, so the restriction is a rule over data and not a list of ids.
-    //
-    // `pvp.status_icon` -- the row has an `iconId`, so the engine puts an entry in the target's
-    // status bar. The icon is the game's own statement that this is a state the player is owed
-    // notice of, which is the set a mod has no business handing them silently.
-    //
-    // `pvp.cures_target` -- the row's `stateInfo` is one the cure switch at 1.16.2
-    // `0x1404fc190` accepts as a curer. Its caller walks the target's active-effect list and
-    // calls `RemoveByPointer` on every entry whose own `stateInfo` the switch names, so pushing
-    // one of these at a peer takes effects off them instead of adding one. `CurerStates` is the
-    // whole `param_3` case list out of that decompile, not a sample of it.
-    // Greater than zero, not merely non-zero: the paramdef default for `iconId` is -1, so a
-    // `!= 0` test tags all 11354 rows and says nothing. Measured against the regulation, the
-    // rows carrying a real icon number 695.
-    if (iconId > 0)
-    {
-        tags.Add("pvp.status_icon");
-    }
-    if (IsCurerState(stateInfo))
-    {
-        tags.Add("pvp.cures_target");
-    }
+    // The `pvp.status_icon` and `pvp.cures_target` tags that used to be added here are gone.
+    // Their one reader, scripts/generate-pvp-allowed.py, now reads the regulation itself and
+    // refuses any row with an `iconId` or a non-zero `stateInfo`, which covers both; the curer
+    // list behind the second tag was a 1.16.2 decompile never re-read on a later exe.
 
     curatedNames.TryGetValue(row.ID, out var curatedName);
     communityNames.TryGetValue(row.ID, out var communityName);
@@ -316,17 +288,6 @@ static string SemanticDefaultFor(string name, string parsedDefault)
     if (defaultOneFields.Contains(name)) return "1";
     return parsedDefault;
 }
-
-// The `param_3` cases of the cure switch at 1.16.2 `0x1404fc190`, in source order. Each one is a
-// curer's `stateInfo`; the body returns which of the target's active states that curer deletes:
-// 10 -> 2, 11 -> 5, 12 -> 6, 13 -> {437,436,261,260,6,5,2}, 104 -> {107,106,105,99}, 106 -> 105,
-// 107 -> {106,105}, 118 -> 116, 198 -> {192,114,113,112,111}, 262 -> 261, 276 -> 260, 438 -> 436,
-// 439 -> 437. Re-read the decompile before editing this; a value added by guess would silently
-// widen the restriction over rows nothing in the game treats as a curer. A local function rather
-// than a field because this file's C# is top-level statements, where a field is a compile error.
-static bool IsCurerState(int stateInfo) =>
-    stateInfo is 10 or 11 or 12 or 13 or 104 or 106 or 107 or 118 or 198 or 262 or 276 or 438
-        or 439;
 
 static bool IsApplicabilityField(string name)
 {
@@ -467,6 +428,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--dotnet-bin", default=DEFAULT_DOTNET)
     parser.add_argument(
+        "--check",
+        action="store_true",
+        help="generate into the build directory and compare with --output instead of writing it",
+    )
+    parser.add_argument(
         "--smithbox-binary-dir",
         type=Path,
         default=Path(
@@ -517,6 +483,25 @@ def windows_dotnet_bin(dotnet_bin: str) -> str:
     return dotnet_bin
 
 
+def run_to_exit(argv: list[str], env: dict[str, str], rounds: int) -> subprocess.CompletedProcess | None:
+    """Run argv and wait on its exit in POLL_SECONDS slices. None, with the process killed and
+    its output printed, when it has not exited after `rounds` of them."""
+    proc = subprocess.Popen(
+        argv, cwd=REPO_ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    for _ in range(rounds):
+        try:
+            out, err = proc.communicate(timeout=POLL_SECONDS)
+        except subprocess.TimeoutExpired:
+            continue
+        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+    proc.kill()
+    out, err = proc.communicate()
+    print(out or "", end="")
+    print(err or "", end="")
+    return None
+
+
 def main() -> int:
     args = parse_args()
     require_file(args.regulation, "regulation.bin")
@@ -544,66 +529,58 @@ def main() -> int:
     env["DOTNET_ROLL_FORWARD"] = env.get("DOTNET_ROLL_FORWARD", "Major")
     env["SMITHBOX_BINARY_DIR"] = smithbox_host_path
     project_path = work_dir / "effect-master-catalog-generator.csproj"
-    if windows_powershell:
-        dotnet_bin = windows_dotnet_bin(args.dotnet_bin)
-        run_args = [
-            "run",
-            "--project",
-            wslpath_windows(project_path),
-            "-v",
-            "quiet",
-            "--",
-            wslpath_windows(args.regulation),
-            wslpath_windows(args.paramdef),
-            wslpath_windows(args.names),
-            wslpath_windows(args.effects),
-            wslpath_windows(args.output),
-        ]
+    output = args.output
+    if args.check:
+        output = work_dir / "check-output.json"
+    host = wslpath_windows if windows_powershell else str
+    project = host(project_path)
+    paths = [host(path) for path in (args.regulation, args.paramdef, args.names, args.effects, output)]
+
+    def command_for(dotnet_args: list[str]) -> list[str]:
+        if not windows_powershell:
+            return [args.dotnet_bin, *dotnet_args]
         command_text = "".join(
             [
                 "$ErrorActionPreference = 'Stop';",
                 f" $env:DOTNET_ROLL_FORWARD = {powershell_quote(env['DOTNET_ROLL_FORWARD'])};",
                 f" $env:SMITHBOX_BINARY_DIR = {powershell_quote(smithbox_host_path)};",
                 f" Set-Location -LiteralPath {powershell_quote(wslpath_windows(REPO_ROOT))};",
-                f" & {powershell_quote(dotnet_bin)} ",
-                " ".join(powershell_quote(arg) for arg in run_args),
+                f" & {powershell_quote(windows_dotnet_bin(args.dotnet_bin))} ",
+                " ".join(powershell_quote(arg) for arg in dotnet_args),
             ]
         )
-        command = ["powershell.exe", "-NoProfile", "-Command", command_text]
-    else:
-        command = [
-            args.dotnet_bin,
-            "run",
-            "--project",
-            str(project_path),
-            "-v",
-            "quiet",
-            "--",
-            str(args.regulation),
-            str(args.paramdef),
-            str(args.names),
-            str(args.effects),
-            str(args.output),
-        ]
-    try:
-        result = subprocess.run(
-            command,
-            cwd=REPO_ROOT,
-            env=env,
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
-    except subprocess.TimeoutExpired as error:
-        print(error.stdout or "", end="")
-        print(error.stderr or "", end="")
-        print("effect master catalog generation timed out", file=sys.stderr)
-        return 124
-    if result.returncode != 0:
-        print(result.stdout, end="")
-        print(result.stderr, end="")
-        return result.returncode
+        return ["powershell.exe", "-NoProfile", "-Command", command_text]
+
+    # Build and run are two steps with their own limits. The single `dotnet run` under a 30 s
+    # limit could never finish: measured 2026-12-01 on this machine, `dotnet build` alone took
+    # 19.3 s and the built program 33.9 s wall over the 11354-row 1.17.3 regulation, so it
+    # exited 124 on every run, built or not. The limits are for a hung toolchain, not a budget.
+    steps = [
+        ("build", ["build", project, "-v", "quiet"], BUILD_WAIT_ROUNDS),
+        ("run", ["run", "--no-build", "--project", project, "--", *paths], RUN_WAIT_ROUNDS),
+    ]
+    for label, dotnet_args, rounds in steps:
+        result = run_to_exit(command_for(dotnet_args), env, rounds)
+        if result is None:
+            print(f"effect master catalog {label} took over {POLL_SECONDS * rounds} s", file=sys.stderr)
+            return 124
+        if result.returncode != 0:
+            print(result.stdout, end="")
+            print(result.stderr, end="")
+            return result.returncode
     print(result.stdout.strip())
+
+    if args.check:
+        if not args.output.is_file():
+            print(f"missing master catalog: {args.output}", file=sys.stderr)
+            return 1
+        if json.loads(output.read_text(encoding="utf-8")) != json.loads(
+            args.output.read_text(encoding="utf-8")
+        ):
+            print(f"{args.output} is stale against {args.regulation}; re-run without --check",
+                  file=sys.stderr)
+            return 1
+        print(f"{args.output}: up to date")
     return 0
 
 

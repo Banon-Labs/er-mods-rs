@@ -53,7 +53,10 @@ import re
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MASTER_CATALOG = os.path.join(REPO_ROOT, "data", "effect-master-catalog.json")
+# Read from the game directory, where generate-effect-master-catalog.py writes it and the DLL
+# reads it. The default used to be data/effect-master-catalog.json: gitignored, last built from
+# regulation 1.16.1 on 2026-07-14, and so a silent comparison against an old patch.
+MASTER_CATALOG_NAME = "er-net-effect-master-catalog.json"
 MARKED_FILE_NAME = "er-net-effects-marked.jsonc"
 CATALOG_DIR_NAME = "er-net-effect-catalogs"
 
@@ -308,7 +311,9 @@ def main() -> int:
         "--against",
         help="compare only against this catalog (a path, or a name in the catalog directory)",
     )
-    parser.add_argument("--master", default=MASTER_CATALOG, help="the master catalog json")
+    parser.add_argument(
+        "--master", help=f"the master catalog json (default: <game dir>/{MASTER_CATALOG_NAME})"
+    )
     parser.add_argument("--selftest", action="store_true", help="check the scoring and exit")
     args = parser.parse_args()
 
@@ -324,7 +329,7 @@ def main() -> int:
     with open(marked_path, encoding="utf-8") as handle:
         marked_ids = parse_id_list(handle.read())
 
-    master = load_master(args.master)
+    master = load_master(args.master or os.path.join(game_dir(), MASTER_CATALOG_NAME))
     population, population_name = population_ids(args, master)
     print(f"marked file           : {marked_path}")
     return report(marked_ids, population, population_name, master)

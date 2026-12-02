@@ -2538,6 +2538,13 @@ cargo test --manifest-path "$repo_root/Cargo.toml" -p er-build-import-core
 python3 "$repo_root/scripts/diff-regulation-params.py" --effects-json
 python3 "$repo_root/scripts/check-starting-classes.py"
 
+# The peer-safe effect list er-net-effects embeds, derived from the same installed regulation.
+# Nothing compared it with the game before: on 2026-12-01 it still named regulation 1.17.1 while
+# 1.17.3 was installed. `--selftest` proves the rules on hand-built rows and needs no game;
+# `--check` re-derives the list and exits 2 without a regulation, like the two gates above.
+python3 "$repo_root/scripts/generate-pvp-allowed.py" --selftest
+python3 "$repo_root/scripts/generate-pvp-allowed.py" --check
+
 # er-telemetry-core's host-portable logic. The workspace pins `default-members` to the DLL crate, so the
 # windows-target `cargo xwin test --lib` below selects er-quickload only and never ran these -- a
 # telemetry-crate test module could be added and silently never execute in any gate. The load-count
