@@ -218,6 +218,8 @@ portable	-	test-frida-evidence-wiring.py	drives run() against a stubbed device i
 portable	-	er-launch-gate.py --selftest	source/AST/text analysis only	runtime-tools
 blocked	game-install	diff-regulation-params.py --effects-json	exits 2 on purpose: 'could not look' is not evidence the effects.json ids agree	product
 blocked	game-install	check-starting-classes.py	exits 2 on purpose: the starting-class table drifts silently	product
+portable	-	generate-pvp-allowed.py --selftest	hand-built rows only, no regulation read	product
+blocked	game-install	generate-pvp-allowed.py --check	exits 2 on purpose: the peer-safe list drifts silently with a patch	product
 portable	-	audit-ungated-image-writes.py --selftest	source/AST/text analysis only	addresses
 portable	-	audit-ungated-image-writes.py	source/AST/text analysis only	addresses
 portable	-	audit-ungated-game-addresses.py --selftest	source/AST/text analysis only; reads crates/**/*.rs and its tracked baseline	addresses

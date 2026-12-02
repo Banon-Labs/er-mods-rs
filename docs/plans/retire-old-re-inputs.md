@@ -85,9 +85,9 @@ sha256 `68f7d206...`) is no longer at that path.
 | Installed `regulation.bin` | `scripts/regulation-params.py:73-76`; `scripts/er-param-read.py:100` (`load()`), which the `er-mechanics-*`, `gen-r3-weapon-boards.py:527,831` and `er-builds-*` scripts use; `scripts/generate-effect-master-catalog.py:33-47`; `tools/er-param-inspect` and the `er-soulsformats` bridge (path passed as an argument) | 1.17.3 regulation | Live, decrypted on every run (`ER_GAME_DIR` overrides) | nothing |
 | Smithbox 2.2.1 install, `~/.local/share/smithbox/app/Assets/PARAM/ER/{Defs,Param Row Names/English,Param Enums/WEP_TYPE.json}` (files dated 2026-06-07, enum 2026-03-11; its regulation list ends at 1.16.1 `11611000`) | `scripts/er-param-read.py:18-23` (`ER_PARAMDEF_DIR`, `ER_PARAM_ROWNAME_DIR`); `gen-r3-weapon-boards.py:94`; `er-weapon-build.py:1345-1348`; `er-mechanics-reach.py` (`ER_SMITHBOX_PARAM_DIR`) | 1.16.1 defs and names | Stale names. `er-param-read.py:158-160` notes 390 weapon names missing on 1.17.1, filled from the game's own text | Smithbox 2.2.6 or newer (below) |
 | `crates/soulsformats` bridge | `crates/soulsformats/src/lib.rs:14-43` finds Smithbox from `SMITHBOX_SOURCE_DIR` / `SMITHBOX_BINARY_DIR` or a search of `.deps/Smithbox`, `../Smithbox`, `~/Smithbox`, `~/tools/Smithbox`, `~/projects/Smithbox` (none exist); paramdefs only if `PARAMDEX_ER_DEFS_DIR` is set (`bridge/Program.cs:101-111`) | unpinned | Not runnable as configured; nothing pins a version | Pin a Smithbox build directory, see 2c |
-| `data/effect-master-catalog.json` (11,325 rows) | `crates/effects-data/src/lib.rs:38-53`; `scripts/generate-pvp-allowed.py:42` | `binder_version 11611000`, 1.16.1, dated 2026-07-14 | Stale, tracked | `python3 scripts/generate-effect-master-catalog.py` |
+| `data/effect-master-catalog.json` (11,325 rows) | nothing since 2026-12-01: `generate-pvp-allowed.py` and `er-net-effects-mark-patterns.py` used to default to it and now read the regulation and the game-folder catalog | `binder_version 11611000`, 1.16.1, dated 2026-07-14 | Stale and gitignored (`.gitignore:22`, untracked since `d7020f98`), safe to delete | nothing |
 | `<game>/er-net-effect-master-catalog.json` | er-net-effects at runtime, installed by `scripts/install-er-net-effects-headless.py:24` | 1.16.1, dated 2026-07-26 | Stale, in the game folder | re-run that installer after the line above |
-| `data/pvp-allowed-effects.json` | `crates/er-net-effects/src/pvp_gate.rs:11` | `binder_version 11711000`, 1.17.1, so it does not match the 1.16.1 catalog it is generated from | Stale and inconsistent | `scripts/generate-pvp-allowed.py` after the catalog |
+| `data/pvp-allowed-effects.json` | `crates/er-net-effects/src/pvp_gate.rs:11` | Was `binder_version 11711000` (1.17.1, from a 1.17.1 catalog; its 810 ids were identical on 1.17.3). Since 2026-12-01 read straight from the installed regulation, 11730034, with stricter rules: 141 ids | Live; `check.sh` runs `generate-pvp-allowed.py --check` | `scripts/generate-pvp-allowed.py`, no catalog needed |
 | `data/effects.json` | `include_str!` in `crates/effects-data/src/lib.rs:13` | not recorded (dated 2026-09-20); all 594 ids were byte-identical 1.16.2 vs 1.17.0 | Hand-curated, tracked | `scripts/diff-regulation-params.py --effects-json` validates it against any regulation |
 | `data/effect-catalogs/*.json` | er-net-effects selector catalogs | not recorded, same date as the 1.16.1 catalog | Stale | `scripts/generate-effect-discriminator-catalogs.py` |
 | `docs/recon/speffect-vfx-rows.json` | docs | not recorded | Snapshot | `scripts/generate-speffect-vfx-dump.py` |
@@ -345,10 +345,11 @@ Times are estimates from the measurements cited; disk figures from `du` on 2026-
    unreleased; whether that regulation shipped with app 1.17.2 is not verified), the project built
    in step 2 becomes the old one. That is the case step 8's kept carry script is for: the 2.7.2.0
    project then plays the role 1.16.2 plays now, one hop instead of three.
-8. **Param catalogs feed shipped DLLs.** `effect-master-catalog.json` is compiled into
-   `effects-data` and `pvp-allowed-effects.json` gates er-net-effects online. Regenerating them on
-   1.17.3 can change which effects are allowed; diff old against new and read the diff before
-   staging, and give the change its own run.
+8. **Param catalogs feed shipped DLLs.** The game-folder `er-net-effect-master-catalog.json` is
+   parsed at runtime by er-net-effects through `effects-data`'s schema, and
+   `pvp-allowed-effects.json` is compiled into it and gates it online. Regenerating either can
+   change which effects are allowed; diff old against new and read the diff before staging, and
+   give the change its own run.
 9. **Guards.** Deleting files under `$HOME/ghidra_maporch` and the gitignored images may trip the
    cupcake guards; any block is a retrospective trigger per `AGENTS.md`, not something to route
    around.

@@ -258,20 +258,23 @@ pub fn embedded_effects() -> Result<EffectsFile, serde_json::Error> {
 /// The effects this mod may put on a player while a peer is in the session.
 ///
 /// An allowlist rather than a blocklist, and the direction is the design. There are 11354
-/// rows in `SpEffectParam` and only 810 fit to travel; a blocklist would pass everything it
-/// had not heard of, which on the day the game adds rows is all of them. This way an
-/// unrecognised id is refused, which is the answer that cannot hurt somebody else's game.
+/// rows in `SpEffectParam` and 141 of them pass the generator's rules on regulation 1.17.3; a
+/// blocklist would pass everything it had not heard of, which on the day the game adds rows
+/// is all of them. This way an unrecognised id is refused, which is the answer that cannot
+/// hurt somebody else's game.
 ///
 /// Embedded rather than read from the game directory because it is not a user setting: a
 /// player who can delete the file could lift the restriction, and a file that can go missing
 /// turns the gate into a silent no-op on exactly the machines where nobody is watching. Ids
-/// only, no names or fields, so embedding it costs nine kilobytes rather than fourteen
+/// only, no names or fields, so embedding it costs a few kilobytes rather than fourteen
 /// megabytes.
 ///
-/// Regenerate with `scripts/generate-pvp-allowed.py` after the catalog generator; the rules
-/// that decide membership live there and in
-/// `scripts/generate-effect-discriminator-catalogs.py`, and a hand edit here is reverted by
-/// the next regeneration without anyone being told.
+/// Regenerate with `scripts/generate-pvp-allowed.py`, which reads `SpEffectParam` and
+/// `SpEffectVfxParam` straight out of the installed `regulation.bin`. The rules that decide
+/// membership live there and nowhere else; a hand edit here is reverted by the next
+/// regeneration without anyone being told. They are deliberately stricter than the
+/// `visuals-only` selector catalog of `generate-effect-discriminator-catalogs.py`, which
+/// still judges fields by name.
 pub const EMBEDDED_PVP_ALLOWED_JSON: &str = include_str!("../../../data/pvp-allowed-effects.json");
 
 /// Provenance of the regulation the table was derived from.
@@ -281,6 +284,10 @@ pub struct PvpAllowedSource {
     pub param: String,
     pub binder_version: String,
     pub regulation_file: String,
+    /// The exact regulation and paramdefs read, so a table can be traced to its inputs rather
+    /// than only to a version string.
+    pub regulation_sha256: String,
+    pub paramdef_sha256: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -289,8 +296,14 @@ pub struct PvpAllowedTable {
     pub schema_version: u32,
     pub kind: String,
     pub source: PvpAllowedSource,
-    /// The tags that removed an otherwise cosmetic row from the list. Carried so a build can
-    /// report what the generator was applying, rather than only how many rows survived it.
+    /// The rules a row had to pass, one line each, from the JSON key `rules`. Carried so a
+    /// build can report what the generator was applying, rather than only how many rows
+    /// survived it.
+    ///
+    /// The Rust name is still `disqualifying_tags`, from schema 1, because
+    /// `er-net-effects::pvp_gate` logs it under that name and an edit there waits on a live
+    /// measurement the repo's Rust-edit guard requires. Rename it with that edit.
+    #[serde(rename = "rules")]
     pub disqualifying_tags: Vec<String>,
     /// Sorted, unique ids. Sortedness is what lets the runtime binary-search it, and a test
     /// below asserts it here rather than leaving the runtime to assume it.
@@ -468,7 +481,29 @@ mod tests {
         let table = embedded_pvp_allowed().expect("embedded pvp allowlist must parse");
 
         assert_eq!(table.kind, "pvp_allowed_effects");
-        assert_eq!(table.schema_version, 1);
+        assert_eq!(table.schema_version, 2);
+        assert!(
+            table.source.binder_version.len() == 8
+                && table
+                    .source
+                    .binder_version
+                    .bytes()
+                    .all(|b| b.is_ascii_digit()),
+            "binder_version is the regulation's eight-digit BND4 version, logged at runtime as \
+             the regulation the table was derived from; got {:?}",
+            table.source.binder_version
+        );
+        assert_eq!(
+            table.source.regulation_sha256.len(),
+            64,
+            "the regulation's sha256 says exactly which file the table came from"
+        );
+        assert!(
+            table.source.paramdef_sha256.contains_key("SpEffect.xml")
+                && table.source.paramdef_sha256.contains_key("SpEffectVfx.xml"),
+            "both paramdefs the rules read are recorded: {:?}",
+            table.source.paramdef_sha256
+        );
         assert!(
             !table.effects.is_empty(),
             "an empty allowlist refuses every effect in multiplayer while still parsing -- \
@@ -477,7 +512,7 @@ mod tests {
         assert!(
             table.effects.len() < 2000,
             "the allowlist is a small cosmetic subset of 11354 rows; a large one means the \
-             visuals-only predicate stopped discriminating"
+             generator's rules stopped discriminating"
         );
         let mut sorted = table.effects.clone();
         sorted.sort_unstable();
@@ -488,17 +523,38 @@ mod tests {
         );
         assert!(
             !table.disqualifying_tags.is_empty(),
-            "a build that records no disqualifying tags cannot say what it filtered"
+            "a build that records no rules cannot say what it filtered"
         );
+    }
+
+    const PVP_TABLE_V2: &str = r#"{"schema_version":2,"kind":"pvp_allowed_effects",
+        "source":{"param":"p","binder_version":"11730034","regulation_file":"r",
+        "regulation_sha256":"00","paramdef_sha256":{"SpEffect.xml":"01"}},
+        "rules":["x"],"effects":[1]"#;
+
+    #[test]
+    fn pvp_allowlist_parses_its_own_schema() {
+        let table = parse_pvp_allowed_json(&format!("{PVP_TABLE_V2}}}"))
+            .expect("a schema 2 table must parse");
+        assert_eq!(table.effects, vec![1]);
+        assert_eq!(table.source.paramdef_sha256["SpEffect.xml"], "01");
     }
 
     #[test]
     fn pvp_allowlist_rejects_unknown_fields() {
+        assert!(parse_pvp_allowed_json(&format!(r#"{PVP_TABLE_V2},"extra":true}}"#)).is_err());
+    }
+
+    #[test]
+    fn pvp_allowlist_rejects_the_schema_1_shape() {
+        // A table from the old generator carries `disqualifying_tags` and no hashes. Parsing it
+        // as schema 2 must fail here, in a test, rather than at runtime -- where a failed parse
+        // is an empty list that refuses every effect while a peer is present.
         assert!(
             parse_pvp_allowed_json(
                 r#"{"schema_version":1,"kind":"pvp_allowed_effects","source":{"param":"p",
                     "binder_version":"1","regulation_file":"r"},"disqualifying_tags":[],
-                    "effects":[1],"extra":true}"#
+                    "effects":[1]}"#
             )
             .is_err()
         );

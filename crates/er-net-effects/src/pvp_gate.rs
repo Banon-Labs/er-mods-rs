@@ -2,32 +2,31 @@
 //!
 //! # The rule
 //!
-//! An allowlist, and the direction is the whole design. `SpEffectParam` has 11354 rows; 810
-//! of them are fit to put on a character somebody else is looking at. A blocklist would have
-//! to enumerate the other 10544 and would still pass anything it had not heard of -- every
+//! An allowlist, and the direction is the whole design. `SpEffectParam` has 11354 rows; 141
+//! of them pass the rules below on regulation 1.17.3 (binder 11730034). A blocklist would have
+//! to enumerate the other 11213 and would still pass anything it had not heard of -- every
 //! row of the next patch, and every id a player types into a hand-made catalog. This refuses
 //! what it does not recognise.
 //!
-//! Membership is derived, never hand-listed. `data/pvp-allowed-effects.json` is produced by
-//! `scripts/generate-pvp-allowed.py` from three properties the master catalog already holds:
+//! Membership is derived, never hand-listed. `data/pvp-allowed-effects.json` (schema 2) is
+//! produced by `scripts/generate-pvp-allowed.py`, which reads `SpEffectParam` and
+//! `SpEffectVfxParam` straight out of the installed `regulation.bin` and records its sha256.
+//! A row is allowed only when all five of its rules hold:
 //!
-//! - `is_visuals_only` -- the effect changes nothing but what the character looks like. The
-//!   same predicate that builds the `visuals-only` selector catalog, imported rather than
-//!   restated, so what the player can scroll and what the gate permits cannot drift apart.
-//! - not `pvp.status_icon` -- the row has no `iconId`, so the engine puts nothing in the
-//!   recipient's status bar. A row that does is a state the game means the player to be told
-//!   about, which is what a mod must not hand them silently.
-//! - not `pvp.cures_target` -- the row's `stateInfo` is not one the cure switch at 1.16.2
-//!   `0x1404fc190` accepts as a curer. A curer makes the engine walk the recipient's
-//!   active-effect list and delete entries from it, so pushing one at a peer takes effects
-//!   off them rather than adding one.
+//! - vfx -- it references at least one existing `SpEffectVfxParam` row.
+//! - fields -- every field off its paramdef default is a cosmetic one. `stateInfo` and
+//!   `iconId` are not, so a state the engine acts on (the curers among them) and a
+//!   status-bar icon both refuse.
+//! - category -- its `spCategory` clashes with no live entry.
+//! - vfx row -- the referenced vfx rows set no camouflage, silence, transform, overwrite or
+//!   sound.
+//! - chains -- every `replaceSpEffectId` / `cycleOccurrenceSpEffectId` it names is itself
+//!   allowed.
 //!
-//! Measured against a hand-marked pass over the 843-row `visuals-only` catalog: of the 41
-//! effects marked as unfit, 33 fall outside the allowlist. The eight that survive are the
-//! camouflage family, two AI replanning timers, one enemy-only row and one retribution
-//! counter -- no property shared by those and absent from the rest has been found, so they
-//! are left in rather than papered over with a list. See
-//! `docs/recon/marked-effect-provenance.md`.
+//! Measured against the 41 effects hand-marked as unfit
+//! (`docs/recon/marked-effect-provenance.md`): 39 fall outside the allowlist. The two that
+//! pass are 1467001 and 1467006, the one-second cast puffs of Unseen Form, whose rows set
+//! only a duration, a category and an init SFX.
 //!
 //! # When it fires
 //!

@@ -9,6 +9,7 @@ source control instead of hand-editing runtime catalog files.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 from collections.abc import Callable
@@ -17,8 +18,25 @@ from typing import Any
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_GAME_DIR = Path("/mnt/c/SteamLibrary/steamapps/common/ELDEN RING/Game")
-DEFAULT_MASTER = DEFAULT_GAME_DIR / "er-net-effect-master-catalog.json"
+
+
+def _master_generator():
+    """The catalog generator, for the game directory it writes the master catalog into.
+
+    Imported rather than restated so the writer and this reader resolve one path. This used to
+    be the literal `/mnt/c/SteamLibrary/...` of the retired WSL2 setup, which resolves to
+    nothing here, while the writer had moved to the native-Linux Steam library.
+    """
+    path = Path(__file__).resolve().parent / "generate-effect-master-catalog.py"
+    spec = importlib.util.spec_from_file_location("er_master_catalog", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_MASTER_GENERATOR = _master_generator()
+DEFAULT_GAME_DIR = _MASTER_GENERATOR.DEFAULT_GAME_DIR
+DEFAULT_MASTER = _MASTER_GENERATOR.DEFAULT_OUTPUT
 DEFAULT_CATALOG_DIR = DEFAULT_GAME_DIR / "er-net-effect-catalogs"
 DEFAULT_EFFECTS = REPO_ROOT / "data" / "effects.json"
 
