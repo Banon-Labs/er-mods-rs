@@ -12,7 +12,7 @@ pending command names, one block per worktree, each worktree path printed once.
 Before 2026-12-01 the signal printed only the session checkout's porcelain, so a commit into a
 registered non-main worktree of another repository was denied: from an er-mods-rs session on main,
 `git -C /home/banon/.cache/claude-work/<session>/cupcake-stuck-progress commit -F ...` targeted a
-worktree of `/home/banon/.config/cupcake` on `fix/stuck-subagent-progress`, which er-mods-rs's own
+worktree of `/home/banon/.config/cupcake` on a feature branch, which er-mods-rs's own
 `git worktree list` can never name. Asking the target's own git resolves it.
 
 This only ever adds blocks git itself printed, so it cannot make a target pass that git does not
