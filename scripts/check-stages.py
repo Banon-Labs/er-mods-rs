@@ -281,6 +281,10 @@ STAGES: tuple[Stage, ...] = (
             "scripts/cheat-engine/er-duel-rules*",
             "scripts/test-er-duel-rules-*",
             "scripts/er-duel-rules-bans.py",
+            # `generate-pvp-allowed.py --check` cites these two write-ups in its rule reasons, and
+            # the input audit counts a cited path as one the gate reads.
+            "docs/er-mechanics/buffs.md",
+            "docs/er-mechanics/talismans.md",
         ),
     ),
     Stage(
