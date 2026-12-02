@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Plan the next round of changes to the ash board."}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Should the ash board include DLC ashes?\n\n- Include them (recommended): the ash-table page ranks the 2024 ashes beside the base game's, so a weapon's best skill can be one only the DLC sells.\n- Leave them out: the page ranks base-game ashes only, as it does today."}]}}

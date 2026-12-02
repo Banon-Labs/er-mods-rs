@@ -259,6 +259,55 @@ CASES = [
         "the rewrite after a no_negated_opener halt: the newest prompt is the Stop hook's own "
         "feedback, no wh-question, so the guard cannot halt the same turn twice",
     ),
+    # One question a closing message, alone (user correction 2026-12-02: "Give me one question at
+    # a time", then "Give me one question at a time without a statement proceeding it").
+    Case(
+        "one_question_table.jsonl",
+        "asks the user 8 questions",
+        "the 2026-12-02 shape: eight decision questions in one table, one a row, halts and names "
+        "the count",
+    ),
+    Case(
+        "one_question_statement_first.jsonl",
+        "with a statement before it",
+        "'The ash board is built from the regulation pool. Should it include DLC ashes?' -- a "
+        "statement ahead of the one question halts",
+    ),
+    Case(
+        "one_question_single.jsonl",
+        None,
+        "'Should the ash board include DLC ashes?' alone, with two options under it saying what "
+        "each changes for the ash-table page and one recommended, is the shape asked for and must "
+        "NOT halt",
+    ),
+    Case(
+        "one_question_bare.jsonl",
+        "no recommended answer",
+        "'Rebuild buff-merge or drop it?' with nothing under it (the same day: 'I'm asking a LOT of "
+        "questions I would have hoped would have already been answered by the initial "
+        "investigation') halts",
+    ),
+    Case(
+        "one_question_quoted_earlier.jsonl",
+        None,
+        "'You asked \"Does Rosus's Summons hit three times?\": ...' quotes the user's earlier "
+        "question before its answer; the quote asks nothing and must NOT halt",
+    ),
+    Case(
+        "one_question_only_task_running.jsonl",
+        None,
+        "a question-only closer after a task notification while the copier b31ydejza still runs "
+        "(and a real process under the session pid): blocked on the user, so neither "
+        "no_unexplained_running_tasks nor ER-EFFECTS-PAUSE-NAMES-BLOCKER may halt it",
+        live=("b31ydejza",),
+    ),
+    Case(
+        "one_question_ready_ask.jsonl",
+        None,
+        "a question-only closer asking to mark cupcake-config #9 ready carries the PR link in the "
+        "question while b7ml62pxe polls it: ready_ask_needs_link, the receiver guard and the "
+        "running-task guards all accept it",
+    ),
     Case(
         "unmeasured_estimate.jsonl",
         "sizes development work",

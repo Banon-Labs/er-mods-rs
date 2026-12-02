@@ -37,6 +37,14 @@ signals:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_authorize_without_run_stamp.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_authorize_without_run_stamp.sh"'
     timeout_seconds: 30
 
+  # Does the closer ask the user more than one question, or put a statement around the one it
+  # asks? Read by one_question_per_message (ER-EFFECTS-ONE-QUESTION). Registered so the entry
+  # resolves the script from `$CLAUDE_PROJECT_DIR` or the checkout like its neighbours; the
+  # discovered 5 s is kept, since it reads only the transcript.
+  last_assistant_one_question:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_one_question.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_one_question.sh"'
+    timeout_seconds: 5
+
   # The verdict behind ER-EFFECTS-REQUIRE-RUNTIME-EVIDENCE: on a push it runs
   # scripts/check-runtime-evidence.sh, the pre-push hook's own script. Registered for the timeout,
   # like the entry above; every other Bash call answers in three git reads.

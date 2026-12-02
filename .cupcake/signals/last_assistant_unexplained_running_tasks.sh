@@ -26,6 +26,10 @@
 # new can be done (stored as whitespace; see cupcake_turn_scan.stop_loop_blank_reply) -- is judged by
 # the latest closing message of the same stop loop that said something, and any task launched after
 # that message still halts.
+#
+# A closing message that is one question and nothing else (`cupcake_one_question.question_only`)
+# accounts for every task: it ends the turn on the user, and one_question_per_message refuses any
+# statement beside the question.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT
@@ -66,8 +70,21 @@ if blank is not None:
 MIN_REASON_WORDS = 4
 WORD_RE = re.compile(r"[A-Za-z][A-Za-z'-]*")
 
+# A closing message that is one question to the user and nothing else ends the turn on the user,
+# and `ER-EFFECTS-ONE-QUESTION` forbids the sentence that would name the tasks (user correction
+# 2026-12-02: "Give me one question at a time without a statement proceeding it"). Such a closer
+# accounts for every task already running when it was written.
+try:
+    import cupcake_one_question as oneq
+
+    asks_only = oneq.question_only(closing)
+except Exception:
+    asks_only = False
+
 
 def justified(task_id: str) -> bool:
+    if asks_only:
+        return True
     token = re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(task_id) + r"(?![A-Za-z0-9_-])")
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", closing):
         if not token.search(sentence):

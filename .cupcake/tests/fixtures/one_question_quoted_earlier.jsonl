@@ -1,0 +1,4 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Does Rosus's Summons hit three times?"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Reading the attack table."}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Rank the sorceries again."}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "You asked \"Does Rosus's Summons hit three times?\": the attack table lists three bursts, each with its own hitbox."}]}}

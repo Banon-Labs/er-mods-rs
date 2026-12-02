@@ -264,6 +264,22 @@ live_bg_is_pause = bool(scan.live_background_work(events)) and (
 # exemption is total: the report the user reads to decide may be any length. A phrase inside a
 # sentence or a table row is not a line of its own.
 verbose_n = None
+
+
+# A closing message that is one question to the user and nothing else (answer options may sit
+# under it) ends the turn on the user, and `ER-EFFECTS-ONE-QUESTION` refuses any statement beside
+# it, the one that would name a blocker included (user correction 2026-12-02: "Give me one question
+# at a time without a statement proceeding it"). It is neither a verbose pause nor an unnamed one.
+def asks_only(text):
+    try:
+        import cupcake_one_question as oneq
+
+        return oneq.question_only(text)
+    except Exception:
+        return False
+
+
+closing_run = turn.text_runs[-1] if turn.text_runs else last_turn
 turn_is_pause = (
     bool(phrase)
     or live_bg_is_pause
@@ -274,6 +290,7 @@ if (
     and not turn_has_work
     and not scan.blocked_on_user(scrubbed)
     and not scan.hands_reply_phrase(scrubbed)
+    and not asks_only(closing_run)
 ):
     verbose_n = verbose_char_count(last_turn)
 
@@ -323,7 +340,7 @@ if (
             ):
                 closing = blank.earlier
             monitors = [t.task_id for t in running if t.kind == "monitor"]
-            if not tasks.named_blocker(closing, report, monitors):
+            if not asks_only(closing) and not tasks.named_blocker(closing, report, monitors):
                 unnamed = tasks.brief(report)
     except Exception:
         unnamed = ""  # fail open: an unmeasurable report never halts a turn

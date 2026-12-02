@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Evaluate the buff-merge stage."}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Rebuild buff-merge or drop it?"}]}}
