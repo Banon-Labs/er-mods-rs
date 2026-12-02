@@ -29,8 +29,14 @@ The shape the report names (`monitor_command`) is the one the main session armed
 correction, with the end of the stream tied to the push when its pid is known:
 
     tail -n +1 [--pid=<git push pid>] -F <output> \\
-        | grep --line-buffered -E <MONITOR_FILTER, defined once below> \\
+        | command grep --line-buffered -E <MONITOR_FILTER, defined once below> \\
         | python3 <repo>/scripts/monitor-throttle.py 10
+
+`command grep`, because in the Claude Code tool shell a bare `grep` is the embedded ugrep 7.8.4,
+which holds every match of MONITOR_FILTER until its input ends (measured 2026-12-02: a `>>> stage
+lint red` line came out only when the pipe closed), so a red would wake nobody until the push was
+over. `monitor_rate_limit.rego` refuses a Monitor with a bare grep stage. `command grep` is judged
+here as the grep it runs.
 
 `tail -n +1` replays a red that landed before the Monitor was armed. `--pid` ends `tail`, and so
 the Monitor, when the push ends; `scripts/kitty-tail-push.py` knows that pid and prints the command
@@ -296,7 +302,10 @@ def _argv(text: str) -> list[str]:
 
 
 def _unwrap_stdbuf(argv: list[str]) -> tuple[list[str], bool]:
-    """Drop a leading `stdbuf ...`; the flag says whether it made stdout line- or unbuffered."""
+    """Drop a leading `command` (which only bypasses a shell function, such as the tool shell's
+    `grep`) and `stdbuf ...`; the flag says whether stdbuf made stdout line- or unbuffered."""
+    if argv and argv[0] == "command" and len(argv) > 1 and not argv[1].startswith("-"):
+        argv = argv[1:]
     if not argv or os.path.basename(argv[0]) != "stdbuf":
         return argv, False
     live = False
@@ -614,7 +623,7 @@ def monitor_command(output: str, pid: int | None = None, repo_root: Path = REPO_
     """The Monitor command that wakes the agent on a red stage of the suite writing `output`."""
     follow = "tail -n +1 %s-F %s" % ("--pid=%d " % pid if pid else "", shlex.quote(output))
     throttle = shlex.quote(str(repo_root / "scripts" / "monitor-throttle.py"))
-    return "%s | grep --line-buffered -E %s | python3 %s 10" % (
+    return "%s | command grep --line-buffered -E %s | python3 %s 10" % (
         follow, shlex.quote(MONITOR_FILTER), throttle)
 
 
@@ -849,7 +858,7 @@ def selftest() -> int:
           ["bchk1"])
 
     check("monitor command, no pid", good,
-          "tail -n +1 -F %s | grep --line-buffered -E '%s' | python3 %s 10"
+          "tail -n +1 -F %s | command grep --line-buffered -E '%s' | python3 %s 10"
           % (OUT, MONITOR_FILTER, REPO_ROOT / "scripts" / "monitor-throttle.py"))
     check("monitor command, with pid", monitor_command(OUT, 4242).startswith(
         "tail -n +1 --pid=4242 -F %s | " % OUT), True)

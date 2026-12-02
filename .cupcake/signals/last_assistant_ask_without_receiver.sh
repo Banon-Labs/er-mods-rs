@@ -20,6 +20,11 @@
 # only by a live wait that polls GitHub (POLL_CMD_RE) and names one of the PR numbers the ask or the
 # sentence before it names. The tag is then `ASKNORECEIVER:EXTERNAL:<sentence>`.
 #
+# A hand-over split (scripts/kitty-user-command.py) whose command runs `gh pr ready|merge|close|
+# reopen` is such an ask whatever the prose says, while it is open (not consumed or closed) and its
+# status file holds no `exit=` line (cupcake_ready_ask_link.github_change_splits). A Monitor on that
+# status file is no receiver for it: the user can make the change outside the split.
+#
 # Exempt: an ask answered by the user's typed reply (a judgement, preference, decision, approval,
 # credential, something to paste, what they see with no oracle, what they know or can perceive),
 # and "I need its <output>" on a line naming a running task, with no "you" (TASK_OUTPUT_NEED_RE).
@@ -301,8 +306,6 @@ for sentence, on_task_line in sentences(TABLE_ROW_RE.sub(" ", scrub(closing))):
     if external:
         named_prs = {next(g for g in m.groups() if g) for m in PR_NUMBER_RE.finditer(context)}
     break
-if offending is None:
-    sys.exit(0)
 
 # --- the receiver ------------------------------------------------------------------------------
 
@@ -319,25 +322,57 @@ POLL_CMD_RE = re.compile(
 SHELL_SPLIT_RE = re.compile(r"[;&|\n`]|\$\(|\)")
 
 
-def polls_named_state(cmd):
+def polls_named_state(cmd, prs):
     calls = [c for c in SHELL_SPLIT_RE.split(cmd or "") if POLL_CMD_RE.search(c)]
     if not calls:
         return False
-    if not named_prs:
+    if not prs:
         return True
     return any(
-        re.search(r"(?<![\w.-])" + n + r"(?![\w.-])", c) for c in calls for n in named_prs
+        re.search(r"(?<![\w.-])" + n + r"(?![\w.-])", c) for c in calls for n in prs
     )
 
 
 # A Bash a hook refused, one that finished and one whose finished notification came in any carrier
 # (a user event, a mid-turn queued_command attachment, a queue-operation) are all gone from this list.
-for task in scan.running_background_tasks(events):
-    if not (task.kind == "monitor" or WAIT_CMD_RE.search(task.command or "")):
-        continue
-    if external and not polls_named_state(task.command):
-        continue
+_receivers = [t for t in scan.running_background_tasks(events)
+              if t.kind == "monitor" or WAIT_CMD_RE.search(t.command or "")]
+
+
+def received(is_external, prs):
+    if not is_external:
+        return bool(_receivers)
+    # A Monitor counts only when its command polls GitHub for the PR: a Monitor on a split's status
+    # file hears the split's command end, not the change, which the user can make elsewhere.
+    return any(polls_named_state(t.command, prs) for t in _receivers)
+
+
+if offending is not None and not received(external, named_prs):
+    sys.stdout.write("ASKNORECEIVER:" + ("EXTERNAL:" if external else "") + offending[:300])
     sys.exit(0)
 
-sys.stdout.write("ASKNORECEIVER:" + ("EXTERNAL:" if external else "") + offending[:300])
+# --- a hand-over split that changes GitHub is an ask, whatever the prose says ------------------------
+# 2026-12-02: the closer said "A split with the ready, CI-watch and merge commands is open for you,
+# and monitor bn1jd6ugq is watching it." No ask phrase matched, and the only receiver was a Monitor
+# on the split's status file. A split still open whose `gh pr ready|merge|close|reopen` has not run
+# to its end (no `exit=` in its status file) asks the user for that change, so it needs a live wait
+# that polls each PR it names.
+try:
+    import cupcake_ready_ask_link as ready_link
+    _splits = ready_link.github_change_splits(events)
+except Exception:
+    _splits = []
+for split in _splits:
+    if not split.open or split.finished():
+        continue
+    if received(True, set(split.numbers)):
+        continue
+    acts =", ".join(sorted({f"gh pr {v}" for v in split.verbs})) + " " + ", ".join(
+        f"#{n}" for n in split.numbers)
+    sys.stdout.write(
+        "ASKNORECEIVER:EXTERNAL:" + (
+            f"kitty split {split.window_id} ({split.title}) hands you {acts}, still open and not run "
+            "to its end; a Monitor on its status file hears the split end, not the change on GitHub"
+        )[:300])
+    sys.exit(0)
 PY

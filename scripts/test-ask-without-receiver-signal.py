@@ -110,6 +110,58 @@ UNDRAFT_999 = bg("g9", "bg999", 'until [ "$(gh pr view 999 --json isDraft -q .is
 STATUS_FILE_WAIT = bg("s5", "bs5", "until grep -q '^exit=' /tmp/push-642.status; do sleep 5; done")
 
 
+# --- 2026-12-02: a hand-over split that merges a PR, watched only through its status file ----------
+_STATUS_DIR = tempfile.mkdtemp(prefix="ask-receiver-test-")
+STATUS_PENDING = str(Path(_STATUS_DIR) / "merge-676.status")  # never written: the user has not run it
+STATUS_DONE = str(Path(_STATUS_DIR) / "merge-676-done.status")
+Path(STATUS_DONE).write_text("started 13:32:55\nexit=0 13:46:35\n", encoding="utf-8")
+MERGE_676 = ("gh pr ready 676 --repo Banon-Labs/er-mods-rs && gh pr checks 676 --repo Banon-Labs/er-mods-rs "
+             "--watch && gh pr merge 676 --repo Banon-Labs/er-mods-rs --merge")
+
+
+def handover(status: str, command: str = MERGE_676, wid: int = 1895) -> list[dict]:
+    """The kitty-user-command.py call of session 9853a628 at 21:32:33Z, with its result."""
+    return [
+        use("k1", "Bash", {"command": "python3 scripts/kitty-user-command.py --title 'merge #676 one-question "
+                                      f"guard' --why 'Marks it ready, waits for CI, then merges it.' "
+                                      f"--status-file {status} -- '{command}' 2>&1 | tail -2"}),
+        result("k1", json.dumps({"window_id": wid, "window_type": "split", "on_screen": "whole"})),
+    ]
+
+
+def status_monitor(status: str) -> list[dict]:
+    """Monitor bn1jd6ugq, verbatim but for the path."""
+    return [
+        use("m676", "Monitor", {"command": f"touch {status}; tail -n 0 -F {status} | grep --line-buffered -E "
+                                           "'^started|^exit=|fail|X |merged|Merged' | python3 "
+                                           "scripts/monitor-throttle.py 10", "timeout_ms": 1800000}),
+        result("m676", "Monitor started (task bn1jd6ugq, expires in 30m unless the source ends first)."),
+    ]
+
+
+def _kuc_polls(command: str) -> list[str]:
+    """The GitHub polls kitty-user-command.py prints for `command`, so the test arms what it prints."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("kuc", REPO_ROOT / "scripts" / "kitty-user-command.py")
+    kuc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kuc)
+    return [p["command"] for p in kuc.github_polls(command)]
+
+
+POLL_676 = bg("p676", "bp676", _kuc_polls(MERGE_676)[0])
+POLL_999 = bg("p999", "bp999", _kuc_polls(MERGE_676.replace("676", "999"))[0])
+# The closers of 21:33:04Z and 21:34:14Z, verbatim.
+SPLIT_CLOSER = (
+    "The one-question guard's PR is [#676](https://github.com/Banon-Labs/er-mods-rs/pull/676). A split "
+    "with the ready, CI-watch and merge commands is open for you, and monitor bn1jd6ugq is watching it."
+)
+BLOCKED_CLOSER = (
+    "Blocked on agents aa27639054d6d9bea (its own test run), a0141e670f0d580d1, af86b43877b639c31, "
+    "af13b34f77701f5b6 and ab475b89a9436b2eb, and on your run of the #676 merge split, which monitor "
+    "bn1jd6ugq watches."
+)
+
+
 def queued_done(uid: str, task: str) -> dict:
     """A finished notification delivered mid-turn, as a queued_command attachment."""
     return {"type": "attachment", "attachment": {
@@ -398,6 +450,24 @@ CASES = [
     ("in-game close beside a PR is not a GitHub ask",
      [user("go"), *UNTIL, say("PR #640 is merged. I need you to close the item list with B twice.")],
      ALLOW),
+    ("2026-12-02: merge split open, only a Monitor on its status file",
+     [user("go"), *handover(STATUS_PENDING), *status_monitor(STATUS_PENDING), say(SPLIT_CLOSER)], HALT),
+    ("2026-12-02: 'blocked on your run of the #676 merge split', status Monitor only",
+     [user("go"), *handover(STATUS_PENDING), *status_monitor(STATUS_PENDING), say(BLOCKED_CLOSER)], HALT),
+    ("merge split open, the poll kitty-user-command.py prints is running",
+     [user("go"), *handover(STATUS_PENDING), *status_monitor(STATUS_PENDING), *POLL_676, say(SPLIT_CLOSER)],
+     ALLOW),
+    ("merge split open, the poll is for another PR",
+     [user("go"), *handover(STATUS_PENDING), *POLL_999, say(SPLIT_CLOSER)], HALT),
+    ("merge split open, its poll already finished",
+     [user("go"), *handover(STATUS_PENDING), *POLL_676, queued_done("p676", "bp676"), say("Merged.")], HALT),
+    ("merge split consumed", [user("go"), *handover(STATUS_PENDING),
+                              use("c1", "Bash", {"command": "python3 scripts/kitty-user-command.py --consume 1895"}),
+                              result("c1", "--- closed window 1895 after printing it"), say("Merged.")], ALLOW),
+    ("merge split whose status file holds exit=", [user("go"), *handover(STATUS_DONE), say("Merged.")], ALLOW),
+    ("a split that changes nothing on GitHub needs no poll",
+     [user("go"), *handover(STATUS_PENDING, "cargo build --release"), *status_monitor(STATUS_PENDING),
+      say("A split with the build is open for you, and monitor bn1jd6ugq is watching it.")], ALLOW),
     ("self need", [user("go"), say("I need to rebuild the shell before the next run.")], ALLOW),
     ("quoted ask", [user("go"), say('The bad closer was "I need you to close the item list".')], ALLOW),
     ("ask mid-turn, report at the end",

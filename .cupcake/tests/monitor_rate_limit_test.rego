@@ -151,3 +151,58 @@ test_allow_other_events if {
 		"tool_input": {"command": "tail -f a.log"},
 	})
 }
+
+# --- a bare grep stage is DENIED (ER-EFFECTS-MONITOR-TOOL-SHELL-GREP) --------
+
+GREP_RULE := "ER-EFFECTS-MONITOR-TOOL-SHELL-GREP"
+
+grep_denied(event) if {
+	denials := guard.deny with input as event
+	GREP_RULE in rule_ids(denials)
+}
+
+# Monitor bn1jd6ugq, 2026-12-02, verbatim: silent for 30 minutes because the tool shell's grep is
+# the embedded ugrep, which held the `exit=0` match until its input ended.
+test_deny_bn1jd6ugq_bare_grep if {
+	grep_denied(monitor_event("touch /tmp/s/merge-676.status; tail -n 0 -F /tmp/s/merge-676.status | grep --line-buffered -E '^started|^exit=|fail|X |merged|Merged' | python3 scripts/monitor-throttle.py 10"))
+}
+
+test_deny_bare_grep_behind_stdbuf if {
+	grep_denied(monitor_event("tail -F a.log | stdbuf -oL grep RED | python3 scripts/monitor-throttle.py 10"))
+}
+
+test_deny_bare_egrep if {
+	grep_denied(monitor_event("tail -F a.log | egrep --line-buffered 'a|b c' | python3 scripts/monitor-throttle.py 10"))
+}
+
+test_deny_bare_grep_across_lines if {
+	grep_denied(monitor_event("tail -f a.log \\\n  | grep --line-buffered X \\\n  | python3 scripts/monitor-throttle.py 10"))
+}
+
+test_allow_command_grep if {
+	not grep_denied(monitor_event("tail -n +1 -F a.log | command grep --line-buffered -E '^started|^exit=|X ' | python3 scripts/monitor-throttle.py 10"))
+}
+
+test_allow_absolute_grep if {
+	not grep_denied(monitor_event("tail -n +1 -F a.log | /usr/bin/grep --line-buffered -E 'a|b c' | python3 scripts/monitor-throttle.py 10"))
+}
+
+# A grep that reads a file is no pipe stage; `grepper` and `pgrep` are other programs.
+test_allow_grep_on_a_file_and_lookalikes if {
+	not grep_denied(monitor_event("until grep -q '^exit=' a.status; do sleep 5; done; echo done | python3 scripts/monitor-throttle.py 10"))
+	not grep_denied(monitor_event("tail -F a.log | grepper x | python3 scripts/monitor-throttle.py 10"))
+}
+
+# The script's own follower: no grep anywhere.
+test_allow_kitty_user_command_follow if {
+	not grep_denied(monitor_event("python3 /abs/scripts/kitty-user-command.py --follow /tmp/s/merge.status | python3 /abs/scripts/monitor-throttle.py 10"))
+	not denied(monitor_event("python3 /abs/scripts/kitty-user-command.py --follow /tmp/s/merge.status | python3 /abs/scripts/monitor-throttle.py 10"))
+}
+
+test_allow_bare_grep_outside_monitor if {
+	not grep_denied({
+		"hook_event_name": "PreToolUse",
+		"tool_name": "Bash",
+		"tool_input": {"command": "tail -f a.log | grep X"},
+	})
+}

@@ -44,6 +44,7 @@ import argparse
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import subprocess
@@ -129,6 +130,112 @@ def with_status(command: str, status_file: str) -> str:
     p = shlex.quote(status_file)
     return (f'echo "started $(date +%T)" >> {p}; ( {command} ) 2>&1 | tee -a {p}; '
             f'echo "exit=${{PIPESTATUS[0]}} $(date +%T)" >> {p}')
+
+
+#: This checkout's scripts directory, for the absolute paths in the receiver commands it prints.
+SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+#: Lines of a status file the follower passes on: the start and the end of the command.
+STATUS_EVENT_RE = re.compile(r"^(?:started |exit=)")
+
+
+def follow(status_file: str, out=sys.stdout, deadline_s: float | None = None) -> int:
+    """Print each `started` and `exit=` line of `status_file` from its first byte, as they are
+    written, and return after the first `exit=` line. Waits for the file to exist.
+
+    The Monitor a status file needs, without `tail` or `grep` (2026-12-02, Monitor bn1jd6ugq: its
+    `tail -n 0 -F | grep | monitor-throttle.py` delivered nothing for 30 minutes while `exit=0` was
+    written 14 minutes in, because the tool shell's `grep` is the embedded ugrep, which held the
+    match of `^started|^exit=|fail|X |merged|Merged` until its input ended, and `tail -F` never
+    ends). From the first byte, so a Monitor armed after the user pressed enter, or re-armed after
+    the command ended, still sees both lines; and it ends at `exit=`, so the Monitor ends with it."""
+    # `tail -F` waits for the file to appear and for each write, so the follower blocks on its pipe
+    # rather than polling; `select` bounds that wait only when a deadline is given.
+    tail = subprocess.Popen(["tail", "-n", "+1", "-F", status_file], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    start = time.monotonic()
+    buf = b""
+    try:
+        while True:
+            if deadline_s is not None:
+                left = deadline_s - (time.monotonic() - start)
+                if left <= 0 or not select.select([tail.stdout], [], [], left)[0]:
+                    return 1
+            chunk = os.read(tail.stdout.fileno(), 65536)
+            if not chunk:
+                return 1
+            buf += chunk
+            *lines, buf = buf.split(b"\n")
+            for raw in lines:
+                line = raw.decode("utf-8", "replace")
+                if STATUS_EVENT_RE.match(line):
+                    out.write(line + "\n")
+                    out.flush()
+                    if line.startswith("exit="):
+                        return 0
+    finally:
+        tail.kill()
+        tail.wait()
+
+
+def monitor_command(status_file: str) -> str:
+    """The Monitor command for `status_file`: the follower above, through the throttle the Monitor
+    guard (`monitor_rate_limit.rego`) requires as the last stage. No grep stage at all."""
+    return (f"python3 {shlex.quote(os.path.join(SCRIPTS_DIR, 'kitty-user-command.py'))} --follow "
+            f"{shlex.quote(os.path.abspath(status_file))} | python3 "
+            f"{shlex.quote(os.path.join(SCRIPTS_DIR, 'monitor-throttle.py'))} 10")
+
+
+# A `gh pr` subcommand that changes a pull request, with its target: a number or a pull URL.
+GH_PR_CHANGE_RE = re.compile(
+    r"\bgh\s+pr\s+(?P<verb>ready|merge|close|reopen)\s+"
+    r"(?:(?:-R|--repo)[\s=]+(?P<pre>[^\s'\";&|]+)\s+)?"
+    r"(?:https://github\.com/(?P<uowner>[^/\s]+)/(?P<urepo>[^/\s]+)/pull/(?P<unum>\d+)|(?P<num>\d+))"
+    r"(?P<rest>[^\n;&|]*)",
+)
+REPO_FLAG_RE = re.compile(r"(?:-R|--repo)[\s=]+([^\s'\";&|]+)")
+
+
+def github_polls(command: str) -> list[dict]:
+    """For each pull request `command` changes with `gh pr ready|merge|close|reopen`, the
+    `run_in_background` until-loop that exits when GitHub shows the change, judged by the last such
+    verb in the command (ready, then merge, waits for the merge).
+
+    A status file says only that the handed-over command ended; the user can also make the change
+    outside the split (they had merged outside the split's flow before 2026-12-02), and an ask for
+    a change on GitHub needs a wait that polls that state for the PR it names (AGENTS.md;
+    `no_ask_without_receiver.rego`)."""
+    last: dict[tuple[str, str], str] = {}
+    for m in GH_PR_CHANGE_RE.finditer(command):
+        number = m.group("unum") or m.group("num")
+        if m.group("unum"):
+            repo = f"{m.group('uowner')}/{m.group('urepo')}"
+        else:
+            post = REPO_FLAG_RE.search(m.group("rest") or "")
+            repo = m.group("pre") or (post.group(1) if post else "")
+        last[(number, repo)] = m.group("verb")
+    polls = []
+    for (number, repo), verb in last.items():
+        view = f"gh pr view {number}" + (f" --repo {shlex.quote(repo)}" if repo else "")
+        if verb == "ready":
+            wait = f'until d=$({view} --json isDraft -q .isDraft) && [ "$d" = false ]; do sleep 20; done'
+        elif verb == "reopen":
+            wait = f'until s=$({view} --json state -q .state) && [ "$s" = OPEN ]; do sleep 20; done'
+        else:
+            wait = f'until s=$({view} --json state -q .state) && [ "$s" != OPEN ]; do sleep 20; done'
+        polls.append({"pr": number, "repo": repo, "verb": verb,
+                      "command": f"{wait}; {view} --json state,isDraft,mergedAt"})
+    return polls
+
+
+def receivers(status_file: str | None, command: str) -> dict:
+    """What to arm before the turn ends: the Monitor for the status file and the GitHub polls."""
+    out: dict = {}
+    if status_file:
+        out["monitor"] = monitor_command(status_file)
+    polls = github_polls(command)
+    if polls:
+        out["github_polls"] = polls
+    return out
 
 
 def comment_lines(why: list[str]) -> list[str]:
@@ -300,7 +407,8 @@ def paste_and_confirm(listener: str, match: str, comments: list[str], prompt_tex
     return how[0]
 
 
-def open_window(title: str, cwd: str, comments: list[str], prompt_text: str, kind: str) -> int:
+def open_window(title: str, cwd: str, comments: list[str], prompt_text: str, kind: str,
+                arm: dict | None = None) -> int:
     listener = listener_or_exit()
     match, where = launch_ready_window(listener, title, cwd, keep_focus=False, kind=kind)
     how = paste_and_confirm(listener, match, comments, prompt_text)
@@ -308,9 +416,22 @@ def open_window(title: str, cwd: str, comments: list[str], prompt_text: str, kin
     window_id = int(match.removeprefix("id:"))
     print(json.dumps({
         "window_id": window_id, "window_type": kind, "placement": where, "title": title, "cwd": cwd,
-        "pre_pasted": prompt_text, "on_screen": how,
+        "pre_pasted": prompt_text, "on_screen": how, **(arm or {}),
     }))
+    print_receivers(arm or {})
     return 0
+
+
+def print_receivers(arm: dict) -> None:
+    """The receivers in `arm`, one per line, for the agent to arm as printed."""
+    if "monitor" in arm:
+        print(f"Monitor (arm it now; it reads the status file from its first byte and ends at exit=):\n"
+              f"  {arm['monitor']}")
+    shown = {"ready": "out of draft", "merge": "merged or closed", "close": "closed or merged",
+             "reopen": "open"}
+    for poll in arm.get("github_polls", []):
+        print(f"run_in_background (exits when GitHub shows #{poll['pr']} {shown[poll['verb']]}, "
+              f"whether or not the split did it):\n  {poll['command']}")
 
 
 def consume(window_id: int) -> int:
@@ -458,6 +579,7 @@ def selftest() -> int:
                 print(f"{'ok  ' if ok else 'FAIL'} {shell:4} status file of {command!r} -> {lines!r}")
     failures += tall_block_selftest()
     failures += placement_selftest()
+    failures += watch_selftest()
     print("selftest:", "PASS" if failures == 0 else f"{failures} FAILED")
     return 0 if failures == 0 else 1
 
@@ -521,6 +643,69 @@ def tall_block_selftest() -> int:
     return failures
 
 
+def watch_selftest() -> int:
+    """The receivers printed for a status file and a GitHub-changing command, run for real."""
+    import io
+    import tempfile
+
+    failures = 0
+
+    def check(name: str, ok: bool, detail: object = "") -> None:
+        nonlocal failures
+        failures += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} watch: {name}{'' if ok else f' -> {detail!r}'}")
+
+    with tempfile.TemporaryDirectory() as d:
+        status = os.path.join(d, "merge 676.status")
+        monitor = monitor_command(status)
+        # The Monitor guard's two checks, in Python spelling: the throttle ends it, no bare grep.
+        throttled = re.compile(r"\|[ \t]*(uv run [^|]*)?python3?[ \t]+[^| \t]*scripts/monitor-throttle"
+                               r"\.py([ \t]+[1-9][0-9]+(\.[0-9]+)?)?[ \t]*$")
+        bare_grep = re.compile(r"\|&?[ \t]*(stdbuf([ \t]+-\S+)+[ \t]+)?[ef]?grep([ \t]|$)")
+        check("the Monitor ends in the throttle the guard requires", bool(throttled.search(monitor)), monitor)
+        check("the Monitor has no bare grep stage", not bare_grep.search(monitor), monitor)
+
+        # A re-arm after the command ended: the lines are already written, and the follower still
+        # passes both and returns.
+        with open(status, "w", encoding="utf-8") as handle:
+            handle.write("started 13:32:55\nRefreshing checks status\nstage / x\tfail\t0\nexit=0 13:46:35\n")
+        out = io.StringIO()
+        code = follow(status, out=out, deadline_s=3.0)
+        check("a re-arm sees started and exit= already written",
+              code == 0 and out.getvalue().splitlines() == ["started 13:32:55", "exit=0 13:46:35"],
+              (code, out.getvalue()))
+
+        # Live: the printed Monitor, armed before the user presses enter (the file does not exist
+        # yet), then the pasted command's own status wrapper, run through bash.
+        live = os.path.join(d, "live.status")
+        watcher = subprocess.Popen(["bash", "-c", monitor_command(live)], stdout=subprocess.PIPE, text=True)
+        subprocess.run(["bash", "-c", with_status("echo hello; sleep 1; echo a fail line; exit 3", live)],
+                       capture_output=True, timeout=20, check=False)
+        try:
+            got, _ = watcher.communicate(timeout=8)
+        except subprocess.TimeoutExpired:
+            watcher.kill()
+            got, _ = watcher.communicate()
+            got = f"(still running after 8 s) {got}"
+        lines = got.splitlines() if isinstance(got, str) else []
+        check("the printed Monitor delivers started and exit=3 and then ends",
+              len(lines) == 2 and lines[0].startswith("started ") and lines[1].startswith("exit=3 "), got)
+
+    polls = github_polls("gh pr ready 676 --repo Banon-Labs/er-mods-rs && gh pr checks 676 --repo "
+                         "Banon-Labs/er-mods-rs --watch && gh pr merge 676 --repo Banon-Labs/er-mods-rs --merge")
+    check("the #676 hand-over polls #676 until it is no longer open",
+          len(polls) == 1 and polls[0]["pr"] == "676" and polls[0]["verb"] == "merge"
+          and polls[0]["command"].startswith("until s=$(gh pr view 676 --repo Banon-Labs/er-mods-rs "
+                                             "--json state -q .state) && [ \"$s\" != OPEN ]"), polls)
+    polls = github_polls("gh pr ready https://github.com/Banon-Labs/cupcake-config/pull/9")
+    check("a ready by URL polls isDraft on that repository",
+          len(polls) == 1 and polls[0]["repo"] == "Banon-Labs/cupcake-config"
+          and "gh pr view 9 --repo Banon-Labs/cupcake-config --json isDraft" in polls[0]["command"], polls)
+    check("a command that changes no PR needs no poll",
+          github_polls("gh pr checks 676 --watch; gh pr view 676") == [], github_polls("gh pr view 676"))
+    return failures
+
+
 def placement_selftest() -> int:
     """The launch options for a split with and without `$KITTY_WINDOW_ID`, and for a tab."""
     saved = os.environ.get("KITTY_WINDOW_ID")
@@ -573,8 +758,9 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument(
         "--status-file",
-        help="append a 'started' line, the command's output and an 'exit=<code>' line to this file, "
-        "for a Monitor to follow from the moment the user presses enter",
+        help="append a 'started' line, the command's output and an 'exit=<code>' line to this file "
+        "(emptied when the window opens), for a Monitor to follow from the moment the user presses "
+        "enter; the Monitor command to arm is printed after the window opens",
     )
     parser.add_argument("--raw", action="store_true", help="paste the command as is, without bash -c")
     parser.add_argument("--dry-run", action="store_true", help="print what would be sent and exit")
@@ -591,10 +777,32 @@ def main(argv: list[str]) -> int:
         metavar="WINDOW_ID",
         help="print all a handed-over window shows, then close it; refuses while its command runs",
     )
+    parser.add_argument(
+        "--follow",
+        metavar="STATUS_FILE",
+        help="print the 'started' and 'exit=' lines of a status file from its first byte as they are "
+        "written, and exit after 'exit='; the source stage of the Monitor --watch-command prints",
+    )
+    parser.add_argument(
+        "--watch-command",
+        metavar="STATUS_FILE",
+        help="print the receivers for a status file and exit: the Monitor command, and, with the "
+        "handed-over command after -- or in --command-file, a GitHub poll per PR it changes",
+    )
     parser.add_argument("command", nargs="*", help="the command, after --")
     args = parser.parse_args(argv)
     kind = TAB if args.tab else SPLIT
 
+    if args.follow:
+        return follow(args.follow)
+    if args.watch_command:
+        given = ""
+        if args.command_file:
+            with open(args.command_file, encoding="utf-8") as handle:
+                given = " ".join(handle.read().split("\n"))
+        arm = receivers(args.watch_command, given or " ".join(args.command))
+        print_receivers(arm)
+        return 0
     if args.consume is not None:
         return consume(args.consume)
     if args.selftest:
@@ -618,6 +826,7 @@ def main(argv: list[str]) -> int:
         parser.error(f"sudo runs {name!r} with its own PATH, which holds no {os.path.dirname(path)}: "
                      f"spell it {path}")
 
+    arm = receivers(args.status_file, command)
     if args.status_file:
         if args.raw:
             parser.error("--status-file needs the bash -c wrapping; drop --raw")
@@ -628,8 +837,14 @@ def main(argv: list[str]) -> int:
         where_argv, where = placement(kind, args.title)
         print(f"# kitty @ launch {shlex.join([*where_argv, f'--cwd={args.cwd}'])}  ({kind}: {where})")
         print("\n".join([*comments, prompt_text]))
+        print_receivers(arm)
         return 0
-    return open_window(args.title, args.cwd, comments, prompt_text, kind)
+    if args.status_file:
+        # Emptied, so what the follower reads from the first byte, and the `exit=` the Stop guard
+        # looks for, are this hand-over's and not a reused path's last run.
+        os.makedirs(os.path.dirname(os.path.abspath(args.status_file)), exist_ok=True)
+        open(os.path.abspath(args.status_file), "w", encoding="utf-8").close()
+    return open_window(args.title, args.cwd, comments, prompt_text, kind, arm)
 
 
 if __name__ == "__main__":

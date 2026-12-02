@@ -291,6 +291,94 @@ def scan_session(events: list[dict]) -> tuple[list[Split], dict[str, int]]:
     return splits, created
 
 
+# --- hand-over splits that change GitHub (used by last_assistant_ask_without_receiver) ------------
+
+GH_CHANGE_CMD_RE = re.compile(
+    r"\bgh\s+pr\s+(?P<verb>ready|merge|close|reopen)\s+(?:(?:-R|--repo)[\s=]+\S+\s+)?"
+    r"(?:" + PULL_URL_RE.pattern + r"|(?P<num>\d+))",
+    re.IGNORECASE,
+)
+STATUS_FILE_ARG_RE = re.compile(r"--status-file[\s=]+(['\"]?)([^\s'\"]+)\1")
+TITLE_ARG_RE = re.compile(r"--title[\s=]+(?:'([^']*)'|\"([^\"]*)\"|(\S+))")
+
+
+@dataclass
+class ChangeSplit:
+    """A kitty-user-command.py split whose pasted command changes a pull request on GitHub."""
+    window_id: str
+    title: str
+    numbers: list[str]
+    verbs: list[str]
+    status_file: str | None
+    open: bool = True
+
+    def finished(self) -> bool:
+        """Its status file holds an `exit=` line: the command ran to its end. kitty-user-command.py
+        empties the file when it opens the split, so the line is this run's."""
+        if not self.status_file:
+            return False
+        try:
+            with open(os.path.expanduser(self.status_file), encoding="utf-8", errors="replace") as fh:
+                return any(line.startswith("exit=") for line in fh)
+        except OSError:
+            return False
+
+
+def github_change_splits(events: list[dict]) -> list[ChangeSplit]:
+    """The hand-over splits this session opened whose command runs `gh pr ready|merge|close|reopen`,
+    each with whether it is still open (not consumed with --consume, not closed by kitty @)."""
+    uses: dict[str, dict] = {}
+    writes: dict[str, str] = {}
+    splits: list[ChangeSplit] = []
+    for ev in events:
+        content = ev.get("message", {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                inp = block.get("input") or {}
+                if block.get("name") == "Write" and isinstance(inp.get("file_path"), str):
+                    writes[inp["file_path"]] = str(inp.get("content") or "")
+                if block.get("name") != "Bash":
+                    continue
+                cmd = str(inp.get("command") or "")
+                uses[block.get("id", "")] = inp
+                for wid in CONSUME_RE.findall(cmd) + CLOSE_WINDOW_RE.findall(cmd):
+                    for sp in splits:
+                        if sp.window_id == wid:
+                            sp.open = False
+            elif block.get("type") == "tool_result":
+                inp = uses.get(block.get("tool_use_id", ""))
+                if inp is None or block.get("is_error"):
+                    continue
+                cmd = str(inp.get("command") or "")
+                if "kitty-user-command.py" not in cmd or re.search(
+                        r"--(?:consume|selftest|live-selftest|dry-run|watch-command|follow)\b", cmd):
+                    continue
+                text = _result_text(block)
+                wid = WINDOW_ID_RE.search(text)
+                if wid is None:
+                    continue
+                pasted = cmd + "\n" + _command_file_text(cmd, writes)
+                # Group 4 is the pull URL's number (group 1 is the verb, 2-3 the URL's repository).
+                found = [(m.group("verb").lower(), m.group(4) or m.group("num"))
+                         for m in GH_CHANGE_CMD_RE.finditer(pasted)]
+                if not found:
+                    continue
+                status = STATUS_FILE_ARG_RE.search(cmd)
+                title = TITLE_ARG_RE.search(cmd)
+                splits.append(ChangeSplit(
+                    window_id=wid.group(1),
+                    title=next((g for g in title.groups() if g), "") if title else "",
+                    numbers=sorted({n for _, n in found}),
+                    verbs=[v for v, _ in found],
+                    status_file=status.group(2) if status else None,
+                ))
+    return splits
+
+
 def has_split(ref: Ref | None, splits: list[Split]) -> bool:
     for sp in splits:
         if not sp.open:
