@@ -209,6 +209,38 @@ test_deny_git_c_push_main_worktree_from_main_session if {
 	"ER-EFFECTS-BLOCK-MAIN-PUSH" in rule_ids(denials)
 }
 
+# Another repository's worktrees, appended by the worktree_branches signal (2026-12-01).
+multi_repo_worktree_fixture := concat("\n", [
+	"worktree /home/banon/projects/er-mods-rs",
+	"HEAD 0000000000000000000000000000000000000000",
+	"branch refs/heads/main",
+	"",
+	"worktree /home/banon/.config/cupcake",
+	"HEAD 3333333333333333333333333333333333333333",
+	"branch refs/heads/main",
+	"",
+	"worktree /home/banon/.cache/claude-work/s/cupcake-stuck-progress",
+	"HEAD 4444444444444444444444444444444444444444",
+	"branch refs/heads/fix/stuck-subagent-progress",
+	"",
+])
+
+test_allow_git_c_push_other_repo_nonmain_worktree_from_main_session if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/.cache/claude-work/s/cupcake-stuck-progress push -u origin fix/stuck-subagent-progress",
+		"main\n", multi_repo_worktree_fixture,
+	)
+	count(denials) == 0
+}
+
+test_deny_git_c_push_other_repo_main_worktree_from_main_session if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/.config/cupcake push -u origin feature/foo",
+		"main\n", multi_repo_worktree_fixture,
+	)
+	"ER-EFFECTS-BLOCK-MAIN-PUSH" in rule_ids(denials)
+}
+
 test_deny_git_c_push_chained_with_bare_push_from_main_session if {
 	denials := guard.deny with input as bash_event_with_worktrees(
 		"git -C /home/banon/projects/er-mods-rs/.worktrees/portrait-stats-crate push -u origin feature/portrait-stats-crate && git push",

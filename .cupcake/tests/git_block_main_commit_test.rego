@@ -189,6 +189,65 @@ test_deny_git_c_commit_without_worktree_signal_from_main_session if {
 	"ER-EFFECTS-BLOCK-MAIN-COMMIT" in rule_ids(denials)
 }
 
+# --- Another repository's worktrees (2026-12-01) -------------------------------
+#
+# The worktree_branches signal appends `git -C <target> worktree list --porcelain`
+# for each target, so the listing holds this checkout's blocks followed by the
+# target repository's. On 2026-12-01 a commit into a worktree of
+# /home/banon/.config/cupcake was denied from this repo on main, because only this
+# checkout's listing reached the guard.
+
+multi_repo_worktree_fixture := concat("\n", [
+	"worktree /home/banon/projects/er-mods-rs",
+	"HEAD 0000000000000000000000000000000000000000",
+	"branch refs/heads/main",
+	"",
+	"worktree /home/banon/.config/cupcake",
+	"HEAD 3333333333333333333333333333333333333333",
+	"branch refs/heads/main",
+	"",
+	"worktree /home/banon/.cache/claude-work/s/cupcake-stuck-progress",
+	"HEAD 4444444444444444444444444444444444444444",
+	"branch refs/heads/fix/stuck-subagent-progress",
+	"",
+	"worktree /home/banon/.cache/claude-work/s/cupcake-detached",
+	"HEAD 5555555555555555555555555555555555555555",
+	"detached",
+	"",
+])
+
+test_allow_git_c_commit_other_repo_nonmain_worktree_from_main_session if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/.cache/claude-work/s/cupcake-stuck-progress commit -F /tmp/msg.txt",
+		"main\n", multi_repo_worktree_fixture,
+	)
+	count(denials) == 0
+}
+
+test_deny_git_c_commit_other_repo_main_worktree_from_main_session if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/.config/cupcake commit -m bad",
+		"main\n", multi_repo_worktree_fixture,
+	)
+	"ER-EFFECTS-BLOCK-MAIN-COMMIT" in rule_ids(denials)
+}
+
+test_deny_git_c_commit_other_repo_detached_worktree_from_main_session if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/.cache/claude-work/s/cupcake-detached commit -m bad",
+		"main\n", multi_repo_worktree_fixture,
+	)
+	"ER-EFFECTS-BLOCK-MAIN-COMMIT" in rule_ids(denials)
+}
+
+test_deny_git_c_commit_non_worktree_path_with_multi_repo_listing if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/.cache/claude-work/s commit -m bad",
+		"main\n", multi_repo_worktree_fixture,
+	)
+	"ER-EFFECTS-BLOCK-MAIN-COMMIT" in rule_ids(denials)
+}
+
 test_allow_git_archive_reset_script_with_commit_comments_on_main if {
 	cmd := `set -euo pipefail
 repo=/home/banon/projects/fromsoftware-rs

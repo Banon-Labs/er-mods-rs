@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Print the `git worktree list --porcelain` blocks the main-commit/main-push guards resolve against.
+
+Read by `.cupcake/signals/worktree_branches.sh`, consumed by
+`.cupcake/policies/claude/git_block_main_commit.rego` and `git_block_main_push.rego`, whose
+`worktree_branch(path)` looks a `git -C <path>` target up by its `worktree <path>` line.
+
+Input: the PreToolUse event on stdin. Output: the porcelain of the checkout this runs in (the
+session's), followed by the porcelain of the repository behind every `git -C <path>` target the
+pending command names, one block per worktree, each worktree path printed once.
+
+Before 2026-12-01 the signal printed only the session checkout's porcelain, so a commit into a
+registered non-main worktree of another repository was denied: from an er-mods-rs session on main,
+`git -C /home/banon/.cache/claude-work/<session>/cupcake-stuck-progress commit -F ...` targeted a
+worktree of `/home/banon/.config/cupcake` on `fix/stuck-subagent-progress`, which er-mods-rs's own
+`git worktree list` can never name. Asking the target's own git resolves it.
+
+This only ever adds blocks git itself printed, so it cannot make a target pass that git does not
+list as a worktree on a branch: a target on main, detached, outside any repository, or one git does
+not answer for in time, still resolves to main or to nothing, and the guards deny. A target is
+looked up only when it is an absolute path to an existing directory with no shell expansion in it;
+the guards compare the literal token, so a relative or `$var` target could never match anyway.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+
+# The rulebook gives the signal 3 s; python's start and the session checkout's own listing come out
+# of the same budget, so every target lookup stops by this deadline from start.
+DEADLINE_SECONDS = 1.5
+PER_CALL_SECONDS = 0.5
+MAX_TARGETS = 16
+MAX_PAYLOAD_DEPTH = 3
+
+# `git -C <token>`, the only shape the guards' strict extract pattern accepts. The token is a
+# double-quoted span (backslash escapes allowed), a single-quoted span, or a bare word.
+GIT_C = re.compile(
+    r"""(?<![\w./-])git[ \t]+-C[ \t]+("(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^ \t;&|()<>\n]+)"""
+)
+
+# A target's git must not inherit a repository the hook's environment points at.
+_GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                 "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES")
+
+
+def command_texts(command: str, depth: int = 0) -> Iterator[str]:
+    """The command, then every shell word in it that is itself a program (a `bash -c` payload)."""
+    yield command
+    if depth >= MAX_PAYLOAD_DEPTH:
+        return
+    try:
+        words = shlex.split(command, comments=False, posix=True)
+    except ValueError:
+        return
+    for word in words:
+        if word != command and re.search(r"\bgit[ \t]+-C\b", word):
+            yield from command_texts(word, depth + 1)
+
+
+def normalize(token: str) -> str | None:
+    if len(token) >= 2 and token[0] == token[-1] == "'":
+        path = token[1:-1]
+    elif len(token) >= 2 and token[0] == token[-1] == '"':
+        path = re.sub(r"\\(.)", r"\1", token[1:-1])
+    else:
+        path = token
+    if not path.startswith("/") or "$" in path or "`" in path:
+        return None
+    path = path.rstrip("/") or "/"
+    return path if os.path.isdir(path) else None
+
+
+def targets(command: str) -> list[str]:
+    found: list[str] = []
+    for text in command_texts(command):
+        for match in GIT_C.finditer(text):
+            path = normalize(match.group(1))
+            if path is not None and path not in found:
+                found.append(path)
+                if len(found) >= MAX_TARGETS:
+                    return found
+    return found
+
+
+def porcelain(cwd: str | None, env: dict[str, str] | None) -> str:
+    """The checkout's own list (cwd None) may take the whole deadline; another repo's, one call's."""
+    argv = ["git", "-c", "core.fsmonitor=false"]
+    if cwd is not None:
+        argv += ["-C", cwd]
+    argv += ["worktree", "list", "--porcelain"]
+    try:
+        if cwd is None:
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=DEADLINE_SECONDS,
+                                    check=False, env=env, stdin=subprocess.DEVNULL)
+        else:
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=PER_CALL_SECONDS,
+                                    check=False, env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout if result.returncode == 0 else ""
+
+
+def blocks(text: str) -> Iterator[tuple[str, str]]:
+    """(worktree path, block text) for every porcelain block."""
+    for raw in re.split(r"\n\s*\n", text):
+        block = raw.strip("\n")
+        first = block.split("\n", 1)[0]
+        if first.startswith("worktree "):
+            yield first[len("worktree "):], block
+
+
+def main() -> int:
+    start = time.monotonic()
+    raw = sys.stdin.read()
+    override = os.environ.get("CUPCAKE_WORKTREE_BRANCHES_OVERRIDE", "")
+    if override:
+        sys.stdout.write(override)
+        return 0
+
+    parts = [porcelain(None, None)]
+    command = ""
+    try:
+        event = json.loads(raw)
+        tool_input = event.get("tool_input") if isinstance(event, dict) else None
+        if isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str):
+            command = tool_input["command"]
+    except ValueError:
+        pass
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_DROP}
+    for path in targets(command):
+        left = DEADLINE_SECONDS - (time.monotonic() - start)
+        if left < PER_CALL_SECONDS:
+            break
+        parts.append(porcelain(path, env))
+
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in parts:
+        for path, block in blocks(part):
+            if path not in seen:
+                seen.add(path)
+                out.append(block)
+    if out:
+        sys.stdout.write("\n\n".join(out) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:  # noqa: BLE001 -- a signal that exits non-zero takes both guards' exceptions with it
+        sys.exit(0)
