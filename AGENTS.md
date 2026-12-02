@@ -55,8 +55,16 @@ started, you would not know until I tell you. If the command failed, you would n
 tell you, because you set no monitors"). The agent had watched only for the file `py-spy record`
 writes when it succeeds, 20 minutes in, so a failure would never have reached it. Pass
 `--status-file <path>`: the window then appends a `started` line, the command's own output, and an
-`exit=<code>` line to that file whether it succeeds or fails. Follow the file with a `Monitor`
-(each line is an event) before the turn ends.
+`exit=<code>` line to that file whether it succeeds or fails. Before the turn ends, arm the
+`Monitor` the helper prints after it opens the window (`--watch-command <path>` prints it again for
+a re-arm), never a hand-written pipeline: it reads the file from its first byte and ends at `exit=`.
+The hand-written `tail -n 0 -F | grep ... | monitor-throttle.py` of 2026-12-02 (bn1jd6ugq) stayed
+silent for 30 minutes while `exit=0` sat in the file, because the tool shell's `grep` is an embedded
+ugrep that holds matches of a pattern like `^exit=|X ` until its input ends; a bare grep stage in a
+Monitor is now refused (ER-EFFECTS-MONITOR-TOOL-SHELL-GREP). When the command changes a PR (`gh pr
+ready|merge|close|reopen`), the helper also prints a `run_in_background` poll of that PR: arm it
+too, because the user can make the change outside the split, and the Stop guard
+`no_ask_without_receiver.rego` halts while such a split is open with no poll of its PR running.
 When the command has ended, read everything the window shows and close it, in one step:
 `python3 scripts/kitty-user-command.py --consume <window_id>`. It prints the screen and scrollback,
 then closes the window, and refuses while the command still runs. A hand-over window left open

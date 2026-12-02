@@ -14,8 +14,9 @@ agent session's own tab; `--tab` opens a new tab as before.
     python3 scripts/kitty-tail-push.py --selftest
 
 After opening the window it also prints the Monitor command that wakes the agent on a red stage
-(`tail -n +1 --pid=<pid> -F <log> | grep --line-buffered -E <filter> | python3
-.../monitor-throttle.py 10`): the split is the user's view and wakes nobody. The filter is
+(`tail -n +1 --pid=<pid> -F <log> | command grep --line-buffered -E <filter> | python3
+.../monitor-throttle.py 10`; `command grep`, because the tool shell's bare `grep` is an embedded
+ugrep that holds the filter's matches until the push ends): the split is the user's view and wakes nobody. The filter is
 `MONITOR_FILTER` in scripts/cupcake_red_stage_watch.py, defined there once. See `monitor_command`
 below.
 
@@ -222,7 +223,7 @@ def selftest() -> int:
         failures.append(("quoting", "quoted", script))
         print(f"FAIL the log path is not quoted or the pid is missing:\n{script}")
     monitor = monitor_command(Path("/tmp/a log.txt"), 7)
-    if not monitor.startswith("tail -n +1 --pid=7 -F '/tmp/a log.txt' | grep --line-buffered -E ") \
+    if not monitor.startswith("tail -n +1 --pid=7 -F '/tmp/a log.txt' | command grep --line-buffered -E ") \
             or "RED" not in monitor or not monitor.endswith("/scripts/monitor-throttle.py 10"):
         failures.append(("monitor", "command", monitor))
         print(f"FAIL the Monitor command does not follow the log with --pid through RED and the throttle:\n{monitor}")

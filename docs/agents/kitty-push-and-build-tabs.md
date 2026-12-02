@@ -31,9 +31,15 @@ in the same turn, with `timeout_ms` 1800000:
 
 ```bash
 tail -n +1 --pid=<git push pid> -F <the push task's output file> \
-    | grep --line-buffered -E '<MONITOR_FILTER>' \
+    | command grep --line-buffered -E '<MONITOR_FILTER>' \
     | python3 /home/banon/projects/er-mods-rs/scripts/monitor-throttle.py 10
 ```
+
+`command grep`, never a bare `grep`: in the Claude Code tool shell `grep` is a function that runs
+the embedded ugrep 7.8.4, which holds every match of this filter (and of any pattern with a space
+in one of its alternatives) until its input ends. Measured 2026-12-02, after Monitor bn1jd6ugq sat
+silent for 30 minutes while the `exit=0` it watched for was in its file. `monitor_rate_limit.rego`
+(ER-EFFECTS-MONITOR-TOOL-SHELL-GREP) refuses a Monitor with a bare grep stage.
 
 `kitty-tail-push.py` prints this exact command, with the pid and the filter filled in, after it
 opens the split (`--monitor-command` prints only the command). The filter is `MONITOR_FILTER` in
