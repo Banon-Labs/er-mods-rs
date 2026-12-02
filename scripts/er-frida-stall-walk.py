@@ -60,6 +60,16 @@ _watch = importlib.util.module_from_spec(_spec)
 assert _spec.loader is not None
 _spec.loader.exec_module(_watch)
 
+# `er-teardown.py` owns the husk thread table (`/proc/<pid>/task/*/{stat,wchan}` for the game and
+# every wineserver), so a walk that cannot attach records the same table the teardown gate does
+# rather than a second copy of how to read it.
+_teardown_spec = importlib.util.spec_from_file_location(
+    "er_teardown", pathlib.Path(__file__).resolve().parent / "er-teardown.py"
+)
+_teardown = importlib.util.module_from_spec(_teardown_spec)
+assert _teardown_spec.loader is not None
+_teardown_spec.loader.exec_module(_teardown)
+
 AGENT = pathlib.Path(__file__).resolve().parent / "frida" / "stall-walk.js"
 DEFAULT_OUT = pathlib.Path.home() / ".cache" / "er-frida"
 # Between snapshots. Long enough that a thread doing real work will have moved, short enough that
@@ -167,6 +177,46 @@ def render(snapshots: list, frozen: set) -> str:
     return "\n".join(lines) + "\n"
 
 
+def proc_thread_table(linux_pid: int | None) -> str:
+    """The game's and wineserver's threads from `/proc`, for a report whose attach failed.
+
+    This is what tells the two causes of a total freeze apart when no backtrace can be had: a
+    deadlock reads as every thread `S` in a futex, ntsync or pipe wait, a blocked filesystem read as
+    one thread `D` whose wchan names the filesystem. A failure to build it is written into the
+    report instead, since the report itself must still be written.
+    """
+    if linux_pid is None:
+        return "proc thread table: no Linux pid for eldenring.exe -- nothing to read\n"
+    try:
+        wineservers = [
+            int(row["pid"]) for row in _teardown.survey() if row["comm"] == "wineserver"
+        ]
+        return _teardown.husk_thread_table(linux_pid, wineservers)
+    except Exception as exc:  # noqa: BLE001 -- a table that cannot be read is recorded, not raised
+        return f"proc thread table: could not be read -- {type(exc).__name__}: {exc}\n"
+
+
+def failed_walk_text(pid, exc: BaseException, thread_table: str) -> str:
+    """The report a walk that could not attach writes. Its first line is `WALK_FAILED_MARKER`."""
+    return (
+        f"{WALK_FAILED_MARKER}\n"
+        f"pid        {pid}\n"
+        f"failed at  {type(exc).__name__}: {exc}\n"
+        "\n"
+        "The frida server was reachable -- this got far enough to enumerate processes and find\n"
+        "the game -- and the attach itself did not complete. A process wedged this hard has no\n"
+        "thread left to service the injection, so there are no backtraces to be had from it by\n"
+        "any means. That is the finding: a total freeze, not a spin, and not a tool that was\n"
+        "merely pointed at the wrong place. The /proc table below is what is left to tell a\n"
+        "deadlock (every thread S, wineserver idle) from a blocked read (a D thread).\n"
+        "\n"
+        "er-teardown.py accepts this artifact, so the game can be cleared without asserting a\n"
+        "walk that never happened.\n"
+        "\n"
+        f"{thread_table}"
+    )
+
+
 def selftest() -> int:
     """Prove the report logic without a game, because a stall tool that is first exercised during
     a stall is a second unknown at the worst moment."""
@@ -203,7 +253,50 @@ def selftest() -> int:
     )
     # Built from pieces so the assertion does not match its own source text.
     assert ("ti" + "me.sl" + "eep(") not in source, "the walker must not sleep"
-    print("selftest ok: frozen detection, interest filter, ordering, rendering, sleepless gap")
+
+    # The failed-attach report carries the /proc thread table, against a fake tree: the blocked-read
+    # husk (one D thread in the SMB client) beside an idle wineserver.
+    import tempfile
+
+    saved_root, saved_survey = _teardown.PROC_ROOT, _teardown.survey
+    try:
+        with tempfile.TemporaryDirectory() as proc:
+            _teardown.PROC_ROOT = proc
+            _teardown.write_fake_process(
+                proc,
+                100,
+                [(100, "eldenring.exe", "S", "futex_wait"), (101, "eldenring.exe", "D", "wait_for_response")],
+                b"HOME=/x\0",
+            )
+            _teardown.write_fake_process(proc, 200, [(200, "wineserver", "S", "do_epoll_wait")], b"")
+            _teardown.survey = lambda prefix=None: [
+                {"pid": 100, "comm": "eldenring.exe"},
+                {"pid": 200, "comm": "wineserver"},
+            ]
+            report = failed_walk_text(
+                4242, TimeoutError("timeout was reached"), proc_thread_table(100)
+            )
+            assert report.startswith(WALK_FAILED_MARKER + "\n"), report
+            # er-teardown's gate reads only the first 400 characters for the marker.
+            assert WALK_FAILED_MARKER in report[:400]
+            assert "tid 101 wchan=wait_for_response" in report, report
+            assert "process wineserver pid 200" in report and "do_epoll_wait" in report, report
+            assert "nothing to read" in proc_thread_table(None)
+
+            def broken_survey(prefix=None):
+                raise PermissionError(13, "denied")
+
+            _teardown.survey = broken_survey
+            assert "could not be read -- PermissionError" in proc_thread_table(100)
+    finally:
+        _teardown.PROC_ROOT, _teardown.survey = saved_root, saved_survey
+    assert (
+        "failed_walk_text(pid, exc, proc_thread_table(_watch.linux_game_pid()))" in source
+    ), "the attach-failure path must record the table, read through the Linux pid"
+    print(
+        "selftest ok: frozen detection, interest filter, ordering, rendering, sleepless gap, "
+        "failed-attach thread table"
+    )
     return 0
 
 
@@ -247,20 +340,8 @@ def main() -> int:
         frozen = frozen_threads(snapshots)
         text = render(snapshots, frozen)
     except Exception as exc:  # noqa: BLE001 -- any failure here is a result to record, not to raise
-        text = (
-            f"{WALK_FAILED_MARKER}\n"
-            f"pid        {pid}\n"
-            f"failed at  {type(exc).__name__}: {exc}\n"
-            "\n"
-            "The frida server was reachable -- this got far enough to enumerate processes and find\n"
-            "the game -- and the attach itself did not complete. A process wedged this hard has no\n"
-            "thread left to service the injection, so there are no backtraces to be had from it by\n"
-            "any means. That is the finding: a total freeze, not a spin, and not a tool that was\n"
-            "merely pointed at the wrong place.\n"
-            "\n"
-            "er-teardown.py accepts this artifact, so the game can be cleared without asserting a\n"
-            "walk that never happened.\n"
-        )
+        # The frida pid is the Windows one; `/proc` needs the Linux pid.
+        text = failed_walk_text(pid, exc, proc_thread_table(_watch.linux_game_pid()))
         text_path.write_text(text, encoding="utf-8")
         print(text)
         print(f"report {text_path}")
