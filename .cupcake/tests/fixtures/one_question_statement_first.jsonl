@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Plan the next round of changes to the ash board."}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "The ash board is built from the regulation pool. Should it include DLC ashes?"}]}}

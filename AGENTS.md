@@ -531,6 +531,38 @@ Enforced by `.cupcake/policies/claude/no_negated_opener.rego` over
 --selftest`), tested by `.cupcake/tests/no_negated_opener_test.rego` and the `negated_opener*.jsonl`
 fixtures in `scripts/test-cupcake-stop-guards.py`.
 
+A closing message that asks the user something asks one question and says nothing else (user
+correction 2026-12-02: "Give me one question at a time", then "Give me one question at a time
+without a statement proceeding it", after a closer put eight decision questions in one table).
+The question comes already investigated (the user, the same day: "I'm asking a LOT of questions I
+would have hoped would have already been answered by the initial investigation", after "rebuild
+buff-merge or drop it?" came with no word on who uses that code, and the agent's answer, "only
+you", had not traced its consumers: traced afterwards, `hit_skill` is read only by
+`er-mechanics-ash-stats.py --conflict`, whose report nothing reads, while the ash table uses
+`AshScorer`).
+Under the question sit at least two options, as a list or table, each saying what it changes for
+whoever consumes the code, traced through its actual callers and outputs (pages, data files, other
+scripts), and one marked recommended: the user only decides. A brief for an agent that may return
+an ask verdict requires that investigation in the agent's result. The rest of the questions wait
+for later turns, one a turn. A question-only closer ends the turn on the user, so it need not name
+running tasks (no_unexplained_running_tasks and ER-EFFECTS-PAUSE-NAMES-BLOCKER accept it). The Stop
+guard `.cupcake/policies/claude/one_question_per_message.rego` (ER-EFFECTS-ONE-QUESTION) over
+`.cupcake/signals/last_assistant_one_question.sh` (`scripts/cupcake_one_question.py --selftest`)
+halts a closer with more than one question, a statement before or after its question, fewer than
+two options under it, or no option marked recommended. Quoted earlier questions ("You asked ..."),
+quotes, blockquotes and code are not counted, and a question about what the user perceives ("Does
+the font look right to you?") is an observation that needs no options. Whether the consequences were traced is a judgement it
+cannot make. Tested by `.cupcake/tests/one_question_per_message_test.rego` and the
+`one_question_*.jsonl` fixtures in `scripts/test-cupcake-stop-guards.py`.
+
+Most of those questions should not be asked at all (user, 2026-12-02: "Just a reminder that any
+question you can answer yourself and act on yourself is preferred"). When the evidence settles a
+question, the agent decides it, acts on it, and reports what it decided and why. Only a decision
+that is the user's own becomes a question: a preference, a credential, or a destructive step they
+have not authorized. A recommended option the agent could carry out on its own authority is the
+sign the question was the agent's to answer. No guard carries this: whether the evidence settles
+a question is a judgement a signal script cannot make.
+
 A question the user asks about a game cost the model leaves out is pointing at the model, not
 asking to be taught (user correction 2026-11-12: "this information wasn't for me; I already had
 plenty of intuition about this", on "how seriously does heavy roll impact the build compared to
