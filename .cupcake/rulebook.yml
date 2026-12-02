@@ -9,13 +9,15 @@ signals:
     timeout_seconds: 2
 
   # Registered worktrees and their branches, so the main-commit/main-push guards recognize
-  # `git -C <non-main worktree>` from a session on main. The override is for the regression tests.
-  #
-  # `cat >/dev/null` first: cupcake writes the whole event to stdin before reading stdout, and a
-  # 288 KB event with 32 KB of porcelain filled both pipes and deadlocked (measured 2026-10-05).
+  # `git -C <non-main worktree>` from a session on main: this checkout's worktrees, plus those of
+  # the repository behind each `git -C` target, so another repository's worktree resolves too
+  # (2026-12-01). The script drains stdin before it prints (a 288 KB event with 32 KB of porcelain
+  # filled both pipes and deadlocked, measured 2026-10-05). CUPCAKE_WORKTREE_BRANCHES_OVERRIDE is
+  # for the regression tests. 3 s: the reader stops its lookups at 1.5 s and is killed at 2.5 s.
+  # The script path is resolved like the `.cupcake/signals/<name>.sh` entries described below.
   worktree_branches:
-    command: 'cat >/dev/null; printf "%s" "${CUPCAKE_WORKTREE_BRANCHES_OVERRIDE:-$(git worktree list --porcelain)}"'
-    timeout_seconds: 2
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/worktree_branches.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/worktree_branches.sh"'
+    timeout_seconds: 3
   
   # Each `.cupcake/signals/<name>.sh` entry below runs from `$CLAUDE_PROJECT_DIR` only when that
   # directory holds the script, and otherwise from the top of the checkout cupcake runs in, as the

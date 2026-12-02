@@ -117,6 +117,35 @@ WORKTREE_FIXTURE = (
     "branch refs/heads/feature/portrait-stats-crate\n"
 )
 
+# Another repository with a worktree on a feature branch, its main checkout on main, and a plain
+# directory, for `worktree_branches`, whose listing used to come from this checkout alone: on
+# 2026-12-01 a commit into a non-main worktree of /home/banon/.config/cupcake was denied from an
+# er-mods-rs session on main. Built with real git; the cases below leave the signal unpinned.
+_OTHER_REPO_FIXTURE_DIR = Path(tempfile.mkdtemp(prefix="cupcake-policy-regression-other-repo-"))
+atexit.register(shutil.rmtree, _OTHER_REPO_FIXTURE_DIR, True)
+OTHER_REPO_MAIN = _OTHER_REPO_FIXTURE_DIR / "other-repo"
+OTHER_REPO_WORKTREE = _OTHER_REPO_FIXTURE_DIR / "other-repo-feature-wt"
+OTHER_REPO_WORKTREE_BRANCH = "feature/other-repo-work"
+OTHER_REPO_PLAIN_DIR = _OTHER_REPO_FIXTURE_DIR / "plain-dir"
+
+
+def build_other_repo_fixture() -> None:
+    """`OTHER_REPO_MAIN` on main, with `OTHER_REPO_WORKTREE` registered on a feature branch."""
+    if (OTHER_REPO_WORKTREE / ".git").exists():
+        return
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], env=env, capture_output=True, text=True, check=True,
+                       timeout=10)
+
+    OTHER_REPO_PLAIN_DIR.mkdir(parents=True, exist_ok=True)
+    git("init", "-q", "-b", "main", str(OTHER_REPO_MAIN))
+    m = str(OTHER_REPO_MAIN)
+    git("-C", m, "-c", "user.email=selftest@example.invalid", "-c", "user.name=selftest",
+        "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "--no-verify", "-m", "base")
+    git("-C", m, "worktree", "add", "-q", "-b", OTHER_REPO_WORKTREE_BRANCH, str(OTHER_REPO_WORKTREE))
+
 # The `frida_evidence` fixtures: without them a verdict would read this machine's Frida log under
 # `XDG_STATE_HOME`. Pinned through `ER_FRIDA_EVIDENCE_LOG`, the reader's own log path, rather than
 # an override word that makes the signal print `PROVEN`, so the real reader still runs.
@@ -707,6 +736,76 @@ def run_host_platform_signal_checks() -> None:
             )
 
 
+WORKTREE_BRANCHES_SIGNAL = ".cupcake/signals/worktree_branches.sh"
+
+
+def run_worktree_branches_signal_checks() -> None:
+    """`worktree_branches` lists another repository's worktrees for a `git -C` target into it.
+
+    Run directly, unpinned, from this checkout: its own listing must still come first, a target in
+    another repository must add that repository's blocks (through a `bash -c` payload too), a plain
+    directory must add nothing, and the override must replace the whole answer.
+    """
+    build_other_repo_fixture()
+    env = {k: v for k, v in os.environ.items()
+           if k != "CUPCAKE_WORKTREE_BRANCHES_OVERRIDE" and not k.startswith("GIT_")}
+
+    def signal(command: str, extra: dict[str, str] | None = None) -> str:
+        result = subprocess.run(
+            ["bash", str(REPO_ROOT / WORKTREE_BRANCHES_SIGNAL)], cwd=REPO_ROOT,
+            input=_signal_event(command), text=True, capture_output=True, check=False,
+            timeout=SIGNAL_TIMEOUT_SECONDS, env={**env, **(extra or {})},
+        )
+        if result.returncode != 0:
+            raise AssertionError(
+                f"{WORKTREE_BRANCHES_SIGNAL} exited {result.returncode} on {command!r}; a signal "
+                f"that exits non-zero reaches both guards as a failure record.\n{result.stderr}"
+            )
+        return result.stdout
+
+    own_first = f"worktree {REPO_ROOT}"
+    wt_block = (f"worktree {OTHER_REPO_WORKTREE}\n", f"branch refs/heads/{OTHER_REPO_WORKTREE_BRANCH}")
+    main_line = f"worktree {OTHER_REPO_MAIN}\n"
+    for command in (
+        f"git -C {OTHER_REPO_WORKTREE} commit -m ok",
+        f"git -C '{OTHER_REPO_WORKTREE}/' status",
+        f"bash -c 'git -C \"{OTHER_REPO_WORKTREE}\" commit -m ok'",
+    ):
+        out = signal(command)
+        lines = out.splitlines()
+        other_first = main_line.rstrip("\n")
+        if (own_first not in lines or other_first not in lines
+                or lines.index(own_first) > lines.index(other_first)):
+            raise AssertionError(
+                f"{WORKTREE_BRANCHES_SIGNAL} on {command!r} must print this checkout's listing "
+                f"({own_first}) before the other repository's.\n{out[:600]}"
+            )
+        start = out.find(wt_block[0])
+        if start < 0 or wt_block[1] not in out[start:].split("\n\n", 1)[0] or main_line not in out:
+            raise AssertionError(
+                f"{WORKTREE_BRANCHES_SIGNAL} on {command!r} did not list the other repository's "
+                f"worktrees ({OTHER_REPO_WORKTREE} on {OTHER_REPO_WORKTREE_BRANCH}).\n{out[-1500:]}"
+            )
+        paths = [line for line in lines if line.startswith("worktree ")]
+        if len(paths) != len(set(paths)):
+            raise AssertionError(f"{WORKTREE_BRANCHES_SIGNAL} printed a worktree twice on {command!r}")
+    for command in (f"git -C {OTHER_REPO_PLAIN_DIR} commit -m bad", "git -C relative/path commit -m x",
+                    'git -C "$repo" commit -m x', "cargo fmt --check"):
+        out = signal(command)
+        if str(_OTHER_REPO_FIXTURE_DIR) in out:
+            raise AssertionError(
+                f"{WORKTREE_BRANCHES_SIGNAL} on {command!r} listed fixture paths it was not asked "
+                f"about:\n{out[-800:]}"
+            )
+    pinned = signal(f"git -C {OTHER_REPO_WORKTREE} commit -m ok",
+                    {"CUPCAKE_WORKTREE_BRANCHES_OVERRIDE": "worktree /pinned\nbranch refs/heads/x"})
+    if pinned != "worktree /pinned\nbranch refs/heads/x":
+        raise AssertionError(
+            f"{WORKTREE_BRANCHES_SIGNAL} ignored CUPCAKE_WORKTREE_BRANCHES_OVERRIDE (answered "
+            f"{pinned[:200]!r}); the regression cases depend on it."
+        )
+
+
 def run_signal_executable_checks() -> None:
     """Every script in `.cupcake/signals/` must be executable, with a shebang.
 
@@ -915,6 +1014,7 @@ def main() -> int:
     run_signal_executable_checks()
     run_rulebook_signal_path_checks()
     run_host_platform_signal_checks()
+    run_worktree_branches_signal_checks()
     run_orphaned_rego_suites()
     run_tool_name_spelling_checks()
     run_runtime_evidence_signal_checks()
@@ -1341,6 +1441,28 @@ def main() -> int:
                     "worktree_branches": WORKTREE_FIXTURE,
                 }
             },
+        ),
+        # A worktree of another repository, resolved by the unpinned signal from that repository's
+        # own git (2026-12-01: a ~/.config/cupcake worktree was denied from this repo on main).
+        PolicyCase(
+            "allow-git-c-commit-other-repo-nonmain-worktree-from-main-session",
+            f'git -C {OTHER_REPO_WORKTREE} commit -m "ok"',
+            True,
+            extra_event={"signals": {"current_branch": "main\n"}},
+        ),
+        PolicyCase(
+            "deny-git-c-commit-other-repo-main-worktree-from-main-session",
+            f'git -C {OTHER_REPO_MAIN} commit -m "bad"',
+            False,
+            "Do not commit unless",
+            extra_event={"signals": {"current_branch": "main\n"}},
+        ),
+        PolicyCase(
+            "deny-git-c-commit-non-worktree-dir-from-main-session",
+            f'git -C {OTHER_REPO_PLAIN_DIR} commit -m "bad"',
+            False,
+            "Do not commit unless",
+            extra_event={"signals": {"current_branch": "main\n"}},
         ),
         PolicyCase(
             "any-push-guard-denies-git-c-push-from-nonmain-worktree",
