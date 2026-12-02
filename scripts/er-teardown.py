@@ -427,7 +427,8 @@ def game_status(
     would put a second copy of the husk rule outside this module.
     """
     rows: list[dict[str, object]] = []
-    for row in (entry for entry in survey(prefix) if entry["comm"] == "eldenring.exe"):
+    listed = survey(prefix)
+    for row in (entry for entry in listed if entry["comm"] == "eldenring.exe"):
         pid = int(row["pid"])
         threads = int(row["threads"])
         before = cpu_ticks(pid)
@@ -444,24 +445,192 @@ def game_status(
             )
             continue
         burned = after - before
+        # Zombie first, and separately from husk: a zombie eldenring.exe keeps its task entries
+        # and burns no CPU, like a husk, but it must be reaped, not walked (its /proc/<pid>/mem
+        # is gone).
+        verdict = (
+            GAME_ZOMBIE
+            if is_zombie(pid)
+            else GAME_HUSK
+            if threads <= HUSK_THREAD_CEILING or burned == 0
+            else GAME_RUNNING
+        )
+        status: dict[str, object] = {
+            "pid": pid,
+            "threads": threads,
+            "cpu_ticks": burned,
+            "verdict": verdict,
+        }
+        if verdict == GAME_HUSK:
+            # Recorded here, at the verdict, so every caller that classes a husk -- `--status`,
+            # the walk-first gate, `er-run-branch`'s close, a bisect -- leaves the table on disk
+            # before anything can tear the game down. See `HUSK_THREAD_TABLE_PREFIX`.
+            wineservers = [int(entry["pid"]) for entry in listed if entry["comm"] == "wineserver"]
+            status["thread_tables"] = record_husk_threads(pid, wineservers)
+        rows.append(status)
+    return rows
+
+
+# The file name `record_husk_threads` writes. Deliberately not `stall-walk-*.txt`: that name is
+# what `recent_walk_report` accepts as a walk, and a /proc table is not one, so it must not satisfy
+# the walk-first gate. It lands beside the walk reports (and in the run's own artifact directory),
+# so whatever tears the game down afterwards destroys nothing this table holds.
+#
+# Why it exists, measured on run br-20261202-024250-4fb5: a boot freeze with 21 threads,
+# 0 CPU and a frida attach that timed out. Two causes fit that and nothing told them apart -- a
+# loader-lock deadlock (every thread `S` in a futex, ntsync or pipe wait, wineserver idle) and a
+# read blocked on the CIFS mount (one thread `D` with a cifs/smb2 wchan) -- because nothing
+# recorded a wchan before the teardown. Both answers are in `/proc/<pid>/task/*/{stat,wchan}`,
+# readable without root for one's own processes.
+HUSK_THREAD_TABLE_PREFIX = "proc-threads-"
+# Set by `er-run-branch.py` in the game's environment; read back from `/proc/<pid>/environ` so the
+# table lands with the rest of that run's artifacts without this script having to know the run id.
+RUN_ARTIFACT_DIR_ENV = "ER_RUN_ARTIFACT_DIR"
+# Where the thread table reads `/proc` from. A module global so the selftest can point it at a
+# fake tree; nothing else changes it.
+PROC_ROOT = "/proc"
+
+
+def thread_rows(pid: int) -> list[dict[str, object]]:
+    """Every thread of `pid`: tid, name, state, CPU ticks and wchan, from `PROC_ROOT`.
+
+    A field that cannot be read is `?`, never guessed. A thread that exits between the listing and
+    the read simply reads as `?` too.
+    """
+    rows: list[dict[str, object]] = []
+    tasks = glob.glob(f"{PROC_ROOT}/{pid}/task/[0-9]*")
+    for task in sorted(tasks, key=lambda path: int(path.rsplit("/", 1)[-1])):
+        tid = int(task.rsplit("/", 1)[-1])
+        name, state, ticks = "?", "?", "?"
+        stat = _read(f"{task}/stat")
+        if stat and ")" in stat:
+            # "tid (comm) state ..." -- comm can hold spaces and parens, so split on the last ')'.
+            name = stat[stat.find("(") + 1 : stat.rindex(")")]
+            rest = stat[stat.rindex(")") + 1 :].split()
+            if rest:
+                state = rest[0]
+            try:
+                ticks = str(int(rest[11]) + int(rest[12]))
+            except (IndexError, ValueError):
+                pass
+        wchan = _read(f"{task}/wchan")
         rows.append(
             {
-                "pid": pid,
-                "threads": threads,
-                "cpu_ticks": burned,
-                # Zombie first, and separately from husk: a zombie eldenring.exe keeps its task
-                # entries and burns no CPU, like a husk, but it must be reaped, not walked (its
-                # /proc/<pid>/mem is gone).
-                "verdict": (
-                    GAME_ZOMBIE
-                    if is_zombie(pid)
-                    else GAME_HUSK
-                    if threads <= HUSK_THREAD_CEILING or burned == 0
-                    else GAME_RUNNING
-                ),
+                "tid": tid,
+                "name": name,
+                "state": state,
+                "ticks": ticks,
+                "wchan": "?" if wchan is None else (wchan.strip() or "?"),
             }
         )
     return rows
+
+
+def wchan_readable(pid: int) -> bool:
+    """Whether the kernel will show us `pid`'s wait channels at all.
+
+    `wchan` reads `0` both for a thread that is not sleeping and for one the reader lacks ptrace
+    read access to, so a table of zeros means nothing until this says which. `environ` sits behind
+    the same `PTRACE_MODE_READ_FSCREDS` check and fails to open when access is refused.
+    """
+    try:
+        with open(f"{PROC_ROOT}/{pid}/environ", "rb"):
+            return True
+    except OSError:
+        return False
+
+
+def run_artifact_dir(pid: int) -> str | None:
+    """The `ER_RUN_ARTIFACT_DIR` in `pid`'s environment, when it names an existing directory."""
+    try:
+        with open(f"{PROC_ROOT}/{pid}/environ", "rb") as handle:
+            environ = handle.read()
+    except OSError:
+        return None
+    needle = RUN_ARTIFACT_DIR_ENV.encode() + b"="
+    for entry in environ.split(b"\0"):
+        if entry.startswith(needle):
+            path = entry[len(needle) :].decode("utf-8", "replace")
+            return path if os.path.isdir(path) else None
+    return None
+
+
+def render_thread_table(label: str, pid: int, rows: list[dict[str, object]]) -> str:
+    """One process's threads as a fixed-width table, headed by state counts and any `D` threads."""
+    states: dict[str, int] = {}
+    for row in rows:
+        states[str(row["state"])] = states.get(str(row["state"]), 0) + 1
+    readable = wchan_readable(pid)
+    lines = [
+        f"process {label} pid {pid}: {len(rows)} thread(s), wchan "
+        + (
+            "readable"
+            if readable
+            else "NOT readable (ptrace read access refused: every wchan below reads 0 because "
+            "the kernel hides it, not because the thread runs)"
+        ),
+        "  states: " + (" ".join(f"{k}={v}" for k, v in sorted(states.items())) or "(no threads)"),
+    ]
+    blocked = [row for row in rows if row["state"] == "D"]
+    if blocked:
+        lines.append(
+            "  D (uninterruptible, blocked inside the kernel): "
+            + ", ".join(f"tid {row['tid']} wchan={row['wchan']}" for row in blocked)
+        )
+    lines.append(f"  {'tid':>8}  state  {'ticks':>7}  {'wchan':<28}  name")
+    for row in rows:
+        lines.append(
+            f"  {row['tid']:>8}  {row['state']:<5}  {row['ticks']:>7}  "
+            f"{row['wchan']:<28}  {row['name']}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def husk_thread_table(game_pid: int, wineserver_pids: list[int]) -> str:
+    """The full table for a husk: the game's threads, then every wineserver's."""
+    parts = [
+        f"proc thread table -- {datetime.datetime.now().isoformat(timespec='seconds')}\n"
+        "Read from /proc/<pid>/task/*/{stat,wchan} without root. wchan 0 = not sleeping in the "
+        "kernel (running or runnable) when wchan is readable.\n"
+        "A loader-lock or wait-on-each-other deadlock reads as every thread S in a futex, ntsync "
+        "or pipe wait with wineserver idle; a blocked filesystem read reads as a D thread whose "
+        "wchan names the filesystem (cifs/smb2 for the network mount).\n",
+        render_thread_table("eldenring.exe", game_pid, thread_rows(game_pid)),
+    ]
+    if not wineserver_pids:
+        parts.append("process wineserver: none found for this prefix\n")
+    for pid in wineserver_pids:
+        parts.append(render_thread_table("wineserver", pid, thread_rows(pid)))
+    return "\n".join(parts)
+
+
+def record_husk_threads(
+    game_pid: int, wineserver_pids: list[int], report_dir: str | None = None
+) -> list[str]:
+    """Write `husk_thread_table` beside the walk reports and into the run's artifact directory.
+
+    Returns the paths written. A directory that cannot be written is skipped rather than raised:
+    failing a status check because a diagnostic file could not be saved would be the instrument
+    breaking the thing it measures.
+    """
+    text = husk_thread_table(game_pid, wineserver_pids)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    name = f"{HUSK_THREAD_TABLE_PREFIX}{stamp}-pid{game_pid}.txt"
+    written: list[str] = []
+    targets = [report_dir or WALK_REPORT_DIR]
+    run_dir = run_artifact_dir(game_pid)
+    if run_dir and run_dir not in targets:
+        targets.append(run_dir)
+    for directory in targets:
+        path = os.path.join(directory, name)
+        try:
+            os.makedirs(directory, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError:
+            continue
+        written.append(path)
+    return written
 
 
 def game_health(prefix: str = DEFAULT_PREFIX, sample_ms: int = CPU_SAMPLE_MS) -> str:
@@ -479,10 +648,18 @@ def game_health(prefix: str = DEFAULT_PREFIX, sample_ms: int = CPU_SAMPLE_MS) ->
             GAME_HUSK: "HUSK (wedged; walk it, then tear down)",
             GAME_ZOMBIE: "ZOMBIE (already dead, unreaped; nothing to walk -- tear down)",
         }.get(str(row["verdict"]), GAME_RUNNING)
-        lines.append(
+        line = (
             f"pid={pid} threads={row['threads']} "
             f"cpu_ticks_in_{sample_ms}ms={row['cpu_ticks']} -> {verdict}"
         )
+        if row["verdict"] == GAME_HUSK:
+            tables = row.get("thread_tables") or []
+            line += (
+                f" [thread table: {', '.join(str(t) for t in tables)}]"
+                if tables
+                else " [thread table: NOT WRITTEN -- no writable directory]"
+            )
+        lines.append(line)
     return "; ".join(lines)
 
 
@@ -666,6 +843,165 @@ def teardown(
             verdict = "room for the next launch" if slots >= 40 else "NOT ENOUGH for a launch"
             print(f"[er-teardown] x11 slots free: {slots} -- {verdict}")
     return len(targets)
+
+
+def write_fake_process(
+    root: str,
+    pid: int,
+    threads: list[tuple[int, str, str, str]],
+    environ: bytes | None,
+) -> None:
+    """A fake `/proc/<pid>` for the thread-table selftest: `(tid, name, state, wchan)` per thread.
+
+    `environ=None` leaves the file out, which is how a process the reader may not ptrace looks.
+    """
+    base = os.path.join(root, str(pid))
+    os.makedirs(base, exist_ok=True)
+    if environ is not None:
+        with open(os.path.join(base, "environ"), "wb") as handle:
+            handle.write(environ)
+    for tid, name, state, wchan in threads:
+        task = os.path.join(base, "task", str(tid))
+        os.makedirs(task, exist_ok=True)
+        with open(os.path.join(task, "stat"), "w", encoding="utf-8") as handle:
+            # utime 7 and stime 3 sit in the 14th and 15th fields, so each thread reads 10 ticks.
+            handle.write(f"{tid} ({name}) {state} 1 1 1 0 -1 4194560 0 0 0 0 7 3 0 0 20 0 1 0\n")
+        with open(os.path.join(task, "wchan"), "w", encoding="utf-8") as handle:
+            handle.write(wchan)
+
+
+def thread_table_selftest(check) -> None:
+    """The husk thread table, against fake `/proc` trees: the two causes it exists to separate."""
+    import tempfile
+
+    names = ("PROC_ROOT", "WALK_REPORT_DIR", "survey", "cpu_ticks", "wait_for_exit", "is_zombie")
+    module = globals()
+    saved = {name: module[name] for name in names}
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            proc = os.path.join(scratch, "proc")
+            reports = os.path.join(scratch, "reports")
+            run_dir = os.path.join(scratch, "br-20261202-024250-4fb5")
+            os.makedirs(run_dir)
+            module["PROC_ROOT"] = proc
+            module["WALK_REPORT_DIR"] = reports
+
+            # The blocked-read husk: 21 threads, one of them D in the SMB client.
+            cifs = [(100, "eldenring.exe", "S", "futex_wait")]
+            cifs += [(tid, f"wine_thread {tid} (x)", "S", "ntsync_schedule") for tid in range(101, 120)]
+            cifs.append((120, "eldenring.exe", "D", "wait_for_response"))
+            write_fake_process(
+                proc, 100, cifs, b"HOME=/x\0" + f"{RUN_ARTIFACT_DIR_ENV}={run_dir}".encode() + b"\0"
+            )
+            write_fake_process(proc, 200, [(200, "wineserver", "S", "do_epoll_wait")], b"HOME=/x\0")
+            # The deadlock husk, owned by someone whose wchan the kernel hides from us.
+            write_fake_process(
+                proc,
+                300,
+                [(300, "eldenring.exe", "S", "0"), (301, "eldenring.exe", "S", "0")],
+                None,
+            )
+
+            rows = thread_rows(100)
+            check("the thread table lists every task of the process", len(rows) == 21)
+            check(
+                "a thread name holding spaces and parens is parsed whole",
+                rows[1]["name"] == "wine_thread 101 (x)" and rows[1]["state"] == "S",
+            )
+            check(
+                "state, wchan and utime+stime are read per thread",
+                rows[-1]["state"] == "D"
+                and rows[-1]["wchan"] == "wait_for_response"
+                and rows[-1]["ticks"] == "10",
+            )
+            check("a missing process reads as no threads, not an error", thread_rows(999) == [])
+
+            table = husk_thread_table(100, [200])
+            check(
+                "a D thread is named in the header with its wchan",
+                "D (uninterruptible, blocked inside the kernel): tid 120 wchan=wait_for_response"
+                in table,
+            )
+            check("the state counts are in the header", "states: D=1 S=20" in table)
+            check(
+                "wineserver's threads are recorded beside the game's",
+                "process wineserver pid 200: 1 thread(s), wchan readable" in table
+                and "do_epoll_wait" in table,
+            )
+            check(
+                "no wineserver is said, not left blank",
+                "process wineserver: none found for this prefix" in husk_thread_table(100, []),
+            )
+            deadlock = render_thread_table("eldenring.exe", 300, thread_rows(300))
+            check(
+                "an all-S husk names no D thread",
+                "states: S=2" in deadlock and "D (uninterruptible" not in deadlock,
+            )
+            check(
+                "zeros the kernel hid are flagged as hidden, not read as running",
+                "wchan NOT readable" in deadlock and not wchan_readable(300) and wchan_readable(100),
+            )
+            check(
+                "the run's artifact dir is read from the game's own environment",
+                run_artifact_dir(100) == run_dir
+                and run_artifact_dir(200) is None
+                and run_artifact_dir(300) is None,
+            )
+
+            # The verdict path end to end, with the sampling faked: a HUSK records the table and
+            # says where, a running game records nothing.
+            module["survey"] = lambda prefix=DEFAULT_PREFIX: [
+                {"pid": 100, "comm": "eldenring.exe", "threads": 21},
+                {"pid": 200, "comm": "wineserver", "threads": 1},
+            ]
+            module["wait_for_exit"] = lambda pids, timeout_ms: False
+            module["is_zombie"] = lambda pid: False
+            module["cpu_ticks"] = lambda pid: 5
+            status = game_status(sample_ms=0)
+            tables = status[0].get("thread_tables") or []
+            check(
+                "a HUSK verdict writes the table beside the walk reports and into the run dir",
+                status[0]["verdict"] == GAME_HUSK
+                and len(tables) == 2
+                and os.path.dirname(tables[0]) == reports
+                and os.path.dirname(tables[1]) == run_dir
+                and all(os.path.basename(t).startswith(HUSK_THREAD_TABLE_PREFIX) for t in tables),
+            )
+            written = _read(tables[0]) if tables else None
+            check(
+                "the written table holds the D thread and wineserver",
+                written is not None
+                and "tid 120 wchan=wait_for_response" in written
+                and "process wineserver pid 200" in written,
+            )
+            check(
+                "a /proc table does not pass for a walk at the walk-first gate",
+                recent_walk_report() is None,
+            )
+            health = game_health(sample_ms=0)
+            check(
+                "game_health names the table and still reads as wedged",
+                "[thread table: " in health and wedged_and_walkable(health),
+            )
+            ticks = iter(range(0, 1000, 50))
+            module["cpu_ticks"] = lambda pid: next(ticks)
+            before = sorted(os.listdir(reports))
+            status = game_status(sample_ms=0)
+            check(
+                "a running game records no thread table",
+                status[0]["verdict"] == GAME_RUNNING
+                and "thread_tables" not in status[0]
+                and sorted(os.listdir(reports)) == before,
+            )
+            module["cpu_ticks"] = lambda pid: 5
+            module["WALK_REPORT_DIR"] = "/proc/nonexistent-er-teardown-selftest"
+            survived = game_status(sample_ms=0)[0].get("thread_tables") or []
+            check(
+                "an unwritable report dir degrades to the paths that could be written, no raise",
+                len(survived) == 1 and os.path.dirname(survived[0]) == run_dir,
+            )
+    finally:
+        module.update(saved)
 
 
 def selftest() -> int:
@@ -1001,6 +1337,9 @@ def selftest() -> int:
             check("a stale report does not satisfy the gate", recent_walk_report() is None)
     finally:
         WALK_REPORT_DIR = real_dir
+
+    # Counts its failures through `check`, like every case above.
+    thread_table_selftest(check)
 
     # The marker is duplicated across two scripts because neither imports the other; this is what
     # keeps the duplicate honest. A drift here means a failed walk stops satisfying the gate and
