@@ -1313,12 +1313,16 @@ PLANNER_CACHE = Path.home() / ".cache" / "er-build-planner"
 #: Where the build runs when `--host` is not given: `local`, or an SSH host name.
 DEFAULT_HOST = os.environ.get("ER_WEAPON_BUILD_HOST", "local")
 #: Repository trees the run reads, each mirrored with `--delete`: the scripts, `data/` (the ash
-#: blacklist and preferences, `true-combos.toml`, `ranged-picks.toml`, `planner-item-names.json`)
+#: blacklist and preferences, `ranged-picks.toml`, `planner-item-names.json`)
 #: and the duel tables `er-builds-ladder.py` and `er-mechanics-class-roles.py` parse out of the
 #: Rust sources.
 REPO_TREES = ("scripts", "data", "crates/er-duel-rules-core/src")
 _WITCHY = "er-extract/LOOK_HERE_WITCHY_RECURSIVE_20260713/sharded"
 _ALL_ASSETS = "er-extract/LOOK_HERE_ALL_ASSETS_20260713/action/script"
+#: The installed 1.17.2 build's scripts (`c0000.hks` sha256 bb8e5e9d...; `_ALL_ASSETS` holds an
+#: older build's) and their decompile.
+_INSTALLED_HKS = "er-extract/1172-20261021/action/script"
+_INSTALLED_DEC = "er-extract/1172-20261021-hks-decompiled"
 #: Inputs outside the repository, as the scripts that read them name them: (reader script, the
 #: environment variable that overrides the path or None, the default path under the home
 #: directory, a glob of the files read under it or None for one file, text the reader's source
@@ -1350,12 +1354,10 @@ HOME_INPUTS = (
     ("er-mechanics-ashes.py", "ER_COMMON_DEFINE_HKS",
      "er-extract/1171-20261008-common-define/action/script/common_define.hks", None, None),
     ("er-mechanics-powerstance-guard.py", "ER_COMMON_DEFINE_HKS", f"{_ALL_ASSETS}/common_define.hks", None, None),
-    ("er-mechanics-powerstance-guard.py", "ER_C0000_HKS",
-     "projects/er-effects-rs-main-compare/.worktrees/no-death-loss-body/.deps/Smithbox/Documentation/ER/c0000.hks",
-     None, "Documentation/ER/c0000.hks"),
+    ("er-mechanics-powerstance-guard.py", "ER_C0000_HKS", f"{_INSTALLED_DEC}/c0000.dec.lua", None, None),
     ("er-hks-weapon-category-table.py", None, f"{_ALL_ASSETS}/common_define.hks", None, None),
-    ("er-hks-disasm.py", "ER_HKS_FILE", f"{_ALL_ASSETS}/c0000.hks", None, f"{_ALL_ASSETS}/c0000.hks"),
-    ("er-mechanics-frame-advantage.py", "ER_PLAYER_HKS", f"{_ALL_ASSETS}/c0000.hks", None, None),
+    ("er-hks-disasm.py", "ER_HKS_FILE", f"{_INSTALLED_HKS}/c0000.hks", None, None),
+    ("er-mechanics-frame-advantage.py", "ER_PLAYER_HKS", f"{_INSTALLED_HKS}/c0000.hks", None, None),
     # The item text `er-item-name.py` unpacked out of the archives; the archive headers it stamps
     # them against are the host's own, the same size and time as here (2026-10-19).
     ("er-item-name.py", "ER_MSG_CACHE", ".cache/er-mods-rs/msg/engus", "**/*", None),
@@ -2463,7 +2465,7 @@ def remote_checks(check) -> None:
                     f"{_WITCHY}/parts/_chunk_0001/wp_a_0612-partsbnd-dcx/WP_A_0612.flver",
                     f"{_WITCHY}/parts/_chunk_0001/wp_a_0612-partsbnd-dcx/WP_A_0612.tpf",
                     f"{_WITCHY}/parts/_chunk_0001/am_f_0000-partsbnd-dcx/AM_F_0000.flver",
-                    f"{_ALL_ASSETS}/c0000.hks", ".cache/er-mods-rs/msg/engus/stamp.json", SESSION_FILE,
+                    f"{_INSTALLED_HKS}/c0000.hks", ".cache/er-mods-rs/msg/engus/stamp.json", SESSION_FILE,
                     "other/thing.txt"):
             made[rel] = home / rel
             made[rel].parent.mkdir(parents=True, exist_ok=True)
@@ -2471,7 +2473,7 @@ def remote_checks(check) -> None:
         got = {p.relative_to(home).as_posix() for p in home_inputs(home, {}, upload=False)}
         check(got == {f"{_WITCHY}/chr/c0000_a0x-anibnd-dcx/x/a000_000000.hkx",
                       f"{_WITCHY}/parts/_chunk_0001/wp_a_0612-partsbnd-dcx/WP_A_0612.flver",
-                      f"{_ALL_ASSETS}/c0000.hks", ".cache/er-mods-rs/msg/engus/stamp.json"},
+                      f"{_INSTALLED_HKS}/c0000.hks", ".cache/er-mods-rs/msg/engus/stamp.json"},
               "home_inputs lists a c0000 clip, a weapon FLVER, an HKS and the item text, and no other "
               f"shard's clip, texture, armor model, session or stray file (got {sorted(got)})")
         check(SESSION_FILE in {p.relative_to(home).as_posix() for p in home_inputs(home, {}, upload=True)},

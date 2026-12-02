@@ -156,11 +156,13 @@ LEFT_CHAIN = ("left_1", "left_2", "left_3", "left_4", "left_5", "left_6")
 #: apply the same rule to their score and their own reach (`hand_pick`).
 SCALING_TIE = 0.02
 SCALING_REACH_GAIN = 0.025
-#: Weapons with a true combo (measured R1/R2 links from `--combos`, or listed in `TRUE_COMBOS`)
-#: get this added to every pick score -- more than the spread of most classes, so a combo weapon
-#: wins its class's moveset pick (user, 2026-10-08).
+#: Weapons with a true combo get this added to every pick score -- more than the spread of most
+#: classes, so a combo weapon wins its class's moveset pick. A scoring weight the user set on
+#: 2026-10-08, not a game fact. The combos themselves are measured, never listed:
+#: `er-mechanics-true-combo-sweep.py` (`--combos`) writes the chained R1/R2 links, the SubStart
+#: links and the weapon's own skill into R1/R2 (`load_combos`). Every link counts alike, whatever
+#: share of victims it is true against (its `stagger`): weighting by it is an open model choice.
 TRUE_COMBO_BONUS = 0.25
-TRUE_COMBOS = HERE.parent / "data" / "true-combos.toml"
 RIGHT_GRIPS = ("1H", "2H")
 #: The public RL 125 planner mirror (`er-builds-scrape.py --rl 125`): the corpus whose openings
 #: `PunishCoverage` measures, filtered as `er-mechanics-parry.Corpus` filters its own.
@@ -608,6 +610,27 @@ def main_hand_entry(mine, av, parry=None, pb=None, cover=None, trades=None, fein
     return out
 
 
+def load_combos(text):
+    """({weapon: [link label]}, {weapon: {grip}}) from `er-mechanics-true-combo-sweep.py` lines,
+    each true in the grip it names. Left out:
+    - a line with `ash`: it holds only while the weapon's default ash is mounted, which is the
+      player's choice, so it is no property of the weapon;
+    - a `skill` line whose `stagger` is 0: its verdict depends on the victim's poise, and no build
+      of the RL window's opponent pool has a poise it is true against (Sword of Night's Witching
+      Hour Slash, true only against 378-729 menu poise; the pool tops out near 133)."""
+    combos, grips = collections.defaultdict(list), collections.defaultdict(set)
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        c = json.loads(line)
+        if c.get("ash") or (c.get("kind") == "skill" and c.get("stagger") == 0):
+            continue
+        kind = f"{c['kind']}: " if c.get("kind") else ""
+        combos[c["weapon"]].append(f"{kind}{c['from']} -> {c['to']} ({c['gap']}/{c['escape']})")
+        grips[c["weapon"]].add(SWEEP_GRIPS.get(c.get("grip"), c.get("grip")))
+    return dict(combos), dict(grips)
+
+
 def mark_true_combo(mh, grips):
     """Set `true_combo` on a main-hand entry (`main_hand_entry`): 1 on the best-of features when any
     grip has a measured true combo, and on each `by_grip` features when that grip has one (`grips`,
@@ -1012,6 +1035,22 @@ def selftest() -> int:
               "trade items: R1 per wieldable grip, the L1 string and L1 #1, the dual string and each movement slot")]
     # Per grip (`main_hand_entry`): the 2H record hits harder (STR x1.5) but starts later; the
     # best-of features mix the two, each `by_grip` entry keeps its own grip's numbers.
+    # `load_combos`: the measured lines are the only source (data/true-combos.toml is gone). A
+    # skill line true against some pool victim counts in its grip; one true against none
+    # (stagger 0), and one that needs a mounted ash, do not; a weapon with no line has none.
+    lc, lg = load_combos("\n".join(json.dumps(x) for x in [
+        {"weapon": "Raptor Talons", "grip": "both", "from": "2h_r2_1", "to": "2h_r2_2", "gap": 24.9,
+         "escape": 25, "kind": "chain"},
+        {"weapon": "Sword of Night", "grip": "one", "from": "Witching Hour Slash opening", "to": "r1_1",
+         "gap": 26.0, "escape": 35.0, "kind": "skill", "stagger": 0.0},
+        {"weapon": "Euporia", "grip": "both", "from": "Euporia Vortex opening", "to": "2h_r1_1", "gap": 20,
+         "escape": 25, "kind": "skill", "stagger": 0.4},
+        {"weapon": "Lordsworn's Greatsword", "grip": "one", "from": "Stamp (Upward Cut) opening", "to": "r1_2",
+         "gap": 30, "escape": 35, "kind": "skill", "stagger": 0.5, "ash": "Stamp (Upward Cut)"}]) + "\n")
+    rows += [((lc, lg), ({"Raptor Talons": ["chain: 2h_r2_1 -> 2h_r2_2 (24.9/25)"],
+                          "Euporia": ["skill: Euporia Vortex opening -> 2h_r1_1 (20/25)"]},
+                         {"Raptor Talons": {"2H"}, "Euporia": {"2H"}}),
+              "load_combos: measured lines only; a skill true against no pool victim and an ash line left out")]
     mhe = main_hand_entry([r1[0], {**r1[1], "damage": 1.5}], None)
     mark_true_combo(mhe, {"2H"})
     rows += [((mhe["features"]["ar"], mhe["features"]["r1_startup"]), (1.5, 10),
@@ -1275,18 +1314,7 @@ def main() -> int:
                       "crouch": any(r["slots"].get("crouch_r1") for r in ok),
                       "fun": max([r["fun"] for r in ok] + [x["fun"] for x in ashes.get(w, [])], default=0.0)}
 
-    combos = collections.defaultdict(list)
-    combo_grips = collections.defaultdict(set)
-    for c in tomllib.loads(TRUE_COMBOS.read_text()).get("combo", []):
-        combos[c["weapon"]].append(c["string"])
-        # A combo recorded from the user names no grip: it counts in both.
-        combo_grips[c["weapon"]].update(RIGHT_GRIPS)
-    if a.combos:
-        for line in a.combos.read_text().splitlines():
-            if line.strip():
-                c = json.loads(line)
-                combos[c["weapon"]].append(f"{c['from']} -> {c['to']} ({c['gap']}/{c['escape']})")
-                combo_grips[c["weapon"]].add(SWEEP_GRIPS.get(c.get("grip"), c.get("grip")))
+    combos, combo_grips = load_combos(a.combos.read_text() if a.combos else "")
     for w, v in weapons.items():
         v["true_combos"] = combos.get(w, [])
         # Carried on the main-hand features too, so every later scorer that re-scores them

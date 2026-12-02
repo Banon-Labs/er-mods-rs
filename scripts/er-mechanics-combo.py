@@ -31,9 +31,15 @@ not the R1 ones, and skips the SubStart clip an R1 re-chain out of a movement at
 Link verdict (per defender case), frames at 30 fps real time from the first attack's first hit:
 
     start = first frame the follow-up's clip can start (its button's input and cancel overlap)
-    gap   = start - first hit + lead-in (R2 #2 release, SubStart) + follow-up first hit frame
-    escape = min(roll gate for DamageCount 1, guard) of the reaction the first hit causes
+    gap   = start - deciding hit + lead-in (R2 #2 release, SubStart) + follow-up first hit frame
+    escape = min(roll gate for its DamageCount, guard) of the reaction the deciding hit causes
              (er-mechanics-frame-advantage.reaction), + `delay`
+    The deciding hit is the last of the first attack's landing hits before the follow-up's that
+    locked the victim before he could leave (`Model.verdict_side`): each hit is judged again and a
+    locking one restarts the clock, `VERIFIED` (installed 1.17.2 c0000.hks, DamageCommonFunction ->
+    ExecPassiveAction -> ExecDamage; a level-0 hit only plays the additive flinch). A counting
+    level adds one to DamageCount unless the row's atkBehaviorId (or _2) is 9
+    (`FA.raises_damage_count`). One hit: the first hit at DamageCount 1, as before.
     true combo if gap < escape, tie if equal, roll-out-able otherwise; blocked by poise when the
     hit leaves poise intact and so plays the level-0 flinch (no hitstun at all).
 
@@ -222,17 +228,21 @@ def animated_category(w, anim):
     return None
 
 
-def substart_lead(w):
+def substart_lead(w, grip='one'):
     """Frames the right hand's SubStart clip plays before W_AttackRightLight2 (EzState flag 0, else
     the clip's end), the shortest of its four clips (which one plays is picked by SpEffects
     135-138 from the first clip's TAE, not traced here; the shortest is the optimistic bound).
+    `grip` 'both' reads the two-handed copies, `SUBSTART_ANIMS` + `ATK.TWO_HAND_ANIM_OFFSET`
+    (032080..032091, the SubStart clips docs/er-mechanics/frame-advantage.md section 5 lists from
+    the TAE), the offset every other two-handed slot takes (`ATK.SLOTS_ONE_HAND`).
 
     Each clip is read from the category the EXE plays it from (`animated_category`): most weapon
     categories carry none of the four, so the right hand's a023 fallback plays them. Reading only
     the weapon's own categories left 200 of the RL 140-160 pool's 312 weapon-grips with no
     SubStart, so no follow-up after their R2s and movement attacks (`follow_key`)."""
     best = None
-    for anim in SUBSTART_ANIMS:
+    offset = ATK.TWO_HAND_ANIM_OFFSET if grip == 'both' else 0
+    for anim in (a + offset for a in SUBSTART_ANIMS):
         cat = animated_category(w, anim)
         if cat is None:
             continue
@@ -302,6 +312,14 @@ def left_mode(reg, right, left):
 # ------------------------------------------------------------------------------------ links
 
 
+def landing_hits(row):
+    """First frames of an attack row's hit windows that land on one victim (`hits` of
+    `hit_window_detail`, the hit priority records' verdict), sorted; the first hit window alone for
+    a row with no detail."""
+    ts = sorted({d['frames'][0] for d in row.get('hit_window_detail') or () if d.get('hits')})
+    return ts or [row['hit_windows'][0][0]]
+
+
 class Model:
     """Regulation, frame-advantage tables, the RL window's poise corpus and a damage proxy."""
 
@@ -331,16 +349,19 @@ class Model:
             self._react[level] = FA.reaction(level)
         return self._react[level]
 
-    def rows(self, wid):
-        if wid not in self._rows:
-            rows = {r['slot']: r for r in ATK.weapon_attacks(self.reg, wid, 'one')
+    def rows(self, wid, grip='one'):
+        """{slot: attacks-module row} of `wid` in `grip` ('one' or 'both', whose slots carry the
+        `2h_` prefix), the rows that hit."""
+        key = wid if grip == 'one' else (wid, grip)
+        if key not in self._rows:
+            rows = {r['slot']: r for r in ATK.weapon_attacks(self.reg, wid, grip)
                     if r.get('hit_windows')}
             w = self.reg.weapon[wid]
             for r in rows.values():
                 cat, anim = _clip_ref(r)
                 r['l1_start'], r['l1_start_clip'] = l1_start(w, cat, anim)
-            self._rows[wid] = rows
-        return self._rows[wid]
+            self._rows[key] = rows
+        return self._rows[key]
 
     def offhand(self, wid):
         if wid not in self._off:
@@ -369,10 +390,11 @@ class Model:
             self._cover[key] = cover
         return self._cover[key]
 
-    def substart(self, wid):
-        if wid not in self._sub:
-            self._sub[wid] = substart_lead(self.reg.weapon[wid])
-        return self._sub[wid]
+    def substart(self, wid, grip='one'):
+        key = wid if grip == 'one' else (wid, grip)
+        if key not in self._sub:
+            self._sub[key] = substart_lead(self.reg.weapon[wid], grip)
+        return self._sub[key]
 
     def pvp_poise(self, row):
         """Menu poise damage between players (poise x 10 x saRate)."""
@@ -384,24 +406,45 @@ class Model:
         p = self.pvp_poise(row)
         return sum(x < p for x in self.poises) / len(self.poises) if self.poises else None
 
-    def verdict_side(self, first, gap, broken):
+    def verdict_side(self, first, follow_t, broken):
+        """One side of a link: the stagger `first`'s hits leave the victim in when each breaks him
+        (`broken`) or none does, against a follow-up hit at `follow_t` (frames from `first`'s clip
+        start). Every landing hit of `first` before `follow_t` is judged again (`ExecDamage` runs
+        inside a damage state, frame-advantage.md section 1), so a locking hit restarts the escape
+        clock from itself; a counting level adds one to DamageCount unless the row carries
+        atkBehaviorId 9 (`FA.raises_damage_count`), and the roll gate is that count's. `gap` and
+        `hit` are counted from the last hit that locked before the victim got out."""
         level = FA.reaction_level(self.fa, first['atk_row'], broken)
         react = self.react(level)
+        h0 = first['hit_windows'][0][0]
         if react is None:
-            return {'level': level, 'verdict': None}
+            return {'level': level, 'verdict': None, 'gap': round(follow_t - h0, 1), 'hit': h0}
         if not react['locks']:
             return {'level': level, 'escape': 0, 'escape_by': 'not locked',
-                    'verdict': 'blocked by poise' if not broken else 'no hitstun'}
-        esc = {'roll': react['roll'][1], 'guard': react['guard']}
-        esc = {k: v + self.delay for k, v in esc.items() if v is not None}
-        by = min(esc, key=esc.get)
-        e = esc[by]
+                    'verdict': 'blocked by poise' if not broken else 'no hitstun',
+                    'gap': round(follow_t - h0, 1), 'hit': h0}
+        raises = FA.raises_damage_count(self.fa, first['atk_row'])
+        count, state = 0, None
+        for t in landing_hits(first):
+            if t >= follow_t or (state is not None and t >= state[0] + state[1]):
+                break
+            count = (count + (1 if raises else 0)) if react['counts'] else 0
+            esc = {'roll': react['roll'][min(max(count, 1), max(FA.CHAIN_RECOVER_FLAG))],
+                   'guard': react['guard']}
+            esc = {k: v + self.delay for k, v in esc.items() if v is not None}
+            by = min(esc, key=esc.get)
+            state = (t, esc[by], by, count)
+        if state is None:  # the follow-up comes before the first hit (`link` clamps this away)
+            state = (h0, 0, 'not locked', 0)
+        hit, e, by, count = state
+        gap = round(follow_t - hit, 1)
         v = 'true' if gap < e else ('tie' if gap == e else 'roll-out-able')
         # `window`: frames the defender has to start the escape before the follow-up lands;
         # `delay_needed`: the hit-to-reaction delay (never measured) that would make it true.
         return {'level': level, 'escape': e, 'escape_by': by, 'verdict': v,
                 'window': round(max(0.0, gap - e), 1),
-                'delay_needed': int((gap - e) // 1) + 1 if gap >= e else 0}
+                'delay_needed': int((gap - e) // 1) + 1 if gap >= e else 0,
+                'gap': gap, 'hit': hit, 'damage_count': count}
 
     def link(self, first, second, start, lead=0.0, via='l1'):
         """One link A -> B. `start` = frame B's clip starts, from A's clip start."""
@@ -413,16 +456,21 @@ class Model:
             # The follow-up would cut the first attack off before it hits (`INFERRED`: A must land).
             start, clamped = first['hit_windows'][0][1], True
         b0 = second['hit_windows'][0][0]
-        gap = round(start - h0 + lead + b0, 1)
+        follow_t = round(start + lead + b0, 1)
+        on_break = self.verdict_side(first, follow_t, True)
+        on_intact = self.verdict_side(first, follow_t, False)
+        # The gap runs from the hit that last locked the victim on a break (the first hit for a
+        # one-hit opener), the clock `on_break`'s escape is counted on.
+        gap = on_break['gap']
         knock, stop = self.push.get(first['atk_row'], (0.0, 0.0))
         stop_f = round(stop * FPS, 1)
         out = {'first': first['slot'], 'next': second['slot'], 'via': via,
-               'start': round(start, 1), 'first_hit': h0, 'lead_in': lead,
-               'next_first_hit': b0, 'gap': gap, 'gap_hitstop': round(gap + stop_f, 1),
+               'start': round(start, 1), 'first_hit': h0, 'deciding_hit': on_break['hit'],
+               'lead_in': lead, 'next_first_hit': b0, 'gap': gap,
+               'gap_hitstop': round(gap + stop_f, 1),
                'hitstop_frames': stop_f, 'knockback_m': round(knock, 3),
                'clamped_to_hit': clamped,
-               'on_break': self.verdict_side(first, gap, True),
-               'on_intact': self.verdict_side(first, gap, False),
+               'on_break': on_break, 'on_intact': on_intact,
                'pvp_poise': round(self.pvp_poise(first), 1), 'stagger': self.stagger(first)}
         b = out['on_break']
         out['on_break']['robust'] = (b.get('escape') is not None and b['verdict'] == 'true'
@@ -461,31 +509,33 @@ class Model:
                     out.append(lk)
         return out
 
-    def same_links(self, wid):
+    def same_links(self, wid, grip='one'):
         """Same-weapon R1 follow-ups the HKS plays: R1 #n -> #n+1 and jump R1 -> R1 #2 direct,
         the movement attacks and R2s -> R1 #2 through the SubStart clip, R2 #1 -> #2 with its
-        release lead-in."""
-        rr = self.rows(wid)
+        release lead-in. `grip` 'both' reads the two-handed slots and SubStart clips."""
+        rr = self.rows(wid, grip)
+        p = '2h_' if grip == 'both' else ''
         out = []
-        sub = self.substart(wid)
+        sub = self.substart(wid, grip)
         for key in OPENERS:
-            a = rr.get(key)
+            a = rr.get(p + key)
             if a is None:
                 continue
             ready = a['cancel_frame'].get('r1')
             fk = follow_key(key)
             lk = None
             if fk:
-                b = rr.get(fk[0])
+                b = rr.get(p + fk[0])
                 if fk[1]:
                     lk = b and sub is not None and self.link(a, b, ready, float(sub), 'r1 via SubStart')
                 else:
                     lk = b and self.link(a, b, ready, 0.0, 'r1 (4/115)')
             if lk:
                 out.append(lk)
-            if key == 'r2_1' and rr.get('r2_2') and rr['r2_2'].get('release_lead_in') is not None:
-                lk = self.link(a, rr['r2_2'], a['cancel_frame'].get('r2'),
-                               rr['r2_2']['release_lead_in'], 'r2 (release lead-in)')
+            r22 = rr.get(p + 'r2_2')
+            if key == 'r2_1' and r22 and r22.get('release_lead_in') is not None:
+                lk = self.link(a, r22, a['cancel_frame'].get('r2'), r22['release_lead_in'],
+                               'r2 (release lead-in)')
                 if lk:
                     out.append(lk)
         return out
@@ -561,8 +611,11 @@ class Stagger:
                     v for v in (react['roll'].get(c), react['guard']) if v is not None]
                 escapes.append(float(min(gates) + m.delay) if gates else 0.0)
             knock, stop = m.push.get(atk_row, (0.0, 0.0))
+            # `raises`: whether a break by this row moves DamageCount on (False for atkBehaviorId
+            # 9, `FA.raises_damage_count`), so a consumer that counts breaks knows which gate is next.
             self._memo[atk_row] = {'level': level, 'escape': escapes[0], 'escapes': escapes,
-                                   'push': float(knock or 0.0), 'hitstop': round((stop or 0.0) * FPS, 1)}
+                                   'push': float(knock or 0.0), 'hitstop': round((stop or 0.0) * FPS, 1),
+                                   'raises': FA.raises_damage_count(m.fa, atk_row)}
         return self._memo[atk_row]
 
 
@@ -1150,7 +1203,7 @@ def selftest():
     hks = psg().HKS_DECOMPILE
     if os.path.exists(hks):
         text = open(hks, encoding='utf-8', errors='replace').read()
-        src = 'COMMUNITY Smithbox c0000.hks'
+        src = 'decompiled c0000.hks ' + os.path.basename(os.path.dirname(hks))
 
         def body(fn):
             i = text.find(f'function {fn}()')
@@ -1165,8 +1218,11 @@ def selftest():
               ('ATTACK_REQUEST_DUAL_RIGHT' in req, 'IsWeaponCanGuard' in req,
                'ATTACK_REQUEST_LEFT_HEAVY' in req), (True, True, True), src)
         sub = body('AttackRightLightSubStart_onUpdate')
+        # The 1.08.1 decompile names the call `GetEventEzStateFlag`, the 1.17.2 one `env(301, ...)`
+        # (TAE event 227, `EventEzStateFlag<HKS_env301>`).
         check('SubStart moves to R1 #2 on EzState flag 0 or anim end',
-              ('GetEventEzStateFlag, 0' in sub, '"W_AttackRightLight2"' in sub), (True, True), src)
+              ('GetEventEzStateFlag, 0' in sub or 'env(301, 0)' in sub, '"W_AttackRightLight2"' in sub),
+              (True, True), src)
     else:
         skips.append('HKS decompile absent: ' + hks)
 
@@ -1201,8 +1257,19 @@ def selftest():
     check('a follow-up that would start before the first hit is clamped to the hit end',
           model.link(fake_a, fake_b, 4)['start'], 12, 'rule')
     check('gap 24 against middle escape 25 is true, 25 tie, 26 roll-out-able',
-          [model.verdict_side(fake_a, g, True)['verdict'] for g in (24, 25, 26)],
+          [model.verdict_side(fake_a, 10 + g, True)['verdict'] for g in (24, 25, 26)],
           ['true', 'tie', 'roll-out-able'], 'rule')
+    # A second landing hit locks again and restarts the clock (ExecDamage per hit, `VERIFIED`); a
+    # counting row moves DamageCount to 2 (middle roll at 10), an atkBehaviorId-9 row leaves it
+    # (Witching Hour Slash's 700000273: roll at 25 again).
+    two = [{'frames': (10, 12), 'hits': 1}, {'frames': (20, 22), 'hits': 1}]
+    multi = [model.verdict_side({**fake_a, 'atk_row': r, 'hit_window_detail': two}, 40, True)
+             for r in (run['atk_row'], 700000273)]
+    check('two hits: the second restarts the stagger; DamageCount 2 vs 0 under atkBehaviorId 9',
+          [(s['hit'], s['damage_count'], s['escape'], s['gap'], s['verdict']) for s in multi],
+          [(20, 2, 10, 20, 'roll-out-able'), (20, 0, 25, 20, 'true')], 'rule + regulation')
+    check('a landing hit at or after the follow-up is not counted',
+          model.verdict_side({**fake_a, 'hit_window_detail': two}, 20, True)['hit'], 10, 'rule')
     # The stagger helpers the interrupt and exchange models charge a break with.
     st = Stagger()
     s = st(run['atk_row'])

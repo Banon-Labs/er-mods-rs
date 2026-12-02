@@ -42,7 +42,9 @@ DEFAULT_FILE = os.environ.get(
     "ER_HKS_FILE",
     os.path.join(
         os.path.expanduser("~"),
-        "er-extract/LOOK_HERE_ALL_ASSETS_20260713/action/script/c0000.hks",
+        # The installed 1.17.2 extract (sha256 bb8e5e9d...); the July LOOK_HERE_ALL_ASSETS copy
+        # is an older build (b71ada3b...).
+        "er-extract/1172-20261021/action/script/c0000.hks",
     ),
 )
 
