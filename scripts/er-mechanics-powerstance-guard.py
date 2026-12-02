@@ -116,10 +116,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import er_corpus  # noqa: E402  the corpus floor every mirror read goes through
 CACHE = os.path.expanduser('~/.cache/er-build-planner')
-#: Smithbox's decompiled player behavior script, used only as a `COMMUNITY` cross-check.
+#: A decompile of the player behavior script, used only as a text cross-check: by default the
+#: one made from the installed 1.17.2 extract (`HKS_COMPILED` below). The old default, Smithbox's
+#: 1.08.1 copy in a deleted worktree, no longer existed, so every check on it was skipped.
 HKS_DECOMPILE = os.environ.get('ER_C0000_HKS', os.path.expanduser(
-    '~/projects/er-effects-rs-main-compare/.worktrees/no-death-loss-body/.deps/Smithbox/'
-    'Documentation/ER/c0000.hks'))
+    '~/er-extract/1172-20261021-hks-decompiled/c0000.dec.lua'))
 #: The installed build's compiled player behavior script (1.17.2 extract), which the selftest reads
 #: for the guard reaction's regeneration stop (`GUARD_REACTION_REGEN_PAUSE`).
 HKS_COMPILED = os.environ.get('ER_HKS_FILE', os.path.expanduser(

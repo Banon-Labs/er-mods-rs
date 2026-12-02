@@ -154,7 +154,10 @@ if ! fresh "$P-embed.json" "$P-main.json" "$P-inbuild.json" "$P-fixed.json" "$P-
     python3 scripts/er-mechanics-weapon-embed.py ${FIGHT:+--fight "$FIGHT"} --build "$B" --ash-rows "$P-main.json" "$P-inbuild.json" \
         "$P-fixed.json" --reuse "$P-embed0.json" --jobs "$JOBS" --out "$P-embed.json" > "$P-embed.log" 2>&1
 fi
-if ! fresh "$P-true-combos.jsonl" "$P-wieldable.txt"; then
+# The sweep and every model it reads are inputs: a fix to a link model must not leave old combos in use.
+if ! fresh "$P-true-combos.jsonl" "$P-wieldable.txt" scripts/er-mechanics-true-combo-sweep.py \
+        scripts/er-mechanics-combo.py scripts/er-mechanics-frame-advantage.py scripts/er-mechanics-attacks.py \
+        scripts/er-mechanics-ashes.py scripts/er-hks-disasm.py; then
     step "7a true combos"
     python3 scripts/er-mechanics-true-combo-sweep.py "$P-wieldable.txt" > "$P-true-combos.jsonl" 2> "$P-true-combos.err"
 fi

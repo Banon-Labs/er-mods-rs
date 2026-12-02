@@ -29,7 +29,17 @@ to max two toughness updates later (0x140487490, `field_0x2a` -> `field_0x2b`).
 When the defender can act again (`TAE` windows, `COMMUNITY` gates): R1/R2/guard/move use the
 same JumpTable input and cancel pairs as `er-mechanics-attacks.py`. Rolling out of small,
 middle, large, push and minimum also needs `GetEventEzStateFlag(n)` (TAE event 227), with n
-chosen by the HKS `DamageCount` of consecutive staggers: 1 -> flag 2, 2 -> 3, 3 -> 4, 4+ -> 5.
+chosen by the HKS `DamageCount` of consecutive staggers: 1 -> flag 2, 2 -> 3, 3 -> 4, 4+ -> 5
+(`ExecEvasion`, `VERIFIED` in the installed 1.17.2 bytecode: `DamageCount <= 1` takes flag 2, so a
+count of 0 gates as 1).
+
+A hit does not always raise `DamageCount` (`VERIFIED`, installed 1.17.2 `c0000.hks`,
+`CalcDamageCount` instrs 5-20, src 4495-4497): when `env(334, 9)` is true the function sets
+`UseChainRecover = 1` and returns, and only otherwise adds one (instrs 21-34). `env(334, n)` is
+true when the received hit's AtkParam `atkBehaviorId` (+0x82) or `atkBehaviorId_2` (+0x194) is n
+(HksEnv case 0x44, handler 0x140411c87, comparing `actionFlag+0x24` / `+0x25`, written at
+0x140446285). `raises_damage_count` applies it; 1731 AtkParam_Pc rows carry 9 in the first field
+and 13 in the second on regulation 1.17.3.
 
 Usage:
 
@@ -62,11 +72,12 @@ TAE_SCAN = _load('er_tae_event_scan', 'er-tae-event-scan.py')
 PR = ATTACKS.PR
 FPS = ATTACKS.TAE_FPS
 
-#: Installed compiled `c0000.hks`, used only to check that the names the 1.08.1 decompile
-#: relies on still exist in the build that is installed.
+#: Installed compiled `c0000.hks` (the 1.17.2 extract, sha256 bb8e5e9d...; the July
+#: `LOOK_HERE_ALL_ASSETS_20260713` copy is an older build), read by the selftest for the names
+#: the 1.08.1 decompile relies on and for `CalcDamageCount`'s `env(334, 9)` bypass.
 INSTALLED_HKS = os.environ.get(
     'ER_PLAYER_HKS',
-    os.path.expanduser('~/er-extract/LOOK_HERE_ALL_ASSETS_20260713/action/script/c0000.hks'))
+    os.path.expanduser('~/er-extract/1172-20261021/action/script/c0000.hks'))
 
 # 2.7.2.0 addresses in `eldenring-deobf-1.17.2.bin`. Names come from the named 1.16.2 Ghidra
 # dump on :8765; each function here decodes to the same instructions as its 1.16.2 namesake
@@ -99,12 +110,17 @@ TAE_JUMP_TABLE, TAE_EZSTATE_FLAG = 0, 227
 JT_IFRAMES = 8
 #: HKS `ExecEvasion` (decompile, `COMMUNITY`): consecutive-stagger count -> EzState flag the roll needs.
 CHAIN_RECOVER_FLAG = {1: 2, 2: 3, 3: 4, 4: 5}
+#: `CalcDamageCount` (module docstring): `env(ENV_ATK_BEHAVIOR, CHAIN_RECOVER_BEHAVIOR)` true means
+#: the hit leaves `DamageCount` as it was.
+ENV_ATK_BEHAVIOR, CHAIN_RECOVER_BEHAVIOR = 334, 9
+ATK_BEHAVIOR_FIELDS = ('atkBehaviorId', 'atkBehaviorId_2')
 
 #: Damage level -> (name, behavior-graph event, clips it plays, counts toward DamageCount).
 #: Clip lists are `scripts/er-behbnd-attack-map.py` output for `c0000.behbnd` (`TAE`). The
 #: level number <-> event pairing is the HKS `ExecDamage` branch (`COMMUNITY`), and it agrees
 #: with the `Lv<n>` in every state name. Large plays `DamageLarge2` (5350..5353) instead when
-#: `env(GetBehaviorID, 3)` is true, which was not traced.
+#: `env(334, 3)` is true: an AtkParam `atkBehaviorId` / `atkBehaviorId_2` of 3 (the HksEnv case
+#: `CHAIN_RECOVER_BEHAVIOR` reads). `reaction` takes it as `large2`; no caller passes it yet.
 LEVELS = {
     0: ('none', 'W_AddDamageLv0 (additive)', (10000, 10001, 10002), False),
     1: ('small', 'W_DamageLv1_Small', tuple(5100 + 10 * d + i for d in range(4)
@@ -242,7 +258,8 @@ class Tables:
             return {r['id']: r for r in rows}
 
         self.reg = reg
-        self.atk = table('AtkParam_Pc', ['dmgLevel', 'dmgLevel_vsPlayer', 'finalDamageRateId'])
+        self.atk = table('AtkParam_Pc', ['dmgLevel', 'dmgLevel_vsPlayer', 'finalDamageRateId',
+                                         *ATK_BEHAVIOR_FIELDS])
         self.final_rate = table('FinalDamageRateParam')
         self.toughness = table('ToughnessParam')
         wanted = {r['spEffectId'] for r in self.toughness.values()}
@@ -264,6 +281,14 @@ def hit_level(atk):
     """`ChrIns::GetDamageLevel` for a player defender."""
     vs_player = atk.get('dmgLevel_vsPlayer') or 0
     return remap(vs_player, atk['dmgLevel']) if vs_player else atk['dmgLevel']
+
+
+def raises_damage_count(tables, atk_row):
+    """Whether a counting damage level from this AtkParam row adds one to the defender's
+    `DamageCount`: False when either `atkBehaviorId` field is `CHAIN_RECOVER_BEHAVIOR` (module
+    docstring). An unknown row counts, as every hit did before the bypass was read."""
+    atk = tables.atk.get(atk_row) or {}
+    return all(atk.get(f) != CHAIN_RECOVER_BEHAVIOR for f in ATK_BEHAVIOR_FIELDS)
 
 
 def reaction_level(tables, atk_row, poise_broken, toughness_row=0):
@@ -318,9 +343,10 @@ def advantage(slot, react, count=1, delay=0):
 
 #: Follow-ups the HKS plays by default (`COMMUNITY`, `AttackBoth/RightLight<n>_onUpdate`,
 #: `AttackBoth/RightHeavy1End_onUpdate`): R1 #n -> R1 #n+1 and uncharged R2 #1 -> R2 #2.
-#: R1 -> R2, crouch R1 -> R1 and rolling R1 -> R1 go through `*SubStart` clips (030080..,
-#: 032080.., 032501) that carry no hitbox; their lead-in to the next hitting clip was not
-#: traced, so those pairs are not reported.
+#: The R2s and movement attacks -> R1 #2 go through `*SubStart` clips (030080.., 032080..) that
+#: carry no hitbox; this module does not report them. `er-mechanics-combo.Model.same_links`
+#: does, with the SubStart lead-in (`substart_lead`: EzState flag 0, else the clip's end), and
+#: `er-mechanics-true-combo-sweep.py` writes both, and the weapon's skill into R1 / R2 #1.
 #:
 #: R2 #1 -> R2 #2 is not a direct link either. `AttackRightHeavy1End_onUpdate` sends R2 to
 #: `W_AttackRightHeavy2Start` (c0000.hks line 7778), and `AttackRightHeavy2Start_onUpdate`
@@ -417,6 +443,8 @@ def slot_profile(reg, tables, weapon_id, grip='one', slots=None, delay=0, count=
             'pvp_sa_rate': fdr.get('saRate'),
             'dmg_level': atk['dmgLevel'], 'dmg_level_vs_player': atk['dmgLevel_vsPlayer'],
             'reaction_on_break': broken, 'reaction_poise_intact': intact,
+            # False: the hit leaves DamageCount as it was, so `count` is the earlier hits' alone.
+            'raises_damage_count': raises_damage_count(tables, r['atk_row']),
             'on_break': advantage(r, react(broken), count, delay) if react(broken) else None,
             'on_intact': advantage(r, react(intact), count, delay) if react(intact) else None,
         }
@@ -585,7 +613,22 @@ def selftest():
     check('poise intact: exlarge -> small blow, small blow -> middle, ex blast -> exlarge',
           (intact[4], intact[7], intact[10]), (7, 2, 4), 'derived')
 
-    # 4. The installed compiled HKS still carries the names the 1.08.1 decompile uses.
+    # 3b. The DamageCount bypass: the fields `env(334, n)` compares, and the rows that carry 9.
+    for modern in (True, False):
+        fields, _ = PR.layout(PR.paramdef('ATK_PARAM_ST', modern))
+        offs = {f['name']: f['off'] for f in fields}
+        check(f'AtkParam atkBehaviorId / _2 at 0x82 / 0x194 (modern={modern})',
+              [offs.get(n) for n in ATK_BEHAVIOR_FIELDS], [0x82, 0x194],
+              'Smithbox paramdef vs HksEnv case 0x44 (actionFlag+0x24 / +0x25, 0x140446285)')
+    check('AtkParam_Pc rows with atkBehaviorId 9 / atkBehaviorId_2 9',
+          tuple(sum(r[f] == CHAIN_RECOVER_BEHAVIOR for r in tables.atk.values())
+                for f in ATK_BEHAVIOR_FIELDS), (1731, 13), src)
+    check("Witching Hour Slash's two middle hits leave DamageCount, its large third raises it",
+          [raises_damage_count(tables, r) for r in (700000273, 700000274, 700000275)],
+          [False, False, True], src)
+
+    # 4. The installed compiled HKS still carries the names the 1.08.1 decompile uses, and
+    #    CalcDamageCount returns before the increment when env(334, 9) is true.
     if os.path.exists(INSTALLED_HKS):
         with open(INSTALLED_HKS, 'rb') as handle:
             blob = handle.read()
@@ -593,6 +636,24 @@ def selftest():
                      b'W_DamageLv1_Small', b'W_DamageLv8_Minimum', b'DamageCommonFunction'):
             check(f'installed c0000.hks has {name.decode()}', name in blob, True,
                   'installed HKS bytecode')
+        hks = sys.modules.get('er_hks_disasm')
+        if hks is None:  # its dataclasses look their module up in sys.modules
+            spec = importlib.util.spec_from_file_location(
+                'er_hks_disasm', os.path.join(HERE, 'er-hks-disasm.py'))
+            hks = sys.modules['er_hks_disasm'] = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hks)
+        _data, _end, _hdr, main = hks.parse_file(INSTALLED_HKS)
+        hks.name_functions(main)
+        calc = next((f for f in hks.walk(main) if f.name == 'CalcDamageCount'), None)
+
+        def k(i):
+            ins = calc.instrs[i]
+            return (ins.name, calc.consts[ins.bx] if ins.name.startswith('LOADK') else None)
+        check('CalcDamageCount: env(334, 9) == TRUE sets UseChainRecover and returns before the add',
+              calc and [k(7), k(8), k(16), calc.instrs[19].name, k(23), calc.instrs[28].name],
+              [('LOADK', ENV_ATK_BEHAVIOR), ('LOADK', CHAIN_RECOVER_BEHAVIOR),
+               ('LOADK', 'UseChainRecover'), 'RETURN', ('LOADK', 'DamageCount'), 'ADD'],
+              'installed HKS bytecode (er-hks-disasm), src 4495-4500')
     else:
         skips.append('installed HKS: ' + INSTALLED_HKS + ' absent')
 

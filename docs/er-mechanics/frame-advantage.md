@@ -113,14 +113,30 @@ once per frame).
   `ExecEventNoReset` on the additive state machine `AddDamageLv0_SM` (clips `a000_010000..2`), and
   returns FALSE, so the caller's state is not changed. Those clips carry no JumpTable events at all
   (TAE), so they cannot close any action window.
-- Levels 1, 2, 3, 5, 8 (and weak point) call `CalcDamageCount` (`DamageCount += 1`,
-  `UseChainRecover = 1`) and fire `W_DamageLv<n>_...`. Levels 4, 6, 7, 9, 10, 11 call
-  `ResetDamageCount`.
-- Large plays `W_DamageLarge2` (5350..) instead of `W_DamageLv3_Large` when
-  `env(GetBehaviorID, 3)` is true. What behavior id 3 is was not traced; both are in the table.
+- Levels 1, 2, 3, 5, 8 (and weak point) call `CalcDamageCount` and fire `W_DamageLv<n>_...`.
+  Levels 4, 6, 7, 9, 10, 11 call `ResetDamageCount` (`DamageCount = 0`, `UseChainRecover = 0`).
+  The level numbers are the `DAMAGE_LEVEL_*` constants 0-11 of `common_define.hks` (NONE, SMALL,
+  MIDDLE, LARGE, EXLARGE, PUSH, FLING, SMALL_BLOW, MINIMUM, UPPER, EX_BLAST, BREATH; the
+  extracted 1.17.2 decompile, `~/er-extract/1172-20261021-hks-decompiled/common_define.dec.lua`).
+- `CalcDamageCount` does not always count (VERIFIED, installed 1.17.2 `c0000.hks`, sha256
+  `bb8e5e9d...`, instrs 5-20, src 4495-4497): when `env(334, 9)` is true it sets
+  `UseChainRecover = 1` and returns with `DamageCount` unchanged; otherwise it adds one and sets
+  `UseChainRecover = 1` (instrs 21-34). `env(334, n)` is true when the received hit's AtkParam
+  `atkBehaviorId` (+0x82) or `atkBehaviorId_2` (+0x194) equals n (HksEnv case 0x44, handler
+  0x140411c87, comparing `actionFlag+0x24` / `+0x25`, which 0x140446285 writes). On regulation
+  1.17.3, 1731 AtkParam_Pc rows carry 9 in `atkBehaviorId` and 13 in `atkBehaviorId_2`, among
+  them Witching Hour Slash's two middle hits (700000273 / 274). `ExecEvasion` gates a count of 0
+  as 1 (`DamageCount <= 1`), so such a hit keeps the gate the earlier hits set.
+  `er-mechanics-frame-advantage.raises_damage_count` applies it; its selftest reads the bytecode.
+- Large plays `W_DamageLarge2` (5350..) instead of `W_DamageLv3_Large` when `env(334, 3)` is
+  true: an AtkParam `atkBehaviorId` or `atkBehaviorId_2` of 3 (the same HksEnv case). Both are in
+  the table; no model picks `DamageLarge2` yet.
 - `ExecDamage` is called from `ExecPassiveAction`, which every damage state runs first each update
   through `DamageCommonFunction`, so a hit taken during a stagger is evaluated again: a level-0
-  hit (poise refilled) leaves the stagger running, a new break restarts it.
+  hit (poise refilled) leaves the stagger running (it only plays the additive flinch), a new break
+  restarts it. The escape clock therefore counts from the last hit that locked a damage state
+  (VERIFIED in the installed 1.17.2 bytecode), which `er-mechanics-combo.Model.verdict_side` and
+  the sweep's `stagger_walk` follow.
 - Guarded hits branch to guard reactions (`GetGuardLevelAction`), not covered here.
 
 ## 2. Reaction timings (TAE, `a00.tae`; `--reactions`)
@@ -173,8 +189,9 @@ id). In `a000_005100` flag 2 opens on frame 10, 3 on 7, 4 on 4, 5 on 0 (TAE). `D
 cleared by rolling, backstepping, jumping, and by any action taken out of a damage state
 (`DamageCommonFunction`), so it counts staggers taken back to back without acting. The installed
 1.17.1 `c0000.hks` contains `UseChainRecover`, `DamageCount`, `DamageCommonFunction`,
-`ExecAddDamage`, `W_AddDamageLv0` and the stagger events (selftest); that the gate logic itself is
-unchanged since 1.08.1 is not proven.
+`ExecAddDamage`, `W_AddDamageLv0` and the stagger events (selftest). The ladder above is the
+installed 1.17.2 `ExecEvasion` (src 3911-3929: `DamageCount <= 1` -> flag 2, `== 2` -> 3, `== 3`
+-> 4, else 5); a hit with `atkBehaviorId` 9 does not move the count (section 1).
 
 ## 4. Frame advantage per attack slot
 
@@ -317,12 +334,60 @@ tie without the lead-in to 1 true and 1 tie with it, both Raptor Talons (2H 24.9
 - `tie` = the follow-up lands on the same frame the roll can start; the order of the hit and the
   defender's behavior update on that frame decides, and it was not traced.
 - If the follow-up also breaks poise (it has to reach the full pool again, section 1), the
-  stagger restarts at that hit with `DamageCount` + 1, and the next gap is judged against the
-  earlier gate (`--count 2`: small 7, middle 10, large 15). Back-to-back breaks therefore get
+  stagger restarts at that hit with `DamageCount` + 1 (+ 0 for an `atkBehaviorId` 9 hit, section
+  1, whose slot record carries `raises_damage_count: false`), and the next gap is judged against
+  the earlier gate (`--count 2`: small 7, middle 10, large 15). Back-to-back breaks therefore get
   easier to roll out of, which is what the gate exists for.
-- Not modelled: R1 -> R2, crouch/rolling R1 -> R1. The HKS sends those through `*SubStart` clips
-  (`030080..030091`, `032080..032091`, `032501`) that carry no hitbox in these categories (TAE), and
-  the lead-in from them to the hitting clip was not traced.
+- Not modelled by `frame-advantage.py`: the R2s and movement attacks -> R1 #2, which the HKS sends
+  through `*SubStart` clips (`030080..030091`, `032080..032091`) that carry no hitbox (TAE).
+  `er-mechanics-combo.Model.same_links` models them, with the SubStart lead-in
+  (`substart_lead`: the clip's EzState flag 0, else its end; its selftest checks the move to R1 #2),
+  and `er-mechanics-true-combo-sweep.py` writes them as `substart` lines. Over the 605 base weapons
+  (2026-12-01), 23 one-handed and 17 two-handed are true on a break, the axes', claws' and estocs'
+  charged R2 -> R1 #2 among them: Battle Axe 33.9 against 35 one-handed, 32.9 two-handed.
+
+### A weapon's skill into R1 / R2 #1
+
+`er-mechanics-true-combo-sweep.py` (`skill` lines) measures a one-shot skill's opening, its early
+release (SpEffect 100285) and its follow-ups into the attack the behavior script plays out of them.
+The route is `VERIFIED` in the compiled `c0000.hks` (`er-hks-disasm.py --dump`), and the sweep runs
+the state functions' bytecode rather than copying their lists:
+
+- `SwordArtsOneShot_onUpdate` loads R1 #1 / R2 #1 Start for both grips (instrs 29-32) and passes them
+  to `ArtsCommonFunction(r1, r2, l1, l2, b1, b2, ...)`, which calls `ExecAttack`.
+- In a 100054 / 100055 window R1, and in 100050 / 100051 R2, plays the skill's follow-up instead
+  (`W_SwordArtsOneShotComboEnd(_2)`, instrs 33-78).
+- After those, R1 is overridden by skill type (`c_SwordArtsID` = `swordArtsTypeNew`): the rolling R1
+  for 157 and 113 (instrs 79-88), R1 #2 for 1, 2, 6, 7, 65, 130, 131, 170, 171, 191, 198, 243, 283,
+  300 and 370 (instrs 89-150). Stamp (Upward Cut) is type 6, so its opening's R1 is R1 #2.
+- `SwordArtsChargeCancelEarly_onUpdate` (the tap) has its own R1 #2 list, 198, 283, 300 and 370, and
+  `SwordArtsOneShotComboEnd_onUpdate` sends R1 to the rolling R1 for 113 only.
+- The R2 target is a Start clip, so the R2 pays `release_lead_in` (above).
+
+A skill hits more than once, and section 1 decides which hit the gap counts from: each hit is
+evaluated again inside a stagger, a hit that empties the (refilled) pool restarts the stagger with
+`DamageCount` + 1 (+ 0 when its AtkParam carries `atkBehaviorId` 9), and one that does not leaves it
+running. So the verdict depends on the victim's poise. Sword of Night's Witching Hour Slash: its
+opening hits at f54 and f60 for 189 PvP poise each (AtkParam 700000273 / 274: poise 7,
+`FinalDamageRateParam` 10000 `saRate` 2.7, middle, `atkBehaviorId` 9, so neither moves
+`DamageCount`) and at f73 for 351 (700000275, large, `atkBehaviorId` 0), and R1 / R2 open at f86.
+
+| victim menu poise | what the hits do | R1 #1 (f99) / R2 #1 (f101) |
+|---|---|---|
+| up to 189 | break at f54 (escape f79), again at f60 (DamageCount still 0: escape 25, f85), again at f73 (large, DamageCount 1: escape 35, f108) | gap 26 / 28 against 35: true |
+| 189 - 351 | break at f60 (escape f85), again at f73 (large, DamageCount 1: escape f108) | true |
+| 351 - 378 | break at f60 (escape f85); f73 leaves the refilled pool | free at f85: no |
+| 378 - 729 | break at f73 (large, escape 35, f108) | gap 26 / 28 against 35: true |
+| over 729 | no break | no |
+
+Two-handed, R1 #1 lands at gap 27, R2 #1 at 28, over the same ranges. Every build of the RL 140-160
+pool is under 133.3 (`er-mechanics-combo.Model.poises`), so the link is true against all of them
+(`stagger` 1.0). The tap 040001 is true for 0 - 175.5 and 189 - 364.5. The previous table, which let
+every middle and large hit add to `DamageCount`, freed a victim of up to 351 at f70 or f88 and found
+the link true against none of the pool; the bypass was read from the installed bytecode on
+2026-12-01. Not established: whether the pool refills between a skill's hits for any reason other
+than a break (`INFERRED` it does not; the refill timer is 30 s), bullets (left out; whether Witching
+Hour Slash fires one was not read), knockback out of reach (not applied).
 
 ## 6. Trades against hyperarmor
 

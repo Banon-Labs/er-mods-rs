@@ -614,7 +614,7 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
     ),
     'er-mechanics-frame-advantage.py': (
         'Tables.__init__', '_frame', '_load', 'clip_timing', 'common_tae', 'ezstate_windows', 'hit_level',
-        'reaction', 'reaction_level', 'remap'
+        'raises_damage_count', 'reaction', 'reaction_level', 'remap'
     ),
     'er-mechanics-infusions.py': (
         '<class>Builder', '_mod'

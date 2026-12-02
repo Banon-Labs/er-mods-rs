@@ -5214,7 +5214,9 @@ def main() -> int:
 
     primary = primary_stats(json.loads(a.build.read_text()))
     # A weapon with a true combo (class-roles `true_combos`) is kept in AOE and Fun whatever its
-    # stats (user, 2026-10-08: Sword of Night is pure DEX but may still one-shot).
+    # stats (a scoring choice, user 2026-10-08). The combos are measured over the build's wieldable
+    # weapons only (pipeline step 7a), so a weapon the build cannot wield has none; Sword of Night,
+    # which data/true-combos.toml once gave every build, measures true against no pool victim.
     true_combo_ws = {w for w, v in ((roles or {}).get("weapons") or {}).items() if v.get("true_combos")}
 
     def fun_fits(p):
