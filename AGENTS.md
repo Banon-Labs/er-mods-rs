@@ -740,6 +740,27 @@ The signal reads the session transcript the same way the push signal does, share
 records spent authorizations in the gitignored `.cupcake/state/commit-authorizations.jsonl`. When
 either guard denies, it names the phrase to ask for.
 
+Finished work that is reported uncommitted is asked for in the same message (user correction
+2026-12-02: "NOW I know why work is getting lost: \"the fix is uncommitted\" and you don't ask me
+to authorize commits on ANYTHING pending"). For hours that day the closing messages said "This is
+uncommitted in `.worktrees/hit-skill-buff`, and the selftests pass" and "The fix is uncommitted in
+`.worktrees/split-watch`" with no ask, and about ten worktrees of tested work piled up where only
+a commit the user pays for could take it. So a closing message that reports work as uncommitted
+names what is pending, in the order it will be committed, and ends with `authorize commit` alone on
+its line, which pays for the first; after each commit the next closer asks again for the next one.
+The phrase inside a sentence hands the user nothing to send, and `authorize <sha>` commits nothing.
+The Stop guard `.cupcake/policies/claude/uncommitted_needs_commit_ask.rego`
+(ER-EFFECTS-UNCOMMITTED-NEEDS-COMMIT-ASK) over `.cupcake/signals/last_assistant_commit_ask.sh`
+(`scripts/cupcake_commit_ask.py --selftest`; `--replay` judges recent closers) halts a closer that
+reports work as uncommitted without that line. It measures before it halts: each path, branch or
+worktree the report names is asked `git status`, and a tree that is clean, gone or outside any
+repository is not pending; a report naming no tree is taken as written. It leaves alone a
+question-only closer (the one-question guard refuses the line beside it) and a turn spending the
+user's `authorize commit` on the tree it reports. A closer that is only the phrase passes it,
+no_unexplained_running_tasks and ER-EFFECTS-PAUSE-NAMES-BLOCKER. Tested by
+`.cupcake/tests/uncommitted_needs_commit_ask_test.rego` and the `commit_ask_*.jsonl` fixtures in
+`scripts/test-cupcake-stop-guards.py`.
+
 This replaces the 2026-07-17 / 2026-07-21 "Commit Timing" section, which told agents to commit after a
 completed runtime run without asking. A completed run is now a reason to ask for `authorize commit`,
 not a reason to commit.

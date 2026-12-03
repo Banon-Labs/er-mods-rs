@@ -29,7 +29,8 @@
 #
 # A closing message that is one question and nothing else (`cupcake_one_question.question_only`)
 # accounts for every task: it ends the turn on the user, and one_question_per_message refuses any
-# statement beside the question.
+# statement beside the question. So does a closer that is only reply phrase lines
+# (`cupcake_turn_scan.reply_phrase_only`, such as `authorize commit` alone).
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT
@@ -80,6 +81,10 @@ try:
     asks_only = oneq.question_only(closing)
 except Exception:
     asks_only = False
+# A closing message that is only a reply phrase line (`authorize commit`, which
+# `ER-EFFECTS-UNCOMMITTED-NEEDS-COMMIT-ASK` asks for) ends the turn on the user's typed reply the same
+# way, and a closer that is only the phrase is what that guard's halt can be answered with.
+asks_only = asks_only or scan.reply_phrase_only(closing)
 
 
 def justified(task_id: str) -> bool:

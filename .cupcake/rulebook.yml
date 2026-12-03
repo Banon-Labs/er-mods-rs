@@ -45,6 +45,14 @@ signals:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_one_question.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_one_question.sh"'
     timeout_seconds: 5
 
+  # Does the closer report finished work as uncommitted, in trees git says are dirty, without a
+  # line holding only `authorize commit`? Read by uncommitted_needs_commit_ask
+  # (ER-EFFECTS-UNCOMMITTED-NEEDS-COMMIT-ASK). Registered for the timeout: it runs `git status` on
+  # the trees the closer names, capped at 3 s in all, plus one `git rev-parse` capped at 1 s.
+  last_assistant_commit_ask:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_commit_ask.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_commit_ask.sh"'
+    timeout_seconds: 8
+
   # The verdict behind ER-EFFECTS-REQUIRE-RUNTIME-EVIDENCE: on a push it runs
   # scripts/check-runtime-evidence.sh, the pre-push hook's own script. Registered for the timeout,
   # like the entry above; every other Bash call answers in three git reads.

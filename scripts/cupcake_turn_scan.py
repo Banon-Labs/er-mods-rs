@@ -538,6 +538,14 @@ def hands_reply_phrase(text: str) -> bool:
     return HANDED_REPLY_LINE_RE.search(text) is not None
 
 
+def reply_phrase_only(text: str) -> bool:
+    """The message is reply phrase lines and nothing else (`authorize commit` alone, as
+    uncommitted_needs_commit_ask asks for once the work was reported). Like a question-only closer
+    it ends the turn on the user's typed reply, so the running-task guard accepts it."""
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    return bool(lines) and all(HANDED_REPLY_LINE_RE.fullmatch(line) for line in lines)
+
+
 # Not part of `blocked_on_user`, which also excuses unfixed diagnoses and unexecuted promises: a
 # commit reply waited on blocks no fix. Only the idle-hold signal reads `hands_reply_phrase` too.
 def blocked_on_user(text: str) -> bool:
