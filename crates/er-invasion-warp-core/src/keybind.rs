@@ -40,7 +40,12 @@ pub const VK_DELETE: VirtualKey = 0x2e;
 /// It has no historical value to preserve, so it is chosen rather than inherited: F3 is
 /// clear of the three warp keys, of the mark pair, and of the game's own bindings.
 pub const VK_F3: VirtualKey = 0x72;
-pub const VK_F4: VirtualKey = 0x73;
+
+/// `VK_HOME` -- the settings panel's default key since 2026-12-02 (user: "lets not keep F4, but
+/// use home instead"). It was F4 before. Home is the default of no other shell in this workspace
+/// (`er_hotkey_conflicts::declared::SHIPPED_DEFAULTS`), and it sits beside the Insert/Delete mark
+/// pair, so the panel and the keys it describes are in one place on the keyboard.
+pub const VK_HOME: VirtualKey = 0x24;
 
 /// `Q` -- what the invasion-bounds popup falls back to on a frame where it cannot read the game's
 /// own key config.

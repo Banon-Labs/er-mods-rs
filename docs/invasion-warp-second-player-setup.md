@@ -75,7 +75,7 @@ line says which check failed and why -- no guessing required.
 
 ## If you are the INVADER -- invading someone at the place you are standing
 
-Edit `er-invasion-warp.toml` in your `ELDEN RING\Game` folder, or press F4 in game and click the
+Edit `er-invasion-warp.toml` in your `ELDEN RING\Game` folder, or press Home in game and click the
 same rows:
 
 ```toml

@@ -18,7 +18,7 @@
 // Each replaces a control that has been measured undriveable, and each is the crate's own export
 // rather than a hook:
 //
-//   set_invade_difficulty   the difficulty's only front end is the F4 panel, which needs a mouse
+//   set_invade_difficulty   the difficulty's only front end is the settings panel, which needs a mouse
 //                           click on a row; there is no key for it
 //   force_search_range      the bounds popup answers row 0 under every agent-driven input tried,
 //                           three times, so `Both near and far` cannot be reached by pressing

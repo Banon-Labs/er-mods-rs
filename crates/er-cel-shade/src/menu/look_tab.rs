@@ -295,7 +295,7 @@ impl Menu {
             tooltip(
                 ui,
                 &[
-                    "The key that opens and closes this panel: a key name such as F6, Home or \
+                    "The key that opens and closes this panel: a key name such as F6, End or \
                    ctrl+F6, then Enter. Save keeps it for next time.",
                 ],
             );

@@ -65,7 +65,7 @@ blocked_blocks = []
 mark_key = "Insert"
 unmark_key = "Delete"
 
-# Flips `enabled` and saves. F4 opens the in-game settings panel, which shows every key in this
+# Flips `enabled` and saves. Home opens the in-game settings panel, which shows every key in this
 # file and writes each change straight back here.
 enable_toggle_key = "F3"
-settings_key = "F4"
+settings_key = "Home"

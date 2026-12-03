@@ -43,6 +43,7 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -226,30 +227,65 @@ def read_computed() -> dict[str, str]:
     return blocks
 
 
-def collect() -> None:
-    """Re-run the collector and write its output to the tracked file."""
-    build_run = subprocess.run(
-        ["cargo", "build", "-p", COLLECTOR],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=25,
-        check=False,
-    )
-    if build_run.returncode != 0:
-        raise Failure(f"cargo build -p {COLLECTOR} failed:\n{build_run.stderr}")
-    run = subprocess.run(
-        [str(REPO_ROOT / "target" / "debug" / COLLECTOR)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=25,
-        check=False,
-    )
+#: The limit on running the built collector, which only prints text it assembles from constants.
+#: The build before it has no limit: how long a build takes depends on what the target cache
+#: holds, and cargo ends on its own with an exit code either way. A 25 s build limit stood here
+#: until 2026-12-02, when a cold build took 45.72 s, the limit raised `TimeoutExpired`, and
+#: config-defaults.txt kept the previous shipped text.
+COLLECTOR_RUN_TIMEOUT_S = 25
+#: The build is waited on in steps of this long until cargo exits, so no single wait is unbounded
+#: while the build as a whole still has no limit.
+BUILD_WAIT_STEP_S = 25
+
+
+def collect(
+    build: list[str] | None = None,
+    binary: list[str] | None = None,
+    out: Path | None = None,
+) -> None:
+    """Re-run the collector and write its output to the tracked file.
+
+    Every way this can fail raises `Failure` before `out` is touched, and says that it was not
+    changed, so a failed refresh never passes for a done one. The arguments exist for the
+    selftest; a real run passes none."""
+    build = build or ["cargo", "build", "-p", COLLECTOR]
+    binary = binary or [str(REPO_ROOT / "target" / "debug" / COLLECTOR)]
+    out = out or COMPUTED_TEXT
+    unchanged = f"{out.name} was not changed"
+    # cargo's own progress and errors go straight to the terminal: a build with no limit has to be
+    # seen to be working.
+    try:
+        build_proc = subprocess.Popen(build, cwd=REPO_ROOT)
+    except OSError as error:
+        raise Failure(f"`{' '.join(build)}` could not start: {error}; {unchanged}") from error
+    while True:
+        try:
+            build_code = build_proc.wait(timeout=BUILD_WAIT_STEP_S)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    if build_code != 0:
+        raise Failure(
+            f"`{' '.join(build)}` exited {build_code} (its output is above); {unchanged}"
+        )
+    try:
+        run = subprocess.run(
+            binary,
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=COLLECTOR_RUN_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise Failure(f"{COLLECTOR} ran past {COLLECTOR_RUN_TIMEOUT_S} s; {unchanged}") from error
+    except OSError as error:
+        raise Failure(f"{COLLECTOR} could not start: {error}; {unchanged}") from error
     if run.returncode != 0:
-        raise Failure(f"{COLLECTOR} failed:\n{run.stderr}")
-    COMPUTED_TEXT.write_text(run.stdout, encoding="utf-8")
-    print(f"wrote {COMPUTED_TEXT.relative_to(REPO_ROOT)} ({len(run.stdout)} bytes)")
+        raise Failure(f"{COLLECTOR} exited {run.returncode}:\n{run.stderr}{unchanged}")
+    out.write_text(run.stdout, encoding="utf-8")
+    shown = out.relative_to(REPO_ROOT) if out.is_relative_to(REPO_ROOT) else out
+    print(f"wrote {shown} ({len(run.stdout)} bytes)")
 
 
 def default_text(name: str, source: dict, computed: dict[str, str]) -> str:
@@ -777,8 +813,32 @@ def selftest() -> int:
     check("dedupe keeps the live value", both[0].default, '"ctrl+b"')
     check("dedupe is not optional", both[0].optional, False)
 
+    # A refresh that fails leaves the tracked file as it was and says so, rather than letting the
+    # previous shipped text pass for a fresh one: a failing build, and a collector that hangs.
+    with tempfile.TemporaryDirectory() as scratch:
+        stale = Path(scratch) / "config-defaults.txt"
+        stale.write_text("stale\n", encoding="utf-8")
+        hang = ["tail", "-f", "/dev/null"]
+        for label, build_cmd, binary_cmd in (
+            ("a failing build", ["false"], ["true"]),
+            ("a hanging collector", ["true"], hang),
+        ):
+            try:
+                global COLLECTOR_RUN_TIMEOUT_S
+                saved, COLLECTOR_RUN_TIMEOUT_S = COLLECTOR_RUN_TIMEOUT_S, 0.5
+                try:
+                    collect(build=build_cmd, binary=binary_cmd, out=stale)
+                finally:
+                    COLLECTOR_RUN_TIMEOUT_S = saved
+                failures.append(f"collect: {label} did not raise")
+            except Failure as failure:
+                if "was not changed" not in str(failure):
+                    failures.append(f"collect: {label} did not say the file was kept: {failure}")
+            if stale.read_text(encoding="utf-8") != "stale\n":
+                failures.append(f"collect: {label} rewrote the file")
+
     # The unescaper, against the two shapes in the tree.
-    continued = 'fn boilerplate_config() -> &\'static str {\n    "# a\\n\\\n# b\\n"\n}\n'
+    continued ='fn boilerplate_config() -> &\'static str {\n    "# a\\n\\\n# b\\n"\n}\n'
     check("continuation", escaped_literal(continued, "boilerplate_config"), "# a\n# b\n")
     windows = 'fn boilerplate_config() -> String {\n    "\\\n# %APPDATA%\\\\EldenRing\\\\x\n"\n}\n'
     check(

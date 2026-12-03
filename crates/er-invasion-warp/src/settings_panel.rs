@@ -28,14 +28,19 @@ use er_invasion_warp_core::local_invasion_config::HotConfig;
 use crate::local_invasion_filter::{CONFIG, config_path, current_config};
 use crate::overlay::{RowControl, SettingEdit, SettingRow, SettingsView};
 
-/// `VK_F4` unless the config moves it -- and it may well need moving, which is why it is a config
-/// key at all. Same fallback rule as every other key in this DLL: an unreadable config costs the
-/// player their lists, never their keyboard.
+/// `VK_HOME` unless the config moves it -- and it may well need moving, which is why it is a
+/// config key at all. Same fallback rule as every other key in this DLL: an unreadable config
+/// costs the player their lists, never their keyboard.
 fn settings_key_in_force() -> i32 {
-    current_config().map_or(er_invasion_warp_core::keybind::VK_F4, |config| {
+    current_config().map_or(er_invasion_warp_core::keybind::VK_HOME, |config| {
         config.settings_key
     })
 }
+
+/// `VK_ESCAPE`, which closes the panel as it closes er-render-scale's menu and this DLL's band
+/// census panel. The game does not see it while the panel is open: `er_overlay_input` takes the
+/// game's keys then (`crate::overlay::set_open`).
+const VK_ESCAPE: i32 = 0x1b;
 
 /// The two rows on this panel that are not config keys.
 ///
@@ -70,6 +75,8 @@ pub struct SettingsKey {
     /// The key the latch above is about. When the config moves the binding, a latch left set says
     /// the new key was already held, and the next poll would swallow a real press.
     latched_key: i32,
+    /// Escape's own latch, so holding it does not close a panel reopened while it is still down.
+    escape_was_down: bool,
 }
 
 impl SettingsKey {
@@ -78,7 +85,8 @@ impl SettingsKey {
         Self::default()
     }
 
-    /// Poll the key and toggle the panel on its falling-to-rising edge.
+    /// Poll the keys: the settings key toggles the panel on its rising edge, Escape closes it, and
+    /// neither acts while another window has focus.
     pub fn poll(&mut self) {
         let key = settings_key_in_force();
         if key != self.latched_key {
@@ -86,15 +94,29 @@ impl SettingsKey {
             self.was_down = false;
         }
         let down = unsafe { GetAsyncKeyState(key) } & KEY_DOWN_MASK != 0;
-        if down && !self.was_down {
-            let opening = !crate::overlay::is_open();
-            crate::overlay::set_open(opening);
+        let escape_down = unsafe { GetAsyncKeyState(VK_ESCAPE) } & KEY_DOWN_MASK != 0;
+        let pressed = down && !self.was_down;
+        let escape_pressed = escape_down && !self.escape_was_down;
+        self.was_down = down;
+        self.escape_was_down = escape_down;
+        if !pressed && !escape_pressed {
+            return;
+        }
+        let open = crate::overlay::is_open();
+        let next = crate::panel_input::next_open(
+            open,
+            crate::drive::game_has_focus(),
+            pressed,
+            escape_pressed,
+        );
+        if next != open {
+            crate::overlay::set_open(next);
             crate::standalone_log(format_args!(
-                "settings-panel: {} by keypress",
-                if opening { "opened" } else { "closed" }
+                "settings-panel: {} by {}",
+                if next { "opened" } else { "closed" },
+                if pressed { "keypress" } else { "Escape" }
             ));
         }
-        self.was_down = down;
     }
 }
 
@@ -121,7 +143,7 @@ pub fn tick(key: &mut SettingsKey) {
 ///
 /// The band census panel arms the same hooks from its draw loop, and both panels share this DLL's
 /// copy of them, but that loop only arms what it draws for: a session where the census panel never
-/// draws would leave F4 opening a panel that takes nothing. Idempotent and cheap once armed.
+/// draws would leave the settings key opening a panel that takes nothing. Idempotent and cheap once armed.
 fn install_input_capture() {
     static ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use std::sync::atomic::Ordering;

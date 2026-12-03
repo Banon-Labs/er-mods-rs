@@ -20,7 +20,7 @@ use crate::gain::DEFAULT_GAIN;
 pub const FILE_NAME: &str = "er-positional-voice.toml";
 
 /// The toggle key when the file does not name one. Clear of every other default in this
-/// workspace: F2 duel rules, F3/F4/F8 invasion warp, F5 render scale, F6 cel shade, F9 NPC
+/// workspace: F2 duel rules, F3/F8/Home invasion warp, F5 render scale, F6 cel shade, F9 NPC
 /// possess, F10 the NPC summons picker.
 pub const DEFAULT_TOGGLE_KEY: &str = "F7";
 

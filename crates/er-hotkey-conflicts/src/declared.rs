@@ -59,7 +59,19 @@ pub const SHIPPED_DEFAULTS: &[Declared] = &[
     row(
         "er_invasion_warp.dll",
         "settings_key in er-invasion-warp.toml [local_invasion]",
-        "F4",
+        "Home",
+    ),
+    row(
+        "er_invasion_warp.dll",
+        "band_census_key in er-invasion-warp.toml [local_invasion]",
+        "F8",
+    ),
+    // Listed although it acts only while the census panel is open: unlike the menu-only keys the
+    // module docs leave out, `band_panel::poll_keys` edge-detects it on every frame, open or not.
+    row(
+        "er_invasion_warp.dll",
+        "band_census_view_key in er-invasion-warp.toml [local_invasion]",
+        "R",
     ),
     row(
         "er_invasion_path.dll",
@@ -117,6 +129,17 @@ pub const SHIPPED_DEFAULTS: &[Declared] = &[
         "er_render_scale.dll",
         "menu_key in er-render-scale.toml",
         "F5",
+    ),
+    row("er_duel_rules.dll", "menu_key in er-duel-rules.toml", "F2"),
+    row(
+        "er_duel_rules.dll",
+        "breaks_key in er-duel-rules.toml",
+        "ctrl+F2",
+    ),
+    row(
+        "er_positional_voice.dll",
+        "toggle_key in er-positional-voice.toml",
+        "F7",
     ),
 ];
 
@@ -179,6 +202,59 @@ mod tests {
             .collect();
         assert_eq!(sharing.len(), 1, "{sharing:?}");
         assert_eq!(sharing[0].module, "er_render_scale.dll");
+    }
+
+    #[test]
+    fn the_invasion_warp_settings_key_is_on_a_key_nothing_else_uses() {
+        // Home with any modifiers: it moved off F4 so no other shell's default shares its key.
+        let Some(home) = parse_chord("Home").ok() else {
+            panic!("Home parses");
+        };
+        let sharing: Vec<&Declared> = SHIPPED_DEFAULTS
+            .iter()
+            .filter(|declared| chord(declared).is_some_and(|chord| chord.vk == home.vk))
+            .collect();
+        assert_eq!(sharing.len(), 1, "{sharing:?}");
+        assert_eq!(
+            sharing[0].setting,
+            "settings_key in er-invasion-warp.toml [local_invasion]"
+        );
+    }
+
+    /// er-cel-shade's help text names example keys for its menu. An example that is another
+    /// shell's default teaches a player to make a collision: it said "Home" until invasion-warp's
+    /// settings key moved there. The texts are read from the source itself, so rewording the
+    /// examples fails here until this list is updated with them.
+    #[test]
+    fn the_cel_shade_help_suggests_no_other_shells_key() {
+        const EXAMPLES: [&str; 3] = ["F6", "End", "ctrl+F6"];
+        const TEXTS: [(&str, &str); 2] = [
+            (
+                "er-cel-shade/src/settings.rs",
+                include_str!("../../er-cel-shade/src/settings.rs"),
+            ),
+            (
+                "er-cel-shade/src/menu/look_tab.rs",
+                include_str!("../../er-cel-shade/src/menu/look_tab.rs"),
+            ),
+        ];
+        for (path, text) in TEXTS {
+            assert!(
+                text.contains("such as F6, End or"),
+                "{path} no longer names the examples this test checks: {EXAMPLES:?}"
+            );
+        }
+        for example in EXAMPLES {
+            let Ok(suggested) = parse_chord(example) else {
+                panic!("{example} parses");
+            };
+            let others: Vec<&Declared> = SHIPPED_DEFAULTS
+                .iter()
+                .filter(|declared| declared.module != "er_cel_shade.dll")
+                .filter(|declared| chord(declared).is_some_and(|other| other.vk == suggested.vk))
+                .collect();
+            assert!(others.is_empty(), "{example} is also {others:?}");
+        }
     }
 
     #[test]

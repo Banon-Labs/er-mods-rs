@@ -127,7 +127,7 @@ reject_notice = false
 
 # ----------------------------------------------------------------------------------------------
 # DIAGNOSTICS BELOW. These six install or withhold hooks so a crash can be attributed to one of
-# them. They are not preferences, they are not shown in the F4 panel, and every one of them is a
+# them. They are not preferences, they are not in the settings panel, and every one of them is a
 # way to break the mod rather than to configure it. Leave them alone unless you are bisecting a
 # crash.
 # ----------------------------------------------------------------------------------------------
@@ -241,7 +241,7 @@ enable_toggle_key = "F3"
 #
 # The file is REGENERATED from the shipped template on every save, so comments you add yourself
 # do not survive a change made in game. Your values do.
-settings_key = "F4"
+settings_key = "Home"
 
 # The band census panel, by NAME, from the same list: how many hosts you could invade right now in
 # each rune level and weapon level band, counted from Steam's lobby list in your own matchmaking
@@ -1445,6 +1445,20 @@ only_players_with_this_mod = true\n";
         assert_eq!(parsed.config.mark_key, crate::keybind::VK_INSERT);
         assert_eq!(parsed.config.unmark_key, crate::keybind::VK_DELETE);
         assert_eq!(parsed.config.enable_toggle_key, crate::keybind::VK_F3);
-        assert_eq!(parsed.config.settings_key, crate::keybind::VK_F4);
+        assert_eq!(parsed.config.settings_key, crate::keybind::VK_HOME);
+    }
+
+    /// Only the default moved off F4. A file that already names a settings key keeps it, F4
+    /// included, because the parsed value is what is in force and the template never overrides it.
+    #[test]
+    fn an_existing_settings_key_survives_the_new_default() {
+        let parsed = parse_local_invasion_config("[local_invasion]\nsettings_key = \"F4\"\n");
+        assert_eq!(parsed.issues, Vec::new(), "{:?}", parsed.issues);
+        assert_eq!(parsed.config.settings_key, 0x73, "VK_F4");
+        let rendered = render_local_invasion_config(&parsed.config);
+        assert!(
+            rendered.contains("settings_key = \"F4\""),
+            "a save must write the player's key back, not the default:\n{rendered}"
+        );
     }
 }
