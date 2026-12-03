@@ -563,6 +563,32 @@ def selftest() -> int:
         ok = got == want
         failures += not ok
         print(f"{'ok  ' if ok else 'FAIL'} sudo of a home program {command!r} -> {got!r}")
+    for command, want in (
+        ("gh pr ready 681 && gh pr checks 681 --watch && gh pr merge 681 --merge",
+         ["gh pr ready 681", "gh pr checks 681 --watch", "gh pr merge 681 --merge"]),
+        ("gh pr ready 681 --repo o/r && gh pr merge 681 -R o/r --merge", []),
+        ("gh pr merge 681 --repo=o/r", []),
+        ("gh issue view 3; gh run watch 9 | tail", ["gh issue view 3", "gh run watch 9"]),
+        ("gh auth status", []), ("git push origin x", []),
+    ):
+        got = gh_without_repo(command)
+        ok = got == want
+        failures += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} gh without --repo {command!r} -> {got!r}")
+    merge_only = {"allow_merge_commit": True, "allow_squash_merge": False, "allow_rebase_merge": False}
+    for command, settings, want in (
+        ("gh pr ready 685 --repo o/r && gh pr merge 685 --repo o/r --squash --delete-branch",
+         merge_only, 1),
+        ("gh pr merge 685 -R o/r -r", merge_only, 1),
+        ("gh pr merge 685 --repo=o/r --merge --delete-branch", merge_only, 0),
+        ("gh pr merge 685 --repo o/r --squash", None, 0),
+        ("gh pr merge 685 --repo o/r --squash", dict(merge_only, allow_squash_merge=True), 0),
+        ("gh pr view 685 --repo o/r --json state", merge_only, 0),
+    ):
+        got = gh_merge_refused(command, settings=lambda repo, s=settings: s if repo == "o/r" else None)
+        ok = len(got) == want
+        failures += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} merge method {command!r} -> {got!r}")
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         for command, code in (("echo out", 0), ("echo err >&2; exit 3", 3)):
@@ -594,6 +620,63 @@ def sudo_home_programs(command: str, which=shutil.which) -> list[tuple[str, str]
         path = which(name)
         if path and path.startswith(home):
             out.append((name, path))
+    return out
+
+
+#: gh subcommands that read the repository from the working directory when `--repo` is absent.
+GH_REPO_SCOPED = ("pr", "issue", "run", "release", "workflow")
+
+
+def gh_without_repo(command: str) -> list[str]:
+    """Each `gh pr|issue|run|release|workflow` step of `command` that names no `--repo` / `-R`. The
+    window's shell starts in `--cwd` (the home directory by default), where gh finds no repository:
+    a merge window answered "fatal: not a git repository" on 2026-12-02."""
+    out = []
+    for step in re.split(r"&&|\|\||[;|]", command):
+        words = step.split()
+        if len(words) >= 2 and words[0] == "gh" and words[1] in GH_REPO_SCOPED:
+            if not any(w in ("--repo", "-R") or w.startswith("--repo=") for w in words):
+                out.append(" ".join(words))
+    return out
+
+
+#: `gh pr merge` method flags and the repository setting that allows each.
+GH_MERGE_METHODS = {"--merge": "allow_merge_commit", "-m": "allow_merge_commit",
+                    "--squash": "allow_squash_merge", "-s": "allow_squash_merge",
+                    "--rebase": "allow_rebase_merge", "-r": "allow_rebase_merge"}
+GH_API_TIMEOUT_S = 15
+
+
+def repo_merge_settings(repo: str) -> dict | None:
+    """The repository's `allow_*` merge settings from the GitHub API, or None when gh cannot say."""
+    try:
+        done = subprocess.run(["gh", "api", f"repos/{repo}"], capture_output=True, text=True,
+                              timeout=GH_API_TIMEOUT_S, check=False)
+        data = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return {k: data.get(k) for k in set(GH_MERGE_METHODS.values())} if isinstance(data, dict) else None
+
+
+def gh_merge_refused(command: str, settings=repo_merge_settings) -> list[str]:
+    """Each `gh pr merge` step of `command` whose method its repository does not allow. On
+    2026-12-03 a merge window waited 11 minutes of CI and then answered "Squash merges are
+    not allowed on this repository", because the command it was handed said `--squash`."""
+    out = []
+    for step in re.split(r"&&|\|\||[;|]", command):
+        words = step.split()
+        if words[:3] != ["gh", "pr", "merge"]:
+            continue
+        repo = next((w.split("=", 1)[1] for w in words if w.startswith("--repo=")), None)
+        for flag, value in zip(words, words[1:]):
+            if flag in ("--repo", "-R"):
+                repo = value
+        methods = [GH_MERGE_METHODS[w] for w in words if w in GH_MERGE_METHODS]
+        allowed = settings(repo) if repo and methods else None
+        if allowed and any(allowed.get(m) is False for m in methods):
+            out.append(f"{' '.join(words)} (allowed: "
+                       + ", ".join(f for f, m in GH_MERGE_METHODS.items()
+                                   if f.startswith("--") and allowed.get(m)) + ")")
     return out
 
 
@@ -825,6 +908,13 @@ def main(argv: list[str]) -> int:
     for name, path in sudo_home_programs(command):
         parser.error(f"sudo runs {name!r} with its own PATH, which holds no {os.path.dirname(path)}: "
                      f"spell it {path}")
+    missing = gh_without_repo(command)
+    if missing:
+        parser.error(f"the window's shell starts in {args.cwd}, where gh finds no repository; give "
+                     f"--repo <owner>/<repo> to: {'; '.join(missing)}")
+    refused = gh_merge_refused(command)
+    if refused:
+        parser.error(f"the repository does not allow that merge method: {'; '.join(refused)}")
 
     arm = receivers(args.status_file, command)
     if args.status_file:
