@@ -14,9 +14,9 @@ pub const FILE_NAME: &str = "er-render-scale.toml";
 /// The default menu key.
 ///
 /// Chosen the way er-cel-shade's `DEFAULT_MENU_KEY` (F6) was: the game binds no function key, and
-/// of the function keys F1, F3, F4, F6, F7, F8, F9 and F10 are taken by shells in this workspace
-/// (er-invasion-warp, er-npc-possess, er-cel-shade and the rest), as are Insert, Delete, `]`, `;`,
-/// numpad `*` and ctrl+alt+c. F5 is used by none of them, sits beside the Shaders panel's F6, and
+/// of the function keys F1, F3, F6, F7, F8, F9 and F10 are taken by shells in this workspace
+/// (er-invasion-warp, er-npc-possess, er-cel-shade and the rest), as are Insert, Delete, Home,
+/// `]`, `;`, numpad `*` and ctrl+alt+c. F5 is used by none of them, sits beside the Shaders panel's F6, and
 /// is not one of the keys the Steam overlay or Proton take (shift+Tab, F12). The table of every
 /// shipped default lives in `er-hotkey-conflicts` (`declared.rs`), whose test fails when two of
 /// them collide.

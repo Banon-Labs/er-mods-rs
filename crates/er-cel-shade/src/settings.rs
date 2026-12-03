@@ -286,7 +286,7 @@ pub fn builtin_presets() -> Vec<Preset> {
 /// The preset used when there is no settings file.
 pub const DEFAULT_PRESET: &str = "Wind Waker";
 
-/// The default menu key. F3, F4, F7, F8, F9, F10, Insert and Delete are taken by other mods in
+/// The default menu key. F3, F7, F8, F9, F10, Insert, Delete and Home are taken by other mods in
 /// this repo (`er-invasion-warp`, `er-npc-possess`, `er-hotkey-conflicts`), and the game binds no
 /// function key.
 pub const DEFAULT_MENU_KEY: &str = "F6";
@@ -642,7 +642,7 @@ pub fn render(settings: &Settings) -> String {
          # rewrites all of it, so comments you add here are not kept. Values may also be edited\n\
          # here and loaded with the menu's Reload button.\n\n",
     );
-    out.push_str("# The key that opens the menu: a name such as F6, Home or ctrl+F6.\n");
+    out.push_str("# The key that opens the menu: a name such as F6, End or ctrl+F6.\n");
     out.push_str(&format!("menu_key = {}\n", quote(&settings.menu_key)));
     out.push_str(
         "# The edge the Shaders panel is pinned to: right, left or floating. The widths are in\n\

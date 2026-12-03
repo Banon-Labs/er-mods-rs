@@ -42,6 +42,7 @@ pub mod map_seams;
 pub mod multiplayer_menu_row;
 pub mod null_network_message;
 mod overlay;
+mod panel_input;
 pub mod place_name;
 pub mod restart_backoff;
 mod seamless_probe;

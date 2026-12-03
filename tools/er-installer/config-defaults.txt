@@ -99,7 +99,7 @@ reject_notice = false
 
 # ----------------------------------------------------------------------------------------------
 # DIAGNOSTICS BELOW. These six install or withhold hooks so a crash can be attributed to one of
-# them. They are not preferences, they are not shown in the F4 panel, and every one of them is a
+# them. They are not preferences, they are not in the settings panel, and every one of them is a
 # way to break the mod rather than to configure it. Leave them alone unless you are bisecting a
 # crash.
 # ----------------------------------------------------------------------------------------------
@@ -213,7 +213,7 @@ enable_toggle_key = "F3"
 #
 # The file is REGENERATED from the shipped template on every save, so comments you add yourself
 # do not survive a change made in game. Your values do.
-settings_key = "F4"
+settings_key = "Home"
 
 # The band census panel, by NAME, from the same list: how many hosts you could invade right now in
 # each rune level and weapon level band, counted from Steam's lobby list in your own matchmaking

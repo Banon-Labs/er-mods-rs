@@ -314,7 +314,7 @@ impl Default for LocalInvasionConfig {
             mark_key: crate::keybind::VK_INSERT,
             unmark_key: crate::keybind::VK_DELETE,
             enable_toggle_key: crate::keybind::VK_F3,
-            settings_key: crate::keybind::VK_F4,
+            settings_key: crate::keybind::VK_HOME,
             band_census_key: crate::keybind::VK_F8,
             band_census_view_key: crate::keybind::VK_R,
             allowed_blocks: BTreeSet::new(),
