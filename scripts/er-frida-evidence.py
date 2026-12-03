@@ -18,11 +18,37 @@ that door.
 
 A record is appended by the Frida entry points themselves when a session ends, carrying what that
 session actually did: the agent file, the pid it attached to, how many `send()` messages came back,
-and how long it ran. A session that attached and observed nothing reports `messages=0` and does not
-count -- the point is going and looking, and a watcher that saw nothing did not look at anything.
+how long it ran, and the crates it was taken for. A session that attached and observed nothing
+reports `messages=0` and does not count -- the point is going and looking, and a watcher that saw
+nothing did not look at anything.
 
-The log lives under `XDG_STATE_HOME` (default `~/.local/state/er-mods-rs/`), not in the repo, so the
-gate's evidence is not a file the gated Write tool can create.
+The log lives under `XDG_STATE_HOME` (default `~/.local/state/er-mods-rs/`), not in the repo, and
+the policy refuses a Write, Edit, MultiEdit or NotebookEdit whose target is `frida-evidence.jsonl`,
+so the gate's evidence is not a file the gated write tools can create.
+
+# Every record names the crates it is evidence for
+
+A record licenses edits to the crates it names and to no other. A Frida session names them when it
+starts (`er-frida-watch.py --crate <crate>`, repeatable, and the same flag on every proof script
+that records a session); a session started without one is evidence for no crate.
+
+Measured 2026-12-02, the failure this exists for. Until then a Frida record named no crate and
+opened every crate at once. The newest record in the log was a session of
+`scripts/frida/fp-regen.js` (pid 364, 55 messages), which measured FP regeneration, and it let a
+subagent edit `crates/er-npc-summons/src/addr.rs` and `mimic_hooks.rs` to add a new GetSpawnPos
+address: an edit no part of that session had looked at. So one measurement of anything licensed a
+change to everything, which is the "I looked once" excuse this gate was written to refuse.
+
+The crate is named, not derived from the addresses an agent hooks. Deriving it was considered and
+rejected on that very session: `fp-regen.js` reads `WorldChrMan` at `0x143d6d018`, and
+`crates/er-npc-summons/build.rs` declares the same global, so a rule that licensed every crate
+sharing an address with the agent would have licensed the edit above. The game's globals are
+shared by most crates; a shared address says nothing about what was measured.
+
+A check with no crate to judge -- a Bash command that names no crate path, such as a teardown --
+reports the newest record as before, with the crates it names, because
+`teardown_must_relaunch.rego` asks only whether a measurement was taken. That verdict opens no
+crate path, because no crate path is being written.
 
 # The second instrument, and the blind spot it closes
 
@@ -55,12 +81,36 @@ measurement rather than an assertion:
     evidence lives under;
   * it licenses one crate -- the shell whose telemetry it is -- and not the tree.
 
-That last one makes it narrower than the Frida path, which opens every crate at once.
-
     python3 scripts/er-frida-evidence.py --record-telemetry \
         --crate er-save-game-row \
         --log "$GAME/er-save-game-row.log" \
         --line "05_010 stats-panel edit not armed"
+
+# The third instrument: a function matched by its bytes across builds
+
+The repo prefers static RE to a runtime trace (`docs/agents/ghidra.md`), and a new game address is
+usually grounded that way: the function's opening bytes in the installed build's flat image,
+branch targets and rip-relative displacements wildcarded, found once in an older build where Ghidra
+names and decompiles it. GetSpawnPos in `er-npc-summons` was grounded so (2.7.2.0 `0x4bca30`,
+1.16.2 `0x1404bc430`). No Frida session is needed to know which function an address is, so the
+gate admits that match as evidence -- performed here, by the recorder, not quoted from elsewhere:
+
+    python3 scripts/er-frida-evidence.py --record-static --crate er-npc-summons \
+        --rva 0x4bca30 --reference-image eldenring-deobf.bin --reference-va 0x1404bc430 \
+        --pattern '48 89 5c 24 08 55 48 8d 6c 24 e0 48 81 ec 20 01 00 00 48 8b 05 ?? ?? ?? ?? ...'
+
+It records only when every one of these holds, each read off the two images:
+
+  * the installed build's image (`eldenring-deobf-1.17.2.bin`, the repo's or the main checkout's
+    copy) and the reference image are different files, so the match is across builds;
+  * both addresses are function entries, a `BeginAddress` in that image's `.pdata`;
+  * the pattern has at least `MIN_STATIC_CONCRETE` bytes that are not wildcards;
+  * the pattern matches each image exactly once, at the address claimed for it.
+
+The record names the crate, the address, both images with their sha256, the pattern, and the
+command that reproduces the match. It is scoped and spent like telemetry: one crate, until the next
+Rust commit to that crate. It proves which function an address is; it does not prove what the
+function does at runtime, and an edit that needs that still needs a Frida session.
 
 # How far that goes, honestly
 
@@ -73,8 +123,12 @@ engine 2026-09-16, with no evidence present, every one of these was allowed:
     an Edit to this file, to `.cupcake/signals/frida_evidence.sh`, or to the policy itself
     a Bash `cat > crates/<crate>/src/lib.rs <<EOF`, which is not an Edit and is not routed
 
-The `XDG_STATE_HOME` placement closes exactly one route, the repo-relative Write, and nothing else.
-Everything above is one command. So this is a gate against an agent that reaches for a build when it
+The last one has since been routed (2026-09-22), and a Write or Edit to the log itself is refused
+(2026-12-02). The first two still go through, now with a `--crate` or a `"crates"` key added, and
+so does a Frida session started with `--crate` naming a crate it never looks at: the crate a
+session names is the agent's declaration, made before the session and printed in every verdict,
+not something the recorder can check.
+Each of those is one command. So this is a gate against an agent that reaches for a build when it
 should reach for a hook -- the failure it was written for -- and not against one that has decided to
 get around it. Treat the two differently: the first is what the refusal text talks to, and the
 second is a choice no amount of rego reaches.
@@ -94,18 +148,22 @@ commit, which is the rule as it stood before. Measured 2026-10-02: an `er-r3-vie
 spent by `54943582` (er-gfx) and `4839ac39` (overlay), neither of which touched `er-r3-view`, and
 the next `er-r3-view` edit was refused for a change that could not have used the measurement.
 
-    python3 scripts/er-frida-evidence.py --record --agent scripts/frida/x.js --pid 388 --messages 12
-    python3 scripts/er-frida-evidence.py --check
+    python3 scripts/er-frida-evidence.py --record --agent scripts/frida/x.js --pid 388 --messages 12 \
+        --crate er-npc-summons
+    python3 scripts/er-frida-evidence.py --check --target crates/er-npc-summons/src/addr.rs
     python3 scripts/er-frida-evidence.py --selftest
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
 import re
+import shlex
+import struct
 import subprocess
 import sys
 import time
@@ -469,7 +527,46 @@ def comment_only_verdict(event: dict) -> str | None:
     return f"COMMENT-ONLY path={file_path}"
 
 
-def record(agent: str, pid: int, messages: int, seconds: float) -> int:
+def crate_error(repo: pathlib.Path, crate: str) -> str | None:
+    """Why `crate` cannot be named by a record, or `None` when it can."""
+    if not CRATE_NAME.match(crate):
+        return f"crate name {crate!r} is not a bare `[A-Za-z0-9_-]+` directory name"
+    if not (repo / "crates" / crate).is_dir():
+        return f"{repo / 'crates' / crate} is not a crate in this workspace"
+    return None
+
+
+def crates_error(crates, repo: pathlib.Path = REPO_ROOT) -> str | None:
+    """The first reason one of `crates` cannot be named, or `None`.
+
+    The Frida entry points call this before they attach, so a misspelt `--crate` fails in a second
+    rather than after a session whose record would then be refused.
+    """
+    for crate in crates or ():
+        error = crate_error(repo, crate)
+        if error is not None:
+            return error
+    return None
+
+
+def record(
+    agent: str,
+    pid: int,
+    messages: int,
+    seconds: float,
+    crates=(),
+    repo: pathlib.Path = REPO_ROOT,
+) -> int:
+    """Append one Frida session's record.
+
+    `crates` are the crates the session was taken for, and the only ones it licenses. A session
+    with none is still written, because `teardown_must_relaunch.rego` reads any measurement as a
+    reason to end a run, but it opens no crate.
+    """
+    names = sorted({str(crate) for crate in crates or ()})
+    error = crates_error(names, repo)
+    if error is not None:
+        raise ValueError(error)
     path = log_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {
@@ -478,10 +575,16 @@ def record(agent: str, pid: int, messages: int, seconds: float) -> int:
         "pid": pid,
         "messages": messages,
         "seconds": round(seconds, 2),
+        "crates": names,
     }
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(row) + "\n")
     print(f"frida-evidence: recorded {row}")
+    if not names:
+        print(
+            "frida-evidence: this session names no crate, so it licenses no Rust edit; "
+            "start the watch with --crate <crate> to take one for a crate"
+        )
     return 0
 
 
@@ -593,27 +696,230 @@ def record_waiver(repo: pathlib.Path, crate: str, reason: str) -> int:
     return 0
 
 
-PER_CRATE_KINDS = ("telemetry", "waiver")
+# The installed build's flat image (eldenring.exe 2.7.2.0), the one a crate's address constant
+# is an rva into. Gitignored, so a linked worktree reads the main checkout's copy.
+INSTALLED_IMAGE_NAME = "eldenring-deobf-1.17.2.bin"
+IMAGE_BASE = 0x140000000
+
+# Bytes of a static pattern that are not wildcards. A prologue alone (`48 89 5c 24 08 55 48 8d 6c
+# 24 e0 48 81 ec ...`, 18 bytes) is shared by many functions; uniqueness in both images is the real
+# test, and this floor keeps a pattern from being a few bytes that happen to be unique.
+MIN_STATIC_CONCRETE = 24
+
+# How many hits a uniqueness scan collects before it stops. Two already say "not unique"; the rest
+# are only for the refusal to name.
+STATIC_HIT_CAP = 8
 
 
-def newest_record(path: pathlib.Path, crates: set[str] | None = None) -> dict | None:
-    """The last well-formed record that can license `crates`, or `None`.
+def main_checkout(repo: pathlib.Path) -> pathlib.Path | None:
+    """The main checkout's root when `repo` is a linked worktree, else `None`."""
+    common = git_output(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common or not common.strip():
+        return None
+    root = pathlib.Path(common.strip()).parent
+    return None if root.resolve() == repo.resolve() else root
 
-    A telemetry record or a waiver opens one crate, so with `crates` given, one for another crate is
-    passed over rather than allowed to hide an older record for these: two waivers recorded in one
-    go used to leave only the second crate open. A Frida session opens every crate and always counts.
-    When nothing matches, the newest record of any kind is returned, and its verdict names a crate
-    the policy then refuses.
 
-    Read from the end rather than parsed whole: this runs in front of every edit and the log grows
-    without bound. A malformed trailing line is skipped rather than fatal -- a broken log must not
-    take the policy down with it.
+def resolve_image(repo: pathlib.Path, name: str) -> pathlib.Path:
+    """An image path as given, else under the repo, else under the main checkout."""
+    given = pathlib.Path(name).expanduser()
+    if given.is_absolute() or given.is_file():
+        return given
+    for root in (repo, main_checkout(repo)):
+        if root is not None and (root / given).is_file():
+            return root / given
+    return given
+
+
+def parse_pattern(text: str) -> list[int | None] | None:
+    """Hex bytes with `??` wildcards, spaced or not; `None` for anything else."""
+    compact = "".join(text.split())
+    if not compact or len(compact) % 2:
+        return None
+    tokens: list[int | None] = []
+    for index in range(0, len(compact), 2):
+        pair = compact[index : index + 2]
+        if pair == "??":
+            tokens.append(None)
+        elif re.fullmatch(r"[0-9A-Fa-f]{2}", pair):
+            tokens.append(int(pair, 16))
+        else:
+            return None
+    return tokens
+
+
+def pattern_hits(data: bytes, tokens: list[int | None]) -> list[int]:
+    """Offsets where `tokens` match `data`, up to `STATIC_HIT_CAP` of them."""
+    regex = re.compile(
+        b"".join(b"." if token is None else re.escape(bytes([token])) for token in tokens), re.S
+    )
+    hits = []
+    for match in regex.finditer(data):
+        hits.append(match.start())
+        if len(hits) >= STATIC_HIT_CAP:
+            break
+    return hits
+
+
+def function_entries(data: bytes) -> set[int] | None:
+    """Every `.pdata` `BeginAddress` of a flat PE32+ image, or `None` if it is not one.
+
+    The image is flat (file offset == rva, `docs/agents/ghidra.md`), so the exception directory's
+    rva is also where its table sits in the file.
     """
+    try:
+        if data[:2] != b"MZ":
+            return None
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[pe : pe + 4] != b"PE\0\0":
+            return None
+        optional = pe + 24
+        if struct.unpack_from("<H", data, optional)[0] != 0x20B:
+            return None
+        table, size = struct.unpack_from("<II", data, optional + 112 + 3 * 8)
+    except struct.error:
+        return None
+    if not table or size < 12 or table + size > len(data):
+        return None
+    usable = size - size % 12
+    return {begin for begin, _end, _unwind in struct.iter_unpack("<III", data[table : table + usable])}
+
+
+def sha256_of(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def record_static(
+    repo: pathlib.Path,
+    crate: str,
+    rva: int,
+    reference_image: str,
+    reference_va: int,
+    pattern: str,
+    image: pathlib.Path | None = None,
+) -> int:
+    """Append a static-match record, after matching the function in both images itself.
+
+    Every refusal is the difference between a match and a claim, so each says what it wanted.
+    `image` is for the selftest; the command line always uses the installed build's image.
+    """
+    error = crate_error(repo, crate)
+    if error is not None:
+        print(f"refused: {error}")
+        return 2
+    tokens = parse_pattern(pattern)
+    if tokens is None:
+        print("refused: the pattern is not hex bytes with `??` wildcards")
+        return 2
+    concrete = sum(token is not None for token in tokens)
+    if concrete < MIN_STATIC_CONCRETE:
+        print(
+            f"refused: the pattern has {concrete} concrete bytes, under the {MIN_STATIC_CONCRETE} "
+            "a cross-build match needs to say which function it is"
+        )
+        return 2
+
+    installed = image if image is not None else resolve_image(repo, INSTALLED_IMAGE_NAME)
+    reference = resolve_image(repo, reference_image)
+    images = {}
+    for role, path in (("installed", installed), ("reference", reference)):
+        try:
+            images[role] = path.read_bytes()
+        except OSError as err:
+            print(f"refused: cannot read the {role} image {path}: {err}")
+            return 2
+    if sha256_of(images["installed"]) == sha256_of(images["reference"]):
+        print(
+            f"refused: {installed} and {reference} are the same image, so a match between them "
+            "says nothing about another build"
+        )
+        return 2
+
+    reference_rva = reference_va - IMAGE_BASE if reference_va >= IMAGE_BASE else reference_va
+    for role, data, offset in (
+        ("installed", images["installed"], rva),
+        ("reference", images["reference"], reference_rva),
+    ):
+        entries = function_entries(data)
+        if entries is None:
+            print(f"refused: the {role} image is not a flat PE32+ image with a .pdata table")
+            return 2
+        if offset not in entries:
+            print(
+                f"refused: 0x{IMAGE_BASE + offset:x} is not a function entry (.pdata BeginAddress) "
+                f"in the {role} image"
+            )
+            return 2
+        hits = pattern_hits(data, tokens)
+        if hits != [offset]:
+            shown = ", ".join(f"0x{IMAGE_BASE + hit:x}" for hit in hits) or "nowhere"
+            more = "+" if len(hits) >= STATIC_HIT_CAP else ""
+            print(
+                f"refused: in the {role} image the pattern matches {shown}{more}; it has to match "
+                f"0x{IMAGE_BASE + offset:x} and nowhere else"
+            )
+            return 2
+
+    command = shlex.join(
+        [
+            "python3",
+            "scripts/er-frida-evidence.py",
+            "--record-static",
+            "--crate",
+            crate,
+            "--rva",
+            f"0x{rva:x}",
+            "--reference-image",
+            reference.name,
+            "--reference-va",
+            f"0x{IMAGE_BASE + reference_rva:x}",
+            "--pattern",
+            " ".join("??" if token is None else f"{token:02x}" for token in tokens),
+        ]
+    )
+    path = log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = {
+        "at": int(time.time()),
+        "kind": "static",
+        "crate": crate,
+        "rva": f"0x{rva:x}",
+        "image": installed.name,
+        "image_sha256": sha256_of(images["installed"]),
+        "reference_image": reference.name,
+        "reference_sha256": sha256_of(images["reference"]),
+        "reference_va": f"0x{IMAGE_BASE + reference_rva:x}",
+        "concrete_bytes": concrete,
+        "pattern_bytes": len(tokens),
+        "command": command,
+    }
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+    print(f"frida-evidence: recorded {row}")
+    return 0
+
+
+PER_CRATE_KINDS = ("telemetry", "waiver", "static")
+
+
+def licensed_crates(row: dict) -> set[str]:
+    """The crates a record is evidence for. A record that names none is evidence for none."""
+    if row.get("kind") in PER_CRATE_KINDS:
+        crate = row.get("crate")
+        return {crate} if isinstance(crate, str) and CRATE_NAME.match(crate) else set()
+    crates = row.get("crates")
+    if not isinstance(crates, list):
+        return set()
+    return {crate for crate in crates if isinstance(crate, str) and CRATE_NAME.match(crate)}
+
+
+def read_records(path: pathlib.Path) -> list[dict]:
+    """Every well-formed record, newest first. A malformed line is skipped, never fatal."""
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return None
-    newest = None
+        return []
+    rows = []
     for line in reversed(lines):
         line = line.strip()
         if not line:
@@ -622,13 +928,38 @@ def newest_record(path: pathlib.Path, crates: set[str] | None = None) -> dict | 
             row = json.loads(line)
         except ValueError:
             continue
-        if not (isinstance(row, dict) and "at" in row):
-            continue
-        if not crates or row.get("kind") not in PER_CRATE_KINDS or row.get("crate") in crates:
+        if isinstance(row, dict) and "at" in row:
+            rows.append(row)
+    return rows
+
+
+def newest_record(path: pathlib.Path, crates: set[str] | None = None) -> dict | None:
+    """The last well-formed record that licenses one of `crates`, or `None`.
+
+    Without `crates` it is the last record of any kind, which is what a check with no crate to
+    judge reports. With `crates`, a record for other crates, or for none, is passed over rather than
+    allowed to hide an older one for these: two waivers recorded in one go used to leave only the
+    second crate open, and a Frida session that names no crate used to open them all.
+
+    This runs in front of every edit and the log grows without bound, so a malformed line is
+    skipped rather than fatal -- a broken log must not take the policy down with it.
+    """
+    for row in read_records(path):
+        if not crates or licensed_crates(row) & crates:
             return row
-        if newest is None:
-            newest = row
-    return newest
+    return None
+
+
+def describe(row: dict) -> str:
+    """One clause naming a record and the crates it is evidence for."""
+    named = ",".join(sorted(licensed_crates(row))) or "no crate"
+    kind = row.get("kind")
+    if kind in PER_CRATE_KINDS:
+        return f"a {kind} record for {named}"
+    return (
+        f"a Frida session on {row.get('agent', '?')} (pid {row.get('pid', '?')}, "
+        f"{row.get('messages', '?')} messages) for {named}"
+    )
 
 
 SPENT_VERDICT = (
@@ -640,8 +971,10 @@ SPENT_VERDICT = (
 def check(repo: pathlib.Path, targets: list[str] | None = None) -> int:
     """Print one verdict line. `PROVEN` is the only one the policy opens on.
 
-    `targets` are the files the pending edit touches; only a commit to their crates spends the
-    measurement. Without them every committed Rust change does.
+    `targets` are the files the pending edit touches. Only a record naming one of their crates
+    counts, only a commit to their crates spends it, and the verdict's `crate=` field lists the
+    crates of the edit that record opens -- the policy opens those and nothing else. Without targets
+    every committed Rust change spends, and the verdict lists the record's own crates.
     """
     crates = {
         crate.rsplit("/", 1)[-1]
@@ -650,10 +983,30 @@ def check(repo: pathlib.Path, targets: list[str] | None = None) -> int:
     }
     row = newest_record(log_path(), crates or None)
     if row is None:
+        newest = newest_record(log_path())
+        if crates and newest is not None:
+            print(
+                f"UNPROVEN no-evidence-for-crate crate={','.join(sorted(crates))} no record names "
+                f"it; the newest is {describe(newest)}"
+            )
+            return 1
         print("UNPROVEN no-frida-evidence nothing has attached to the game and reported back")
         return 1
 
+    scope = licensed_crates(row) & crates if crates else licensed_crates(row)
     head = head_commit_time(repo, spending_pathspecs(targets or [], repo))
+    if row.get("kind") == "static":
+        if head is not None and int(row.get("at", 0)) <= head:
+            print(SPENT_VERDICT)
+            return 1
+        # Anchored like the telemetry verdict: `crate=` straight after the two fixed words.
+        print(
+            f"PROVEN static crate={row.get('crate', '?')} rva={row.get('rva', '?')} "
+            f"reference={row.get('reference_image', '?')}@{row.get('reference_va', '?')} "
+            f"concrete_bytes={row.get('concrete_bytes', '?')}"
+        )
+        return 0
+
     if row.get("kind") == "telemetry":
         if head is not None and int(row.get("at", 0)) <= head:
             print(SPENT_VERDICT)
@@ -688,9 +1041,11 @@ def check(repo: pathlib.Path, targets: list[str] | None = None) -> int:
         print(SPENT_VERDICT)
         return 1
 
+    # `crate=` sits straight after the two fixed words, as in the other verdicts, and is empty for a
+    # session that names no crate: the policy's match needs at least one name, so that opens none.
     print(
-        f"PROVEN agent={row.get('agent', '?')} pid={row.get('pid', '?')} "
-        f"messages={messages} seconds={row.get('seconds', '?')}"
+        f"PROVEN frida crate={','.join(sorted(scope))} agent={row.get('agent', '?')} "
+        f"pid={row.get('pid', '?')} messages={messages} seconds={row.get('seconds', '?')}"
     )
     return 0
 
@@ -718,8 +1073,22 @@ def selftest() -> int:
         record("scripts/frida/x.js", 388, 0, 3.0)
         ok("a silent session is unproven", check(empty) == 1)
 
+        def verdict_of(repo: pathlib.Path, targets: list[str] | None = None) -> tuple[int, str]:
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                code = check(repo, targets)
+            return code, said.getvalue().strip()
+
+        fake_repo = pathlib.Path(tmp) / "repo"
+        (fake_repo / "crates" / "demo-crate").mkdir(parents=True)
+
         record("scripts/frida/x.js", 388, 12, 4.0)
         ok("a session that observed something is proven", check(empty) == 0)
+        code, said = verdict_of(empty)
+        ok(
+            "with no crate to judge, the verdict lists the session's crates, here none",
+            code == 0 and said.startswith("PROVEN frida crate= agent=scripts/frida/x.js "),
+        )
 
         ok(
             "a malformed trailing line does not take the log down",
@@ -727,12 +1096,48 @@ def selftest() -> int:
             and check(empty) == 0,
         )
 
+        # --- a session licenses only the crates it names ---------------------------------
+        #
+        # The failure this is for, 2026-12-02: a session of `fp-regen.js` that named no crate
+        # opened `crates/er-npc-summons/src/addr.rs` to an edit it never measured.
+        code, said = verdict_of(empty, ["crates/er-npc-summons/src/addr.rs"])
+        ok(
+            "a session that names no crate opens no crate",
+            code == 1
+            and said.startswith("UNPROVEN no-evidence-for-crate crate=er-npc-summons ")
+            and "for no crate" in said,
+        )
+        try:
+            record("scripts/frida/x.js", 388, 12, 4.0, ["not-a-crate"], repo=fake_repo)
+            refused = False
+        except ValueError:
+            refused = True
+        ok("a session naming a crate this workspace does not have is refused", refused)
+        ok("so is a misspelt --crate before a watch attaches", crates_error(["x y"], fake_repo) is not None)
+        record("scripts/frida/x.js", 388, 12, 4.0, ["demo-crate"], repo=fake_repo)
+        code, said = verdict_of(empty, ["crates/demo-crate/src/lib.rs"])
+        ok(
+            "a session opens the crate it names",
+            code == 0 and said.startswith("PROVEN frida crate=demo-crate agent=scripts/frida/x.js "),
+        )
+        code, said = verdict_of(empty, ["crates/er-npc-summons/src/addr.rs"])
+        ok(
+            "and no other",
+            code == 1 and "the newest is a Frida session on scripts/frida/x.js" in said
+            and "for demo-crate" in said,
+        )
+        code, said = verdict_of(
+            empty, ["crates/demo-crate/src/lib.rs", "crates/er-npc-summons/src/addr.rs"]
+        )
+        ok(
+            "an edit naming two crates is opened only for the one the session names",
+            code == 0 and said.startswith("PROVEN frida crate=demo-crate "),
+        )
+
         # --- the second instrument -------------------------------------------------------
         #
         # A telemetry record has to describe a real run of a real crate, so every way of
         # handing it something else is a refusal rather than a weaker record.
-        fake_repo = pathlib.Path(tmp) / "repo"
-        (fake_repo / "crates" / "demo-crate").mkdir(parents=True)
         run_log = fake_repo / "run.log"
         quoted = "05_010 stats-panel edit not armed -- no browse row"
         run_log.write_text(f"demo: attached\ndemo: {quoted}\n", encoding="utf-8")
@@ -802,12 +1207,18 @@ def selftest() -> int:
                 f"each of two waivers recorded together still opens its own crate ({crate})",
                 code == 0 and verdict.getvalue().strip().startswith(f"PROVEN waiver crate={crate} "),
             )
-        verdict = io.StringIO()
-        with contextlib.redirect_stdout(verdict):
-            check(fake_repo, ["crates/third-crate/src/lib.rs"])
+        code, said = verdict_of(fake_repo, ["crates/third-crate/src/lib.rs"])
         ok(
-            "a newer waiver for another crate no longer hides an older Frida session",
-            verdict.getvalue().strip().startswith("PROVEN agent=scripts/frida/x.js "),
+            "a crate no record names is unproven, whatever the log holds for others",
+            code == 1 and said.startswith("UNPROVEN no-evidence-for-crate crate=third-crate "),
+        )
+        (fake_repo / "crates" / "third-crate").mkdir()
+        record("scripts/frida/x.js", 388, 12, 4.0, ["third-crate"], repo=fake_repo)
+        record_waiver(fake_repo, "demo-crate", "pure move, no behaviour change at all")
+        code, said = verdict_of(fake_repo, ["crates/third-crate/src/lib.rs"])
+        ok(
+            "a newer waiver for another crate does not hide an older Frida session for this one",
+            code == 0 and said.startswith("PROVEN frida crate=third-crate agent=scripts/frida/x.js "),
         )
 
         # --- a commit spends evidence only for the crates it touched ---------------------
@@ -848,7 +1259,16 @@ def selftest() -> int:
         git("init", "-q")
         commit_rust("crates/measured/src/board.rs", now - 1000)
         log.write_text(
-            json.dumps({"at": now - 500, "agent": "x.js", "pid": 1, "messages": 9}) + "\n",
+            json.dumps(
+                {
+                    "at": now - 500,
+                    "agent": "x.js",
+                    "pid": 1,
+                    "messages": 9,
+                    "crates": ["brand-new", "measured", "other"],
+                }
+            )
+            + "\n",
             encoding="utf-8",
         )
         commit_rust("crates/other/src/ttf.rs", now - 100)
@@ -912,6 +1332,20 @@ def selftest() -> int:
         commit_rust("crates/measured/src/board.rs", now - 10)
         ok(
             "a commit to the waived crate spends the waiver",
+            check(git_repo, ["crates/measured/src/board.rs"]) == 1,
+        )
+        log.write_text(
+            json.dumps({"at": now - 5, "kind": "static", "crate": "measured", "rva": "0x1200"})
+            + "\n",
+            encoding="utf-8",
+        )
+        ok(
+            "a static match after the crate's last commit is proven",
+            check(git_repo, ["crates/measured/src/board.rs"]) == 0,
+        )
+        commit_rust("crates/measured/src/board.rs", now - 3)
+        ok(
+            "a commit to the crate spends the static match",
             check(git_repo, ["crates/measured/src/board.rs"]) == 1,
         )
         log.write_text("", encoding="utf-8")
@@ -1053,6 +1487,105 @@ def selftest() -> int:
         )
         ok("an unterminated block comment cannot be lexed", rust_code_words("a /* b") is None)
 
+        # --- the third instrument: a function matched across two builds ------------------
+        #
+        # Two small flat PE32+ images built here, with a `.pdata` table, random filler, and one
+        # function that moved and whose rel32 changed -- the shape a real port has.
+        import random
+
+        def flat_image(functions: dict[int, bytes], seed: int) -> bytes:
+            rng = random.Random(seed)
+            data = bytearray(rng.getrandbits(8) for _ in range(0x4000))
+            data[0:2] = b"MZ"
+            struct.pack_into("<I", data, 0x3C, 0x80)
+            data[0x80:0x84] = b"PE\0\0"
+            optional = 0x80 + 24
+            struct.pack_into("<H", data, optional, 0x20B)
+            table = 0x3000
+            struct.pack_into("<II", data, optional + 112 + 3 * 8, table, 12 * len(functions))
+            for index, start in enumerate(sorted(functions)):
+                body = functions[start]
+                struct.pack_into("<III", data, table + 12 * index, start, start + len(body), 0)
+                data[start : start + len(body)] = body
+            return bytes(data)
+
+        prologue = bytes.fromhex("48895c240855488d6c24e04881ec20010000488b05")
+        tail = bytes.fromhex("4833c4488945d0410f2800488d4c24680f294580498bd9")
+        body_new = prologue + bytes.fromhex("d7537a03") + tail
+        body_old = prologue + bytes.fromhex("67e97903") + tail
+        pattern = " ".join(f"{b:02x}" for b in prologue) + " ?? ?? ?? ?? " + " ".join(
+            f"{b:02x}" for b in tail
+        )
+        installed = pathlib.Path(tmp) / "installed.bin"
+        installed.write_bytes(flat_image({0x1200: body_new, 0x1800: b"\xcc" * 8}, 1))
+        reference = pathlib.Path(tmp) / "reference.bin"
+        reference.write_bytes(flat_image({0x1100: body_old}, 2))
+        twice = pathlib.Path(tmp) / "twice.bin"
+        twice.write_bytes(flat_image({0x1200: body_new, 0x1800: body_new}, 3))
+        changed = pathlib.Path(tmp) / "changed.bin"
+        changed.write_bytes(flat_image({0x1100: body_old[:-1] + b"\x00"}, 4))
+        not_pe = pathlib.Path(tmp) / "not-pe.bin"
+        not_pe.write_bytes(b"\x00" * 0x4000)
+
+        def static(**overrides) -> int:
+            args = {
+                "repo": fake_repo,
+                "crate": "demo-crate",
+                "rva": 0x1200,
+                "reference_image": str(reference),
+                "reference_va": IMAGE_BASE + 0x1100,
+                "pattern": pattern,
+                "image": installed,
+            }
+            args.update(overrides)
+            quiet = io.StringIO()
+            with contextlib.redirect_stdout(quiet):
+                return record_static(**args)
+
+        ok("a static match for a crate this workspace lacks is refused", static(crate="nope") == 2)
+        ok("a pattern that is not hex is refused", static(pattern="48 zz") == 2)
+        ok(
+            "a pattern of a few concrete bytes is refused",
+            static(pattern=" ".join(pattern.split()[:12])) == 2,
+        )
+        ok(
+            "the same image on both sides is refused: that is no other build",
+            static(reference_image=str(installed), reference_va=IMAGE_BASE + 0x1200) == 2,
+        )
+        ok("an address that is not a function entry is refused", static(rva=0x1204) == 2)
+        ok(
+            "a reference address that is not a function entry is refused",
+            static(reference_va=IMAGE_BASE + 0x1104) == 2,
+        )
+        ok("a pattern that matches twice in the installed image is refused", static(image=twice) == 2)
+        ok(
+            "a pattern the reference function does not carry is refused",
+            static(reference_image=str(changed)) == 2,
+        )
+        ok("an image with no .pdata is refused", static(reference_image=str(not_pe)) == 2)
+        ok("a pattern at a different function's entry is refused", static(rva=0x1800) == 2)
+        ok("the match itself is recorded", static() == 0)
+        rows = read_records(log)
+        ok(
+            "the record names the crate, the address, both images and the command",
+            rows[0].get("kind") == "static"
+            and rows[0].get("crate") == "demo-crate"
+            and rows[0].get("rva") == "0x1200"
+            and rows[0].get("reference_va") == "0x140001100"
+            and rows[0].get("image_sha256") == sha256_of(installed.read_bytes())
+            and rows[0].get("reference_sha256") == sha256_of(reference.read_bytes())
+            and "--record-static --crate demo-crate --rva 0x1200" in rows[0].get("command", ""),
+        )
+        code, said = verdict_of(empty, ["crates/demo-crate/src/lib.rs"])
+        ok(
+            "a static match opens its crate, with the field the policy anchors on",
+            code == 0 and said.startswith("PROVEN static crate=demo-crate rva=0x1200 "),
+        )
+        ok(
+            "and no other crate",
+            verdict_of(empty, ["crates/er-npc-summons/src/addr.rs"])[0] == 1,
+        )
+
         ok("the log lives outside the repo by default", REPO_ROOT not in state_dir().parents)
         os.environ.pop("ER_FRIDA_EVIDENCE_LOG", None)
 
@@ -1075,7 +1608,34 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("--reason", default="", help="with --waive: what the waiver is for")
     parser.add_argument(
-        "--crate", default="", help="the crate the telemetry record or waiver licenses"
+        "--record-static",
+        action="store_true",
+        help="match a function across two builds' images and record it, licensing one crate",
+    )
+    parser.add_argument(
+        "--rva",
+        default="",
+        help=f"with --record-static: the function's rva in the installed build ({INSTALLED_IMAGE_NAME})",
+    )
+    parser.add_argument(
+        "--reference-image",
+        default="",
+        help="with --record-static: the other build's flat image, e.g. eldenring-deobf.bin",
+    )
+    parser.add_argument(
+        "--reference-va", default="", help="with --record-static: the function's va in that image"
+    )
+    parser.add_argument(
+        "--pattern",
+        default="",
+        help="with --record-static: the function's opening bytes, hex with ?? wildcards",
+    )
+    parser.add_argument(
+        "--crate",
+        action="append",
+        default=[],
+        help="the crate a record licenses: one for --record-telemetry, --waive and "
+        "--record-static, any number for --record",
     )
     parser.add_argument("--log", default="", help="the live run's log file")
     parser.add_argument("--line", default="", help="a line that must be in that log verbatim")
@@ -1101,11 +1661,32 @@ def main(argv: list[str]) -> int:
     if args.selftest:
         return selftest()
     if args.record:
-        return record(args.agent, args.pid, args.messages, args.seconds)
+        error = crates_error(args.crate)
+        if error is not None:
+            print(f"refused: {error}")
+            return 2
+        return record(args.agent, args.pid, args.messages, args.seconds, args.crate)
+    if args.record_telemetry or args.waive or args.record_static:
+        if len(args.crate) != 1:
+            print(f"refused: name exactly one --crate, not {len(args.crate)}")
+            return 2
+        crate = args.crate[0]
     if args.record_telemetry:
-        return record_telemetry(REPO_ROOT, args.crate, args.log, args.line)
+        return record_telemetry(REPO_ROOT, crate, args.log, args.line)
     if args.waive:
-        return record_waiver(REPO_ROOT, args.crate, args.reason)
+        return record_waiver(REPO_ROOT, crate, args.reason)
+    if args.record_static:
+        try:
+            rva = int(args.rva, 0)
+            reference_va = int(args.reference_va, 0)
+        except ValueError:
+            print("refused: --rva and --reference-va must be numbers, e.g. 0x4bca30")
+            return 2
+        if rva >= IMAGE_BASE:
+            rva -= IMAGE_BASE
+        return record_static(
+            REPO_ROOT, crate, rva, args.reference_image, reference_va, args.pattern
+        )
     if args.check:
         targets = list(args.target)
         if args.event:

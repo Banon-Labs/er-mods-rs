@@ -26,10 +26,15 @@ survives the watcher and can be read while it is still running.
 
 When the watch ends -- a detach, an interrupt, a `SIGTERM` -- it records what the session did
 through `scripts/er-frida-evidence.py`: the agent file, the pid, how many messages came back, how
-long it ran. `.cupcake/policies/claude/no_rust_edit_without_frida_proof.rego` reads that record and
-refuses a Rust edit under `crates/` without one, so this is where the right to write the code comes
-from. The count is taken here, by the tool, for the obvious reason: evidence a caller can type is
-not evidence.
+long it ran, and the crates named with `--crate`. `.cupcake/policies/claude/no_rust_edit_without_frida_proof.rego`
+reads that record and refuses a Rust edit under `crates/<crate>/` unless a record names that crate,
+so this is where the right to write the code comes from. A session started without `--crate` is
+recorded and licenses no edit: on 2026-12-02 an unscoped session of `fp-regen.js` opened
+`er-npc-summons` to an edit it never measured. The count is taken here, by the tool, for the
+obvious reason: evidence a caller can type is not evidence.
+
+    uv run --with frida python3 scripts/er-frida-watch.py --agent scripts/frida/spawn-npc.js \
+        --crate er-npc-summons
 """
 
 from __future__ import annotations
@@ -144,20 +149,29 @@ def evidence_module():
     return module
 
 
-def record_evidence(agent_path: pathlib.Path, pid: int, messages: int, seconds: float) -> None:
+def record_evidence(
+    agent_path: pathlib.Path,
+    pid: int,
+    messages: int,
+    seconds: float,
+    crates: list[str] | None = None,
+) -> None:
     """Append what this watch observed, for the gate that reads it.
 
     `.cupcake/policies/claude/no_rust_edit_without_frida_proof.rego` refuses a Rust edit under
-    `crates/` until a record exists that attached to a pid and received at least one message, so
-    this call is what earns the right to write the code the measurement was for. It belongs here
-    rather than in an agent's hands: evidence an agent can type is evidence that proves nothing.
+    `crates/<crate>/` until a record exists that attached to a pid, received at least one message
+    and named that crate (`--crate`), so this call is what earns the right to write the code the
+    measurement was for. It belongs here rather than in an agent's hands: evidence an agent can
+    type is evidence that proves nothing.
 
     Nothing it can do may change the watcher's exit code. A failed record costs the caller a gate
     they then have to open by measuring again, which is annoying; a failed record that turns a
     successful watch into a non-zero exit costs them the belief that the watch worked at all.
     """
     try:
-        evidence_module().record(str(agent_path), int(pid), int(messages), float(seconds))
+        evidence_module().record(
+            str(agent_path), int(pid), int(messages), float(seconds), list(crates or [])
+        )
     except Exception as exc:
         print(
             f"could not record frida evidence ({exc}). The watch itself was fine; "
@@ -287,6 +301,7 @@ def run(
     role: str = "default",
     config: dict | None = None,
     command_file: pathlib.Path | None = None,
+    crates: list[str] | None = None,
 ) -> int:
     # Say something immediately, so an empty log means "hung on the first call", not "still
     # waiting".
@@ -529,7 +544,7 @@ def run(
     finally:
         # Every path out of the watch comes through here: a detach, an interrupt, a `SIGTERM`, or
         # an exception from Frida. What the session observed is recorded once, whichever it was.
-        record_evidence(agent_path, pid, seen["messages"], time.monotonic() - attached_at)
+        record_evidence(agent_path, pid, seen["messages"], time.monotonic() - attached_at, crates)
         log.close()
     return 0
 
@@ -644,10 +659,33 @@ def main() -> int:
         type=pathlib.Path,
         help="JSON file carrying a `seq`; each new seq written there is posted to the agent as a `cmd` message",
     )
+    parser.add_argument(
+        "--crate",
+        action="append",
+        default=[],
+        help="a crate this session is evidence for (repeatable); the record licenses Rust edits "
+        "to these crates and no other, and a session with none licenses none",
+    )
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args()
     if args.selftest:
         return selftest()
+    # Checked before attaching, so a misspelt crate costs a second rather than a session whose
+    # record is then refused.
+    try:
+        crate_problem = evidence_module().crates_error(args.crate)
+    except Exception as exc:  # noqa: BLE001 -- a broken recorder is reported at the record
+        crate_problem = None
+        print(f"could not check --crate ({exc})", file=sys.stderr)
+    if crate_problem is not None:
+        print(f"--crate: {crate_problem}", file=sys.stderr)
+        return 2
+    if not args.crate:
+        print(
+            "note: no --crate, so this session's record will license no Rust edit",
+            file=sys.stderr,
+            flush=True,
+        )
     config = None
     if args.config_json:
         try:
@@ -659,7 +697,7 @@ def main() -> int:
             print("--config-json must be a JSON object", file=sys.stderr)
             return 1
     return run(args.agent, args.log, endpoint=args.endpoint, windows_pid=args.pid, role=args.role, config=config,
-               command_file=args.command_file)
+               command_file=args.command_file, crates=args.crate)
 
 
 if __name__ == "__main__":

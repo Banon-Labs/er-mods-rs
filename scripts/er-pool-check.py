@@ -72,6 +72,12 @@ def main() -> int:
     parser.add_argument("--seconds", type=float, default=60.0, help="how long to wait for a search")
     parser.add_argument("--port", type=int, default=27042)
     parser.add_argument("--json", help="write the verdict here")
+    parser.add_argument(
+        "--crate",
+        action="append",
+        default=[],
+        help="a crate this session is evidence for (repeatable); without one it licenses no Rust edit",
+    )
     args = parser.parse_args()
 
     import frida
@@ -170,7 +176,9 @@ def main() -> int:
         print(f"\nwrote {args.json}")
 
     try:
-        evidence_module().record(str(AGENT), int(target), messages["n"], time.monotonic() - started)
+        evidence_module().record(
+            str(AGENT), int(target), messages["n"], time.monotonic() - started, args.crate
+        )
     except Exception as exc:  # noqa: BLE001 -- recording must never fail the measurement
         print(f"could not record frida evidence ({exc})", file=sys.stderr)
 

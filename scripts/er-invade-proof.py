@@ -159,6 +159,12 @@ def main(argv: list[str]) -> int:
         help="locate and observe, but never call the invade action",
     )
     parser.add_argument("--seconds", type=float, default=WATCH_SECONDS)
+    parser.add_argument(
+        "--crate",
+        action="append",
+        default=[],
+        help="a crate this session is evidence for (repeatable); without one it licenses no Rust edit",
+    )
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
 
@@ -235,7 +241,7 @@ def main(argv: list[str]) -> int:
         )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        module.record(str(AGENT.relative_to(REPO)), pid, len(notes), watched)
+        module.record(str(AGENT.relative_to(REPO)), pid, len(notes), watched, args.crate)
     except Exception as exc:  # noqa: BLE001 -- recording must never change the verdict
         print(f"  (evidence not recorded: {exc})", flush=True)
 

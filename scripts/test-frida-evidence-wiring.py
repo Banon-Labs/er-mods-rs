@@ -159,9 +159,21 @@ def drive(session: FakeSession, messages: int, ending: str, failures: list) -> N
         signal.raise_signal(signal.SIGINT)
 
 
-def one_watch(tmp: pathlib.Path, agent: pathlib.Path, messages: int, ending: str) -> tuple:
+# A real crate of this workspace: the recorder refuses a crate that does not exist.
+CRATE = "er-game-base"
+CRATE_TARGET = [f"crates/{CRATE}/src/lib.rs"]
+
+
+def one_watch(
+    tmp: pathlib.Path,
+    agent: pathlib.Path,
+    messages: int,
+    ending: str,
+    crates: list[str] | None = None,
+) -> tuple:
     """Run one whole watch. Returns its exit code, the rows it wrote, and the gate's verdict."""
-    log = tmp / f"evidence-{ending}-{messages}.jsonl"
+    crates = [CRATE] if crates is None else crates
+    log = tmp / f"evidence-{ending}-{messages}-{len(crates)}.jsonl"
     os.environ["ER_FRIDA_EVIDENCE_LOG"] = str(log)
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
@@ -190,7 +202,7 @@ def one_watch(tmp: pathlib.Path, agent: pathlib.Path, messages: int, ending: str
 
     threading.Thread(target=watchdog, daemon=True).start()
     try:
-        code = watch.run(agent, tmp / "hits.jsonl")
+        code = watch.run(agent, tmp / "hits.jsonl", crates=crates)
     finally:
         finished.set()
     driver.join(10)
@@ -203,7 +215,7 @@ def one_watch(tmp: pathlib.Path, agent: pathlib.Path, messages: int, ending: str
     # `tmp` is not a git repository, so `head_commit_time` returns None and the staleness rule is
     # out of the way. What is under test here is the message count reaching the verdict, not the
     # spent-by-commit clause, which `er-frida-evidence.py --selftest` covers.
-    verdict = evidence.check(tmp)
+    verdict = evidence.check(tmp, CRATE_TARGET)
     return code, rows, failures
 
 
@@ -229,21 +241,38 @@ def main() -> int:
         ok("the record carries the agent that ran", rows[:1] and rows[0]["agent"] == str(agent), str(rows))
         ok("the record carries the pid it attached to", rows[:1] and rows[0]["pid"] == 388, str(rows))
         ok("the record carries how long it was attached", rows[:1] and rows[0]["seconds"] >= 0, str(rows))
-        ok("the gate reads that session as proof", evidence.check(tmp) == 0)
+        ok("the record carries the crate the watch named", rows[:1] and rows[0]["crates"] == [CRATE], str(rows))
+        ok("the gate reads that session as proof for that crate", evidence.check(tmp, CRATE_TARGET) == 0)
+        ok(
+            "and for no other crate",
+            evidence.check(tmp, ["crates/er-npc-summons/src/addr.rs"]) == 1,
+        )
 
         code, rows, problems = one_watch(tmp, agent, 0, "detach")
         ok("a session that received nothing still records", len(rows) == 1, str(rows))
-        ok("and the gate refuses it", evidence.check(tmp) == 1)
+        ok("and the gate refuses it", evidence.check(tmp, CRATE_TARGET) == 1)
 
         code, rows, problems = one_watch(tmp, agent, 7, "sigterm")
         ok("a terminate exits zero", code == 0, f"exit={code}")
         ok("a terminate records what it saw", rows[:1] and rows[0]["messages"] == 7, str(rows))
-        ok("and the gate reads it as proof", evidence.check(tmp) == 0)
+        ok("and the gate reads it as proof", evidence.check(tmp, CRATE_TARGET) == 0)
 
         code, rows, problems = one_watch(tmp, agent, 3, "interrupt")
         ok("an interrupt exits zero", code == 0, f"exit={code}")
         ok("an interrupt records what it saw", rows[:1] and rows[0]["messages"] == 3, str(rows))
-        ok("and the gate reads it as proof", evidence.check(tmp) == 0)
+        ok("and the gate reads it as proof", evidence.check(tmp, CRATE_TARGET) == 0)
+
+        # The 2026-12-02 shape: a session that names no crate licenses none.
+        code, rows, problems = one_watch(tmp, agent, 55, "detach", crates=[])
+        ok("a watch with no --crate exits zero", code == 0, f"exit={code}")
+        ok("and records the session with no crate", rows[:1] and rows[0]["crates"] == [], str(rows))
+        ok("and the gate refuses every crate on it", evidence.check(tmp, CRATE_TARGET) == 1)
+        ok("while a check with no crate path still sees a measurement", evidence.check(tmp) == 0)
+
+        # A crate this workspace does not have is a refused record, never a crash of the watch.
+        code, rows, problems = one_watch(tmp, agent, 4, "detach", crates=["no-such-crate"])
+        ok("a watch naming a crate that does not exist still exits zero", code == 0, f"exit={code}")
+        ok("and writes nothing, so the gate stays shut", not rows, str(rows))
 
         # A recorder that cannot be loaded is a broken gate, not a broken watch.
         real = watch.EVIDENCE_SCRIPT

@@ -70,6 +70,12 @@ def main() -> int:
         action="store_true",
         help="report the session state and exit without cancelling",
     )
+    parser.add_argument(
+        "--crate",
+        action="append",
+        default=[],
+        help="a crate this session is evidence for (repeatable); without one it licenses no Rust edit",
+    )
     args = parser.parse_args()
 
     if args.session:
@@ -115,7 +121,9 @@ def main() -> int:
         print(f"result {result}")
 
     try:
-        evidence_module().record(str(AGENT), int(target), count, time.monotonic() - started)
+        evidence_module().record(
+            str(AGENT), int(target), count, time.monotonic() - started, args.crate
+        )
     except Exception as exc:  # noqa: BLE001 -- recording must never fail the cancel
         print(f"could not record frida evidence ({exc})", file=sys.stderr)
 

@@ -91,6 +91,11 @@ def evidence_module():
     return module
 
 
+# The crates this session is evidence for, from `--crate`. Set once in `main`; a record with none
+# licenses no Rust edit.
+CRATES: list[str] = []
+
+
 def record_evidence(pid: int, messages: int, seconds: float) -> None:
     """Append what this session did, for the gate that reads it.
 
@@ -104,7 +109,7 @@ def record_evidence(pid: int, messages: int, seconds: float) -> None:
     belief that the run worked at all.
     """
     try:
-        evidence_module().record(str(AGENT), int(pid), int(messages), float(seconds))
+        evidence_module().record(str(AGENT), int(pid), int(messages), float(seconds), CRATES)
     except Exception as exc:  # noqa: BLE001 -- a recording failure must never fail the run
         print(f"could not record frida evidence ({exc}); the queries above still happened",
               file=sys.stderr)
@@ -248,8 +253,15 @@ def main(argv: list[str]) -> int:
                              "getter cannot answer, which it cannot before the world is up.")
     parser.add_argument("--seconds", type=float, default=cap_seconds())
     parser.add_argument("--json", help="write the whole answer set to this path")
+    parser.add_argument(
+        "--crate",
+        action="append",
+        default=[],
+        help="a crate this session is evidence for (repeatable); without one it licenses no Rust edit",
+    )
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
+    CRATES[:] = args.crate
 
     if args.selftest:
         return selftest()

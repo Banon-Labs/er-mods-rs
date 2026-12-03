@@ -32,9 +32,26 @@ away the entire time, and the section above already said so.
   so a watcher sits silent instead of failing. An open port is not proof of a working server, and
   `--force` replaces one that has gone stale.
 - **Attach once and hot-reload the agent file:** `uv run --with frida python3
-  scripts/er-frida-watch.py --agent scripts/frida/<agent>.js`. Editing the `.js` reloads it in
-  place. That is Frida's intended workflow and it is also the safer one here -- every attach/detach
-  cycle installs and reverts trampolines under running game threads.
+  scripts/er-frida-watch.py --agent scripts/frida/<agent>.js --crate <crate>`. Editing the `.js`
+  reloads it in place. That is Frida's intended workflow and it is also the safer one here -- every
+  attach/detach cycle installs and reverts trampolines under running game threads.
+- **Name the crate the session is for.** The guard ER-EFFECTS-NO-RUST-EDIT-WITHOUT-FRIDA-PROOF
+  (`.cupcake/policies/claude/no_rust_edit_without_frida_proof.rego`) refuses a write to
+  `crates/<crate>/**/*.rs` unless `scripts/er-frida-evidence.py --check` finds a record, newer than
+  the last Rust commit to that crate, that names `<crate>`. The watch writes its record on exit with
+  the crates given by `--crate` (repeatable; every proof script that records a session takes the
+  same flag), and a session started without one licenses no edit. Until 2026-12-02 a session opened
+  every crate, and a `fp-regen.js` session that measured FP regeneration opened
+  `crates/er-npc-summons/` to an edit adding a GetSpawnPos address. The crate is declared, not
+  derived from the agent's addresses: `fp-regen.js` reads `WorldChrMan`, which
+  `er-npc-summons/build.rs` also declares, so a shared address would have licensed that edit too.
+  The other records the guard reads, each for one crate: in-process telemetry quoted out of a live
+  run's log (`--record-telemetry`), the user's waiver (`--waive`, from the user's shell only), and a
+  static match (`--record-static`) when the change rests on which game function an address is --
+  the reader finds the function's opening bytes, `??` over branch targets and rip-relative
+  displacements, exactly once at a function entry in `eldenring-deobf-1.17.2.bin` and exactly once
+  at a function entry in an older image where Ghidra names it (see `docs/agents/ghidra.md`, item 2).
+  A static match proves which function the address is, not what it does at runtime.
 - **A plain `frida.attach()` still fails**: `NotSupportedError: bootstrapper crashed with signal 11`
   on Frida 17.17.0, because it injects a Linux bootstrapper into a Windows process. The game
   SURVIVES the attempt -- the older claim that it kills the session instantly was overstated -- but
