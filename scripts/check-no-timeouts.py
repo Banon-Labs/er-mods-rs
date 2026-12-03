@@ -120,7 +120,10 @@ IGNORED_FILES = {
     # - the perf dump's progress line repeats at its report period, the same as the dashboard above.
     # - the true-combo table's worker re-reads `MemAvailable` before its next weapon while memory is
     #   short, the same wait as attack similarity's guard.
+    # - the PvP build ranking's `--units` scheduler re-reads `MemAvailable` before it forks its next
+    #   row while memory is short and nothing of its own is running, the same wait again.
     Path("scripts/er-mechanics-attack-similarity.py"),
+    Path("scripts/er-builds-pvp.py"),
     Path("scripts/er-mechanics-resume.py"),
     Path("scripts/er-mechanics-pool-lock.py"),
     Path("scripts/perf-similarity-dump.py"),

@@ -2955,9 +2955,47 @@ What stays at 0, and why:
   the trigger lives: 20000870 has `effectEndurance` 0 and no `motionInterval`, so it lasts the event
   window (section 5: 0 means only the event window), and 20000871 ends 0.25 s after it. The window,
   f0-69 of 040000, holds the cast's own two swings and nothing after them, so as a buff on later
-  hits it is worth 0. Those two swings, though, are scored without it: `skill_hits` adds no
-  in-animation weapon buff to the cast's own hits (melee MV 80/80/80/80/80 with no flat). That is a
-  gap in the hit model, not in `skill_buffs`, and it is not fixed here.
+  hits it is worth 0. The two swings themselves now carry it: `cast_buff`, below.
+
+### A cast's own hits under its own rows (`cast_buff`, 2026-12-02)
+
+`skill_hits` now applies, to each hit, the rows the cast's own events have on at that hit's frame
+(`cast_windows`): section 5's lifetimes (`VERIFIED`), a `replaceSpEffectId` when a row ends, and a
+`cycleOccurrenceSpEffectId` every `motionInterval` s while its keeper lives, every tick at 0
+(`er-mechanics-buffs.Buffs.keepers`: the tick `0x140501ed0` fires while the timer is <= 0 and
+`0x140502070` adds `motionInterval` to it; `INFERRED` that the first application is on the
+keeper's first frame). Each hit takes only the rows its `BehaviorParam.category` accepts (section
+4, `IsApplicableForCategory`), through `Buffs.attack_context` with its AtkParam's
+`spEffectAtkPowerCorrectRate_*`: AR rates, attribute and scaling-rate adds and flat adds go into
+`attack`, `*AttackRate` x `atkPlayerDmgCorrectRate` into `post`, which `pvp_damage` applies per
+element after defense. A melee hit under a row with an `atkOccurrenceSpEffectId` puts that row on
+the defender, and `pvp_damage` applies its damage-taken rates to the cast's later landed hits
+(`INFERRED`: not to the hit that applies it, and not from a bullet). Its status (Rancor Slash's
+frost 80) is not in the hit's damage, as no hit's status is.
+
+`MEASURED` 2026-12-02, every SwordArtsParam row on its first carrier (Claymore when no weapon ships
+with it), Standard, STR/DEX/INT/FTH/ARC 40, one-handed, `pvp_damage` on the RL 150 window's
+defender, with `cast_buff` off and on:
+
+| skill | carrier | rows on the hits | cast HP before -> after |
+|---|---|---|---|
+| Sacred Blade (201) | Inseparable Sword | 821 (+90 holy) | 676.1 -> 724.3 |
+| Lightning Slash (217) | Claymore | 1676 | 799.3 -> 810.0 |
+| Cragblade (607) | Claymore | 1821 (physical x1.15) | 433.4 -> 469.6 |
+| Ruinous Ghostflame (1021) | Helphen's Steeple | 1806 (+110 magic) | 385.4 -> 449.8 |
+| Regal Roar (1031) | Axe of Godfrey | 1681 (physical x1.075, +5 STR rate) | 215.6 -> 236.3 |
+| Ice Lightning Sword (1043) | Dragonscale Blade | 1891 (+160 lightning) | 685.4 -> 807.3 |
+| Spinning Slash (1166) | Dragon Halberd | 1891 | 251.8 -> 292.6 |
+| Flame Skewer (4140) | Claymore | 20000891 | 374.0 -> 382.7 |
+| Flame Spear (4170) | Claymore | 20000961 | 618.9 -> 627.7 |
+| Light (5020) | Sword of Light | 20000980 (holy x1.15 after defense) | 252.5 -> 290.4 |
+| Rancor Slash (5250) | Spirit Sword | 20000871 (+20 magic), 20000874 on the defender (x1.2) | 453.6 -> 561.6 |
+| Rancor Slash (5290) | Spirit Glaive | 20000881, 20000884 on the defender | 513.6 -> 618.2 |
+
+Palm Blast (20000830) and Weed Cutter (5665200) have a row on their hits that changes no damage
+on a player. On a greased weapon a hit under one of the cast's own 162/163 rows takes no grease
+(`er-builds-optimize.skill_cast_hits`): the cast's row and the grease share that slot (buffs.md
+section 3).
 - **Not established.** Whether a grease and Flare, O Serpent's fire share a slot: 20000851 is
   `spCategory` 201 and 20000852 is 20, not the 162/163 weapon-buff slot, so `Scorer.skill_buff`
   keeps the fire on a greased build. 20000852's `stateInfo` 62 is also on Fire Grease's 3160 and
