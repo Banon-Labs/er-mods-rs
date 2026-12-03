@@ -100,19 +100,23 @@ pub unsafe fn read_loading_screen_stats() -> Option<LoadingScreenStats> {
     // The slot the portrait targets: during a switch, ac0 names the old character until the
     // deserialize flips it, while SYSTEM_QUIT_QUICKLOAD_SELECTED_SLOT names the one loading.
     let sel = SYSTEM_QUIT_QUICKLOAD_SELECTED_SLOT.load(Ordering::SeqCst);
+    // Nothing named a slot => draw nothing (user directive 2026-09-04). There is no scan-for-a-
+    // plausible-slot arm any more: the panel renders a character only when a real channel -- the
+    // switch selection, this window's committed portrait target, or the configured autoload --
+    // names one. Drawing under "PREPARING SAVE" is a claim about what is being prepared, and the
+    // panel has no business making that claim from a guess.
     let slot = match crate::portrait_identity::loading_screen_stats_slot_source(
         sel,
         portrait_loaded_slot_confirmed(),
         configured_autoload_slot(),
         TITLE_PROFILE_SLOT_COUNT as i32,
     ) {
-        crate::portrait_identity::StatsSlotSource::SwitchSelection(slot)
-        | crate::portrait_identity::StatsSlotSource::PortraitWindow(slot)
-        | crate::portrait_identity::StatsSlotSource::ConfiguredAutoload(slot) => slot,
-        // Only reached when nothing named a slot; the scan is unsafe and is paid for here alone.
-        crate::portrait_identity::StatsSlotSource::BestActiveFallback => unsafe {
-            best_active_slot()
-        },
+        Some(
+            crate::portrait_identity::StatsSlotSource::SwitchSelection(slot)
+            | crate::portrait_identity::StatsSlotSource::PortraitWindow(slot)
+            | crate::portrait_identity::StatsSlotSource::ConfiguredAutoload(slot),
+        ) => slot,
+        None => return None,
     };
     let slot_u = if (0..TITLE_PROFILE_SLOT_COUNT as i32).contains(&slot) {
         slot as usize

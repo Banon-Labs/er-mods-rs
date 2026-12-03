@@ -215,7 +215,6 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         portrait_pipeline_idle_in_gameplay: crate::portrait_pipeline_idle_in_gameplay,
         save_picker_overlay_active: crate::save_picker_overlay_active,
         boot_view_epoch_ms: crate::boot_view_epoch_ms,
-        best_active_slot: crate::best_active_slot,
         configured_autoload_slot: crate::config::configured_autoload_slot,
         ensure_profile_slot_stats_cached: crate::ensure_profile_slot_stats_cached,
         profile_slot_name: crate::profile_slot_name,

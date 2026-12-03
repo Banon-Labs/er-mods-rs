@@ -308,10 +308,8 @@ pub fn portrait_target_slot_attributed(
         .or_else(|| valid(save_slot).map(|slot| (slot, PortraitSlotSource::SaveSlot)))
 }
 
-/// Which source names the slot whose character the loading-screen stats panel describes.
-///
-/// `BestActiveFallback` is an outcome rather than a slot because computing it is an unsafe scan the
-/// caller skips when a stronger source answered.
+/// Which source names the slot whose character the loading-screen stats panel describes. There is
+/// no fallback variant: when no source names a slot, the panel draws nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatsSlotSource {
     /// A System->Quit->Load switch selection, known at the confirm press -- before the deserialize
@@ -321,11 +319,8 @@ pub enum StatsSlotSource {
     /// user's boot pick, which reaches it through the window latch.
     PortraitWindow(i32),
     /// The slot this boot is configured to autoload, before anything has observed a load. Not a
-    /// portrait source (a hint is not an observation), but for the panel it beats
-    /// `BestActiveFallback`, which picks the highest-level slot regardless of the load.
+    /// portrait source (a hint is not an observation), but for the panel it is the last named slot.
     ConfiguredAutoload(i32),
-    /// Nothing named a slot: the caller must scan for the best active one.
-    BestActiveFallback,
 }
 
 /// Resolve the stats panel's slot source. `switch_selected_wire` is the raw
@@ -334,27 +329,33 @@ pub enum StatsSlotSource {
 /// The second term is the window target, not a fresh precedence evaluation, so the panel and the
 /// face never name two characters. `configured_autoload` applies only while the first two are
 /// silent.
+///
+/// `None` means nothing named a slot, and the caller draws nothing (user directive 2026-09-04: "We
+/// dont want any automatic fallbacks"). This used to end in `BestActiveFallback`, a scan returning
+/// the highest-level slot with no relationship to the load. Run br-20260905-010646-bdbd measured it:
+/// with `configured autoload slot=<unset> from nothing`, `selected_slot=usize::MAX`,
+/// `expected_slot=-1` and `save_slot=-1`, the panel still rendered "Banon RL 150", a character no
+/// channel had selected, under "PREPARING SAVE".
 #[must_use]
 pub fn loading_screen_stats_slot_source(
     switch_selected_wire: usize,
     window_target: Option<i32>,
     configured_autoload: Option<i32>,
     slot_count: i32,
-) -> StatsSlotSource {
+) -> Option<StatsSlotSource> {
     let valid = |slot: i32| (0..slot_count).contains(&slot);
     if switch_selected_wire <= i32::MAX as usize {
         let selected = switch_selected_wire as i32;
         if valid(selected) {
-            return StatsSlotSource::SwitchSelection(selected);
+            return Some(StatsSlotSource::SwitchSelection(selected));
         }
     }
     if let Some(slot) = window_target.filter(|&slot| valid(slot)) {
-        return StatsSlotSource::PortraitWindow(slot);
+        return Some(StatsSlotSource::PortraitWindow(slot));
     }
-    match configured_autoload.filter(|&slot| valid(slot)) {
-        Some(slot) => StatsSlotSource::ConfiguredAutoload(slot),
-        None => StatsSlotSource::BestActiveFallback,
-    }
+    configured_autoload
+        .filter(|&slot| valid(slot))
+        .map(StatsSlotSource::ConfiguredAutoload)
 }
 
 /// Stability over freshness, for the duration of one loading-screen window.
