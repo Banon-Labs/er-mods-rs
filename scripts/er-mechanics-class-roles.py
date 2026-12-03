@@ -617,13 +617,18 @@ def load_combos(text):
       player's choice, so it is no property of the weapon;
     - a `skill` line whose `stagger` is 0: its verdict depends on the victim's poise, and no build
       of the RL window's opponent pool has a poise it is true against (Sword of Night's Witching
-      Hour Slash, true only against 378-729 menu poise; the pool tops out near 133)."""
+      Hour Slash, true only against 378-729 menu poise; the pool tops out near 133);
+    - a row with a `buff` prerequisite (the R2 a heavy-special buff swaps in, `--buffs`): it holds
+      only while the player keeps that skill's buff up, as an `ash` line does;
+    - a `cross` row (an `offhand` prerequisite): it needs that left weapon in the off hand;
+    - a row whose `verdict` (the table's column, `--all`) is not "true", or whose `stagger` is 0."""
     combos, grips = collections.defaultdict(list), collections.defaultdict(set)
     for line in text.splitlines():
         if not line.strip():
             continue
         c = json.loads(line)
-        if c.get("ash") or (c.get("kind") == "skill" and c.get("stagger") == 0):
+        if c.get("ash") or c.get("buff") or c.get("offhand") or c.get("verdict", "true") != "true" or (
+                c.get("kind") in ("skill", "special_r2") and c.get("stagger") == 0):
             continue
         kind = f"{c['kind']}: " if c.get("kind") else ""
         combos[c["weapon"]].append(f"{kind}{c['from']} -> {c['to']} ({c['gap']}/{c['escape']})")
@@ -1046,7 +1051,16 @@ def selftest() -> int:
         {"weapon": "Euporia", "grip": "both", "from": "Euporia Vortex opening", "to": "2h_r1_1", "gap": 20,
          "escape": 25, "kind": "skill", "stagger": 0.4},
         {"weapon": "Lordsworn's Greatsword", "grip": "one", "from": "Stamp (Upward Cut) opening", "to": "r1_2",
-         "gap": 30, "escape": 35, "kind": "skill", "stagger": 0.5, "ash": "Stamp (Upward Cut)"}]) + "\n")
+         "gap": 30, "escape": 35, "kind": "skill", "stagger": 0.5, "ash": "Stamp (Upward Cut)"},
+        # Table rows (`er-mechanics-true-combo-sweep.py --buffs --all`): one that needs a buff and
+        # one whose verdict is not true are left out.
+        {"weapon": "Blood Pata", "grip": "one", "from": "R2 #1 hit 2", "to": "R2 #1 hit 3", "gap": 16.0,
+         "escape": 25.0, "kind": "special_r2", "stagger": 1.0, "verdict": "true",
+         "buff": {"skills": ["Barbaric Roar"]}},
+        {"weapon": "Uchigatana", "grip": "both", "from": "2h_r1_1", "to": "2h_r1_2", "gap": 18,
+         "escape": 10, "kind": "chain", "verdict": "no", "buff": None},
+        {"weapon": "Greatsword", "grip": "one", "from": "roll_r1", "to": "left_1", "gap": 20,
+         "escape": 25, "kind": "cross", "verdict": "true", "offhand": "Battle Axe", "stagger": 0.9}]) + "\n")
     rows += [((lc, lg), ({"Raptor Talons": ["chain: 2h_r2_1 -> 2h_r2_2 (24.9/25)"],
                           "Euporia": ["skill: Euporia Vortex opening -> 2h_r1_1 (20/25)"]},
                          {"Raptor Talons": {"2H"}, "Euporia": {"2H"}}),

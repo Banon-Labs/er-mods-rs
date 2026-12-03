@@ -411,8 +411,295 @@ def combo(first, second, via, react, count=1, delay=0):
     escapes = {k: v + delay for k, v in escapes.items() if v is not None}
     by = min(escapes, key=escapes.get)
     esc = escapes[by]
-    verdict = 'true' if gap < esc else ('tie' if gap == esc else 'no')
-    return {'gap': gap, 'lead_in': lead, 'escape': esc, 'escape_by': by, 'verdict': verdict}
+    return {'gap': gap, 'lead_in': lead, 'escape': esc, 'escape_by': by, 'verdict': judge(gap, esc)}
+
+
+def judge(gap, escape):
+    """The one true-combo verdict rule (section 5 of the write-up), which every link judged in
+    `er-mechanics-combo`, `er-mechanics-true-combo-sweep` and this module goes through: 'true'
+    when the follow-up's first hit comes `gap` frames after the deciding hit and before the
+    defender's first escape frame `escape` (roll, i-frames from its first frame, or guard), 'tie'
+    on that frame, 'no' after it or when nothing locked him (`escape` None or 0)."""
+    if not escape:
+        return 'no'
+    return 'true' if gap < escape else ('tie' if gap == escape else 'no')
+
+
+#: `judge_index`'s codes, in order: `JUDGE_VERDICTS[judge_index(g, e)] == judge(g, e)`.
+JUDGE_VERDICTS = ('no', 'tie', 'true')
+
+
+def judge_index(gap, escape):
+    """`judge` over numpy arrays (or scalars): 0 'no', 1 'tie', 2 'true' (`JUDGE_VERDICTS`), for
+    a consumer that judges many links at once (`er-mechanics-ash-interrupt.simulate`). An escape
+    of 0 is 'no' as `judge`'s falsy one is (pass 0 for None). Equal to `judge` on every link of
+    the true-combo table (`er-mechanics-true-combo-sweep.py --check-judge`)."""
+    import numpy as np
+    g, e = np.asarray(gap, float), np.asarray(escape, float)
+    return np.where(e != 0, np.where(g < e, 2, np.where(g == e, 1, 0)), 0)
+
+
+# ---------------------------------------------------------------- heavy specials: a buff swaps the R2
+#
+# `ExecAttack` (`VERIFIED`, installed 1.17.2 `c0000.hks`; decompile
+# ~/er-extract/1172-20261021-hks-decompiled/c0000.dec.lua lines 1524-1553 one-handed, 1630-1693
+# two-handed) sets `AttackRightHeavySpecialType` from the SpEffects the character has
+# (`env(1116, id)`), and while any of them is on it rewrites the R2 event:
+# `W_Attack(Right|Both)Heavy1Start` -> `...HeavySpecial1Start`, `Heavy1SubStart` ->
+# `HeavySpecial1SubStart`, `Heavy2Start` -> `HeavySpecial2Start`. Which SpEffects, and which type
+# each writes, is read out of the bytecode (`heavy_special_speffects`), not listed here. The states
+# are selectors on the type in the behavior graph (`TAE`, `er-behbnd-cmsg-fallbacks.py --json`):
+# type 0 plays the `...HeavySpecial<n><Start|End>_CMSG` nodes (one-handed animIds 030600, 030605,
+# 030610, 030615), type 1 the `...HeavySpecialWarrior<n>..._CMSG` ones (030620..030635), and the
+# two-handed `AttackBoth` nodes are +2000. Each node picks its clip by the weapon's category
+# (offsetType 0xd, 0x10 two-handed) with the CMSG rule of docs/er-mechanics/chainsaw/cmsg-fallbacks.md
+# section 1 (`VERIFIED`): own child, else `a000_`, else child 0 (a030 for type 0, a022 for type 1).
+#
+# The Start and End states gate the release exactly as the plain R2 does
+# (`AttackRightHeavySpecial1Start_onUpdate`, dec.lua 8523-8542: R2 up and
+# `GetGeneralTAEFlag(TAE_FLAG_CHARGING) == 1 or GetSpEffectID(100280)`), so an uncharged swapped
+# R2 pays the Start clip's `release_lead_in` like section 5's R2 #2.
+HEAVY_SPECIAL_VAR = 'AttackRightHeavySpecialType'
+SPECIAL_STAGES = ('1Start', '1End', '2Start', '2End')
+#: The swapped-in R2 slots: (slot, label, stage the slot's hits are in, stage whose
+#: `release_lead_in` comes first or None for a held R2).
+SPECIAL_SLOTS = (('r2_1', 'R2 #1', '1End', '1Start'), ('r2_1c', 'R2 #1 charged', '1Start', None),
+                 ('r2_2', 'R2 #2', '2End', '2Start'), ('r2_2c', 'R2 #2 charged', '2Start', None))
+#: The R2 events `ExecAttack` rewrites while a heavy-special SpEffect is on (dec.lua 1545-1552 and
+#: 1683-1690), checked against the bytecode by the selftest.
+SPECIAL_SWAP = {f'W_Attack{h}Heavy{s}': f'W_Attack{h}HeavySpecial{s}'
+                for h in ('Right', 'Both') for s in ('1Start', '1SubStart', '2Start')}
+#: CMSG resolver hand (er-behbnd-cmsg-fallbacks.WEAPON_HANDS): 0xd asks hand 1, the right hand;
+#: 0x10 picks the hand by arm style, and a right-hand two-handed grip is taken as hand 1 too
+#: (`INFERRED`: the arm-style switch was not traced).
+RIGHT_HAND = 1
+
+_HKS = None
+_CMSG = None
+
+
+def hks_module():
+    """`er-hks-disasm` (its dataclasses look their module up in sys.modules)."""
+    hks = sys.modules.get('er_hks_disasm')
+    if hks is None:
+        spec = importlib.util.spec_from_file_location('er_hks_disasm', os.path.join(HERE, 'er-hks-disasm.py'))
+        hks = sys.modules['er_hks_disasm'] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hks)
+    return hks
+
+
+def hks_functions(path=None):
+    """{name: function prototype} of the installed `c0000.hks`, parsed once."""
+    global _HKS
+    if _HKS is None:
+        hks = hks_module()
+        _data, _end, _hdr, main = hks.parse_file(path or INSTALLED_HKS)
+        hks.name_functions(main)
+        _HKS = {f.name: f for f in hks.walk(main)}
+    return _HKS
+
+
+def heavy_special_speffects(fns=None):
+    """{'one': {SpEffect: type}, 'both': {...}, 'left_both': {...}}: the SpEffects `ExecAttack` checks
+    before it writes `AttackRightHeavySpecialType`, read from the bytecode in order (a later match
+    overwrites an earlier one, so `heavy_special_type` takes the last). 'one' is the one-handed R2
+    branch; 'both' the two-handed branch under `c_Style == HAND_RIGHT_BOTH`, 'left_both' under
+    `HAND_LEFT_BOTH`. An `env(1116, id)` call adds `id` to the pending condition; any other global
+    clears it, except `TRUE` / `FALSE` / `env`, and a `SetVariable(HEAVY_SPECIAL_VAR, k)` gives the
+    pending ids type `k`."""
+    f = (fns or hks_functions())['ExecAttack']
+    ins = f.instrs
+
+    def k(i):
+        return f.consts[ins[i].bx] if 0 <= i < len(ins) and ins[i].name == 'LOADK' else None
+    out = {'one': {}, 'both': {}, 'left_both': {}}
+    section, style, pending, cand = 'one', None, [], []
+    for i, x in enumerate(ins):
+        if x.name in ('GETGLOBAL', 'GETGLOBAL_MEM'):
+            name = str(f.consts[x.bx])
+            if name == 'SetVariable':
+                cand = pending
+            if name in ('HAND_RIGHT_BOTH', 'HAND_LEFT_BOTH'):
+                style = name
+            if name not in ('env', 'TRUE', 'FALSE'):
+                pending = []
+        elif x.name == 'LOADK':
+            c = k(i)
+            nxt = k(i + 1)
+            if c == 1116 and isinstance(nxt, (int, float)) and not isinstance(nxt, bool):
+                pending = pending + [int(nxt)]
+            elif str(c) == HEAVY_SPECIAL_VAR and isinstance(nxt, (int, float)):
+                key = section if section == 'one' else ('left_both' if style == 'HAND_LEFT_BOTH' else 'both')
+                for sp in cand:
+                    out[key][sp] = int(nxt)
+                cand = []
+            elif str(c) == 'W_AttackRightHeavySpecial1Start':
+                section, style = 'both', None
+            elif str(c) == 'W_AttackBothHeavySpecial1Start':
+                break
+    return out
+
+
+def heavy_special_type(active, grip='one', table=None):
+    """The `AttackRightHeavySpecialType` a set of active SpEffect ids makes `ExecAttack` write for
+    the right weapon in `grip`, or None when none of them swaps the R2."""
+    t = (table or heavy_special_speffects())['one' if grip == 'one' else 'both']
+    got = None
+    for sp, kind in t.items():
+        if sp in active:
+            got = kind
+    return got
+
+
+def cmsgs():
+    """`er-behbnd-cmsg-fallbacks.Cmsgs` over the installed behavior graph, loaded once. Loading the
+    module sets `ER_PLAYER_TAE_DIR` for its own TimeAct copy; the variable is put back so a child
+    process of this one reads the same TimeAct this one does."""
+    global _CMSG
+    if _CMSG is None:
+        saved = os.environ.get('ER_PLAYER_TAE_DIR')
+        try:
+            spec = importlib.util.spec_from_file_location('er_behbnd_cmsg_fallbacks',
+                                                          os.path.join(HERE, 'er-behbnd-cmsg-fallbacks.py'))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            if saved is None:
+                os.environ.pop('ER_PLAYER_TAE_DIR', None)
+            else:
+                os.environ['ER_PLAYER_TAE_DIR'] = saved
+        _CMSG = (mod, mod.Cmsgs())
+    return _CMSG
+
+
+def special_cmsg_name(kind, grip, stage):
+    hand = 'Both' if grip == 'both' else 'Right'
+    return f"Attack{hand}HeavySpecial{'Warrior' if kind == 1 else ''}{stage}_CMSG"
+
+
+def special_state(grip, stage):
+    """The behavior-script state that plays a stage (its `_onUpdate` holds the follow-ups)."""
+    return f"Attack{'Both' if grip == 'both' else 'Right'}HeavySpecial{stage}"
+
+
+def _release_lead(events):
+    """Real frames from a Start clip's first frame to its first SpEffect 100280 event, or None
+    (`er-mechanics-attacks.release_lead_in` on the clip the CMSG chose)."""
+    starts = [e.start for e in events if e.type in ATTACKS.R2_RELEASE_EVENT_TYPES and len(e.params) >= 4
+              and struct.unpack_from('<i', e.params, 0)[0] == ATTACKS.R2_RELEASE_SPEFFECT]
+    return ATTACKS.real_frame(ATTACKS.clip_to_real(events)(min(starts))) if starts else None
+
+
+def special_stage(reg, weapon_id, kind, grip, stage, level=0):
+    """One stage of heavy-special type `kind` on this weapon: {'cmsg', 'clip' (the child the CMSG
+    picks), 'select' ('own', 'a000', 'child 0'), 'hits' [{'frame', 'atk_row', 'judge',
+    'poise_damage'}] (every landing window of every damaging judge the clip opens, not
+    SpEffect-gated, real frames from the clip start), 'cancel_frame', 'lead_in' (Start stages:
+    `_release_lead`)}, or None when the graph has no such node or the clip has no TimeAct."""
+    mod, cm = cmsgs()
+    name = special_cmsg_name(kind, grip, stage)
+    nodes = cm.by_name(name)
+    if not nodes:
+        return None
+    node = nodes[0]
+    w = reg.weapon[weapon_id]
+    cat = mod.weapon_category(w, RIGHT_HAND, node['animId'])
+    idx, how = mod.select(node, cat)
+    clip = mod.child_clip(node['children'][idx]) if idx >= 0 else None
+    if clip is None:
+        return None
+    ccat, canim = clip
+    _, _, events = ATTACKS.resolve_events(ccat, canim)
+    if events is None:
+        return None
+    judges = list(dict.fromkeys(
+        struct.unpack_from('<i', e.params, 8)[0] for e in events
+        if e.type == ATTACKS.TAE_ATTACK_BEHAVIOR
+        and not struct.unpack_from('<H', e.params, ATTACKS.ATTACK_STATE_GATE_OFFSET)[0]))
+    hits, tae = [], None
+    for j in judges:
+        n = ATTACKS.attack_numbers(reg, weapon_id, j, level)
+        if not n or not n['can_hit_enemy'] or n['mv_phys'] + n['mv_mag'] + n['mv_fire'] \
+                + n['mv_light'] + n['mv_holy'] <= 0:
+            continue
+        d = ATTACKS.tae_details(reg, weapon_id, canim, j, ccat)
+        if not d or not d['hit_windows']:
+            continue
+        tae = tae or d
+        hits += [{'frame': wd['frames'][0], 'atk_row': n['atk_row'], 'judge': j,
+                  'poise_damage': n['poise_damage']} for wd in d['hit_window_detail'] if wd['hits']]
+    if tae is None:
+        windows = ATTACKS.recovery_windows(events, w['weaponWeightRate'])
+        to_real = ATTACKS.clip_to_real(events)
+        cancel = {}
+        for key, _, inputs, _ in ATTACKS.RECOVERY_ACTIONS:
+            t = ATTACKS._first_open(windows[key], inputs is not None)
+            cancel[key] = None if t is None else ATTACKS.real_frame(to_real(t))
+    else:
+        cancel = tae['cancel_frame']
+    return {'cmsg': name, 'state': special_state(grip, stage), 'clip': f'a{ccat:03d}_{canim:06d}',
+            'select': how, 'category': cat, 'hits': sorted(hits, key=lambda h: h['frame']),
+            'cancel_frame': cancel,
+            'lead_in': _release_lead(events) if stage.endswith('Start') and stage != SPECIAL_SUBSTART else None,
+            'sub_lead': _substart_lead(events, ccat, canim) if stage == SPECIAL_SUBSTART else None}
+
+
+#: The SubStart stage an R1 enters the swapped R2 through (`R1 #1`, `#3`, `#5` one-handed and every
+#: two-handed R1 but `#2` hand `W_Attack*Heavy1SubStart`, which `ExecAttack` rewrites to
+#: `*HeavySpecial1SubStart`; dec.lua 8299-8356, 8827-8894, 1548-1549, 1687-1688).
+SPECIAL_SUBSTART = '1SubStart'
+#: `Attack(Right|Both)HeavySpecial1SubStart_onUpdate` moves on to `HeavySpecial1Start` on
+#: `env(301, 0)` or `env(339, 1)` (dec.lua 8511-8521, 9055-9065), the condition the plain
+#: `Heavy1SubStart` and `LightSubStart` use (8430-8452): EzState flag 0, else the clip's end, as
+#: `er-mechanics-combo.substart_lead` reads it.
+SUBSTART_FLAG_NEXT = 0
+
+
+def _substart_lead(events, ccat, canim):
+    """Frames a SubStart clip plays before its state moves on: the first open EzState flag 0
+    window, else the clip's end (`er-mechanics-combo.substart_lead`'s rule)."""
+    opens = [s for s, e in ezstate_windows(events).get(SUBSTART_FLAG_NEXT, []) if e > s]
+    if opens:
+        return float(min(opens))
+    clip = ATTACKS.clip_length(ccat, canim)
+    return float(ATTACKS.real_frame(clip[0])) if clip else None
+
+
+def special_substart(reg, weapon_id, kind, grip='one'):
+    """{'clip', 'select', 'lead'} of the `HeavySpecial1SubStart` clip heavy-special type `kind`
+    plays for this weapon (its CMSG node, `special_stage`), or None."""
+    st = special_stage(reg, weapon_id, kind, grip, SPECIAL_SUBSTART)
+    if not st or st['sub_lead'] is None:
+        return None
+    return {'clip': st['clip'], 'select': st['select'], 'lead': st['sub_lead'], 'cmsg': st['cmsg']}
+
+
+def special_heavy_slots(reg, weapon_id, kind, grip='one', level=0):
+    """{slot: {'label', 'hits' [{'frame', ...}] from the R2 press, 'cancel_frame' from the press,
+    'lead_in', 'stage', 'clip', 'state'}} of the R2s heavy-special type `kind` swaps in
+    (`SPECIAL_SLOTS`, `2h_` keys two-handed). An uncharged R2 plays its Start clip up to the
+    release lead-in, then the End clip; a held one is the Start clip's own swing. A slot whose
+    clips or lead-in cannot be read is left out."""
+    stages = {s: special_stage(reg, weapon_id, kind, grip, s, level) for s in SPECIAL_STAGES}
+    p = '2h_' if grip == 'both' else ''
+    out = {}
+    for key, label, hit_stage, lead_stage in SPECIAL_SLOTS:
+        st = stages.get(hit_stage)
+        if not st or not st['hits']:
+            continue
+        lead = 0.0
+        if lead_stage is not None:
+            ls = stages.get(lead_stage)
+            if not ls or ls['lead_in'] is None:
+                continue
+            lead = float(ls['lead_in'])
+        out[p + key] = {'label': label, 'stage': hit_stage, 'state': st['state'], 'clip': st['clip'],
+                        'cmsg': st['cmsg'], 'select': st['select'], 'lead_in': lead,
+                        'lead_clip': stages[lead_stage]['clip'] if lead_stage else None,
+                        'hits': [{**h, 'frame': round(lead + h['frame'], 1)} for h in st['hits']],
+                        'cancel_frame': {k: (None if v is None else round(lead + v, 1))
+                                         for k, v in st['cancel_frame'].items()}}
+    return out
 
 
 def slot_profile(reg, tables, weapon_id, grip='one', slots=None, delay=0, count=1):
@@ -714,6 +1001,75 @@ def selftest():
     fake = {'hit_windows': [(10, 12)], 'cancel_frame': {'r2': 20}}
     check('an R2 follow-up with no known lead-in has no verdict',
           combo(fake, {'hit_windows': [(5, 6)]}, 'r2', reaction(1)), None, 'rule')
+
+    # 8. The one verdict rule.
+    check('judge: before / on / after the escape, and nothing locked',
+          [judge(9, 10), judge(10, 10), judge(11, 10), judge(3, 0), judge(3, None)],
+          ['true', 'tie', 'no', 'no', 'no'], 'rule')
+    grid = [(g / 10, e / 10) for g in range(-20, 400, 7) for e in range(-10, 400, 9)] + [(5, 0), (5, None)]
+    check('judge_index is judge, link by link, on a grid of gaps and escapes',
+          [JUDGE_VERDICTS[int(judge_index(g, 0 if e is None else e))] for g, e in grid],
+          [judge(g, e) for g, e in grid], 'rule')
+
+    # 9. Heavy specials: the SpEffects ExecAttack checks, read from the installed bytecode, and the
+    #    R2 events it rewrites while one is on.
+    if os.path.exists(INSTALLED_HKS):
+        src = 'installed HKS bytecode, ExecAttack (dec.lua 1524-1553, 1630-1693)'
+        t = heavy_special_speffects()
+        check('one-handed swap SpEffects and types', t['one'],
+              {1681: 0, 1686: 0, 1811: 1, 1816: 1, 1716: 0, 1721: 0, 102101: 0}, src)
+        check("two-handed adds Braggart's Roar 1861 (type 1); left-hand two-handed uses 1683/1688..",
+              (t['both'].get(1861), 1861 in t['one'], t['left_both'].get(1683), t['left_both'].get(1813)),
+              (1, False, 0, 1), src)
+        check('heavy_special_type: Barbaric Roar 1681 -> 0, War Cry 1811 -> 1, Golden Vow 1730 -> None',
+              (heavy_special_type({1680, 1681}), heavy_special_type({1810, 1811}), heavy_special_type({1730})),
+              (0, 1, None), src)
+        f = hks_functions()['ExecAttack']
+        pairs = set()
+        for i, x in enumerate(f.instrs[:-2]):
+            nxt = f.instrs[i + 2]
+            if x.name == 'EQ' and x.c & 0x100 and nxt.name == 'LOADK':
+                pairs.add((str(f.consts[x.c & 0xFF]), str(f.consts[nxt.bx])))
+        check('SPECIAL_SWAP is the rewrite ExecAttack makes (EQ src; JMP; LOADK dst)',
+              sorted(p for p in pairs if p[0] in SPECIAL_SWAP and 'HeavySpecial' in p[1]),
+              sorted(SPECIAL_SWAP.items()), src)
+    else:
+        skips.append('heavy specials: ' + INSTALLED_HKS + ' absent')
+    sp, _, _ = PR.rows(PR.param_bytes(PR.load(None), 'SpEffectParam'),
+                       ['saAttackPowerRate', 'toughnessDamageCutRate', 'saReceiveDamageRate',
+                        'changeSuperArmorPoint', 'changeSaPoint', 'physicsAttackPowerRate', 'effectEndurance'])
+    sp = {r['id']: r for r in sp}
+    check('Barbaric Roar 1681 / 1686 change no poise term (saAttackPowerRate 1, cuts 1, no added poise)',
+          [(sp[i]['saAttackPowerRate'], sp[i]['toughnessDamageCutRate'], sp[i]['saReceiveDamageRate'],
+            sp[i]['changeSuperArmorPoint'], sp[i]['changeSaPoint']) for i in (1681, 1686)],
+          [(1.0, 1.0, 1.0, 0.0, 0.0)] * 2, 'REGULATION SpEffectParam')
+    try:
+        cmsgs()
+        have_graph = True
+    except (OSError, ValueError) as e:
+        have_graph = False
+        skips.append(f'behavior graph: {e!r}')
+    if have_graph and anims is not None:
+        pata = reg.find_weapon('Blood Pata')
+        one = special_heavy_slots(reg, pata, 0, 'one')
+        r21 = one.get('r2_1') or {}
+        check('Blood Pata roar R2 #1: a042_030605 (own child), lead-in 6 from a042_030600, hits at 15/27/43',
+              (r21.get('clip'), r21.get('select'), r21.get('lead_in'),
+               [(h['frame'], h['atk_row']) for h in r21.get('hits', [])]),
+              ('a042_030605', 'own', 6.0, [(15.0, 302122953), (27.0, 302122954), (43.0, 302122955)]),
+              'graph CMSG + TAE + REGULATION')
+        two = special_heavy_slots(reg, pata, 0, 'both')
+        check('Blood Pata 2H roar rows: R2 #1 963-965, R2 #2 968/969, charged 960/961',
+              [sorted({h['atk_row'] for h in two[k]['hits']}) for k in ('2h_r2_1', '2h_r2_2', '2h_r2_1c')],
+              [[302122963, 302122964, 302122965], [302122968, 302122969], [302122960, 302122961]],
+              'graph CMSG + TAE + REGULATION')
+        wc = special_heavy_slots(reg, pata, 1, 'one').get('r2_1') or {}
+        check("War Cry (type 1) R2 #1 on the Pata: the Warrior node's a042_030625, lead-in 13",
+              (wc.get('clip'), wc.get('lead_in')), ('a042_030625', 13.0), 'graph CMSG + TAE')
+        ds = special_stage(reg, reg.find_weapon('Dueling Shield'), 0, 'one', '1End')
+        check('a weapon category with no child of its own plays child 0 (Dueling Shield -> a030_030605)',
+              ds and (ds['select'], ds['clip']), ('child 0', 'a030_030605'),
+              'graph CMSG rule, docs/er-mechanics/chainsaw/cmsg-fallbacks.md section 3b')
 
     for line in passes:
         print('PASS', line)

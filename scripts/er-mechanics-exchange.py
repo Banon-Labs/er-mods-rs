@@ -325,34 +325,39 @@ def _combo():
 def follow_up(reg, weapon_id: int, two: bool, slot: str, reach: float | None, rows: list | None = None) -> float:
     """Expected hits of the opponent's follow-up when his `slot` breaks my poise: the R1 the HKS
     plays after it (`er-mechanics-combo.follow_key`, through SubStart for a movement attack or R2),
-    pressed at the slot's R1 cancel, landing as a true combo on that break would
-    (`er-mechanics-combo.Model.link` `on_break`: before the stagger's escape, a tie at half) and
+    pressed at the slot's R1 cancel, landing as the true-combo table's row of that link says
+    (`er-mechanics-true-combo-sweep.same_rows`, the victim its hits break: true 1, tie a half) and
     only while his `reach` still covers me after the hit's knockback (`follow_reaches`). 0 when the
-    weapon has no such follow-up, or no SubStart lead is resolved for it (`substart_lead`, the
-    links `er-mechanics-combo.same_links` also leaves out). `rows` are the weapon's
-    `weapon_attacks` in that grip, read when not given."""
+    weapon has no such follow-up, or no SubStart lead is resolved for it (the table has no row).
+    `rows` is accepted for the callers that pass the weapon's `weapon_attacks`; the table reads
+    its own (`combo.Model.rows`, the same function)."""
     C = _combo()
     key = slot.removeprefix("2h_")
     fk = C.follow_key(key)
     if fk is None:
         return 0.0
-    if rows is None:
-        rows = ATK.weapon_attacks(reg, weapon_id, "both" if two else "one")
-    by = {r["slot"].removeprefix("2h_"): r for r in rows if r.get("hit_windows")}
-    a, b = by.get(key), by.get(fk[0])
-    if a is None or b is None or a["cancel_frame"].get("r1") is None:
+    grip = "both" if two else "one"
+    p = "2h_" if two else ""
+    r = _follow_rows(weapon_id, grip).get((p + key, p + fk[0]))
+    if r is None or not C.follow_reaches(r["knockback"], reach, STRIKE_DISTANCE_M):
         return 0.0
-    lead = 0.0
-    if fk[1]:
-        lead = C.substart_lead(reg.weapon[weapon_id])
-        if lead is None:
-            return 0.0
-    if not _COMBO_STAGGER:
-        _COMBO_STAGGER.append(C.Stagger())
-    lk = _COMBO_STAGGER[0].model.link(a, b, a["cancel_frame"]["r1"], float(lead))
-    if not lk or not C.follow_reaches(lk["knockback_m"], reach, STRIKE_DISTANCE_M):
-        return 0.0
-    return C.link_p(lk["on_break"])
+    return C.VERDICT_P.get(r["verdict"], 0.0)
+
+
+_FOLLOW_ROWS = {}
+
+
+def _follow_rows(weapon_id: int, grip: str) -> dict:
+    """{(from, to): the table's `on_break` row} of the weapon grip's same-weapon links."""
+    key = (weapon_id, grip)
+    if key not in _FOLLOW_ROWS:
+        C = _combo()
+        if not _COMBO_STAGGER:
+            _COMBO_STAGGER.append(C.Stagger())
+        TC = C.table()
+        rows = TC.same_rows(_COMBO_STAGGER[0].model, weapon_id, grip)
+        _FOLLOW_ROWS[key] = {(r["from"], r["to"]): r for r in rows if r["poise_break"]}
+    return _FOLLOW_ROWS[key]
 
 
 _COMBO_STAGGER = []
@@ -391,7 +396,9 @@ def _corpus_builds(mirror: Path, rl_lo: int, rl_hi: int) -> tuple[list[dict], Co
 
 #: Modules whose output the cached pool holds: a change to any of them rebuilds it, so the pool
 #: and the scored slots never read different frames.
-POOL_SOURCES = ("er-mechanics-exchange.py", "er-mechanics-reach.py", "er-mechanics-attacks.py", "er_corpus.py")
+POOL_SOURCES = ("er-mechanics-exchange.py", "er-mechanics-reach.py", "er-mechanics-attacks.py", "er_corpus.py",
+                # `follow`: the true-combo table's rows (`follow_up`, `_follow_rows`).
+                "er-mechanics-true-combo-sweep.py", "er-mechanics-combo.py", "er-mechanics-frame-advantage.py")
 
 
 def _source_stamp(root: Path = HERE) -> str:
