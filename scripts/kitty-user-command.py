@@ -575,6 +575,20 @@ def selftest() -> int:
         ok = got == want
         failures += not ok
         print(f"{'ok  ' if ok else 'FAIL'} gh without --repo {command!r} -> {got!r}")
+    merge_only = {"allow_merge_commit": True, "allow_squash_merge": False, "allow_rebase_merge": False}
+    for command, settings, want in (
+        ("gh pr ready 685 --repo o/r && gh pr merge 685 --repo o/r --squash --delete-branch",
+         merge_only, 1),
+        ("gh pr merge 685 -R o/r -r", merge_only, 1),
+        ("gh pr merge 685 --repo=o/r --merge --delete-branch", merge_only, 0),
+        ("gh pr merge 685 --repo o/r --squash", None, 0),
+        ("gh pr merge 685 --repo o/r --squash", dict(merge_only, allow_squash_merge=True), 0),
+        ("gh pr view 685 --repo o/r --json state", merge_only, 0),
+    ):
+        got = gh_merge_refused(command, settings=lambda repo, s=settings: s if repo == "o/r" else None)
+        ok = len(got) == want
+        failures += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} merge method {command!r} -> {got!r}")
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         for command, code in (("echo out", 0), ("echo err >&2; exit 3", 3)):
@@ -623,6 +637,46 @@ def gh_without_repo(command: str) -> list[str]:
         if len(words) >= 2 and words[0] == "gh" and words[1] in GH_REPO_SCOPED:
             if not any(w in ("--repo", "-R") or w.startswith("--repo=") for w in words):
                 out.append(" ".join(words))
+    return out
+
+
+#: `gh pr merge` method flags and the repository setting that allows each.
+GH_MERGE_METHODS = {"--merge": "allow_merge_commit", "-m": "allow_merge_commit",
+                    "--squash": "allow_squash_merge", "-s": "allow_squash_merge",
+                    "--rebase": "allow_rebase_merge", "-r": "allow_rebase_merge"}
+GH_API_TIMEOUT_S = 15
+
+
+def repo_merge_settings(repo: str) -> dict | None:
+    """The repository's `allow_*` merge settings from the GitHub API, or None when gh cannot say."""
+    try:
+        done = subprocess.run(["gh", "api", f"repos/{repo}"], capture_output=True, text=True,
+                              timeout=GH_API_TIMEOUT_S, check=False)
+        data = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return {k: data.get(k) for k in set(GH_MERGE_METHODS.values())} if isinstance(data, dict) else None
+
+
+def gh_merge_refused(command: str, settings=repo_merge_settings) -> list[str]:
+    """Each `gh pr merge` step of `command` whose method its repository does not allow. On
+    2026-12-03 a merge window waited 11 minutes of CI and then answered "Squash merges are
+    not allowed on this repository", because the command it was handed said `--squash`."""
+    out = []
+    for step in re.split(r"&&|\|\||[;|]", command):
+        words = step.split()
+        if words[:3] != ["gh", "pr", "merge"]:
+            continue
+        repo = next((w.split("=", 1)[1] for w in words if w.startswith("--repo=")), None)
+        for flag, value in zip(words, words[1:]):
+            if flag in ("--repo", "-R"):
+                repo = value
+        methods = [GH_MERGE_METHODS[w] for w in words if w in GH_MERGE_METHODS]
+        allowed = settings(repo) if repo and methods else None
+        if allowed and any(allowed.get(m) is False for m in methods):
+            out.append(f"{' '.join(words)} (allowed: "
+                       + ", ".join(f for f, m in GH_MERGE_METHODS.items()
+                                   if f.startswith("--") and allowed.get(m)) + ")")
     return out
 
 
@@ -858,6 +912,9 @@ def main(argv: list[str]) -> int:
     if missing:
         parser.error(f"the window's shell starts in {args.cwd}, where gh finds no repository; give "
                      f"--repo <owner>/<repo> to: {'; '.join(missing)}")
+    refused = gh_merge_refused(command)
+    if refused:
+        parser.error(f"the repository does not allow that merge method: {'; '.join(refused)}")
 
     arm = receivers(args.status_file, command)
     if args.status_file:
