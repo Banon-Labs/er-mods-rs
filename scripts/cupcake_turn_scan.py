@@ -109,6 +109,92 @@ def load_events(path: str) -> list[dict]:
     return events
 
 
+# --- reading a transcript from its end ----------------------------------------------------------
+#
+# A signal that judges only the last turn that said something does not need the rest of the file.
+# Measured 2026-12-02 on session 9853a628 (74.8 MB, 620 prompts): `load_events` took 0.45 s, and the
+# last three prompts lay 0.4 MB, 0.31 MB and 0.2 MB from the end. Four UserPromptSubmit signals each
+# parsed the whole file for that one turn, at once, on every prompt. `last_text_turn_from_end` reads
+# backwards one turn at a time and stops at the first that said something.
+
+#: How much `reverse_lines` reads per step.
+REVERSE_CHUNK = 1 << 20
+
+
+def reverse_lines(path: str, chunk: int = REVERSE_CHUNK):
+    """The lines `open(path, encoding="utf-8", errors="replace")` iterates, last to first, without
+    their line endings.
+
+    The file is split at b"\\n" and each physical line decoded on its own: "\\n" and "\\r" never sit
+    inside a UTF-8 sequence, so a bad sequence decodes to the same replacement either way. Text mode
+    also ends a line at a lone "\\r" and folds "\\r\\n", so each physical line is split there too.
+    Only the bytes present when the read starts are read. Raises OSError as `open` does."""
+    with open(path, "rb") as fh:
+        end = fh.seek(0, os.SEEK_END)
+        carry = b""
+        pos = end
+        while pos > 0:
+            step = min(chunk, pos)
+            pos -= step
+            fh.seek(pos)
+            block = fh.read(step) + carry
+            parts = block.split(b"\n")
+            # parts[0] may continue in the previous block; keep it unless the file starts here.
+            carry = parts[0]
+            for raw in reversed(parts[1:]):
+                yield from _text_lines_reversed(raw)
+        yield from _text_lines_reversed(carry)
+
+
+def _text_lines_reversed(raw: bytes):
+    text = raw.decode("utf-8", errors="replace")
+    pieces = text.split("\r")
+    if len(pieces) > 1 and pieces[-1] == "":
+        pieces.pop()  # "\r\n": the "\r" ended the line, it does not start another
+    return reversed(pieces)
+
+
+def turn_events_from_end(path: str):
+    """Each turn's events, the last turn first, as `split_turns` buckets them: the events after a
+    real user prompt up to the next one, in file order, and last of all the events before the first
+    prompt. Lines are parsed as `load_events` parses them. Yields nothing when the file cannot be
+    read."""
+    bucket: list[dict] = []
+    try:
+        for line in reverse_lines(path):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict) or ev.get("type") in REPLAY_EVENT_TYPES:
+                continue
+            if is_real_user_prompt(ev):
+                bucket.reverse()
+                yield bucket
+                bucket = []
+            else:
+                bucket.append(ev)
+    except OSError:
+        return
+    bucket.reverse()
+    yield bucket
+
+
+def last_text_turn_from_end(path: str) -> Turn | None:
+    """`last_text_turn(split_turns(load_events(path)))`, reading only as far back as that turn's
+    opening prompt."""
+    for events in turn_events_from_end(path):
+        turn = Turn()
+        for ev in events:
+            _add_to_turn(turn, ev)
+        if turn.texts:
+            return turn
+    return None
+
+
 # --- turn bucketing ---------------------------------------------------------------------------
 
 def is_real_user_prompt(ev: dict) -> bool:
@@ -262,16 +348,22 @@ def split_turns(events: list[dict]) -> list[Turn]:
         if is_real_user_prompt(ev):
             turns.append(Turn())
             continue
-        if ev.get("type") != "assistant":
-            continue
-        for block in ev.get("message", {}).get("content", []) or []:
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "text" and block.get("text"):
-                turns[-1].blocks.append(("text", block["text"]))
-            elif block.get("type") == "tool_use":
-                turns[-1].blocks.append(("tool", block))
+        _add_to_turn(turns[-1], ev)
     return turns
+
+
+def _add_to_turn(turn: Turn, ev: dict) -> None:
+    """An event's prose and tool calls, appended to `turn`; anything but an assistant event adds
+    nothing. Shared by `split_turns` and `last_text_turn_from_end`."""
+    if ev.get("type") != "assistant":
+        return
+    for block in ev.get("message", {}).get("content", []) or []:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text" and block.get("text"):
+            turn.blocks.append(("text", block["text"]))
+        elif block.get("type") == "tool_use":
+            turn.blocks.append(("tool", block))
 
 
 def last_text_turn(turns: list[Turn]) -> Turn | None:

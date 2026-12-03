@@ -35,20 +35,6 @@ if not transcript:
     sys.exit(0)
 
 
-def is_real_user_prompt(ev):
-    if ev.get("type") != "user":
-        return False
-    content = ev.get("message", {}).get("content")
-    if isinstance(content, str):
-        return content.strip() != ""
-    if isinstance(content, list):
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "tool_result":
-                return False
-        return True
-    return False
-
-
 def assistant_turn_text(ev):
     out = []
     for block in ev.get("message", {}).get("content", []) or []:
@@ -66,25 +52,11 @@ def assistant_turn_text(ev):
                 pass
     return "\n".join(out)
 
-turns = [[]]
-try:
-    with open(transcript, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if is_real_user_prompt(ev):
-                turns.append([])
-            elif ev.get("type") == "assistant":
-                t = assistant_turn_text(ev)
-                if t:
-                    turns[-1].append(t)
-except OSError:
-    sys.exit(0)
-
+# The last turn with anything to judge, read from the end of the transcript one turn at a time
+# (scan.turn_events_from_end buckets turns the way the whole-file loop this replaced did).
 last_turn = ""
-for bucket in reversed(turns):
+for events in scan.turn_events_from_end(transcript):
+    bucket = [t for t in (assistant_turn_text(ev) for ev in events if ev.get("type") == "assistant") if t]
     if bucket:
         last_turn = "\n".join(bucket)
         break
