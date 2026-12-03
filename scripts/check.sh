@@ -1654,6 +1654,10 @@ opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policie
 python3 "$repo_root/scripts/test-commit-authorization-signal.py"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_commit_authorization.rego" "$repo_root/.cupcake/tests/git_commit_authorization_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_lint_before_commit.rego" "$repo_root/.cupcake/tests/no_lint_before_commit_test.rego"
+# A closer that reports finished work as uncommitted ends on `authorize commit` (user correction
+# 2026-12-02): the classifier against real closers and a throwaway repository, then the policy.
+python3 "$repo_root/scripts/cupcake_commit_ask.py" --selftest
+opa test "$repo_root/.cupcake/policies/claude/uncommitted_needs_commit_ask.rego" "$repo_root/.cupcake/tests/uncommitted_needs_commit_ask_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_unexplained_running_tasks.rego" "$repo_root/.cupcake/tests/no_unexplained_running_tasks_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_unclosed_finished_agents.rego" "$repo_root/.cupcake/tests/no_unclosed_finished_agents_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/session_tasks_context.rego" "$repo_root/.cupcake/tests/session_tasks_context_test.rego"

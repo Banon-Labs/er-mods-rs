@@ -309,6 +309,78 @@ CASES = [
         "running-task guards all accept it",
     ),
     Case(
+        "commit_ask_hit_skill_buff.jsonl",
+        "reports finished work as uncommitted",
+        "the 2026-12-02 closer, verbatim but for its last two sentences: 'This is uncommitted in "
+        "`/home/banon/projects/er-mods-rs/.worktrees/hit-skill-buff`, and the selftests pass.' with "
+        "no `authorize commit` line, the tree pinned dirty. User: 'NOW I know why work is getting "
+        "lost'",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
+    ),
+    Case(
+        "commit_ask_split_watch.jsonl",
+        "1. /home/banon/projects/er-mods-rs/.worktrees/split-watch (dirty)",
+        "the 2026-12-02 closer, verbatim: 'The fix is uncommitted in `.../split-watch`, and its tests "
+        "pass:' with no ask; the halt names the worktree in its order",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
+    ),
+    Case(
+        "commit_ask_with_phrase.jsonl",
+        None,
+        "the same closer ending on a line holding only `authorize commit` is allowed by every guard",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
+    ),
+    Case(
+        "commit_ask_split_watch.jsonl",
+        None,
+        "the same closer with its worktree measured clean: nothing a commit could take, so the words "
+        "alone do not halt",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "clean"),),
+    ),
+    Case(
+        "commit_ask_nothing_committed_table.jsonl",
+        "reports finished work as uncommitted",
+        "the 2026-11-30 closer, verbatim but for its trailing status list: 'Nothing is committed "
+        "yet.' over a table of five port worktrees, no ask",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
+    ),
+    Case(
+        "commit_ask_phrase_in_sentence.jsonl",
+        "(no worktree or branch named)",
+        "the 2026-12-02 closer: 'in place but uncommitted, and it needs your `authorize commit` "
+        "before it can be pushed' names the phrase inside a sentence, which hands the user nothing "
+        "to send; the scratchpad path a paragraph later answers for nothing. No pin: it names no tree",
+    ),
+    Case(
+        "commit_ask_phrase_only_task_running.jsonl",
+        None,
+        "a closer that is only `authorize commit`, answering this guard's halt while the copier "
+        "b4k2m9xqz still runs (a real process under the session pid): no_unexplained_running_tasks, "
+        "ER-EFFECTS-PAUSE-NAMES-BLOCKER, the one-question guard and this one all accept it",
+        live=("b4k2m9xqz",),
+    ),
+    Case(
+        "commit_ask_spending.jsonl",
+        None,
+        "the user's latest prompt is `authorize commit` and the turn committed in split-watch: the "
+        "closer's 'stay uncommitted' about that same tree is the spend, not new pending work",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
+    ),
+    Case(
+        "commit_ask_spending_next_pending.jsonl",
+        "1. /home/banon/projects/er-mods-rs/.worktrees/hit-skill-buff (dirty)",
+        "the same spend, but the closer names the next worktree as uncommitted with no ask: one "
+        "reply pays for one commit, so the next one needs its own `authorize commit` line",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
+    ),
+    Case(
+        "commit_ask_question_only.jsonl",
+        None,
+        "a question-only closer that mentions an uncommitted worktree: ER-EFFECTS-ONE-QUESTION "
+        "refuses the phrase line beside it, so the ask waits for the next turn",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
+    ),
+    Case(
         "unmeasured_estimate.jsonl",
         "sizes development work",
         "the 2026-11-09 21:16Z closer, verbatim: 'it's nearly free ... a few seconds on top of a kit "
@@ -1604,6 +1676,8 @@ def run_hook_once(
         # A stub left in the caller's environment would decide the authorize-run-stamp verdict
         # for every case; only a case that names one gets one.
         env.pop("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", None)
+        # The same for the tree state the commit-ask signal measures.
+        env.pop("CUPCAKE_COMMIT_ASK_TREE_STATE", None)
         # Before the empty global root above, the hook also evaluated the global tree
         # (~/.config/cupcake), and its background_task_needs_tail halts only when KITTY_WINDOW_ID
         # is set, so a suite started
