@@ -125,7 +125,11 @@ quoted_or_escaped(word) if contains(word, `\`)
 
 # Heredoc bodies are cut out before tokenizing, or an apostrophe in a body (`didn't`) opens a
 # quoted word that runs into the title. Cut: from a `<<WORD`/`<<'WORD'`/`<<"WORD"`/`<<-WORD`/
-# `<< WORD` opener through the first line that is `WORD` alone, the `<<` included.
+# `<< WORD` opener through the tag of the first line commands.heredoc_terminator_line takes for
+# its terminator, the `<<` included; what follows the tag on that line is kept. That helper also
+# takes `WORD;`, which is how the terminator arrives once scripts/cupcake-hook.sh has turned the
+# newline after it into `; ` (2026-12-02: a body with `user's` in it was not cut, its apostrophe
+# opened a quote that ran to the title's own, and the title was read as `feat`).
 #
 # The engine turns only the newlines it thinks unquoted into spaces (measured with `cupcake eval`):
 #
@@ -135,8 +139,8 @@ quoted_or_escaped(word) if contains(word, `\`)
 # commands.data_heredoc_spans does; the terminator is found as a word or as a line inside one.
 #
 # Residue, judging more: an opener with no terminator removes nothing; a body a shell reads
-# (`bash <<'EOF'`) is kept; `cat <<'EOF' | bash` is not recognised; a body line equal to the tag
-# ends the body early; `<<<` is no opener. Three heredocs are cut. No new regex.
+# (`bash <<'EOF'`) is kept; `cat <<'EOF' | bash` is not recognised; a body line starting with the
+# tag and a boundary (`EOF`, `EOF;`, `EOF)`) ends the body early; `<<<` is no opener. Three heredocs are cut. No new regex.
 lines_of(word) := split(replace(word, "\r", "\n"), "\n")
 
 # The tag a word opens a heredoc with, read from the text after its first `<<`. Empty when the
@@ -202,17 +206,21 @@ heredoc_cut(text) := out if {
 		c >= e
 		some li, l in lines_of(w)
 		past_opener(c, li, e)
-		trim(l, " \t") == tag
+		commands.heredoc_terminator_line(l, tag)
 	]
 	count(closes) > 0
 	c := min(closes)
 	close_lines := lines_of(words[c])
-	li := min([i | some i, l in close_lines; past_opener(c, i, e); trim(l, " \t") == tag])
+	li := min([i | some i, l in close_lines; past_opener(c, i, e); commands.heredoc_terminator_line(l, tag)])
 	head := array.concat(array.slice(words, 0, e), [lines_of(words[e])[0]])
+	after_tag := array.concat(
+		[trim_prefix(trim_left(close_lines[li], " \t"), tag)],
+		array.slice(close_lines, li + 1, count(close_lines)),
+	)
 	out := concat("", [
 		replace(concat(" ", head), "<<", " "),
 		"\n",
-		concat("\n", array.slice(close_lines, li + 1, count(close_lines))),
+		concat("\n", after_tag),
 		" ",
 		concat(" ", array.slice(words, c + 1, count(words))),
 	])
