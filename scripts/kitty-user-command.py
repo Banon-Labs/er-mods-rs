@@ -563,6 +563,18 @@ def selftest() -> int:
         ok = got == want
         failures += not ok
         print(f"{'ok  ' if ok else 'FAIL'} sudo of a home program {command!r} -> {got!r}")
+    for command, want in (
+        ("gh pr ready 681 && gh pr checks 681 --watch && gh pr merge 681 --merge",
+         ["gh pr ready 681", "gh pr checks 681 --watch", "gh pr merge 681 --merge"]),
+        ("gh pr ready 681 --repo o/r && gh pr merge 681 -R o/r --merge", []),
+        ("gh pr merge 681 --repo=o/r", []),
+        ("gh issue view 3; gh run watch 9 | tail", ["gh issue view 3", "gh run watch 9"]),
+        ("gh auth status", []), ("git push origin x", []),
+    ):
+        got = gh_without_repo(command)
+        ok = got == want
+        failures += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} gh without --repo {command!r} -> {got!r}")
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         for command, code in (("echo out", 0), ("echo err >&2; exit 3", 3)):
@@ -594,6 +606,23 @@ def sudo_home_programs(command: str, which=shutil.which) -> list[tuple[str, str]
         path = which(name)
         if path and path.startswith(home):
             out.append((name, path))
+    return out
+
+
+#: gh subcommands that read the repository from the working directory when `--repo` is absent.
+GH_REPO_SCOPED = ("pr", "issue", "run", "release", "workflow")
+
+
+def gh_without_repo(command: str) -> list[str]:
+    """Each `gh pr|issue|run|release|workflow` step of `command` that names no `--repo` / `-R`. The
+    window's shell starts in `--cwd` (the home directory by default), where gh finds no repository:
+    a merge window answered "fatal: not a git repository" on 2026-12-02."""
+    out = []
+    for step in re.split(r"&&|\|\||[;|]", command):
+        words = step.split()
+        if len(words) >= 2 and words[0] == "gh" and words[1] in GH_REPO_SCOPED:
+            if not any(w in ("--repo", "-R") or w.startswith("--repo=") for w in words):
+                out.append(" ".join(words))
     return out
 
 
@@ -825,6 +854,10 @@ def main(argv: list[str]) -> int:
     for name, path in sudo_home_programs(command):
         parser.error(f"sudo runs {name!r} with its own PATH, which holds no {os.path.dirname(path)}: "
                      f"spell it {path}")
+    missing = gh_without_repo(command)
+    if missing:
+        parser.error(f"the window's shell starts in {args.cwd}, where gh finds no repository; give "
+                     f"--repo <owner>/<repo> to: {'; '.join(missing)}")
 
     arm = receivers(args.status_file, command)
     if args.status_file:
