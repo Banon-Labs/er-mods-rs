@@ -24,14 +24,21 @@
 #     a relaunch of somebody's game -- against an agent file that reloads in place for
 #     nothing.
 #
-#     What opens the gate is `scripts/er-frida-evidence.py --check` printing PROVEN,
-#     which needs a session that attached to a pid and received at least one message,
-#     recorded after the newest Rust commit to the crate being edited. The signal pipes
+#     What opens the gate is `scripts/er-frida-evidence.py --check` printing PROVEN
+#     with the edited crate in its `crate=` field, which needs a session that attached
+#     to a pid, received at least one message and named that crate when it started
+#     (`er-frida-watch.py --crate`), recorded after the newest Rust commit to the crate
+#     being edited. A session names its crates because on 2026-12-02 one that named
+#     none -- `fp-regen.js`, measuring FP regeneration -- opened every crate, and a
+#     subagent used it to add a GetSpawnPos address to `er-npc-summons`. The signal pipes
 #     the pending event to the reader, which maps each target to its crate under
 #     `crates/` or `third_party/`; a target outside any crate, or no target, falls back
 #     to every `crates/**/*.rs` commit. The log lives under XDG_STATE_HOME, not in
-#     the repo, so the Write tool being gated cannot forge its own permission. A commit
-#     to that crate spends the evidence: one measurement licenses one change.
+#     the repo, and a Write, Edit, MultiEdit or NotebookEdit of `frida-evidence.jsonl`
+#     is refused, so the write tools being gated cannot forge their own permission. A
+#     commit to that crate spends the evidence: one measurement licenses one change.
+#     A static match of a function's bytes across two builds' images, performed by the
+#     reader (`--record-static`), is admitted for one crate the same way.
 #
 #     Deliberately not carved out: tests and host-only crates. Every carve-out is a door,
 #     and the failure this exists to stop was the agent walking through the door it argued
@@ -43,8 +50,7 @@
 #     exempts no file: it accepts a different measurement, taken at the branch by our own
 #     DLL and quoted verbatim out of a live run's log, for the class Frida physically
 #     cannot see -- our own unexported internals in a `cdylib` that exports only `DllMain`.
-#     It is strictly narrower than the Frida path, because it opens the one crate whose
-#     log it came from rather than the whole tree. The three conditions that keep it a
+#     It opens the one crate whose log it came from. The three conditions that keep it a
 #     measurement (verbatim line, log newer than the last committed Rust change, real
 #     crate) are enforced when the record is written, by the evidence reader.
 #     A THIRD INSTRUMENT is not what arrived 2026-09-22 -- the Bash tool did. The rule
@@ -144,12 +150,12 @@ evidence := "" if {
 	not is_string(raw_evidence)
 }
 
-# Anything that is not a `PROVEN` line leaves this undefined and the deny below fires --
-# including an empty signal, which is what a broken or timed-out reader produces. Failing
-# closed is the point: a gate that opens when its evidence reader breaks is not a gate.
+# Anything that is not a `PROVEN` line naming the edited crate leaves this undefined and the deny
+# below fires -- including an empty signal, which is what a broken or timed-out reader produces.
+# Failing closed is the point: a gate that opens when its evidence reader breaks is not a gate.
 #
-# A Frida verdict opens every crate, because the instrument reaches the game and the game is what
-# all of this eventually talks to.
+# No verdict opens every crate. A Frida session opens the crates it named when it started; see
+# `proven_for` below for the day one that named none opened `er-npc-summons`.
 proven if {
 	proven_for(file_path)
 }
@@ -346,9 +352,27 @@ conflict_hint_applies if {
 	conflict_marker(conflict_line(line)) == "O"
 }
 
-proven_for(_) if {
-	startswith(evidence, "PROVEN")
-	not telemetry_verdict
+# Every verdict opens only the crates its `crate=` field lists, whichever instrument it came from.
+#
+# Until 2026-12-02 a Frida verdict opened every crate. That day the newest record in the log was a
+# session of `scripts/frida/fp-regen.js` (pid 364, 55 messages), which measured FP regeneration,
+# and it let a subagent edit `crates/er-npc-summons/src/addr.rs` and `mimic_hooks.rs` to add a new
+# GetSpawnPos address no part of that session had looked at. So a Frida session now names the
+# crates it was taken for (`er-frida-watch.py --crate <crate>`), the reader lists the ones the
+# pending edit touches, and a verdict with no crate in it -- the old unscoped `PROVEN agent=...`,
+# or `PROVEN frida crate= ...` for a session that named none -- opens nothing.
+proven_for(path) if {
+	some crate in licensed_crates
+	contains(path, concat("", ["crates/", crate, "/"]))
+}
+
+# Anchored at the front of the verdict: everything to the right of the crate list is free text
+# (an agent path, a log line, a reason), and free text must not be able to impersonate the field
+# that decides scope. One or more names, comma-separated; an empty field matches nothing.
+licensed_crates := {name |
+	matches := regex.find_all_string_submatch_n(`^PROVEN (?:frida|telemetry|waiver|static) crate=([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*)(?: |$)`, trim_right(evidence, "\r\n"), 1)
+	count(matches) == 1
+	some name in split(matches[0][1], ",")
 }
 
 # A telemetry verdict opens exactly one crate: the shell whose own log the quoted line came out of.
@@ -366,37 +390,20 @@ proven_for(_) if {
 # What makes it evidence rather than an argument is enforced at record time, not here: the quoted
 # line must be present verbatim in the named log, the log must be newer than the last committed
 # Rust change, and the crate must exist. What is enforced HERE is the scope -- a measurement of one
-# shell's branch says nothing about any other crate, so it may not open one. That makes this path
-# narrower than the Frida path above, which opens the whole tree.
-proven_for(path) if {
-	telemetry_verdict
-	contains(path, concat("", ["crates/", licensed_crate, "/"]))
-}
+# shell's branch says nothing about any other crate, so it may not open one. The reader prints one
+# crate for it, and `licensed_crates` above opens that one.
+#
+# The user's waiver (2026-10-22), for a change no instrument can measure (a module move has no
+# mechanism to hook and no branch to report), is scoped and spent exactly like telemetry, and the
+# rule at the end of this file refuses it from the agent's Bash, so it is issued from the user's own
+# shell or not at all.
+#
+# A static match (2026-12-02) is admitted beside them: the reader itself finds the function's
+# opening bytes once in the installed build's image at the claimed rva and once in another build's
+# image at the claimed address, both `.pdata` function entries, and records the crate, the address,
+# both images' sha256 and the command. It is scoped and spent like telemetry.
 
-# Keyed on the two fixed words alone, so a verdict that has lost its `crate=` field is still
-# recognised as telemetry and is refused by the rule above rather than falling through to the
-# unscoped one.
-telemetry_verdict if {
-	startswith(evidence, "PROVEN telemetry")
-}
-
-# The user's waiver (2026-10-22), for a change neither instrument can measure: a module move has no
-# mechanism to hook and no branch to report. It is scoped and spent exactly like telemetry, and the
-# rule at the end of this file refuses it from the agent's Bash, so it is issued from the user's
-# own shell or not at all.
-telemetry_verdict if {
-	startswith(evidence, "PROVEN waiver")
-}
-
-# Anchored at the front of the verdict: everything to the right of the crate name is free text
-# from a log, and free text must not be able to impersonate the field that decides scope.
-licensed_crate := name if {
-	matches := regex.find_all_string_submatch_n(`^PROVEN (?:telemetry|waiver) crate=([A-Za-z0-9_-]+)(?: |$)`, evidence, 1)
-	count(matches) == 1
-	name := matches[0][1]
-}
-
-block_reason := "🧁 Cupcake blocked a Rust edit with no Frida measurement behind it. AGENTS.md: \"The order is Frida, then Frida, then Frida, and only then a DLL: prototype with it, run the experiment with it, and fix the thing with it if a hook can. Build a DLL when the mechanism is already known and the code is the product, never to find something out.\"\n\nGo and look first:\n  python3 scripts/er-frida-up.py\n  uv run --with frida python3 scripts/er-frida-watch.py --agent scripts/frida/<agent>.js\n\nThe watch records what it saw on exit, and `python3 scripts/er-frida-evidence.py --check` is what opens this gate. It needs a session that attached to a pid and received at least one message -- a watch that observed nothing did not look at anything. A commit spends the evidence, so the next change needs its own measurement.\n\nIf the mechanism is inside one of OUR DLLs rather than in the game -- an unexported static, a `pub(crate)` seam, which of our functions calls which of our setters -- Frida has nothing to attach to, and the instrument that reaches it is the shell's own in-process telemetry from a live run:\n  python3 scripts/er-frida-evidence.py --record-telemetry --crate <crate> --log <the run's log> --line '<a line from it, verbatim>'\nThe line must be in that log word for word and the log must be newer than the last committed Rust change. It opens that ONE crate.\n\nIf neither instrument can reach it, say so in one sentence and say what can. Do not edit around this by narrowing the change until it looks harmless.\n\nEditable without proof: `scripts/`, `.cupcake/`, docs, and every non-Rust file. And one shape of Rust edit, because the compiler is the instrument for it rather than either of the two above: an Edit whose only difference is a `#[cfg(...)]` line added, removed or reworded, with every other line byte-identical on both sides. A feature-gate repair for a `dead_code` error is that shape; a body change carried alongside one is not, and is refused here."
+block_reason := "🧁 Cupcake blocked a Rust edit with no Frida measurement behind it for this crate. AGENTS.md: \"The order is Frida, then Frida, then Frida, and only then a DLL: prototype with it, run the experiment with it, and fix the thing with it if a hook can. Build a DLL when the mechanism is already known and the code is the product, never to find something out.\"\n\nGo and look first, and name the crate the measurement is for:\n  python3 scripts/er-frida-up.py\n  uv run --with frida python3 scripts/er-frida-watch.py --agent scripts/frida/<agent>.js --crate <crate>\n\nThe watch records what it saw on exit, and `python3 scripts/er-frida-evidence.py --check` is what opens this gate. It needs a session that attached to a pid, received at least one message, and named the crate being edited: a session opens the crates it names and no other, and one started without `--crate` opens none. A commit to the crate spends the evidence, so the next change needs its own measurement.\n\nIf the change rests on which game function an address is, a static match is evidence for it: the function's opening bytes, branch targets and rip-relative displacements as ??, found once in the installed build's image at the rva and once in an older build's image where Ghidra names it:\n  python3 scripts/er-frida-evidence.py --record-static --crate <crate> --rva 0x<rva> --reference-image eldenring-deobf.bin --reference-va 0x<va> --pattern '<hex with ??>'\nBoth addresses must be function entries and the pattern must match each image exactly once. It opens that ONE crate, and proves which function the address is, not what it does at runtime.\n\nIf the mechanism is inside one of OUR DLLs rather than in the game -- an unexported static, a `pub(crate)` seam, which of our functions calls which of our setters -- Frida has nothing to attach to, and the instrument that reaches it is the shell's own in-process telemetry from a live run:\n  python3 scripts/er-frida-evidence.py --record-telemetry --crate <crate> --log <the run's log> --line '<a line from it, verbatim>'\nThe line must be in that log word for word and the log must be newer than the last committed Rust change. It opens that ONE crate.\n\nIf neither instrument can reach it, say so in one sentence and say what can. Do not edit around this by narrowing the change until it looks harmless.\n\nEditable without proof: `scripts/`, `.cupcake/`, docs, and every non-Rust file. And one shape of Rust edit, because the compiler is the instrument for it rather than either of the two above: an Edit whose only difference is a `#[cfg(...)]` line added, removed or reworded, with every other line byte-identical on both sides. A feature-gate repair for a `dead_code` error is that shape; a body change carried alongside one is not, and is refused here."
 
 # What the refusal quotes back. The three cases are worth telling apart: a verdict line is the
 # reader answering, an absent signal is nobody having asked, and a failure record is the reader
@@ -580,7 +587,7 @@ quoted_spaces_protected(false, segment) := segment
 # whole command a second time, and every copy of a long body is wasm memory (see "A heredoc body
 # is data" in `.cupcake/system/commands.rego`). Nothing in this file calls a `commands` helper that
 # re-reads the whole command.
-cleanly_quoted(text) := true if {
+cleanly_quoted(text) if {
 	not contains(text, "$(")
 	not contains(text, "`")
 	not contains(text, `\"`)
@@ -629,7 +636,7 @@ program_base(words, start) := basename(trim_left(words[start], "(")) if {
 	start < count(words)
 } else := ""
 
-writes_every_word(words, start, base, editor) := true if {
+writes_every_word(words, start, base, editor) if {
 	every_word_writer(words, start, base, editor)
 } else := false
 
@@ -784,7 +791,7 @@ in_place_flag(word) if {
 # anchor or a value, not a destination: `sed -i "s/$A/$B/" scripts/x.py` writes one file.
 # The script is the word after `-e`/`-f` or a cluster ending in `e` (`perl -pe`), or, when
 # there is none of those, the first operand after the editor.
-has_script_flag(words, editor) := true if {
+has_script_flag(words, editor) if {
 	editor >= 0
 	some word in words
 	script_flag(word)
@@ -922,7 +929,7 @@ resolution := {
 	"cwd": object.get(input, "cwd", ""),
 }
 
-directory_unresolved := true if {
+directory_unresolved if {
 	unresolved_directory
 } else := false
 
@@ -1344,6 +1351,32 @@ deny contains decision if {
 	}
 }
 
+# The evidence log is the one file whose contents decide this gate, so the write tools it gates may
+# not write it. Its home under XDG_STATE_HOME kept it out of the repo, not out of reach: a Write
+# takes an absolute path. The recorders append to it from a script; a Bash `>>` is still possible
+# and is named as such in `scripts/er-frida-evidence.py`.
+evidence_log_target(path) if {
+	is_string(path)
+	endswith(path, "frida-evidence.jsonl")
+}
+
+deny contains decision if {
+	input.hook_event_name == "PreToolUse"
+	tool_name in {"write", "edit", "multiedit", "notebookedit"}
+	tool_input := object.get(input, "tool_input", {})
+	some key in ["file_path", "notebook_path"]
+	evidence_log_target(object.get(tool_input, key, ""))
+
+	decision := {
+		"rule_id": "ER-EFFECTS-NO-RUST-EDIT-WITHOUT-FRIDA-PROOF",
+		"severity": "HIGH",
+		"reason": concat("", [
+			"🧁 Cupcake blocked a write to the Frida evidence log. Its records are what open Rust edits, so they come from the recorders that take a measurement (`er-frida-watch.py --crate`, `er-frida-evidence.py --record-telemetry` or `--record-static`), never from a write tool.\n\nTarget: ",
+			object.get(tool_input, key, ""),
+		]),
+	}
+}
+
 # A crate path is refused outright; a destination the guard cannot follow only when the command
 # names a crate or a Rust file somewhere.
 bash_refusals contains [said_for(kind), target] if {
@@ -1359,7 +1392,7 @@ finding_applies("crate", _)
 
 finding_applies("unresolved", true)
 
-command_names_crates_or_rust := true if {
+command_names_crates_or_rust if {
 	names_crates_or_rust
 } else := false
 

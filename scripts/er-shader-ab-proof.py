@@ -658,13 +658,18 @@ def attach(frida):
     )
 
 
+# The crates this session is evidence for, from `--crate`. Set once in `main`; a record with none
+# licenses no Rust edit.
+CRATES: list[str] = []
+
+
 def record_evidence(pid: int, messages: int, seconds: float) -> None:
     """Record the session for the Rust-edit gate; nothing here may change the verdict."""
     try:
         spec = importlib.util.spec_from_file_location("er_frida_evidence", EVIDENCE_SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        module.record(str(AGENT.relative_to(REPO)), pid, messages, seconds)
+        module.record(str(AGENT.relative_to(REPO)), pid, messages, seconds, CRATES)
     except Exception as exc:  # noqa: BLE001
         print(f"evidence not recorded: {exc}", file=sys.stderr, flush=True)
 
@@ -859,8 +864,15 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--set-unfaithful", metavar="KINDS", help="set the unfaithful mark to these kinds and leave"
     )
+    parser.add_argument(
+        "--crate",
+        action="append",
+        default=[],
+        help="a crate this session is evidence for (repeatable); without one it licenses no Rust edit",
+    )
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
+    CRATES[:] = args.crate
     if args.selftest:
         return selftest()
     try:

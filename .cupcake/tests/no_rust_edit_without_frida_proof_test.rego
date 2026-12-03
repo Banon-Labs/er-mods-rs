@@ -7,7 +7,8 @@
 #
 # The rule under test is the executable half of the AGENTS.md line "The order is
 # Frida, then Frida, then Frida, and only then a DLL". It denies a Write/Edit to
-# `crates/**/*.rs` unless the `frida_evidence` signal opens with `PROVEN`.
+# `crates/<crate>/**/*.rs` unless the `frida_evidence` signal opens with `PROVEN <instrument>
+# crate=<list>` and the list names `<crate>`.
 #
 # Every test below that asserts a denial is asserting a fail-closed path: absent
 # signal, empty signal, missing signals object, `UNPROVEN` verdict. That direction
@@ -21,9 +22,11 @@ import data.cupcake.policies.claude.no_rust_edit_without_frida_proof as guard
 
 RULE := "ER-EFFECTS-NO-RUST-EDIT-WITHOUT-FRIDA-PROOF"
 
-# The two verdict lines `scripts/er-frida-evidence.py --check` can print, copied
-# from its own format strings so a change to the wording breaks a test here.
-PROVEN := "PROVEN agent=scripts/frida/ersc-session.js pid=388 messages=12 seconds=41.5"
+# The verdict lines `scripts/er-frida-evidence.py --check` can print, copied
+# from its own format strings so a change to the wording breaks a test here. A Frida
+# verdict lists the crates of the edit that the session named; this one names the four
+# crates the allow cases below edit.
+PROVEN := "PROVEN frida crate=er-game-base,er-invasion-warp,er-quickload,er-title-flow agent=scripts/frida/ersc-session.js pid=388 messages=12 seconds=41.5"
 
 UNPROVEN_NOTHING := "UNPROVEN no-frida-evidence nothing has attached to the game and reported back"
 
@@ -441,11 +444,115 @@ test_deny_when_a_second_crate_field_appears_in_the_quoted_line if {
 	))
 }
 
-# And the Frida path is unchanged: its verdict still opens every crate, because the instrument
-# reaches the game and every crate here eventually talks to the game.
-test_a_frida_verdict_still_opens_any_crate if {
-	count(guard.deny) == 0 with input as edit_event("crates/er-save-game-row/src/lib.rs", PROVEN)
-	count(guard.deny) == 0 with input as edit_event("crates/er-quickload/src/lib.rs", PROVEN)
+# --- a Frida verdict opens the crates it names, and no other --------------------
+#
+# Until 2026-12-02 a Frida verdict opened every crate. The newest record that day was a session
+# of `scripts/frida/fp-regen.js` (pid 364, 55 messages), which measured FP regeneration, and it
+# opened `crates/er-npc-summons/src/addr.rs` to a subagent adding a GetSpawnPos address.
+
+# The verdict the old reader printed for that session, which named no crate.
+UNSCOPED_FRIDA := "PROVEN agent=/home/banon/projects/er-mods-rs/scripts/frida/fp-regen.js pid=364 messages=55 seconds=793.99"
+
+# What the reader prints now for a session that names no crate, on a check with no crate path.
+NO_CRATE_FRIDA := "PROVEN frida crate= agent=/home/banon/projects/er-mods-rs/scripts/frida/fp-regen.js pid=364 messages=55 seconds=793.99"
+
+PROVEN_NPC_SUMMONS := "PROVEN frida crate=er-npc-summons agent=scripts/frida/spawn-npc.js pid=388 messages=12 seconds=41.5"
+
+test_deny_the_npc_summons_edit_on_the_unscoped_fp_regen_session if {
+	denied(edit_event("crates/er-npc-summons/src/addr.rs", UNSCOPED_FRIDA))
+	denied(edit_event("/home/banon/projects/er-mods-rs/crates/er-npc-summons/src/mimic_hooks.rs", UNSCOPED_FRIDA))
+}
+
+test_deny_any_crate_on_a_session_that_names_no_crate if {
+	denied(edit_event("crates/er-npc-summons/src/addr.rs", NO_CRATE_FRIDA))
+	denied(edit_event("crates/er-quickload/src/lib.rs", NO_CRATE_FRIDA))
+}
+
+test_allow_the_crate_a_frida_session_names if {
+	count(guard.deny) == 0 with input as edit_event("crates/er-npc-summons/src/addr.rs", PROVEN_NPC_SUMMONS)
+	count(guard.deny) == 0 with input as edit_event(
+		"/home/u/er-mods-rs/.worktrees/x/crates/er-npc-summons/src/mimic_hooks.rs",
+		PROVEN_NPC_SUMMONS,
+	)
+}
+
+test_deny_a_crate_the_frida_session_does_not_name if {
+	denied(edit_event("crates/er-save-game-row/src/lib.rs", PROVEN))
+	denied(edit_event("crates/er-npc-summons/src/addr.rs", PROVEN))
+}
+
+test_deny_a_crate_whose_name_extends_one_the_session_names if {
+	denied(edit_event("crates/er-npc-summons-core/src/lib.rs", PROVEN_NPC_SUMMONS))
+}
+
+# The agent path is free text to the right of the crate list, and may not add a crate to it.
+test_deny_a_crate_named_only_in_the_free_text_of_a_frida_verdict if {
+	denied(edit_event(
+		"crates/er-quickload/src/lib.rs",
+		"PROVEN frida crate=er-npc-summons agent=x.js crate=er-quickload pid=1 messages=1",
+	))
+}
+
+test_allow_each_crate_of_a_listed_pair if {
+	pair := "PROVEN frida crate=er-npc-summons,er-quickload agent=x.js pid=1 messages=1 seconds=1"
+	count(guard.deny) == 0 with input as edit_event("crates/er-npc-summons/src/addr.rs", pair)
+	count(guard.deny) == 0 with input as edit_event("crates/er-quickload/src/lib.rs", pair)
+	denied(edit_event("crates/er-title-flow/src/lib.rs", pair))
+}
+
+# A verdict from an instrument the policy does not know opens nothing, whatever its crate field.
+test_deny_an_unknown_instrument_verdict if {
+	denied(edit_event("crates/er-npc-summons/src/addr.rs", "PROVEN hunch crate=er-npc-summons"))
+}
+
+# --- the third instrument: a static match across two builds, scoped to one crate --------------
+#
+# Copied from `scripts/er-frida-evidence.py`'s format string, which its selftest asserts.
+PROVEN_STATIC := "PROVEN static crate=er-npc-summons rva=0x4bca30 reference=eldenring-deobf.bin@0x1404bc430 concrete_bytes=44"
+
+test_allow_the_crate_a_static_match_names if {
+	count(guard.deny) == 0 with input as edit_event("crates/er-npc-summons/src/addr.rs", PROVEN_STATIC)
+	not denied(bash_event("sed -i 's/a/b/' crates/er-npc-summons/src/addr.rs", PROVEN_STATIC))
+}
+
+test_deny_another_crate_on_a_static_match if {
+	denied(edit_event("crates/er-quickload/src/lib.rs", PROVEN_STATIC))
+	denied(bash_event("sed -i 's/a/b/' crates/er-quickload/src/lib.rs", PROVEN_STATIC))
+}
+
+test_deny_a_static_verdict_with_no_crate_field if {
+	denied(edit_event("crates/er-npc-summons/src/addr.rs", "PROVEN static rva=0x4bca30"))
+}
+
+# --- the evidence log is not a file the write tools may write --------------------------------
+
+evidence_log_event(tool, key) := {
+	"hook_event_name": "PreToolUse",
+	"tool_name": tool,
+	"tool_input": {key: "/home/banon/.local/state/er-mods-rs/frida-evidence.jsonl"},
+	"signals": {"frida_evidence": PROVEN},
+}
+
+test_deny_every_write_tool_on_the_evidence_log if {
+	every tool in ["Write", "Edit", "MultiEdit"] {
+		some decision in guard.deny with input as evidence_log_event(tool, "file_path")
+		contains(decision.reason, "write to the Frida evidence log")
+	}
+	some decision in guard.deny with input as evidence_log_event("NotebookEdit", "notebook_path")
+	contains(decision.reason, "write to the Frida evidence log")
+}
+
+test_allow_reading_the_evidence_log if {
+	count(guard.deny) == 0 with input as evidence_log_event("Read", "file_path")
+}
+
+test_allow_writing_another_jsonl if {
+	count(guard.deny) == 0 with input as {
+		"hook_event_name": "PreToolUse",
+		"tool_name": "Write",
+		"tool_input": {"file_path": "/home/banon/.local/state/er-mods-rs/launch-gaps.jsonl"},
+		"signals": {"frida_evidence": UNPROVEN_NOTHING},
+	}
 }
 
 # --- the same edit, typed into the Bash tool ----------
@@ -751,8 +858,10 @@ test_deny_an_unresolved_write_on_a_telemetry_verdict if {
 	denied(bash_event("sed 's/a/b/' /tmp/x > $W/lib.rs", PROVEN_TELEMETRY))
 }
 
-test_allow_an_unresolved_write_on_a_frida_verdict if {
-	not denied(bash_event("sed 's/a/b/' /tmp/x > $W/lib.rs", PROVEN))
+# A Frida verdict is scoped too since 2026-12-02, so a destination nobody can locate is in none
+# of its crates either.
+test_deny_an_unresolved_write_on_a_frida_verdict if {
+	denied(bash_event("sed 's/a/b/' /tmp/x > $W/lib.rs", PROVEN))
 }
 
 # --- and the computed destinations that must stay allowed -----------------------

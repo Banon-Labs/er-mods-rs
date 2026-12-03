@@ -58,6 +58,12 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=27042)
     parser.add_argument("--json", help="write the full answer here")
     parser.add_argument(
+        "--crate",
+        action="append",
+        default=[],
+        help="a crate this session is evidence for (repeatable); without one it licenses no Rust edit",
+    )
+    parser.add_argument(
         "--join",
         action="store_true",
         help="join every matched lobby, which is the only way Steam will name its owner: "
@@ -173,7 +179,9 @@ def main() -> int:
         print(f"\nwrote {args.json}")
 
     try:
-        evidence_module().record(str(AGENT), int(target), count, time.monotonic() - started)
+        evidence_module().record(
+            str(AGENT), int(target), count, time.monotonic() - started, args.crate
+        )
     except Exception as exc:  # noqa: BLE001 -- recording must never fail the measurement
         print(f"could not record frida evidence ({exc})", file=sys.stderr)
 
