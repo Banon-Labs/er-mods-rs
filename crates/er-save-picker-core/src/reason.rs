@@ -79,6 +79,10 @@ pub enum MissingSaveReason {
     /// The refusal is the game's, not this mod's, and the game raises a message box to say so --
     /// one this mod suppresses pre-world, which is why the detail has to carry the status code.
     FullReadRefusedByGame = 10,
+    /// The autoload had no slot to load: no config, switch selection or pick named one. Nothing
+    /// was attempted, so this blames neither the save nor a failed load; it asks the user to choose
+    /// (run br-20260905-010646-bdbd sat at "Preparing save" with no slot named and no picker).
+    NoSlotNamed = 11,
 }
 
 /// Whether the reason is evidence about the save, or evidence about this mod.
@@ -111,6 +115,7 @@ impl MissingSaveReason {
             8 => Self::FullReadWouldStartNewGame,
             9 => Self::PickedSaveDidNotLoad,
             10 => Self::FullReadRefusedByGame,
+            11 => Self::NoSlotNamed,
             _ => Self::Unrecorded,
         }
     }
@@ -132,6 +137,7 @@ impl MissingSaveReason {
             Self::FullReadWouldStartNewGame => "fullread-commit-abort-new-game-flag",
             Self::PickedSaveDidNotLoad => "picked-save-did-not-load",
             Self::FullReadRefusedByGame => "fullread-refused-by-game",
+            Self::NoSlotNamed => "autoload-no-slot-named",
         }
     }
 
@@ -148,7 +154,8 @@ impl MissingSaveReason {
             | Self::BootNeverStartedTheLoad
             | Self::FullReadGuardFailed
             | Self::FullReadCommitAborted
-            | Self::PickedSaveDidNotLoad => MissingSaveFault::Loader,
+            | Self::PickedSaveDidNotLoad
+            | Self::NoSlotNamed => MissingSaveFault::Loader,
         }
     }
 
@@ -200,6 +207,10 @@ impl MissingSaveReason {
                             .to_owned()
                     }
                 },
+            ),
+            Self::NoSlotNamed => PickerStatusMessage::new(
+                "CHOOSE A CHARACTER",
+                "Nothing told this mod which character to load. Choose a save below.",
             ),
             Self::FullReadGuardFailed | Self::FullReadCommitAborted => PickerStatusMessage::new(
                 "THE SAVE DID NOT LOAD",
@@ -354,6 +365,7 @@ mod tests {
             MissingSaveReason::FullReadWouldStartNewGame,
             MissingSaveReason::PickedSaveDidNotLoad,
             MissingSaveReason::FullReadRefusedByGame,
+            MissingSaveReason::NoSlotNamed,
         ] {
             assert_eq!(MissingSaveReason::from_code(reason.as_code()), reason);
         }
@@ -369,7 +381,7 @@ mod tests {
 
     #[test]
     fn every_reason_has_banner_copy() {
-        for code in 0..=10 {
+        for code in 0..=11 {
             let banner = MissingSaveReason::from_code(code).banner();
             assert!(!banner.headline().is_empty(), "code {code} has no headline");
             assert!(!banner.detail().is_empty(), "code {code} has no detail");
@@ -410,7 +422,7 @@ mod tests {
     #[test]
     fn every_user_facing_string_is_drawable_by_the_overlay_font() {
         record_reason_detail("ER0000.co2 slot 2 gave up after 138 ticks");
-        let mut messages: Vec<PickerStatusMessage> = (0..=10)
+        let mut messages: Vec<PickerStatusMessage> = (0..=11)
             .map(|code| MissingSaveReason::from_code(code).banner())
             .collect();
         messages.push(redirect_already_committed_banner());

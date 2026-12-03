@@ -2,7 +2,7 @@
 //!
 //! Host-portable on purpose: this is the predicate the whole autoload chain turns on -- it
 //! decides whether the native Continue row has anything to load, whether a configured slot is
-//! honoured or replaced by `best_active_slot`, and whether a picked container's re-read
+//! honoured by `resolve_active_load_slot`, and whether a picked container's re-read
 //! succeeded. It used to be three lines buried inside an `unsafe fn` that dereferences live
 //! game memory, so the only way to exercise it was to launch the game.
 

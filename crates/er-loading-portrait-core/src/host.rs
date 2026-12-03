@@ -61,11 +61,10 @@ pub struct PortraitHost {
     pub save_picker_overlay_active: fn() -> bool,
     /// Milliseconds since the boot-view epoch (monotonic timestamp source).
     pub boot_view_epoch_ms: fn() -> u64,
-    /// Highest-level real save slot, or -1 (`OWN_STEPPER_SLOT_NONE`) when none.
-    pub best_active_slot: unsafe fn() -> i32,
     /// The slot this boot is configured to autoload (`er-quickload.toml` / its per-run sidecar),
     /// or `None`. A hint, not an observation: the portrait window refuses it, and the stats panel
-    /// takes it only ahead of `best_active_slot`.
+    /// takes it as its last source. When it is absent too, nothing named a slot and the panel
+    /// draws nothing; no scan for a plausible slot stands behind it (user directive 2026-09-04).
     pub configured_autoload_slot: fn() -> Option<i32>,
     /// Populate the per-slot stats cache from the on-disk `.sl2` (once per session).
     pub ensure_profile_slot_stats_cached: unsafe fn(usize) -> bool,
@@ -127,10 +126,6 @@ fn default_boot_view_epoch_ms() -> u64 {
     let epoch = *EPOCH.get_or_init(std::time::Instant::now);
     epoch.elapsed().as_millis().min(u64::MAX as u128) as u64
 }
-/// Product `OWN_STEPPER_SLOT_NONE` (= `!0` = -1): no real slot.
-unsafe fn default_best_active_slot() -> i32 {
-    -1
-}
 fn default_configured_autoload_slot() -> Option<i32> {
     None
 }
@@ -186,7 +181,6 @@ impl PortraitHost {
             portrait_pipeline_idle_in_gameplay: default_pipeline_idle,
             save_picker_overlay_active: default_gate_off,
             boot_view_epoch_ms: default_boot_view_epoch_ms,
-            best_active_slot: default_best_active_slot,
             configured_autoload_slot: default_configured_autoload_slot,
             ensure_profile_slot_stats_cached: default_ensure_profile_slot_stats_cached,
             profile_slot_name: default_profile_slot_name,
@@ -271,9 +265,6 @@ pub(crate) fn save_picker_overlay_active() -> bool {
 }
 pub(crate) fn boot_view_epoch_ms() -> u64 {
     (host().boot_view_epoch_ms)()
-}
-pub(crate) unsafe fn best_active_slot() -> i32 {
-    unsafe { (host().best_active_slot)() }
 }
 pub(crate) fn configured_autoload_slot() -> Option<i32> {
     (host().configured_autoload_slot)()

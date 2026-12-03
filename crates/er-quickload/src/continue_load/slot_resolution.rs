@@ -583,29 +583,22 @@ pub(crate) unsafe fn native_fullread_tick(owner: usize, base: usize, n: u64) {
         FULLREAD_PHASE.store(FULLREAD_PHASE_DONE, Ordering::SeqCst);
     }
 }
-/// The slot holding the highest-level real character (lowest index on a tie), judged by
-/// `profile_slot_fingerprint`, not the `profile_summary+0x8` active byte (the DLL writes that itself).
-/// `OWN_STEPPER_SLOT_NONE` when none; callers must not load it (a null slot starts a new game).
-pub(crate) unsafe fn best_active_slot() -> i32 {
-    let mut best_slot = OWN_STEPPER_SLOT_NONE;
-    let mut best_level: u32 = 0;
-    let mut slot: i32 = OWN_STEPPER_SLOT_ZERO;
-    while (slot as usize) < TITLE_PROFILE_SLOT_COUNT {
-        let (is_real, _map, level, _name_len) = unsafe { profile_slot_fingerprint(slot) };
-        if is_real && level > best_level {
-            best_level = level;
-            best_slot = slot;
-        }
-        slot += 1;
-    }
-    best_slot
-}
-/// The configured slot if it holds a real character, else `best_active_slot()`.
+/// The configured slot if it holds a real character (judged by `profile_slot_fingerprint`), else
+/// `OWN_STEPPER_SLOT_NONE`, which callers must not load (a null slot starts a new game).
+///
+/// There is no substitute slot (user directive 2026-09-04: "We dont want any automatic
+/// fallbacks"). This used to fall back to the highest-level real character, a slot nothing had
+/// named. When nothing named a slot, the missing-save picker is armed instead; a named slot whose
+/// record is not real yet answers `NONE` without arming, because the records may still be filling.
 pub(crate) unsafe fn resolve_active_load_slot(configured: i32) -> i32 {
-    if configured >= OWN_STEPPER_SLOT_ZERO && unsafe { profile_slot_fingerprint(configured).0 } {
+    if configured < OWN_STEPPER_SLOT_ZERO {
+        crate::offer_picker_when_no_slot_is_named();
+        return OWN_STEPPER_SLOT_NONE;
+    }
+    if unsafe { profile_slot_fingerprint(configured).0 } {
         return configured;
     }
-    unsafe { best_active_slot() }
+    OWN_STEPPER_SLOT_NONE
 }
 pub(crate) unsafe fn requested_slot_identity(slot: i32, loaded_map: i32) -> RequestedSlotIdentity {
     const NULL: usize = TITLE_OWNER_SCAN_START_ADDRESS;

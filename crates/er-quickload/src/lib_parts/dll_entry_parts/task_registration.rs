@@ -157,6 +157,33 @@ impl Drop for GameTaskTimer {
     }
 }
 
+/// Set once this boot has asked for the picker because no slot was named.
+static NO_SLOT_PICKER_OFFERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Arm the missing-save picker when the product autoload has no slot to load (user directive
+/// 2026-09-05: a save that cannot be loaded is caught by opening the picker).
+///
+/// Without this the no-player tick skips `product_core_autoload_tick` for want of a slot and
+/// returns, so nothing downstream ever arms the picker: every other boot-time arm
+/// (`product_continue_offer_picker_if_boot_is_dead`, the full-read and Continue-slot give-ups)
+/// runs inside that tick. Run br-20260905-010646-bdbd sat at `PREPARING SAVE 6/11` this way with
+/// `configured autoload slot=<unset> from nothing` and no arm line.
+///
+/// One-shot: the arm itself is idempotent, but it logs every call it declines, and this runs per
+/// frame while the picker is up. `resolve_active_load_slot` calls it too, for the same case.
+pub(crate) fn offer_picker_when_no_slot_is_named() {
+    if NO_SLOT_PICKER_OFFERED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let armed = arm_missing_save_picker_after_boot(
+        er_save_picker_core::reason::MissingSaveReason::NoSlotNamed,
+    );
+    append_autoload_debug(format_args!(
+        "autoload: no slot to load and nothing named one -- missing-save picker armed_by_this_call={armed}"
+    ));
+}
+
 pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
     std::thread::spawn(move || {
         write_bootstrap_event(
@@ -264,6 +291,9 @@ pub(crate) fn spawn_game_task(state: Arc<Mutex<EffectsState>>) {
                             // The first-character portrait bake into the now-loading forge is off
                             // (2026-07-03); switch portraits use the per-frame overlay instead.
                             let _ = maybe_capture_portrait_gxtexture;
+                        }
+                        if slot_result.is_none() && !state.autoload.completed() {
+                            offer_picker_when_no_slot_is_named();
                         }
                         write_telemetry_throttled(&mut state, false);
                         return;

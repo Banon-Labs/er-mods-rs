@@ -463,14 +463,14 @@ fn a_picked_slot_other_than_zero_drives_the_stats_panel() {
     const SWITCH_UNSET: usize = usize::MAX;
     assert_eq!(
         loading_screen_stats_slot_source(SWITCH_UNSET, None, None, SLOTS),
-        StatsSlotSource::BestActiveFallback
+        None
     );
 
     // +1061ms: boot window latches slot 0 from the autoload hint (no source named a slot).
     let boot = portrait_window_target_slot_authoritative(None, false, Some(0), false);
     assert_eq!(
         loading_screen_stats_slot_source(SWITCH_UNSET, boot.slot, None, SLOTS),
-        StatsSlotSource::PortraitWindow(0)
+        Some(StatsSlotSource::PortraitWindow(0))
     );
 
     // +1084597ms: the user picks slot 1.
@@ -479,7 +479,7 @@ fn a_picked_slot_other_than_zero_drives_the_stats_panel() {
     assert!(picked.promoted_by_pick);
     assert_eq!(
         loading_screen_stats_slot_source(SWITCH_UNSET, picked.slot, None, SLOTS),
-        StatsSlotSource::PortraitWindow(1),
+        Some(StatsSlotSource::PortraitWindow(1)),
         "the stats panel must describe the character the user picked, not the boot guess"
     );
 
@@ -489,7 +489,7 @@ fn a_picked_slot_other_than_zero_drives_the_stats_panel() {
         let picked = portrait_window_target_slot_authoritative(boot.slot, false, Some(slot), true);
         assert_eq!(
             loading_screen_stats_slot_source(SWITCH_UNSET, picked.slot, None, SLOTS),
-            StatsSlotSource::PortraitWindow(slot)
+            Some(StatsSlotSource::PortraitWindow(slot))
         );
     }
 }
@@ -501,7 +501,7 @@ fn the_switch_selection_outranks_the_window_and_its_sentinels_do_not() {
     const SLOTS: i32 = 10;
     assert_eq!(
         loading_screen_stats_slot_source(3, Some(7), None, SLOTS),
-        StatsSlotSource::SwitchSelection(3)
+        Some(StatsSlotSource::SwitchSelection(3))
     );
     for sentinel in [
         usize::MAX,
@@ -511,18 +511,18 @@ fn the_switch_selection_outranks_the_window_and_its_sentinels_do_not() {
     ] {
         assert_eq!(
             loading_screen_stats_slot_source(sentinel, Some(7), None, SLOTS),
-            StatsSlotSource::PortraitWindow(7),
+            Some(StatsSlotSource::PortraitWindow(7)),
             "sentinel {sentinel} must fall through, never resolve to a slot"
         );
     }
     // An out-of-range window target is not a slot either.
     assert_eq!(
         loading_screen_stats_slot_source(usize::MAX, Some(SLOTS), None, SLOTS),
-        StatsSlotSource::BestActiveFallback
+        None
     );
     assert_eq!(
         loading_screen_stats_slot_source(usize::MAX, Some(-1), None, SLOTS),
-        StatsSlotSource::BestActiveFallback
+        None
     );
 }
 
@@ -843,35 +843,35 @@ fn an_empty_container_yields_neither_bits_nor_characters() {
     assert_eq!(scan.characters, 0);
 }
 
-/// The configured autoload slot outranks the highest-level scan (run br-20260903-204517-82d2:
-/// slot 4 loading, while `best_active_slot()` named slot 0, level 100).
+/// The configured autoload slot outranks the removed highest-level scan (run
+/// br-20260903-204517-82d2: slot 4 loading, while that scan named slot 0, level 100).
 #[test]
 fn the_configured_autoload_slot_beats_the_highest_level_scan() {
     const SLOTS: i32 = 10;
     const SWITCH_UNSET: usize = usize::MAX;
     assert_eq!(
         loading_screen_stats_slot_source(SWITCH_UNSET, None, Some(4), SLOTS),
-        StatsSlotSource::ConfiguredAutoload(4),
+        Some(StatsSlotSource::ConfiguredAutoload(4)),
         "the configured slot is the one the loader was told to use"
     );
     // ...only while nothing has observed a slot; both stronger terms still win.
     assert_eq!(
         loading_screen_stats_slot_source(SWITCH_UNSET, Some(2), Some(4), SLOTS),
-        StatsSlotSource::PortraitWindow(2)
+        Some(StatsSlotSource::PortraitWindow(2))
     );
     assert_eq!(
         loading_screen_stats_slot_source(6, Some(2), Some(4), SLOTS),
-        StatsSlotSource::SwitchSelection(6)
+        Some(StatsSlotSource::SwitchSelection(6))
     );
-    // An unconfigured or nonsense configured slot keeps the old scan rather than inventing one.
+    // An unconfigured or nonsense configured slot names nothing, and the panel draws nothing.
     assert_eq!(
         loading_screen_stats_slot_source(SWITCH_UNSET, None, None, SLOTS),
-        StatsSlotSource::BestActiveFallback
+        None
     );
     for bad in [-1, SLOTS, i32::MIN, i32::MAX] {
         assert_eq!(
             loading_screen_stats_slot_source(SWITCH_UNSET, None, Some(bad), SLOTS),
-            StatsSlotSource::BestActiveFallback,
+            None,
             "configured slot {bad} is not a slot"
         );
     }

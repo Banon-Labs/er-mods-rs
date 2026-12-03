@@ -957,11 +957,11 @@ pub unsafe fn maybe_fire_tfc_continue(base: usize) {
     let before = unsafe { safe_read_i32(tfc + TFC_DISPATCH_STATE_14C_OFFSET) }.unwrap_or(-1);
     // Set the save slot on mss first (builder reads mss+0x1200 as the factory r8), then the dispatch
     // bit -- mirroring the native confirm handler's two key writes (1.16.2 0x1409a9250).
-    // Guard (load an active slot, never a slot when none is active): resolve the active
-    // slot holding a real character instead of blindly loading the configured slot. The gold save's
+    // Guard: load the configured slot only when it holds a real character. The gold save's
     // configured slot 0 is a NULL slot -> loading it spawns the new-game intro cutscene + a null character.
-    // resolve_active_load_slot() validates via the contamination-free record fingerprint and falls back to
-    // the best active slot; OWN_STEPPER_SLOT_NONE means nothing loadable (or profile records not ready).
+    // resolve_active_load_slot() validates via the contamination-free record fingerprint and never
+    // substitutes another slot; OWN_STEPPER_SLOT_NONE means nothing named a slot (the host then arms
+    // the missing-save picker) or the named slot's record is not real/ready yet.
     let configured = OWN_STEPPER_SLOT.load(Ordering::SeqCst);
     let want_slot = unsafe { resolve_active_load_slot(configured) };
     if want_slot < OWN_STEPPER_SLOT_ZERO {
@@ -972,11 +972,6 @@ pub unsafe fn maybe_fire_tfc_continue(base: usize) {
             ));
         }
         return;
-    }
-    if want_slot != configured {
-        append_autoload_debug(format_args!(
-            "fire-tfc-continue: configured slot {configured} is null/inactive -> loading best ACTIVE slot {want_slot} instead (user guard: load an active slot, never a null one)"
-        ));
     }
     let mss = unsafe { resolve_menu_system_save_load(base) };
     if let Some(mss) = mss {
