@@ -102,6 +102,11 @@ def run(base: str, root: str | None, event: dict | str, config: str, extra: dict
 
 
 def main() -> int:
+    # Cap the cores and Go threads the evaluations below take (scripts/check-cupcake-courtesy.py).
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import cpu_courtesy
+
+    cpu_courtesy.apply("test-global-cupcake-hook-dedupe")
     if not os.path.isfile(HOOK):
         print("FAIL no wrapper at " + HOOK)
         return 1
