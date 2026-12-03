@@ -344,3 +344,78 @@ test_an_unterminated_heredoc_marker_hides_nothing if {
 test_a_here_string_is_not_an_opener if {
 	denied(concat("\n", [`cat <<<EOF`, "EOF", `gh pr create --title untyped`]))
 }
+
+# --- a terminator behind the hook shim's `;` (2026-12-02) ----------------------
+#
+# The command below was refused as `title : feat`. scripts/cupcake-hook.sh turned the newline
+# after the terminator into `; `, so the line read `EOF;`, which the cut did not take for a
+# terminator; `cupcake eval` then collapsed the body's newlines up to the apostrophe in
+# `user's`, and that apostrophe opened a quote that ran to the title's own opening quote.
+
+one_question_title := "feat(cupcake): a closing question is one question, investigated, with a recommended option"
+
+# The command as typed.
+one_question_typed := concat("\n", [
+	"cd /home/banon/projects/er-mods-rs && python3 scripts/kitty-tail-agent.py a0141e670f0d580d1 2>&1 | tail -1; B=/tmp/claude-1000/-home-banon-projects-er-mods-rs/9853a628-1518-44fe-961a-d50c974ffbc8/scratchpad/pr-one-question.md; cat > $B <<'EOF'",
+	"## What changed",
+	"",
+	"- New Stop guard ER-EFFECTS-ONE-QUESTION (`one_question_per_message.rego` over `last_assistant_one_question.sh`, `scripts/cupcake_one_question.py`). It halts a closer that asks more than one question, puts a statement before or after its question, or offers fewer than two options with none marked recommended.",
+	"- `no_unexplained_running_tasks` and ER-EFFECTS-PAUSE-NAMES-BLOCKER accept a closer that is one question and nothing else.",
+	"- AGENTS.md: the one-question entry, and the user's reminder that a question the evidence settles is decided and acted on, not asked.",
+	"",
+	"## Why",
+	"",
+	"On 2026-12-02 a closer put eight worktree decisions in one table. The user asked for \"one question at a time without a statement proceeding it\", and for questions that arrive already investigated.",
+	"",
+	"## Evidence",
+	"",
+	"- `python3 scripts/cupcake_one_question.py --selftest`: 26/26",
+	"- `opa test` on the policy: 10/10; on the whole policy set: 2652/2652",
+	"- `scripts/test-cupcake-stop-guards.py`: 186 Stop, 9 UserPromptSubmit cases pass",
+	"- Pre-push suite passed on 785c2462.",
+	"",
+	"🤖 Written by Claude Code (Claude Opus 5.5), authorized by @chozandrias76",
+	"",
+	"🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+	"EOF",
+	"gh pr create --draft --head fix/one-question-per-message --base main --title 'feat(cupcake): a closing question is one question, investigated, with a recommended option' --body-file $B",
+])
+
+# The same command as the policy received it (measured: scripts/cupcake-hook.sh, then
+# `cupcake eval --debug-files`, read from the ENRICH section).
+one_question_delivered := concat("\n", [
+	"cd /home/banon/projects/er-mods-rs && python3 scripts/kitty-tail-agent.py a0141e670f0d580d1 2>&1 | tail -1; B=/tmp/claude-1000/-home-banon-projects-er-mods-rs/9853a628-1518-44fe-961a-d50c974ffbc8/scratchpad/pr-one-question.md; cat > $B <<'EOF' ## What changed - New Stop guard ER-EFFECTS-ONE-QUESTION (`one_question_per_message.rego` over `last_assistant_one_question.sh`, `scripts/cupcake_one_question.py`). It halts a closer that asks more than one question, puts a statement before or after its question, or offers fewer than two options with none marked recommended. - `no_unexplained_running_tasks` and ER-EFFECTS-PAUSE-NAMES-BLOCKER accept a closer that is one question and nothing else. - AGENTS.md: the one-question entry, and the user's reminder that a question the evidence settles is decided and acted on, not asked.",
+	"",
+	"## Why",
+	"",
+	"On 2026-12-02 a closer put eight worktree decisions in one table. The user asked for \"one question at a time without a statement proceeding it\", and for questions that arrive already investigated.",
+	"",
+	"## Evidence",
+	"",
+	"- `python3 scripts/cupcake_one_question.py --selftest`: 26/26",
+	"- `opa test` on the policy: 10/10; on the whole policy set: 2652/2652",
+	"- `scripts/test-cupcake-stop-guards.py`: 186 Stop, 9 UserPromptSubmit cases pass",
+	"- Pre-push suite passed on 785c2462.",
+	"",
+	"🤖 Written by Claude Code (Claude Opus 5.5), authorized by @chozandrias76",
+	"",
+	"🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+	"EOF; gh pr create --draft --head fix/one-question-per-message --base main --title 'feat(cupcake): a closing question is one question, investigated, with a recommended option' --body-file $B",
+])
+
+test_the_one_question_pr_title_is_read_whole_as_typed if {
+	titles_of(one_question_typed) == {one_question_title}
+	not denied(one_question_typed)
+}
+
+test_the_one_question_pr_title_is_read_whole_as_delivered if {
+	titles_of(one_question_delivered) == {one_question_title}
+	not denied(one_question_delivered)
+}
+
+# The shim's `EOF;` shape still judges the title after it.
+test_a_bad_title_behind_a_shim_terminator_is_still_denied if {
+	cmd := concat("\n", [`cat > /tmp/x.md <<'EOF' it's one`, "it's (two", `EOF; gh pr create --title 'no type here'`])
+	titles_of(cmd) == {"no type here"}
+	denied(cmd)
+}
