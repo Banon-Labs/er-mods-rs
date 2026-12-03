@@ -75,6 +75,7 @@ machine 13 ms.
 from __future__ import annotations
 
 import argparse
+import functools
 import glob
 import json
 import mmap
@@ -275,6 +276,64 @@ def read_events(path: str, line_re: re.Pattern | None = None, tail: int = 0) -> 
     return out
 
 
+#: The size from which `read_needle_events` searches the whole file instead of each line.
+NEEDLE_SEARCH_MIN_BYTES = 4 << 20
+
+
+@functools.lru_cache(maxsize=None)
+def _needle_re(needles: tuple[bytes, ...]) -> re.Pattern:
+    return re.compile(b"|".join(re.escape(n) for n in needles))
+
+
+def read_needle_events(path: str, needles: tuple[bytes, ...]) -> list[dict]:
+    """`read_events(path, <a regex of needles' alternation>)`, found by searching the whole file for
+    each needle instead of running the regex over every line.
+
+    Python's `re` tries each alternative at each position, so the per-line search of
+    `AGENT_LINE_RE` cost 0.84 s over session 9853a628's 74.8 MB, against 0.27 s for one `find` pass
+    per needle (measured 2026-12-02). Below `NEEDLE_SEARCH_MIN_BYTES` the per-line regex is the
+    faster one (300 transcripts under 2 MB: 3.2 s by regex, 4.0 s by needle), so a small file is read
+    that way. A needle holds no newline, so a hit lies inside one line, and the lines come back in
+    file order. [] when the file cannot be read."""
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return []
+    with fh:
+        try:
+            size = os.fstat(fh.fileno()).st_size
+            if size == 0:
+                return []
+            if size < NEEDLE_SEARCH_MIN_BYTES:
+                return read_events(path, _needle_re(needles))
+            buf = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        except (OSError, ValueError):
+            return []
+    with buf:
+        starts: set[int] = set()
+        for needle in needles:
+            i = buf.find(needle)
+            while i >= 0:
+                starts.add(buf.rfind(b"\n", 0, i) + 1)
+                end = buf.find(b"\n", i)
+                if end < 0:
+                    break
+                i = buf.find(needle, end + 1)
+        out: list[dict] = []
+        for start in sorted(starts):
+            end = buf.find(b"\n", start)
+            raw = buf[start:] if end < 0 else buf[start:end + 1]
+            if REQUEST_COPY_RE.search(raw, 0, 300):
+                continue
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(ev, dict) and ev.get("type") not in scan.REPLAY_EVENT_TYPES:
+                out.append(ev)
+    return out
+
+
 def _bash_calls(events: list[dict]) -> list[tuple[str, str]]:
     """(description, command) of the Bash calls in `events` that have no result in them."""
     calls = {}
@@ -371,7 +430,7 @@ def working_agents(path: str, sidechain: bool = False, events: list[dict] | None
     transcript marks every event a sidechain, which `subagent_states` skips, so it is unmarked.
     `events` stands in for reading `path` when the caller has them already."""
     if events is None:
-        events = read_events(path, AGENT_LINE_RE)
+        events = read_needle_events(path, AGENT_LINE_NEEDLES)
     if sidechain:
         events = [{**e, "isSidechain": False} for e in events]
     return [a for a in scan.subagent_states(events) if a.state in ("running", "waiting")]
@@ -725,6 +784,22 @@ def selftest() -> int:
         check("the agent-line filter reads the agents a whole parse does, request copies left out",
               [(a.agent_id, a.state) for a in scan.subagent_states(read_events(mixed, AGENT_LINE_RE))],
               [(a.agent_id, a.state) for a in scan.subagent_states(scan.load_events(mixed))])
+        unterminated = os.path.join(tmp, "unterminated.jsonl")
+        Path(unterminated).write_text((launch + launched).rstrip("\n"))
+        empty = os.path.join(tmp, "empty.jsonl")
+        Path(empty).write_text("")
+        global NEEDLE_SEARCH_MIN_BYTES
+        saved_min = NEEDLE_SEARCH_MIN_BYTES
+        for floor in (1, saved_min):  # the whole-file search, then the small-file fallback
+            NEEDLE_SEARCH_MIN_BYTES = floor
+            check(f"the needle search (floor {floor}) reads the lines the agent-line regex reads, in order",
+                  read_needle_events(mixed, AGENT_LINE_NEEDLES), read_events(mixed, AGENT_LINE_RE))
+            check(f"the needle search (floor {floor}) reads a last line with no newline, as the regex does",
+                  read_needle_events(unterminated, AGENT_LINE_NEEDLES), read_events(unterminated, AGENT_LINE_RE))
+            check(f"the needle search (floor {floor}) reads nothing from an empty or missing file",
+                  (read_needle_events(empty, AGENT_LINE_NEEDLES),
+                   read_needle_events(empty + ".absent", AGENT_LINE_NEEDLES)), ([], []))
+        NEEDLE_SEARCH_MIN_BYTES = saved_min
         check("brief is empty with nothing running",
               brief({"session": "q", "claude_pid": 1, "shells": [], "agents": [], "descriptions": {}}), "")
     print(f"cupcake_session_tasks selftest {'ok' if not fails else 'FAILED'} ({total - len(fails)}/{total})")

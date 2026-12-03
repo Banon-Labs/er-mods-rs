@@ -60,23 +60,6 @@ if not transcript:
     sys.exit(0)
 
 
-def is_real_user_prompt(ev):
-    """A genuine user prompt starts a new turn. Tool-result 'user' events do NOT (they are the harness
-    handing tool output back mid-turn), so they must not split the assistant turn."""
-    if ev.get("type") != "user":
-        return False
-    content = ev.get("message", {}).get("content")
-    if isinstance(content, str):
-        return content.strip() != ""
-    if isinstance(content, list):
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "tool_result":
-                return False  # tool-result carrier, not a prompt
-        # any non-tool_result content (text block, or plain) counts as a prompt
-        return True
-    return False
-
-
 def assistant_text(ev):
     out = []
     for block in ev.get("message", {}).get("content", []) or []:
@@ -85,29 +68,14 @@ def assistant_text(ev):
     return "\n".join(out)
 
 
-# Bucket assistant text into turns delimited by real user prompts; keep the last bucket that has any
-# text.
-turns = [{"text": []}]
-try:
-    with open(transcript, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if is_real_user_prompt(ev):
-                turns.append({"text": []})
-            elif ev.get("type") == "assistant":
-                t = assistant_text(ev)
-                if t:
-                    turns[-1]["text"].append(t)
-except OSError:
-    sys.exit(0)
-
+# Bucket assistant text into turns delimited by real user prompts and keep the last bucket that has
+# any text, read from the end of the transcript one turn at a time (scan.turn_events_from_end
+# buckets turns the way the whole-file loop this replaced did).
 last_turn = ""
-for bucket in reversed(turns):
-    if bucket["text"]:
-        last_turn = "\n".join(bucket["text"])
+for events in scan.turn_events_from_end(transcript):
+    bucket = [t for t in (assistant_text(ev) for ev in events if ev.get("type") == "assistant") if t]
+    if bucket:
+        last_turn = "\n".join(bucket)
         break
 
 # Strip double-quoted spans so quoting the ban does not count as using it (single quotes are left alone

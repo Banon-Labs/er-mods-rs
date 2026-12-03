@@ -65,7 +65,8 @@ if not path:
 
 # last_text_turn, not turns[-1]: at UserPromptSubmit the new prompt may already be on disk, which
 # leaves an empty trailing turn. The turn being judged is the last one that actually said something.
-turn = scan.last_text_turn(scan.split_turns(scan.load_events(path)))
+# Read from the end: that turn is all this needs, and the whole file is tens of MB.
+turn = scan.last_text_turn_from_end(path)
 if turn is None:
     sys.exit(0)
 
