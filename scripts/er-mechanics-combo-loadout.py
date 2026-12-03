@@ -107,7 +107,7 @@ Count, counted = _progress().Count, _progress().counted
 BLACKLIST = HERE.parent / "data" / "ash-blacklist.toml"
 PREFS = HERE.parent / "data" / "ash-preferences.toml"
 #: `--exclude`: what the build may not hold at all, from a JSON file of {"weapons": [...],
-#: "ashes": [...], "ash_affinity": [[ash, affinity], ...]}. `er-weapon-build.py --fight duel`
+#: "ashes": [...], "ash_affinity": [[ash, affinity], ...]}. `er-weapon-build.py --ladder`
 #: writes it from the ladder bans (`er-builds-ladder.py`), so a banned weapon or skill is gone
 #: before anything is ranked rather than found in the finished build.
 EXCLUDE = {"weapons": set(), "ashes": set(), "ash_affinity": set(), "rows": []}
@@ -1976,7 +1976,23 @@ def chain_net(opp, poise, distance=None):
     return net
 
 
-def set_buff_values(rows, stats, cache_path, armor=None):
+def left_weapon_id(tab, left):
+    """The EquipParamWeapon row of `left` ("WEAPON[:AFFINITY]", Standard when no affinity is
+    given) on table `tab`, or None for no left weapon."""
+    if not left:
+        return None
+    name, _, aff = left.partition(":")
+    return tab.art.find_weapon(name.strip(), aff.strip() or "Standard")
+
+
+def buff_stats_key(stats, armor, left=None) -> str:
+    """The part of a `set_buff_values` cache key the build gives: its stats, its armor and the
+    left weapon, which an empty left hand leaves out so the keys written before it still match."""
+    return (",".join(f"{k}{stats[k]}" for k in STATS) + "|" + ",".join(armor)
+            + (f"|left={left}" if left else ""))
+
+
+def set_buff_values(rows, stats, cache_path, armor=None, left=None):
     """Value the buff of every row of a sweep made before `er-mechanics-ash-table.BUFF_MODEL`
     existed, or under an older one (`unapply_buff` takes that one out first), so no re-sweep is
     needed: the hits the row's clock holds are re-read (`Table.r1_slots`, through `buff_hits`) and
@@ -1990,10 +2006,16 @@ def set_buff_values(rows, stats, cache_path, armor=None):
     Which ashes buff is read once per ash on its first carrier (`er-mechanics-ashes.skill_buffs`
     on that weapon's opening); only those ashes' rows are re-read. A utility row's follow-up is
     recomputed too, and a row more than 1 HP off the sweep's is counted and reported: it means the
-    sweep was made at other stats than `stats`. Cached per row, stats and armor in `cache_path`."""
+    sweep was made at other stats than `stats`. Cached per row, stats, armor and left weapon in
+    `cache_path`.
+
+    `left` ("WEAPON[:AFFINITY]") is the weapon in the left hand's selected slot: its resident
+    SpEffects reach every right-hand hit they gate on whatever the grip (`Table.held_rate`), so a
+    Highland Axe there makes Barbaric Roar's roar R2s x1.10. None values the rows with an empty
+    left hand, as before."""
     T = _table_mod()
     armor = armor or DEFAULT_ARMOR
-    stats_key = ",".join(f"{k}{stats[k]}" for k in STATS) + "|" + ",".join(armor)
+    stats_key = buff_stats_key(stats, armor, left)
 
     def key(x):
         return (f"{T.BUFF_MODEL}|{x['weapon']}|{x['affinity']}|{x['ash']}|{x['grip']}|{x.get('follow_up')}|"
@@ -2007,6 +2029,7 @@ def set_buff_values(rows, stats, cache_path, armor=None):
     miss = [x for x in todo if key(x) not in cache]
     if miss:
         tab = T.Table(miss[0]["weapon"], miss[0]["affinity"], stats, armor, True)
+        tab.left = left_weapon_id(tab, left)
         tab.chain_net = chain_net(_ai().Opponent(), round(tab.armor * 1000))
         A, t = T.A, tab.t
         sids = skill_ids(t, {x["ash"] for x in miss})
@@ -3716,7 +3739,7 @@ def grip_excluded(weapon, affinity, grip) -> bool:
 
 def ladder_exclude():
     """The duel ladder's `--exclude` (`er-weapon-build.loadout_exclude` over `er-builds-ladder.py`,
-    no talismans), the one `er-weapon-build.py --fight duel` writes."""
+    no talismans), the one `er-weapon-build.py --ladder` writes."""
     spec = importlib.util.spec_from_file_location("er_weapon_build", HERE / "er-weapon-build.py")
     wb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(wb)
@@ -4391,6 +4414,15 @@ def selftest() -> int:
           got, (["1H"], ["Club C"], False, False))
     check("ladder bans: the duel exclusion holds the weapons the mode report used to list",
           {"Dueling Shield", "Idus Sword", "Sword Lance"} <= set(ladder_exclude()["weapons"]), True)
+    # The buff values' left weapon (`set_buff_values(left=...)`): it is in the cache key, an empty
+    # left hand keeps the old key, and "WEAPON[:AFFINITY]" resolves on the table's AR tables.
+    st_ = {k: 10 for k in STATS}
+    fake = type("Tab", (), {"art": type("Art", (), {"find_weapon": staticmethod(lambda n, a: (n, a))})()})()
+    check("buff values: the left weapon is in the cache key, no left weapon keeps the old key",
+          (buff_stats_key(st_, ["A"], "Highland Axe") != buff_stats_key(st_, ["A"]),
+           buff_stats_key(st_, ["A"]) == ",".join(f"{k}10" for k in STATS) + "|A",
+           left_weapon_id(fake, "Highland Axe"), left_weapon_id(fake, "Highland Axe:Heavy"), left_weapon_id(fake, None)),
+          (True, True, ("Highland Axe", "Standard"), ("Highland Axe", "Heavy"), None))
     # `powerstance_offs.can` on the regulation the sets load (`er-mechanics-ar.Tables`): the pair
     # rule reads `wepmotionCategory`, so Pickaxe (great hammer by `wepType`, motion 32) pairs with
     # Rusted Anchor (greataxe, motion 32) and not with Great Stars (great hammer, motion 35); only
@@ -4865,14 +4897,15 @@ def selftest() -> int:
     return 1 if bad else 0
 
 
-def mode_report(roles_path, all_mains=False, use_cross=True, ladder=True):
+def mode_report(roles_path, all_mains=False, use_cross=True, ladder=False):
     """Each main hand's best set and its mode on one roles file (`er-mechanics-class-roles.py
     --json`), at its own weights and `[offhand_pick_weights]`, the cross-hand term read from
     `CROSS_HAND_CACHE` only (the rl with the most entries; an unmeasured link is none) and named
-    with its link. No powerstance records. With `ladder` (the default) the duel ladder's bans
-    apply as they do to a `--fight duel` build (`ladder_exclude`): a banned weapon is in neither
-    hand and a banned grip is no mode; without it every weapon is usable. Prints one line per main
-    hand and the count played two-handed alone."""
+    with its link. No powerstance records. With `ladder` the duel ladder's bans apply as they do
+    to an `er-weapon-build.py --ladder` build (`ladder_exclude`): a banned weapon is in neither
+    hand and a banned grip is no mode; without it (the default: the ladder's rules are optional,
+    user 2026-11-29) every weapon is usable. Prints one line per main hand and the count played
+    two-handed alone."""
     cr = _class_roles()
     if ladder:
         set_exclude(ladder_exclude())
@@ -4909,9 +4942,9 @@ def main() -> int:
     if sys.argv[1:] == ["--selftest"]:
         return selftest()
     if sys.argv[1:2] == ["--mode-report"]:
-        # `--mode-report <roles.json> [all] [nocross] [noladder]`: `mode_report`.
+        # `--mode-report <roles.json> [all] [nocross] [ladder]`: `mode_report`.
         return mode_report(sys.argv[2], "all" in sys.argv[3:], "nocross" not in sys.argv[3:],
-                           "noladder" not in sys.argv[3:])
+                           "ladder" in sys.argv[3:])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("rows", type=Path, nargs="+", help="one or more er-mechanics-ash-table.py --json sweeps")
     ap.add_argument("--out", type=Path, required=True)
@@ -4962,6 +4995,10 @@ def main() -> int:
                          "of its damage they land (`set_landing_weights`)")
     ap.add_argument("--buff-cache", type=Path, default=BUFF_CACHE,
                     help="per-row buff values (`set_buff_values`) for sweeps made before the buff model")
+    ap.add_argument("--left", metavar="WEAPON[:AFFINITY]",
+                    help="the left hand's weapon the buff values are read with: its resident SpEffects reach "
+                         "the right hand's hits whatever the grip (a Highland Axe makes every roar R2 x1.10; "
+                         "`set_buff_values`, `er-mechanics-ash-table.Table.held_rate`)")
     ap.add_argument("--shields", action=argparse.BooleanOptionalAction, default=True,
                     help="with --build: a Shields row (per size class the best-guarding shield the build "
                          "carries at medium roll, er-mechanics-shields-ranged.py) and an equip set with the "
@@ -5072,7 +5109,7 @@ def main() -> int:
     rows_step()
     set_lead_in(rows, build_stats)
     rows_step()
-    set_buff_values(rows, build_stats, a.buff_cache, build_armor(a.build))
+    set_buff_values(rows, build_stats, a.buff_cache, build_armor(a.build), left=a.left)
     rows_step()
     set_buff_weights(rows)
     buff_report(rows)

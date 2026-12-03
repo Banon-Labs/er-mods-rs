@@ -507,11 +507,19 @@ class Gear:
         return H, B, U
 
 
+def cerulean_cap(ladder: bool):
+    """Cerulean flasks a fight allows: the ladder's `er-builds-ladder.CERULEAN_FLASKS` with
+    `ladder`, else no cap. The ladder is opt-in for every fight, a duel included, as in
+    `er-weapon-build.py --ladder` (user, 2026-11-29: "PvP ladder rules are optional, not
+    obligatory")."""
+    return _mod("er_builds_ladder", "er-builds-ladder.py").CERULEAN_FLASKS if ladder else None
+
+
 class GameWorld:
     """The regulation, the RL window's opponent pool and the fight, loaded once (37.6 s measured
     2026-11-12)."""
 
-    def __init__(self, rl=150, window=10, fight="invasion"):
+    def __init__(self, rl=150, window=10, fight="invasion", ladder=False):
         self.rl, self.window = rl, window
         lo, hi = rl - window, rl + window
         self.total = rl + LEVEL_OFFSET
@@ -535,10 +543,8 @@ class GameWorld:
         self.fight = {"kind": fight, "win": win, "attackers": self.pouch.attackers,
                       "engagements": self.pouch.crimson_hits / win, "crimson_share": self.pouch.crimson_share,
                       "flasks": P.FLASK_TOTAL, "heal": P.B.FLASK_HEAL_HP, "eta": P.B.FLASK_ETA,
-                      "cerulean": P.CERULEAN_FP, "cerulean_cap": None, "items": [], "item_names": [],
-                      "engagement_s": P.B.ENGAGEMENT_SECONDS}
-        if fight == "duel":
-            self.fight["cerulean_cap"] = _mod("er_builds_ladder", "er-builds-ladder.py").CERULEAN_FLASKS
+                      "cerulean": P.CERULEAN_FP, "cerulean_cap": cerulean_cap(ladder), "items": [],
+                      "item_names": [], "engagement_s": P.B.ENGAGEMENT_SECONDS}
         gap = self.fight["engagement_s"]
         self.role = P.B.FIGHT_KINDS[fight]["role"]
         for key, c in sorted(self.pouch.cands.items()):
@@ -1956,6 +1962,11 @@ def selftest() -> int:
     check(float(fp_paid(10.0, 10.0, 78.0, [(100.0, 99.0)], 0.0, 220.0)) == 100.0,
           "items that out-refill the spend pay every cast")
 
+    # The ladder's flask cap is opt-in: a duel off the ladder caps nothing.
+    lad = _mod("er_builds_ladder", "er-builds-ladder.py")
+    check(cerulean_cap(False) is None and cerulean_cap(True) == lad.CERULEAN_FLASKS,
+          f"cerulean_cap: none off the ladder, the ladder's {lad.CERULEAN_FLASKS} with --ladder")
+
     # The chain rule on two hand-made strings.
     seqs = [{"hits": [(10, 50.0), (30, 50.0), (50, 50.0)]}, {"hits": [(10, 100.0)]}]
     h, b = chain_hits(seqs, [0.5, 0.5], np.array([0.0, 40.0, 60.0, 500.0]), carried=False)
@@ -2053,10 +2064,12 @@ def main() -> int:
     ap.add_argument("--line", action="append", choices=sorted(LINES), help="line to fit (repeatable; default both)")
     ap.add_argument("--rl", type=int, default=150)
     ap.add_argument("--fight", default="invasion", choices=("invasion", "duel"))
+    ap.add_argument("--ladder", action="store_true",
+                    help="hold the fight to the duel ladder's cerulean flask cap (`cerulean_cap`); off by default")
     ap.add_argument("--json", type=Path)
     ap.add_argument("--selftest", action="store_true", help="check the pure parts on synthetic numbers")
     a = ap.parse_args()
-    world = GameWorld(a.rl, fight=a.fight)
+    world = GameWorld(a.rl, fight=a.fight, ladder=a.ladder)
     f = world.fight
     print(f"fight: {f['kind']}, {f['engagements']:.1f} engagements, {f['attackers']:.2f} attackers at once, "
           f"{f['flasks']} flasks; FP items: {'; '.join(f['item_names'])}; melee poise floor {world.floor}")

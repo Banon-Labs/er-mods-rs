@@ -200,7 +200,14 @@ BUFF_FIELD_KEYS = ('AttackPower', 'AttackRate', 'DamageCutRate', 'DmgCorrectRate
                    'maxMpRate', 'maxStaminaRate', 'changeStamina',
                    'staminaRecover', 'regist', 'guardDefFlickPowerRate', 'guardStaminaCutRate',
                    'guardStaminaMult', 'NoGuardDamageRate', 'hpRecoverRate', 'consumeStaminaRate',
-                   'artsConsumptionRate', 'regainRate', 'changeStrengthPoint')
+                   'artsConsumptionRate', 'regainRate', 'changeStrengthPoint',
+                   # Attribute adds, the columns `er-mechanics-buffs.STATS` sums. Oath of
+                   # Vengeance's 1850 (+5 to every attribute, 60 s) is applied by its own event 66
+                   # in anim 040000, and no row links to it. Until 2026-12-02 these were missing
+                   # here, so `skill_buffs` filed 1850 as a marker and the skill priced at 0.
+                   'addLifeForceStatus', 'addWillpowerStatus', 'addEndureStatus',
+                   'addStrengthStatus', 'addDexterityStatus', 'addMagicStatus', 'addFaithStatus',
+                   'addLuckStatus')
 #: Status build-up carried by a SpEffect (`<status>AttackPower`): on a weapon buff it is what
 #: the weapon inflicts, on a bullet's on-hit row it is what the target receives.
 STATUS_BUILDUP = ('poizonAttackPower', 'diseaseAttackPower', 'bloodAttackPower', 'curseAttackPower',
@@ -254,7 +261,9 @@ class AshTables:
                                                'spEffectId0', 'spEffectId1', 'spEffectId2',
                                                'spEffectId3', 'spEffectId4', 'hitSourceType',
                                                'subCategory1', 'subCategory2', 'knockbackDist',
-                                               'spEffectAtkPowerCorrectRate_byPoint', 'opposeTarget'])
+                                               'spEffectAtkPowerCorrectRate_byPoint',
+                                               'spEffectAtkPowerCorrectRate_byRate',
+                                               'spEffectAtkPowerCorrectRate_byDmg', 'opposeTarget'])
         self.final_rate = table('FinalDamageRateParam')
         # Knockback on a player defender (section 15, per-hit landing).
         self.knockback = table('KnockBackParam')
@@ -1055,6 +1064,9 @@ class WeaponContext:
                  ar_tables=None):
         self.AR = _ar_module()
         self.tables = ar_tables or self.AR.Tables(None)
+        # What `attack_rating` was called with, for an AR with attribute or scaling-rate adds
+        # (`cast_buff`: a row the cast puts on its user mid-animation, War Cry's +5 STR rate).
+        self.build = (weapon, affinity, two_handed)
         base_id = self.tables.find_weapon(weapon, affinity)
         self.wep = self.tables.weapons[base_id]
         if level is None:
@@ -1171,13 +1183,14 @@ def skill_hits(t, weapon_id, sword_arts_id, ctx, level=0, anim=None, stance=None
             if x['kind'] == 'melee':
                 add('melee', f, x, {'poise': round((x['poise'] or 0.0) * POISE_MENU, 2), 'count': 1,
                                     'judge': x['judge'], 'stamina_cost': x['stamina_cost'], 'anim': a,
-                                    **tag(x, a)})
+                                    'category': x.get('behavior_category'), **tag(x, a)})
             elif x['kind'] == 'bullet':
                 n = len(out)
                 walk_bullet(f, x['bullet'])
                 rt = tag(x, a)
                 for h in out[n:]:
                     h['anim'] = a
+                    h['category'] = x.get('behavior_category')
                     h['root_bullet'] = x['bullet']['bullet']
                     h.update(rt)
                     h['created'] = n
@@ -1200,7 +1213,151 @@ def skill_hits(t, weapon_id, sword_arts_id, ctx, level=0, anim=None, stance=None
                 walk_anim(a)
     for h in out:
         h['fp_anim'] = anim
+    cast_buff(t, prof, ctx, out)
     return out
+
+
+#: Which `wepParamChange` values an attack of each `BehaviorParam.category` takes
+#: (`IsApplicableForCategory` 0x140500930, `VERIFIED`, section 4): 1 (R1) everything but 2/3/4,
+#: 12 (most melee skill rows) 1 and the 0/5/6 group, 9 (Storm Stomp melee, Kick) the 0/5/6 group
+#: or 4, 0 (skill bullets) the 0/5/6 group only. Any other category takes the 0/5/6 group only
+#: (`INFERRED`: the rule for the categories section 4 did not read).
+CAST_BUFF_HAND = {1: frozenset({0, 1, 5, 6}), 12: frozenset({0, 1, 5, 6}), 9: frozenset({0, 4, 5, 6}),
+                  0: frozenset({0, 5, 6})}
+CAST_BUFF_HAND_OTHER = frozenset({0, 5, 6})
+#: Bound on a cast row's window when it never expires, in TimeAct frames: past every skill clip.
+CAST_BUFF_OPEN = 10 ** 6
+
+
+def _cast_buffs(t):
+    """`er-mechanics-buffs.Buffs` on the tables' regulation, read once per tables."""
+    m = t.__dict__.get('_cast_buffs')
+    if m is None:
+        m = t._cast_buffs = BUFFS.Buffs(t.regulation)
+    return m
+
+
+def cast_windows(t, prof, anim):
+    """{SpEffect id: [(first frame, last frame)]} of every row the animation's own events put on
+    its user, and the rows those keep on, in TimeAct frames (cached per skill, weapon, animation).
+
+    Events 66 and 67 and 331 (its enough-FP row) apply the row on the event's first frame and keep
+    it alive while the event runs; it then lasts until the later of the event's end and apply
+    time + `effectEndurance` (-1 never ends). 401 applies once for `effectEndurance` (`VERIFIED`,
+    section 5). When a row ends, its `replaceSpEffectId` is applied (`VERIFIED`, section 5). A
+    live row applies its `cycleOccurrenceSpEffectId` every `motionInterval` s, every tick at 0
+    (`er-mechanics-buffs.Buffs.keepers`; `INFERRED` that the first application is on the row's
+    own first frame): a cycled row that lives at least that interval stays on from the keeper's
+    first frame to its last + its own `effectEndurance`, a shorter one pulses for its life every
+    interval. Rancor Slash: event 66 holds 20000870 (0 s, `motionInterval` 0) over f0-69 of
+    040000, so 20000871 (+20 magic, 0.25 s) is on from f0 to f76."""
+    key = (prof['sword_arts_id'], prof['weapon_id'], anim)
+    cache = t.__dict__.setdefault('_cast_windows', {})
+    if key in cache:
+        return cache[key]
+    sp, fps = t.speffect, TAE_FPS
+    out = {}
+
+    def ends(lo, hi, d):
+        return CAST_BUFF_OPEN if d < 0 or hi >= CAST_BUFF_OPEN else hi + d * fps
+
+    def add(i, lo, hi, depth):
+        r = sp.get(i)
+        if r is None or depth > 8 or (lo, hi) in out.get(i, ()):
+            return
+        out.setdefault(i, []).append((lo, hi))
+        c, iv = r.get('cycleOccurrenceSpEffectId', -1), r.get('motionInterval', 0.0)
+        if c and c > 0 and c != i and c in sp and iv >= 0:
+            cd = sp[c]['effectEndurance']
+            if cd < 0 or cd >= iv - 1e-6:
+                add(c, lo, ends(lo, hi, cd), depth + 1)
+            else:
+                step, k = iv * fps, 0
+                while lo + k * step <= min(hi, lo + 600) and k < 600:
+                    add(c, lo + k * step, lo + k * step + cd * fps, depth + 1)
+                    k += 1
+        rp = r.get('replaceSpEffectId', -1)
+        if rp and rp > 0 and rp != i and rp in sp and hi < CAST_BUFF_OPEN:
+            add(rp, hi, ends(hi, hi, sp[rp]['effectEndurance']), depth + 1)
+
+    for x in prof['anims'].get(anim, []):
+        if x['kind'] != 'speffect' or not x.get('speffect'):
+            continue
+        i = x['speffect']['id']
+        d = sp[i]['effectEndurance']
+        s, e = x['frames']
+        e = s if e is None else e
+        if x['event'] == 'speffect 401':
+            hi = ends(s, s, d)
+        else:
+            hi = CAST_BUFF_OPEN if d < 0 else max(e, s + d * fps)
+        add(i, s, hi, 0)
+    cache[key] = out
+    return out
+
+
+def cast_buff(t, prof, ctx, hits):
+    """Each hit of `skill_hits` with the rows its own cast has on at that frame (`cast_windows`),
+    as the hit reads them: the attacker side through `er-mechanics-buffs.Buffs.attack_context`,
+    filtered by the hit's `BehaviorParam.category` (`CAST_BUFF_HAND`) and with its AtkParam's
+    `spEffectAtkPowerCorrectRate_*`. `attack` takes the AR rates (`*AttackPowerRate`), the
+    attribute and scaling-rate adds (the AR with them over the AR without, on a hit from the
+    weapon) and the flat adds; `post` holds `*AttackRate` x `atkPlayerDmgCorrectRate` per
+    element, which `pvp_damage` applies after defense. A melee hit under a row with an
+    `atkOccurrenceSpEffectId` puts that row on whoever it hits (status.md section 1): `occurrence`
+    names it, and `pvp_damage` applies its damage-taken rates to the cast's later landed hits
+    (`INFERRED`: not to the hit that applies it; bullets are not taken to carry it). Until
+    2026-12-02 no hit read these: Rancor Slash's swings were scored without 20000871's +20 magic.
+
+    `cast_buff` on a hit lists what was applied: `rows`, `slot` (a row in the weapon-buff slot,
+    `spCategory` 162/163, which a grease and this row replace each other in, buffs.md section 3)."""
+    if not hits:
+        return
+    m = _cast_buffs(t)
+    wins = {}
+    for a in {h.get('anim') for h in hits if h.get('anim') is not None}:
+        wins[a] = cast_windows(t, prof, a)
+    if not any(wins.values()):
+        return
+    ratio = None
+    for h in hits:
+        w = wins.get(h.get('anim'))
+        if not w:
+            continue
+        f = h['frame']
+        allow = CAST_BUFF_HAND.get(h.get('category'), CAST_BUFF_HAND_OTHER)
+        ids = [i for i, spans in w.items() if i in m.sp and m.relevant(i)
+               and m.sp[i]['wepParamChange'] in allow and any(lo <= f <= hi for lo, hi in spans)
+               and not m.sp[i]['throwAttackParamChange']]
+        if not ids:
+            continue
+        ex = t.atk_extra.get(h['atk_row'], {})
+        subs = {ex.get('subCategory1', 0), ex.get('subCategory2', 0)} - {0, -1}
+        c = m.attack_context(ids, pvp=True, phys_type=phys_type(t, prof['weapon_id'], h['atk_row']),
+                             two_handed=True, sub_categories=subs,
+                             by_point=ex.get('spEffectAtkPowerCorrectRate_byPoint', 100),
+                             by_rate=ex.get('spEffectAtkPowerCorrectRate_byRate', 100),
+                             by_dmg=ex.get('spEffectAtkPowerCorrectRate_byDmg', 100))
+        used = [i for i, _ in c['entries']]
+        if not used:
+            continue
+        sr = {}
+        if h.get('from_weapon', True) and (any(c['stats'].values()) or any(c['rate_points'].values())) \
+                and getattr(ctx, 'build', None):
+            if ratio is None:
+                weapon, aff, two = ctx.build
+                ratio = BUFFS.ar_stat_ratio(weapon, aff, ctx.level, ctx.stats, two, ctx.tables)
+            sr = ratio(c['stats'], c['rate_points'])
+        h['attack'] = {el: round(v * c['ar_rate'][el] * sr.get(el, 1.0) + c['flat_add'][el], 2)
+                       for el, v in h['attack'].items()}
+        post = {el: c['pvp_rate'][el] * c['atk_rate'][el] for el in ELEMENTS}
+        if any(abs(v - 1.0) > 1e-9 for v in post.values()):
+            h['post'] = post
+        occ = [t.speffect[i].get('atkOccurrenceSpEffectId', -1) for i in used]
+        occ = [o for o in occ if o and o > 0 and o in m.sp]
+        if occ and h['kind'] == 'melee':
+            h['occurrence'] = occ
+        h['cast_buff'] = {'rows': used, 'slot': any(m.sp[i]['spCategory'] in BUFFS.WEAPON_BUFF_CATS for i in used)}
 
 
 def record_time(h):
@@ -1340,20 +1497,59 @@ def pvp_damage(t, weapon_id, hits, defender, defense_module, damage_fn=None):
     records and the bullet hit lists), each marked `lands`. Every row still gets its own
     `pvp_damage_total`, which `skill_landing` plays with geometry."""
     w = t.reg.weapon[weapon_id]
-    for h in hits:
+
+    def hit_damage(h, taken=None):
+        """`h`'s damage after defense; `post` (`cast_buff`) and `taken` ({element: rate}) multiply
+        each element's part, so the defense curve is run per element for such a hit."""
         attack = {el: v * w.get(f'vsPlayerDmgCorrectRate_{VS_PLAYER[el]}', 1.0)
                   for el, v in h['attack'].items()}
         fr = t.final_rate.get(h['final_rate_id']) if h['final_rate_id'] >= 0 else None
         h['final_rate'] = fr['physRate'] if fr else 1.0
         h['phys_type'] = phys_type(t, weapon_id, h['atk_row'])
-        if damage_fn is not None:
-            d = damage_fn(attack, h['phys_type'], fr)
-        else:
-            d = defense_module.damage(attack, 100.0, defender, h['phys_type'], fr)['total']
+
+        def one(a):
+            if damage_fn is not None:
+                return damage_fn(a, h['phys_type'], fr)
+            return defense_module.damage(a, 100.0, defender, h['phys_type'], fr)['total']
+        post = h.get('post')
+        if not post and not taken:
+            return one(attack)
+        return sum(one({e: (v if e == el else 0.0) for e, v in attack.items()})
+                   * (post or {}).get(el, 1.0) * (taken or {}).get(el, 1.0)
+                   for el, v in attack.items() if v)
+
+    for h in hits:
+        d = hit_damage(h)
         h['pvp_damage'] = round(d, 1)
         h['pvp_damage_total'] = d * h.get('count', 1)
+    mask = cast_mask(hits, lambda h: h['pvp_damage_total'])
+    if any(h.get('occurrence') for h in hits):
+        # A landed hit's `occurrence` rows (`cast_buff`) are on the defender for the cast's later
+        # landed hits: their damage-taken rates (`Buffs.defense_context` cut x correct) multiply
+        # those hits' elements. Rancor Slash's 20000874: x1.2 on every type for 30 s.
+        m = _cast_buffs(t)
+        on, cache = [], {}
+        for k in sorted(range(len(hits)), key=lambda k: record_time(hits[k])):
+            h = hits[k]
+            if not mask[k]:
+                continue
+            fresh = [o for o in on if o[1] < record_time(h)]
+            if fresh:
+                ids = sorted({o[0] for o in fresh})
+                key = (tuple(ids), phys_type(t, weapon_id, h['atk_row']))
+                if key not in cache:
+                    pt = key[1] if key[1] in BUFFS.PHYS_TYPES else 'standard'
+                    dc = m.defense_context(ids, pvp=True, phys_type=pt, apply_stack=False)
+                    cache[key] = {el: dc['cut'][el] * dc['correct'][el] for el in ELEMENTS}
+                taken = cache[key]
+                if any(abs(v - 1.0) > 1e-9 for v in taken.values()):
+                    d = hit_damage(h, taken)
+                    h['taken'] = taken
+                    h['pvp_damage'] = round(d, 1)
+                    h['pvp_damage_total'] = d * h.get('count', 1)
+            on += [(o, record_time(h)) for o in h.get('occurrence') or ()]
     total = 0.0
-    for h, ok in zip(hits, cast_mask(hits, lambda h: h['pvp_damage_total'])):
+    for h, ok in zip(hits, mask):
         h['lands'] = ok
         total += h['pvp_damage_total'] if ok else 0.0
     return total
@@ -13356,6 +13552,14 @@ def selftest():
         pv = skill_profile(t, vow, claymore)
         check('Golden Vow is a buff delivered by an area bullet', (pv['classes'], [s['id'] for s in skill_buffs(t, pv)]),
               (['buff'], [1730]), 'COMMUNITY: buffs self and allies nearby; REGULATION SpEffect 1730')
+        # Oath of Vengeance: 1851 (x0.8 damage taken, 5 s) through event 331, and 1850 (+5 to every
+        # attribute, 60 s) through its own event 66 in 040000. Nothing links the two. The walk
+        # dropped 1850 as a marker until attribute adds made a row a buff (2026-12-02).
+        oath = skill_profile(t, t.find_arts('Oath of Vengeance'), t.find_weapon('Grafted Blade Greatsword'))
+        check('Oath of Vengeance buffs: the damage-taken cut and the +5 attributes',
+              sorted((s['id'], s['effect']) for s in skill_buffs(t, oath)),
+              [(1850, 'buff'), (1851, 'buff')],
+              'TAE a842 040000 events 331 (1851) and 66 (1850); REGULATION SpEffect 1850 addStrengthStatus 5')
         wild = t.find_arts('Wild Strikes')
         pw = skill_profile(t, wild, claymore)
         fp_events = sum(x['kind'] == 'fp' for x in pw['anims'][40051])

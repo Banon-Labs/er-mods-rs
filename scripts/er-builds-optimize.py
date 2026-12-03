@@ -40,10 +40,13 @@ What "best" means here, stated so it can be argued with:
     damage on the same defender (`skill_damage`: every hit `er-mechanics-ashes.skill_hits` lists,
     with the weapon's vsPlayer rates and each hit's FinalDamageRateParam row), less the HP the cast
     takes from its user (`Scorer.skill_hp_cost`: Bloody Slash's 5% of max HP + 50 at the build's
-    VIG, `er-mechanics-self-damage`). The skill is the
-    weapon's own unless `--skill` names an ash it can mount; a skill with no damaging hit (a buff,
-    a step) is no attack, and the objective is then the hit alone. Death's Poker shows why it
-    matters: the hit wants STR and DEX, its Ghostflame Ignition wants INT.
+    VIG, `er-mechanics-self-damage`), plus the HP the buff the cast puts on its user adds to the
+    hits after it (`Scorer.skill_buff`: `er-mechanics-ash-table.Table.buff_gain`, the ash table's
+    own reading, at the spread's stats; nothing on a greased build when the buff sits in the
+    grease's weapon-buff slot). The skill is the weapon's own unless `--skill` names an
+    ash it can mount; a skill with no damaging hit and no buff the ash table prices (a step) is no
+    attack, and the objective is then the hit alone. Death's Poker shows why it matters: the hit
+    wants STR and DEX, its Ghostflame Ignition wants INT.
 * Every starting class and every affinity the weapon has is tried; the level is the weapon's max.
 * A physical build on a greasable affinity is scored with its best DLC grease element. Physical
   means most infusable weapons the stats can wield do best (by AR, ungreased) on Standard, Heavy,
@@ -541,6 +544,30 @@ def skill_levers(levers=None):
     return _LEVERS[0]
 
 
+_ASH_TABLE: list = []
+
+
+def skill_table(tab=None):
+    """`er-mechanics-ash-table.Table` on the levers `skill_levers` holds, built once per process,
+    for `Scorer.skill_buff`. A caller that already holds one passes it the first time
+    (`er-mechanics-ash-stats.Conflict` does). Every reader sets the weapon and stats it needs
+    before it reads rows, so sharing one is safe."""
+    if not _ASH_TABLE:
+        if tab is None:
+            T = sys.modules.get("er_mechanics_ash_table")
+            if T is None:
+                spec = importlib.util.spec_from_file_location("er_mechanics_ash_table",
+                                                              HERE / "er-mechanics-ash-table.py")
+                T = importlib.util.module_from_spec(spec)
+                sys.modules["er_mechanics_ash_table"] = T
+                spec.loader.exec_module(T)
+            # Armor moves only the table's hyperarmor columns, never a buff's gain.
+            tab = T.Table("Dagger", "Keen", dict.fromkeys(DAMAGE_STATS, 10), list(T.S.ASH_TABLE_ARMOR), True,
+                          levers=skill_levers())
+        _ASH_TABLE.append(tab)
+    return _ASH_TABLE[0]
+
+
 def _self_damage():
     """`er-mechanics-self-damage`, one copy per process under its module name, so its cost memo
     and its `er_mechanics_ashes` are the ones the levers already loaded."""
@@ -578,7 +605,10 @@ def skill_cast_hits(levers, weapon, affinity, sid, st, two_handed, grease=None, 
     if grease:
         el, flat = grease
         for h in hits:
-            if h["kind"] == "melee" and h["from_weapon"]:
+            # A hit the cast's own weapon-buff row covers (`er-mechanics-ashes.cast_buff` 'slot':
+            # Rancor Slash's 20000871, 162) has that row in the grease's slot: the two replace each
+            # other (buffs.md section 3), and the cast applies its row after the grease.
+            if h["kind"] == "melee" and h["from_weapon"] and not (h.get("cast_buff") or {}).get("slot"):
                 by_point = levers.t.atk_extra.get(h["atk_row"], {}).get(
                     "spEffectAtkPowerCorrectRate_byPoint", 100) / 100.0
                 h["attack"] = dict(h["attack"], **{el: h["attack"].get(el, 0.0) + flat * by_point})
@@ -610,10 +640,14 @@ class Scorer:
         self.skill_weight, self.stance, self.skill_cache = skill_weight, stance, {}
         self.skill = None
         self.skill_cost = None
-        #: False when the skill has no damaging hit (a buff, a step): it is then no attack, and the
-        #: objective is the hit alone, as line-fit's kit holds attacks only (`INFERRED`: what a
-        #: buff adds is the ash table's `buff_gain`, not priced here).
+        #: False when the skill has no damaging hit (a buff, a step).
         self.skill_attacks = False
+        #: True when the cast puts a buff on its user (`er-mechanics-ashes.skill_buffs`, effect
+        #: 'buff': the roots `er-mechanics-ash-table.Table.buff_gain` reads). Its gain is part of
+        #: the cast's worth (`skill_buff`). A skill that neither attacks nor buffs (a step) is no
+        #: attack, and the objective is the hit alone, as line-fit's kit holds attacks only.
+        self.skill_buffs = False
+        self.buff_cache: dict = {}
         if objective == "hit_skill":
             lv = skill_levers()
             if skill is None:
@@ -622,6 +656,15 @@ class Scorer:
                 self.skill = skill if isinstance(skill, int) else lv.t.find_arts(skill)
             self.skill_attacks = bool(skill_cast_hits(lv, weapon, affinity, self.skill, dict.fromkeys(DAMAGE_STATS, 99),
                                                       two_handed, None, stance))
+            ash = sys.modules[type(lv.t).__module__]
+            prof = ash.skill_profile(lv.t, self.skill, lv.t.find_weapon(weapon), level, two_handed, stance)
+            if any(s.get("effect") == "buff" for s in ash.skill_buffs(lv.t, prof)):
+                # A buff the table prices at nothing even at 99 in every damage stat (Sacred Order,
+                # whose rows change no hit on a player; a cast the table gives no row) is no part
+                # of the cast's worth.
+                self.skill_buffs = True
+                self.skill_buffs = self.skill_buff(dict.fromkeys(DAMAGE_STATS, STAT_CAP)) > 0.0
+                self.buff_cache.clear()
             # What one cast takes from its own user: `changeHpRate` percent of max HP plus
             # `changeHpPoint` (`er-mechanics-self-damage.skill_cost`, `VERIFIED` 2.7.2.0 there),
             # charged against the cast whether or not it hits.
@@ -637,16 +680,73 @@ class Scorer:
             return 0.0
         return _self_damage().cost_at(self.skill_cost, _max_hp(st))
 
-    def skill_score(self, st: dict) -> float:
-        """One cast of the skill on the defender (`skill_damage`, cached by the damage stats), less
-        the HP it takes from its user (`skill_hp_cost`): the net is HP dealt less HP paid, the
-        punish model's currency (`er-mechanics-attack-similarity`)."""
+    def skill_buff(self, st: dict) -> float:
+        """HP the buff one cast puts on its user adds to the hits after it, at damage stats `st`:
+        the `added` of the ash table's own row for this skill, weapon, affinity, grip and stance
+        (`er-mechanics-ash-table.Table.rows`, whose `Table.buff_gain` reads every buff row through
+        `er-mechanics-buffs.Buffs.attack_context` on the carrier's own AR at `st`, so a rate, a
+        flat add and a scaling-rate add move with the stats as they do in the game's AR). 0 for a
+        skill with no buff, or one the table gives no row (unmet requirement, blacklisted,
+        untimed). Cached by the damage stats.
+
+        The table values the buff on the ungreased carrier against the RL 150 window's defender,
+        and its coverage (a next-hit row on one follow-up, a timed row on the follow-up plus the
+        R1 chain for the rest of one 5 s engagement) is its own (`INFERRED` there, `BUFF_MODEL`).
+        Status the buff builds (Seppuku's bleed) stays out, as it does for every hit here.
+
+        On a greased build a buff whose rows sit in the weapon-buff slot (`spCategory` 162/163,
+        `er-mechanics-buffs.WEAPON_BUFF_CATS`: War Cry, Royal Knight's Resolve, Sacred Blade, ...)
+        is worth nothing: the slot holds one entry, so the grease and the buff replace each other
+        (`VERIFIED`, buffs.md section 3), and the grease the hit is scored with holds it, as
+        `er-mechanics-buffs.Buffs.kit_factors(drop_skill_weapon_buffs=True)` does for a greased kit.
+        Whether a player would cast the buff in place of the grease is the other affinity's
+        question: the ungreased configuration prices the buff."""
+        if not self.skill_buffs:
+            return 0.0
+        key = tuple(st[k] for k in DAMAGE_STATS)
+        if key not in self.buff_cache:
+            _, w, a, _ = self.args
+            tab = skill_table()
+            tab.set_weapon(w, a)
+            tab.stats = {k: st[k] for k in DAMAGE_STATS}
+            row = next((r for r in tab.rows((self.two_handed,), only={self.skill})
+                        if r.get("stance") == self.stance), None)
+            buff = (row or {}).get("buff") or {}
+            added = float(buff.get("added") or 0.0)
+            if added and self.grease:
+                B, m, _, _ = tab.buff_tables()
+                # A row dies with the row that keeps it on (`buff["keepers"]`, `Buffs.kept_on`), so
+                # a keeper in the slot counts too: Sacred Order's 1849 (20) lives on 1841 (162).
+                if any(m.sp[i]["spCategory"] in B.WEAPON_BUFF_CATS
+                       for i in [*(buff.get("rows") or ()), *(buff.get("keepers") or ())]):
+                    added = 0.0
+            self.buff_cache[key] = added
+        return self.buff_cache[key]
+
+    def cast_damage(self, st: dict) -> float:
+        """One cast of the skill on the defender (`skill_damage`), 0 for one with no damaging hit;
+        cached by the damage stats."""
         key = tuple(st[k] for k in DAMAGE_STATS)
         if key not in self.skill_cache:
             _, w, a, _ = self.args
             self.skill_cache[key] = skill_damage(skill_levers(), w, a, self.skill, st, self.two_handed,
-                                                 self.defender, self.grease, self.stance)
-        return self.skill_cache[key] - self.skill_hp_cost(st)
+                                                 self.defender, self.grease, self.stance) \
+                if self.skill_attacks else 0.0
+        return self.skill_cache[key]
+
+    def skill_score(self, st: dict) -> float:
+        """One cast of the skill on the defender (`cast_damage`), less the HP it takes from its
+        user (`skill_hp_cost`), plus what its buff adds to the hits after it (`skill_buff`): the
+        net is HP dealt less HP paid, the punish model's currency
+        (`er-mechanics-attack-similarity`)."""
+        return self.cast_damage(st) - self.skill_hp_cost(st) + self.skill_buff(st)
+
+    def combine(self, hit: float, skill: float) -> float:
+        """The `hit_skill` objective from its two parts: the hit alone for a skill that neither
+        attacks nor buffs, else each at its share."""
+        if not (self.skill_attacks or self.skill_buffs):
+            return hit
+        return (1.0 - self.skill_weight) * hit + self.skill_weight * skill
 
     def hit_score(self, st: dict) -> float:
         """The `damage` objective: one motion-value-100 hit on the defender."""
@@ -671,9 +771,9 @@ class Scorer:
             # A catalyst's sorcery or incantation scaling; one that does both counts its better.
             return max(self.ar(st)["spell_buff"].values(), default=0.0)
         if self.objective == "hit_skill":
-            if not self.skill_attacks:
+            if not (self.skill_attacks or self.skill_buffs):
                 return self.hit_score(st)
-            return (1.0 - self.skill_weight) * self.hit_score(st) + self.skill_weight * self.skill_score(st)
+            return self.combine(self.hit_score(st), self.skill_score(st))
         by = self.by_element(st)
         if self.objective == "ar":
             return sum(by.values())
@@ -811,6 +911,7 @@ def optimize(tables, model, weapon, rl, two_handed, objective, floor, defender, 
     import multiprocessing as mp
     if objective == "hit_skill":
         skill_levers()  # decoded once here, so the forked workers inherit it
+        skill_table()   # and the ash table a buff skill is priced by (`Scorer.skill_buff`)
     jobs = []
     for aff in affinities:
         try:
@@ -888,7 +989,8 @@ def _optimize_one(job):
     out = {"class": cls, "affinity": aff, "level": level, "stats": st, "grease": grease, "floors": fl,
            "score": scorer.score(st), "ar": scorer.ar(st), "by_element": scorer.by_element(st)}
     if scorer.skill is not None:
-        out.update(hit=scorer.hit_score(st), skill_damage=scorer.skill_score(st), skill_id=scorer.skill)
+        out.update(hit=scorer.hit_score(st), skill_damage=scorer.skill_score(st), skill_id=scorer.skill,
+                   skill_buff=scorer.skill_buff(st))
     return out
 
 
@@ -942,12 +1044,13 @@ def weapons_for(tables, stats: dict, objective: str, defender: dict, catalog: Pa
                     row = {"name": name, "affinity": aff, "level": level, "two": two,
                            "score": score, "ar": r, "grease": g, "total_ar": sum(by.values())}
                     if objective == "hit_skill":
-                        lv = skill_levers()
-                        sid = lv.t.reg.weapon[base_id]["swordArtsParamId"]
-                        sk = skill_damage(lv, base_id, aff, sid, stats, two, defender, g)
-                        # A skill with no damaging hit is no attack: the hit alone (`Scorer`).
-                        row.update(hit=score, skill_damage=sk,
-                                   score=(1.0 - skill_weight) * score + skill_weight * sk if sk > 0 else score)
+                        # The weapon's own skill through `Scorer`, buff and all. The block's VIG,
+                        # when given, prices the cast's HP cost; without it the cost is left out.
+                        sc = Scorer(tables, base_id, aff, level, two, "hit_skill", defender, g,
+                                    skill_weight=skill_weight)
+                        sk = sc.skill_score(stats) if "vig" in stats else \
+                            sc.cast_damage(stats) + sc.skill_buff(stats)
+                        row.update(hit=score, skill_damage=sk, score=sc.combine(score, sk))
                     out.append(row)
     # One row per weapon: its best affinity and grip.
     best: dict[str, dict] = {}
@@ -1213,6 +1316,7 @@ def grease_sweep(tables, rows_by_rl, rls, grips, jobs, amount, defender, out_pat
         classes = [(cls, model.class_base(cls)[1]) for cls in RES.CLASS_ROWS]
     if objective == "hit_skill":
         skill_levers()  # decoded once here, so the forked workers inherit it
+        skill_table()   # and the ash table a buff skill is priced by (`Scorer.skill_buff`)
     _SWEEP.update(tables=tables, rls=rls, defender=defender, amount=amount, floors=fl, other_load=load,
                   roll=roll, real=_real_weapon_ids(), weight_charge=charge, classes=classes,
                   pools={rl: conditioning_pool(rows_by_rl[rl], source)[0] for rl in rls},
@@ -1402,6 +1506,67 @@ def selftest() -> int:
         check(gi.skill_hp_cost(dstart) == 0.0 and gi.skill_score(dstart) == skill_damage(
             skill_levers(), dp, "Standard", gi.skill, dstart, False, dfn),
               "hit_skill: Ghostflame Ignition, which takes no HP, is its cast's damage unchanged")
+        # A skill that only buffs is worth what its buff adds (`Scorer.skill_buff`, the ash table's
+        # `buff`). War Cry's 1811 is physicsAttackPowerRate 1.075 plus changeStrengthPoint 5
+        # (regulation SpEffectParam 1811): the STR scaling-rate add makes STR worth more, so the
+        # spread the objective spends for moves into STR on Gargoyle's Black Axe (STR, DEX and FTH).
+        # Royal Knight's Resolve's 1701 is atkPlayerDmgCorrectRate 1.4 after defense on the next
+        # hit: a constant share of the follow-up, which on an all-physical Quality Longsword rises
+        # with the same physical attack the hit does, so the spread stays the hit's.
+        t0 = time.time()
+
+        def buff_spreads(weapon, aff, skill=None):
+            lvl_ = tables.max_level(tables.weapons[tables.find_weapon(weapon, aff)]["reinforceTypeId"])
+            need_ = requirements(tables, weapon, aff, lvl_, False)
+            fl_ = sweep_floor(tables.find_weapon(weapon), aff, lvl_, False, need_, 150)
+            start_ = {k: max(hk[k], fl_.get(k, 0), need_.get(k, 0)) for k in STATS}
+            out_ = {}
+            for obj in ("damage", "hit_skill"):
+                sc_ = Scorer(tables, weapon, aff, lvl_, False, obj, dfn, skill=skill)
+                out_[obj] = spend_floored(dict(start_), 150, sc_, cpool)[0]
+            return out_, Scorer(tables, weapon, aff, lvl_, False, "hit_skill", dfn, skill=skill)
+
+        gb, gsc = buff_spreads("Gargoyle's Black Axe", "Standard")
+        gh, gc = gb["damage"], gb["hit_skill"]
+        check(gsc.skill_buffs and not gsc.skill_attacks and gc["str"] > gh["str"]
+              and gsc.skill_buff(gc) > gsc.skill_buff(gh) > 0 and gsc.score(gc) > gsc.score(gh),
+              f"hit_skill prices War Cry's buff on Gargoyle's Black Axe and spends for it: STR {gh['str']} -> "
+              f"{gc['str']}, FTH {gh['fth']} -> {gc['fth']}, buff {gsc.skill_buff(gh):.1f} -> {gsc.skill_buff(gc):.1f} HP")
+        tab = skill_table()
+        tab.set_weapon("Gargoyle's Black Axe", "Standard")
+        tab.stats = {k: gc[k] for k in DAMAGE_STATS}
+        row = next(r for r in tab.rows((False,), only={gsc.skill}))
+        check(gsc.skill_buff(gc) == row["buff"]["added"],
+              f"Scorer.skill_buff is the ash table's own reading ({row['buff']['added']} HP)")
+        rb, rsc = buff_spreads("Longsword", "Quality", "Royal Knight's Resolve")
+        check(rsc.skill_buffs and rsc.skill_buff(rb["hit_skill"]) > 0 and rb["hit_skill"] == rb["damage"],
+              f"Royal Knight's Resolve on a Quality Longsword: priced ({rsc.skill_buff(rb['hit_skill']):.1f} HP) "
+              f"and the spread stays the hit's ({rb['damage']['str']}/{rb['damage']['dex']} STR/DEX)")
+        # Barbaric Roar's 1681 is spCategory 162, the grease's slot (regulation SpEffectParam 1681,
+        # buffs.md section 3): a greased Heavy Greataxe keeps its grease and the roar adds nothing.
+        galvl = tables.max_level(tables.weapons[tables.find_weapon("Greataxe", "Heavy")]["reinforceTypeId"])
+        g_plain = Scorer(tables, "Greataxe", "Heavy", galvl, False, "hit_skill", dfn)
+        g_greased = Scorer(tables, "Greataxe", "Heavy", galvl, False, "hit_skill", dfn,
+                           grease=("fire", GREASES["dlc-drawstring"]))
+        gst = {**dstart, "str": 60, "dex": 20}
+        check(g_plain.skill_buffs and g_plain.skill_buff(gst) > 0 and not g_greased.skill_buffs
+              and g_greased.score(gst) == g_greased.hit_score(gst),
+              f"Barbaric Roar is priced on an ungreased Heavy Greataxe ({g_plain.skill_buff(gst):.1f} HP) and not "
+              f"on a greased one, whose grease holds the weapon-buff slot")
+        tlvl = tables.max_level(tables.weapons[tables.find_weapon("Treespear")]["reinforceTypeId"])
+        # Sacred Order: 1841 (60 s, `motionInterval` 0.06, spCategory 162) keeps 1849 (0.1 s,
+        # `atkPlayerDmgCorrectRate_*` 1.025) on (regulation SpEffectParam 1841/1849,
+        # `Buffs.kept_on`). Until 2026-12-02 the walk gave 1849 no duration and this check said
+        # Sacred Order changes no hit on a player. Greased, the grease takes 1841's slot and 1849
+        # dies with it, though 1849 itself is spCategory 20.
+        ts = Scorer(tables, "Treespear", "Standard", tlvl, False, "hit_skill", dfn)
+        ts_g = Scorer(tables, "Treespear", "Standard", tlvl, False, "hit_skill", dfn,
+                      grease=("fire", GREASES["dlc-drawstring"]))
+        tst = {**dstart, "str": 30, "dex": 40, "fth": 40}
+        check(ts.skill_buffs and ts.skill_buff(tst) > 0 and not ts_g.skill_buffs,
+              f"Sacred Order's x1.025 (1849, kept on by 1841) is priced on an ungreased Treespear "
+              f"({ts.skill_buff(tst):.1f} HP) and not on a greased one, whose grease holds 1841's slot "
+              f"({time.time() - t0:.1f}s for the buff checks)")
         check(bool(r.get("greased")) == greasable(tables, "Bloodhound's Fang", "Standard"),
               "a unique weapon is greased exactly when its row has isEnhance")
         wc = r.get("weight") or {}
@@ -1603,7 +1768,9 @@ def main() -> int:
     if a.objective == "hit_skill":
         name = skill_levers().t.arts_name(best["skill_id"])
         print(f"  {1 - a.skill_weight:g} x one motion-value-100 hit ({best['hit']:.0f}) + {a.skill_weight:g} x one "
-              f"cast of {name} ({best['skill_damage']:.0f}) on the median defender: {best['score']:.0f}")
+              f"cast of {name} ({best['skill_damage']:.0f}"
+              + (f", of which its buff adds {best['skill_buff']:.0f}" if best.get("skill_buff") else "")
+              + f") on the median defender: {best['score']:.0f}")
     r = model.resources(dict(st))
     print(f"  HP {r['max_hp']}, FP {r['max_fp']}, stamina {r['max_stamina']}, "
           f"equip load {r['max_equip_load']:.1f}")

@@ -534,6 +534,9 @@ class Talismans:
 
     _inv_index = None
     _si_index = None
+    #: EquipParamWeapon resident columns by row id and the row names, read by `held_weapons`.
+    _weapons = None
+    _weapon_names = None
 
     def _stateinfo_users(self, si):
         if self._si_index is None:
@@ -772,6 +775,63 @@ def equipment_regen_adds(regulation=None):
                          if any(r[f] in sp for f in RESIDENT_FIELDS[stem])}
         _EQUIP_REGEN[regulation] = out
     return _EQUIP_REGEN[regulation]
+
+
+#: The `spCategory` whose rows the SpEffect add path never matches by id, so two copies of one row
+#: both stay live (buffs.md section 3, R2 (a), `VERIFIED` `FUN_140500510` 0x1405012e0). Every
+#: other row added a second time clashes with the live copy and refreshes it or is refused (R3).
+STACKING_SAME_ID_CATEGORY = 10
+
+
+def held_weapons(t, weapon_ids):
+    """`Talisman`-shaped sources for the resident SpEffects of the weapons held in the selected
+    slot of each hand, for `multipliers` beside the worn talismans (`weapon_ids`: EquipParamWeapon
+    rows, None for an empty hand; unknown ids are skipped).
+
+    Which weapons count is `VERIFIED` (`er-mechanics-powerstance-guard.weapon_regen_add` has the
+    addresses): `WepSpEffectEquipCtrl` applies the residents of the selected weapon of each hand
+    whatever the grip, so a left-hand weapon's rows hold while the right one is two-handed, and
+    they gate on the attack the way a talisman's do (`_attack_gate`: subcategory, HP, hand). The
+    Highland Axe's 5141000 is every `*AttackRate` 1.10 gated on `magicSubCategoryChange` 106 (roar
+    attack) and 116, the Roar Medallion's own gate (`REGULATION`). A row two held weapons share
+    counts once unless it is `STACKING_SAME_ID_CATEGORY` (two Giant's Seals' 1923 both count).
+    That the residents' `*AttackRate` joins the talismans' in one product, truncated once
+    (`multipliers`), is `INFERRED`: every one is an SpEffect on the same player.
+
+    A row gated on a presence (`invocationConditionsStateChange1..3`, enabled only while its owner
+    has an effect with that stateInfo, `FUN_1405013b0`, talismans.md section 3b) is left out, and
+    so is every row reached only through one: what it cycles runs only once the gate opens, and
+    no proc of the opponent's status is modelled here. Madding Hand's 5215300 waits on 495 and
+    Poisoned Hand's 5215200 on 380 before cycling their 1.05 `atkPlayerDmgCorrectRate` rows
+    5215301 / 5215201 (`REGULATION` 1.17.1); counted ungated they read as a free x1.05."""
+    if t._weapons is None:
+        fields = RESIDENT_FIELDS['EquipParamWeapon']
+        t._weapons = {r['id']: r for r in PR.rows(PR.param_bytes(t._files, 'EquipParamWeapon'), list(fields))[0]}
+        t._weapon_names = PR.row_names('EquipParamWeapon')
+    out, live = [], set()
+    for i, wid in enumerate(weapon_ids or ()):
+        r = t._weapons.get(wid) if wid is not None else None
+        if r is None:
+            continue
+        ids = [r[f] for f in RESIDENT_FIELDS['EquipParamWeapon']]
+        fake = {'refId': -1, 'residentSpEffectId1': ids[0], 'residentSpEffectId2': ids[1],
+                'residentSpEffectId3': ids[2], 'residentSpEffectId4': -1}
+        closure = {s.id: s for s in t._closure(fake, [])}
+        open_, q = set(), [x for x in ids if x and x > 0]
+        while q:
+            sid = q.pop(0)
+            if sid in open_ or sid not in closure:
+                continue
+            if any(t.sp[sid].get(f'invocationConditionsStateChange{k}', 0) for k in (1, 2, 3)):
+                continue
+            open_.add(sid)
+            q.extend(closure[sid].links.values())
+        rows = [s for s in closure.values() if s.id in open_ and (s.id not in live
+                or t.sp[s.id].get('spCategory') == STACKING_SAME_ID_CATEGORY)]
+        live.update(s.id for s in rows)
+        out.append(Talisman({'id': wid, 'weight': 0.0, 'accessoryGroup': ('held weapon', i)},
+                            t._weapon_names.get(wid) or f'weapon {wid}', None, rows))
+    return out
 
 
 def multipliers(t, talismans, ctx=None):
@@ -1067,6 +1127,28 @@ def selftest():
     check('the Great Turtle Shell adds 3 stamina/s in every affinity, and no armor adds any',
           (sorted(set(v for k, v in eq['weapon'].items() if 31140000 <= k <= 31141200)),
            len([k for k in eq['weapon'] if 31140000 <= k <= 31141200]), eq['protector']), ([3.0], 13, {}))
+    # A held weapon's residents gate on the attack like a talisman's (`held_weapons`): the Highland
+    # Axe (14100000, resident 5141000) on a roar attack (106), a charged roar R2 (100, 106), a
+    # plain R2 and a two-handed roar R2.
+    axe = held_weapons(t, [14100000])
+    check('Highland Axe resident is 5141000', [s.id for s in axe[0].speffects], [5141000])
+    check('Highland Axe held: roar attack x1.10',
+          multipliers(t, axe, {'subcategories': [106]})['damage_rate']['physical'], 1.1)
+    check('Highland Axe held: charged roar R2 x1.10',
+          multipliers(t, axe, {'subcategories': [100, 106]})['damage_rate']['fire'], 1.1)
+    check('Highland Axe held: plain R2 x1.00', multipliers(t, axe, {'subcategories': []})['damage_rate']['physical'], 1.0)
+    check('Highland Axe held: a two-handed roar R2 keeps x1.10',
+          multipliers(t, axe, {'subcategories': [106, 120], 'grip': '2h'})['damage_rate']['physical'], 1.1)
+    # 1.1f x 1.15f = 1.265, stored as the short 126.
+    check('Highland Axe + Roar Medallion on a roar attack, one truncated product',
+          multipliers(t, ['Roar Medallion'] + axe, {'subcategories': [106]})['damage_rate']['physical'], 1.26)
+    check('two Highland Axes count once (5141000 is spCategory 0)',
+          multipliers(t, held_weapons(t, [14100000, 14100100]), {'subcategories': [106]})['damage_rate']['physical'], 1.1)
+    seal = min(k for k, v in t._weapon_names.items() if v == "Giant's Seal")
+    seals = held_weapons(t, [seal, seal])
+    check("two Giant's Seals both count (1923 is spCategory 10)",
+          multipliers(t, seals, {'subcategories': [21]})['damage_rate']['fire'], 1.44)
+    check('an empty hand and an unknown id hold nothing', held_weapons(t, [None, -5]), [])
     # Independent grounding: the slot table against a fresh survey of every weapon.
     stats = slot_survey(t)
     for slot, want in SLOT_SUBCATS.items():

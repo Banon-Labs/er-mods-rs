@@ -718,8 +718,14 @@ class Mechanics:
         e = self.buf_m.expected_attack(self.att_kits, two, ratio,
                                        alternatives=[(1.0, tuple((r, 1.0, casts) for r in roots))],
                                        drop_skill_weapon_buffs=False, **self.fight)
-        slot = any(self.buf_m.sp[i]["spCategory"] in self.buf.WEAPON_BUFF_CATS
-                   for r in roots for i in self.buf_m.skill_rows(r))
+        # A row a keeper holds on (`Buffs.kept_on`) dies with the keeper, so the keepers' slots
+        # count too: Sacred Order's 1849 is `spCategory` 20, but it lives only while 1841 (162) and
+        # 1843 (163) cycle it, and a grease takes both (`Buffs.held_by`, as
+        # `er-builds-optimize.Scorer.skill_buff` reads the ash table's `keepers`).
+        m = self.buf_m
+        slot = any(m.sp[i]["spCategory"] in self.buf.WEAPON_BUFF_CATS
+                   for r in roots
+                   for i in m.skill_rows(r) + m.held_by(m.skill_rows(r), m.source_closure(f"skill {r}")))
         return {"pre": e["pre"], "post": e["post"], "flat": e["flat"], "def": self.def_buffs["factor"],
                 "stamina": e["stamina"], "alternatives": [], "weapon_slot": slot}
 
@@ -1295,8 +1301,16 @@ class SetupBuffs:
                 # A tier that fires only below that HP share (Shriek of Sorrow's 85/55/30,
                 # ashes-of-war.md section 5, `INFERRED`): the attacker is taken at full HP.
                 continue
-            for i, _ in self.buf._closure([r]):
+            closure = [i for i, _ in self.buf._closure([r])]
+            for i in closure:
                 if self.buf.sp[i]["spCategory"] == cat and i not in out:
+                    out.append(i)
+            # A row a `cat` keeper holds on (`Buffs.kept_on`) lives in that slot with it: Sacred
+            # Order's 1843 (163, 60 s) cycles 1849 (`spCategory` 20, x1.025, 0.1 s) every 0.06 s.
+            # The option's duration is its rows' longest, the keeper's (`effect`).
+            for i in self.buf.kept_on(closure):
+                if self.buf.relevant(i) and i not in out and any(
+                        self.buf.sp[p]["spCategory"] == cat for p in self.buf.held_by([i], closure)):
                     out.append(i)
         return tuple(out)
 
