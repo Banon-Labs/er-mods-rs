@@ -722,9 +722,11 @@ class Defenders:
 
 
 def combo_land(combo, stagger=0.0):
-    """Chance a follow-up connects, from one frame-advantage `slot_profile` combo entry: its
-    `on_intact` verdict when the defender's poise holds, `on_break` when it breaks, weighted by
-    the stagger share of the hit before it (`COMBO_LAND` per verdict)."""
+    """Chance a follow-up connects, from one combo entry of the true-combo table
+    (`er-mechanics-true-combo-sweep.slot_combos`, which `er-builds-pvp.Mechanics.slots` puts in a
+    slot's `combos`; the verdicts are its rows', `FA.judge`'s): its `on_intact` verdict when the
+    defender's poise holds, `on_break` when it breaks, weighted by the stagger share of the hit
+    before it (`COMBO_LAND` per verdict). It judges nothing itself."""
     def land(side):
         v = (combo or {}).get(side)
         return COMBO_LAND.get(v['verdict'], 0.0) if v else 0.0

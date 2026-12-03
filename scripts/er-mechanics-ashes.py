@@ -5408,9 +5408,21 @@ OPPONENT_OPENERS = 'families'
 PAIRED_STRINGS = None
 
 
+def _chain_gap(s, chain):
+    """The gap of the link from slot `s` to `chain`, its poise held (`on_intact`): the slot's own
+    `combos` entry for that follow-up, which `er-builds-pvp.Mechanics.slots` reads off the
+    true-combo table (`er-mechanics-true-combo-sweep.slot_combos`). A ranking file without such an
+    entry falls back to the slot's `follow_up_gap`, the smallest of its links' gaps."""
+    for c in s.get('combos') or ():
+        if (c.get('next') or '').removeprefix('2h_') == chain and (c.get('on_intact') or {}).get('gap') is not None:
+            return c['on_intact']['gap']
+    return s.get('follow_up_gap')
+
+
 def _opener_row(slots, key, fallback, chain=None):
     """One `Opponents` row from a ranking slot: the opener `key` and, when `chain` names a
-    true-combo follow-up of it, that hit (gap `follow_up_gap`). None when the slot has no hit.
+    true-combo follow-up of it, that hit (gap of that link, `_chain_gap`). None when the slot has
+    no hit.
 
     A jump opener (`jump_entry`, synthesized by `er-builds-pvp.jump_openers`) keeps the landed
     clip's `front_contact`, which counts from the landing clip, not the jump input. Its start is
@@ -5432,10 +5444,11 @@ def _opener_row(slots, key, fallback, chain=None):
            'land': (s.get('react') or {}).get('land', 1.0)}
     last, off = s, 0.0
     s2 = slots.get(chain) if chain else None
-    if s2 and s2.get('startup') is not None and s.get('follow_up_gap'):
-        row.update(gap2=s['follow_up_gap'], reach2=advance + (s2.get('reach') or reach),
+    gap2 = _chain_gap(s, chain) if s2 else None
+    if s2 and s2.get('startup') is not None and gap2:
+        row.update(gap2=gap2, reach2=advance + (s2.get('reach') or reach),
                    active2=s2.get('active') or row['active'], hp2=s2.get('dmg') or 0.0)
-        last, off = s2, start + s['follow_up_gap'] - s2['startup']
+        last, off = s2, start + gap2 - s2['startup']
     ends = [v for v in (last.get('next'), last.get('roll')) if v]
     row['end'] = off + min(ends) if ends else start + row['active'] + fallback['recovery']
     return row

@@ -792,6 +792,20 @@ class Mechanics:
             out[key] = a["advantage"] if a else None
         return out
 
+    def combo_links(self, wid: int, grip: str) -> dict:
+        """{slot: [combo entry]}: the true-combo table's `chain` rows of the weapon grip
+        (`er-mechanics-true-combo-sweep.same_rows` over a `combo.Model` sharing this regulation,
+        `slot_combos`), kept per weapon grip."""
+        if not hasattr(self, "_combo_links"):
+            self._combo_links = {}
+            self._combo = _sibling("er-mechanics-combo")
+            self._combo_model = self._combo.Model(mirror=None, reg=self.reg, tables=self.fa_t)
+        key = (wid, grip)
+        if key not in self._combo_links:
+            TC = self._combo.table()
+            self._combo_links[key] = TC.slot_combos(TC.same_rows(self._combo_model, wid, grip))
+        return self._combo_links[key]
+
     def slots(self, weapon: str, aff: str, level: int, stats: dict, two: bool, wid: int,
               attacks: list[dict], hits: dict | None = None) -> dict:
         """{slot key without `2h_`: status, parry, frame advantage and reach} for one build.
@@ -804,15 +818,19 @@ class Mechanics:
         for d in self.cr.parry_exposure(self.cr_t, wid, grips=(grip,))["detail"]:
             if d["slot"].removeprefix("2h_") in out:
                 out[d["slot"].removeprefix("2h_")]["parryable"] = d["parryable"]
+        # The follow-ups are the true-combo table's `chain` rows (`er-mechanics-true-combo-sweep`,
+        # `same_rows` read through `slot_combos`), not `slot_profile`'s own `combos`.
+        links = self.combo_links(wid, grip)
         for e in self.fa.slot_profile(self.reg, self.fa_t, wid, grip):
             s = out.get(e["slot"].removeprefix("2h_"))
             if s is not None:
                 s["adv"] = (e["on_intact"] or {}).get("advantage")
                 s["adv_stagger"] = (e["on_break"] or {}).get("advantage")
                 s["reaction"] = (e["reaction_poise_intact"], e["reaction_on_break"])
-                gaps = [c["on_intact"]["gap"] for c in e.get("combos") or [] if c.get("on_intact")]
+                combos = links.get(e["slot"]) or []
+                gaps = [c["on_intact"]["gap"] for c in combos if c.get("on_intact")]
                 s["follow_up_gap"] = min(gaps) if gaps else None
-                s["combos"] = e.get("combos") or []
+                s["combos"] = combos
         summary = self.re.reach_summary(wid, grip)
         # Read now: the class medians below measure peer weapons, and only the latest is kept.
         contacts = self.re.slot_contacts(wid, grip) if self.react else {}
@@ -1773,6 +1791,9 @@ def selftest() -> int:
           "by one 45 hit")
     uchi_brk, _, _ = columns("Uchigatana", "Standard", {"str": 16, "dex": 40, "int": 9, "fth": 9, "arc": 9}, True)
     combos = uchi_brk.get("r1_1", {}).get("combos") or []
+    uchi_id = tables.find_weapon("Uchigatana", "Standard")
+    check(combos and combos == mech.combo_links(uchi_id, "both").get("2h_r1_1"),
+          "a slot's follow-ups are the true-combo table's rows (er-mechanics-true-combo-sweep.slot_combos)")
     brk = mech.st.combo_land(combos[0], 1.0) if combos else None
     check(brk == 0.0, "Uchigatana 2H R1 #1 -> #2 lands on nobody even on a broken poise (gap 18 vs roll "
                       "at 10, frame-advantage selftest): a one-hit engagement")

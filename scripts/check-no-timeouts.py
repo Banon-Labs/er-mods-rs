@@ -118,10 +118,13 @@ IGNORED_FILES = {
     # - the pooled-compute lock's selftest holds the lock for a set time in its other process (the
     #   hold is what is being tested against).
     # - the perf dump's progress line repeats at its report period, the same as the dashboard above.
+    # - the true-combo table's worker re-reads `MemAvailable` before its next weapon while memory is
+    #   short, the same wait as attack similarity's guard.
     Path("scripts/er-mechanics-attack-similarity.py"),
     Path("scripts/er-mechanics-resume.py"),
     Path("scripts/er-mechanics-pool-lock.py"),
     Path("scripts/perf-similarity-dump.py"),
+    Path("scripts/er-mechanics-true-combo-sweep.py"),
 }
 SOURCE_SUFFIXES = {
     ".rs",

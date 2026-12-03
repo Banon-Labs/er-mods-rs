@@ -532,7 +532,8 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
         'ChainTrades.__init__', 'ChainTrades._sim', 'Opponent.__init__', 'Opponent.contact_delay',
         'Rows.__init__', 'Rows._cast', 'Rows._sim', 'Rows._track', 'Rows.armor_poise', 'Rows.cast',
         'Rows.escape', 'Rows.profile', 'Rows.roll_gate', 'Rows.set_movers', 'Rows.spread_profile',
-        '_backstab', '_combo', '_enc', '_heal', '_read_sims', '_rot', '_sib', '_stagger_of', '_window_step',
+        '_backstab', '_combo', '_enc', '_heal', '_judge_p', '_read_sims', '_rot', '_sib', '_stagger_of',
+        '_window_step',
         '_wrap', '_write_sims', 'arcsine_cdf', 'backstep_motion', 'carried_states', 'cast_track',
         'clip_motion', 'clip_track', 'contact_m', 'covered_cells', 'duel_spread', 'escape_reason',
         'escape_table', 'first_touches', 'headed', 'heading', 'ladder_banned', 'play', 'poise_carries',
@@ -608,12 +609,14 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
     ),
     'er-mechanics-exchange.py': (
         '<class>Pool', '<class>RegenProfile', 'SaRates.__call__', 'SaRates.__init__', '_combo',
-        '_corpus_builds', '_fallback_delay', '_has_contact', '_reach_module', '_right_hand', '_sibling',
+        '_corpus_builds', '_fallback_delay', '_follow_rows', '_has_contact', '_reach_module', '_right_hand',
+        '_sibling',
         '_source_stamp', 'attack_profile', 'first_hit', 'follow_up', 'hyper_windows', 'is_pvp',
         'opponent_pool', 'plain_name', 'stamina_total', 'strike_frame', 'weapon_ids'
     ),
     'er-mechanics-frame-advantage.py': (
         'Tables.__init__', '_frame', '_load', 'clip_timing', 'common_tae', 'ezstate_windows', 'hit_level',
+        'judge_index',
         'raises_damage_count', 'reaction', 'reaction_level', 'remap'
     ),
     'er-mechanics-infusions.py': (
@@ -678,7 +681,7 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
 #: Script -> units the kept simulations are computed by (`stamp("sim")`).
 STAMP_SIM_DEPS: dict[str, tuple[str, ...]] = {
     'er-mechanics-ash-interrupt.py': (
-        'ChainTrades.__init__', 'ChainTrades._sim', 'Rows._sim', '_combo', '_read_sims', '_sib',
+        'ChainTrades.__init__', 'ChainTrades._sim', 'Rows._sim', '_combo', '_judge_p', '_read_sims', '_sib',
         '_stagger_of', '_window_step', 'carried_states', 'poise_carries', 'sim_key', 'simulate'
     ),
     'er-mechanics-attacks.py': (
@@ -686,6 +689,9 @@ STAMP_SIM_DEPS: dict[str, tuple[str, ...]] = {
     ),
     'er-mechanics-exchange.py': (
         '_sibling',
+    ),
+    'er-mechanics-frame-advantage.py': (
+        '_load', 'judge_index'
     ),
     'er-mechanics-interrupt.py': (
         '_mod', '_sibling', 'chip_states', 'poise_reset_seconds'
@@ -1183,6 +1189,12 @@ def _combo():
     return _sib("er-mechanics-combo")
 
 
+def _judge_p():
+    """Landing chance per `FA.judge_index` code ('no', 'tie', 'true'): `combo.VERDICT_P`."""
+    C = _combo()
+    return np.array([C.VERDICT_P.get(v, 0.0) for v in C.FA.JUDGE_VERDICTS])
+
+
 def stagger_side(pool_raw: dict, reg=None, cache: bool = True) -> dict:
     """{'weapons': {'<name>|one|both': {'rows': {member: [[hit frame, AtkParam row], ...]},
     'follow': {member: [next member, lead-in frames]}}}, 'atk': {row: [escape frames on a first,
@@ -1474,10 +1486,14 @@ def simulate(opp: Opponent, hits, windows, D: float, gate: float, poise: float, 
             # A break ends my cast and its windows: the stagger holds me from here, and poise refills.
             lock, locked = np.where(new, tb + eb, lock), np.where(new, eb > 0, locked)
             push, count = np.where(new, kb, push), np.where(new, 1, count)
-            # Broken: the hit lands as a true combo would (`er-mechanics-combo.break_follow_p`), and
-            # only while the knockback leaves me inside his reach.
+            # Broken: the hit lands as a true combo would, by the one verdict rule
+            # (`FA.judge_index`, equal to `FA.judge` on every row of the true-combo table, landing
+            # chances `er-mechanics-combo.VERDICT_P`), counted from my first break, and only while
+            # the knockback leaves me inside his reach.
             near = EXCH.STRIKE_DISTANCE_M + push <= b_reach + 1e-9
-            p = np.where(post & locked & near, np.where(tb < lock, 1.0, np.where(tb == lock, 0.5, 0.0)), 0.0)
+            since = np.where(np.isfinite(my_bt), my_bt, 0.0)
+            verdict = _combo().FA.judge_index(tb - since, np.where(locked, lock - since, 0.0))
+            p = np.where(post & locked & near, _judge_p()[verdict], 0.0)
             taken = taken + p * B_HIT_HP
             follow_hp, follow_n = follow_hp + p * B_HIT_HP, follow_n + p
             hit = post & (p >= 1.0)

@@ -13,7 +13,8 @@ HavokScript and was not decompiled here; the selftest only checks that the names
 relies on are present in it. **INFERRED** = fits the data, consumer not traced. Nothing was
 launched; no number here has runtime proof.
 
-Tool: `python3 scripts/er-mechanics-frame-advantage.py` (section 8 for commands). Selftest 24/24.
+Tool: `python3 scripts/er-mechanics-frame-advantage.py` (section 8 for commands). Selftest 49/49
+(2026-12-02). Every true-combo verdict is one row of the table in section 5a.
 
 ## 0. What an optimizer needs
 
@@ -389,6 +390,165 @@ the link true against none of the pool; the bypass was read from the installed b
 than a break (`INFERRED` it does not; the refill timer is 30 s), bullets (left out; whether Witching
 Hour Slash fires one was not read), knockback out of reach (not applied).
 
+### A buff's swapped-in R2: Barbaric Roar, War Cry and the rest (2026-12-02)
+
+**Route (VERIFIED, installed 1.17.2 `c0000.hks`, decompile
+`~/er-extract/1172-20261021-hks-decompiled/c0000.dec.lua`).** On an R2 request `ExecAttack` (dec.lua
+1524-1553 one-handed, 1630-1693 two-handed) looks up `env(1116, id)` for a list of SpEffects and
+writes `AttackRightHeavySpecialType`; while any of them is on it rewrites `W_Attack*Heavy1Start` ->
+`*HeavySpecial1Start`, `Heavy1SubStart` -> `HeavySpecial1SubStart` and `Heavy2Start` ->
+`HeavySpecial2Start`. The list is read out of the bytecode by
+`FA.heavy_special_speffects` (selftest 9): one-handed 1681 / 1686 (Barbaric Roar), 1716, 1721,
+102101 -> type 0 and 1811 / 1816 (War Cry) -> type 1; two-handed the same plus Braggart's Roar 1861
+-> type 1; a two-handed left weapon reads 1683 / 1688, 1813 / 1818 / 1863, 1718, 1723, 102106.
+Barbaric Roar's cast applies 1680 and 1682, which cycle to 1681 / 1683 (`cycleOccurrenceSpEffectId`,
+REGULATION).
+
+The states play behavior-graph CMSG nodes (TAE, `er-behbnd-cmsg-fallbacks.py --json`): type 0
+`AttackRightHeavySpecial1Start/1End/2Start/2End_CMSG` (animIds 030600 / 030605 / 030610 / 030615),
+type 1 the `...HeavySpecialWarrior...` nodes (030620 .. 030635), two-handed `AttackBoth...` +2000.
+Each picks its clip by the weapon category (`FUN_1403f1d40`: `spAtkcategory`, then
+`wepmotionCategory`) with the CMSG rule (`chainsaw/cmsg-fallbacks.md` section 1, VERIFIED): own
+child, else `a000_`, else child 0 (a030 for type 0, a022 for type 1). The Pata (`spAtkcategory` 220
+has no 0306xx clip, `wepmotionCategory` 42 does) plays its own `a042_*` children. Start and End gate
+the release exactly as the plain R2 does (dec.lua 8523-8542: R2 up and `TAE_FLAG_CHARGING` or
+SpEffect 100280), so an uncharged swapped R2 pays its Start clip's lead-in.
+
+What each state's `AttackCommonFunction` call hands on (dec.lua 8544-8575 one-handed, 9067-9102
+two-handed; the sweep runs the bytecode, `ArtsRoutes` with `ATTACK_COMMON`):
+
+| state | R1 plays | R2 plays (rewritten while the buff is on) |
+|---|---|---|
+| `HeavySpecial1Start` (charged R2 #1), `HeavySpecial1End` (R2 #1) | R1 #1 (`W_AttackRightLight1` / `W_AttackBothLight1`) | `Heavy2Start` -> `HeavySpecial2Start` (R2 #2) |
+| `HeavySpecial2Start` (charged R2 #2), `HeavySpecial2End` (R2 #2) | R1 #1 | `Heavy1Start` -> `HeavySpecial1Start` (R2 #1) |
+
+So the R1 after a swapped R2 is **R1 #1, played directly**; there is no SubStart clip on this route
+(the plain R2's End sends R1 to `W_AttackRightLightSubStart`, dec.lua `AttackRightHeavy1End`).
+
+**The buff changes no poise term (VERIFIED, REGULATION SpEffectParam, selftest 9).** 1681 and 1686
+carry `physicsAttackPowerRate` 1.075, `changeStrengthPoint` 5 and a 40 s / 6 s duration;
+`saAttackPowerRate`, `toughnessDamageCutRate`, `saReceiveDamageRate` are 1 and `changeSuperArmorPoint`,
+`changeSaPoint` 0. What changes poise damage is that the swapped-in AtkParam rows replace the plain
+R2's.
+
+**Blood Pata (21511100) with Barbaric Roar.** Rows read from the regulation through the graph's
+clips (`FA.special_heavy_slots`, selftest 9); PvP poise = `poise_damage` x 10 x `saRate`
+(`saWeaponDamage` 5, `FinalDamageRateParam` 2200100 `saRate` 2.2 on the R2 rows, 2200105 2.75 on the
+charged ones); hitstop = `hitStopTime` x 30 (0.03 s -> 0.9 f, 0.08 s -> 2.4 f).
+
+| attack (clip) | hit (real frame from the press) | AtkParam | dmgLevel | `atkBehaviorId` 9 (no DamageCount) | PvP poise |
+|---|---|---|---|---|---|
+| 1H R2 #1 (a042_030600 lead-in 6, a042_030605) | 1 (f15) / 2 (f27) / 3 (f43) | 302122953 / 954 / 955 | 1 small / 2 middle / 2 middle | yes / no / no | 110 / 110 / 165 |
+| 1H R2 #2 (a042_030610 lead-in 8, a042_030615) | 1 (f18) / 2 (f35) | 302122958 / 959 | 2 / 2 | yes / no | 110 / 132 |
+| 1H charged R2 #1 (a042_030600) | f27 / f38 / f55 | 302122950 / 951 / 952 | 1 / 2 / 2 | yes / yes / no | 206 / 206 / 275 |
+| 1H charged R2 #2 (a042_030610) | f28 / f47 | 302122956 / 957 | 2 / 2 | yes / no | 165 / 275 |
+| 2H R2 #1 (a042_032600 lead-in 6, a042_032605) | f15 / f28 / f43 | 302122963 / 964 / 965 | 1 / 2 / 2 | yes / yes / no | 132 / 132 / 198 |
+| 2H R2 #2 (a042_032610 lead-in 7, a042_032615) | f16 / f34 | 302122968 / 969 | 2 / 2 | yes / no | 132 / 154 |
+| 2H charged R2 #1 (a042_032600) | f27 / f39 / f55 | 302122960 / 961 / 961 | 1 / 2 / 2 | yes / yes / yes | 247.5 each |
+| 2H charged R2 #2 (a042_032610) | f29 / f47 | 302122966 / 967 | 2 / 2 | yes / no | 206 / 344 |
+
+The links, from `er-mechanics-true-combo-sweep.py --table "Blood Pata" --buff "Barbaric Roar" --all`
+(one row per link and victim-poise range; `prior_hits` "landed": every earlier hit landed, his
+escape taken as not used). The defender pool is the RL 140-160 PvP corpus (`combo.Model.poises`):
+966 builds, menu poise 5 to 133.3, median 84. Escapes are section 2's (small 10, middle 25 at the
+first stagger, 10 at the second).
+
+| grip | link | gap (+ hitstop) | escape | verdict | victim poise it holds for (pool share) |
+|---|---|---|---|---|---|
+| 1H | R2 #1 hit 1 -> hit 2 | 12 (+0.9) | 10 (small) | no | never (the hit breaks up to 110 but the small stagger lets go at f10) |
+| 1H | R2 #1 hit 2 -> hit 3 | 16 (+0.9) | 25 (middle) | **true** | up to 220 (all of the pool) |
+| 1H | R2 #1 -> R2 #2 (hit 3 -> next hit 1, press f57, lead-in 8) | 32 (+2.4) | 10 (third stagger: DamageCount 2) | no | never |
+| 1H | R2 #1 -> R1 #1 (press f62) | 31 (+2.4) | 10 | no | never |
+| 1H | R2 #2 hit 1 -> hit 2 | 17 (+0.9) | 25 | **true** | up to 110 (81.9%); after R2 #1 likewise |
+| 1H | charged R2 #1 hit 1 -> 2, hit 2 -> 3 | 11 / 17 | 10 / 25 | no / **true** | - / up to 412.5 (all) |
+| 1H | charged R2 #1 -> R2 #2, -> R1 #1 | 35 / 34 | 25 | no | never |
+| 1H | R2 #2 -> R1 #1, -> R2 #1 | 33 / 36 | 25 | no | never |
+| 2H | R2 #1 hit 1 -> hit 2 | 13 (+0.9) | 10 | no | never |
+| 2H | R2 #1 hit 2 -> hit 3 | 15 (+0.9) | 25 (hit 2 carries `atkBehaviorId` 9, count stays 0) | **true** | up to 264 (all) |
+| 2H | R2 #1 -> R2 #2 (press f57, lead-in 7) | 30 (+2.4) | 25 | no | never |
+| 2H | R2 #1 -> 2H R1 #1 (press f62) | 35.2 (+2.4) | 25 | no | never |
+| 2H | R2 #2 hit 1 -> hit 2 | 18 (+0.9) | 25 | **true** | up to 132 (99.8%) |
+| 2H | charged R2 #1 hit 1 -> 2, hit 2 -> 3 | 12 / 16 | 10 / 25 | no / **true** | - / up to 495 (all) |
+| 2H | charged R2 #1 -> R2 #2, -> 2H R1 #1 | 33 / 38.2 | 25 | no | never |
+| 2H | R2 #2 -> 2H R1 #1, -> R2 #1 | 35.2 / 34 | 25 | no | never |
+
+Every true link stays true with the deciding hit's hitstop added to the gap (`robust`). Answer to
+"when will a single hit ensure the next hit, or all hits in the chain": a roar R2's first hit never
+ensures its second (a small stagger, roll at f10, hit 2 at f11-13), its second hit ensures its third
+against every build in the pool, R2 #2's first ensures its second against 81.9% (1H) / 99.8% (2H) of
+the pool, and nothing ensures the next R2 or an R1. No whole string, from its first hit on, is
+guaranteed at any poise. The Barbaric Roar R2 #1 -> R2 #2 and R2 -> R1 links are the "no" rows above,
+not a modelling gap: the R2 #2 is entered through its Start clip like section 5's R2 #2, and the R1
+is R1 #1 itself.
+
+## 5a. The true-combo table (2026-12-02)
+
+User, 2026-12-02: "shouldn't we have a single source for truth to tell what true combos are and the
+pre-requisites? One row for each specific group of conditions?" `er-mechanics-true-combo-sweep.py`
+is that producer: `Sweep.table(weapon, grip, skills, buffs, all_rows)` returns the rows, the sweep
+writes them as JSON lines, `--table WEAPON [--buff SKILL] [--all] [--json]` prints one weapon's. One
+row per link under one set of conditions, with these columns (`TABLE_COLUMNS`):
+
+- which link: `weapon`, `weapon_id`, `affinity`, `grip`, `kind` (`chain`, `substart`, `skill`,
+  `special_r2`), `string`, `from`, `to`;
+- prerequisites: `buff` (None, or the skills, SpEffects and `heavy_special_type` that must be on),
+  `moveset` ("plain" or the swapped-in one), `offhand` (None for a same-weapon link), `poise` (the
+  victim menu-poise range [lo, hi]), `poise_break`, `stagger` (pool share inside `poise`),
+  `prior_hits` ("one hit", "held" for `stagger_walk`, "landed" for `hold_walk`), `delay` (the
+  hit-to-reaction frames, 0, never measured);
+- results: `gap`, `escape`, `verdict`, `hitstop`, `gap_hitstop`, `robust`, `deciding`,
+  `damage_count`, and `cite` (AtkParam rows, clips, behavior-script route, press frame).
+
+The verdict comes from one rule, `FA.judge(gap, escape)`, which `FA.combo`,
+`er-mechanics-combo.Model.verdict_side`, `combo.break_follow_p` and the sweep's `verdict` /
+`link_side` call. Its numpy form `FA.judge_index` (codes into `FA.JUDGE_VERDICTS`) is checked
+against `judge` on a grid (frame-advantage selftest 8) and on every row of the full table
+(`er-mechanics-true-combo-sweep.py --check-judge DIR`).
+
+Row kinds (2026-12-02 port): `chain` and `substart` are `combo.Model.same_links` (`same_rows`), two
+rows per link (the victim the first attack breaks, `poise` [0, its PvP poise damage], and the one
+whose poise holds), its walk over the first attack's landing hits (a later locking hit restarts the
+clock). frame-advantage's own `combo` counts from the first hit; over every base weapon the two
+agree on 2964 of 2965 R1 #n -> #n+1 / R2 #1 -> #2 links, and the one that differs (Ghiza's Wheel R2
+#1 -> #2, decided by a later hit of its R2) is "no" both ways. `cross` is `Model.cross_links`
+(`cross_rows`): the right weapon one-handed with a left weapon whose L1 is its off-hand attack
+(`combo.left_mode` 'offhand'), columns `offhand` / `offhand_id`: every opener -> L1 #1 and L1 #n ->
+R1 #1; L1 #n -> #n+1 does not depend on the right weapon and is written once per left weapon
+(`offhand_rows`, `grip` "left"). `special_r2` also carries each plain R1 #n into the swapped R2 #1:
+the R2 its state hands `ExecAttack` (`W_Attack*Heavy1SubStart` after one-handed R1 #1, and #3 / #5
+when an R1 follows; after two-handed #1 and #6, and #3 / #4 / #5 when an R1 follows;
+`Heavy1Start` otherwise; dec.lua 8294-8370, 8822-8898), rewritten while the buff is on, through the `HeavySpecial1SubStart` clip
+(`FA.special_substart`: its CMSG node 030601 / 032601 / 030621, EzState flag 0 else its end, the
+rule of the plain SubStart, dec.lua 8511-8521) where it is a SubStart. `IsEnableNextAttack` is taken
+as "the weapon has an R1 #n+1 row" (`INFERRED`: `GetAttackMaxNumber`'s category table, dec.lua
+2307-2364, is not read).
+
+The consumers read the rows (or call the producer and `FA.judge`):
+
+- `er-mechanics-exchange.follow_up`: the `on_break` row of the opponent's follow-up
+  (`_follow_rows`, `same_rows`), its landing chance `combo.VERDICT_P[verdict]` and knockback. The
+  old code read the one-handed SubStart clip for a two-handed weapon too; the row has the grip's.
+- `er-mechanics-combo.paired_slots`: the `cross` rows (`cross_rows`, `link_sides`); roll-out-able
+  is a row whose verdict is "no" with an escape above 0. Each side now carries its own gap (the
+  intact side had the break side's).
+- `er-builds-pvp.Mechanics.slots` (`combos`, `follow_up_gap`), and through it `chain`
+  (`status.combo_land`) and the selftest's Uchigatana check: `slot_combos` over the `chain` rows.
+  Jump R1 -> R1 #2, a `chain` row, now reaches the ranking's status chain; `slot_profile`'s own
+  `combos` had only R1 #n -> #n+1 and R2 #1 -> #2.
+- `er-mechanics-status.combo_land` and `er-mechanics-moveset._combo_land` map a row's verdict to a
+  landing chance; they judge nothing.
+- `er-mechanics-ashes._opener_row`: the gap of the link to the named follow-up (`_chain_gap`, the
+  slot's table entry), not the smallest of the slot's gaps.
+- `er-mechanics-ash-interrupt.simulate`: `FA.judge_index` of the follow-up hit against the stagger,
+  counted from the first break.
+
+Still reading `Model.cross_links` directly, not the rows (same links, same `FA.judge`):
+`er-mechanics-combo-loadout`, `er-mechanics-disengage`, `er-mechanics-gear-synergy`,
+`er-mechanics-offhand`, and `combo.sweep` / `print_pair`.
+
+The whole table: `er-mechanics-true-combo-sweep.py --full DIR --buffs --all --affinities` writes one
+gzipped JSON-lines file per weapon (resumable), `--coverage DIR` counts it.
+
 ## 6. Trades against hyperarmor
 
 `trade(tables, first, second, offset, second_poise, first_poise)`: `first` starts on frame 0,
@@ -455,10 +615,14 @@ python3 /home/banon/projects/er-mods-rs/scripts/ghidra/mcp_query.py getDecompile
 python3 /home/banon/projects/er-mods-rs/scripts/er-behbnd-attack-map.py ~/er-extract/LOOK_HERE_WITCHY_RECURSIVE_20260713/sharded/chr/c0000-behbnd-dcx
 ```
 
-Selftest (33 passed, 0 failed, 0 skipped):
+Selftest (49 passed, 0 failed, 0 skipped, 2026-12-02):
 
 | check | reference |
 |---|---|
+| `judge_index` equals `judge` on a grid of gaps and escapes | rule |
+| `judge` before / on / after the escape; `heavy_special_speffects` read from `ExecAttack` (one-handed, two-handed with 1861, left two-handed); `SPECIAL_SWAP` against the bytecode's rewrite | installed 1.17.2 HKS bytecode |
+| 1681 / 1686 change no poise term | REGULATION SpEffectParam |
+| Blood Pata roar R2 #1 clip, lead-in, hit frames and rows; 2H rows; War Cry's Warrior node; Dueling Shield falls to child 0 a030 | behavior graph CMSG + TAE + REGULATION |
 | remap table at 0x142bafc88, fallback thresholds and base at 0x143b179f0/0x143b17a00, player toughness vtable slots 6 and 9 | EXE `eldenring-deobf.bin` (1.16.2) |
 | general TAE flag: setter bytes at 0x140416930, the getter's `test [rsi+0x308]`, event 600's jump to the setter, the per-frame clear | EXE `eldenring-deobf.bin` (1.16.2) |
 | Greatsword 2H R2 #1 -> #2 gap includes R2 #2's lead-in; its Start clips carry no TAE 600; an R2 link with no lead-in has no verdict | attacks module + TAE |
@@ -497,6 +661,16 @@ Selftest (33 passed, 0 failed, 0 skipped):
 - Guard as an escape: the guard-ready frame is used, but the guard's own time to become effective
   was not read.
 - R1 -> R2 and crouch/rolling R1 follow-ups through the `*SubStart` clips.
+- Heavy specials (section 5): R1 #n -> the swapped R2 #1 is walked (section 5a); the movement
+  attacks' R2 into it, and a held (charged) swapped R2 out of an R1, are not; the two-handed CMSG
+  hand (offsetType 0x10) is taken as the right
+  hand, hand 1, without tracing the arm-style switch; when the buff runs out mid-string the next R2
+  is the plain one, which the table does not model. The roar R2's rows assume the buff outlasts the
+  string (1681 lasts 40 s).
+- `hold_walk` (`prior_hits` "landed"): a victim whose stagger ended without him acting is given a
+  fresh `DamageCount` of 0 on the next hit (INFERRED; `DamageCommonFunction` clears it when he acts,
+  section 3, but staying put was not traced). It only matters for rows after a link that was not
+  true.
 - The defender acting out of a stagger with an attack can trade with the follow-up; that
   interaction is not modelled beyond `trade()`.
 - Guard and parry reactions (`W_GuardDamage*`, `W_Repelled_*`, `W_GuardBreak`).

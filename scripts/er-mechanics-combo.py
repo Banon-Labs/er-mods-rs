@@ -82,6 +82,9 @@ def _load(name, filename):
 
 
 FA = _load('er_mechanics_frame_advantage', 'er-mechanics-frame-advantage.py')
+# The true-combo table (`er-mechanics-true-combo-sweep`, loaded by `table`) takes this copy rather
+# than loading its own.
+sys.modules.setdefault('er_mechanics_frame_advantage', FA)
 ATK = FA.ATTACKS
 PR = ATK.PR
 FPS = ATK.TAE_FPS
@@ -111,6 +114,22 @@ def pvp_module():
     if _PVP is None:
         _PVP = _load('er_builds_pvp', 'er-builds-pvp.py')
     return _PVP
+
+
+_TABLE = None
+
+
+def table():
+    """`er-mechanics-true-combo-sweep`, the true-combo table's producer: its row functions
+    (`same_rows`, `cross_rows`, `link_sides`) take a `Model` and judge with `FA.judge`."""
+    global _TABLE
+    if _TABLE is None:
+        # Registered, so a caller's later lookup (and `er-mechanics-ash-interrupt.stamp_trace`,
+        # which reads `sys.modules`) finds this copy.
+        _TABLE = sys.modules.get('er_mechanics_true_combo_sweep') or _load(
+            'er_mechanics_true_combo_sweep', 'er-mechanics-true-combo-sweep.py')
+        sys.modules.setdefault('er_mechanics_true_combo_sweep', _TABLE)
+    return _TABLE
 
 
 # ------------------------------------------------------------------------------------ constants
@@ -324,9 +343,11 @@ class Model:
     """Regulation, frame-advantage tables, the RL window's poise corpus and a damage proxy."""
 
     def __init__(self, regulation=None, rl=150, window=10, mirror=CACHE / 'builds.jsonl',
-                 victim_poise=None, delay=0):
-        self.reg = ATK.Regulation(regulation)
-        self.fa = FA.Tables(self.reg, regulation)
+                 victim_poise=None, delay=0, reg=None, tables=None):
+        # `reg` / `tables`: a caller's own `ATK.Regulation` and `FA.Tables` over the same
+        # regulation, shared instead of read again.
+        self.reg = reg if reg is not None else ATK.Regulation(regulation)
+        self.fa = tables if tables is not None else FA.Tables(self.reg, regulation)
         files = PR.load(regulation)
         rows, _, _ = PR.rows(PR.param_bytes(files, 'AtkParam_Pc'), ['knockbackDist', 'hitStopTime'])
         self.push = {r['id']: (r['knockbackDist'], r['hitStopTime']) for r in rows}
@@ -438,7 +459,8 @@ class Model:
             state = (h0, 0, 'not locked', 0)
         hit, e, by, count = state
         gap = round(follow_t - hit, 1)
-        v = 'true' if gap < e else ('tie' if gap == e else 'roll-out-able')
+        # `FA.judge`, the one verdict rule; its 'no' is this module's 'roll-out-able'.
+        v = {'no': 'roll-out-able'}.get(FA.judge(gap, e), FA.judge(gap, e))
         # `window`: frames the defender has to start the escape before the follow-up lands;
         # `delay_needed`: the hit-to-reaction delay (never measured) that would make it true.
         return {'level': level, 'escape': e, 'escape_by': by, 'verdict': v,
@@ -480,33 +502,50 @@ class Model:
                           else out['on_intact']['verdict'])
         return out
 
+    #: The off-hand slots, for `er-mechanics-true-combo-sweep.offhand_rows`.
+    OFFHAND = OFFHAND
+
+    def left_mode(self, right, left):
+        """`left_mode` of the pair: 'offhand' when L1 is `left`'s off-hand attack."""
+        return left_mode(self.reg, right, left)
+
     def cross_links(self, right, left):
-        """Right-hand openers -> off-hand L1 #1, and off-hand L1 #n -> right R1 #1 / L1 #n+1."""
-        rr, lr = self.rows(right), self.offhand(left)
-        out = []
+        """Right-hand openers -> off-hand L1 #1, and off-hand L1 #n -> right R1 #1 / L1 #n+1.
+        Each link is a row pair of the true-combo table (`er-mechanics-true-combo-sweep.cross_rows`
+        and `offhand_rows`, which call this and `offhand_step`)."""
+        lr = self.offhand(left)
         l1 = lr.get('left_1')
         if l1 is None:
-            return out
+            return []
+        rr = self.rows(right)
+        out = []
         for key in OPENERS:
             a = rr.get(key)
             if a is not None:
                 lk = self.link(a, l1, a['l1_start'], 0.0, 'l1 (16/117)')
                 if lk:
                     out.append(lk)
-        r1 = rr.get('r1_1')
-        for i, (key, _, _, _) in enumerate(OFFHAND):
-            a = lr.get(key)
-            if a is None:
-                continue
-            if r1 is not None:
-                lk = self.link(a, r1, a['cancel_frame'].get('r1'), 0.0, 'r1 (4/115)')
-                if lk:
-                    out.append(lk)
-            nxt = lr.get(OFFHAND[i + 1][0]) if i + 1 < len(OFFHAND) else None
-            if nxt is not None:
-                lk = self.link(a, nxt, a.get('l1_start'), 0.0, 'l1 (16/117)')
-                if lk:
-                    out.append(lk)
+        for i in range(len(OFFHAND)):
+            out += self.offhand_step(right, left, i)
+        return out
+
+    def offhand_step(self, right, left, i):
+        """Off-hand L1 #i+1 -> right R1 #1 (left out when `right` is None) and -> L1 #i+2."""
+        lr = self.offhand(left)
+        a = lr.get(OFFHAND[i][0])
+        if a is None:
+            return []
+        out = []
+        r1 = self.rows(right).get('r1_1') if right is not None else None
+        if r1 is not None:
+            lk = self.link(a, r1, a['cancel_frame'].get('r1'), 0.0, 'r1 (4/115)')
+            if lk:
+                out.append(lk)
+        nxt = lr.get(OFFHAND[i + 1][0]) if i + 1 < len(OFFHAND) else None
+        if nxt is not None:
+            lk = self.link(a, nxt, a.get('l1_start'), 0.0, 'l1 (16/117)')
+            if lk:
+                out.append(lk)
         return out
 
     def same_links(self, wid, grip='one'):
@@ -569,9 +608,7 @@ def follow_key(key):
 def break_follow_p(gap, escape):
     """Landing chance of a follow-up `gap` frames after the breaking hit against a stagger whose
     escape is `escape` frames: 1 before it, 0.5 on it, 0 after it or with no stagger (None or 0)."""
-    if not escape:
-        return 0.0
-    return VERDICT_P.get('true' if gap < escape else 'tie' if gap == escape else '', 0.0)
+    return VERDICT_P.get(FA.judge(gap, escape), 0.0)
 
 
 def follow_reaches(push_m, reach_m, strike_m=2.5):
@@ -691,22 +728,30 @@ def paired_slots(model, right, left, slots, hit_fn, catch=None):
     out['left_1'] = {'label': f"off-hand L1 ({model.reg.weapon_names.get(left)})", 'anim': off['anim'],
                      'mv': off['mv_phys'], **hit, **adv, 'coverage': model.offhand_coverage(left),
                      'combos': []}
-    for lk in model.cross_links(right, left):
-        s = slots.get(lk['first'])
-        if lk['next'] != 'left_1' or s is None:
+    # The links are the true-combo table's `cross` rows (`er-mechanics-true-combo-sweep.cross_rows`),
+    # read per victim side; a row is roll-out-able when it locked him (escape > 0) and `FA.judge`
+    # says 'no'.
+    TC = table()
+    for (first, nxt), rs in TC.link_sides(TC.cross_rows(model, right, left)).items():
+        s = slots.get(first)
+        lk = rs.get('on_break')
+        if nxt != 'left_1' or s is None or lk is None:
             continue
         lead = s.get('release_lead_in') or 0.0
         # `p_roll`: the landing chance if the link turns roll-out-able (the jump openers re-time
         # the gap to the landing, `er-mechanics-jump.jump_slots`); it does not depend on the gap.
         p_roll = roll_out_p(lk['lead_in'], lk['next_first_hit'])
         sides = {}
-        start = lk['start'] + lead
+        start = lk['press'] + lead
         for side in ('on_break', 'on_intact'):
-            v = TO_FA_VERDICT.get(lk[side]['verdict'], 'no')
+            r = rs.get(side) or {}
+            v = r.get('verdict', 'no')
+            if v == 'no' and (r.get('escape') or 0) > 0:
+                v = 'roll-out-able'
             p = p_roll if v == 'roll-out-able' else VERDICT_P.get(v, 0.0)
-            sides[side] = {'gap': lk['gap'], 'escape': lk[side].get('escape'), 'verdict': v,
+            sides[side] = {'gap': r.get('gap'), 'escape': r.get('escape'), 'verdict': v,
                            'p': p, 'p_roll': p_roll}
-            if catch and v in ('roll-out-able', 'tie') and lk[side].get('escape'):
+            if catch and v in ('roll-out-able', 'tie') and r.get('escape'):
                 # Roll-catch (combo.md section 10b): a defender who rolls out of the stagger is
                 # caught by L1 #2 with `catch['p']`; that hit starts one L1 cycle later.
                 extra = (1.0 - p) * catch['p']
@@ -721,7 +766,7 @@ def paired_slots(model, right, left, slots, hit_fn, catch=None):
         stag = s.get('stagger') or 0.0
         old = (s.get('combos') or [None])[0]
         if _land(entry, stag) > (_land(old, stag) if old else 0.0):
-            out[lk['first']] = {**s, 'combos': [entry] + list(s.get('combos') or [])}
+            out[first] = {**s, 'combos': [entry] + list(s.get('combos') or [])}
     return out
 
 
