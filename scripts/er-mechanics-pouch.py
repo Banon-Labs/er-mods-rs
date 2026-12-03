@@ -914,10 +914,11 @@ class Pouch:
             self._dfn[sid] = out
         return self._dfn[sid]
 
-    def _uptime(self, sid, pts):
-        k = (sid, tuple(pts))
+    def _uptime(self, sid, pts, dur=None):
+        # `dur`: the row's life when a keeper of its own item holds it on (`Buffs.lives`).
+        k = (sid, tuple(pts), dur)
         if k not in self._up:
-            self._up[k] = self.m.planned_uptime(sid, pts, self.hits)
+            self._up[k] = self.m.planned_uptime(sid, pts, self.hits, dur)
         return self._up[k]
 
     def _ratio(self, ctx, stats, points):
@@ -959,9 +960,14 @@ class Pouch:
             return ctx['cache'][k]
         m = self.m
         entries = [(sid, key) for key in keys for sid in self._rows(key, role)]
-        live = m.stack(entries)
+        # A row a keeper of the same item holds on lives as long as the keeper (`Buffs.lives`;
+        # Baldachin's Blessing, Ironjar Aromatic); the keepers stack like any entry.
+        entries, aux = m.with_keepers(entries)
+        live_all = m.stack(entries)
+        live = [e for e in live_all if e not in aux]
+        lives = m.lives(live, [e for e in live_all if e in aux])
         limits = {key: self._limit(key, keys, ctx['swap_spells']) for key in keys}
-        plans = m.source_plans(live, self.points, self.hits, limits)
+        plans = m.source_plans(live, self.points, self.hits, limits, lives)
         cost = [0.0] * len(self.points)
         for src, (_, cast, pts) in plans.items():
             for i, (f, n) in enumerate(pts):
@@ -1000,7 +1006,7 @@ class Pouch:
         kept = dict.fromkeys(DAMAGE_KEYS, 1.0)
         heal_s, rows_used = 0.0, []
         for sid, src in live:
-            u = self._uptime(sid, plans[src][2])
+            u = self._uptime(sid, plans[src][2], lives[(sid, src)])
             if u <= 0:
                 continue
             a = self._attack(sid, ctx['two'])
@@ -1129,8 +1135,9 @@ class Pouch:
         m = self.m
         rows = self._rows(key)
         one = any(m.one_hit(i) for i in rows)
-        timed = [m.sp[i]['effectEndurance'] for i in rows
-                 if not m.one_hit(i) and m.sp[i]['effectEndurance'] >= B.REFRESHED_ROW_S]
+        lives = m.lives([(i, key) for i in rows])
+        timed = [lives[(i, key)] for i in rows
+                 if not m.one_hit(i) and lives[(i, key)] >= B.REFRESHED_ROW_S]
         pts = B.recast_points(max(timed, default=-1.0), self.points, None, self.hits, one_hit=one)
         mp = (self.magic.get(self.cands[key]['goods']) or {}).get('mp', 0)
         return mp, sum(1 + n for _, n in pts) / len(pts)
@@ -1895,7 +1902,7 @@ def _real(p, check):
     check('a grease raises the hit through its flat add', one['offense'] > 1.0, True)
     two = p.evaluate(cg, ['consumable:Drawstring Golden Grease', 'consumable:Golden Grease'])
     check('two greases: one right-hand entry, the later one', two['live'], {'consumable:Golden Grease'})
-    # A duel (`er-weapon-build.py --fight duel`) passes the ladder's `tool_ban` as `exclude`: no
+    # A ladder build (`er-weapon-build.py --ladder`) passes the ladder's `tool_ban` as `exclude`: no
     # grease it leaves is a scored candidate, so no banned grease is assumed (the 2026-10-19 upload
     # refused Drawstring Dragonbolt Grease).
     ladder = _mod('er_builds_ladder', 'er-builds-ladder.py')

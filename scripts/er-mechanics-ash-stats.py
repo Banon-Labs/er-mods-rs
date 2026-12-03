@@ -39,6 +39,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _mod(name, fname):
+    # One copy per process: `er-builds-optimize.skill_table` loads this module after the optimizer
+    # has decoded the skill tables, and a second `er_mechanics_ash_levers` would swap the
+    # `er_mechanics_ashes` those tables were built by out of `sys.modules`.
+    if name in sys.modules:
+        return sys.modules[name]
     s = importlib.util.spec_from_file_location(name, os.path.join(HERE, fname))
     m = importlib.util.module_from_spec(s)
     sys.modules[name] = m
@@ -254,14 +259,17 @@ class Conflict:
       blacklist, unique, unobtainable, untimed), each spent for its cast damage (`AshScorer`, one
       plain spend from S_hit's class) and scored by the table at that spread
       (`Table.rows(only=...)`); the ash with the highest score there is the skill. A
-      no-damage ash (a step, a buff) is never picked: the table values it by the weapon hit out of
-      it, which wants S_hit by construction, and the `hit_skill` objective counts a cast's damage
-      only. The pick is then re-scored exactly at its own spread (`Table.rows(only=...)`).
+      no-damage ash (a step, a buff) is never the skill: S_skill is a cast's damage, and it deals
+      none. The pick is then re-scored exactly at its own spread (`Table.rows(only=...)`).
     - S_skill: the chosen skill's cast damage, spent from S_hit's class and Wretch, then from the
       class `spend_two` finds; from every class with `every_class`.
     - S_comb: the `hit_skill` objective (`OPT.SKILL_SHARE` unless given), spent from S_hit's and
       S_skill's classes and `spend_two`'s; from every class with `every_class`. An ash weapon is
-      also spent with the damaging ash the table ranks first at S_hit, and keeps the better.
+      also spent with the damaging ash the table ranks first at S_hit, and with the ash the table
+      ranks first there when that is a buff, and keeps the best. The objective counts what the
+      skill's buff adds to the hits after it (`OPT.Scorer.skill_buff`, the table's own `buff`
+      reading at each spread), so a weapon whose own skill only buffs (no damaging cast) is spent
+      for it as well; a skill that neither hits nor buffs leaves S_comb at S_hit.
 
     The hit is the sweep's damage objective; the cast is `AshScorer`'s (vsPlayer rates and each
     hit's FinalDamageRateParam row), both on the RL 140-160 median defender.
@@ -291,6 +299,8 @@ class Conflict:
         self.tab = self.T.Table('Dagger', 'Keen', {k: 10 for k in DAMAGE_STATS}, list(ASH_TABLE_ARMOR), True)
         self.lv = self.tab.lev
         OPT.skill_levers(self.lv)
+        # The `hit_skill` objective prices a skill's buff through this same table (`Scorer.skill_buff`).
+        OPT.skill_table(self.tab)
         self.model = OPT.RES.Model()
 
     def spend(self, scorer, floor, need, classes):
@@ -419,14 +429,27 @@ class Conflict:
             d = sk.score(s_hit)
             comb = OPT.Scorer(tb, w, aff, lvl, False, 'hit_skill', self.dfn, grease, skill=own,
                               skill_weight=self.weight)
-            out.update(skill={'name': t.arts_name(own), 'sid': own, 'kind': 'utility' if d <= 0 else 'none',
+            # A skill that buffs its user is worth what the buff adds (`Scorer.skill_buff`), which
+            # moves with the stats, so S_comb is spent for it; anything else leaves S_comb at S_hit.
+            cls_comb, s_comb = cls_hit, s_hit
+            t1 = time.time()
+            if comb.skill_buffs:
+                got = self.spend(comb, floor, need, classes) if self.every_class else \
+                    self.spend_two(comb, floor, need, [cls_hit])
+                if got is not None and got[0] > comb.score(s_hit):
+                    _, cls_comb, s_comb = got
+            took['comb'] = time.time() - t1
+            out.update(skill={'name': t.arts_name(own), 'sid': own,
+                              'kind': 'buff' if comb.skill_buffs else 'utility' if d <= 0 else 'none',
                               'class': cls_hit,
                               'stats': s_hit, 'damage': round(d, 2)},
                        cross={'hit_at_skill': round(hit_best, 2), 'skill_at_hit': round(d, 2)},
                        loss={'hit': 0.0, 'skill': 0.0},
-                       comb={'skill': t.arts_name(own), 'class': cls_hit, 'stats': s_hit,
-                             'value': round(comb.score(s_hit), 2), 'at_hit': round(comb.score(s_hit), 2),
-                             'hit': round(hit_best, 2), 'skill_damage': round(d, 2)},
+                       comb={'skill': t.arts_name(own), 'class': cls_comb, 'stats': s_comb,
+                             'value': round(comb.score(s_comb), 2), 'at_hit': round(comb.score(s_hit), 2),
+                             'hit': round(comb.hit_score(s_comb), 2), 'skill_damage': round(d, 2),
+                             'skill_buff': round(comb.skill_buff(s_comb), 2),
+                             'skill_hp_cost': round(comb.skill_hp_cost(s_comb), 2)},
                        seconds=round(time.time() - t0, 1), took={k: round(v, 1) for k, v in took.items()})
             return out
         ch = max(cands, key=lambda c: c['est'])
@@ -443,11 +466,16 @@ class Conflict:
         took['rescore'] = time.time() - t1
         t1 = time.time()
         # The objective counts one skill. An ash weapon mounts whichever pays most, so it is spent
-        # for the pick above and for the damaging ash the table ranks first at S_hit, and the
-        # better of the two stands.
+        # for the pick above, for the damaging ash the table ranks first at S_hit, and for the
+        # ash the table ranks first at S_hit when that is a buff (the objective prices a buff's
+        # gain, `Scorer.skill_buff`, the table's own `buff`), and the best of them stands.
         at_hit_pick = max(cands, key=lambda c: c['row']['score'] if c['row']['score'] is not None else c['est'])
+        tries = [(ch, [cls_hit, cls_skill]), (at_hit_pick, [cls_hit])]
+        if not fixed and best_row and best_row['cat'] == 'utility' and (best_row.get('buff') or {}).get('added') \
+                and names.get(best_row['ash']) is not None:
+            tries.append(({'row': best_row, 'sid': names[best_row['ash']]}, [cls_hit]))
         combs = []
-        for c, first in ((ch, [cls_hit, cls_skill]), (at_hit_pick, [cls_hit])):
+        for c, first in tries:
             if combs and c is ch:
                 continue
             cs = OPT.Scorer(tb, w, aff, lvl, False, 'hit_skill', self.dfn, grease, skill=c['sid'],
@@ -459,6 +487,7 @@ class Conflict:
             combs.append({'skill': c['row']['ash'], 'stance': c['row'].get('stance'), 'class': got[1],
                           'stats': got[2], 'value': round(got[0], 2), 'at_hit': round(cs.score(s_hit), 2),
                           'hit': round(cs.hit_score(got[2]), 2), 'skill_damage': round(cs.skill_score(got[2]), 2),
+                          'skill_buff': round(cs.skill_buff(got[2]), 2),
                           'skill_hp_cost': round(cs.skill_hp_cost(got[2]), 2)})
         took['comb'] = time.time() - t1
         hit_at_skill, skill_at_hit = hit.score(s_skill), sc.score(s_hit)
@@ -593,6 +622,26 @@ def selftest():
     # A skill with a bullet gets a bullet group.
     lc = optimal('Claymore', 'Lightning Slash', levers=lv)
     assert 'bullet' in {g['group'] for g in lc['contributions']}, lc['contributions']
+    # `--conflict` prices a skill that only buffs its user through the `hit_skill` objective's
+    # `skill_buff` (the ash table's `buff`). War Cry's 1811 adds changeStrengthPoint 5 to
+    # physicsAttackPowerRate 1.075 (regulation SpEffectParam 1811), so on Gargoyle's Black Axe
+    # S_comb moves into STR. Rallying Standard's 1768 is atkPlayerDmgCorrectRate 1.025 after
+    # defense on every element for 30 s (regulation SpEffectParam 1768), a fixed share of the hits
+    # it covers whichever stat their attack came from, so the Commander's Standard's S_comb stays
+    # S_hit. Both weapons are ungreased in the sweep (a greased build's grease holds the slot a
+    # 162 buff such as War Cry needs, `OPT.Scorer.skill_buff`).
+    c = Conflict()
+    sweep = {x['weapon']: x for x in INF.load_sweep() if not x['two']}
+    gba = c.one(sweep["Gargoyle's Black Axe"])
+    assert gba['grease'] is None and gba['skill']['kind'] == 'buff' and gba['comb']['skill'] == 'War Cry', gba
+    assert gba['comb']['skill_buff'] > 0 and gba['comb']['stats']['str'] > gba['hit']['stats']['str'], gba
+    assert gba['comb']['value'] > gba['comb']['at_hit'], gba
+    cst = c.one(sweep["Commander's Standard"])
+    assert cst['grease'] is None and cst['skill']['kind'] == 'buff' and cst['comb']['skill_buff'] > 0, cst
+    assert cst['comb']['stats'] == cst['hit']['stats'], cst
+    print(f"selftest ok: War Cry moves Gargoyle's Black Axe's S_comb STR {gba['hit']['stats']['str']} -> "
+          f"{gba['comb']['stats']['str']} (buff {gba['comb']['skill_buff']} HP); Rallying Standard "
+          f"({cst['comb']['skill_buff']} HP) leaves the Commander's Standard's at S_hit")
     print(f"selftest ok: Lance / {r['skill']} at RL {RL}: {r['affinity']}"
           f"{' + ' + r['grease'] if r['grease'] else ''}, {r['class']}, "
           + ' '.join(f'{k}={st[k]}' for k in OPT.STATS) + f", {r['skill_damage']} per cast")

@@ -27,7 +27,7 @@ Each part comes from the tool that owns it:
 | the weapon's affinity, grease and level | `er-builds-optimize.weapon_best`: the spread that hits hardest with the weapon alone, whose hit is the yardstick below |
 | class and stats | `kit_spread`: every requirement met, Vigor from the window's PvP pool, Mind and Endurance following the spread (`spend_floored`), and every other point where it adds most to the build's value (`KitScorer`): the weapon's hit over its best, plus the kit's share (`Kit`), one equal part each |
 | talismans | `er-mechanics-gear-synergy.rank`: its talisman rows, best first, one per `accessoryGroup`; slots it leaves empty take what builds holding the weapon wear most (`er-builds-optimize.gear`) |
-| Vigor, Endurance and armor | `joint_pick`, one choice: every Vigor around the window's floor and every Endurance up to a few past the least that fits, each with the damage stats the remaining points buy and each armor set from `er-mechanics-armor-targets.ArmorModel` that keeps medium roll with the talismans and the weapons the build carries and reaches `melee_poise_floor` of the armor's own poise (an HP piece such as Imp Head (Lion) offered both worn and not), scored by damage x HP / the window's mean PvP hit taken. Light roll is never a candidate in a duel (ladder ban). Sets below the poise floor are scored and reported, not chosen |
+| Vigor, Endurance and armor | `joint_pick`, one choice: every Vigor around the window's floor and every Endurance up to a few past the least that fits, each with the damage stats the remaining points buy and each armor set from `er-mechanics-armor-targets.ArmorModel` that keeps medium roll with the talismans and the weapons the build carries and reaches `melee_poise_floor` of the armor's own poise (an HP piece such as Imp Head (Lion) offered both worn and not), scored by damage x HP / the window's mean PvP hit taken. Light roll is never a candidate under `--ladder` (ladder ban, `light_roll_banned`). Sets below the poise floor are scored and reported, not chosen |
 | the gear's weapon (no weapon named) | `kit_lead`: the `AffinityKit` class lead the cross-class main-hand score ranks best, from an earlier pass's roles; after this run's first pass, `roles_lead` over `class_leads` at the affinity, which re-picks the talismans and tears and runs another pass when it differs |
 | what the build carries | the pipeline's own plan (`--no-upload`): its heaviest equip set, both hands and their swaps (`heaviest_set`). The first pass can only price the weapon alone, so when the plan's heaviest set needs more Endurance the stats are re-chosen and the pipeline runs again, until a plan's heaviest set fits what it was budgeted for (`MAX_ROUNDS`); only then is anything uploaded. Before each pass, `weight_cost` prices every carried weight from 0 to `WEIGHT_MAX` in `joint_pick`'s damage x EHP (`<prefix>-weight-cost.json`), and the loadout chooses the equip sets against it (`--weight-cost`), so a heavy set is taken only when it is worth the stats it costs |
 | the other weapons' affinity | `er-builds-optimize.weapons_for` at the final stats: the affinity most of its top ten rows take |
@@ -45,8 +45,10 @@ weapon is usable when it is wieldable (every requirement met one-handed) or semi
 A staff or seal gets no poise floor: the user's floor is for melee builds (2026-10-13: "less
 than 89 poise without bullgoat, unless it was a mage build").
 
-`--fight duel` also makes the build ladder legal by name (`ladder_bans`, the tables
-`er-builds-ladder.py` judges public builds with). A banned focus weapon or `--spell` stops the run
+`--ladder` makes the build ladder legal by name (`ladder_bans`, the tables `er-builds-ladder.py`
+judges public builds with), for any `--fight`. The ladder's rules are optional (user, 2026-11-29:
+"PvP ladder rules are optional, not obligatory"), so a `--fight duel` build without it keeps every
+item, every grease and light roll (`fight_rules`). A banned focus weapon or `--spell` stops the run
 before anything is chosen; otherwise every banned item is left out of its picker instead of
 being removed afterwards: banned weapons from the kit the stats are chosen for, talismans, tears,
 armor, the pouch's goods and spells, and the loadout's weapons and skills (`loadout_exclude`,
@@ -715,9 +717,9 @@ def weight_cost(weights, value_at) -> dict:
     """{weights, value, raw}: `value_at(w)` (`joint_pick`'s best damage x EHP with `w` of weapons on
     the medium-roll budget, None where nothing fits) at each of `weights`, and each over the best of
     them. The walk stops at the first weight past a fitting one that fits nothing, since heavier
-    only shrinks the budget further; a weight that fits nothing is 0. Not forced monotone: in a duel
-    a light carry can be worth less than a heavier one, because light roll is banned and the armor
-    has to make the weight up."""
+    only shrinks the budget further; a weight that fits nothing is 0. Not forced monotone: under
+    `--ladder` a light carry can be worth less than a heavier one, because light roll is banned and
+    the armor has to make the weight up."""
     raw, fitted = [], False
     for w in weights:
         v = value_at(w)
@@ -747,16 +749,40 @@ def corpus_survival(rows: list[dict], arch: str | None = None) -> dict:
 SWEEP_KEYS = ("elemental", "greased", "quality")
 
 
-def fight_grease(fight: str) -> tuple:
-    """(sweep row keys, `weapon_best` grease tier, sweep tier) a fight may assume. A duel assumes
-    no grease: the ladder bans every grease that adds attack (`er-builds-ladder.grease_ban`, the
-    planner site's "All Damage Greases"), and the status greases it leaves legal add none for the
-    stat optimizer to score. So it reads the no-grease sweep (`--grease none`), whose `elemental`
-    is the best ungreased build over every affinity, Standard, Heavy, Keen and Quality included.
-    Elsewhere, the optimizer's default tier and its sweep."""
-    if fight == "duel":
+def fight_grease(ladder: bool) -> tuple:
+    """(sweep row keys, `weapon_best` grease tier, sweep tier) a build may assume. A ladder build
+    assumes no grease: the ladder bans every grease that adds attack (`er-builds-ladder.grease_ban`,
+    the planner site's "All Damage Greases"), and the status greases it leaves legal add none for
+    the stat optimizer to score. So it reads the no-grease sweep (`--grease none`), whose
+    `elemental` is the best ungreased build over every affinity, Standard, Heavy, Keen and Quality
+    included. Off the ladder, a duel as much as an invasion, the optimizer's default tier and its
+    sweep."""
+    if ladder:
         return ("elemental",), None, "none"
     return SWEEP_KEYS, "dlc-drawstring", "dlc-drawstring"
+
+
+def fight_rules(a) -> tuple:
+    """(the ladder's bans or None, `fight_grease`) for parsed arguments `a`: the bans only with
+    `--ladder`, whatever `--fight` is. Every picker the bans reach (kit, talismans, tears, armor,
+    light roll, pouch, loadout, buff skills, upload) takes None as "nothing is banned"."""
+    bans = ladder_bans() if a.ladder else None
+    return bans, fight_grease(bans is not None)
+
+
+def kit_rows(sweep: list[dict], bans) -> list[dict]:
+    """The sweep rows the kit the stats are chosen for may hold: under the ladder's `bans` none of
+    a banned weapon (a banned weapon is no reason to raise a stat), otherwise every row."""
+    if not bans:
+        return sweep
+    return [r for r in sweep if not (bans.weapon_ban(r["weapon"]) or r["weapon"] in bans.class_bans())]
+
+
+def light_roll_banned(bans, weight: float, max_load: float, medium: float) -> bool:
+    """True when the ladder's `bans` refuse an armor set: `weight` (armor, carried weapons and
+    talismans) at or under `medium` (the light-roll limit as a share, `er-mechanics-resources`
+    `WEIGHT_MEDIUM`) of `max_load` is light roll, which the ladder bans. Off the ladder, never."""
+    return bool(bans) and weight <= medium * max_load
 
 
 class Kit:
@@ -1147,7 +1173,7 @@ def duel_page(plan: dict, slots: int = PAGE_SLOTS, drop=lambda slot: False, lead
 
 def ladder_bans():
     """`er-builds-ladder.py`: the duel ladder's ban tables and one `*_ban(name)` predicate per kind
-    of item. `--fight duel` passes them to every picker, so nothing banned is ever a candidate."""
+    of item. `--ladder` passes them to every picker, so nothing banned is ever a candidate."""
     return _mod("er_builds_ladder", "er-builds-ladder.py")
 
 
@@ -1277,13 +1303,51 @@ def spent_by_self_damage(plan: dict, talismans: list[str]) -> dict:
     return {n: v for n, v in out.items() if v}
 
 
-def pick_talismans(opt, weapon: str, affinity: str, first: list[str] = (), banned=lambda name: None) -> list[str]:
-    """`first` (the spell rule's picks) take their slots before the weapon's own ranking; a name
-    `banned` gives a reason for is never picked."""
+def model_talismans(weapon: str, affinity: str, stats: dict, two_handed: bool, first=(), banned=lambda name: None):
+    """`er-mechanics-ash-table.pick_talismans` for the build: the slots `first` leaves free filled by
+    the talisman that adds most to what the kit deals (`kit_rate`: the weapon at its own affinity
+    and grip, its strings' hits, its status procs and the presence rows they turn on, netted
+    against the interrupt model's pool at the poise each talisman leaves), never a `banned` one.
+    The kit is the weapon alone: the plan's other weapons are chosen after the talismans. The
+    poise is read on the ash table's reference armor (`er-mechanics-ash-stats.ASH_TABLE_ARMOR`),
+    since the armor is fitted after the talismans too. Returns `pick_talismans`' result."""
+    AT = _mod("er_mechanics_ash_table", "er-mechanics-ash-table.py")
+    armor = list(_mod("er_mechanics_ash_stats", "er-mechanics-ash-stats.py").ASH_TABLE_ARMOR)
+    tab = AT.Table(weapon, affinity, {k: stats[k] for k in ("str", "dex", "int", "fth", "arc")}, armor, False)
+    kit = [AT.kit_entry(weapon, affinity, two_handed)]
+    net = AT.combo_net_factory()
+    cands = [c for c in AT.talisman_candidates(tab, kit) if not banned(c)]
+    return AT.pick_talismans(tab, kit, [n for n in first if not banned(n)], TALISMAN_SLOTS, cands, net)
+
+
+def order_talismans(first, model, ranked, fallback) -> list[str]:
+    """The order `fill_talismans` takes names in: `first` (the spell rule's or the duel's), the
+    model's picks (`model_talismans`, every free slot it finds a gain for), then the weapon's
+    synergy ranking and the corpus fallback for slots the model leaves empty: the model prices
+    damage and poise only, so a slot no talisman adds damage to is filled as before."""
+    return list(dict.fromkeys(list(first) + list(model) + list(ranked) + list(fallback)))
+
+
+def pick_talismans(opt, weapon: str, affinity: str, first: list[str] = (), banned=lambda name: None,
+                   stats: dict | None = None, two_handed: bool = False) -> list[str]:
+    """`first` (the spell rule's picks) take their slots, then the model's picks for the free ones
+    (`model_talismans`, at `stats`), then the weapon's own synergy ranking; a name `banned` gives a
+    reason for is never picked."""
     syn = _mod("er_mechanics_gear_synergy", "er-mechanics-gear-synergy.py")
     d, pop, gear, tables = syn.build()
-    ranked = list(first) + [r["name"] for r in syn.rank(d, pop, gear, tables, weapon, top=100)["gear"]
-                            if r["kind"] == "talisman"]
+    model = []
+    if stats:
+        got = model_talismans(weapon, affinity, stats, two_handed, first, banned)
+        model = [n for n in got["chosen"] if n not in first]
+        for i, s in enumerate(got["slots"], 1):
+            say(f"talisman slot {i}: {s['pick'] or 'no damage gain'} +{s['gain']}/s, runner-up {s['runner_up']} "
+                f"+{s['runner_gain']}/s (margin {s['margin']}/s)", " ", GREY)
+        # Damage and poise only: a negative margin on a defensive talisman is the damage its slot gives up.
+        for w in got["audit"]:
+            say(f"{w['worn']}: worth {w['value']}/s, best swap {w['best_swap']} {w['swap_value']}/s -> "
+                f"{'swap' if w['margin'] < 0 else 'keep'} on damage (margin {w['margin']}/s)", " ", GREY)
+    ranked = order_talismans(first, model, [r["name"] for r in syn.rank(d, pop, gear, tables, weapon, top=100)["gear"]
+                                            if r["kind"] == "talisman"], [])
     fallback = opt.gear(weapon, affinity, opt.CACHE / "embeddings.npz", FALLBACK_TALISMANS).get("talisman", [])
 
     def group_of(name):
@@ -1829,9 +1893,12 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--window", type=int, default=10, help="corpus RL window is rl +- this")
     ap.add_argument("--fight", choices=("invasion", "duel"), default="invasion",
                     help="fight model the gear is scored in (er-mechanics-buffs FIGHT_KINDS); invasion: "
-                         "the invader against three hosts and two co-invaders, 10 s to 1 h. duel also "
-                         "leaves out everything the ladder bans (`ladder_bans`) and refuses an upload "
-                         "that breaks one")
+                         "the invader against three hosts and two co-invaders, 10 s to 1 h")
+    ap.add_argument("--ladder", action="store_true",
+                    help="hold the build to the duel ladder's rules, with any --fight: leave out everything "
+                         "the ladder bans (`ladder_bans`: weapons, skills, talismans, tears, armor, damage "
+                         "greases, heals, light roll) and refuse an upload that breaks one. Off by default: "
+                         "the ladder's rules are optional")
     ap.add_argument("--base", default=BASE_ID, help="planner build id the face, great rune and items come from")
     ap.add_argument("--dir", type=Path, help="working directory (default under ~/.cache/er-build-planner)")
     ap.add_argument("--name", help="the uploaded build's name (default '<weapon> RL<rl>')")
@@ -1892,7 +1959,7 @@ def main() -> int:
     # `sys.modules`; `optimize` pickles its worker by that name, so use the one registered last.
     opt = _mod("er_builds_optimize", "er-builds-optimize.py")
     tables = opt.AR.Tables(None)
-    bans = ladder_bans() if a.fight == "duel" else None
+    bans, (sweep_keys, grease_tier, sweep_tier) = fight_rules(a)
     if a.weapon and bans:
         why = [x for x in [bans.weapon_ban(a.weapon) or bans.class_bans().get(a.weapon)]
                + [bans.spell_ban(s) for s in a.spell] if x]
@@ -1938,8 +2005,8 @@ def main() -> int:
     say(f"corpus: {len(rows)} builds in RL {a.rl - a.window}-{a.rl + a.window}, out of {dated['kept']} mirror rows "
         f"saved since {dated['since']}; the post-DLC floor dropped {dated['dropped']} of "
         f"{dated['kept'] + dated['dropped']}", " ", GREY)
-    # A duel's stats assume no banned grease anywhere: not in the kit, the heads or a search.
-    sweep_keys, grease_tier, sweep_tier = fight_grease(a.fight)
+    # A ladder build's stats assume no banned grease anywhere: not in the kit, the heads or a
+    # search (`fight_rules`).
     if not inf.sweep_path(a.rl, sweep_tier).exists():
         # The sweep is built once per RL and tier; a missing one is built here, waited on by its
         # exit, rather than stopping the run with a command to paste.
@@ -1947,11 +2014,7 @@ def main() -> int:
         with phase(f"RL {a.rl} {sweep_tier} grease sweep (once per RL, minutes)"):
             if subprocess.Popen(cmd).wait():
                 sys.exit(f"the sweep failed: {' '.join(cmd)}")
-    sweep = inf.load_sweep(a.rl, sweep_tier)
-    if bans:
-        # A banned weapon is no reason to raise a stat, so the kit the stats are chosen for
-        # holds only what a ladder build can carry.
-        sweep = [r for r in sweep if not (bans.weapon_ban(r["weapon"]) or r["weapon"] in bans.class_bans())]
+    sweep = kit_rows(inf.load_sweep(a.rl, sweep_tier), bans)
     kit = Kit(opt, sweep, tables, sweep_keys)
     affinity_kit = None
     if kit_mode:
@@ -2050,7 +2113,8 @@ def main() -> int:
             def banned(n):
                 return ((bans.talisman_ban(n) if bans else None)
                         or (f"switched off by {', '.join(self_spent[n])}" if n in self_spent else None))
-            talismans = pick_talismans(opt, a.weapon, best["affinity"], first=spell_picks, banned=banned)
+            talismans = pick_talismans(opt, a.weapon, best["affinity"], first=spell_picks, banned=banned,
+                                       stats=spread["stats"], two_handed=a.two_handed)
             say(", ".join(talismans))
 
         # Before the armor: the great rune is part of the equip load and HP the armor is fitted to.
@@ -2137,9 +2201,8 @@ def main() -> int:
                     o = pick(budget, fl, wear)
                     if o is None or o in out_:
                         continue
-                    # The ladder bans light roll (under 30% equip load).
-                    if bans and o["weight"] + carried + armor.talisman_weight <= \
-                            opt.RES.WEIGHT_MEDIUM * load_at(spread["stats"], e):
+                    if light_roll_banned(bans, o["weight"] + carried + armor.talisman_weight,
+                                         load_at(spread["stats"], e), opt.RES.WEIGHT_MEDIUM):
                         continue
                     out_.append({**o, "floored": o["armor_poise"] >= floor})
             return out_
@@ -2293,7 +2356,11 @@ def main() -> int:
         text = stats_text(spread["stats"], a.rl)
         # One prefix per stat block and fight model: the pipeline's freshness check reads files,
         # not `--stats`, and the status values in its files depend on the fight (`--fight`).
-        prefix = f"{slug(title)}-{hashlib.sha1(f'{text}|{a.fight}'.encode()).hexdigest()[:8]}"
+        # The ladder changes every pick, so it is in the prefix too; the two combinations that
+        # existed before `--ladder` was its own flag (an invasion off it, a duel on it) keep their
+        # old spelling, so their earlier passes' files are still found.
+        rules = "" if a.ladder == (a.fight == "duel") else ("|ladder" if a.ladder else "|no-ladder")
+        prefix = f"{slug(title)}-{hashlib.sha1(f'{text}|{a.fight}{rules}'.encode()).hexdigest()[:8]}"
         gear_path = write_files(prefix, spread, chosen, other, carried)
         # Before every pass, at that pass's stats: the loadout weighs each equip set's weight
         # against what carrying it costs the build (`derive_combos`).
@@ -2367,7 +2434,7 @@ def main() -> int:
         # A buff skill is a weapon buff the ladder restricts like a grease (`10-3 [ BUFF RESTRICTIONS ]`),
         # so a copy carrying one in a banned setup is refused before the page is
         # cut, and the page takes the weapon's next copy instead.
-        refused = duel_buff_ash_bans(bans, full)
+        refused = duel_buff_ash_bans(bans, full) if bans else {}
         for i, why in sorted(refused.items()):
             s = full["slots"][i]
             say(f"refused {s['affinity']} {s['weapon']} {s.get('grip', '1H')} ({why})", " ", GREY)
@@ -3032,9 +3099,35 @@ def selftest() -> int:
           and kit_lead({"Spear": (0.9, "Unscored")}, roles, cr, "Heavy") is None,
           "kit_lead ranks the class leads by the weighted main-hand score, not by the hardest hit")
     # A duel assumes no banned grease (the 2026-10-19 upload refused Drawstring Dragonbolt Grease).
-    check(fight_grease("duel") == (("elemental",), None, "none")
-          and fight_grease("invasion") == (SWEEP_KEYS, "dlc-drawstring", "dlc-drawstring"),
-          "a duel's stats assume no grease: the no-grease sweep's ungreased build and no weapon_best tier")
+    check(fight_grease(True) == (("elemental",), None, "none")
+          and fight_grease(False) == (SWEEP_KEYS, "dlc-drawstring", "dlc-drawstring"),
+          "a ladder build's stats assume no grease: the no-grease sweep's ungreased build and no weapon_best tier")
+    # The ladder is opt-in (user, 2026-11-29: "PvP ladder rules are optional, not obligatory"): a
+    # duel without `--ladder` considers a banned weapon, light roll and greases; with it, none.
+    lad = ladder_bans()
+    banned = next(w for w in sorted(lad.WEAPONS) if lad.weapon_ban(w))
+    rows_ = [{"weapon": banned}, {"weapon": "Uchigatana"}]
+    open_bans, open_grease = fight_rules(parser().parse_args(["Uchigatana", "--fight", "duel"]))
+    check(open_bans is None and kit_rows(rows_, open_bans) == rows_
+          and not light_roll_banned(open_bans, 10.0, 100.0, 0.3) and open_grease == fight_grease(False),
+          f"a duel without --ladder keeps the ladder-banned {banned} in its kit, light roll and greases")
+    lad_bans, lad_grease = fight_rules(parser().parse_args(["Uchigatana", "--fight", "duel", "--ladder"]))
+    check(lad_bans is not None and kit_rows(rows_, lad_bans) == rows_[1:]
+          and light_roll_banned(lad_bans, 10.0, 100.0, 0.3) and not light_roll_banned(lad_bans, 31.0, 100.0, 0.3)
+          and lad_grease == fight_grease(True),
+          f"--ladder leaves {banned} out of the kit, bans light roll (10 of 100 at the 30% limit) and greases")
+    # The talisman order: the named ones, the model's picks for the free slots, then the synergy
+    # ranking and the corpus for the slots the model finds no damage gain for.
+    order = order_talismans(["Ritual Shield Talisman"], ["Lord of Blood's Exultation", "Roar Medallion"],
+                            ["Roar Medallion", "Claw Talisman"], ["Erdtree's Favor"])
+    groups = {"Ritual Shield Talisman": 1, "Lord of Blood's Exultation": 2, "Roar Medallion": 3,
+              "Claw Talisman": 4, "Erdtree's Favor": 5}
+    check(order == ["Ritual Shield Talisman", "Lord of Blood's Exultation", "Roar Medallion", "Claw Talisman",
+                    "Erdtree's Favor"]
+          and fill_talismans(order, [], groups.__getitem__) == order[:TALISMAN_SLOTS],
+          "order_talismans: named first, then the model's picks, then synergy and the corpus for what is left")
+    inv_bans, _ = fight_rules(parser().parse_args(["Uchigatana", "--ladder"]))
+    check(inv_bans is not None, "--ladder holds an invasion build to the ladder as well")
     infs = _mod("er_mechanics_infusions", "er-mechanics-infusions.py")
     check(infs.sweep_path(125, "none").name == "grease-sweep-none-125-125-every-class-cond-floors.jsonl"
           and infs.sweep_command(125, "none", 8)[-2:] == ["--grease", "none"],

@@ -2861,6 +2861,143 @@ Not modelled yet:
   `contributions`, and `er-mechanics-ash-levers.Levers.cast`, whose attack before defense still
   counts every row.
 
+## 21. What a skill's buff on its user is worth to the `hit_skill` objective
+
+Until 2026-12-02 the `hit_skill` objective of `er-builds-optimize` (the stat spread
+`er-mechanics-ash-stats.py --conflict` reports as S_comb) counted a cast's damage only. A skill with
+no damaging hit was "no attack" and the objective was the hit alone, and a damaging skill that also
+buffs (Sacred Blade, Ruinous Ghostflame, Regal Roar) counted only its hits. The ash table already
+priced both (`er-mechanics-ash-table.Table.buff_gain`, described at `BUFF_MODEL` in that file), so
+one stage priced the buff and the other did not.
+
+- **One reading.** `Scorer.skill_buff` is the `buff` `added` of the ash table's own row for that
+  skill, weapon, affinity, grip and stance (`Table.rows(only=...)`) at the spread's stats. Every
+  buff row goes through `er-mechanics-buffs.Buffs.attack_context` on the carrier's own AR there, so
+  a scaling-rate add (War Cry and Barbaric Roar's `changeStrengthPoint` 5, SpEffect 1811/1681) makes
+  the gain rise with STR, while a post-defense rate (Rallying Standard's 1768
+  `atkPlayerDmgCorrectRate` 1.025, Hone Blade's 20001011 1.04) is a fixed share of the hits it
+  covers. `skill_score` is the cast's damage less its HP cost plus that gain.
+- **A skill the table prices at nothing is still no attack.** `Scorer.skill_buffs` is set when
+  `skill_buffs` lists a buff root and the table's gain at 99 in every damage stat is above 0. That
+  leaves out Golden Vow (blacklisted,
+  `data/ash-blacklist.toml`: the item beats it in the same 160 slot), and the skills whose rows
+  below change no hit: Endure, Starcaller Cry and Rancor Slash.
+- **A greased build keeps its grease.** A buff whose rows are `spCategory` 162/163 shares the slot
+  the grease holds (`VERIFIED`, buffs.md section 3), so on a greased configuration it is worth
+  nothing, as `Buffs.kit_factors(drop_skill_weapon_buffs=True)` treats a greased kit. The
+  ungreased affinity prices it. A row kept on by another (`Buffs.kept_on`) counts its keepers'
+  slots too (`buff_gain`'s `keepers`): Sacred Order's 1849 is `spCategory` 20, but it lives only
+  while 1841, a 162 row, cycles it.
+- **`--conflict`.** A weapon whose own skill only buffs is now spent for the objective (it used to
+  keep S_hit), and an ash weapon is also spent for the ash the table ranks first at S_hit when that
+  is a buff. `--weapons-for --objective hit_skill` goes through the same `Scorer`
+  (`Scorer.combine`); a stat block without VIG leaves the HP cost out, as before.
+- **`INFERRED` and left out.** The table's coverage (a next-hit row on one follow-up, a timed row on
+  the follow-up plus the R1 chain for the rest of one 5 s engagement, `BUFF_MODEL`) and its
+  ungreased carrier are its own. Status a buff builds (Seppuku's bleed, Chilling Mist's frost) is
+  not in the objective, as no hit's status is. Whether a player would cast a 162 buff in place of
+  the grease is not modelled.
+
+### The skills that priced at 0 (`REGULATION` 1.17.1, read 2026-12-02)
+
+Read with `er-mechanics-ashes.py skill <name> --weapon <weapon>` and the `SpEffectParam` rows it
+names (`replaceSpEffectId`, `cycleOccurrenceSpEffectId`, `atkOccurrenceSpEffectId`,
+`motionInterval`, `effectEndurance`). `buff` is the table's `added` at STR/DEX/INT/FTH/ARC 40,
+one-handed, after the two fixes.
+
+| skill (SwordArtsParam) | rows the skill applies | what they do | `buff` |
+|---|---|---|---|
+| Oath of Vengeance (1042) | 1851 by event 331 (no FP: 1852); 1850 by its own event 66, f4-7 of 040000 only (the FP copy) | 1851: `defPlayerDmgCorrectRate_*` 0.8, `defFlickPower` 35, `dmgLv_*` 1, 5 s. 1850: `add*Status` +5 on every attribute, 60 s. No row's replace, cycle or atkOccurrence field names 1850: nothing links it to 1851 | 87.0 (was 0) |
+| Flare, O Serpent (5500) | 20000850 by event 331 (left twin 20000855) -> cycle 20000851 -> cycle 20000852 | 20000850: trigger, 0 s, gated on `invocationConditionsStateChange1` 323 (100620 "Hand Style - Right Hand", as Sacred Blade's 820). 20000851: 30 s, `motionInterval` 0.05, no effect column. 20000852: `fireAttackPower` 90, `isUseAtkParamAtkPowerCorrect` 1, `wepParamChange` 1, 0.1 s | 302.1 (was 0) |
+| Rancor Slash (5250) | 20000870 by event 66 over f0-69 of 040000 (left 20000872) -> cycle 20000871 -> atkOccurrence 20000874 | 20000870: 0 s, `motionInterval` 0, `isWaitModeDelete` 1. 20000871: `magicAttackPower` 20, `spCategory` 162, 0.25 s. 20000874: frost 80 and x1.2 damage taken on whoever the weapon hits, 30 s | 0 |
+| Starcaller Cry (1032) | on-hit rows of 040000's pull: 1859, 470, 6909 | 1859: `defPlayerDmgCorrectRate_*` 0.6, `defFlickPower` 35, `dmgLv_*` 1, 2.5 s. 470: "Gravity - Pull towards Caster", 0.1 s, no effect column. 6909: an accumulator | 0 |
+| Endure (700) | 1650 by event 331 (1655 on 040200; no FP 1651/1656) | `defPlayerDmgCorrectRate_*` 0.6, `defFlickPower` 35, `dmgLv_*` 1, 3.0 s (3.5 s) | 0 |
+
+Two defects, both fixed in the walk rather than per skill:
+
+- **Attribute adds were not a buff.** `AshTables.is_buff` matched `BUFF_FIELD_KEYS`, which had
+  `changeStrengthPoint` but none of the `add*Status` columns, so `skill_buffs` reached 1850 and
+  filed it as a marker. The eight columns `Buffs.STATS` sums are now in the list. Of the 86 rows
+  with an attribute add above 0, 1850 is the only one named `[Weapon]`; the rest are named for
+  items, armor, talismans, tears, a great rune and spirit-ash tuning, and four carry no name
+  (5010700, 6534010-6534012), so whether another skill applies one is not checked.
+- **A row kept on by a cycle had no duration.** `Table.buff_gain` drops a row that lives under
+  `REFRESHED_ROW_S` (2 s), since what refreshes it was not traced. Here it is: 20000851 re-applies
+  20000852 every 0.05 s, and 20000852 lives 0.1 s, so it never lapses while 20000851 lives
+  (talismans.md section 3b: `FUN_1404fae40` applies `cycleOccurrenceSpEffectId` and
+  `ActivateInterval` 0x1405011c0 re-arms it every `motionInterval` s; the same reading as
+  `er-mechanics-line-fit.World.cycled` for talismans). `Buffs.kept_on` gives such a row its
+  keeper's duration, counting only keepers in the same closure, and `buff_gain` uses it
+  (`BUFF_MODEL` buff-v4).
+
+The second fix moves two skills besides Flare, O Serpent, at the same stats (`MEASURED`, the table
+with `Buffs.kept_on` replaced by one that keeps nothing, then the real one):
+
+- Last Rites (Golden Epitaph): 69.0 -> 149.3. 1836 (60 s, `motionInterval` 0.06) keeps 1838
+  (`darkAttackPower` 25, 0.2 s) on.
+- Sacred Order (Treespear): 0 -> 21.0. 1841 (60 s, `motionInterval` 0.06, `spCategory` 162) keeps
+  1849 (`atkPlayerDmgCorrectRate_*` 1.025, 0.1 s) on; the left-hand 1843 (163) cycles the same
+  1849. So the earlier reading "1840 changes no hit on a player" was the same defect. 1849 is
+  `spCategory` 20 and carries `isDisableNetSync` 1; whether that flag stops it counting on a hit
+  against another player is not traced (`INFERRED` that it counts, as the row's
+  `atkPlayerDmgCorrectRate` columns suggest).
+
+What stays at 0, and why:
+
+- **Damage-taken cuts the table cannot value.** Oath of Vengeance's 1851 (x0.8 for 5 s), Endure's
+  1650/1655 (x0.6 for 3.0/3.5 s) and Starcaller Cry's 1859 (x0.6 for 2.5 s) cut the damage their
+  user takes from players, and add `defFlickPower` 35 and `dmgLv_*` 1 (poise and the smallest
+  reaction). The table and the `hit_skill` objective price damage dealt only, so these add 0 there.
+  No price is given for them here: what a cut is worth needs the opponent's hits it would cover,
+  which neither model has.
+- **Starcaller Cry's pull.** 470 has no effect column (`stateInfo` 398 only), so it adds no damage.
+- **Rancor Slash's magic.** 20000871's +20 magic and 20000874's frost are on the weapon only while
+  the trigger lives: 20000870 has `effectEndurance` 0 and no `motionInterval`, so it lasts the event
+  window (section 5: 0 means only the event window), and 20000871 ends 0.25 s after it. The window,
+  f0-69 of 040000, holds the cast's own two swings and nothing after them, so as a buff on later
+  hits it is worth 0. Those two swings, though, are scored without it: `skill_hits` adds no
+  in-animation weapon buff to the cast's own hits (melee MV 80/80/80/80/80 with no flat). That is a
+  gap in the hit model, not in `skill_buffs`, and it is not fixed here.
+- **Not established.** Whether a grease and Flare, O Serpent's fire share a slot: 20000851 is
+  `spCategory` 201 and 20000852 is 20, not the 162/163 weapon-buff slot, so `Scorer.skill_buff`
+  keeps the fire on a greased build. 20000852's `stateInfo` 62 is also on Fire Grease's 3160 and
+  Flaming Strike's 1776; whether that state excludes one of them is not traced (`INFERRED`).
+
+`MEASURED` 2026-12-02, `--conflict` on the 46 weapons whose own skill puts a buff on its user
+(`skill_buffs`), before (origin/main 04ee78bc) and after. S_comb STR/DEX/FTH (and MND/END where the
+conditioned floors moved); `buff` is `skill_buff` at the new S_comb, in HP.
+
+| weapon | skill | buff | S_comb before -> after |
+|---|---|---|---|
+| Gargoyle's Black Axe | War Cry (buff only) | 92.5 | STR 56 -> 67, FTH 25 -> 22, MND 15 -> 8, END 48 -> 47 |
+| Sword of Light | Light (hits and buff) | 93.3 | STR 34 -> 37, END 45 -> 42 |
+| Axe of Godfrey | Regal Roar (hits and buff) | 79.8 | STR 57 -> 58, DEX 35 -> 34 |
+| Commander's Standard, Dark Moon Greatsword, Golden Epitaph, Jellyfish Shield, Ornamental Straight Sword, Sword of Milos | buff only | 10.6 to 150.7 | unchanged (now spent for, and S_hit stays best); Golden Epitaph moves under buff-v4, below |
+| Helphen's Steeple, Inseparable Sword, Miquellan Knight's Sword, Dragon Halberd, Dragonscale Blade | hits and a flat-element buff | 227 to 350 | unchanged |
+
+The other 32 are unchanged. 24 are greased in the RL 150 sweep, so the skill the objective counts
+is a damaging ash with no buff, or one whose 162 buff the grease displaces (Lightning Slash). 8 are
+ungreased and the table gave their skill's buff nothing: Endure (Dragon Greatclaw), Golden Vow
+(Golden Halberd), Oath of Vengeance (Grafted Blade Greatsword), Flare, O Serpent (Serpent Flail),
+Rancor Slash (Spirit Sword, Spirit Glaive), Starcaller Cry (Starscourge Greatsword: 1859 is a
+damage-taken cut), and Bloodfiend's Fork, whose counted ash is Giant Hunt (no buff). Two of those
+were the walk's defects (the subsection above) and now price. `MEASURED` 2026-12-02 after both
+fixes, `--conflict --weapons "Grafted Blade Greatsword,Serpent Flail"` (259 s) and
+`--weapons "Golden Epitaph,Treespear"` (217 s). "Before" is S_hit, which was S_comb for the first
+two while their buff priced at 0; Golden Epitaph's S_comb under buff-v3 was S_hit (the row above):
+
+| weapon | skill | buff | S_comb before -> after |
+|---|---|---|---|
+| Grafted Blade Greatsword | Oath of Vengeance (buff only) | 66.5 | STR 78 -> 75, DEX 14 -> 17 |
+| Serpent Flail | Flare, O Serpent (buff only) | 307.4 | DEX 33 -> 52, FTH 55 -> 35, END 36 -> 37 |
+| Golden Epitaph | Last Rites (buff only) | 144.2 | STR 26 -> 28, DEX 25 -> 28, FTH 50 -> 45 |
+| Treespear | Sacred Order (buff only) | 0 | unchanged: greased in the sweep (Drawstring Golden Grease), and the grease holds 1841's 162 slot |
+
+The
+objective's value of a buff-only weapon now falls from the hit alone
+to half the hit plus half the buff (Commander's Standard 379.4 -> 195.0), which moves it down a
+`--conflict-report` ranking.
+
 ## Commands
 
 ```bash

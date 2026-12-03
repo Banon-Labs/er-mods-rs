@@ -42,7 +42,13 @@ Extra columns in `--json` rows, for `er-mechanics-combo-loadout.py`:
 
 `--variants` also sweeps Blood, Cold and Poison for weapons with an innate status and Cold for
 weapons that mount Waves of Darkness; `--status-weapons` sweeps the status ones for the weapons it
-names whatever their innate status; `--extra-weapons` adds weapons outside the build.
+names whatever their innate status; `--extra-weapons` adds weapons outside the build. `--left`
+names the weapon in the left hand: its resident SpEffects, and the swept weapon's own, reach every
+hit they gate on whatever the grip (`Table.held_rate`). `--talisman`, `--armor-gear` and
+`--consumable` name gear whose SpEffects price the hits too (`gear_rows`), none by default: worn,
+used before the engagement, or on from the first proc of the status whose presence gates them
+(Lord of Blood's Exultation, White Mask and Sacred Bloody Flesh on a bleed proc, `Table.proc_gates`).
+`--gear-report ASH` prints that ash's R2 strings with all of it, without each item, and with none.
 
 Ashes left out: those in `data/ash-blacklist.toml`, unique ones (an EquipParamGem row mountable on
 fewer than two weapon classes) and unobtainable ones (every row for the skill has sortId 999999).
@@ -142,8 +148,15 @@ STEP_FOLLOW_UP_SLOTS = ("roll_r1",)
 #:   buff still covers are not counted: the cast is charged once, against one engagement, the
 #:   way every damaging ash's score is one cast's;
 #: - a row with a duration under `Buffs`' `REFRESHED_ROW_S` that is not next-hit gets nothing, as
-#:   `Buffs.uptime` gives it none, and a row with `throwAttackParamChange` applies to critical hits
-#:   only: Determination's 1694 and Royal Knight's Resolve's 1704, `*AttackRate` 0.75, duration 0.
+#:   `Buffs.uptime` gives it none, unless another row of the skill keeps re-applying it
+#:   (`Buffs.kept_on`: a `cycleOccurrenceSpEffectId` every `motionInterval` s no longer than the
+#:   row's life), when it is timed on that keeper's duration (buff-v4: Flare, O Serpent's
+#:   20000852, `fireAttackPower` 90 for 0.1 s, kept on for 30 s by 20000851). A row with
+#:   `throwAttackParamChange` applies to critical hits only: Determination's 1694 and Royal
+#:   Knight's Resolve's 1704, `*AttackRate` 0.75, duration 0.
+#: - buff-v4 also counts attribute adds (`addStrengthStatus` and the other `Buffs.STATS` columns)
+#:   as a buff in `er-mechanics-ashes.AshTables.is_buff`: Oath of Vengeance's 1850, +5 to every attribute for
+#:   60 s, applied by its own event 66, which the walk had filed as a marker.
 #:
 #: Each copy is valued alone. Every weapon-buff ash here is `spCategory` 162 (163 on the left
 #: hand), one live entry per hand, so two of them never stack and a grease displaces them;
@@ -157,7 +170,118 @@ STEP_FOLLOW_UP_SLOTS = ("roll_r1",)
 #: (`Table.special_string`), against the plain R1 chain. Interrupt enters through
 #: `Table.chain_net` when the caller supplies one (`er-mechanics-combo-loadout.set_buff_values`
 #: does, from `er-mechanics-ash-interrupt.simulate`); the sweep alone compares raw HP a second.
-BUFF_MODEL = "buff-v3"
+#:
+#: buff-v5: every hit the table prices, plain or buffed, also takes the resident SpEffects of the
+#: weapons held in the selected slot of each hand (`Table.held_rate`): the carrier's own and the
+#: left hand's (`Table.left`), whatever the grip. The roar-empowered R2s Barbaric Roar and War Cry
+#: swap in are AtkParam rows carrying subcategory 106 (`REGULATION` 1.17.1, Pata 21510000:
+#: 302122950..302122969 for Barbaric Roar's, 302122980..302122996 for War Cry's, read through
+#: `er-mechanics-talismans.attack_subcategories`; the plain R2s 2122100..2122310 carry none), so
+#: a Highland Axe in either hand multiplies them by 1.10 (its resident 5141000, gated on 106/116).
+#: A bleeding weapon's window strings are played back to back over the engagement window, the
+#: gauge carried, and each bleed proc on the way adds its HP (`Table.chain_rate`), so a faster or
+#: heavier-building string is credited the procs it lands.
+BUFF_MODEL = "buff-v5"
+#: Gear a run can name (`Table.gear`; `--talisman`, `--armor-gear`, `--consumable`, since
+#: `--armor` already lists the pieces the poise is read from): where its SpEffects come from,
+#: `gear_rows`.
+GEAR_KINDS = ("talisman", "armor", "consumable")
+GEAR_FLAG = {"talisman": "talisman", "armor": "armor-gear", "consumable": "consumable"}
+#: Stat adds a gear row makes, the `add*Status` columns `CollectStatBuffs` reads into the effective
+#: stats (buffs.md section 2; `er-mechanics-buffs.STATS` names the same columns).
+GEAR_STAT_FIELDS = {"str": "addStrengthStatus", "dex": "addDexterityStatus", "int": "addMagicStatus",
+                    "fth": "addFaithStatus", "arc": "addLuckStatus"}
+#: Presence stateInfo -> the status whose proc starts it. A row gated on it
+#: (`invocationConditionsStateChange1..3`) is enabled only while its owner has an effect with that
+#: stateInfo (`FUN_1405013b0`, talismans.md section 3b, `VERIFIED`), and its
+#: `cycleOccurrenceSpEffectId` buff then runs its own `effectEndurance`. 379 is the blood-loss
+#: presence (row 501, from bullet 1000, 7 m radius, 0.5 s life): Lord of Blood's Exultation
+#: 321600 -> 321601 (20 s), White Mask 6068000 -> 6068001 (20 s) and Sacred Bloody Flesh 20501211
+#: -> 20501212 (30 s) all wait on it (`REGULATION` 1.17.1). That a bleed proc on the opponent
+#: fires the presence bullet is `INFERRED` (talismans.md section 3b, `er-mechanics-status.EXULTATIONS`).
+PRESENCE_STATUS = {379: "bleed"}
+
+
+def gear_rows(TL, tt, kind, name):
+    """([{"id", "gate", "status", "duration_s"}], [(SpEffect, why unpriced)]): the SpEffects item
+    `name` of `kind` (`GEAR_KINDS`) puts on its user's hits.
+
+    The roots are a talisman's `refId` and `residentSpEffectId1..4`, an armor piece's
+    `residentSpEffectId..3` (gate "worn"), or a consumable's `EquipParamGoods.refId_default`
+    (gate "used": its row runs `effectEndurance` from the use, and the table counts it on for the
+    whole engagement, `INFERRED`: used before the fight closes in, Sacred Bloody Flesh's 30 s
+    outlasting `BUFF_WINDOW_S`). Each root's `cycleOccurrenceSpEffectId` chain is followed; a row
+    gated on a `PRESENCE_STATUS` stateInfo makes the rows it cycles gate "proc", on for their own
+    `effectEndurance` from that status's proc (`Table.proc_gates`). A row gated on any other
+    presence, or reached through another link, is returned as unpriced, and so is a column the
+    table does not price (a flat `*AttackPower`, a non-physical `*AttackPowerRate`, a scaling
+    `change*Point`, `staminaAttackRate`)."""
+    PR = TL.PR
+    if kind == "talisman":
+        tal = tt.get(name)
+        if tal is None:
+            raise SystemExit(f"no talisman named {name!r}")
+        row = next(a for a in tt.all_rows if a["id"] == tal.id)
+        roots = [row["refId"]] + [row[f"residentSpEffectId{i}"] for i in range(1, 5)]
+        gate = "worn"
+    elif kind == "armor":
+        names = PR.row_names("EquipParamProtector")
+        fields = ["residentSpEffectId", "residentSpEffectId2", "residentSpEffectId3"]
+        row = next((r for r in PR.rows(PR.param_bytes(tt._files, "EquipParamProtector"), fields)[0]
+                    if names.get(r["id"]) == name), None)
+        if row is None:
+            raise SystemExit(f"no armor named {name!r}")
+        roots, gate = [row[f] for f in fields], "worn"
+    elif kind == "consumable":
+        names = PR.row_names("EquipParamGoods")
+        row = next((r for r in PR.rows(PR.param_bytes(tt._files, "EquipParamGoods"), ["refId_default", "refCategory"])[0]
+                    if names.get(r["id"]) == name and r["refCategory"] == 2), None)
+        if row is None:
+            raise SystemExit(f"no consumable named {name!r} that applies a SpEffect")
+        roots, gate = [row["refId_default"]], "used"
+    else:
+        raise SystemExit(f"gear kind {kind!r} is not one of {GEAR_KINDS}")
+    priced = (set(TL.ATTACK_RATE.values()) | set(TL.POWER_RATE) | set(GEAR_STAT_FIELDS.values())
+              | {"atkPlayerDmgCorrectRate_" + s for s in TL.EL_SUFFIX.values()})
+    out, unpriced, seen = [], [], set()
+
+    def attackish(f):
+        return (("AttackPower" in f or "AttackRate" in f or f.startswith("atkPlayerDmgCorrectRate_")
+                 or f in GEAR_STAT_FIELDS.values() or (f.startswith("change") and f.endswith("Point")))
+                and not f.startswith("atkEnemy"))
+
+    def walk(sid, g, status, via):
+        if sid is None or sid <= 0 or sid in seen or sid not in tt.sp:
+            return
+        seen.add(sid)
+        r = tt.sp[sid]
+        inv = {r.get(f"invocationConditionsStateChange{i}", 0) for i in (1, 2, 3)} - {0}
+        if inv - set(PRESENCE_STATUS):
+            g = "unmodelled"
+        elif inv:
+            g, status = "proc", PRESENCE_STATUS[next(iter(inv))]
+        nd = tt._nondefault(r)
+        cols = {f for f in nd if attackish(f)}
+        if cols:
+            if g == "unmodelled":
+                unpriced.append((sid, f"gated on presence stateInfo {sorted(inv)}, which no modelled proc starts"))
+            elif via not in ("root", "cycleOccurrenceSpEffectId"):
+                unpriced.append((sid, f"reached through {via}, an event the table does not model"))
+            else:
+                if cols & priced:
+                    out.append({"id": sid, "gate": g, "status": status, "duration_s": float(r["effectEndurance"])})
+                for f in sorted(cols - priced):
+                    unpriced.append((sid, f"{f} is not priced by the table"))
+        for f in TL.LINK_FIELDS:
+            v = r.get(f, -1)
+            if v and v > 0:
+                walk(v, g, status, f)
+
+    for root in roots:
+        walk(root, gate, None, "root")
+    return out, unpriced
+
+
 #: SpEffects whose presence swaps the R2 events for the skill's heavy special, with the
 #: `AttackRightHeavySpecialType` each writes (`VERIFIED`, c0000.hks `ExecAttack` heavy branch,
 #: docs/er-mechanics/chainsaw/fallback-test-plan.md section 6): Barbaric Roar 1681/1686, War Cry
@@ -240,6 +364,8 @@ AREA_CELL_M = 0.25
 
 
 _MODS = {}
+#: (talismans module, its `Talismans`) for `Table.held_rate`, read once per process.
+_TAL = []
 
 
 def _sibling(name, fname):
@@ -418,14 +544,17 @@ def window_defender() -> dict:
 
 
 class Table:
-    def __init__(self, weapon, affinity, stats, armor_names, bull_goat):
-        self.lev = S.LEV.Levers()
+    def __init__(self, weapon, affinity, stats, armor_names, bull_goat, levers=None):
+        # `levers`: an `er-mechanics-ash-levers.Levers` already built (`er-builds-optimize.skill_table`
+        # passes its own), so the skill tables are not decoded twice in one process.
+        self.lev = levers or S.LEV.Levers()
         self.art = AR.Tables(None)
         self.t = self.lev.t
         self.affinity, self.stats = affinity, stats
         self.set_weapon(weapon)
         self.bull_goat = bull_goat
         self.armor = self._armor(armor_names)
+        self.armor_names = list(armor_names)
         self.blacklist = tomllib.loads(BLACKLIST.read_text())
         #: Casts left out by `untimed_hits`, counted per ash and reported once (`untimed_summary`)
         #: instead of a line per weapon and grip.
@@ -452,6 +581,205 @@ class Table:
         self.max_hp = float(TARGET_HP)
         #: False leaves the HP cost out (the selftest's plain rows).
         self.price_hp = True
+        #: The EquipParamWeapon row in the left hand's selected slot, None for an empty hand. Its
+        #: resident SpEffects reach every hit of the carrier whatever its grip (`held_rate`).
+        self.left = None
+        self._held_rates = {}
+        #: Gear the run names, [(kind, name)] with kind in `GEAR_KINDS` (`--talisman`,
+        #: `--armor-gear`, `--consumable`); nothing by default, since an item that buys an effect is a choice. Its
+        #: rows price every hit through `held_rate` (`gear_model` has how each is gated).
+        self.gear = []
+        self._gear = None
+        self._ws = {}
+
+    def set_gear(self, gear):
+        """Wear `gear` ([(kind, name)]) from here on; the rates read with the old gear are dropped."""
+        self.gear = list(gear)
+        self._gear, self._held_rates, self._ws = None, {}, {}
+
+    def gear_model(self):
+        """`gear_rows` of every item in `gear`, folded: {"worn": [`Talisman`-shaped sources, every
+        hit], "proc": {item: (source, status, duration in frames)}, "stats": {stat: add while it
+        is worn or used}, "rows": [(item, SpEffect, gate, duration s)], "unpriced": [(item,
+        SpEffect, why)]}. Read once per `set_gear`."""
+        if self._gear is None:
+            TL, tt = self.talisman_tables()
+            out = {"worn": [], "proc": {}, "stats": {}, "rows": [], "unpriced": []}
+            for kind, name in self.gear:
+                rows, unpriced = gear_rows(TL, tt, kind, name)
+                out["unpriced"] += [(name, s, why) for s, why in unpriced]
+                for r in rows:
+                    out["rows"].append((name, r["id"], r["gate"], r["duration_s"]))
+                    src = TL.Talisman({"id": r["id"], "weight": 0.0, "accessoryGroup": ("gear", name, r["id"])}, name,
+                                      None, [TL.SpEffect(r["id"], tt.sp_names.get(r["id"]),
+                                                         tt._nondefault(tt.sp[r["id"]]), {}, r["gate"])])
+                    if r["gate"] == "proc":
+                        prev = out["proc"].get(name)
+                        frames = r["duration_s"] * FPS
+                        out["proc"][name] = (prev[0] + [src] if prev else [src], r["status"],
+                                             max(frames, prev[2]) if prev else frames)
+                    else:
+                        out["worn"].append(src)
+                        for stat, field in GEAR_STAT_FIELDS.items():
+                            v = int(tt.sp[r["id"]].get(field, 0) or 0)
+                            if v:
+                                out["stats"][stat] = out["stats"].get(stat, 0) + v
+            self._gear = out
+        return self._gear
+
+    def eff_stats(self):
+        """The damage stats a hit is read at: `stats` plus what the gear worn or used adds
+        (`add*Status`, which `CollectStatBuffs` folds into the effective stats before AR, buffs.md
+        section 2): Sacred Bloody Flesh's 20501210 `addLuckStatus` 10 is +10 ARC, for scaling and
+        for bleed build-up (`er-mechanics-status.weapon_status` reads the arcane at these stats)."""
+        # Read through `getattr`: `er-mechanics-weapon-embed.status_shim` runs `status_seq` on a
+        # namespace that carries `stats` and no gear.
+        adds = Table.gear_model(self)["stats"] if getattr(self, "gear", None) else {}
+        return {k: v + adds.get(k, 0) for k, v in self.stats.items()}
+
+    def weapon_status_at(self, two):
+        """`er-mechanics-status.weapon_status` of this weapon at `eff_stats`, read once per them."""
+        ST, st, _ = self.status_tables()
+        key = (self.weapon, self.affinity, self.level, tuple(sorted(self.eff_stats().items())), two)
+        if key not in self._ws:
+            self._ws[key] = ST.weapon_status(st, self.weapon, self.affinity, self.level, self.eff_stats(), two)
+        return self._ws[key]
+
+    def procs_along(self, hits, two, status="bleed"):
+        """The frames of every `status` proc along `hits` [(frame, AtkParam row, applications)] on
+        the table's status defender (`status_tables`: the median of `er-mechanics-status.
+        corpus_rows(rl=150)`, the RL 150 PvP corpus, its resistance in the status's group), the
+        gauge starting full and carried from hit to hit, so across back-to-back strings. The rule
+        is `er-mechanics-status.simulate`'s: build-up per hit is `hit_buildup` at `eff_stats`;
+        between hits the gauge refills by the status's `recover` per second (`FUN_14043ea30`); a
+        hit procs when `int(gauge) - build-up < 1` and puts the gauge back to full
+        (`FUN_14043de90`); while the proc row is live (its `effectEndurance`) a hit builds nothing
+        (`EXCLUSIVE_CATEGORY_MIN`)."""
+        ST, st, d = self.status_tables()
+        ws = self.weapon_status_at(two)
+        resist = float(d["resist"][ST.GROUP_OF[status]])
+        recover = st.recover[status]
+        row = ST.proc_row_for(st, ws, status)
+        lock = float(st.sp[row]["effectEndurance"]) * FPS if row else 0.0
+        gauge, last, until, out = resist, None, -math.inf, []
+        for f, atk_row, n in sorted(hits, key=lambda h: h[0]):
+            if last is not None:
+                gauge = min(resist, gauge + recover * (f - last) / FPS)
+            last = f
+            b = self.hit_buildup(st, ws, atk_row)[0].get(status, 0)
+            for _ in range(max(1, n)):
+                if not b or f < until:
+                    continue
+                if int(gauge) - b < 1:
+                    gauge, until = resist, f + lock
+                    out.append(f)
+                else:
+                    gauge -= b
+        return out
+
+    def first_proc(self, hits, two, status="bleed"):
+        """The frame of the first `status` proc along `hits` (`procs_along`), None when none."""
+        p = self.procs_along(hits, two, status)
+        return p[0] if p else None
+
+    def proc_hp(self, two, status="bleed"):
+        """HP one `status` proc takes from the `TARGET_HP` target: `er-mechanics-status.proc_effect`
+        of the weapon's own proc row (bleed on a Blood Pata: 385 of 1900), 0 without one."""
+        ST, st, _ = self.status_tables()
+        row = ST.proc_row_for(st, self.weapon_status_at(two), status)
+        return float(ST.proc_effect(st, row, TARGET_HP)["hp_total"]) if row else 0.0
+
+    def proc_gates(self, hits, two):
+        """Per hit of `hits` [(frame, attack row)], the frozenset of gear items whose trigger-gated
+        rows are on for it (`gear_model`'s "proc"): a row gated on a status presence is on from
+        each proc of that status in `hits` (`procs_along`) for its own duration, a later proc
+        renewing it, so a proc hit itself is not covered (`INFERRED`: the presence follows the hit
+        that empties the gauge)."""
+        proc = self.gear_model()["proc"] if self.gear else {}
+        if not proc:
+            return [frozenset()] * len(hits)
+        seq = [(f, a["atk_row"], max(1, a.get("own_sweep_hits") or 1)) for f, a in hits]
+        starts = {s: self.procs_along(seq, two, s) for s in {v[1] for v in proc.values()}}
+        out = []
+        for f, _ in hits:
+            out.append(frozenset(item for item, (_, s, frames) in proc.items()
+                                 if any(p < f <= p + frames for p in starts[s])))
+        return out
+
+    @staticmethod
+    def talisman_tables():
+        """(`er-mechanics-talismans`, its `Talismans`), read once per process (about 7 s)."""
+        if not _TAL:
+            TL = _sibling("er_mechanics_talismans", "er-mechanics-talismans.py")
+            _TAL.extend((TL, TL.Talismans()))
+        return _TAL[0], _TAL[1]
+
+    def held_rate(self, atk_row, two, pt, on=frozenset()):
+        """What the resident SpEffects of the held weapons put on one hit of this carrier, or None
+        when they put nothing: {"pre": {element: AR rate}, "post": {element: rate after defense},
+        "rows": the SpEffects applied}.
+
+        The held weapons are this carrier and `left`, the selected slot of each hand, whatever
+        the grip (`VERIFIED`, `er-mechanics-powerstance-guard.weapon_regen_add` has the
+        addresses). Their rows go through `er-mechanics-talismans.multipliers` like a talisman's,
+        gated on the hit's own AtkParam subcategories (`attack_subcategories`): a Highland Axe
+        (resident 5141000, `*AttackRate` 1.10 on subcategory 106 or 116) multiplies a roar R2 by
+        1.10 and leaves a plain R2 alone.
+
+        The worn or used gear (`gear_model`'s "worn") joins them on every hit, and the items in
+        `on` add their trigger-gated rows (`proc_gates` says which are on). Every row is one
+        SpEffect entry on the player, so the `atkPlayerDmgCorrectRate` columns multiply:
+        `CalculateAtkPlayerDmgCorrectRates` 0x1404f5080 takes their product over every active,
+        applicable entry (attack-rating.md section 5, `VERIFIED`). That the entries are all live
+        together is the add path's rule: Lord of Blood's 321601, White Mask's 6068001 and Sacred
+        Bloody Flesh's 20501212 are `spCategory` 20 with three ids, no clash (buffs.md section 3,
+        R2 (c)); its 20501210 is 151, which clashes only with another 151 body buff."""
+        key = (self.wid, self.left, tuple(self.gear), atk_row, two, pt, on)
+        if key not in self._held_rates:
+            TL, tt = self.talisman_tables()
+            g = self.gear_model() if self.gear else {"worn": [], "proc": {}}
+            srcs = (TL.held_weapons(tt, [self.left, self.wid]) + g["worn"]
+                    + [s for item in sorted(on) for s in g["proc"].get(item, ((),))[0]])
+            m = TL.multipliers(tt, srcs,
+                               {"subcategories": TL.attack_subcategories(tt, atk_row), "grip": "2h" if two else "1h",
+                                "hand": "right", "phys_type": pt, "pvp": True, "active": set(TL.TIMED.values()),
+                                "equip_weight": self.equip_weight() if g["worn"] else None})
+            post = {e: m["damage_rate"][e] * m["damage_correct"][e] for e in A.ELEMENTS}
+            pre = {e: m["power_rate"][e] for e in A.ELEMENTS}
+            same = all(v == 1.0 for v in post.values()) and all(v == 1.0 for v in pre.values())
+            self._held_rates[key] = None if same else {"pre": pre, "post": post,
+                                                       "rows": sorted({a[1] for a in m["applied"]})}
+        return self._held_rates[key]
+
+    def pvp_damage(self, hits, two):
+        """`A.pvp_damage` of `hits` on the RL150 defender, each hit also taking what the held
+        weapons' residents and the gear put on it (`held_rate`); a hit they change gets
+        `held_rows`. A cast's hits carry their frames, so the gear's trigger-gated rows reach the
+        ones after the cast's own first proc (`proc_gates`); a lone hit gets none."""
+        total = A.pvp_damage(self.t, self.wid, hits, self.defender, OPT.DEF)
+        gates = ([frozenset()] * len(hits) if not all("frame" in h for h in hits) else
+                 self.proc_gates([(h["frame"], {"atk_row": h["atk_row"], "own_sweep_hits": h.get("count", 1)})
+                                  for h in hits], two))
+        rated = [(h, self.held_rate(h["atk_row"], two, h["phys_type"], on)) for h, on in zip(hits, gates)]
+        if not any(r for _, r in rated):
+            return total
+        w = self.t.reg.weapon[self.wid]
+        for h, r in rated:
+            if not r:
+                continue
+            attack = {el: v * r["pre"].get(el, 1.0) * w.get(f"vsPlayerDmgCorrectRate_{A.VS_PLAYER[el]}", 1.0)
+                      for el, v in h["attack"].items()}
+            fr = self.t.final_rate.get(h["final_rate_id"]) if h["final_rate_id"] >= 0 else None
+            by = OPT.DEF.damage(attack, 100.0, self.defender, h["phys_type"], fr)["by_type"]
+            d = sum(v * r["post"].get(el, 1.0) for el, v in by.items())
+            if 0.0 < d < 1.0:
+                d = math.ceil(d)
+            h["pvp_damage"], h["pvp_damage_total"], h["held_rows"] = round(d, 1), d * h.get("count", 1), r["rows"]
+        total = 0.0
+        for h, ok in zip(hits, A.cast_mask(hits, lambda h: h["pvp_damage_total"])):
+            h["lands"] = ok
+            total += h["pvp_damage_total"] if ok else 0.0
+        return total
 
     def hp_cost(self, sid, two, stance):
         """(HP, cost rows, unpriced) one cast of skill `sid` takes from its user at `max_hp`
@@ -500,7 +828,7 @@ class Table:
             hit = {"attack": {el: ctx.ar_by[el] * mv[el] / 100.0 for el in A.ELEMENTS},
                    "final_rate_id": self.t.atk_extra.get(r["atk_row"], {}).get("finalDamageRateId", -1),
                    "atk_row": r["atk_row"], "count": max(1, r.get("own_sweep_hits") or 1)}
-            dmg = A.pvp_damage(self.t, self.wid, [hit], self.defender, OPT.DEF)
+            dmg = self.pvp_damage([hit], two)
             c = r["cancel_frame"]
             out.append({"slot": key, "hit": r["hit_windows"][0][0], "r1": c.get("r1"), "roll": c.get("dodge"),
                         "dmg": dmg, "attack": r})
@@ -598,21 +926,43 @@ class Table:
         sa = (self.t.final_rate.get(fid) or {}).get("saRate", 1.0) if fid is not None and fid >= 0 else 1.0
         return attack["poise_damage"] * 10.0 * sa
 
-    def chain_rate(self, hits, end, windows, hp):
-        """HP a second of a chain: `hits` [(frame, attack row)] each worth `hp(attack row)`, from
-        the press to the roll cancel `end`, netted against the opponent through `chain_net`
-        when one is set."""
-        vals = [hp(a) for _, a in hits]
+    def gear_window(self, hits, end, windows, two=False):
+        """(hits, end, windows) of a chain played back to back over one engagement window
+        (`BUFF_WINDOW_S`) when the weapon bleeds (`proc_hp`) or the gear has trigger-gated rows:
+        one chain may not proc, the gauge carries into the next, and the rows a proc turns on
+        cover the chains after it. Otherwise the chain is left as it is; a whole number of chains
+        has the same HP a second as one."""
+        if not hits or not end or not ((self.gear and self.gear_model()["proc"]) or self.proc_hp(two)):
+            return hits, end, windows
+        n = max(1, math.ceil(BUFF_WINDOW_S * FPS / end))
+        return ([(f + k * end, a) for k in range(n) for f, a in hits], end * n,
+                [(s + k * end, e + k * end, *r) for k in range(n) for s, e, *r in windows])
+
+    def chain_rate(self, hits, end, windows, hp, two=False):
+        """HP a second of a chain: `hits` [(frame, attack row)] each worth `hp(attack row, on)`
+        (`on`: the gear items `proc_gates` turns on for that hit), from the press to the roll
+        cancel `end`, netted against the opponent through `chain_net` when one is set. With
+        trigger-gated gear the chain is played over the engagement window (`gear_window`).
+
+        A bleeding weapon's procs along the window (`procs_along`) add `proc_hp` each. Netted, a
+        proc is credited at the share of the chain's HP the net keeps (`INFERRED`: a proc lands
+        as often as the hits that build it)."""
+        hits, end, windows = self.gear_window(hits, end, windows, two)
+        vals = [hp(a, on=on) for (_, a), on in zip(hits, self.proc_gates(hits, two))]
+        procs = self.proc_hp(two) * len(self.procs_along(
+            [(f, a["atk_row"], max(1, a.get("own_sweep_hits") or 1)) for f, a in hits], two)) if self.proc_hp(two) else 0.0
         if self.chain_net is not None:
             net = self.chain_net([(f, self.hit_poise(a), v) for (f, a), v in zip(hits, vals)], windows, end)
+            net += procs * max(0.0, net / sum(vals)) if sum(vals) > 0 else 0.0
         else:
-            net = sum(vals)
+            net = sum(vals) + procs
         return net / (end / FPS) if end else 0.0
 
-    def special_string(self, sp, hp):
-        """Best (HP a second, label, end frame) of the heavy-special R2s `sp` (`special_r2`): R2 #1
-        alone, R2 #1 then R2 #2 pressed at #1's R2 cancel (`INFERRED`: buffered, as the R1
-        strings are), or the charged R2 #1; each to its last roll cancel. None without one."""
+    def special_string(self, sp, hp, two=False):
+        """Best (HP a second, label, end frame, hits, windows) of the heavy-special R2s `sp`
+        (`special_r2`): R2 #1 alone, R2 #1 then R2 #2 pressed at #1's R2 cancel (`INFERRED`:
+        buffered, as the R1 strings are), or the charged R2 #1; each to its last roll cancel.
+        None without one. `hp(attack row, on)` as `chain_rate` takes it."""
         cands = []
         a = sp.get("r2_1")
         if a:
@@ -627,10 +977,36 @@ class Table:
             cands.append(("charged R2", c["hits"], c["roll"], c["windows"]))
         best = None
         for label, hits, end, wins in cands:
-            r = self.chain_rate(hits, end, wins, hp)
+            r = self.chain_rate(hits, end, wins, hp, two)
             if best is None or r > best[0]:
-                best = (r, label, end)
+                best = (r, label, end, hits, wins)
         return best
+
+    def string_hp(self, hits, end, windows, hp, two=False):
+        """One chain and the engagement window it is played over, in game terms: {"string_hp":
+        HP of one chain from a full gauge, its bleed procs included ("string_procs" of them),
+        "window_hp": HP of the chains played back to back over `BUFF_WINDOW_S` (a whole number of
+        chains, `window_s` long), the gauge carried from chain to chain, every proc in it
+        ("procs") at `proc_hp` included, "hit_hp": the window's hits alone, "proc_s": seconds from
+        the window's first press to its first bleed proc (None: none in the window),
+        "after_proc_hp": the window's hits and procs after that proc, "proc_hp": HP one bleed proc
+        takes from the `TARGET_HP` target}. Raw HP, not netted against the opponent's replies."""
+        def seq(hs):
+            return [(f, a["atk_row"], max(1, a.get("own_sweep_hits") or 1)) for f, a in hs]
+        php = self.proc_hp(two)
+        one_procs = self.procs_along(seq(hits), two) if php else []
+        one = sum(hp(a, on=on) for (_, a), on in zip(hits, self.proc_gates(hits, two))) + php * len(one_procs)
+        n = max(1, math.ceil(BUFF_WINDOW_S * FPS / end)) if end else 1
+        long = [(f + k * end, a) for k in range(n) for f, a in hits]
+        vals = [hp(a, on=on) for (_, a), on in zip(long, self.proc_gates(long, two))]
+        procs = self.procs_along(seq(long), two) if php else []
+        p = procs[0] if procs else None
+        after = (sum(v for (f, _), v in zip(long, vals) if f > p) + php * (len(procs) - 1)) if p is not None else 0.0
+        return {"string_hp": round(one, 1), "string_procs": len(one_procs),
+                "window_hp": round(sum(vals) + php * len(procs), 1), "hit_hp": round(sum(vals), 1),
+                "procs": len(procs), "window_s": round(n * end / FPS, 2),
+                "proc_s": round(p / FPS, 2) if p is not None else None, "after_proc_hp": round(after, 1),
+                "proc_hp": round(php)}
 
     def gates(self, sid, prof):
         D = _disengage()
@@ -744,7 +1120,7 @@ class Table:
         """(weapon status, {status: total build-up}, {status: first row that built it}, [{status:
         build-up} per landed hit, in order]) of the cast's hits plus the string's R1s."""
         ST, st, d = self.status_tables()
-        ws = ST.weapon_status(st, self.weapon, self.affinity, self.level, self.stats, two)
+        ws = ST.weapon_status(st, self.weapon, self.affinity, self.level, Table.eff_stats(self), two)
         build, first, seq = {}, {}, []
         for atk_row, n, bullet in ([(h["atk_row"], h.get("count", 1), h.get("bullet")) for h in hits]
                                    + [(s["attack"]["atk_row"], max(1, len(s["attack"].get("hit_windows") or [])),
@@ -806,13 +1182,19 @@ class Table:
             self._buff = (B, m, atk, occ)
         return self._buff
 
-    def follow_damage(self, ctx, attack, pt, pre=None, flat=None, post=None):
+    def follow_damage(self, ctx, attack, pt, pre=None, flat=None, post=None, on=frozenset()):
         """PvP damage of one follow-up attack row (`r1_slots`' `attack`) on the RL150 defender, the
         way `er-builds-pvp.slot_hit` takes a buff: `pre[e]` scales the AR before the motion value,
         `flat[e]` is added after it, `post[e]` multiplies each element after defense. With none
-        of them it is the slot's own `dmg`."""
+        of them it is the slot's own `dmg`. The held weapons' residents (`held_rate`) join `pre`
+        and `post`, on the plain hit as on the buffed one; `on` names the gear items whose
+        trigger-gated rows are on for this hit (`proc_gates`)."""
         mv = {"physical": attack["mv_phys"], "magic": attack["mv_mag"], "fire": attack["mv_fire"],
               "lightning": attack["mv_light"], "holy": attack["mv_holy"]}
+        held = self.held_rate(attack["atk_row"], ctx.two_handed, pt, on)
+        if held:
+            pre = {el: (pre or {}).get(el, 1.0) * held["pre"][el] for el in A.ELEMENTS}
+            post = {el: (post or {}).get(el, 1.0) * held["post"][el] for el in A.ELEMENTS}
         w = self.t.reg.weapon[self.wid]
         hit = {el: (ctx.ar_by[el] * mv[el] / 100.0 * (pre or {}).get(el, 1.0) + (flat or {}).get(el, 0.0))
                * w.get(f"vsPlayerDmgCorrectRate_{A.VS_PLAYER[el]}", 1.0) for el in A.ELEMENTS}
@@ -852,11 +1234,16 @@ class Table:
         # `atkOccurrenceSpEffectId` (Chilling Mist's 826 -> 880, frost 60 on whoever is hit) is
         # kept too. The buff row's own `freezeAttackPower` 30 builds nothing: the hit path
         # dispatches on `stateInfo` (`er-mechanics-status.row_status`), and 826 is 152.
-        for i in dict.fromkeys(i for r in roots for i, _ in m._closure([r])):
+        # A short row another row of the closure keeps re-applying lives as long as that keeper
+        # (`Buffs.kept_on`): Flare, O Serpent's +90 fire 20000852 (0.1 s) is cycled every 0.05 s by
+        # its 30 s 20000851, so it is a 30 s timed row, not a refreshed one.
+        closure = list(dict.fromkeys(i for r in roots for i, _ in m._closure([r])))
+        kept, keep_map = m.kept_on(closure), m.keepers(closure)
+        for i in closure:
             if not (m.relevant(i) or occ.get(i, -1) > 0):
                 continue
             row = m.sp[i]
-            d = row["effectEndurance"]
+            d = kept.get(i, row["effectEndurance"])
             if row["throwAttackParamChange"]:
                 continue
             if m.one_hit(i):
@@ -865,15 +1252,16 @@ class Table:
                 groups.setdefault(("timed", d), []).append(i)
         horizon_mean = sum(B.FIGHT_SECONDS) / len(B.FIGHT_SECONDS)
         ST, st, _ = self.status_tables()
-        ws = ST.weapon_status(st, self.weapon, self.affinity, self.level, self.stats, two)
+        ws = ST.weapon_status(st, self.weapon, self.affinity, self.level, self.eff_stats(), two)
         ratio = [None]
         build, first, best = {}, {}, None
         out = {"model": BUFF_MODEL, "rows": [], "kind": None, "duration_s": 0.0, "hits": 0.0, "window_s": 0.0,
                "per_hit": 0.0, "added": 0.0, "status_hp": {}, "mult": 1.0}
 
-        def gain(ids, slot):
+        def gain(ids, slot, on=frozenset()):
             """(HP the rows add to one `slot` hit, the rows that passed the hand gate, the
-            build-up they add {status: amount}, the slot's plain damage)."""
+            build-up they add {status: amount}, the slot's plain damage), with the gear items
+            `on` names turned on for it (`proc_gates`)."""
             attack = slot["attack"]
             pt = A.phys_type(self.t, self.wid, attack["atk_row"])
             by = atk_by.get(attack["atk_row"], {})
@@ -882,17 +1270,18 @@ class Table:
                                  by_rate=by.get("spEffectAtkPowerCorrectRate_byRate", 100),
                                  by_dmg=by.get("spEffectAtkPowerCorrectRate_byDmg", 100))
             used = [i for i, _ in c["entries"]]
-            plain = self.follow_damage(ctx, attack, pt)
+            plain = self.follow_damage(ctx, attack, pt, on=on)
             if not used:
                 return 0.0, used, {}, plain        # the hand gate refused it (the left-hand twin)
             pre = dict(c["ar_rate"])
             if any(c["stats"].values()) or any(c["rate_points"].values()):
                 if ratio[0] is None:
-                    ratio[0] = B.ar_stat_ratio(self.weapon, self.affinity, self.level, self.stats, two, self.art)
+                    ratio[0] = B.ar_stat_ratio(self.weapon, self.affinity, self.level, self.eff_stats(), two,
+                                               self.art)
                 sr = ratio[0](c["stats"], c["rate_points"])
                 pre = {e: v * sr.get(e, 1.0) for e, v in pre.items()}
             post = {e: c["pvp_rate"][e] * c["atk_rate"][e] for e in A.ELEMENTS}
-            add = self.follow_damage(ctx, attack, pt, pre, c["flat_add"], post) - plain
+            add = self.follow_damage(ctx, attack, pt, pre, c["flat_add"], post, on) - plain
             status = {}
             for i in used:
                 o = occ.get(i, -1)
@@ -938,17 +1327,20 @@ class Table:
                     t += s["r1"] or 0.0
                 cache = {}
 
-                def hp(attack, buffed=True):
-                    k = (attack["atk_row"], buffed)
+                def hp(attack, buffed=True, on=frozenset()):
+                    k = (attack["atk_row"], buffed, on)
                     if k not in cache:
-                        a, _, _, p = gain(ids, {"attack": attack})
+                        a, _, _, p = gain(ids, {"attack": attack}, on)
                         cache[k] = p + a if buffed else p
                     return cache[k]
 
-                plain_r1 = self.chain_rate(hits, sc[3], wins, lambda x: hp(x, False))
-                plain_r2 = self.special_string(self.special_r2(None, two), lambda x: hp(x, False))
-                buffed_r1 = self.chain_rate(hits, sc[3], wins, hp)
-                r2 = self.special_string(sp, hp)
+                def plain_hp(attack, on=frozenset()):
+                    return hp(attack, False, on)
+
+                plain_r1 = self.chain_rate(hits, sc[3], wins, plain_hp, two)
+                plain_r2 = self.special_string(self.special_r2(None, two), plain_hp, two)
+                buffed_r1 = self.chain_rate(hits, sc[3], wins, hp, two)
+                r2 = self.special_string(sp, hp, two)
                 # Without the buff the window plays the better of the plain R1 chain and the plain
                 # R2, with it the better of the buffed R1 chain and the swapped-in R2; a string
                 # that nets less than nothing is not thrown (`INFERRED`), so each side is at least 0.
@@ -960,7 +1352,12 @@ class Table:
                             "plain_rate": round(plain_r1, 1),
                             "plain_r2_rate": round(plain_r2[0], 1) if plain_r2 else None,
                             "netted": self.chain_net is not None,
-                            "window": "R2" if r2 and r2[0] > buffed_r1 else "R1"}
+                            "window": "R2" if r2 and r2[0] > buffed_r1 else "R1",
+                            # The same strings in game terms (`string_hp`): one string's HP, the
+                            # engagement window's, its first bleed proc and the HP after it.
+                            "r2_hp": self.string_hp(r2[3], r2[2], r2[4], hp, two) if r2 else None,
+                            "plain_r2_hp": (self.string_hp(plain_r2[3], plain_r2[2], plain_r2[4], plain_hp, two)
+                                            if plain_r2 else None)}
             rep_add, used, _, plain = gain(ids, rep)
             if not used:
                 continue
@@ -977,10 +1374,20 @@ class Table:
                     out["special"] = spec_out
             out["added"] += added
         out["added"] = round(out["added"], 1)
+        # The rows that keep a counted row on (`Buffs.kept_on`), down every level: a caller that
+        # asks which slot a buff needs reads these too, since a row dies with its keeper (Sacred
+        # Order's 1849 is `spCategory` 20, its keeper 1841 is 162, the grease's slot).
+        held, todo = [], [i for i in out["rows"] if i in kept]
+        while todo:
+            for p in keep_map.get(todo.pop(), ()):
+                if p not in held:
+                    held.append(p)
+                    todo.append(p)
+        out["keepers"] = held
         out["status_hp"] = self.buildup_hp(ws, build, first) if build else {}
         return out
 
-    def _armor(self, names):
+    def _armor(self, names, field="toughnessCorrectRate"):
         names = set(names)
         rows = S.OPT.AR.EPR.rows(S.OPT.AR.EPR.param_bytes(S.OPT.AR.EPR.load(None), "EquipParamProtector"),
                                  None, strict=False)[0]
@@ -989,11 +1396,29 @@ class Table:
         for r in rows:
             n = row_names.get(r["id"])
             if n in names and n not in found:
-                found[n] = r["toughnessCorrectRate"]
+                found[n] = r[field]
         missing = names - set(found)
         if missing:
             raise SystemExit(f"armor not found: {sorted(missing)}")
         return sum(found.values())
+
+    def equip_weight(self):
+        """The equipped weight Blue Dancer Charm reads (`er-mechanics-talismans.blue_dancer_factor`:
+        weapons, armor and talismans, absolute): the armor the table is read on (`--armor`), the
+        armor gear, the carrier and `left`, and the talismans in `gear` (`EquipParamWeapon` /
+        `EquipParamProtector` / `EquipParamAccessory` weight). The weapons in the other four
+        slots are not known here and count 0, so a kit that carries them weighs more."""
+        TL, tt = self.talisman_tables()
+        if getattr(self, "_armor_weight", None) is None:
+            self._armor_weight = {}
+        key = tuple(sorted(self.armor_names + [n for k, n in self.gear if k == "armor"]))
+        if key not in self._armor_weight:
+            self._armor_weight[key] = self._armor(set(key), "weight")
+        w = self._armor_weight[key]
+        for wid in (self.wid, self.left):
+            if wid is not None:
+                w += float(self.art.weapons.get(wid, {}).get("weight", 0.0) or 0.0)
+        return w + sum(tt.get(n).weight for k, n in self.gear if k == "talisman" and tt.get(n))
 
     def travel(self, root):
         if root not in self._travel:
@@ -1045,7 +1470,8 @@ class Table:
         return best + (round(sum(volume.values()), 3) if volume else None,) if best else None
 
     def contexts(self, two):
-        st = {k: self.stats[k] for k in S.DAMAGE_STATS}
+        eff = self.eff_stats()
+        st = {k: eff[k] for k in S.DAMAGE_STATS}
         return (A.WeaponContext(self.weapon, self.affinity, stats=st, two_handed=two, ar_tables=self.art),
                 A.WeaponContext(self.weapon, self.affinity, level=0, stats=st, two_handed=two,
                                 ar_tables=self.art))
@@ -1176,7 +1602,7 @@ class Table:
                         elif name in CAMOUFLAGE_SKILLS:
                             out[-1]["hidden_beyond_m"] = camouflage_m(CAMOUFLAGE_SKILLS[name])
                         continue
-                    A.pvp_damage(self.t, self.wid, hits, self.defender, OPT.DEF)
+                    self.pvp_damage(hits, two)
                     bullets = [h for h in hits if h["kind"] == "bullet"]
                     if name in MELEE_BULLET:
                         cat, scored = "melee bullet", hits
@@ -1192,8 +1618,8 @@ class Table:
                             if not any(h["kind"] == "melee" for h in hits):
                                 continue
                             cat, scored = "non-bullet", hits
-                    dmg = A.pvp_damage(self.t, self.wid, scored, self.defender, OPT.DEF)
-                    A.pvp_damage(self.t, self.wid, hits, self.defender, OPT.DEF)
+                    dmg = self.pvp_damage(scored, two)
+                    self.pvp_damage(hits, two)
                     first, last = min(h["frame"] for h in scored), max(h["frame"] for h in scored)
                     contrib = {}
                     for h in hits:
@@ -1535,8 +1961,46 @@ def buff_selftest(check):
           [h[1]["mv_phys"] for h in sp["r2_1c"]["hits"]], [175])
     check("Barbaric Roar's R2 is another clip (type 0)", tab.special_r2(0, False)["r2_1"]["hits"][0][1]["atk_row"]
           != sp["r2_1"]["hits"][0][1]["atk_row"], True)
+    # A Highland Axe in the left hand (resident 5141000: `*AttackRate` 1.10 on subcategory 106 or
+    # 116) reaches Barbaric Roar's R2 rows (subcategory 106) whatever the right hand's grip, and
+    # leaves the plain R2 (no subcategory) alone; the carrier holds nothing that changes either.
+    axe = tab.art.find_weapon("Highland Axe")
+    ctx2h, _ = tab.contexts(True)
+    roar1, plain1 = tab.special_r2(0, False)["r2_1"]["hits"][0][1], tab.special_r2(None, False)["r2_1"]["hits"][0][1]
+    roar2 = tab.special_r2(0, True)["r2_1"]["hits"][0][1]
+
+    def held_ratio(c, attack):
+        pt = A.phys_type(tab.t, tab.wid, attack["atk_row"])
+        tab.left = None
+        bare = tab.follow_damage(c, attack, pt)
+        tab.left = axe
+        held = tab.follow_damage(c, attack, pt)
+        tab.left = None
+        return round(held / bare, 4)
+    check("Highland Axe left: Barbaric Roar's R2 x1.10, the plain R2 x1.00, the two-handed roar R2 x1.10",
+          (held_ratio(ctx, roar1), held_ratio(ctx, plain1), held_ratio(ctx2h, roar2)), (1.1, 1.0, 1.1))
+
+    def swept(attack, left):
+        tab.left = left
+        mv = {"physical": attack["mv_phys"], "magic": attack["mv_mag"], "fire": attack["mv_fire"],
+              "lightning": attack["mv_light"], "holy": attack["mv_holy"]}
+        h = {"attack": {el: ctx.ar_by[el] * mv[el] / 100.0 for el in A.ELEMENTS}, "atk_row": attack["atk_row"],
+             "final_rate_id": tab.t.atk_extra.get(attack["atk_row"], {}).get("finalDamageRateId", -1), "count": 1}
+        d = tab.pvp_damage([h], False)
+        tab.left = None
+        return d, h.get("held_rows")
+    (d0, r0), (d1, r1h) = swept(roar1, None), swept(roar1, axe)
+    check("pvp_damage (sweep rows): the left Highland Axe's 5141000 makes a roar R2 hit x1.10",
+          (round(d1 / d0, 4), r0, r1h), (1.1, None, [5141000]))
+    tab.left = axe
+    br = gain("Barbaric Roar")["special"]
+    tab.left = None
+    br0 = gain("Barbaric Roar")["special"]
+    check("Barbaric Roar with a left Highland Axe: the swapped-in R2 string x1.10, the plain R2 unchanged",
+          (abs(br["r2_rate"] / br0["r2_rate"] - 1.1) < 0.002, br["plain_r2_rate"] == br0["plain_r2_rate"]), (True, True))
     check("War Cry records its R2 against the R1 chain", sorted(w["special"]), sorted(
-        ["type", "r2", "r2_end", "r2_rate", "r1_rate", "plain_rate", "plain_r2_rate", "netted", "window"]))
+        ["type", "r2", "r2_end", "r2_rate", "r1_rate", "plain_rate", "plain_r2_rate", "netted", "window",
+         "r2_hp", "plain_r2_hp"]))
     pr = tab.special_r2(None, False)
     check("special_r2(None): the plain R2 is 030500 released at f10, then 030505's hit at f12",
           (pr["r2_1"]["lead"], pr["r2_1"]["hits"][0][0], pr["r2_1"]["hits"][0][1]["mv_phys"]), (10.0, 22.0, 125))
@@ -1565,6 +2029,462 @@ def buff_selftest(check):
     check("War Cry on a 2H Executioner's Greataxe: the window is the R2 string",
           (g2["special"]["window"], g2["special"]["r2_rate"] > g2["special"]["r1_rate"]), ("R2", True))
     tab.set_weapon("Stone Club", "Heavy")
+    gear_selftest(tab, check)
+
+
+def talisman_pick_selftest(tab, check):
+    """`talisman_candidates`, `kit_rate` and `pick_talismans` on kits of a Blood Pata (2H) and a
+    Heavy Longsword (1H), on `tab`'s stats with no other gear."""
+    lobe, claw, bg = "Lord of Blood's Exultation", "Claw Talisman", "Bull-Goat's Talisman"
+    tab.set_gear([])
+    blood = [kit_entry("Pata", "Blood", True)]
+    plain = [kit_entry("Longsword", "Heavy", False)]
+    mixed = [kit_entry("Pata", "Blood", True, 0.5), kit_entry("Longsword", "Heavy", False, 0.5)]
+    cb, cp = talisman_candidates(tab, blood, poise=False), talisman_candidates(tab, plain, poise=False)
+    check("talisman_candidates: Lord of Blood's is a candidate on an all-Blood kit and never on a kit with no "
+          "status weapon", (lobe in cb, lobe in cp), (True, False))
+    p = pick_talismans(tab, blood, slots=1, cands=[lobe, claw])
+    s = p["slots"][0]
+    check("pick_talismans: the all-Blood kit takes Lord of Blood's over Claw (no jump in its strings), by its whole gain",
+          (s["pick"], s["gain"] > 0, s["runner_up"], s["margin"] == round(s["gain"] - s["runner_gain"], 1)),
+          (lobe, True, claw, True))
+    gain = {n: kit_rate(tab, k, [lobe]) - kit_rate(tab, k, []) for n, k in (("blood", blood), ("mixed", mixed))}
+    check("kit_rate: on a half-Blood kit Lord of Blood's is worth half its all-Blood value (the bleed share)",
+          round(gain["mixed"] / gain["blood"], 6) if gain["blood"] else None, 0.5)
+    p0 = round(tab.armor * 1000)
+
+    def factory(poise):
+        return lambda hits, wins, end: sum(h for _, _, h in hits) * (1.0 if poise > p0 else 0.5)
+    check("kit_rate: Bull-Goat's is worth nothing un-netted and its poise's trades when netted",
+          (kit_rate(tab, blood, [bg]) == kit_rate(tab, blood, []),
+           kit_rate(tab, blood, [bg], factory) > kit_rate(tab, blood, [], factory)), (True, True))
+    p2 = pick_talismans(tab, blood, named=["Shard of Alexander"], slots=2, cands=["Warrior Jar Shard", lobe])
+    check("pick_talismans: a talisman of a worn one's accessoryGroup is never tried (Warrior Jar Shard beside "
+          "Shard of Alexander)", ("Warrior Jar Shard" in p2["chosen"], p2["slots"][0]["runner_up"],
+                                  p2["chosen"]), (False, None, ["Shard of Alexander", lobe]))
+    check("pick_talismans: the audit prices each worn talisman against its best swap",
+          [a["worn"] for a in p2["audit"]], ["Shard of Alexander", lobe])
+    # Blue Dancer Charm reads the equipped weight; un-weighed it would be the full x1.15.
+    TL, tt = tab.talisman_tables()
+    keep_w = (tab.weapon, tab.affinity)
+    tab.set_weapon("Pata", "Blood")
+    tab.set_gear([("talisman", "Blue Dancer Charm")])
+    ctx_, _ = tab.contexts(True)
+    row_ = next(s for s in tab.r1_slots(True, ctx_) if s["slot"] == "r1_1")["attack"]["atk_row"]
+    w = tab.equip_weight()
+    got = tab.held_rate(row_, True, "standard")
+    want = TL.multipliers(tt, ["Blue Dancer Charm"], {"equip_weight": w})["power_rate"]["physical"]
+    check(f"held_rate: Blue Dancer Charm at the table's {w:.1f} equipped weight (armor, weapons, talismans), "
+          "not at its full x1.15", (round(got["pre"]["physical"] if got else 1.0, 4), w > tab._armor(tab.armor_names, "weight")),
+          (round(want, 4), True))
+    tab.set_gear([])
+    tab.set_weapon(*keep_w)
+    rm = [kit_entry("Pata", "Blood", True, 1.0, "Barbaric Roar")]
+    sid = tab.t.find_arts("Barbaric Roar")
+    r2 = []
+    for g in ([], [("talisman", "Roar Medallion")]):
+        tab.set_gear(g)
+        row = [x for x in tab.rows([True], only={sid}) if x["ash"] == "Barbaric Roar"][0]
+        r2.append(row["buff"]["special"]["r2_rate"])
+    tab.set_gear([])
+    check("Roar Medallion raises Barbaric Roar's swapped-in R2 (every hit carries 106), by under its x1.15 once "
+          "bleed procs it does not touch are counted", 1.0 < r2[1] / r2[0] <= 1.1501, True)
+    check("talisman_candidates: Roar Medallion and Bull-Goat's are candidates on a Barbaric Roar kit with netting",
+          {"Roar Medallion", bg} <= set(talisman_candidates(tab, rm, poise=True)), True)
+
+
+def gear_selftest(tab, check):
+    """Selectable gear (`gear_rows`, `Table.gear_model`, `held_rate`, `first_proc`, `proc_gates`,
+    `string_hp`) on a Blood Pata, two-handed, ARC 40 (1.17.1 regulation)."""
+    TL, tt = tab.talisman_tables()
+    lobe, mask, flesh = (("talisman", "Lord of Blood's Exultation"), ("armor", "White Mask"),
+                         ("consumable", "Sacred Bloody Flesh"))
+    got = {n: [(r["id"], r["gate"], r["status"], r["duration_s"]) for r in gear_rows(TL, tt, k, n)[0]]
+           for k, n in (lobe, mask, flesh)}
+    check("gear_rows: Lord of Blood's 321601 and White Mask's 6068001 on a bleed proc for 20 s; Sacred Bloody "
+          "Flesh's 20501210 used for 30 s, then 20501212 on a bleed proc for 30 s", got,
+          {lobe[1]: [(321601, "proc", "bleed", 20.0)], mask[1]: [(6068001, "proc", "bleed", 20.0)],
+           flesh[1]: [(20501210, "used", None, 30.0), (20501212, "proc", "bleed", 30.0)]})
+    keep = (tab.weapon, tab.affinity, dict(tab.stats), list(tab.gear), tab.left)
+    try:
+        tab.set_weapon("Pata", "Blood")
+        tab.stats = dict(tab.stats, arc=40)
+        ctx, _ = tab.contexts(True)
+        r1 = next(s for s in tab.r1_slots(True, ctx) if s["slot"] == "r1_1")["attack"]
+        pt = A.phys_type(tab.t, tab.wid, r1["atk_row"])
+
+        def post(gear, on=frozenset()):
+            tab.set_gear(gear)
+            r = tab.held_rate(r1["atk_row"], True, pt, on)
+            return round(r["post"]["physical"], 4) if r else 1.0
+        check("held_rate: a trigger-gated row is off until its item is on, and the PvP rates multiply "
+              "(1.12 x 1.06; 1.07 used, x 1.18 on)",
+              (post([lobe, mask]), post([lobe, mask], frozenset({lobe[1]})),
+               post([lobe, mask], frozenset({lobe[1], mask[1]})), post([flesh]), post([flesh], frozenset({flesh[1]}))),
+              (1.0, 1.12, round(1.12 * 1.06, 4), 1.07, round(1.07 * 1.18, 4)))
+        tab.set_gear([])
+        st_ = tab.status_tables()[1]
+        b0 = tab.hit_buildup(st_, tab.weapon_status_at(True), r1["atk_row"])[0]["bleed"]
+        tab.set_gear([flesh])
+        b1 = tab.hit_buildup(st_, tab.weapon_status_at(True), r1["atk_row"])[0]["bleed"]
+        check("Sacred Bloody Flesh used: ARC +10 (addLuckStatus 10) for scaling and for bleed build-up",
+              (tab.eff_stats()["arc"], b1 > b0, tab.contexts(True)[0].ar_by["physical"] > ctx.ar_by["physical"]),
+              (50, True, True))
+        # The proc rule against `er-mechanics-status.hits_to_proc`: R1s one second apart.
+        tab.set_gear([lobe])
+        ST, st, d = tab.status_tables()
+        resist = d["resist"][ST.GROUP_OF["bleed"]]
+        n = ST.hits_to_proc(int(b0), resist, 1.0, st.recover["bleed"])
+        hits = [(30.0 * k, r1) for k in range(40)]
+        p = tab.first_proc([(f, a["atk_row"], 1) for f, a in hits], True)
+        check(f"first_proc: hit {n} of R1s 1 s apart procs, as hits_to_proc counts against resistance {resist:g}",
+              p, 30.0 * (n - 1) if n else None)
+        # Every proc, the gauge carried: the count `er-mechanics-status.simulate` gives for the same
+        # hits in one engagement, with the proc row's lock.
+        procs = tab.procs_along([(f, a["atk_row"], 1) for f, a in hits], True)
+        prow = ST.proc_row_for(st, tab.weapon_status_at(True), "bleed")
+        sim = ST.simulate(tuple([int(b0)] * 40), tuple([30.0] * 39), resist, st.recover["bleed"],
+                          float(st.sp[prow]["effectEndurance"]), False, 1)
+        check(f"procs_along: {len(procs)} procs over 40 R1s 1 s apart, as er-mechanics-status.simulate counts",
+              (len(procs), procs[0] if procs else None), (sim[0], p))
+        gates = tab.proc_gates(hits, True)
+        on = [i for i, g in enumerate(gates) if g]
+        last_cover = max(pp + 20 * FPS for pp in procs) if procs else -1
+        check("proc_gates: Lord of Blood's is on from the hit after the first proc, each proc renewing its 20 s",
+              (on[0] if on else None, on == [i for i, (f, _) in enumerate(hits) if procs[0] < f <= last_cover]),
+              (n, True) if n else (None, True))
+        # The engagement window: with the proc in it, Lord of Blood's adds HP after the proc only,
+        # and every proc adds `proc_hp`.
+
+        def hp(attack, on=frozenset()):
+            return tab.follow_damage(ctx, attack, pt, on=on)
+        hits_ = [(f, a) for f, a in hits[:n + 3]] if n else hits[:3]
+        with_ = tab.string_hp(hits_, 30.0 * len(hits_), [], hp, True)
+        tab.set_gear([])
+        bare = tab.string_hp(hits_, 30.0 * len(hits_), [], hp, True)
+        hits_after = bare["after_proc_hp"] - bare["proc_hp"] * (bare["procs"] - 1)
+        check("string_hp: the window's HP is its hits plus every proc's HP (385 on the 1900 HP target)",
+              (abs(bare["window_hp"] - (bare["hit_hp"] + bare["procs"] * bare["proc_hp"])) <= 1.0,
+               bare["proc_hp"], bare["procs"] >= 1), (True, 385, True))
+        check("string_hp: Lord of Blood's adds x0.12 of the hits after the first proc and changes no proc",
+              (with_["procs"] == bare["procs"],
+               abs((with_["window_hp"] - bare["window_hp"]) - 0.12 * hits_after) <= 0.3), (True, True))
+        check("window_rate: the better of the two strings' windows, HP a second",
+              (window_rate({"r2_hp": {"window_hp": 100.0, "window_s": 2.0},
+                            "plain_r2_hp": {"window_hp": 90.0, "window_s": 1.0}}), window_rate(None)), (90.0, 0.0))
+        talisman_pick_selftest(tab, check)
+        before = dict(tab.stats)
+        tr = spread_trade(tab, "Barbaric Roar", True, "dex", "arc", [0, 1000])
+        check("spread_trade: a spread past 99 is refused, the kept one is the table's own, scored, stats put back",
+              ([r["stats"] for r in tr], tr[0]["all"] > 0 if tr else None, tab.stats), ([before], True, before))
+    finally:
+        tab.set_weapon(keep[0], keep[1])
+        tab.stats = keep[2]
+        tab.set_gear(keep[3])
+        tab.left = keep[4]
+
+
+def gear_report(tab, ash, two, left=None, ends=False):
+    """`ash` on `tab`'s weapon and grip with the table's gear and `left` ((name, affinity) or
+    None), then without each item in turn (left out with `ends`), then with none: [{"label",
+    "gear", "left", "row": the ash's sweep row (`Table.rows`), "special": its buff's `special`
+    block (the R2 strings in game terms, `string_hp`), "rows": the gear rows priced, "unpriced":
+    the gear rows left out}]. The table's gear and left weapon are put back afterwards."""
+    gear, left_id = list(tab.gear), tab.left
+    sid = tab.t.find_arts(ash)
+    items = [("left", left)] * bool(left) + [("gear", g) for g in gear]
+    variants = [("all", gear, left_id)]
+    for kind, it in [] if ends else items:
+        if kind == "left":
+            variants.append((f"without left {it[1]} {it[0]}", gear, None))
+        else:
+            variants.append((f"without {it[1]}", [g for g in gear if g != it], left_id))
+    if items:
+        variants.append(("none", [], None))
+    out = []
+    try:
+        for label, g, lid in variants:
+            tab.set_gear(g)
+            tab.left = lid
+            rows = [x for x in tab.rows([two], only={sid}) if x["ash"] == ash]
+            row = rows[0] if rows else None
+            model = tab.gear_model() if g else {"rows": [], "unpriced": []}
+            out.append({"label": label, "gear": [n for _, n in g], "left": lid, "row": row,
+                        "special": ((row or {}).get("buff") or {}).get("special"),
+                        "rows": model["rows"], "unpriced": model["unpriced"]})
+    finally:
+        tab.set_gear(gear)
+        tab.left = left_id
+    return out
+
+
+def window_rate(special):
+    """HP a second of the engagement window a heavy-special buff's `special` block says is played:
+    the better of the buffed swapped-in R2 strings and the plain R2 strings, each over its own
+    window, procs included (`Table.string_hp`); 0.0 without either."""
+    out = 0.0
+    for key in ("r2_hp", "plain_r2_hp"):
+        s = (special or {}).get(key)
+        if s and s["window_s"]:
+            out = max(out, s["window_hp"] / s["window_s"])
+    return out
+
+
+def spread_trade(tab, ash, two, src, dst, deltas, left=None):
+    """Stat spreads that move points from `src` into `dst` (each of `deltas`, negative moves them
+    back), the rest of `tab.stats` and the rune level unchanged, each scored by `ash`'s engagement
+    window with all the gear and with none (`gear_report(ends=True)`, `window_rate`):
+    [{"stats", "all", "none", "report"}], best first by the all-gear window. A spread the weapon's
+    requirements refuse at this grip, or that takes a stat below 1 or past 99, is left out. The
+    table's stats are put back afterwards."""
+    keep = dict(tab.stats)
+    need = OPT.requirements(tab.art, tab.weapon, tab.affinity, tab.level, two)
+    out = []
+    try:
+        for d in deltas:
+            st = dict(keep, **{src: keep[src] - d, dst: keep[dst] + d})
+            if not all(1 <= v <= 99 for v in st.values()) or not all(st[k] >= need.get(k, 0) for k in st):
+                continue
+            tab.stats = st
+            rep = gear_report(tab, ash, two, left, ends=True)
+            rates = {v["label"]: window_rate(v["special"]) for v in rep}
+            out.append({"stats": st, "all": round(rates.get("all", 0.0), 1), "none": round(rates.get("none", 0.0), 1),
+                        "report": rep})
+    finally:
+        tab.stats = keep
+    return sorted(out, key=lambda r: -r["all"])
+
+
+#: Talisman slots a build fills (`er-weapon-build.TALISMAN_SLOTS`).
+TALISMAN_SLOTS = 4
+
+
+def kit_entry(weapon, affinity, two, share=1.0, ash=None):
+    """One weapon of a build's kit for `kit_rate`: the weapon at its own affinity and grip, the
+    `share` of the build's play it gets, and `ash` when the window it plays is that ash's."""
+    return {"weapon": weapon, "affinity": affinity, "two": bool(two), "share": float(share), "ash": ash}
+
+
+def weapon_window_rate(tab, two, ash=None):
+    """HP a second of the engagement window `tab`'s weapon plays: with `ash`, the window its buff
+    swaps in (`buff_gain`'s `special`: the better of the buffed R1 chain and the swapped-in R2),
+    or the row's score for an ash with no such window; otherwise the better of its R1 chain
+    (R1 #1..#k, `Table.string`) and its plain R2 strings. Each through `chain_rate`: back to back
+    over `BUFF_WINDOW_S`, bleed procs and the gear included, netted when `chain_net` is set."""
+    if ash:
+        sid = tab.t.find_arts(ash)
+        rows = [x for x in tab.rows([two], only={sid}) if x["ash"] == ash]
+        if not rows:
+            return 0.0
+        sp = (rows[0].get("buff") or {}).get("special")
+        return max(sp["r1_rate"], sp["r2_rate"] or 0.0) if sp else float(rows[0]["score"])
+    ctx, _ = tab.contexts(two)
+    chain = [s for s in tab.r1_slots(two, ctx) if s["slot"] in R1_SLOTS]
+
+    def hp(attack, on=frozenset()):
+        return tab.follow_damage(ctx, attack, A.phys_type(tab.t, tab.wid, attack["atk_row"]), on=on)
+    best = 0.0
+    sc = tab.string(0.0, chain, 0.0, 0.0) if chain else None
+    if sc:
+        hits, wins, t = [], [], 0.0
+        for s in chain[:sc[1]]:
+            hits.append((t + s["hit"], s["attack"]))
+            wins += ha_windows(s["attack"], t)
+            t += s["r1"] or 0.0
+        best = tab.chain_rate(hits, sc[3], wins, hp, two)
+    r2 = tab.special_string(tab.special_r2(None, two), hp, two)
+    return max(best, r2[0] if r2 else 0.0)
+
+
+def kit_rate(tab, kit, talismans, net_factory=None, memo=None):
+    """HP a second the build's kit deals with `talismans` worn beside the table's other gear: the
+    `share`-weighted sum of each entry's `weapon_window_rate`, each weapon at its own affinity.
+    `net_factory(poise)` gives the `chain_net` the strings are netted through at the build's
+    poise, the armor's (`Table.armor`) times the talismans' `poise_mult`
+    (`er-mechanics-talismans.defender_modifiers`: Bull-Goat's x1/0.75), so a poise talisman is
+    priced by the trades it wins; None nets nothing and a poise talisman is worth 0. The table's
+    weapon, gear and net are put back afterwards."""
+    key = tuple(sorted(talismans))
+    if memo is not None and key in memo:
+        return memo[key]
+    TL, tt = tab.talisman_tables()
+    keep = (tab.weapon, tab.affinity, list(tab.gear), tab.chain_net)
+    total = 0.0
+    try:
+        tab.set_gear([g for g in keep[2] if g[0] != "talisman"] + [("talisman", n) for n in talismans])
+        poise = round(tab.armor * 1000) * TL.defender_modifiers(tt, list(talismans), {})["poise_mult"]
+        tab.chain_net = net_factory(poise) if net_factory else None
+        for e in kit:
+            tab.set_weapon(e["weapon"], e["affinity"])
+            total += e["share"] * weapon_window_rate(tab, e["two"], e["ash"])
+    finally:
+        tab.set_weapon(keep[0], keep[1])
+        tab.set_gear(keep[2])
+        tab.chain_net = keep[3]
+    if memo is not None:
+        memo[key] = total
+    return total
+
+
+def talisman_candidates(tab, kit, poise=True):
+    """Every talisman (`er-mechanics-talismans.Talismans`, the cut rows left out) that can change
+    what the kit deals: a worn or used row (`gear_rows`) whose rates `multipliers` applies to a
+    hit of a kit weapon's strings (its R1s, its plain R2s and, for an entry with an ash, both
+    heavy-special R2s), a row a status proc turns on when some kit weapon builds that status
+    (`Table.procs_along` needs its build-up), and with `poise` a talisman that changes poise.
+    A presence-gated row is never a candidate on a kit with no weapon that builds its status."""
+    TL, tt = tab.talisman_tables()
+    keep = (tab.weapon, tab.affinity)
+    hits, statuses = set(), set()
+    try:
+        for e in kit:
+            tab.set_weapon(e["weapon"], e["affinity"])
+            ctx, _ = tab.contexts(e["two"])
+            rows = [s["attack"]["atk_row"] for s in tab.r1_slots(e["two"], ctx)]
+            for kind in ((None, 0, 1) if e["ash"] else (None,)):
+                rows += [a["atk_row"] for v in tab.special_r2(kind, e["two"]).values() for _, a in v["hits"]]
+            hits |= {(r, e["two"]) for r in rows}
+            statuses |= {s["status"] for s in tab.weapon_status_at(e["two"])["sources"]}
+    finally:
+        tab.set_weapon(*keep)
+    out = []
+    for tal in tt:
+        if poise and TL.defender_modifiers(tt, [tal], {})["poise_mult"] != 1.0:
+            out.append(tal.name)
+            continue
+        rows, _ = gear_rows(TL, tt, "talisman", tal.name)
+        for r in rows:
+            if r["gate"] == "proc" and r["status"] not in statuses:
+                continue
+            src = TL.Talisman({"id": r["id"], "weight": 0.0, "accessoryGroup": ("c", r["id"])}, tal.name, None,
+                              [TL.SpEffect(r["id"], None, tt._nondefault(tt.sp[r["id"]]), {}, r["gate"])])
+            if any(_moves(TL.multipliers(tt, [src], {"subcategories": TL.attack_subcategories(tt, row),
+                                                       "grip": "2h" if two else "1h", "hand": "right", "pvp": True,
+                                                       "active": set(TL.TIMED.values())}))
+                   for row, two in hits):
+                out.append(tal.name)
+                break
+    return out
+
+
+def _moves(m):
+    return any(v != 1.0 for k in ("damage_rate", "damage_correct", "power_rate") for v in m[k].values())
+
+
+def pick_talismans(tab, kit, named=(), slots=TALISMAN_SLOTS, cands=None, net_factory=None):
+    """Fill the talisman slots `named` leaves free, greedily: each slot takes the candidate
+    (`talisman_candidates`, or `cands`) that raises `kit_rate` most, never two of one
+    `accessoryGroup`; a slot no candidate raises is left empty. Then every worn talisman, named or
+    picked, is audited against the best one that could take its slot. Returns {"chosen",
+    "rate": kit_rate of them, "slots": [{"pick", "gain", "runner_up", "runner_gain", "margin"}],
+    "audit": [{"worn", "value", "best_swap", "swap_value", "margin"}]}: a swap is worth making
+    when `swap_value` beats `value`, by `-margin`."""
+    TL, tt = tab.talisman_tables()
+    memo = {}
+
+    def rate(ts):
+        return kit_rate(tab, kit, ts, net_factory, memo)
+
+    def group(n):
+        g = tt.get(n).group
+        return g if g is not None and g > 0 else ("own", n)
+    cands = list(cands) if cands is not None else talisman_candidates(tab, kit, poise=net_factory is not None)
+    chosen = [n for n in named if tt.get(n)]
+    out = {"slots": [], "audit": []}
+    for _ in range(max(0, slots - len(chosen))):
+        base = rate(chosen)
+        taken = {group(n) for n in chosen}
+        scored = sorted(((rate(chosen + [c]) - base, c) for c in cands if c not in chosen and group(c) not in taken),
+                        key=lambda x: (-x[0], x[1]))
+        if not scored or scored[0][0] <= 0:
+            out["slots"].append({"pick": None, "gain": 0.0, "runner_up": scored[0][1] if scored else None,
+                                 "runner_gain": round(scored[0][0], 1) if scored else 0.0, "margin": 0.0})
+            break
+        gain, c = scored[0]
+        ru = scored[1] if len(scored) > 1 else (0.0, None)
+        out["slots"].append({"pick": c, "gain": round(gain, 1), "runner_up": ru[1], "runner_gain": round(ru[0], 1),
+                             "margin": round(gain - ru[0], 1)})
+        chosen.append(c)
+    full = rate(chosen)
+    for w in chosen:
+        rest = [n for n in chosen if n != w]
+        taken = {group(n) for n in rest}
+        alts = sorted(((rate(rest + [c]) - rate(rest), c) for c in cands if c not in chosen and group(c) not in taken),
+                      key=lambda x: (-x[0], x[1]))
+        value = full - rate(rest)
+        best = alts[0] if alts else (0.0, None)
+        out["audit"].append({"worn": w, "value": round(value, 1), "best_swap": best[1], "swap_value": round(best[0], 1),
+                             "margin": round(value - best[0], 1)})
+    named_ = {s["pick"] for s in out["slots"]} | {s["runner_up"] for s in out["slots"]} | set(chosen)
+    # An HP-gated row is priced at full HP (`held_rate` reads hp_ratio 1.0), which the table does
+    # not model the uptime of: Ritual Sword Talisman's x1.10 needs every engagement at full HP.
+    out["conditions"] = {n: sorted({c for s in tt.get(n).speffects for c in s.condition() if "HP" in c})
+                         for n in named_ if n and tt.get(n)}
+    out.update(chosen=chosen, rate=round(full, 1))
+    return out
+
+
+def combo_net_factory():
+    """`er-mechanics-combo-loadout.chain_net` against the interrupt model's opponent pool
+    (`er-mechanics-ash-interrupt.Opponent`), one net per poise, the way `set_buff_values` nets a
+    buff's window."""
+    CL = _sibling("er_mechanics_combo_loadout", "er-mechanics-combo-loadout.py")
+    opp, nets = CL._ai().Opponent(), {}
+
+    def factory(poise):
+        k = round(poise)
+        if k not in nets:
+            nets[k] = CL.chain_net(opp, k)
+        return nets[k]
+    return factory
+
+
+def print_talisman_pick(p) -> None:
+    """Print `pick_talismans` in game terms."""
+    print(f"talismans: {', '.join(p['chosen']) or 'none'} -> {p['rate']} HP a second over the kit's window")
+    for i, s in enumerate(p["slots"], 1):
+        if s["pick"] is None:
+            print(f"   free slot {i}: nothing adds damage (best {s['runner_up']} +{s['runner_gain']})")
+            continue
+        print(f"   free slot {i}: {s['pick']} +{s['gain']}/s; runner-up {s['runner_up']} +{s['runner_gain']}/s "
+              f"(margin {s['margin']}/s)")
+    for a in p["audit"]:
+        verdict = "swap" if a["margin"] < 0 else "keep"
+        print(f"   {a['worn']}: worth {a['value']}/s; best swap {a['best_swap']} {a['swap_value']}/s -> {verdict} "
+              f"(margin {a['margin']}/s)")
+    for n, conds in sorted((p.get("conditions") or {}).items()):
+        if conds:
+            print(f"   {n} is priced as if its condition always holds: {'; '.join(conds)}")
+
+
+def print_gear_report(rep) -> int:
+    """Print `gear_report` in game terms, one block per variant; 0, or 1 when the ash has no row."""
+    for v in rep:
+        row, sp = v["row"], v["special"]
+        print(f"== {v['label']}: gear {', '.join(v['gear']) or 'none'}; left {v['left'] or 'empty'}")
+        if row is None:
+            print("   no row for the ash at these stats and grip")
+            return 1
+        b = row.get("buff") or {}
+        print(f"   row score {row['score']}/s; buff adds {b.get('added', 0)} HP over the engagement window")
+        for key, what in (("r2_hp", "buffed swapped-in R2"), ("plain_r2_hp", "plain R2 (no buff)")):
+            s = (sp or {}).get(key)
+            if not s:
+                continue
+            name = sp["r2"] if key == "r2_hp" else "R2"
+            proc = (f"{s['procs']} bleed proc(s), the first at {s['proc_s']} s" if s["proc_s"] is not None
+                    else "no bleed proc")
+            print(f"   {what} ({name}): {s['string_hp']} HP a string ({s['string_procs']} proc); {s['window_hp']} HP "
+                  f"over {s['window_s']} s of strings ({s['hit_hp']} from hits), {proc}, {s['after_proc_hp']} HP "
+                  f"after the first; a proc is {s['proc_hp']} HP")
+        for item, sid, gate, dur in v["rows"]:
+            print(f"   priced {item} {sid}: {gate}{'' if dur < 0 else f', {dur:g} s'}")
+        for item, sid, why in v["unpriced"]:
+            print(f"   not priced {item} {sid}: {why}")
+    print("   stacking: the atkPlayerDmgCorrectRate rows multiply (CalculateAtkPlayerDmgCorrectRates 0x1404f5080, "
+          "attack-rating.md section 5) and no row clashes with another (buffs.md section 3 R2 (c)); that the "
+          "trigger-gated rows start at the first proc of the string is INFERRED")
+    return 0
 
 
 #: What a sweep worker reads: the table and the sweep's options, set before the workers fork.
@@ -1594,6 +2514,7 @@ def _sweep_all(todo, jobs):
         yield from map(_sweep_one, todo)
         return
     import multiprocessing as mp
+    Table.talisman_tables()    # read once here, not once per forked worker (`held_rate`)
     AI = _sibling("er_mechanics_ash_interrupt", "er-mechanics-ash-interrupt.py")
     cpus = AI.allowed_cpus()
     workers = cpus[1:] or cpus
@@ -1620,7 +2541,9 @@ def main() -> int:
     ap.add_argument("--stats", default="str=18,dex=80,int=7,fth=8,arc=9")
     ap.add_argument("--armor", default="Verdigris Gauntlets,Verdigris Armor,Verdigris Greaves",
                     help="comma-separated armor pieces worn")
-    ap.add_argument("--bull-goat", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--bull-goat", action=argparse.BooleanOptionalAction, default=False,
+                    help="wear Bull-Goat's Talisman (poise x1/0.75): an explicit choice, off by default; with "
+                         "--gear-report the talisman pick may still choose it for a free slot")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--json", type=Path, help="also write the rows here")
     ap.add_argument("--extra-weapons", default="",
@@ -1643,8 +2566,34 @@ def main() -> int:
                          "come back in sweep order, so the table is the one a single process writes")
     ap.add_argument("--fight", choices=("duel", "invasion"),
                     help="fight model status is valued in (er-mechanics-buffs FIGHT_KINDS pressure)")
+    ap.add_argument("--left", help="the weapon in the left hand's selected slot: its resident SpEffects reach the "
+                                   "swept weapon's hits whatever the grip (Table.held_rate; a Highland Axe makes "
+                                   "every roar R2 x1.10)")
+    ap.add_argument("--left-affinity", default="Standard", help="the --left weapon's affinity")
+    for kind in GEAR_KINDS:
+        ap.add_argument(f"--{GEAR_FLAG[kind]}", dest=f"gear_{kind}", action="append", default=[],
+                        help=f"a {kind} worn or used (repeatable); its SpEffects price every hit they gate on "
+                             "(`gear_rows`: worn, used before the engagement, or on from the first proc of a status "
+                             "whose presence gates them). None by default: an item is a choice the run names")
+    ap.add_argument("--gear-report", metavar="ASH",
+                    help="with one weapon and one --grip: print ASH's buffed R2 strings and engagement window with "
+                         "all the named gear and --left, without each item in turn, and with none (`gear_report`)")
+    ap.add_argument("--trade", metavar="SRC:DST",
+                    help="with --gear-report: also try spreads that move points from SRC into DST (e.g. dex:arc), "
+                         "score each by the ash's engagement window with all the gear and with none "
+                         "(`spread_trade`), and report the gear at the best one")
+    ap.add_argument("--trade-deltas", default="-10,-5,0,5,10,15,20,25,30",
+                    help="points moved from SRC into DST, comma-separated")
+    ap.add_argument("--kit", action="append", default=[], metavar="WEAPON:AFFINITY:GRIP:SHARE",
+                    help="with --gear-report: another weapon the build plays and its share of the play "
+                         "(repeatable); the swept weapon with the ash gets what is left. The talisman pick "
+                         "prices every slot over the whole kit (`kit_rate`)")
+    ap.add_argument("--talisman-slots", type=int, default=TALISMAN_SLOTS,
+                    help="with --gear-report: talisman slots; the ones --talisman and --bull-goat leave free "
+                         "are filled by the model (`pick_talismans`), every free slot every run")
     a = ap.parse_args()
     FIGHT = a.fight
+    gear = [(kind, n.strip()) for kind in GEAR_KINDS for n in getattr(a, f"gear_{kind}") if n.strip()]
     stats = {k: int(v) for k, v in (p.split("=") for p in a.stats.split(","))}
     armor = [n.strip() for n in a.armor.split(",") if n.strip()]
     grips = {"1H": (False,), "2H": (True,), "both": (False, True)}[a.grip]
@@ -1666,6 +2615,9 @@ def main() -> int:
             build_names = []
         weapons += [w for w in extra if w not in weapons]
         tab = Table(weapons[0] if weapons else "Dagger", a.affinity, stats, armor, a.bull_goat)
+        if a.left:
+            tab.left = tab.art.find_weapon(a.left, a.left_affinity)
+        tab.set_gear(gear)
         # Weapons that take no ashes of war, or have no --affinity row (Black Steel Twinblade,
         # Rotten Greataxe), are saved Standard and swept that way.
         fixed = []
@@ -1697,6 +2649,39 @@ def main() -> int:
         if not a.weapon:
             raise SystemExit("name a weapon or pass --build or --build-file")
         tab = Table(a.weapon, a.affinity, stats, armor, a.bull_goat)
+        if a.left:
+            tab.left = tab.art.find_weapon(a.left, a.left_affinity)
+        tab.set_gear(gear)
+        if a.gear_report:
+            if len(grips) != 1:
+                raise SystemExit("--gear-report needs one --grip, 1H or 2H")
+            left = a.left and (a.left, a.left_affinity)
+            if a.trade:
+                src, _, dst = a.trade.partition(":")
+                got = spread_trade(tab, a.gear_report, grips[0], src, dst,
+                                   [int(x) for x in a.trade_deltas.split(",") if x.strip()], left)
+                if not got:
+                    raise SystemExit("no traded spread meets the weapon's requirements")
+                print(f"spreads by {a.gear_report}'s engagement window, HP a second (all gear / no gear):")
+                for r in got:
+                    print("   " + " ".join(f"{k.upper()} {v}" for k, v in r["stats"].items())
+                          + f": {r['all']} / {r['none']}")
+                tab.stats = got[0]["stats"]
+                print("at the best: " + " ".join(f"{k.upper()} {v}" for k, v in tab.stats.items()))
+            two = grips[0]
+            kit = []
+            for spec in a.kit:
+                w, aff, grip, share = spec.split(":")
+                kit.append(kit_entry(w, aff, grip.upper() == "2H", float(share)))
+            kit.insert(0, kit_entry(a.weapon, a.affinity, two, max(0.0, 1.0 - sum(e["share"] for e in kit)),
+                                    a.gear_report))
+            named = [n for k, n in gear if k == "talisman"] + ["Bull-Goat's Talisman"] * bool(a.bull_goat)
+            pick = pick_talismans(tab, kit, named, a.talisman_slots, net_factory=combo_net_factory())
+            print_talisman_pick(pick)
+            gear = [g for g in gear if g[0] != "talisman"] + [("talisman", n) for n in pick["chosen"]]
+            tab.set_gear(gear)
+            tab.bull_goat = "Bull-Goat's Talisman" in pick["chosen"]
+            return print_gear_report(gear_report(tab, a.gear_report, two, left))
         rows = tab.rows(grips)
         title = f"{a.affinity} {a.weapon}, {a.grip}"
     rows, dropped = drop_superseded(rows, multi=bool(a.build or a.build_file))
@@ -1705,7 +2690,9 @@ def main() -> int:
     if not rows and not a.build_file:
         raise SystemExit(f"no ash scored for {title} at {stats}")
     sub = (", ".join(f"{k.upper()} {v}" for k, v in stats.items()) + f"; armor {', '.join(armor)} "
-           f"({round(tab.armor * 1000)} poise){' + Bull-Goat' + chr(39) + 's' if a.bull_goat else ''}")
+           f"({round(tab.armor * 1000)} poise){' + Bull-Goat' + chr(39) + 's' if a.bull_goat else ''}"
+           + (f"; left hand {a.left_affinity} {a.left}" if a.left else "")
+           + (f"; gear {', '.join(n for _, n in gear)}" if gear else ""))
     if a.json:
         a.json.write_text(json.dumps(rows))
     a.out.write_text(render(rows, title, sub, tab.blacklist, dropped))

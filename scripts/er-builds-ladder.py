@@ -264,7 +264,7 @@ def class_bans():
 
 
 # One predicate per kind of thing a build holds, each returning why it is banned or None. `check`
-# judges a finished build with them; `er-weapon-build.py --fight duel` leaves out what they name
+# judges a finished build with them; `er-weapon-build.py --ladder` leaves out what they name
 # before it picks anything.
 def weapon_ban(name):
     return name if name in WEAPONS else f'{name} (regen)' if name in REGEN else None

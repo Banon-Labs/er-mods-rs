@@ -612,7 +612,10 @@ class Buffs:
             entries = self._closure(sp, bl)
             eff = [(i, via) for i, via in entries if self.relevant(i)]
             if eff:
-                src.append({'name': name, 'kind': kind, 'goods': gid, 'entries': eff})
+                # `closure` keeps the rows with no effect column too: a keeper (`kept_on`) such as
+                # Baldachin's Blessing's cycling row changes nothing itself but holds a row on.
+                src.append({'name': name, 'kind': kind, 'goods': gid, 'entries': eff,
+                            'closure': [i for i, _ in entries]})
         # Rune Arc with no great rune equipped: `ApplyRuneArcEffects` takes the g < 0 branch.
         src.append({'name': RUNE_ARC_NO_RUNE, 'kind': 'great rune', 'goods': 190,
                     'entries': [(790, 'ApplyRuneArcEffects g<0')], 'invader': []})
@@ -904,17 +907,19 @@ class Buffs:
         r = self.sp[sid]
         return r['deleteCriteriaDamage'] == 1 or r['stateInfo'] in NEXT_HIT_STATES
 
-    def uptime(self, sid, fight_seconds=FIGHT_SECONDS, hits=FIGHT_ENGAGEMENTS, uses=1.0):
+    def uptime(self, sid, fight_seconds=FIGHT_SECONDS, hits=FIGHT_ENGAGEMENTS, uses=1.0, dur=None):
         """Share of a fight's landed hits that a live row covers with `uses` casts, the mean over
         the fight lengths `fight_seconds` (a number or `fight_points`).
 
         Applied before the first hit (`INFERRED`: a PvP player buffs before contact). -1 is
         permanent (great runes). A one-hit row (`one_hit`) covers `uses` of the `hits` landed
-        hits (a count, or a schedule over `fight_seconds`, `_pairs`). A refreshed row (under
-        `REFRESHED_ROW_S`) or a 0-duration row gets none, since what keeps it alive is not traced.
-        Otherwise `uses` x duration over the fight, at most 1."""
+        hits (a count, or a schedule over `fight_seconds`, `_pairs`). `dur` is how long the row
+        stays on when that is not its own `effectEndurance`: a row its source keeps re-applying
+        lives as long as its keeper (`lives`, `kept_on`). A refreshed row (under
+        `REFRESHED_ROW_S`) or a 0-duration row nothing keeps on gets none. Otherwise `uses` x
+        duration over the fight, at most 1."""
         r = self.sp[sid]
-        d = r['effectEndurance']
+        d = r['effectEndurance'] if dur is None else dur
         if r['deleteCriteriaDamage'] == 1 and r['stateInfo'] not in NEXT_HIT_STATES:
             # A defender's one-hit cut (Opaline Bubbletear 3507, Uplifting Aromatic's 503500) ends
             # on any hit above 0 damage, and a human opponent spends it on the cheapest, fastest
@@ -958,12 +963,14 @@ class Buffs:
         n = (self.goods.get(s['goods']) or {}).get('maxNum') or 1
         return max(1, int(n)), self.item_cast_frames
 
-    def source_plans(self, live, fight_seconds=FIGHT_SECONDS, hits=FIGHT_ENGAGEMENTS, limits=None):
+    def source_plans(self, live, fight_seconds=FIGHT_SECONDS, hits=FIGHT_ENGAGEMENTS, limits=None, lives=None):
         """{source: (uses, cast frames, [(fight s, recasts)])} for the sources of the live
         entries [(sid, source)]. One cast puts all of a source's rows on, so a source is recast
         on its longest timed row (or once per landed hit when any of its rows is next-hit),
         `recast_points` with the source's `source_recast` limit, or `limits[source]` = (uses, cast
-        frames) when given (a skill's FP-bar casts)."""
+        frames) when given (a skill's FP-bar casts). A row's duration is what `lives` gives it
+        (computed from `live` when not passed), so a row its keeper holds on times the source."""
+        lives = self.lives(live) if lives is None else lives
         rows = {}
         for sid, src in live:
             rows.setdefault(src, []).append(sid)
@@ -971,21 +978,165 @@ class Buffs:
         for src, ids in rows.items():
             uses, cast = (limits or {}).get(src) or self.source_recast(src)
             one = any(self.one_hit(i) for i in ids)
-            timed = [self.sp[i]['effectEndurance'] for i in ids
-                     if not self.one_hit(i) and self.sp[i]['effectEndurance'] >= REFRESHED_ROW_S]
+            timed = [lives[(i, src)] for i in ids
+                     if not self.one_hit(i) and lives[(i, src)] >= REFRESHED_ROW_S]
             dur = max(timed, default=-1.0)
             out[src] = (uses, cast, recast_points(dur, fight_seconds, uses, hits, one_hit=one))
         return out
 
-    def planned_uptime(self, sid, points, hits=FIGHT_ENGAGEMENTS):
+    def planned_uptime(self, sid, points, hits=FIGHT_ENGAGEMENTS, dur=None):
         """`uptime` of one row whose source makes `points` [(fight s, recasts)] recasts: the mean
-        over the fight lengths of `uptime` with 1 + recasts uses and that point's landed hits."""
+        over the fight lengths of `uptime` with 1 + recasts uses and that point's landed hits.
+        `dur` is the row's life when it is not its own `effectEndurance` (`lives`)."""
         hs = _pairs(tuple(f for f, _ in points), hits)
-        return sum(self.uptime(sid, f, h, 1.0 + n) for (f, n), (_, h) in zip(points, hs)) / len(points)
+        return sum(self.uptime(sid, f, h, 1.0 + n, dur) for (f, n), (_, h) in zip(points, hs)) / len(points)
 
     def skill_rows(self, root):
-        """The relevant rows a skill's buff SpEffect puts on its user (root + cycled rows)."""
+        """The relevant rows a skill's buff SpEffect puts on its user (root + cycled rows). A row
+        with no effect column that keeps one of them on (`kept_on`: Sacred Order's 1841) is not
+        among them; `source_closure` / `held_by` reach it."""
         return [i for i, _ in self._closure([root]) if self.relevant(i)]
+
+    def source_closure(self, src):
+        """Every SpEffect source `src` puts on its user, the rows with no effect column included:
+        `skill <root>` and `speffect <id>` (`kit_factors` / `resolve` names for a skill root and a
+        bare id) are that row's `_closure`, a `resolve` name its item's. [] for anything else."""
+        cache = self.__dict__.setdefault('_src_closure', {})
+        if src not in cache:
+            ids = []
+            if isinstance(src, int):
+                ids = [i for i, _ in self._closure([src])]
+            elif isinstance(src, str):
+                head, _, tail = src.partition(' ')
+                if head in ('skill', 'speffect') and tail.lstrip('-').isdigit():
+                    ids = [i for i, _ in self._closure([int(tail)])]
+                else:
+                    s = self.by_name.get(src.partition('#')[0])
+                    if s is not None:
+                        ids = list(s.get('closure') or [i for i, _ in s['entries']])
+                        ids += [i for i, _ in s.get('invader') or ()]
+            cache[src] = list(dict.fromkeys(ids))
+        return cache[src]
+
+    def held_by(self, ids, pool):
+        """The rows of `pool` that keep a row of `ids` on (`kept_on` over `pool`), every level up:
+        the rows a kept row dies with. Sacred Order: 1849 is held by 1841 (`spCategory` 162) and
+        1843 (163)."""
+        kept, km = self.kept_on(pool), self.keepers(pool)
+        out, todo = [], [i for i in ids if i in kept]
+        while todo:
+            for p in km.get(todo.pop(), ()):
+                if p not in out:
+                    out.append(p)
+                    todo.append(p)
+        return out
+
+    def with_keepers(self, entries):
+        """(`entries` with each source's keepers put in before its first row, the keeper entries)
+        for `stack`. A keeper with no effect column (Flare, O Serpent's 20000851, Sacred Order's
+        1841) is in no `resolve` / `skill_rows` list, but it is a live entry in the game, so it
+        stacks like one: a grease's 162 row and 1841 replace each other (section 3). A keeper is
+        added only when a row of the same source needs it (`held_by` over the source's rows and
+        its closure's rows with no effect column)."""
+        by = {}
+        for sid, src in entries:
+            by.setdefault(src, []).append(sid)
+        out, aux, done = [], set(), set()
+        for sid, src in entries:
+            if src not in done:
+                done.add(src)
+                ids = by[src]
+                pool = list(dict.fromkeys(ids + [i for i in self.source_closure(src) if not self.relevant(i)]))
+                for p in self.held_by(ids, pool):
+                    if p not in ids:
+                        out.append((p, src))
+                        aux.add((p, src))
+            out.append((sid, src))
+        return out, aux
+
+    def lives(self, live, keepers=None):
+        """{(sid, source): seconds the row stays on} for live entries [(sid, source)]: its own
+        `effectEndurance`, or its keeper's life when a row of the same source keeps it on
+        (`kept_on`). `keepers` are the keeper entries that survived `stack` (`with_keepers`);
+        without them a source's rows with no effect column are taken as on, and a row with one
+        counts only if it is in `live` (one the stack refused keeps nothing on)."""
+        by = {}
+        for sid, src in live:
+            by.setdefault(src, []).append(sid)
+        out = {}
+        for src, ids in by.items():
+            if keepers is None:
+                pool = ids + [i for i in self.source_closure(src) if not self.relevant(i)]
+            else:
+                pool = ids + [k for k, s in keepers if s == src]
+            kept = self.kept_on(pool)
+            for sid in ids:
+                out[(sid, src)] = kept.get(sid, self.sp[sid]['effectEndurance'])
+        return out
+
+    def keepers(self, ids):
+        """{row: [rows of `ids` that keep re-applying it]} under `kept_on`'s test: the keeper's
+        `cycleOccurrenceSpEffectId` names the row and the row lives at least the keeper's
+        `motionInterval`.
+
+        A `motionInterval` of 0 keeps it on too: the tick `0x140501ed0` fires whenever the
+        entry's timer (+0x4c) is <= 0 and `0x140502070` then adds `motionInterval` to it
+        (er-mechanics-self-damage.py, ashes-of-war.md "HP cost"), so at 0 the timer never rises
+        and the cycle row is applied on every tick the keeper lives (`INFERRED` that a tick is
+        what applies `cycleOccurrenceSpEffectId`, talismans.md section 3b). Until 2026-12-02 an
+        interval of 0 kept nothing on here; in the 1.17.1 regulation that reading leaves out six
+        long rows cycling a short one: Determination's and Royal Knight's Resolve's critical-hit
+        rows 1694/1711/1704/1713 (`throwAttackParamChange`, 0 s) and no-FP Sacred Order's
+        1846/1848 -> 1849, and `er-mechanics-ashes.skill_hits` reads Rancor Slash's event-held
+        20000870 -> 20000871 the same way."""
+        out = {}
+        for p in dict.fromkeys(ids):
+            r = self.sp.get(p)
+            if not r:
+                continue
+            c, iv = r['cycleOccurrenceSpEffectId'], r['motionInterval']
+            if c > 0 and c != p and iv >= 0 and c in self.sp and self.sp[c]['effectEndurance'] >= iv - 1e-6:
+                out.setdefault(c, []).append(p)
+        return out
+
+    def kept_on(self, ids):
+        """{row: seconds it stays on} for the rows of `ids` that live under `REFRESHED_ROW_S` (0
+        included) but that another row of `ids` keeps re-applying: the keeper names the row in
+        its `cycleOccurrenceSpEffectId`, and the row's own `effectEndurance` is at least the
+        keeper's `motionInterval` (0 included, `keepers`), so it never lapses while the keeper lives
+        (the cycle re-arms every `motionInterval` s, talismans.md section 3b,
+        `FUN_1404fae40` / `ActivateInterval` 0x1405011c0; the rule
+        `er-mechanics-line-fit.World.cycled` applies to talismans). Its life is then the keeper's:
+        the keeper's own `effectEndurance`, -1 for permanent, or what this gives the keeper when it
+        is itself kept on. Only keepers inside `ids` count, so a row another item cycles is not
+        lengthened here. Flare, O Serpent: 20000851 (30 s, `motionInterval` 0.05) cycles 20000852
+        (0.1 s, `fireAttackPower` 90), which therefore stays on for 30 s; Sacred Order: 1841 (60 s,
+        0.06) cycles 1849 (0.1 s, `atkPlayerDmgCorrectRate_*` 1.025)."""
+        ids = list(dict.fromkeys(ids))
+        keepers = self.keepers(ids)
+
+        def life(i, path):
+            d = self.sp[i]['effectEndurance']
+            if d < 0 or d >= REFRESHED_ROW_S:
+                return d
+            best = None
+            for p in keepers.get(i, ()):
+                if p in path:
+                    continue
+                pl = life(p, path | {p})
+                if pl < 0:
+                    return -1.0
+                if pl >= REFRESHED_ROW_S and (best is None or pl > best):
+                    best = pl
+            return d if best is None else best
+
+        out = {}
+        for i in ids:
+            if i in self.sp and i in keepers:
+                v = life(i, {i})
+                if v != self.sp[i]['effectEndurance']:
+                    out[i] = v
+        return out
 
     def kit_factors(self, active, role='host', two_handed=False, fight_seconds=FIGHT_SECONDS,
                     hits=FIGHT_ENGAGEMENTS, extra=(), drop_kit_weapon_buffs=True,
@@ -1004,6 +1155,11 @@ class Buffs:
         Weapon-buff rows (`WEAPON_BUFF_CATS`) from the kit are dropped by default: the grease
         sweep owns that slot. A skill's own weapon-buff row is dropped when
         `drop_skill_weapon_buffs` (a greased build: the grease holds the slot).
+
+        A row a keeper of its own source holds on lives as long as the keeper (`lives`,
+        `kept_on`): Flare, O Serpent's +90 fire 20000852 (0.1 s) for 20000851's 30 s, Last Rites'
+        +25 dark 1838 for 1836's 60 s. The keepers stack as entries (`with_keepers`), so a keeper
+        the stack refuses or the weapon-buff slot drops takes its rows with it.
 
         Recasts (`source_plans`): every kit source is recast as often as keeps it on the fight,
         at most its `source_recast` limit, and each recast takes its cast frames out of the
@@ -1024,17 +1180,26 @@ class Buffs:
             weight[src] = (w, True)
             limits[src] = (uses, 0.0)
             entries += [(i, src) for i in self.skill_rows(root)]
+        # A row a keeper holds on (`kept_on`) lives as long as the keeper, and dies with it: the
+        # keepers stack like any entry (`with_keepers`), and a dropped weapon-buff keeper (Sacred
+        # Order's 1841, 162) leaves the row it cycles (1849, 0.1 s) its own life.
+        entries, aux = self.with_keepers(entries)
         live = self.stack(entries)
         kept = []
         dropped = []
+        holders = []
         for sid, src in live:
             from_skill = weight.get(src, (1.0, False))[1]
             if self.sp[sid]['spCategory'] in WEAPON_BUFF_CATS and \
                     (drop_skill_weapon_buffs if from_skill else drop_kit_weapon_buffs):
-                dropped.append((sid, src))
+                if (sid, src) not in aux:
+                    dropped.append((sid, src))
+            elif (sid, src) in aux:
+                holders.append((sid, src))
             else:
                 kept.append((sid, src))
-        plans = self.source_plans(kept, fight_seconds, hits, limits)
+        lives = self.lives(kept, holders)
+        plans = self.source_plans(kept, fight_seconds, hits, limits, lives)
         cost = [0.0] * len(fight_seconds)
         for src, (_, cast, pts) in plans.items():
             for k, (f, n) in enumerate(pts):
@@ -1049,7 +1214,12 @@ class Buffs:
         used = []
         for sid, src in kept:
             w = weight.get(src, (1.0, False))[0]
-            u = w * self.planned_uptime(sid, plans[src][2], hits)
+            if self.sp[sid]['throwAttackParamChange']:
+                # A critical hit's row only (Determination's 1694, Royal Knight's Resolve's 1704:
+                # `*AttackRate` 0.75), as `er-mechanics-ash-table.Table.buff_gain` reads it: the
+                # kit's factors are on an ordinary hit.
+                continue
+            u = w * self.planned_uptime(sid, plans[src][2], hits, lives[(sid, src)])
             if u <= 0:
                 continue
             f = self.attack_context([sid], pvp=True, two_handed=two_handed,
@@ -1136,11 +1306,14 @@ class Buffs:
             for role, w in k['roles'].items():
                 key = ('def', tuple(k['active']), role, fight_seconds, hits, self.fp_bar)
                 if key not in self._kit_cache:
-                    live = self.stack(self.resolve(list(k['active']), role)[0])
-                    plans = self.source_plans(live, fight_seconds, hits)
+                    ents, aux = self.with_keepers(self.resolve(list(k['active']), role)[0])
+                    live_all = self.stack(ents)
+                    live = [e for e in live_all if e not in aux]
+                    lives = self.lives(live, [e for e in live_all if e in aux])
+                    plans = self.source_plans(live, fight_seconds, hits, lives=lives)
                     fac, mh = dict.fromkeys(DAMAGE_KEYS, 1.0), 1.0
                     for sid, src in live:
-                        u = self.planned_uptime(sid, plans[src][2], hits)
+                        u = self.planned_uptime(sid, plans[src][2], hits, lives[(sid, src)])
                         if u <= 0:
                             continue
                         for pt in PHYS_TYPES:
@@ -1530,6 +1703,38 @@ def _t_rows(m, check):
         check(f'sp {sid}.{field}', round(float(m.sp[sid][field]), 4), float(want))
 
 
+def _t_kept_on(m, check):
+    """`kept_on`: a short row a keeper in the same closure cycles stays on for the keeper's life."""
+    flare = [i for i, _ in m._closure([20000850])]
+    check('Flare, O Serpent closure', flare, [20000850, 20000851, 20000852])
+    check('Flare, O Serpent: 20000852 (+90 fire, 0.1 s) kept on by 20000851 for 30 s',
+          m.kept_on(flare), {20000852: 30.0})
+    check('the keeper counts only inside the ids given', m.kept_on([20000852]), {})
+    # Rancor Slash's trigger 20000870 (0 s, `motionInterval` 0) re-applies 20000871 only while its
+    # event runs: the keeper itself lives 0 s, so nothing is lengthened past the event.
+    check('Rancor Slash: nothing kept past its event', m.kept_on([i for i, _ in m._closure([20000870])]), {})
+    # Last Rites: 1836 (60 s, 0.06) keeps 1838 (+25 dark, 0.2 s), which keeps 1839 the same way.
+    check('Last Rites: 1838 and 1839 kept on for 1836\'s 60 s', m.kept_on([i for i, _ in m._closure([1836])]),
+          {1838: 60.0, 1839: 60.0})
+    # A `motionInterval` of 0 keeps a row on every tick (`keepers`): no-FP Sacred Order's 1846 (6 s).
+    check('motionInterval 0 keeps a row on: 1846 (6 s) -> 1849', m.kept_on([1846, 1849]), {1849: 6.0})
+    # The kit model times a kept row on its keeper (`lives`, `kit_factors`), and the keeper dies
+    # with the weapon-buff slot: Sacred Order's 1849 lives on 1841 (162) and 1843 (163).
+    f25 = 25.0
+    f = m.kit_factors([], extra=((20000850, 1.0, 1.0),), fight_seconds=f25)
+    check('Flare, O Serpent in the kit: +90 fire for 30 s of a 25 s fight', round(f['flat']['fire'], 4), 90.0)
+    f = m.kit_factors([], extra=((1840, 1.0, 1.0), (1842, 1.0, 1.0)), fight_seconds=f25)
+    check('Sacred Order in the kit: x1.025 post on every element', round(f['post']['physical'], 4), 1.025)
+    f = m.kit_factors([], extra=((1840, 1.0, 1.0), (1842, 1.0, 1.0)), drop_skill_weapon_buffs=True,
+                      fight_seconds=f25)
+    check('Sacred Order on a greased build: 1841/1843 dropped, 1849 with them', round(f['post']['physical'], 4), 1.0)
+    f = m.kit_factors([], extra=((1836, 1.0, 1.0),), fight_seconds=f25)
+    # 1838 is the right hand's (`wepParamChange` 1), 1839 the left's (2): the right-hand hit gets one.
+    check('Last Rites in the kit: +25 holy (1838) for 60 s', round(f['flat']['holy'], 4), 25.0)
+    check('held_by: 1849 dies with 1841 and 1843 (and their triggers)',
+          sorted(m.held_by([1849], [i for r in (1840, 1842) for i, _ in m._closure([r])])), [1840, 1841, 1842, 1843])
+
+
 def _t_sources(m, check):
     for name, kind, first in [("Golden Vow", 'spell', 1660000), ("consumable:Golden Vow", 'consumable', 20503170),
                               ("Flame, Grant Me Strength", 'spell', 1605000),
@@ -1754,7 +1959,8 @@ def _t_regen(m, check):
 
 
 SELFTEST_CASES = [('rows', _t_rows), ('sources', _t_sources), ('stacking', _t_stacking),
-                  ('context', _t_context), ('expected', _t_expected), ('regen', _t_regen)]
+                  ('context', _t_context), ('expected', _t_expected), ('regen', _t_regen),
+                  ('kept_on', _t_kept_on)]
 
 
 def print_expected(m, a):
@@ -1808,11 +2014,12 @@ def print_recast(m, a):
         ents, _ = m.resolve([n])
         if not ents:
             continue
-        plan = m.source_plans(ents, fights)[n]
+        lives = m.lives(ents)
+        plan = m.source_plans(ents, fights, lives=lives)[n]
         uses, cast, pts = plan
-        timed = [m.sp[i]['effectEndurance'] for i, _ in ents if not m.one_hit(i)]
+        timed = [lives[e] for e in ents if not m.one_hit(e[0])]
         dur = max(timed, default=0.0)
-        up = max(m.planned_uptime(i, pts) for i, _ in ents)
+        up = max(m.planned_uptime(i, pts, dur=lives[(i, s)]) for i, s in ents)
         rec = sum(x for _, x in pts) / len(pts)
         tf = sum(max(0.0, 1.0 - x * cast / CAST_FPS / f) for f, x in pts) / len(pts)
         print(f"  {c:5d} {n:44} {dur:6.0f} {'-' if uses is None else uses:>5} {cast:6.0f} {rec:7.2f} "

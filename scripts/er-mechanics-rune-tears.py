@@ -444,12 +444,16 @@ class Build:
         ar, status = self.rating(f['stats'], f['rate_points'])
         hit = self.hit(ar, f['pre'], f['post'], f['flat'])
         offense = hit / self.hit0 - 1.0 if self.hit0 else 0.0
-        live = m.stack(ents)
-        plans = m.source_plans(live, fight['fight_seconds'], fight['hits'])
+        # A row a keeper of the same source holds on lives as long as the keeper (`Buffs.lives`).
+        ents_k, aux = m.with_keepers(ents)
+        live_all = m.stack(ents_k)
+        live = [e for e in live_all if e not in aux]
+        lives = m.lives(live, [e for e in live_all if e in aux])
+        plans = m.source_plans(live, fight['fight_seconds'], fight['hits'], lives=lives)
         fac = dict.fromkeys(DAMAGE_TYPES, 1.0)
         hp_rate, curve, rows = 1.0, 1.0, []
         for sid, src in live:
-            u = m.planned_uptime(sid, plans[src][2], fight['hits'])
+            u = m.planned_uptime(sid, plans[src][2], fight['hits'], lives[(sid, src)])
             if u <= 0:
                 continue
             r = self.row(sid)
