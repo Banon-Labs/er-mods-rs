@@ -572,15 +572,16 @@ def _included_paths() -> list[tuple[str, str]]:
     return out
 
 
-TOOLCHAIN_CALL = re.compile(
-    r"""(?x)
-    (?:^|[;&|(]\s*|\$\(\s*)ca rgo\s        # a shell command position
-    | \[\s*["']ca rgo["']                  # a python argv list
-    | ["']ca rgo["']\s*,                   # ...or its first element
-    """.replace(
-        "ca rgo", "cargo"
-    )
-)
+# A shell script calls the toolchain from a command position; a python script hands a subprocess
+# call an argv list that starts with it. Each pattern reads only its own language: the shell one
+# matched a python variable named after the toolchain in `(name / "x")`, and the python argv
+# patterns this replaced never matched at all, since `_strip_shell_noise` blanks the quoted span
+# they look for. A bare tuple of tool names (`("ca rgo", "rustfmt")`) is not a call.
+# Any line of a script counts (an indented call inside an `if` as well), but not an assignment to a
+# variable of that name, which a python helper embedded in a shell script makes.
+SHELL_TOOLCHAIN_CALL = re.compile(r"(?:^[ \t]*|[;&|(]\s*|\$\(\s*)ca rgo[ \t]+(?=[^= \t])".replace("ca rgo", "cargo"), re.M)
+PY_TOOLCHAIN_CALL = re.compile(
+    r"""\b(?:run|call|check_call|check_output|Popen)\(\s*\[\s*["']ca rgo["']""".replace("ca rgo", "cargo"))
 
 
 def _strip_shell_noise(text: str) -> str:
@@ -592,6 +593,15 @@ def _strip_shell_noise(text: str) -> str:
         line = re.sub(r"'[^']*'", "''", line)
         out.append(line)
     return "\n".join(out)
+
+
+def calls_toolchain(name: str, text: str) -> bool:
+    """Whether script `name`, whose source is `text`, invokes the toolchain: a python script by an
+    argv list outside its comment lines, any other by a shell command outside comments and quotes."""
+    if name.endswith(".py"):
+        code = "\n".join("" if line.lstrip().startswith("#") else line for line in text.split("\n"))
+        return bool(PY_TOOLCHAIN_CALL.search(code))
+    return bool(SHELL_TOOLCHAIN_CALL.search(_strip_shell_noise(text)))
 
 
 def selftest() -> int:
@@ -691,6 +701,20 @@ def selftest() -> int:
         + ("" if not unread else f" -- UNREAD: {', '.join(unread)}"),
     )
 
+    tc = "ca rgo".replace(" ", "")
+    check(
+        [calls_toolchain("a.py", f'{tc} = root / "target"\n({tc} / "x").mkdir()'),
+         calls_toolchain("a.py", f'subprocess.run(["{tc}", "build"], check=True)'),
+         calls_toolchain("a.py", f'# subprocess.run(["{tc}", "build"])'),
+         calls_toolchain("a.sh", f'set -e\n{tc} build -p x'),
+         calls_toolchain("a.sh", f'echo "{tc} build"\n# {tc} test'),
+         calls_toolchain("a.sh", f'if true; then\n    {tc} test -p x\nfi'),
+         calls_toolchain("a.sh", f'python3 - <<EOF\n    {tc} = shutil.which("x")\nEOF')]
+        == [False, True, False, True, False, True, False],
+        "a python variable named after the toolchain is not a call; a python argv list and a shell "
+        "command are, and comments and quoted shell prose are not",
+    )
+
     # --- Anti-drift 2: every compile-invoking gate in check.sh is declared ------------------
     portability = _load(PORTABILITY, "ci_gate_portability")
     undeclared = []
@@ -706,8 +730,7 @@ def selftest() -> int:
         if name in RUST_TOOLCHAIN_GATES:
             seen_declared.add(name)
             continue
-        body = _strip_shell_noise(target.read_text(encoding="utf-8", errors="replace"))
-        if TOOLCHAIN_CALL.search(body):
+        if calls_toolchain(name, target.read_text(encoding="utf-8", errors="replace")):
             undeclared.append(name)
     check(
         not undeclared,

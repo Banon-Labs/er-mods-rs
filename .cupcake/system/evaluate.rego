@@ -94,6 +94,7 @@ all_denials contains decision if some decision in data.cupcake.policies.claude.g
 all_denials contains decision if some decision in data.cupcake.policies.claude.git_require_runtime_evidence.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.me3_launch_needs_windows_binaries_dir.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.monitor_rate_limit.deny
+all_denials contains decision if some decision in data.cupcake.policies.claude.no_force_remove_dirty_worktree.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.no_grep_for_build_errors.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.no_lint_before_commit.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.no_product_work_before_tool_fix.deny
