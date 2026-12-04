@@ -199,6 +199,7 @@ def main() -> int:
     try:
         authorized_shapes(sb)
         one_landed_commit(sb)
+        head_moved_without_a_commit(sb)
         line_not_on_disk(sb)
         not_the_phrase(sb)
         suggestion_at_the_end_of_the_walk(sb)
@@ -362,6 +363,145 @@ def one_landed_commit(sb: Sandbox) -> None:
     expect("a retry after the backgrounded commit failed is authorized", after_failure, "AUTHORIZED", None)
     expect("a commit after the backgrounded retry landed is denied", after_landing, "DENIED", "DENIED",
            "already spent")
+
+
+MAIN_COMMIT_REFUSAL = ("PreToolUse:Bash hook error: Do not commit unless the guard can confirm the "
+                       "active branch is not main.")
+
+
+def head_moved_without_a_commit(sb: Sandbox) -> None:
+    """Only a landed commit spends the reply; `HEAD` moving for any other reason does not.
+
+    Session 9853a628, 2026-12-03: the user replied `authorize commit`; `git -C <worktree> commit -F
+    <msg>` (toolu_01KpMdiYTeEE6Ae5SKusWE15) was admitted here, then refused by
+    `git_block_main_commit` because the worktree was mid-rebase on a detached head. `git rebase
+    --abort`, `git checkout -B <branch> origin/main` and `git apply --index` followed, and the same
+    commit retried was refused as "already spent: HEAD ... has moved", with no commit made.
+    """
+    repo = sb.new_repo()
+    patch = sb.dir / "rebase-case.patch"
+    msg = sb.dir / "rebase-case.msg"
+    msg.write_text("fix: the change\n", encoding="utf-8")
+    (repo / "f").write_text("base\n", encoding="utf-8")
+    sh(["git", "add", "f"], repo)
+    sh(["git", "commit", "-q", "-m", "f"], repo)
+    sh(["git", "checkout", "-q", "-b", "pr/x"], repo)
+    (repo / "f").write_text("ours\n", encoding="utf-8")
+    sh(["git", "commit", "-q", "-am", "ours"], repo)
+    sh(["git", "checkout", "-q", "main"], repo)
+    (repo / "f").write_text("upstream\n", encoding="utf-8")
+    sh(["git", "commit", "-q", "-am", "upstream"], repo)
+    patch.write_text(sh(["git", "diff", "main", "pr/x"], repo) + "\n", encoding="utf-8")
+    sh(["git", "checkout", "-q", "pr/x"], repo)
+    rebase = subprocess.run(["git", "rebase", "main"], cwd=repo, capture_output=True, text=True,
+                            timeout=10)
+    check("fixture: the rebase stops on a conflict with HEAD detached",
+          rebase.returncode != 0 and (repo / ".git" / "rebase-merge").is_dir()
+          and sh(["git", "branch", "--show-current"], repo) == "", rebase.stderr)
+
+    command = f"git -C {repo} commit -F {msg}"
+    c = Chain()
+    c.human("commit it")
+    c.say("Reply with exactly: authorize commit")
+    c.human(AUTH)
+    c.use("toolu_rb1", command)
+    admitted = sb.run(c, "toolu_rb1", command, cwd=sb.dir)
+    c.refused("toolu_rb1")
+    c.entries[-1]["message"]["content"][0]["content"] = MAIN_COMMIT_REFUSAL
+    sh(["git", "rebase", "--abort"], repo)
+    sh(["git", "checkout", "-q", "-B", "pr/x", "main"], repo)
+    sh(["git", "apply", "--index", str(patch)], repo)
+    c.use("toolu_rb2", command)
+    retry = sb.run(c, "toolu_rb2", command, cwd=sb.dir)
+    rec = json.loads(sb.state.read_text().splitlines()[-1])
+    sh(["git", "commit", "-q", "-F", str(msg)], repo)
+    c.result("toolu_rb2", "[pr/x 1234567] fix: the change")
+    c.use("toolu_rb3", command)
+    after = sb.run(c, "toolu_rb3", command, cwd=sb.dir)
+    c.refused("toolu_rb3")
+    c.use("toolu_rb4", LINT)
+    lint_after = sb.run(c, "toolu_rb4", LINT, cwd=repo)
+    expect("a commit in a worktree mid-rebase is admitted here (another policy refuses it)",
+           admitted, "AUTHORIZED", None)
+    expect("rebase --abort, checkout -B and apply --index after that refusal leave it unspent",
+           retry, "AUTHORIZED", None)
+    check("the retry's record replaces the refused call",
+          rec.get("tool_use_id") == "toolu_rb2" and rec.get("replaces") == "toolu_rb1", f"got {rec!r}")
+    expect("once the retry's commit landed, a third commit is denied", after, "DENIED", "DENIED",
+           "a commit landed in")
+    expect("once the retry's commit landed, a lint is denied", lint_after, "-", "DENIED",
+           "already spent")
+
+    # A holder that ran and made no commit (its pre-commit hook failed), then `HEAD` moved by
+    # checkout and reset: the reflog holds no `commit` entry since admission, so it is not spent.
+    repo = sb.new_repo()
+    sb.land(repo)
+    c = Chain()
+    c.human(AUTH)
+    c.use("toolu_mv1", COMMIT)
+    sb.run(c, "toolu_mv1", COMMIT, cwd=repo)
+    c.failed("toolu_mv1")
+    sh(["git", "checkout", "-q", "-b", "elsewhere"], repo)
+    sh(["git", "reset", "-q", "--hard", "HEAD~1"], repo)
+    c.use("toolu_mv2", LINT)
+    expect("a lint after a failed holder and a moved HEAD is LIVE",
+           sb.run(c, "toolu_mv2", LINT, cwd=repo), "-", "LIVE")
+    c.result("toolu_mv2", "ok")
+    c.use("toolu_mv3", COMMIT)
+    expect("a commit after a failed holder and a moved HEAD is authorized",
+           sb.run(c, "toolu_mv3", COMMIT, cwd=repo), "AUTHORIZED", None)
+    sb.land(repo)
+    c.result("toolu_mv3", "[elsewhere 1234567] feat: x")
+    sh(["git", "checkout", "-q", "main"], repo)
+    c.use("toolu_mv4", COMMIT)
+    expect("a landed commit followed by a checkout keeps it spent",
+           sb.run(c, "toolu_mv4", COMMIT, cwd=repo), "DENIED", "DENIED", "a commit landed in")
+
+    # A reflog that can no longer be followed back to admission counts as spent.
+    repo = sb.new_repo()
+    c = Chain()
+    c.human(AUTH)
+    c.use("toolu_ex1", COMMIT)
+    sb.run(c, "toolu_ex1", COMMIT, cwd=repo)
+    c.failed("toolu_ex1")
+    sh(["git", "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all"], repo)
+    c.use("toolu_ex2", COMMIT)
+    expect("an expired reflog counts as spent",
+           sb.run(c, "toolu_ex2", COMMIT, cwd=repo), "DENIED", "DENIED", "can no longer be read back")
+
+    repo = sb.new_repo()
+    c = Chain()
+    c.human(AUTH)
+    c.use("toolu_rw1", COMMIT)
+    sb.run(c, "toolu_rw1", COMMIT, cwd=repo)
+    c.failed("toolu_rw1")
+    log = repo / ".git" / "logs" / "HEAD"
+    old = log.read_bytes()
+    log.write_bytes(old.replace(b"commit (initial): base", b"checkout: base_xxxxxxxx"))
+    sh(["git", "checkout", "-q", "-b", "grown"], repo)
+    c.use("toolu_rw2", COMMIT)
+    expect("a reflog rewritten before the admitted size counts as spent",
+           sb.run(c, "toolu_rw2", COMMIT, cwd=repo), "DENIED", "DENIED", "can no longer be read back")
+
+    # No reflog at admission and none now: only `HEAD` can be compared, and a move counts.
+    for name, move, verdict in [("does not move", False, "AUTHORIZED"), ("moves", True, "DENIED")]:
+        repo = sb.new_repo()
+        sb.land(repo)
+        sh(["git", "config", "core.logAllRefUpdates", "false"], repo)
+        shutil.rmtree(repo / ".git" / "logs")
+        tid = f"toolu_nl{int(move)}"
+        c = Chain()
+        c.human(AUTH)
+        c.use(f"{tid}a", COMMIT)
+        sb.run(c, f"{tid}a", COMMIT, cwd=repo)
+        c.failed(f"{tid}a")
+        if move:
+            sh(["git", "reset", "-q", "--hard", "HEAD~1"], repo)
+        check(f"fixture: the repository keeps no reflog ({name})", not (repo / ".git" / "logs" / "HEAD").exists())
+        c.use(f"{tid}b", COMMIT)
+        expect(f"with no reflog, a retry when HEAD {name} is {verdict}",
+               sb.run(c, f"{tid}b", COMMIT, cwd=repo), verdict, verdict if move else None,
+               "keeps no reflog" if move else "")
 
 
 def line_not_on_disk(sb: Sandbox) -> None:

@@ -248,6 +248,103 @@ test_deny_git_c_commit_non_worktree_path_with_multi_repo_listing if {
 	"ER-EFFECTS-BLOCK-MAIN-COMMIT" in rule_ids(denials)
 }
 
+# --- Worktrees in the middle of a rebase (2026-12-03) ---------------------------
+#
+# Session 9853a628: `git -C .../.worktrees/pr-dllmain-steam-deadlock commit -F ...`
+# from a session on main was denied while that worktree was mid-rebase, because
+# porcelain prints `detached` for it. The worktree_branches signal adds a
+# `rebasing refs/heads/<branch>` line from the worktree's head-name file.
+
+rebasing_worktree_fixture := concat("\n", [
+	"worktree /home/banon/projects/er-mods-rs",
+	"HEAD 0000000000000000000000000000000000000000",
+	"branch refs/heads/main",
+	"",
+	"worktree /home/banon/projects/er-mods-rs/.worktrees/pr-dllmain-steam-deadlock",
+	"HEAD 6666666666666666666666666666666666666666",
+	"detached",
+	"rebasing refs/heads/pr/dllmain-steam-deadlock",
+	"",
+	"worktree /home/banon/projects/er-mods-rs/.worktrees/rebasing-main",
+	"HEAD 7777777777777777777777777777777777777777",
+	"detached",
+	"rebasing refs/heads/main",
+	"",
+	"worktree /home/banon/projects/er-mods-rs/.worktrees/detached-probe",
+	"HEAD 2222222222222222222222222222222222222222",
+	"detached",
+	"",
+	"worktree /home/banon/projects/er-mods-rs/.worktrees/forged-both",
+	"HEAD 8888888888888888888888888888888888888888",
+	"branch refs/heads/main",
+	"rebasing refs/heads/feature/x",
+	"",
+	"worktree /home/banon/projects/er-mods-rs/.worktrees/next-block-rebasing",
+	"HEAD 9999999999999999999999999999999999999999",
+	"detached",
+	"",
+	"worktree /home/banon/projects/er-mods-rs/.worktrees/after",
+	"HEAD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	"detached",
+	"rebasing refs/heads/feature/after",
+	"",
+])
+
+test_allow_git_c_commit_into_worktree_rebasing_a_feature_branch_from_main_session if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/projects/er-mods-rs/.worktrees/pr-dllmain-steam-deadlock commit -F /tmp/msg.txt",
+		"main\n", rebasing_worktree_fixture,
+	)
+	count(denials) == 0
+}
+
+test_deny_git_c_commit_into_worktree_rebasing_main_from_main_session if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/projects/er-mods-rs/.worktrees/rebasing-main commit -m bad",
+		"main\n", rebasing_worktree_fixture,
+	)
+	"ER-EFFECTS-BLOCK-MAIN-COMMIT" in rule_ids(denials)
+}
+
+test_deny_git_c_commit_into_detached_worktree_with_no_rebase_from_main_session if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/projects/er-mods-rs/.worktrees/detached-probe commit -m bad",
+		"main\n", rebasing_worktree_fixture,
+	)
+	"ER-EFFECTS-BLOCK-MAIN-COMMIT" in rule_ids(denials)
+}
+
+# A block naming main as its branch is judged by that line, whatever else it holds.
+test_deny_git_c_commit_into_main_worktree_that_also_claims_a_rebase if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/projects/er-mods-rs/.worktrees/forged-both commit -m bad",
+		"main\n", rebasing_worktree_fixture,
+	)
+	"ER-EFFECTS-BLOCK-MAIN-COMMIT" in rule_ids(denials)
+}
+
+# A later block's `rebasing` line does not belong to the detached block before it.
+test_deny_git_c_commit_borrowing_the_next_blocks_rebase_line if {
+	denials := guard.deny with input as bash_event_with_worktrees(
+		"git -C /home/banon/projects/er-mods-rs/.worktrees/next-block-rebasing commit -m bad",
+		"main\n", rebasing_worktree_fixture,
+	)
+	"ER-EFFECTS-BLOCK-MAIN-COMMIT" in rule_ids(denials)
+}
+
+# The push guard reads `branch` lines alone: a rebasing worktree is no exception there.
+test_rebasing_line_is_not_a_branch_line if {
+	not guard.worktree_branch("/home/banon/projects/er-mods-rs/.worktrees/pr-dllmain-steam-deadlock") with input as bash_event_with_worktrees(
+		"git status", "main\n", rebasing_worktree_fixture,
+	)
+}
+
+# The session checkout mid-rebase: the current_branch signal names the branch being rebased.
+test_allow_bare_commit_when_current_branch_names_the_rebased_feature_branch if {
+	denials := guard.deny with input as bash_event("git commit -F /tmp/msg.txt", "pr/dllmain-steam-deadlock")
+	count(denials) == 0
+}
+
 test_allow_git_archive_reset_script_with_commit_comments_on_main if {
 	cmd := `set -euo pipefail
 repo=/home/banon/projects/fromsoftware-rs

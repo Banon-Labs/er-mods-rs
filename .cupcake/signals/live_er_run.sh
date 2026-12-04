@@ -35,7 +35,7 @@ fi
 
 # LIVE_ER_RUN_PROFILES_OVERRIDE stands in for the live run, for scripts/test-live-er-run-signal.py:
 # set and empty means nothing is live, set to a `:`-separated list of `.me3` paths means those
-# profiles are the run. It mirrors CUPCAKE_CURRENT_BRANCH_OVERRIDE in the rulebook. Cupcake hands
+# profiles are the run. It mirrors CUPCAKE_CURRENT_BRANCH_OVERRIDE in current_branch.sh. Cupcake hands
 # signals its own environment, so an agent's shell cannot set it for the real hook.
 profiles=()
 if [ -n "${LIVE_ER_RUN_PROFILES_OVERRIDE+set}" ]; then
