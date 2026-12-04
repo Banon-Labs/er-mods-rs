@@ -1131,7 +1131,7 @@ def _sha(path: Path) -> str:
 
 
 def _launch_popen_is_widened(source: str) -> bool:
-    """Is every `subprocess.Popen` naming LAUNCHER inside a `with er_run_lib.game_cpu_affinity():`?"""
+    """Is every `subprocess.Popen` naming `LAUNCHER` inside a `with er_run_lib.game_cpu_affinity():`?"""
     import ast
 
     tree = ast.parse(source)
