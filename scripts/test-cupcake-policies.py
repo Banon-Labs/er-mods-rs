@@ -128,23 +128,75 @@ OTHER_REPO_WORKTREE = _OTHER_REPO_FIXTURE_DIR / "other-repo-feature-wt"
 OTHER_REPO_WORKTREE_BRANCH = "feature/other-repo-work"
 OTHER_REPO_PLAIN_DIR = _OTHER_REPO_FIXTURE_DIR / "plain-dir"
 
+# Worktrees in the middle of a rebase, which porcelain prints as `detached` (2026-12-03, session
+# 9853a628: a commit into .worktrees/pr-dllmain-steam-deadlock mid-rebase was denied from a session
+# on main). One per rebase backend on a feature branch, one rebasing main (from a second repository,
+# whose main checkout sits on another branch so main is free to rebase), and one detached with no
+# rebase at all.
+OTHER_REPO_REBASING_WT = _OTHER_REPO_FIXTURE_DIR / "other-repo-rebasing-wt"
+OTHER_REPO_REBASING_BRANCH = "feature/other-repo-rebasing"
+OTHER_REPO_APPLY_REBASING_WT = _OTHER_REPO_FIXTURE_DIR / "other-repo-apply-rebasing-wt"
+OTHER_REPO_APPLY_REBASING_BRANCH = "feature/other-repo-apply-rebasing"
+OTHER_REPO_DETACHED_WT = _OTHER_REPO_FIXTURE_DIR / "other-repo-detached-wt"
+REBASE_MAIN_REPO = _OTHER_REPO_FIXTURE_DIR / "rebase-main-repo"
+REBASE_MAIN_WT = _OTHER_REPO_FIXTURE_DIR / "rebase-main-wt"
+
+_FIXTURE_IDENTITY = ("-c", "user.email=selftest@example.invalid", "-c", "user.name=selftest",
+                     "-c", "commit.gpgsign=false")
+
 
 def build_other_repo_fixture() -> None:
-    """`OTHER_REPO_MAIN` on main, with `OTHER_REPO_WORKTREE` registered on a feature branch."""
-    if (OTHER_REPO_WORKTREE / ".git").exists():
+    """`OTHER_REPO_MAIN` on main, with `OTHER_REPO_WORKTREE` registered on a feature branch, and
+    the rebasing and detached worktrees above."""
+    if (REBASE_MAIN_WT / ".git").exists():
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
-    def git(*args: str) -> None:
-        subprocess.run(["git", *args], env=env, capture_output=True, text=True, check=True,
+    def git(*args: str, check: bool = True) -> None:
+        subprocess.run(["git", *args], env=env, capture_output=True, text=True, check=check,
                        timeout=10)
+
+    def stop_mid_rebase(wt: Path, *rebase_args: str) -> None:
+        """Commit a change on `wt`'s branch, commit a conflicting one on a new upstream, and rebase
+        `wt`'s branch onto it, which stops on the conflict with HEAD detached."""
+        w = str(wt)
+        (wt / "f").write_text("ours\n", encoding="utf-8")
+        git("-C", w, "add", "f")
+        git("-C", w, *_FIXTURE_IDENTITY, "commit", "-q", "--no-verify", "-m", "ours")
+        branch = subprocess.run(["git", "-C", w, "branch", "--show-current"], env=env,
+                                capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+        upstream = f"upstream-of-{branch.replace('/', '-')}"
+        git("-C", w, "checkout", "-q", "-b", upstream, "HEAD~1")
+        (wt / "f").write_text("upstream\n", encoding="utf-8")
+        git("-C", w, "add", "f")
+        git("-C", w, *_FIXTURE_IDENTITY, "commit", "-q", "--no-verify", "-m", "upstream")
+        git("-C", w, "checkout", "-q", branch)
+        git("-C", w, *_FIXTURE_IDENTITY, "rebase", *rebase_args, upstream, check=False)
+        state = "rebase-apply" if "--apply" in rebase_args else "rebase-merge"
+        gitdir = subprocess.run(["git", "-C", w, "rev-parse", "--path-format=absolute",
+                                 "--git-path", state], env=env, capture_output=True, text=True,
+                                check=True, timeout=10).stdout.strip()
+        if not Path(gitdir, "head-name").is_file():
+            raise AssertionError(f"fixture {wt} did not stop mid-rebase ({gitdir} has no head-name)")
 
     OTHER_REPO_PLAIN_DIR.mkdir(parents=True, exist_ok=True)
     git("init", "-q", "-b", "main", str(OTHER_REPO_MAIN))
     m = str(OTHER_REPO_MAIN)
-    git("-C", m, "-c", "user.email=selftest@example.invalid", "-c", "user.name=selftest",
-        "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "--no-verify", "-m", "base")
+    git("-C", m, *_FIXTURE_IDENTITY, "commit", "-q", "--allow-empty", "--no-verify", "-m", "base")
     git("-C", m, "worktree", "add", "-q", "-b", OTHER_REPO_WORKTREE_BRANCH, str(OTHER_REPO_WORKTREE))
+    git("-C", m, "worktree", "add", "-q", "--detach", str(OTHER_REPO_DETACHED_WT))
+    for wt, branch, args in ((OTHER_REPO_REBASING_WT, OTHER_REPO_REBASING_BRANCH, ()),
+                             (OTHER_REPO_APPLY_REBASING_WT, OTHER_REPO_APPLY_REBASING_BRANCH,
+                              ("--apply",))):
+        git("-C", m, "worktree", "add", "-q", "-b", branch, str(wt))
+        stop_mid_rebase(wt, *args)
+
+    r = str(REBASE_MAIN_REPO)
+    git("init", "-q", "-b", "main", r)
+    git("-C", r, *_FIXTURE_IDENTITY, "commit", "-q", "--allow-empty", "--no-verify", "-m", "base")
+    git("-C", r, "checkout", "-q", "-b", "side")
+    git("-C", r, "worktree", "add", "-q", str(REBASE_MAIN_WT), "main")
+    stop_mid_rebase(REBASE_MAIN_WT)
 
 # The `frida_evidence` fixtures: without them a verdict would read this machine's Frida log under
 # `XDG_STATE_HOME`. Pinned through `ER_FRIDA_EVIDENCE_LOG`, the reader's own log path, rather than
@@ -807,12 +859,75 @@ def run_worktree_branches_signal_checks() -> None:
                 f"{WORKTREE_BRANCHES_SIGNAL} on {command!r} listed fixture paths it was not asked "
                 f"about:\n{out[-800:]}"
             )
+    # A worktree mid-rebase gets a `rebasing` line naming the branch it rebases; a detached one with
+    # no rebase, and one on a branch, get none (2026-12-03).
+    for target, want in ((OTHER_REPO_REBASING_WT, f"rebasing refs/heads/{OTHER_REPO_REBASING_BRANCH}"),
+                         (OTHER_REPO_APPLY_REBASING_WT,
+                          f"rebasing refs/heads/{OTHER_REPO_APPLY_REBASING_BRANCH}"),
+                         (REBASE_MAIN_WT, "rebasing refs/heads/main"),
+                         (OTHER_REPO_DETACHED_WT, None),
+                         (OTHER_REPO_WORKTREE, None)):
+        out = signal(f"git -C {target} commit -m x")
+        start = out.find(f"worktree {target}\n")
+        block = out[start:].split("\n\n", 1)[0].splitlines() if start >= 0 else []
+        rebasing = [line for line in block if line.startswith("rebasing ")]
+        if start < 0 or rebasing != ([want] if want else []):
+            raise AssertionError(
+                f"{WORKTREE_BRANCHES_SIGNAL} on a commit into {target} printed the block {block!r}; "
+                f"its `rebasing` lines must be {[want] if want else []!r}.\n{out[-1200:]}"
+            )
     pinned = signal(f"git -C {OTHER_REPO_WORKTREE} commit -m ok",
                     {"CUPCAKE_WORKTREE_BRANCHES_OVERRIDE": "worktree /pinned\nbranch refs/heads/x"})
     if pinned != "worktree /pinned\nbranch refs/heads/x":
         raise AssertionError(
             f"{WORKTREE_BRANCHES_SIGNAL} ignored CUPCAKE_WORKTREE_BRANCHES_OVERRIDE (answered "
             f"{pinned[:200]!r}); the regression cases depend on it."
+        )
+
+
+CURRENT_BRANCH_SIGNAL = ".cupcake/signals/current_branch.sh"
+
+
+def run_current_branch_signal_checks() -> None:
+    """`current_branch` names the branch being rebased while its checkout is mid-rebase.
+
+    Run unpinned from each fixture worktree: a branch checked out prints itself, a rebase prints the
+    branch it rebases (merge and apply backends, main included, so the guards still deny that), a
+    detached HEAD with no rebase prints nothing, and the override replaces the answer (2026-12-03,
+    session 9853a628).
+    """
+    build_other_repo_fixture()
+    env = {k: v for k, v in os.environ.items()
+           if k != "CUPCAKE_CURRENT_BRANCH_OVERRIDE" and not k.startswith("GIT_")}
+
+    def signal(cwd: Path, extra: dict[str, str] | None = None) -> str:
+        result = subprocess.run(
+            ["bash", str(REPO_ROOT / CURRENT_BRANCH_SIGNAL)], cwd=cwd, input=_signal_event("git commit -m x"),
+            text=True, capture_output=True, check=False, timeout=SIGNAL_TIMEOUT_SECONDS,
+            env={**env, **(extra or {})},
+        )
+        if result.returncode != 0:
+            raise AssertionError(
+                f"{CURRENT_BRANCH_SIGNAL} exited {result.returncode} in {cwd}; a signal that exits "
+                f"non-zero reaches both guards as a failure record.\n{result.stderr}"
+            )
+        return result.stdout
+
+    for cwd, want in ((OTHER_REPO_MAIN, "main"),
+                      (OTHER_REPO_WORKTREE, OTHER_REPO_WORKTREE_BRANCH),
+                      (OTHER_REPO_REBASING_WT, OTHER_REPO_REBASING_BRANCH),
+                      (OTHER_REPO_APPLY_REBASING_WT, OTHER_REPO_APPLY_REBASING_BRANCH),
+                      (REBASE_MAIN_WT, "main"),
+                      (OTHER_REPO_DETACHED_WT, ""),
+                      (OTHER_REPO_PLAIN_DIR, "")):
+        got = signal(cwd)
+        if got != want:
+            raise AssertionError(f"{CURRENT_BRANCH_SIGNAL} in {cwd} answered {got!r}, not {want!r}.")
+    pinned = signal(OTHER_REPO_REBASING_WT, {"CUPCAKE_CURRENT_BRANCH_OVERRIDE": "main"})
+    if pinned != "main":
+        raise AssertionError(
+            f"{CURRENT_BRANCH_SIGNAL} ignored CUPCAKE_CURRENT_BRANCH_OVERRIDE (answered {pinned!r}); "
+            "the regression cases depend on it."
         )
 
 
@@ -1025,6 +1140,7 @@ def main() -> int:
     run_rulebook_signal_path_checks()
     run_host_platform_signal_checks()
     run_worktree_branches_signal_checks()
+    run_current_branch_signal_checks()
     run_orphaned_rego_suites()
     run_tool_name_spelling_checks()
     run_runtime_evidence_signal_checks()
@@ -1470,6 +1586,33 @@ def main() -> int:
         PolicyCase(
             "deny-git-c-commit-non-worktree-dir-from-main-session",
             f'git -C {OTHER_REPO_PLAIN_DIR} commit -m "bad"',
+            False,
+            "Do not commit unless",
+            extra_event={"signals": {"current_branch": "main\n"}},
+        ),
+        # A worktree mid-rebase, resolved by the unpinned signal (2026-12-03, session 9853a628).
+        PolicyCase(
+            "allow-git-c-commit-worktree-mid-rebase-of-feature-from-main-session",
+            f'git -C {OTHER_REPO_REBASING_WT} commit -m "ok"',
+            True,
+            extra_event={"signals": {"current_branch": "main\n"}},
+        ),
+        PolicyCase(
+            "allow-git-c-commit-worktree-mid-apply-rebase-of-feature-from-main-session",
+            f'git -C {OTHER_REPO_APPLY_REBASING_WT} commit -m "ok"',
+            True,
+            extra_event={"signals": {"current_branch": "main\n"}},
+        ),
+        PolicyCase(
+            "deny-git-c-commit-worktree-mid-rebase-of-main-from-main-session",
+            f'git -C {REBASE_MAIN_WT} commit -m "bad"',
+            False,
+            "Do not commit unless",
+            extra_event={"signals": {"current_branch": "main\n"}},
+        ),
+        PolicyCase(
+            "deny-git-c-commit-detached-worktree-no-rebase-from-main-session",
+            f'git -C {OTHER_REPO_DETACHED_WT} commit -m "bad"',
             False,
             "Do not commit unless",
             extra_event={"signals": {"current_branch": "main\n"}},

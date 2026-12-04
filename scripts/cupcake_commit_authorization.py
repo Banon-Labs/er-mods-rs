@@ -72,19 +72,35 @@ outside quotes. A message goes in single quotes or through `-F <file>`.
 
 When a commit is admitted, `.cupcake/state/commit-authorizations.jsonl` (gitignored) records the
 message uuid, the tool call, the directory the commit runs in and that repository's state: `HEAD`'s
-commit and the size of `HEAD`'s reflog. A commit that lands changes both, and the reflog keeps
-growing even when the commit is reset away afterwards. The last record for a message names the call
-holding it. A different call is refused while the holder's repository state has changed (its commit
-landed, or something else moved `HEAD` there, which counts too: the error goes the closed way) or
-cannot be read, and while the holder has not finished: no result on the chain yet, an interrupted
-result, or a backgrounded run whose task notification has not arrived. A holder that finished
-without changing its repository made no commit, so the new call takes the message over and the
-record says which call it replaces. That covers a commit another policy refused before it ran
-(2026-10-20) and one the pre-commit hook rejected (2026-10-21, session e75d8996: the reply was spent
-on `toolu_018ZgyazJW1ySE2LDBbg42qd`, whose hook failed, and no retry could succeed). The same tool
-call evaluated again, by a second hook, is the same commit. A directory that is in no repository
-records that, since no commit can land there. A record from before this rule (no repository state)
-counts as spent unless Claude Code refused its call before it ran.
+commit, the size of `HEAD`'s reflog, and a digest of the reflog's last bytes at that size. The last
+record for a message names the call holding it. The message is spent once a commit landed, which is
+read from the reflog, not from `HEAD`:
+
+* A holder Claude Code refused before it ran (`shared.call_outcome` is False) landed nothing,
+  whatever happened to the repository afterwards.
+* Otherwise every reflog entry written since admission is read. `git commit` names each entry it
+  writes `commit: <subject>` (or `commit (amend|initial|merge|...): `, builtin/commit.c), and the
+  entry stays even when the commit is reset away. One such entry, or one line that cannot be read
+  as an entry, means a commit landed. A reflog that shrank, whose bytes before the admitted size
+  changed, or that cannot be read, cannot say, and counts as landed (the closed way). Only with no
+  reflog at admission and none now is `HEAD` compared instead, and any move counts as landed.
+
+Until 2026-12-03 any change to `HEAD` or its reflog counted as a landed commit. That spent the
+user's reply on `toolu_01KpMdiYTeEE6Ae5SKusWE15` (session 9853a628): `git_block_main_commit`
+refused it in a worktree mid-rebase, then `git rebase --abort` and `git checkout -B` grew the reflog
+with `rebase (abort)`, `branch: Reset` and `checkout:` entries, and the retry was refused as
+"already spent" though no commit had been made.
+
+A different call is refused while the holder's commit landed (above) and while the holder has not
+finished: no result on the chain yet, an interrupted result, or a backgrounded run whose task
+notification has not arrived. A holder that finished without landing a commit lets the new call
+take the message over, and the record says which call it replaces. That covers a commit another
+policy refused before it ran (2026-10-20, and 2026-12-03 above) and one the pre-commit hook rejected
+(2026-10-21, session e75d8996: the reply was spent on `toolu_018ZgyazJW1ySE2LDBbg42qd`, whose hook
+failed, and no retry could succeed). The same tool call evaluated again, by a second hook, is the
+same commit. A directory that is in no repository records that, since no commit can land there,
+and counts as landed only if it has become a repository since. A record from before repository
+states were kept counts as spent unless Claude Code refused its call before it ran.
 
 `CUPCAKE_COMMIT_AUTHORIZATION_STATE` names a different record file; the policy regression runners
 use it so their fixtures never write to this checkout's record. It cannot create an authorization,
@@ -93,6 +109,7 @@ only choose where spends are kept, which deleting the file already allows.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -234,12 +251,40 @@ def git_run(args: list[str], cwd: str) -> subprocess.CompletedProcess | None:
         return None
 
 
+# How many bytes before the admitted reflog size are digested, so a reflog rewritten since (expired,
+# truncated and regrown) is told apart from one that only grew.
+TAIL_BYTES = 4096
+
+# The reflog message `git commit` writes: `commit`, `commit (amend)`, `commit (initial)`,
+# `commit (merge)`, `commit (cherry-pick)`, then `: <subject>` (builtin/commit.c, git 2.56).
+COMMIT_ENTRY_RE = re.compile(r"commit(?: \([^)]*\))?: ")
+
+# One reflog line: `<old oid> <new oid> <ident> <time> <zone>`, then `\t<message>` unless the
+# message is empty (refs/files-backend.c), which a commit's never is.
+REFLOG_LINE_RE = re.compile(r"[0-9a-f]{40,64} [0-9a-f]{40,64} [^\t]*(?:\t(.*))?")
+
+
+def reflog_file(directory: str) -> str | None:
+    """The absolute path of `HEAD`'s reflog for `directory`, or None when git cannot say."""
+    proc = git_run(["rev-parse", "--git-path", "logs/HEAD"], directory)
+    if proc is None or proc.returncode != 0:
+        return None
+    return os.path.join(directory, proc.stdout.strip())  # an absolute path stays as it is
+
+
+def tail_digest(fh, size: int) -> str:
+    """sha256 of the `TAIL_BYTES` of the open reflog `fh` that end at byte `size`."""
+    start = max(0, size - TAIL_BYTES)
+    fh.seek(start)
+    return hashlib.sha256(fh.read(size - start)).hexdigest()
+
+
 def repo_state(directory: str) -> dict | None:
     """What a commit landing in `directory` changes, or None when that cannot be read.
 
-    `{"head": <HEAD's commit, "" while unborn>, "reflog": <bytes in HEAD's reflog, -1 for none>}`,
-    or `NO_REPOSITORY` when the directory does not exist or is in no repository, where git refuses
-    to commit at all.
+    `{"head": <HEAD's commit, "" while unborn>, "reflog": <bytes in HEAD's reflog, -1 for none>,
+    "tail": <tail_digest at that size, while there is a reflog>}`, or `NO_REPOSITORY` when the
+    directory does not exist or is in no repository, where git refuses to commit at all.
     """
     if not os.path.isdir(directory):
         return dict(NO_REPOSITORY)
@@ -248,17 +293,54 @@ def repo_state(directory: str) -> dict | None:
         return None
     if proc.returncode != 0:
         return dict(NO_REPOSITORY) if "not a git repository" in proc.stderr else None
-    log = os.path.join(directory, proc.stdout.strip())  # an absolute path stays as it is
+    log = os.path.join(directory, proc.stdout.strip())
     head = git_run(["rev-parse", "-q", "--verify", "HEAD^{commit}"], directory)
     if head is None or head.returncode not in (0, 1):
         return None
+    state = {"head": head.stdout.strip() if head.returncode == 0 else "", "reflog": -1}
     try:
-        size = os.stat(log).st_size
+        with open(log, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            state["reflog"] = size
+            state["tail"] = tail_digest(fh, size)
     except FileNotFoundError:
-        size = -1
+        pass
     except OSError:
         return None
-    return {"head": head.stdout.strip() if head.returncode == 0 else "", "reflog": size}
+    return state
+
+
+def reflog_since(directory: str, then: dict) -> list[str] | None:
+    """The reflog lines `HEAD` gained in `directory` since `then` was read, or None when the reflog
+    cannot be followed back to that point: unreadable, shrunk, or rewritten before it."""
+    size = then.get("reflog")
+    if not isinstance(size, int) or isinstance(size, bool):
+        return None
+    path = reflog_file(directory)
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            now = os.fstat(fh.fileno()).st_size
+            start = max(size, 0)
+            if now < start:
+                return None
+            tail = then.get("tail")
+            if size > 0 and tail is not None and tail_digest(fh, size) != tail:
+                return None
+            fh.seek(start)
+            data = fh.read(now - start)
+    except FileNotFoundError:
+        return [] if size == -1 else None
+    except OSError:
+        return None
+    return data.decode("utf-8", "replace").splitlines()
+
+
+def commit_entry(line: str) -> bool:
+    """Whether a reflog line records a commit, counting a line that is not an entry as one."""
+    m = REFLOG_LINE_RE.fullmatch(line)
+    return m is None or COMMIT_ENTRY_RE.match(m.group(1) or "") is not None
 
 
 # --- the transcript ----------------------------------------------------------------------------
@@ -449,28 +531,42 @@ def records_for(lines, message_uuid: str) -> list[dict]:
 
 
 def landed(rec: dict) -> str | None:
-    """Why the commit `rec` admitted counts as landed, or None while its repository is unchanged."""
-    directory = rec.get("repo")
-    if not isinstance(directory, str):
+    """Why the commit `rec` admitted counts as landed, or None while no commit landed in its
+    repository since (the module docstring, "One landed commit per message")."""
+    directory, then = rec.get("repo"), rec.get("state")
+    if not isinstance(directory, str) or not isinstance(then, dict):
         return "that `authorize commit` was already spent on a commit"
-    now = repo_state(directory)
-    if now is None:
-        return (f"that `authorize commit` paid for a commit in {directory}, which can no longer be "
-                "read, so it counts as spent")
-    if now != rec.get("state"):
-        return (f"that `authorize commit` was already spent: HEAD in {directory} has moved since "
-                "the commit it paid for was admitted")
+    if then.get("repository") is False:
+        now = repo_state(directory)
+        if now is not None and now.get("repository") is False:
+            return None
+        return (f"that `authorize commit` paid for a commit in {directory}, which was in no "
+                "repository then and is in one now (or cannot be read), so it counts as spent")
+    lines = reflog_since(directory, then)
+    if lines is None:
+        return (f"that `authorize commit` paid for a commit in {directory}, whose reflog can no "
+                "longer be read back to when it was admitted, so it counts as spent")
+    if any(commit_entry(line) for line in lines):
+        return (f"that `authorize commit` was already spent: a commit landed in {directory} after "
+                "the one it paid for was admitted")
+    if then.get("reflog") == -1 and not lines:
+        # No reflog then or now, so nothing records what moved `HEAD`: any move counts.
+        now = repo_state(directory)
+        if now is None or now.get("head") != then.get("head"):
+            return (f"that `authorize commit` was already spent: HEAD in {directory}, which keeps no "
+                    "reflog, has moved since the commit it paid for was admitted")
     return None
 
 
 def spent_reason(rec: dict, chain: list[dict]) -> str | None:
     """Why the message `rec` holds can pay for no more commits or lints, or None while it is live."""
     holder = rec.get("tool_use_id")
+    # Claude Code refused the holder before it ran (`shared.call_outcome` is False only then), so it
+    # landed nothing, whatever moved `HEAD` since (2026-12-03, see the module docstring).
+    if isinstance(holder, str) and shared.call_outcome(chain, holder) is False:
+        return None
     if "state" not in rec:
-        # Written before commits were judged by their repository: spent unless Claude Code refused
-        # the holder before it ran (`shared.call_outcome` is False only then).
-        if isinstance(holder, str) and shared.call_outcome(chain, holder) is False:
-            return None
+        # Written before commits were judged by their repository.
         return "that `authorize commit` was already spent on a commit"
     return landed(rec)
 

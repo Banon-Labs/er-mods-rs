@@ -3,9 +3,11 @@
 # carries its own timeout (measured against cupcake 0.5.2, 2026-10-16). Signals run concurrently.
 
 signals:
-  # Active branch signal used by policies that must fail closed on branch-specific operations.
+  # Active branch signal used by policies that must fail closed on branch-specific operations. In
+  # the middle of a rebase it names the branch being rebased (2026-12-03); the script says how.
+  # The script path is resolved like the `.cupcake/signals/<name>.sh` entries described below.
   current_branch:
-    command: 'printf "%s" "${CUPCAKE_CURRENT_BRANCH_OVERRIDE:-$(git branch --show-current)}"'
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/current_branch.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/current_branch.sh"'
     timeout_seconds: 2
 
   # Registered worktrees and their branches, so the main-commit/main-push guards recognize
