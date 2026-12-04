@@ -187,8 +187,10 @@ DamageCount <= 1: flag 2
 
 The flags are TAE event 227 (`EventEzStateFlag<HKS_env301>` in WitchyBND's template, arg 0 = flag
 id). In `a000_005100` flag 2 opens on frame 10, 3 on 7, 4 on 4, 5 on 0 (TAE). `DamageCount` is
-cleared by rolling, backstepping, jumping, and by any action taken out of a damage state
-(`DamageCommonFunction`), so it counts staggers taken back to back without acting. The installed
+cleared by rolling, backstepping, jumping, by any action taken out of a damage state
+(`DamageCommonFunction`), and by that function on every update its clip's move cancel is open
+(`env(2000)`, instrs 238-248 of the installed 1.17.2 bytecode, `VERIFIED`; section 5a "Whole
+strings"), so it counts staggers taken back to back, each before the last one's move cancel. The installed
 1.17.1 `c0000.hks` contains `UseChainRecover`, `DamageCount`, `DamageCommonFunction`,
 `ExecAddDamage`, `W_AddDamageLv0` and the stagger events (selftest). The ladder above is the
 installed 1.17.2 `ExecEvasion` (src 3911-3929: `DamageCount <= 1` -> flag 2, `== 2` -> 3, `== 3`
@@ -489,13 +491,20 @@ is that producer: `Sweep.table(weapon, grip, skills, buffs, all_rows)` returns t
 writes them as JSON lines, `--table WEAPON [--buff SKILL] [--all] [--json]` prints one weapon's. One
 row per link under one set of conditions, with these columns (`TABLE_COLUMNS`):
 
-- which link: `weapon`, `weapon_id`, `affinity`, `grip`, `kind` (`chain`, `substart`, `skill`,
-  `special_r2`), `string`, `from`, `to`;
+- which link: `weapon`, `weapon_id`, `affinity`, `grip`, `kind` (`chain`, `substart`, `route`,
+  `guard_counter`, `both_l1`, `guard_r1`, `guard_attack`, `skill`, `special_r2`, `cross`,
+  `powerstance`), `string`, `from`, `to`;
 - prerequisites: `buff` (None, or the skills, SpEffects and `heavy_special_type` that must be on),
-  `moveset` ("plain" or the swapped-in one), `offhand` (None for a same-weapon link), `poise` (the
+  `moveset` ("plain", the swapped-in one, or "powerstance"), `offhand` (None for a same-weapon
+  link; the left weapon of a `cross` or `powerstance` row), `requires` (None, or the state the
+  first attack needs: a blocked hit for the guard counter, a powerstanced pair, a two-handed
+  spAtkcategory-249 weapon, a raised guard with L1 held and the left hand's guard style), `poise` (the
   victim menu-poise range [lo, hi]), `poise_break`, `stagger` (pool share inside `poise`),
-  `prior_hits` ("one hit", "held" for `stagger_walk`, "landed" for `hold_walk`), `delay` (the
-  hit-to-reaction frames, 0, never measured);
+  `prior_hits` ("one hit"; "own hits": only the first attack's own hits, so the victim meets it
+  with full poise and DamageCount 0, i.e. any earlier step of its string missed; "landed": every
+  earlier hit of the string landed, `hold_walk`; "held": the same, with no earlier hit on or after
+  the escape of a stagger he was in, `stagger_walk`'s condition), `delay` (the hit-to-reaction
+  frames, 0, never measured);
 - results: `gap`, `escape`, `verdict`, `hitstop`, `gap_hitstop`, `robust`, `deciding`,
   `damage_count`, and `cite` (AtkParam rows, clips, behavior-script route, press frame).
 
@@ -522,6 +531,125 @@ when an R1 follows; after two-handed #1 and #6, and #3 / #4 / #5 when an R1 foll
 rule of the plain SubStart, dec.lua 8511-8521) where it is a SubStart. `IsEnableNextAttack` is taken
 as "the weapon has an R1 #n+1 row" (`INFERRED`: `GetAttackMaxNumber`'s category table, dec.lua
 2307-2364, is not read).
+
+Whole strings (2026-12-03; user, of the cross row "off-hand L1' -> R1": "Does the first swing have
+to miss from L1 to make the true combo work given you do poise damage?"). A `model_link_rows` row
+("own hits") walks the first attack's own hits alone, so it is the case where every earlier step
+of the string missed. A link whose first attack is a later step of a numbered string (R1 #n, R2
+#2, off-hand L1 #n, two-handed L1 #n) now also has the rows where every earlier step landed
+(`string_link_rows`, `prior_hits` "landed" / "held"): `cross` (off-hand L1 #n -> R1 #1 after L1 #1
+.. #n-1, `cross_string_rows`; a right R1 #n / R2 #2 -> L1 #1 after its own string; L1 #n -> #n+1,
+`offhand_string_rows`), `chain` / `substart` (`same_string_rows`) and `route` / `both_l1`
+(`Sweep.route_rows`). Each step is the link the model already plays into it (`string_before`
+over `Model.same_links`, `Model.offhand_step` or the route links), its hits cut at the press into
+the next step. The walk is `hold_walk` over the whole string, per victim-poise range:
+
+- Poise: each hit subtracts its PvP poise damage from the pool; a hit that empties it breaks it and
+  the pool refills to full two toughness updates later; nothing else refills it inside a string
+  (section 1 "Poise refill", `VERIFIED`; the no-break timer is 30 s,
+  `er-mechanics-interrupt.poise_reset_seconds`, `VERIFIED`). So a step that breaks him alone
+  leaves the next step a full pool, and a step that does not break him leaves its damage for the
+  next.
+- DamageCount: kept from hit to hit while each hit comes on or before the move cancel of the
+  stagger clip playing, 0 after it. The installed 1.17.2 `DamageCommonFunction` calls
+  `ResetDamageCount` whenever `env(2000)` (the move-cancel check) is true, with no input asked
+  (instrs 238-248, src 6231-6232, `VERIFIED`, `er-hks-disasm.py --dump DamageCommonFunction`), and
+  only after `ExecPassiveAction` has handled that update's hit (instrs 0-14), so a hit on the
+  move-cancel frame counts on from the old count. That `env(2000)` is the TAE move-cancel window
+  alone, with no stick input, is `COMMUNITY` (`IsMoveCancelPossible`). This replaces `hold_walk`'s
+  earlier rule (count 0 from the escape frame), for every `hold_walk` row.
+
+Rakshasa's Great Katana off-hand, R1 #1 of any right weapon (`--table "Alabaster Lord's Sword"
+--pair "Rakshasa's Great Katana" --all`): L1 #1 deals 228.9 PvP poise (it breaks every build of the
+pool, 5 to 133.3, alone), L1 #2 and #3 115 each, every hit middle (roll 25 / 10 / 5 at DamageCount
+1 / 2 / 3, move cancel f28), and each L1 lands 28 frames after the one before, on that move cancel.
+
+| link | earlier swings | victim poise | gap / escape | DamageCount | verdict (pool share) |
+|---|---|---|---|---|---|
+| L1 #2 -> R1 #1 | missed (own hits) | 0-115 | 24 / 25 | 1 | **true** (89.4%) |
+| L1 #2 -> R1 #1 | missed (own hits) | 115- | 24 / 0 | - | no (10.6%) |
+| L1 #2 -> R1 #1 | L1 #1 landed | 0-115 | 24 / 10 | 2 | no (89.4%) |
+| L1 #2 -> R1 #1 | L1 #1 landed | 115-228.9 | 24 / 0 (L1 #2 cannot break the refilled pool) | - | no (10.6%) |
+| L1 #3 -> R1 #1 | missed (own hits) | 0-115 | 23 / 25 | 1 | **true** (89.4%) |
+| L1 #3 -> R1 #1 | missed (own hits) | 115- | 23 / 0 | - | no (10.6%) |
+| L1 #3 -> R1 #1 | L1 #1, #2 landed | 0-115 | 23 / 5 | 3 | no (89.4%) |
+| L1 #3 -> R1 #1 | L1 #1, #2 landed | 115-228.9 | 23 / 25 (L1 #2's 115 left on the refilled pool, L1 #3 breaks it; the count was reset at L1 #1's move cancel) | 1 | **true** (10.6%) |
+
+So against the pool the earlier swings must miss for L1 #2 -> R1 to be true, and for L1 #3 -> R1
+against 89.4% of it; against the other 10.6% (poise 115-133.3) L1 #3 -> R1 is true only when L1 #1
+and #2 landed. Neither L1 -> L1 link is itself true (gap 28 against escape 25), so the "landed" rows
+also assume he did not roll out between the swings. The DamageCount 2 / 3 rows sit on the move
+cancel frame: an L1 pressed one frame after its earliest press lands after the move cancel, the
+count is reset, and L1 #2 -> R1 is true again at DamageCount 1 (not in the table, which presses at
+the earliest frame).
+
+Every follow-up the behavior script hands (2026-12-03; user: "I was hoping at some stage we had
+all forms of true combos tracked with their distinct enabling conditions"). The routes are read
+from the installed 1.17.2 `c0000.hks` bytecode (`VERIFIED`, `er-hks-disasm.py`; "src" is the
+chunk's own line info), not the Smithbox decompile:
+
+- Each attack state's `onUpdate` hands its R1 / R2 / L1 to `AttackCommonFunction` (the jump
+  landings to `EvasionCommonFunction`, one argument later); `ArtsRoutes.follow_ups` runs the
+  bytecode up to that call. `ExecAttack` then rewrites the event for SpEffects the first attack's
+  TimeAct has on at the press (`combo.exec_attack`, `combo.press_speffects`): the SubStart event
+  keeps its clip only while one of 135-138 ("Light Sub Start Type 0-3") is on, else R1 #2 plays at
+  once (src 1401-1411, 1509-1519); 133 / 134 switch R2 `Heavy1Start` and `Heavy1SubStart` (src
+  1331-1343); 19903 / 19904 / 19915 send R1 to #3 / #4 / #2 and 19912 R2 to #2 (src 1423-1429,
+  1477-1480), carried only by categories 60 and 249's clips (measured over every category's attack
+  clips). Of the R2s and movement attacks only Short Spear-style clips (a022, a036, a056 with 135;
+  a022, a038, a042, a050, a053 and a few special categories with 136; a033, a035, a039, a040 with
+  138) keep the SubStart clip; the others play R1 #2 straight away, so their `substart` rows now
+  carry `via` r1 and no lead-in (Battle Axe charged R2 -> R1 #2: gap 30.9 against 35, was 33.9).
+- R2 #2 (End and charged Start) hands `W_AttackRightLight1` (src 8677): R2 #2 -> R1 #1 directly, a
+  `chain` row; `combo.SUBSTART_OPENERS` had sent it to R1 #2 through SubStart. Both changes are in
+  `combo.Model.same_links`, so every reader of `same_rows` sees them: `er-mechanics-exchange`'s
+  follow-ups, and `er-builds-pvp`'s `slot_combos`, whose `chain` set gains R2 #2 -> R1 #1.
+- `route` rows (`Sweep.route_rows`): every other R1 / R2 an attack state hands, judged by
+  `combo.Model.link` on both victim sides as a chain row: R1 #last -> R1 #1, R1 #n -> R2 #1 (through
+  the plain R2 SubStart clip, CMSG `AttackRightHeavy1SubStart_CMSG` 030501 / 032501, where the state
+  hands `Heavy1SubStart`), movement and jump attacks -> R2 #1, R2 #2 -> R2 #1, charged R2 #1 ->
+  R2 #2, jump R2 -> R1 #2.
+- `guard_counter` rows: the guard counter (`counter`, `AttackRightHeavyCounter`) -> R1 #2 (SubStart
+  event) and -> R2 #1. `ExecAttack` plays it on R2 only while SpEffect 173 / 174 ("Guard Counter")
+  is on and the guard layer or SpEffect 102020 is active (src 1347-1370): `requires` says so.
+- `powerstance` rows (`Sweep.dual_rows`, `--table WEAPON --pair LEFT`): a pair `combo.left_mode`
+  calls 'dual'. `GetAttackRequest` makes L1 `ATTACK_REQUEST_DUAL_RIGHT`, and `ExecAttack` plays the
+  L1 event a state hands as the paired attack (`LeftLight<n>` -> `DualLight<n>`, src 1660-1703).
+  Strings: paired L1 #n -> #n+1 (`AttackDualLight<n>_onUpdate`, while `GetDualAttackMaxNumber`
+  allows: taken as "a paired L1 #n+1 row exists", `INFERRED`), each paired attack -> R1 #1 / R2 #1,
+  and every right-hand attack -> the paired L1 its L1 plays. Each hit is its `Source` hand's
+  weapon's (AtkParam row, poise), real frames per judge (`ATK.tae_details`), judged on `hold_walk`.
+- `both_l1` rows: the two-handed L1 #1-#5 (`er-mechanics-attacks.SLOTS_TWO_HAND_ONLY`,
+  `AttackBothLeftSpecial1..5`, a249 032100..032140, judges 401..441). `GetAttackRequest` returns
+  `ATTACK_REQUEST_BOTH_LEFT` only while two-handing a weapon of `spAtkcategory` 249 (dec.lua
+  1289-1291 of the 1.17.2 decompile `~/er-extract/1172-20261021-hks-decompiled/c0000.dec.lua`:
+  Rellana's Twin Blades alone), and `ExecAttack` plays #1 unless the state handed #2-#5 (dec.lua
+  1622-1626): L1 #n -> #n+1, #5 -> #1, every two-handed attack -> L1 #1, L1 -> R1 #1 / R2 #1.
+  `AttackBothLeft1..3` (the paired clips 034000..) is no attack: the l1 argument that names it is
+  replaced in every `ExecAttack` branch that reads it.
+- `guard_r1` rows: a two-handed dueling shield's R1 with the guard raised and L1 held plays
+  `W_AttackBothLightGuard` (a057 032900, judge 200; dec.lua 1615-1619). Its state passes
+  `TO_GUARDON` (= `TRUE` = 1), so its R1 is the guard R1 again while L1 stays held (a row with
+  that in `requires`) and 2H R1 #1 once it is let go; its R2 is 2H R2 #1.
+- `guard_attack` rows: the attack while guarding, a one-handed spear, rapier, great spear or heavy
+  thrusting sword's R1 with the guard raised and L1 held (`ATTACK_REQUEST_ATTACK_WHILE_GUARD`,
+  dec.lua 1206-1213, judge 170), one row set per guard style of the left hand: `ExecAttack` sets
+  `IndexAttackWhileGuard` from `env(278, HAND_LEFT)`, 3 for a dueling shield, 2 plus
+  `IsAttackWhileTorchGuard` for a torch (dec.lua 2254-2266), and the graph picks one of the CMSGs
+  030900..030904. `INFERRED`: `env(278)` is `guardmotionCategory` (0 medium shields, 1
+  greatshields, 2 small shields and weapons) and the selector maps 0 / 1 / 2 / torch / 3 to Normal /
+  Heavy / Small / Torch / DuelingShield; the test that settles it is the `AttackRightWhileGuard`
+  selector in `c0000.behbnd` and `HksEnv` case 278. Its state passes `TO_GUARDON`: R1 with L1 held
+  plays it again.
+- The staff rule (src 1419-1421): with a staff in the attacking hand an R1 other than #2 / #3 plays
+  R1 #1 (`combo.exec_attack` `staff`). No staff has an R1 #4 or a movement R1 clip, so it changes
+  no row today.
+- Not modelled: the paired jump L1 (no `Jump_LandAttack_Dual` state), a paired L1 that keeps its
+  SubStart clip (not located), the `env(271)` combo reset (src 1321-1328, env not traced), and which
+  SubStart clip a type picks (the shortest).
+- The new slots are rows of `er-mechanics-attacks.weapon_attacks`, so every reader of it (the
+  frame-advantage profile, the ranking) sees Rellana's Twin Blades' two-handed L1s and the dueling
+  shields' guard R1.
 
 The consumers read the rows (or call the producer and `FA.judge`):
 
@@ -667,9 +795,11 @@ Selftest (49 passed, 0 failed, 0 skipped, 2026-12-02):
   hand, hand 1, without tracing the arm-style switch; when the buff runs out mid-string the next R2
   is the plain one, which the table does not model. The roar R2's rows assume the buff outlasts the
   string (1681 lasts 40 s).
-- `hold_walk` (`prior_hits` "landed"): a victim whose stagger ended without him acting is given a
-  fresh `DamageCount` of 0 on the next hit (INFERRED; `DamageCommonFunction` clears it when he acts,
-  section 3, but staying put was not traced). It only matters for rows after a link that was not
+- `hold_walk` (`prior_hits` "landed"): a victim who stays put keeps his `DamageCount` until the
+  stagger clip's move cancel and has 0 after it (`DamageCommonFunction`'s `env(2000)` reset,
+  `VERIFIED` bytecode, section 5a "Whole strings"); that `env(2000)` asks no stick input is
+  `COMMUNITY`, and the update a TAE frame number falls on is the model's convention (the same one
+  that makes a hit on the escape frame a tie). It only matters for rows after a link that was not
   true.
 - The defender acting out of a stagger with an attack can trade with the follow-up; that
   interaction is not modelled beyond `trade()`.

@@ -21,9 +21,11 @@ How an L1 press leaves a right-hand attack:
       GetAttackRequest maps an L1 press to ATTACK_REQUEST_LEFT_HEAVY when the left weapon neither
       pairs (IsEnableDualWielding) nor guards (IsWeaponCanGuard, `WeaponCategoryID` column 2,
       `VERIFIED` bytecode of common_define.hks). ExecAttack then plays W_AttackLeftHeavy1 directly.
-      The movement attacks (running, rolling, backstep, crouch) and the R2 End clips send R1 to
-      W_AttackRightLightSubStart instead (clips 030080..030091, no hitbox), which moves on to
-      W_AttackRightLight2 only at EzState flag 0 or the clip's end.
+      The movement attacks (running, rolling, backstep, crouch), R2 #1 and the guard counter send
+      R1 to W_AttackRightLightSubStart instead (clips 030080..030091, no hitbox), which moves on to
+      W_AttackRightLight2 only at EzState flag 0 or the clip's end; `ExecAttack` keeps that clip
+      only while a SubStart type SpEffect (135-138) is on, else plays R1 #2 at once (`VERIFIED`
+      1.17.2 bytecode, `exec_attack`). R2 #2 sends R1 to W_AttackRightLight1.
 
 So the L1 follow-up needs the L1 input and cancel windows of the first clip (9/87 with 16/117),
 not the R1 ones, and skips the SubStart clip an R1 re-chain out of a movement attack plays.
@@ -65,6 +67,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -155,13 +158,118 @@ OFFHAND = [(k, lab, j, anim) for k, lab, j, anim, _ in [
 #: the animation (`FUN_1403f1f70`, `VERIFIED` in er-mechanics-attacks).
 LEFT_HAND_FALLBACK_CATEGORY = 48
 
-#: Right-hand states whose R1 goes through W_AttackRightLightSubStart (`COMMUNITY` onUpdate
-#: bodies, lines 7692-7793 of the Smithbox decompile): the movement attacks and the R2s. R1 #n
-#: goes to R1 #n+1 directly, and so does the jump R1 (Jump_LandAttack_Normal_onUpdate).
-SUBSTART_OPENERS = ('run_r1', 'run_r2', 'roll_r1', 'bstep_r1', 'crouch_r1', 'r2_1', 'r2_1c',
-                    'r2_2', 'r2_2c', 'counter')
+#: Right-hand states whose R1 goes through W_AttackRightLightSubStart: the movement attacks, R2 #1
+#: (End and the charged Start) and the guard counter (`VERIFIED`, the installed 1.17.2 bytecode of
+#: each state's `onUpdate`, `er-mechanics-true-combo-sweep.ArtsRoutes.follow_ups`; the Smithbox
+#: decompile's lines 7692-7793 said the same). R1 #n goes to R1 #n+1 directly, and so does the
+#: jump R1 (Jump_LandAttack_Normal_onUpdate). R2 #2 is not one: `AttackRightHeavy2End_onUpdate` and
+#: `AttackRightHeavy2Start_onUpdate` hand `W_AttackRightLight1` (src 8677, the `Both` states
+#: `W_AttackBothLight1`), so R2 #2 -> R1 #1 directly (`follow_key`).
+SUBSTART_OPENERS = ('run_r1', 'run_r2', 'roll_r1', 'bstep_r1', 'crouch_r1', 'r2_1', 'r2_1c', 'counter')
+#: R2 #2 (End and charged Start) hand R1 #1 directly (above).
+R1_FIRST_OPENERS = ('r2_2', 'r2_2c')
 SUBSTART_ANIMS = (30080, 30081, 30090, 30091)
 EZSTATE_FLAG_NEXT = 0
+
+#: `ExecAttack`'s rewrites of the event an attack state hands it, read from the installed 1.17.2
+#: `c0000.hks` bytecode (`VERIFIED`, `er-hks-disasm.py --dump ExecAttack`; "src" is the chunk's
+#: own line info). Each test is `env(1116, id)`, a SpEffect the attacker has; every id below is
+#: put on by the first attack's TimeAct (event 66/67), none by a param row (`[HKS]` SpEffectParam
+#: names for 132-138; 19903/19904/19912/19915 are unnamed and only weapon categories 60 and 249
+#: carry them, measured over every weapon category's attack clips 2026-12-03).
+#:   R1 (src 1401-1411 one-handed, 1509-1519 two-handed): `W_Attack*LightSubStart` keeps the
+#:     SubStart clip only while one of 135-138 ("Light Sub Start Type 0-3") is on, which picks
+#:     `AttackLightSubStartType`; with none on it becomes `W_Attack*Light2`, R1 #2 straight away.
+#:   R1 (src 1423-1429, 1535-1541): 19903 makes it R1 #3, else 19904 R1 #4; then 19915 R1 #2.
+#:   R2 (src 1331-1343, before the heavy-special swap): 133 "Switch Heavy to Heavy Sub" turns
+#:     `Heavy1Start` into `Heavy1SubStart`, else 134 "Switch Heavy Sub to Heavy" the reverse.
+#:   R2 (src 1477-1480, 1645-1648): with no roar or war-cry SpEffect on, 19912 makes it `Heavy2Start`.
+#:   Paired L1 (src 1688-1699): `LeftLight<n>` plays `DualLight<n>`, 19903 / 19904 make it #3 / #4,
+#:     and `DualLightSubStart` keeps its SubStart clip only with 135 on, else `DualLight2`.
+SUBSTART_TYPE_SPEFFECTS = (135, 136, 137, 138)
+R2_TO_SUBSTART, R2_TO_START, R2_TO_SECOND = 133, 134, 19912
+R1_TO_THIRD, R1_TO_FOURTH, R1_TO_SECOND = 19903, 19904, 19915
+#: TimeAct events that add a SpEffect (`er-mechanics-attacks.R2_RELEASE_EVENT_TYPES`: 66 and 67 go
+#: through the same `AddSpEffect` handler).
+SPEFFECT_EVENTS = ATK.R2_RELEASE_EVENT_TYPES
+
+
+def press_speffects(row, button, events=None):
+    """The TimeAct SpEffect ids on at the frame `button`'s press leaves attack row `row` (its
+    `cancel_frame_clip`, the first frame its input and cancel windows overlap), the set
+    `ExecAttack`'s `env(1116, id)` tests see. Empty when the clip or the press is unknown."""
+    t = (row.get('cancel_frame_clip') or {}).get(button)
+    if t is None:
+        return frozenset()
+    if events is None:
+        cat, anim = _clip_ref(row)
+        events = _events(cat, anim)[2] or []
+    t = t / FPS
+    return frozenset(int.from_bytes(e.params[:4], 'little', signed=True) for e in events
+                     if e.type in SPEFFECT_EVENTS and len(e.params) >= 4 and e.start <= t < e.end)
+
+
+#: `WEAPON_CATEGORY_STAFF` (common_define): with a staff in the attacking hand an R1 that is not
+#: R1 #2 or #3 plays R1 #1 (`ExecAttack` src 1419-1421, 1531-1533).
+WEAPON_CATEGORY_STAFF = 41
+
+
+def exec_attack(event, button, active, buffed=False, staff=False, guard_held=False):
+    """(event `ExecAttack` plays, SubStart type or None) for `event` an attack state handed it on
+    `button` while SpEffects `active` are on (`SUBSTART_TYPE_SPEFFECTS` block above). `button` is
+    'r1', 'r2', 'l1' (a powerstanced pair's L1, `ATTACK_REQUEST_DUAL_RIGHT`) or 'l1_both' (a
+    two-handed L1, `ATTACK_REQUEST_BOTH_LEFT`: every event but `W_AttackBothLeftSpecial2..5` plays
+    #1, dec.lua 1622-1626). `buffed`: a roar or war-cry SpEffect is on, which turns 19912 off (the
+    heavy-special swap itself is `FA.SPECIAL_SWAP`, applied after). `staff`: the attacking hand holds
+    a staff (`WEAPON_CATEGORY_STAFF`). `guard_held`: a two-handed dueling shield whose state passed
+    `is_guard` with L1 held, which makes the two-handed R1 the guard R1 (dec.lua 1615-1619)."""
+    if event is None:
+        return None, None
+    sub = None
+    m = re.fullmatch(r'W_Attack(Right|Both)(\w+)', event)
+    if button == 'l1_both':
+        ok = re.fullmatch(r'W_AttackBothLeftSpecial[2-5]', event)
+        return (event if ok else 'W_AttackBothLeftSpecial1'), None
+    if button == 'r1' and m:
+        hand, rest = m.groups()
+        if rest == 'LightSubStart':
+            sub = next((i - SUBSTART_TYPE_SPEFFECTS[0] for i in SUBSTART_TYPE_SPEFFECTS if i in active), None)
+            if sub is None:
+                event = f'W_Attack{hand}Light2'
+        if staff and event not in (f'W_Attack{hand}Light2', f'W_Attack{hand}Light3'):
+            event, sub = f'W_Attack{hand}Light1', None
+        if R1_TO_THIRD in active:
+            event, sub = f'W_Attack{hand}Light3', None
+        elif R1_TO_FOURTH in active:
+            event, sub = f'W_Attack{hand}Light4', None
+        if R1_TO_SECOND in active:
+            event, sub = f'W_Attack{hand}Light2', None
+        if guard_held and hand == 'Both':
+            event, sub = 'W_AttackBothLightGuard', None
+    elif button == 'r2' and m:
+        hand, rest = m.groups()
+        if R2_TO_SUBSTART in active:
+            if rest == 'Heavy1Start':
+                event = f'W_Attack{hand}Heavy1SubStart'
+        elif R2_TO_START in active and rest == 'Heavy1SubStart':
+            event = f'W_Attack{hand}Heavy1Start'
+        if not buffed and R2_TO_SECOND in active:
+            event = f'W_Attack{hand}Heavy2Start'
+    elif button == 'l1':
+        lm = re.fullmatch(r'W_AttackLeftLight(\d)', event)
+        out = (f'W_AttackDualLight{lm.group(1)}' if lm
+               else event if event == 'W_AttackDualLightSubStart' else 'W_AttackDualLight1')
+        if R1_TO_THIRD in active:
+            out = 'W_AttackDualLight3'
+        elif R1_TO_FOURTH in active:
+            out = 'W_AttackDualLight4'
+        if event == 'W_AttackDualLightSubStart':
+            if SUBSTART_TYPE_SPEFFECTS[0] in active:
+                sub = 0
+            else:
+                out = 'W_AttackDualLight2'
+        event = out
+    return event, sub
 
 #: Left-hand categories (`wepmotionCategory`) whose L1 is not an attack: staff 41 (`ATTACK_REQUEST_INVALID`), the
 #: bows/crossbows/ballista 44/45/46/51/52 (their own shots), and the one-handed guard categories
@@ -549,45 +657,73 @@ class Model:
         return out
 
     def same_links(self, wid, grip='one'):
-        """Same-weapon R1 follow-ups the HKS plays: R1 #n -> #n+1 and jump R1 -> R1 #2 direct,
-        the movement attacks and R2s -> R1 #2 through the SubStart clip, R2 #1 -> #2 with its
-        release lead-in. `grip` 'both' reads the two-handed slots and SubStart clips."""
+        """Same-weapon R1 follow-ups the HKS plays: R1 #n -> #n+1, jump R1 -> R1 #2 and R2 #2 ->
+        R1 #1 direct, the movement attacks and R2 #1 -> R1 #2 through the SubStart clip while a
+        SubStart type SpEffect is on at the press and directly otherwise (`r1_follow`,
+        `exec_attack`), R2 #1 -> #2 with its release lead-in. `grip` 'both' reads the two-handed
+        slots and SubStart clips. Each link carries `family`: 'substart' when the opener's state
+        hands the SubStart event, else 'chain'."""
         rr = self.rows(wid, grip)
         p = '2h_' if grip == 'both' else ''
         out = []
         sub = self.substart(wid, grip)
+        staff = self.reg.weapon[wid]['wepmotionCategory'] == WEAPON_CATEGORY_STAFF
         for key in OPENERS:
             a = rr.get(p + key)
             if a is None:
                 continue
             ready = a['cancel_frame'].get('r1')
-            fk = follow_key(key)
+            fk = r1_follow(key, press_speffects(a, 'r1'), staff)
             lk = None
             if fk:
                 b = rr.get(p + fk[0])
                 if fk[1]:
                     lk = b and sub is not None and self.link(a, b, ready, float(sub), 'r1 via SubStart')
                 else:
-                    lk = b and self.link(a, b, ready, 0.0, 'r1 (4/115)')
+                    # A state that hands the SubStart event with no type SpEffect on: R1 #2 at once.
+                    via = 'r1 (SubStart skipped)' if key in SUBSTART_OPENERS else 'r1 (4/115)'
+                    lk = b and self.link(a, b, ready, 0.0, via)
             if lk:
+                lk['family'] = 'substart' if key in SUBSTART_OPENERS else 'chain'
                 out.append(lk)
             r22 = rr.get(p + 'r2_2')
             if key == 'r2_1' and r22 and r22.get('release_lead_in') is not None:
                 lk = self.link(a, r22, a['cancel_frame'].get('r2'), r22['release_lead_in'],
                                'r2 (release lead-in)')
                 if lk:
+                    lk['family'] = 'chain'
                     out.append(lk)
         return out
 
 
+def r1_follow(key, active=frozenset(), staff=False):
+    """`follow_key` with `ExecAttack`'s R1 rewrites applied for the SpEffects `active` at the
+    press (`exec_attack`): a SubStart opener with no type SpEffect on goes to R1 #2 directly, and
+    19903 / 19904 / 19915 redirect the R1. None when `follow_key` has no R1 for `key`."""
+    fk = follow_key(key)
+    if fk is None:
+        return None
+    hand = 'Right'
+    event = f'W_Attack{hand}LightSubStart' if fk[1] else f'W_Attack{hand}Light{fk[0][3:]}'
+    ev, sub = exec_attack(event, 'r1', active, staff=staff)
+    m = re.fullmatch(r'W_AttackRightLight(\d)', ev or '')
+    if ev == event and fk[1]:
+        return fk[0], True
+    return (f'r1_{m.group(1)}', False) if m else None
+
+
 def follow_key(key):
-    """(next slot, via SubStart) of the R1 the HKS plays after attack `key` (no `2h_` prefix),
-    `Model.same_links`' rule: R1 #n -> #n+1 and jump R1 -> R1 #2 direct, the movement attacks and
-    R2s -> R1 #2 through the SubStart clip (`substart_lead`). None for any other attack."""
+    """(next slot, via SubStart) of the R1 the HKS state of attack `key` (no `2h_` prefix) hands,
+    `Model.same_links`' rule: R1 #n -> #n+1 and jump R1 -> R1 #2 direct, R2 #2 -> R1 #1 direct,
+    the movement attacks, R2 #1 and the guard counter -> R1 #2 through the SubStart event
+    (`SUBSTART_OPENERS`). `r1_follow` applies `ExecAttack`'s rewrites of it. None for any other
+    attack."""
     if key.startswith('r1_') and key[3:].isdigit():
         return f'r1_{int(key[3:]) + 1}', False
     if key == 'jump_r1':
         return 'r1_2', False
+    if key in R1_FIRST_OPENERS:
+        return 'r1_1', False
     if key in SUBSTART_OPENERS:
         return 'r1_2', True
     return None
@@ -1325,9 +1461,15 @@ def selftest():
           [break_follow_p(g, 25.0) for g in (24, 25, 26)] + [break_follow_p(1, 0.0)], [1.0, 0.5, 0.0, 0.0], 'rule')
     check('follow_reaches: pushed 0.6 m from 2.5 m, a 3.2 m reach covers him, 3.0 m does not',
           (follow_reaches(0.6, 3.2), follow_reaches(0.6, 3.0)), (True, False), 'rule')
-    check('follow_key: R1 #n -> #n+1, jump R1 -> R1 #2, run R1 and R2 -> R1 #2 via SubStart, jump R2 none',
-          [follow_key(k) for k in ('r1_3', 'jump_r1', 'run_r1', 'r2_2', 'jump_r2')],
-          [('r1_4', False), ('r1_2', False), ('r1_2', True), ('r1_2', True), None], 'HKS (COMMUNITY)')
+    check('follow_key: R1 #n -> #n+1, jump R1 -> R1 #2, run R1 and R2 #1 -> R1 #2 via SubStart, '
+          'R2 #2 -> R1 #1 (AttackRightHeavy2End_onUpdate), jump R2 none',
+          [follow_key(k) for k in ('r1_3', 'jump_r1', 'run_r1', 'r2_1', 'r2_2', 'jump_r2')],
+          [('r1_4', False), ('r1_2', False), ('r1_2', True), ('r1_2', True), ('r1_1', False), None],
+          'HKS 1.17.2 bytecode')
+    check('r1_follow: a SubStart opener with no type SpEffect on goes to R1 #2 at once; with 137 it '
+          'keeps the clip; 19903 sends it to R1 #3',
+          [r1_follow('r2_1'), r1_follow('r2_1', frozenset({137})), r1_follow('run_r1', frozenset({19903}))],
+          [('r1_2', False), ('r1_2', True), ('r1_3', False)], 'HKS 1.17.2 bytecode (ExecAttack)')
     # SubStart's clips resolve as the EXE resolves them (`animated_category`): a026's empty
     # 030080..030091 entries have no clip, so a colossal sword plays a023's; a Claymore (a025)
     # binds 030091 itself and a Halberd (a038) 030081, the rest from a023; a dagger (a020) has none.

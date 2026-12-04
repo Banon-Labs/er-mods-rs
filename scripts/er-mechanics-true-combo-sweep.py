@@ -10,8 +10,43 @@ The output is the `--combos` input of `er-mechanics-class-roles.py`. Each line i
   attack breaks and the one whose poise holds. `Model.verdict_side` walks the first attack's
   landing hits (a later locking hit restarts the clock), so a multi-hit opener can differ from
   frame-advantage's own `combo`, which counts from the first hit (selftest).
-- `substart`: the same, for the follow-ups that pass through a SubStart clip (the R2s and movement
-  attacks -> R1 #2, `substart_lead`). frame-advantage does not model these.
+  R2 #2 -> R1 #1 is a chain row too: its state hands R1 #1 (`AttackRightHeavy2End_onUpdate`).
+- `substart`: the same, for the follow-ups whose state hands the SubStart event (R2 #1 and the
+  movement attacks -> R1 #2). `ExecAttack` plays the SubStart clip only while a SubStart type
+  SpEffect (135-138) is on at the press, else R1 #2 at once (`via` r1, no lead-in;
+  `combo.exec_attack`). frame-advantage does not model these.
+- `route` and `guard_counter`: every other R1 and R2 an attack state hands (`Sweep.route_rows`,
+  `ArtsRoutes.follow_ups`), rewritten by `ExecAttack` for the SpEffects on at the press: R1 #last
+  -> R1 #1, R1 #n -> R2 #1 (through the plain R2 SubStart clip where the state hands
+  `Heavy1SubStart`, SpEffects 133 / 134 switching it), the movement attacks, jump attacks and
+  R2 #2 -> R2 #1, charged R2 #1 -> R2 #2, jump R2 -> R1 #2, charged R2 #2 -> R1 #1, and the TimeAct
+  SpEffects 19903 / 19904 / 19912 / 19915 of categories 60 and 249 redirecting R1 to #3 / #4 / #2
+  and R2 to #2. `guard_counter` rows start from the guard counter, which `ExecAttack` plays only
+  after a blocked hit (`requires`).
+- `both_l1` and `guard_r1`: the same, into or out of the two-handed-only slots
+  (`er-mechanics-attacks.SLOTS_TWO_HAND_ONLY`): the two-handed L1 #1-#5 of a spAtkcategory-249
+  weapon (Rellana's Twin Blades; `ATTACK_REQUEST_BOTH_LEFT` plays #1 unless the state handed #2-#5)
+  and a two-handed dueling shield's guard R1 (R1 with the guard raised and L1 held; out of it, R1
+  stays the guard R1 while L1 is still held, a second row with that in `requires`). A staff's R1
+  other than #2 / #3 plays R1 #1 (`combo.exec_attack` `staff`); no staff has an R1 #4 or a
+  movement R1 clip, so it changes no row today.
+- `powerstance`: a right weapon one-handed with a left weapon it powerstances with (`offhand`,
+  `Sweep.dual_rows`): paired L1 #n -> #n+1, the paired attacks -> R1 #1 / R2 #1, every right-hand
+  attack -> the paired L1 its L1 plays, and each paired attack's hits into the next (both hands'
+  AtkParam rows, judged on `hold_walk`).
+
+- `guard_attack`: the attack while guarding (`Sweep.guard_attack_rows`), a one-handed spear,
+  rapier, great spear or heavy thrusting sword's R1 with the guard raised and L1 held
+  (`ATTACK_REQUEST_ATTACK_WHILE_GUARD`, dec.lua 1206-1213), one row set per guard style of the
+  left hand (clip 030900..030904, `GUARD_ATTACK_STYLES`; the style-to-clip mapping is `INFERRED`):
+  into itself while L1 stays held, R1 #1 and R2 #1.
+
+Not in the table (found in `c0000.hks`, not modelled): the paired jump L1 (no
+`Jump_LandAttack_Dual` state in the 1.17.2 script) and a paired L1 that keeps its SubStart clip
+(SpEffect 135, clip not located); the `env(271)` combo reset (src 1321-1328, env not traced); which
+of the four SubStart clips a type picks (the shortest is taken, `combo.substart_lead`, `INFERRED`).
+`AttackBothLeft1..3` (the paired clips) is no attack: no request plays the l1 argument that names
+it (`ExecAttack` replaces it in every branch that reads it).
 - `cross`: `Model.cross_links` (`cross_rows`), the right weapon one-handed with a left weapon whose
   L1 is its off-hand attack (`offhand` column): every opener -> off-hand L1 #1 and L1 #n -> R1 #1;
   L1 #n -> #n+1, which does not depend on the right weapon, once per left weapon (`offhand_rows`).
@@ -92,6 +127,13 @@ the line carries `poise`, the menu-poise ranges (lo, hi] of victims it is true a
 `stagger`, the share of the RL window's PvP builds inside them (`Model.poises`). It is written when
 some victim poise makes it true, the skill counterpart of `chain`'s "on a break".
 
+The same walk (`hold_walk`) judges a link whose first attack is a later step of a numbered string
+(R1 #n, R2 #2, off-hand L1 #n, two-handed L1 #n) once more after every earlier step landed
+(`string_link_rows`, `prior_hits` "landed" / "held"), beside its "own hits" rows (the earlier
+steps missed): poise damage carried from step to step, and DamageCount carried while each hit
+comes on or before the move cancel of the stagger clip playing (`DamageCommonFunction` resets it
+on `env(2000)`, `VERIFIED`, `hold_walk`).
+
 `INFERRED`, not traced: the pool does not refill between a skill's hits for any other reason (its
 timer is 30 s, `er-mechanics-interrupt.poise_reset_seconds`); bullets are left out; the victim is
 not pushed out of reach (`knockbackDist` is not applied); `robust` adds only the deciding hit's
@@ -103,6 +145,7 @@ import argparse
 import importlib.util
 import json
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -175,6 +218,18 @@ ARTS_COMMON = "ArtsCommonFunction"
 #: gen_hand)` (dec.lua 5672): an attack state's follow-ups, at the same argument positions.
 ATTACK_COMMON = "AttackCommonFunction"
 ARTS_ARGS = {("one", "r1"): 0, ("one", "r2"): 1, ("both", "r1"): 4, ("both", "r2"): 5}
+#: The calls an attack state hands its follow-ups to, and where its R1 argument sits: the attack
+#: states call `AttackCommonFunction(r1, r2, l1, l2, b1, b2, ...)`; the jump landings
+#: (`Jump_LandAttack_Normal_onUpdate` / `_Hard_onUpdate`, src 24353 / 24374) call
+#: `EvasionCommonFunction(fall_type, r1, r2, l1, l2, b1, b2, quick_type)`, one place later.
+FOLLOW_CALLS = ((ATTACK_COMMON, 0), ("EvasionCommonFunction", 1))
+#: The two-handed-only events `ExecAttack` can play and their slots (`ATK.SLOTS_TWO_HAND_ONLY`).
+TWO_HAND_ONLY_EVENTS = {"W_AttackBothLightGuard": "2h_guard_r1"}
+#: The one-handed L1 argument (`l1`), which a powerstanced pair's `ExecAttack` plays as the paired
+#: L1 (`combo.exec_attack`, 'l1').
+L1_ARG = 2
+#: `AttackCommonFunction`'s `guardcondition` argument, which it hands `ExecAttack` as `is_guard`.
+GUARD_ARG = 6
 _UNKNOWN = object()
 
 
@@ -264,6 +319,31 @@ class ArtsRoutes:
             return None
         return {k: argv[i] if i < len(argv) and isinstance(argv[i], str) else None for k, i in ARTS_ARGS.items()}
 
+    def follow_ups(self, state, active=frozenset(), max_attack=None):
+        """{(grip, button): event} the attack state `state` (a behavior-graph state name, no
+        `_onUpdate`) hands for R1 and R2 in each grip and for L1 one-handed (`('one', 'l1')`), read
+        from the call its `_onUpdate` makes (`FOLLOW_CALLS`), or None for a state with no such call."""
+        name = state + "_onUpdate"
+        f = self.fns.get(name)
+        if f is None:
+            return None
+        consts = {str(c) for c in f.consts if isinstance(c, str)}
+        for call, off in FOLLOW_CALLS:
+            if call not in consts:
+                continue
+            argv = self.args(name, None, active, call, max_attack)
+            if argv is None:
+                continue
+            argv = argv[off:]
+            out = {k: argv[i] if i < len(argv) and isinstance(argv[i], str) else None for k, i in ARTS_ARGS.items()}
+            out[("one", "l1")] = argv[L1_ARG] if L1_ARG < len(argv) and isinstance(argv[L1_ARG], str) else None
+            # `is_guard` (`AttackCommonFunction`'s `guardcondition`, handed on to `ExecAttack`):
+            # `TO_GUARDON` (1, common_define) equals `TRUE`.
+            g = argv[GUARD_ARG] if GUARD_ARG < len(argv) else None
+            out["guard"] = g is True or g == ("g", "TO_GUARDON")
+            return out
+        return None
+
 
 def target_slot(atk, event, grip):
     """(attacks-module slot, pays the R2 release lead-in) of a `W_Attack(Right|Both)<state>` event,
@@ -339,21 +419,34 @@ def verdict(follow_t, state):
     return _fa().judge(follow_t - state[0], state[1] - state[0])
 
 
-def hold_walk(hits, poise, react_of, raises=lambda row: True):
+def hold_walk(hits, poise, react_of, raises=lambda row: True, carry=None):
     """`stagger_walk` that keeps going past an escape: per hit of `hits` [(real frame, atk row, PvP
     poise)] against a victim of menu `poise`, given that every earlier hit landed (he did not take
     an escape he had). Each entry is {'t', 'row', 'q', 'broken', 'level', 'state'}: `state` is the
     stagger after that hit, (start frame, escape frame, DamageCount, deciding atk row), or None.
     The link from hit k-1 to hit k is judged on entry k-1's `state` (`link_side`).
 
-    Where the victim was free when a hit came (his stagger over, he did not leave), the walk starts
-    a new stagger count from 0 (`INFERRED`: `DamageCommonFunction` clears `DamageCount` when he
-    acts out of the damage state, frame-advantage.md section 3; whether a victim who stays put
-    keeps it was not traced). While every link is held it is `stagger_walk` hit for hit (selftest)."""
-    cur, count, state, out = poise, 0, None, []
+    DamageCount past an escape he did not take: with `carry(level)` (frames from a locking hit of
+    that reaction level to its clip's move cancel, `carry_fn`) the count stays until a hit comes
+    after the move cancel of the stagger clip that is playing, and is 0 from then on. The installed
+    1.17.2 `DamageCommonFunction` calls `ResetDamageCount` whenever `env(2000)` (the move-cancel
+    check, `IsMoveCancelPossible`) is true, with no input asked (instrs 238-248, src 6231-6232,
+    `VERIFIED`, `er-hks-disasm.py --dump DamageCommonFunction`), after `ExecPassiveAction` has
+    handled that update's hit and returned (instrs 0-14, src 6172-6173; `ExecDamage` returns `TRUE`
+    for a locking hit): a hit on the move-cancel frame itself still counts on from the old count. That the move-cancel check is the TAE move-cancel window alone, with no
+    stick input, is `COMMUNITY` (its community name; read in game with no movement input,
+    `er-mechanics-combo-loadout.FALL_CANCEL_NOTE`). Without `carry` the count is 0 from the escape
+    frame on (the rule before 2026-12-03). While every link is held it is `stagger_walk` hit for
+    hit (selftest): a held string never reaches an escape, and no reaction's move cancel comes
+    before its escape (frame-advantage.md section 2)."""
+    cur, count, state, move_at, out = poise, 0, None, None, []
     for t, row, q in hits:
+        if carry is not None and move_at is not None and t > move_at:
+            count, move_at = 0, None
         if state is not None and t >= state[1]:
-            state, count = None, 0
+            state = None
+            if carry is None:
+                count = 0
         cur -= q
         broken = cur <= 1e-6
         if broken:
@@ -367,8 +460,20 @@ def hold_walk(hits, poise, react_of, raises=lambda row: True):
             esc = react_of(row, broken, count)[1]
         if esc > 0:
             state = (t, t + esc, count, row)
+            mv = carry(level) if carry is not None else None
+            move_at = None if mv is None else t + mv
         out.append({"t": t, "row": row, "q": q, "broken": broken, "level": level, "state": state})
     return out
+
+
+def carry_fn(model):
+    """`hold_walk`'s `carry` over `combo.Model` `model`: frames from a hit of reaction `level` to
+    its reaction clip's move cancel (`FA.reaction`'s 'move', frame-advantage.md section 2, plus the
+    model's hit-to-reaction delay), None where the table has none."""
+    def carry(level):
+        r = model.react(level)
+        return None if not r or r.get("move") is None else float(r["move"] + model.delay)
+    return carry
 
 
 def link_side(walk, k):
@@ -418,24 +523,7 @@ class Sweep:
         return self.fa.raises_damage_count(self.model.fa, row)
 
     def _react(self):
-        memo = {}
-
-        def react_of(row, broken, count):
-            key = (row, broken, min(max(count, 1), 4))
-            if key not in memo:
-                try:
-                    level = self.fa.reaction_level(self.model.fa, row, broken)
-                except KeyError:
-                    memo[key] = (0, 0.0)
-                    return memo[key]
-                r = self.model.react(level)
-                esc = 0.0
-                if r and r["locks"]:
-                    gates = [v for v in (r["roll"].get(key[2]), r["guard"]) if v is not None]
-                    esc = float(min(gates) + self.model.delay) if gates else 0.0
-                memo[key] = (level, esc)
-            return memo[key]
-        return react_of
+        return react_fn(self.model)
 
     def _poise(self, wid, x):
         """A hit's poise damage: `anim_actions`' own, else (a literal behavior, whose judge
@@ -737,10 +825,14 @@ class Sweep:
             press = row["cancel_frame"].get("r2")
             if state not in self.routes.fns or press is None:
                 continue
-            r = self.routes.route(state, None, frozenset(), ATTACK_COMMON, max_attack=len(r1s))
+            # SpEffects 133 / 134 at the press switch Start and SubStart before the swap
+            # (`combo.exec_attack`, ExecAttack src 1331-1343).
+            active = self.combo.press_speffects(row, "r2")
+            r = self.routes.route(state, None, active, ATTACK_COMMON, max_attack=len(r1s))
             ev = r and r.get((grip, "r2"))
-            ev2 = fa.SPECIAL_SWAP.get(ev, ev)
-            if not ev or ev2 == ev:
+            ev_rw = self.combo.exec_attack(ev, "r2", active, buffed=True)[0]
+            ev2 = fa.SPECIAL_SWAP.get(ev_rw, ev_rw)
+            if not ev or ev2 == ev_rw:
                 continue
             route = [(state[:-len("_onUpdate")], "r2", ev), ("ExecAttack", "r2", ev2)]
             lead = 0.0
@@ -764,6 +856,7 @@ class Sweep:
         the escape are the same; `all_rows` keeps the intervals that are not true or tie too.
         `seen` (a set) skips a link already written for the same hits before it."""
         react_of, out = self._react(), []
+        carry = carry_fn(self.model)
         poises = self.model.poises
         for k in range(1, len(hits)):
             prefix = [h[:3] for h in hits[:k + 1]]
@@ -777,7 +870,7 @@ class Sweep:
             groups, prev = [], 0.0
             for pz in cases:
                 probe = pz if pz != float("inf") else (cases[-2] if len(cases) > 1 else 0.0) + 1.0
-                w = hold_walk(prefix, probe, react_of, self.raises)
+                w = hold_walk(prefix, probe, react_of, self.raises, carry)
                 gap, esc, v, dec = link_side(w, k)
                 sig = (v, dec and (dec["t"], dec["row"]), esc, dec and dec["state"][2] if dec else None)
                 if groups and groups[-1][0] == sig:
@@ -819,14 +912,369 @@ class Sweep:
                 out.append(r)
         return out
 
+    # -- every follow-up the behavior script hands -------------------------------------------
+    def r2_substart_lead(self, wid, grip):
+        """Real frames the plain `W_Attack*Heavy1SubStart` clip plays before its state moves on to
+        `Heavy1Start` (its CMSG `Attack(Right|Both)Heavy1SubStart_CMSG`, 030501 / 032501, the clip
+        the weapon's category picks; `cmsg_lead`), or None."""
+        if not hasattr(self, "_r2sub"):
+            self._r2sub = {}
+        key = (wid, grip)
+        if key not in self._r2sub:
+            hand = "Both" if grip == "both" else "Right"
+            self._r2sub[key] = cmsg_lead(self.model.reg, wid, f"Attack{hand}Heavy1SubStart_CMSG")
+        return self._r2sub[key]
+
+    def follow_target(self, wid, grip, event, sub, button):
+        """(slot, lead-in frames, via) of the attack `event` (after `combo.exec_attack`) plays, or
+        None: R1 #2 through its SubStart clip (`combo.Model.substart`), R2 #1 through the plain
+        R2 SubStart clip then its Start clip up to the release (`r2_substart_lead` + the R2 #1 row's
+        `release_lead_in`), or the slot `target_slot` names (an R2 Start paying its release lead-in)."""
+        m, p = self.model, ("2h_" if grip == "both" else "")
+        rows = m.rows(wid, grip)
+        if event is None:
+            return None
+        own = TWO_HAND_ONLY_EVENTS.get(event) or (
+            f"l1_{event[-1]}" if re.fullmatch(r"W_AttackBothLeftSpecial\d", event) else None)
+        if own:
+            key = ("2h_" + own) if not own.startswith("2h_") else own
+            return (key, 0.0, "l1" if button.startswith("l1") else "r1 (4/115)") if key in rows else None
+        if event.endswith("LightSubStart") and sub is not None:
+            lead = m.substart(wid, grip)
+            return None if lead is None else (p + "r1_2", float(lead), "r1 via SubStart")
+        if event.endswith("Heavy1SubStart"):
+            r21 = rows.get(p + "r2_1")
+            lead = self.r2_substart_lead(wid, grip)
+            if r21 is None or lead is None or r21.get("release_lead_in") is None:
+                return None
+            return p + "r2_1", round(lead + r21["release_lead_in"], 1), "r2 via Heavy1SubStart"
+        ts = target_slot(self.atk, event, grip)
+        if ts is None or ts[0] not in rows:
+            return None
+        lead = rows[ts[0]].get("release_lead_in") if ts[1] else 0.0
+        if lead is None:
+            return None
+        return ts[0], float(lead), ("r2 (release lead-in)" if ts[1] else "r1 (4/115)") if button != "l1" else "l1"
+
+    def route_rows(self, weapon, grip, all_rows=False):
+        """The `route` and `guard_counter` rows of `weapon` in `grip`: for every attack slot, the
+        R1 and R2 its state's `onUpdate` hands (`ArtsRoutes.follow_ups`, `IsEnableNextAttack` as
+        "an R1 #n+1 row exists", `INFERRED`), rewritten by `ExecAttack` for the SpEffects its clip
+        has on at the press (`combo.exec_attack`), into the slot that plays
+        (`follow_target`), judged by `combo.Model.link` on both victim sides like a chain row
+        (`model_link_rows`). A link `combo.Model.same_links` already gives (chain, substart) is left
+        to it. The guard counter (`counter`) is an opener only after a blocked hit: `ExecAttack`
+        plays `W_Attack*HeavyCounter` on R2 while SpEffect 173 or 174 is on and the guard layer
+        (or SpEffect 102020) is active (src 1347-1370), so its rows carry that in `requires`."""
+        m, C = self.model, self.combo
+        wid = m.reg.find_weapon(weapon)
+        rows = m.rows(wid, grip)
+        p = "2h_" if grip == "both" else ""
+        r1s = [k for k in rows if re.fullmatch(re.escape(p) + r"r1_\d", k)]
+        have = {(lk["first"], lk["next"]) for lk in m.same_links(wid, grip)}
+        w = m.reg.weapon[wid]
+        staff = w["wepmotionCategory"] == C.WEAPON_CATEGORY_STAFF
+        dueling = grip == "both" and w["wepmotionCategory"] == self.atk.WEAPON_CATEGORY_DUELING_SHIELD
+        # A two-handed L1 is an attack only for the weapons `ATK.SLOTS_TWO_HAND_ONLY` gives its slots.
+        buttons = ("r1", "r2") + (("l1_both",) if any(k.startswith("2h_l1_") for k in rows) else ())
+        found = []
+        for key, a in sorted(rows.items()):
+            state = a.get("state")
+            for button in buttons:
+                if button == "l1_both":
+                    press = a.get("l1_start")
+                    probe = {"tae_entry": a["tae_entry"],
+                             "cancel_frame_clip": {"l1": (a.get("l1_start_clip") or 0.0) * TAE_FPS}}
+                    active = C.press_speffects(probe, "l1")
+                else:
+                    press = a["cancel_frame"].get(button)
+                    active = C.press_speffects(a, button)
+                if press is None or not state:
+                    continue
+                r = self.routes.follow_ups(state, active, len(r1s))
+                if not r:
+                    continue
+                ev = r.get(("one", "l1") if button == "l1_both" else (grip, button))
+                # A dueling shield's R1 out of a state that passes `is_guard`: the guard R1 again
+                # while L1 stays held, the state's own R1 once it is let go (two rows).
+                held = (True, False) if dueling and button == "r1" and r.get("guard") else (False,)
+                for guard_held in held:
+                    ev2, sub = C.exec_attack(ev, button, active, staff=staff, guard_held=guard_held)
+                    tgt = self.follow_target(wid, grip, ev2, sub, button)
+                    if tgt is None or (key, tgt[0]) in have:
+                        continue
+                    lk = m.link(a, rows[tgt[0]], press, tgt[1], tgt[2])
+                    if not lk:
+                        continue
+                    found.append((key, state, button, ev, ev2, active, guard_held, tgt, lk))
+        # A later step of a numbered string (R1 #n, the two-handed L1 #n) also gets the rows after
+        # every earlier step landed (`string_link_rows`), its steps the links the model plays.
+        links = m.same_links(wid, grip) + [f[-1] for f in found]
+        out = []
+        for key, state, button, ev, ev2, active, guard_held, tgt, lk in found:
+            kind, requires = route_kind(key, tgt[0], p, guard_held)
+            base = base_columns(m, wid, grip, kind, weapon, requires=requires)
+            for x in (model_link_rows(m, lk, base, rows, rows)
+                      + string_link_rows(m, lk, base, string_before(key, links, rows), rows, rows)):
+                x["cite"].update(hks_route=[(state, button, ev)]
+                                 + ([("ExecAttack", button, ev2)] if ev2 != ev else []),
+                                 speffects_at_press=sorted(active))
+                if all_rows or x["verdict"] in ("true", "tie"):
+                    out.append(x)
+        return out
+
+    # -- attack while guarding ----------------------------------------------------------------
+    def guard_attack_row(self, wid, style):
+        """The attack-while-guarding R1 of right weapon `wid` with a guarding left hand of guard
+        `style` (`GUARD_ATTACK_STYLES`), in the attacks module's row shape (judge 170 read from the
+        clip the style's CMSG picks for the weapon, `ATK.tae_details`), or None."""
+        if not hasattr(self, "_gatk"):
+            self._gatk = {}
+        key = (wid, style)
+        if key in self._gatk:
+            return self._gatk[key]
+        fa, reg, ATK = _fa(), self.model.reg, self.atk
+        out = None
+        mod, cm = fa.cmsgs()
+        nodes = cm.by_name(GUARD_ATTACK_STYLES[style])
+        if nodes:
+            node = nodes[0]
+            cat = mod.weapon_category(reg.weapon[wid], fa.RIGHT_HAND, node["animId"])
+            idx, _ = mod.select(node, cat)
+            clip = mod.child_clip(node["children"][idx]) if idx >= 0 else None
+            nums = ATK.attack_numbers(reg, wid, GUARD_ATTACK_JUDGE, 0)
+            tae = clip and nums and ATK.tae_details(reg, wid, clip[1], GUARD_ATTACK_JUDGE, clip[0])
+            if tae and tae["hit_windows"]:
+                ccat, canim = clip
+                out = {"slot": "guard_attack", "label": f"guard R1 ({style})", "state": "AttackRightWhileGuard",
+                       "anim": f"a{ccat:03d}_{canim:06d}", "tae_entry": f"a{ccat:03d}_{canim:06d}", **nums, **tae}
+        self._gatk[key] = out
+        return out
+
+    def guard_attack_rows(self, weapon, all_rows=False):
+        """The `guard_attack` rows of `weapon` one-handed: the attack while guarding, which
+        `GetAttackRequest` asks for on R1 when `is_guard` holds, L1 is held and the right weapon is a
+        spear, rapier, great spear or heavy thrusting sword (dec.lua 1206-1213), and `ExecAttack`
+        plays from a clip picked by the left hand's guard style (`IndexAttackWhileGuard`, dec.lua
+        2254-2267; `GUARD_ATTACK_STYLES`). Its state passes `TO_GUARDON`
+        (`AttackRightWhileGuard_onUpdate`, src 8553): R1 with L1 still held plays it again, R1 let go
+        R1 #1, R2 R2 #1. One set of rows per guard style, each judged by `combo.Model.link` on both
+        victim sides; `requires` names the style."""
+        m, C = self.model, self.combo
+        wid = m.reg.find_weapon(weapon)
+        if m.reg.weapon[wid]["wepmotionCategory"] not in GUARD_ATTACK_CATEGORIES:
+            return []
+        rows = m.rows(wid)
+        r1s = [k for k in rows if re.fullmatch(r"r1_\d", k)]
+        out = []
+        for style in GUARD_ATTACK_STYLES:
+            a = self.guard_attack_row(wid, style)
+            if a is None:
+                continue
+            for button in ("r1", "r2"):
+                press = a["cancel_frame"].get(button)
+                if press is None:
+                    continue
+                active = C.press_speffects(a, button)
+                r = self.routes.follow_ups(a["state"], active, len(r1s))
+                if not r:
+                    continue
+                ev = r.get(("one", button))
+                for held in ((True, False) if button == "r1" and r.get("guard") else (False,)):
+                    if held:
+                        b, ev2, tgt = a, "W_AttackRightWhileGuard", ("guard_attack", 0.0, "r1 (4/115)")
+                    else:
+                        ev2, sub = C.exec_attack(ev, button, active)
+                        tgt = self.follow_target(wid, "one", ev2, sub, button)
+                        b = tgt and rows.get(tgt[0])
+                    if not b:
+                        continue
+                    lk = m.link(a, b, press, tgt[1], tgt[2])
+                    if not lk:
+                        continue
+                    req = GUARD_ATTACK_REQUIRES.format(style=style) + (f"; {GUARD_R1_HELD}" if held else "")
+                    base = base_columns(m, wid, "one", "guard_attack", weapon, requires=req, moveset=f"guard style {style}")
+                    for x in model_link_rows(m, lk, base, {"guard_attack": a, **rows}, {"guard_attack": b, **rows}):
+                        x["string"] = a["label"]
+                        x["cite"].update(hks_route=[(a["state"], button, ev), ("ExecAttack", button, ev2)],
+                                         clip=a["anim"], speffects_at_press=sorted(active))
+                        if all_rows or x["verdict"] in ("true", "tie"):
+                            out.append(x)
+        return out
+
+    # -- powerstance --------------------------------------------------------------------------
+    def dual_slots(self, right, left):
+        """{slot: {'label', 'state', 'hits' [(real frame, atk row, PvP poise)], 'cancel_frame',
+        'cancel_frame_clip', 'l1', 'l1_clip', 'events'}} of the paired attacks `right` and `left`
+        play together (`er-mechanics-powerstance-guard.DUAL_SLOTS`, judges 800-899, the right
+        weapon's `wepmotionCategory` TimeAct as `powerstance_rows` reads it). Each hit is its
+        `Source` hand's weapon's (`ATK.tae_details` per judge and hand, real frames, the hit
+        priority records' landing verdict)."""
+        key = (right, left)
+        if not hasattr(self, "_dual"):
+            self._dual = {}
+        if key in self._dual:
+            return self._dual[key]
+        P, ATK, m = self.combo.psg(), self.atk, self.model
+        reg = m.reg
+        w = reg.weapon[right]
+        cat = w["wepmotionCategory"]
+        anims = ATK.tae_animations(cat) or {}
+        stealth = ATK.uses_dual_stealth_attack(w)
+        out = {}
+        for slot, label, anim, state in P.DUAL_SLOTS:
+            if slot == "dual_crouch" and not stealth:
+                anim = P.ROLL_DUAL_ANIM
+            if anim not in anims:
+                continue
+            _, _, events = ATK.resolve_events(cat, anim)
+            if not events:
+                continue
+            pairs = list(dict.fromkeys(
+                (struct.unpack_from("<i", e.params, P.TAE_ARG_JUDGE)[0], e.params[P.TAE_ARG_SOURCE])
+                for e in events if e.type == ATK.TAE_ATTACK_BEHAVIOR
+                and not struct.unpack_from("<H", e.params, ATK.ATTACK_STATE_GATE_OFFSET)[0]))
+            hits, tae = [], None
+            for judge, source in pairs:
+                if judge not in P.DUAL_JUDGES:
+                    continue
+                hw = left if source == P.SOURCE_LEFT else right
+                n = ATK.attack_numbers(reg, hw, judge, 0)
+                if not n or n["mv_phys"] + n["mv_mag"] + n["mv_fire"] + n["mv_light"] + n["mv_holy"] <= 0:
+                    continue
+                d = ATK.tae_details(reg, hw, anim, judge, cat)
+                if not d or not d["hit_windows"]:
+                    continue
+                tae = tae or d
+                q = m.pvp_poise({"atk_row": n["atk_row"], "poise_damage": n["poise_damage"]})
+                hits += [(wd["frames"][0], n["atk_row"], q) for wd in d["hit_window_detail"] if wd["hits"]]
+            if not hits:
+                continue
+            l1, l1_clip = self.combo.l1_start(w, cat, anim)
+            out[slot] = {"label": f"paired {label}", "state": state, "hits": sorted(set(hits)),
+                         "cancel_frame": tae["cancel_frame"], "cancel_frame_clip": tae["cancel_frame_clip"],
+                         "l1": l1, "l1_clip": l1_clip, "events": events, "clip": f"a{cat:03d}_{anim:06d}"}
+        self._dual[key] = out
+        return out
+
+    def dual_strings(self, right, left):
+        """The strings a powerstanced pair plays, each [(string, [(frame, atk row, PvP poise, hit
+        label, attack label)], press, route)] from the first attack's clip start:
+        paired L1 #n -> the L1 its state hands (`AttackDualLight<n>_onUpdate`: `LeftLight<n+1>`
+        while `GetDualAttackMaxNumber` allows, taken as "a paired L1 #n+1 row exists", `INFERRED`;
+        the movement L1s hand `DualLightSubStart`), and -> the R1 / R2 it hands; every one-handed
+        attack of the right weapon -> the L1 its state hands, which `ExecAttack` plays as the paired
+        L1 (`combo.exec_attack` 'l1', src 1660-1703). An L1 that keeps the paired SubStart clip
+        (SpEffect 135 on) is left out: its clip is not located."""
+        m, C = self.model, self.combo
+        duals = self.dual_slots(right, left)
+        plain = m.rows(right)
+        r1s = [k for k in plain if re.fullmatch(r"r1_\d", k)]
+        by_event = {f"W_AttackDualLight{k[-1]}": k for k in duals if re.fullmatch(r"dual_\d", k)}
+
+        def own(d):
+            return [(t, row, q, f"{d['label']} hit {i + 1}", d["label"]) for i, (t, row, q) in enumerate(d["hits"])]
+
+        def plain_hits(row):
+            q = m.pvp_poise(row)
+            return [(t, row["atk_row"], q, f"{row['label']} hit {i + 1}", row["label"])
+                    for i, t in enumerate(self.combo.landing_hits(row))]
+        out = []
+        for slot, d in duals.items():
+            first = own(d)
+            for button in ("l1", "r1", "r2"):
+                press = d["l1"] if button == "l1" else d["cancel_frame"].get(button)
+                clip_t = d["l1_clip"] * TAE_FPS if button == "l1" and d["l1_clip"] is not None else \
+                    (d["cancel_frame_clip"] or {}).get(button)
+                if press is None:
+                    continue
+                active = C.press_speffects({"cancel_frame_clip": {button: clip_t}}, button, d["events"])
+                r = self.routes.follow_ups(d["state"], active, len(r1s))
+                ev = r and r.get(("one", button))
+                ev2, sub = C.exec_attack(ev, button, active)
+                if button == "l1":
+                    nk = by_event.get(ev2)
+                    if nk is None or sub is not None:
+                        continue
+                    follow = [(round(press + h[0], 1), *h[1:]) for h in own(duals[nk])]
+                    label = duals[nk]["label"]
+                else:
+                    tgt = self.follow_target(right, "one", ev2, sub, button)
+                    if tgt is None:
+                        continue
+                    follow = [(round(press + tgt[1] + h[0], 1), *h[1:]) for h in plain_hits(plain[tgt[0]])]
+                    label = plain[tgt[0]]["label"]
+                pre = [h for h in first if h[0] < press]
+                route = [(d["state"], button, ev)] + ([("ExecAttack", button, ev2)] if ev2 != ev else [])
+                out.append((f"{d['label']} > {label}", pre + follow, press, route))
+        for key, row in sorted(plain.items()):
+            press = row.get("l1_start")
+            if press is None or not row.get("state"):
+                continue
+            active = C.press_speffects({"cancel_frame_clip": {"l1": (row.get("l1_start_clip") or 0) * TAE_FPS}},
+                                       "l1", self.combo._events(*self.combo._clip_ref(row))[2] or [])
+            r = self.routes.follow_ups(row["state"], active, len(r1s))
+            ev = r and r.get(("one", "l1"))
+            ev2, sub = C.exec_attack(ev, "l1", active)
+            nk = by_event.get(ev2)
+            if ev is None or nk is None or sub is not None:
+                continue
+            pre = [h for h in plain_hits(row) if h[0] < press]
+            follow = [(round(press + h[0], 1), *h[1:]) for h in own(duals[nk])]
+            route = [(row["state"], "l1", ev), ("ExecAttack", "l1", ev2)]
+            out.append((f"{row['label']} > {duals[nk]['label']}", pre + follow, press, route))
+        return out
+
+    def dual_rows(self, right, left, all_rows=False):
+        """The `powerstance` rows of `right` with `left` paired in the left hand: every link of
+        every `dual_strings` string that ends in or starts from a paired attack's hit, judged on
+        `hold_walk` per victim-poise range (`link_rows`), each hit with its own hand's AtkParam row."""
+        if self.model.left_mode(right, left) != "dual":
+            return []
+        name = self.model.reg.weapon_names.get(right)
+        base = base_columns(self.model, right, "one", "powerstance", name, offhand=self.model.reg.weapon_names.get(left),
+                            offhand_id=left, moveset="powerstance", requires=POWERSTANCE_REQUIRES)
+        duals = self.dual_slots(right, left)
+        paired = {d["label"] for d in duals.values()}
+        counter = (self.model.rows(right).get("counter") or {}).get("label")
+        out, seen = [], set()
+        for string, hits, press, route in self.dual_strings(right, left):
+            for r in self.link_rows(name, "one", hits, string, base, all_rows, seen):
+                if not any(str(r[k]).rsplit(" hit ", 1)[0] in paired for k in ("from", "to")):
+                    continue
+                if counter and string.startswith(counter + " >"):
+                    r["requires"] = f"{POWERSTANCE_REQUIRES}; {GUARD_COUNTER_REQUIRES}"
+                r["cite"].update(hks_route=route, press=press,
+                                 clips={d["label"]: d["clip"] for d in duals.values() if d["label"] in string})
+                out.append(r)
+        return out
+
+    def dual_lefts(self, right):
+        """Every base weapon `right` powerstances with in the left hand (`combo.left_mode` 'dual')."""
+        reg = self.model.reg
+        return [w for w in all_weapons(reg) if self.model.left_mode(right, w) == "dual"]
+
+    def dual_table(self, right, all_rows=False):
+        out = []
+        for left in self.dual_lefts(right):
+            out += self.dual_rows(right, left, all_rows)
+        return out
+
     def base(self, weapon, grip, kind, **prereq):
         """The prerequisite columns every table row carries (`row`)."""
         return base_columns(self.model, self.model.reg.find_weapon(weapon), grip, kind, weapon=weapon, **prereq)
 
     def table(self, weapon, grip, skills=True, buffs=False, all_rows=False):
-        """Every table row of one weapon grip: `combos` (chain, substart, skill) plus, with `buffs`,
+        """Every table row of one weapon grip: `combos` (chain, substart, skill), every other
+        follow-up the behavior script hands (`route_rows`: route, guard_counter) plus, with `buffs`,
         the swapped-in R2 links of each heavy-special type a mountable skill grants."""
         out = [finish(self, r) for r in combos(self, (weapon, grip), skills, all_rows)]
+        try:
+            out += self.route_rows(weapon, grip, all_rows)
+            if grip == "one":
+                out += self.guard_attack_rows(weapon, all_rows)
+        except Exception as e:
+            print(f"{weapon} ({grip}): no route links ({e!r})", file=sys.stderr)
         if buffs:
             try:
                 for kind, skills_k in sorted(self.special_types(weapon, grip).items()):
@@ -851,22 +1299,33 @@ class Sweep:
     def cross_table(self, right, all_rows=False):
         """The `cross` rows of right weapon `right` (an id) with every off-hand left weapon
         (`offhand_lefts`, kept where `combo.left_mode` says L1 is the off-hand attack)."""
-        out = []
+        out, m, rlinks = [], self.model, None
         for left in self.offhand_lefts():
-            out += [r for r in cross_rows(self.model, right, left) if all_rows or r["verdict"] in ("true", "tie")]
+            if m.left_mode(right, left) != "offhand":
+                continue
+            links = m.cross_links(right, left)
+            rlinks = rlinks if rlinks is not None else m.same_links(right)
+            out += [r for r in cross_rows(m, right, left, links) + cross_string_rows(m, right, left, links, rlinks)
+                    if all_rows or r["verdict"] in ("true", "tie")]
         return out
 
     def weapon_table(self, wid, skills=True, buffs=False, all_rows=False, offhand=True):
         """Every row whose first attack is `wid`'s: both grips (`table`), its cross rows into every
-        off-hand left weapon, and its own off-hand L1 chain (`offhand_rows`) as a left weapon."""
+        off-hand left weapon, its own off-hand L1 chain (`offhand_rows`) as a left weapon, and its
+        powerstance rows with every left weapon it pairs with (`dual_table`, `wid` in the right hand)."""
         name = self.model.reg.weapon_names[wid]
         out = []
         for grip in ("one", "both"):
             out += self.table(name, grip, skills, buffs, all_rows)
         if offhand:
             out += self.cross_table(wid, all_rows)
+            try:
+                out += self.dual_table(wid, all_rows)
+            except Exception as e:
+                print(f"{name}: no powerstance links ({e!r})", file=sys.stderr)
             if wid in set(self.offhand_lefts()):
-                out += [r for r in offhand_rows(self.model, wid) if all_rows or r["verdict"] in ("true", "tie")]
+                out += [r for r in offhand_rows(self.model, wid) + offhand_string_rows(self.model, wid)
+                        if all_rows or r["verdict"] in ("true", "tie")]
         return out
 
 
@@ -878,17 +1337,33 @@ class Sweep:
 # their older keys beside them, which `er-mechanics-class-roles.load_combos` reads.
 #
 #   weapon, weapon_id, affinity, grip, kind, string, from, to   which link; `kind` chain, substart,
-#                skill, special_r2 or cross; `grip` "left" for an off-hand L1 #n -> #n+1 row
+#                route, guard_counter, both_l1, guard_r1, guard_attack, skill, special_r2, cross or
+#                powerstance;
+#                `grip` "left" for an off-hand L1 #n -> #n+1 row
 #   buff         None, or {skills, speffects, heavy_special_type}: the buff that must be on
-#   moveset      "plain", or the swapped-in moveset the buff gives
+#   moveset      "plain", the swapped-in moveset the buff gives, "powerstance", or "guard style X"
 #   offhand, offhand_id   None (same weapon); a `cross` row names the left weapon, held with the
-#                right one one-handed and not powerstanced (`combo.left_mode` 'offhand')
+#                right one one-handed and not powerstanced (`combo.left_mode` 'offhand'); a
+#                `powerstance` row the left weapon it pairs with ('dual')
+#   requires     None, or the state the attacker must be in for the first attack to be there at
+#                all: a blocked hit for the guard counter, a powerstanced pair, a two-handed
+#                spAtkcategory-249 weapon for the two-handed L1, a raised guard with L1 held for
+#                the dueling shield's guard R1 (and L1 still held for its R1 into itself), the
+#                left hand's guard style for the attack while guarding
 #   poise        [lo, hi] menu poise of the victims the row is about (hi None: no upper end)
 #   poise_break  whether the deciding hit breaks that victim's poise
 #   stagger      share of the RL window's PvP builds inside `poise` (`combo.Model.poises`)
-#   prior_hits   "own hits" (the first attack's own landing hits, `combo.Model.verdict_side`),
-#                "held" (`stagger_walk`: every earlier hit of the string held him), "landed"
-#                (`hold_walk`: every earlier hit landed)
+#   prior_hits   "own hits": only the first attack's own landing hits are walked
+#                (`combo.Model.verdict_side`): the victim meets it with full poise and DamageCount 0,
+#                i.e. any earlier step of its string missed or was not played;
+#                "landed": every earlier hit of the string landed (`hold_walk`; poise damage carried
+#                hit to hit, a break refilling the pool, DamageCount carried up to the move cancel
+#                of the stagger playing), and somewhere he had an escape he did not take;
+#                "held": the same walk where no earlier hit came on or after the escape of a stagger
+#                he was in (`stagger_walk`'s condition; a hit that broke nothing left him free and
+#                locks nothing). A later step of a numbered string (R1 #n, R2 #2, off-hand L1 #n,
+#                two-handed L1 #n) has its "own hits" rows and its "landed" / "held" rows
+#                (`string_link_rows`); "one hit" is a `combos` chain line
 #   delay        frames between the hit and the reaction (`combo.Model.delay`, 0; never measured)
 #   via, press, lead_in, first_hit, next_first_hit, deciding_hit   how the follow-up starts: the
 #                button's route (r1, r2, substart, l1), the frame its clip starts, the lead-in before
@@ -898,7 +1373,7 @@ class Sweep:
 #   hitstop), knockback (m), reaction_level, clamped (the follow-up was pushed past the first hit)
 #   cite         AtkParam rows, clips, behavior-script route
 TABLE_COLUMNS = ("weapon", "weapon_id", "affinity", "grip", "kind", "string", "from", "to", "buff", "moveset",
-                 "offhand", "offhand_id", "poise", "poise_break", "stagger", "prior_hits", "delay", "via",
+                 "offhand", "offhand_id", "requires", "poise", "poise_break", "stagger", "prior_hits", "delay", "via",
                  "press", "lead_in", "first_hit", "next_first_hit", "deciding_hit", "deciding", "damage_count",
                  "gap", "escape", "escape_by", "verdict", "hitstop", "gap_hitstop", "robust", "knockback",
                  "reaction_level", "clamped", "cite")
@@ -975,13 +1450,88 @@ def base_columns(model, wid, grip, kind, weapon=None, **prereq):
     regulation's name for `wid`."""
     return {"weapon": weapon or model.reg.weapon_names.get(wid), "weapon_id": wid,
             "affinity": (wid % 10000) // 100 or None, "grip": grip, "kind": kind, "buff": None,
-            "moveset": "plain", "offhand": None, "offhand_id": None, "delay": model.delay, **prereq}
+            "moveset": "plain", "offhand": None, "offhand_id": None, "requires": None, "delay": model.delay,
+            **prereq}
+
+
+#: `requires` of a row whose first attack is the guard counter (`Sweep.route_rows`).
+GUARD_COUNTER_REQUIRES = ("a blocked hit: ExecAttack plays the guard counter on R2 only while SpEffect 173/174 "
+                          "(Guard Counter) is on and the guard layer or SpEffect 102020 is active (src 1347-1370)")
+#: The attack while guarding (`Sweep.guard_attack_rows`): the right weapon categories
+#: `GetAttackRequest` allows it for (spear 36, rapier 27, great spear 37, heavy thrusting sword 39;
+#: dec.lua 1206-1213, values from common_define), its judge (170 in every such clip read), and per
+#: guard style of the left hand the CMSG node its clip comes from. `ExecAttack` sets
+#: `IndexAttackWhileGuard` to `env(278, HAND_LEFT)`, 3 for a dueling shield and 2 (with
+#: `IsAttackWhileTorchGuard`) for a torch (dec.lua 2254-2266). `INFERRED`: `env(278)` is
+#: `EquipParamWeapon.guardmotionCategory` (0 medium shields, 1 greatshields, 2 small shields and
+#: every weapon, which fits), and the graph picks Normal / Heavy / Small / Torch / DuelingShield for
+#: 0 / 1 / 2 / 2 + torch / 3. The test that settles it: read the selector of `AttackRightWhileGuard`
+#: in `c0000.behbnd` and `HksEnv` case 278.
+GUARD_ATTACK_CATEGORIES = frozenset({27, 36, 37, 39})
+GUARD_ATTACK_JUDGE = 170
+GUARD_ATTACK_STYLES = {"medium shield": "AttackRightWhileGuardNormal_CMSG",
+                       "greatshield": "AttackRightWhileGuardHeavy_CMSG00",
+                       "small shield": "AttackRightWhileGuardSmall_CMSG00",
+                       "torch": "AttackRightWhileGuardTorch_CMSG00",
+                       "dueling shield": "AttackRightWhileGuardDuelingShield_CMSG"}
+GUARD_ATTACK_REQUIRES = ("one-handed, a {style} raised in the left hand, R1 with L1 held: GetAttackRequest's "
+                         "ATTACK_REQUEST_ATTACK_WHILE_GUARD (dec.lua 1206-1213, 2254-2267)")
+#: `requires` of a `both_l1` row (`ATK.SLOTS_TWO_HAND_ONLY`).
+BOTH_L1_REQUIRES = ("two-handed, a weapon of spAtkcategory 249: GetAttackRequest makes L1 ATTACK_REQUEST_BOTH_LEFT "
+                    "(dec.lua 1289-1291)")
+#: `requires` of a `guard_r1` row, and the extra one of its R1 into the guard R1 again.
+GUARD_R1_REQUIRES = ("a two-handed dueling shield, R1 from a raised guard with L1 held: ExecAttack plays "
+                     "W_AttackBothLightGuard (dec.lua 1615-1619)")
+GUARD_R1_HELD = "L1 still held at the press"
+
+
+def route_kind(first, second, p, guard_held=False):
+    """(kind, requires) of a `Sweep.route_rows` link from slot `first` to slot `second` (grip
+    prefix `p`): `guard_counter` from the guard counter, `both_l1` into or out of a two-handed L1,
+    `guard_r1` into or out of a dueling shield's guard R1 (`guard_held`: the R1 that stays the
+    guard R1 because L1 is still held), else `route`. A link that needs two conditions names both."""
+    reqs, kind = [], "route"
+    if first == p + "counter":
+        kind = "guard_counter"
+        reqs.append(GUARD_COUNTER_REQUIRES)
+    if first.startswith("2h_l1_") or second.startswith("2h_l1_"):
+        kind = "both_l1" if kind == "route" else kind
+        reqs.append(BOTH_L1_REQUIRES)
+    if "2h_guard_r1" in (first, second):
+        kind = "guard_r1" if kind == "route" else kind
+        reqs.append(GUARD_R1_REQUIRES + (f"; {GUARD_R1_HELD}" if guard_held else ""))
+    return kind, "; ".join(reqs) or None
+
+
+#: `requires` of a `powerstance` row.
+POWERSTANCE_REQUIRES = ("a powerstanced pair (IsEnableDualWielding, combo.left_mode 'dual'), one-handed: "
+                        "L1 is GetAttackRequest's ATTACK_REQUEST_DUAL_RIGHT")
+
+
+def cmsg_lead(reg, wid, name):
+    """Real frames the clip CMSG node `name` picks for weapon `wid` plays before its state moves
+    on (EzState flag 0, else the clip's end: `FA._substart_lead`), the node resolved as
+    `FA.special_stage` resolves a heavy-special one; None when the graph or the clip lacks it."""
+    fa = _fa()
+    mod, cm = fa.cmsgs()
+    nodes = cm.by_name(name)
+    if not nodes:
+        return None
+    node = nodes[0]
+    cat = mod.weapon_category(reg.weapon[wid], fa.RIGHT_HAND, node["animId"])
+    idx, _ = mod.select(node, cat)
+    clip = mod.child_clip(node["children"][idx]) if idx >= 0 else None
+    if clip is None:
+        return None
+    _, _, events = fa.ATTACKS.resolve_events(*clip)
+    return None if events is None else fa._substart_lead(events, *clip)
 
 
 #: `combo.Model.link`'s `via` labels, and the table's: R1 straight from the attack's own cancel
 #: (JumpTable 4/115), R2 #2 through its release lead-in, R1 #2 through the SubStart clip, the
 #: off-hand L1 (JumpTable 16/117).
-VIA = {"r1 (4/115)": "r1", "r2 (release lead-in)": "r2", "r1 via SubStart": "substart", "l1 (16/117)": "l1"}
+VIA = {"r1 (4/115)": "r1", "r2 (release lead-in)": "r2", "r1 via SubStart": "substart", "l1 (16/117)": "l1",
+       "r1 (SubStart skipped)": "r1", "r2 via Heavy1SubStart": "r2_substart"}
 #: The kind of a same-weapon row by its `via`.
 SAME_KIND = {"r1": "chain", "r2": "chain", "substart": "substart"}
 
@@ -1022,23 +1572,27 @@ def same_rows(model, wid, grip, weapon=None):
     rows = model.rows(wid, grip)
     out = []
     for lk in model.same_links(wid, grip):
-        kind = SAME_KIND[VIA[lk["via"]]]
+        # `family`: the opener's state hands R1 #n+1 (chain) or the SubStart event (substart), which
+        # `ExecAttack` plays as R1 #2 at once when no SubStart type SpEffect is on (`via` r1).
+        kind = lk.get("family") or SAME_KIND[VIA[lk["via"]]]
         out += model_link_rows(model, lk, base_columns(model, wid, grip, kind, weapon), rows, rows)
     return out
 
 
-def cross_rows(model, right, left):
+def cross_rows(model, right, left, links=None):
     """The `cross` rows of right weapon `right` (one-handed) with `left` in the left hand, its
     `offhand` column: every right-hand opener -> off-hand L1 #1 and off-hand L1 #n -> R1 #1
     (`combo.Model.cross_links`), both victim sides. None when L1 is not the off-hand attack for
     that pair (`combo.Model.left_mode`: the pair powerstances, or the left hand guards or
-    shoots). The L1 #n -> #n+1 links do not depend on the right weapon: `offhand_rows`."""
+    shoots). The L1 #n -> #n+1 links do not depend on the right weapon: `offhand_rows`. Every row
+    is "own hits"; `cross_string_rows` gives the same links after the earlier steps landed.
+    `links`: the pair's `Model.cross_links`, when the caller has them."""
     if model.left_mode(right, left) != "offhand":
         return []
     rr, lr = model.rows(right), model.offhand(left)
     base = base_columns(model, right, "one", "cross", offhand=model.reg.weapon_names.get(left), offhand_id=left)
     out = []
-    for lk in model.cross_links(right, left):
+    for lk in (links if links is not None else model.cross_links(right, left)):
         if lk["first"].startswith("left") and lk["next"].startswith("left"):
             continue
         first_rows = lr if lk["first"].startswith("left") else rr
@@ -1065,10 +1619,249 @@ def offhand_rows(model, left):
     return out
 
 
+# ----------------------------------------------------------------------------- whole strings
+#
+# User, 2026-12-03, of the cross row "off-hand L1' -> R1": "Does the first swing have to miss from
+# L1 to make the true combo work given you do poise damage?" A `model_link_rows` row ("own hits")
+# judges the first attack's own hits alone: the victim meets that attack with his full poise and
+# a DamageCount of 0, i.e. every earlier step of its string missed (or was never played). The rows
+# below are the same link after every earlier step of the string landed: poise damage carried from
+# hit to hit by the game's rule (a hit subtracts its poise damage, a break refills the pool,
+# nothing else refills it inside a string; frame-advantage.md section 1 "Poise refill", `VERIFIED`,
+# and er-mechanics-interrupt's `poise_reset_seconds` timer of 30 s) and DamageCount carried
+# through `hold_walk`.
+
+#: A numbered step of a string, `<prefix>_<n>`: R1 #n, R2 #n, the two-handed L1 #n (each with its
+#: `2h_` prefix) and the off-hand L1 #n.
+STEP_RE = re.compile(r"((?:2h_)?(?:r1|r2|l1)|left)_(\d)")
+
+
+def step_before(slot):
+    """The slot one step earlier in `slot`'s numbered string (R1 #3 -> R1 #2, off-hand L1 #2 ->
+    L1 #1), or None for a first step or a slot outside the numbered strings."""
+    m = STEP_RE.fullmatch(slot or "")
+    return f"{m.group(1)}_{int(m.group(2)) - 1}" if m and int(m.group(2)) > 1 else None
+
+
+def string_before(slot, links, rows):
+    """[(attack row, `combo.Model.link` into the next step)] of the numbered string's steps before
+    `slot`, first step first, each found as the link the model already plays from step n-1 to step
+    n (`links`, e.g. `Model.same_links` or `Model.offhand_step`'s L1 links); the walk stops at a
+    step with no such link. Empty for a first step."""
+    out, cur = [], slot
+    while True:
+        prev = step_before(cur)
+        lk = prev and next((x for x in links if x["first"] == prev and x["next"] == cur), None)
+        if not lk or prev not in rows:
+            return out
+        out.insert(0, (rows[prev], lk))
+        cur = prev
+
+
+def react_fn(model):
+    """`stagger_walk`'s `react_of` over `combo.Model` `model`: (reaction level, escape frames from
+    the hit, 0 when it does not lock) of an AtkParam row on a break or not, at a DamageCount."""
+    fa, memo = _fa(), {}
+
+    def react_of(row, broken, count):
+        key = (row, broken, min(max(count, 1), max(fa.CHAIN_RECOVER_FLAG)))
+        if key not in memo:
+            try:
+                level = fa.reaction_level(model.fa, row, broken)
+            except KeyError:
+                memo[key] = (0, 0.0)
+                return memo[key]
+            r = model.react(level)
+            esc = 0.0
+            if r and r["locks"]:
+                gates = [v for v in (r["roll"].get(key[2]), r["guard"]) if v is not None]
+                esc = float(min(gates) + model.delay) if gates else 0.0
+            memo[key] = (level, esc)
+        return memo[key]
+    return react_of
+
+
+def raises_fn(model):
+    """`stagger_walk`'s `raises` over `model`: `FA.raises_damage_count`."""
+    fa = _fa()
+    return lambda row: fa.raises_damage_count(model.fa, row)
+
+
+def escape_by(model, level, count):
+    """'roll' or 'guard', the gate `Model.verdict_side` names for a stagger of `level` at
+    DamageCount `count` (the earlier; roll on a tie)."""
+    r = model.react(level)
+    if not r or not r["locks"]:
+        return "not locked"
+    fa = _fa()
+    esc = {"roll": r["roll"].get(min(max(count, 1), max(fa.CHAIN_RECOVER_FLAG))), "guard": r["guard"]}
+    esc = {k: v for k, v in esc.items() if v is not None}
+    return min(esc, key=esc.get) if esc else None
+
+
+def string_hits(model, lk, chain, first_rows, next_rows):
+    """The hits of one link `lk` with its string `chain` (`string_before`) played before it, each
+    (frame, atk row, PvP poise, hit label, slot) with frames from the first attack's clip start
+    (earlier steps negative): every earlier step's landing hits before the press into the next
+    step (its clip is cut there), the first attack's landing hits before the follow-up's first hit
+    (as `Model.verdict_side` counts them), then the follow-up's first hit."""
+    a, b = first_rows[lk["first"]], next_rows[lk["next"]]
+    follow_t = round(lk["start"] + lk["lead_in"] + lk["next_first_hit"], 1)
+    offs, off = [], 0.0
+    for _, plk in reversed(chain):
+        off = round(off - (plk["start"] + plk["lead_in"]), 1)
+        offs.insert(0, off)
+    # `combo.landing_hits`, the hit frames `Model.verdict_side` walks, from the module `model` came
+    # from (`__main__` when er-mechanics-combo.py is the script that runs).
+    landing = sys.modules[type(model).__module__].landing_hits
+    hits = []
+    for (r, plk), o in zip(chain, offs):
+        q = model.pvp_poise(r)
+        hits += [(round(o + t, 1), r["atk_row"], q, f"{r['label']} hit {i + 1}", r["slot"])
+                 for i, t in enumerate(landing(r)) if t < plk["start"]]
+    q = model.pvp_poise(a)
+    hits += [(t, a["atk_row"], q, f"{a['label']} hit {i + 1}", a["slot"])
+             for i, t in enumerate(landing(a)) if t < follow_t]
+    hits.append((follow_t, b["atk_row"], model.pvp_poise(b), f"{b['label']} hit 1", b["slot"]))
+    return hits
+
+
+def string_link_rows(model, lk, base, chain, first_rows, next_rows):
+    """The rows of `combo.Model.link` `lk` after every earlier step of its numbered string
+    (`chain`, `string_before`) landed: the string's hits (`string_hits`) walked by `hold_walk`, one
+    row per victim-poise range over which the verdict, the deciding hit, the escape, DamageCount
+    and `prior_hits` are the same. `prior_hits` is "held" where no earlier hit came on or after the
+    escape of the stagger he was in (`stagger_walk`'s condition: he never had the chance to get
+    out), else "landed" (he had it and did not take it). Empty without an earlier step."""
+    if not chain:
+        return []
+    react_of, raises, carry = react_fn(model), raises_fn(model), carry_fn(model)
+    hits = string_hits(model, lk, chain, first_rows, next_rows)
+    k = len(hits) - 1
+    prefix = [h[:3] for h in hits]
+    a, b = first_rows[lk["first"]], next_rows[lk["next"]]
+    cases = poise_cases(prefix) + [float("inf")]
+    groups, prev = [], 0.0
+    for pz in cases:
+        probe = pz if pz != float("inf") else (cases[-2] if len(cases) > 1 else 0.0) + 1.0
+        w = hold_walk(prefix, probe, react_of, raises, carry)
+        gap, esc, v, dec = link_side(w, k)
+        held = not any(w[j - 1]["state"] is not None and w[j]["t"] >= w[j - 1]["state"][1] for j in range(1, k))
+        sig = (v, dec and (dec["t"], dec["row"]), esc, dec["state"][2] if dec else None, held)
+        if groups and groups[-1][0] == sig:
+            groups[-1][2] = pz
+        else:
+            groups.append([sig, prev, pz, gap, esc, v, dec, held])
+        prev = pz
+    labels = [r["label"] for r, _ in chain] + [a["label"], b["label"]]
+    cite = {"from_atk_row": a.get("atk_row"), "to_atk_row": b.get("atk_row"), "from_clip": a.get("anim"),
+            "to_clip": b.get("anim"), "via": lk["via"],
+            "string_steps": [{"slot": r["slot"], "atk_row": r["atk_row"], "press": plk["start"],
+                              "lead_in": plk["lead_in"], "via": plk["via"]} for r, plk in chain],
+            "string_hits": [[h[0], h[1], round(h[2], 1)] for h in hits]}
+    out = []
+    for sig, lo, hi, gap, esc, v, dec, held in groups:
+        knock, stop = model.push.get(dec["row"], (0.0, 0.0)) if dec else (None, 0.0)
+        dec_label = next((h[3] for h in hits if dec and h[0] == dec["t"] and h[1] == dec["row"]), None)
+        out.append(row(base, frm=lk["first"], to=lk["next"], string=" > ".join(labels), gap=gap, escape=esc,
+                       verdict=v, hitstop=round(stop * TAE_FPS, 1), via=VIA.get(lk["via"], lk["via"]),
+                       press=lk["start"], lead_in=lk["lead_in"], first_hit=lk["first_hit"],
+                       next_first_hit=lk["next_first_hit"], deciding_hit=dec and dec["t"], deciding=dec_label,
+                       escape_by=escape_by(model, dec["level"], dec["state"][2]) if dec else None,
+                       knockback=knock, poise=[round(lo, 1), None if hi == float("inf") else round(hi, 1)],
+                       poise_break=bool(dec and dec["broken"]),
+                       stagger=pool_share(model, lo, hi),
+                       prior_hits="held" if held else "landed", damage_count=dec["state"][2] if dec else None,
+                       reaction_level=dec and dec["level"],
+                       clamped=lk["clamped_to_hit"] or any(plk["clamped_to_hit"] for _, plk in chain),
+                       cite=dict(cite)))
+    return out
+
+
+def pool_share(model, lo, hi):
+    """Share of `model.poises` (the RL window's PvP builds) with lo < poise <= hi (hi inf for no
+    upper end), None without a pool; the sorted pool is kept on the model."""
+    import bisect
+    if not model.poises:
+        return None
+    srt = getattr(model, "_sorted_poises", None)
+    if srt is None or len(srt) != len(model.poises):
+        srt = model._sorted_poises = sorted(model.poises)
+    return round((bisect.bisect_right(srt, hi) - bisect.bisect_right(srt, lo)) / len(srt), 3)
+
+
+def offhand_l1_links(model, left):
+    """`Model.offhand_step`'s off-hand L1 #n -> #n+1 links of `left` (no right weapon), kept on the
+    model: they do not depend on the right weapon."""
+    memo = model.__dict__.setdefault("_l1_links", {})
+    if left not in memo:
+        memo[left] = [lk for i in range(len(model.OFFHAND)) for lk in model.offhand_step(None, left, i)]
+    return memo[left]
+
+
+def cross_string_rows(model, right, left, links=None, rlinks=None):
+    """`cross_rows`' links after every earlier step of the first attack's string landed
+    (`string_link_rows`): off-hand L1 #n -> R1 #1 after L1 #1 .. #n-1, and a right-hand R1 #n / R2
+    #2 -> L1 #1 after the right weapon's own R1 #1 .. / R2 #1 (`Model.same_links`). `links` (the
+    pair's `Model.cross_links`) and `rlinks` (`Model.same_links(right)`) save a caller that has them
+    from computing them again."""
+    if model.left_mode(right, left) != "offhand":
+        return []
+    rr, lr = model.rows(right), model.offhand(left)
+    base = base_columns(model, right, "one", "cross", offhand=model.reg.weapon_names.get(left), offhand_id=left)
+    llinks = offhand_l1_links(model, left)
+    out = []
+    for lk in (links if links is not None else model.cross_links(right, left)):
+        if lk["first"].startswith("left") and lk["next"].startswith("left"):
+            continue
+        if lk["first"].startswith("left"):
+            chain, fr, nr = string_before(lk["first"], llinks, lr), lr, rr
+        else:
+            if step_before(lk["first"]) is None:
+                continue
+            rlinks = rlinks if rlinks is not None else model.same_links(right)
+            chain, fr, nr = string_before(lk["first"], rlinks, rr), rr, lr
+        out += string_link_rows(model, lk, base, chain, fr, nr)
+    return out
+
+
+def offhand_string_rows(model, left):
+    """`offhand_rows`' L1 #n -> #n+1 links after L1 #1 .. #n-1 landed (`string_link_rows`)."""
+    lr = model.offhand(left)
+    if lr.get("left_1") is None:
+        return []
+    name = model.reg.weapon_names.get(left)
+    base = base_columns(model, left, "left", "cross", offhand=name, offhand_id=left)
+    links = offhand_l1_links(model, left)
+    out = []
+    for lk in links:
+        for r in string_link_rows(model, lk, base, string_before(lk["first"], links, lr), lr, lr):
+            r["cite"]["requires"] = "a right weapon for which L1 is this off-hand attack (combo.left_mode)"
+            out.append(r)
+    return out
+
+
+def same_string_rows(model, wid, grip, weapon=None):
+    """`same_rows`' links whose first attack is a later step of a numbered string (R1 #n, R2 #2)
+    after every earlier step landed (`string_link_rows`)."""
+    rows = model.rows(wid, grip)
+    links = model.same_links(wid, grip)
+    out = []
+    for lk in links:
+        chain = string_before(lk["first"], links, rows)
+        if chain:
+            kind = lk.get("family") or SAME_KIND[VIA[lk["via"]]]
+            out += string_link_rows(model, lk, base_columns(model, wid, grip, kind, weapon), chain, rows, rows)
+    return out
+
+
 def link_sides(rows):
-    """{(from, to): {'on_break': row, 'on_intact': row}} of `model_link_rows` rows, in order."""
+    """{(from, to): {'on_break': row, 'on_intact': row}} of `model_link_rows` rows ("own hits"), in
+    order; a whole-string row (`string_link_rows`) of the same link is left out."""
     out = {}
     for r in rows:
+        if r.get("prior_hits") not in (None, "own hits"):
+            continue
         out.setdefault((r["from"], r["to"]), {})["on_break" if r["poise_break"] else "on_intact"] = r
     return out
 
@@ -1131,7 +1924,7 @@ def combos(sweep, job, skills=True, all_rows=False):
     out = []
     try:
         wid = sweep.model.reg.find_weapon(weapon)
-        out += [r for r in same_rows(sweep.model, wid, grip, weapon)
+        out += [r for r in same_rows(sweep.model, wid, grip, weapon) + same_string_rows(sweep.model, wid, grip, weapon)
                 if all_rows or r["verdict"] in ("true", "tie")]
     except Exception as e:
         print(f"{weapon} ({grip}): no same-weapon links ({e!r})", file=sys.stderr)
@@ -1252,16 +2045,163 @@ def selftest():
     _, _, kick = sw._clip(uw, sw.ash.reg.weapon[uw]["swordArtsParamId"], 40000)
     check([h[0] for h in kick] == [17.1], f"Unarmed Kick: its one hit at real f17.1 {kick}")
 
-    # Battle Axe 1H: charged R2 -> R1 #2 through SubStart, gap 33.9 against 35 (combo.Model).
+    # Battle Axe 1H: charged R2 hands R1 the SubStart event, but its clip (a030 030500) has no
+    # SubStart type SpEffect (135-138) on at the press, so `ExecAttack` plays R1 #2 at once: gap 30.9
+    # against 35 (33.9 with the 3-frame SubStart clip it used to be read through).
     m = sw.model
     axe = m.reg.find_weapon("Battle Axe")
     ba = same_rows(m, axe, "one")
     b = next((x for x in ba if (x["from"], x["to"], x["poise_break"]) == ("r2_1c", "r1_2", True)), None)
-    check(b and (b["gap"], b["escape"], b["kind"], b["via"], b["verdict"]) == (33.9, 35, "substart", "substart", "true"),
-          f"Battle Axe charged R2 -> R1 #2 via SubStart {b}")
+    check(b and (b["gap"], b["escape"], b["kind"], b["via"], b["verdict"], b["lead_in"])
+          == (30.9, 35, "substart", "r1", "true", 0.0),
+          f"Battle Axe charged R2 -> R1 #2, SubStart skipped (no type SpEffect at the press) {b}")
     b2 = next((x for x in same_rows(m, axe, "both") if x["from"] == "2h_r2_1c" and x["poise_break"]), None)
-    check(b2 and (b2["to"], b2["gap"], b2["escape"]) == ("2h_r1_2", 32.9, 35),
-          f"Battle Axe 2H: the two-handed slots and SubStart clips (032080..) {b2}")
+    check(b2 and (b2["to"], b2["gap"], b2["escape"]) == ("2h_r1_2", 31.9, 35),
+          f"Battle Axe 2H: the two-handed slots, SubStart skipped too {b2}")
+    # Short Spear's running R1 (a036 030200) carries SpEffect 135 at its R1 press: the SubStart clip
+    # plays (type 0), and the row goes through it.
+    sp = m.reg.find_weapon("Short Spear")
+    check(135 in sw.combo.press_speffects(m.rows(sp)["run_r1"], "r1"),
+          "Short Spear running R1: SpEffect 135 (Light Sub Start Type 0) on at the R1 press")
+    s = next((x for x in same_rows(m, sp, "one") if (x["from"], x["poise_break"]) == ("run_r1", True)), None)
+    check(s and (s["to"], s["via"], s["kind"]) == ("r1_2", "substart", "substart") and s["lead_in"] > 0,
+          f"Short Spear running R1 -> R1 #2 through the SubStart clip {s}")
+    # R2 #2 hands R1 #1 directly (AttackRightHeavy2End_onUpdate, src 8677): a chain row, no SubStart.
+    r22 = next((x for x in ba if x["from"] == "r2_2" and x["poise_break"]), None)
+    check(r22 and (r22["to"], r22["via"], r22["kind"]) == ("r1_1", "r1", "chain"),
+          f"Battle Axe R2 #2 -> R1 #1 directly {r22}")
+
+    # ExecAttack's rewrites (combo.exec_attack), each rule as the bytecode has it.
+    C = sw.combo
+    check(C.exec_attack("W_AttackRightLightSubStart", "r1", frozenset()) == ("W_AttackRightLight2", None)
+          and C.exec_attack("W_AttackBothLightSubStart", "r1", frozenset({136})) == ("W_AttackBothLightSubStart", 1),
+          "exec_attack: SubStart kept only with a type SpEffect (136 -> type 1)")
+    check(C.exec_attack("W_AttackRightLight2", "r1", frozenset({19903})) == ("W_AttackRightLight3", None)
+          and C.exec_attack("W_AttackRightLightSubStart", "r1", frozenset({135, 19904}))[0] == "W_AttackRightLight4",
+          "exec_attack: 19903 / 19904 send R1 to #3 / #4, over a SubStart too")
+    check(C.exec_attack("W_AttackRightHeavy1Start", "r2", frozenset({133}))[0] == "W_AttackRightHeavy1SubStart"
+          and C.exec_attack("W_AttackBothHeavy1SubStart", "r2", frozenset({134}))[0] == "W_AttackBothHeavy1Start"
+          and C.exec_attack("W_AttackRightHeavy1Start", "r2", frozenset({19912}))[0] == "W_AttackRightHeavy2Start"
+          and C.exec_attack("W_AttackRightHeavy1Start", "r2", frozenset({19912}), buffed=True)[0]
+          == "W_AttackRightHeavy1Start", "exec_attack: 133 / 134 switch Start and SubStart, 19912 R2 #2 unbuffed")
+    check(C.exec_attack("W_AttackLeftLight2", "l1", frozenset()) == ("W_AttackDualLight2", None)
+          and C.exec_attack("W_AttackDualLightSubStart", "l1", frozenset()) == ("W_AttackDualLight2", None)
+          and C.exec_attack("W_AttackDualLightSubStart", "l1", frozenset({135})) == ("W_AttackDualLightSubStart", 0),
+          "exec_attack: a powerstanced L1 plays the paired L1, its SubStart only with 135")
+    ea = {c for c in R.fns["ExecAttack"].consts if isinstance(c, (int, float)) and not isinstance(c, bool)}
+    check({133, 134, 135, 136, 137, 138, 19903, 19904, 19912, 19915} <= ea
+          and {"W_AttackDualLight2", "W_AttackRightHeavyCounter"} <= {str(c) for c in R.fns["ExecAttack"].consts},
+          "ExecAttack's bytecode tests the SpEffects exec_attack models")
+
+    # Follow-ups read from each state's call (FOLLOW_CALLS).
+    fu = R.follow_ups("AttackRightHeavy2End")
+    check(fu and (fu[("one", "r1")], fu[("both", "r1")], fu[("one", "r2")])
+          == ("W_AttackRightLight1", "W_AttackBothLight1", "W_AttackRightHeavy1Start"),
+          f"AttackRightHeavy2End: R1 #1 and R2 #1 {fu}")
+    fu = R.follow_ups("AttackRightHeavyCounter")
+    check(fu and (fu[("one", "r1")], fu[("one", "r2")]) == ("W_AttackRightLightSubStart", "W_AttackRightHeavy1Start"),
+          f"guard counter: R1 through SubStart, R2 #1 {fu}")
+    fu = R.follow_ups("Jump_LandAttack_Hard")
+    check(fu and (fu[("one", "r1")], fu[("one", "r2")], fu[("one", "l1")])
+          == ("W_AttackRightLight2", "W_AttackRightHeavy1Start", "W_AttackLeftLight1"),
+          f"jump R2 (EvasionCommonFunction, one place later): R1 #2, R2 #1, L1 {fu}")
+    fu = R.follow_ups("AttackDualLight1", max_attack=6)
+    check(fu and (fu[("one", "l1")], fu[("one", "r1")]) == ("W_AttackLeftLight2", "W_AttackRightLight1"),
+          f"paired L1 #1: L1 #2 and R1 #1 {fu}")
+
+    # Route and guard-counter rows (Dagger 1H): R1 #6 loops to R1 #1, R1 #1's R2 goes through the
+    # plain R2 SubStart clip (030501), charged R2 #1 -> R2 #2, and the guard counter's rows name
+    # the blocked hit they need.
+    dr = sw.route_rows("Dagger", "one", all_rows=True)
+    links = {(x["from"], x["to"], x["kind"], x["via"]) for x in dr}
+    check({("r1_6", "r1_1", "route", "r1"), ("r1_1", "r2_1", "route", "r2_substart"),
+           ("r2_1c", "r2_2", "route", "r2"), ("counter", "r1_2", "guard_counter", "r1"),
+           ("counter", "r2_1", "guard_counter", "r2")} <= links, f"Dagger route rows {sorted(links)[:12]}")
+    check(all(x["verdict"] == sw.fa.judge(x["gap"], x["escape"]) and set(TABLE_COLUMNS) <= set(x) for x in dr)
+          and all((x["requires"] == GUARD_COUNTER_REQUIRES) == (x["kind"] == "guard_counter") for x in dr),
+          "route rows: FA.judge verdicts, every column, requires only on the guard counter")
+    check(not {(x["from"], x["to"]) for x in dr} & {(lk["first"], lk["next"])
+                                                   for lk in m.same_links(m.reg.find_weapon("Dagger"))},
+          "route rows leave combo.Model.same_links' links to the chain and substart rows")
+    sub = sw.r2_substart_lead(m.reg.find_weapon("Dagger"), "one")
+    r12 = next(x for x in dr if (x["from"], x["to"], x["poise_break"]) == ("r1_1", "r2_1", True))
+    check(sub and r12["lead_in"] == round(sub + m.rows(m.reg.find_weapon("Dagger"))["r2_1"]["release_lead_in"], 1),
+          f"R1 #1 -> R2 #1: the R2 SubStart clip ({sub}) then the release lead-in {r12['lead_in']}")
+
+    # Two-handed-only slots (ATK.SLOTS_TWO_HAND_ONLY): Rellana's Twin Blades (spAtkcategory 249) has
+    # the two-handed L1 #1-#5 (a249 032100.., judges 401..441), a Greatsword (a025 carries 032100
+    # too) has none, the Dueling Shield has the guard R1 (a057 032900, judge 200) and no one-handed one.
+    rel = m.reg.find_weapon("Rellana's Twin Blades")
+    rel_rows = m.rows(rel, "both")
+    check([k for k in sorted(rel_rows) if k.startswith("2h_l1_")] == [f"2h_l1_{n}" for n in range(1, 6)]
+          and rel_rows["2h_l1_1"]["tae_entry"] == "a249_032100" and rel_rows["2h_l1_1"]["judge"] == 401
+          and not any(k.startswith("2h_l1_") for k in m.rows(m.reg.find_weapon("Greatsword"), "both")),
+          "two-handed L1 #1-#5 for spAtkcategory 249 only")
+    duel = m.reg.find_weapon("Dueling Shield")
+    check("2h_guard_r1" in m.rows(duel, "both") and m.rows(duel, "both")["2h_guard_r1"]["tae_entry"] == "a057_032900"
+          and "guard_r1" not in str(sorted(m.rows(duel))), "Dueling Shield: the two-handed guard R1, no one-handed one")
+    check(C.exec_attack("W_AttackBothLeft2", "l1_both", frozenset())[0] == "W_AttackBothLeftSpecial1"
+          and C.exec_attack("W_AttackBothLeftSpecial3", "l1_both", frozenset())[0] == "W_AttackBothLeftSpecial3"
+          and C.exec_attack("W_AttackBothLight1", "r1", frozenset(), guard_held=True)[0] == "W_AttackBothLightGuard"
+          and C.exec_attack("W_AttackRightLight1", "r1", frozenset(), guard_held=True)[0] == "W_AttackRightLight1"
+          and C.exec_attack("W_AttackRightLight4", "r1", frozenset(), staff=True)[0] == "W_AttackRightLight1"
+          and C.exec_attack("W_AttackRightLight3", "r1", frozenset(), staff=True)[0] == "W_AttackRightLight3",
+          "exec_attack: a two-handed L1 plays #1 unless handed #2-#5; the dueling guard R1; a staff's R1 "
+          "other than #2 / #3 plays #1")
+    fu = R.follow_ups("AttackBothLightGuard")
+    check(fu and fu["guard"] and fu[("both", "r1")] == "W_AttackBothLight1"
+          and not R.follow_ups("AttackBothLight1", max_attack=4)["guard"],
+          f"the guard R1's state passes is_guard (TO_GUARDON), an R1 state does not {fu}")
+    rr = sw.route_rows("Rellana's Twin Blades", "both", all_rows=True)
+    rl = {(x["from"], x["to"], x["kind"], x["via"]) for x in rr}
+    check({("2h_l1_1", "2h_l1_2", "both_l1", "l1"), ("2h_l1_5", "2h_l1_1", "both_l1", "l1"),
+           ("2h_l1_1", "2h_r1_1", "both_l1", "r1"), ("2h_r1_1", "2h_l1_1", "both_l1", "l1")} <= rl
+          and all(x["requires"] == BOTH_L1_REQUIRES for x in rr if x["kind"] == "both_l1"),
+          f"Rellana 2H: L1 #1 -> #2, #5 -> #1, L1 <-> R1, the rows naming spAtkcategory 249 "
+          f"{sorted(k for k in rl if k[2] == 'both_l1')[:6]}")
+    dg = sw.route_rows("Dueling Shield", "both", all_rows=True)
+    dl = {(x["from"], x["to"], x["kind"], x["requires"]) for x in dg if x["kind"] == "guard_r1"}
+    check({("2h_guard_r1", "2h_guard_r1", "guard_r1", f"{GUARD_R1_REQUIRES}; {GUARD_R1_HELD}"),
+           ("2h_guard_r1", "2h_r1_1", "guard_r1", GUARD_R1_REQUIRES),
+           ("2h_guard_r1", "2h_r2_1", "guard_r1", GUARD_R1_REQUIRES)} <= dl,
+          f"Dueling Shield 2H: guard R1 -> guard R1 with L1 held, -> R1 #1 let go, -> R2 #1 {sorted(dl)}")
+    check(all(x["verdict"] == sw.fa.judge(x["gap"], x["escape"]) and set(TABLE_COLUMNS) <= set(x) for x in rr + dg),
+          "both_l1 and guard_r1 rows: FA.judge verdicts, every column")
+    # Attack while guarding (Short Spear, a036 030900..030904, judge 170): one row set per guard
+    # style, into itself with L1 held, R1 #1 and R2 #1; none for a katana.
+    ga = sw.guard_attack_rows("Short Spear", all_rows=True)
+    gl = {(x["string"], x["to"], x["requires"].endswith(GUARD_R1_HELD)) for x in ga}
+    check(len({x["string"] for x in ga}) == len(GUARD_ATTACK_STYLES)
+          and {("guard R1 (medium shield)", "guard_attack", True), ("guard R1 (medium shield)", "r1_1", False),
+               ("guard R1 (torch)", "r2_1", False)} <= gl
+          and {x["cite"]["clip"] for x in ga} == {f"a036_03090{i}" for i in range(5)}
+          and all(x["kind"] == "guard_attack" and x["verdict"] == sw.fa.judge(x["gap"], x["escape"])
+                  and set(TABLE_COLUMNS) <= set(x) for x in ga),
+          f"Short Spear attack while guarding: five guard styles, its own clip each {sorted(gl)[:4]}")
+    check(sw.guard_attack_rows("Uchigatana") == [], "a katana has no attack while guarding")
+
+    # Powerstance (two Daggers): paired L1 #1's three hits hold a light victim, paired L1 #4's
+    # last hit holds him to R1 #1 at 24.9 against a 25-frame stagger, the R1s hand the paired L1.
+    dag = m.reg.find_weapon("Dagger")
+    pw = sw.dual_rows(dag, dag, all_rows=True)
+    check(pw and {x["kind"] for x in pw} == {"powerstance"} and {x["offhand"] for x in pw} == {"Dagger"}
+          and all(x["requires"] == POWERSTANCE_REQUIRES + (f"; {GUARD_COUNTER_REQUIRES}"
+                                                           if x["string"].startswith("guard counter >") else "")
+                  and set(TABLE_COLUMNS) <= set(x)
+                  and x["verdict"] == sw.fa.judge(x["gap"], x["escape"]) for x in pw),
+          f"Dagger + Dagger: powerstance rows, every column, FA.judge verdicts, the guard counter's "
+          f"string needing a block too ({len(pw)})")
+    p1 = next((x for x in pw if x["from"] == "paired L1 #1 hit 1" and x["to"] == "paired L1 #1 hit 2"
+               and x["poise"][0] == 0.0), None)
+    check(p1 and p1["verdict"] == "true", f"paired L1 #1 hit 1 -> 2: true on a light victim {p1}")
+    p4 = next((x for x in pw if x["string"] == "paired L1 #4 > R1 #1" and x["to"] == "R1 #1 hit 1"
+               and x["poise"][0] == 0.0), None)
+    check(p4 and (p4["gap"], p4["escape"], p4["verdict"]) == (24.9, 25.0, "true"),
+          f"paired L1 #4 -> R1 #1: 24.9 against 25 {p4}")
+    strings = {x["string"] for x in pw}
+    check({"R1 #1 > paired L1 #1", "paired L1 #1 > paired L1 #2", "paired L1 #1 > R2 #1"} <= strings,
+          f"powerstance strings: R1 into the paired L1, the paired L1 chain, out to R2 {sorted(strings)[:8]}")
+    check(sw.dual_rows(dag, axe) == [], "Dagger + Battle Axe: no pair, no powerstance row")
     bi = next((x for x in ba if (x["from"], x["to"], x["poise_break"]) == ("r2_1c", "r1_2", False)), None)
     check(bi and bi["poise"][0] == b["poise"][1] and bi["poise"][1] is None and bi["verdict"] == "no"
           and (bi["escape"] or 0) == 0, f"the same link against a victim whose poise holds: not locked, no {bi}")
@@ -1340,6 +2280,54 @@ def selftest():
           f"hold_walk: a hit on the escape frame is a tie, and he is held again from it {w}")
     check(link_side(hold_walk([(0.0, 1, 10.0), (5.0, 1, 10.0)], 50.0, toy), 1)[2] == "no",
           "hold_walk: a hit that breaks nothing locks nothing")
+    # DamageCount past an escape he did not take: kept up to and on the move-cancel frame (the hit is
+    # handled before `DamageCommonFunction`'s env(2000) reset), 0 after it; 0 from the escape without
+    # `carry` (the rule before 2026-12-03).
+    two = [(0.0, 1, 50.0), (15.0, 1, 50.0)]
+    check([hold_walk(h, 50.0, toy, carry=lambda lv: 15.0)[1]["state"][2]
+           for h in (two, [(0.0, 1, 50.0), (16.0, 1, 50.0)])] == [2, 1]
+          and hold_walk(two, 50.0, toy)[1]["state"][2] == 1,
+          "hold_walk carry: DamageCount kept on the move-cancel frame, reset after it")
+    for pz in (200.0, 50.0):
+        check(hold_walk(three, pz, toy, carry=lambda lv: 15.0)[-1]["state"][:3] == stagger_walk(three, pz, toy),
+              f"hold_walk with carry = stagger_walk while held (poise {pz})")
+    reacts = [m.react(lv) for lv in range(1, 12)]
+    check(all(r["move"] >= min(v for v in (r["roll"][1], r["guard"]) if v is not None)
+              for r in reacts if r and r["locks"]),
+          "no reaction's move cancel comes before its escape (hold_walk = stagger_walk while held, with carry)")
+
+    # The user's question, 2026-12-03: "Does the first swing have to miss from L1 to make the true combo
+    # work given you do poise damage?" Rakshasa's Great Katana off-hand: L1 #1 228.9 PvP poise (it
+    # breaks the whole pool alone), L1 #2 and #3 115 each, all middle (level 2: roll 25 / 10 / 5 at
+    # DamageCount 1 / 2 / 3, move cancel f28); each hit lands 28 frames after the one before.
+    rak, ala = m.reg.find_weapon("Rakshasa's Great Katana"), m.reg.find_weapon("Alabaster Lord's Sword")
+    lr = m.offhand(rak)
+    check([s for s, _ in [(r["slot"], plk) for r, plk in string_before("left_3", offhand_l1_links(m, rak), lr)]]
+          == ["left_1", "left_2"], "string_before: off-hand L1 #3 is played after L1 #1 and #2")
+    own = {(r["from"], r["poise_break"]): r for r in cross_rows(m, ala, rak) if r["to"] == "r1_1"}
+    strs = {}
+    for r in cross_string_rows(m, ala, rak):
+        strs.setdefault(r["from"], []).append(r)
+
+    def at(rows, pz):
+        return next((r for r in rows if r["poise"][0] < pz and (r["poise"][1] is None or pz <= r["poise"][1])), None)
+
+    def key(r):
+        return r and (r["verdict"], r["gap"], r["escape"], r["damage_count"], r["prior_hits"])
+    o2, o3 = own.get(("left_2", True)), own.get(("left_3", True))
+    check(o2 and o3 and [key(o2), key(o3), o2["poise"], o3["poise"]]
+          == [("true", 24.0, 25, 1, "own hits"), ("true", 23.0, 25, 1, "own hits"), [0.0, 115.0], [0.0, 115.0]],
+          f"own hits (the earlier swings missed): L1 #2 -> R1 and L1 #3 -> R1 true up to 115 {key(o2)} {key(o3)}")
+    s2, s3 = strs.get("left_2", []), strs.get("left_3", [])
+    check([key(at(s2, 84.0)), key(at(s2, 120.0))] == [("no", 24.0, 10.0, 2, "landed"), ("no", 24.0, 0.0, None, "landed")],
+          f"L1 #1 landed, then L1 #2 -> R1: no at poise 84 (DamageCount 2, roll f10), no at 120 (L1 #1's break "
+          f"refilled the pool, 115 does not break it) {[key(at(s2, 84.0)), key(at(s2, 120.0))]}")
+    check([key(at(s3, 84.0)), key(at(s3, 120.0))] == [("no", 23.0, 5.0, 3, "landed"), ("true", 23.0, 25.0, 1, "landed")],
+          f"L1 #1 and #2 landed, then L1 #3 -> R1: no at 84 (DamageCount 3), true at 120 (L1 #2's 115 chip plus "
+          f"L1 #3's breaks the refilled pool, the count reset at L1 #1's move cancel) "
+          f"{[key(at(s3, 84.0)), key(at(s3, 120.0))]}")
+    check(all(r["prior_hits"] == "own hits" for x in link_sides(cross_rows(m, ala, rak) + s2).values() for r in x.values()),
+          "link_sides reads the own-hits rows only")
 
     # Heavy-special R2 routes, read out of each state's AttackCommonFunction call (dec.lua 8544-8575,
     # 9079-9102): R1 goes straight to R1 #1, not through SubStart, and R2 to the next R2 Start.
@@ -1417,6 +2405,8 @@ def main():
                     help="print the table for one weapon (name with affinity, e.g. 'Blood Pata') instead of a sweep")
     ap.add_argument("--buff", metavar="SKILL", help="with --table: only that skill's swapped-in R2 links")
     ap.add_argument("--grip", choices=("one", "both"), help="with --table: one grip (default both grips)")
+    ap.add_argument("--pair", metavar="LEFT",
+                    help="with --table: only the rows of WEAPON with LEFT in the left hand (powerstance or cross)")
     ap.add_argument("--json", action="store_true", help="with --table: JSON lines instead of the text table")
     ap.add_argument("--full", metavar="DIR", type=Path,
                     help="the whole table: every weapon (`all_weapons`), both grips, its cross rows with every "
@@ -1442,7 +2432,7 @@ def main():
     if a.full:
         return full_run(a.full, a.buffs, a.all, not a.no_offhand, a.jobs, a.min_free_gib, a.only, a.affinities)
     if a.table:
-        return print_table(Sweep(), a.table, [a.grip] if a.grip else ["one", "both"], a.buff, a.all, a.json)
+        return print_table(Sweep(), a.table, [a.grip] if a.grip else ["one", "both"], a.buff, a.all, a.json, a.pair)
     if a.weapons is None:
         ap.error("WEAPONS.txt is required")
     names = [w.strip() for w in a.weapons.read_text().replace(",", "\n").splitlines() if w.strip()]
@@ -1583,6 +2573,8 @@ def coverage(d):
     kinds, kinds_true = collections.Counter(), collections.Counter()
     grips, with_rows, with_true = set(), set(), set()
     buffs, types, pairs, pairs_true, lefts, buff_grips = set(), set(), set(), set(), set(), set()
+    dual, dual_true = set(), set()
+    routed, routed_true = collections.defaultdict(set), collections.defaultdict(set)
     for w in done:
         with gzip.open(d / f"w{w}.jsonl.gz", "rt") as fh:
             for line in fh:
@@ -1608,6 +2600,14 @@ def coverage(d):
                         pairs.add((w, r["offhand_id"]))
                         if t:
                             pairs_true.add((w, r["offhand_id"]))
+                elif r["kind"] == "powerstance":
+                    dual.add((w, r["offhand_id"]))
+                    if t:
+                        dual_true.add((w, r["offhand_id"]))
+                elif r["kind"] in ("route", "guard_counter", "both_l1", "guard_r1", "guard_attack"):
+                    routed[r["kind"]].add((w, r["grip"]))
+                    if t:
+                        routed_true[r["kind"]].add((w, r["grip"]))
     logs = [json.loads((d / f"w{w}.log.json").read_text()) for w in done if (d / f"w{w}.log.json").exists()]
     notes = collections.Counter()
     for lg in logs:
@@ -1623,7 +2623,15 @@ def coverage(d):
            "heavy_special_types_by_grip": sorted(types, key=str),
            "weapon_grip_heavy_special_types": len(buff_grips),
            "offhand_pairs": len(pairs), "offhand_pairs_with_a_true_row": len(pairs_true),
-           "offhand_left_weapons": len(lefts), "rows": rows, "true_rows": true, "tie_rows": tie,
+           "offhand_left_weapons": len(lefts),
+           "powerstance_pairs": len(dual), "powerstance_pairs_with_a_true_row": len(dual_true),
+           "weapon_grips_with_route_rows": len(routed["route"]),
+           "weapon_grips_with_a_true_route_row": len(routed_true["route"]),
+           "weapon_grips_with_guard_counter_rows": len(routed["guard_counter"]),
+           "weapon_grips_with_a_true_guard_counter_row": len(routed_true["guard_counter"]),
+           **{f"weapon_grips_with_{k}_rows": len(routed[k]) for k in ("both_l1", "guard_r1", "guard_attack")},
+           **{f"weapon_grips_with_a_true_{k}_row": len(routed_true[k]) for k in ("both_l1", "guard_r1", "guard_attack")},
+           "rows": rows, "true_rows": true, "tie_rows": tie,
            "rows_by_kind": dict(kinds), "true_rows_by_kind": dict(kinds_true),
            "failed": [(lg["weapon"], lg["failed"]) for lg in logs if lg.get("failed")],
            "weapons_without_rows": sorted(names.get(w, w) for w in done if w not in with_rows),
@@ -1650,10 +2658,21 @@ def hit_facts(sweep, rows):
     return out
 
 
-def print_table(sweep, weapon, grips, buff=None, all_rows=False, as_json=False):
+def print_table(sweep, weapon, grips, buff=None, all_rows=False, as_json=False, pair=None):
     """The table of one weapon: its plain links and, per heavy-special type a mountable skill grants
-    (or only `buff`'s), the swapped-in R2 links."""
+    (or only `buff`'s), the swapped-in R2 links; with `pair` (a left weapon's name), the cross
+    or powerstance rows of the two held together."""
     rows = []
+    if pair is not None:
+        reg = sweep.model.reg
+        right, left = reg.find_weapon(weapon), reg.find_weapon(pair)
+        mode = sweep.model.left_mode(right, left)
+        rows += (sweep.dual_rows(right, left, all_rows) if mode == "dual" else
+                 [r for r in cross_rows(sweep.model, right, left) + cross_string_rows(sweep.model, right, left)
+                  if all_rows or r["verdict"] in ("true", "tie")])
+        if not rows:
+            print(f"{weapon} + {pair}: left hand '{mode}', no rows", file=sys.stderr)
+        grips = []
     for grip in grips:
         if buff is None:
             rows += sweep.table(weapon, grip, True, True, all_rows)
@@ -1685,14 +2704,19 @@ def print_table(sweep, weapon, grips, buff=None, all_rows=False, as_json=False):
             cur = head
             b = r.get("buff") or {}
             print(f"\n{weapon} {'2H' if r['grip'] == 'both' else '1H'} {r['kind']}"
+                  + (f" with {r['offhand']}" if r.get("offhand") else "")
                   + (f" [{', '.join(b.get('skills', []))} on: {r.get('moveset')}]" if b else "")
+                  + (f" (requires {r['requires'].split(':')[0]})" if r.get("requires") else "")
                   + (f"  string {r['string']}" if r.get("string") else ""))
-        lo, hi = (r.get("poise") or [None, None])
-        pz = f"poise {lo:g}-{'' if hi is None else f'{hi:g}'}" if lo is not None else ""
+        # A skill row carries a list of [lo, hi] ranges, every other row one range.
+        ranges = r.get("poise") or []
+        ranges = ranges if ranges and isinstance(ranges[0], list) else [ranges] if ranges else []
+        pz = ("poise " + ", ".join(f"{lo:g}-{'' if hi is None else f'{hi:g}'}" for lo, hi in ranges)) if ranges else ""
         print(f"  {r['from']} -> {r['to']}: gap {r['gap']} (+{r.get('hitstop')} hitstop) vs escape {r['escape']}"
               f" -> {r['verdict']}{' robust' if r.get('robust') else ''}  {pz}"
               + (f" stagger {r['stagger']}" if r.get("stagger") is not None else "")
-              + (f"  decided by {r['deciding']} (DamageCount {r['damage_count']})" if r.get("deciding") else ""))
+              + (f"  decided by {r['deciding']} (DamageCount {r['damage_count']})" if r.get("deciding") else "")
+              + (f"  prior hits {r['prior_hits']}" if r.get("prior_hits") in ("held", "landed") else ""))
     return 0
 
 
