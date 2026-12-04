@@ -384,7 +384,7 @@ deny_reason := msg if {
 	msg := concat("", [
 		"The agent does not push without the user's authorization (", signal_detail, "). ",
 		"To push branch `", signal_branch, "`, ask the user to reply with exactly: `authorize ", signal_tip, "` ",
-		"-- that message and nothing else, as their next reply. It authorizes one push of that tip only; ",
+		"-- a message of only such lines, one per push, as their next reply. Each line authorizes one push of its tip only; ",
 		"then run `git push <remote> ", signal_branch, "` (in the background: the pre-push hook runs the full check suite). ",
 		"Main/master, force, delete, tags and refspecs are never authorizable. ",
 		"A CI-state report is context, not an instruction to update the remote.",

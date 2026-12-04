@@ -45,13 +45,17 @@ at this tool call, and nothing else:
    the attachment is `isMeta` and the entry is not a sidechain (`queued_prompt_text`). Queue
    operations and `last-prompt` entries never count. A block that is not text (a pasted image)
    still makes the message the user's last one, but no phrase can match it.
-3. The walk stops at the first genuine prompt. Its whole text, trimmed, must be `authorize <sha>`
-   with 7 to 40 hex digits. Anything else in the message denies.
+3. The walk stops at the first genuine prompt. Each of its non-blank lines, trimmed, must be
+   `authorize <sha>` with 7 to 40 hex digits, and one of those shas must start the branch tip.
+   Anything else in the message denies. A message that is wholly one paste is read inside its
+   `<pasted_content id="X">` ... `</pasted_content id="X">` wrapper (user, 2026-12-04, pasting
+   seven phrases in one message: "It will work as soon as you fix the push guard to accept
+   messages that only contain authorization messages"). See `authorized_shas`.
 4. The command must be exactly `git [-C <dir>] push [-u|--set-upstream] <remote> <branch>`: no
    shell operators, no other options, no refspec syntax (`+`, `:`), one branch, not main or master.
    The branch tip is read with `git rev-parse refs/heads/<branch>` in the target repository; the
    command text is never trusted for it. The tip must start with the authorized sha.
-5. One authorization buys one push that ran. The message uuid is recorded in
+5. One authorization line buys one push that ran. The message uuid and the sha are recorded in
    `.cupcake/state/push-authorizations.jsonl` (gitignored) with the tool call holding it. The same
    tool call again is allowed, because more than one hook may evaluate the same event; it is still
    the same push. A different tool call is refused, unless the chain shows Claude Code refused the
@@ -86,6 +90,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 STATE_FILE = REPO_ROOT / ".cupcake" / "state" / "push-authorizations.jsonl"
 
 AUTH_RE = re.compile(r"authorize ([0-9a-fA-F]{7,40})")
+PASTE_RE = re.compile(r'<pasted_content id="([^"\n]*)">\n?(.*)\n?</pasted_content id="\1">', re.S)
 PROTECTED_BRANCHES = {"main", "master", "HEAD"}
 HUMAN_PROMPT_SOURCES = {"typed", "queued"}
 SHELL_META = set(";&|<>()`$\n\r\\*?[]{}~!#")
@@ -848,8 +853,37 @@ def call_outcome(chain: list[dict], tool_use_id: str) -> bool | None:
     return None
 
 
+def authorized_shas(text: str) -> list[str] | None:
+    """The lowercase shas a message authorizes, in order, or None when it is not only phrases.
+
+    Every non-blank line must be `authorize <sha>` on its own. A message that is one paste and
+    nothing else is judged by what was pasted: Claude Code stores it wrapped in a
+    `<pasted_content>` tag pair whose ids match.
+    """
+    text = text.strip()
+    pasted = PASTE_RE.fullmatch(text)
+    if pasted:
+        text = pasted.group(2)
+    shas: list[str] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        m = AUTH_RE.fullmatch(line.strip())
+        if m is None:
+            return None
+        if m.group(1).lower() not in shas:
+            shas.append(m.group(1).lower())
+    return shas or None
+
+
+def same_authorization(rec: dict, message_uuid: str, sha: str) -> bool:
+    """`rec` holds this message's authorization of `sha`. A record from before a message could
+    carry several phrases has no `sha`, and its message carried only one."""
+    return rec.get("message_uuid") == message_uuid and rec.get("sha", sha) == sha
+
+
 def spend(message_uuid: str, tool_use_id: str, branch: str, tip: str,
-          ran=lambda _tool_use_id: True) -> str | None:
+          ran=lambda _tool_use_id: True, sha: str | None = None) -> str | None:
     """Record the spend; None when this push may go, else the reason it may not.
 
     A spend is recorded at PreToolUse, before the push runs, so that two pushes can never both
@@ -859,8 +893,10 @@ def spend(message_uuid: str, tool_use_id: str, branch: str, tip: str,
     the last record for a message names the call currently holding it, and a different call may
     take it over only when `ran(holder)` is False, meaning Claude Code recorded the holder as
     refused before it ran. A holder that ran, or whose outcome is not known yet, keeps it: one
-    authorization still pays for exactly one push that ran.
+    authorization still pays for exactly one push that ran. With several phrases in one message,
+    each `sha` is its own authorization.
     """
+    sha = sha or tip
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(STATE_FILE, "a+", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -872,10 +908,10 @@ def spend(message_uuid: str, tool_use_id: str, branch: str, tip: str,
                 rec = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(rec, dict) and rec.get("message_uuid") == message_uuid:
+            if isinstance(rec, dict) and same_authorization(rec, message_uuid, sha):
                 holders.append(rec.get("tool_use_id"))
                 refunded = bool(rec.get("refunded"))
-        record = {"message_uuid": message_uuid, "tool_use_id": tool_use_id,
+        record = {"message_uuid": message_uuid, "sha": sha, "tool_use_id": tool_use_id,
                   "branch": branch, "tip": tip, "at": time.time()}
         if holders:
             holder = holders[-1]
@@ -938,15 +974,17 @@ def decide(event: dict, started: float) -> None:
     tip = branch_tip(repo, branch)
     if tip is None:
         raise Refused(f"no local branch `{branch}` in {repo}", branch)
-    m = AUTH_RE.fullmatch(text.strip())
-    if m is None:
+    shas = authorized_shas(text)
+    if shas is None:
         raise Refused(suggestion_reason(chain) or "the user's last message is not an authorization",
                       branch, tip)
-    if not tip.startswith(m.group(1).lower()):
-        raise Refused(f"the user authorized {m.group(1)}, which is not the tip of `{branch}`",
+    sha = next((s for s in shas if tip.startswith(s)), None)
+    if sha is None:
+        which = "which is not" if len(shas) == 1 else "none of which is"
+        raise Refused(f"the user authorized {', '.join(shas)}, {which} the tip of `{branch}`",
                       branch, tip)
     refusal = spend(message_uuid, tool_use_id, branch, tip,
-                    ran=lambda holder: call_outcome(chain, holder))
+                    ran=lambda holder: call_outcome(chain, holder), sha=sha)
     if refusal is not None:
         raise Refused(refusal, branch, tip)
     emit("AUTHORIZED", branch, tip, message_uuid)

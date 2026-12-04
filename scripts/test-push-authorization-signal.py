@@ -497,6 +497,36 @@ def main() -> int:
         c.use("toolu_r3", PUSH)
         expect("a fresh authorization message re-arms", sb.run(c, "toolu_r3", PUSH), "AUTHORIZED")
 
+        # --- one message of several phrases pays one push per phrase (2026-12-04) ---------------
+        OTHER = "git push origin other"
+        c = Chain()
+        c.human(f"authorize {sb.tip}\n\nauthorize {sb.other_tip}\n")
+        c.use("toolu_b1", PUSH)
+        expect("several phrases: the first tip's push", sb.run(c, "toolu_b1", PUSH), "AUTHORIZED")
+        c.result("toolu_b1", "pushed")
+        c.use("toolu_b2", OTHER)
+        expect("several phrases: the second tip's push", sb.run(c, "toolu_b2", OTHER), "AUTHORIZED")
+        c.result("toolu_b2", "pushed")
+        c.use("toolu_b3", PUSH)
+        expect("several phrases: each still pays for one push", sb.run(c, "toolu_b3", PUSH),
+               "DENIED", "already spent")
+
+        paste = (f'\n\n<pasted_content id="2e9d">\nauthorize {sb.other_tip}\n\n'
+                 f'authorize {sb.tip}\n</pasted_content id="2e9d">')
+        _, out = ask_then_push(sb, paste, "toolu_b4")
+        expect("a message that is one paste of phrases counts", out, "AUTHORIZED")
+
+        for i, reply in enumerate([
+                f"authorize {sb.tip}\nauthorize {sb.other_tip}\nthen merge them",
+                f'<pasted_content id="a">\nauthorize {sb.tip}\n</pasted_content id="b">',
+                f'push these\n<pasted_content id="a">\nauthorize {sb.tip}\n</pasted_content id="a">',
+                f'<pasted_content id="a">\nauthorize {sb.tip}\nand merge\n</pasted_content id="a">']):
+            _, out = ask_then_push(sb, reply, f"toolu_bx{i}")
+            expect(f"several phrases with other text deny: {i}", out, "DENIED")
+
+        _, out = ask_then_push(sb, f"authorize {sb.other_tip}\nauthorize {sb.main_tip}", "toolu_b5")
+        expect("several phrases, none the branch tip, deny", out, "DENIED", "none of which")
+
         # --- a push another policy denied never ran, so it spends nothing (2026-10-20) ----------
         c = Chain()
         c.human(f"authorize {sb.tip}")

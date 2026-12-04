@@ -113,10 +113,11 @@ def read_records(fh) -> list[dict]:
 def live_holder(records: list[dict], pairs: list[tuple[str, str]], now: float,
                 max_age_minutes: float) -> dict | None:
     """The newest record that still holds its reply for one of the pushed (branch, sha) pairs."""
-    last_for_message: dict[str, dict] = {}
+    # One reply can authorize several tips, one push each, so a holder is a (reply, sha) pair.
+    last_for_message: dict[tuple[str, str | None], dict] = {}
     for rec in records:
         if isinstance(rec.get("message_uuid"), str):
-            last_for_message[rec["message_uuid"]] = rec
+            last_for_message[(rec["message_uuid"], rec.get("sha"))] = rec
     wanted = set(pairs)
     best = None
     for rec in last_for_message.values():
@@ -159,6 +160,7 @@ def refund(paths: list[Path], pairs: list[tuple[str, str]], reason: str, now: fl
                 if holder is None:
                     continue
                 record = {"message_uuid": holder["message_uuid"],
+                          **({"sha": holder["sha"]} if "sha" in holder else {}),
                           "tool_use_id": holder.get("tool_use_id"),
                           "branch": holder["branch"], "tip": holder["tip"],
                           "refunded": reason, "at": now}
