@@ -411,6 +411,30 @@ SLOTS_ONE_HAND = [
     ('jump_r2', 'jump R2', 160, 31270, 'Jump_LandAttack_Hard'),
     ('counter', 'guard counter', 180, 30700, 'AttackRightHeavyCounter'),
 ]
+#: Two-handed slots with no one-handed counterpart, (key, label, judge, animation, state, gate):
+#: written as the TAE and behavior graph have them (no offset applied), and only for a weapon
+#: `gate(w)` admits, because the behavior script plays them only then (`VERIFIED`, the installed
+#: 1.17.2 `c0000.hks`; dec.lua lines of `~/er-extract/1172-20261021-hks-decompiled/c0000.dec.lua`):
+#: - Two-handed L1 #1-#5 (`AttackBothLeftSpecial1..5`, CMSG clips 032100..032140, judges 401..441
+#:   in a249): `GetAttackRequest` returns `ATTACK_REQUEST_BOTH_LEFT` for L1 only while two-handing
+#:   a weapon whose `env(345)` (`spAtkcategory`) is 249 (dec.lua 1289-1291, Rellana's Twin Blades
+#:   alone), and `ExecAttack` plays `W_AttackBothLeftSpecial1` unless the state handed #2-#5
+#:   (dec.lua 1622-1626). a025 and a129 carry 032100.. too, which nothing plays.
+#: - Guard R1 (`AttackBothLightGuard`, a057 032900, judge 200): `ExecAttack`'s two-handed R1 plays
+#:   `W_AttackBothLightGuard` when the two-handed weapon is a dueling shield (`wepmotionCategory`
+#:   57), the caller passes `is_guard` and L1 is held (dec.lua 1615-1619): R1 from a raised guard
+#:   (`GuardCommonFunction`, dec.lua 6607-6611) or from the guard R1 itself, whose state passes
+#:   `TO_GUARDON` (= `TRUE` = 1, common_define).
+#: `AttackBothLeft1..3` (the paired clips 034000..) are not slots: no request plays them (the l1
+#: argument that names them is replaced by `ExecAttack` in every branch that reads it).
+SPECIAL_CATEGORY_BOTH_LEFT = 249
+WEAPON_CATEGORY_DUELING_SHIELD = 57
+SLOTS_TWO_HAND_ONLY = [
+    *[(f'2h_l1_{n}', f'2H L1 #{n}', 391 + 10 * n, 32090 + 10 * n, f'AttackBothLeftSpecial{n}',
+       lambda w: w.get('spAtkcategory') == SPECIAL_CATEGORY_BOTH_LEFT) for n in range(1, 6)],
+    ('2h_guard_r1', '2H guard R1', 200, 32900, 'AttackBothLightGuard',
+     lambda w: w['wepmotionCategory'] == WEAPON_CATEGORY_DUELING_SHIELD),
+]
 ROLL_ANIM, CROUCH_ANIM = 30300, 30310
 TWO_HAND_JUDGE_OFFSET = 200
 TWO_HAND_ANIM_OFFSET = 2000
@@ -1133,11 +1157,12 @@ def tae_details(reg, weapon_id, anim, judge, category=None):
 def weapon_attacks(reg, weapon_id, grip='one', level=0):
     w = reg.weapon[weapon_id]
     out = []
-    for key, label, judge, anim, state in SLOTS_ONE_HAND:
-        if grip == 'both':
-            key, label = '2h_' + key, '2H ' + label
-            judge, anim = judge + TWO_HAND_JUDGE_OFFSET, anim + TWO_HAND_ANIM_OFFSET
-            state = state.replace('AttackRight', 'AttackBoth')
+    slots = list(SLOTS_ONE_HAND)
+    if grip == 'both':
+        slots = [('2h_' + key, '2H ' + label, judge + TWO_HAND_JUDGE_OFFSET, anim + TWO_HAND_ANIM_OFFSET,
+                  state.replace('AttackRight', 'AttackBoth')) for key, label, judge, anim, state in slots]
+        slots += [s[:5] for s in SLOTS_TWO_HAND_ONLY if s[5](w)]
+    for key, label, judge, anim, state in slots:
         nums = attack_numbers(reg, weapon_id, judge, level)
         if nums is None:
             continue
