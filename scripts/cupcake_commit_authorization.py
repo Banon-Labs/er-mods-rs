@@ -282,7 +282,7 @@ def tail_digest(fh, size: int) -> str:
 def repo_state(directory: str) -> dict | None:
     """What a commit landing in `directory` changes, or None when that cannot be read.
 
-    `{"head": <HEAD's commit, "" while unborn>, "reflog": <bytes in HEAD's reflog, -1 for none>,
+    `{"head": <head's commit, "" while unborn>, "reflog": <bytes in head's reflog, -1 for none>,
     "tail": <tail_digest at that size, while there is a reflog>}`, or `NO_REPOSITORY` when the
     directory does not exist or is in no repository, where git refuses to commit at all.
     """

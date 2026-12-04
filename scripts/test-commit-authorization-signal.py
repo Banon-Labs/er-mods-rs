@@ -374,7 +374,7 @@ def head_moved_without_a_commit(sb: Sandbox) -> None:
 
     Session 9853a628, 2026-12-03: the user replied `authorize commit`; `git -C <worktree> commit -F
     <msg>` (toolu_01KpMdiYTeEE6Ae5SKusWE15) was admitted here, then refused by
-    `git_block_main_commit` because the worktree was mid-rebase on a detached HEAD. `git rebase
+    `git_block_main_commit` because the worktree was mid-rebase on a detached head. `git rebase
     --abort`, `git checkout -B <branch> origin/main` and `git apply --index` followed, and the same
     commit retried was refused as "already spent: HEAD ... has moved", with no commit made.
     """

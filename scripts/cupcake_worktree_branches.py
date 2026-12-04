@@ -27,7 +27,7 @@ rebase gets `rebasing refs/heads/<branch>`, the branch git keeps in that worktre
 commit into a worktree mid-rebase was denied from a session on main (2026-12-03, session 9853a628,
 `git -C .../.worktrees/pr-dllmain-steam-deadlock commit -F ...`). Only `git_block_main_commit`
 reads the line, and it still denies `rebasing refs/heads/main`; the push guard reads `branch`
-lines alone. A rebase of a detached HEAD (head-name `detached HEAD`) adds nothing.
+lines alone. A rebase of a detached head (head-name `detached HEAD`) adds nothing.
 """
 
 from __future__ import annotations

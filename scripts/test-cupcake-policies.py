@@ -158,7 +158,7 @@ def build_other_repo_fixture() -> None:
 
     def stop_mid_rebase(wt: Path, *rebase_args: str) -> None:
         """Commit a change on `wt`'s branch, commit a conflicting one on a new upstream, and rebase
-        `wt`'s branch onto it, which stops on the conflict with HEAD detached."""
+        `wt`'s branch onto it, which stops on the conflict with head detached."""
         w = str(wt)
         (wt / "f").write_text("ours\n", encoding="utf-8")
         git("-C", w, "add", "f")
@@ -893,7 +893,7 @@ def run_current_branch_signal_checks() -> None:
 
     Run unpinned from each fixture worktree: a branch checked out prints itself, a rebase prints the
     branch it rebases (merge and apply backends, main included, so the guards still deny that), a
-    detached HEAD with no rebase prints nothing, and the override replaces the answer (2026-12-03,
+    detached head with no rebase prints nothing, and the override replaces the answer (2026-12-03,
     session 9853a628).
     """
     build_other_repo_fixture()
