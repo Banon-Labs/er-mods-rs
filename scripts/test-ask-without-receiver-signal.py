@@ -107,6 +107,28 @@ UNDRAFT_642 = bg("g1", "bg642", 'until [ "$(gh pr view 642 --json isDraft -q .is
                                 "do sleep 20; done; echo undrafted")
 UNDRAFT_999 = bg("g9", "bg999", 'until [ "$(gh pr view 999 --json isDraft -q .isDraft)" = false ]; '
                                 "do sleep 20; done")
+# 2026-12-04, session 6e062273: the closer and its poll bo6xnq7qp, verbatim but for the table's
+# change column. One loop polls every listed PR through `$n`.
+SEVEN = (693, 694, 695, 696, 697, 698, 700)
+LOOP_POLL_SEVEN = bg(
+    "l7", "bo6xnq7qp",
+    "until for n in 693 694 695 696 697 698 700; do [ \"$(gh pr view $n --repo Banon-Labs/er-mods-rs "
+    "--json isDraft -q .isDraft 2>/dev/null)\" = false ] && echo \"ready #$n\" && exit 0; done; false; "
+    "do sleep 60; done",
+)
+LOOP_POLL_OTHERS = bg(
+    "l8", "bloop8",
+    "until for pr in 801 802; do [ \"$(gh pr view ${pr} --json isDraft -q .isDraft)\" = false ] "
+    "&& exit 0; done; false; do sleep 60; done",
+)
+SEVEN_CLOSER = (
+    "All eight branches are on GitHub, and #699 (the DllMain SteamAPI fix) is already merged into "
+    "main. The other seven are drafts waiting for you to mark them ready. bo6xnq7qp is polling them "
+    "and will tell me as soon as one comes out of draft, so I can start its merge.\n\n"
+    "| PR | Change |\n|---|---|\n"
+    + "".join(f"| https://github.com/Banon-Labs/er-mods-rs/pull/{n} | change {n} |\n" for n in SEVEN)
+)
+NAMED_LOOP_ASK = "#694 and #700 are drafts. Once you mark them ready, I'll merge them."
 STATUS_FILE_WAIT = bg("s5", "bs5", "until grep -q '^exit=' /tmp/push-642.status; do sleep 5; done")
 
 
@@ -439,6 +461,17 @@ CASES = [
      [user("go"), *bg("g2", "bg2", "until gh pr view --json isDraft -q .isDraft | grep -q false; "
                                    "do sleep 20; done"),
       say("Let me know when you've undrafted it.")], ALLOW),
+    ("2026-12-04 closer: merged PR named, the seven polled by one for-loop",
+     [user("go"), *LOOP_POLL_SEVEN, say(SEVEN_CLOSER)], ALLOW),
+    ("2026-12-04 closer, nothing armed", [user("go"), say(SEVEN_CLOSER)], HALT),
+    ("PRs named in the ask, polled through a for-loop variable",
+     [user("go"), *LOOP_POLL_SEVEN, say(NAMED_LOOP_ASK)], ALLOW),
+    ("PRs named in the ask, the for-loop polls other PRs",
+     [user("go"), *LOOP_POLL_OTHERS, say(NAMED_LOOP_ASK)], HALT),
+    ("an open PR beside a merged one, the poll follows only the merged one",
+     [user("go"), *bg("g7", "bg699", 'until [ "$(gh pr view 699 --json state -q .state)" = MERGED ]; '
+                                     "do sleep 20; done"),
+      say("#699 is already merged. #701 is a draft, and once you mark it ready, I'll merge it.")], HALT),
     ("re-run CI, nothing armed",
      [user("go"), say("CI on PR 642 failed on a flaky runner. Please re-run the failed job.")], HALT),
     ("authorize commit beside a PR needs no poll",

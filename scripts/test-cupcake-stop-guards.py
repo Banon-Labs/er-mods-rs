@@ -1072,6 +1072,28 @@ CASES = [
         "front of the user, so it must NOT halt",
     ),
     Case(
+        "ready_ask_merged_pr_loop_poll.jsonl",
+        None,
+        "the 2026-12-04 closer of session 6e062273, verbatim: one PR named only as already merged, "
+        "'The other seven are drafts waiting for you to mark them ready.' above a table linking all "
+        "seven, while `until for n in 693 ... 700; do [ \"$(gh pr view $n ...)\" = false ] ...` "
+        "runs. The merged PR is not asked about and the loop polls the seven through `$n`, so "
+        "neither ready_ask_needs_link nor the receiver guard may halt it",
+    ),
+    Case(
+        "ready_ask_merged_pr_open_pr_no_link_no_poll.jsonl",
+        "without a way to do it from this message",
+        "a merged PR beside an open one: '... is already merged into main. #701 is a draft waiting "
+        "for you to mark it ready' with no link and nothing polling. The merged PR is left out, "
+        "the open one still needs its link and a poll, so it must halt",
+    ),
+    Case(
+        "ask_external_state_loop_polls_other_prs.jsonl",
+        "That is a change on GitHub you can read yourself",
+        "the ask names #701 (linked) while the only poll is a for-loop over seven other PRs. The "
+        "loop names its list, not #701, so the receiver guard must still halt",
+    ),
+    Case(
         "ready_ask_pr_mentioned_no_ask.jsonl",
         None,
         "'#658 is merged, and cupcake-config #9 is marked ready.' names PRs and readiness but asks "
