@@ -1218,7 +1218,8 @@ class Table:
         there is none and its duration outlasts `end_s`. A timed row covers every one of
         `first_hits` plus the R1 chain's buffed damage per second over the rest of the
         engagement window, min(duration, `BUFF_WINDOW_S`) - `end_s`. The cast's own hits are not
-        counted as buffed (whether the buff event comes before them is not read).
+        counted here: `er-mechanics-ashes.cast_buff` puts the rows live at each of their frames
+        into the cast's damage (Sacred Blade's swing after its 821, Rancor Slash's under 20000871).
 
         Returns {`rows` (SpEffects that change a hit, after the hand gate), `kind` ("next hit" /
         "timed", None when no row changes a hit), `duration_s`, `hits` covered inside the clock,

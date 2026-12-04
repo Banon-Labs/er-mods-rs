@@ -13560,6 +13560,31 @@ def selftest():
               sorted((s['id'], s['effect']) for s in skill_buffs(t, oath)),
               [(1850, 'buff'), (1851, 'buff')],
               'TAE a842 040000 events 331 (1851) and 66 (1850); REGULATION SpEffect 1850 addStrengthStatus 5')
+        # Rancor Slash: event 66 holds 20000870 (0 s, `motionInterval` 0) over f0-69 of 040000, which
+        # cycles 20000871 (+20 magic, 0.25 s, `wepParamChange` 1) every tick, so the cast's own
+        # swings at f27 and f39 carry it, and its `atkOccurrenceSpEffectId` 20000874 (x1.2 damage
+        # taken, 30 s) is on the defender for the hits after the first landed swing. Until
+        # 2026-12-02 `skill_hits` scored the swings without either (`cast_buff`).
+        rancor, spirit = t.find_arts('Rancor Slash'), t.find_weapon('Spirit Sword')
+        rprof = skill_profile(t, rancor, spirit)
+        check('Rancor Slash: 20000871 is on from f0 to f69 + 0.25 s',
+              cast_windows(t, rprof, 40000).get(20000871), [(0, 76.5)],
+              'TAE 040000 event 66 f0-69 (20000870); REGULATION SpEffect 20000870 motionInterval 0, '
+              '20000871 effectEndurance 0.25; section 5')
+        rctx = WeaponContext('Spirit Sword', 'Standard', None, {'str': 30, 'dex': 30, 'int': 40}, False)
+        rhits = skill_hits(t, spirit, rancor, rctx, rctx.level)
+        plain = [hit_attack(rctx, x)['magic'] for x in rprof['anims'][40000] if x['kind'] == 'melee']
+        swings = [h for h in rhits if h['kind'] == 'melee']
+        by = t.atk_extra[swings[0]['atk_row']]['spEffectAtkPowerCorrectRate_byPoint']
+        check("Rancor Slash's swings carry 20000871's +20 magic (x byPoint) and put 20000874 on the target",
+              [(h['cast_buff']['rows'], h.get('occurrence'), round(h['attack']['magic'] - round(p, 2), 1))
+               for h, p in zip(swings, plain)],
+              [([20000871], [20000874], round(20 * by / 100.0, 1))] * 2,
+              'REGULATION SpEffect 20000871 magicAttackPower 20, atkOccurrenceSpEffectId 20000874')
+        pvp_damage(t, spirit, rhits, None, None, lambda a, p, f: sum(a.values()))
+        check('Rancor Slash: the second landed swing takes x1.2 (20000874), the first none',
+              [round((h.get('taken') or {}).get('magic', 1.0), 3) for h in swings if h['lands']], [1.0, 1.2],
+              'REGULATION SpEffect 20000874 magicDamageCutRate 1.2, 30 s')
         wild = t.find_arts('Wild Strikes')
         pw = skill_profile(t, wild, claymore)
         fp_events = sum(x['kind'] == 'fp' for x in pw['anims'][40051])

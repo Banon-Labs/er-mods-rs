@@ -1752,6 +1752,38 @@ def selftest() -> int:
         print(("ok   " if cond else "FAIL ") + msg)
         ok = ok and bool(cond)
 
+    # `--units` (the resumable-runs comment above `main`): the stamp covers the model the rows
+    # come from, a DIR keeps what it was given, and refuses a run of other flags.
+    closure = {p.name for p in source_closure(Path(__file__))}
+    check({"er-mechanics-buffs.py", "er-mechanics-ashes.py", "er-builds-optimize.py",
+           "er-mechanics-exchange.py"} <= closure, f"the units stamp covers the buff and skill models ({len(closure)} files)")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        meta = {"stamp": "x", "flags": {"rl": 150}, "rows": [["Dagger", False]]}
+        u = Units(td, meta)
+        value = ({"weapon": "Dagger", "slots": {1: (0.1, None)}}, True)
+        u.save("a", 0, value)
+        check(u.done("a", 0) and not u.done("a", 1) and Units(td, meta).load("a", 0) == value,
+              "a kept row reads back equal, int keys and tuples included")
+        try:
+            Units(td, {**meta, "flags": {"rl": 125}})
+            refused = False
+        except SystemExit as e:
+            refused = "rl" in str(e)
+        check(refused, "a units DIR refuses a run of other flags, naming the flag")
+        check(not list(Path(td).glob("a/*.tmp")), "no temporary file is left beside a kept row")
+
+        def killed_once(i):
+            # The first process for row 2 dies by SIGKILL, as the OOM killer would end it.
+            mark = Path(td) / f"tried{i}"
+            if i == 2 and not mark.exists():
+                mark.write_text("1")
+                os.kill(os.getpid(), 9)
+            return i * 10
+        units_map(killed_once, u, "k", range(4), 2, 0.0)
+        check([u.load("k", i) for i in range(4)] == [0, 10, 20, 30],
+              "a row whose process a signal killed is scored again, and every row is kept")
+
     grid = np.array([0.0, 1.0, 37.0, 100.0, 180.0, 400.0])
     for atk in (0.0, 5.0, 12.0, 90.0, 100.0, 170.0, 250.0, 555.0, 900.0):
         got = defense_curve(atk, grid)
@@ -2048,6 +2080,221 @@ def lower_priority() -> None:
         pass
 
 
+# ----------------------------------------------------------------------------- resumable runs
+#
+# `--units DIR` keeps every scored row on disk as it ends: the first pass's (result, has a skill
+# item) as DIR/a/<row>.pkl.gz, the skill-term pass's result as DIR/b/<row>.pkl.gz, each written
+# to a temporary name and renamed into place only once complete. A restart reads back the rows
+# whose file is there and scores the rest, so a run that is stopped loses at most the rows in
+# flight (AGENTS.md, long runs). The second pass needs every first-pass result (the opponents are
+# read from them), so it starts once the first is whole; the opponents are computed again from the
+# kept results, which is what the uninterrupted run computes them from. DIR/meta.json holds the
+# source stamp (`units_meta`), the input files' digests, the flags that change a result and the
+# row list: a DIR of other sources, inputs, flags or rows is refused rather than mixed.
+#
+# Every row is scored in a process of its own, forked from the loaded tables (so each starts from
+# the same state and gives its memory back when it ends), at most `--jobs` at once. Before each
+# one starts, the run waits while less than `--min-free-gib` is available, and goes on once it is
+# back; a row whose process was killed by a signal (the OOM killer, systemd-oomd) is scored again,
+# up to `UNITS_RETRIES` times. A row that raises ends the run with its traceback, as without
+# `--units`.
+
+#: A row's process starts only while at least this much memory is available (the true-combo
+#: sweep's `FULL_MIN_FREE_GIB`).
+UNITS_MIN_FREE_GIB = 4.0
+UNITS_WAIT_S = 30
+#: How many times a row whose process a signal killed is started again before the run ends.
+UNITS_RETRIES = 5
+#: Flags that only pick what is printed (or how many workers run), left out of `units_meta`.
+UNITS_OUTPUT_FLAGS = frozenset({"jobs", "units", "min_free_gib", "json", "sort", "slot", "top", "summary",
+                                "all_slots", "selftest"})
+#: A label a wrapper that patches the model before calling `main` sets, so its units are not
+#: mixed with the unpatched model's (the stamp hashes the files, not what a wrapper did to them).
+UNITS_STAMP_EXTRA = ""
+
+
+def mem_available_gib() -> float | None:
+    try:
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 2 ** 20
+    except OSError:
+        pass
+    return None
+
+
+def source_closure(entry: Path, here: Path = HERE) -> list[Path]:
+    """`entry` and every script of `here` it can load, transitively: a string literal naming
+    `X.py`, or `X` where `here/X.py` exists (what `_sibling`, `_load` and
+    `spec_from_file_location` are called with), and an `import X` / `from X import` of one. A
+    literal that only names a script is taken too, which can only widen the stamp."""
+    import ast
+    import tokenize
+    seen, todo = set(), [Path(entry).resolve()]
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        names, prev = [], None
+        with open(p, "rb") as fh:
+            for tok in tokenize.tokenize(fh.readline):
+                if tok.type == tokenize.STRING:
+                    try:
+                        v = ast.literal_eval(tok.string)
+                    except (ValueError, SyntaxError):
+                        v = None
+                    if isinstance(v, str):
+                        names.append(v)
+                elif tok.type == tokenize.NAME and prev in ("import", "from"):
+                    names.append(tok.string)
+                if tok.type == tokenize.NAME:
+                    prev = tok.string
+                elif tok.type not in (tokenize.NL, tokenize.COMMENT):
+                    prev = None
+        for n in names:
+            if "/" in n or not n or len(n) > 80:
+                continue
+            q = here / (n if n.endswith(".py") else f"{n}.py")
+            if q.is_file():
+                todo.append(q.resolve())
+    return sorted(seen)
+
+
+def units_meta(a, rows: list) -> dict:
+    """What a `--units` DIR is keyed on (section comment above)."""
+    import hashlib
+    import er_source_stamp
+    sources = source_closure(Path(__file__))
+    inputs = {}
+    for k in ("sweep", "mirror", "interrupt", "opponents_from"):
+        p = getattr(a, k, None)
+        if p is not None:
+            inputs[k] = {"path": str(p), "sha256": hashlib.sha256(Path(p).read_bytes()).hexdigest()}
+    flags = {k: (str(v) if isinstance(v, Path) else v) for k, v in sorted(vars(a).items())
+             if k not in UNITS_OUTPUT_FLAGS and k not in inputs}
+    return {"stamp": er_source_stamp.sources_sha256(sources)[:16], "sources": [p.name for p in sources],
+            "inputs": inputs, "flags": flags, "extra": UNITS_STAMP_EXTRA,
+            "rows": [[r["weapon"], bool(r["two"])] for r in rows]}
+
+
+class Units:
+    """A `--units` DIR (section comment above): one file per finished row and pass."""
+
+    def __init__(self, path, meta: dict):
+        self.dir = Path(path)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        mpath = self.dir / "meta.json"
+        meta = json.loads(json.dumps(meta))
+        if mpath.exists():
+            old = json.loads(mpath.read_text())
+            if old != meta:
+                diff = sorted(k for k in set(old) | set(meta) if old.get(k) != meta.get(k))
+                if "flags" in diff:
+                    fo, fn = old.get("flags") or {}, meta.get("flags") or {}
+                    diff.append({k: (fo.get(k), fn.get(k)) for k in set(fo) | set(fn) if fo.get(k) != fn.get(k)})
+                raise SystemExit(f"{self.dir} holds a run of other {diff}; give another DIR")
+        else:
+            tmp = mpath.with_suffix(".tmp")
+            tmp.write_text(json.dumps(meta, indent=1))
+            tmp.replace(mpath)
+
+    def path(self, phase: str, i: int) -> Path:
+        return self.dir / phase / f"{i:05d}.pkl.gz"
+
+    def done(self, phase: str, i: int) -> bool:
+        return self.path(phase, i).exists()
+
+    def load(self, phase: str, i: int):
+        import gzip
+        import pickle
+        with gzip.open(self.path(phase, i), "rb") as fh:
+            return pickle.load(fh)
+
+    def save(self, phase: str, i: int, value) -> None:
+        import gzip
+        import pickle
+        p = self.path(phase, i)
+        p.parent.mkdir(exist_ok=True)
+        tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
+        with gzip.open(tmp, "wb", compresslevel=6) as fh:
+            pickle.dump(value, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp.replace(p)
+
+
+def _units_child(fn, units: Units, phase: str, i: int) -> None:
+    try:
+        units.save(phase, i, fn(i))
+    except BaseException:
+        import traceback
+        (units.dir / phase).mkdir(exist_ok=True)
+        (units.dir / phase / f"{i:05d}.err").write_text(traceback.format_exc())
+        sys.stderr.flush()
+        raise SystemExit(1)
+
+
+def units_map(fn, units: Units, phase: str, items, jobs: int, min_free: float, label=str) -> None:
+    """`units.save(phase, i, fn(i))` for each `i` of `items` not yet kept, one forked process per
+    item, at most `jobs` at once (section comment above). `fn` need not pickle."""
+    import gc
+    import multiprocessing as mp
+    import time
+    from multiprocessing.connection import wait
+    items = list(items)
+    todo = [i for i in items if not units.done(phase, i)]
+    print(f"# units {phase}: {len(items)} rows, {len(items) - len(todo)} kept, {len(todo)} to go, {jobs} workers",
+          file=sys.stderr, flush=True)
+    if not todo:
+        return
+    ctx = mp.get_context("fork")
+    queue, running, tries, failed = list(reversed(todo)), {}, Counter(), None
+    n_done, t_start = 0, time.time()
+
+    def low():
+        return (mem_available_gib() or min_free) < min_free
+    gc.collect()
+    gc.freeze()
+    try:
+        while (queue and failed is None) or running:
+            while queue and failed is None and len(running) < jobs:
+                if low():
+                    if running:
+                        break
+                    print(f"# units {phase}: under {min_free} GiB available, waiting", file=sys.stderr, flush=True)
+                    while low():
+                        time.sleep(UNITS_WAIT_S)
+                i = queue.pop()
+                p = ctx.Process(target=_units_child, args=(fn, units, phase, i))
+                p.start()
+                running[p.sentinel] = (p, i, time.time())
+            if not running:
+                continue
+            for s in wait(list(running), timeout=UNITS_WAIT_S):
+                p, i, t0 = running.pop(s)
+                p.join()
+                if p.exitcode == 0 and units.done(phase, i):
+                    n_done += 1
+                    print(f"# units {phase} [{n_done}/{len(todo)}] {label(i)}: {time.time() - t0:.1f} s "
+                          f"(elapsed {time.time() - t_start:.0f} s)", file=sys.stderr, flush=True)
+                elif p.exitcode is not None and p.exitcode < 0 and tries[i] < UNITS_RETRIES:
+                    tries[i] += 1
+                    print(f"# units {phase}: {label(i)} killed by signal {-p.exitcode}, scored again "
+                          f"({tries[i]} of {UNITS_RETRIES})", file=sys.stderr, flush=True)
+                    queue.append(i)
+                elif failed is None:
+                    err = units.dir / phase / f"{i:05d}.err"
+                    failed = f"{label(i)} (exit {p.exitcode})\n" + (err.read_text() if err.exists() else "")
+    except BaseException:
+        for p, _, _ in running.values():
+            p.terminate()
+        raise
+    finally:
+        gc.unfreeze()
+    if failed:
+        raise SystemExit(f"units {phase}: {failed}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rl", type=int, default=150)
@@ -2182,6 +2429,11 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=default_jobs(),
                     help="score rows in this many forked workers (default: cores - 1); 1 is serial. "
                          "The output is the same either way")
+    ap.add_argument("--units", type=Path, metavar="DIR",
+                    help="keep every scored row in DIR as it ends and read kept rows back on a restart "
+                         "(one process per row; see the resumable-runs comment above `main`)")
+    ap.add_argument("--min-free-gib", type=float, default=UNITS_MIN_FREE_GIB,
+                    help="with --units: start a row only while this much memory is available")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     lower_priority()
@@ -2591,7 +2843,18 @@ def main() -> int:
     # once for the results the opponents are read from, then again (the pending item holds
     # closures, which do not pickle) to score the skill term against those opponents.
     jobs = max(1, a.jobs)
-    if jobs == 1:
+    units = Units(a.units, units_meta(a, rows)) if a.units else None
+    if units is not None:
+        def first_kept(i):
+            s = score_row(rows[i])
+            return s and (s[0], s[1] is not None)
+        units_map(first_kept, units, "a", range(len(rows)), jobs, a.min_free_gib, lambda i: rows[i]["weapon"])
+        firsts = [units.load("a", i) for i in range(len(rows))]
+        kept = [(i, s) for i, s in enumerate(firsts) if s]
+        results = [s[0] for _, s in kept]
+        need = [(j, i) for j, (i, s) in enumerate(kept) if s[1]]
+        pending = need
+    elif jobs == 1:
         scored = [s for s in map(score_row, rows) if s]
         results, pending = [s[0] for s in scored], [s[1] for s in scored if s[1]]
         need = []
@@ -2618,6 +2881,11 @@ def main() -> int:
         if not need:
             for item in pending:
                 finish(item)
+        elif units is not None:
+            units_map(lambda i: finish(score_row(rows[i])[1]), units, "b", [i for _, i in need], jobs,
+                      a.min_free_gib, lambda i: rows[i]["weapon"])
+            for j, i in need:
+                results[j] = units.load("b", i)
         else:
             done = _fork_map(lambda i: finish(score_row(rows[i])[1]), [i for _, i in need], jobs)
             for (j, _), res in zip(need, done):
