@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import struct
 import sys
 from pathlib import Path
 
@@ -52,6 +53,7 @@ def main() -> int:
     assert oracle.name_empty_like("   ")
     assert oracle.name_empty_like("_")
     assert not oracle.name_empty_like(EXPECTED_NAME)
+    check_last_used_slot(oracle)
     if not FIXTURE_PATH.exists():  # game-derived save binary, not committed (repo policy)
         print(f"SKIP: fixture {FIXTURE_PATH} absent (game-derived, not committed)")
         return 0
@@ -107,6 +109,71 @@ def main() -> int:
 
     print("save-slot-oracle regression tests passed")
     return 0
+
+
+# Where the synthetic container below puts its one entry name and its one entry body. Anything
+# past the 0x40-byte header and the single 0x20-byte entry record will do.
+SYNTHETIC_NAME_OFFSET = 0x60
+SYNTHETIC_DATA_OFFSET = 0x100
+TITLEFLOW_PAYLOAD_SIZE = 0x20
+FACE_CHUNK_ID = 0xFACE
+
+
+def menu_chunk(chunk_id: int, payload: bytes) -> bytes:
+    return struct.pack("<II", chunk_id, len(payload)) + payload
+
+
+def titleflow_chunk(slot: int) -> bytes:
+    payload = struct.pack("<i", slot)
+    return menu_chunk(1, payload + bytes(TITLEFLOW_PAYLOAD_SIZE - len(payload)))
+
+
+def synthetic_user_data010(oracle, blob: bytes, bitmap: bytes | None = None) -> bytes:
+    """A BND4 holding only `USER_DATA010`, laid out the way `bnd4_entries` reads a real one.
+
+    Synthetic on purpose: a real container is game-derived and stays out of the repo, and the
+    framing under test is ours to state -- `[len][chunk stream][ten bitmap bytes]` at body+0x150.
+    """
+    body = bytearray(oracle.USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF)
+    struct.pack_into("<I", body, oracle.USER_DATA010_MENU_SAVE_LOAD_LEN_OFF, len(blob))
+    body += blob + (bitmap if bitmap is not None else bytes(oracle.SLOT_COUNT))
+    entry = bytes(oracle.ENTRY_MD5_LEN) + bytes(body)
+    data = bytearray(SYNTHETIC_DATA_OFFSET)
+    data[0 : len(oracle.BND4_MAGIC)] = oracle.BND4_MAGIC
+    struct.pack_into("<I", data, oracle.BND4_FILE_COUNT_OFFSET, 1)
+    record = oracle.BND4_ENTRY_TABLE_OFFSET
+    struct.pack_into("<Q", data, record + oracle.BND4_ENTRY_SIZE_OFFSET, len(entry))
+    struct.pack_into("<I", data, record + oracle.BND4_ENTRY_DATA_OFFSET, SYNTHETIC_DATA_OFFSET)
+    struct.pack_into("<I", data, record + oracle.BND4_ENTRY_NAME_OFFSET, SYNTHETIC_NAME_OFFSET)
+    name = oracle.USER_DATA010_NAME.encode("utf-16le") + b"\0\0"
+    data[SYNTHETIC_NAME_OFFSET : SYNTHETIC_NAME_OFFSET + len(name)] = name
+    return bytes(data) + entry
+
+
+def check_last_used_slot(oracle) -> None:
+    """`last_used_slot` reads chunk 1 of the menu-save stream and refuses everything else."""
+    face = menu_chunk(FACE_CHUNK_ID, bytes(0x40))
+    end = menu_chunk(0, b"")
+    # The stream shape every container read on 2026-10-14 carried: 0xFACE, 1, 3, ..., then (0, 0).
+    stream = face + titleflow_chunk(7) + menu_chunk(3, bytes(0x10)) + end
+    bitmap = bytes(1 if slot == 7 else 0 for slot in range(oracle.SLOT_COUNT))
+    container = synthetic_user_data010(oracle, stream, bitmap)
+    assert oracle.last_used_slot(container) == 7, "chunk 1's first dword is the stored slot"
+    # The two decoders frame the same blob, so the bitmap after it must still read correctly --
+    # a chunk walk that disagreed with the length prefix would show up here.
+    assert oracle.active_slot_bitmap(container) == [slot == 7 for slot in range(oracle.SLOT_COUNT)]
+
+    assert oracle.last_used_slot(synthetic_user_data010(oracle, face + end)) is None, (
+        "a stream with no chunk 1 has no stored slot, and must not default to one"
+    )
+    assert oracle.last_used_slot(synthetic_user_data010(oracle, face + titleflow_chunk(12) + end)) is None, (
+        "a stored slot outside 0..9 is refused rather than clamped"
+    )
+    overrun = struct.pack("<II", FACE_CHUNK_ID, 0x1000) + bytes(0x10)
+    assert oracle.last_used_slot(synthetic_user_data010(oracle, overrun)) is None, (
+        "a chunk whose size runs off the blob means the stream is not what this reader assumes"
+    )
+    assert oracle.last_used_slot(b"not a container") is None
 
 
 # Regression for the inverted MaxHealth/BaseMaxHealth constraint and the

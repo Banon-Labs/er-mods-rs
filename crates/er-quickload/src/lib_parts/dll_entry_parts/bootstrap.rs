@@ -126,7 +126,9 @@ pub unsafe extern "C" fn er_quickload_request_build_url(url: *const std::ffi::c_
         return 0;
     }
     let press = system_quit_start_build_import_url(url);
-    append_autoload_debug(format_args!("system-quit-build-url: export asked for {url:?} -> {press:?}"));
+    append_autoload_debug(format_args!(
+        "system-quit-build-url: export asked for {url:?} -> {press:?}"
+    ));
     match press {
         BuildUrlPress::Started(_) => {
             persist_build_url(url);
@@ -191,9 +193,15 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
     if reason != DLL_PROCESS_ATTACH {
         return DLL_MAIN_SUCCESS;
     }
+    // Everything below runs under the loader lock. The scope marks this thread so SteamAPI refuses
+    // to be called from it for as long as the attach lasts.
+    let _attach_scope = DllAttachScope::enter();
     // Panic messages and er-hook union/collision lines go to the autoload debug log, wired before
     // any hook is registered (a panic otherwise leaves only an anonymous 0xe06d7363 record).
-    er_game_base::panic_report::report_panics_to("er-quickload", crate::telemetry::append_autoload_debug);
+    er_game_base::panic_report::report_panics_to(
+        "er-quickload",
+        crate::telemetry::append_autoload_debug,
+    );
     er_hook::set_hook_logger(crate::telemetry::append_autoload_debug);
     // Wire each extracted crate's host seam before any hook install or task spawn can run its code;
     // the seams' neutral defaults gate their features off. Pure fn-pointer writes.
@@ -225,22 +233,22 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         game_data_man_ptr_or_null: crate::constants::game_data_man_ptr_or_null,
         boot_view_render_frame: crate::boot_view_render_frame,
     });
-    er_profile_summary_core::host::install_host(er_profile_summary_core::host::ProfileSummaryHost {
-        append_autoload_debug: crate::telemetry::append_autoload_debug,
-        game_data_man_ptr_or_null: crate::constants::game_data_man_ptr_or_null,
-        direct_save_file_source_active: crate::direct_save_file_source_active,
-        active_save_file_for_system_quit: crate::active_save_file_for_system_quit,
-        native_fullread_slot: crate::native_fullread_slot,
-        load_profile_slot_caches_from_bytes:
-            crate::load_profile_slot_caches_from_bytes,
-    });
+    er_profile_summary_core::host::install_host(
+        er_profile_summary_core::host::ProfileSummaryHost {
+            append_autoload_debug: crate::telemetry::append_autoload_debug,
+            game_data_man_ptr_or_null: crate::constants::game_data_man_ptr_or_null,
+            direct_save_file_source_active: crate::direct_save_file_source_active,
+            active_save_file_for_system_quit: crate::active_save_file_for_system_quit,
+            native_fullread_slot: crate::native_fullread_slot,
+            load_profile_slot_caches_from_bytes: crate::load_profile_slot_caches_from_bytes,
+        },
+    );
     er_save_picker_core::install_host(er_save_picker_core::SavePickerHost {
         append_autoload_debug: crate::telemetry::append_autoload_debug,
         missing_save_selection_pending: crate::missing_save_selection_pending,
         complete_missing_save_selection_from_picker:
             crate::complete_missing_save_selection_from_picker,
-        save_picker_seamless_mode_after_settle:
-            crate::save_picker_seamless_mode_after_settle,
+        save_picker_seamless_mode_after_settle: crate::save_picker_seamless_mode_after_settle,
         picker_start_dir: crate::save_picker_title_start_dir,
         remember_picker_dir: crate::config::remember_preferred_save_picker_dir,
         game_main_window: game_main_window_handle_usize,
@@ -255,16 +263,14 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         game_main_window: game_main_window_handle_usize,
         os_native_picker_active: crate::os_native_picker_active,
         // The seam default answers false, which would hide Seamless `.co2` containers.
-        save_picker_seamless_mode_after_settle:
-            crate::save_picker_seamless_mode_after_settle,
+        save_picker_seamless_mode_after_settle: crate::save_picker_seamless_mode_after_settle,
         windows_path_for_log: er_quit_menu_core::row_text::system_quit_windows_path_for_log,
         system_dialog_from_action_obj: system_dialog_from_action_obj_usize,
         // Without `quit-rows` the seam defaults fill the cloned-row fields.
         #[cfg(feature = "quit-rows")]
         system_quit_save_swap_restore_profile_summary:
             crate::system_quit_save_swap_restore_profile_summary,
-        system_quit_save_swap_arm_original:
-            crate::system_quit_save_swap_arm_original,
+        system_quit_save_swap_arm_original: crate::system_quit_save_swap_arm_original,
         save_picker_start_dir: crate::save_picker_start_dir,
         #[cfg(feature = "quit-rows")]
         system_quit_ingest_picked_save: crate::system_quit_ingest_picked_save,
@@ -303,8 +309,7 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         movemapstep_step_name: crate::constants::movemapstep_step_name,
         title_step_state_name: crate::constants::title_step_state_name,
         autoload_disabled: crate::autoload_disabled,
-        cleanup_title_dialog_after_world_enabled:
-            crate::cleanup_title_dialog_after_world_enabled,
+        cleanup_title_dialog_after_world_enabled: crate::cleanup_title_dialog_after_world_enabled,
         // Permanently-off gates; er-title-flow still declares these fields.
         experimental_direct_menu_load_enabled: || false,
         fire_tfc_continue_enabled: || false,
@@ -316,15 +321,13 @@ pub unsafe extern "C" fn DllMain(hmodule: HINSTANCE, reason: u32, _reserved: *mu
         title_proceed_gate_enabled: || false,
         pab_advance_enabled: crate::pab_advance_enabled,
         outgoing_teardown_enabled: crate::outgoing_teardown_enabled,
-        outgoing_teardown_suppresses_holds:
-            crate::outgoing_teardown_suppresses_holds,
+        outgoing_teardown_suppresses_holds: crate::outgoing_teardown_suppresses_holds,
         switch_reload_ownload_disabled: crate::switch_reload_ownload_disabled,
         title_anim_speedup_factor: crate::title_anim_speedup_factor,
         direct_save_file_source_active: crate::direct_save_file_source_active,
         missing_save_selection_pending: crate::missing_save_selection_pending,
         save_override_telemetry_only: crate::save_override_telemetry_only,
-        refresh_direct_source_profile_summary:
-            crate::refresh_direct_source_profile_summary,
+        refresh_direct_source_profile_summary: crate::refresh_direct_source_profile_summary,
         direct_source_slot_summary_real: crate::direct_source_slot_summary_real,
         boot_slot_summary_real: er_profile_summary_core::picked_refresh::boot_slot_summary_real,
         create_continue_trace_hook: crate::create_continue_trace_hook,
@@ -505,7 +508,8 @@ fn spawn_save_suppress_install() {
                 match er_game_base::mem::game_module_base() {
                     Ok(_) => break,
                     Err(err) => {
-                        if attempts == 0 || attempts.is_multiple_of(SAVE_SUPPRESS_WAIT_LOG_INTERVAL) {
+                        if attempts == 0 || attempts.is_multiple_of(SAVE_SUPPRESS_WAIT_LOG_INTERVAL)
+                        {
                             crate::telemetry::append_autoload_debug(format_args!(
                                 "save-suppress: waiting for game module base: {err}"
                             ));
@@ -543,7 +547,8 @@ fn spawn_save_observers_only() {
                 match er_game_base::mem::game_module_base() {
                     Ok(_) => break,
                     Err(err) => {
-                        if attempts == 0 || attempts.is_multiple_of(SAVE_SUPPRESS_WAIT_LOG_INTERVAL) {
+                        if attempts == 0 || attempts.is_multiple_of(SAVE_SUPPRESS_WAIT_LOG_INTERVAL)
+                        {
                             crate::telemetry::append_autoload_debug(format_args!(
                                 "save-observers: waiting for game module base: {err}"
                             ));
