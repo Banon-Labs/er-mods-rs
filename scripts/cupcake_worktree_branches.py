@@ -20,6 +20,14 @@ list as a worktree on a branch: a target on main, detached, outside any reposito
 not answer for in time, still resolves to main or to nothing, and the guards deny. A target is
 looked up only when it is an absolute path to an existing directory with no shell expansion in it;
 the guards compare the literal token, so a relative or `$var` target could never match anyway.
+
+One line is added to what git printed: a `detached` block whose worktree is in the middle of a
+rebase gets `rebasing refs/heads/<branch>`, the branch git keeps in that worktree's
+`rebase-merge/head-name` or `rebase-apply/head-name`. Porcelain says only `detached` then, so a
+commit into a worktree mid-rebase was denied from a session on main (2026-12-03, session 9853a628,
+`git -C .../.worktrees/pr-dllmain-steam-deadlock commit -F ...`). Only `git_block_main_commit`
+reads the line, and it still denies `rebasing refs/heads/main`; the push guard reads `branch`
+lines alone. A rebase of a detached head (head-name `detached HEAD`) adds nothing.
 """
 
 from __future__ import annotations
@@ -108,6 +116,49 @@ def porcelain(cwd: str | None, env: dict[str, str] | None) -> str:
     return result.stdout if result.returncode == 0 else ""
 
 
+HEAD_NAME = re.compile(r"refs/heads/\S+")
+
+
+def git_dir(worktree: str) -> str | None:
+    """The git directory of `worktree`: `.git` itself, or the `gitdir:` a linked worktree's `.git`
+    file names (resolved against the worktree when relative)."""
+    dot = os.path.join(worktree, ".git")
+    if os.path.isdir(dot):
+        return dot
+    try:
+        with open(dot, encoding="utf-8") as fh:
+            first = fh.readline().strip()
+    except OSError:
+        return None
+    if not first.startswith("gitdir: "):
+        return None
+    return os.path.normpath(os.path.join(worktree, first[len("gitdir: "):]))
+
+
+def rebasing_branch(worktree: str) -> str | None:
+    """`refs/heads/<branch>` while `worktree` is in the middle of rebasing that branch, else None."""
+    gd = git_dir(worktree)
+    if gd is None:
+        return None
+    for state in ("rebase-merge", "rebase-apply"):
+        try:
+            with open(os.path.join(gd, state, "head-name"), encoding="utf-8") as fh:
+                name = fh.read().strip()
+        except OSError:
+            continue
+        return name if HEAD_NAME.fullmatch(name) else None
+    return None
+
+
+def annotate(path: str, block: str) -> str:
+    """`block`, with a `rebasing` line when it is a detached worktree mid-rebase."""
+    lines = block.split("\n")
+    if "detached" not in lines or any(line.startswith("branch ") for line in lines):
+        return block
+    name = rebasing_branch(path)
+    return block if name is None else f"{block}\nrebasing {name}"
+
+
 def blocks(text: str) -> Iterator[tuple[str, str]]:
     """(worktree path, block text) for every porcelain block."""
     for raw in re.split(r"\n\s*\n", text):
@@ -147,7 +198,7 @@ def main() -> int:
         for path, block in blocks(part):
             if path not in seen:
                 seen.add(path)
-                out.append(block)
+                out.append(annotate(path, block))
     if out:
         sys.stdout.write("\n\n".join(out) + "\n")
     return 0

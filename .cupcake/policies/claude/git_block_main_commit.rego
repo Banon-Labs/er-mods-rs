@@ -27,7 +27,9 @@ import data.cupcake.system.commands
 # denied whenever the main checkout sat on main. A command whose every commit
 # invocation explicitly targets a registered git worktree on a non-main branch is
 # not a main commit and is allowed. Anything unparsed, unregistered, detached, or
-# bare (`git commit` without -C) keeps the deny (fail closed).
+# bare (`git commit` without -C) keeps the deny (fail closed). A worktree in the
+# middle of a rebase is judged by the branch it rebases (2026-12-03, below), and
+# so is the session checkout through the current_branch signal.
 #
 # Shell-wrapper decomposition (2026-08-26): this guard carried the same anchor
 # construction as ER-EFFECTS-BLOCK-MAIN-PUSH and the same double defect.
@@ -146,6 +148,33 @@ worktree_target_ok(token) if {
 	branch := worktree_branch(path)
 	branch != "main"
 	branch != ""
+}
+
+# A worktree in the middle of a rebase is detached, and porcelain says only
+# `detached`, so it resolved to nothing and a commit into it was denied from a
+# session on main (2026-12-03, session 9853a628). The worktree_branches signal
+# adds `rebasing refs/heads/<branch>` to such a block from the worktree's
+# rebase-merge/head-name or rebase-apply/head-name
+# (scripts/cupcake_worktree_branches.py). The branch being rebased is the one
+# the commit ends up on, so it is judged like a `branch` line: main still
+# denies. A block that also names a `branch` is judged by that line alone, and
+# a detached worktree with no rebase in progress still resolves to nothing.
+worktree_target_ok(token) if {
+	path := trim_right(trim(token, "\"'"), "/")
+	not worktree_branch(path)
+	branch := worktree_rebasing_branch(path)
+	branch != "main"
+	branch != ""
+}
+
+worktree_rebasing_branch(path) := branch if {
+	lines := split(worktree_branches_signal, "\n")
+	some i, j
+	lines[i] == concat("", ["worktree ", path])
+	j > i
+	startswith(lines[j], "rebasing refs/heads/")
+	not worktree_entry_between(lines, i, j)
+	branch := trim_space(trim_prefix(lines[j], "rebasing refs/heads/"))
 }
 
 # Resolve a worktree path to its branch from `git worktree list --porcelain`
