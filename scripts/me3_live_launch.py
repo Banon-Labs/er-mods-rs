@@ -56,6 +56,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_run_lib  # noqa: E402
+
 # --- Repo build output (derived from this script's location) -----------------------------
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUILT_DLL = REPO_ROOT / "target" / "x86_64-pc-windows-msvc" / "release" / "er_quickload.dll"
@@ -420,7 +423,10 @@ def main() -> None:
     #    inherit to the console so launch errors are visible. p.wait() returns only when the user
     #    closes the game.
     print(f"launching: {quoted(cmd, cwd, env_overrides)}", flush=True)
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, cwd=str(cwd), env=env)
+    # Every allowed CPU, not this shell's: a game on the agent's narrowed mask dies in Wwise init
+    # (er_run_lib.game_cpu_affinity).
+    with er_run_lib.game_cpu_affinity():
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, cwd=str(cwd), env=env)
     print(
         f"me3 launched pid={p.pid}; holding it alive (no teardown). waiting for game exit...",
         flush=True,

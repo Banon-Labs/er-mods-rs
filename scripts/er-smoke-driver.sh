@@ -366,6 +366,9 @@ drive() {
     fi
     log "launching Elden Ring through me3 (DLL as me3 native)"
     (
+      # Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise
+      # init (scripts/er-cpu-affinity.sh).
+      er_widen_affinity &&
       cd "$GAME_DIR" &&
         ER_QUICKLOAD_TELEMETRY_PATH="$TELEMETRY_PATH" \
         ER_QUICKLOAD_COMMAND_PATH="$COMMAND_PATH" \

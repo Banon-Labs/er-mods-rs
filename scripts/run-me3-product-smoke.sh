@@ -374,6 +374,9 @@ fi
 # verdict below proves whether ER_QUICKLOAD_* env survived me3 -> compat tool -> game.
 (
   cd "$GAME_DIR"
+  # Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise init
+  # (scripts/er-cpu-affinity.sh).
+  er_widen_affinity
   ER_QUICKLOAD_TELEMETRY_PATH="$TELEMETRY_PATH" \
   ER_QUICKLOAD_BOOTSTRAP_PATH="$BOOTSTRAP_PATH" \
   ER_QUICKLOAD_BOOTSTRAP_STATE_PATH="$BOOTSTRAP_STATE_PATH" \

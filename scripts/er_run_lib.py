@@ -24,6 +24,7 @@ import errno
 import json
 import os
 import select
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -170,6 +171,73 @@ def game_dir() -> Path:
     """
     steam = Path(os.environ.get("ME3_STEAM_DIR", Path.home() / ".local/share/Steam"))
     return steam / "steamapps/common/ELDEN RING/Game"
+
+
+def parse_cpu_list(text: str) -> set[int]:
+    """A kernel CPU list ("0-3,8,10-15") as a set of CPU numbers."""
+    cpus: set[int] = set()
+    for part in text.strip().split(","):
+        if not part:
+            continue
+        low, _, high = part.partition("-")
+        cpus.update(range(int(low), int(high or low) + 1))
+    return cpus
+
+
+def allowed_cpus() -> set[int]:
+    """Every CPU this process's cgroup lets it run on, whatever its current affinity is.
+
+    The nearest cgroup with the cpuset controller decides (`cpuset.cpus.effective`, walking up from
+    our own cgroup); with none, every online CPU. `scripts/er-cpu-affinity.sh` is the bash twin.
+    """
+    try:
+        rel = next(
+            line[3:].strip()
+            for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines()
+            if line.startswith("0::")
+        )
+    except (OSError, StopIteration):
+        rel = ""
+    if rel:
+        root = Path("/sys/fs/cgroup")
+        directory = root / rel.lstrip("/")
+        while True:
+            try:
+                cpus = parse_cpu_list((directory / "cpuset.cpus.effective").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                cpus = set()
+            if cpus:
+                return cpus
+            if directory == root or root not in directory.parents:
+                break
+            directory = directory.parent
+    try:
+        return parse_cpu_list(Path("/sys/devices/system/cpu/online").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set(range(os.cpu_count() or 1))
+
+
+@contextmanager
+def game_cpu_affinity():
+    """Start the game inside this block: its process gets every allowed CPU, not ours.
+
+    Measured 2026-12-02: the Claude Code process runs pinned to CPUs 6,7,14,15 so agent runs stay on
+    few cores, and the game inherited that. Wine then refuses any SetThreadAffinityMask mask that is
+    not a subset of the process mask while reporting 16 CPUs (scripts/proton-affinity-probe.rs),
+    Wwise's thread creation (1.17.2 0x14228bcc3 / 0x1422a55b2) fails, MOSoundManager::Initialize
+    fails and the game asserts at MoWwiseMan.cpp line 0x373 about 9 s in. The same launch under
+    `taskset -c 0-15` booted (run br-20261202-165344-ba61).
+
+    Widens only the calling thread (Linux affinity is per thread; pid 0 means the caller) and puts
+    its mask back on exit, so this script keeps its own narrow mask and no other thread is touched.
+    A child forked inside the block inherits the wide mask. Thread-safe, unlike a `preexec_fn`.
+    """
+    previous = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, allowed_cpus())
+    try:
+        yield
+    finally:
+        os.sched_setaffinity(0, previous)
 
 
 def process_alive(pid: int) -> bool:

@@ -11,6 +11,9 @@
 # shellcheck source=scripts/user-runtime-gate.sh
 # shellcheck disable=SC1091
 source "${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/scripts/user-runtime-gate.sh"
+# shellcheck source=scripts/er-cpu-affinity.sh
+# shellcheck disable=SC1091
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/er-cpu-affinity.sh"
 
 ME3_BIN="${ME3_BIN:-$HOME/.local/bin/me3}"
 # me3 auto-detects the flatpak Steam on this machine but Elden Ring lives in the host
@@ -161,6 +164,9 @@ me3_launch() {
   # `--windows-binaries-dir` names the directory me3_preflight checked, so the cwd cannot choose
   # one (measured 2026-10-22: from the repo root me3 took target/ and hung in wait_for_partner).
   # It is a top-level option: after `launch` me3 rejects it as an unexpected argument.
+  # Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise init
+  # (scripts/er-cpu-affinity.sh).
+  er_widen_affinity || return 2
   "$ME3_BIN" --steam-dir "$ME3_STEAM_DIR" --windows-binaries-dir "$ME3_WINDOWS_BIN_DIR" launch -g eldenring -p "$profile_path"
 }
 

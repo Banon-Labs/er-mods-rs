@@ -443,6 +443,11 @@ if [[ "${1:-}" == "--label" ]]; then
 	tail -n 1 "$sweep_root/variant-index.tsv"
 	print_launch_command "$profile_path"
 	if [[ "$launch_after" == true ]]; then
+		# Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise
+		# init (scripts/er-cpu-affinity.sh).
+		# shellcheck source=scripts/er-cpu-affinity.sh
+		source "$repo_root/scripts/er-cpu-affinity.sh"
+		er_widen_affinity
 		"$me3_exe" ${me3_global_args[@]+"${me3_global_args[@]}"} launch -g eldenring --online false -p "$(maybe_windows_path "$profile_path")"
 	fi
 	exit 0

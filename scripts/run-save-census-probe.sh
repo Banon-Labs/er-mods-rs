@@ -140,6 +140,11 @@ cmd_start() {
 
 	(
 		cd "$game_dir" || exit 1
+		# Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise
+		# init (scripts/er-cpu-affinity.sh).
+		# shellcheck source=scripts/er-cpu-affinity.sh
+		source "$REPO/scripts/er-cpu-affinity.sh"
+		er_widen_affinity || exit 1
 		# Every per-run artifact goes into this run's directory: a GAME_DIR artifact is single-slot
 		# (the DLL rotates `<name>` to `<name>.prev` on first write).
 		nohup env ER_QUICKLOAD_SAVE_MODE_HINT=vanilla \

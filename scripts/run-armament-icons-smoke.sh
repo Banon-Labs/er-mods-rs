@@ -214,7 +214,11 @@ if [[ "$ME3_NATIVE" == 1 ]]; then
 	# Same invocation shape as the known-good ~/Elden/launch.sh (offline comes from the
 	# profile's start_online=false; me3 runs from the game dir).
 	# Every per-run artifact goes into this run's directory (a GAME_DIR artifact is single-slot).
-	(cd "$GAME_DIR" && env \
+	# Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise init
+	# (scripts/er-cpu-affinity.sh).
+	# shellcheck source=scripts/er-cpu-affinity.sh
+	source "$REPO_ROOT/scripts/er-cpu-affinity.sh"
+	(er_widen_affinity && cd "$GAME_DIR" && env \
 		ER_QUICKLOAD_TELEMETRY_PATH="$ARTIFACT_DIR/er-quickload-telemetry.json" \
 		ER_QUICKLOAD_INVASION_WARP_LOG_PATH="$ARTIFACT_DIR/er-invasion-warp.log" \
 		ER_QUICKLOAD_INVASION_WARP_TELEMETRY_PATH="$ARTIFACT_DIR/er-invasion-warp-telemetry.json" \
