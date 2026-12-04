@@ -21,7 +21,7 @@ ratchet measures exactly what it measured before.
 
 | scope | files | lines |
 |---|---:|---:|
-| all ledgered source | 73 | 36,321 |
+| all ledgered source | 73 | 36,382 |
 | excluding `startup_hooks/**` | 43 | 25,089 |
 | `startup_hooks/**` plus `startup_hooks.rs` | 33 | 24,599 |
 | lifecycle S10 split | 5 | 2,275 |
@@ -159,7 +159,7 @@ somebody's in-flight edit.
 | `startup_hooks/diagnostics/system_quit_ownership_repro.rs` | 1,252 | dead-counter census |
 | `trace/menu_trace_hooks.rs` | 1,910 | stale-RVA call-site closure |
 | `own_stepper/bootstrap_drive.rs` | 861 | stale-RVA call-site closure |
-| `continue_load/slot_resolution.rs` | 759 | stale-RVA call-site closure |
+| `continue_load/slot_resolution.rs` | 752 | stale-RVA call-site closure |
 | `trace/menu_constructor_capture.rs` | 1,337 | stale-RVA call-site closure |
 | `startup_hooks.rs` | 92 | dead-counter census |
 
@@ -257,7 +257,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `can_move_probe.rs` | 534 | product `STAY`: real-module conversion template | `STAY` |
 | `continue_load.rs` | 15 | product re-export facade | D5 |
 | `continue_load/product_continue.rs` | 902 | product continue/load policy | D5 |
-| `continue_load/slot_resolution.rs` | 759 | product slot-resolution policy | D5 and R14 |
+| `continue_load/slot_resolution.rs` | 752 | product slot-resolution policy | D5 and R14 |
 | `gating.rs` | 9 | product re-export facade | D1 |
 | `gating/env_flags.rs` | 296 | product gate policy | D1 |
 | `gating/runtime_modes.rs` | 49 | product runtime-mode policy | D1 |
@@ -289,7 +289,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `save_picker.rs` | 3 | product save-picker compatibility shim | R17 |
 | `save_redirect.rs` | 9 | save-redirect facade | R32 |
 | `save_redirect/file_ops.rs` | 322 | save-file hook implementation | R32-R37 |
-| `save_redirect/path_hooks.rs` | 2,259 | save source/path policy and redirect adapters | R32-R37 |
+| `save_redirect/path_hooks.rs` | 2,327 | save source/path policy and redirect adapters | R32-R37 |
 | `startup_hooks.rs` | 92 | product startup root and arming facade | `STAY` |
 | `startup_hooks/diagnostics/layout_global_hooks.rs` | 364 | mixed title, quit, and product diagnostics | R11 and R22 |
 | `startup_hooks/diagnostics/mod.rs` | 17 | diagnostics module facade | `STAY` |
