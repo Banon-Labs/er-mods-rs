@@ -29,10 +29,24 @@ fail() {
 	exit 2
 }
 
+# --- me3 resolution: the native Linux me3, with the same ME3_BIN / ME3_STEAM_DIR /
+# ME3_WINDOWS_BIN_DIR defaults (and overrides) as every other me3 launcher in scripts/. The former
+# default, a Windows me3.exe under /mnt/c, belonged to the retired WSL setup and resolves to nothing
+# on this machine. Only the defaults are taken from the library; this script keeps its own launch
+# line, since it passes `--online false` and its env redirects.
+# shellcheck source=scripts/me3-launch-lib.sh
+# shellcheck disable=SC1091
+source "$REPO_ROOT/scripts/me3-launch-lib.sh"
+[[ -x "$ME3_BIN" ]] || fail "me3 not found at $ME3_BIN (set ME3_BIN=<path to the native me3>)"
+[[ -d "$ME3_STEAM_DIR/steamapps" ]] || fail \
+	"ME3_STEAM_DIR is not a Steam root: $ME3_STEAM_DIR (set ME3_STEAM_DIR=<Steam root>)"
+[[ -f "$ME3_WINDOWS_BIN_DIR/me3-launcher.exe" ]] || fail \
+	"me3-launcher.exe not found in $ME3_WINDOWS_BIN_DIR (set ME3_WINDOWS_BIN_DIR)"
+
 # --- GAME_DIR resolution ---
 if [[ -z "${GAME_DIR:-}" ]]; then
 	for c in \
-		"/mnt/c/SteamLibrary/steamapps/common/ELDEN RING/Game" \
+		"$ME3_STEAM_DIR/steamapps/common/ELDEN RING/Game" \
 		"$HOME/.local/share/Steam/steamapps/common/ELDEN RING/Game" \
 		"$HOME/.steam/steam/steamapps/common/ELDEN RING/Game"; do
 		[[ -f "$c/eldenring.exe" ]] && {
@@ -58,9 +72,6 @@ require_fresh_dlls "$PRODUCT_DLL" "$TRACE_DLL" "$HARNESS_DLL" "$TELEM_DLL" ||
 if tasklist.exe 2>/dev/null | grep -qiE 'eldenring\.exe|start_protected_game\.exe'; then
 	fail "An Elden Ring process is already running. Tear it down before launching (never a blanket kill)."
 fi
-
-ME3="${ME3:-/mnt/c/Users/$USER/AppData/Local/garyttierney/me3/bin/me3.exe}"
-[[ -f "$ME3" ]] || fail "Windows me3.exe not found at $ME3 (set ME3=<path to me3.exe>)"
 
 mkdir -p "$ARTIFACT_DIR"
 win_path() { python3 -c "import sys;p=sys.argv[1];print((p[5].upper()+':\\\\'+p[7:].replace('/','\\\\')) if p.startswith('/mnt/') and len(p)>6 and p[6]=='/' else p)" "$1"; }
@@ -212,10 +223,19 @@ if [[ "${RDC_CAPTURE:-0}" == "1" ]]; then
 	"$RDCMD" capture --opt-hook-children \
 		--capture-file 'C:\SteamLibrary\steamapps\common\ELDEN RING\Game\er_cap_frame' \
 		env "${LAUNCH_ENV_VARS[@]}" \
-		"$(wslpath -w "$ME3")" launch -g eldenring --online false -p "$(wslpath -w "$PROFILE")" \
+		"$ME3_BIN" --steam-dir "$ME3_STEAM_DIR" --windows-binaries-dir "$ME3_WINDOWS_BIN_DIR" \
+		launch -g eldenring --online false -p "$PROFILE" \
 		>"$ARTIFACT_DIR/me3-launch.log" 2>&1 &
 else
-	env "${LAUNCH_ENV_VARS[@]}" "$ME3" launch -g eldenring --online false -p "$(wslpath -w "$PROFILE")" >"$ARTIFACT_DIR/me3-launch.log" 2>&1 &
+	# From GAME_DIR: me3 resolves its launcher payload from a CWD-relative
+	# target/x86_64-pc-windows-msvc/release when one exists (see me3_launch in me3-launch-lib.sh).
+	# `--windows-binaries-dir` is a top-level option and must come before `launch`.
+	(
+		cd "$GAME_DIR" || exit 1
+		env "${LAUNCH_ENV_VARS[@]}" \
+			"$ME3_BIN" --steam-dir "$ME3_STEAM_DIR" --windows-binaries-dir "$ME3_WINDOWS_BIN_DIR" \
+			launch -g eldenring --online false -p "$PROFILE" >"$ARTIFACT_DIR/me3-launch.log" 2>&1
+	) &
 fi
 
 if [[ "${TEARDOWN_ON_TITLE_REBUILD:-0}" == "1" ]]; then
