@@ -130,6 +130,41 @@ EXIT_NO_STAMP = 5
 HARNESS_PACKAGE = "er-input-harness"
 
 
+def run_artifact_env(artifact_dir: Path, harness_drive: str | None) -> dict[str, str]:
+    """The environment that points one run's DLL inputs and outputs at its own directory.
+
+    Split out from the launch path so the selftest can check it without a game.
+    """
+    artifact_env = {env: str(artifact_dir / name) for env, name in ARTIFACT_ENV.items()}
+    # Named once, for the watchers (`scripts/er-user-session-watch.py` and the other observers): with
+    # the redirect the game directory holds nothing for this run.
+    artifact_env["ER_RUN_ARTIFACT_DIR"] = str(artifact_dir)
+
+    # The live command file (crates/er-input-harness/src/repl.rs), pointed at this run's directory
+    # whether or not a drive was asked for. `crate::repl::on_frame` runs above every early return in
+    # the harness's frame hook (`on_frame` in crates/er-input-harness/src/drive.rs), the Passive one
+    # included, so a session with nothing driving it can still be asked questions; the session most
+    # worth asking is a derailed one, which has no drive left. Keying this on --harness-drive left
+    # the harness reading the game directory, where the question was never written. Measured on
+    # br-20260911-164202-c4da: its nav_to_optionsetting derail could not be followed up because the
+    # only path to `grid` ran through a flag the run did not carry.
+    artifact_env["ER_HARNESS_CMD_PATH"] = str(artifact_dir / "er-harness-cmd.txt")
+
+    # The markers must be named, not just written. `redirected_artifact_path` falls back to the game
+    # directory when its env var is unset, so markers dropped in this run's directory are invisible
+    # unless the variable points at them (the harness then logs `drive: mode='passive' phases=0`).
+    # These are deliberately not in ARTIFACT_ENV: that set is the DLL's output redirect and its
+    # selftest asserts an exact match against what the DLLs honour, while these are inputs.
+    if harness_drive:
+        artifact_env["ER_HARNESS_DRIVE_MODE_PATH"] = str(
+            artifact_dir / "er-harness-drive-mode.txt"
+        )
+        artifact_env["ER_HARNESS_FORCE_DRIVE_PATH"] = str(
+            artifact_dir / "er-harness-force-drive.txt"
+        )
+    return artifact_env
+
+
 def harness_drive_refusal(harness_drive: str | None, packages: list[str]) -> str | None:
     """Why this run cannot drive input, or `None` when it can.
 
@@ -1105,26 +1140,7 @@ def launch(args) -> int:
         # this directory.
         (artifact_dir / "er-harness-drive-mode.txt").write_text(harness_drive, encoding="utf-8")
         (artifact_dir / "er-harness-force-drive.txt").write_text("1", encoding="utf-8")
-    artifact_env = {env: str(artifact_dir / name) for env, name in ARTIFACT_ENV.items()}
-    # Named once, for the watchers (`scripts/er-user-session-watch.py` and the other observers): with
-    # the redirect the game directory holds nothing for this run.
-    artifact_env["ER_RUN_ARTIFACT_DIR"] = str(artifact_dir)
-
-    # The markers must be named, not just written. `redirected_artifact_path` falls back to the game
-    # directory when its env var is unset, so markers dropped in this run's directory are invisible
-    # unless the variable points at them (the harness then logs `drive: mode='passive' phases=0`).
-    # These two are deliberately not in ARTIFACT_ENV: that set is the DLL's output redirect and its
-    # selftest asserts an exact match against what the DLLs honour, while these are inputs.
-    if harness_drive:
-        artifact_env["ER_HARNESS_DRIVE_MODE_PATH"] = str(
-            artifact_dir / "er-harness-drive-mode.txt"
-        )
-        artifact_env["ER_HARNESS_FORCE_DRIVE_PATH"] = str(
-            artifact_dir / "er-harness-force-drive.txt"
-        )
-        # The live command file (crates/er-input-harness/src/repl.rs), named for the same reason as
-        # the two above.
-        artifact_env["ER_HARNESS_CMD_PATH"] = str(artifact_dir / "er-harness-cmd.txt")
+    artifact_env = run_artifact_env(artifact_dir, harness_drive)
 
     # Both candidate homes for the DLL's testimony -- the redirect, and the game directory it falls
     # back to if the environment does not survive the launch chain. See `await_testimony`.
@@ -1574,6 +1590,23 @@ def selftest() -> int:
     check(
         refusal is not None and HARNESS_PACKAGE in refusal and "--agent-driven" in refusal,
         "a drive without the harness is refused, and the refusal names the invocation to use",
+    )
+
+    # The harness's command loop runs even when nothing drives, so its command file must follow the
+    # run either way; the drive markers stay tied to a drive.
+    passive_env = run_artifact_env(Path("/runs/r1"), None)
+    driven_env = run_artifact_env(Path("/runs/r1"), "buildimport")
+    check(
+        passive_env.get("ER_HARNESS_CMD_PATH") == str(Path("/runs/r1/er-harness-cmd.txt"))
+        and driven_env.get("ER_HARNESS_CMD_PATH") == passive_env.get("ER_HARNESS_CMD_PATH"),
+        "the harness command file points at the run's directory with or without --harness-drive",
+    )
+    check(
+        "ER_HARNESS_FORCE_DRIVE_PATH" not in passive_env
+        and "ER_HARNESS_DRIVE_MODE_PATH" not in passive_env
+        and "ER_HARNESS_FORCE_DRIVE_PATH" in driven_env
+        and "ER_HARNESS_DRIVE_MODE_PATH" in driven_env,
+        "the drive markers are named only for a run that asked for a drive",
     )
 
     import tempfile
