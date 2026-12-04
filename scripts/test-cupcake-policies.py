@@ -433,6 +433,13 @@ def run_case(case: PolicyCase) -> None:
     # The pgrep guard stands down on native Linux, and the pgrep deny cases are about WSL.
     env["CUPCAKE_HOST_PLATFORM_OVERRIDE"] = "wsl"
 
+    # The elden_ring_game_live signal behind `git_no_push_while_game_live` reads whether this
+    # machine has a game up, so every push-shaped case would turn on what the user is playing.
+    # No game by default, the direction that never denies; the cases about this guard pin a status
+    # line and a launch record through `extra_env`.
+    env["ELDEN_RING_GAME_LIVE_OVERRIDE"] = ""
+    env["ELDEN_RING_AGENT_RUN_OVERRIDE"] = ""
+
     env.update(dict(case.extra_env))
     env["ER_OPA_BUILD_CACHE"] = str(_OPA_BUILD_CACHE_DIR)
     if _REAL_OPA:
@@ -1416,6 +1423,32 @@ def main() -> int:
             "git push origin HEAD:main",
             False,
             "Do not push directly to main",
+        ),
+        # A push with a game up that no live agent launch owns: the pre-push hook will not close
+        # it, so the push cannot get past check.sh. Through the real `elden_ring_game_live` signal.
+        PolicyCase(
+            "deny-git-push-while-an-unowned-game-is-live",
+            "git push origin fix/x",
+            False,
+            "no live er-run-branch.py launch owns it",
+            extra_env=(
+                ("ELDEN_RING_GAME_LIVE_OVERRIDE",
+                 "[er-teardown] game health: pid=2014928 threads=125 -> running"),
+                ("ELDEN_RING_AGENT_RUN_OVERRIDE", ""),
+            ),
+        ),
+        # The same game as a live agent launch is the hook's to close (scripts/er-pre-push-clear.py),
+        # so this guard stays quiet; the push guard still refuses the unauthorized push.
+        PolicyCase(
+            "push-while-an-agent-launch-is-live-is-left-to-the-hook",
+            "git push origin fix/x",
+            False,
+            absent_text="no live er-run-branch.py launch owns it",
+            extra_env=(
+                ("ELDEN_RING_GAME_LIVE_OVERRIDE",
+                 "[er-teardown] game health: pid=2014928 threads=125 -> running"),
+                ("ELDEN_RING_AGENT_RUN_OVERRIDE", "br-20261027-210646-679a"),
+            ),
         ),
         # Shapes `git_block_main_push` lets through (feature branch, worktree, rename refspec,
         # deletion); `git_block_any_push` denies every unauthorized push, so these assert the deny.

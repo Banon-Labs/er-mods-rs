@@ -90,6 +90,7 @@ all_denials contains decision if some decision in data.cupcake.policies.claude.g
 all_denials contains decision if some decision in data.cupcake.policies.claude.git_block_main_commit.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.git_block_main_push.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.git_commit_authorization.deny
+all_denials contains decision if some decision in data.cupcake.policies.claude.git_no_push_while_game_live.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.git_require_fresh_origin_main.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.git_require_runtime_evidence.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.me3_launch_needs_windows_binaries_dir.deny
