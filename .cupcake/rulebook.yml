@@ -60,6 +60,14 @@ signals:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/runtime_evidence_for_head.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/runtime_evidence_for_head.sh"'
     timeout_seconds: 30
 
+  # Does a forced `git worktree remove` delete untracked, modified or target/ output files? Read
+  # by no_force_remove_dirty_worktree (ER-EFFECTS-NO-FORCE-REMOVE-DIRTY-WORKTREE). Registered for
+  # the timeout: `git status` on a large worktree is capped at 12 s, the reader at 14 s, the
+  # script at 15 s. Any command not naming `worktree` and `remove` answers nothing at once.
+  worktree_remove_dirty:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/worktree_remove_dirty.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/worktree_remove_dirty.sh"'
+    timeout_seconds: 17
+
   # Has the run that is up stamped the commit its branch will push? Read by teardown_must_relaunch
   # for `er-teardown.py --reason=stamped-<token>`. Registered for the timeout (its last step is
   # scripts/check-runtime-evidence.sh, capped at 22 s); any other command answers nothing at once.

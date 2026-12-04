@@ -1636,6 +1636,10 @@ python3 "$repo_root/scripts/cupcake_task_stop_waiting_agent.py" --selftest
 python3 "$repo_root/scripts/test-task-stop-waiting-agent-signal.py"
 python3 "$repo_root/scripts/cupcake_rego_compile_check.py" --selftest
 python3 "$repo_root/scripts/test-rego-compile-check-signal.py"
+# A forced `git worktree remove` of a worktree holding untracked, modified or target/ output files
+# (2026-12-03, `.worktrees/roar-build`): the reader against throwaway worktrees, then the policy.
+python3 "$repo_root/scripts/cupcake_worktree_remove_dirty.py" --selftest
+opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_force_remove_dirty_worktree.rego" "$repo_root/.cupcake/tests/no_force_remove_dirty_worktree_test.rego"
 python3 "$repo_root/scripts/test-untailed-long-run-signal.py"
 python3 "$repo_root/scripts/test-untailed-agent-signal.py"
 python3 "$repo_root/scripts/kitty-tail-agent.py" --selftest

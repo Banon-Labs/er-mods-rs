@@ -197,6 +197,16 @@ cupcake_stamped_run.write_run(
     STAMPED_RUNS_UNSTAMPED, "br-20990101-000000-0002", pid=os.getpid(), stamp=STAMPED_FIXTURE["base"]
 )
 
+# The `worktree_remove_dirty` fixtures: a real repository with a clean worktree, one holding an
+# untracked file, one a modified file, one a target/ run output, and one whose target/ holds only a
+# cargo build tree and check-suite scratch. The cases leave the signal unpinned, so the real
+# `git status` runs.
+import cupcake_worktree_remove_dirty  # noqa: E402
+
+_WT_REMOVE_DIR = Path(tempfile.mkdtemp(prefix="cupcake-policy-regression-wt-remove-"))
+atexit.register(shutil.rmtree, _WT_REMOVE_DIR, True)
+WT_REMOVE_FIXTURE = cupcake_worktree_remove_dirty.build_fixture(_WT_REMOVE_DIR)
+
 
 def stamped_run_env(runs: Path) -> tuple[tuple[str, str], ...]:
     """`extra_env` for a case about the stamped form, reading `runs` as the run root."""
@@ -3608,6 +3618,28 @@ def main() -> int:
             include_timeout=False,
             tool_name="Write",
         ))
+
+    # --- a forced worktree removal over files nobody looked at -------------------------
+    #
+    # 2026-12-03: `git worktree remove --force .worktrees/roar-build` after a check of tracked
+    # changes only. The signal runs for real against the fixture repository built above.
+    wt = WT_REMOVE_FIXTURE
+    for name, command, allow, text in (
+        ("deny-force-remove-of-worktree-with-untracked-file",
+         f"git worktree remove --force {wt['untracked']}", False, "?? run-output.json"),
+        ("deny-force-remove-of-worktree-with-modified-file-under-git-dash-c",
+         f"git -C {wt['repo']} worktree remove -f {wt['modified']}", False, "M tracked.txt"),
+        ("deny-force-remove-of-worktree-with-target-output-after-cd",
+         f"cd {wt['repo']} && git status --short; git worktree remove -f ../wt/target-output",
+         False, "target/roar-build/ranking.json (ignored)"),
+        ("allow-force-remove-of-clean-worktree", f"git worktree remove --force {wt['clean']}", True, None),
+        ("allow-force-remove-of-worktree-with-only-cargo-target",
+         f"git worktree remove --force {wt['cargo-only']}", True, None),
+        ("allow-force-remove-of-missing-path",
+         f"git worktree remove --force {_WT_REMOVE_DIR / 'nowhere'}", True, None),
+        ("allow-unforced-remove-of-dirty-worktree", f"git worktree remove {wt['untracked']}", True, None),
+    ):
+        cases.append(PolicyCase(name, command, allow, text))
 
     # --- the same gate's one Rust exemption: an edit that only moves a `cfg` line ----------
     #
