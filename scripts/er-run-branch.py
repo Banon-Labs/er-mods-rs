@@ -1158,17 +1158,22 @@ def launch(args) -> int:
     launcher_log = er_run_lib.RUN_STATE_ROOT / run_id / LAUNCHER_LOG_NAME
     launcher_log.parent.mkdir(parents=True, exist_ok=True)
     launcher_out = launcher_log.open("wb")
-    process = subprocess.Popen(
-        # `-o`: offline/solo, no Seamless. launch.sh includes ersc.dll by default; this probe
-        # wants the plain quicksave profile with ER_QUICKLOAD_SAVE_MODE_HINT=vanilla.
-        ["bash", str(LAUNCHER), "-o"],
-        env={**os.environ, "ME3_PROFILE": staged["profile"], **artifact_env},
-        stdout=launcher_out,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,  # survives this shell, and this agent turn
-        cwd=str(REPO_ROOT),
-    )
+    # Every CPU the cgroup allows, not this agent's narrowed set: a game that inherited the agent's
+    # 4-CPU mask died at MoWwiseMan.cpp line 0x373 about 9 s in, five times on 2026-12-02 (Wine
+    # refuses thread masks outside the process mask, so Wwise's thread creation fails); see
+    # `er_run_lib.game_cpu_affinity`. Selftest: "a launch from a thread narrowed to CPU ...".
+    with er_run_lib.game_cpu_affinity():
+        process = subprocess.Popen(
+            # `-o`: offline/solo, no Seamless. launch.sh includes ersc.dll by default; this probe
+            # wants the plain quicksave profile with ER_QUICKLOAD_SAVE_MODE_HINT=vanilla.
+            ["bash", str(LAUNCHER), "-o"],
+            env={**os.environ, "ME3_PROFILE": staged["profile"], **artifact_env},
+            stdout=launcher_out,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,  # survives this shell, and this agent turn
+            cwd=str(REPO_ROOT),
+        )
     launcher_out.close()  # the child holds its own duplicate of the descriptor
     state.pid = process.pid
     state.save()
@@ -1282,6 +1287,27 @@ def _sha(path: Path) -> str:
     import hashlib
 
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _launch_popen_is_widened(source: str) -> bool:
+    """Is every `subprocess.Popen` naming `LAUNCHER` inside a `with er_run_lib.game_cpu_affinity():`?"""
+    import ast
+
+    tree = ast.parse(source)
+    widened: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With) and any(
+            "game_cpu_affinity" in ast.unparse(item.context_expr) for item in node.items
+        ):
+            widened.update(id(inner) for inner in ast.walk(node))
+    launches = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func) == "subprocess.Popen"
+        and any("LAUNCHER" in ast.unparse(arg) for arg in node.args)
+    ]
+    return bool(launches) and all(id(call) in widened for call in launches)
 
 
 def _spawn_reaper(run_id: str, monitor: str | None) -> None:
@@ -2250,6 +2276,46 @@ def selftest() -> int:
     check(
         "--stamp-only" in (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8"),
         "AGENTS.md's push section names --stamp-only",
+    )
+
+    # The launch inherits every allowed CPU even when this script runs narrowed (2026-12-02: a game
+    # on the agent's 0xc0c0 mask dies in Wwise init). Narrow this thread the way the agent's process
+    # is, start a child the way the launch does, and read the child's own affinity.
+    allowed = er_run_lib.allowed_cpus()
+    before = os.sched_getaffinity(0)
+    narrow = {min(allowed)}
+    os.sched_setaffinity(0, narrow)
+    try:
+        with er_run_lib.game_cpu_affinity():
+            child = subprocess.Popen(
+                [sys.executable, "-c", "import os; print(','.join(map(str, sorted(os.sched_getaffinity(0)))))"],
+                stdout=subprocess.PIPE, text=True,
+            )
+        child_out, _ = child.communicate(timeout=SUBPROCESS_TIMEOUT)
+        after = os.sched_getaffinity(0)
+    finally:
+        os.sched_setaffinity(0, before)
+    child_cpus = {int(c) for c in child_out.strip().split(",") if c}
+    check(
+        len(allowed) > 1 and child_cpus == allowed,
+        f"a launch from a thread narrowed to CPU {min(allowed)} runs on all {len(allowed)} allowed CPUs "
+        f"(child got {sorted(child_cpus)})",
+    )
+    check(after == narrow, "the launching thread gets its own narrow mask back afterwards")
+    check(
+        _launch_popen_is_widened(Path(__file__).read_text(encoding="utf-8")),
+        "the game's launch Popen (the one naming LAUNCHER) runs inside game_cpu_affinity()",
+    )
+    check(
+        not _launch_popen_is_widened(
+            "import subprocess\nsubprocess.Popen(['bash', str(LAUNCHER)])\n"
+        ),
+        "...and that check refuses a launch Popen outside it",
+    )
+    launcher_text = LAUNCHER.read_text(encoding="utf-8") if LAUNCHER.is_file() else ""
+    check(
+        "taskset -pc" in launcher_text,
+        f"the user launcher widens CPU affinity itself before exec ({LAUNCHER})",
     )
 
     # `--default-save` decodes the container a no-save_file boot opens, so it has to name that

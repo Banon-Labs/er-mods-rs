@@ -119,6 +119,9 @@ cd "$GAME_DIR"
 # clobbered at launch, and a crashed run never reaches the copy at all. `ER_QUICKLOAD_
 # AUTOLOAD_DEBUG_PATH` also relocates the portrait-capture-slot*.bin dumps, which the DLL writes
 # beside it (er-loading-portrait-core `dump_portrait_rgba`).
+# Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise init
+# (scripts/er-cpu-affinity.sh).
+er_widen_affinity
 exec env \
   ENABLE_VULKAN_RENDERDOC_CAPTURE=1 \
   RENDERDOC_CAPFILE="$RENDERDOC_CAPFILE" \

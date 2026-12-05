@@ -239,6 +239,9 @@ export ER_PROBE_LAUNCH_EPOCH="$LAUNCH_EPOCH"
 # never overrun the cap even if the user walks away; the exit trap tears the game + restores state.
 (
   cd "$GAME_DIR"
+  # Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise init
+  # (scripts/er-cpu-affinity.sh).
+  er_widen_affinity
   ER_QUICKLOAD_TELEMETRY_PATH="$TELEMETRY_PATH" \
   ER_QUICKLOAD_BOOTSTRAP_PATH="$BOOTSTRAP_PATH" \
   ER_QUICKLOAD_BOOTSTRAP_STATE_PATH="$BOOTSTRAP_STATE_PATH" \

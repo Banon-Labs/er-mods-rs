@@ -127,6 +127,9 @@ launch_me3_detached() {
 	# tool. `GAME_DIR` is the directory `me3_launch` tells its callers to move to first.
 	(
 		cd -- "$GAME_DIR" || exit 1
+		# Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise
+		# init (scripts/er-cpu-affinity.sh).
+		er_widen_affinity || exit 1
 		exec nohup "${ME3_LAUNCH_ARGV[@]}"
 	) >"$ARTIFACT_DIR/me3-launch.stdout.log" 2>"$ARTIFACT_DIR/me3-launch.stderr.log" &
 	echo $! >"$PID_FILE"

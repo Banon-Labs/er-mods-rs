@@ -475,6 +475,9 @@ if [[ "${RUNTIME_NO_TEARDOWN:-0}" == "1" ]]; then
   echo " END when done: use Elden Ring's native in-game quit flow"
   echo "============================================================================"
   cd "$GAME_DIR"
+  # Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise init
+  # (scripts/er-cpu-affinity.sh).
+  er_widen_affinity
   # me3 sets its own STEAM_COMPAT_* env.
   exec env \
     ER_QUICKLOAD_TELEMETRY_PATH="$TELEMETRY_PATH" \
@@ -518,6 +521,9 @@ fi
 
 (
   cd "$GAME_DIR"
+  # Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise init
+  # (scripts/er-cpu-affinity.sh).
+  er_widen_affinity
   ER_QUICKLOAD_TELEMETRY_PATH="$TELEMETRY_PATH" \
   ER_QUICKLOAD_BOOTSTRAP_PATH="$BOOTSTRAP_PATH" \
   ER_QUICKLOAD_BOOTSTRAP_STATE_PATH="$BOOTSTRAP_STATE_PATH" \

@@ -399,6 +399,14 @@ def main() -> int:
     if args.launch:
         if me3_path is None:
             fail("--launch requested, but me3 was not found; pass --me3 <path> or set ME3_EXE")
+        # Every CPU, not the caller's affinity (Linux only; the kernel keeps it inside the cgroup's
+        # cpuset). A game started from a narrowed mask dies in Wwise init under Wine, which refuses
+        # thread masks outside the process mask. This file ships alone, so it cannot use er_run_lib.
+        if hasattr(os, "sched_setaffinity"):
+            try:
+                os.sched_setaffinity(0, range(os.cpu_count() or 1))
+            except OSError as error:
+                emit(f"  warning:       could not widen CPU affinity: {error}")
         subprocess.run(
             [
                 str(me3_path),
