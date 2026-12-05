@@ -18,7 +18,9 @@
 # An ask for a change on GitHub (user correction 2026-11-28: mark ready, approve, merge, re-run, ...
 # about a PR, CI, a workflow or a repository; EXTERNAL_ACTION_RE, EXTERNAL_OBJECT_RE) is answered
 # only by a live wait that polls GitHub (POLL_CMD_RE) and names one of the PR numbers the ask or the
-# sentence before it names. The tag is then `ASKNORECEIVER:EXTERNAL:<sentence>`.
+# sentence before it names. The tag is then `ASKNORECEIVER:EXTERNAL:<sentence>`. A `for n in <PR
+# numbers>` loop names its list in each call that reads `$n`, and a PR the text names as already
+# merged or closed is not one the ask names.
 #
 # A hand-over split (scripts/kitty-user-command.py) whose command runs `gh pr ready|merge|close|
 # reopen` is such an ask whatever the prose says, while it is open (not consumed or closed) and its
@@ -305,6 +307,15 @@ for sentence, on_task_line in sentences(TABLE_ROW_RE.sub(" ", scrub(closing))):
     external = is_external
     if external:
         named_prs = {next(g for g in m.groups() if g) for m in PR_NUMBER_RE.finditer(context)}
+        # A PR the context names as already merged or closed is not the one the ask is about
+        # (cupcake_ready_ask_link.settled_numbers). 2026-12-04: "<one PR> (the DllMain SteamAPI fix)
+        # is already merged into main. The other seven are drafts waiting for you to mark them
+        # ready." demanded a poll of the merged one.
+        try:
+            import cupcake_ready_ask_link as _ready_link
+            named_prs -= _ready_link.settled_numbers(context)
+        except Exception:
+            pass
     break
 
 # --- the receiver ------------------------------------------------------------------------------
@@ -322,15 +333,35 @@ POLL_CMD_RE = re.compile(
 SHELL_SPLIT_RE = re.compile(r"[;&|\n`]|\$\(|\)")
 
 
+# A `for <var> in <list>` loop names the PRs of its list in every call that reads `$<var>`
+# (2026-12-04: `until for n in 693 694 ...; do [ "$(gh pr view $n --repo ... --json isDraft ...)" =
+# false ] && ... done; false; do sleep 60; done` polls seven PRs, and was not seen to poll any).
+FOR_LIST_RE = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s+in\s+([^;\n]*?)\s*(?:;|\n|\bdo\b)")
+NUMBER_TOKEN_RE = re.compile(r"(?<![\w.-])(\d+)(?![\w.-])")
+
+
+def _loop_lists(cmd):
+    lists = {}
+    for m in FOR_LIST_RE.finditer(cmd or ""):
+        lists.setdefault(m.group(1), set()).update(NUMBER_TOKEN_RE.findall(m.group(2)))
+    return lists
+
+
 def polls_named_state(cmd, prs):
     calls = [c for c in SHELL_SPLIT_RE.split(cmd or "") if POLL_CMD_RE.search(c)]
     if not calls:
         return False
     if not prs:
         return True
-    return any(
-        re.search(r"(?<![\w.-])" + n + r"(?![\w.-])", c) for c in calls for n in prs
-    )
+    lists = _loop_lists(cmd)
+    for c in calls:
+        polled = set(NUMBER_TOKEN_RE.findall(c))
+        for var, numbers in lists.items():
+            if re.search(r"\$(?:\{" + re.escape(var) + r"\}|" + re.escape(var) + r"(?!\w))", c):
+                polled |= numbers
+        if polled & set(prs):
+            return True
+    return False
 
 
 # A Bash a hook refused, one that finished and one whose finished notification came in any carrier

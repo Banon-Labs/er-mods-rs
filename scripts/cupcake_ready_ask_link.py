@@ -30,8 +30,11 @@ status table's cell said "waiting for you to mark cupcake-config #9 ready" on 20
 Which PRs the ask names: the PR references inside the matched act ("mark cupcake-config #9
 ready"), else those earlier in the same sentence ("#9 needs you to mark it ready"), else the nearest
 earlier sentence that names any ("I opened the fix as draft #N. It needs you to mark it ready."),
-else those later in the same sentence. A reference is "#N", "PR N", "pull N" or a pull URL, with an
-optional repository before it ("cupcake-config #9", "Banon-Labs/cupcake-config#9"). When the
+else those later in the same sentence. Outside the act, a PR the text names as already merged or
+closed is not counted (settled_refs): on 2026-12-04 a closer named one PR as already merged into
+main, then said "The other seven are drafts waiting for you to mark them ready." above a table
+linking all seven, and the guard halted on the merged one. A reference is "#N", "PR N", "pull N" or
+a pull URL, with an optional repository before it ("cupcake-config #9", "Banon-Labs/cupcake-config#9"). When the
 message names a repository, a link or a split for the same number in a different repository does
 not count. An ask that names no PR anywhere in the message ("I then open the draft PR and arm one
 loop that merges it once you mark it ready", 2026-11-28, before the PR existed) has nothing to link
@@ -127,6 +130,51 @@ def refs_in(text: str) -> list[Ref]:
     return out
 
 
+# A PR the message says is already merged or closed is not one it asks to have marked ready, so it
+# never stands in for a pronoun ("them") or an unnamed subject. On 2026-12-04 (session 6e062273) a
+# closer named one PR as already merged into main, then said "The other seven are drafts waiting for
+# you to mark them ready" above a table linking all seven, and the merged one was halted as unlinked.
+_SETTLED_STATE = (
+    r"(?:merged|closed|landed|abandoned|superseded|withdrawn|done|in\s+(?:main|master)\b)"
+)
+SETTLED_AFTER_RE = re.compile(
+    r"^\s*(?:\([^)]*\)\s*)?,?\s*(?:which\s+|that\s+)?"
+    r"(?:is|was|are|were|'s|has\s+been|have\s+been|got)\s+"
+    r"(?:(?:already|now|just|since|also|both|all)\s+)*(?:been\s+)?" + _SETTLED_STATE,
+    re.IGNORECASE,
+)
+SETTLED_BEFORE_RE = re.compile(
+    r"\b(?:already[\s-]+)?(?:merged|closed|landed|abandoned|superseded)\s+"
+    r"(?:(?:PR|pull\s+request|the)\s*)?$",
+    re.IGNORECASE,
+)
+
+
+def settled_refs(text: str) -> list[Ref]:
+    """The PRs `text` names as already merged or closed: "#12 (the fix) is already merged",
+    "#12 was closed", "I merged #12"."""
+    out: list[Ref] = []
+    for m in PR_REF_RE.finditer(text or ""):
+        if not (SETTLED_AFTER_RE.search(text[m.end():])
+                or SETTLED_BEFORE_RE.search(text[: m.start()])):
+            continue
+        for ref in refs_in(m.group(0)):
+            if ref not in out:
+                out.append(ref)
+    return out
+
+
+def settled_numbers(text: str) -> set[str]:
+    """PR numbers `text` names as already merged or closed (see settled_refs)."""
+    return {r.number for r in settled_refs(text)}
+
+
+def open_refs(text: str) -> list[Ref]:
+    """refs_in(text) without the PRs it names as already merged or closed."""
+    settled = settled_refs(text)
+    return [r for r in refs_in(text) if r not in settled]
+
+
 def scrub(text: str) -> str:
     """Blank what the message quotes rather than says: fenced code, backticked and double-quoted
     spans. Spans are replaced by a space so sentence and cell boundaries stay put."""
@@ -153,14 +201,17 @@ def ready_asks(closing: str) -> list[Ask]:
                   if not PAST_PERCEPTION_RE.search(s[: m.start()])), None)
         if m is None:
             continue
-        refs = refs_in(m.group("act")) or refs_in(s[: m.start("act")])
+        # Outside the act itself, a PR named as merged or closed is not the one asked about. The
+        # nearest earlier sentence that names a PR still ends the search when every PR it names is
+        # settled: the pronoun then points at PRs the message does not number.
+        refs = refs_in(m.group("act")) or open_refs(s[: m.start("act")])
         if not refs:
             for earlier in reversed(sentences[:i]):
-                refs = refs_in(earlier)
-                if refs:
+                if refs_in(earlier):
+                    refs = open_refs(earlier)
                     break
         if not refs:
-            refs = refs_in(s[m.end("act"):])
+            refs = open_refs(s[m.end("act"):])
         asks.append(Ask(s.strip(), refs))
     return asks
 
@@ -475,6 +526,16 @@ SPLIT_FAILED = _bash(
 )
 
 
+INCIDENT_699 = (
+    "All eight branches are on GitHub, and #699 (the DllMain SteamAPI fix) is already merged into "
+    "main. The other seven are drafts waiting for you to mark them ready. bo6xnq7qp is polling them "
+    "and will tell me as soon as one comes out of draft, so I can start its merge.\n\n"
+    "| PR | Change |\n|---|---|\n"
+    + "".join(f"| https://github.com/Banon-Labs/er-mods-rs/pull/{n} | change {n} |\n"
+              for n in (693, 694, 695, 696, 697, 698, 700))
+)
+
+
 def selftest() -> int:
     cases = [
         # (closing, events, halts, missing labels)
@@ -497,6 +558,19 @@ def selftest() -> int:
         ("The watcher did catch your undraft of #644, 14 s after you made it.", [], False, []),
         ("The loop saw you mark #645 ready, waited for CI to pass, and merged it.", [], False, []),
         ("I merge each one after you mark #643 ready.", [], True, ["#643"]),
+        # 2026-12-04, session 6e062273, verbatim but for the table's change column: one PR is named
+        # only as merged, and the seven the pronoun points at are linked in the table below it.
+        (INCIDENT_699, [], False, []),
+        ("#699 is already merged. The other seven are drafts waiting for you to mark them ready.",
+         [], False, []),
+        ("I merged #699. Please mark the rest ready.", [], False, []),
+        # A settled PR beside an open one: the open one still needs its link.
+        ("#699 is merged, and #700 is waiting for you to mark it ready.", [], True, ["#700"]),
+        ("#699 (the SteamAPI fix) was closed. #700 needs you to mark it ready.", [], True, ["#700"]),
+        # Named in the act itself, a PR is asked about whatever else the message says of it.
+        ("#699 is merged. Please mark #699 ready.", [], True, ["#699"]),
+        # "merge" in the future is no settled state.
+        ("I'll merge #643 as soon as you mark it ready.", [], True, ["#643"]),
         # A link in the same message, verbatim from 2026-12-01 20:30:57Z.
         ("The tail-guard fix is pushed and open as draft cupcake-config #9 "
          "(https://github.com/Banon-Labs/cupcake-config/pull/9). It needs you to mark it ready, and "

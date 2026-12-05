@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "open PRs for the two branches"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "#699 (the DllMain SteamAPI fix) is already merged into main. #701 is a draft waiting for you to mark it ready, and I will merge it then."}]}}
