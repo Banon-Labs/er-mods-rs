@@ -17,12 +17,32 @@ import argparse
 from pathlib import Path
 
 BASE = 0x140000000
+REPO = Path(__file__).resolve().parent.parent
+
+
+def default_image(name: str = "eldenring-deobf-1.17.2.bin") -> str:
+    """`name` beside the repo root, else beside the main checkout: the images are gitignored, so a
+    linked worktree (`.worktrees/<x>`, `.claude/worktrees/agent-*`) has no copy of its own."""
+    here = REPO / name
+    if here.exists():
+        return str(here)
+    git = REPO / ".git"
+    if git.is_file():
+        text = git.read_text(encoding="utf-8", errors="replace").strip()
+        if text.startswith("gitdir:"):
+            private = (REPO / text.split(":", 1)[1].strip()).resolve()
+            common = private / "commondir"
+            if common.is_file():
+                main_root = (private / common.read_text(encoding="utf-8").strip()).resolve().parent
+                if (main_root / name).exists():
+                    return str(main_root / name)
+    return str(here)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("target", help="target VA, e.g. 0x140240dc0")
-    ap.add_argument("--img", default=str(Path(__file__).resolve().parent.parent / "eldenring-deobf-1.17.2.bin"))
+    ap.add_argument("--img", default=default_image())
     ap.add_argument("--max", type=int, default=200, help="cap reported callers")
     a = ap.parse_args()
     target = int(a.target, 0)
