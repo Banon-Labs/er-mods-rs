@@ -98,6 +98,12 @@ signals:
   elden_ring_game_live:
     command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/elden_ring_game_live.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/elden_ring_game_live.sh"'
     timeout_seconds: 30
+  # Did the last turn merge a PR whose worktree is still on disk? Read by merged_pr_worktree.
+  # Registered for the timeout: a turn that merged asks `gh pr view` for each PR's state and head
+  # branch (the script stops asking at 10 s). Every other turn answers from the transcript alone.
+  last_assistant_merged_worktree:
+    command: 'bash "$(d="${CLAUDE_PROJECT_DIR:-}"; [ -f "$d/.cupcake/signals/last_assistant_merged_worktree.sh" ] || d="$(git rev-parse --show-toplevel 2>/dev/null)"; printf "%s" "$d")/.cupcake/signals/last_assistant_merged_worktree.sh"'
+    timeout_seconds: 15
 
   origin_main_oids:
     command: 'if [ -n "${CUPCAKE_ORIGIN_MAIN_OIDS_OVERRIDE:-}" ]; then printf "%s" "$CUPCAKE_ORIGIN_MAIN_OIDS_OVERRIDE"; else local_oid="$(git rev-parse --verify refs/remotes/origin/main 2>/dev/null || true)"; remote_oid="$(git ls-remote --exit-code origin refs/heads/main 2>/dev/null | cut -f1)"; printf "%s %s" "$local_oid" "$remote_oid"; fi'
