@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Dead angles: which attacks can hit a guarding player with the attacker's body outside the
-guard arc, and what an unblocked hit buys over a blocked one (bd er-effects-rs-7qdi).
+guard arc, and what an unblocked hit buys over a blocked one.
 
 Labels as in `docs/er-mechanics/*.md`: `VERIFIED` = regulation value or code read out of the
 executable (2.7.2.0 VAs in `eldenring-deobf-1.17.2.bin`, the named 1.16.2 dump's address in
@@ -45,8 +45,8 @@ Model of one attack against a guarding defender (`INFERRED` where marked):
               constructor's 720 (the same chain as the attacker's default, reach.md section 4).
               Whether a locked-on standing player turns toward the target through that path is
               also `INFERRED`. Every table is given for 0, 360 and 720 deg/s.
-    hold45    the guarding defender as the locked-on turn path runs it (`VERIFIED` 1.17.2, bd
-              er-effects-rs-7qdi part 4): while `stay_state` is set (act 9100, GuardCommonFunction)
+    hold45    the guarding defender as the locked-on turn path runs it (`VERIFIED` 1.17.2):
+              while `stay_state` is set (act 9100, GuardCommonFunction)
               0x1403c4500 tests the yaw of (physics orientation + turn request - last goal),
               wrapped to [-pi, pi]; strictly inside -[jm+0x18]..+[jm+0x1c] (45/45, HKS act 2015
               every guard update) the goal is the current orientation and nothing turns. Outside,
