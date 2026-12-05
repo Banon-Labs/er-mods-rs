@@ -468,8 +468,13 @@ def replay_orphan_cases() -> list[tuple[str, str, str]]:
     if f"<task-id>{A4}</task-id>" not in "".join(main_lines[26000:]) \
             or '"SubagentHandback"' not in agent_lines[REPLAY4_HANDBACK_LINE - 1]:
         return [("replay: the 2026-12-02 transcripts' lines moved", ALLOW, "line moved")]
+    # A4's transcript as it stood at the main cut: at 20:00 that day the kill of S4 woke A4 again,
+    # and those later lines (an assistant reply after the hand-back) did not exist at the TaskStop.
+    cutoff = max(json.loads(line).get("timestamp") or "" for line in main_lines if '"timestamp"' in line)
+    at_cut = next((i for i, line in enumerate(agent_lines)
+                   if (json.loads(line).get("timestamp") or "") > cutoff), len(agent_lines))
     out = []
-    for label, keep, want in (("after its hand-back", len(agent_lines), ALLOW),
+    for label, keep, want in (("after its hand-back", at_cut, ALLOW),
                               ("cut before its hand-back", REPLAY4_HANDBACK_LINE - 1, DENY)):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / REPLAY4.name
