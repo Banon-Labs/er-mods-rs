@@ -23,6 +23,12 @@
 #     a shell whose launch is acknowledged in a subagent's transcript (`cupcake_session_tasks.launches`).
 #     A finished agent, and a shell or monitor the main session started itself, are not judged.
 #
+#     Nor is an orphaned shell: one whose agent's transcript already holds its successful
+#     SubagentHandback, with nothing after it. 2026-12-02, session 9853a628: agent a69d22b5c9c48336e
+#     handed back its report while its moved-to-background glob b4o0x1znn kept running, and this
+#     guard refused the TaskStop the global GLOBAL-SUBAGENT-ORPHANED-SHELLS halt asked for. A shell
+#     whose agent is still working, or waiting before its report, is judged as before.
+#
 #     The override is the user's own last typed message asking for the stop: a stop, kill, close,
 #     cancel, abort or terminate verb in command position whose object is the target. A question
 #     never counts, and naming the target alone does not either.
