@@ -41,7 +41,7 @@ COLOR_EDITABLE_RAW = (1.00, 0.55, 0.10, 0.55)
 
 
 def write_open_script() -> None:
-    ADULT_OPEN_SCRIPT_PATH.write_text(  # pi-lens-ignore: python-thread-global-write python-path-traversal — fixed repo-local PowerShell helper path
+    ADULT_OPEN_SCRIPT_PATH.write_text(
         "& 'C:\\Program Files\\Blender Foundation\\Blender 4.4\\blender.exe' "
         f"'{ADULT_BLEND_PATH}'\n",
         encoding="utf-8",

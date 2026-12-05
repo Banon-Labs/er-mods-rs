@@ -268,7 +268,7 @@ Times are estimates from the measurements cited; disk figures from `du` on 2026-
 * `docs/agents/ghidra.md`: rewrite "Ghidra Runtime Dump: First-Pass RE Source" around one
   project, `ermaporch2720` on :8765, with addresses equal to runtime rvas plus `0x140000000`. Remove
   the 1.16.2 / 1.17.0 / 1.16.1 bullets, the shift-zero history, the `dump-deobf-shift.py` ban (the
-  script is gone) and the back-mapping recipe. In `docs/agents/disassembly-and-hooking.md`, "Colored Elden Ring Disassembly", drop
+  script is gone) and the back-mapping recipe. In `docs/agents/disassembly-and-hooking.md`, "Elden Ring Disassembly", drop
   the 1.16.2 `ER_DEOBF_BIN` caveat. Keep "Ghidra Shared Project Hygiene".
 * `docs/game-build.md`: replace "Names come from 1.16.2, addresses from 2.7.2.0" with "Names come
   from the 2.7.2.0 project", and add a step to "Moving to the next patch": build the next project

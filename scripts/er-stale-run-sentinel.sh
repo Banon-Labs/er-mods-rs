@@ -206,14 +206,12 @@ GAME_COMMS = ("eldenring.exe", "start_protected_game.exe")
 INERT_TOP_LEVEL = {
     "scripts",        # host-side helpers: frida scripts, launch gates, probe drivers, checks
     "docs",           # prose and recon notes
-    "tests",          # repo-level agent-guard tests (TypeScript); builds no DLL
     ".beads",         # issue tracker data
     ".cupcake",       # agent policy (Rego) and its tests
     ".github",        # workflow files
     ".githooks",      # git hooks
     ".claude",        # Claude Code settings, skills, and agent worktrees
     ".agents",        # agent configuration
-    ".pi",            # Pi harness configuration
 }
 
 
@@ -1190,7 +1188,6 @@ TOML
   expect_verdict "$REPO_ROOT/.beads/issues.jsonl" SKIP ".beads/ issue data"
   expect_verdict "$REPO_ROOT/.github/workflows/ci.yml" SKIP ".github/ workflow file"
   expect_verdict "$REPO_ROOT/.claude/settings.json" SKIP ".claude/ settings"
-  expect_verdict "$REPO_ROOT/tests/pi-continuation-guard.test.ts" SKIP "tests/ (builds no DLL)"
   # Crates that build real DLLs this profile does not load.
   expect_verdict "$REPO_ROOT/crates/er-armament-icons/src/lib.rs" SKIP "crate builds an UNLOADED DLL"
   expect_verdict "$REPO_ROOT/crates/er-input-harness/src/lib.rs" SKIP "input-harness crate not in this profile"
