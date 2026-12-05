@@ -93,7 +93,6 @@ portable	-	test-runtime-probe-contract.py	source/AST/text analysis only	policy
 portable	-	test-er-readiness-watch.py	source/AST/text analysis only	runtime-tools
 blocked	save-corpus	test-save-slot-oracle.py	one line: the .sl2 fixture is game-derived and uncommitted, so no slot is parsed	runtime-tools
 portable	-	test-detect-proc.py	source/AST/text analysis only	runtime-tools
-portable	-	test-semaphore-watchdog.py	source/AST/text analysis only	runtime-tools
 portable	-	test-input-harness-static.py	source/AST/text analysis only	runtime-tools
 portable	-	test-wall-of-text-classifier.py	source/AST/text analysis only	policy
 portable	-	test-beads-prime-size.py	source/AST/text analysis only	docs
@@ -102,7 +101,6 @@ portable	-	check-autoload-happy-path.py	source/AST/text analysis only	product
 portable	-	test-autoload-happy-path.py	source/AST/text analysis only	product
 portable	-	check-own-load-save-rejection-guard.py --selftest	source/AST/text analysis only	product
 portable	-	check-own-load-save-rejection-guard.py	source/AST/text analysis only	product
-portable	-	test-ifpe-finalization-proof.py	source/AST/text analysis only	product
 portable	-	check-save-suppression.py --selftest	source/AST/text analysis only	product
 portable	-	check-yk0j-runtime-proof.py --selftest	source/AST/text analysis only	product
 portable	-	check-user-release-package.py	source/AST/text analysis only	product

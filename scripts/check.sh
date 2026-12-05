@@ -1463,7 +1463,6 @@ python3 "$repo_root/scripts/test-runtime-probe-contract.py"
 python3 "$repo_root/scripts/test-er-readiness-watch.py"
 python3 "$repo_root/scripts/test-save-slot-oracle.py"
 python3 "$repo_root/scripts/test-detect-proc.py"
-python3 "$repo_root/scripts/test-semaphore-watchdog.py"
 python3 "$repo_root/scripts/test-input-harness-static.py"
 python3 "$repo_root/scripts/test-wall-of-text-classifier.py"
 # The other half of the challenged-convention guard. Its Rego suite pins what the policy does with
@@ -1502,22 +1501,15 @@ python3 "$repo_root/scripts/test-autoload-happy-path.py"
 # the nonzero recurrence semaphore so the 120,959-call identical-rejection loop cannot return.
 python3 "$repo_root/scripts/check-own-load-save-rejection-guard.py" --selftest
 python3 "$repo_root/scripts/check-own-load-save-rejection-guard.py"
-# Two gates that existed and ran nowhere (wired 2026-08-31), 0.08s for the pair.
+# A gate that existed and ran nowhere (wired 2026-08-31).
 #
-# The first is the test of another gate. `check-ifpe-finalization-proof.py` scores a live run's
-# artifacts, so it cannot run here; its test is fully synthetic tempdirs, asserts the four failure
-# strings in a red case and an empty verdict in a green one, and needs no game and no corpus.
-# Nothing ran it, so the scorer's own logic was unguarded. Control: making its `failures.append`
-# calls no-ops turns this red; rewording a failure message leaves it green.
-#
-# The second holds the line that a blind census cannot pass. `check-save-suppression.py` returns a
+# It holds the line that a blind census cannot pass. `check-save-suppression.py` returns a
 # single verdict by crossing an in-process census against an offline byte witness, and the branch
 # that matters is the one where the census reports zero writes while the bytes on disk moved -- it
 # must come back fail, not pass. Its ~20 red/green fixtures cover every verdict branch; only
 # `--selftest` runs here, because the scoring path needs a real run's telemetry and witness
 # snapshots. Control: forcing `evaluate()` to always return passed=True turns this red and names
 # `blind census` and `no offline witness` by branch; a comment-only edit stays green.
-python3 "$repo_root/scripts/test-ifpe-finalization-proof.py"
 python3 "$repo_root/scripts/check-save-suppression.py" --selftest
 python3 "$repo_root/scripts/check-yk0j-runtime-proof.py" --selftest
 python3 "$repo_root/scripts/check-user-release-package.py"
@@ -2270,7 +2262,6 @@ shellcheck "$repo_root/scripts/run-product-continue-direct-probe.sh"
 shellcheck "$repo_root/scripts/run-me3-product-smoke.sh"
 shellcheck "$repo_root/scripts/run-windows-proof-render-smoke.sh"
 shellcheck "$repo_root/scripts/run-portrait-dll-standalone-smoke.sh"
-shellcheck "$repo_root/scripts/build-invasion-warp-profile.sh"
 shellcheck "$repo_root/scripts/check-rust-build.sh"
 shellcheck "$repo_root/scripts/check-committed-compiles.sh"
 shellcheck "$repo_root/scripts/lib/cpu-courtesy.sh"

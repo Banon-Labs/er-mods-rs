@@ -12,7 +12,7 @@
 #   4. capture-samechar-3x.py --observe-only records the timeseries without teardowns.
 #
 # The resulting telemetry-timeseries.jsonl is the vanilla baseline for scripts/oracle-steadystate-diff.py
-# (steady-state) and scripts/oracle-compare.py (trajectory). REQUIRES: Steam running; correct GAME_DIR.
+# (steady-state). REQUIRES: Steam running; correct GAME_DIR.
 set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

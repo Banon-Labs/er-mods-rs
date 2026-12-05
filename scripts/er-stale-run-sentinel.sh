@@ -1059,7 +1059,7 @@ TOML
   echo "  -- must NOT tear down --"
   # Real false teardowns measured 2026-08-04.
   expect_verdict "$REPO_ROOT/scripts/frida-trace-ersc.py" SKIP "scripts/frida-trace-ersc.py (host-side frida)"
-  expect_verdict "$REPO_ROOT/scripts/frida-steam-matchmaking-trace.py" SKIP "scripts/frida-steam-matchmaking-trace.py"
+  expect_verdict "$REPO_ROOT/scripts/er-frida-watch.py" SKIP "scripts/er-frida-watch.py"
   expect_verdict "$REPO_ROOT/scripts/er-launch-gate.py" SKIP "scripts/er-launch-gate.py (pre-launch gate)"
   expect_verdict "$REPO_ROOT/.cupcake/policies/claude/idle_hold.rego" SKIP ".cupcake policy (not code)"
   expect_verdict "$REPO_ROOT/.cupcake/tests/idle_hold_test.rego" SKIP ".cupcake policy test"
