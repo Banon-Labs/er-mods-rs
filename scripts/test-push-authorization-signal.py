@@ -101,10 +101,13 @@ class Chain:
         self.n = 0
         self.head: str | None = None
 
-    def _add(self, entry: dict, on_chain: bool = True, uuid: str | None = None) -> dict:
+    def _add(self, entry: dict, on_chain: bool = True, uuid: str | None = None,
+             parent: dict | None = None) -> dict:
+        """Append `entry`, as a child of `parent` when given, else of the chain's head; it becomes
+        the head when `on_chain`."""
         self.n += 1
         entry["uuid"] = uuid or str(uuid_mod.uuid4())
-        entry["parentUuid"] = self.head
+        entry["parentUuid"] = parent["uuid"] if parent is not None else self.head
         entry.setdefault("isSidechain", False)
         entry["sessionId"] = "fixture"
         self.entries.append(entry)
@@ -122,21 +125,32 @@ class Chain:
         return self._add({"type": "assistant", "message": {"role": "assistant",
                           "content": [{"type": "text", "text": text}]}})
 
-    def use(self, tool_use_id: str, command: str) -> dict:
-        return self._add({"type": "assistant", "message": {"role": "assistant", "content": [
-            {"type": "tool_use", "id": tool_use_id, "name": "Bash", "input": {"command": command}}]}})
+    def use(self, tool_use_id: str, command: str, message_id: str | None = None) -> dict:
+        """A tool call. Calls made in one reply share its `message_id`, and Claude Code writes each
+        as the child of the one before (measured 2026-12-04, session 6e062273)."""
+        message = {"role": "assistant", "content": [
+            {"type": "tool_use", "id": tool_use_id, "name": "Bash", "input": {"command": command}}]}
+        if message_id is not None:
+            message["id"] = message_id
+        return self._add({"type": "assistant", "message": message})
 
-    def result(self, tool_use_id: str, text: str) -> dict:
+    def result(self, tool_use_id: str, text: str, parent: dict | None = None,
+               on_chain: bool = True) -> dict:
+        """A call's result. One of several calls in a reply hangs off its own `tool_use` entry
+        (`parent`), and only the result written last is on the chain."""
         return self._add({"type": "user", "message": {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": tool_use_id, "content": text}]}})
+            {"type": "tool_result", "tool_use_id": tool_use_id, "content": text}]}},
+            on_chain=on_chain, parent=parent)
 
-    def refused(self, tool_use_id: str, kind: str = "permission-rule", on_chain: bool = True) -> dict:
+    def refused(self, tool_use_id: str, kind: str = "permission-rule", on_chain: bool = True,
+                parent: dict | None = None) -> dict:
         """The result Claude Code writes for a call it refused before running it (measured 2026-10-20)."""
         text = ("PreToolUse:Bash hook error: This push carries changes under crates/ that have "
                 "never run.")
         return self._add({"type": "user", "message": {"role": "user", "content": [
             {"type": "tool_result", "content": text, "is_error": True, "tool_use_id": tool_use_id}]},
-            "toolUseResult": "Error: " + text, "toolDenialKind": kind}, on_chain=on_chain)
+            "toolUseResult": "Error: " + text, "toolDenialKind": kind}, on_chain=on_chain,
+            parent=parent)
 
     def failed(self, tool_use_id: str) -> dict:
         """A call that ran and exited non-zero: an error result with no denial kind."""
@@ -497,6 +511,36 @@ def main() -> int:
         c.use("toolu_r3", PUSH)
         expect("a fresh authorization message re-arms", sb.run(c, "toolu_r3", PUSH), "AUTHORIZED")
 
+        # --- one message of several phrases pays one push per phrase (2026-12-04) ---------------
+        OTHER = "git push origin other"
+        c = Chain()
+        c.human(f"authorize {sb.tip}\n\nauthorize {sb.other_tip}\n")
+        c.use("toolu_b1", PUSH)
+        expect("several phrases: the first tip's push", sb.run(c, "toolu_b1", PUSH), "AUTHORIZED")
+        c.result("toolu_b1", "pushed")
+        c.use("toolu_b2", OTHER)
+        expect("several phrases: the second tip's push", sb.run(c, "toolu_b2", OTHER), "AUTHORIZED")
+        c.result("toolu_b2", "pushed")
+        c.use("toolu_b3", PUSH)
+        expect("several phrases: each still pays for one push", sb.run(c, "toolu_b3", PUSH),
+               "DENIED", "already spent")
+
+        paste = (f'\n\n<pasted_content id="2e9d">\nauthorize {sb.other_tip}\n\n'
+                 f'authorize {sb.tip}\n</pasted_content id="2e9d">')
+        _, out = ask_then_push(sb, paste, "toolu_b4")
+        expect("a message that is one paste of phrases counts", out, "AUTHORIZED")
+
+        for i, reply in enumerate([
+                f"authorize {sb.tip}\nauthorize {sb.other_tip}\nthen merge them",
+                f'<pasted_content id="a">\nauthorize {sb.tip}\n</pasted_content id="b">',
+                f'push these\n<pasted_content id="a">\nauthorize {sb.tip}\n</pasted_content id="a">',
+                f'<pasted_content id="a">\nauthorize {sb.tip}\nand merge\n</pasted_content id="a">']):
+            _, out = ask_then_push(sb, reply, f"toolu_bx{i}")
+            expect(f"several phrases with other text deny: {i}", out, "DENIED")
+
+        _, out = ask_then_push(sb, f"authorize {sb.other_tip}\nauthorize {sb.main_tip}", "toolu_b5")
+        expect("several phrases, none the branch tip, deny", out, "DENIED", "none of which")
+
         # --- a push another policy denied never ran, so it spends nothing (2026-10-20) ----------
         c = Chain()
         c.human(f"authorize {sb.tip}")
@@ -590,6 +634,18 @@ def main() -> int:
         c.use("toolu_fd2", PUSH)
         expect("a refusal appended off the chain does not re-arm",
                sb.run(c, "toolu_fd2", PUSH), "DENIED", "already spent")
+
+        for kind in ("automode-blocked", "automode-unavailable"):
+            c = Chain()
+            c.human(f"authorize {sb.tip}")
+            c.use(f"toolu_am_{kind}1", PUSH)
+            sb.run(c, f"toolu_am_{kind}1", PUSH)
+            c.refused(f"toolu_am_{kind}1", kind=kind)
+            c.use(f"toolu_am_{kind}2", PUSH)
+            expect(f"a push the auto mode classifier refused ({kind}) leaves it usable",
+                   sb.run(c, f"toolu_am_{kind}2", PUSH), "AUTHORIZED")
+
+        parallel_replies(sb)
 
         # --- the authorization is somewhere other than the user's typed reply -------------------
         c = Chain()
@@ -779,6 +835,112 @@ def main() -> int:
         sb.close()
     print(f"\n{'FAILED: ' + ', '.join(FAILURES) if FAILURES else 'all push-authorization cases passed'}")
     return 1 if FAILURES else 0
+
+
+def parallel_replies(sb: Sandbox) -> None:
+    """A push among several calls of one reply, whose result is off the chain (2026-12-04).
+
+    Shapes as measured in session 6e062273 and over all of this project's transcripts: the reply's
+    `tool_use` entries each hang off the one before, each result hangs off its own `tool_use` entry,
+    and the conversation goes on from the result written last. There the push
+    `toolu_012PzD9GGsYo6rAFDqnsEa1k`, the middle of three calls, was refused with
+    `automode-unavailable` before it ran, and its retry was refused as still held.
+    """
+    def reply(c: Chain, stem: str, push_at: int, message_id: str) -> tuple[list[dict], str]:
+        uses = [c.use(f"toolu_{stem}{i}", PUSH if i == push_at else "git status", message_id)
+                for i in range(1, 4)]
+        return uses, f"toolu_{stem}{push_at}"
+
+    def state() -> list[dict]:
+        return [json.loads(l) for l in (sb.root / ".cupcake" / "state" /
+                                        "push-authorizations.jsonl").read_text().splitlines()]
+
+    # The incident: the middle call is the push, the last call's result is written last.
+    c = Chain()
+    c.human(f"authorize {sb.tip}\nauthorize {sb.other_tip}")
+    uses, push = reply(c, "pa", 2, "msg_pa")
+    expect("a push among parallel calls takes the authorization", sb.run(c, push, PUSH), "AUTHORIZED")
+    c.result("toolu_pa1", "clean", parent=uses[0], on_chain=False)
+    c.refused(push, kind="automode-unavailable", parent=uses[1], on_chain=False)
+    c.refused("toolu_pa3", kind="automode-unavailable")
+    c.attachment()
+    c.use("toolu_pa4", PUSH, "msg_pa_next")
+    expect("a parallel push refused before it ran leaves the authorization usable",
+           sb.run(c, "toolu_pa4", PUSH), "AUTHORIZED")
+    rec = state()[-1]
+    check("the takeover from the parallel call is recorded",
+          rec.get("tool_use_id") == "toolu_pa4" and rec.get("replaces") == push, repr(rec))
+
+    # The same, with the retry's own line not on disk yet, as in the main session.
+    c = Chain()
+    c.human(f"authorize {sb.tip}")
+    uses, push = reply(c, "ph", 2, "msg_ph")
+    sb.run(c, push, PUSH)
+    c.result("toolu_ph1", "clean", parent=uses[0], on_chain=False)
+    c.refused(push, kind="automode-unavailable", parent=uses[1], on_chain=False)
+    c.refused("toolu_ph3", kind="automode-unavailable")
+    c.attachment()
+    expect("the same, read from the newest entries before the retry's line lands",
+           sb.run(c, "toolu_ph4", PUSH), "AUTHORIZED")
+
+    # A call that ended before an earlier one: the push's `tool_use` entry is off the chain too.
+    c = Chain()
+    c.human(f"authorize {sb.tip}")
+    uses, push = reply(c, "pb", 2, "msg_pb")
+    sb.run(c, push, PUSH)
+    c.refused(push, kind="automode-blocked", parent=uses[1], on_chain=False)
+    c.result("toolu_pb3", "clean", parent=uses[2], on_chain=False)
+    c.result("toolu_pb1", "slept", parent=uses[0])
+    c.use("toolu_pb4", PUSH, "msg_pb_next")
+    expect("a refused push whose call is off the chain leaves it usable",
+           sb.run(c, "toolu_pb4", PUSH), "AUTHORIZED")
+
+    # A parallel push that ran keeps it.
+    c = Chain()
+    c.human(f"authorize {sb.tip}")
+    uses, push = reply(c, "pc", 2, "msg_pc")
+    sb.run(c, push, PUSH)
+    c.result(push, "Command running in background with ID: b3", parent=uses[1], on_chain=False)
+    c.result("toolu_pc1", "clean", parent=uses[0], on_chain=False)
+    c.result("toolu_pc3", "clean")
+    c.use("toolu_pc4", PUSH, "msg_pc_next")
+    expect("a parallel push that ran spent it", sb.run(c, "toolu_pc4", PUSH), "DENIED", "already spent")
+
+    # A refusal appended after the reply's results were written is not Claude Code's.
+    c = Chain()
+    c.human(f"authorize {sb.tip}")
+    uses, push = reply(c, "pd", 1, "msg_pd")
+    sb.run(c, push, PUSH)
+    c.result("toolu_pd2", "clean", parent=uses[1], on_chain=False)
+    c.result("toolu_pd3", "clean")
+    c.say("Next.")
+    c.refused(push, kind="automode-unavailable", parent=uses[0], on_chain=False)
+    c.use("toolu_pd4", PUSH, "msg_pd_next")
+    expect("a refusal of a parallel push appended after the boundary does not re-arm",
+           sb.run(c, "toolu_pd4", PUSH), "DENIED", "not in the transcript yet")
+
+    # A refusal appended while the calls ran stands beside the real result, which then counts
+    # for nothing either.
+    c = Chain()
+    c.human(f"authorize {sb.tip}")
+    uses, push = reply(c, "pe", 1, "msg_pe")
+    sb.run(c, push, PUSH)
+    c.refused(push, kind="automode-unavailable", parent=uses[0], on_chain=False)
+    c.result(push, "Command running in background with ID: b4", parent=uses[0], on_chain=False)
+    c.result("toolu_pe2", "clean", parent=uses[1], on_chain=False)
+    c.result("toolu_pe3", "clean")
+    c.use("toolu_pe4", PUSH, "msg_pe_next")
+    expect("a second result for a parallel push leaves its outcome unknown",
+           sb.run(c, "toolu_pe4", PUSH), "DENIED", "not in the transcript yet")
+
+    # A retry in the same reply cannot know the push's outcome.
+    c = Chain()
+    c.human(f"authorize {sb.tip}")
+    c.use("toolu_pf1", PUSH, "msg_pf")
+    sb.run(c, "toolu_pf1", PUSH)
+    c.use("toolu_pf2", PUSH, "msg_pf")
+    expect("a second push in the same reply is refused while the first's outcome is unknown",
+           sb.run(c, "toolu_pf2", PUSH), "DENIED", "not in the transcript yet")
 
 
 def large_cases(sb: Sandbox) -> None:

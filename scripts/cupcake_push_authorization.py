@@ -45,20 +45,38 @@ at this tool call, and nothing else:
    the attachment is `isMeta` and the entry is not a sidechain (`queued_prompt_text`). Queue
    operations and `last-prompt` entries never count. A block that is not text (a pasted image)
    still makes the message the user's last one, but no phrase can match it.
-3. The walk stops at the first genuine prompt. Its whole text, trimmed, must be `authorize <sha>`
-   with 7 to 40 hex digits. Anything else in the message denies.
+3. The walk stops at the first genuine prompt. Each of its non-blank lines, trimmed, must be
+   `authorize <sha>` with 7 to 40 hex digits, and one of those shas must start the branch tip.
+   Anything else in the message denies. A message that is wholly one paste is read inside its
+   `<pasted_content id="X">` ... `</pasted_content id="X">` wrapper (user, 2026-12-04, pasting
+   seven phrases in one message: "It will work as soon as you fix the push guard to accept
+   messages that only contain authorization messages"). See `authorized_shas`.
 4. The command must be exactly `git [-C <dir>] push [-u|--set-upstream] <remote> <branch>`: no
    shell operators, no other options, no refspec syntax (`+`, `:`), one branch, not main or master.
    The branch tip is read with `git rev-parse refs/heads/<branch>` in the target repository; the
    command text is never trusted for it. The tip must start with the authorized sha.
-5. One authorization buys one push that ran. The message uuid is recorded in
+5. One authorization line buys one push that ran. The message uuid and the sha are recorded in
    `.cupcake/state/push-authorizations.jsonl` (gitignored) with the tool call holding it. The same
    tool call again is allowed, because more than one hook may evaluate the same event; it is still
-   the same push. A different tool call is refused, unless the chain shows Claude Code refused the
-   holder before it ran (another policy denied it, or the user rejected it), or the pre-push hook
-   recorded a refund for it (it refused the push for a precondition such as a running game, before
-   any gate judged the content; `scripts/er-pre-push-clear.py`): then the new call takes the
-   authorization over and the record says which call it replaces. See `spend`.
+   the same push. A different tool call is refused, unless Claude Code recorded that it refused the
+   holder before it ran (another policy denied it, the user rejected it, or the auto mode
+   classifier blocked it or gave no verdict), or the pre-push hook recorded a refund for it (it
+   refused the push for a precondition such as a running game, before any gate judged the content;
+   `scripts/er-pre-push-clear.py`): then the new call takes the authorization over and the record
+   says which call it replaces. See `spend`.
+   The holder's result is read from the chain when it is there. A holder issued in parallel with
+   other calls in one reply has its result off the chain: Claude Code hangs each result off its own
+   `tool_use` entry and goes on from the result it wrote last (2026-12-04, session 6e062273: the
+   push `toolu_012PzD9GGsYo6rAFDqnsEa1k`, the middle of three calls, was refused before it ran with
+   `automode-unavailable`, and its retry was refused as held "by another push whose outcome is not
+   in the transcript yet"). Such a result counts only when the batch's result on the chain stands
+   after it in the file, and it is the only result for that call anywhere in the file. Claude Code
+   writes every result of a batch before the one the chain goes on from (measured over 5,762
+   batches), so the real result is always there by then, and a line anyone else appends either
+   lands after that boundary or makes a second result for the call; both leave the outcome
+   unknown. See `side_result`. When the pending call's own line is not on disk yet, the chain is
+   walked from the newest entries (`chain_in`), which already trusts what is newest, and this adds
+   nothing a forged line could not already do there.
 
 What this cannot stop, stated plainly: the transcript is a file owned by the same user the agent's
 shell runs as. Appending to it achieves nothing (point 1), and
@@ -86,6 +104,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 STATE_FILE = REPO_ROOT / ".cupcake" / "state" / "push-authorizations.jsonl"
 
 AUTH_RE = re.compile(r"authorize ([0-9a-fA-F]{7,40})")
+PASTE_RE = re.compile(r'<pasted_content id="([^"\n]*)">\n?(.*)\n?</pasted_content id="\1">', re.S)
 PROTECTED_BRANCHES = {"main", "master", "HEAD"}
 HUMAN_PROMPT_SOURCES = {"typed", "queued"}
 SHELL_META = set(";&|<>()`$\n\r\\*?[]{}~!#")
@@ -375,8 +394,9 @@ class TranscriptIndex:
         self.check_unique_uuids()
         return True
 
-    def holders(self, tool_use_id: str) -> list[dict]:
-        """Every entry holding that tool call, in file order."""
+    def _lines_naming(self, tool_use_id: str) -> set[int]:
+        """The start of every line that can name that tool call id: each line spelling it plainly,
+        and each `\\u` line scanned so far."""
         needle, starts = plain_tool_use_id(tool_use_id), set(self.escaped)
         if tool_use_id in self.plain_hits:
             starts.update(self.bounds(i)[0] for i in self.plain_hits[tool_use_id])
@@ -386,9 +406,27 @@ class TranscriptIndex:
                 start, end = self.bounds(i)
                 starts.add(start)
                 pos = end + 1
+        return starts
+
+    def holders(self, tool_use_id: str) -> list[dict]:
+        """Every entry holding that tool call, in file order."""
+        starts = self._lines_naming(tool_use_id)
         self.asked_tools[tool_use_id] = starts
         return [e for s in sorted(starts)
                 if (e := self.entry(s)) is not None and holds_tool_use(e, tool_use_id)]
+
+    def naming(self, tool_use_id: str, test) -> list[dict]:
+        """Every entry for which `test(entry, tool_use_id)` holds, in file order.
+
+        For questions asked once the walk is final (`side_result`): unlike `holders`, nothing
+        here can send the caller to walk again.
+        """
+        return [e for s in sorted(self._lines_naming(tool_use_id))
+                if (e := self.entry(s)) is not None and test(e, tool_use_id)]
+
+    def start(self, entry: dict) -> int | None:
+        """Where `entry`'s line starts, for an entry this index parsed."""
+        return self.start_of.get(id(entry))
 
     def _index_keys(self) -> set[str]:
         """Every plain `"uuid"` key's value, from one C-level scan (no per-match Python)."""
@@ -597,6 +635,27 @@ def holds_tool_use(entry: dict, tool_use_id: str) -> bool:
     )
 
 
+def tool_result_blocks(entry: dict) -> list[dict]:
+    """The tool_result blocks of a `type: user` entry (none for any other entry)."""
+    if entry.get("type") != "user" or not isinstance(entry.get("message"), dict):
+        return []
+    content = entry["message"].get("content")
+    if not isinstance(content, list):
+        return []
+    return [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"]
+
+
+def holds_tool_result(entry: dict, tool_use_id: str) -> bool:
+    return any(b.get("tool_use_id") == tool_use_id for b in tool_result_blocks(entry))
+
+
+def message_id(entry: dict) -> str | None:
+    """The API message id an assistant entry belongs to: one reply's blocks share it."""
+    message = entry.get("message")
+    mid = message.get("id") if isinstance(message, dict) else None
+    return mid if isinstance(mid, str) and mid else None
+
+
 def prompt_text(entry: dict) -> str | None:
     """The text of a genuine user prompt, or None when the entry is anything else.
 
@@ -671,6 +730,13 @@ def last_prompt(path: str, tool_use_id: str, deadline: float) -> tuple[str, str]
 
 def prompt_and_chain(path: str, tool_use_id: str, deadline: float) -> tuple[str, str, list[dict]]:
     """`last_prompt`, plus every entry on the chain from this tool call back to that prompt."""
+    message_uuid, text, chain, _index = prompt_chain_index(path, tool_use_id, deadline)
+    return message_uuid, text, chain
+
+
+def prompt_chain_index(path: str, tool_use_id: str,
+                       deadline: float) -> tuple[str, str, list[dict], TranscriptIndex]:
+    """`prompt_and_chain`, plus the index of the snapshot it was read from (`side_result`)."""
     # The tool_use line and the PreToolUse hook race: measured 2026-10-14 on Claude Code 2.1.281, a
     # subagent's lines landed 0.10-0.11 s after their `timestamp` while its hooks started within
     # 10 ms, and the main session can be later still. So a missing line is looked for in what gets
@@ -718,15 +784,16 @@ def _read_from(snapshot: Snapshot) -> tuple:
     return snapshot.identity, len(snapshot.data)
 
 
-def _answer_or_refusal(snapshot: Snapshot, tool_use_id: str) -> tuple[str, str, list[dict]] | Refused:
-    """`prompt_and_chain`'s answer from the bytes `snapshot` holds now, or the refusal it raised."""
+def _answer_or_refusal(snapshot: Snapshot,
+                       tool_use_id: str) -> tuple[str, str, list[dict], TranscriptIndex] | Refused:
+    """`prompt_chain_index`'s answer from the bytes `snapshot` holds now, or the refusal it raised."""
     index = TranscriptIndex(snapshot.data, carriage=snapshot.carriage,
                             plain_hits={tool_use_id: list(snapshot.hits)})
     try:
         while True:
             found = chain_in(index, tool_use_id)
             if index.covers(found[2]):
-                return found
+                return (*found, index)
     except Refused as r:
         return r
 
@@ -816,40 +883,141 @@ def suggestion_reason(chain: list[dict]) -> str | None:
 
 # --- one push per authorization ----------------------------------------------------------------
 
-# `toolDenialKind` values for a call refused before it ran (measured 2026-10-20 over 553 refusals):
-# a hook or permission rule, or the user's no. Not `cancelled`: an interrupt can land on a push
-# already running.
-NOT_RUN_DENIAL_KINDS = {"permission-rule", "user-rejected"}
+# `toolDenialKind` values for a call refused before it ran. Measured 2026-12-04 over all 304
+# transcripts and subagent transcripts in this project: `permission-rule` (870, a hook or a
+# permission rule), `user-rejected` (10, the user's no at the prompt), `automode-blocked` (9, "Permission
+# for this action was denied by the Claude Code auto mode classifier") and `automode-unavailable` (3,
+# "The server-side auto mode classifier gave no verdict for Bash ... Issue the Bash call again"):
+# each is a permission decision, made before the call starts. Not `cancelled` (3, "The user doesn't
+# want to take this action right now"): an interrupt can land on a push already running.
+NOT_RUN_DENIAL_KINDS = {"permission-rule", "user-rejected", "automode-blocked", "automode-unavailable"}
 
 
-def call_outcome(chain: list[dict], tool_use_id: str) -> bool | None:
-    """Whether `tool_use_id` ran, read only from entries on this tool call's own chain.
+def tool_result(chain: list[dict], tool_use_id: str,
+                index: TranscriptIndex | None = None) -> tuple[int, dict] | None:
+    """(position in `chain`, entry) of the result Claude Code wrote for that call, or None.
+
+    The result is read from the chain when it is there. Otherwise, given the `index` the chain was
+    walked in, a result off the chain counts when `side_result` can vouch for it; the position is
+    then that of the chain entry that vouches for it, and every chain entry before that position is
+    newer than the result.
+    """
+    if any(holds_tool_use(e, tool_use_id) for e in chain):
+        for i, e in enumerate(chain):
+            if holds_tool_result(e, tool_use_id):
+                return i, e
+    return side_result(index, chain, tool_use_id) if index is not None else None
+
+
+def side_result(index: TranscriptIndex, chain: list[dict], tool_use_id: str) -> tuple[int, dict] | None:
+    """(position of the boundary in `chain`, entry) of a parallel call's result off the chain.
+
+    When one reply holds several tool calls, Claude Code writes their `tool_use` entries one after
+    another, each the parent of the next, then each call's result as a child of its own `tool_use`
+    entry, in the order the calls end; the conversation goes on from the result written last. So
+    the chain passes the batch's `tool_use` entries up to the call that ended last, then its result,
+    and the other results, with any `tool_use` entry after that call's, hang off it. Measured
+    2026-12-04 over all 304 transcripts in this project: every one of 56,411 results is the child of
+    its own `tool_use` entry, and in each of 5,762 batches whose conversation went on, no result of
+    the batch lies in the file after the batch's result on the chain (in 203 of them the call that
+    ended last was not the batch's last, which put later `tool_use` entries off the chain too).
+
+    That result on the chain is the boundary. Every result Claude Code wrote for the batch lies
+    before it, so the call's own result is there when the boundary is. The off-chain result counts
+    when the call's `tool_use` entry is the only one in the file, its reply is on the chain, the
+    chain entry after that reply's newest chain entry is a result of the batch (the boundary), and
+    exactly one entry in the whole file holds a result for the call: it lies between the call's
+    `tool_use` entry and the boundary, and is that entry's child. A result anyone else appended can
+    only add a second one, which leaves the outcome unknown, or lie after the boundary, which
+    leaves it unknown too. Without the boundary on the chain (this call is in the same reply, or the
+    reply's results are not all written) nothing off the chain is read.
+
+    2026-12-04, session 6e062273: three Bash calls in one reply, the middle one a push this signal
+    had admitted; Claude Code refused it before it ran (`automode-unavailable`), its result hung off
+    its own `tool_use` entry, and the retry was refused as held "by another push whose outcome is not
+    in the transcript yet".
+    """
+    uses = index.naming(tool_use_id, holds_tool_use)
+    if len(uses) != 1:
+        return None
+    use = uses[0]
+    reply = message_id(use)
+    if reply is None:
+        return None
+    newest = next((i for i, e in enumerate(chain)
+                   if e.get("type") == "assistant" and message_id(e) == reply), None)
+    if not newest:  # the reply is not on the chain, or nothing on the chain is newer than it
+        return None
+    boundary = chain[newest - 1]
+    batch = [b.get("id") for b in (chain[newest].get("message") or {}).get("content") or []
+             if isinstance(b, dict) and b.get("type") == "tool_use"]
+    if not any(isinstance(t, str) and holds_tool_result(boundary, t) for t in batch):
+        return None
+    use_at, boundary_at = index.start(use), index.start(boundary)
+    if use_at is None or boundary_at is None or use_at < index.region:
+        return None
+    results = index.naming(tool_use_id, holds_tool_result)
+    if len(results) != 1:
+        return None
+    result = results[0]
+    at = index.start(result)
+    if at is None or not use_at < at < boundary_at or result.get("parentUuid") != use.get("uuid"):
+        return None
+    return newest - 1, result
+
+
+def call_outcome(chain: list[dict], tool_use_id: str,
+                 index: TranscriptIndex | None = None) -> bool | None:
+    """Whether `tool_use_id` ran, read from the result Claude Code wrote for it (`tool_result`).
 
     True: it ran (it has a result that is not a refusal). False: Claude Code refused it before it
-    ran. None: it has no result on the chain yet -- still running, or issued in parallel with this
-    one -- which the caller treats as having run. Only chain entries count, so a refusal appended to
-    the transcript by anyone but Claude Code is never read (see point 1 of the module docstring).
+    ran. None: no result Claude Code wrote can be found yet -- still running, or issued in parallel
+    with this one -- which the caller treats as having run. A refusal appended to the transcript by
+    anyone but Claude Code is never read (point 1 of the module docstring; `side_result` says why
+    that holds for a result off the chain).
     """
-    if not any(holds_tool_use(e, tool_use_id) for e in chain):
+    found = tool_result(chain, tool_use_id, index)
+    if found is None:
         return None
-    for e in chain:
-        if e.get("type") != "user":
+    _, entry = found
+    results = tool_result_blocks(entry)
+    # `toolDenialKind` belongs to the entry, so it can only describe a result that is alone.
+    refused = (len(results) == 1 and results[0].get("is_error") is True
+               and entry.get("toolDenialKind") in NOT_RUN_DENIAL_KINDS)
+    return not refused
+
+
+def authorized_shas(text: str) -> list[str] | None:
+    """The lowercase shas a message authorizes, in order, or None when it is not only phrases.
+
+    Every non-blank line must be `authorize <sha>` on its own. A message that is one paste and
+    nothing else is judged by what was pasted: Claude Code stores it wrapped in a
+    `<pasted_content>` tag pair whose ids match.
+    """
+    text = text.strip()
+    pasted = PASTE_RE.fullmatch(text)
+    if pasted:
+        text = pasted.group(2)
+    shas: list[str] = []
+    for line in text.splitlines():
+        if not line.strip():
             continue
-        content = (e.get("message") or {}).get("content")
-        if not isinstance(content, list):
-            continue
-        results = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"]
-        if not any(b.get("tool_use_id") == tool_use_id for b in results):
-            continue
-        # `toolDenialKind` belongs to the entry, so it can only describe a result that is alone.
-        refused = (len(results) == 1 and results[0].get("is_error") is True
-                   and e.get("toolDenialKind") in NOT_RUN_DENIAL_KINDS)
-        return not refused
-    return None
+        m = AUTH_RE.fullmatch(line.strip())
+        if m is None:
+            return None
+        if m.group(1).lower() not in shas:
+            shas.append(m.group(1).lower())
+    return shas or None
+
+
+def same_authorization(rec: dict, message_uuid: str, sha: str) -> bool:
+    """`rec` holds this message's authorization of `sha`. A record from before a message could
+    carry several phrases has no `sha`, and its message carried only one."""
+    return rec.get("message_uuid") == message_uuid and rec.get("sha", sha) == sha
 
 
 def spend(message_uuid: str, tool_use_id: str, branch: str, tip: str,
-          ran=lambda _tool_use_id: True) -> str | None:
+          ran=lambda _tool_use_id: True, sha: str | None = None) -> str | None:
     """Record the spend; None when this push may go, else the reason it may not.
 
     A spend is recorded at PreToolUse, before the push runs, so that two pushes can never both
@@ -859,8 +1027,10 @@ def spend(message_uuid: str, tool_use_id: str, branch: str, tip: str,
     the last record for a message names the call currently holding it, and a different call may
     take it over only when `ran(holder)` is False, meaning Claude Code recorded the holder as
     refused before it ran. A holder that ran, or whose outcome is not known yet, keeps it: one
-    authorization still pays for exactly one push that ran.
+    authorization still pays for exactly one push that ran. With several phrases in one message,
+    each `sha` is its own authorization.
     """
+    sha = sha or tip
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(STATE_FILE, "a+", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -872,10 +1042,10 @@ def spend(message_uuid: str, tool_use_id: str, branch: str, tip: str,
                 rec = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(rec, dict) and rec.get("message_uuid") == message_uuid:
+            if isinstance(rec, dict) and same_authorization(rec, message_uuid, sha):
                 holders.append(rec.get("tool_use_id"))
                 refunded = bool(rec.get("refunded"))
-        record = {"message_uuid": message_uuid, "tool_use_id": tool_use_id,
+        record = {"message_uuid": message_uuid, "sha": sha, "tool_use_id": tool_use_id,
                   "branch": branch, "tip": tip, "at": time.time()}
         if holders:
             holder = holders[-1]
@@ -929,8 +1099,8 @@ def decide(event: dict, started: float) -> None:
     if not isinstance(tool_use_id, str) or not tool_use_id:
         raise Refused("the event names no tool call", branch, tip)
     try:
-        message_uuid, text, chain = prompt_and_chain(path, tool_use_id,
-                                                     started + LOCATE_DEADLINE_SECONDS)
+        message_uuid, text, chain, index = prompt_chain_index(path, tool_use_id,
+                                                              started + LOCATE_DEADLINE_SECONDS)
     except Refused as r:
         raise Refused(r.reason, branch, tip)
     # Read the tip again: the transcript step may have waited seconds, and the tip compared with
@@ -938,15 +1108,17 @@ def decide(event: dict, started: float) -> None:
     tip = branch_tip(repo, branch)
     if tip is None:
         raise Refused(f"no local branch `{branch}` in {repo}", branch)
-    m = AUTH_RE.fullmatch(text.strip())
-    if m is None:
+    shas = authorized_shas(text)
+    if shas is None:
         raise Refused(suggestion_reason(chain) or "the user's last message is not an authorization",
                       branch, tip)
-    if not tip.startswith(m.group(1).lower()):
-        raise Refused(f"the user authorized {m.group(1)}, which is not the tip of `{branch}`",
+    sha = next((s for s in shas if tip.startswith(s)), None)
+    if sha is None:
+        which = "which is not" if len(shas) == 1 else "none of which is"
+        raise Refused(f"the user authorized {', '.join(shas)}, {which} the tip of `{branch}`",
                       branch, tip)
     refusal = spend(message_uuid, tool_use_id, branch, tip,
-                    ran=lambda holder: call_outcome(chain, holder))
+                    ran=lambda holder: call_outcome(chain, holder, index), sha=sha)
     if refusal is not None:
         raise Refused(refusal, branch, tip)
     emit("AUTHORIZED", branch, tip, message_uuid)

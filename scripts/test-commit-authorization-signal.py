@@ -341,6 +341,36 @@ def one_landed_commit(sb: Sandbox) -> None:
     expect("an interrupted commit keeps it held",
            sb.run(c, "toolu_c2", COMMIT, cwd=repo), "DENIED", "DENIED", "interrupted")
 
+    # A commit among parallel calls of one reply: its result hangs off its own `tool_use` entry,
+    # off the chain, which goes on from the result written last (2026-12-04, session 6e062273).
+    repo = sb.new_repo()
+    c = Chain()
+    c.human(AUTH)
+    first = c.use("toolu_q1", "git status", "msg_q")
+    held = c.use("toolu_q2", COMMIT, "msg_q")
+    expect("a commit among parallel calls is authorized",
+           sb.run(c, "toolu_q2", COMMIT, cwd=repo), "AUTHORIZED", None)
+    c.use("toolu_q3", "git log", "msg_q")
+    c.result("toolu_q1", "clean", parent=first, on_chain=False)
+    c.refused("toolu_q2", kind="automode-unavailable", parent=held, on_chain=False)
+    c.refused("toolu_q3", kind="automode-unavailable")
+    c.use("toolu_q4", COMMIT, "msg_q_next")
+    expect("a retry after a parallel commit refused before it ran takes it over",
+           sb.run(c, "toolu_q4", COMMIT, cwd=repo), "AUTHORIZED", None)
+
+    repo = sb.new_repo()
+    c = Chain()
+    c.human(AUTH)
+    held = c.use("toolu_q5", COMMIT, "msg_q2")
+    sb.run(c, "toolu_q5", COMMIT, cwd=repo)
+    c.use("toolu_q6", "git log", "msg_q2")
+    c.result("toolu_q6", "log")
+    c.say("Next.")
+    c.refused("toolu_q5", kind="automode-unavailable", parent=held, on_chain=False)
+    c.use("toolu_q7", COMMIT, "msg_q2_next")
+    expect("a refusal of a parallel commit appended after the boundary does not free it",
+           sb.run(c, "toolu_q7", COMMIT, cwd=repo), "DENIED", "DENIED", "has not finished")
+
     # A backgrounded commit: its result arrives at once, its outcome in a later notification.
     repo = sb.new_repo()
     c = Chain()

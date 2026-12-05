@@ -799,9 +799,10 @@ no longer governs commits.
    context, never an instruction to update the remote.
 
    **The one exception (user directive 2026-10-07): an exact `authorize <sha>` reply.** The agent
-   may push one branch if and only if the user's most recent typed message is exactly
-   `authorize <sha>` -- nothing else in the message -- and `<sha>` (7 to 40 hex digits) is a
-   prefix of that branch's current local tip. To get one, name the branch and give the user the
+   may push one branch if and only if the user's most recent typed message is made only of
+   `authorize <sha>` lines -- nothing else in the message, though one paste of them counts -- and
+   one `<sha>` (7 to 40 hex digits) is a prefix of that branch's current local tip. Each line pays
+   for one push (user, 2026-12-04: "accept messages that only contain authorization messages"). To get one, name the branch and give the user the
    phrase with the full tip sha: `authorize <git rev-parse refs/heads/<branch>>`. The push must
    then be the plain form `git push [-u] <remote> <branch>` (or `git -C <repo> push ...`) and
    nothing else in the command; run it in the background, because the pre-push hook runs the full

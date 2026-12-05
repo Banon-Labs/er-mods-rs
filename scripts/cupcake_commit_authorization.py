@@ -92,8 +92,11 @@ with `rebase (abort)`, `branch: Reset` and `checkout:` entries, and the retry wa
 "already spent" though no commit had been made.
 
 A different call is refused while the holder's commit landed (above) and while the holder has not
-finished: no result on the chain yet, an interrupted result, or a backgrounded run whose task
-notification has not arrived. A holder that finished without landing a commit lets the new call
+finished: no result yet, an interrupted result, or a backgrounded run whose task notification has
+not arrived. The holder's result is read as the push reader reads it
+(`cupcake_push_authorization.tool_result`): from the chain, or, for a holder issued in parallel with
+other calls in one reply, off the chain when `side_result` vouches for it. A holder that finished
+without landing a commit lets the new call
 take the message over, and the record says which call it replaces. That covers a commit another
 policy refused before it ran (2026-10-20, and 2026-12-03 above) and one the pre-commit hook rejected
 (2026-10-21, session e75d8996: the reply was spent on `toolu_018ZgyazJW1ySE2LDBbg42qd`, whose hook
@@ -390,8 +393,9 @@ def walk(start: dict, by_uuid) -> tuple[str, str, list[dict]] | None:
             return None
 
 
-def locate(path: str, tool_use_id: str) -> tuple[str, str, list[dict]]:
-    """(uuid, text, chain) of the last prompt the user typed before this tool call.
+def locate(path: str, tool_use_id: str) -> tuple[str, str, list[dict], shared.TranscriptIndex]:
+    """(uuid, text, chain, index) of the last prompt the user typed before this tool call, with
+    the index the chain was walked in (a holder's result off the chain is read through it).
 
     The file is mapped once and only the lines the answer needs are parsed
     (`cupcake_push_authorization.TranscriptIndex`): parsing all of a 183 MB transcript is what ran
@@ -402,7 +406,7 @@ def locate(path: str, tool_use_id: str) -> tuple[str, str, list[dict]]:
     while True:
         found = chain_in(index, tool_use_id)
         if index.covers(found[2]):
-            return found
+            return (*found, index)
 
 
 def chain_in(by_uuid, tool_use_id: str) -> tuple[str, str, list[dict]]:
@@ -439,18 +443,20 @@ def not_phrase_reason(chain: list[dict]) -> str:
     return suggestion_reason(chain) or "the user's last message is not `authorize commit`"
 
 
-def result_entry(chain: list[dict], tool_use_id: str) -> tuple[int, dict, dict] | None:
-    """(position in `chain`, entry, block) of that call's tool_result, or None."""
-    for i, e in enumerate(chain):
-        if e.get("type") != "user":
-            continue
-        content = (e.get("message") or {}).get("content")
-        if not isinstance(content, list):
-            continue
-        for b in content:
-            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") == tool_use_id:
-                return i, e, b
-    return None
+def result_entry(chain: list[dict], tool_use_id: str,
+                 index=None) -> tuple[int, dict, dict] | None:
+    """(position in `chain`, entry, block) of that call's tool_result, or None.
+
+    Read by `shared.tool_result`: from the chain, or, for a call issued in parallel with others in
+    one reply, off the chain when `shared.side_result` vouches for it (2026-12-04, session
+    6e062273); the position is then that of the chain entry that vouches for it.
+    """
+    found = shared.tool_result(chain, tool_use_id, index)
+    if found is None:
+        return None
+    position, entry = found
+    block = next(b for b in shared.tool_result_blocks(entry) if b.get("tool_use_id") == tool_use_id)
+    return position, entry, block
 
 
 def block_text(block: dict) -> str:
@@ -489,17 +495,15 @@ def task_ended(newer: list[dict], tool_use_id: str, task_id: str | None) -> bool
     return False
 
 
-def holder_finished(chain: list[dict], tool_use_id: str) -> bool:
-    """Whether that tool call has finished, read only from entries on this call's own chain.
+def holder_finished(chain: list[dict], tool_use_id: str, index=None) -> bool:
+    """Whether that tool call has finished, read from the result Claude Code wrote for it.
 
     Finished: it has a result that is not an interrupt and not a background launch, or it was
     launched in the background and a later notification says the task ended. Anything else -- no
     result yet, an interrupt (the process may still be finishing), a background task with no
     notification -- is not known to have finished.
     """
-    if not any(shared.holds_tool_use(e, tool_use_id) for e in chain):
-        return False
-    found = result_entry(chain, tool_use_id)
+    found = result_entry(chain, tool_use_id, index)
     if found is None:
         return False
     position, entry, block = found
@@ -558,12 +562,12 @@ def landed(rec: dict) -> str | None:
     return None
 
 
-def spent_reason(rec: dict, chain: list[dict]) -> str | None:
+def spent_reason(rec: dict, chain: list[dict], index=None) -> str | None:
     """Why the message `rec` holds can pay for no more commits or lints, or None while it is live."""
     holder = rec.get("tool_use_id")
     # Claude Code refused the holder before it ran (`shared.call_outcome` is False only then), so it
     # landed nothing, whatever moved `HEAD` since (2026-12-03, see the module docstring).
-    if isinstance(holder, str) and shared.call_outcome(chain, holder) is False:
+    if isinstance(holder, str) and shared.call_outcome(chain, holder, index) is False:
         return None
     if "state" not in rec:
         # Written before commits were judged by their repository.
@@ -571,30 +575,30 @@ def spent_reason(rec: dict, chain: list[dict]) -> str | None:
     return landed(rec)
 
 
-def take_over_refusal(rec: dict, chain: list[dict]) -> str | None:
+def take_over_refusal(rec: dict, chain: list[dict], index=None) -> str | None:
     """Why another call may not take the message from `rec`'s holder, or None when it may."""
-    reason = spent_reason(rec, chain)
+    reason = spent_reason(rec, chain, index)
     if reason is not None:
         return reason
     holder = rec.get("tool_use_id")
-    if "state" in rec and not holder_finished(chain, str(holder)):
+    if "state" in rec and not holder_finished(chain, str(holder), index):
         return (f"that `authorize commit` is held by commit {holder}, which has not finished or "
                 "was interrupted, so whether it lands is not known yet")
     return None
 
 
-def live_reason(message_uuid: str, chain: list[dict]) -> str | None:
+def live_reason(message_uuid: str, chain: list[dict], index=None) -> str | None:
     """None while the message can still pay for a commit (lints may run), else why it cannot."""
     try:
         with open(state_file(), encoding="utf-8") as fh:
             records = records_for(fh, message_uuid)
     except OSError:
         return None
-    return spent_reason(records[-1], chain) if records else None
+    return spent_reason(records[-1], chain, index) if records else None
 
 
 def spend(message_uuid: str, tool_use_id: str, directory: str, state: dict,
-          chain: list[dict]) -> str | None:
+          chain: list[dict], index=None) -> str | None:
     """Record this commit against the message: None when it may go, else why it may not."""
     path = state_file()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -610,7 +614,7 @@ def spend(message_uuid: str, tool_use_id: str, directory: str, state: dict,
                 return None  # the same call evaluated again, by a second hook
             if any(r.get("tool_use_id") == tool_use_id for r in records):
                 return "that `authorize commit` has moved on from this tool call to a later one"
-            refusal = take_over_refusal(records[-1], chain)
+            refusal = take_over_refusal(records[-1], chain, index)
             if refusal is not None:
                 return refusal
             record["replaces"] = holder
@@ -640,14 +644,14 @@ def decide(event: dict) -> tuple[str, str, str] | None:
     if not isinstance(tool_use_id, str) or not tool_use_id:
         return commit_denied, "DENIED", "the event names no tool call"
     try:
-        message_uuid, text, chain = locate(path, tool_use_id)
+        message_uuid, text, chain, index = locate(path, tool_use_id)
     except (Refused, shared.Refused) as r:
         return commit_denied, "DENIED", str(r)
 
     if text.strip() != AUTH_PHRASE:
         return commit_denied, "DENIED", not_phrase_reason(chain)
 
-    previous = live_reason(message_uuid, chain)
+    previous = live_reason(message_uuid, chain, index)
     lint = "LIVE" if previous is None else "DENIED"
     if not is_commit:
         return "-", lint, message_uuid if previous is None else previous
@@ -663,7 +667,7 @@ def decide(event: dict) -> tuple[str, str, str] | None:
     if state is None:
         return "DENIED", lint, (f"the repository at {directory} could not be read, so whether "
                                 "the commit lands could not be checked")
-    refusal = spend(message_uuid, tool_use_id, directory, state, chain)
+    refusal = spend(message_uuid, tool_use_id, directory, state, chain, index)
     if refusal is not None:
         return "DENIED", "DENIED", refusal
     return "AUTHORIZED", lint, message_uuid

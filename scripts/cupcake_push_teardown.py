@@ -76,7 +76,7 @@ def branch_tips(cwd: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def already_spent(message_uuid: str) -> bool:
+def already_spent(message_uuid: str, sha: str | None = None) -> bool:
     try:
         lines = push_auth.STATE_FILE.read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -90,7 +90,8 @@ def already_spent(message_uuid: str) -> bool:
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict) and rec.get("message_uuid") == message_uuid:
+        if isinstance(rec, dict) and rec.get("message_uuid") == message_uuid and (
+                sha is None or rec.get("sha", sha) == sha):
             spent = not rec.get("refunded")
     return spent
 
@@ -112,18 +113,19 @@ def decide(event: dict, started: float) -> str | None:
             path, tool_use_id, started + push_auth.LOCATE_DEADLINE_SECONDS)
     except push_auth.Refused as r:
         raise Denied(r.reason) from None
-    m = push_auth.AUTH_RE.fullmatch(text.strip())
-    if m is None:
+    prefixes = push_auth.authorized_shas(text)
+    if prefixes is None:
         raise Denied("the user's last message is not `authorize <sha>`")
-    prefix = m.group(1).lower()
     cwd = event.get("cwd") if isinstance(event.get("cwd"), str) else str(SCRIPTS.parent)
-    hits = [(sha, b) for sha, b in branch_tips(cwd)
-            if sha.startswith(prefix) and b not in push_auth.PROTECTED_BRANCHES]
+    tips = [(sha, b) for sha, b in branch_tips(cwd) if b not in push_auth.PROTECTED_BRANCHES]
+    hits = [(prefix, sha, b) for prefix in prefixes for sha, b in tips if sha.startswith(prefix)]
     if not hits:
-        raise Denied(f"the user authorized {prefix}, which is the tip of no pushable local branch")
-    if already_spent(message_uuid):
+        raise Denied(f"the user authorized {', '.join(prefixes)}, none of which is the tip of a "
+                     "pushable local branch")
+    waiting = [hit for hit in hits if not already_spent(message_uuid, hit[0])]
+    if not waiting:
         raise Denied("that authorization already paid for a push, so no push is waiting on it")
-    sha, branch = hits[0]
+    _prefix, sha, branch = waiting[0]
     return "\t".join(["AUTHORIZED", branch, sha, message_uuid])
 
 
