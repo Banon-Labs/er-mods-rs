@@ -172,7 +172,7 @@ CalculateDamage2 slot loop, before the apply core:
   decodes `test`, `and`, `or`, `cmp` and the other ALU forms) finds six byte reads in each image,
   none of a SpEffect row: a `NetChrSetSync` copy, `GameSystemCommonParam`,
   two `EquipParamProtector` getters, and `FUN_140d507d0`, which reads bit 7 (`disableSleep`).
-  `scripts/find-deobf-covering-loads.py 0x15f` lists every wider load reaching that byte (2750 in
+  `scripts/find-deobf-field-access.py 0x15f --covering` lists every wider load reaching that byte (2750 in
   1.16.2, 2728 in 1.17.1); none of them shifts, masks or bit-tests a bit of it. VERIFIED for every
   `[reg + disp]` read; a read through a pointer already advanced into the row would not be found
   (INFERRED absent).

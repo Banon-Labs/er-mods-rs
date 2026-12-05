@@ -20,7 +20,7 @@ Usage:
   python3 scripts/verify-hook-address.py 0x1408d1d00 [0x1408d2110 ...] [--count 40]
 
 Exit 0 only when every address matches. Needs the Ghidra MCP daemon on :8765
-(`bash scripts/ghidra/mcp-up-1162.sh`).
+(`bash scripts/ghidra/mcp-up.sh 1162`).
 """
 
 from __future__ import annotations

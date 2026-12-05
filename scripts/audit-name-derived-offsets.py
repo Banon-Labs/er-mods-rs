@@ -180,7 +180,7 @@ MEASURED_TELL = re.compile(
     r"|\bdump\b|\bdeobf\b|\bdecompile"
     r"|\bmov\b|\blea\b|\bcmp\b|\bcall\b|\btest\b|\bjs\b"
     r"|aligned|alignment|witness|ctor|constructor|decod|disassembl|instruction"
-    r"|byte-proven|byte-identical|measured|pair-object-field-drift|RTTI|vftable|vtable"
+    r"|byte-proven|byte-identical|measured|pair-object-field-drift|compare-fn-shape|RTTI|vftable|vtable"
     r"|Ghidra|xref|reads it at|writes it at|store at",
     re.I,
 )

@@ -406,7 +406,7 @@ FromSoftware.
 ## Method notes
 
 - Ghidra named dump 1.16.2, MCP daemon `:8765`, project `ermaporch1162`, brought up with
-  `bash scripts/ghidra/mcp-up-1162.sh`, queried with `python3 scripts/ghidra/mcp_query.py`.
+  `bash scripts/ghidra/mcp-up.sh 1162`, queried with `python3 scripts/ghidra/mcp_query.py`.
   The 1.17 dump on `:8767` was not needed: everything here is named 1.16.2 code that survives to
   1.17.1 byte-identically, which the byte scans prove more cheaply than a second dump would.
 - Address carrying: the 1.16.2 -> 1.17 function map for 1.16.2 to 1.17.0, then the 1.17.0 ->
