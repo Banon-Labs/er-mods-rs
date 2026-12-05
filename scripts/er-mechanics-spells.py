@@ -120,16 +120,16 @@ been held 0.4 s, counted from the press whatever the character does (`SPRINT_HOL
 2.7.2.0). The caster runs back from the opener (`punish_situations`) and may hold the button through
 that run, since a hold under 0.4 s leaves his run as it was. So the dash waits only what his run back
 has not already held: 12 frames less the run, 3.76 frames on the pool's mean, none for 12% of the
-whiffs (`MEASURED` 2026-11-21, scratch `.worktrees/dash/target/dash/backrun.py`). It is pressed
-that much later and nearer, the run-in options counted from the window as before
-(`sprint_situations`). That wait carries most of its worth: Carian Slicer's dash for STR 15 / DEX
-11 / INT 80 covers 87.0 HP a whiff pressed as if sprinting already, 51.3 waiting what the run
-back left, and 6.3 waiting the whole hold every time (`MEASURED` 2026-11-21, scratch
-`.worktrees/dash/target/dash/sens_dash.py`). Its other casts are not scored: 045020 and 045030 (the
-same spell cast again in 045010's SpEffect 100600 window and 045020's 100601,
-`ExecComboMagic`), 045045 (out of a roll), 045050 (out of a backstep), 045013 and 045014 (out of an
-R1) and 045070 to 045078 (in a jump) all need an action before them that a press alone does not
-model.
+whiffs (`MEASURED` 2026-11-21, `docs/er-mechanics/evidence/dash/backrun.py`, its output
+backrun.txt). It is pressed that much later and nearer, the run-in options counted from the window
+as before (`sprint_situations`). That wait carries most of its worth: Carian Slicer's dash for STR
+15 / DEX 11 / INT 80 covers 87.0 HP a whiff pressed as if sprinting already, 51.3 waiting what the
+run back left, and 6.3 waiting the whole hold every time (`MEASURED` 2026-11-21,
+`docs/er-mechanics/evidence/dash/sens_dash.py`, its output sens_dash.txt). Its other casts are not
+scored: 045020 and 045030 (the same spell cast again in 045010's SpEffect 100600 window and 045020's
+100601, `ExecComboMagic`), 045045 (out of a roll), 045050 (out of a backstep), 045013 and 045014 (out
+of an R1) and 045070 to 045078 (in a jump) all need an action before them that a press alone does
+not model.
 TAE type 64 `CastHighlightedMagic` fires `Magic.refId<n>`, n being its byte 8 plus one (COMMUNITY:
 WitchyBND `TAE.Template.ER.xml` names it `RefType`). A ref is an `AtkParam_Pc` row hit directly
 (`refCategory` 0, Carian Slicer), a `Bullet` row (1), or a SpEffect (2, no damage here).
@@ -5664,7 +5664,7 @@ def selftest():
     sl_want = (net_values(sl_A, sl_cs[0]['attack'], sl_cs[0]['value'], sl_pair, sl_cs[0]['roll'], [15.0], sl_dfn),
                net_values(sl_A, sl_cs[0]['attack'], sl_cs[0]['value'], [(3.4, 8.0, 8.0)], sl_cs[0]['roll'], [15.0],
                           sl_dfn))
-    # `MEASURED` 2026-11-21 (scratch .worktrees/dash/target/dash/pick.py): 281.9 and 4.5.
+    # `MEASURED` 2026-11-21 (docs/er-mechanics/evidence/dash/pick.py, output pick.txt): 281.9 and 4.5.
     check(f'Carian Slicer dash at 5 m, floor 20: {sl_now[0]:.1f} with no wait left, {sl_hold[0]:.1f} waiting the '
           f'whole hold (pressed at 3.4 m, floor 8)',
           len(sl_cs) == 1 and sl_now == sl_want[0] and sl_hold == sl_want[1] and sl_now[0] > 100.0 > sl_hold[0])

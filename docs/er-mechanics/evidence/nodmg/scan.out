@@ -1,0 +1,6 @@
+4420 Freezing Mist obtainable status ['freezeAttackPower'] behind []
+4640 Carian Retaliation obtainable status [] behind [(10464001, 1464000, ('beh', 3010, (10464002, 46400))), (10464001, 1464000, ('beh', 3010, (10464003, 46401)))]
+4641 Carian Retaliation (Unused 1) NOT obtainable status [] behind [(10464011, 1464010, ('beh', 3011, (10464012, 46410))), (10464011, 1464010, ('beh', 3011, (10464013, 46411)))]
+4642 Carian Retaliation (Unused 2) NOT obtainable status [] behind [(10464021, 1464020, ('beh', 3012, (10464022, 46420))), (10464021, 1464020, ('beh', 3012, (10464023, 46421)))]
+5020 Fia's Mist obtainable status ['curseAttackPower'] behind []
+7220 Poison Mist obtainable status ['poizonAttackPower'] behind []

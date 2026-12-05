@@ -6176,7 +6176,7 @@ class _AimTable:
         (`_AIM_WORTHS`): the `lookalike_plan` memos that hold the tables are emptied past
         `LOOKALIKE_MEMO_ENTRIES`, and the plans asked again then make the same tables again (33,415
         of the 90,244 tables of the first 25 min of Flame Fall Upon Them and Giantsflame Take Thee's
-        set, `MEASURED` 2026-11-21, .worktrees/ffut/target/ffut/old-pair.jsonl). Content
+        set, `MEASURED` 2026-11-21, docs/er-mechanics/evidence/ffut/old-pair.jsonl). Content
         is everything `_worth` reads: the members' escaping starts and values, their weights, each
         gain by its `sig` (a `PressGain`'s or a `_TrackGain`'s, equal only for equal gains), the step
         and the timing errors. A table with any other gain keeps its own."""
@@ -6229,8 +6229,8 @@ class _AimTable:
         decision time and reaction delay, so Flame Fall Upon Them's set alone made 2,783,425 calls,
         2,490,805 of them on a table and floor an earlier t had read, and read 182.7 million aims
         of which 149.9 million had been read before (`MEASURED` 2026-11-20,
-        .worktrees/ffut/target/ffut/stats1.jsonl); with Giantsflame Take Thee, its set in a full
-        run, `aim` was 57% of the set's time (py-spy, prof2.txt there)."""
+        docs/er-mechanics/evidence/ffut/stats1.jsonl); with Giantsflame Take Thee, its set in a full
+        run, `aim` was 57% of the set's time (a py-spy profile of that run, 2026-11-20, not kept)."""
         return self._aims([t], floor)[0]
 
     def _aims(self, ts, floor=None):
@@ -6254,16 +6254,16 @@ class _AimTable:
             # A copy: `_worth`'s answer may be a row of a larger array (its running sum over the
             # members), which a kept view would hold whole (2026-11-21, kept as views: 19 GB resident
             # 25 min into Flame Fall Upon Them and Giantsflame Take Thee's set, against 4.4 GB before
-            # this cache; `MEASURED`, .worktrees/ffut/target/ffut/new2-pair.jsonl).
+            # this cache; `MEASURED`, docs/er-mechanics/evidence/ffut/new2-pair.jsonl, and
+            # old-pair-light.hwm beside it for the 4.4 GB).
             W = self._worth(v[j0:hi], None).copy() if floor is None else self._floor_worths(v, j0, hi, floor, ws)
             got = ws[fk] = (j0, W if got is None else np.concatenate([W, got[1]]))
             _AIM_WORTHS_HELD[0] += W.nbytes
         # The worths at the reactions themselves, kept per floor and reaction with the candidates'
         # (`ws`, shared by every table of this content and kept past the `lookalike_plan` memos'
         # emptying): `_worth` is elementwise per aim, so each is the number a batch of them gives.
-        # Why (2026-11-21, .worktrees/haima): with the candidates' worths shared, these reads were
-        # 80% of what `_worth` still took in Cannon of Haima's set (py-spy,
-        # target/haima/prof-haima-a.txt).
+        # Why (2026-11-21): with the candidates' worths shared, these reads were 80% of what
+        # `_worth` still took in Cannon of Haima's set (a py-spy profile of that set, not kept).
         u0 = ws.get(('at', fk))
         if u0 is None:
             u0 = ws[('at', fk)] = {}
@@ -6299,10 +6299,11 @@ class _AimTable:
         plus a timing error is under it (`np.maximum`), so for an aim with every one of its presses
         past it the presses, and all `_worth` reads of them, are those with no floor; and `_worth`
         is elementwise per aim (the same numbers in any batch, `aim`). Only the aims a press of which
-        the floor moves are read at the floor. Why (2026-11-21, .worktrees/haima): a lookalike
+        the floor moves are read at the floor. Why (2026-11-21): a lookalike
         group's tables are read at each floor of the situations (Cannon of Haima's tap: 49,942
         reads of 7,515 tables in the first 107 s of its set), and of the 1,509,681 aims read at a
-        floor 634 had a press the floor moved (`MEASURED`, target/haima/aimstats-haima.log)."""
+        floor 634 had a press the floor moved (`MEASURED`,
+        docs/er-mechanics/evidence/haima/aimstats-haima.txt, made by perf-aimstats.py beside it)."""
         import numpy as np
         A = v[j0:hi]
         moved = ~(A[:, None] + self.errors[None, :] > floor).all(axis=1)
@@ -7702,10 +7703,11 @@ def _homing_entries(part, reg, dist, moves, air, starts, keep=True, least=False)
     part's shots (`_part_keys`, the least of them, as `_homing_many` reads them), so no shot is
     made for a defender a counted shot already touched by the frame it would be made at
     (`fly_members` `bound`). Each defender's least touch is the same; a later shot's own touches
-    may then read inf. Why (2026-11-19, .worktrees/gl-stall/target/glh): Golden Land then R2's shot
+    may then read inf. Why (2026-11-19): Golden Land then R2's shot
     2792 (a 3.5 m burst) is followed by 2793-2797, whose interval children (2795) and their homing
-    2796 and 2797 were 76% of its flight time (py-spy, prof1), flown for every defender, those 2792
-    had touched included; with `least` the same 5,531 answers took 107 s where 165 (chk1)."""
+    2796 and 2797 were 76% of its flight time (a py-spy profile, not kept), flown for every defender,
+    those 2792 had touched included; with `least` the same 5,531 answers took 107 s where 165
+    (docs/er-mechanics/evidence/gl-stall/chk1.jsonl, made by gl-harness.py beside it)."""
     import numpy as np
     sig = _part_sig({**part, 'index': None, 'rows': None})
     mkeys = [_move_key(mv) for mv in moves]
@@ -9662,7 +9664,8 @@ class _RowsTable:
     Until 2026-11-19 each run of consecutive rows was a table of its own, so a read of starts a
     frame or more apart (every other row) made one two-row table per start, each turning the
     attacker over the whole follow-up on its own (`_facing`, a loop over updates); Golden Land then
-    R2 at frame 68 asks for 3.1 starts a read (5,404 in 1,737 reads, .worktrees/gl-stall chkrows).
+    R2 at frame 68 asks for 3.1 starts a read (5,404 in 1,737 reads,
+    docs/er-mechanics/evidence/gl-stall/chkrows.jsonl).
 
     Exact: a row of a `_TouchTable` reads only its own start (every touch test, the facing and a
     homing shot's flight are per start; a flight is flown per start on its own, `_homing_entries`,
@@ -11897,10 +11900,10 @@ class CaughtModel:
         `_pos(segs, [T])`'s, each step the same operation on the one element. The segment is
         `searchsorted`'s (`bisect_right` is its binary search, step for step), `np.maximum` and
         `np.minimum` keep the first of equals as Python's `max` and `min` do (and a NaN, which no
-        frame here is), and an interpolation is `np.interp` itself. Why (2026-11-21,
-        .worktrees/haima): the play of a caught defender (`_play`) reads where he is at each hit
-        that lands, one frame at a time, and those one-element `_pos` calls were 31% of Crystal
-        Barrage's set (py-spy, target/haima/prof-cb.txt)."""
+        frame here is), and an interpolation is `np.interp` itself. Why (2026-11-21): the play of a
+        caught defender (`_play`) reads where he is at each hit that lands, one frame at a time, and
+        those one-element `_pos` calls were 31% of Crystal Barrage's set (a py-spy profile of that
+        set, not kept)."""
         import bisect
         import numpy as np
         T = float(T)

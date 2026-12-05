@@ -1,0 +1,6 @@
+mean wait 3.782 frames, share waiting nothing 0.0499
+as sprinting: cov 86.96 HP a whiff, run-in taken in 0.458 of the weight
+verified: cov 51.26 HP a whiff, run-in taken in 0.376 of the weight
+whole hold: cov 6.28 HP a whiff, run-in taken in 0.186 of the weight
+JSON {"mean_wait": 3.7823638348110027, "share_no_wait": 0.04985873368470879, "as sprinting": 86.9636585636446, "verified": 51.263753822953504, "whole hold": 6.282497065829645}
+exit=0

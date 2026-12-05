@@ -2249,7 +2249,8 @@ def no_hit_reason(c, mid, anims, tokens):
       none fires a projectile at the caster and none can make that damage. Carian Retaliation.
     - 'damage only through a SpEffect behavior the spell reader does not fly (...)': the same with no
       such gate; the reader would have to fly `behavior_damage`'s bullets. No player spell of the
-      2026-11-22 regulation is one (`MEASURED`, target/nodmg/scan.py in the nodmg worktree).
+      2026-11-22 regulation is one (`MEASURED`, docs/er-mechanics/evidence/nodmg/scan.py, output
+      scan.out).
     - 'status only (<status>): its status hits are not counted (...)': a fired node builds a
       status on whoever it hits (`tokens`' 'status:' entries, `speffect_tokens`) and nothing deals
       damage, and its AtkParams are not `status_hit_atks`' (another bullet hits with them and builds

@@ -1,0 +1,190 @@
+attack similarity: 3 spells and 0 skill openings to read, and 9 more for 9 attacker builds
+attack similarity: 6 objective-line items for 5 scored entities
+attack similarity: 5 of 30 profiles and nets read by a defender who cannot tell the attack from others (4 lookalike-only items)
+attack similarity: 5 attack sets, the cheapest first and the rest in a shuffled order, so the time left is a projection from the random sample done
+attack similarity: 4 long sets dealt first by their measured seconds (spell:4000:cast, spell:4440:cast, spell:4440:dash, spell:6000:cast)
+KIT JSON
+{
+ "Strength": {
+  "stats": {
+   "vig": 47,
+   "mnd": 8,
+   "end": 59,
+   "str": 80,
+   "dex": 11,
+   "int": 7,
+   "fth": 8,
+   "arc": 9
+  },
+  "keys": {}
+ },
+ "Dexterity": {
+  "stats": {
+   "vig": 48,
+   "mnd": 8,
+   "end": 49,
+   "str": 20,
+   "dex": 80,
+   "int": 7,
+   "fth": 8,
+   "arc": 9
+  },
+  "keys": {}
+ },
+ "Faith": {
+  "stats": {
+   "vig": 60,
+   "mnd": 8,
+   "end": 39,
+   "str": 15,
+   "dex": 11,
+   "int": 7,
+   "fth": 80,
+   "arc": 9
+  },
+  "keys": {
+   "spell:6000:cast": {
+    "cov": 0.030276,
+    "hash": "93d3b2cbd6fa1971"
+   },
+   "spell:6000:dash": {
+    "cov": 52.885596,
+    "hash": "a414e1c0b5059127"
+   }
+  }
+ },
+ "Intelligence": {
+  "stats": {
+   "vig": 60,
+   "mnd": 8,
+   "end": 38,
+   "str": 15,
+   "dex": 11,
+   "int": 80,
+   "fth": 8,
+   "arc": 9
+  },
+  "keys": {
+   "spell:4000:cast": {
+    "cov": 0.0,
+    "hash": "4f18e0826f624c9d"
+   },
+   "spell:4440:cast": {
+    "cov": 1.792233,
+    "hash": "b819362bcc33103e"
+   },
+   "spell:4440:dash": {
+    "cov": 51.263753,
+    "hash": "e2ad857203b13ef6"
+   }
+  }
+ },
+ "Arcane": {
+  "stats": {
+   "vig": 38,
+   "mnd": 8,
+   "end": 48,
+   "str": 20,
+   "dex": 20,
+   "int": 7,
+   "fth": 8,
+   "arc": 80
+  },
+  "keys": {}
+ },
+ "Hybrid": {
+  "stats": {
+   "vig": 31,
+   "mnd": 10,
+   "end": 30,
+   "str": 10,
+   "dex": 10,
+   "int": 64,
+   "fth": 64,
+   "arc": 10
+  },
+  "keys": {
+   "spell:4000:cast": {
+    "cov": 0.0,
+    "hash": "7e923ba03a7ea8d8"
+   },
+   "spell:4440:cast": {
+    "cov": 1.579103,
+    "hash": "408a300b85e1486c"
+   },
+   "spell:4440:dash": {
+    "cov": 45.294424,
+    "hash": "d516d2e6d6fb5d03"
+   },
+   "spell:6000:cast": {
+    "cov": 0.026777,
+    "hash": "3cd797c1927dce49"
+   },
+   "spell:6000:dash": {
+    "cov": 46.773355,
+    "hash": "cdd501bf2da8158e"
+   }
+  }
+ },
+ "Quality": {
+  "stats": {
+   "vig": 37,
+   "mnd": 8,
+   "end": 52,
+   "str": 54,
+   "dex": 54,
+   "int": 7,
+   "fth": 8,
+   "arc": 9
+  },
+  "keys": {}
+ },
+ "Intelligence + melee": {
+  "stats": {
+   "vig": 38,
+   "mnd": 8,
+   "end": 55,
+   "str": 26,
+   "dex": 25,
+   "int": 60,
+   "fth": 8,
+   "arc": 9
+  },
+  "keys": {
+   "spell:4000:cast": {
+    "cov": 0.0,
+    "hash": "f310f4ef621aa5b3"
+   },
+   "spell:4440:cast": {
+    "cov": 1.742471,
+    "hash": "86fcd52f7d1fa45a"
+   },
+   "spell:4440:dash": {
+    "cov": 43.825176,
+    "hash": "651ba831582f1f4c"
+   }
+  }
+ },
+ "Faith + melee": {
+  "stats": {
+   "vig": 44,
+   "mnd": 8,
+   "end": 50,
+   "str": 26,
+   "dex": 25,
+   "int": 7,
+   "fth": 60,
+   "arc": 9
+  },
+  "keys": {
+   "spell:6000:cast": {
+    "cov": 0.05183,
+    "hash": "862f97005235c987"
+   },
+   "spell:6000:dash": {
+    "cov": 45.267975,
+    "hash": "8859f48db23cc3c3"
+   }
+  }
+ }
+}

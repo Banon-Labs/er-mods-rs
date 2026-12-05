@@ -1,0 +1,16 @@
+context built
+attack similarity: 1 spells and 0 skill openings to read, and 3 more for 9 attacker builds
+attack similarity: candidates took 1s; 1s since the start
+  1/4 inputs  7s, 7.18 s/item, ~22s left  [16:38:14, ends ~16:38:35]
+  4/4 inputs  9s, 2.26 s/item  [16:38:16]
+attack similarity: inputs took 9s (4 items, 8 CPU s); 10s since the start
+attack similarity: 2 objective-line items for 2 scored entities
+  1/2 objective inputs  0s, 0.128 s/item, ~0s left  [16:38:16, ends ~16:38:16]
+  2/2 objective inputs  1s, 0.326 s/item  [16:38:16]
+attack similarity: objective inputs took 2s (2 items, 2 CPU s); 11s since the start
+attack similarity: 12 of 12 profiles and nets read by a defender who cannot tell the attack from others (0 lookalike-only items)
+attack similarity: lookalike inputs took 0s; 12s since the start
+attack similarity: 1 attack sets, the cheapest first and the rest in a shuffled order, so the time left is a projection from the random sample done
+aimstats 107 s: aims_s_x1000=1421 calls=55313 floor_calls=46063 fresh_aims=1666776 fresh_aims_floor=1509681 fresh_aims_floor_need=634 fresh_aims_floor_need_x_gainrows=3170 fresh_aims_floor_x_gainrows=7548405 fresh_aims_x_gainrows=8190716 fresh_aims_x_members=8190716 fresh_reads=49942 live=218316 none_calls=8398 ts=226692 u0_aims=218316 u0_aims_x_gainrows=936961 worth_calls=104401 worth_s_x1000=653 contents=7515 content_floors=49942
+aimstats 227 s: aims_s_x1000=4045 calls=130765 floor_calls=105893 fresh_aims=3978318 fresh_aims_floor=3511599 fresh_aims_floor_need=836 fresh_aims_floor_need_x_gainrows=4180 fresh_aims_floor_x_gainrows=17557995 fresh_aims_x_gainrows=19431346 fresh_aims_x_members=19431346 fresh_reads=119390 live=537087 none_calls=23156 ts=553134 u0_aims=537087 u0_aims_x_gainrows=2301048 worth_calls=248438 worth_s_x1000=1697 contents=20947 content_floors=119390
+aimstats 347 s: aims_s_x1000=19218 calls=169793 floor_calls=124847 fresh_aims=5962958 fresh_aims_floor=5093409 fresh_aims_floor_need=1752 fresh_aims_floor_need_x_gainrows=17153 fresh_aims_floor_x_gainrows=40724243 fresh_aims_x_gainrows=46771873 fresh_aims_x_members=46771873 fresh_reads=147875 live=761725 none_calls=41860 ts=792638 u0_aims=761725 u0_aims_x_gainrows=3888664 worth_calls=314581 worth_s_x1000=5283 contents=31835 content_floors=147875
