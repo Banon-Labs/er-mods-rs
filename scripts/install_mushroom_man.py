@@ -102,10 +102,10 @@ def fail(message: str) -> None:
 
 def resolve_existing_dir(path: Path, description: str) -> Path:
     resolved = path.expanduser().resolve()
-    if not resolved.is_dir():  # pi-lens-ignore: python-thread-global-write — local path validation, no threading
+    if not resolved.is_dir():
         fail(
             f"{description} is not a directory: {resolved}"
-        )  # pi-lens-ignore: python-thread-global-write — local error construction, no threading
+        )
     return resolved
 
 
@@ -122,12 +122,12 @@ def discover_source_mod(bundle_root: Path) -> Path:
     for candidate in DISCOVERY_CANDIDATES:
         path = bundle_root / candidate
         if path.is_dir() and not validate_mod_dir(path):
-            return path.resolve()  # pi-lens-ignore: python-thread-global-write — local path result, no threading
+            return path.resolve()
     if not validate_mod_dir(bundle_root):
-        return bundle_root.resolve()  # pi-lens-ignore: python-thread-global-write — local path result, no threading
+        return bundle_root.resolve()
     expected = "\n".join(
         f"  - {candidate}" for candidate in DISCOVERY_CANDIDATES
-    )  # pi-lens-ignore: python-thread-global-write — local message construction, no threading
+    )
     fail(
         "could not find bundled mushroom mod payload under any expected path:\n"
         f"{expected}\n"
@@ -145,7 +145,7 @@ def default_install_root() -> Path:
 
 def toml_basic_string(value: str) -> str:
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'  # pi-lens-ignore: python-thread-global-write — local string return, no threading
+    return f'"{escaped}"'
 
 
 def powershell_single_quoted(value: str) -> str:
@@ -157,9 +157,9 @@ def maybe_windows_path(path: Path) -> str:
     if os.name == "nt":
         return str(
             resolved
-        )  # pi-lens-ignore: python-thread-global-write — local path string return, no threading
+        )
     wslpath = shutil.which("wslpath")
-    if wslpath:  # pi-lens-ignore: python-thread-global-write — local tool discovery branch, no threading
+    if wslpath:
         result = subprocess.run(
             [wslpath, "-w", str(resolved)],
             check=True,
@@ -194,10 +194,10 @@ def write_profile(
     )
     profile_path.parent.mkdir(
         parents=True, exist_ok=True
-    )  # pi-lens-ignore: python-thread-global-write — intended installer write path
+    )
     profile_path.write_text(
         content, encoding="utf-8"
-    )  # pi-lens-ignore: python-path-traversal — installer writes user-selected profile path
+    )
 
 
 def local_app_data_candidates() -> list[Path]:
@@ -268,7 +268,7 @@ def write_launcher(
     )
     script_path.write_text(
         content, encoding="utf-8"
-    )  # pi-lens-ignore: python-path-traversal — installer writes user-selected launcher path
+    )
 
 
 def guarded_remove_tree(path: Path, install_root: Path) -> None:
