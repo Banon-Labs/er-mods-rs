@@ -46,7 +46,7 @@
 #     BIASED HARD TOWARD NOT FIRING, AND THE BIAS WAS MEASURED. A false positive blocks a legitimate
 #     turn -- a genuine fork, a real blocker, a destructive step awaiting approval -- which costs more
 #     than a miss. Replayed over 2,142 real turns from 70 session transcripts by
-#     scripts/audit-described-next-step-false-positives.py, it halts 9 of them (0.4%), and each
+#     scripts/cupcake_replay.py described-next-step, it halts 9 of them (0.4%), and each
 #     quoted sentence is a next step that was described and then abandoned. Two whole pattern
 #     families were deleted during that replay because they fired on turns doing the work: "what is
 #     left is ..." reads as definition, and "... is the right move" reads as justification for a move

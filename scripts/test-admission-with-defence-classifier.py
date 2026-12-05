@@ -7,8 +7,8 @@ that feeds it has drifted into calling every negative sentence an admission, whi
 mode that makes a guard get switched off.
 
 It imports `scripts/cupcake_admission_with_defence.py`, the single definition that
-`.cupcake/signals/last_assistant_admission_with_defence.sh` and
-`scripts/audit-admission-with-defence-false-positives.py` also use, so the test cannot pass against
+`.cupcake/signals/last_assistant_admission_with_defence.sh` and, through that signal,
+`scripts/cupcake_replay.py admission-with-defence` also use, so the test cannot pass against
 a classifier production does not run.
 
 Five things are pinned:

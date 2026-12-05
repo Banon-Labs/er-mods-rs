@@ -161,7 +161,8 @@ sys.path.insert(0, str(SCRIPTS))
 import er_run_lib  # noqa: E402
 
 # The one table of run artifacts and how a reader finds this run's copy.
-from er_artifact_env import ARTIFACT_ENV, RUN_ARTIFACT_DIR_ENV, resolve_artifact  # noqa: E402
+import er_artifact_env  # noqa: E402
+from er_artifact_env import ARTIFACT_ENV  # noqa: E402
 
 TELEMETRY_ENV = "ER_QUICKLOAD_CEL_SHADE_TELEMETRY_PATH"
 TELEMETRY_NAME = ARTIFACT_ENV[TELEMETRY_ENV]
@@ -551,35 +552,8 @@ def read_snapshot(path: pathlib.Path) -> Snapshot:
 def resolve_telemetry(
     explicit: pathlib.Path | None = None, artifact_dir: pathlib.Path | None = None
 ) -> pathlib.Path:
-    """Where this run's telemetry is.
-
-    An explicit path wins, then a run directory the caller names, then the launcher's own redirect.
-    Otherwise the newest copy among every run directory and the game directory: the DLL rewrites
-    its file once a second, so the newest one is the run that is writing now, and an older copy is
-    a finished run's last word.
-    """
-    if explicit is not None:
-        return explicit
-    game = er_run_lib.game_dir()
-    if artifact_dir is not None:
-        return resolve_artifact(TELEMETRY_NAME, game, prefer=artifact_dir)
-    if os.environ.get(TELEMETRY_ENV):
-        return pathlib.Path(os.environ[TELEMETRY_ENV])
-    candidates = []
-    if os.environ.get(RUN_ARTIFACT_DIR_ENV):
-        candidates.append(pathlib.Path(os.environ[RUN_ARTIFACT_DIR_ENV]) / TELEMETRY_NAME)
-    if er_run_lib.RUN_STATE_ROOT.is_dir():
-        candidates.extend(er_run_lib.RUN_STATE_ROOT.glob(f"*/{TELEMETRY_NAME}"))
-    candidates.append(game / TELEMETRY_NAME)
-    newest: tuple[float, pathlib.Path] | None = None
-    for candidate in candidates:
-        try:
-            mtime = candidate.stat().st_mtime
-        except OSError:
-            continue
-        if newest is None or mtime > newest[0]:
-            newest = (mtime, candidate)
-    return newest[1] if newest is not None else game / TELEMETRY_NAME
+    """Where this run's telemetry is: `er_artifact_env.resolve_telemetry` for this file."""
+    return er_artifact_env.resolve_telemetry(TELEMETRY_NAME, TELEMETRY_ENV, explicit, artifact_dir)
 
 
 def block(watch: er_run_lib.DirectoryWatch, seconds: float) -> None:

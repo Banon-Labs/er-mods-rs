@@ -11,8 +11,15 @@ plaintext BND4 body (ER PC saves are plaintext, md5-per-slot) and maps
 name -> absolute file path + slot + level + top weapon upgrade.
 
 Decode reuses the evidence-bound scripts/save-slot-oracle.py (name @ player+0x94,
-level @ player+0x60), the same decoder enumerate-valid-saves.py trusts. Highest
-weapon upgrade is derived from the slot's GaItem table (see max_weapon_upgrade).
+level @ player+0x60). Highest weapon upgrade is derived from the slot's GaItem
+table (see max_weapon_upgrade).
+
+`--all` lists every valid (file, slot) target under the root instead of matching a
+name: the inventory a multi-save proof harness loops over. A valid slot is occupied
+by a real character: a non-empty name and a level above 0. Files with no valid slot
+are listed as skipped with the reason, never silently dropped. The root defaults to
+$ER_SAVE_CORPUS_ROOT; `--ext` limits it to .sl2 or .co2, and `--json` prints the
+whole inventory (root, counts, inventory, skipped) as JSON.
 
 Cache (findable + clearable, self-invalidating -- see the "Decode cache" section
 below): the whole-corpus scan is slow (~70 files x ~26 MB, 10 slots each). Decoded
@@ -28,6 +35,8 @@ Usage:
     scripts/find-save-char.py <root-dir> '<name>' [--exact] [--json]
     scripts/find-save-char.py --clear-cache        # wipe the decode cache, exit 0
     scripts/find-save-char.py <root> '<name>' --no-cache   # always decode fresh
+    scripts/find-save-char.py --all [<root>] [--ext sl2|co2|both] [--json]
+    scripts/find-save-char.py --selftest
     # e.g. scripts/find-save-char.py ./ 'angrE'
 """
 from __future__ import annotations
@@ -50,7 +59,9 @@ REPO_ROOT = HERE.parent
 # layouts. Each entry keys on abspath + st_size + st_mtime_ns, so a save that is
 # rewritten/resized/touched no longer matches and is re-decoded -- a stale entry
 # is never served.
-CACHE_VERSION = 1
+# Version 2 rows also carry saved_map_c30, archetype and stats, which `--all` lists; a
+# version 1 index lacks them, so it reads as empty and every save re-decodes once.
+CACHE_VERSION = 2
 
 
 def cache_paths() -> tuple[Path, Path]:
@@ -60,12 +71,12 @@ def cache_paths() -> tuple[Path, Path]:
 
 
 def load_cache_entries(index_path: Path) -> dict[str, Any]:
-    """Load the {abspath: {size, mtime_ns, slots}} map. Corrupt/missing -> empty."""
+    """Load the {abspath: {size, mtime_ns, slots}} map. Corrupt/missing/older version -> empty."""
     try:
         raw = json.loads(index_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or raw.get("version") != CACHE_VERSION:
         return {}
     entries = raw.get("entries")
     return entries if isinstance(entries, dict) else {}
@@ -170,6 +181,9 @@ def decode_file_slots(oracle, path: Path, data: bytes) -> list[dict[str, Any]]:
                 "runes": df.get("runes"),
                 "ext": path.suffix.lower().lstrip("."),
                 "max_weapon_upgrade": max_weapon_upgrade(slot_data),
+                "saved_map_c30": df.get("saved_map_c30"),
+                "archetype": df.get("archetype"),
+                "stats": df.get("stats"),
             }
         )
     return slots
@@ -183,14 +197,14 @@ def get_file_slots(
     touched: dict[str, Any],
     use_cache: bool,
     stats: dict[str, int],
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     """Return the occupied-slot rows for one save, from cache when path+size+mtime
     match, else by decoding fresh and staging a cache update. Correct even if the
-    cache is missing/deleted -- a miss just decodes."""
+    cache is missing/deleted -- a miss just decodes. None when the file cannot be read."""
     try:
         st = path.stat()
     except OSError:
-        return []
+        return None
     size = st.st_size
     mtime_ns = st.st_mtime_ns
     if use_cache:
@@ -201,7 +215,7 @@ def get_file_slots(
     try:
         data = path.read_bytes()
     except OSError:
-        return []
+        return None
     slots = decode_file_slots(oracle, path, data)
     stats["misses"] += 1
     if use_cache:
@@ -231,6 +245,102 @@ def match_slots(slots: list[dict[str, Any]], abspath: str, query: str, exact: bo
     return matches
 
 
+def save_files(root: Path, exts: tuple[str, ...]) -> list[Path]:
+    """Every ER0000 save under root in the given formats, minus the redirect probe's private copies.
+
+    Staged redirect subtrees (er-quickload-save-redirect-stage/) are copies the save-redirect probe
+    path produced, not source saves.
+    """
+    return [
+        p
+        for p in sorted(root.rglob("ER0000.*"))
+        if p.suffix.lower().lstrip(".") in exts
+        and "er-quickload-save-redirect-stage" not in p.as_posix()
+    ]
+
+
+def inventory(root: Path, rows: list[tuple[Path, list[dict[str, Any]] | None]]) -> dict[str, Any]:
+    """The `--all` inventory from (save, slot rows or None when unreadable) pairs."""
+    entries: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    for path, slots in rows:
+        rel = os.path.relpath(path, root)
+        if slots is None:
+            skipped.append({"file": rel, "reason": "read-error"})
+            continue
+        ext = path.suffix.lower().lstrip(".")
+        valid = [
+            {key: s.get(key) for key in ("slot", "name", "level", "runes", "saved_map_c30", "archetype", "stats")}
+            for s in slots
+            if isinstance(s.get("level"), int) and s["level"] > 0
+        ]
+        entries.append({"file": rel, "abspath": str(path), "ext": ext, "seamless": ext == "co2", "valid_slots": valid})
+        if not valid:
+            skipped.append({"file": rel, "reason": "no occupied slots decoded (all empty/invalid)"})
+    vanilla = [e for e in entries if not e["seamless"] and e["valid_slots"]]
+    seamless = [e for e in entries if e["seamless"] and e["valid_slots"]]
+    return {
+        "root": str(root),
+        "counts": {
+            "files_total": len(rows),
+            "vanilla_files_with_valid": len(vanilla),
+            "seamless_files_with_valid": len(seamless),
+            "total_valid_pairs": sum(len(e["valid_slots"]) for e in entries),
+        },
+        "inventory": entries,
+        "skipped": skipped,
+    }
+
+
+def print_inventory(result: dict[str, Any]) -> None:
+    c = result["counts"]
+    print(f"# corpus root: {result['root']}")
+    print(
+        f"# {c['files_total']} save files scanned; "
+        f"{c['vanilla_files_with_valid']} vanilla + {c['seamless_files_with_valid']} seamless have >=1 valid slot; "
+        f"{c['total_valid_pairs']} valid (file,slot) pairs total"
+    )
+    for label, seamless in (("VANILLA (.sl2)", False), ("SEAMLESS (.co2)", True)):
+        listed = [e for e in result["inventory"] if e["seamless"] == seamless and e["valid_slots"]]
+        if seamless and not listed:
+            continue
+        print(f"# --- {label} valid targets ---")
+        for e in listed:
+            slots = " ".join(f"s{v['slot']}:{v['name']}/L{v['level']}" for v in e["valid_slots"])
+            print(f"  {e['file']}  ->  {slots}")
+    if result["skipped"]:
+        print(f"# --- skipped/cataloged ({len(result['skipped'])}) ---")
+        for s in result["skipped"]:
+            print(f"  {s['file']}: {s['reason']}")
+
+
+def selftest() -> int:
+    """The `--all` inventory: occupied slots kept, level 0 dropped, empty and unreadable files cataloged."""
+    root = Path("/corpus")
+    row = {"slot": 0, "name": "Bean", "level": 90, "runes": 5, "ext": "sl2", "max_weapon_upgrade": None,
+           "saved_map_c30": 1, "archetype": 2, "stats": [1, 2]}
+    rows = [
+        (root / "a" / "ER0000.sl2", [row, {**row, "slot": 1, "name": "Fresh", "level": 0}]),
+        (root / "b" / "ER0000.co2", [{**row, "slot": 3, "name": "Lilbro", "ext": "co2"}]),
+        (root / "c" / "ER0000.sl2", []),
+        (root / "d" / "ER0000.sl2", None),
+    ]
+    result = inventory(root, rows)
+    assert result["counts"] == {"files_total": 4, "vanilla_files_with_valid": 1,
+                                "seamless_files_with_valid": 1, "total_valid_pairs": 2}, result["counts"]
+    assert result["inventory"][0]["valid_slots"] == [
+        {"slot": 0, "name": "Bean", "level": 90, "runes": 5, "saved_map_c30": 1, "archetype": 2, "stats": [1, 2]}]
+    assert result["inventory"][1]["seamless"] is True
+    assert result["skipped"] == [
+        {"file": "c/ER0000.sl2", "reason": "no occupied slots decoded (all empty/invalid)"},
+        {"file": "d/ER0000.sl2", "reason": "read-error"},
+    ], result["skipped"]
+    assert match_slots(rows[0][1], "x", "bea", False)[0]["name"] == "Bean"
+    assert match_slots(rows[0][1], "x", "bea", True) == []
+    print("selftest ok")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Find ER saves containing a named character.")
     ap.add_argument("root", nargs="?", help="directory to search recursively for ER0000.sl2/.co2")
@@ -243,13 +353,25 @@ def main() -> int:
         help="wipe the on-disk decode cache (target/save-char-index/index.json) and exit 0",
     )
     ap.add_argument("--no-cache", action="store_true", help="ignore and do not update the decode cache (always fresh)")
+    ap.add_argument("--all", action="store_true",
+                    help="list every valid (file, slot) under root (default $ER_SAVE_CORPUS_ROOT) instead of matching a name")
+    ap.add_argument("--ext", choices=["sl2", "co2", "both"], default="both", help="which save formats to read")
+    ap.add_argument("--selftest", action="store_true", help="check the --all inventory on synthetic rows")
     args = ap.parse_args()
 
+    if args.selftest:
+        return selftest()
     if args.clear_cache:
         return clear_cache()
 
-    if not args.root or args.name is None:
-        ap.error("root and name are required unless --clear-cache is given")
+    if args.all:
+        if args.name is not None:
+            ap.error("--all takes a root at most, no name")
+        args.root = args.root or os.environ.get("ER_SAVE_CORPUS_ROOT")
+        if not args.root:
+            ap.error("--all needs a root, or $ER_SAVE_CORPUS_ROOT")
+    elif not args.root or args.name is None:
+        ap.error("root and name are required unless --all or --clear-cache is given")
 
     root = Path(args.root)
     if not root.is_dir():
@@ -279,19 +401,26 @@ def main() -> int:
         )
 
     oracle = _load_oracle()
+    files = save_files(root, ("sl2", "co2") if args.ext == "both" else (args.ext,))
+    if args.all:
+        rows = [(p, get_file_slots(oracle, p, str(p.resolve()), cache_entries, touched, use_cache, stats))
+                for p in files]
+        if use_cache:
+            save_cache_entries(cache_dir, index_path, touched)
+        result = inventory(root, rows)
+        if args.json:
+            print(json.dumps(result, indent=1))
+        else:
+            print_inventory(result)
+        return 0
+
     all_matches: list[dict[str, Any]] = []
-    files = [
-        p
-        for p in sorted(root.rglob("ER0000.*"))
-        if p.suffix.lower().lstrip(".") in ("sl2", "co2")
-        and "er-quickload-save-redirect-stage" not in p.as_posix()
-    ]
     # Stream each match the instant its file decodes (flush=True) so a background
     # run can be monitored live for the expected name instead of blocking to the end.
     for i, p in enumerate(files):
         abspath = str(p.resolve())
         slots = get_file_slots(oracle, p, abspath, cache_entries, touched, use_cache, stats)
-        ms = match_slots(slots, abspath, args.name, args.exact)
+        ms = match_slots(slots or [], abspath, args.name, args.exact)
         all_matches.extend(ms)
         if not args.json:
             for m in ms:

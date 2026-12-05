@@ -108,7 +108,7 @@
 #     convicted for the sentence that introduced it.
 #
 #     Tuned against the transcripts rather than guessed, by
-#     scripts/audit-narrated-action-false-positives.py. The first draft halted 25 of 763 boundaries
+#     scripts/cupcake_replay.py narrated-action. The first draft halted 25 of 763 boundaries
 #     (3.28%) over the 6 newest transcripts; reading every one anchored the first-person progressive
 #     to the start of its sentence (a report ending "and I'm restarting the full 26-shell relink"
 #     was being read as a narration), taught `reported` to recognise a bare measured pair, and fixed

@@ -17,82 +17,41 @@ Needs a running `er-frida-watch.py --agent scripts/frida/param-lab.js
 
 import argparse
 import csv
-import json
+import importlib.util
 import os
 import struct
 import sys
-import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(REPO, "scripts"))
-import importlib.util  # noqa: E402
 
-import er_run_lib  # noqa: E402
 
-spec = importlib.util.spec_from_file_location("offsets", os.path.join(REPO, "scripts", "er-paramdef-offsets.py"))
-offsets = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(offsets)
+def load_script(name, filename):
+    """A hyphen-named sibling script as a module."""
+    spec = importlib.util.spec_from_file_location(name, os.path.join(REPO, "scripts", filename))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+offsets = load_script("offsets", "er-paramdef-offsets.py")
+# The command-file exchange (seq, write, inotify wait for the reply) lives in er-frida-cmd.py.
+frida_cmd = load_script("er_frida_cmd", "er-frida-cmd.py")
 
 CMD = os.path.join(REPO, "target", "param-lab", "cmd.json")
 LOG = os.path.expanduser("~/.cache/er-frida/param-lab.jsonl")
 # Backstop for a reply that never comes; a loaded agent answers within a frame or two.
 REPLY_TIMEOUT_SECONDS = 20
-# First seq used when the command file is absent, clear of hand-written ones.
-SEQ_START = 30000
 FMT = {"u8": "<B", "s8": "<b", "u16": "<H", "s16": "<h", "u32": "<I", "s32": "<i", "f32": "<f"}
 
 
-def reply_after(start, kinds):
-    """The first agent message in the log past byte `start` whose kind is in `kinds`."""
-    try:
-        handle = open(LOG, encoding="utf-8")
-    except OSError:
-        return None
-    with handle:
-        handle.seek(start)
-        for line in handle:
-            try:
-                payload = json.loads(line).get("message", {}).get("payload")
-            except ValueError:
-                continue  # the watcher is mid-line; the next write wakes us again
-            if isinstance(payload, dict) and payload.get("kind") in kinds:
-                return payload
-    return None
-
-
 def send(body, timeout=REPLY_TIMEOUT_SECONDS):
-    """Write one command with the next seq and wait for param-lab's answer in the watcher's log.
-
-    The watcher posts the command to the agent when the file changes, and appends the agent's
-    reply to the log; the wait here is an inotify wait on the log's directory, bounded by
-    `timeout` as a backstop for an agent that is not loaded.
-    """
-    try:
-        with open(CMD, encoding="utf-8") as handle:
-            seq = int(json.load(handle).get("seq", SEQ_START - 1)) + 1
-    except (OSError, ValueError, AttributeError):
-        seq = SEQ_START
-    os.makedirs(os.path.dirname(CMD), exist_ok=True)
-    os.makedirs(os.path.dirname(LOG), exist_ok=True)
-    start = os.path.getsize(LOG) if os.path.exists(LOG) else 0
-    with open(CMD, "w", encoding="utf-8") as handle:
-        json.dump(dict(body, seq=seq), handle)
-    kinds = {body["op"], "error"}
-    deadline = time.monotonic() + timeout
-    with er_run_lib.DirectoryWatch(os.path.dirname(LOG)) as watch:
-        if not watch.available:
-            sys.exit("inotify is unavailable, so there is no way to wait for param-lab's reply")
-        while True:
-            reply = reply_after(start, kinds)
-            if reply is not None:
-                break
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                sys.exit(
-                    f"param-lab did not answer seq {seq} in {timeout}s: is er-frida-watch.py running with "
-                    f"--agent scripts/frida/param-lab.js --command-file {CMD} --log {LOG}?"
-                )
-            watch.wait(remaining)
+    """Write one command with the next seq and wait for param-lab's answer in the watcher's log."""
+    seq, reply = frida_cmd.send(CMD, LOG, body, timeout)
+    if reply is None:
+        sys.exit(
+            f"param-lab did not answer seq {seq} in {timeout}s: is er-frida-watch.py running with "
+            f"--agent scripts/frida/param-lab.js --command-file {CMD} --log {LOG}?"
+        )
     if reply.get("kind") == "error":
         sys.exit(f"param-lab error: {reply['message']}")
     return reply

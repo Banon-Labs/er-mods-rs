@@ -11,8 +11,8 @@ From's own pairs are. Those copies carry the ruin's real columns, capitals, moul
 plinths and pilasters; what no bay keeps anywhere (the top of the walls, the roofs, the
 bellcote) comes from `restore-church.py`, made flush with the cut copies.
 
-Measured in the tower frame (`AEG004_501_1200`, y up, z along the nave) with `wall-profile.py`
-and `wall-elevation.py`:
+Measured in the tower frame (`AEG004_501_1200`, y up, z along the nave) with `measure.py profile`
+and `measure.py elevation`:
 
 - left arcade columns at z 8.58, 14.58 (and 26.88, 32.88 on the 508 piece), centre x -5.70;
   right arcade columns at z 8.78, 14.88, 20.88, 26.88, centre x 5.72;

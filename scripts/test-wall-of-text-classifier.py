@@ -5,7 +5,7 @@ This file used to carry its own copy of the classifier, which meant it could pas
 counted differently -- the failure mode the shared module exists to end. It now imports
 `scripts/cupcake_turn_scan.prose_paragraphs`, the single definition that
 `.cupcake/signals/last_assistant_wall_of_text.sh` and
-`scripts/audit-wall-of-text-false-positives.py` also use.
+`scripts/cupcake_replay.py paragraphs` also use.
 
 Two things are pinned here:
   * prose_paragraphs -- what counts as a paragraph, and what is exempt structure (scanned, not read);

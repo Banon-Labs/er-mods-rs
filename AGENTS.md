@@ -326,7 +326,8 @@ regeneration"). The Stop guard `.cupcake/policies/claude/idle_hold.rego`
 (ER-EFFECTS-PAUSE-NAMES-BLOCKER) over `.cupcake/signals/last_assistant_idle_hold.sh` halts a paused
 message that names none of it and quotes the report. Tested by `python3 scripts/cupcake_session_tasks.py
 --selftest`, `scripts/test-session-tasks-signal.py`, `scripts/test-idle-hold-signal.py` and
-`scripts/test-cupcake-stop-guards.py`; `scripts/audit-idle-hold-replay.py` replays past Stop boundaries.
+`scripts/test-cupcake-stop-guards.py`; `python3 scripts/cupcake_replay.py idle-hold` replays past Stop
+boundaries.
 
 A subagent that has finished is consumed and then closed with TaskStop before the turn ends (user
 directive 2026-11-11: "If I ever see a subagent that is finished but hasn't been closed, I always

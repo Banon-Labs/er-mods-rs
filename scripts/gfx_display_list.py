@@ -9,32 +9,33 @@ PlaceObject2/3 (depth/char/name/matrix), DefineSprite (recursing), DefineEditTex
 (bounds, var name, flags), DefineShape bounds, GFX_DefineExternalImage2,
 ImportAssets2, SymbolClass, FrameLabel, ExporterInfo, DefineSceneAndFrameLabelData.
 
-Matrix/RECT decoding mirrors crates/er-gfx/src/codec (SWF bit order, twips).
+Two narrower reports of the same tag tree:
+
+  --edittext   every DefineEditText (tag 37) with the PlaceObject2/3 instance names that place
+               its character id: per-field bounds (twips and px), WordWrap/Multiline/HTML/AutoSize
+               flags, FontHeight, and MaxLength (which the runtime honours as a hard SetText clamp)
+               -- what a Scaleform text-truncation investigation asks.
+  --counts     tag tallies descending into DefineSprite bodies, so nested control tags
+               (PlaceObject2/3, ShowFrame, FrameLabel, RemoveObject2) are counted the way ffdec
+               swf2xml recursion counts them, beside the top-level tallies. With no files it reads
+               every movie of the vanilla corpus ($ER_GFX_CORPUS_ROOT, default as in
+               crates/er-gfx/tests/common/mod.rs).
+
+Matrix/RECT decoding mirrors crates/er-gfx/src/codec (SWF bit order, twips); the bit reader and
+tag walk are scripts/gfx_swf.py.
 Usage: python3 scripts/gfx_display_list.py <file.gfx> [--json out]
+       python3 scripts/gfx_display_list.py --edittext <movie.gfx> [<movie2.gfx> ...]
+       python3 scripts/gfx_display_list.py --counts [<movie.gfx> ...]
 """
-import struct, sys, json
+import glob, os, struct, sys, json
 
-TAGN = {0:"End",1:"ShowFrame",2:"DefineShape",9:"SetBackgroundColor",22:"DefineShape2",
- 26:"PlaceObject2",28:"RemoveObject2",32:"DefineShape3",37:"DefineEditText",39:"DefineSprite",
- 43:"FrameLabel",56:"ExportAssets",69:"FileAttributes",70:"PlaceObject3",71:"ImportAssets2",
- 74:"CSMTextSettings",75:"DefineFont3",76:"SymbolClass",77:"Metadata",78:"DefineScalingGrid",
- 82:"DoABC",83:"DefineShape4",86:"DefineSceneAndFrameLabelData",
- 1000:"GFX_ExporterInfo",1001:"GFX_DefineExternalImage",1009:"GFX_DefineExternalImage2"}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gfx_swf  # noqa: E402
+from gfx_swf import Bits  # noqa: E402
 
-class Bits:
-    def __init__(s,d,p=0): s.d=d; s.p=p; s.b=0
-    def ub(s,n):
-        v=0
-        for _ in range(n):
-            v=(v<<1)|((s.d[s.p]>>(7-s.b))&1); s.b+=1
-            if s.b==8: s.b=0; s.p+=1
-        return v
-    def sb(s,n):
-        v=s.ub(n)
-        if n and v & (1<<(n-1)): v -= 1<<n
-        return v
-    def align(s):
-        if s.b: s.b=0; s.p+=1
+TAGN = gfx_swf.TAG_NAMES
+TWIPS = 20.0
+DEFAULT_CORPUS_ROOT = "/home/banon/er-extract/nuxe-menu-20260619-170932/menu"
 
 def read_rect(bits):
     nb=bits.ub(5)
@@ -168,10 +169,9 @@ def parse_exporterinfo(body):
 
 def walk(data,pos,end,depth,out,frame_ctr):
     while pos+2<=end:
-        w=struct.unpack_from("<H",data,pos)[0]; hpos=pos; pos+=2
-        code=w>>6; ln=w&0x3f
-        if ln==0x3f: ln=struct.unpack_from("<I",data,pos)[0]; pos+=4
-        bs=pos; body=data[bs:bs+ln]
+        hpos=pos
+        code,ln,bs,_=gfx_swf.tag_header(data,pos)
+        body=data[bs:bs+ln]
         rec={"off":hpos,"code":code,"tag":TAGN.get(code,f"UNK{code}"),"len":ln,
              "level":depth,"frame":frame_ctr[0]}
         if code==0:
@@ -203,7 +203,161 @@ def walk(data,pos,end,depth,out,frame_ctr):
         pos=bs+ln
     return pos
 
+# --- --edittext ------------------------------------------------------------------------------
+
+def edittext_fields(body):
+    """One DefineEditText body as the --edittext report's named fields."""
+    b = Bits(body)
+    cid = b.u16()
+    x0, x1, y0, y1, nb = b.rect()
+    f1 = b.u8()
+    f2 = b.u8()
+    flags = {
+        "HasText": bool(f1 & 0x80), "WordWrap": bool(f1 & 0x40), "Multiline": bool(f1 & 0x20),
+        "Password": bool(f1 & 0x10), "ReadOnly": bool(f1 & 0x08), "HasTextColor": bool(f1 & 0x04),
+        "HasMaxLength": bool(f1 & 0x02), "HasFont": bool(f1 & 0x01),
+        "HasFontClass": bool(f2 & 0x80), "AutoSize": bool(f2 & 0x40), "HasLayout": bool(f2 & 0x20),
+        "NoSelect": bool(f2 & 0x10), "Border": bool(f2 & 0x08), "WasStatic": bool(f2 & 0x04),
+        "HTML": bool(f2 & 0x02), "UseOutlines": bool(f2 & 0x01),
+    }
+    out = {
+        "cid": cid, "bounds_twips": (x0, x1, y0, y1), "rect_nbits": nb,
+        "width_twips": x1 - x0, "height_twips": y1 - y0,
+        "width_px": (x1 - x0) / TWIPS, "height_px": (y1 - y0) / TWIPS, "flags": flags,
+    }
+    if flags["HasFont"]:
+        out["FontID"] = b.u16()
+    if flags["HasFontClass"]:
+        out["FontClass"] = b.cstr()
+    if flags["HasFont"]:
+        out["FontHeight_twips"] = b.u16()
+        out["FontHeight_px"] = out["FontHeight_twips"] / TWIPS
+    if flags["HasTextColor"]:
+        out["Color"] = tuple(b.u8() for _ in range(4))
+    out["MaxLength"] = b.u16() if flags["HasMaxLength"] else None
+    if flags["HasLayout"]:
+        out["Align"] = b.u8()
+        out["LeftMargin"] = b.u16()
+        out["RightMargin"] = b.u16()
+        out["Indent"] = b.u16()
+        out["Leading"] = b.s16()
+    try:
+        out["VariableName"] = b.cstr()
+        out["InitialText"] = b.cstr() if flags["HasText"] else None
+    except Exception as exc:  # trailing Scaleform extension bytes
+        out["tail_error"] = repr(exc)
+    out["tail_bytes"] = len(body) - b.p
+    return out
+
+def place_name(body, code):
+    """(instance name, character id) of a PlaceObject2 (26) / PlaceObject3 (70), either None."""
+    b = Bits(body)
+    f = b.u8()
+    f2 = b.u8() if code == 70 else 0
+    b.u16()  # depth
+    # PlaceObject3 carries a class name when HasClassName (0x08) is set, or HasImage (0x10) with
+    # HasCharacter (SWF 19 spec, PlaceObject3).
+    if code == 70 and ((f2 & 0x08) or ((f2 & 0x10) and (f & 0x02))):
+        b.cstr()
+    cid = b.u16() if (f & 0x02) else None
+    if f & 0x04:  # `MATRIX`
+        b.align()
+        for _ in range(2):
+            if b.ub(1):
+                n = b.ub(5); b.sb(n); b.sb(n)
+        n = b.ub(5); b.sb(n); b.sb(n)
+        b.align()
+    if f & 0x08:
+        # CXFORMWITHALPHA: HasAddTerms UB[1], HasMultTerms UB[1], Nbits UB[4], then four mult
+        # terms (RGBA) if HasMultTerms and four add terms if HasAddTerms -- the layout the
+        # crate's own codec reads (crates/er-gfx/src/codec/shape/primitives.rs,
+        # CxformWithAlpha::read, round-trip tested against the corpus). Two flag bits, not
+        # one: a misread desyncs the reader and the instance name that follows is read
+        # mid-string ('ime' for PlayTime).
+        b.align()
+        has_add = b.ub(1); has_mult = b.ub(1); n = b.ub(4)
+        for _ in range(4 * (has_mult + has_add)):
+            b.sb(n)
+        b.align()
+    if f & 0x10:
+        b.u16()  # ratio
+    name = b.cstr() if (f & 0x20) else None
+    return name, cid
+
+def edittext_report(path):
+    data = open(path, "rb").read()
+    sig, ver = data[:3], data[3]
+    (flen,) = struct.unpack_from("<I", data, 4)
+    print(f"== {path}  sig={sig!r} ver={ver} declared_len={flen} actual={len(data)}")
+    if sig in (b"CFX", b"CWS"):
+        print("   COMPRESSED movie -- decompress first; not handled here")
+        return
+    fields, places = [], {}
+    for code, body_off, ln, _, _, sprite in gfx_swf.walk(data, gfx_swf.tags_start(data), len(data)):
+        body = data[body_off:body_off + ln]
+        if code == 37:
+            try:
+                rec = edittext_fields(body)
+            except Exception as exc:
+                rec = {"parse_error": repr(exc)}
+            rec["sprite"] = sprite
+            rec["file_off"] = body_off
+            fields.append(rec)
+        elif code in (26, 70):
+            try:
+                name, cid = place_name(body, code)
+            except Exception:
+                name, cid = None, None
+            if name is not None and cid is not None:
+                places.setdefault(cid, set()).add((sprite, name))
+    for r in fields:
+        names = sorted(places.get(r.get("cid"), []), key=lambda p: (p[0] is not None, p[0] or 0, p[1]))
+        print(f"  DefineEditText cid={r.get('cid')} sprite={r.get('sprite')} off=0x{r.get('file_off'):x}")
+        print(f"    instances: {names}")
+        print(f"    bounds_twips={r.get('bounds_twips')} nbits={r.get('rect_nbits')} "
+              f"w={r.get('width_twips')}tw ({r.get('width_px')}px) "
+              f"h={r.get('height_twips')}tw ({r.get('height_px')}px)")
+        fl = r.get("flags", {})
+        print("    flags: " + " ".join(k for k, v in fl.items() if v))
+        print(f"    FontID={r.get('FontID')} FontHeight={r.get('FontHeight_twips')}tw "
+              f"({r.get('FontHeight_px')}px) MaxLength={r.get('MaxLength')} "
+              f"Align={r.get('Align')} LeftMargin={r.get('LeftMargin')} "
+              f"RightMargin={r.get('RightMargin')} Indent={r.get('Indent')} "
+              f"Leading={r.get('Leading')}")
+        print(f"    VariableName={r.get('VariableName')!r} InitialText={r.get('InitialText')!r} "
+              f"tail_bytes={r.get('tail_bytes')} {r.get('tail_error','')}")
+
+# --- --counts --------------------------------------------------------------------------------
+
+def counts_report(paths):
+    if not paths:
+        root = os.environ.get("ER_GFX_CORPUS_ROOT", "").strip() or DEFAULT_CORPUS_ROOT
+        paths = sorted(glob.glob(os.path.join(root, "*.gfx")))
+    deep_total, top_total, deep_files = {}, {}, {}
+    for f in paths:
+        data = open(f, "rb").read()
+        for code, _, _, _, level, _ in gfx_swf.walk(data, gfx_swf.tags_start(data), len(data)):
+            deep_total[code] = deep_total.get(code, 0) + 1
+            deep_files.setdefault(code, set()).add(f)
+            if level == 0:
+                top_total[code] = top_total.get(code, 0) + 1
+    print("=== DEEP (recurse into sprites) vs TOP-LEVEL tallies, %d files ===" % len(paths))
+    print("  code  name                              deep_total  deep_files  top_total")
+    for c in sorted(deep_total):
+        print("  %5d  %-32s %9d  %9d  %9d" % (
+            c, TAGN.get(c, "UNKNOWN-%d" % c), deep_total[c], len(deep_files[c]), top_total.get(c, 0)))
+
 def main():
+    if sys.argv[1:2] == ["--edittext"]:
+        for path in sys.argv[2:]:
+            edittext_report(path)
+        return
+    if sys.argv[1:2] == ["--counts"]:
+        counts_report(sys.argv[2:])
+        return
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return
     path=sys.argv[1]
     data=open(path,'rb').read()
     assert data[:3]==b'GFX', data[:3]
