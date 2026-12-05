@@ -856,7 +856,12 @@ no longer governs commits.
   offers work you could do, and this is work you may not do without their reply. State it as a
   fact, give the `authorize <full sha>` phrase for the branch, and move on
 - Opening a pull request needs the branch on the remote, so an agent can open one only after an
-  authorized push of that branch
+  authorized push of that branch. Its body starts from `.github/pull_request_template.md`, which
+  `gh pr create --body-file` does not apply for you: the headings `## What changed`, `## Why`,
+  `## Evidence`, no counts GitHub already shows (files, lines, commits), 2500 characters at most,
+  and the footer
+  `🤖 Written by Claude Code (<model>), authorized by @<gh api user -q .login>`. The PR-body guards
+  refuse a body without them
 <!-- END BEADS INTEGRATION -->
 
 ## Runtime-Affecting Refactor Feasibility
