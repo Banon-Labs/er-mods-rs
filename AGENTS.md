@@ -345,7 +345,10 @@ for days after run w7o94dimq completed and was read: "Who was responsible for cl
 closed until it finishes: a TaskStop on it kills that work (2026-11-11, a waiting agent's selftest).
 `.cupcake/policies/claude/no_stop_waiting_agent.rego` refuses a TaskStop on a subagent still running
 or waiting, or on a shell a subagent started, unless the user's last message tells the agent to stop,
-kill, close or cancel it (`.cupcake/signals/task_stop_waiting_agent.sh`,
+kill, close or cancel it. A shell whose agent already handed back its final report (SubagentHandback)
+is orphaned and may be stopped: the global Stop guard GLOBAL-SUBAGENT-ORPHANED-SHELLS halts at once
+on one and asks the main session to decide per shell whether its result is still needed (2026-12-02,
+agent a69d22b5c9c48336e's glob b4o0x1znn) (`.cupcake/signals/task_stop_waiting_agent.sh`,
 `scripts/cupcake_task_stop_waiting_agent.py`, tested by `scripts/test-task-stop-waiting-agent-signal.py`).
 A question about a task, or a message that only names it, is answered and nothing is stopped (user,
 2026-11-28, after "are needed?" about a subagent and its shell was answered with a TaskStop on both:

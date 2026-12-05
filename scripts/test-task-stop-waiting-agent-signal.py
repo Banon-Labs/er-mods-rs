@@ -11,6 +11,12 @@ subagent I see you left open and the shell that are still running are needed?" a
 called TaskStop on subagent a21ecbf56f657ca3d and on its shell bguy2od6u. The user rejected both:
 "Nobody asked you to stop both. What was asked of you is known".
 
+On 2026-12-02 (session 9853a628) agent a69d22b5c9c48336e handed back its report through
+SubagentHandback while its moved-to-background glob b4o0x1znn kept running; the signal refused the
+TaskStop on that orphaned shell. A shell whose agent's transcript holds a successful hand-back with
+nothing after it is now allowed; a refused hand-back, a resumed agent, or no hand-back yet is judged
+as before, and so is the handed-back waiting agent itself. Those cases replay that session too.
+
 Each case writes a crafted transcript, and the subagent transcripts beside it under
 `<session>/subagents/`, and hands the signal a PreToolUse event for the TaskStop, the way cupcake
 does. The launch, notification and stop texts are the harness's own, copied from session 5ec7b779.
@@ -232,6 +238,46 @@ def asked(text: str) -> list[dict]:
     return [*BASE3, typed(text)]
 
 
+# 2026-12-02, session 9853a628: agent A4 handed back its report through SubagentHandback while its
+# Bash call S4, moved to the background on its 30 s timeout, kept running; the harness then said
+# A4 "is waiting on its own background work". Shapes from that agent's transcript: line 249 the
+# moved-to-background result, line 578 the SubagentHandback tool_use, lines 579-580 the hook
+# attachments, line 581 the tool_result with `toolUseResult.success: true`.
+A4 = "a69d22b5c9c48336e"
+D4 = "Diagnose Wwise init crash"
+S4 = "b4o0x1znn"
+GLOB = ("ls -la --time-style=full-iso $HOME/steam-*.log 2>/dev/null; python3 - <<'EOF'\nimport os,glob\n"
+        "for root in ['/home/banon','/tmp']:\n    for p in glob.glob(root+'/**/steam-1245620*.log',recursive=True):\n"
+        "        try: print(os.path.getmtime(p),os.path.getsize(p),p)\n        except: pass\nEOF")
+
+
+def bash_moved(uid: str, task: str) -> list[dict]:
+    return [use(uid, "Bash", {"command": GLOB, "description": "Find other Proton logs for Elden Ring",
+                              "timeout": 30000}),
+            result(uid, f"Command did not complete within its 30s timeout and was moved to the background "
+                        f"(ID: {task}). Output is being written to: /tmp/x/tasks/{task}.output. You will be "
+                        "notified when it completes. To check interim output, use Read on that file path.")]
+
+
+def handback(uid: str, ok: bool = True) -> list[dict]:
+    text = "Report delivered to your caller." if ok else "Refused: call it once your work is done."
+    return [use(uid, "SubagentHandback", {"message": "## The cause ... the glob ends by itself."}),
+            {"type": "attachment", "attachment": {"type": "hook_success",
+                                                  "hookName": "PreToolUse:SubagentHandback", "toolUseID": uid}},
+            {**result(uid, json.dumps({"success": ok, "message": text})),
+             "toolUseResult": {"success": ok, "message": text}}]
+
+
+BASE4 = [typed("Find why Wwise init crashes."), *launch("l4", A4, D4), waiting(A4, D4)]
+WORK4 = [typed("Diagnose the Wwise init crash."), *bash_moved("sb4", S4)]
+SUBS4_HANDED = {A4: [*WORK4, *handback("hb4")]}
+SUBS4_REFUSED = {A4: [*WORK4, *handback("hb4", ok=False)]}
+SUBS4_RESUMED = {A4: [*WORK4, *handback("hb4"), typed("One more pass on the crash."),
+                      {"type": "assistant", "message": {"content": [{"type": "text", "text": "Looking."}]}}]}
+SUBS4_WORKING = {A4: WORK4}
+ORPHAN_ASK = typed("90 older worktrees. Damn. We really need to get in a better habit of deleting them.")
+
+
 # (name, events, task id, verdict, substrings the output must carry, extra event fields[, subagent
 # transcripts])
 CASES = [
@@ -262,6 +308,19 @@ CASES = [
      DENY, SHELL_OWNED, None, SUBS3),
     ("a subagent's own TaskStop on its shell is not judged", asked(INCIDENT), S3, ALLOW, (),
      {"agent_id": A3}, SUBS3),
+    # --- 2026-12-02: a shell orphaned by its agent's hand-back --------------------------------------
+    ("orphaned: the agent handed back, its moved-to-background shell may be stopped",
+     [*BASE4, ORPHAN_ASK], S4, ALLOW, (), None, SUBS4_HANDED),
+    ("orphaned: allowed whatever the user's last message says", [*BASE4, typed(INCIDENT)], S4, ALLOW, (),
+     None, SUBS4_HANDED),
+    ("the agent's SubagentHandback was refused: its shell is still refused", [*BASE4, ORPHAN_ASK], S4, DENY,
+     (f"kind=shell|id={S4}", f"owner={A4}"), None, SUBS4_REFUSED),
+    ("the agent was resumed after its hand-back: its shell is refused again", [*BASE4, ORPHAN_ASK], S4,
+     DENY, (f"kind=shell|id={S4}", f"owner={A4}"), None, SUBS4_RESUMED),
+    ("the agent has not handed back yet: its shell is refused", [*BASE4, ORPHAN_ASK], S4, DENY,
+     (f"kind=shell|id={S4}", f"owner={A4}"), None, SUBS4_WORKING),
+    ("the handed-back waiting agent itself is still refused", [*BASE4, ORPHAN_ASK], A4, DENY,
+     (f"kind=agent|id={A4}|state=waiting",), None, SUBS4_HANDED),
     # --- 2026-11-11: a waiting agent ---------------------------------------------------------------
     ("waiting, then TaskStop on it", [*BASE, waiting(A1, D1)], A1, DENY, (A1, D1), None),
     ("finished, then TaskStop on it", [*BASE, finished(A1, D1)], A1, ALLOW, (), None),
@@ -389,6 +448,51 @@ def replay_question_cases() -> list[tuple[str, str, str]]:
     return out
 
 
+REPLAY4 = Path.home() / ".claude/projects/-home-banon-projects-er-mods-rs/9853a628-1518-44fe-961a-d50c974ffbc8.jsonl"
+#: The main transcript through the harness's "waiting on its own background work" notification for
+#: A4 (1-based lines 26083 enqueue, 26103 delivered), and A4's own transcript: its SubagentHandback
+#: tool_use is 1-based line 578, its successful result line 581.
+REPLAY4_MAIN_LINES = 26110
+REPLAY4_HANDBACK_LINE = 578
+
+
+def replay_orphan_cases() -> list[tuple[str, str, str]]:
+    """The 2026-12-02 TaskStop on S4 against that session's own transcripts: with A4's transcript
+    whole (handed back: allowed), and cut just before its SubagentHandback line (not yet: refused)."""
+    agent = REPLAY4.with_suffix("") / "subagents" / f"agent-{A4}.jsonl"
+    if not REPLAY4.is_file() or not agent.is_file():
+        return []
+    with REPLAY4.open(encoding="utf-8", errors="replace") as fh:
+        main_lines = [line for _, line in zip(range(REPLAY4_MAIN_LINES), fh)]
+    agent_lines = agent.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    if f"<task-id>{A4}</task-id>" not in "".join(main_lines[26000:]) \
+            or '"SubagentHandback"' not in agent_lines[REPLAY4_HANDBACK_LINE - 1]:
+        return [("replay: the 2026-12-02 transcripts' lines moved", ALLOW, "line moved")]
+    # A4's transcript as it stood at the main cut: at 20:00 that day the kill of S4 woke A4 again,
+    # and those later lines (an assistant reply after the hand-back) did not exist at the TaskStop.
+    cutoff = max(json.loads(line).get("timestamp") or "" for line in main_lines if '"timestamp"' in line)
+    at_cut = next((i for i, line in enumerate(agent_lines)
+                   if (json.loads(line).get("timestamp") or "") > cutoff), len(agent_lines))
+    out = []
+    for label, keep, want in (("after its hand-back", at_cut, ALLOW),
+                              ("cut before its hand-back", REPLAY4_HANDBACK_LINE - 1, DENY)):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / REPLAY4.name
+            path.write_text("".join(main_lines), encoding="utf-8")
+            sub = Path(tmp) / REPLAY4.stem / "subagents" / agent.name
+            sub.parent.mkdir(parents=True)
+            sub.write_text("".join(agent_lines[:keep]), encoding="utf-8")
+            name = f"replay of session 9853a628: TaskStop on {S4}, {A4} {label}"
+            got = run_event({"session_id": REPLAY4.stem, "transcript_path": str(path),
+                             "cwd": "/home/banon/projects/er-mods-rs", "hook_event_name": "PreToolUse",
+                             "tool_name": "TaskStop", "tool_input": {"task_id": S4},
+                             "tool_use_id": "toolu_replay_orphan_stop"}, name)
+            if want == DENY and f"owner={A4}" not in got:
+                got = f"lacks owner={A4}: {got}"
+            out.append((name, want, got))
+    return out
+
+
 def timeout_case() -> str:
     """The signal's output when its reader overruns the budget: a `python3` that only sleeps is put
     first on `PATH`, so the real `timeout 4.5` in the signal cuts it off."""
@@ -430,6 +534,10 @@ def main() -> int:
     replays = replay_cases()
     if not replays:
         print(f"skip: replay cases ({REPLAY} not on this machine)")
+    orphan_replays = replay_orphan_cases()
+    if not orphan_replays:
+        print(f"skip: 2026-12-02 replay cases ({REPLAY4} not on this machine)")
+    replays += orphan_replays
     for name, want, out in replays:
         total += 1
         got = verdict(out) if out != "line moved" and not out.startswith("lacks ") else out[:40]

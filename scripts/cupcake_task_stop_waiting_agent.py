@@ -34,6 +34,19 @@ is not the main session's own and that the user has not asked to stop? The targe
     shell in the session-tasks report. A shell or monitor the main session started itself is found in
     its own transcript first and is not judged, nor is an id no transcript launched.
 
+    Nor is a shell whose agent has already handed back its final report (`handed_back`). What
+    happened, 2026-12-02, session 9853a628: subagent a69d22b5c9c48336e ("Diagnose Wwise init crash")
+    called SubagentHandback at 16:53:12Z (its transcript's line 578, the tool_use; line 581, the
+    tool_result with `toolUseResult.success: true`, "Report delivered to your caller."), while a Bash
+    call of its own that the harness had moved to the background on its 30 s timeout, b4o0x1znn (a
+    recursive glob over /home/banon that walked into a network mount), kept running. The agent
+    stayed "waiting on its own background work" with nothing left to read the shell's result, and
+    this reader refused every TaskStop on the shell (owner=a69d22b5c9c48336e, override=0), so the
+    main session could not close it after the global Stop guard `GLOBAL-SUBAGENT-ORPHANED-SHELLS` told
+    it to. Such a shell is orphaned: the agent's work is done, and the TaskStop kills nothing the agent
+    still needs. A shell whose agent is still working, or is waiting before its report, is judged as
+    before.
+
 For such a target it prints
 
     STOPTARGET|kind=<agent|shell>|id=<task id>|state=<running|waiting|shell>|owner=<the agent that
@@ -417,6 +430,57 @@ def shell_owner(path: str, task_id: str, subagents: bool = True) -> tuple[str, s
     return os.path.basename(where)[len("agent-"):-len(".jsonl")], description
 
 
+HANDBACK_TOOL = b"SubagentHandback"
+
+
+def handed_back(agent_path: str) -> bool:
+    """Whether the subagent transcript at `agent_path` ends in a successful hand-back: its latest
+    assistant tool_use named SubagentHandback has a tool_result whose `toolUseResult.success` is
+    true, and no assistant event follows it (a SendMessage that resumed the agent puts one there). A
+    refused call (success false), or none, is not a hand-back. Only the lines from the latest
+    SubagentHandback call on are parsed; the request copies that quote the tool's name are skipped
+    by `_event_at`."""
+    import mmap
+    import os
+
+    import cupcake_session_tasks as tasks
+    import cupcake_turn_scan as scan
+
+    try:
+        fh = open(agent_path, "rb")
+    except OSError:
+        return False
+    with fh:
+        if os.fstat(fh.fileno()).st_size == 0:
+            return False
+        with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            at, call, start = buf.rfind(HANDBACK_TOOL), None, -1
+            while at >= 0 and call is None:
+                start = buf.rfind(b"\n", 0, at) + 1
+                ev = _event_at(buf, start, tasks, scan)
+                if isinstance(ev, dict) and ev.get("type") == "assistant":
+                    call = next((str(b.get("id") or "") for b in _blocks(ev) if b.get("type") == "tool_use"
+                                 and b.get("name") == HANDBACK_TOOL.decode()), None)
+                at = buf.rfind(HANDBACK_TOOL, 0, start) if call is None else at
+            if not call:
+                return False
+            end = buf.find(b"\n", start)
+            delivered = False
+            while end >= 0:
+                line = end + 1
+                end = buf.find(b"\n", line)
+                ev = _event_at(buf, line, tasks, scan)
+                if not isinstance(ev, dict):
+                    continue
+                if ev.get("type") == "assistant":
+                    return False
+                result = ev.get("toolUseResult")
+                if any(b.get("type") == "tool_result" and str(b.get("tool_use_id") or "") == call
+                       for b in _blocks(ev)):
+                    delivered = isinstance(result, dict) and result.get("success") is True
+            return delivered
+
+
 def judge(event: dict, raw_event: str) -> str:
     """The signal's line for one PreToolUse event, or "" for an allow."""
     import cupcake_turn_scan as scan
@@ -452,6 +516,8 @@ def judge(event: dict, raw_event: str) -> str:
         owner = shell_owner(path, task_id)
         if owner is None or owner[0] == "main":
             return ""
+        if handed_back(f"{path[: -len('.jsonl')]}/subagents/agent-{owner[0]}.jsonl"):
+            return ""  # an orphaned shell: its agent already handed back its final report
         kind, state, who, description = "shell", "shell", owner[0], owner[1]
     prompt = last_typed_prompt(path, tool_use_id) or ""
     override = asks_to_stop(prompt, kind, task_id, description)
