@@ -10,6 +10,12 @@ paramdef so a schema/value question can be answered without Smithbox or dotnet.
     python3 scripts/dump-param-rows.py LockCamParam --fields --ids
     python3 scripts/dump-param-rows.py NpcParam --only hit --row 45000000
     python3 scripts/dump-param-rows.py --list-params
+    python3 scripts/dump-param-rows.py EquipParamGoods --row 102 --row 111 --hex 0x60
+
+`--hex [N]` prints each `--row` as raw bytes (N bytes, default the measured row stride) and needs
+no paramdef. It is for "did something rewrite this row in memory": pair it with a live dump
+(`scripts/frida/goods-row-live.js`), and the offset that differs names the field without anyone
+guessing which field first.
 
 Paramdefs come from the local Smithbox asset tree (override with --paramdef or
 $ER_PARAMDEF_DIR). Decoded PARAM blobs are cached under $TMPDIR to keep repeat
@@ -200,6 +206,25 @@ def load_param(param_name, regulation):
     return files[key]
 
 
+def hexdump_rows(param_name, param, row_index, wanted_rows, length):
+    """Raw bytes of each wanted row, 16 to a line; 1 if any row is absent."""
+    print(f"{param_name}: {len(row_index)} rows, {length} (0x{length:x}) bytes per row")
+    status = 0
+    for wanted in wanted_rows:
+        base = row_index.get(wanted)
+        if base is None:
+            print(f"row {wanted} ABSENT")
+            status = 1
+            continue
+        print(f"row {wanted} @ +0x{base:x}")
+        for offset in range(0, length, 16):
+            chunk = param[base + offset: base + min(offset + 16, length)]
+            if not chunk:
+                break
+            print(f"    +0x{offset:02x}  " + " ".join(f"{byte:02x}" for byte in chunk))
+    return status
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -212,6 +237,9 @@ def main():
     parser.add_argument("--only", action="append", default=[],
                         help="regex filter on field name (repeatable)")
     parser.add_argument("--list-params", action="store_true")
+    parser.add_argument("--hex", nargs="?", const="stride", default=None, metavar="N",
+                        help="hexdump each --row (N bytes, accepts 0x; default the row stride); "
+                             "needs no paramdef")
     args = parser.parse_args()
 
     if args.list_params:
@@ -221,16 +249,21 @@ def main():
     if not args.param:
         parser.error("param name required")
 
-    paramdef = args.paramdef or os.path.join(DEFAULT_PARAMDEF_DIR, args.param + ".xml")
     param = load_param(args.param, args.regulation)
     rows, data_version = param_rows(param)
-    _fields, computed, order = parse_paramdef(paramdef)
 
     offsets = sorted(offset for _, offset in rows)
     deltas = {}
     for a, b in zip(offsets, offsets[1:]):
         deltas[b - a] = deltas.get(b - a, 0) + 1
     stride = max(deltas, key=deltas.get) if deltas else 0
+
+    if args.hex is not None:
+        return hexdump_rows(args.param, param, dict(rows), args.row,
+                            stride if args.hex == "stride" else int(args.hex, 0))
+
+    paramdef = args.paramdef or os.path.join(DEFAULT_PARAMDEF_DIR, args.param + ".xml")
+    _fields, computed, order = parse_paramdef(paramdef)
 
     print(f"PARAM {args.param}: {len(rows)} rows, ids "
           f"{min(r for r, _ in rows)}..{max(r for r, _ in rows)}, "

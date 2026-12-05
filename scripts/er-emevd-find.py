@@ -6,12 +6,15 @@ extracted corpus lives under
 `~/er-extract/LOOK_HERE_WITCHY_RECURSIVE_20260713/sharded/event/`.
 
     python3 scripts/er-emevd-find.py 9621 <file.emevd>...
+    python3 scripts/er-emevd-find.py 9153,9154 <file.emevd>...     # any of several values
     python3 scripts/er-emevd-find.py 9621 <file.emevd> --dump-event 90005300
 
 Per hit it prints the event id, the instruction index, `bank[id]` and the raw
-int32 view of the argument block, then every instruction of that event.
-Instruction names (for example 2004[08] = SetSpEffect) are not decoded here;
-look them up in an EMEDF.
+int32 view of the argument block, then every instruction of that event with its
+parameter-substitution table, so an argument the event fills from its caller
+shows up as such. Instruction names are not decoded here; look them up in an
+EMEDF. Common ones: 2000[00] InitializeEvent, 2003[04] AwardItemLot,
+2003[43] DirectlyGivePlayerItem, 2003[66] SetEventFlag, 2004[08] SetSpEffect.
 
 Layout, header offsets as i64 pairs (count, offset): events 0x10, instructions
 0x20, parameters 0x50, arguments 0x70. Event record 0x30 bytes: id, instruction
@@ -64,10 +67,10 @@ def main():
         i = argv.index('--dump-event')
         dump = int(argv[i + 1])
         del argv[i:i + 2]
-    val = int(argv[0])
+    vals = {int(v) for v in argv[0].split(',')}
     for f in argv[1:]:
         for eid, rest, instrs, params in parse(f):
-            hits = [k for k, (_, _, ints) in enumerate(instrs) if val in ints]
+            hits = [k for k, (_, _, ints) in enumerate(instrs) if vals.intersection(ints)]
             for k in hits:
                 b, i, ints = instrs[k]
                 print(f'{f} event {eid} instr {k}: {b}[{i:02d}] {ints}')
