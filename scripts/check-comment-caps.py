@@ -116,13 +116,21 @@ def load_words(path: Path = WORDS_PATH) -> frozenset[str]:
 
 
 def comment_spans(text: str, dialect: str) -> list[tuple[int, str]]:
-    """Return (1-based line number, comment text) for every comment in `text`.
+    """Return (1-based line number, comment text) for every comment in `text`."""
+    return [(line, body) for line, body, _, _ in comment_pieces(text, dialect)]
+
+
+def comment_pieces(text: str, dialect: str) -> list[tuple[int, str, int, int]]:
+    """Return (1-based line number, comment text, start, end) for every comment line in `text`.
+
+    `start` and `end` index `text` itself, so `text[start:end]` is the comment text: a caller that
+    has to keep the code beside a comment (`blank_prose`) blanks exactly those characters.
 
     Hand-rolled rather than regexed because the whole point is to not read inside string
     literals: a `"//"` in a Rust string and a `'#'` in a Python one are code, and a gate
     that reads them reports findings in data the author cannot edit into compliance.
     """
-    spans: list[tuple[int, str]] = []
+    spans: list[tuple[int, str, int, int]] = []
     i, line, n = 0, 1, len(text)
     # Shell only: whether the next character starts a word. See `SHELL_WORD_BREAKS`.
     word_start = True
@@ -150,7 +158,7 @@ def comment_spans(text: str, dialect: str) -> list[tuple[int, str]]:
             if text.startswith("//", i):
                 end = text.find("\n", i)
                 end = n if end < 0 else end
-                spans.append((line, text[i:end]))
+                spans.append((line, text[i:end], i, end))
                 i = end
                 continue
             if text.startswith("/*", i):
@@ -166,8 +174,11 @@ def comment_spans(text: str, dialect: str) -> list[tuple[int, str]]:
                     else:
                         j += 1
                 body = text[i:j]
-                for offset, body_line in enumerate(body.splitlines()):
-                    spans.append((start_line + offset, body_line))
+                at = i
+                for offset, body_line in enumerate(body.splitlines(keepends=True)):
+                    bare = body_line.splitlines()[0]
+                    spans.append((start_line + offset, bare, at, at + len(bare)))
+                    at += len(body_line)
                 line += body.count("\n")
                 i = j
                 continue
@@ -203,7 +214,7 @@ def comment_spans(text: str, dialect: str) -> list[tuple[int, str]]:
             if c == "#" and (not shell or word_start):
                 end = text.find("\n", i)
                 end = n if end < 0 else end
-                spans.append((line, text[i:end]))
+                spans.append((line, text[i:end], i, end))
                 i = end
                 continue
             word_start = c in SHELL_WORD_BREAKS
@@ -382,15 +393,19 @@ def docstring_spans(text: str) -> list[tuple[int, str]]:
 SHEBANG = re.compile(r"^#!")
 
 
-def drop_code(spans: list[tuple[int, str]], doctests: bool = False) -> list[tuple[int, str]]:
+def drop_code(spans: list[tuple], doctests: bool = False) -> list[tuple]:
     """Drop fenced blocks, and doctests where they can occur: both are code that happens to
     live in prose, and lowercasing an identifier inside one changes what the example does.
+
+    Each span starts with (line, body); anything after those two rides along untouched, so the
+    offsets of `comment_pieces` survive the filter.
 
     `doctests` is off outside Python docstrings on purpose -- a `// ...` continuation is
     ordinary prose in a Rust comment, and reading it as a doctest blinds the gate to the
     line under it."""
     out, fenced, doctest = [], False, False
-    for line, body in spans:
+    for span in spans:
+        line, body = span[0], span[1]
         stripped = body.strip()
         if line == 1 and SHEBANG.match(stripped):
             continue  # `#!/usr/bin/env bash` is an interpreter directive, not a sentence
@@ -405,7 +420,7 @@ def drop_code(spans: list[tuple[int, str]], doctests: bool = False) -> list[tupl
                 doctest = False
             continue
         if not fenced:
-            out.append((line, body))
+            out.append(span)
     return out
 
 
@@ -415,6 +430,54 @@ def prose_spans(text: str, dialect: str) -> list[tuple[int, str]]:
     if dialect == "python":
         spans += drop_code(docstring_spans(text), doctests=True)
     return sorted(set(spans))
+
+
+TRAILING_BLANKS = " \t\r\f\v"
+
+
+def blank_prose(text: str, dialect: str) -> str:
+    """`text` with the prose `prose_spans` reports blanked and the code beside it kept.
+
+    A line is never blanked whole for holding a comment: `x = 2; // c` keeps `x = 2;`, so an edit
+    to the code before a trailing comment stays a code edit (scripts/er-change-scope.py read the
+    whole line as prose until 2026-12-05, and judged `= 1; // c` to `= 2; // c` comment-only).
+    The lexer that finds the comment also skips string, raw-string and char literals, so a `//` or
+    `/*` inside one stays code.
+
+    Comment characters become spaces, which keeps every column of the code after a block comment:
+    rustc records a column in `column!()` and in a panic's `Location`, so a block comment whose
+    length changes ahead of code on its line changes the compiled bytes and must not compare equal.
+    The whitespace a blanked comment leaves at the end of a line is then dropped, so adding or
+    removing a trailing comment does not read as a code edit. Lines are kept, empty, because
+    `line!()` and panic locations count them.
+
+    A fenced doctest inside a doc comment is code (`drop_code` keeps it). A Python docstring line
+    is blanked whole, as before: the docstring is the line's code."""
+    mask = bytearray(len(text))
+    for _, _, start, end in drop_code(comment_pieces(text, dialect)):
+        mask[start:end] = b"\x01" * (end - start)
+    docstring_lines: set[int] = set()
+    if dialect == "python":
+        docstring_lines = {line for line, _ in drop_code(docstring_spans(text), doctests=True)}
+    out, at = [], 0
+    for number, source in enumerate(text.split("\n"), 1):
+        end = at + len(source)
+        if number in docstring_lines:
+            out.append("")
+        elif any(mask[at:end]):
+            kept = "".join(" " if mask[at + k] else ch for k, ch in enumerate(source))
+            code_end = len(kept.rstrip(TRAILING_BLANKS))
+            # Only whitespace that reaches into a blanked comment goes: trailing whitespace inside
+            # a multi-line string that merely shares the line with a block comment's end is data.
+            if any(mask[at + code_end : end]):
+                kept = kept[:code_end]
+            out.append(kept)
+        else:
+            out.append(source)
+        at = end + 1
+    if text.endswith("\n"):
+        out.pop()  # one final newline is not a line, as `str.splitlines` reads it
+    return "\n".join(out)
 
 
 def scan_file(path: Path, words: frozenset[str], rel: str) -> list[Finding]:
@@ -978,6 +1041,37 @@ def selftest() -> int:
             recordable(counts_by_file(findings), root),
             {"staged.py": 2},
         )
+
+    # `blank_prose`: the comment's own characters go, the code beside them stays.
+    check("a trailing comment leaves its code", blank_prose("let a = 1; // c\n", "rust"), "let a = 1;")
+    check(
+        "a `//` inside a string is code",
+        blank_prose('let s = "a // b"; // c\n', "rust"),
+        'let s = "a // b";',
+    )
+    check(
+        "a block comment keeps the columns of the code after it",
+        blank_prose("f(/* a */ 1);\n", "rust"),
+        "f(        1);",
+    )
+    check(
+        "a block comment's end beside a multi-line string keeps the string's trailing spaces",
+        blank_prose('/* a\n*/ let s = "x  \ny";\n', "rust"),
+        '\n   let s = "x  \ny";',
+    )
+    check("a pure comment line becomes an empty line", blank_prose("a;\n  // c\nb;\n", "rust"), "a;\n\nb;")
+    check(
+        "a doctest inside a doc comment is kept as code",
+        blank_prose("/// x\n/// ```\n/// f(1);\n/// ```\n", "rust"),
+        "\n/// ```\n/// f(1);\n/// ```",
+    )
+    check("a shell trailing comment leaves its command", blank_prose("cat a.json  # why\n", "hash"), "cat a.json")
+    check("a shebang is kept", blank_prose("#!/bin/sh\n# c\n", "hash"), "#!/bin/sh\n")
+    check(
+        "a python docstring line is blanked whole, a trailing comment only to its code",
+        blank_prose('"""Doc."""\nx = 1  # c\n', "python"),
+        "\nx = 1",
+    )
 
     for f in failures:
         print(f"selftest FAILURE {f}", file=sys.stderr)

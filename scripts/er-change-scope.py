@@ -211,8 +211,8 @@ def code_projection(text: str, suffix: str, scanner) -> str | None:
     dialect = scanner.SCANNED_SUFFIXES.get(suffix)
     if dialect is None:
         return None
-    prose = {line for line, _ in scanner.prose_spans(text, dialect)}
-    return "\n".join("" if n in prose else body for n, body in enumerate(text.splitlines(), 1))
+    # Only the comment's own characters: a line with code before its `//` keeps that code.
+    return scanner.blank_prose(text, dialect)
 
 
 def prose_only_paths(paths: list[str], base: str, head: str | None, scanner) -> set[str]:
@@ -656,6 +656,52 @@ def selftest() -> int:
     check(
         code(fence_a) == code("/// Reworded.\n///\n/// ```\n/// assert_eq!(f(), 1);\n/// ```\n" + body),
         "...while the prose around the same doctest is not",
+    )
+    # A line that holds code and a comment keeps its code (2026-12-05: the whole line was blanked,
+    # so `= 1; // c` to `= 2; // c` projected to '' both times and was judged comment-only).
+    trailing = "pub const A: u32 = 1; // c\n"
+    check(
+        code(trailing) != code("pub const A: u32 = 2; // c\n"),
+        "a code edit before a trailing comment is a code change",
+    )
+    check(
+        code(trailing) == code("pub const A: u32 = 1; // a different comment\n"),
+        "...while an edit to the trailing comment alone is not",
+    )
+    check(
+        code(trailing) == code("pub const A: u32 = 1;\n"),
+        "...and dropping the trailing comment entirely is not either",
+    )
+    check(
+        code('const S: &str = "a // b";\n') != code('const S: &str = "a // c";\n'),
+        "a `//` inside a string literal is code",
+    )
+    check(
+        code('const S: &str = r#"a /* b */"#;\n') != code('const S: &str = r#"a /* c */"#;\n'),
+        "a `/*` inside a raw string literal is code",
+    )
+    check(
+        code("const C: char = '/'; // x\n") != code("const C: char = '*'; // x\n"),
+        "a char literal before a trailing comment is code",
+    )
+    block = "let x = f(/* a */ 1);\n"
+    check(code(block) != code("let x = f(/* a */ 2);\n"), "a code edit beside a block comment is a code change")
+    check(code(block) == code("let x = f(/* b */ 1);\n"), "...while a same-length block comment edit is not")
+    check(
+        code(block) != code("let x = f(/* longer */ 1);\n"),
+        "...and one that moves the code after it is (rustc records columns in panic locations)",
+    )
+    check(
+        code("/* one */\n" + body) == code("/* another wording */\n" + body),
+        "a block comment on a line of its own is prose",
+    )
+    check(
+        code("    // one\n" + body) == code("    // two words here\n" + body),
+        "a pure comment line is prose",
+    )
+    check(
+        code("/// Returns one.\n" + body) == code("/// Returns the number one.\n" + body),
+        "a doc comment edit is prose",
     )
     check(code_projection("x", ".toml", scanner) is None, "an unknown suffix has no projection")
     check(
