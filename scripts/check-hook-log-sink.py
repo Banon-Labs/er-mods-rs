@@ -33,6 +33,10 @@ import argparse
 import os
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from repo_source_scan import iter_rust_sources, rust_code_only  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CRATES = os.path.join(ROOT, "crates")
@@ -42,10 +46,6 @@ INSTALLS = re.compile(r"set_hook_logger\s*\(|set_address_logger\s*\(")
 # A crate only needs a sink if it actually installs detours. `MhHook`/`register_*_hook` are the
 # entry points that can refuse; a crate that merely reads memory has nothing to report.
 HOOKS = re.compile(r"MhHook::new|register_union_hook|register_shared_hook")
-# `r"..."` / `r#"..."#` openers, and a char literal -- both only so `strip_comments` below cannot
-# be desynchronised by a quote or a slash inside one. A lifetime (`'a`) deliberately does not match.
-RAW_STRING = re.compile(r"r(#*)\"")
-CHAR_LITERAL = re.compile(r"'(?:\\.|[^\\'])'")
 # Crates exempted with the reason each was checked and found not to need one.
 #
 # An exemption is not revoked by arming a detour. The audit reads `elif name in EXEMPT`, so a crate
@@ -82,56 +82,18 @@ def strip_comments(text):
 
     String literals are tracked (plain, raw, and char literals) only so a `//` or `/*` inside one
     cannot desynchronise the scan -- their contents are kept, because a hook call has never been
-    written inside a string and dropping them would be a way to hide one.
+    written inside a string and dropping them would be a way to hide one. The lexer is
+    `repo_source_scan.rust_code_only`, with this gate's rules: strings kept, and a char literal is
+    one character or one escape (`char_literal="single"`). Newlines are preserved so a later
+    line/column report stays truthful.
     """
-    out = []
-    i, n = 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            end = text.find("\n", i)
-            end = n if end == -1 else end
-            out.append(" " * (end - i))
-            i = end
-        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if text.startswith("/*", j):
-                    depth, j = depth + 1, j + 2
-                elif text.startswith("*/", j):
-                    depth, j = depth - 1, j + 2
-                else:
-                    j += 1
-            # Newlines are preserved so a later line/column report stays truthful.
-            out.append("".join(c if c == "\n" else " " for c in text[i:j]))
-            i = j
-        elif ch == "r" and (m := RAW_STRING.match(text, i)):
-            close = '"' + "#" * (len(m.group(1)))
-            end = text.find(close, m.end())
-            end = n if end == -1 else end + len(close)
-            out.append(text[i:end])
-            i = end
-        elif ch == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            out.append(text[i : j + 1])
-            i = j + 1
-        elif ch == "'" and (m := CHAR_LITERAL.match(text, i)):
-            out.append(m.group(0))
-            i = m.end()
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+    return rust_code_only(text, keep_strings=True, char_literal="single")
 
 
 def sources(crate_path):
-    for dirpath, dirnames, filenames in os.walk(os.path.join(crate_path, "src")):
-        dirnames[:] = [d for d in dirnames if d != "target"]
-        for name in filenames:
-            if name.endswith(".rs"):
-                yield os.path.join(dirpath, name)
+    """The crate's `src/**/*.rs`, in `os.walk` order, the order the gate concatenates them in."""
+    for path in iter_rust_sources(Path(crate_path) / "src"):
+        yield str(path)
 
 
 def is_cdylib(crate_path):

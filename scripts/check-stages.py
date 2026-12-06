@@ -362,6 +362,7 @@ STAGES: tuple[Stage, ...] = (
             ".cargo/config.toml",
             "scripts/er-build-dlls.sh",
             "scripts/me3-dll-list.py",
+            "scripts/me3_dll_list.py",
         ),
     ),
 )

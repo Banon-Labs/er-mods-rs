@@ -47,6 +47,10 @@ import argparse
 import os
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from repo_source_scan import iter_rust_sources, rust_code_only  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CRATES = os.path.join(ROOT, "crates")
@@ -67,99 +71,21 @@ FROMSOFT_TYPE_ROOTS = [
 # --------------------------------------------------------------------------------------------
 
 
-def code_only(text):
-    """`text` with every Rust comment and string body blanked to spaces, offsets preserved.
-
-    Shared with `check-stale-rva-calls.py`. Prose and quoted examples that mention an address are
-    not claims on it, and nothing either gate looks for can live inside a string literal.
-
-    Comments and strings are parsed together, because each can quote the other:
-    a `//` inside a string does not open a comment, and a `"` inside a comment does not open a
-    string. Getting that backwards would blank live code. Block comments nest, as they do in Rust;
-    raw strings honour their hash count; and a `'` is a char literal only when it closes,
-    otherwise it is a lifetime and is stepped over.
-    """
-    out = list(text)
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i]
-        if c == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                out[i] = " "
-                i += 1
-            continue
-        if c == "/" and i + 1 < n and text[i + 1] == "*":
-            depth = 0
-            while i < n:
-                if text.startswith("/*", i):
-                    depth += 1
-                    out[i] = out[i + 1] = " "
-                    i += 2
-                    continue
-                if text.startswith("*/", i):
-                    depth -= 1
-                    out[i] = out[i + 1] = " "
-                    i += 2
-                    if depth == 0:
-                        break
-                    continue
-                if text[i] != "\n":
-                    out[i] = " "
-                i += 1
-            continue
-        if c == "r" and i + 1 < n and text[i + 1] in '#"':
-            j = i + 1
-            hashes = 0
-            while j < n and text[j] == "#":
-                hashes += 1
-                j += 1
-            if j < n and text[j] == '"':
-                close = '"' + "#" * hashes
-                end = text.find(close, j + 1)
-                stop = n if end < 0 else end
-                for k in range(j + 1, stop):
-                    if text[k] != "\n":
-                        out[k] = " "
-                i = n if end < 0 else end + len(close)
-                continue
-        if c == '"':
-            i += 1
-            while i < n:
-                if text[i] == "\\":
-                    out[i] = " "
-                    if i + 1 < n and text[i + 1] != "\n":
-                        out[i + 1] = " "
-                    i += 2
-                    continue
-                if text[i] == '"':
-                    i += 1
-                    break
-                if text[i] != "\n":
-                    out[i] = " "
-                i += 1
-            continue
-        if c == "'":
-            if i + 2 < n and text[i + 1] == "\\":
-                end = text.find("'", i + 2)
-                i = n if end < 0 else end + 1
-                continue
-            if i + 2 < n and text[i + 2] == "'":
-                i += 3
-                continue
-            i += 1  # a lifetime, not a literal
-            continue
-        i += 1
-    return "".join(out)
+# Source is read through `repo_source_scan.rust_code_only` with its defaults: every Rust comment
+# and string body blanked, offsets preserved. Prose and quoted examples that mention an address
+# are not claims on it, and nothing this resolver looks for can live inside a string literal.
+# Until 2026-12-05 that lexer lived here as `code_only`.
 
 
 def rust_sources(root=None):
-    """Every `.rs` file under `crates/`, as absolute paths, `target/` excluded."""
+    """Every `.rs` file under `crates/` (or `root`), as absolute path strings sorted as strings.
+
+    The walk is `repo_source_scan`'s, so `target/` and the other directories that are not this
+    repository's source are pruned. The order stays string order, as it was before the walk moved:
+    `Index.build` reads files, and lists declarations and uses, in this order.
+    """
     base = CRATES if root is None else root
-    out = []
-    for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = [d for d in dirnames if d != "target"]
-        out.extend(os.path.join(dirpath, name) for name in filenames if name.endswith(".rs"))
-    return sorted(out)
+    return sorted(str(path) for path in iter_rust_sources(Path(base)))
 
 
 # --------------------------------------------------------------------------------------------
@@ -551,7 +477,7 @@ class Index:
             except OSError:
                 continue
             index.files_read += 1
-            text = code_only(raw)
+            text = rust_code_only(raw)
             index.text[path] = text
             index._read_declarations(path, text)
             index._read_enums(path, text)
@@ -574,7 +500,7 @@ class Index:
                     raw = open(path, encoding="utf-8", errors="replace").read()
                 except OSError:
                     continue
-                text = code_only(raw)
+                text = rust_code_only(raw)
                 self._read_type_defs(path, text)
                 self._read_solo_params(path, text)
 

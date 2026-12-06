@@ -48,6 +48,9 @@ import pathlib
 import re
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Asking for the movie.
@@ -79,7 +82,7 @@ def audit(crates_dir: pathlib.Path) -> list[str]:
     for crate in sorted(p for p in crates_dir.iterdir() if p.is_dir()):
         asked: set[str] = set()
         answered: set[str] = set()
-        for source in sorted(crate.rglob("*.rs")):
+        for source in rust_source_files(crate):
             try:
                 body = source.read_text(encoding="utf-8", errors="replace")
             except OSError:

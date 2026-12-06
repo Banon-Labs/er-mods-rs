@@ -18,6 +18,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import iter_rust_sources  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "crates" / "er-quickload" / "src"
 # The er-loading-portrait-core feature crate is product render code linked into
@@ -84,9 +87,9 @@ def script_banned_pattern(line: str) -> str | None:
 
 
 def rust_files() -> list[Path]:
-    paths = list(SRC_ROOT.rglob("*.rs"))
+    paths = list(iter_rust_sources(SRC_ROOT))
     if SRC_ROOT == PRODUCT_SRC_ROOT and PORTRAIT_SRC_ROOT.exists():
-        paths.extend(PORTRAIT_SRC_ROOT.rglob("*.rs"))
+        paths.extend(iter_rust_sources(PORTRAIT_SRC_ROOT))
     return sorted(paths)
 
 

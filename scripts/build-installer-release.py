@@ -63,14 +63,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from me3_dll_list import shipped_artifacts  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DLL_LIST = REPO_ROOT / "scripts" / "me3-dll-list.py"
 TARGET_DIR = REPO_ROOT / "target" / "x86_64-pc-windows-msvc" / "release"
 HOST_TARGET_DIR = REPO_ROOT / "target" / "release"
 DEFAULT_OUT_DIR = REPO_ROOT / "target" / "deliverables"
@@ -92,14 +93,6 @@ EXECUTABLE_ZIP_ATTR = (0o100755 & 0xFFFF) << 16
 MIN_EXE_RATIO = 0.5
 
 SELFCHECK_TIMEOUT_SECONDS = 25
-
-
-def shipped_artifacts() -> list[str]:
-    spec = importlib.util.spec_from_file_location("me3_dll_list", DLL_LIST)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return [f"{artifact}.dll" for _package, artifact in module.dll_pairs()]
 
 
 def forbidden_reason(name: str) -> str | None:

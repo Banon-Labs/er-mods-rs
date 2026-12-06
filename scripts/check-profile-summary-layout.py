@@ -20,6 +20,9 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CANONICAL = Path("crates/er-game-base/src/profile_summary.rs")
 
@@ -99,9 +102,7 @@ def scan(root: Path) -> list[Violation]:
     crates = root / "crates"
     if not crates.exists():
         return violations
-    for path in sorted(crates.rglob("*.rs")):
-        if "target" in path.parts:
-            continue
+    for path in rust_source_files(crates):
         rel = path.relative_to(root)
         if rel == CANONICAL:
             continue

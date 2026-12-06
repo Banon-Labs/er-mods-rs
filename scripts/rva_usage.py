@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rva_role  # noqa: E402 - repo-local; the sys.path line above is what makes it work
+from repo_source_scan import rust_source_files  # noqa: E402
 
 # `resolve` last, so `resolve_all` and `resolve_game_address` are not clipped.
 RESOLVERS = re.compile(r"\b(?:native::)?(?:resolve_all|resolve_game_address|resolve)\s*\(")
@@ -110,7 +111,7 @@ def workspace_usage(repo: Path) -> set[str]:
     """Every such name across `crates/`; workspace-wide, since declaration and call site are often
     in different crates."""
     names: set[str] = set()
-    for path in sorted(repo.glob("crates/**/*.rs")):
+    for path in rust_source_files(repo / "crates"):
         names |= used_as_game_address(path.read_text(encoding="utf-8", errors="replace"))
     return names
 

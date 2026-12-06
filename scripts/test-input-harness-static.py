@@ -4,7 +4,11 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import iter_rust_sources  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 READINESS_WATCH = REPO_ROOT / "scripts/er-readiness-watch.py"
@@ -214,7 +218,7 @@ def test_continue_and_boot_view_timing_oracles_exist() -> None:
     game_oracles = "\n".join(
         sorted(
             p.read_text()
-            for p in (REPO_ROOT / "crates/er-quickload/src/telemetry/runtime_oracles").rglob("*.rs")
+            for p in iter_rust_sources(REPO_ROOT / "crates/er-quickload/src/telemetry/runtime_oracles")
         )
     )
     assert '"oracle_boot_view_pump_stop_ms"' in game_oracles
