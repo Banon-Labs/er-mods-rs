@@ -2363,7 +2363,7 @@ cargo test --manifest-path "$repo_root/Cargo.toml" \
 # the serialized-save reader and the record writer -- building and running on the shipping target.
 cargo test --manifest-path "$repo_root/Cargo.toml" -p er-profile-summary-core
 
-# The world-map invasion-spawn warp crates (docs/plans/world-map-invasion-warp.md). The
+# The world-map invasion-spawn warp crates (git show 7ecb564f:docs/plans/world-map-invasion-warp.md). The
 # catalog, the block grouping, the BlockId disk/memory byte-order conversion and the on-disk
 # `.aip` decoder are all pure logic, so the host run is their real coverage -- that
 # testability is the point of the crate split. The corpus test that decodes the 365 real

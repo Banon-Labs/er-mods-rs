@@ -76,7 +76,7 @@ made after the one before. The waits block on an inotify watch of the file's dir
 
 # Vertex expectations
 
-The vertex proof of `docs/plans/er-shader-editor-vertex.md`, section 9, with a vertex layer live.
+The vertex proof of `git show 7ecb564f:docs/plans/er-shader-editor-vertex.md`, section 9, with a vertex layer live.
 `vertex-d`, `vertex-f` and `vertex-s` drive the run themselves through the editor's control file,
 `er-shader-editor/vertex-proof` (`--editor-dir`): the proof mode on, and the vertex stage held off
 and let on in phases. The DLL then keeps every present's copy of the probe's vertex proof region,
@@ -256,7 +256,7 @@ EXIT_PASS = 0
 EXIT_FAIL = 1
 EXIT_INCONCLUSIVE = 2
 
-# The vertex proof (docs/plans/er-shader-editor-vertex.md, section 9). The names are the Rust's:
+# The vertex proof (git show 7ecb564f:docs/plans/er-shader-editor-vertex.md, section 9). The names are the Rust's:
 # `PROOF_FILE_NAME` and `Control::FILE_NAME` in crates/er-cel-shade/src/vertex/mod.rs, the editor's
 # directory in editor/project.rs, and the pass tokens in vertex/names.rs, whose order is each
 # pass's bit. The selftest holds them to those files.

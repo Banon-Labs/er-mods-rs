@@ -87,7 +87,7 @@ echo "  -- must NOT tear down --"
 survives "$REPO_ROOT/scripts/frida-trace-ersc.py" "scripts/frida-trace-ersc.py (host-side frida)"
 survives "$REPO_ROOT/scripts/er-launch-gate.py" "scripts/er-launch-gate.py (pre-launch gate)"
 survives "$REPO_ROOT/.cupcake/policies/claude/idle_hold.rego" ".cupcake/*.rego (agent policy)"
-survives "$REPO_ROOT/docs/plans/world-map-invasion-warp.md" "docs/ (prose)"
+survives "$REPO_ROOT/docs/er-mechanics/buffs.md" "docs/ (prose)"
 survives "$REPO_ROOT/crates/er-armament-icons/src/lib.rs" "crate building an UNLOADED DLL"
 
 echo "  -- must TEAR DOWN --"
