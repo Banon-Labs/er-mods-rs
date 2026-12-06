@@ -34,7 +34,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CATALOG_TOML = REPO_ROOT / "scripts" / "me3-dll-catalog.toml"
-DLL_LIST = REPO_ROOT / "scripts" / "me3-dll-list.py"
+DLL_LIST = REPO_ROOT / "scripts" / "me3_dll_list.py"
 GEN_CATALOG = REPO_ROOT / "scripts" / "gen-installer-catalog.py"
 PROVENANCE_ASSET = "provenance.json"
 
