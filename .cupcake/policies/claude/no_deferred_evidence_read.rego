@@ -55,7 +55,7 @@
 #     Halts when evidence that exists was named as holding the answer and nothing opened it.
 #
 #     False-positive rate, measured rather than asserted, by
-#     scripts/audit-deferred-evidence-read-false-positives.py replaying 1,836 real turn boundaries
+#     scripts/cupcake_replay.py deferred-evidence-read replaying 1,836 real turn boundaries
 #     from the 20 newest session transcripts: 2 raw halts (0.11%), both of them yielded to the
 #     sibling arm, so 0 halts reach this rule. The first draft fired on 10 (0.55%) and reading all
 #     ten deleted four over-reaches, every one of them a grammar mistaken for an intent:

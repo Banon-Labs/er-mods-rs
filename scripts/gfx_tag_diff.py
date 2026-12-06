@@ -23,30 +23,22 @@ Usage:
 
 import difflib
 import hashlib
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gfx_swf  # noqa: E402
 
 
 def parse_header(b: bytes):
     assert b[:3] == b"GFX", f"not an uncompressed GFX: magic={b[:4]!r}"
-    nbits = b[8] >> 3
-    rect_bytes = (5 + 4 * nbits + 7) // 8
-    off = 8 + rect_bytes
-    return off + 4  # skip frameRate u16 + frameCount u16
+    return gfx_swf.tags_start(b)
 
 
 def walk_tags(b: bytes, off: int, path: list, out: list):
     while off < len(b):
-        word = int.from_bytes(b[off : off + 2], "little")
-        code = word >> 6
-        short_len = word & 0x3F
-        if short_len == 0x3F:
-            body_len = int.from_bytes(b[off + 2 : off + 6], "little")
-            hdr = 6
-            long_form = True
-        else:
-            body_len = short_len
-            hdr = 2
-            long_form = False
+        code, body_len, body_off, long_form = gfx_swf.tag_header(b, off)
+        hdr = body_off - off
         body = b[off + hdr : off + hdr + body_len]
         if code == 39:  # DefineSprite: recurse into the nested tag stream
             sprite_id = int.from_bytes(body[:2], "little")
@@ -93,15 +85,8 @@ def walk_full(b: bytes, off: int, sprite: int, out: list, sprite_full: dict):
     full serialized tag bytes are recorded in sprite_full[id] for parent-level
     remove/replace edits."""
     while off < len(b):
-        word = int.from_bytes(b[off : off + 2], "little")
-        code = word >> 6
-        short_len = word & 0x3F
-        if short_len == 0x3F:
-            body_len = int.from_bytes(b[off + 2 : off + 6], "little")
-            hdr = 6
-        else:
-            body_len = short_len
-            hdr = 2
+        code, body_len, body_off, _ = gfx_swf.tag_header(b, off)
+        hdr = body_off - off
         full = b[off : off + hdr + body_len]
         if code == 39:
             sprite_id = int.from_bytes(b[off + hdr : off + hdr + 2], "little")

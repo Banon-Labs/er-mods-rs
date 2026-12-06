@@ -7,8 +7,8 @@ that feeds it has drifted into calling every gerund a narration, which is the fa
 makes a guard get switched off.
 
 It imports `scripts/cupcake_narrated_action.py`, the single definition that
-`.cupcake/signals/last_assistant_narrated_action.sh` and
-`scripts/audit-narrated-action-false-positives.py` also use, so the test cannot pass against a
+`.cupcake/signals/last_assistant_narrated_action.sh` and, through that signal,
+`scripts/cupcake_replay.py narrated-action` also use, so the test cannot pass against a
 classifier production does not run.
 
 Five things are pinned:

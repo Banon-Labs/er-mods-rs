@@ -93,7 +93,7 @@
 #
 #     Biased hard toward not firing, and the bias was measured rather than asserted. Replayed over
 #     2,643 real turn boundaries from 30 session transcripts by
-#     scripts/audit-future-commitment-false-positives.py, it halts 2 of them (0.08%), and both are
+#     scripts/cupcake_replay.py future-commitment, it halts 2 of them (0.08%), and both are
 #     the instances quoted above. The first draft halted 23 (0.88%), and reading every one of them
 #     changed four things:
 #       * an action word now counts only in a verb position -- straight after the opener or after a
