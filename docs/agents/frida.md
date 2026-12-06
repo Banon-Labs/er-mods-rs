@@ -52,6 +52,11 @@ away the entire time, and the section above already said so.
   displacements, exactly once at a function entry in `eldenring-deobf-1.17.2.bin` and exactly once
   at a function entry in an older image where Ghidra names it (see `docs/agents/ghidra.md`, item 2).
   A static match proves which function the address is, not what it does at runtime.
+  A change to comments only needs no record: the reader lexes the file before and after and admits
+  the write when every code word, string literals included, is unchanged. That holds for an Edit,
+  MultiEdit or Write of an existing file, and for one plain `sed -i '<script>' <file.rs>` with
+  nothing chained, redirected or substituted around it, which the reader replays under
+  `sed --sandbox` on a copy. Any other Bash spelling of a comment edit is refused like a code edit.
 - **A plain `frida.attach()` still fails**: `NotSupportedError: bootstrapper crashed with signal 11`
   on Frida 17.17.0, because it injects a Linux bootstrapper into a Windows process. The game
   SURVIVES the attempt -- the older claim that it kills the session instantly was overstated -- but
