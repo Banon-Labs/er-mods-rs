@@ -32,7 +32,7 @@ halt contains decision if {
 			") a rule: '",
 			sentence,
 			"'. A markdown entry is guidance: a note, a convention, or a description of what a guard enforces. Nothing stops an agent that misses or ignores it, so it binds nothing; only executable enforcement (a policy, a test, a hook) does. The user, 2026-11-11: \"This is probably the 100th time I've told you that its logically inconsistent to use the word rule in reference to markdown files\". ",
-			"Send the message again with that sentence reworded to say what the file does ('AGENTS.md describes it', 'the note in docs/agents/...', 'the convention in ...'), or name the guard that enforces it. If you mean the word itself, put it in quotes.",
+			"Send the message again with that sentence reworded to say what the file does ('AGENTS.md describes it', 'the note in docs/...', 'the convention in ...'), or name the guard that enforces it. If you mean the word itself, put it in quotes.",
 		]),
 		"severity": "HIGH",
 	}

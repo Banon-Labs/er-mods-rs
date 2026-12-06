@@ -11,7 +11,7 @@
 # "it's nearly free ... a few seconds on top of a kit run ... roughly 20 to 30 minutes", with nothing
 # timed, for runs that then took 6,863 to 12,716 s. The classification and its history live in
 # `scripts/cupcake_unmeasured_estimate.py` (`--selftest`, `--replay`); the reasoning is in
-# docs/agents/runtime-evidence.md, "Forecasts of time and effort are claims, cited or not made";
+# AGENTS.md, "A forecast of time or effort cites a measured number, or is not made";
 # transcript discovery and turn bucketing come from `scripts/cupcake_turn_scan.py`.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"

@@ -14,8 +14,8 @@ hours. The same session also announced r10 as "about 7 hours" and later "roughly
 left. The user, 2026-11-11: "You also estimated yesterday over 24 hours ago after I started this
 project that generating similiarity scores woudln't be a big lift", and then: "should I ever listen
 to you for timelines? Are timeline predictions useful? Should an LLM be prohibited from making
-non-cited claims about timelines?". The reasoning is in docs/agents/runtime-evidence.md, "Forecasts
-of time and effort are claims, cited or not made".
+non-cited claims about timelines?". AGENTS.md describes the guard in "A forecast of time or effort
+cites a measured number, or is not made".
 
 Two kinds of forecast, judged sentence by sentence over the closing message with fenced code, inline
 code and double-quoted spans removed:

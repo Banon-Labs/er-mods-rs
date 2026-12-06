@@ -5,8 +5,8 @@ The signal emits `UNMEASURED|kind=<effort|runtime>|forecast=<sentence>` when the
 message that forecasts time or effort with no measured number behind it; empty otherwise. User
 correction 2026-11-11: "You also estimated yesterday over 24 hours ago after I started this project
 that generating similiarity scores woudln't be a big lift", and "Should an LLM be prohibited from
-making non-cited claims about timelines?". The reasoning is in docs/agents/runtime-evidence.md,
-"Forecasts of time and effort are claims, cited or not made"; the classifier is
+making non-cited claims about timelines?". AGENTS.md describes it in
+"A forecast of time or effort cites a measured number, or is not made"; the classifier is
 scripts/cupcake_unmeasured_estimate.py.
 
 Each case writes a crafted transcript, hands its path to the signal on stdin the way cupcake does, and

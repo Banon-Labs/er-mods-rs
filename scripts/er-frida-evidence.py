@@ -88,7 +88,7 @@ measurement rather than an assertion:
 
 # The third instrument: a function matched by its bytes across builds
 
-The repo prefers static RE to a runtime trace (`docs/agents/ghidra.md`), and a new game address is
+The repo prefers static RE to a runtime trace, and a new game address is
 usually grounded that way: the function's opening bytes in the installed build's flat image,
 branch targets and rip-relative displacements wildcarded, found once in an older build where Ghidra
 names and decompiles it. GetSpawnPos in `er-npc-summons` was grounded so (2.7.2.0 `0x4bca30`,
@@ -959,7 +959,7 @@ def pattern_hits(data: bytes, tokens: list[int | None]) -> list[int]:
 def function_entries(data: bytes) -> set[int] | None:
     """Every `.pdata` `BeginAddress` of a flat PE32+ image, or `None` if it is not one.
 
-    The image is flat (file offset == rva, `docs/agents/ghidra.md`), so the exception directory's
+    The image is flat (file offset == rva), so the exception directory's
     rva is also where its table sits in the file.
     """
     try:
