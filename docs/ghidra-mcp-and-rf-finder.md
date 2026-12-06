@@ -45,7 +45,7 @@ scripts/ghidra/import-deobf.sh   # raw BinaryLoader, base 0x140000000, x86-64; S
 It imports `eldenring-deobf-1.17.2.bin`, the installed 2.7.2.0 build (`ER_DEOBF_BIN` names
 another image). Output project: `$HOME/ghidra_maporch/proj-deobf-2720` program `erdeobf2720`.
 Then run the finder against it (command above). VAs are deobf-native -- ready for
-`er_disasm` / `scripts/disas-deobf.sh` without shifting. The older `proj-deobf` / `erdeobf`
+`scripts/disas-deobf.sh` without shifting. The older `proj-deobf` / `erdeobf`
 project holds the 1.16.2 image (`eldenring-deobf.bin`) and is left as it is.
 
 The chunked finder (`scripts/ghidra/find-functions-rf-chunked.sh`) writes
@@ -177,7 +177,7 @@ listed, `get_program_info` returns the warm program (`pc_eldenring_runtime.1.16.
 
 > Caveat that does not change: the MCP queries the loaded program. Addresses from
 > the dump (`ermaporch`) carry the ~0x10 shift -- ground-truth anything you will
-> call/patch against the deobf binary (`er_disasm` / `disas-deobf.sh`, or the
+> call/patch against the deobf binary (`disas-deobf.sh`, or the
 > `erdeobf2720` instance), exactly as before. The two GUI-cursor tools
 > (`get_current_address` / `get_current_function`) are unavailable headless; pass
 > explicit addresses instead.
