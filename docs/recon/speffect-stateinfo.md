@@ -227,7 +227,7 @@ by either route.
 ## 7. Reproducing this
 
 ```bash
-bash scripts/ghidra/mcp-up-1162.sh                       # named 1.16.2 program on :8765
+bash scripts/ghidra/mcp-up.sh 1162                       # named 1.16.2 program on :8765
 python3 scripts/ghidra/mcp_query.py searchFunctionsByName --params '{"query":"StateInfo","limit":40}'
 python3 scripts/ghidra/mcp_query.py getDecompiledCode    --params '{"address":"1404f96a0"}'
 python3 scripts/ghidra/mcp_query.py getXrefsTo           --params '{"address":"1404f95a0","limit":200}'

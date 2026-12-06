@@ -363,7 +363,7 @@ lands at 17 / 1.34 + 5 = 17.7 real frames, and every later frame moves 4.3 earli
 graph's dt as `dt * behaviorDataFactor * debugAnimSpeed * [+0x15c0]` and stores the factor
 again at `+0x1768`. The factor was the one untraced term. It is a debug override, not a
 per-weapon value (VERIFIED, EXE, both builds; the Arxan dispatch resolved with
-`scripts/deobf-emulate.py`):
+`scripts/deobf-emulate.py`, now `scripts/deobf-recover.py --trace`):
 
 ```
 factor(behaviorData):                       1.16.2 thunk 0x140416270 -> 0x144cb547a

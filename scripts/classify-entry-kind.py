@@ -33,12 +33,14 @@ inside `0x140aed8f0..0x140aedd37`, and the entry it was meant to name is `0x140a
 
 Usage
     python3 scripts/classify-entry-kind.py 0x140aedc50 0x140aedd40
+    python3 scripts/classify-entry-kind.py --context 3 0x140aedc50   # and the .pdata rows around it
     python3 scripts/classify-entry-kind.py --allowlist crates/er-game-base/src/detour_allowlist.rs
     python3 scripts/classify-entry-kind.py --fail-on-mid      # gate mode, the detour allowlist
     python3 scripts/classify-entry-kind.py --selftest
 
-To see the neighbourhood of an address this flags, `scripts/pdata-enclosing-function.py
-1172:<va>` prints the surrounding `.pdata` records.
+`--context N` prints, under each address, the N `.pdata` records either side of the nearest one
+that begins at or below it (what the deleted `pdata-enclosing-function.py` printed), so a `MID` or
+`LEAF` verdict comes with the entries, gaps and sizes around it.
 """
 
 import argparse
@@ -76,17 +78,24 @@ def spans_from_image(image):
     A record that does not fit inside the image is dropped, as `er_game_image.FlatImage` does:
     the de-Arxan'd image carries a few whose begin is past the end of the file.
     """
-    e_lfanew = struct.unpack_from("<I", image, 0x3C)[0]
-    magic = struct.unpack_from("<H", image, e_lfanew + 24)[0]
-    directories = e_lfanew + 24 + (112 if magic == 0x20B else 96)
-    table_rva, table_size = struct.unpack_from("<II", image, directories + 3 * 8)
-    out = []
-    for offset in range(table_rva, table_rva + table_size, 12):
-        begin, end, _unwind = struct.unpack_from("<III", image, offset)
-        if 0 < begin < end <= len(image):
-            out.append((begin, end))
-    out.sort()
-    return out
+    return sorted(
+        (begin, end)
+        for begin, end, _unwind in function_extent.runtime_functions(image)
+        if 0 < begin < end <= len(image)
+    )
+
+
+def neighbourhood(spans, rva, context):
+    """The `.pdata` rows within `context` of the nearest one beginning at or below `rva`, as lines."""
+    index = bisect.bisect_right(spans, (rva, 1 << 62)) - 1
+    if index < 0:
+        return ["    before the first .pdata record"]
+    lines = []
+    for j in range(max(0, index - context), min(len(spans), index + context + 1)):
+        begin, end = spans[j]
+        mark = "   <<< nearest start at or below" if j == index else ""
+        lines.append(f"      {BASE + begin:#012x} .. {BASE + end:#012x}  size {end - begin:#6x}{mark}")
+    return lines
 
 
 def next_entry(spans, rva):
@@ -197,7 +206,7 @@ def report(findings, out=sys.stderr):
             continue
         print(f"    row  0x{BASE + f['rva']:x} is {f['kind']}: {f['detail']}", file=out)
         print(
-            f"    context: python3 scripts/pdata-enclosing-function.py 1172:0x{BASE + f['rva']:x}",
+            f"    context: python3 scripts/classify-entry-kind.py --context 3 0x{BASE + f['rva']:x}",
             file=out,
         )
     print(
@@ -269,6 +278,16 @@ def selftest():
     check("a chained begin is CHAINED", kind, CHAINED)
     check("...and names the function the chunk belongs to", "0x140003000" in detail, True)
     check("inside a chained chunk is still MID", classify(spans, starts, 0x3120, chained)[0], MID)
+    check(
+        "--context 1 shows the rows either side of the nearest start, marked",
+        neighbourhood(spans, 0x2080, 1),
+        [
+            "      0x0140002000 .. 0x0140002100  size  0x100   <<< nearest start at or below",
+            "      0x0140002100 .. 0x0140002180  size   0x80",
+        ],
+    )
+    check("--context before the first row", neighbourhood(spans, 0x10, 2),
+          ["    before the first .pdata record"])
 
     # The gate end to end, on a table it has never seen: one clean row, one mid-function row and
     # one chained row, and then an empty table, which must not read as clean.
@@ -349,6 +368,10 @@ def main():
         action="store_true",
         help="exit 1 if any row is MID-FUNCTION or CHAINED -- such a row must not carry a detour",
     )
+    parser.add_argument(
+        "--context", type=int, metavar="N", default=None,
+        help="with addresses: also print the N .pdata rows either side of each",
+    )
     parser.add_argument("--selftest", action="store_true", help="prove the classification rule")
     args = parser.parse_args()
 
@@ -369,8 +392,12 @@ def main():
 
     if args.vas:
         for text in args.vas:
-            kind, detail = classify(table[0], table[1], to_rva(int(text, 16)), table[2])
+            rva = to_rva(int(text, 16))
+            kind, detail = classify(table[0], table[1], rva, table[2])
             print(f"{text}: {kind} ({detail})")
+            if args.context is not None:
+                for line in neighbourhood(table[0], rva, args.context):
+                    print(line)
         return 0
 
     findings = audit(table, args.allowlist or [ALLOWLIST], list_rows=args.rows)
