@@ -832,3 +832,79 @@ test_operand_is_the_first_non_option_word if {
 		count(bash_no_python_file_write.deny) == 0 with input as bash(cmd)
 	}
 }
+
+# --- the two refusals of 2026-12-06 -------------------------------
+#
+# 1. `python3 <job tmp>/imports_used.py ...; git grep -n -F '<name>.py' -- scripts | ... | head`.
+# The grep never counted as a python run here; the signal printed UNKNOWN for the scratch script
+# because `git` stood in the same command, and now prints READONLY when the grep runs no program
+# (`scripts/cupcake_python_script_writes.py --selftest`). The `$PWD/...` argument's EXEC line names
+# a word outside any command slot, so it refuses nothing.
+
+job_tmp := "/home/banon/.claude/jobs/JOB/tmp/w2tk"
+
+grep_beside_script_cmd := concat("", [
+	"cd /home/banon/projects/er-mods-rs/.worktrees/w2 && python3 ", job_tmp,
+	"/imports_used.py $PWD/scripts/test-x.py; git grep -n -F 'test-x.py' -- scripts",
+	" | grep -v '^scripts/test-x.py' | head",
+])
+
+grep_arg_exec_line := exec_line("EXEC-UNKNOWN", "$PWD/scripts/test-x.py", "-", "unresolved variable")
+
+test_git_grep_beside_read_only_scratch_script_is_allowed if {
+	signal := concat("", ["READONLY ", job_tmp, "/imports_used.py\n", grep_arg_exec_line])
+	count(bash_no_python_file_write.deny) == 0 with input as bash_with_signal(grep_beside_script_cmd, signal)
+}
+
+test_git_grep_beside_unvetted_scratch_script_is_denied if {
+	every signal in [
+		concat("", ["UNKNOWN ", job_tmp, "/imports_used.py a write-capable tool in the same command\n", grep_arg_exec_line]),
+		grep_arg_exec_line,
+		"",
+	] {
+		count(bash_no_python_file_write.deny) == 1 with input as bash_with_signal(grep_beside_script_cmd, signal)
+	}
+}
+
+# A `.py` name that is only grep's pattern or pathspec runs nothing, whatever the signal says of
+# the file; the same file in a command slot is refused.
+test_python_file_named_to_grep_is_allowed if {
+	every cmd in [
+		"git grep -n -F 'test-x.py' -- scripts | head",
+		"git grep -n -F x -- /tmp/s/patch.py | head",
+		"grep -n x /tmp/s/patch.py",
+		"rg -n 'patch.py' /tmp/s",
+	] {
+		count(bash_no_python_file_write.deny) == 0 with input as bash_with_signal(cmd, exec_line("EXEC-WRITES", "/tmp/s/patch.py", "/tmp/s/patch.py", "open() mode 'w'"))
+	}
+}
+
+test_python_file_run_beside_a_grep_is_denied if {
+	every cmd in [
+		"git grep -n x -- /tmp/s/patch.py | head; /tmp/s/patch.py",
+		"git grep -n x | head && python3 /tmp/s/patch.py",
+	] {
+		count(bash_no_python_file_write.deny) == 1 with input as bash_with_signal(cmd, exec_line("EXEC-WRITES", "/tmp/s/patch.py", "/tmp/s/patch.py", "open() mode 'w'"))
+	}
+}
+
+# 2. `python3 <job tmp>/gate_compare.py`, a read-only script loading `<repo>/scripts/` and
+# `<repo>/.worktrees/<name>/scripts/` modules through `Path` constants, a loader's parameters and
+# `getattr` names from a literal loop. Literal worktree locations always passed; the computed
+# ones were read as unknown. The signal now resolves them to their literal values (the selftest's
+# `r_compare.py`, and the `x_*` scripts it still refuses).
+test_read_only_worktree_loader_script_is_allowed if {
+	cmd := concat("", ["python3 ", job_tmp, "/gate_compare.py"])
+	count(bash_no_python_file_write.deny) == 0 with input as bash_with_signal(cmd, concat("", ["READONLY ", job_tmp, "/gate_compare.py"]))
+}
+
+test_loader_script_outside_scripts_is_denied if {
+	cmd := concat("", ["python3 ", job_tmp, "/gate_compare.py"])
+	every signal in [
+		concat("", ["WRITES ", job_tmp, "/gate_compare.py extends sys.path outside this repo's scripts/"]),
+		concat("", ["WRITES ", job_tmp, "/gate_compare.py importlib.spec_from_file_location outside this repo's scripts/"]),
+		concat("", ["WRITES ", job_tmp, "/gate_compare.py getattr() with a non-literal name"]),
+	] {
+		count(bash_no_python_file_write.deny) == 1 with input as bash_with_signal(cmd, signal)
+	}
+}
