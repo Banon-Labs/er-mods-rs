@@ -767,8 +767,8 @@ def code_without_prose(text: str, suffix: str) -> str:
     dialect = scanner.SCANNED_SUFFIXES.get(suffix)
     if dialect is None:
         return text
-    prose = {line for line, _ in scanner.prose_spans(text, dialect)}
-    return "\n".join("" if n in prose else body for n, body in enumerate(text.splitlines(), 1))
+    # Only the comment's own characters: `cat x.json  # why` still reads x.json.
+    return scanner.blank_prose(text, dialect)
 
 
 def _load_comment_scanner():
