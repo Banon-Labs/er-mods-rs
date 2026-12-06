@@ -8,7 +8,8 @@
 #   STOPTARGET|kind=<agent|shell>|id=<id>|state=<running|waiting|shell>|owner=<agent or main>
 #     |override=<0|1>|question=<0|1>|description=<description>|prompt=<user's last message>
 #
-# and nothing for anything else (a finished agent, the main session's own shells and monitors).
+# and nothing for anything else (a finished agent, the main session's own shells and monitors, a
+# shell whose agent already handed back its final report through SubagentHandback).
 # `override=1` means the user's own last typed message tells the agent to stop it; a question about
 # it, or a mention of it, does not. The judgement and the incidents behind it (2026-11-11: a TaskStop
 # on agent abce87a3bda959d98 killed its running selftest; 2026-11-28: a question about a subagent and
