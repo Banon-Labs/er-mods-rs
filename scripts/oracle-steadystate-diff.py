@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Oracle steady-state semaphore parity diff (Milestone-1, acceptance strengthened 2026-07-22).
 
-The trajectory comparator (oracle-compare.py) walks ordered discrete transitions and catches a
+The trajectory comparator (oracle-compare.py, deleted 2026-12-05) walked ordered discrete transitions and catches a
 load that takes the wrong path / wrong order / wrong timing. It does not catch a divergence that
 only appears after the character is movable and every discrete step already matched -- the classic
 example being the 20 fps reload (fps is a continuous field, not a transition) and its co-divergent

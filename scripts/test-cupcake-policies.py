@@ -369,6 +369,21 @@ _CONFLICT_FIXTURE_DIR = Path(
 atexit.register(shutil.rmtree, _CONFLICT_FIXTURE_DIR, True)
 CONFLICTED_RUST, CLEAN_RUST_IN_CONFLICTED_REPO = _make_conflict_fixture(_CONFLICT_FIXTURE_DIR)
 
+# A crate source for the comment-only cases (2026-12-05): a `//!` comment naming a script, and a
+# string literal holding `//` that must stay code. Under `target/` for the reason above.
+_COMMENT_FIXTURE_DIR = Path(
+    tempfile.mkdtemp(prefix="cupcake-policy-regression-comment-", dir=REPO_ROOT / "target")
+)
+atexit.register(shutil.rmtree, _COMMENT_FIXTURE_DIR, True)
+COMMENTED_RUST = _COMMENT_FIXTURE_DIR / "crates" / "er-policy-comment" / "src" / "lib.rs"
+COMMENTED_RUST.parent.mkdir(parents=True)
+COMMENTED_RUST.write_text(
+    "//! Measured with `python3 scripts/scan-struct-field-access.py --disp 0x258`.\n"
+    'pub const URL: &str = "http://x"; // trailing\n'
+    "pub fn f() -> u32 { 1 }\n",
+    encoding="utf-8",
+)
+
 # The conflict in `crates/er-npc-summons/src/addr.rs` whose resolution an Edit was refused for on
 # 2026-10-13. The Frida gate admits a resolution built only from the two sides' lines, decided from
 # the edit alone, so these cases need no stopped operation on disk.
@@ -3614,6 +3629,61 @@ def main() -> int:
             "allow-bash-write-of-a-non-rust-file-under-crates",
             "cat > crates/er-title-flow/Cargo.toml <<'EOF'\n[package]\nEOF",
             True,
+        ),
+    ])
+
+    # --- an edit that changes only Rust comments ---------------------------------------------
+    #
+    # The real reader lexes `COMMENTED_RUST` before and after; the Frida log is absent, so only a
+    # comment-only verdict opens the gate. The Bash cases are the `sed -i` a subagent was refused
+    # for on 2026-12-05, rewording a script name inside a `//!` comment.
+    comment_sed = (
+        f"sed -i 's|scan-struct-field-access.py|x86-disp-scan.py|' {COMMENTED_RUST}"
+    )
+    cases.extend([
+        PolicyCase("allow-bash-sed-of-a-comment-in-a-crate-source", comment_sed, True),
+        PolicyCase(
+            "deny-bash-sed-of-code-in-a-crate-source",
+            f"sed -i 's/fn f()/fn g()/' {COMMENTED_RUST}",
+            False,
+            "no Frida measurement behind it",
+        ),
+        PolicyCase(
+            "deny-bash-sed-of-a-string-literal-that-looks-like-a-comment",
+            f"sed -i 's|http://x|http://y|' {COMMENTED_RUST}",
+            False,
+            "no Frida measurement behind it",
+        ),
+        PolicyCase(
+            "deny-bash-comment-sed-chained-to-another-command",
+            f"{comment_sed} && sed -n 1p {COMMENTED_RUST}",
+            False,
+            "no Frida measurement behind it",
+        ),
+        PolicyCase(
+            "allow-edit-of-a-comment-in-a-crate-source",
+            "",
+            True,
+            extra_tool_input={
+                "file_path": str(COMMENTED_RUST),
+                "old_string": "scan-struct-field-access.py",
+                "new_string": "x86-disp-scan.py",
+            },
+            include_timeout=False,
+            tool_name="Edit",
+        ),
+        PolicyCase(
+            "deny-edit-of-a-string-literal-that-looks-like-a-comment",
+            "",
+            False,
+            "no Frida measurement behind it",
+            extra_tool_input={
+                "file_path": str(COMMENTED_RUST),
+                "old_string": '"http://x"',
+                "new_string": '"http://y"',
+            },
+            include_timeout=False,
+            tool_name="Edit",
         ),
     ])
 

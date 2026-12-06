@@ -85,24 +85,24 @@ def log(message: str) -> None:
     with LOG_PATH.open("a", encoding="utf-8") as log_file:
         log_file.write(
             message + "\n"
-        )  # pi-lens-ignore: python-thread-global-write — false positive; sequential log write, no threading
+        )
 
 
 def require_path(path: Path) -> None:
     if not path.exists():
         raise FileNotFoundError(
             path
-        )  # pi-lens-ignore: python-thread-global-write — false positive; exception construction, no threading
+        )
 
 
 def prepare_dirs() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     LOG_PATH.write_text(
         "", encoding="utf-8"
-    )  # pi-lens-ignore: python-thread-global-write — false positive; fixed output path, no threading
+    )
     PROJECT_ROOT.mkdir(
         parents=True, exist_ok=True
-    )  # pi-lens-ignore: python-thread-global-write — false positive; fixed output path, no threading
+    )
     for directory_name in (
         "parts",
         "chr",
@@ -110,7 +110,7 @@ def prepare_dirs() -> None:
         "obj",
         "asset",
         "material",
-    ):  # pi-lens-ignore: python-thread-global-write — false positive; sequential setup loop, no threading
+    ):
         (PROJECT_ROOT / directory_name).mkdir(exist_ok=True)
 
 
@@ -120,10 +120,10 @@ def enable_soulstruct() -> None:
     try:
         save_result = bpy.ops.wm.save_userpref()
         log(f"save_userpref={save_result}")
-    except Exception as ex:  # noqa: BLE001 - Blender may refuse in factory/background mode.  # pi-lens-ignore: bare-except — Blender operators can throw broad runtime exceptions.
+    except Exception as ex:  # noqa: BLE001 - Blender may refuse in factory/background mode.
         log(
             f"save_userpref_warning={ex}"
-        )  # pi-lens-ignore: python-thread-global-write — false positive; sequential log write, no threading
+        )
 
 
 def configure_soulstruct_game(game_enum: str) -> None:
@@ -142,10 +142,10 @@ def configure_soulstruct_game(game_enum: str) -> None:
         if property_name in import_settings.__annotations__:
             try:
                 import_settings[property_name] = False
-            except Exception as ex:  # noqa: BLE001 - Blender RNA properties can reject assignment.  # pi-lens-ignore: bare-except — Blender RNA assignment can throw broad runtime exceptions.
+            except Exception as ex:  # noqa: BLE001 - Blender RNA properties can reject assignment.
                 log(
                     f"import_setting_warning {property_name}={ex}"
-                )  # pi-lens-ignore: python-thread-global-write — false positive; sequential log write, no threading
+                )
 
 
 def clear_scene() -> None:
@@ -194,7 +194,7 @@ def import_flver(path: Path, game_enum: str, collection_name: str, color):
     except RuntimeError as ex:
         if (
             "view3d.view_selected" not in str(ex)
-        ):  # pi-lens-ignore: bare-except — RuntimeError is intentionally filtered to one Blender background-mode warning.
+        ):
             raise
         log(f"import_flver {path.name} background_view_warning={ex}")
     objects = [obj for obj in bpy.context.scene.objects if obj.name not in before]
@@ -227,7 +227,7 @@ def combined_bbox(objects):
     for obj in mesh_objects(objects):
         for corner in obj.bound_box:
             points.append(obj.matrix_world @ Vector(corner))
-    if not points:  # pi-lens-ignore: python-thread-global-write — false positive; local list check, no threading
+    if not points:
         raise ValueError("no mesh points for bbox")
     mins = [min(point[index] for point in points) for index in range(3)]
     maxs = [max(point[index] for point in points) for index in range(3)]
@@ -276,10 +276,10 @@ def add_bbox(name: str, metrics: dict, color) -> None:
     ]
     mesh = bpy.data.meshes.new(name + " mesh")
     mesh.from_pydata(verts, edges, [])
-    mesh.update()  # pi-lens-ignore: python-thread-global-write — false positive; Blender mesh update on single thread
+    mesh.update()
     obj = bpy.data.objects.new(
         name, mesh
-    )  # pi-lens-ignore: python-thread-global-write — false positive; Blender object creation on single thread
+    )
     collection = bpy.data.collections[BBOX_COLLECTION]
     collection.objects.link(obj)
     obj.display_type = "WIRE"
@@ -305,7 +305,7 @@ def add_label(body: str, location) -> None:
 def write_open_script() -> None:
     script_path = OUT_DIR / "open_mushroom_compare.ps1"
     script_path.write_text(
-        "& 'C:\\Program Files\\Blender Foundation\\Blender 4.4\\blender.exe' "  # pi-lens-ignore: python-thread-global-write — false positive; fixed PowerShell command string
+        "& 'C:\\Program Files\\Blender Foundation\\Blender 4.4\\blender.exe' "
         f"'{BLEND_PATH}'\n",
         encoding="utf-8",
     )
@@ -374,7 +374,7 @@ def main() -> None:
     bpy.context.scene.render.engine = "BLENDER_EEVEE_NEXT"
     bpy.ops.wm.save_as_mainfile(filepath=str(BLEND_PATH))
     METRICS_PATH.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
-    write_open_script()  # pi-lens-ignore: python-path-traversal — writes fixed repo-local helper path derived from constant OUT_DIR
+    write_open_script()
     log(f"blend={BLEND_PATH}")
     log(f"metrics={METRICS_PATH}")
     log(f"open_script={OUT_DIR / 'open_mushroom_compare.ps1'}")

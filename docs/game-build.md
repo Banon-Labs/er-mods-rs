@@ -134,8 +134,8 @@ carries old values forward, and not a second build arm: the tree holds one build
    Seamless Co-op
    addresses are pinned against `ersc.dll` separately (`ERSC_SUPPORTED_VERSION`,
    `scripts/locate-ersc-entry-points.py`).
-4. **Move the scripts with it.** Change the default image name in `scripts/` and `pi-packages/`
-   (`git grep -l eldenring-deobf-1.17.2.bin -- scripts pi-packages`, 76 files on 2026-10-23).
+4. **Move the scripts with it.** Change the default image name in `scripts/`
+   (`git grep -l eldenring-deobf-1.17.2.bin -- scripts`, 110 files on 2026-12-04).
    Re-measure the addresses hard-coded in `scripts/frida/*.js` and `scripts/cheat-engine/*` the
    same way as step 3: they do not go through `game_build`, so nothing refuses them on another
    build.

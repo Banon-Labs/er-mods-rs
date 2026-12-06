@@ -537,7 +537,7 @@ class Embed:
                 d100 = round(self.hit_damage(wid, ar_by, mv100, atk)["pvp_damage_total"], 1)
                 # A row a grease can buff (`isEnhance`: Standard, Heavy, Keen, Quality; never an
                 # elemental or status infusion) also takes the best DLC drawstring grease, added
-                # flat to that element's attack as `er-mechanics-weapon-flex.py` does. Not in a
+                # flat to that element's attack. Not in a
                 # duel: the ladder bans every grease that adds attack (`er-builds-ladder.grease_ban`),
                 # so `er-mechanics-class-roles` must not rank a weapon by one.
                 if greasable and AT.FIGHT != "duel":

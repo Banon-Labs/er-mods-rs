@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Report every item defined under a directory whose identifier has no consumer anywhere.
 
-Companion to `scripts/find-identifier.py`. Written for the `startup_hooks/` dead-code sweep:
+For one identifier, `git grep -n -w <ident>` answers the same question. Written for the
+`startup_hooks/` dead-code sweep:
 it enumerates `fn` / `const` / `static` / `struct` / `enum` / `type` / `trait` definitions under a
 target directory and counts whole-word occurrences of each identifier across the repo, excluding
 the definition line itself.

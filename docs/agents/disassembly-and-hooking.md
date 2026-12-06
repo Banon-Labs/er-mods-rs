@@ -1,19 +1,17 @@
 # Disassembly, decoding and hooking
 
-## Colored Elden Ring Disassembly
-
-For Elden Ring disassembly in Pi, prefer the project Pi tool `er_disasm` instead of shelling out to `scripts/disas-*.sh` when colored/reviewable output is useful.
+## Elden Ring Disassembly
 
 Examples, at 2.7.2.0 VAs:
-- `er_disasm kind=deobf va=0x14074ae20 nbytes=0x40`
-- `er_disasm kind=va va=0x14074ae20 nbytes=0x100`
+- `scripts/disas-deobf.sh 0x14074ae20 0x40`
+- `scripts/disas-va.sh 0x14074ae20 256`
 
-`kind=deobf` runs `scripts/disas-deobf.sh`, which disassembles `eldenring-deobf-1.17.2.bin` unless
-`ER_DEOBF_BIN` (or `ER_DEOBF_IMAGE`) in the environment Pi runs it from names another image. The
-tool has no image parameter, so a stray `ER_DEOBF_BIN=eldenring-deobf.bin` in that environment
-makes a 2.7.2.0 VA disassemble whatever 1.16.2 has there. `kind=va` reads the
+`scripts/disas-deobf.sh` disassembles `eldenring-deobf-1.17.2.bin` unless `ER_DEOBF_BIN` (or
+`ER_DEOBF_IMAGE`) in its environment names another image, so a stray
+`ER_DEOBF_BIN=eldenring-deobf.bin` in the shell makes a 2.7.2.0 VA disassemble whatever 1.16.2 has
+there. `scripts/disas-va.sh` reads the
 installed `eldenring.exe` itself, whose first `.text` maps at `VA = file_offset + 0x140000a00` on
-2.7.2.0 (its bytes at `0x14074ae20` match the flat image). `kind=data` (`scripts/dump-data-va.sh`)
+2.7.2.0 (its bytes at `0x14074ae20` match the flat image). `scripts/dump-data-va.sh`
 reads the installed exe and maps the VA through the exe's own section table, because the exe is
 not flat: on 2.7.2.0 `.rdata` and `.data` sit `0x1600` and `0x2400` below their rvas in the file
 (on 1.16.2 it was `0xe00` and `0x1200`). Until 2026-10-23 it read at file offset == rva, which was
@@ -25,7 +23,7 @@ Use `scripts/disas-deobf.sh --color=always ...` only for direct terminal/Kitty u
 
 ### In-Process Decoding (`iced-x86`)
 
-The `er_disasm` tool and `disas-*.sh` scripts (objdump-backed) are for **offline,
+The `disas-*.sh` scripts (objdump-backed) are for **offline,
 agent-facing** disassembly. For **in-process, runtime** x86-64 decoding *inside the
 DLL* (instruction-length stepping for the INT3 single-step engine, function-prologue
 validation, byte-pattern confirmation), use the **`iced-x86`** crate -- it is now a

@@ -31,9 +31,9 @@ COLOR_EDITABLE_RAW = (1.00, 0.55, 0.10, 0.55)
 
 
 def write_open_script() -> None:
-    RAW_OPEN_SCRIPT_PATH.write_text(  # pi-lens-ignore: python-thread-global-write python-path-traversal — fixed repo-local PowerShell helper path
-        "& 'C:\\Program Files\\Blender Foundation\\Blender 4.4\\blender.exe' "  # pi-lens-ignore: python-thread-global-write — fixed script text, no threading
-        f"'{RAW_BLEND_PATH}'\n",  # pi-lens-ignore: python-thread-global-write — fixed script text, no threading
+    RAW_OPEN_SCRIPT_PATH.write_text(
+        "& 'C:\\Program Files\\Blender Foundation\\Blender 4.4\\blender.exe' "
+        f"'{RAW_BLEND_PATH}'\n",
         encoding="utf-8",
     )
 
@@ -46,51 +46,51 @@ def lock_objects(objects) -> None:
 def duplicate_collection_objects(objects, collection_name: str):
     collection = base.make_collection(
         collection_name
-    )  # pi-lens-ignore: python-thread-global-write — Blender scene mutation on main thread
-    object_map = {}  # pi-lens-ignore: python-thread-global-write — local map, no threading
-    duplicates = []  # pi-lens-ignore: python-thread-global-write — local list, no threading
+    )
+    object_map = {}
+    duplicates = []
     for obj in objects:
-        duplicate = obj.copy()  # pi-lens-ignore: python-thread-global-write — Blender object duplicate on main thread
+        duplicate = obj.copy()
         if (
             obj.data is not None
-        ):  # pi-lens-ignore: python-thread-global-write — Blender data-copy guard on main thread
+        ):
             duplicate.data = obj.data.copy()
         duplicate.name = f"EDIT_ME_{obj.name}"
         object_map[obj] = duplicate
         duplicates.append(
             duplicate
-        )  # pi-lens-ignore: python-thread-global-write — local list append, no threading
+        )
         collection.objects.link(
             duplicate
-        )  # pi-lens-ignore: python-thread-global-write — Blender scene mutation on main thread
+        )
     for (
         source,
         duplicate,
     ) in (
         object_map.items()
-    ):  # pi-lens-ignore: python-thread-global-write — local map iteration, no threading
+    ):
         if (
             source.parent in object_map
-        ):  # pi-lens-ignore: python-thread-global-write — local map lookup, no threading
+        ):
             duplicate.parent = object_map[source.parent]
     return duplicates
 
 
 def main() -> None:
     base.LOG_PATH = RAW_LOG_PATH
-    base.prepare_dirs()  # pi-lens-ignore: python-thread-global-write — sequential setup, no threading
+    base.prepare_dirs()
     base.require_path(
         base.RAW_MUSHROOM_FLVER
-    )  # pi-lens-ignore: python-thread-global-write — fixed path check, no threading
+    )
     base.require_path(
         base.PLAYER_FLVER
-    )  # pi-lens-ignore: python-thread-global-write — fixed path check, no threading
+    )
 
-    base.enable_soulstruct()  # pi-lens-ignore: python-thread-global-write — Blender add-on setup on main thread
-    base.clear_scene()  # pi-lens-ignore: python-thread-global-write — Blender scene mutation on main thread
+    base.enable_soulstruct()
+    base.clear_scene()
     base.make_collection(
         base.BBOX_COLLECTION
-    )  # pi-lens-ignore: python-thread-global-write — Blender scene mutation on main thread
+    )
 
     player_objects = base.import_flver(
         base.PLAYER_FLVER, "ELDEN_RING", PLAYER_COLLECTION, base.COLOR_PLAYER
@@ -142,7 +142,7 @@ def main() -> None:
         "Raw-game mushroom/player scene\n"
         "Blue locked: ER FC_M_0000 as imported from Elden Ring\n"
         "Green locked: DSR c2280 as imported from Dark Souls Remastered\n"
-        "Orange editable: duplicate of raw DSR c2280, no Route A knobs\n"  # pi-lens-ignore: python-path-traversal — label text, not a path
+        "Orange editable: duplicate of raw DSR c2280, no Route A knobs\n"
         f"Raw/player height ratio: {metrics['ratios']['raw_height_over_player_height']:.3f}\n"
         "Edit orange when you want a clean source-shape target."
     )
@@ -152,7 +152,7 @@ def main() -> None:
     base.bpy.context.scene.render.engine = "BLENDER_EEVEE_NEXT"
     base.bpy.ops.wm.save_as_mainfile(filepath=str(RAW_BLEND_PATH))
     RAW_METRICS_PATH.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
-    write_open_script()  # pi-lens-ignore: python-thread-global-write python-path-traversal — writes fixed repo-local helper path derived from constants above
+    write_open_script()
     base.log(f"blend={RAW_BLEND_PATH}")
     base.log(f"metrics={RAW_METRICS_PATH}")
     base.log(f"open_script={RAW_OPEN_SCRIPT_PATH}")

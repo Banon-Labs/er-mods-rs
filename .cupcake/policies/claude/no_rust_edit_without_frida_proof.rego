@@ -43,7 +43,8 @@
 #     Deliberately not carved out: tests and host-only crates. Every carve-out is a door,
 #     and the failure this exists to stop was the agent walking through the door it argued
 #     for itself. Comments are admitted only when the reader proves, per edit, that no code
-#     word of the file changed. `scripts/`, `.cupcake/`, docs and every non-Rust file
+#     word of the file changed: for an Edit, MultiEdit or Write of an existing file, and for a
+#     plain `sed -i` the reader replays sandboxed on a copy. `scripts/`, `.cupcake/`, docs and every non-Rust file
 #     stay editable, which is what makes it possible to build and fix this gate.
 #
 #     A SECOND INSTRUMENT was added 2026-09-19, and it is not one of those doors. It
@@ -171,8 +172,8 @@ proven if {
 # An edit that changes only comments and whitespace of an existing file (user directive
 # 2026-11-28: "change the Frida guard to allow comment-only edits"). There is no new behaviour
 # to measure. The reader decides it by lexing the file before and after and comparing every
-# code word; here, as for a conflict, the verdict must name the path being judged, and a Bash
-# command keeps the ordinary rule.
+# code word; here, as for a conflict, the verdict must name the path being judged. A Bash
+# command is admitted only by its own verdict, for a plain `sed -i` (`bash_comment_only` below).
 comment_only_edit if {
 	commands.is_any_tool(input, {"Edit", "Write", "MultiEdit"})
 	startswith(evidence, "COMMENT-ONLY ")
@@ -403,7 +404,7 @@ licensed_crates := {name |
 # image at the claimed address, both `.pdata` function entries, and records the crate, the address,
 # both images' sha256 and the command. It is scoped and spent like telemetry.
 
-block_reason := "🧁 Cupcake blocked a Rust edit with no Frida measurement behind it for this crate. AGENTS.md: \"The order is Frida, then Frida, then Frida, and only then a DLL: prototype with it, run the experiment with it, and fix the thing with it if a hook can. Build a DLL when the mechanism is already known and the code is the product, never to find something out.\"\n\nGo and look first, and name the crate the measurement is for:\n  python3 scripts/er-frida-up.py\n  uv run --with frida python3 scripts/er-frida-watch.py --agent scripts/frida/<agent>.js --crate <crate>\n\nThe watch records what it saw on exit, and `python3 scripts/er-frida-evidence.py --check` is what opens this gate. It needs a session that attached to a pid, received at least one message, and named the crate being edited: a session opens the crates it names and no other, and one started without `--crate` opens none. A commit to the crate spends the evidence, so the next change needs its own measurement.\n\nIf the change rests on which game function an address is, a static match is evidence for it: the function's opening bytes, branch targets and rip-relative displacements as ??, found once in the installed build's image at the rva and once in an older build's image where Ghidra names it:\n  python3 scripts/er-frida-evidence.py --record-static --crate <crate> --rva 0x<rva> --reference-image eldenring-deobf.bin --reference-va 0x<va> --pattern '<hex with ??>'\nBoth addresses must be function entries and the pattern must match each image exactly once. It opens that ONE crate, and proves which function the address is, not what it does at runtime.\n\nIf the mechanism is inside one of OUR DLLs rather than in the game -- an unexported static, a `pub(crate)` seam, which of our functions calls which of our setters -- Frida has nothing to attach to, and the instrument that reaches it is the shell's own in-process telemetry from a live run:\n  python3 scripts/er-frida-evidence.py --record-telemetry --crate <crate> --log <the run's log> --line '<a line from it, verbatim>'\nThe line must be in that log word for word and the log must be newer than the last committed Rust change. It opens that ONE crate.\n\nIf neither instrument can reach it, say so in one sentence and say what can. Do not edit around this by narrowing the change until it looks harmless.\n\nEditable without proof: `scripts/`, `.cupcake/`, docs, and every non-Rust file. And one shape of Rust edit, because the compiler is the instrument for it rather than either of the two above: an Edit whose only difference is a `#[cfg(...)]` line added, removed or reworded, with every other line byte-identical on both sides. A feature-gate repair for a `dead_code` error is that shape; a body change carried alongside one is not, and is refused here."
+block_reason := "🧁 Cupcake blocked a Rust edit with no Frida measurement behind it for this crate. AGENTS.md: \"The order is Frida, then Frida, then Frida, and only then a DLL: prototype with it, run the experiment with it, and fix the thing with it if a hook can. Build a DLL when the mechanism is already known and the code is the product, never to find something out.\"\n\nGo and look first, and name the crate the measurement is for:\n  python3 scripts/er-frida-up.py\n  uv run --with frida python3 scripts/er-frida-watch.py --agent scripts/frida/<agent>.js --crate <crate>\n\nThe watch records what it saw on exit, and `python3 scripts/er-frida-evidence.py --check` is what opens this gate. It needs a session that attached to a pid, received at least one message, and named the crate being edited: a session opens the crates it names and no other, and one started without `--crate` opens none. A commit to the crate spends the evidence, so the next change needs its own measurement.\n\nIf the change rests on which game function an address is, a static match is evidence for it: the function's opening bytes, branch targets and rip-relative displacements as ??, found once in the installed build's image at the rva and once in an older build's image where Ghidra names it:\n  python3 scripts/er-frida-evidence.py --record-static --crate <crate> --rva 0x<rva> --reference-image eldenring-deobf.bin --reference-va 0x<va> --pattern '<hex with ??>'\nBoth addresses must be function entries and the pattern must match each image exactly once. It opens that ONE crate, and proves which function the address is, not what it does at runtime.\n\nIf the mechanism is inside one of OUR DLLs rather than in the game -- an unexported static, a `pub(crate)` seam, which of our functions calls which of our setters -- Frida has nothing to attach to, and the instrument that reaches it is the shell's own in-process telemetry from a live run:\n  python3 scripts/er-frida-evidence.py --record-telemetry --crate <crate> --log <the run's log> --line '<a line from it, verbatim>'\nThe line must be in that log word for word and the log must be newer than the last committed Rust change. It opens that ONE crate.\n\nIf neither instrument can reach it, say so in one sentence and say what can. Do not edit around this by narrowing the change until it looks harmless.\n\nEditable without proof: `scripts/`, `.cupcake/`, docs, and every non-Rust file. A change to Rust comments only (`//`, `///`, `//!`, `/* */`), made with Edit, MultiEdit or Write on an existing file, or with one plain `sed -i '<script>' <file.rs>` and nothing chained, redirected or substituted around it: the reader lexes the file before and after, and admits it when every code word, string literals included, is unchanged. And one shape of Rust edit, because the compiler is the instrument for it rather than either of the two above: an Edit whose only difference is a `#[cfg(...)]` line added, removed or reworded, with every other line byte-identical on both sides. A feature-gate repair for a `dead_code` error is that shape; a body change carried alongside one is not, and is refused here."
 
 # What the refusal quotes back. The three cases are worth telling apart: a verdict line is the
 # reader answering, an absent signal is nobody having asked, and a failure record is the reader
@@ -1386,6 +1387,25 @@ bash_refusals contains [said_for(kind), target] if {
 	target := finding[1]
 	finding_applies(kind, named)
 	not proven_for(target)
+	not bash_comment_only
+}
+
+# The Bash spelling of `comment_only_edit` (2026-12-05). A subagent replaced the name of a deleted
+# script inside a `//!` comment of `crates/er-npc-possess/src/camera/geometry.rs` with `sed -i` and
+# was refused, while the same change typed with the Edit tool was admitted: the reader answered
+# `COMMENT-ONLY path=...` for it. Same change, two answers, decided by which tool typed it -- the
+# split the 2026-09-22 paragraph above was written to close, from the other side.
+#
+# The judgement is the reader's (`bash_comment_only_verdict` in scripts/er-frida-evidence.py): the
+# command must be one literal `sed -i` with no shell syntax around it, over existing `.rs` files,
+# and the same script run under `sed --sandbox` on a copy of each must leave every code word as it
+# was, string literals included. What is enforced here is that the verdict repeats the very command
+# being judged, so a verdict about one command cannot open another, and that it is the whole
+# verdict: a second line makes it something else.
+bash_comment_only if {
+	tool_name == "bash"
+	trim_right(evidence, "\r\n") == concat("", ["COMMENT-ONLY bash command=", bash_command])
+	not contains(bash_command, "\n")
 }
 
 finding_applies("crate", _)

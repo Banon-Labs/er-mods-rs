@@ -28,19 +28,6 @@ IGNORED_DIRECTORIES = {
 IGNORED_FILES = {
     Path("scripts/check-no-timeouts.py"),
     Path("scripts/test-no-timeouts.py"),
-    # Host-side VM GUI-automation tools -- Not runtime probes. Keystroke pacing and
-    # display-wake waits are inherent to driving a Windows guest via `virsh send-key`
-    # / `virsh screenshot`; there is no readiness primitive for "the guest input queue
-    # drained" or "the display woke". The no-sleep rule targets runtime probes.
-    Path("scripts/vm-sendkeys.py"),
-    Path("scripts/vanilla-control-probe.py"),
-    # Per-DLL runtime sweep. Its `time.sleep` is the watch window -- the measurement itself --
-    # not synchronization: the question it answers is "is this DLL's thread-group leader still
-    # alive N seconds after launch", and N is the datum. Its stop conditions are real semaphores
-    # (/proc leader state `Z`, or the process disappearing), never a timer; the window only bounds
-    # how long a surviving game is watched. There is no readiness primitive for "nothing has gone
-    # wrong yet", which is precisely what a boot verdict asserts.
-    Path("scripts/sweep-dll-1170-runtime.py"),
     # Sampling profiler / flight recorder, not a runtime probe that waits on a readiness
     # signal. Its `time.sleep` is the sample period -- the measurement instrument itself --
     # not synchronization: the tool exists to record a thread's state at a fixed rate right
@@ -49,13 +36,12 @@ IGNORED_FILES = {
     # readiness primitive that can replace a sampling rate, and the event-driven alternative
     # (ptrace stops) is exactly what this tier avoids so it cannot perturb the game.
     Path("scripts/wine-thread-death-watch.py"),
-    # Steam lobby probes. Their `time.sleep` is a sample period, for the same reason as the
+    # Steam lobby probe. Its `time.sleep` is a sample period, for the same reason as the
     # profiler above: `RequestLobbyList` results arrive through a callback that lives inside
     # ersc.dll's Themida-virtualised region, so there is nothing to hook for "results are ready"
-    # and no readiness primitive exists to replace re-reading at a fixed rate. Both stop on a real
-    # observation -- a member arriving, or the oracle document differing from its previous
-    # contents -- and their deadlines are backstops, never the synchronisation.
-    Path("scripts/frida-lobby-watch-members.py"),
+    # and no readiness primitive exists to replace re-reading at a fixed rate. It stops on a real
+    # observation -- the oracle document differing from its previous contents -- and its deadline
+    # is a backstop, never the synchronisation.
     Path("scripts/frida-hunt-drive-query.py"),
     # Lobby band census over the Steam API directly, same class: its `time.sleep` paces
     # `SteamAPI_RunCallbacks` while a `RequestLobbyList` call completes (20 s deadline as a
@@ -89,7 +75,7 @@ IGNORED_FILES = {
     # this agent or the player causes. The case the watchdog exists for is the one neither does:
     # Seamless ending its own attempt ("Failed to invade. Could not invade host of session",
     # measured 2026-09-08) and returning the session to idle from code with no identified writer,
-    # the same wall the two frida lobby probes above ran into. Reading the word is the only
+    # the same wall the frida lobby probe above ran into. Reading the word is the only
     # detector, and inside Frida's JS runtime `setTimeout` is the only non-blocking way to read it
     # again -- `Thread.sleep` would block the agent thread, which is strictly worse.
     #
