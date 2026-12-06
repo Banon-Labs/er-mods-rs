@@ -286,6 +286,13 @@ Enforced by `.cupcake/policies/claude/no_ask_without_receiver.rego` over
 `.cupcake/signals/last_assistant_ask_without_receiver.sh`, tested by
 `scripts/test-ask-without-receiver-signal.py` and `scripts/test-cupcake-stop-guards.py`.
 
+A PR the user has marked ready is merged by the agent (user, 2026-12-05: "I thought you've been
+merging all ready PRs for me", after ten PRs sat ready for an hour while the agent waited on the
+user to merge them). Once a PR from the session is out of draft, its checks have all passed and
+GitHub reports it `MERGEABLE` and `CLEAN`, merge it with `gh pr merge <N> --merge` (the repo allows
+merge commits only), one at a time, re-reading each PR's state before its merge because the merge
+before it can make it conflict. A PR with a failing check is fixed and pushed, not merged.
+
 An ask to mark a PR ready also hands the user the way to do it (user correction 2026-12-01:
 "waiting for you to provide me links to PRs you want made ready or a kitty tab/split that has the
 command prefilled and for me to not have to remind you of this ever again"). That day's closers
