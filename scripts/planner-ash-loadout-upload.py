@@ -36,32 +36,18 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import os
 import pathlib
 import sys
 import unicodedata
-import urllib.error
-import urllib.request
 
-API = "https://er-inventory-api.nyasu.business/inventories"
-PLANNER = "https://er-build-planner.nyasu.business/?b="
-USER_AGENT = "er-mods-rs build-import (+github.com/Banon-Labs)"
-SESSION = (pathlib.Path(os.environ.get("ER_GAME_DIR", pathlib.Path.home()
-    / ".local/share/Steam/steamapps/common/ELDEN RING/Game")) / "er-build-planner-session.json")
-SERVER_FIELDS = ("id", "author", "views", "revision", "computed")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+# The API constants and `request` are re-exported: er-npc-planner-link, planner-best-infusions,
+# planner-equip-load and planner-sync-items read them as attributes of this module.
+import planner_api  # noqa: E402
+from planner_api import API, PLANNER, SERVER_FIELDS, SESSION, USER_AGENT, request  # noqa: E402,F401
+
 CATEGORIES = ("bullet", "non-bullet", "melee bullet")
 LEFT_HAND_1 = 3
-
-
-def request(url, body=None, headers=None):
-    data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT,
-        "Content-Type": "application/json", **(headers or {})})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.load(resp)
-    except urllib.error.HTTPError as e:
-        sys.exit(f"{req.get_method()} {url}: HTTP {e.code}: {e.read()[:500]!r}")
 
 
 def main() -> int:
@@ -350,9 +336,7 @@ def publish(a, slots, set_names, ammo=None):
         print("ladder: no rule broken by name")
     if a.dry_run:
         return 0
-    session = json.loads(SESSION.read_text(encoding="utf-8"))
-    stored = request(API, {"id": a.update, "data": doc, "gameId": 1, "version": doc.get("version")},
-        {"Authorization": f"Basic {session['session']}", "User": session["user"]})
+    stored = planner_api.upload(doc, planner_api.stored_session(), a.update)
     new_id = stored.get("id")
     if not new_id:
         print(f"upload refused: {stored}", file=sys.stderr)

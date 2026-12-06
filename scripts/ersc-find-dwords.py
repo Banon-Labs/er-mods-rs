@@ -9,21 +9,17 @@ section table) or a flat runtime dump such as
 A file ending in `.bin` is treated as flat.
 """
 
+import os
 import struct
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pe_image import PeImage  # noqa: E402
+
 
 def sections(data):
-    pe = struct.unpack_from("<I", data, 0x3C)[0]
-    count = struct.unpack_from("<H", data, pe + 6)[0]
-    opt = struct.unpack_from("<H", data, pe + 20)[0]
-    out = []
-    for i in range(count):
-        o = pe + 24 + opt + 40 * i
-        name = data[o : o + 8].rstrip(b"\0").decode(errors="replace")
-        vsize, va, rsize, rptr = struct.unpack_from("<IIII", data, o + 8)
-        out.append((name, va, vsize, rptr, rsize))
-    return out
+    """`[(name, rva, vsize, raw_off, raw_size)]` from pe_image's section table."""
+    return [(s.name, s.rva, s.vsize, s.raw_off, s.raw_size) for s in PeImage(data).sections]
 
 
 def main():

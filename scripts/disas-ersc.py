@@ -24,84 +24,38 @@ Whole-module questions ("who calls this", "who touches this field") live in the 
 from __future__ import annotations
 
 import argparse
-import bisect
 import os
-import struct
 import sys
 
-DEFAULT_DLL = os.environ.get(
-    "ER_ERSC_DLL",
-    "/home/banon/.local/share/Steam/steamapps/common/ELDEN RING/Game/SeamlessCoop/ersc.dll",
-)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ersc_image  # noqa: E402
+
+# `$ER_ERSC_DLL`, else the installed DLL under the current user's Steam roots.
+DEFAULT_DLL = ersc_image.default_dll()
 
 
-class Image:
+class Image(ersc_image.Pe):
+    """ersc.dll plus the function bounds of the exception directory the loader reads.
+
+    A well-formed exception directory partitions the code: no two `RUNTIME_FUNCTION` ranges
+    overlap. The obfuscated `ERSC` section breaks that -- 7591 entries, one of them spanning
+    `0x240000..0x333fd1`, swallowing the rest. `fn_of` still returns the swallowing entry, so
+    `--whole` would print a confident boundary that is a fiction; `entry_is_sound` reports an
+    entry that overlaps a neighbour as not a boundary.
+    """
+
     def __init__(self, path: str) -> None:
-        self.data = open(path, "rb").read()
-        d = self.data
-        pe = struct.unpack_from("<I", d, 0x3C)[0]
-        nsec = struct.unpack_from("<H", d, pe + 6)[0]
-        optsize = struct.unpack_from("<H", d, pe + 20)[0]
-        self.base = struct.unpack_from("<Q", d, pe + 24 + 24)[0]
-        sect = pe + 24 + optsize
-        self.secs = []
-        for i in range(nsec):
-            o = sect + i * 40
-            name = d[o : o + 8].rstrip(b"\0").decode(errors="replace")
-            vs, va, rs, rp = struct.unpack_from("<IIII", d, o + 8)
-            self.secs.append((name, va, vs, rp, rs))
-        pd_rva, pd_size = struct.unpack_from("<II", d, pe + 24 + 112 + 3 * 8)
-        self.funcs = []
-        po = self.off(pd_rva)
-        for i in range(pd_size // 12):
-            s, e, _u = struct.unpack_from("<III", d, po + i * 12)
-            if s == 0:
-                break
-            self.funcs.append((s, e))
-        self.funcs.sort()
-        self.starts = [s for s, _ in self.funcs]
-        self._overlapping = None
-
-    def off(self, rva: int):
-        for _n, va, vs, rp, rs in self.secs:
-            if va <= rva < va + max(vs, rs):
-                return rp + (rva - va)
-        return None
-
-    def section_of(self, rva: int):
-        for n, va, vs, rp, rs in self.secs:
-            if va <= rva < va + max(vs, rs):
-                return n
-        return None
+        with open(path, "rb") as handle:
+            super().__init__(handle.read(), path)
+        self._table = ersc_image.FunctionTable(self.exception_functions())
+        self.funcs = self._table.funcs
+        self.starts = self._table.starts
 
     def entry_is_sound(self, fn) -> bool:
-        """Whether this `.pdata` entry is disjoint from every other one.
-
-        A well-formed exception directory partitions the code: no two `RUNTIME_FUNCTION`
-        ranges overlap. The obfuscated `ERSC` section breaks that -- 7591 entries, one of
-        them spanning `0x240000..0x333fd1`, swallowing the rest. `fn_of` still returns the
-        swallowing entry, so `--whole` prints a confident boundary that is a fiction. An
-        entry that overlaps a neighbour is not a boundary and this reports it as one.
-        """
-        if self._overlapping is None:
-            bad = set()
-            reach = 0
-            prev = None
-            for start, end in self.funcs:
-                if start < reach:
-                    bad.add((start, end))
-                    if prev is not None:
-                        bad.add(prev)
-                if end > reach:
-                    reach, prev = end, (start, end)
-            self._overlapping = bad
-        return fn not in self._overlapping
+        return self._table.entry_is_sound(fn)
 
     def fn_of(self, rva: int):
-        i = bisect.bisect_right(self.starts, rva) - 1
-        if i >= 0 and self.funcs[i][0] <= rva < self.funcs[i][1]:
-            return self.funcs[i]
-        return None
+        return self._table.fn_of(rva)
 
 
 def _iter_code(img, md):

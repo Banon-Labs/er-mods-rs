@@ -65,11 +65,13 @@ DEFAULT_ROOTS = ("save-files", os.path.join(os.path.expanduser("~"), "save-files
 
 def load_oracle():
     """The slot oracle as a module. Its filename is hyphenated, so it needs a spec loader."""
-    spec = importlib.util.spec_from_file_location("save_slot_oracle", ORACLE_PATH)
-    if spec is None or spec.loader is None:
-        raise SystemExit(f"cannot load {ORACLE_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.path.insert(0, os.path.dirname(ORACLE_PATH))
+    import er_sibling
+
+    try:
+        module = er_sibling.load(str(ORACLE_PATH))
+    except ImportError as error:
+        raise SystemExit(f"cannot load {ORACLE_PATH}: {error}") from error
     return module
 
 

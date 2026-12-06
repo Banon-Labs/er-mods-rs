@@ -19,9 +19,10 @@ network-syncable(row)  ==  row != null
 ```
 
 `isDisableNetSync` is the only field in the whole `SpEffectParam` paramdef whose name refers to
-network synchronisation. Enumerated exhaustively against
-`../fromsoftware-rs/tools/param-generator/params/eldenring/SpEffect.xml` via
-`scripts/paramdef-field-offset.py SpEffect`: the network/multiplayer vocabulary in that paramdef is
+network synchronisation. Enumerated exhaustively with
+`scripts/er-param-read.py SpEffectParam --layout` (the Smithbox paramdef field set whose row size
+matches the regulation's row stride; the same list came out of the fromsoftware-rs `SpEffect.xml`
+first): the network/multiplayer vocabulary in that paramdef is
 `effectTargetPlayer`, `effectTargetGhost`, `requestKickSession`, `requestLeaveSession`,
 `requestLeaveColiseumSession`, `vowType0..15`, `isDisableNetSync`, and the
 `atk/defPlayerDmgCorrectRate_*` scalars. Only `isDisableNetSync` is a sync gate; the rest are
@@ -43,7 +44,7 @@ bit. The instruction is a mask test, and the paramdef says which bit is which:
 0x259  u8  isCheckAboveShadowTest            bit=7
 ```
 
-`scripts/paramdef-field-offset.py SpEffect --offset 0x259`. Offset `0x156` resolves to `u16
+`scripts/er-param-read.py SpEffectParam --offset 0x259`. Offset `0x156` resolves to `u16
 stateInfo` the same way. Read the decompiled name as `isDisableNetSync` everywhere below.
 
 ## Where the decision is made

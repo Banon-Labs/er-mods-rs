@@ -7,13 +7,21 @@ checkout; override with ER_PARAMDEF_DIR.
 
   python3 scripts/er-param-read.py NpcParam --fields behaviorVariationId --row 33200000
   python3 scripts/er-param-read.py BehaviorParam --where variationId=332 --fields behaviorJudgeId,refType,refId
+  python3 scripts/er-param-read.py EquipParamWeapon --layout --fields disableMultiDropShare
+  python3 scripts/er-param-read.py SpEffectParam --offset 0x259
+  python3 scripts/er-param-read.py --selftest
+
+`--layout` and `--offset` turn a decompiler's `field_0x109` back into a name: the byte offset,
+and the bit index and width of a bitfield, from the field set whose row size matches the
+regulation's own row stride.
 """
 import argparse, importlib.util, os, re, struct, sys, xml.etree.ElementTree as ET
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_s = importlib.util.spec_from_file_location('regulation_params',
-                                            os.path.join(_HERE, 'regulation-params.py'))
-RP = importlib.util.module_from_spec(_s); _s.loader.exec_module(RP)
+sys.path.insert(0, _HERE)
+import er_sibling  # noqa: E402
+
+RP = er_sibling.load('regulation-params.py')
 
 PARAMDEF_DIR = os.environ.get(
     'ER_PARAMDEF_DIR',
@@ -123,19 +131,34 @@ def row_stride(p):
     return Counter(b - a for a, b in zip(offs, offs[1:])).most_common(1)[0][0]
 
 
-def rows(p, fields=None, strict=True):
-    n = struct.unpack_from('<H', p, 0x0A)[0]
+def choose_layout(p, strict=True):
+    """The paramdef field set whose row size equals this PARAM's measured row stride.
+
+    Returns (fields, row_size, verified). The post-version field set is tried first, then the
+    pre-version one; `verified` is False only when neither matches (strict=False) or the PARAM
+    has too few rows to measure a stride.
+    """
     pt = param_type_of(p)
     stride = row_stride(p)
     fl, size = layout(paramdef(pt, modern=True))
-    if stride is not None and size != stride:
-        fl2, size2 = layout(paramdef(pt, modern=False))
-        if size2 == stride:
-            fl, size = fl2, size2
-        elif strict:
-            raise SystemExit(
-                f'{pt}: paramdef row size {size} (or {size2}) != data stride {stride}; '
-                'refusing to read fields at unverified offsets')
+    if stride is None:
+        return fl, size, False
+    if size == stride:
+        return fl, size, True
+    fl2, size2 = layout(paramdef(pt, modern=False))
+    if size2 == stride:
+        return fl2, size2, True
+    if strict:
+        raise SystemExit(
+            f'{pt}: paramdef row size {size} (or {size2}) != data stride {stride}; '
+            'refusing to read fields at unverified offsets')
+    return fl, size, False
+
+
+def rows(p, fields=None, strict=True):
+    n = struct.unpack_from('<H', p, 0x0A)[0]
+    pt = param_type_of(p)
+    fl, size, _verified = choose_layout(p, strict)
     out = []
     for i in range(n):
         rid = struct.unpack_from('<i', p, 0x40 + i * 24)[0]
@@ -153,6 +176,86 @@ def rows(p, fields=None, strict=True):
             r[f['name']] = v
         out.append(r)
     return out, pt, size
+
+
+def field_layout(name, files=None):
+    """Field offsets for a param, named by its regulation name or its paramdef name.
+
+    Returns (fields, row_size, how). `Magic` and `MagicParam` both work: a name the regulation
+    does not carry is looked up as a paramdef, and the regulation param of that ParamType is
+    used to pick the field set by row stride. `how` says which: 'stride-verified', or why not.
+
+    It replaces a separate field-offset script that laid out every field of the sibling
+    fromsoftware-rs paramdef, removed ones included, with no stride check. On the 1.17
+    regulation that put EquipParamGoods.disableMultiDropShare at 0x4b where the game reads
+    0x4a (`FUN_14055fc80`, `row->field_0x4a >> 3`); the stride-picked field set agrees.
+    """
+    files = load() if files is None else files
+    key = next((n for n in files if n.rsplit('\\', 1)[-1].removesuffix('.param') == name), None)
+    if key is None:
+        path = _index_defs().get(name)
+        if path is None:
+            raise SystemExit(f'{name}: neither a regulation param nor a paramdef in {PARAMDEF_DIR}')
+        pt = ET.parse(path).getroot().findtext('ParamType')
+        key = next((n for n in files if param_type_of(files[n]) == pt), None)
+        if key is None:
+            fl, size = layout(paramdef(pt, modern=True))
+            return fl, size, f'unverified: no {pt} param in the regulation'
+    fl, size, verified = choose_layout(files[key], strict=False)
+    return fl, size, 'stride-verified' if verified else 'unverified: no field set matches the row stride'
+
+
+def format_field(f):
+    extra = f" bit={f['shift']} width={f['bits']}" if f['bits'] else ''
+    return f"{hex(f['off'])}  {f['type']:8} {f['name']}{extra}"
+
+
+def selftest():
+    """Re-derive offsets read out of 1.16.2 decompilation by hand; needs the regulation and defs.
+
+    `FUN_14055fc80` at `0x14055fc80` reads one bit per equip category to decide whether a
+    dropped item is shared with the session. Ghidra renders each read against whichever struct
+    its lookup-result variable was typed as, so these are what the decompiler printed:
+
+        weapon      `row->field_0x109 & 1`                  -> 0x109 bit 0
+        protector   `*(byte *)(&row->bowDistRate + 1) >> 2`  -> 0xe2 + 1, bit 2
+        accessory   `row->spEffectCategory >> 2`             -> 0x40, bit 2
+        gem         `row->shopLv >> 3`                       -> 0x34, bit 3
+        goods       `row->field_0x4a >> 3`                   -> 0x4a, bit 3
+
+    All five land on `disableMultiDropShare`, at five different offsets. The goods case is the
+    one the old fromsoftware-rs layout got wrong by a byte (0x4b); `CanUseGoods` (1.16.2
+    `0x1404f9de4`, `movzbl 0x73(%rdx)`) shows the same one-byte skew for isUseNoAttackRegion.
+    """
+    if not os.path.exists(RP.DEFAULT_REGULATION) or not _index_defs():
+        print(f'er-param-read selftest: could not look (regulation {RP.DEFAULT_REGULATION}, '
+              f'paramdefs {PARAMDEF_DIR})')
+        return 2
+    expected = [
+        ('EquipParamWeapon', 'disableMultiDropShare', 0x109, 0),
+        ('EquipParamProtector', 'disableMultiDropShare', 0xE3, 2),
+        ('EquipParamAccessory', 'disableMultiDropShare', 0x40, 2),
+        ('EquipParamGem', 'disableMultiDropShare', 0x34, 3),
+        ('EquipParamGoods', 'disableMultiDropShare', 0x4A, 3),
+    ]
+    files = load()
+    failures = 0
+    for param, field, want_off, want_bit in expected:
+        fl, _size, how = field_layout(param, files)
+        hit = [f for f in fl if f['name'] == field]
+        ok = bool(hit) and how == 'stride-verified' and hit[0]['off'] == want_off \
+            and hit[0].get('shift') == want_bit
+        got = format_field(hit[0]) if hit else 'absent'
+        print(f"{'ok  ' if ok else 'FAIL'} {param}.{field}: {got} [{how}] "
+              f"(want off={hex(want_off)} bit={want_bit})")
+        failures += 0 if ok else 1
+    # A paramdef name the regulation does not carry resolves through its ParamType.
+    fl, _size, how = field_layout('MagicParam', files)
+    ok = how == 'stride-verified' and any(f['name'] == 'isUseNoAttackRegion' for f in fl)
+    print(f"{'ok  ' if ok else 'FAIL'} MagicParam resolves to the regulation's Magic [{how}]")
+    failures += 0 if ok else 1
+    print(f"er-param-read selftest: {'FAILED' if failures else 'ok'}")
+    return 1 if failures else 0
 
 
 # Params whose row ids are the ids of a game message file. Smithbox's list trails the game: on
@@ -177,9 +280,7 @@ _WARNED = set()
 def _item_name():
     global _ITEM_NAME
     if _ITEM_NAME is None:
-        spec = importlib.util.spec_from_file_location('er_item_name', os.path.join(_HERE, 'er-item-name.py'))
-        _ITEM_NAME = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_ITEM_NAME)
+        _ITEM_NAME = er_sibling.load('er-item-name.py')
     return _ITEM_NAME
 
 
@@ -250,15 +351,35 @@ def _smithbox_names(stem):
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
-    ap.add_argument('param')
+    ap.add_argument('param', nargs='?')
     ap.add_argument('--regulation')
     ap.add_argument('--fields')
     ap.add_argument('--row', type=int, action='append', default=[])
     ap.add_argument('--where', action='append', default=[])
     ap.add_argument('--names', action='store_true')
     ap.add_argument('--limit', type=int, default=60)
+    ap.add_argument('--layout', action='store_true',
+                    help='print each field\'s byte offset (bit index and width for bitfields); '
+                         '--fields narrows it. The param may be a paramdef name (MagicParam)')
+    ap.add_argument('--offset', help='print the field(s) starting at this byte offset (accepts 0x)')
+    ap.add_argument('--selftest', action='store_true',
+                    help='check five decompile-derived offsets against the stride-picked layout')
     a = ap.parse_args()
+    if a.selftest:
+        sys.exit(selftest())
+    if not a.param:
+        ap.error('param is required unless --selftest')
     files = load(a.regulation)
+    if a.layout or a.offset is not None:
+        fl, size, how = field_layout(a.param, files)
+        print(f'# {a.param} row size {size} ({how})', file=sys.stderr)
+        want = set(a.fields.split(',')) if a.fields else None
+        at = int(a.offset, 0) if a.offset is not None else None
+        for f in fl:
+            if (at is not None and f['off'] != at) or (want and f['name'] not in want):
+                continue
+            print(format_field(f))
+        sys.exit(0)
     p = param_bytes(files, a.param)
     want = a.fields.split(',') if a.fields else None
     rs, pt, size = rows(p, want)

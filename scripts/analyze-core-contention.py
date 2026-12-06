@@ -12,31 +12,20 @@ Usage: python3 scripts/analyze-core-contention.py <timeseries.jsonl-or-artifact-
 """
 from __future__ import annotations
 
-import json
 import os
 import statistics
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle_common  # noqa: E402
 
 
 def load(path: str):
-    if os.path.isdir(path):
-        for c in ("er-telemetry-timeseries.jsonl", "vanilla-userdrive-timeseries.jsonl"):
-            p = os.path.join(path, c)
-            if os.path.exists(p):
-                path = p
-                break
-    rows = []
+    path = oracle_common.resolve_timeseries(path, ("er-telemetry-timeseries.jsonl", "vanilla-userdrive-timeseries.jsonl"))
     if not os.path.exists(path):
-        return rows, path
-    for line in open(path, encoding="utf-8", errors="replace").read().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rows.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    return rows, path
+        return [], path
+    return oracle_common.read_jsonl(path), path
 
 
 def num(v, d=-1.0):

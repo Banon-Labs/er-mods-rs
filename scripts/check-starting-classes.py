@@ -80,12 +80,11 @@ CLASS_INVARIANT = 79
 
 
 def load_regulation_reader():
-    """Import `regulation-params.py` despite the hyphen in its name."""
-    path = os.path.join(HERE, "regulation-params.py")
-    spec = importlib.util.spec_from_file_location("regulation_params", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """Import `regulation-params.py` despite the hyphen in its name (`er_sibling.load`)."""
+    sys.path.insert(0, HERE)
+    import er_sibling
+
+    return er_sibling.load("regulation-params.py")
 
 
 #: Explicit opt-out for an environment that genuinely cannot have the game installed (CI).

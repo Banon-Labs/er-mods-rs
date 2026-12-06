@@ -36,7 +36,7 @@ and moves by the clip's own root motion. The circler starts `START_DISTANCE_M` i
 after `REACTION_S` (the ranking's median visual reaction plus one network delay), then runs at
 `speed` to a point `TARGET_BEHIND_M` behind the caster, facing the caster. The backstab is open from
 the first instant the `_start` limits hold until the caster's first roll frame
-(`er-mechanics-ar-export.commitment`). The margin is that window in seconds; none when the circler
+(`commitment`). The margin is that window in seconds; none when the circler
 never gets there in time. Run speed is the locked-on run, 4.01 m/s (`neutral.md`); that it holds
 sideways is `INFERRED`.
 """
@@ -61,7 +61,7 @@ def _mod(name, fname):
 
 A = _mod('er_mechanics_ashes', 'er-mechanics-ashes.py')
 R = _mod('er_mechanics_reach', 'er-mechanics-reach.py')
-EXPORT = _mod('er_mechanics_ar_export', 'er-mechanics-ar-export.py')
+AR = _mod('er_mechanics_ar', 'er-mechanics-ar.py')
 
 BACKSTAB_THROW_ROW = 10000000
 #: TAE JumpTable ids whose `actionModifiersFlags` bit makes `IsImmuneToThrow` true (0x140428ab9
@@ -86,6 +86,136 @@ def throw_limits(t=None):
     r = crits.Tables().throw[BACKSTAB_THROW_ROW]
     return {'dist': r['Dist_start'], 'diff_min': r['DiffAngMin_start'], 'diff_max': r['DiffAngMax_start'],
             'my_to_def': r['diffAngMyToDef_start']}
+
+
+_LEVERS = None
+
+
+def _levers():
+    global _LEVERS
+    if _LEVERS is None:
+        mod = _mod('er_mechanics_ash_levers', 'er-mechanics-ash-levers.py')
+        _LEVERS = (mod, mod.Levers())
+    return _LEVERS
+
+
+def skill_hits(weapon, skill, affinity='Standard'):
+    """A skill's hits as `er-mechanics-ashes.skill_hits` lists them (frame, motion values per
+    element and poise for a hit taken from the weapon, flat attack for a bullet), with its FP and
+    `commitment`."""
+    levers, L = _levers()
+    wid = L.t.find_weapon(weapon)
+    sid = skill if isinstance(skill, int) else (
+        L.t.find_arts(skill) if skill else L.t.reg.weapon[wid]['swordArtsParamId'])
+    _, hits, _ = L.cast(weapon, affinity, sid, {s: 99 for s in AR.STATS}, False)
+    offset = hit_offsets(levers.A, L.t, wid, sid, hits)
+    return {'name': L.t.arts_name(sid) if hasattr(L.t, 'arts_name') else skill, 'id': sid,
+            'fp': levers.A.skill_fp(L.t, sid),
+            'commitment': commitment(levers.A, L.t, wid, sid, hits),
+            'hits': [{'frame': h.get('frame'), 'from_weapon': h['from_weapon'], 'count': h.get('count', 1),
+                      'disable_2h': h['disable_2h'],
+                      'real_frame': _plus(real_frame(levers.A, L.t, sid, h), offset(h)),
+                      'mv': {k: v for k, v in h['mv'].items() if v}, 'flat': {k: v for k, v in h['flat'].items() if v},
+                      'poise': h.get('poise')} for h in hits]}
+
+
+def ash_options(tables, weapon):
+    """Every skill `weapon` can fire, with the affinities each allows, its hits and its commitment.
+
+    An ash decides the affinities the weapon can take (`can_mount` per affinity at the top
+    upgrade level), so each option carries its own list; the weapon's own skill without an ash
+    is `Standard` only. A skill with no hit, or whose roll frame is not found, is listed under
+    `unranked` with the reason: neither its damage nor what a miss costs can be put on the page."""
+    levers, L = _levers()
+    t = L.t
+    wid = t.find_weapon(weapon)
+    level = tables.max_level(t.reg.weapon[wid]['reinforceTypeId'])
+    own = t.reg.weapon[wid]['swordArtsParamId']
+    gems = t.ash_gems()
+    allowed = {}
+    for i, aff in enumerate(AR.AFFINITIES):
+        for sid in levers.A.mountable_skills(t, wid, i, level):
+            if sid == own and sid not in gems:
+                continue
+            allowed.setdefault(sid, []).append(aff)
+    if own in t.arts:
+        allowed.setdefault(own, ['Standard'])
+    ranked, unranked = [], []
+    for sid, affs in sorted(allowed.items()):
+        name = t.arts_name(sid)
+        try:
+            s = skill_hits(weapon, sid, affs[0])
+        except (KeyError, ValueError, StopIteration, SystemExit, TypeError) as e:
+            unranked.append({'name': name, 'id': sid, 'why': f'{type(e).__name__}: {e}'[:120]})
+            continue
+        c = s['commitment']
+        if not s['hits']:
+            unranked.append({'name': name, 'id': sid, 'why': 'no hit'})
+        elif not c or c['locked_if_first_misses'] is None:
+            unranked.append({'name': name, 'id': sid, 'why': 'no roll frame found'})
+        else:
+            s['affinities'] = affs
+            ranked.append(s)
+    return {'options': ranked, 'unranked': unranked}
+
+
+def real_frame(A, t, sid, hit):
+    """A skill hit's clip frame on the 30 fps clock the player sees (TAE play speed applied)."""
+    events = (A.skill_tae(t, sid) or {}).get(hit.get('anim'))
+    if not events or hit.get('frame') is None:
+        return None
+    return A.ATK.real_frame(A.ATK.clip_to_real(events)(hit['frame'] / A.TAE_FPS))
+
+
+def _plus(frame, offset):
+    return None if frame is None else round(frame + offset, 1)
+
+
+def hit_offsets(A, t, wid, sid, hits):
+    """hit -> real frames from the press to the start of the animation holding it.
+
+    `real_frame` counts from the start of the hit's own animation. A hit in the opening starts
+    after any wind-up (`skill_commit` 'first_offset' when the first hit is in the opening); a hit
+    in the follow-up that holds the last hit starts at the hand-over ('lead': Ground Slam's
+    landing after the leap); any other animation starts at 'first_offset'."""
+    if not hits:
+        return lambda h: 0.0
+    prof = A.skill_profile(t, sid, wid)
+    opening = A.main_anim(prof)
+    c = A.skill_commit(t, wid, sid, prof, hits)
+
+    def offset(h):
+        anim = h.get('anim', opening)
+        if anim == opening:
+            return c['first_offset'] if hits[0].get('anim', opening) == opening else 0.0
+        if anim == c['anim']:
+            return c['lead']
+        return c['first_offset']
+    return offset
+
+
+def commitment(A, t, wid, sid, hits):
+    """How long a cast holds its user, in real frames from the press (`er-mechanics-ashes.skill_commit`).
+
+    `locked_if_first_misses` is the first roll frame minus the first hit's frame: the frames a
+    defender who avoided the opening hit has to punish, whatever the later hits do. Hyperarmor
+    windows come from the opening animation's TAE, mapped to real frames the same way."""
+    if not hits:
+        return None
+    prof = A.skill_profile(t, sid, wid)
+    c = A.skill_commit(t, wid, sid, prof, hits)
+    opening = A.main_anim(prof)
+    events = (A.skill_tae(t, sid) or {}).get(opening)
+    to_real = A.ATK.clip_to_real(events) if events else None
+    armor = [[A.ATK.real_frame(to_real(x['frames'][0] / A.TAE_FPS)), A.ATK.real_frame(to_real(x['frames'][1] / A.TAE_FPS))]
+             for x in prof['anims'].get(opening, []) if x['kind'] == 'hyperarmor'] if to_real else []
+    first = _plus(real_frame(A, t, sid, hits[0]), hit_offsets(A, t, wid, sid, hits)(hits[0]))
+    last = c['hit_windows'][0][0] if c.get('hit_windows') else None
+    roll = c.get('roll')
+    return {'first_hit': first, 'last_hit': last, 'roll': roll, 'next_attack': c.get('next'),
+            'locked_if_first_misses': round(roll - first, 1) if roll is not None and first is not None else None,
+            'after_last_hit': round(roll - last, 1) if roll is not None and last is not None else None,
+            'hyperarmor': armor}
 
 
 def skill_blocks_backstab(t, sid):
@@ -178,9 +308,9 @@ def circle(t, wid, sid, roll_frame, limits, speed=RUN_SPEED, pose=None):
 
 def weapon_backstabs(weapon, skill=None):
     """Per skill the weapon fires with a hit: blocking events, and the race at run and sprint speed."""
-    tables = EXPORT.AR.Tables(None)
-    ashes = EXPORT.ash_options(tables, weapon)
-    t = EXPORT._levers()[1].t
+    tables = AR.Tables(None)
+    ashes = ash_options(tables, weapon)
+    t = _levers()[1].t
     wid = t.find_weapon(weapon)
     limits = throw_limits()
     pose = R._pose_module()

@@ -46,7 +46,6 @@ import re
 import struct
 import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -61,6 +60,9 @@ def load_module(name: str, filename: str):
     spec.loader.exec_module(module)
     return module
 
+
+sys.path.insert(0, HERE)
+import planner_api  # noqa: E402
 
 npc = load_module("er_npc_chara_init", "er-npc-chara-init.py")
 upload = load_module("planner_ash_loadout_upload", "planner-ash-loadout-upload.py")
@@ -90,8 +92,6 @@ ASH_PREFIX = "Ash of War: "
 EXIT_AMBIGUOUS_ROW = 2
 #: Smithbox labels the starting keepsake rows "Gift - <item>"; they are not characters.
 NOT_A_CHARACTER = "Gift - "
-#: Field positions in a decoded login code; see `session_from_login_code`.
-CODE_EXPIRY, CODE_USER, CODE_SESSION = 1, 2, 4
 
 # --- appearance ----------------------------------------------------------------------------
 
@@ -371,43 +371,12 @@ def choose_row(found, rows: list[int], wanted: int | None) -> int:
             return rows[int(answer) - 1]
 
 
-def session_from_login_code(text: str) -> dict:
-    """The planner's login code as `{"session", "user", "expires"}`.
-
-    The code is base64 of `random;expiry;b64(userId);b7d44a1b;b64(sessionId);QQ`, read from the
-    `LoginCodeTool` component of its Settings chunk (PreferencesView-BcQxlwje.js), whose importer
-    takes fields 1, 2 and 4. It carries the account's own session id; the 24-hour expiry is the
-    planner's own check on importing the code, not something the API enforces.
-    """
-    fields = base64.b64decode(text.strip()).decode().split(";")
-    if len(fields) <= CODE_SESSION:
-        raise ValueError(f"a login code has six fields, this one {len(fields)}")
-    return {"user": base64.b64decode(fields[CODE_USER]).decode(),
-            "session": base64.b64decode(fields[CODE_SESSION]).decode(),
-            "expires": int(fields[CODE_EXPIRY])}
-
-
-def headers(session: dict) -> dict:
-    return {"Authorization": f"Basic {session['session']}", "User": session["user"]}
-
-
-def load_session(login_code_file: pathlib.Path | None) -> dict:
-    if login_code_file is None:
-        return json.loads(upload.SESSION.read_text(encoding="utf-8"))
-    text = login_code_file.expanduser().read_text(encoding="utf-8").strip()
-    if not text:
-        sys.exit(f"{login_code_file} is empty; paste the planner's login code into it")
-    try:
-        session = session_from_login_code(text)
-    except ValueError as e:
-        sys.exit(f"{login_code_file} does not hold a planner login code: {e}")
-    query = urllib.parse.urlencode({"q": session["user"], "s": session["session"]})
-    check = upload.request(f"{upload.API.rsplit('/', 1)[0]}/is-valid-uid?{query}")
-    if not check.get("valid"):
-        sys.exit("the planner says that login code's session is not valid")
-    name = base64.b64decode(check["result"]).decode() if check.get("result") else "?"
-    print(f"account: {name}")
-    return session
+# The login code and both sessions are read by scripts/planner_api.py; the names stay here because
+# planner-best-infusions, planner-equip-load, planner-sync-items, er-save-planner-doc and
+# er-portrait-batch call them on this module.
+session_from_login_code = planner_api.session_from_login_code
+headers = planner_api.auth_headers
+load_session = planner_api.load_session
 
 
 def store(doc: dict, update: str, session: dict) -> str:

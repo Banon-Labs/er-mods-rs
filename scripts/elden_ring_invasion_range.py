@@ -7,19 +7,13 @@ import pathlib
 import struct
 import subprocess
 import sys
-import tempfile
 
-try:
-    from compression import zstd as _stdlib_zstd
-except ImportError:
-    _stdlib_zstd = None
+# The regulation stages (AES-256-CBC -> DCX/zstd -> BND4) come from regulation-params.py.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_sibling  # noqa: E402
 
-try:
-    import zstandard as _zstandard
-except ImportError:
-    _zstandard = None
+RP = er_sibling.load("regulation-params.py")
 
-REGULATION_KEY = "99BFFC366A6BC8C6F5827D093602D676C42892A01C207FB024D3AF4E493FEF99"
 DEFAULT_GAME_DIR = pathlib.Path(
     os.environ.get("ER_GAME_DIR", pathlib.Path.home() / ".local/share/Steam/steamapps/common/ELDEN RING/Game")
 )
@@ -211,100 +205,24 @@ def derive_somber_to_matching_levels(reinforce_param_weapon: bytes) -> list[int]
     return list(counts.most_common(1)[0][0])
 
 
-def decrypt_regulation(path: pathlib.Path) -> bytes:
-    raw = path.read_bytes()
-    if len(raw) < 16:
-        raise ValueError("regulation.bin is too short")
-    iv, ciphertext = raw[:16], raw[16:]
-    ciphertext = ciphertext[: len(ciphertext) // 16 * 16]
-    with tempfile.TemporaryDirectory() as work:
-        work_path = pathlib.Path(work)
-        encrypted = work_path / "ciphertext"
-        plain = work_path / "plain"
-        encrypted.write_bytes(ciphertext)
-        try:
-            subprocess.run(
-                [
-                    "openssl",
-                    "enc",
-                    "-d",
-                    "-aes-256-cbc",
-                    "-nopad",
-                    "-K",
-                    REGULATION_KEY,
-                    "-iv",
-                    iv.hex(),
-                    "-in",
-                    str(encrypted),
-                    "-out",
-                    str(plain),
-                ],
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=25,
-            )
-        except subprocess.SubprocessError as error:
-            raise RuntimeError(f"could not decrypt regulation.bin with openssl: {error}") from error
-        decoded = plain.read_bytes()
-    if decoded[:4] != b"DCX\0":
-        raise ValueError("decrypted regulation.bin did not produce a DCX")
-    return decoded
-
-
-def zstd_decompress(payload: bytes, uncompressed_size: int) -> bytes:
-    if _stdlib_zstd is not None:
-        return _stdlib_zstd.decompress(payload)
-    if _zstandard is not None:
-        return _zstandard.ZstdDecompressor().decompress(payload, max_output_size=uncompressed_size)
-    raise RuntimeError("zstd support is required to unpack regulation.bin")
-
-
-def dcx_unpack(dcx: bytes) -> bytes:
-    if len(dcx) < 0x2C or dcx[:4] != b"DCX\0":
-        raise ValueError("not a DCX payload")
-    data_offset = struct.unpack_from(">I", dcx, 0x14)[0]
-    uncompressed_size = struct.unpack_from(">I", dcx, 0x1C)[0]
-    compressed_size = struct.unpack_from(">I", dcx, 0x20)[0]
-    if dcx[0x24:0x28] != b"DCP\0" or dcx[0x28:0x2C] != b"ZSTD":
-        raise ValueError("regulation.bin uses an unexpected DCX compression format")
-    payload = dcx[data_offset:data_offset + compressed_size]
-    out = zstd_decompress(payload, uncompressed_size)
-    if len(out) != uncompressed_size or out[:4] != b"BND4":
-        raise ValueError("DCX payload did not unpack to the expected BND4")
-    return out
-
-
-def bnd4_entries(bnd: bytes) -> dict[str, bytes]:
-    if len(bnd) < 0x40 or bnd[:4] != b"BND4":
-        raise ValueError("not a BND4 payload")
-    count = struct.unpack_from("<i", bnd, 0x0C)[0]
-    files = {}
-    for index in range(count):
-        header = 0x40 + index * 0x24
-        if header + 0x24 > len(bnd):
-            raise ValueError("BND4 file table is truncated")
-        size = struct.unpack_from("<q", bnd, header + 0x10)[0]
-        data_offset = struct.unpack_from("<I", bnd, header + 0x18)[0]
-        name_offset = struct.unpack_from("<I", bnd, header + 0x20)[0]
-        if data_offset + size > len(bnd) or name_offset >= len(bnd):
-            raise ValueError("BND4 entry points outside the file")
-        end = name_offset
-        while end + 2 <= len(bnd) and bnd[end:end + 2] != b"\x00\x00":
-            end += 2
-        if end + 2 > len(bnd):
-            raise ValueError("BND4 entry name is unterminated")
-        name = bnd[name_offset:end].decode("utf-16-le")
-        files[name] = bnd[data_offset:data_offset + size]
-    return files
-
-
 def load_param_from_regulation(regulation_path: pathlib.Path, param_name: str) -> bytes:
-    files = bnd4_entries(dcx_unpack(decrypt_regulation(regulation_path)))
-    for name, data in files.items():
-        if name.rsplit("\\", 1)[-1].removesuffix(".param") == param_name:
-            return data
-    raise ValueError(f"{param_name} was not found in {regulation_path}")
+    """One PARAM out of regulation.bin, through regulation-params.py's stages.
+
+    Those stages exit (SystemExit) on a bad magic and raise ZstdUnavailable or an openssl
+    error; main() reports ValueError/RuntimeError as exit 2, so they are translated here.
+    """
+    try:
+        files = RP.load_files(regulation_path)
+    except RP.ZstdUnavailable as error:
+        raise RuntimeError(f"zstd support is required to unpack regulation.bin: {error}") from error
+    except subprocess.SubprocessError as error:
+        raise RuntimeError(f"could not decrypt regulation.bin with openssl: {error}") from error
+    except SystemExit as error:
+        raise ValueError(f"{regulation_path}: {error}") from error
+    key = RP.param_key(files, param_name)
+    if key is None:
+        raise ValueError(f"{param_name} was not found in {regulation_path}")
+    return files[key]
 
 
 def load_matchmaking_tables(

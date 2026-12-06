@@ -19,6 +19,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import planner_api  # noqa: E402
 
 
 def _sibling(name: str):
@@ -32,7 +33,7 @@ link = _sibling("er-npc-planner-link")
 OPT = _sibling("er-builds-optimize")
 RES, EMBED, upload = OPT.RES, OPT.EMBED, link.upload
 NPC_EXPORT = re.compile(r"\(\d{4,}\)$")
-LOGIN_CODE = pathlib.Path("~/.config/er-mods-rs/planner-login-code")
+LOGIN_CODE = planner_api.LOGIN_CODE
 
 
 def load(doc: dict) -> dict:

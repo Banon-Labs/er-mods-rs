@@ -18,9 +18,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import struct
+import sys
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_save_slot  # noqa: E402  (the shared save-container BND4 walk)
 
 BND4_MAGIC = b"BND4"
 BND4_FILE_COUNT_OFFSET = 0x0C
@@ -228,28 +233,12 @@ def read_fixed_utf16z(data: bytes, offset: int, units: int) -> str:
 
 
 def bnd4_entries(data: bytes) -> list[dict[str, Any]]:
-    if not data.startswith(BND4_MAGIC):
-        return []
-    file_count = read_u32_le(data, BND4_FILE_COUNT_OFFSET) or 0
-    entries: list[dict[str, Any]] = []
-    for index in range(file_count):
-        entry_offset = BND4_ENTRY_TABLE_OFFSET + index * BND4_ENTRY_SIZE
-        if entry_offset + BND4_ENTRY_SIZE > len(data):
-            break
-        size = struct.unpack_from("<Q", data, entry_offset + BND4_ENTRY_SIZE_OFFSET)[0]
-        data_offset = read_u32_le(data, entry_offset + BND4_ENTRY_DATA_OFFSET) or 0
-        name_offset = read_u32_le(data, entry_offset + BND4_ENTRY_NAME_OFFSET) or 0
-        name = read_utf16z(data, name_offset) if name_offset < len(data) else ""
-        entries.append(
-            {
-                "index": index,
-                "name": name,
-                "offset": data_offset,
-                "size": size,
-                "name_offset": name_offset,
-            }
-        )
-    return entries
+    """`{index, name, offset, size, name_offset}` per entry, or [] for a non-BND4 file.
+
+    The walk is `er_save_slot.bnd4_table`, the one save-container reader in this directory.
+    """
+    return [{key: entry[key] for key in ("index", "name", "offset", "size", "name_offset")}
+            for entry in er_save_slot.bnd4_table(data)]
 
 
 # `USER_DATA010.active_slot`: the authoritative per-slot occupancy bitmap, mirroring

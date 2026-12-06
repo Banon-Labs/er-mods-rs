@@ -20,9 +20,10 @@ import struct
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_spec = importlib.util.spec_from_file_location("disas_ersc", os.path.join(_HERE, "disas-ersc.py"))
-_disas = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_disas)
+sys.path.insert(0, _HERE)
+import er_sibling  # noqa: E402
+
+_disas = er_sibling.load("disas-ersc.py")
 Image = _disas.Image
 DEFAULT_DLL = _disas.DEFAULT_DLL
 
@@ -31,14 +32,14 @@ def qword_refs(img: Image, rva: int):
     """Every 8-byte-aligned .rdata/.data slot holding the absolute va of `rva`."""
     needle = struct.pack("<Q", img.base + rva)
     hits = []
-    for name, va, vs, rp, rs in img.secs:
-        if name not in (".rdata", ".data", "_RDATA"):
+    for sec in img.sections:
+        if sec.name not in (".rdata", ".data", "_RDATA"):
             continue
-        blob = img.data[rp : rp + rs]
+        blob = img.data[sec.raw_off : sec.raw_off + sec.raw_size]
         i = blob.find(needle)
         while i != -1:
             if i % 8 == 0:
-                hits.append(va + i)
+                hits.append(sec.rva + i)
             i = blob.find(needle, i + 1)
     return hits
 

@@ -65,9 +65,9 @@ Vectors of measured weapon mechanics, used to pick weapons within a class for a 
 
 `scripts/er-mechanics-weapon-embed.py` writes one JSON record per key, built from the existing
 measurement scripts rather than new ones: `er-mechanics-moveset-sweep.py` (per-slot frames,
-motion values, stamina), `er-mechanics-weapon-recovery.py` (roll-cancel frames),
-`er-mechanics-reach.py` (reach), `er-mechanics-ar` / `er-mechanics-defense` (damage against the
-fixed defender), `er-mechanics-ash-table.py` (ash vectors). `er-mechanics-class-roles.py` and
+motion values, stamina, roll-cancel frames), `er-mechanics-reach.py` (reach), `er-mechanics-ar` /
+`er-mechanics-defense` (damage against the fixed defender), `er-mechanics-ash-table.py` (ash
+vectors). `er-mechanics-class-roles.py` and
 `er-mechanics-combo-loadout.py` read the records instead of recomputing features.
 
 Fun is counted over (base weapon, affinity) options: a mechanic is fun when at most 5% of the

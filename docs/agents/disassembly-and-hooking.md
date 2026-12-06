@@ -9,13 +9,12 @@ Examples, at 2.7.2.0 VAs:
 `scripts/disas-deobf.sh` disassembles `eldenring-deobf-1.17.2.bin` unless `ER_DEOBF_BIN` (or
 `ER_DEOBF_IMAGE`) in its environment names another image, so a stray
 `ER_DEOBF_BIN=eldenring-deobf.bin` in the shell makes a 2.7.2.0 VA disassemble whatever 1.16.2 has
-there. `scripts/disas-va.sh` reads the
-installed `eldenring.exe` itself, whose first `.text` maps at `VA = file_offset + 0x140000a00` on
-2.7.2.0 (its bytes at `0x14074ae20` match the flat image). `scripts/dump-data-va.sh`
-reads the installed exe and maps the VA through the exe's own section table, because the exe is
-not flat: on 2.7.2.0 `.rdata` and `.data` sit `0x1600` and `0x2400` below their rvas in the file
-(on 1.16.2 it was `0xe00` and `0x1200`). Until 2026-10-23 it read at file offset == rva, which was
-off target for `.rdata` and `.data` on every build. The flat image holds the same bytes at
+there. `scripts/disas-va.sh` and `scripts/dump-data-va.sh` read the installed `eldenring.exe`
+itself (`ER_EXE` overrides it) and map the VA through the exe's own section table
+(`scripts/pe_image.py --adjust-vma`), because the exe is not flat: its first `.text` maps at
+`VA = file_offset + 0x140000a00` on 2.7.2.0 (its bytes at `0x14074ae20` match the flat image),
+and `.rdata` and `.data` sit `0x1600` and `0x2400` below their rvas in the file (on 1.16.2 it was
+`0xe00` and `0x1200`). Until 2026-10-23 dump-data-va read at file offset == rva, which was off target for `.rdata` and `.data` on every build. The flat image holds the same bytes at
 offset == rva:
 `xxd -s 0x3d00000 -l 0xb0 /home/banon/projects/er-mods-rs/eldenring-deobf-1.17.2.bin`.
 

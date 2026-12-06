@@ -43,14 +43,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import importlib.util
+import er_sibling  # noqa: E402
 
-_spec = importlib.util.spec_from_file_location(
-    "regulation_params", Path(__file__).resolve().parent / "regulation-params.py"
-)
-_reg = importlib.util.module_from_spec(_spec)
-assert _spec.loader is not None
-_spec.loader.exec_module(_reg)
+_reg = er_sibling.load("regulation-params.py")
 
 ROW_ENTRY_SIZE = 24
 ROW_TABLE_OFFSET = 0x40

@@ -164,12 +164,12 @@ NEU = _sib("er-mechanics-neutral")
 
 
 def _backstab():
-    """`er-mechanics-backstab`, loaded once. It loads its own copies of the ashes, reach and
-    ar-export modules into `sys.modules` under their plain names; the entries there before it are
-    put back, so no other module's later lookup lands on its copies."""
+    """`er-mechanics-backstab`, loaded once. It loads its own copies of the ashes and reach
+    modules (and crits) into `sys.modules` under their plain names; the entries there before it
+    are put back, so no other module's later lookup lands on its copies."""
     key = "er_mechanics_backstab"
     if key not in sys.modules:
-        names = ("er_mechanics_ashes", "er_mechanics_reach", "er_mechanics_ar_export", "er_mechanics_crits")
+        names = ("er_mechanics_ashes", "er_mechanics_reach", "er_mechanics_crits")
         before = {n: sys.modules.get(n) for n in names}
         try:
             _sib("er-mechanics-backstab")
@@ -499,8 +499,9 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
         'ash_ban', 'ids', 'table'
     ),
     'er-builds-optimize.py': (
-        'Scorer.__init__', '_self_damage', '_sibling', '_weights', 'archetype', 'bracket_defender',
-        'corpus_rows', 'is_pvp', 'load_profile', 'other_load', 'skill_cast_hits', 'skill_levers', 'stat_caps'
+        'Scorer.__init__', 'Scorer.skill_buff', '_self_damage', '_sibling', '_weights', 'archetype',
+        'bracket_defender', 'corpus_rows', 'is_pvp', 'load_profile', 'other_load', 'skill_cast_hits',
+        'skill_levers', 'skill_table', 'stat_caps'
     ),
     'er-hks-weapon-category-table.py': (
         'Reader.__init__', 'Reader.i32', 'Reader.take', 'Reader.u32', 'Reader.u64', 'Reader.u8',
@@ -521,9 +522,6 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
     'er-item-name.py': (
         'archive_stamp', 'cache_state', 'game_names', 'is_placeholder', 'load', 'read_fmg'
     ),
-    'er-mechanics-ar-export.py': (
-        '_load',
-    ),
     'er-mechanics-ar.py': (
         'Tables.__init__', 'Tables._ids_named', 'Tables.find_weapon', 'Tables.max_level', 'attack_rating',
         'calc_correct', 'element_multiplier', 'normalise_stats', 'soft_caps', 'stat_multiplier'
@@ -533,13 +531,12 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
         'Rows.__init__', 'Rows._cast', 'Rows._sim', 'Rows._track', 'Rows.armor_poise', 'Rows.cast',
         'Rows.escape', 'Rows.profile', 'Rows.roll_gate', 'Rows.set_movers', 'Rows.spread_profile',
         '_backstab', '_combo', '_enc', '_heal', '_judge_p', '_read_sims', '_rot', '_sib', '_stagger_of',
-        '_window_step',
-        '_wrap', '_write_sims', 'arcsine_cdf', 'backstep_motion', 'carried_states', 'cast_track',
-        'clip_motion', 'clip_track', 'contact_m', 'covered_cells', 'duel_spread', 'escape_reason',
-        'escape_table', 'first_touches', 'headed', 'heading', 'ladder_banned', 'play', 'poise_carries',
-        'pool_melee_m', 'reaction_frames', 'sim_key', 'simulate', 'skill_moves', 'spread_nodes',
-        'spread_weights', 'stagger_arrays', 'stagger_side', 'strafe_table', 'turn_back', 'wave_cdf',
-        'wave_mass', 'wave_mean', 'with_read', 'with_stagger'
+        '_window_step', '_wrap', '_write_sims', 'arcsine_cdf', 'backstep_motion', 'carried_states',
+        'cast_track', 'clip_motion', 'clip_track', 'contact_m', 'covered_cells', 'duel_spread',
+        'escape_reason', 'escape_table', 'first_touches', 'headed', 'heading', 'ladder_banned', 'play',
+        'poise_carries', 'pool_melee_m', 'reaction_frames', 'sim_key', 'simulate', 'skill_moves',
+        'spread_nodes', 'spread_weights', 'stagger_arrays', 'stagger_side', 'strafe_table', 'turn_back',
+        'wave_cdf', 'wave_mass', 'wave_mean', 'with_read', 'with_stagger'
     ),
     'er-mechanics-ash-levers.py': (
         'Levers.__init__', 'Levers.cast', '_load'
@@ -560,39 +557,41 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
         'AshTables.fp_cost', 'AshTables.is_buff', 'AshTables.marker_ids', 'AshTables.speffect_summary',
         'WeaponContext.__init__', 'WeaponContext.multiplier', '_Entries.__init__', '_ar_module', '_baim',
         '_bchild_frame', '_bcross', '_bdot', '_blevel', '_blook', '_bmix', '_bnorm', '_brotate', '_bshot',
-        '_bspread', '_bullet_damages_self', '_carrier_touch', '_dedup_weights', '_dummy_axes', '_first_axes',
-        '_flight_frame', '_fly_loop', '_fly_loop_one', '_fly_rows', '_frames', '_frames_at', '_hit_contacts',
-        '_hit_contacts_raw', '_jt8_unconditional', '_launch_key', '_launch_start', '_lay_rows', '_load',
-        '_lock_at', '_opening', '_place_dummy', '_pose', '_profile', '_skill_profile', '_speed_profile',
-        '_standing', '_timing_errors', '_touch_samples', '_unit', '_vcross', '_vdot', '_vnorm', '_vscale',
-        'anim_actions', 'anim_recovery', 'bullet_buffs', 'bullet_damages', 'bullet_harms', 'bullet_launch',
-        'bullet_tree', 'carrier', 'cast_mask', 'clip_advance', 'clip_turn', 'contact_geometry', 'ctx_grip',
-        'diff_category', 'disc_radii', 'draw_quantile', 'evasion_motion', 'flight_moves', 'fly_members',
-        'fly_shots', 'fly_tree', 'held_models', 'hit_attack', 'homes', 'improves', 'interval_frames',
-        'is_two_handed', 'launches', 'lead_in', 'lead_in_hyperarmor', 'lock_point', 'look_frame', 'main_anim',
-        'no_fp_twins', 'phys_type', 'plain', 'pvp_damage', 'reaction_delays', 'record_mask', 'record_time',
-        'resolve_judge', 'roll_motion', 'root_offset', 'row_shots', 'search_cues', 'search_launched',
-        'shot_draws', 'skill_bullet_launch', 'skill_hits', 'skill_profile', 'skill_tae', 'stance_buttons',
-        'stance_windup', 'sword_arts_categories', 'tree_cue', 'weapon_diff_category', 'yaw_frame'
+        '_bspread', '_bullet_damages_self', '_carrier_touch', '_cast_buffs', '_dedup_weights', '_dummy_axes',
+        '_first_axes', '_flight_frame', '_fly_loop', '_fly_loop_one', '_fly_rows', '_frames', '_frames_at',
+        '_hit_contacts', '_hit_contacts_raw', '_jt8_unconditional', '_launch_key', '_launch_start',
+        '_lay_rows', '_load', '_lock_at', '_opening', '_place_dummy', '_pose', '_profile', '_skill_profile',
+        '_speed_profile', '_standing', '_timing_errors', '_touch_samples', '_unit', '_vcross', '_vdot',
+        '_vnorm', '_vscale', 'anim_actions', 'anim_recovery', 'bullet_buffs', 'bullet_damages',
+        'bullet_harms', 'bullet_launch', 'bullet_tree', 'carrier', 'cast_buff', 'cast_mask', 'cast_windows',
+        'clip_advance', 'clip_turn', 'contact_geometry', 'ctx_grip', 'diff_category', 'disc_radii',
+        'draw_quantile', 'evasion_motion', 'flight_moves', 'fly_members', 'fly_shots', 'fly_tree',
+        'held_models', 'hit_attack', 'homes', 'improves', 'interval_frames', 'is_two_handed', 'launches',
+        'lead_in', 'lead_in_hyperarmor', 'lock_point', 'look_frame', 'main_anim', 'no_fp_twins', 'phys_type',
+        'plain', 'pvp_damage', 'reaction_delays', 'record_mask', 'record_time', 'resolve_judge',
+        'roll_motion', 'root_offset', 'row_shots', 'search_cues', 'search_launched', 'shot_draws',
+        'skill_bullet_launch', 'skill_hits', 'skill_profile', 'skill_tae', 'stance_buttons', 'stance_windup',
+        'sword_arts_categories', 'tree_cue', 'weapon_diff_category', 'yaw_frame'
     ),
     'er-mechanics-attacks.py': (
         'Regulation.__init__', 'Regulation.find_weapon', 'Regulation.resolve_behavior_id', '_bound',
         '_early_interval', '_find_image', '_first_open', '_load', '_reach', '_s8', '_tidy', 'attack_numbers',
         'clip_frame', 'clip_length', 'clip_to_real', 'event_record', 'hit_records', 'hkx_duration',
-        'hkx_path', 'motion_category', 'priority_records', 'real_frame', 'record_attach_time', 'record_contact',
-        'recovery_details', 'recovery_windows', 'release_lead_in', 'resolve_events', 'resolve_phys_type',
-        'shared_landings', 'slot_animation', 'tae_animations', 'tae_content_version', 'tae_details',
-        'uses_stealth_attack', 'weapon_attacks'
+        'hkx_path', 'motion_category', 'priority_records', 'real_frame', 'record_attach_time',
+        'record_contact', 'recovery_details', 'recovery_windows', 'release_lead_in', 'resolve_events',
+        'resolve_phys_type', 'shared_landings', 'slot_animation', 'tae_animations', 'tae_content_version',
+        'tae_details', 'uses_stealth_attack', 'weapon_attacks'
     ),
     'er-mechanics-backstab.py': (
         '_mod', 'skill_blocks_backstab', 'throw_limits'
     ),
     'er-mechanics-buffs.py': (
-        '<class>Buffs', '_effect_fields', '_fights', '_implied_spells', '_mod', '_names', '_offensive',
-        '_pairs', '_t_context', '_t_expected', '_t_regen', '_t_rows', '_t_sources', '_t_stacking',
-        'ar_stat_ratio', 'build_regen', 'drinks_needed', 'engaged', 'f32', 'fight_hits', 'fight_kind',
-        'fight_mix', 'fight_points', 'hits_mean', 'recast_plan', 'recast_points', 'sustain_factor',
-        'tag_shares'
+        'Buffs.__init__', 'Buffs._closure', 'Buffs._sources', 'Buffs.nondefault', 'Buffs.relevant',
+        '_defaults', '_effect_fields', '_enum', '_fights', '_implied_spells', '_mod', '_names', '_offensive',
+        '_pairs', '_t_context', '_t_expected', '_t_kept_on', '_t_regen', '_t_rows', '_t_sources',
+        '_t_stacking', 'ar_stat_ratio', 'build_regen', 'drinks_needed', 'engaged', 'f32', 'fight_hits',
+        'fight_kind', 'fight_mix', 'fight_points', 'hits_mean', 'recast_plan', 'recast_points',
+        'sustain_factor', 'tag_shares'
     ),
     'er-mechanics-combo.py': (
         '<class>_ArCache', 'Model.__init__', 'Model.react', 'Stagger.__call__', 'Stagger.__init__', '_events',
@@ -610,14 +609,12 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
     'er-mechanics-exchange.py': (
         '<class>Pool', '<class>RegenProfile', 'SaRates.__call__', 'SaRates.__init__', '_combo',
         '_corpus_builds', '_fallback_delay', '_follow_rows', '_has_contact', '_reach_module', '_right_hand',
-        '_sibling',
-        '_source_stamp', 'attack_profile', 'first_hit', 'follow_up', 'hyper_windows', 'is_pvp',
+        '_sibling', '_source_stamp', 'attack_profile', 'first_hit', 'follow_up', 'hyper_windows', 'is_pvp',
         'opponent_pool', 'plain_name', 'stamina_total', 'strike_frame', 'weapon_ids'
     ),
     'er-mechanics-frame-advantage.py': (
         'Tables.__init__', '_frame', '_load', 'clip_timing', 'common_tae', 'ezstate_windows', 'hit_level',
-        'judge_index',
-        'raises_damage_count', 'reaction', 'reaction_level', 'remap'
+        'judge_index', 'raises_damage_count', 'reaction', 'reaction_level', 'remap'
     ),
     'er-mechanics-infusions.py': (
         '<class>Builder', '_mod'
@@ -657,14 +654,17 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
         '_mod',
     ),
     'er-param-read.py': (
-        '_index_defs', '_item_name', '_smithbox_names', 'layout', 'load', 'param_bytes', 'param_type_of',
-        'paramdef', 'row_names', 'row_stride', 'rows'
+        '_index_defs', '_item_name', '_smithbox_names', 'choose_layout', 'layout', 'load', 'param_bytes',
+        'param_type_of', 'paramdef', 'row_names', 'row_stride', 'rows'
     ),
     'er-tae-event-scan.py': (
         '<class>BadTae', '_i32', '_i64', 'parse'
     ),
     'er_corpus.py': (
         'iter_rows', 'kept'
+    ),
+    'er_sibling.py': (
+        'load', 'module_key'
     ),
     'er_source_stamp.py': (
         'code_digest', 'source_sha256', 'sources_sha256'
@@ -701,7 +701,8 @@ STAMP_SIM_DEPS: dict[str, tuple[str, ...]] = {
         'tool_from_motion'
     ),
     'er-param-read.py': (
-        '_index_defs', 'layout', 'load', 'param_bytes', 'param_type_of', 'paramdef', 'row_stride', 'rows'
+        '_index_defs', 'choose_layout', 'layout', 'load', 'param_bytes', 'param_type_of', 'paramdef',
+        'row_stride', 'rows'
     ),
 }
 

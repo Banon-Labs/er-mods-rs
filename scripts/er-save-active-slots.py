@@ -22,9 +22,13 @@ It is read-only: it opens the container, never writes one.
 from __future__ import annotations
 
 import argparse
+import os
 import struct
 import sys
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_save_slot  # noqa: E402  (the shared save-container BND4 walk)
 
 ENTRY_MD5_LEN = 0x10
 SAVE_SLOT_COUNT = 10
@@ -41,27 +45,14 @@ USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF = 0x154
 
 
 def parse_entries(data: bytes) -> list[tuple[str, int, int]]:
+    """`(name, data_offset, size)` per BND4 entry, through `er_save_slot.bnd4_table`.
+
+    That walk reads the table offset (0x10) and entry stride (0x20) from the header the same
+    way crates/er-save-loader/src/bnd4.rs does, which is what this diagnostic replays.
+    """
     if data[:4] != b"BND4":
         raise ValueError("not a BND4 container")
-    header_size = struct.unpack_from("<q", data, HDR_HEADER_SIZE_OFF)[0]
-    stride = struct.unpack_from("<q", data, HDR_FILE_HEADER_SIZE_OFF)[0]
-    count = struct.unpack_from("<i", data, HDR_FILE_COUNT_OFF)[0]
-    entries: list[tuple[str, int, int]] = []
-    for index in range(count):
-        head = header_size + index * stride
-        size = struct.unpack_from("<q", data, head + ENT_SIZE_OFF)[0]
-        offset = struct.unpack_from("<i", data, head + ENT_DATA_OFFSET_OFF)[0]
-        name_offset = struct.unpack_from("<i", data, head + ENT_NAME_OFFSET_OFF)[0]
-        units = []
-        cursor = name_offset
-        while True:
-            unit = struct.unpack_from("<H", data, cursor)[0]
-            if unit == 0:
-                break
-            units.append(unit)
-            cursor += 2
-        entries.append(("".join(map(chr, units)), offset, size))
-    return entries
+    return [(e["name"], e["offset"], e["size"]) for e in er_save_slot.bnd4_table(data)]
 
 
 def entry_body(data: bytes, name: str) -> bytes | None:
