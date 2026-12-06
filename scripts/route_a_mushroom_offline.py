@@ -35,7 +35,7 @@ ER_DONOR_FILTER = "parts/bd_m_1010"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # Steam roots to search, in preference order. ME3_STEAM_DIR is the repo-wide override name
-# (~/Elden/launch.sh and scripts/me3_live_launch.py use it too).
+# (~/Elden/launch.sh uses it too).
 STEAM_ROOT_CANDIDATES = [
     "~/.local/share/Steam",
     "~/.steam/steam",

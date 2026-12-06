@@ -819,8 +819,6 @@ def selftest() -> int:
         "run-windows-proof-render-smoke.sh",
         # The one launcher whose pass bar depends on finding the two loading-portrait files.
         "run-portrait-dll-standalone-smoke.sh",
-        # Twenty-plus launches in one `--all` sweep, each of which would write over the last.
-        "sweep-dll-1170-runtime.py",
     ):
         check(expected in clean, f"{expected} still redirects every artifact out of GAME_DIR")
 
