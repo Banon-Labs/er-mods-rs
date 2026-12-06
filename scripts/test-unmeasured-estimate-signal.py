@@ -15,11 +15,12 @@ asserts the verdict, the kind, and text the output must carry. The closers are v
 """
 from __future__ import annotations
 
-import json
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signal_test_kit as kit  # noqa: E402  (path set above)
+from signal_test_kit import result_blocks as result, say, use, user  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_unmeasured_estimate.sh"
@@ -38,38 +39,8 @@ MEASURED = (
 REPORT = "The similarity script now reads the release model from the v9 table."
 
 
-def user(text: str) -> dict:
-    return {"type": "user", "message": {"content": text}}
-
-
-def say(text: str) -> dict:
-    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
-
-
-def use(uid: str, name: str, inp: dict) -> dict:
-    return {
-        "type": "assistant",
-        "message": {"content": [{"type": "tool_use", "id": uid, "name": name, "input": inp}]},
-    }
-
-
-def result(uid: str, text: str) -> dict:
-    return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": uid,
-                                                     "content": [{"type": "text", "text": text}]}]}}
-
-
 def run_signal(events: list[dict] | None) -> str:
-    with tempfile.TemporaryDirectory() as tmp:
-        event = {"hook_event_name": "Stop"}
-        if events is not None:
-            path = Path(tmp) / "session.jsonl"
-            path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
-            event["transcript_path"] = str(path)
-        proc = subprocess.run(
-            ["bash", str(SIGNAL)], input=json.dumps(event),
-            cwd=REPO_ROOT, text=True, capture_output=True, timeout=25,
-        )
-        return proc.stdout.strip()
+    return kit.run_signal(SIGNAL, events)
 
 
 HALT = "halt"

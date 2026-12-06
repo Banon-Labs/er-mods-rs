@@ -26,11 +26,7 @@ red both ways, and `--only unexecuted-promise-openers` reverts each of the three
 """
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +34,8 @@ SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_unexecuted_promise
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from cupcake_turn_scan import RECENT_TURNS  # noqa: E402  (staleness bound, kept in one place)
+import signal_test_kit as kit  # noqa: E402
+from signal_test_kit import assistant_text, user  # noqa: E402
 
 PROJECT_DIR = "/fake/project/er-quickload"
 
@@ -88,20 +86,9 @@ THE_BARE_PRESENT_INSTANCE = (
 )
 
 
-def user(text: str) -> dict:
-    return {"type": "user", "message": {"content": text}}
-
-
 def tool_result(tool_use_id: str = "toolu_x", content: str = "ok") -> dict:
-    """A tool-result carrier user event -- must not split the assistant turn."""
-    return {
-        "type": "user",
-        "message": {"content": [{"type": "tool_result", "tool_use_id": tool_use_id, "content": content}]},
-    }
-
-
-def assistant_text(text: str) -> dict:
-    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    """A tool-result carrier user event -- must not split the assistant turn. It carries an id."""
+    return kit.tool_result(tool_use_id, content)
 
 
 def assistant_bash(command: str, tool_use_id: str = "toolu_b", background: bool = False) -> dict:
@@ -203,23 +190,7 @@ def task_notification(tool_use_id: str = "toolu_a", status: str = "completed") -
 
 def run_signal(events: list[dict]) -> str:
     """Write events to a fixture transcript under a temp home and return the signal's stdout."""
-    with tempfile.TemporaryDirectory() as home:
-        key = PROJECT_DIR.replace("/", "-")
-        tdir = Path(home) / ".claude" / "projects" / key
-        tdir.mkdir(parents=True, exist_ok=True)
-        with (tdir / "session.jsonl").open("w", encoding="utf-8") as fh:
-            for ev in events:
-                fh.write(json.dumps(ev) + "\n")
-        proc = subprocess.run(
-            ["bash", str(SIGNAL)],
-            input=json.dumps({"transcript_path": str(tdir / "session.jsonl")}),
-            cwd=REPO_ROOT,
-            text=True,
-            capture_output=True,
-            timeout=25,
-            env={**os.environ, "HOME": home, "CLAUDE_PROJECT_DIR": PROJECT_DIR},
-        )
-        return proc.stdout.strip()
+    return kit.run_signal_home(SIGNAL, events, PROJECT_DIR)
 
 
 FAILURES: list[str] = []

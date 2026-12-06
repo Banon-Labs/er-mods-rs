@@ -28,6 +28,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cupcake_turn_scan as scan  # noqa: E402
+import signal_test_kit as kit  # noqa: E402
+from signal_test_kit import say as said, use, user  # noqa: E402
 
 FAILURES: list[str] = []
 
@@ -64,20 +66,12 @@ def _turns(path: str, chunk: int):
         scan.reverse_lines = original
 
 
-def user(text) -> dict:
-    return {"type": "user", "message": {"content": text}}
-
-
-def said(text: str) -> dict:
-    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
-
-
 def tool(name: str, i: str) -> dict:
-    return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": i, "name": name, "input": {"command": "x"}}]}}
+    return use(i, name, {"command": "x"})
 
 
 def result(i: str) -> dict:
-    return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "content": "ok"}]}}
+    return kit.result(i, "ok")
 
 
 def line(ev) -> bytes:

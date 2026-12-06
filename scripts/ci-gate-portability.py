@@ -111,6 +111,13 @@ DEP_PROBES = {
     ).exists(),
     # The user's own launcher, ~/Elden/launch.sh. A wrapper's selftest asserts it is really there.
     "user-launcher": lambda root: (Path.home() / "Elden/launch.sh").exists(),
+    # The global Claude Code hook wrapper, ~/.claude/hooks/cupcake-hook.sh, which steps aside when
+    # this repo's own scripts/cupcake-hook.sh already judges the event. No repository tracks it, so
+    # its one test lives here and runs only where it is installed. GLOBAL_HOOK_UNDER_TEST is the
+    # test's own override for a candidate wrapper.
+    "global-claude-hook": lambda root: Path(
+        os.environ.get("GLOBAL_HOOK_UNDER_TEST") or Path.home() / ".claude/hooks/cupcake-hook.sh"
+    ).is_file(),
     # Real .sl2/.co2 save containers. Game-derived; AGENTS.md forbids committing them, so the
     # gates that parse them carry a synthetic half and skip the fixture half.
     "save-corpus": lambda root: (

@@ -88,6 +88,9 @@ except ImportError as missing:  # a shared reader that cannot load must stop the
         "real `.exists()` toggles whose statement carries a trailing comment. Fix the import "
         "rather than restoring a local copy."
     ) from missing
+# Everything but "what is a marker toggle in this text" is shared with check-env-gate-comments.py.
+import policy_fact_gate as pfg  # noqa: E402
+from policy_fact_gate import Finding, match_is_code, rego_code_only  # noqa: E402,F401  (re-exported)
 
 # Deprecated behavioral-allowlist keys that must stay empty.
 DEPRECATED_ALLOWLIST_KEYS = (
@@ -160,67 +163,8 @@ class MarkerGate:
     classification: str  # behavioral | diagnostic | unknown
 
 
-@dataclass(frozen=True)
-class Finding:
-    path: Path
-    line: int
-    rule: str
-    source: str
-    guidance: str
-
-    def to_json(self) -> dict[str, object]:
-        return {
-            "path": str(self.path),
-            "line": self.line,
-            "rule": self.rule,
-            "source": self.source,
-            "guidance": self.guidance,
-        }
-
-
 def relative(path: Path) -> Path:
-    try:
-        return path.relative_to(REPO_ROOT)
-    except ValueError:
-        return path
-
-
-def match_is_code(source_text: str, code_text: str, match: re.Match) -> bool:
-    """True when the match's call prefix survived blanking -- i.e. it is code, not prose.
-
-    `code_only` blanks string bodies as well as comments, and this gate's payload lives inside a
-    string literal (`.join("er-quickload-x.txt")`), so the regex cannot simply be run over the
-    blanked text -- it would match nothing at all, anywhere, and the gate would go permanently and
-    silently green. Offsets are preserved by `code_only` and the quote characters themselves are
-    never blanked, so the span from the match start up to and including the opening quote is a
-    faithful oracle: all spaces inside a comment, all spaces inside an enclosing string literal,
-    byte-identical in real code.
-
-    PRECONDITION: group 1 of `match` is the string body and begins one character after its opening
-    quote -- true of `MARKER_JOIN_RE` here and of `ENV_READ_RE` in `check-env-gate-comments.py`,
-    which carries an identical copy of this helper (the shared module `scripts/rva_symbols.py` is
-    owned elsewhere; keep the two copies identical if either is touched).
-    """
-    span = slice(match.start(), match.start(1))
-    return code_text[span] == source_text[span]
-
-
-def rego_code_only(text: str) -> str:
-    """`text` as Rego code ONLY: string bodies and `#` comments blanked, offsets preserved.
-
-    Not a second stripper -- the hard half (which quotes open a string, which do not) is delegated
-    to the shared `code_only`, and this adds exactly one Rego-dialect rule on top: `#` runs to end
-    of line. Order matters and is the whole safety argument: `code_only` runs first, so a `#` that
-    lives inside a string body has already become a space and cannot amputate the rest of a real
-    rule line. Applied per line because a Rego string literal cannot span a newline; a backtick raw
-    string can, and is the one shape this does not model (neither policy file uses one).
-    """
-    out = []
-    for line in text.split("\n"):
-        blanked = code_only(line)
-        hash_at = blanked.find("#")
-        out.append(blanked if hash_at < 0 else blanked[:hash_at] + " " * (len(blanked) - hash_at))
-    return "\n".join(out)
+    return pfg.relative(path, REPO_ROOT)
 
 
 def statement_is_exists_gate(code_text: str, join_end: int) -> bool:
@@ -309,19 +253,9 @@ def facts_from_text(source_text: str, blank=code_only) -> dict[str, object]:
 
 def policy_facts_from_text(policy_text: str, blank=rego_code_only) -> dict[str, object]:
     """Which required policy snippets are missing, split by how each is allowed to be satisfied."""
-    code_text = blank(policy_text)
-    return {
-        "missing_structural": [
-            snippet
-            for snippet in POLICY_REQUIRED_STRUCTURAL_SNIPPETS
-            if snippet not in code_text
-        ],
-        "missing_documentary": [
-            snippet
-            for snippet in POLICY_REQUIRED_DOCUMENTARY_SNIPPETS
-            if snippet not in policy_text
-        ],
-    }
+    return pfg.policy_facts_from_text(
+        policy_text, POLICY_REQUIRED_STRUCTURAL_SNIPPETS, POLICY_REQUIRED_DOCUMENTARY_SNIPPETS, blank
+    )
 
 
 def scan_marker_gates() -> list[MarkerGate]:
@@ -344,79 +278,50 @@ def scan_marker_gates() -> list[MarkerGate]:
 
 
 def load_baseline_data() -> dict:
-    if not BASELINE_PATH.exists():
-        return {}
-    return json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+    return pfg.load_baseline_data(BASELINE_PATH)
 
 
 def load_diagnostic_gates(data: dict) -> dict[str, str]:
     """Map of marker name -> rationale for sanctioned diagnostic-only toggles."""
-    raw = data.get("diagnostic_gates", {})
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): str(v) for k, v in raw.items()}
+    return pfg.load_diagnostic_gates(data)
 
 
 def policy_findings() -> list[Finding]:
-    findings: list[Finding] = []
-    if not POLICY_PATH.exists():
-        findings.append(
-            Finding(
-                relative(POLICY_PATH),
-                0,
-                "missing-marker-gate-policy",
-                "<missing>",
-                "Keep .auto/marker_file_gate_policy.rego: it declares that marker feature gates are "
-                "forbidden (default allow := false) except justified diagnostic_gates. Restore it.",
-            )
-        )
-        return findings
-    facts = policy_facts_from_text(
-        POLICY_PATH.read_text(encoding="utf-8", errors="replace")
+    return pfg.policy_findings(
+        POLICY_PATH,
+        POLICY_REQUIRED_STRUCTURAL_SNIPPETS,
+        POLICY_REQUIRED_DOCUMENTARY_SNIPPETS,
+        repo_root=REPO_ROOT,
+        missing_rule="missing-marker-gate-policy",
+        missing_guidance=(
+            "Keep .auto/marker_file_gate_policy.rego: it declares that marker feature gates are "
+            "forbidden (default allow := false) except justified diagnostic_gates. Restore it."
+        ),
+        drift_rule="marker-gate-policy-drift",
+        drift_guidance=(
+            "The marker-file-gate policy must declare package auto.marker_file_gate, "
+            "default allow := false, an allow rule keyed on input.marker_diagnostic_sanctioned + "
+            "input.marker_rationale_present, and a deny message -- all as ACTUAL rules, since a "
+            "requirement a comment can satisfy is not a requirement -- and must still reference "
+            "diagnostic_gates and the .exists() toggle shape in prose. Restore the missing "
+            "snippet(s)."
+        ),
     )
-    missing_structural = list(facts["missing_structural"])  # type: ignore[arg-type]
-    missing_documentary = list(facts["missing_documentary"])  # type: ignore[arg-type]
-    if missing_structural or missing_documentary:
-        parts = []
-        if missing_structural:
-            parts.append("structural (must be real Rego logic, not a comment or a deny message): "
-                         + ", ".join(missing_structural))
-        if missing_documentary:
-            parts.append("documentary: " + ", ".join(missing_documentary))
-        findings.append(
-            Finding(
-                relative(POLICY_PATH),
-                0,
-                "marker-gate-policy-drift",
-                "; ".join(parts),
-                "The marker-file-gate policy must declare package auto.marker_file_gate, "
-                "default allow := false, an allow rule keyed on input.marker_diagnostic_sanctioned + "
-                "input.marker_rationale_present, and a deny message -- all as ACTUAL rules, since a "
-                "requirement a comment can satisfy is not a requirement -- and must still reference "
-                "diagnostic_gates and the .exists() toggle shape in prose. Restore the missing "
-                "snippet(s).",
-            )
-        )
-    return findings
 
 
 def deprecation_findings(data: dict) -> list[Finding]:
-    findings: list[Finding] = []
-    for key in DEPRECATED_ALLOWLIST_KEYS:
-        value = data.get(key)
-        if value:
-            findings.append(
-                Finding(
-                    relative(BASELINE_PATH),
-                    0,
-                    "marker-gate-allowlist-not-deprecated",
-                    f'"{key}" has {len(value)} entr{"y" if len(value) == 1 else "ies"}',
-                    f"The behavioral allowlist `{key}` is DEPRECATED and must stay EMPTY "
-                    "(no marker feature gates allowed). Do not re-populate it to grandfather a gate; "
-                    "remove the gate or move a genuinely-diagnostic toggle into `diagnostic_gates`.",
-                )
-            )
-    return findings
+    return pfg.deprecation_findings(
+        data,
+        DEPRECATED_ALLOWLIST_KEYS,
+        BASELINE_PATH,
+        repo_root=REPO_ROOT,
+        rule="marker-gate-allowlist-not-deprecated",
+        guidance=(
+            "The behavioral allowlist `{key}` is DEPRECATED and must stay EMPTY "
+            "(no marker feature gates allowed). Do not re-populate it to grandfather a gate; "
+            "remove the gate or move a genuinely-diagnostic toggle into `diagnostic_gates`."
+        ),
+    )
 
 
 def scan_findings(gates: list[MarkerGate], diagnostic_gates: dict[str, str]) -> list[Finding]:
@@ -459,24 +364,9 @@ def scan_findings(gates: list[MarkerGate], diagnostic_gates: dict[str, str]) -> 
     return findings
 
 
-def _blank_nothing(text: str) -> str:
-    """The gate's behaviour before this fix -- comments and strings are not stripped at all.
-
-    Frozen and named for what it is, not composed from `code_only`: `selftest`'s stand-in for
-    "the blanker never ran", used to show that a prose control would have been misread as code by
-    the old gate. Never used outside `selftest`.
-    """
-    return text
-
-
-def _blank_everything(text: str) -> str:
-    """A `blank` that sees nothing -- every character replaced with a space, offsets preserved.
-
-    `selftest`'s stand-in for a blanker broken in the other direction: over-blanking, the failure
-    `scripts/audit-1170-gate-bypass.py` shipped with (its private char-literal-blind stripper
-    erased live code in 42 files). Used only to prove the positive control is capable of failing.
-    """
-    return " " * len(text)
+# The gate before it blanked anything, and a blanker that erases everything: selftest only.
+_blank_nothing = pfg.blank_nothing
+_blank_everything = pfg.blank_everything
 
 
 def selftest() -> int:
@@ -484,11 +374,8 @@ def selftest() -> int:
     sentence (loud), and never dropping a real toggle because a comment truncated the statement
     window (silent, and nothing else would ever surface it).
     """
-    failures: list[str] = []
-
-    def check(name: str, condition: object) -> None:
-        if not condition:
-            failures.append(name)
+    checks = pfg.Checks()
+    check = checks.check
 
     # ------------------------------------------------------------ World 1: The prose false positive
     # a frozen literal covering all three prose shapes `code_only` distinguishes: a `//` line, a
@@ -719,10 +606,7 @@ def selftest() -> int:
         live_policy["missing_structural"] == [],
     )
 
-    for line in failures:
-        print(f"selftest FAIL {line}")
-    print(f"selftest: {len(failures)} failure(s)")
-    return 1 if failures else 0
+    return checks.report()
 
 
 def main() -> int:

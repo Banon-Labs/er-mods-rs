@@ -15,13 +15,15 @@ in, and about the evidence script never being called, swap the script for a stub
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signal_test_kit as kit  # noqa: E402  (path set above)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_authorize_without_run_stamp.sh"
@@ -138,16 +140,9 @@ def stub(marker: Path, code: int) -> str:
 
 def run_signal(events: list[dict], cwd: Path, env: dict[str, str], tmp: Path) -> str:
     path = tmp / "session.jsonl"
-    path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
-    proc = subprocess.run(
-        ["bash", str(SIGNAL)],
-        input=json.dumps({"transcript_path": str(path), "cwd": str(cwd), "hook_event_name": "Stop"}),
-        cwd=tmp,
-        text=True,
-        capture_output=True,
-        timeout=SIGNAL_TIMEOUT_SECONDS,
-        env=env,
-    )
+    path.write_text(kit.jsonl(events), encoding="utf-8")
+    proc = kit.invoke(SIGNAL, {"transcript_path": str(path), "cwd": str(cwd), "hook_event_name": "Stop"},
+                      cwd=tmp, env=env, timeout=SIGNAL_TIMEOUT_SECONDS)
     if proc.returncode != 0:
         raise AssertionError(f"the signal exited {proc.returncode}: {proc.stderr[-400:]}")
     return proc.stdout.strip()

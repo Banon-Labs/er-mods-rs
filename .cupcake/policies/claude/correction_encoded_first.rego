@@ -26,8 +26,8 @@
 #     count either way. Once this guard has halted
 #     a turn and the turn has encoded the correction, it may end: the order cannot be undone.
 #     The classifier, the split and the replay of the measured turns are in
-#     scripts/cupcake_correction_first.py (--selftest), scripts/test-correction-first-signal.py and
-#     scripts/test-cupcake-correction-classifier.py. Its UserPromptSubmit half is
+#     scripts/cupcake_correction_first.py (--selftest) and scripts/test-correction-first-signal.py,
+#     which also scores the classifier on its corpus. Its UserPromptSubmit half is
 #     correction_encoded_first_reminder.rego.
 #   routing:
 #     required_events: ["Stop"]

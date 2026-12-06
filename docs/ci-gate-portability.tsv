@@ -71,6 +71,7 @@ portable	-	check-no-timeouts.py	source/AST/text analysis only	suite
 portable	-	check-no-committed-build-artifacts.py --selftest	source/AST/text analysis only	suite
 portable	-	check-no-committed-build-artifacts.py	source/AST/text analysis only	suite
 portable	-	test-no-timeouts.py	source/AST/text analysis only	suite
+portable	-	lib/shell-test-kit.sh --selftest	builds its fixture repositories and a stand-in hook under mktemp; touches no repo but its own	suite
 portable	-	test-git-pre-push-block-main.sh	source/AST/text analysis only	suite
 portable	-	check-oracle-writers.py --selftest	source/AST/text analysis only	source
 portable	-	check-oracle-writers.py	source/AST/text analysis only	source
@@ -94,7 +95,6 @@ portable	-	test-er-readiness-watch.py	source/AST/text analysis only	runtime-tool
 blocked	save-corpus	test-save-slot-oracle.py	one line: the .sl2 fixture is game-derived and uncommitted, so no slot is parsed	runtime-tools
 portable	-	test-detect-proc.py	source/AST/text analysis only	runtime-tools
 portable	-	test-input-harness-static.py	source/AST/text analysis only	runtime-tools
-portable	-	test-wall-of-text-classifier.py	source/AST/text analysis only	policy
 portable	-	test-beads-prime-size.py	source/AST/text analysis only	docs
 portable	-	check-retired-button-labels.py	source/AST/text analysis only	product
 portable	-	check-autoload-happy-path.py	source/AST/text analysis only	product
@@ -108,14 +108,20 @@ partial	image-1172	check-native-continue-static.py	the crate-constant half (18 c
 blocked	image-1172	check-menu-constructor-static.py	one line: 'skipped: ... is absent'. No byte window is checked	addresses
 portable	-	check-no-rva-zero.py --selftest	source/AST/text analysis only	addresses
 portable	-	check-no-rva-zero.py	source/AST/text analysis only	addresses
+portable	-	policy_fact_gate.py --selftest	frozen inputs and a temp dir only; source/text analysis	policy
+portable	-	check-env-gate-comments.py --selftest	frozen literals plus the tracked crates/er-quickload source and .auto policy; source/text analysis	policy
 portable	-	check-env-gate-comments.py	source/AST/text analysis only	policy
 portable	-	test-env-gate-comments.py	source/AST/text analysis only	policy
+portable	-	check-marker-file-gates.py --selftest	frozen literals plus the tracked crates/er-quickload source and .auto policy; source/text analysis	policy
 portable	-	check-marker-file-gates.py	source/AST/text analysis only	policy
 portable	-	test-marker-file-gates.py	source/AST/text analysis only	policy
+portable	-	check-reload-trace-policy.py --selftest	frozen literals plus the tracked crates/er-reload-trace source; source/text analysis	policy
 portable	-	check-reload-trace-policy.py --audit	source/AST/text analysis only	policy
 portable	-	check-windows-proof-render.py	source/AST/text analysis only	product
 portable	-	test-windows-proof-render.py	source/AST/text analysis only	product
 portable	-	test-windows-proof-render-smoke-verdict.py	verdict logic in-process; one case runs the smoke script --dry-run against a fixture launcher	product
+portable	-	cupcake_eval_harness.py --selftest	argv and event shapes in-process; the real-engine case needs the cupcake binary and prints SKIP without it	policy
+portable	-	signal_test_kit.py --selftest	a stub signal over transcripts it writes to temp dirs and a temp HOME; never reads ~/.claude	policy
 portable	-	test-cupcake-policies.py --selftest	pool sizing and timeout retry in-process; the opa build cache against a fake opa in a temp directory	policy
 portable	-	test-cupcake-policies.py	176 cupcake eval spawns, 20-35s; needs the cupcake binary the fail-fast guard above checks for	policy
 portable	-	check-cupcake-wasm-builtins.py --selftest	source/AST/text analysis only	policy
@@ -124,6 +130,8 @@ portable	-	check-cupcake-dispatcher.py --selftest	source/AST/text analysis only	
 portable	-	check-cupcake-dispatcher.py	source/AST/text analysis only	policy
 portable	-	test-cupcake-hook-shim.py	source/AST/text analysis only	policy
 portable	-	test-cupcake-hook-engine-failure.py	throwaway git checkout of .cupcake; needs the cupcake, opa and git binaries	policy
+blocked	global-claude-hook	test-global-cupcake-hook-dedupe.py	tests the installed ~/.claude/hooks/cupcake-hook.sh, which no repository tracks; without it the test exits 1 naming the missing wrapper	policy
+portable	-	test-turn-scan-from-end.py --selftest	synthetic transcripts it writes to a temp dir; the real-transcript half (no --selftest) is not run here	policy
 portable	-	test-cupcake-stop-guards.py	source/AST/text analysis only	policy
 portable	-	test-fix-claim-classifier.py	pure python over fixed strings; no game image, no cupcake binary	policy
 portable	-	test-authority-agreement-signal.py	source/AST/text analysis only	policy
@@ -142,6 +150,8 @@ portable	-	cupcake_push_teardown.py --selftest	fixture transcripts and a throwaw
 portable	-	er-pre-push-clear.py --selftest	fixture spent-authorization files in a temp dir and injected game/teardown callbacks; no game, no network	policy
 portable	-	cupcake_user_asked_teardown.py --selftest	fixture transcripts in a temp dir; no game image, no network	policy
 portable	-	test-regulation-params-zstd-skip.py	blinds the interpreter in a subprocess; no game image, no regulation.bin	product
+portable	-	test-elden-ring-invasion-range.py	a fake PE and hand-built param bytes in a temp dir; no game image, no regulation.bin	product
+portable	-	test-throttle-affinity.py	pins its own process and a two-worker fork pool; prints skip and asserts nothing on a machine with fewer than 3 usable CPUs (a 4-vCPU runner has them)	product
 portable	-	check-no-lossy-utf8.py	source/AST/text analysis only	lint
 portable	-	check-comment-caps.py --selftest	source/AST/text analysis only	lint
 portable	-	check-comment-caps.py	source/AST/text analysis only, plus git ls-files/show in the checkout itself	lint
@@ -327,8 +337,7 @@ portable	-	kitty-tail-agent.py --selftest	a fake session in a temp dir; checks t
 portable	-	cupcake_markdown_rule.py --selftest	classifier cases held in the script; source/text only (--replay, which reads ~/.claude, is not run here)	policy
 portable	-	test-markdown-rule-signal.py	drives the signal script over transcripts it writes to a temp dir; source/text only	policy
 portable	-	cupcake_correction_first.py --selftest	classifier and turn cases held in the script; source/text only (measured with an empty HOME, under 1 s)	policy
-portable	-	test-correction-first-signal.py	drives the Stop and UserPromptSubmit signal scripts over transcripts and hook events it writes to a temp dir; source/text only (measured with an empty HOME, 2 s)	policy
-portable	-	test-cupcake-correction-classifier.py	scores the classifier on the committed corpus .cupcake/tests/corpus/correction_prompts.jsonl; never reads ~/.claude (measured with an empty HOME, under 1 s)	policy
+portable	-	test-correction-first-signal.py	drives the Stop and UserPromptSubmit signal scripts over transcripts and hook events it writes to a temp dir, and scores the classifier on the committed corpus .cupcake/tests/corpus/correction_prompts.jsonl; source/text only (measured with an empty HOME, 2026-12-06)	policy
 portable	-	cupcake_filed_not_started.py --selftest	classifier cases held in the script; source/text only (measured with an empty HOME, under 1 s)	policy
 portable	-	cupcake_negated_opener.py --selftest	classifier cases held in the script; source/text only (measured with an empty HOME, under 1 s)	policy
 portable	-	cupcake_ready_ask_link.py --selftest	classifier and transcript cases held in the script; source/text only, no game image, no network	policy

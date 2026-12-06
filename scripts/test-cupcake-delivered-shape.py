@@ -52,6 +52,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cupcake_eval_harness as harness  # noqa: E402  (the engine argv and event shape)
+
+
 def _pool_width(requested: int) -> int:
     """Never open more workers than this run is allowed to use.
 
@@ -170,18 +174,8 @@ def eval_event(event: dict) -> dict:
     debug_dir = tempfile.mkdtemp(prefix="cupcake-delivered-shape-")
     env = {**os.environ, **BASE_ENV}
     try:
-        result = _run_bounded(
-            [
-                "cupcake", "eval", "--harness", "claude", "--strict",
-                "--log-level", "error", "--debug-files", "--debug-dir", debug_dir,
-            ],
-            cwd=REPO_ROOT,
-            input=json.dumps(event),
-            text=True,
-            capture_output=True,
-            check=False,
-            env=env,
-        )
+        result = harness.run_engine(event, cwd=REPO_ROOT, env=env, timeout=None, runner=_run_bounded,
+                                    extra=("--debug-files", "--debug-dir", debug_dir))
         traces = sorted(glob.glob(os.path.join(debug_dir, "*.txt")))
         trace = Path(traces[-1]).read_text(encoding="utf-8") if traces else ""
     finally:
@@ -204,17 +198,8 @@ def eval_event(event: dict) -> dict:
 
 
 def bash_event(command: str, **extra) -> dict:
-    event = {
-        "session_id": "cupcake-delivered-shape",
-        "transcript_path": "/tmp/cupcake-delivered-shape.jsonl",
-        "cwd": str(REPO_ROOT),
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": {"command": command, "timeout": 30000},
-        "signals": {"current_branch": "feature/delivered-shape\n"},
-    }
-    event.update(extra)
-    return event
+    return harness.bash_event(command, session="cupcake-delivered-shape", branch="feature/delivered-shape",
+                              **extra)
 
 
 def eval_bash(command: str, **extra) -> dict:
@@ -937,16 +922,9 @@ EXPECTED_ENABLED_BUILTINS = {"git_pre_check", "protected_paths", "git_block_no_v
 
 
 def _enabled_builtins() -> set[str]:
-    result = _run_bounded(
-        ["cupcake", "eval", "--harness", "claude", "--log-level", "info",
-         "--policy-dir", str(CUPCAKE_DIR)],
-        cwd=REPO_ROOT,
-        input=json.dumps(bash_event("echo hi")),
-        text=True,
-        capture_output=True,
-        check=False,
-        env={**os.environ, **BASE_ENV},
-    )
+    result = harness.run_engine(bash_event("echo hi"), cwd=REPO_ROOT, env={**os.environ, **BASE_ENV},
+                                timeout=None, runner=_run_bounded, strict=False, log_level="info",
+                                policy_dir=CUPCAKE_DIR)
     match = re.search(r"Enabled builtins: \[([^\]]*)\]", result.stdout + result.stderr)
     if not match:
         raise Failure(
@@ -968,16 +946,8 @@ def _write_verdict(policy_dir: Path, file_path: str) -> bool:
         "tool_input": {"file_path": file_path, "content": "package probe"},
         "signals": {},
     }
-    result = _run_bounded(
-        ["cupcake", "eval", "--harness", "claude", "--log-level", "error",
-         "--policy-dir", str(policy_dir)],
-        cwd=REPO_ROOT,
-        input=json.dumps(event),
-        text=True,
-        capture_output=True,
-        check=False,
-        env={**os.environ, **BASE_ENV},
-    )
+    result = harness.run_engine(event, cwd=REPO_ROOT, env={**os.environ, **BASE_ENV}, timeout=None,
+                                runner=_run_bounded, strict=False, policy_dir=policy_dir)
     body = {}
     try:
         body = json.loads(result.stdout or "{}")

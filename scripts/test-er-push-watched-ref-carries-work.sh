@@ -13,17 +13,10 @@ set -uo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 push_watched="$repo_root/scripts/er-push-watched.sh"
-
-fail=0
-ok() { printf '  ok    %s\n' "$1"; }
-# A failure prints what it saw, indented on stderr beside the name.
-bad() {
-	printf '  FAIL  %s\n' "$1" >&2
-	if [ "$#" -gt 1 ] && [ -n "$2" ]; then
-		printf '%s\n' "$2" | sed 's/^/          | /' >&2
-	fi
-	fail=1
-}
+# A failure prints what it saw, indented on stderr beside the name (`bad <name> <context>`).
+# shellcheck source=lib/shell-test-kit.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+source "$repo_root/scripts/lib/shell-test-kit.sh"
 
 # What the last `run_push` actually did, for a `bad` that needs to show its working.
 last_push_context() {
@@ -34,19 +27,12 @@ last_push_context() {
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/er-quickload-push-watched.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-# Run under the pre-push hook in a linked worktree, an inherited GIT_DIR would point `git init` and
-# the script under test at this repository.
-git_clean=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git)
-
 remote="$tmp/remote.git"
 work="$tmp/work"
-"${git_clean[@]}" init -q --bare "$remote"
-"${git_clean[@]}" init -q -b main "$work"
-"${git_clean[@]}" -C "$work" config user.email selftest@example.invalid
-"${git_clean[@]}" -C "$work" config user.name selftest
-"${git_clean[@]}" -C "$work" config commit.gpgsign false
-"${git_clean[@]}" -C "$work" config core.hooksPath "$tmp/hooks"
-"${git_clean[@]}" -C "$work" remote add origin "$remote"
+git_clean init -q --bare "$remote"
+make_fixture_repo "$work" main
+git_clean -C "$work" config core.hooksPath "$tmp/hooks"
+git_clean -C "$work" remote add origin "$remote"
 
 mkdir -p "$tmp/hooks" "$tmp/no-hooks-here"
 cat >"$tmp/hooks/pre-push" <<'HOOK'
@@ -62,21 +48,21 @@ export GATE_TRACE="$tmp/gate-trace"
 # Building the fixture must not run the stub hook, or the trace is dirty before the first case.
 # Pointing core.hooksPath at a directory with no hook in it is git's own way of running none.
 setup_push() { # setup_push <refspec...>
-	"${git_clean[@]}" -C "$work" -c core.hooksPath="$tmp/no-hooks-here" push -q origin "$@"
+	git_clean -C "$work" -c core.hooksPath="$tmp/no-hooks-here" push -q origin "$@"
 }
 
 commit_on() { # commit_on <branch> <message> -- check it out and add one empty commit
-	"${git_clean[@]}" -C "$work" checkout -q "$1" 2>/dev/null ||
-		"${git_clean[@]}" -C "$work" checkout -q -b "$1"
-	"${git_clean[@]}" -C "$work" commit -q --allow-empty -m "$2"
+	git_clean -C "$work" checkout -q "$1" 2>/dev/null ||
+		git_clean -C "$work" checkout -q -b "$1"
+	git_clean -C "$work" commit -q --allow-empty -m "$2"
 }
 
 sha_of() { # sha_of <ref> -- in the working clone
-	"${git_clean[@]}" -C "$work" rev-parse --verify --quiet "$1^{commit}"
+	git_clean -C "$work" rev-parse --verify --quiet "$1^{commit}"
 }
 
 remote_sha_of() { # remote_sha_of <branch> -- as the bare remote itself holds it
-	"${git_clean[@]}" -C "$remote" rev-parse --verify --quiet "refs/heads/$1^{commit}"
+	git_clean -C "$remote" rev-parse --verify --quiet "refs/heads/$1^{commit}"
 }
 
 # The script under test resolves its repository from the current directory, so every run is made
@@ -95,7 +81,7 @@ run_push() { # run_push <local-ref> <remote-branch> [remote] -- captures output,
 
 # main gets two commits, so there is an ancestor of main that is not its tip to test with. The
 # first is made directly: `git checkout main` has nothing to check out while the branch is unborn.
-"${git_clean[@]}" -C "$work" commit -q --allow-empty -m "the first commit"
+git_clean -C "$work" commit -q --allow-empty -m "the first commit"
 main_first=$(sha_of main)
 commit_on main "chore: a commit already on main"
 main_tip=$(sha_of main)
@@ -104,20 +90,20 @@ setup_push main
 # A branch with work of its own, and one whose commit is later swallowed by main.
 commit_on feat/work "feat: the work that should reach the remote"
 work_tip=$(sha_of feat/work)
-"${git_clean[@]}" -C "$work" checkout -q main
+git_clean -C "$work" checkout -q main
 commit_on feat/merged "feat: a commit main will take over"
 merged_tip=$(sha_of feat/merged)
-"${git_clean[@]}" -C "$work" checkout -q main
+git_clean -C "$work" checkout -q main
 
 # The branch that never moved: created off main and never committed to, which is the incident.
-"${git_clean[@]}" -C "$work" branch worktree-agent-fixture main
+git_clean -C "$work" branch worktree-agent-fixture main
 # ...and a stale one, sitting on an ancestor of main rather than on its tip.
-"${git_clean[@]}" -C "$work" branch stale/behind "$main_first"
+git_clean -C "$work" branch stale/behind "$main_first"
 
 # Destinations, created on the remote and fetched, so `--force-with-lease` has a remote-tracking
 # ref to take its lease from on the cases that do push.
 setup_push "main:refs/heads/pr-clobbered" "main:refs/heads/pr-work" "main:refs/heads/pr-optout"
-"${git_clean[@]}" -C "$work" -c core.hooksPath="$tmp/no-hooks-here" fetch -q origin
+git_clean -C "$work" -c core.hooksPath="$tmp/no-hooks-here" fetch -q origin
 
 # A ref carrying no work is refused, and nothing downstream of the refusal happens.
 : >"$GATE_TRACE"
@@ -145,7 +131,7 @@ fi
 
 # The refusal shows main's subject sitting on the branch.
 refusal=$push_output
-short_tip=$("${git_clean[@]}" -C "$work" rev-parse --short "$main_tip")
+short_tip=$(git_clean -C "$work" rev-parse --short "$main_tip")
 for needle in \
 	"worktree-agent-fixture" \
 	"$short_tip" \
@@ -238,7 +224,7 @@ else
 	fi
 fi
 
-"${git_clean[@]}" init -q --bare "$tmp/no-main.git"
+git_clean init -q --bare "$tmp/no-main.git"
 if run_push feat/work pr-clobbered "$tmp/no-main.git"; then
 	bad "a remote with no main was pushed to rather than refused"
 else
@@ -273,8 +259,8 @@ fi
 : >"$GATE_TRACE"
 # Sent under another name, so the clone's origin/main stays untouched.
 setup_push "feat/merged:refs/heads/feat-merged"
-"${git_clean[@]}" -C "$remote" update-ref refs/heads/main "$merged_tip"
-stale_count=$("${git_clean[@]}" -C "$work" rev-list --count "refs/remotes/origin/main..$merged_tip")
+git_clean -C "$remote" update-ref refs/heads/main "$merged_tip"
+stale_count=$(git_clean -C "$work" rev-list --count "refs/remotes/origin/main..$merged_tip")
 if [ "$stale_count" = "1" ]; then
 	ok "the stale tracking ref would have reported 1 commit of work, which is the trap"
 else
@@ -291,8 +277,4 @@ else
 	fi
 fi
 
-if [ "$fail" -ne 0 ]; then
-	printf 'test-er-push-watched-ref-carries-work: FAILED\n' >&2
-	exit 1
-fi
-printf 'test-er-push-watched-ref-carries-work: all checks passed\n'
+finish 'test-er-push-watched-ref-carries-work: all checks passed' 'test-er-push-watched-ref-carries-work: FAILED'

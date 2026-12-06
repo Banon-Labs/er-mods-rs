@@ -40,6 +40,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signal_test_kit as kit  # noqa: E402  (path set above)
+from signal_test_kit import result_blocks as result, use  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "task_stop_waiting_agent.sh"
 READER = REPO_ROOT / "scripts" / "cupcake_task_stop_waiting_agent.py"
@@ -69,18 +73,6 @@ INCIDENT = "So the subagent I see you left open and the shell that are still run
 def typed(text: str) -> dict:
     return {"type": "user", "origin": {"kind": "human"}, "promptSource": "typed",
             "message": {"role": "user", "content": text}}
-
-
-def use(uid: str, name: str, inp: dict) -> dict:
-    return {"type": "assistant",
-            "message": {"content": [{"type": "tool_use", "id": uid, "name": name, "input": inp}]}}
-
-
-def result(uid: str, text: str, is_error: bool = False) -> dict:
-    block = {"type": "tool_result", "tool_use_id": uid, "content": [{"type": "text", "text": text}]}
-    if is_error:
-        block["is_error"] = True
-    return {"type": "user", "message": {"content": [block]}}
 
 
 def launch(uid: str, agent: str, desc: str) -> list[dict]:
@@ -203,9 +195,7 @@ def run_reader(event: dict) -> tuple[str, float]:
 
 
 def run_event(event: dict, label: str = "") -> str:
-    proc = subprocess.run(["bash", str(SIGNAL)], input=json.dumps(event), cwd=REPO_ROOT, text=True,
-                          capture_output=True, timeout=25)
-    out = proc.stdout.strip()
+    out = kit.invoke(SIGNAL, event).stdout.strip()
     if out == UNJUDGED_LINE:
         TIMED_OUT.append(label or str(event.get("tool_input")))
         out, _cpu = run_reader(event)

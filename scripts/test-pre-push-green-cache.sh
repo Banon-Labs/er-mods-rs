@@ -15,31 +15,21 @@ set -uo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 hook="$repo_root/scripts/hooks/pre-push"
-
-fail=0
-ok() { printf '  ok    %s\n' "$1"; }
-bad() {
-	printf '  FAIL  %s\n' "$1" >&2
-	fail=1
-}
+# shellcheck source=lib/shell-test-kit.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+source "$repo_root/scripts/lib/shell-test-kit.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/er-pre-push-green-cache.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 tmp=$(cd -- "$tmp" && pwd -P)
 
-git_clean=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git)
-
 fixture="$tmp/fixture"
 log="$tmp/suite.log"
-"${git_clean[@]}" init -q -b work "$fixture"
-"${git_clean[@]}" -C "$fixture" config user.email selftest@example.invalid
-"${git_clean[@]}" -C "$fixture" config user.name selftest
-"${git_clean[@]}" -C "$fixture" config commit.gpgsign false
+make_fixture_repo "$fixture"
 
 mkdir -p "$fixture/scripts"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/git-pre-push-block-main.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/check-committed-compiles.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/check-runtime-evidence.sh"
+stub_pass "$fixture/scripts/git-pre-push-block-main.sh" "$fixture/scripts/check-committed-compiles.sh" \
+	"$fixture/scripts/check-runtime-evidence.sh"
 printf 'import sys\nsys.exit(0)\n' >"$fixture/scripts/er-change-scope.py"
 printf 'import sys\nsys.exit(0)\n' >"$fixture/scripts/ci-gate-portability.py"
 cat >"$fixture/scripts/check-stages.py" <<'PY'
@@ -55,19 +45,19 @@ SH
 printf '.worktrees/\n' >"$fixture/.gitignore"
 printf 'base\n' >"$fixture/which.txt"
 printf '0\n' >"$fixture/verdict.txt"
-"${git_clean[@]}" -C "$fixture" add -A
-"${git_clean[@]}" -C "$fixture" commit -q -m base
+git_clean -C "$fixture" add -A
+git_clean -C "$fixture" commit -q -m base
 
-"${git_clean[@]}" -C "$fixture" checkout -q -b green
+git_clean -C "$fixture" checkout -q -b green
 printf 'G\n' >"$fixture/which.txt"
-"${git_clean[@]}" -C "$fixture" commit -q -am G
-sha_g=$("${git_clean[@]}" -C "$fixture" rev-parse HEAD)
-"${git_clean[@]}" -C "$fixture" checkout -q -b red work
+git_clean -C "$fixture" commit -q -am G
+sha_g=$(git_clean -C "$fixture" rev-parse HEAD)
+git_clean -C "$fixture" checkout -q -b red work
 printf 'R\n' >"$fixture/which.txt"
 printf '1\n' >"$fixture/verdict.txt"
-"${git_clean[@]}" -C "$fixture" commit -q -am R
-sha_r=$("${git_clean[@]}" -C "$fixture" rev-parse HEAD)
-"${git_clean[@]}" -C "$fixture" checkout -q work
+git_clean -C "$fixture" commit -q -am R
+sha_r=$(git_clean -C "$fixture" rev-parse HEAD)
+git_clean -C "$fixture" checkout -q work
 
 zero=0000000000000000000000000000000000000000
 ref_g="refs/heads/green $sha_g refs/heads/green $zero"
@@ -77,14 +67,9 @@ markers="$fixture/.git/er-pre-push-green"
 status=0
 run_hook() { # run_hook <ref line>... -- one push through the hook; extra env goes in $hook_env
 	: >"$log"
-	(
-		cd "$fixture" || exit 99
-		printf '%s\n' "$@" | env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
-			-u ER_PRE_PUSH_NO_CACHE -u ER_SCOPE_ALL -u ER_PRE_PUSH_GREEN_DIR \
-			PRE_PUSH_GREEN_TEST_LOG="$log" ER_PRE_PUSH_LOG_DIR="$tmp/logs" "${hook_env[@]}" \
-			bash "$hook" origin https://example.invalid/fixture.git >"$tmp/out" 2>"$tmp/err"
-	)
-	status=$?
+	run_pre_push "$fixture" "$hook" "$tmp/out" "$tmp/err" "$(printf '%s\n' "$@")" \
+		-u ER_PRE_PUSH_NO_CACHE -u ER_SCOPE_ALL -u ER_PRE_PUSH_GREEN_DIR \
+		PRE_PUSH_GREEN_TEST_LOG="$log" ER_PRE_PUSH_LOG_DIR="$tmp/logs" "${hook_env[@]}"
 }
 ran() { grep -qx "which=$1" "$log"; }
 hook_env=()
@@ -154,8 +139,4 @@ else
 	bad "an expired marker still skipped G"
 fi
 
-if [[ $fail -ne 0 ]]; then
-	echo "test-pre-push-green-cache: FAIL" >&2
-	exit 1
-fi
-echo "test-pre-push-green-cache: ok"
+finish "test-pre-push-green-cache: ok" "test-pre-push-green-cache: FAIL"

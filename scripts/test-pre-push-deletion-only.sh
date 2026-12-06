@@ -19,42 +19,31 @@ export ER_PRE_PUSH_NO_CACHE=1
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 hook="$repo_root/scripts/hooks/pre-push"
 real_guard="$repo_root/scripts/git-pre-push-block-main.sh"
-
-fail=0
-ok() { printf '  ok    %s\n' "$1"; }
-bad() {
-	printf '  FAIL  %s\n' "$1" >&2
-	fail=1
-}
+# shellcheck source=lib/shell-test-kit.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+source "$repo_root/scripts/lib/shell-test-kit.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/er-quickload-pre-push-deletion.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-# Run under the pre-push hook in a linked worktree, an inherited GIT_DIR would point `git init` at
-# this repository.
-git_clean=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git)
-
 remote="$tmp/remote.git"
 work="$tmp/work"
-"${git_clean[@]}" init -q --bare "$remote"
-"${git_clean[@]}" init -q -b main "$work"
-"${git_clean[@]}" -C "$work" config user.email selftest@example.invalid
-"${git_clean[@]}" -C "$work" config user.name selftest
-"${git_clean[@]}" -C "$work" config commit.gpgsign false
-"${git_clean[@]}" -C "$work" config core.hooksPath scripts/hooks
-"${git_clean[@]}" -C "$work" remote add origin "$remote"
-"${git_clean[@]}" -C "$work" commit -q --allow-empty -m init
+git_clean init -q --bare "$remote"
+make_fixture_repo "$work" main
+git_clean -C "$work" config core.hooksPath scripts/hooks
+git_clean -C "$work" remote add origin "$remote"
+git_clean -C "$work" commit -q --allow-empty -m init
 mkdir -p "$work/scripts/hooks"
 
 # Setup must not run the hook under test, or the remote could lack the branches to delete. A
 # missing `core.hooksPath` directory runs no hooks.
 publish() { # publish <branch>
-	"${git_clean[@]}" -C "$work" -c core.hooksPath="$tmp/no-hooks" push -q origin "$1"
+	git_clean -C "$work" -c core.hooksPath="$tmp/no-hooks" push -q origin "$1"
 }
 
 branch() { # branch <name> -- create it with one commit of its own and publish it
-	"${git_clean[@]}" -C "$work" checkout -q -b "$1" main
-	"${git_clean[@]}" -C "$work" commit -q --allow-empty -m "$1"
+	git_clean -C "$work" checkout -q -b "$1" main
+	git_clean -C "$work" commit -q --allow-empty -m "$1"
 	publish "$1"
 }
 
@@ -75,7 +64,7 @@ HOOK
 chmod +x "$work/scripts/hooks/pre-push"
 
 : >"$work/.stdin-capture"
-"${git_clean[@]}" -C "$work" push origin --delete feat/c >/dev/null 2>&1
+git_clean -C "$work" push origin --delete feat/c >/dev/null 2>&1
 captured=$(cat "$work/.stdin-capture")
 if [[ "$captured" =~ ^\(delete\)[[:space:]]+0{40}[[:space:]]+refs/heads/feat/c[[:space:]] ]]; then
 	ok "git writes a deletion as '(delete)' with a forty-zero local sha: $captured"
@@ -123,7 +112,7 @@ status=0
 output=""
 push() { # push <git push arguments...> -- run one push through the real hook, record what it did
 	: >"$work/.reached"
-	output=$(cd "$work" && "${git_clean[@]}" push "$@" 2>&1)
+	output=$(cd "$work" && git_clean push "$@" 2>&1)
 	status=$?
 	reached=$(cat "$work/.reached")
 }
@@ -180,9 +169,9 @@ else
 fi
 
 # --- mixed: one deletion and one content ref ----------------------------------------------
-"${git_clean[@]}" -C "$work" checkout -q feat/e
-"${git_clean[@]}" -C "$work" commit -q --allow-empty -m "something to gate"
-content_sha=$("${git_clean[@]}" -C "$work" rev-parse feat/e)
+git_clean -C "$work" checkout -q feat/e
+git_clean -C "$work" commit -q --allow-empty -m "something to gate"
+content_sha=$(git_clean -C "$work" rev-parse feat/e)
 push origin ":refs/heads/feat/d" "refs/heads/feat/e:refs/heads/feat/e"
 if [[ $status -eq 0 ]]; then
 	ok "mixed deletion plus content: the push is allowed"
@@ -275,9 +264,4 @@ else
 	bad "the skip is out of position (guard=$line_guard, skip=$line_skip, first gate=$line_first_gate)"
 fi
 
-if [[ $fail -eq 0 ]]; then
-	echo "[test-pre-push-deletion-only] passed"
-else
-	echo "[test-pre-push-deletion-only] FAILED" >&2
-fi
-exit "$fail"
+finish "[test-pre-push-deletion-only] passed" "[test-pre-push-deletion-only] FAILED"

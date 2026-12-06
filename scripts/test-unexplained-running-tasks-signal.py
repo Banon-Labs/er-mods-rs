@@ -8,38 +8,17 @@ the way cupcake does, and asserts the verdict.
 """
 from __future__ import annotations
 
-import json
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signal_test_kit as kit  # noqa: E402  (path set above)
+from signal_test_kit import result, say, use, user  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_unexplained_running_tasks.sh"
 
 REPORT = "Pushed the branch; the gate is green and the PR body carries the evidence."
-
-
-def user(text: str) -> dict:
-    return {"type": "user", "message": {"content": text}}
-
-
-def say(text: str) -> dict:
-    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
-
-
-def use(uid: str, name: str, inp: dict) -> dict:
-    return {
-        "type": "assistant",
-        "message": {"content": [{"type": "tool_use", "id": uid, "name": name, "input": inp}]},
-    }
-
-
-def result(uid: str, text: str, is_error: bool = False) -> dict:
-    block = {"type": "tool_result", "tool_use_id": uid, "content": text}
-    if is_error:
-        block["is_error"] = True
-    return {"type": "user", "message": {"content": [block]}}
 
 
 def notify(uid: str, task: str, status: str = "completed") -> dict:
@@ -106,15 +85,7 @@ def stop(uid: str, task: str, ok: bool = True) -> list[dict]:
 
 
 def run_signal(events: list[dict]) -> str:
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "session.jsonl"
-        path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
-        proc = subprocess.run(
-            ["bash", str(SIGNAL)],
-            input=json.dumps({"transcript_path": str(path), "hook_event_name": "Stop"}),
-            cwd=REPO_ROOT, text=True, capture_output=True, timeout=25,
-        )
-        return proc.stdout.strip()
+    return kit.run_signal(SIGNAL, events)
 
 
 HALT = "halt"

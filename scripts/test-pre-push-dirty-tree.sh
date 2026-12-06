@@ -12,13 +12,9 @@ set -uo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 hook="$repo_root/scripts/hooks/pre-push"
-
-fail=0
-ok() { printf '  ok    %s\n' "$1"; }
-bad() {
-	printf '  FAIL  %s\n' "$1" >&2
-	fail=1
-}
+# shellcheck source=lib/shell-test-kit.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+source "$repo_root/scripts/lib/shell-test-kit.sh"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -26,18 +22,16 @@ trap 'rm -rf "$tmp"' EXIT
 # A fixture repository with one commit on a branch that is not `main`, so the main-branch guard
 # near the top of the hook does not answer first and hide what this is measuring.
 fixture="$tmp/fixture"
-git init -q -b work "$fixture"
-git -C "$fixture" config user.email t@t
-git -C "$fixture" config user.name t
+make_fixture_repo "$fixture"
 printf 'one\n' >"$fixture/file.txt"
-git -C "$fixture" add file.txt
-git -C "$fixture" commit -q -m 'the commit being pushed'
-head=$(git -C "$fixture" rev-parse HEAD)
+git_clean -C "$fixture" add file.txt
+git_clean -C "$fixture" commit -q -m 'the commit being pushed'
+head=$(git_clean -C "$fixture" rev-parse HEAD)
 
 # A passing stub of the main-push guard, not a symlinked `scripts/`, which would let the clean-tree
 # case run `scripts/check.sh` for real. scripts/test-git-pre-push-block-main.sh proves the guard.
 mkdir -p "$fixture/scripts"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/git-pre-push-block-main.sh"
+stub_pass "$fixture/scripts/git-pre-push-block-main.sh"
 
 # The ref list git feeds a pre-push hook on stdin: `<local ref> <local sha> <remote ref> <remote
 # sha>`. A zero remote sha is a new branch, which is what this push is.
@@ -80,7 +74,7 @@ if grep -q 'file.txt' "$tmp/err"; then
 else
 	bad "the refusal did not name file.txt, so nobody can act on it"
 fi
-git -C "$fixture" checkout -q -- file.txt
+git_clean -C "$fixture" checkout -q -- file.txt
 
 # --- an untracked file: do not refuse -------------------------------------------------------
 #
@@ -99,11 +93,11 @@ rm -f "$fixture/scratch.txt"
 #
 # Pushing some other branch's tip is not a tree this checkout can speak for, so the comparison is
 # meaningless and the pre-existing behaviour has to stand.
-git -C "$fixture" checkout -q -b other
+git_clean -C "$fixture" checkout -q -b other
 printf 'three\n' >>"$fixture/file.txt"
-git -C "$fixture" commit -q -am 'a commit on another branch'
-other_head=$(git -C "$fixture" rev-parse HEAD)
-git -C "$fixture" checkout -q work
+git_clean -C "$fixture" commit -q -am 'a commit on another branch'
+other_head=$(git_clean -C "$fixture" rev-parse HEAD)
+git_clean -C "$fixture" checkout -q work
 printf 'dirty\n' >>"$fixture/file.txt"
 ref_line="refs/heads/other $other_head refs/heads/other $zero"
 run_hook
@@ -168,8 +162,4 @@ else
 	bad "the refusal sits before the deletion skip (refusal=$refusal_line deletion=$deletion_line)"
 fi
 
-if [[ $fail -ne 0 ]]; then
-	printf '[test-pre-push-dirty-tree] FAILED\n' >&2
-	exit 1
-fi
-printf '[test-pre-push-dirty-tree] passed\n'
+finish '[test-pre-push-dirty-tree] passed' '[test-pre-push-dirty-tree] FAILED'

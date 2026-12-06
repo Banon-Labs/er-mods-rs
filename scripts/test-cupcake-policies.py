@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import cupcake_eval_harness as harness  # noqa: E402  (the engine argv and event shape)
 
 # scripts/check-no-timeouts.py holds every subprocess timeout at or under 30s.
 CASE_TIMEOUT_SECONDS = 30
@@ -34,10 +36,8 @@ def cupcake_eval_argv(real_opa: str | None = _REAL_OPA) -> list[str]:
 
     Without one, cupcake is left to report the missing binary itself rather than the shim
     failing in a way that reads as a policy verdict."""
-    argv = ["cupcake", "eval", "--harness", "claude", "--strict", "--log-level", "error"]
-    if real_opa and OPA_BUILD_CACHE_SHIM.is_file():
-        argv[2:2] = ["--opa-path", str(OPA_BUILD_CACHE_SHIM)]
-    return argv
+    use_cache = bool(real_opa) and OPA_BUILD_CACHE_SHIM.is_file()
+    return harness.engine_argv(opa_path=OPA_BUILD_CACHE_SHIM if use_cache else None)
 
 
 class CaseTimedOut(Exception):
@@ -439,15 +439,9 @@ def run_case(case: PolicyCase) -> None:
         tool_input["timeout"] = DEFAULT_BASH_TIMEOUT_MS
     if case.extra_tool_input:
         tool_input.update(case.extra_tool_input)
-    event = {
-        "session_id": f"cupcake-policy-regression-{case.name}",
-        "transcript_path": f"/tmp/cupcake-policy-regression-{case.name}.jsonl",
-        "cwd": str(REPO_ROOT),
-        "hook_event_name": "PreToolUse",
-        "tool_name": case.tool_name,
-        "tool_input": tool_input,
-        "signals": {"current_branch": "feature/policy-regression\n"},
-    }
+    event = harness.bash_event(case.command, session=f"cupcake-policy-regression-{case.name}",
+                               branch="feature/policy-regression", tool_name=case.tool_name,
+                               tool_input=tool_input)
     authorize = case.commit_authorization
     if authorize is None:
         authorize = any(word in case.command for word in COMMIT_AUTH_TRIGGERS)
