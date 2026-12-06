@@ -36,33 +36,33 @@ def parse_script_args() -> argparse.Namespace:
     argv = sys.argv
     script_args = (
         argv[argv.index("--") + 1 :] if "--" in argv else []
-    )  # pi-lens-ignore: python-thread-global-write — local argv slice, no threading
-    parser = argparse.ArgumentParser()  # pi-lens-ignore: python-thread-global-write — local parser construction, no threading
+    )
+    parser = argparse.ArgumentParser()
     parser.add_argument(
         "--object-name", default=DEFAULT_OBJECT_NAME
-    )  # pi-lens-ignore: python-thread-global-write — local parser setup, no threading
+    )
     parser.add_argument(
         "--output-dir", required=True
-    )  # pi-lens-ignore: python-thread-global-write — local parser setup, no threading
+    )
     parser.add_argument(
         "--allow-zero-uv",
         action="store_true",
         help="allow exporting with fallback zero UVs; normally this fails closed to protect texture mapping",
-    )  # pi-lens-ignore: python-thread-global-write — local parser setup, no threading
+    )
     parser.add_argument(
         "--max-source-vertices",
         type=int,
         help="apply a temporary Blender decimate modifier until the editable mesh has at most this many source vertices",
-    )  # pi-lens-ignore: python-thread-global-write — local parser setup, no threading
+    )
     parser.add_argument(
         "--weight-mode",
         choices=("procedural", "source"),
         default="procedural",
         help="procedural assigns ER bones from mushroom geometry; source maps Blender vertex groups directly",
-    )  # pi-lens-ignore: python-thread-global-write — local parser setup, no threading
+    )
     return parser.parse_args(
         script_args
-    )  # pi-lens-ignore: python-thread-global-write — local parser result, no threading
+    )
 
 
 def blender_to_flver(vector) -> tuple[float, float, float]:
@@ -73,22 +73,22 @@ def transformed_normal(obj, normal) -> tuple[float, float, float]:
     normal_matrix = obj.matrix_world.to_3x3().inverted().transposed()
     transformed = (
         normal_matrix @ normal
-    )  # pi-lens-ignore: python-thread-global-write — local vector math, no threading
-    transformed.normalize()  # pi-lens-ignore: python-thread-global-write — local vector normalization, no threading
+    )
+    transformed.normalize()
     return blender_to_flver(
         transformed
-    )  # pi-lens-ignore: python-thread-global-write — local tuple conversion, no threading
+    )
 
 
 def normalized_y(
     flver_position: tuple[float, float, float], bbox_min_y: float, bbox_max_y: float
-) -> float:  # pi-lens-ignore: python-thread-global-write — pure helper, no threading
+) -> float:
     height = bbox_max_y - bbox_min_y
     if abs(height) < 0.000001:
         return 0.5
     return (
         (flver_position[1] - bbox_min_y) / height
-    )  # pi-lens-ignore: python-thread-global-write — local arithmetic, no threading
+    )
 
 
 def er_target_for_source_group(
@@ -98,7 +98,7 @@ def er_target_for_source_group(
     bbox_max_y: float,
 ) -> (
     str
-):  # pi-lens-ignore: python-thread-global-write — pure mapping helper, no threading
+):
     y_norm = normalized_y(flver_position, bbox_min_y, bbox_max_y)
     match name:
         case "Pelvis":
@@ -107,19 +107,19 @@ def er_target_for_source_group(
             return "Spine"
         case (
             "Spine2"
-        ):  # pi-lens-ignore: python-thread-global-write — pattern match, no threading
+        ):
             return "Spine1"
         case (
             "Spine3"
-        ):  # pi-lens-ignore: python-thread-global-write — pattern match, no threading
-            return "Spine2"  # pi-lens-ignore: python-thread-global-write — mapping return, no threading
+        ):
+            return "Spine2"
         case (
             "Neck"
-        ):  # pi-lens-ignore: python-thread-global-write — pattern match, no threading
+        ):
             return "Neck"
         case (
             "Head"
-        ):  # pi-lens-ignore: python-thread-global-write — pattern match, no threading
+        ):
             return "Head"
         case "LArm1":
             return "L_UpperArm"
@@ -197,7 +197,7 @@ def ensure_triangles(mesh) -> None:
     if non_triangles:
         raise ValueError(
             f"editable mesh must be triangulated; non-triangle polygons={non_triangles[:10]}"
-        )  # pi-lens-ignore: python-thread-global-write — exception construction, no threading
+        )
 
 
 def export_vertex_count(obj, allow_zero_uv: bool) -> int:
@@ -372,10 +372,10 @@ def build_export_geometry(
             export_index = export_lookup.get(key)
             if (
                 export_index is None
-            ):  # pi-lens-ignore: python-thread-global-write — local cache check, no threading
+            ):
                 export_index = len(export_vertices)
                 export_lookup[key] = export_index
-                export_vertices.append(  # pi-lens-ignore: python-thread-global-write — local export list append, no threading
+                export_vertices.append(
                     {
                         "source_index": source_index,
                         "position": position,
@@ -386,12 +386,12 @@ def build_export_geometry(
             triangle.append(export_index)
         export_triangles.append(
             triangle
-        )  # pi-lens-ignore: python-thread-global-write — local triangle list append, no threading
+        )
     return (
         export_vertices,
         export_triangles,
         uv_source,
-    )  # pi-lens-ignore: python-thread-global-write — local tuple return, no threading
+    )
 
 
 def write_obj(
@@ -400,11 +400,11 @@ def write_obj(
     with path.open("w", encoding="utf-8") as file:
         file.write(
             "# Exported from Blender EDIT_ME_c2280 for er-quickload donor patching\n"
-        )  # pi-lens-ignore: python-thread-global-write — sequential file write, no threading
+        )
         file.write(
             "o blender_edit_c2280\n"
-        )  # pi-lens-ignore: python-thread-global-write — sequential file write, no threading
-        for export_vertex in export_vertices:  # pi-lens-ignore: python-thread-global-write — sequential export loop, no threading
+        )
+        for export_vertex in export_vertices:
             position = export_vertex["position"]
             file.write(f"v {position[0]:.9f} {position[1]:.9f} {position[2]:.9f}\n")
         for export_vertex in export_vertices:
@@ -869,11 +869,11 @@ def main() -> None:
         "obj": str(obj_path),
         "weights": str(weights_path),
     }
-    summary_path.write_text(  # pi-lens-ignore: python-path-traversal — output dir supplied by build script under target/
+    summary_path.write_text(
         json.dumps(
             summary, indent=2
-        ),  # pi-lens-ignore: python-path-traversal — data string for fixed summary_path write
-        encoding="utf-8",  # pi-lens-ignore: python-path-traversal — data string for fixed summary_path write
+        ),
+        encoding="utf-8",
     )
     out(f"wrote {obj_path}")
     out(f"wrote {weights_path}")

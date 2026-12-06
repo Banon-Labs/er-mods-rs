@@ -124,7 +124,7 @@ find_elden_ring_regulation() {
 		return
 	fi
 	# Steam roots, current-user aware. ME3_STEAM_DIR is the repo-wide override (~/Elden/launch.sh
-	# and scripts/me3_live_launch.py use the same name); the /mnt/? glob is the retired WSL2
+	# uses the same name); the /mnt/? glob is the retired WSL2
 	# layout, kept last so it cannot shadow the native install.
 	local manifest install_dir steamapps game_dir candidate
 	for manifest in \

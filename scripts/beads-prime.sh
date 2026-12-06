@@ -4,7 +4,7 @@
 # Regenerates a small `.beads/PRIME.md` (see scripts/gen-beads-prime.py), then runs
 # `bd prime`, which emits that bounded file instead of the multi-MB default
 # (every-memory-body) dump. Keeping regeneration here means the index is always fresh
-# and always bounded, and any bare `bd prime` (Pi, Codex, manual) also gets it.
+# and always bounded, and any bare `bd prime` (Codex, manual) also gets it.
 #
 # Regeneration is skipped when PRIME.md is younger than BEADS_PRIME_MAX_AGE_SECONDS
 # (default 6h). It costs a 4.6 MB `bd memories --json` read plus a 212 KB `bd ready

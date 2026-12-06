@@ -613,21 +613,6 @@ def _policies():
         expect("cupcake-policies", "sens/deny-rule-renamed-away", rc, out, True)
 
 
-@control("semaphore-watchdog")
-def _watchdog():
-    g = ["python3", "scripts/test-semaphore-watchdog.py"]
-    s = "scripts/semaphore_watchdog.py"
-    # Logic, not TEARDOWN_STALL's value: the test imports that constant, so both sides would move.
-    with edit_file(s, lambda t: t.replace("            if prev is not None and cur > prev:",
-                                          "            if prev is not None and cur >= prev:", 1)):
-        rc, out = run(g)
-        expect("semaphore-watchdog", "sens/flat-counts-as-progress", rc, out, True)
-    with edit_file(s, lambda t: t.replace("        if now - self._t0 >= self.hard_cap_seconds:",
-                                          "        if False and now - self._t0 >= self.hard_cap_seconds:", 1)):
-        rc, out = run(g)
-        expect("semaphore-watchdog", "sens/hard-cap-disabled", rc, out, True)
-
-
 @control("me3-dll-conflicts", baseline=["python3", "scripts/check-me3-dll-conflicts.py"])
 def _conflicts():
     g = ["python3", "scripts/check-me3-dll-conflicts.py"]
@@ -1227,8 +1212,8 @@ def _decode_extent_bounds():
 
     # Sensitivity 5: an allowlist row that matches no live site.
     with edit_file("scripts/decode-extent-allowlist.tsv", lambda t: t.replace(
-            "scripts/verify-thunk-rva-1170.py\tbody\t",
-            "scripts/verify-thunk-rva-1170.py\tpc_probe_renamed\t", 1)):
+            "scripts/function_extent.py\tleaf_extent\t",
+            "scripts/function_extent.py\tpc_probe_renamed\t", 1)):
         rc, out = run(g)
         expect("decode-extent-bounds", "sens/stale-allowlist-row", rc, out, True,
                ["match no live site", "pc_probe_renamed"])

@@ -2,7 +2,7 @@
 # One-shot persistent import + auto-analysis of the dearxan-DEOBFUSCATED ER mapped image of the
 # installed build (eldenring-deobf-1.17.2.bin, 2.7.2.0) into a reusable Ghidra project. Unlike the
 # ermaporch dump project, this program's addresses are DEOBF-native (base 0x140000000, file
-# offset == RVA) -- i.e. the same address space scripts/disas-deobf.sh / er_disasm use, with no
+# offset == RVA) -- i.e. the same address space scripts/disas-deobf.sh uses, with no
 # dump-vs-deobf shift. That makes it the right target for the RF function finder when you want
 # VAs you can actually call/patch (scripts/ghidra/find-functions-rf.sh defaults to it).
 #

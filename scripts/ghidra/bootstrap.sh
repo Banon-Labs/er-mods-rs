@@ -81,9 +81,9 @@ if [[ -d "$GHIDRA_MAPORCH/proj/ermaporch.rep" ]]; then
   ok "ermaporch project already built"
 elif [[ -n "${GZF:-}" && -f "${GZF:-}" ]]; then
   warn "importing dump gzf into ermaporch (fast, ~2 min):"
-  echo "        GZF='$GZF' bash $REPO_DIR/scripts/ghidra/import-dump.sh"
+  echo "        bash $REPO_DIR/scripts/ghidra/import-runtime-gzf.sh --gzf '$GZF' --proj-dir '$GHIDRA_MAPORCH/proj' --proj-name ermaporch"
 else
-  warn "no dump gzf (set GZF=/path/to/runtime.gzf then run scripts/ghidra/import-dump.sh) --"
+  warn "no dump gzf (set GZF=/path/to/runtime.gzf, then run scripts/ghidra/import-runtime-gzf.sh --gzf \$GZF --proj-dir $GHIDRA_MAPORCH/proj --proj-name ermaporch) --"
   warn "without it, start the daemon on the deobf project instead:"
   echo "        scripts/ghidra/mcp-ghidra-daemon.sh start --proj-dir $DEOBF_PROJ --proj-name $DEOBF_PROJ_NAME"
 fi

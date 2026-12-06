@@ -157,7 +157,7 @@ ASH_CARRIER_LIMITS = {"Spinning Slash": (25, 4.0), "Stamp (Sweep)": (25, 4.0)}
 #: TimeAct entries but no hkx in any c0000 binder, and no cancel window either, so the start ends
 #: at once (inferred: no clip, nothing to play). In a0xx_029070 the skill cancel (jump table 104)
 #: and every other cancel open at real frame 7, identical in all seven idle categories that own the
-#: clip (a000, a010, a012-a016, read with `er-mechanics-swap-windows.py`), so there is one number,
+#: clip (a000, a010, a012-a016, each read from its own TimeAct), so there is one number,
 #: not one per class. The swap itself costs 12 frames before any skill, one- or two-handed
 #: (a0xx_029000-029003 is 5 frames with no cancel, then a0xx_029020-029023 opens the skill and
 #: two-hand cancels at 7), and is not added here because it is the same for every row.

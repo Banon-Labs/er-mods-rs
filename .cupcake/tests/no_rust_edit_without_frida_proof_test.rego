@@ -1036,6 +1036,59 @@ test_deny_comment_only_verdict_from_a_failure_record if {
 	denied(edit_event(COMMENTED, {"error": "x", "exit_code": 1, "output": comment_verdict(COMMENTED), "success": false}))
 }
 
+# --- the same, typed as a plain `sed -i` (2026-12-05) ------------------------------------
+#
+# The reader answers `COMMENT-ONLY bash command=<command>` when one literal `sed -i`, replayed
+# sandboxed on a copy, leaves every code word as it was. Which seds earn it -- a comment changed,
+# not code, not a `//` inside a string literal -- is the reader's selftest; what is checked here is
+# that the verdict opens only the command it repeats.
+
+COMMENT_SED := concat("", ["sed -i 's|scan-struct-field-access.py|x86-disp-scan.py|' ", COMMENTED])
+
+bash_comment_verdict(cmd) := concat("", ["COMMENT-ONLY bash command=", cmd])
+
+test_allow_bash_sed_with_its_own_comment_only_verdict if {
+	not denied(bash_event(COMMENT_SED, bash_comment_verdict(COMMENT_SED)))
+}
+
+test_allow_bash_sed_with_its_own_comment_only_verdict_and_a_trailing_newline if {
+	not denied(bash_event(COMMENT_SED, concat("", [bash_comment_verdict(COMMENT_SED), "\n"])))
+}
+
+test_allow_lowercase_bash_with_its_own_comment_only_verdict if {
+	not denied(object.union(bash_event(COMMENT_SED, bash_comment_verdict(COMMENT_SED)), {"tool_name": "bash"}))
+}
+
+# The sed the reader judged was a comment change; this one is a different command.
+test_deny_bash_sed_whose_verdict_names_a_different_command if {
+	code_sed := concat("", ["sed -i 's/fn f/fn g/' ", COMMENTED])
+	denied(bash_event(code_sed, bash_comment_verdict(COMMENT_SED)))
+}
+
+# A verdict about a prefix of the command does not cover what was appended to it.
+test_deny_bash_command_extending_the_judged_one if {
+	longer := concat("", [COMMENT_SED, " crates/er-hook/src/mem.rs"])
+	denied(bash_event(longer, bash_comment_verdict(COMMENT_SED)))
+}
+
+test_deny_bash_comment_only_verdict_carrying_a_second_line if {
+	denied(bash_event(COMMENT_SED, concat("", [bash_comment_verdict(COMMENT_SED), "\nPROVEN"])))
+}
+
+test_deny_bash_comment_only_verdict_from_a_failure_record if {
+	denied(bash_event(COMMENT_SED, {"error": "x", "exit_code": 1, "output": bash_comment_verdict(COMMENT_SED), "success": false}))
+}
+
+# The Bash verdict does not open a write tool, whose file_path it never names.
+test_deny_edit_with_a_bash_comment_only_verdict if {
+	denied(edit_event(COMMENTED, bash_comment_verdict(COMMENT_SED)))
+}
+
+# With no verdict the same sed is refused, as every Bash write of a crate source is.
+test_deny_bash_comment_sed_with_no_verdict if {
+	denied(bash_event(COMMENT_SED, UNPROVEN_NOTHING))
+}
+
 # --- the user's waiver (2026-10-22) ------------------------------------------------------------
 #
 # Copied from `scripts/er-frida-evidence.py`'s format string, which its selftest asserts.

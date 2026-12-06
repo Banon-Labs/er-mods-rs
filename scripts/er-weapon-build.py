@@ -1430,7 +1430,8 @@ HOME_INPUTS = (
 SESSION_FILE = ".local/share/Steam/steamapps/common/ELDEN RING/Game/er-build-planner-session.json"
 #: Planner-cache entries the run does not read, as rsync patterns: other weapons' run directories
 #: (the run's own is copied on its own), the board generator's cache, an early hand-run directory,
-#: the stat-spread grids only `er-mechanics-build-spread.py` reads, and the scraper's login.
+#: the stat-spread grids only the deleted `er-mechanics-build-spread.py` read, and the scraper's
+#: login.
 CACHE_EXCLUDES = ("/weapon-builds/", "/r3-boards/", "/poleblade/", "/spread-rl150*.npz", "/login.json")
 #: Variables the run's own scripts read, passed on to the host when they are set here.
 FORWARD_ENV = ("COLUMNS", "NO_COLOR", "ER_GAME_DIR", "ER_MSG_CORPUS_ROOT",
@@ -1903,8 +1904,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--dir", type=Path, help="working directory (default under ~/.cache/er-build-planner)")
     ap.add_argument("--name", help="the uploaded build's name (default '<weapon> RL<rl>')")
     ap.add_argument("--affinity", help="pin the weapon and the rest of the inventory to this affinity")
-    ap.add_argument("--pin", default="", help="stats held fixed, e.g. str=53,dex=21,int=33 "
-                    "(er-mechanics-build-spread.py's pick); every other point is chosen as usual")
+    ap.add_argument("--pin", default="", help="stats held fixed, e.g. str=53,dex=21,int=33; "
+                    "every other point is chosen as usual")
     ap.add_argument("--spell", action="append", default=[],
                     help="an attack spell the build is made around (repeatable); the first one's cast-speed "
                          "rule (er-mechanics-cast-speed.py) fills talisman slots before the weapon's ranking")

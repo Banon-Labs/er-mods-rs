@@ -527,6 +527,201 @@ def comment_only_verdict(event: dict) -> str | None:
     return f"COMMENT-ONLY path={file_path}"
 
 
+# Outside any quotes, a character that makes the shell do something other than pass a literal word
+# to one program: a separator, a redirect, an expansion, a glob, a comment, a subshell. Inside
+# double quotes only the expansions and the escape stay special.
+SHELL_ACTIVE_UNQUOTED = set("$`\\;&|<>(){}*?[]~#!")
+SHELL_ACTIVE_DOUBLE_QUOTED = set("$`\\")
+SED_FLAG_LETTERS = set("nErsuz")
+SED_LONG_FLAGS = {
+    "--quiet",
+    "--silent",
+    "--regexp-extended",
+    "--separate",
+    "--null-data",
+    "--posix",
+    "--unbuffered",
+}
+
+
+def literal_shell_words(command: str) -> list[str] | None:
+    """The words bash passes for `command`, or `None` unless it is one plain literal command.
+
+    Plain means bash does nothing to it but split words and strip quotes: no separator, redirect,
+    expansion, substitution, glob, brace, tilde, comment or control character outside single
+    quotes, and no `$`, backtick or backslash inside double quotes. Then `shlex` and bash agree on
+    the words exactly.
+    """
+    if any(ord(c) < 0x20 or c == "\x7f" for c in command):
+        return None
+    quote = ""
+    for c in command:
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif quote == '"':
+            if c == '"':
+                quote = ""
+            elif c in SHELL_ACTIVE_DOUBLE_QUOTED:
+                return None
+        elif c in "'\"":
+            quote = c
+        elif c in SHELL_ACTIVE_UNQUOTED:
+            return None
+    if quote:
+        return None
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return None
+
+
+def sed_in_place_plan(words: list[str]) -> tuple[list[str], list[str]] | None:
+    """`(sed arguments before the files, files)` for a plain GNU `sed -i`, else `None`.
+
+    Admitted: `-i`/`--in-place` with no backup suffix, `-e`/`--expression`, the flags in
+    `SED_FLAG_LETTERS`/`SED_LONG_FLAGS`, a positional script when no `-e` is given, and `--`.
+    Refused: a backup suffix, `-f` (a script file this reader would have to trust), `-l`,
+    `--follow-symlinks`, `--debug`, and anything unknown.
+    """
+    if not words or words[0] != "sed":
+        return None
+    args: list[str] = []
+    operands: list[str] = []
+    in_place = has_script = False
+    i, options_done = 1, False
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if options_done or word == "-" or not word.startswith("-"):
+            operands.append(word)
+            continue
+        if word == "--":
+            options_done = True
+            continue
+        if word.startswith("--"):
+            if word == "--in-place":
+                in_place = True
+                args.append(word)
+            elif word.startswith("--expression="):
+                has_script = True
+                args.append(word)
+            elif word == "--expression":
+                if i >= len(words):
+                    return None
+                has_script = True
+                args += [word, words[i]]
+                i += 1
+            elif word in SED_LONG_FLAGS:
+                args.append(word)
+            else:
+                return None
+            continue
+        letters = word[1:]
+        for k, letter in enumerate(letters):
+            if letter in SED_FLAG_LETTERS:
+                continue
+            if letter == "i":
+                if k != len(letters) - 1:
+                    return None
+                in_place = True
+                continue
+            if letter == "e":
+                rest = letters[k + 1 :]
+                if rest:
+                    args += [f"-{letters[:k]}" if k else None, "-e", rest]
+                elif i < len(words):
+                    args += [f"-{letters[:k]}" if k else None, "-e", words[i]]
+                    i += 1
+                else:
+                    return None
+                has_script = True
+                break
+            return None
+        else:
+            args.append(word)
+    args = [a for a in args if a is not None]
+    if not in_place:
+        return None
+    if not has_script:
+        if not operands:
+            return None
+        args.append(operands.pop(0))
+    if not operands or any(not op.endswith(".rs") for op in operands):
+        return None
+    return args, operands
+
+
+def sed_result(args: list[str], text: str, name: str) -> str | None:
+    """What `sed --sandbox <args>` leaves in a copy of `text`, or `None` if sed refused or hung.
+
+    `--sandbox` makes GNU sed refuse its `e`, `r`, `R`, `w` and `W` commands and the `e` and `w`
+    flags of `s` (measured 2026-12-05 against sed 4.10), so the script can touch no file but the
+    copy, and it runs in a scratch directory with a timeout because `:a;ba` loops forever.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="frida-evidence-sed-") as scratch:
+        copy = pathlib.Path(scratch) / name
+        copy.write_text(text, "utf-8")
+        try:
+            done = subprocess.run(
+                ["sed", "--sandbox", *args, "--", str(copy)],
+                cwd=scratch,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+            )
+            if done.returncode != 0:
+                return None
+            return copy.read_text("utf-8")
+        except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+            return None
+
+
+def bash_comment_only_verdict(event: dict) -> str | None:
+    """`COMMENT-ONLY bash command=<command>` when a plain `sed -i` changes only Rust comments.
+
+    The Bash spelling of `comment_only_verdict`. The command must be one literal `sed -i` with no
+    shell syntax around it (`literal_shell_words`) over existing `.rs` files only. The reader runs
+    the same script, sandboxed, on a copy of each file and lexes the copy before and after with
+    `rust_code_words`, so a `//` inside a string literal is code here as it is for an Edit. The
+    verdict repeats the whole command, and the policy admits only a Bash call whose command is
+    that text exactly, so one verdict cannot open another command. Anything else -- a chain, a
+    redirect, a loop, a heredoc, `perl -pi`, a variable -- keeps the ordinary verdict.
+    """
+    if str(event.get("tool_name", "")).lower() != "bash":
+        return None
+    tool_input = event.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    command = tool_input.get("command")
+    if not isinstance(command, str) or not command.startswith("sed") or ".rs" not in command:
+        return None
+    words = literal_shell_words(command)
+    plan = sed_in_place_plan(words) if words is not None else None
+    if plan is None:
+        return None
+    args, files = plan
+    cwd = event.get("cwd")
+    base = pathlib.Path(cwd) if isinstance(cwd, str) and cwd else REPO_ROOT
+    for operand in files:
+        target = pathlib.Path(operand)
+        target = target if target.is_absolute() else base / target
+        if target.is_symlink() or not target.is_file():
+            return None
+        try:
+            current = target.read_text("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+        before_words = rust_code_words(current)
+        if before_words is None:
+            return None
+        after = sed_result(args, current, target.name)
+        if after is None or rust_code_words(after) != before_words:
+            return None
+    return f"COMMENT-ONLY bash command={command}"
+
+
 def crate_error(repo: pathlib.Path, crate: str) -> str | None:
     """Why `crate` cannot be named by a record, or `None` when it can."""
     if not CRATE_NAME.match(crate):
@@ -1487,6 +1682,68 @@ def selftest() -> int:
         )
         ok("an unterminated block comment cannot be lexed", rust_code_words("a /* b") is None)
 
+        # --- the same, typed as a plain `sed -i` (2026-12-05) ------------------------------
+        #
+        # A subagent rewrote the name of a deleted script inside a `//!` comment of
+        # `crates/er-npc-possess/src/camera/geometry.rs` with `sed -i`, and was refused.
+        original = source.read_text("utf-8")
+
+        def sed(command: str, cwd: pathlib.Path | None = None) -> str | None:
+            event = {"tool_name": "Bash", "tool_input": {"command": command}}
+            if cwd is not None:
+                event["cwd"] = str(cwd)
+            return bash_comment_only_verdict(event)
+
+        def sed_admitted(command: str, cwd: pathlib.Path | None = None) -> bool:
+            return sed(command, cwd) == f"COMMENT-ONLY bash command={command}"
+
+        rel = source.relative_to(git_repo)
+        ok(
+            "a sed rewording a doc comment is comment-only",
+            sed_admitted(f"sed -i 's|Module doc|Module docs, see x.py|' {source}"),
+        )
+        ok(
+            "the verdict repeats the command and leaves the file as it was",
+            source.read_text("utf-8") == original,
+        )
+        ok(
+            "a relative path is read against the event's cwd",
+            sed_admitted(f"sed -i -e 's/trailing/trailing note/' {rel}", git_repo),
+        )
+        ok(
+            "a sed cutting a nested block comment is comment-only",
+            sed_admitted(f"sed -E -i '/^\\/\\* outer/d' {source}"),
+        )
+        ok("a sed renaming code is not comment-only", not sed_admitted(f"sed -i 's/fn f</fn g</' {source}"))
+        ok(
+            "a sed changing a // inside a string literal is not comment-only",
+            not sed_admitted(f"sed -i 's|http://x|http://y|' {source}"),
+        )
+        ok(
+            "a sed changing a // inside a raw string is not comment-only",
+            not sed_admitted(f"sed -i 's|a // b|a // c|' {source}"),
+        )
+        ok(
+            "a sed turning code into a comment is not comment-only",
+            not sed_admitted(f"sed -i 's|^const URL|// const URL|' {source}"),
+        )
+        ok("sed without -i writes nothing and gets no verdict", sed(f"sed 's/doc/docs/' {source}") is None)
+        ok("a backup suffix is refused", sed(f"sed -i.bak 's/doc/docs/' {source}") is None)
+        ok("a script file is refused", sed(f"sed -i -f x.sed {source}") is None)
+        ok(
+            "a sandboxed w command is refused and writes nothing",
+            sed(f"sed -i 's/doc/docs/w {git_repo}/leak' {source}") is None
+            and not (git_repo / "leak").exists(),
+        )
+        ok("a chained command is refused", sed(f"sed -i 's/doc/docs/' {source} && true") is None)
+        ok("a redirect is refused", sed(f"sed -i 's/doc/docs/' {source} 2>/dev/null") is None)
+        ok("a variable is refused", sed(f'sed -i "s/doc/$X/" {source}') is None)
+        ok("a non-Rust operand is refused", sed(f"sed -i 's/doc/docs/' {source} README.md") is None)
+        ok("a missing file is refused", sed(f"sed -i 's/doc/docs/' {source}.gone.rs") is None)
+        ok("a sed that never ends is refused", sed(f"sed -i ':a;ba' {source}") is None)
+        ok("an Edit gets no Bash verdict", bash_comment_only_verdict(change(" // trailing", "")) is None)
+        ok("the file is untouched by every case above", source.read_text("utf-8") == original)
+
         # --- the third instrument: a function matched across two builds ------------------
         #
         # Two small flat PE32+ images built here, with a `.pdata` table, random filler, and one
@@ -1698,6 +1955,10 @@ def main(argv: list[str]) -> int:
             comment_only = comment_only_verdict(event)
             if comment_only is not None:
                 print(comment_only)
+                return 0
+            bash_comment_only = bash_comment_only_verdict(event)
+            if bash_comment_only is not None:
+                print(bash_comment_only)
                 return 0
             targets += targets_from_event(event)
         return check(REPO_ROOT, targets)

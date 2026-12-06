@@ -4,8 +4,10 @@
     python3 scripts/planner-ash-loadout-upload.py --base <build id> --plan <plan.json> \
         [--combo "Guardian's Swordspear+Butchering Knife"] [--name ...]
 
-`--plan` is `er-mechanics-ash-loadout.py --plan-json` output: one entry per ash, naming the weapon
-copy that carries it. Everything except the weapons (class, stats, armor, talismans, great rune,
+`--plan` is either the `{slots, sets}` plan `er-mechanics-combo-loadout.py --out` and
+`er-weapon-build.py` write (`upload_with_sets`), or a list with one entry per ash naming the weapon
+copy that carries it (the list form; its producer, `er-mechanics-ash-loadout.py`, was deleted on
+2026-12-05 and the form is described below). Everything except the weapons (class, stats, armor, talismans, great rune,
 face) is copied from `--base`, except what `--gear` replaces: armor and talisman sets
 (`apply_gear`), and the great rune, crystal tears, tools, flasks, spells and tags (`apply_kit`).
 
