@@ -136,9 +136,9 @@ def main(argv: list[str]) -> int:
 
     deadline = time.monotonic() + _cap.runtime_timeout_cap_seconds()
     focus_game()
-    dev = frida.get_device_manager().add_remote_device("127.0.0.1:27042")
-    pid = [p.pid for p in dev.enumerate_processes() if p.name.lower() == "eldenring.exe"][0]
-    sess = dev.attach(pid)
+    import er_frida
+
+    dev, sess, pid = er_frida.attach_game()
     events: queue.Queue = queue.Queue()
     script = sess.create_script(HOOK)
     script.on("message",

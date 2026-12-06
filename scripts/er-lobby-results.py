@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
 """Count what Seamless's lobby search asks for and what comes back. Drives no input.
 
-# Why the result count and not just the filters
+# The filters, and why the result count too
 
-`scripts/er-watch-lobby-filters.py` proves a query went out and with which filters. It cannot tell
-a query that returned nothing from a query that returned hosts Seamless then declined, and those
-want opposite fixes: an empty result set is a matchmaking-population or filter problem, while
-results followed by no `JoinLobby` is a decision Seamless made after seeing them.
+Seamless re-issues `RequestLobbyList` every ~16s while searching, preceded by four
+`AddRequestLobbyListStringFilter` calls. One of them is `lobby_key`, which the decrypted image
+shows is `hex(SHA256(password + modeDigit + salt))`. If a live edit to the loaded param table moved
+that key, the `FILTERS` block shows it: the key would differ from the one captured before the edit.
+`--until-filters 4` ends the window as soon as one search's four filters are in.
+
+Filters alone prove a query went out and with which filters. They cannot tell a query that returned
+nothing from a query that returned hosts Seamless then declined, and those want opposite fixes: an
+empty result set is a matchmaking-population or filter problem, while results followed by no
+`JoinLobby` is a decision Seamless made after seeing them.
+
+The game's own session-manager state (`[0x143d81560] + 0xc`, 2.7.2.0) is printed before and after
+the window.
 
 `GetLobbyByIndex` is how a caller walks a `LobbyMatchList_t`, so one call per returned lobby is the
 count. `JoinLobby` is the commitment.
@@ -34,14 +43,18 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
-import queue
 import sys
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 
+import er_frida  # noqa: E402
 import er_run_lib  # noqa: E402
+
+# The game's session manager on 2.7.2.0; its +0xc is the session state.
+SESSION_MANAGER = 0x143D81560  # 1.17.1 0x143D7E540
 
 SLOTS = {
     4: "RequestLobbyList",
@@ -119,7 +132,13 @@ if (ARM_ERSC) {
   }
 }
 send({ kind: 'ready', detail: out });
-rpc.exports = { ok () { return out.hooked.length; } };
+const SESSION = ptr('%SESSION_MANAGER%');
+rpc.exports = {
+  ok () { return out.hooked.length; },
+  state () {
+    try { const s = SESSION.readPointer(); return s.isNull() ? -1 : s.add(0xc).readU32(); } catch (e) { return -2; }
+  },
+};
 """
 
 
@@ -128,7 +147,17 @@ def build_hook(arm_ersc: bool = False) -> str:
         HOOK.replace("%SLOTS%", json.dumps({str(k): v for k, v in SLOTS.items()}))
         .replace("%ERSC_RVAS%", json.dumps(ERSC_RVAS))
         .replace("%ARM_ERSC%", "true" if arm_ersc else "false")
+        .replace("%SESSION_MANAGER%", hex(SESSION_MANAGER))
     )
+
+
+def session_state(script) -> str:
+    """The session-manager state as hex, `null` before the manager exists, or why it is unread."""
+    try:
+        value = script.exports_sync.state()
+    except Exception as exc:  # noqa: BLE001 -- a readout, never a reason to lose the counts
+        return f"unread ({exc})"
+    return {-1: "null", -2: "unreadable"}.get(value, f"{value:#x}")
 
 
 def selftest() -> int:
@@ -163,6 +192,9 @@ def selftest() -> int:
             "derives 12 and 14 from has moved, so re-derive them before trusting a count"
         )
     assert "Interceptor.attach" in hook and "MemoryAccessMonitor" not in hook
+    assert "ptr('0x143d81560')" in hook and "%" not in hook.replace("%SLOTS%", ""), (
+        "every placeholder, the session manager included, must be filled"
+    )
     print("selftest ok: accessor, slots 4/5 cross-checked against lobby_publish.rs, no guard pages")
     return 0
 
@@ -176,50 +208,53 @@ def main(argv: list[str]) -> int:
         help="also put a pass-through trampoline on the three ersc.dll prologues "
         "er_invasion_warp.dll detours, to reproduce its effect without loading it",
     )
+    ap.add_argument(
+        "--until-filters",
+        type=int,
+        default=0,
+        help="end the window once this many AddStringFilter calls are in (4 is one search)",
+    )
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
 
-    import frida
-
-    dev = frida.get_device_manager().add_remote_device("127.0.0.1:27042")
-    matches = [p.pid for p in dev.enumerate_processes() if p.name.lower() == "eldenring.exe"]
-    if not matches:
+    try:
+        _dev, session, _pid = er_frida.attach_game()
+    except er_frida.GameNotFound:
         print("no eldenring.exe in the prefix", file=sys.stderr)
         return 1
-    session = dev.attach(matches[0])
-    events: queue.Queue = queue.Queue()
-    script = session.create_script(build_hook(arm_ersc=args.arm_ersc_hooks))
-    script.on(
-        "message",
-        lambda m, _d: events.put(m["payload"]) if m.get("type") == "send" else None,
-    )
-    script.load()
+    script, events = er_frida.load_script(session, build_hook(arm_ersc=args.arm_ersc_hooks))
+    print(f"session state before: {session_state(script)}", flush=True)
 
     seen: list[dict] = []
     # The watch window is spent blocked on the game's own descriptor rather than in a poll loop, so
     # a game that dies mid-capture ends this at once instead of reporting a quiet window as a
     # measurement. Messages arrive on Frida's threads while this one is parked.
-    game = er_run_lib.linux_game_pid() if hasattr(er_run_lib, "linux_game_pid") else None
-    if game is None:
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location("er_frida_watch", HERE / "er-frida-watch.py")
-        watch = importlib.util.module_from_spec(spec)
-        assert spec.loader is not None
-        spec.loader.exec_module(watch)
-        game = watch.linux_game_pid()
+    game = er_run_lib.game_pid()
     if game is None:
         print("cannot resolve the game's linux pid; watching blind", file=sys.stderr)
         import os
 
         game = os.getpid()
-    if er_run_lib.wait_for_exit(game, args.seconds):
+    if args.until_filters:
+        # Blocked on the agent's messages instead, because the stop condition is one of them; the
+        # game's liveness is re-read after each wakeup so a dead game still ends the window.
+        deadline = time.monotonic() + args.seconds
+        while (remaining := deadline - time.monotonic()) > 0:
+            payload = er_frida.next_payload(events, min(remaining, 1.0))
+            if payload is not None:
+                seen.append(payload)
+            if not er_run_lib.process_alive(game):
+                print("the game exited during the watch window", flush=True)
+                break
+            if len([e for e in seen if e.get("kind") == "AddStringFilter"]) >= args.until_filters:
+                break
+    elif er_run_lib.wait_for_exit(game, args.seconds):
         print("the game exited during the watch window", flush=True)
 
-    while not events.empty():
-        seen.append(events.get_nowait())
+    seen.extend(er_frida.drain(events))
+    print(f"session state after: {session_state(script)}", flush=True)
     ready = next((e for e in seen if e.get("kind") == "ready"), None)
     if ready:
         detail = ready["detail"]

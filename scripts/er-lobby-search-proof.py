@@ -33,7 +33,8 @@ import time
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 AGENT = REPO / "scripts" / "frida" / "lobby-search-proof.js"
-EVIDENCE_SCRIPT = REPO / "scripts" / "er-frida-evidence.py"
+sys.path.insert(0, str(REPO / "scripts"))
+import er_frida  # noqa: E402 -- sibling module, found through the line above
 
 # Hard cap on any single blocked wait, matching every other wait in this repo.
 WAIT_SECONDS = 30.0
@@ -81,14 +82,7 @@ def evidence_module():
     Loaded from its path because the filename carries hyphens and no `import` statement can spell
     it. Its `__name__` is not `__main__` here, so its argument parser does not run.
     """
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("er_frida_evidence", EVIDENCE_SCRIPT)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {EVIDENCE_SCRIPT}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return er_frida.evidence_module()
 
 
 # The crates this session is evidence for, from `--crate`. Set once in `main`; a record with none
@@ -270,14 +264,11 @@ def main(argv: list[str]) -> int:
         print(f"refusing: {args.seconds}s is above the canonical cap of {cap_seconds()}s")
         return 2
 
-    import frida
-
-    device = frida.get_device_manager().add_remote_device("127.0.0.1:27042")
-    procs = [p for p in device.enumerate_processes() if "eldenring" in p.name.lower()]
-    if not procs:
+    try:
+        _device, session, game_pid = er_frida.attach_game()
+    except er_frida.GameNotFound:
         print("no eldenring.exe visible to the frida server")
         return 3
-    session = device.attach(procs[0].pid)
     script = session.create_script(AGENT.read_text(encoding="utf-8"))
 
     events: queue.Queue = queue.Queue()
@@ -297,10 +288,10 @@ def main(argv: list[str]) -> int:
     report = script.exports_sync.report()
     if not report.get("ready"):
         print(f"refusing to query: the agent is inert -- {report.get('why')}")
-        record_evidence(procs[0].pid, seen["messages"], time.monotonic() - started)
+        record_evidence(game_pid, seen["messages"], time.monotonic() - started)
         session.detach()
         return 4
-    print(f"attached to pid {procs[0].pid}; steam exports resolved")
+    print(f"attached to pid {game_pid}; steam exports resolved")
 
     deadline = time.monotonic() + args.seconds
 
@@ -312,7 +303,7 @@ def main(argv: list[str]) -> int:
     control = drain(events, deadline, 1)
     if not control:
         print("the unfiltered query never came back; nothing below is interpretable")
-        record_evidence(procs[0].pid, seen["messages"], time.monotonic() - started)
+        record_evidence(game_pid, seen["messages"], time.monotonic() - started)
         session.detach()
         return 5
 
@@ -416,7 +407,7 @@ def main(argv: list[str]) -> int:
             json.dumps({"control": control, "answers": answers}, indent=1), encoding="utf-8")
         print(f"\nwrote {args.json}")
 
-    record_evidence(procs[0].pid, seen["messages"], time.monotonic() - started)
+    record_evidence(game_pid, seen["messages"], time.monotonic() - started)
     session.detach()
     return 0
 

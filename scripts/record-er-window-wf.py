@@ -11,18 +11,36 @@ Target-window-only recording helper for visual proof runs:
 This deliberately does not trust preselected window sizes or hypr-window-placer
 records. If the window never stabilizes, there is no recording request/result and
 callers must not claim a visual run started.
+
+`--until-exit` records a human-driven session instead, until the game exits:
+- waits for the stable, focused, sane-geometry window (fail-closed), as above;
+- records that exact geometry with wf-recorder at --fps (constant framerate, -D);
+- stops the recording the moment no eldenring.exe process exists in /proc (the human quit),
+  or at --max-seconds as a hard cap (the game is never touched; only the recording stops);
+- then extracts every frame (native rate, -vsync 0) to <out_dir>/frames/ as JPEG q2
+  (a multi-minute 60fps PNG dump would be tens of GB; the .mkv is kept for lossless re-extract);
+- writes <out_dir>/drive-recording-result.json with the full outcome.
+It is a diagnostic/evidence recorder only: it owns no game teardown and must not be used
+as a run-stopping oracle.
+
+    record-er-window-wf.py <artifact_dir> <seconds> <fps> [--stop-after-player-present ...]
+    record-er-window-wf.py --until-exit <out_dir> [--fps 60] [--max-seconds 3600]
 """
 from __future__ import annotations
 
 import argparse
 import json
 import shutil
+import signal
 import subprocess
 import sys
 import time
 import threading
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_run_lib  # noqa: E402 -- sibling module, found through the line above
 
 
 def pause_for(seconds: float) -> None:
@@ -144,12 +162,176 @@ def telemetry_true(path: Path, key: str) -> bool:
     return bool(value)
 
 
+def record_until_exit(out_dir: Path, fps: float, window_timeout: float, max_seconds: float,
+                      stop_grace: float) -> int:
+    """The `--until-exit` recording: a human-driven session, stopped when the game exits."""
+    wf = shutil.which("wf-recorder")
+    ffmpeg = shutil.which("ffmpeg")
+    if not wf or not ffmpeg:
+        raise SystemExit("missing wf-recorder or ffmpeg")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    w, proof = wait_for_stable_window(
+        timeout_s=window_timeout, samples=8, interval_s=0.15, require_focus=True
+    )
+    at = list(map(int, w["at"]))
+    size = list(map(int, w["size"]))
+    geom = f"{at[0]},{at[1]} {size[0]}x{size[1]}"
+    video = out_dir / f"wf-{fps:g}fps.mkv"
+    (out_dir / "drive-recording-request.json").write_text(json.dumps({
+        "window": summarize(w),
+        "stability_proof": proof,
+        "geometry": geom,
+        "fps": fps,
+        "max_seconds": max_seconds,
+        "output": str(video),
+    }, indent=2))
+
+    # preset=ultrafast keeps 60fps 1440p-class encoding comfortably real-time on CPU;
+    # stdout/stderr go to files, never pipes (a filled pipe would stall wf-recorder mid-drive).
+    cmd = [wf, "-g", geom, "-r", f"{fps:g}", "-D", "-p", "preset=ultrafast", "-f", str(video)]
+    with open(out_dir / "wf-recorder.out", "w") as out_f, \
+         open(out_dir / "wf-recorder.err", "w") as err_f:
+        proc = subprocess.Popen(cmd, stdout=out_f, stderr=err_f)
+        start = time.time()
+        stop_reason = "unknown"
+        while True:
+            pause_for(0.5)
+            if proc.poll() is not None:
+                stop_reason = "recorder_died"
+                break
+            if er_run_lib.game_pid() is None:
+                stop_reason = "game_exited"
+                break
+            if time.time() - start >= max_seconds:
+                stop_reason = "max_seconds_cap"
+                break
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+            try:
+                proc.wait(stop_grace)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+    recorded_seconds = round(time.time() - start, 3)
+
+    frames_dir = out_dir / "frames"
+    frame_count = 0
+    extract_rc: int | None = None
+    if video.exists() and video.stat().st_size > 0:
+        if frames_dir.exists():
+            shutil.rmtree(frames_dir)
+        frames_dir.mkdir(parents=True)
+        extract = subprocess.run(
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video),
+             "-vsync", "0", "-qscale:v", "2", str(frames_dir / "frame-%06d.jpg")],
+            text=True, capture_output=True, timeout=30,
+        )
+        extract_rc = extract.returncode
+        if extract.stderr:
+            (out_dir / "ffmpeg-extract.err").write_text(extract.stderr)
+        frame_count = sum(1 for p in frames_dir.iterdir() if p.name.startswith("frame-"))
+
+    result = {
+        "stop_reason": stop_reason,
+        "recorded_seconds": recorded_seconds,
+        "wf_recorder_returncode": proc.returncode,
+        "video": str(video),
+        "video_bytes": video.stat().st_size if video.exists() else 0,
+        "frames_dir": str(frames_dir),
+        "frame_count": frame_count,
+        "extract_returncode": extract_rc,
+        "geometry": geom,
+        "window": summarize(w),
+    }
+    (out_dir / "drive-recording-result.json").write_text(json.dumps(result, indent=2))
+    print(json.dumps(result))
+    ok = result["video_bytes"] > 0 and frame_count > 0 and stop_reason in ("game_exited", "max_seconds_cap")
+    return 0 if ok else 1
+
+
+def selftest() -> int:
+    """Window checks on recorded clients, then `--until-exit` end to end against stand-in
+    hyprctl, wf-recorder and ffmpeg in a temp dir, with the game reported gone (no compositor,
+    no game, no recording)."""
+    import os
+    import stat
+    import tempfile
+
+    failures: list[str] = []
+
+    def check(label: str, ok: bool) -> None:
+        print(("  ok   " if ok else "  FAIL ") + label)
+        if not ok:
+            failures.append(label)
+
+    good = {"class": WINDOW_CLASS, "address": "0xa", "at": [0, 0], "size": [1920, 1080],
+            "mapped": True, "hidden": False, "focusHistoryID": 0}
+    check("a mapped 1920x1080 window is sane", sane_window(good))
+    check("a window under 320x240 is not", not sane_window(dict(good, size=[100, 100])))
+    check("a hidden window is not", not sane_window(dict(good, hidden=True)))
+    check("summarize keeps the address and drops unknown keys",
+          summarize(dict(good, junk=1)) == {**{k: None for k in ("address", "class", "at", "size", "mapped",
+                                            "hidden", "focusHistoryID", "fullscreen", "workspace",
+                                            "monitor", "floating", "pid")},
+                                            **{k: good[k] for k in good}})
+
+    real_path = os.environ.get("PATH", "")
+    real_game_pid = er_run_lib.game_pid
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        (root / "clients.json").write_text(json.dumps([good]), encoding="utf-8")
+        tools = {
+            "hyprctl": f'#!/bin/sh\ncat "{root}/clients.json"\n',
+            "wf-recorder": '#!/bin/sh\nfor last; do :; done\nprintf MKV > "$last"\n'
+                           'trap "exit 0" INT\nwhile :; do sleep 0.1; done\n',
+            "ffmpeg": '#!/bin/sh\nfor last; do :; done\nprintf JPG > "$(printf "$last" 1)"\n',
+        }
+        for name, body in tools.items():
+            path = bin_dir / name
+            path.write_text(body, encoding="utf-8")
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        os.environ["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+        er_run_lib.game_pid = lambda: None
+        try:
+            out = root / "drive"
+            rc = record_until_exit(out, fps=60.0, window_timeout=5.0, max_seconds=30.0, stop_grace=5.0)
+            result = json.loads((out / "drive-recording-result.json").read_text(encoding="utf-8"))
+            check("--until-exit stops when no eldenring.exe is left", result["stop_reason"] == "game_exited")
+            check("--until-exit keeps the video and extracts its frames",
+                  rc == 0 and result["video_bytes"] == 3 and result["frame_count"] == 1)
+            request = json.loads((out / "drive-recording-request.json").read_text(encoding="utf-8"))
+            check("--until-exit records the validated geometry", request["geometry"] == "0,0 1920x1080")
+        finally:
+            er_run_lib.game_pid = real_game_pid
+            os.environ["PATH"] = real_path
+    print(f"selftest: {len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:] == ["--selftest"]:
+        return selftest()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("artifact_dir", type=Path)
-    parser.add_argument("seconds", type=float, help="maximum recording duration after the stable ER window is found")
-    parser.add_argument("fps", type=float)
-    parser.add_argument("--window-timeout", type=float, default=45.0)
+    parser.add_argument("seconds", type=float, nargs="?",
+                        help="maximum recording duration after the stable ER window is found (not with --until-exit)")
+    parser.add_argument("fps", type=float, nargs="?", help="frame rate (not with --until-exit; use --fps)")
+    parser.add_argument("--until-exit", action="store_true",
+                        help="record a human-driven session until eldenring.exe exits, then extract its frames")
+    parser.add_argument("--fps", dest="until_exit_fps", type=float, default=60.0, help="--until-exit frame rate")
+    parser.add_argument("--max-seconds", type=float, default=3600.0,
+                        help="--until-exit hard recording cap; the game itself is never terminated")
+    parser.add_argument("--stop-grace", type=float, default=20.0,
+                        help="--until-exit: seconds to let wf-recorder finalize after SIGINT")
+    parser.add_argument("--window-timeout", type=float, default=None,
+                        help="seconds to wait for a stable window (default 45, or 240 with --until-exit)")
     parser.add_argument("--stable-samples", type=int, default=8)
     parser.add_argument("--stable-interval", type=float, default=0.15)
     parser.add_argument("--allow-unfocused", action="store_true", help="debug only: record even if Hyprland does not report focusHistoryID==0")
@@ -158,6 +340,21 @@ def main() -> int:
     parser.add_argument("--min-seconds", type=float, default=0.0, help="minimum recording duration even if the stop condition appears early")
     parser.add_argument("--post-confirm-seconds", type=float, default=8.0, help="extra recording time after player-present is first observed")
     args = parser.parse_args()
+
+    if args.until_exit:
+        if args.seconds is not None or args.fps is not None:
+            parser.error("--until-exit takes only <out_dir>; use --fps and --max-seconds")
+        return record_until_exit(
+            args.artifact_dir,
+            fps=args.until_exit_fps,
+            window_timeout=240.0 if args.window_timeout is None else args.window_timeout,
+            max_seconds=args.max_seconds,
+            stop_grace=args.stop_grace,
+        )
+    if args.seconds is None or args.fps is None:
+        parser.error("<seconds> and <fps> are required (or pass --until-exit)")
+    if args.window_timeout is None:
+        args.window_timeout = 45.0
 
     wf = shutil.which("wf-recorder")
     if not wf:

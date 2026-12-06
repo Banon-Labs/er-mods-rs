@@ -44,6 +44,9 @@ import os
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_frida  # noqa: E402 -- sibling module, found through the line above
+
 #: The gadget's listen address, from target/frida-gadget/frida-gadget.config.
 DEFAULT_GADGET = "127.0.0.1:27042"
 AGENT_JS_PATH = Path(__file__).resolve().parent / "frida-dump-module.agent.js"
@@ -137,8 +140,7 @@ def main() -> int:
     # Wine/Proton: there is no Linux process to attach to. Connect to the gadget's socket inside
     # the game instead.
     try:
-        device = frida.get_device_manager().add_remote_device(args.gadget)
-        session = device.attach("Gadget")
+        device, session = er_frida.attach_gadget(args.gadget)
     except Exception as exc:  # frida raises several unrelated types
         print(
             f"ERROR: could not reach frida-gadget at {args.gadget}: {exc}\n"

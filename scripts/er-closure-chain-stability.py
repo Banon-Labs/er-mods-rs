@@ -44,9 +44,9 @@ def main(argv: list[str]) -> int:
 
     from er_pad_frames import Pad  # noqa: E402
 
-    dev = frida.get_device_manager().add_remote_device("127.0.0.1:27042")
-    pid = [p.pid for p in dev.enumerate_processes() if p.name.lower() == "eldenring.exe"][0]
-    sess = dev.attach(pid)
+    import er_frida
+
+    dev, sess, pid = er_frida.attach_game()
 
     finder = sess.create_script(
         (REPO / "scripts/frida/find-ersc-owner-closure.js").read_text())

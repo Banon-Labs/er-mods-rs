@@ -98,6 +98,7 @@ REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 # The inotify watch, the game's directory and the run-state root, shared with the launchers.
+import er_frida  # noqa: E402
 import er_run_lib  # noqa: E402
 
 AGENT = SCRIPTS / "frida" / "shader-editor-stats.js"
@@ -618,31 +619,22 @@ def run_phase(
 
 
 def enumerate_bounded(dev, timeout_seconds: float = ENUMERATE_TIMEOUT_SECONDS):
-    """`dev.enumerate_processes()` with a bound: a stale server answers its port and nothing else."""
-    answer: list = []
+    """`dev.enumerate_processes()` with a bound: a stale server answers its port and nothing else.
 
-    def ask() -> None:
-        try:
-            answer.append(dev.enumerate_processes())
-        except Exception as exc:  # noqa: BLE001 -- re-raised below, whatever it was
-            answer.append(exc)
-
-    worker = threading.Thread(target=ask, daemon=True)
-    worker.start()
-    worker.join(timeout_seconds)
-    if not answer:
+    The bound itself is `er_frida.enumerate_bounded`.
+    """
+    try:
+        return er_frida.enumerate_bounded(dev, timeout_seconds)
+    except TimeoutError:
         raise ProofInvalid(
             "the frida server accepted the connection but did not answer enumerate_processes; "
             f"restart it with python3 {SCRIPTS / 'er-frida-up.py'} --force"
-        )
-    if isinstance(answer[0], Exception):
-        raise answer[0]
-    return answer[0]
+        ) from None
 
 
 def attach(frida):
     """Attach through the Wine-side server, waiting on the game directory rather than a clock."""
-    dev = frida.get_device_manager().add_remote_device(SERVER_ADDRESS)
+    dev = er_frida.device(SERVER_ADDRESS)
     deadline = time.monotonic() + ATTACH_TIMEOUT_SECONDS
     with er_run_lib.DirectoryWatch(er_run_lib.game_dir()) as launch:
         while True:
