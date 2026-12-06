@@ -228,8 +228,9 @@ def comment_pieces(text: str, dialect: str) -> list[tuple[int, str, int, int]]:
 # `$(( 16#ff ))` is a base-16 literal -- and reading one as a comment hands the rest of the line
 # to `--fix` as prose. That happened: the 2026-09-07 sweep turned `revs=(HEAD)` in
 # `scripts/check-committed-compiles.sh` into `revs=(head)`, a ref git does not have, and
-# `(( ${#SKIPPED[@]} ))` in `.agents/skills/wizard/template.sh` into `${#skipped[@]}`, an array
-# that does not exist, so under `set -u` every wizard died with exit 1 on its last line. Python
+# `(( ${#SKIPPED[@]} ))` in the then-vendored wizard skill's `template.sh` into
+# `${#skipped[@]}`, an array that does not exist, so under `set -u` every wizard died with exit 1
+# on its last line. Python
 # keeps the plain rule: `x = 1#comment` is a Python comment.
 SHELL_WORD_BREAKS = " \t\n;&|()<>"
 

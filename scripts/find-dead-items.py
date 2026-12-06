@@ -178,7 +178,6 @@ NON_BUILD_GLOBS = (
     ".github/**/*.yaml",
     ".cupcake/**/*.rego",
     ".cupcake/**/*.yml",
-    ".agents/**/*.md",
     "tests/**/*.ts",
 )
 

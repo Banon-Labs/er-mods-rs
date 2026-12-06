@@ -927,7 +927,7 @@ The full list is `docs/agents/conventions.md`. This entry stays here because
   respelling, run `python3 scripts/check-color-spelling.py --write-baseline` and commit the
   smaller numbers with the change. `_reasons` marks the files whose spelling is someone else's
   contract -- the build planner's JSON keys, the `colour_levels` key users already have in
-  `er-cel-shade.toml`, vendored skills, the generated English word list -- so those need a
+  `er-cel-shade.toml`, the generated English word list -- so those need a
   migration rather than a respelling; a reason never lets its file grow. The Edit guard
   `.cupcake/policies/claude/edit_color_spelling_guard.rego` refuses an edit that adds one outside a
   double-quoted span; it does not judge `Write`, whose previous count it cannot see.
