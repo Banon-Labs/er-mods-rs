@@ -73,6 +73,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import er_run_lib  # noqa: E402 -- `process_alive`, the one /proc liveness reader in this repo
+from cupcake_worktree_branches import worktree_entries  # noqa: E402 -- the one porcelain parser
 
 BUILD_LINE = re.compile(r"^build git=([0-9a-f]{7,40})")
 
@@ -145,14 +146,7 @@ def worktrees(directory: Path | str, env: dict[str, str]) -> list[tuple[str, str
     listing = git(directory, "worktree", "list", "--porcelain", env=env)
     if listing is None or listing.returncode != 0:
         return []
-    found: list[tuple[str, str]] = []
-    path = ""
-    for line in listing.stdout.splitlines():
-        if line.startswith("worktree "):
-            path = line[len("worktree "):]
-        elif line.startswith("branch ") and path:
-            found.append((path, line[len("branch "):]))
-    return found
+    return [(path, ref) for path, ref in worktree_entries(listing.stdout) if ref is not None and path]
 
 
 def checkout_for(branch: str, directories: list[str], env: dict[str, str]) -> str | None:

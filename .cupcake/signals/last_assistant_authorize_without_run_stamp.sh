@@ -56,6 +56,7 @@ repo_root = os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", ".")
 sys.path.insert(0, os.path.join(repo_root, "scripts"))
 try:
     import cupcake_turn_scan as scan
+    from cupcake_worktree_branches import worktree_entries
 except Exception:
     sys.exit(0)
 
@@ -114,7 +115,7 @@ def worktrees(directory):
     listing = git(directory, "worktree", "list", "--porcelain")
     if not listing:
         return []
-    return [line[len("worktree "):] for line in listing.splitlines() if line.startswith("worktree ")]
+    return [path for path, _ref in worktree_entries(listing)]
 
 
 def checkouts():

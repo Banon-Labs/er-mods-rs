@@ -728,6 +728,56 @@ def last_prompt(path: str, tool_use_id: str, deadline: float) -> tuple[str, str]
     return message_uuid, text
 
 
+def prompt_at_head(path: str) -> tuple[str, str]:
+    """(uuid, text) of the last genuine prompt on the chain ending at the newest main-chain entry.
+
+    For a reader whose own tool call is not on disk yet: in the main session Claude Code writes a
+    call's tool_use line only after every PreToolUse hook has returned, and the pending call descends
+    from the newest main-chain entry. The walk keeps `last_prompt`'s rules: only an entry
+    `prompt_text` accepts counts, a compaction summary ends the walk, and a repeated uuid refuses.
+    Moved here 2026-12-05 from `cupcake_tool_miss_report`, so every "last typed prompt" read of a
+    tool call (tool_miss_report, task_stop_waiting_agent) comes from this module.
+    """
+    transcript = Transcript(path)
+    transcript.refresh()
+    entries = transcript.entries()
+    by_uuid: dict[str, dict] = {}
+    for e in entries:
+        uid = e.get("uuid")
+        if isinstance(uid, str):
+            if uid in by_uuid:
+                raise Refused("the transcript repeats an entry uuid, so it cannot be trusted")
+            by_uuid[uid] = e
+    node = next((e for e in reversed(entries)
+                 if isinstance(e.get("uuid"), str) and not e.get("isSidechain")), None)
+    seen: set[str] = set()
+    while node is not None:
+        uid = node["uuid"]
+        if uid in seen:
+            break
+        seen.add(uid)
+        text = prompt_text(node)
+        if text is not None:
+            return uid, text
+        if node.get("type") == "user" and node.get("isCompactSummary"):
+            break
+        parent = node.get("parentUuid")
+        node = by_uuid.get(parent) if isinstance(parent, str) else None
+    raise Refused("no message typed by the user precedes this tool call")
+
+
+def prompt_for_call(path: str, tool_use_id: str, deadline: float) -> tuple[str, str]:
+    """The prompt a pending tool call answers: from its own line when that lands by `deadline`,
+    else from the chain's head (`prompt_at_head`). Every refusal other than the line being missing
+    stands."""
+    try:
+        return last_prompt(path, tool_use_id, deadline)
+    except Refused as r:
+        if "not in the transcript" not in r.reason:
+            raise
+    return prompt_at_head(path)
+
+
 def prompt_and_chain(path: str, tool_use_id: str, deadline: float) -> tuple[str, str, list[dict]]:
     """`last_prompt`, plus every entry on the chain from this tool call back to that prompt."""
     message_uuid, text, chain, _index = prompt_chain_index(path, tool_use_id, deadline)

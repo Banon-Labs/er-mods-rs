@@ -28,6 +28,9 @@ commit into a worktree mid-rebase was denied from a session on main (2026-12-03,
 `git -C .../.worktrees/pr-dllmain-steam-deadlock commit -F ...`). Only `git_block_main_commit`
 reads the line, and it still denies `rebasing refs/heads/main`; the push guard reads `branch`
 lines alone. A rebase of a detached head (head-name `detached HEAD`) adds nothing.
+
+`worktree_entries` is the shared parser of the same listing for the Stop signals that resolve a
+branch or a sha to its checkout; `--selftest` pins it and `blocks`.
 """
 
 from __future__ import annotations
@@ -159,6 +162,51 @@ def annotate(path: str, block: str) -> str:
     return block if name is None else f"{block}\nrebasing {name}"
 
 
+def worktree_entries(text: str) -> list[tuple[str, str | None]]:
+    """(worktree path, branch ref or None) for every `worktree` block of `git worktree list
+    --porcelain`, in git's order. A detached or bare worktree has no `branch` line, so None.
+
+    The one parser of that listing: `last_assistant_authorize_without_run_stamp.sh` takes the
+    paths, `cupcake_stamped_run.worktrees` the (path, ref) pairs, and `cupcake_commit_ask` maps
+    branch to path. Each used to loop the lines itself. Git writes at most one `branch` line per
+    block and every block opens with its `worktree` line; a stray `branch` line is ignored.
+    """
+    entries: list[tuple[str, str | None]] = []
+    for line in text.splitlines():
+        if line.startswith("worktree "):
+            entries.append((line[len("worktree "):], None))
+        elif line.startswith("branch ") and entries and entries[-1][1] is None:
+            entries[-1] = (entries[-1][0], line[len("branch "):])
+    return entries
+
+
+def selftest() -> int:
+    failures: list[str] = []
+
+    def case(label: str, got: object, want: object) -> None:
+        if got != want:
+            failures.append(f"{label}: got {got!r}, want {want!r}")
+
+    listing = (
+        "worktree /r\nHEAD 1111\nbranch refs/heads/main\n\n"
+        "worktree /r/.worktrees/a b\nHEAD 2222\ndetached\n\n"
+        "worktree /r/.worktrees/c\nHEAD 3333\nbranch refs/heads/feat/c\n"
+    )
+    case("entries", worktree_entries(listing),
+         [("/r", "refs/heads/main"), ("/r/.worktrees/a b", None), ("/r/.worktrees/c", "refs/heads/feat/c")])
+    case("empty listing", worktree_entries(""), [])
+    case("branch before any worktree is ignored", worktree_entries("branch refs/heads/x\nworktree /p\n"),
+         [("/p", None)])
+    case("a second branch line keeps the first", worktree_entries("worktree /p\nbranch refs/heads/a\nbranch refs/heads/b\n"),
+         [("/p", "refs/heads/a")])
+    case("bare repository", worktree_entries("worktree /r.git\nbare\n"), [("/r.git", None)])
+    case("blocks", [p for p, _ in blocks(listing)], ["/r", "/r/.worktrees/a b", "/r/.worktrees/c"])
+    for failure in failures:
+        print(f"FAIL {failure}")
+    print("selftest: " + ("ok" if not failures else f"{len(failures)} failure(s)"))
+    return 1 if failures else 0
+
+
 def blocks(text: str) -> Iterator[tuple[str, str]]:
     """(worktree path, block text) for every porcelain block."""
     for raw in re.split(r"\n\s*\n", text):
@@ -205,6 +253,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--selftest"]:
+        sys.exit(selftest())
     try:
         sys.exit(main())
     except Exception:  # noqa: BLE001 -- a signal that exits non-zero takes both guards' exceptions with it

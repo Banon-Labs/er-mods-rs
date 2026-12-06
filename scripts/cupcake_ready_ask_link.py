@@ -645,6 +645,18 @@ def replay(limit: int) -> int:
     return 0
 
 
+def stop_signal(hook) -> None:
+    """The `last_assistant_ready_ask_link` signal, run by scripts/cupcake_stop_signal.py: the facts
+    line for the closing prose run of a turn that ended on it, or nothing."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    verdict = judge(turn.text_runs[-1], hook.events)
+    if verdict is None:
+        return
+    print(facts_line(verdict, hook.events))
+
+
 if __name__ == "__main__":
     if "--selftest" in sys.argv[1:]:
         sys.exit(selftest())

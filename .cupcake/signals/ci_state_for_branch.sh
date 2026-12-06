@@ -24,6 +24,11 @@
 # `name=state` list. Nothing is emitted when there is no repo, no gh, or no PR -- an absent signal
 # must never be read as an assertion about CI.
 #
+# The verdict is `cupcake_ci_running_claim.ci_verdict`, the same reduction the mergeable Stop guard
+# (`last_assistant_mergeable_claim.sh`) uses: `PASS` only when every row that ran is `SUCCESS`. A
+# skipped or neutral job is reported in the summary but never decides the verdict, or a PR whose
+# only relevant job skipped would read as pass on the strength of a job that never ran.
+#
 # Why it is safe to run every PROMPT: one `gh pr checks` against the current branch, bounded to a
 # few seconds, and it fails open on every error path. It does not push, edit, merge or comment.
 set -uo pipefail
@@ -49,40 +54,7 @@ fi
 
 number="$(gh pr view "$branch" --json number -q .number 2>/dev/null)" || number="0"
 
-printf 'CISTATE:%s:%s:' "$branch" "${number:-0}"
-printf '%s' "$rows" | python3 -c '
-import json, sys
-
-try:
-    rows = json.load(sys.stdin)
-except Exception:
-    print("UNKNOWN:check rows did not parse")
-    raise SystemExit(0)
-
-if not rows:
-    print("UNKNOWN:no check rows")
-    raise SystemExit(0)
-
-# Skipping is not a failure and not a pass -- it is a job that had nothing to do. It is reported in
-# the summary but never decides the verdict, or a PR whose only relevant job skipped would read as
-# pass on the strength of a job that never ran.
-def norm(state):
-    return (state or "").upper()
-
-states = [norm(r.get("state")) for r in rows]
-failing = [s for s in states if s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED")]
-pending = [s for s in states if s in ("PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED")]
-passing = [s for s in states if s in ("SUCCESS", "PASS", "NEUTRAL")]
-
-if failing:
-    verdict = "FAIL"
-elif pending:
-    verdict = "PENDING"
-elif passing:
-    verdict = "PASS"
-else:
-    verdict = "UNKNOWN"
-
-summary = ",".join("%s=%s" % (r.get("name", "?"), norm(r.get("state")).lower()) for r in rows)
-print("%s:%s" % (verdict, summary[:400]))
-'
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+verdict="$(printf '%s' "$rows" | python3 "$repo_root/scripts/cupcake_ci_running_claim.py" --ci-verdict --summary 2>/dev/null)" || verdict=""
+[ -n "$verdict" ] || verdict="UNKNOWN:the verdict helper did not answer"
+printf 'CISTATE:%s:%s:%s\n' "$branch" "${number:-0}" "$verdict"

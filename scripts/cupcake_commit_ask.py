@@ -289,12 +289,11 @@ class Measurer:
         found: dict[str, str] = {}
         proc = self._git(["worktree", "list", "--porcelain"], repo) if os.path.isdir(repo) else None
         if proc is not None and proc.returncode == 0:
-            path = None
-            for line in proc.stdout.splitlines():
-                if line.startswith("worktree "):
-                    path = line[len("worktree "):]
-                elif line.startswith("branch refs/heads/") and path:
-                    found[line[len("branch refs/heads/"):]] = path
+            from cupcake_worktree_branches import worktree_entries
+
+            for path, ref in worktree_entries(proc.stdout):
+                if path and ref and ref.startswith("refs/heads/"):
+                    found[ref[len("refs/heads/"):]] = path
         self._worktrees[repo] = found
         return found
 
@@ -757,6 +756,15 @@ def replay(limit: int) -> int:
         print(f"{sid} turn {i} {stamp} {labels}: {sentence[:200]}")
     print(f"replay: {len(hits)} of {judged} closing messages in {files} transcripts would halt")
     return 0
+
+
+def stop_signal(hook) -> None:
+    """The `last_assistant_commit_ask` signal, run by scripts/cupcake_stop_signal.py: the facts line
+    for this transcript's closing message, or nothing."""
+    verdict = judge_events(hook.events)
+    if verdict is None:
+        return
+    print(facts_line(verdict))
 
 
 if __name__ == "__main__":
