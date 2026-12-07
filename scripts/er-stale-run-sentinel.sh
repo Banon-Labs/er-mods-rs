@@ -211,7 +211,6 @@ INERT_TOP_LEVEL = {
     ".github",        # workflow files
     ".githooks",      # git hooks
     ".claude",        # Claude Code settings, skills, and agent worktrees
-    ".agents",        # agent configuration
 }
 
 
