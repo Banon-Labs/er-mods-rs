@@ -334,6 +334,8 @@ portable	-	cupcake_negated_opener.py --selftest	classifier cases held in the scr
 portable	-	cupcake_ready_ask_link.py --selftest	classifier and transcript cases held in the script; source/text only, no game image, no network	policy
 portable	-	cupcake_commit_ask.py --selftest	classifier and transcript cases held in the script, plus throwaway git repos it makes in a temp dir; needs only git, no game image, no network	policy
 portable	-	cupcake_worktree_remove_dirty.py --selftest	command-parsing cases held in the script, plus a throwaway git repo of worktrees it makes in a temp dir; needs only git, no game image, no network	policy
+portable	-	worktree-ledger.py --selftest	throwaway git repos of worktrees it makes in a temp dir, PR lookups stubbed; needs only git, no game image, no network (measured with an empty HOME, under 1 s)	policy
+portable	-	cupcake_merged_worktree.py --selftest	classifier and transcript cases held in the script; needs only git, no game image, no network (measured with an empty HOME, under 1 s)	policy
 portable	-	test-inline-user-command-signal.py	drives the signal script over transcripts it writes to a temp dir; source/text only	policy
 portable	-	test-authorize-run-stamp-signal.py	a throwaway git repo with fixture run-root and game-dir logs, plus this checkout's own HEAD and worktree list; no game, no network	policy
 portable	-	test-live-er-run-signal.py	runs the real signal and sentinel against a throwaway profile; needs opa, no game	policy

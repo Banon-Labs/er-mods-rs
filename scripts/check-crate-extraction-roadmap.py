@@ -73,7 +73,7 @@ NOT_LEDGERED = (
 # its extracted crate is the refactor working, not a missing function. The caller side is still
 # checked against `SOURCE` alone: an edge is only an edge while the product still drives it.
 DEFINITION_ROOTS = (SOURCE, ROOT / "crates/er-quit-menu-core/src")
-ROADMAP = ROOT / "docs/plans/crate-extraction-execution-roadmap.md"
+ROADMAP = ROOT / "docs/crate-extraction-ledger.md"
 ROW = re.compile(r"^\| `([^`]+\.rs)` \| ([0-9,]+) \|", re.MULTILINE)
 TOTAL = re.compile(r"^\| all ledgered source \| ([0-9,]+) \| ([0-9,]+) \|$", re.MULTILINE)
 FORBIDDEN_OWNERSHIP = re.compile(

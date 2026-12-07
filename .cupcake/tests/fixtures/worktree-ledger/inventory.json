@@ -1,0 +1,12 @@
+{
+ "measured_at": 1764000000,
+ "warnings": [],
+ "entries": [
+  {"path": "/r", "branch": "main", "verdict": "main", "last_activity": 1700000000},
+  {"path": "/r/.worktrees/done", "branch": "feat/done-thing", "verdict": "remove", "last_activity": 1700000000},
+  {"path": "/r/.worktrees/done-too", "branch": null, "verdict": "remove", "last_activity": 1700000000},
+  {"path": "/r/.worktrees/half", "branch": "feat/half-thing", "verdict": "review", "last_activity": 1700000000},
+  {"path": "/r/.worktrees/gate", "branch": null, "verdict": "pinned", "last_activity": 1700000000},
+  {"path": "/r/.worktrees/busy", "branch": "feat/busy-thing", "verdict": "active", "last_activity": 1700000000}
+ ]
+}

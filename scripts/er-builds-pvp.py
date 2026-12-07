@@ -167,6 +167,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import er_corpus  # noqa: E402  the corpus floor every mirror read goes through
+import er_mem  # noqa: E402  MemAvailable, read before the --units scheduler forks its next row
 CACHE = Path.home() / ".cache/er-build-planner"
 
 
@@ -2113,17 +2114,6 @@ UNITS_OUTPUT_FLAGS = frozenset({"jobs", "units", "min_free_gib", "json", "sort",
 UNITS_STAMP_EXTRA = ""
 
 
-def mem_available_gib() -> float | None:
-    try:
-        with open("/proc/meminfo") as fh:
-            for line in fh:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) / 2 ** 20
-    except OSError:
-        pass
-    return None
-
-
 def source_closure(entry: Path, here: Path = HERE) -> list[Path]:
     """`entry` and every script of `here` it can load, transitively: a string literal naming
     `X.py`, or `X` where `here/X.py` exists (what `_sibling`, `_load` and
@@ -2252,7 +2242,7 @@ def units_map(fn, units: Units, phase: str, items, jobs: int, min_free: float, l
     n_done, t_start = 0, time.time()
 
     def low():
-        return (mem_available_gib() or min_free) < min_free
+        return er_mem.memory_low(min_free)
     gc.collect()
     gc.freeze()
     try:

@@ -36,21 +36,15 @@ IGNORED_FILES = {
     # readiness primitive that can replace a sampling rate, and the event-driven alternative
     # (ptrace stops) is exactly what this tier avoids so it cannot perturb the game.
     Path("scripts/wine-thread-death-watch.py"),
-    # Steam lobby probe. Its `time.sleep` is a sample period, for the same reason as the
-    # profiler above: `RequestLobbyList` results arrive through a callback that lives inside
-    # ersc.dll's Themida-virtualised region, so there is nothing to hook for "results are ready"
-    # and no readiness primitive exists to replace re-reading at a fixed rate. It stops on a real
-    # observation -- the oracle document differing from its previous contents -- and its deadline
-    # is a backstop, never the synchronisation.
-    Path("scripts/frida-hunt-drive-query.py"),
-    # Lobby band census over the Steam API directly, same class: its `time.sleep` paces
+    # Lobby band census over the Steam API directly, same class as the profiler above: its `time.sleep` paces
     # `SteamAPI_RunCallbacks` while a `RequestLobbyList` call completes (20 s deadline as a
     # backstop), spaces the per-band queries, and is the census sample period itself.
     Path("scripts/er-lobby-bands.py"),
     # Stack sampler for a wedged game, same class as wine-thread-death-watch.py above: its
     # `time.sleep` is the CPU sample period, and its stop condition is an observed state (the
     # process flatlining, or its leader going Z), never a timer. There is no readiness primitive
-    # for "the game has stopped doing work" -- measuring whether it has is the tool.
+    # for "the game has stopped doing work" -- measuring whether it has is the tool. Its `--sample`
+    # mode yields rather than sleeps while it waits for a syscall stop, under a wall-clock budget.
     Path("scripts/er-wedge-stacks.py"),
     # Boot timer, same class as the samplers above: its `time.sleep` is the sample period, and its
     # stop condition is a real observation -- `WorldChrMan -> mainPlayerIns` becoming non-null in
@@ -75,7 +69,8 @@ IGNORED_FILES = {
     # this agent or the player causes. The case the watchdog exists for is the one neither does:
     # Seamless ending its own attempt ("Failed to invade. Could not invade host of session",
     # measured 2026-09-08) and returning the session to idle from code with no identified writer,
-    # the same wall the frida lobby probe above ran into. Reading the word is the only
+    # the same wall a frida lobby probe ran into: `RequestLobbyList` results arrive through a
+    # callback inside ersc.dll's Themida-virtualised region. Reading the word is the only
     # detector, and inside Frida's JS runtime `setTimeout` is the only non-blocking way to read it
     # again -- `Thread.sleep` would block the agent thread, which is strictly worse.
     #
@@ -108,7 +103,10 @@ IGNORED_FILES = {
     #   short, the same wait as attack similarity's guard.
     # - the PvP build ranking's `--units` scheduler re-reads `MemAvailable` before it forks its next
     #   row while memory is short and nothing of its own is running, the same wait again.
+    # - `er_mem.wait_for_memory` is that wait, shared: the true-combo worker calls it, and its sleep
+    #   is the re-read period of a figure the kernel sends no event for.
     Path("scripts/er-mechanics-attack-similarity.py"),
+    Path("scripts/er_mem.py"),
     Path("scripts/er-builds-pvp.py"),
     Path("scripts/er-mechanics-resume.py"),
     Path("scripts/er-mechanics-pool-lock.py"),

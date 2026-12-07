@@ -65,6 +65,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_run_lib  # noqa: E402 -- sibling module, found through the line above
+
 PROC = "/proc"
 IMAGE_BASE = 0x140000000
 GAME_MAN_SINGLETON_VA = 0x143D709A8  # 2.7.2.0; 1.17 had it at 0x143D6D988, 1.16.2 at 0x143d69918
@@ -79,19 +82,9 @@ CONNECTED = "--WP-CONNECTED--"
 
 def find_pid(name: str) -> int | None:
     """Resolve a process by `comm`. Not pgrep: the repo guard blocks it and it
-    false-negatives on this box. `comm` is kernel-truncated to 15 chars."""
-    want = name.lower()
-    for entry in os.listdir(PROC):
-        if not entry.isdigit():
-            continue
-        try:
-            with open(f"{PROC}/{entry}/comm", encoding="utf-8", errors="replace") as fh:
-                comm = fh.read().strip().lower()
-        except OSError:
-            continue
-        if comm and (comm == want or want.startswith(comm) or comm.startswith(want[:15])):
-            return int(entry)
-    return None
+    false-negatives on this box. `comm` is kernel-truncated to 15 chars
+    (`er_run_lib.find_pid_by_name`)."""
+    return er_run_lib.find_pid_by_name(name)
 
 
 def read_mem(pid: int, addr: int, size: int) -> bytes | None:

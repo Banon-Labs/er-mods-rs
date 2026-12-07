@@ -391,7 +391,7 @@ This entry became true on 2026-09-11, when `er-quit-menu` stopped being a harnes
 evidence = "crates/er-build-import/src/lib.rs:23; crates/er-quit-menu-core/src/game_task.rs"
 
 # THE FORK'S FOUR ROWS, DELETED 2026-09-20 WITH THE PACKAGE (phase 3 of
-# `docs/plans/menus-and-saves-consolidation.md`).
+# `git show 7ecb564f:docs/plans/menus-and-saves-consolidation.md`).
 #
 # `er-quit-rows` held four rows here -- `duplicate-owner` against `er-quickload`, `diagnostic-drive`
 # against `er-reload-trace`, `drives-input` against `er-input-harness`, and a `[[shared]]` union row

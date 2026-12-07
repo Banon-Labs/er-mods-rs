@@ -38,16 +38,8 @@ from pathlib import Path
 G = 2**30
 
 
-def mem_available():
-    """MemAvailable in bytes, None where /proc/meminfo has none."""
-    try:
-        with open('/proc/meminfo') as f:
-            for ln in f:
-                if ln.startswith('MemAvailable:'):
-                    return int(ln.split()[1]) * 1024
-    except (OSError, ValueError):
-        pass
-    return None
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from er_mem import mem_available  # noqa: E402 -- MemAvailable in bytes, None where there is none
 
 
 def group_alive(pgid):
