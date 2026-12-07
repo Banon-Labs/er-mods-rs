@@ -59,7 +59,7 @@ resolved` column names the one that produced it.
    +18. If a caller C is already mapped to C', then F' is whatever C' calls in the same position.
    Alignment is by **call index**, not byte offset, and both bodies must contain the same number of
    calls, or the tool declines. Several targets got 2-10 independently agreeing callers.
-3. **RTTI vtable slot** (`scripts/find-1170-vtable-by-rtti.py`, written for this sweep) -- +11.
+3. **RTTI vtable slot** (`scripts/find-1170-vtable-by-rtti.py`, written for this sweep; deleted 2026-12-05, `scripts/er-rtti-map.py --image <image> --filter <name>` answers the same name -> vtable question) -- +11.
    Follows the compiler's own record: decorated class name -> TypeDescriptor -> Complete Object
    Locator -> the qword at `vtable-8`. Exact, with no similarity metric anywhere in the chain. It
    re-derives all ten known 1.16.2 vtables correctly, which is its self-test.
@@ -316,7 +316,7 @@ comment lines**, at exit 0, with nothing on stderr naming them. That prose is wh
 records why addresses were removed or deliberately refused. Fixed: comments and blanks now carry in
 original order, and `--tsv` twice is byte-idempotent.
 
-**3. `scripts/pair-object-field-drift.py` reports the wrong insertion point.** For `ChrIns` it says
+**3. `scripts/pair-object-field-drift.py` (now `scripts/compare-fn-shape.py --drift`) reports the wrong insertion point.** For `ChrIns` it says
 `0x390` and claims `0x390/0x398/0x3a0/0x3a8/0x3b0` all moved `+8`. They did not -- following it
 would mis-shift five live pointer fields. It masks numeric literals before `difflib`, so a run of
 identical `mov qword [rdi+X], r15` null stores is unalignable and it charges the extra store to the

@@ -170,7 +170,7 @@ DEFERRAL_RE = re.compile(DEFERRAL_PATTERN, re.IGNORECASE)
 # must itself say it is blocked on or waiting for something. The answered prompt is found by walking
 # back over Stop-hook feedback, and a sentence that only says some work is still running (which
 # no_unexplained_running_tasks requires) is not pending work in such a reply. Replayed over 960 Stop
-# boundaries (scripts/audit-idle-hold-replay.py): 15 of 28 halts were such answers and now pass; no
+# boundaries (scripts/cupcake_replay.py idle-hold): 15 of 28 halts were such answers and now pass; no
 # boundary halts that did not before.
 TASK_NOTIFICATION_PROMPT_RE = re.compile(r"<task-notification>", re.IGNORECASE)
 # "Blocked on" or "waiting for" said of the turn: heading a sentence or clause, or after a subject

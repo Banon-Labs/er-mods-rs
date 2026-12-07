@@ -6,7 +6,7 @@ and put a roof on it.
 
 Input is the scene `assemble-msb-building.py` builds. Every dimension below was measured in the
 local frame of the tower part `AEG004_501_1200` (x across the nave, y up, z along it, from the
-facade at z~0 to the east wall at z~40) with `building-plan.py` and `wall-elevation.py`:
+facade at z~0 to the east wall at z~40) with `measure.py plan` and `measure.py elevation`:
 
 - both arcades stand on a 6 m bay grid, piers centred at z = 9, 15, 21, 27, 33, arches springing
   at y 7 with crowns near y 10, wall tops near y 13; arcade walls are 1 m thick at x -5.38 / 5.48;

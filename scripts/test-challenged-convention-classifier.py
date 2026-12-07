@@ -7,8 +7,8 @@ that feeds it has drifted into calling every question a challenge, which is the 
 makes a guard get switched off.
 
 It imports `scripts/cupcake_challenged_convention.py`, the single definition that
-`.cupcake/signals/last_assistant_challenged_convention.sh` and
-`scripts/audit-challenged-convention-false-positives.py` also use, so the test cannot pass against
+`.cupcake/signals/last_assistant_challenged_convention.sh` and, through that signal,
+`scripts/cupcake_replay.py challenged-convention` also use, so the test cannot pass against
 a classifier production does not run.
 
 Four things are pinned:

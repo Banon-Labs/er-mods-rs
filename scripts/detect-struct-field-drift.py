@@ -61,7 +61,7 @@ Usage
     --check-extents --pairs <tsv>  prove the DECODED leaf extents against two independent
                                    witnesses: the linker's own `.pdata` table and Ghidra 1.16.2
 
-ORDER: --scan, then --attribute (needs `bash scripts/ghidra/mcp-up-1162.sh`), then --report.
+ORDER: --scan, then --attribute (needs `bash scripts/ghidra/mcp-up.sh 1162`), then --report.
 `--scan` and `--find-displacement` decode ~29 MB of function bodies on each side; background them.
 Everything else reads cached output under `--out-dir`.
 
@@ -695,7 +695,7 @@ def check_extents(args) -> int:
     reported separately: it is not a failure of the extent rule, it is a reminder that not every
     row in the pair tables names a function entry.
 
-    Needs `bash scripts/ghidra/mcp-up-1162.sh`.
+    Needs `bash scripts/ghidra/mcp-up.sh 1162`.
     """
     _ensure_capstone()
     sys.path.insert(0, str(ROOT / "scripts" / "ghidra"))
@@ -1430,7 +1430,7 @@ def report(args) -> int:
     if not attributed_path.is_file():
         raise SystemExit(
             f"no attribution at {attributed_path}; run --attribute first (it needs the Ghidra "
-            "daemon: bash scripts/ghidra/mcp-up-1162.sh)"
+            "daemon: bash scripts/ghidra/mcp-up.sh 1162)"
         )
     by_type = json.loads(attributed_path.read_text(encoding="utf-8"))
     per_function = json.loads((args.out_dir / "drift-functions.json").read_text(encoding="utf-8"))

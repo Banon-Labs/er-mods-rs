@@ -31,11 +31,8 @@ Exit status is 1 when any VA fails to match, so this can back a docs/RE claim.
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import shutil
-import socket
-import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -77,27 +74,14 @@ class McpUnavailable(RuntimeError):
 
 
 def mcp_query(method: str, params: dict, port: int) -> dict:
-    """Same framing as scripts/ghidra/mcp_query.py: 4-byte be length + JSON."""
-    request = json.dumps({"id": "1", "method": method, "params": params}).encode()
+    """`scripts/ghidra/mcp_query.query`, with an unreachable daemon raised as `McpUnavailable`."""
+    sys.path.insert(0, str(REPO_ROOT / "scripts" / "ghidra"))
+    from mcp_query import query  # noqa: PLC0415 - repo-local, found through the line above
+
     try:
-        with socket.create_connection(("localhost", port), timeout=SUBPROCESS_TIMEOUT_SECONDS) as sock:
-            sock.sendall(struct.pack(">I", len(request)) + request)
-            header = b""
-            while len(header) < 4:
-                chunk = sock.recv(4 - len(header))
-                if not chunk:
-                    raise McpUnavailable("daemon closed the connection reading the length")
-                header += chunk
-            remaining = struct.unpack(">I", header)[0]
-            body = b""
-            while len(body) < remaining:
-                chunk = sock.recv(min(65536, remaining - len(body)))
-                if not chunk:
-                    raise McpUnavailable("daemon closed the connection reading the body")
-                body += chunk
+        return query(method, params, port=port, timeout=SUBPROCESS_TIMEOUT_SECONDS)
     except OSError as error:
         raise McpUnavailable(f"cannot reach the 1.16.2 MCP daemon on :{port} ({error})") from error
-    return json.loads(body.decode("utf-8", "replace"))
 
 
 def dump_instructions(va: int, count: int, port: int) -> list[tuple[int, str]]:
@@ -264,7 +248,7 @@ def main() -> int:
             ok, detail = compare(va, args.count, image, args.port)
         except McpUnavailable as error:
             print(f"{hex(va)}  SKIP  {error}")
-            print("       bring the daemon up with: bash scripts/ghidra/mcp-up-1162.sh")
+            print("       bring the daemon up with: bash scripts/ghidra/mcp-up.sh 1162")
             failures += 1
             continue
         print(f"{hex(va)}  {'MATCH' if ok else 'MISMATCH'}  {detail}")

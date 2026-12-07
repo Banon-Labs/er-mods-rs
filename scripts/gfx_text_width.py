@@ -25,6 +25,9 @@ import os
 import struct
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gfx_swf  # noqa: E402
+
 DEFAULT_FONT_ROOT = "/home/banon/er-extract/LOOK_HERE_ALL_ASSETS_20260713/font"
 DEFAULT_LANG = "eu_std"
 # DefineFont3 coordinates are 20x finer than DefineFont2's 1024-unit em square.
@@ -44,23 +47,8 @@ def iter_tags(data):
     """Yield (code, body_offset, body_len) for each top-level tag in a GFX/SWF movie."""
     if data[:3] not in (b"GFX", b"FWS"):
         raise SystemExit(f"not an uncompressed GFX/SWF movie (magic {data[:3]!r})")
-    # header: magic(3) version(1) file_len(4) then RECT + frame rate + frame count
-    pos = 8
-    nbits = data[pos] >> 3
-    rect_bits = 5 + 4 * nbits
-    pos += (rect_bits + 7) // 8
-    pos += 4  # frame rate (8.8) + frame count
-    while pos + 2 <= len(data):
-        th = struct.unpack_from("<H", data, pos)[0]
-        code, ln = th >> 6, th & 0x3F
-        pos += 2
-        if ln == 0x3F:
-            ln = struct.unpack_from("<I", data, pos)[0]
-            pos += 4
-        yield code, pos, ln
-        pos += ln
-        if code == 0:
-            return
+    for code, body, length, _ in gfx_swf.iter_tags(data, gfx_swf.tags_start(data), len(data)):
+        yield code, body, length
 
 
 def parse_font3(data, body, length):

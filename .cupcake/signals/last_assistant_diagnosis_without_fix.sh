@@ -661,8 +661,8 @@ UNCHECKED_RE = re.compile(
 UNCHECKED_RUNTIME_RE = re.compile(
     r"\bin[- ]game\b|\bruntime\b|\blive\b|\blaunch(?:ed|ing)?\b|\brun(?:ning)?\s+(?:it|the\s+game)\b"
     r"|\bon\s+hardware\b|\bthe\s+next\s+run\b|\ba\s+(?:live\s+)?run\b|\bon\s+ci\b|\bin\s+ci\b"
-    # A condition only a multiplayer run produces (scripts/audit-diagnosis-signal-false-positives.py
-    # --rule=unchecked).
+    # A condition only a multiplayer run produces (scripts/cupcake_replay.py diagnosis
+    # --arm unchecked).
     r"|\bpeers?\b|\bonly\s+(?:happens|occurs|fires|shows\s+up)\b",
     re.IGNORECASE,
 )

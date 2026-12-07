@@ -77,7 +77,7 @@
 #     user asked for is not the defect.
 #
 #     Tuned against the transcripts rather than guessed, by
-#     scripts/audit-challenged-convention-false-positives.py over 2,699 real turn boundaries from
+#     scripts/cupcake_replay.py challenged-convention over 2,699 real turn boundaries from
 #     the 30 newest session transcripts. The pair halts 3 of them (0.11%), and all three sit in the
 #     one transcript that carries the verbatim corpus -- the session that wrote this file, whose
 #     prompt quotes the three challenges and whose fixtures quote the three defences. Over the other

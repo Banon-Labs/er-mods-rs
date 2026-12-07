@@ -13,7 +13,7 @@ each directory above it, because the images are gitignored and a linked worktree
 An RTTI classmap lists one build's vtable addresses, so the default `--rtti` is picked by the
 image's PE TimeDateStamp: `docs/recon/deobf-rtti-classmap-2720.tsv` for 2.7.2.0 and
 `docs/recon/deobf-rtti-classmap.tsv` for 1.16.2. Any other image gets no RTTI column unless
-`--rtti` names a classmap made from it with `scripts/rtti-scan-all.py <out.tsv> --image <image>`.
+`--rtti` names a classmap made from it with `scripts/er-rtti-map.py --image <image> --out <out.tsv>`.
 """
 
 from __future__ import annotations

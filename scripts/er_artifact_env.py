@@ -180,3 +180,98 @@ def resolve_artifact(
         if candidate.exists():
             return candidate
     return candidates[0] / name
+
+
+def resolve_telemetry(
+    name: str,
+    env_var: str,
+    explicit: Path | None = None,
+    artifact_dir: Path | None = None,
+    *,
+    game_dir: Path | None = None,
+    run_state_root: Path | None = None,
+) -> Path:
+    """Where this run's copy of a once-a-second telemetry file `name` (redirected by `env_var`) is.
+
+    An explicit path wins, then a run directory the caller names, then the launcher's own redirect.
+    Otherwise the newest copy among every run directory and the game directory: the DLL rewrites
+    its file once a second, so the newest one is the run that is writing now, and an older copy is
+    a finished run's last word. `game_dir` and `run_state_root` default to er_run_lib's (imported
+    here rather than at the top, so loading this module still pulls in nothing).
+    """
+    if explicit is not None:
+        return explicit
+    if game_dir is None or run_state_root is None:
+        import er_run_lib
+
+        game_dir = er_run_lib.game_dir() if game_dir is None else game_dir
+        run_state_root = er_run_lib.RUN_STATE_ROOT if run_state_root is None else run_state_root
+    if artifact_dir is not None:
+        return resolve_artifact(name, game_dir, prefer=artifact_dir)
+    if os.environ.get(env_var):
+        return Path(os.environ[env_var])
+    candidates = []
+    if os.environ.get(RUN_ARTIFACT_DIR_ENV):
+        candidates.append(Path(os.environ[RUN_ARTIFACT_DIR_ENV]) / name)
+    if run_state_root.is_dir():
+        candidates.extend(run_state_root.glob(f"*/{name}"))
+    candidates.append(game_dir / name)
+    newest: tuple[float, Path] | None = None
+    for candidate in candidates:
+        try:
+            mtime = candidate.stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or mtime > newest[0]:
+            newest = (mtime, candidate)
+    return newest[1] if newest is not None else game_dir / name
+
+
+def selftest() -> int:
+    """`resolve_telemetry`'s order, on temporary directories and a scrubbed environment."""
+    import tempfile
+
+    failures = []
+    name, env_var = "t.json", "ER_ARTIFACT_ENV_SELFTEST_TELEMETRY_PATH"
+    saved = {k: os.environ.pop(k, None) for k in (env_var, RUN_ARTIFACT_DIR_ENV, "ER_QUICKLOAD_TELEMETRY_PATH")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            game, runs, run_dir = Path(tmp, "game"), Path(tmp, "runs"), Path(tmp, "runs", "r2")
+            game.mkdir()
+            Path(runs, "r1").mkdir(parents=True)
+            run_dir.mkdir()
+
+            def resolve(*args):
+                return resolve_telemetry(name, env_var, *args, game_dir=game, run_state_root=runs)
+
+            def case(label, ok):
+                if not ok:
+                    failures.append(label)
+
+            case("nothing on disk falls back to the game directory", resolve() == game / name)
+            case("an explicit path wins", resolve(Path("/x.json"), run_dir) == Path("/x.json"))
+            (game / name).write_text("{}")
+            os.utime(game / name, (1000, 1000))
+            (runs / "r1" / name).write_text("{}")
+            os.utime(runs / "r1" / name, (2000, 2000))
+            case("the newest copy wins", resolve() == runs / "r1" / name)
+            case("a named run dir without a copy falls through to the game copy",
+                 resolve(None, run_dir) == game / name)
+            os.environ[env_var] = "/redirected.json"
+            case("the launcher's redirect beats the newest copy", resolve() == Path("/redirected.json"))
+            case("a named run dir beats the redirect", resolve(None, runs / "r1") == runs / "r1" / name)
+    finally:
+        for key, value in saved.items():
+            os.environ.pop(key, None)
+            if value is not None:
+                os.environ[key] = value
+    for label in failures:
+        print(f"FAIL {label}")
+    print("selftest: " + ("FAILED" if failures else "ok"))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(selftest() if sys.argv[1:] == ["--selftest"] else (print("usage: er_artifact_env.py --selftest") or 2))

@@ -14,11 +14,13 @@ Find which ER PC save (`.sl2`/`.co2`) contains a named character, and get the ex
 ```bash
 python3 scripts/find-save-char.py <root-dir> '<in-game name>' [--exact] [--json] [--no-cache]
 python3 scripts/find-save-char.py --clear-cache   # wipe the decode cache, exit 0
-# wrapper (adds uv/pythonpath niceties if needed):
-bash scripts/find-save-char.sh <root-dir> '<in-game name>' [--exact] [--json]
+python3 scripts/find-save-char.py --all [<root-dir>] [--ext sl2|co2|both] [--json]   # every valid (file, slot)
 ```
 
-- `<root-dir>` — searched **recursively** for `ER0000.sl2`/`ER0000.co2`. The save-manager corpus root is `"$ER_SAVE_CORPUS_ROOT"` (default `/mnt/a/Code Projects/Elden Ring Save Manager/data/save-files`). Pass the live APPDATA save dir instead when the character is your current live save (`/mnt/c/Users/$USER/AppData/Roaming/EldenRing/<steamid>/`).
+`--all` takes no name: it lists every occupied slot (name non-empty, level above 0) under the root
+(default `$ER_SAVE_CORPUS_ROOT`), and catalogs files with none as skipped.
+
+- `<root-dir>` — searched **recursively** for `ER0000.sl2`/`ER0000.co2`. The save-manager corpus root is `"$ER_SAVE_CORPUS_ROOT"`; the repo's own `save-files/` is another corpus. Pass the live APPDATA save dir instead when the character is your current live save (`$HOME/.local/share/Steam/steamapps/compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing/<steamid>/`).
 - `<in-game name>` — matched **case-insensitive substring** by default (so `Bean` finds `Arcane Bean`, `Dexy Bean`, ...). Add `--exact` for an exact name match. Search the most specific token first (e.g. `Bonky` before `Bean`) to disambiguate.
 - `--json` — machine-readable `{query, exact, matches:[{abspath, slot, name, level, runes, ext}...]}`. Streams each human-line match as its file decodes (safe to background-launch and tail).
 

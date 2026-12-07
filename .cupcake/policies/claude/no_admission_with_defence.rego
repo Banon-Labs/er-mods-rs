@@ -91,7 +91,7 @@
 #       * an admission followed by a correction the user asked for, which `solicited` clears.
 #
 #     Tuned against the transcripts rather than guessed, by
-#     scripts/audit-admission-with-defence-false-positives.py. Over all 74 transcripts this repo has
+#     scripts/cupcake_replay.py admission-with-defence. Over all 74 transcripts this repo has
 #     produced it halts 1 of 1983 real turn boundaries (0.05%), against 0.10% for the neighbouring
 #     narrated-action guard measured the same way. The one hit is the verbatim instance above, and
 #     it was read rather than counted: the turn admitted the omission, excused it, and then argued
