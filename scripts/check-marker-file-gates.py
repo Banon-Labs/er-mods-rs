@@ -75,15 +75,16 @@ BASELINE_PATH = AUTO_DIR / "marker_file_gate_baseline.json"
 POLICY_PATH = AUTO_DIR / "marker_file_gate_policy.rego"
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# One dialect, not another ad-HOC stripper. `code_only` lives in `scripts/rva_symbols.py` and is
-# shared with `check-reload-trace-policy.py`, `check-stale-rva-calls.py` and `audit-ungated-game-addresses.py`.
-# A private blanker is exactly what went wrong in `audit-1170-gate-bypass.py`, whose own stripper did
-# not know a Rust char literal from a lifetime and erased live code in 42 files. Do not grow a fourth.
+# One dialect, not another ad-HOC stripper. `code_only` is `rust_code_only` in
+# `scripts/repo_source_scan.py`, shared with `rva_symbols.py`, `check-reload-trace-policy.py`,
+# `audit-ungated-game-addresses.py` and others. A private blanker is exactly what went wrong in
+# `audit-1170-gate-bypass.py`, whose own stripper did not know a Rust char literal from a lifetime
+# and erased live code in 42 files. Do not grow another.
 try:  # noqa: E402 - repo-local; the sys.path line above is what makes it work
-    from rva_symbols import code_only
+    from repo_source_scan import rust_code_only as code_only, rust_source_files
 except ImportError as missing:  # a shared reader that cannot load must stop the gate, not degrade
     raise ImportError(
-        "scripts/rva_symbols.py could not be imported, so comments and string bodies cannot be "
+        "scripts/repo_source_scan.py could not be imported, so comments and string bodies cannot be "
         "blanked before matching. Without it this gate classifies functions from prose and drops "
         "real `.exists()` toggles whose statement carries a trailing comment. Fix the import "
         "rather than restoring a local copy."
@@ -262,7 +263,7 @@ def scan_marker_gates() -> list[MarkerGate]:
     gates: list[MarkerGate] = []
     if not SRC_DIR.exists():
         return gates
-    for path in sorted(SRC_DIR.rglob("*.rs")):
+    for path in rust_source_files(SRC_DIR):
         text = path.read_text(encoding="utf-8", errors="replace")
         for toggle in facts_from_text(text)["marker_toggles"]:
             gates.append(

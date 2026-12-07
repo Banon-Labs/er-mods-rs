@@ -51,8 +51,11 @@ SAVE_DOC = _sibling("er-save-planner-doc")
 LINK = _sibling("er-npc-planner-link")
 UPLOAD = LINK.upload
 
-LOGIN_CODE = pathlib.Path("~/.config/er-mods-rs/planner-login-code")
-SERVER_FIELDS = ("id", "author", "views", "revision", "computed")
+sys.path.insert(0, str(HERE))
+import planner_api  # noqa: E402
+
+LOGIN_CODE = planner_api.LOGIN_CODE
+SERVER_FIELDS = planner_api.SERVER_FIELDS
 DAMAGE_STATS = OPT.DAMAGE_STATS
 #: The planner spells Endurance `vit`.
 PLANNER_STAT = {"end": "vit"}

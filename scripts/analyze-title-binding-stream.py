@@ -26,13 +26,17 @@ A "dir" may be a run artifact dir or the game dir (default game dir if a bare or
 from __future__ import annotations
 
 import glob
-import json
 import os
 import statistics
 import sys
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle_common  # noqa: E402
+
+# The native Linux Steam install; the /mnt/c path this used to default to was the retired WSL2 setup.
 DEFAULT_GAME_DIR = os.environ.get(
-    "GAME_DIR", "/mnt/c/SteamLibrary/steamapps/common/ELDEN RING/Game"
+    "GAME_DIR", str(Path.home() / ".local/share/Steam/steamapps/common/ELDEN RING/Game")
 )
 TITLE_FILE = "er-oracle-title-binding.jsonl"
 STREAM_FILE = "er-oracle-stream-overlap.jsonl"
@@ -49,16 +53,7 @@ def _find(d: str, name: str) -> str | None:
 def _rows(path: str | None) -> list[dict]:
     if not path or not os.path.exists(path):
         return []
-    out = []
-    for line in open(path, encoding="utf-8", errors="replace"):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            out.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    return out
+    return oracle_common.read_jsonl(path)
 
 
 def _truthy(v) -> bool:

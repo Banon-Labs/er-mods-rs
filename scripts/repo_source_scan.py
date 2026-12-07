@@ -21,11 +21,20 @@ Not `git ls-files`. Measured and rejected for this family: the tracked set adds 
 `third_party/hudhook/*.rs` these gates deliberately exclude (they would go red on vendored
 upstream code) and drops the untracked `crates/**/*.rs` that sibling agents have in flight (the
 gates would stop seeing uncommitted work). The filesystem walk is the correct input here.
+
+The module also holds the readers that turn a Rust file into "code only" for a text gate:
+`rust_code_only` (a lexer: nested block comments, raw strings, char literals) and
+`rust_code_by_line` (regex passes and a per-line `//` cut). They are two algorithms, not one with a
+flag, because the gates that use each were measured against that algorithm's output and the two
+disagree on nested comments and on a `//` inside a string. Until 2026-12-05 five gates carried
+private copies of these: `rva_symbols.code_only`, the `strip_comments` of check-hook-log-sink and
+check-stale-rva-calls, and the `code_only` of check-fnv1a-owner and check-prologue-bytes.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Iterable, Iterator
 
@@ -55,10 +64,14 @@ NOT_REPO_SOURCE: frozenset[str] = frozenset(
 
 
 def iter_rust_sources(
-    root: Path = REPO_ROOT, also_ignore: Iterable[str] = ()
+    root: Path = REPO_ROOT, also_ignore: Iterable[str] = (), keep: Iterable[str] = ()
 ) -> Iterator[Path]:
-    """Yield every `.rs` under `root`, pruning `NOT_REPO_SOURCE | also_ignore` during the descent."""
-    ignored = NOT_REPO_SOURCE | frozenset(also_ignore)
+    """Yield every `.rs` under `root`, pruning `NOT_REPO_SOURCE | also_ignore` during the descent.
+
+    `keep` takes names back out of `NOT_REPO_SOURCE`, for a gate whose input has always included
+    one of them: the counter census reads `third_party/` because a vendored crate's statics are
+    still declarations, and its verdict must not change because the walk moved here."""
+    ignored = (NOT_REPO_SOURCE - frozenset(keep)) | frozenset(also_ignore)
     for directory, subdirectories, filenames in os.walk(root):
         subdirectories[:] = [name for name in subdirectories if name not in ignored]
         base = Path(directory)
@@ -68,17 +81,256 @@ def iter_rust_sources(
 
 
 def rust_source_files(
-    root: Path = REPO_ROOT, also_ignore: Iterable[str] = ()
+    root: Path = REPO_ROOT, also_ignore: Iterable[str] = (), keep: Iterable[str] = ()
 ) -> list[Path]:
     """Sorted `iter_rust_sources`. The stable order gates report and compare against."""
-    return sorted(iter_rust_sources(root, also_ignore))
+    return sorted(iter_rust_sources(root, also_ignore, keep))
+
+
+# A char literal as check-hook-log-sink and check-stale-rva-calls recognised one: one character or
+# one escape between quotes. A lifetime (`'a`) does not match.
+_SINGLE_CHAR_LITERAL = re.compile(r"'(?:\\.|[^\\'])'")
+
+
+def rust_code_only(
+    text: str,
+    keep_strings: bool = False,
+    *,
+    char_literal: str = "lifetime",
+    raw_string_after_identifier: bool = True,
+) -> str:
+    """`text` with every Rust comment blanked to spaces, offsets and newlines preserved.
+
+    `keep_strings=False` also blanks every string body (the quotes stay): prose and quoted examples
+    that mention an address are not claims on it. `keep_strings=True` keeps them, for a gate whose
+    findings can live in a string -- a ledger path handed to `include_str!`, a hub export looked up
+    with `GetProcAddress(.., b"name\\0")`, a hook call nobody may hide in one.
+
+    Comments and strings are lexed together, because each can quote the other: a `//` inside a
+    string does not open a comment, and a `"` inside a comment does not open a string. Block
+    comments nest, as they do in Rust, and raw strings honour their hash count.
+
+    Two recognition rules differ between the gates that share this lexer, and each is kept as the
+    gate had it:
+      * `char_literal="lifetime"` (rva_symbols): `'\\` runs to the next `'`, `'x'` is a char, and any
+        other `'` is a lifetime and is stepped over. `char_literal="single"` (check-hook-log-sink,
+        check-stale-rva-calls): only `'(?:\\.|[^\\'])'` is a char; `'\\u{..}'` is not.
+      * `raw_string_after_identifier=True`: `r"` / `r#"` opens a raw string wherever it appears,
+        `br"..."` included. `False` (check-stale-rva-calls): only where the `r` does not follow an
+        identifier character.
+    Char literals are never blanked, in either mode.
+    """
+    if char_literal not in ("lifetime", "single"):
+        raise ValueError(f"char_literal must be 'lifetime' or 'single', not {char_literal!r}")
+    out = list(text)
+    i, n = 0, len(text)
+
+    def blank(start: int, stop: int) -> None:
+        for k in range(start, stop):
+            if text[k] != "\n":
+                out[k] = " "
+
+    while i < n:
+        c = text[i]
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            blank(i, end)
+            i = end
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            blank(i, j)
+            i = j
+            continue
+        if (
+            c == "r"
+            and i + 1 < n
+            and text[i + 1] in '#"'
+            and (
+                raw_string_after_identifier
+                or i == 0
+                or not (text[i - 1].isalnum() or text[i - 1] == "_")
+            )
+        ):
+            j = i + 1
+            hashes = 0
+            while j < n and text[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and text[j] == '"':
+                close = '"' + "#" * hashes
+                end = text.find(close, j + 1)
+                if not keep_strings:
+                    blank(j + 1, n if end < 0 else end)
+                i = n if end < 0 else end + len(close)
+                continue
+        if c == '"':
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    if not keep_strings:
+                        out[i] = " "
+                        if i + 1 < n and text[i + 1] != "\n":
+                            out[i + 1] = " "
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    i += 1
+                    break
+                if not keep_strings and text[i] != "\n":
+                    out[i] = " "
+                i += 1
+            continue
+        if c == "'":
+            if char_literal == "single":
+                match = _SINGLE_CHAR_LITERAL.match(text, i)
+                i = match.end() if match else i + 1
+                continue
+            if i + 2 < n and text[i + 1] == "\\":
+                end = text.find("'", i + 2)
+                i = n if end < 0 else end + 1
+                continue
+            if i + 2 < n and text[i + 2] == "'":
+                i += 3
+                continue
+            i += 1  # a lifetime, not a literal
+            continue
+        i += 1
+    return "".join(out)
+
+
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+_RAW_STRING = re.compile(r'(?s)(?:br|r)(?P<hashes>#{0,16})".*?"(?P=hashes)')
+_STRING = re.compile(r'(?s)(?:b)?"(?:\\.|[^"\\])*"')
+
+
+def _blank_match(match: re.Match[str]) -> str:
+    return "".join("\n" if char == "\n" else " " for char in match.group(0))
+
+
+def rust_code_by_line(text: str) -> str:
+    """Comments and string literals removed by three regex passes, then a `//` cut on each line.
+
+    Block comments (first `*/` closes, no nesting), raw and byte-raw strings, then plain and byte
+    strings are blanked with their newlines kept; each line is then cut at its first `//`. Lines
+    are rejoined with `\\n`, so a final newline is dropped (`str.splitlines`). The reader of
+    check-fnv1a-owner and check-prologue-bytes, whose findings are numbers on a line.
+    """
+    text = _BLOCK_COMMENT.sub(_blank_match, text)
+    text = _RAW_STRING.sub(_blank_match, text)
+    text = _STRING.sub(_blank_match, text)
+    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+
+
+# Each expected string below is the output of the private copy the reader replaced, taken from
+# `origin/main` on 2026-12-05 (the copies agreed with these readers on all 1,057 `.rs` files in the
+# tree that day): "scan" is rva_symbols.code_only, "sink" check-hook-log-sink's strip_comments,
+# "stale" check-stale-rva-calls', and "lines" the code_only of check-fnv1a-owner and
+# check-prologue-bytes. Case 4 is the one input where `char_literal` changes the answer, and case 5
+# the one where `raw_string_after_identifier` does; a reader that lost either parameter fails here.
+_CODE_READER_CASES = (
+    (
+        'let s = "a // b"; // c',
+        {
+            "scan": 'let s = "      ";     ',
+            "sink": 'let s = "a // b";     ',
+            "stale": 'let s = "a // b";     ',
+            "lines": "let s =         ; ",
+        },
+    ),
+    (
+        "a /* b /* c */ d */ e",
+        {
+            "scan": "a                   e",
+            "sink": "a                   e",
+            "stale": "a                   e",
+            "lines": "a              d */ e",
+        },
+    ),
+    (
+        'x = r#"q // "# + 1; // t',
+        {
+            "scan": 'x = r#"     "# + 1;     ',
+            "sink": 'x = r#"q // "# + 1;     ',
+            "stale": 'x = r#"q // "# + 1;     ',
+            "lines": "x =            + 1; ",
+        },
+    ),
+    (
+        "'\\u{\"}' // c",
+        {
+            "scan": "'\\u{\"}'     ",
+            "sink": "'\\u{\"}' // c",
+            "stale": "'\\u{\"}' // c",
+            "lines": "'\\u{\"}' ",
+        },
+    ),
+    (
+        'br#"x " // y"# z // w',
+        {
+            "scan": 'br#"        "# z     ',
+            "sink": 'br#"x " // y"# z     ',
+            "stale": 'br#"x "              ',
+            "lines": "               z ",
+        },
+    ),
+    (
+        "f::<'a>(&'a x); '\\n' // c",
+        {
+            "scan": "f::<'a>(&'a x); '\\n'     ",
+            "sink": "f::<'a>(&'a x); '\\n'     ",
+            "stale": "f::<'a>(&'a x); '\\n'     ",
+            "lines": "f::<'a>(&'a x); '\\n' ",
+        },
+    ),
+    (
+        'p = "a\\"b"; /* c\n d */ q',
+        {
+            "scan": 'p = "    ";     \n      q',
+            "sink": 'p = "a\\"b";     \n      q',
+            "stale": 'p = "a\\"b";     \n      q',
+            "lines": "p =       ;     \n      q",
+        },
+    ),
+)
+
+
+def _selftest_code_readers(failures: list[str]) -> None:
+    readers = {
+        "scan": rust_code_only,
+        "sink": lambda t: rust_code_only(t, keep_strings=True, char_literal="single"),
+        "stale": lambda t: rust_code_only(
+            t, keep_strings=True, char_literal="single", raw_string_after_identifier=False
+        ),
+        "lines": rust_code_by_line,
+    }
+    for number, (text, expected) in enumerate(_CODE_READER_CASES, 1):
+        for name, want in expected.items():
+            got = readers[name](text)
+            if got != want:
+                failures.append(f"code reader case {number} ({name}): got {got!r}, want {want!r}")
+        if len(rust_code_only(text)) != len(text):
+            failures.append(f"code reader case {number}: rust_code_only changed the length")
+    try:
+        rust_code_only("x", char_literal="other")
+    except ValueError:
+        pass
+    else:
+        failures.append("rust_code_only accepted an unknown char_literal")
 
 
 def _selftest() -> int:
-    """Prove the pruning walk equals the post-filtered enumeration it replaced.
+    """Prove the pruning walk equals the post-filtered enumeration it replaced, and pin the readers.
 
-    Not run from `check.sh` (that file's commit is held behind other work); run it directly:
-    `python3 scripts/repo_source_scan.py --selftest`.
+    Run from `check.sh` beside `rva_symbols.py --selftest`.
     """
     import tempfile
 
@@ -123,6 +375,15 @@ def _selftest() -> int:
         with_docs = {p.relative_to(tree).as_posix() for p in rust_source_files(tree, {"docs"})}
         if with_docs != planted - {"docs/note.rs"}:
             failures.append(f"also_ignore did not drop docs/: {sorted(with_docs)}")
+
+        kept = {
+            p.relative_to(tree).as_posix()
+            for p in rust_source_files(tree, keep={"third_party"})
+        }
+        if kept != planted | {"third_party/hudhook/src/lib.rs"}:
+            failures.append(f"keep did not restore third_party/ alone: {sorted(kept)}")
+
+    _selftest_code_readers(failures)
 
     if failures:
         for line in failures:

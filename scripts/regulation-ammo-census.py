@@ -71,48 +71,16 @@ WEAPON_ITEM_CATEGORY = 0x0000_0000
 
 def _load_regulation_reader():
     """Import `regulation-params.py` despite the hyphen, so the four stages live in one place."""
-    path = Path(__file__).resolve().parent / "regulation-params.py"
-    spec = importlib.util.spec_from_file_location("regulation_params", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import er_sibling
+
+    return er_sibling.load("regulation-params.py")
 
 
 RP = _load_regulation_reader()
-
-
-def locate_regulation() -> Path:
-    explicit = os.environ.get("ER_REGULATION_BIN")
-    if explicit:
-        return Path(explicit)
-    game_dir = os.environ.get("ER_GAME_DIR")
-    if game_dir:
-        return Path(game_dir) / "regulation.bin"
-    home = Path.home()
-    candidates = [
-        home / ".local/share/Steam/steamapps/common/ELDEN RING/Game/regulation.bin",
-        home / ".steam/steam/steamapps/common/ELDEN RING/Game/regulation.bin",
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    raise SystemExit(
-        "regulation.bin not found; set ER_REGULATION_BIN or ER_GAME_DIR. Looked in:\n  "
-        + "\n  ".join(str(c) for c in candidates)
-    )
-
-
-def param_rows(param: bytes) -> list[tuple[int, bytes, int]]:
-    """Row size is not stored; derive it from the gap between consecutive row data offsets."""
-    import struct
-
-    row_count = struct.unpack_from("<H", param, 0x0A)[0]
-    index = [struct.unpack_from("<iiqq", param, 0x40 + i * 24) for i in range(row_count)]
-    offsets = sorted(offset for _, _, offset, _ in index)
-    if len(offsets) < 2:
-        return []
-    row_size = min(b - a for a, b in zip(offsets, offsets[1:]))
-    return [(row_id, param[off : off + row_size], row_size) for row_id, _, off, _ in index]
+locate_regulation = RP.locate_regulation
+#: [(row id, row bytes, row size)]; the size is the smallest gap between row data offsets.
+param_rows = RP.param_row_slices
 
 
 def main() -> int:

@@ -134,7 +134,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # const arithmetic, array elements, range bands -- which is what makes a value key possible at all.
 try:  # noqa: E402 - repo-local; the sys.path line above is what makes it work
     import rva_symbols
-    from rva_symbols import code_only
+    from repo_source_scan import rust_code_only as code_only, rust_source_files
 except ImportError as missing:  # a shared resolver that cannot load must stop the gate, not degrade
     raise ImportError(
         "scripts/rva_symbols.py could not be imported, so hook targets cannot be resolved to "
@@ -221,9 +221,7 @@ def hook_targets(crate_dir: Path) -> dict[str, str]:
     and that two claims spelled differently land on one key.
     """
     targets: dict[str, str] = {}
-    for source in sorted(crate_dir.rglob("*.rs")):
-        if "target" in source.parts:
-            continue
+    for source in rust_source_files(crate_dir):
         try:
             raw = source.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -355,9 +353,7 @@ def crate_hook_mechanism(crate_dir: Path) -> tuple[bool, bool]:
     failure `hook_targets` avoids by blanking comments before it counts a claim.
     """
     bare = union = False
-    for source in sorted(crate_dir.rglob("*.rs")):
-        if "target" in source.parts:
-            continue
+    for source in rust_source_files(crate_dir):
         try:
             text = code_only(source.read_text(encoding="utf-8", errors="replace"))
         except OSError:
@@ -391,9 +387,7 @@ def table_registered_sites(crate_dir: Path, handler: str) -> list[str]:
         return []
     field = re.compile(rf"\b(?:detour|handler)\s*:\s*&?\s*{re.escape(handler)}\b")
     found: list[str] = []
-    for source in sorted(crate_dir.rglob("*.rs")):
-        if "target" in source.parts:
-            continue
+    for source in rust_source_files(crate_dir):
         try:
             text = code_only(source.read_text(encoding="utf-8", errors="replace"))
         except OSError:
@@ -567,9 +561,7 @@ def _registrar_wrappers(dirs: list[Path]) -> WrapperView:
     in_crate: dict[tuple[Path, str], int] = {}
     anywhere: dict[str, int] = {}
     for directory in dirs:
-        for source in sorted(directory.rglob("*.rs")):
-            if "target" in source.parts:
-                continue
+        for source in rust_source_files(directory):
             try:
                 text = code_only(source.read_text(encoding="utf-8", errors="replace"))
             except OSError:
@@ -677,9 +669,7 @@ def _proximity_sites(
     unioned: list[str] = []
     bare: list[str] = []
     symbol = re.compile(rf"\b{re.escape(handler)}\b")
-    for source in sorted(crate_dir.rglob("*.rs")):
-        if "target" in source.parts:
-            continue
+    for source in rust_source_files(crate_dir):
         try:
             lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:

@@ -40,6 +40,7 @@ rows would add ~60 rows that all say the same thing and could go stale.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import shutil
@@ -140,6 +141,8 @@ DEP_PROBES = {
     "ghidra-8767": lambda root: _port_open(8767),
     # capstone's provisioner. No system pip exists here on purpose.
     "uv": lambda root: shutil.which("uv") is not None,
+    # numpy, which the er-mechanics models import at module level; the runner's python has none.
+    "numpy": lambda root: importlib.util.find_spec("numpy") is not None,
     # Lua 5.1 compiler, for the syntax half of check-ai-lua-dialect.py.
     "luac5.1": lambda root: shutil.which("luac5.1") is not None,
     # DXC, for the half of `build-cel-shaders.py --check` that recompiles the shader ports and

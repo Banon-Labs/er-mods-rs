@@ -85,6 +85,7 @@ DETOUR_PATCH_BYTES = 5
 sys.path.insert(0, SCRIPTS)
 import er_game_image  # noqa: E402  (path set above)
 import rva_symbols  # noqa: E402  (path set above)
+from repo_source_scan import rust_code_only as code_only  # noqa: E402  (path set above)
 
 # ---------------------------------------------------------------------------------------------
 # Floors. A matcher that goes blind reports zero findings, which is indistinguishable from a
@@ -124,11 +125,8 @@ DEFINING_CRATES = ("er-hook", "er-game-base")
 
 
 def rust_sources(root=CRATES):
-    out = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d != "target"]
-        out.extend(os.path.join(dirpath, f) for f in filenames if f.endswith(".rs"))
-    return sorted(out)
+    """Every `.rs` under `root` as path strings, sorted as strings: the resolver's own walk."""
+    return rva_symbols.rust_sources(root)
 
 
 def read(path):
@@ -158,7 +156,7 @@ def read_allowlist(source=None, path=ALLOWLIST_RS):
     `binary_search` may not find, which is a refusal the file appears not to make.
     """
     text = read(path) if source is None else source
-    found = ALLOWLIST_DECL.search(rva_symbols.code_only(text))
+    found = ALLOWLIST_DECL.search(code_only(text))
     if found is None:
         raise AllowlistError(
             f"{os.path.relpath(path, ROOT)} declares no `const DETOUR_ALLOWLIST: [u32; N] = [..];`. "
@@ -338,7 +336,7 @@ def installer_spellings(source=None, path=HOOK_RS):
     `Vec::new(`, and the closure swallowed nineteen functions -- including both
     `*_runtime_derived` entry points, whose whole purpose is to not consult the list.
     """
-    code = rva_symbols.code_only(read(path) if source is None else source)
+    code = code_only(read(path) if source is None else source)
     bodies = function_bodies(code)
     owner = {}
     for match in IMPL_HEAD.finditer(code):
@@ -463,7 +461,7 @@ class Scanner:
 
     def text_of(self, path):
         if path not in self.code:
-            self.code[path] = rva_symbols.code_only(read(path))
+            self.code[path] = code_only(read(path))
             self.bodies[path] = function_bodies(self.code[path])
         return self.code[path]
 
@@ -937,7 +935,7 @@ def raw_minhook_sites(root=CRATES, scanner=None):
     for path in rust_sources(root):
         if os.path.relpath(path, root).split(os.sep)[0] == "er-hook":
             continue
-        code = scanner.text_of(path) if scanner else rva_symbols.code_only(read(path))
+        code = scanner.text_of(path) if scanner else code_only(read(path))
         for match in RAW_MINHOOK.finditer(code):
             out.append((path, code.count("\n", 0, match.start()) + 1))
     return out

@@ -50,91 +50,23 @@ BUILD_RS = os.path.join(ROOT, "crates", "er-invasion-warp", "build.rs")
 # Where the version markers live. Parsed rather than copied for the same reason as the RVAs: a
 # second copy of "which string identifies v2.0.0" is how the tool and the build script drift.
 PROLOGUE_BUILD_RS = os.path.join(ROOT, "build-support", "prologue_build.rs")
-ERSC_BASE = 0x180000000
-RELATIVE_INSTALL = "steamapps/common/ELDEN RING/Game/SeamlessCoop/ersc.dll"
-IMAGE_SCN_MEM_EXECUTE = 0x20000000
-IMAGE_SCN_MEM_WRITE = 0x80000000
-# Same cap, and the same reason, as MAX_CONTENT_MATCHES in build-support/prologue_build.rs.
-MAX_MATCHES = 8
-
-
-# ---------------------------------------------------------------------------------------------
-# PE
-# ---------------------------------------------------------------------------------------------
-
-
-class Pe:
-    """The little of PE32+ this needs: sections, RVA->offset, and the real code ranges."""
-
-    def __init__(self, image):
-        self.image = image
-        self.sections = []
-        pe = struct.unpack_from("<I", image, 0x3C)[0]
-        if image[pe : pe + 4] != b"PE\0\0":
-            raise ValueError("not a PE image")
-        count = struct.unpack_from("<H", image, pe + 6)[0]
-        table = pe + 24 + struct.unpack_from("<H", image, pe + 20)[0]
-        for index in range(count):
-            entry = table + 40 * index
-            name = image[entry : entry + 8].rstrip(b"\0").decode("latin1")
-            vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", image, entry + 8)
-            chars = struct.unpack_from("<I", image, entry + 36)[0]
-            self.sections.append((name, vsize, vaddr, rsize, rptr, chars))
-
-    def rva_to_offset(self, rva):
-        for _, vsize, vaddr, rsize, rptr, _ in self.sections:
-            if vaddr <= rva < vaddr + max(vsize, rsize):
-                return rptr + (rva - vaddr)
-        return None
-
-    def bytes_at_va(self, va, length):
-        offset = self.rva_to_offset(va - ERSC_BASE)
-        if offset is None:
-            return None
-        window = self.image[offset : offset + length]
-        return window if len(window) == length else None
-
-    def code_ranges(self):
-        """`(file_offset, length, rva_of_that_offset)` per section holding real compiler-emitted code.
-
-        Executable and not writable. `ersc.dll` keeps most of itself in an Oreans WinLicense VM
-        section (named `ERSC`, `.themida` in older builds) that is 11 MB of ciphertext and
-        is marked writable; scanning it manufactures coincidental hits. Selecting by section
-        characteristics rather than by the name `.text` keeps the rule true if the next build
-        renames things again -- which this one already did once.
-        """
-        ranges = []
-        for _, _, vaddr, rsize, rptr, chars in self.sections:
-            if chars & IMAGE_SCN_MEM_EXECUTE and not chars & IMAGE_SCN_MEM_WRITE:
-                if rptr + rsize <= len(self.image):
-                    ranges.append((rptr, rsize, vaddr))
-        return ranges
-
-    def find(self, pattern, mask=None):
-        """Every VA in real code where `pattern` matches under `mask` (`None` = exact)."""
-        mask = mask if mask is not None else b"\x01" * len(pattern)
-        anchor = pattern[0] if mask[0] else None
-        hits = []
-        for start, length, rva in self.code_ranges():
-            at = start
-            end = start + length - len(pattern)
-            while at <= end and len(hits) < MAX_MATCHES:
-                if anchor is None or self.image[at] == anchor:
-                    window = self.image[at : at + len(pattern)]
-                    if all(not k or window[i] == pattern[i] for i, k in enumerate(mask)):
-                        hits.append(ERSC_BASE + rva + (at - start))
-                at += 1
-        return hits
-
-    def describe(self):
-        pe = struct.unpack_from("<I", self.image, 0x3C)[0]
-        stamp = struct.unpack_from("<I", self.image, pe + 8)[0]
-        version = "unknown"
-        for match in re.finditer(rb"S\0e\0a\0m\0l\0e\0s\0s\0", self.image):
-            text = self.image[match.start() : match.start() + 120].decode("utf-16le", "replace")
-            version = text.split("\x00")[0]
-            break
-        return f"{len(self.image)} bytes, PE timestamp {stamp}, {version!r}"
+# The PE reader ("which sections hold real code", rva -> file offset) and the build resolution
+# (which file is which Seamless build) live in ersc_image.py; this tool is the CLI over them,
+# kept under this name because build-support/prologue_build.rs prints it in build failures.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ersc_image import (  # noqa: E402
+    ERSC_BASE,
+    MAX_MATCHES,
+    RELATIVE_INSTALL,
+    Pe,
+    archive_roots,
+    ersc_candidates,
+    find_installed,
+    load_pe,
+    match_marker,
+    steam_roots,
+    synth_pe,
+)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -238,118 +170,6 @@ def map_by_body(reference, installed, va):
         if hits:
             return hits, f"{len(pattern)}B masked body signature"
     return [], "no match at any signature length"
-
-
-# ---------------------------------------------------------------------------------------------
-# Locating the files
-# ---------------------------------------------------------------------------------------------
-
-
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def archive_roots(repo_root=REPO_ROOT):
-    """Checkouts whose gitignored `vendor-archive/seamless/` may hold earlier builds.
-
-    This checkout first, then the main checkout when this one is a linked worktree. The archive is
-    gitignored, so a worktree under `.worktrees/` starts without one, and a re-pin -- which is
-    exactly the job that wants a worktree -- then cannot find the build it is diffing from. A linked
-    worktree's `.git` is a file reading `gitdir: <main>/.git/worktrees/<name>`, so the main
-    checkout is read off it with no subprocess and no hard-coded path.
-    """
-    roots = [repo_root]
-    marker = os.path.join(repo_root, ".git")
-    if os.path.isfile(marker):
-        try:
-            with open(marker, encoding="utf-8") as handle:
-                line = handle.readline().strip()
-        except OSError:
-            line = ""
-        if line.startswith("gitdir:"):
-            gitdir = os.path.normpath(os.path.join(repo_root, line.split(":", 1)[1].strip()))
-            # <main>/.git/worktrees/<name> -> <main>
-            if os.path.basename(os.path.dirname(gitdir)) == "worktrees":
-                main = os.path.dirname(os.path.dirname(os.path.dirname(gitdir)))
-                if main not in roots:
-                    roots.append(main)
-    return roots
-
-
-def steam_roots():
-    roots = []
-    if os.environ.get("ME3_STEAM_DIR"):
-        roots.append(os.environ["ME3_STEAM_DIR"])
-    home = os.path.expanduser("~")
-    roots.append(os.path.join(home, ".local/share/Steam"))
-    roots.append(os.path.join(home, ".steam/steam"))
-    return roots
-
-
-def find_installed(explicit):
-    """The same resolution order the build script uses, so both agree on which file is 'the' DLL."""
-    if explicit:
-        return explicit if os.path.isfile(explicit) else None
-    if os.environ.get("ER_ERSC_DLL"):
-        path = os.environ["ER_ERSC_DLL"]
-        return path if os.path.isfile(path) else None
-    for root in steam_roots():
-        candidate = os.path.join(root, RELATIVE_INSTALL)
-        if os.path.isfile(candidate):
-            return candidate
-    return None
-
-
-def ersc_candidates(explicit_installed, explicit_reference):
-    """Every file that might be a build of `ersc.dll`, in the order they are tried.
-
-    Both install directories, because the Seamless launcher shuffles them -- `SeamlessCoop/` is the
-    live one and `_SeamlessCoop/` is where the previous build is left -- and the user may
-    downgrade. Which file answers for which pin set is decided by the version marker inside it,
-    never by the directory it happens to sit in. Same rule, and the same reason, as
-    `Image::locate` in `build-support/prologue_build.rs`.
-    """
-    candidates = []
-    for explicit in (explicit_installed, explicit_reference):
-        if explicit:
-            candidates.append(explicit)
-    for variable in ("ER_ERSC_DLL", "ER_ERSC_DLL_REFERENCE"):
-        if os.environ.get(variable):
-            candidates.append(os.environ[variable])
-    for root in steam_roots():
-        game = os.path.join(root, "steamapps/common/ELDEN RING/Game")
-        candidates.append(os.path.join(game, "SeamlessCoop", "ersc.dll"))
-        candidates.append(os.path.join(game, "_SeamlessCoop", "ersc.dll"))
-    # The gitignored reference archive, added 2026-09-02. It is listed last on purpose: the
-    # install directories still answer first, so nothing about which file is "installed"
-    # changes. What it buys is the build the launcher has already overwritten -- the whole
-    # point of the archive is that `_SeamlessCoop/` is a courtesy the next update may not
-    # repeat, and a pin set with nothing to diff against cannot be re-measured at all.
-    # Sorted so the ordering is stable rather than filesystem order.
-    for root in archive_roots():
-        archive = os.path.join(root, "vendor-archive", "seamless")
-        if os.path.isdir(archive):
-            for name in sorted(os.listdir(archive)):
-                if name.startswith("ersc-") and name.endswith(".dll"):
-                    candidates.append(os.path.join(archive, name))
-    seen, ordered = set(), []
-    for candidate in candidates:
-        real = os.path.realpath(candidate)
-        if real not in seen and os.path.isfile(candidate):
-            seen.add(real)
-            ordered.append(candidate)
-    return ordered
-
-
-def load_pe(path):
-    try:
-        with open(path, "rb") as handle:
-            return Pe(handle.read())
-    except (ValueError, struct.error, OSError):
-        return None
-
-
-def match_marker(pe, marker):
-    return marker.encode("utf-16le") in pe.image
 
 
 # ---------------------------------------------------------------------------------------------
@@ -457,34 +277,6 @@ def format_hits(hits):
 # ---------------------------------------------------------------------------------------------
 # Selftest -- no game files, so it runs anywhere
 # ---------------------------------------------------------------------------------------------
-
-
-def synth_pe(payload, decoy):
-    """A minimal PE32+ with one `.text` (exec, not writable) and one packer-style `VM` section
-    (exec and writable). `payload` goes in both, so a locator that does not exclude writable
-    executable sections reports two hits where it must report one."""
-    text_raw, vm_raw = 0x400, 0x600
-    text_rva, vm_rva = 0x1000, 0x2000
-    image = bytearray(0x1000)
-    struct.pack_into("<I", image, 0x3C, 0x80)
-    pe = 0x80
-    image[pe : pe + 4] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", image, pe + 4, 0x8664, 2, 0, 0, 0, 0xF0, 0x2022)
-    struct.pack_into("<H", image, pe + 24, 0x20B)
-    table = pe + 24 + 0xF0
-    for index, (name, rva, ptr, chars) in enumerate(
-        [
-            (b".text", text_rva, text_raw, IMAGE_SCN_MEM_EXECUTE),
-            (b"VM", vm_rva, vm_raw, IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE),
-        ]
-    ):
-        entry = table + 40 * index
-        image[entry : entry + 8] = name.ljust(8, b"\0")
-        struct.pack_into("<IIII", image, entry + 8, 0x200, rva, 0x200, ptr)
-        struct.pack_into("<I", image, entry + 36, chars)
-    image[text_raw : text_raw + len(payload)] = payload
-    image[vm_raw : vm_raw + len(decoy)] = decoy
-    return bytes(image), ERSC_BASE + text_rva
 
 
 def selftest():

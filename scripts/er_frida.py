@@ -2,7 +2,7 @@
 
 Every driver here talks to Elden Ring through the `frida-server.exe` that `scripts/er-frida-up.py`
 starts inside the game's own prefix, never through a Linux-side `frida.attach()` (which injects a
-Linux bootstrapper into a Windows process and kills it; see `docs/agents/frida.md`). Forty-odd
+Linux bootstrapper into a Windows process and kills it). Forty-odd
 drivers each carried their own copy of the same five lines -- add the remote device, enumerate,
 find `eldenring.exe`, attach, create a script -- and only `er-frida-watch.py`'s copy was bounded.
 This module is that copy, so every driver gets the bound:

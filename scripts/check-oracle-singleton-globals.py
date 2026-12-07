@@ -55,6 +55,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 import function_extent  # noqa: E402  (path set above)
 import rva_symbols  # noqa: E402
+from repo_source_scan import rust_code_only  # noqa: E402
 
 IMAGE_BASE = 0x140000000
 IMAGE_ENV = "ER_DEOBF_BIN_1172"
@@ -129,7 +130,7 @@ def singleton_values(index, names=ORACLE_SINGLETONS):
 
 def tick_problems(text):
     """The names the gate guards must be what `standalone_tick` reads, through `game_data_addr`."""
-    code = rva_symbols.code_only(text)
+    code = rust_code_only(text)
     body = re.search(r"\bpub fn standalone_tick\s*\(\s*\)\s*\{", code)
     if body is None:
         return ["er-telemetry-core no longer defines `pub fn standalone_tick()`; re-read the oracles"]

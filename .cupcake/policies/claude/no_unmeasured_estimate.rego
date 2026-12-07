@@ -14,8 +14,8 @@
 #     closing message that sizes development work or puts a size word where a number would go
 #     (kind=effort, halted outright), or forecasts a run's duration with no measured timing in the
 #     same message (kind=runtime). Classifier: scripts/cupcake_unmeasured_estimate.py (--selftest,
-#     --replay). Described in docs/agents/runtime-evidence.md, "Forecasts of time and effort are claims,
-#     cited or not made".
+#     --replay). Described in AGENTS.md, "A forecast of time or effort cites a measured number, or
+#     is not made".
 #   routing:
 #     required_events: ["Stop"]
 #     required_signals: ["last_assistant_unmeasured_estimate"]
@@ -34,7 +34,7 @@ halt contains decision if {
 			forecast,
 			"'. ",
 			object.get(fix, kind, fix.runtime),
-			" The reasoning and the record behind this guard: docs/agents/runtime-evidence.md, section 'Forecasts of time and effort are claims, cited or not made'.",
+			" The reasoning behind this guard: AGENTS.md, 'A forecast of time or effort cites a measured number, or is not made'; the record: the docstring of scripts/cupcake_unmeasured_estimate.py.",
 		]),
 		"severity": "HIGH",
 	}

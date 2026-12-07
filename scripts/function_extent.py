@@ -68,8 +68,12 @@ that reached the rules through them keeps working.
 
 from __future__ import annotations
 
+import os
 import struct
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pe_image  # noqa: E402  (PE header and section-table parsing, shared)
 
 BASE = 0x140000000
 # A body longer than this is read only this far. It is a cap on top of an extent, never the
@@ -99,12 +103,9 @@ def runtime_functions(image):
     x86-64 PE stores one of these per function region for stack unwinding. Regions, not
     functions -- a split function has one per chunk, and `function_regions` merges them.
     """
-    e_lfanew = struct.unpack_from("<I", image, 0x3C)[0]
-    magic = struct.unpack_from("<H", image, e_lfanew + 24)[0]
-    # PE32+ optional header is 112 bytes before the data directories; PE32 is 96.
-    directories = e_lfanew + 24 + (112 if magic == 0x20B else 96)
-    # Data directory 3 is IMAGE_DIRECTORY_ENTRY_EXCEPTION.
-    table_rva, table_size = struct.unpack_from("<II", image, directories + 3 * 8)
+    # Data directory 3 is IMAGE_DIRECTORY_ENTRY_EXCEPTION. Read without a full header parse:
+    # selftests here hand in images that carry only e_lfanew, the magic and that directory.
+    table_rva, table_size = pe_image.data_directory(image, pe_image.DIR_EXCEPTION)
     out = []
     for offset in range(table_rva, table_rva + table_size, 12):
         begin, end, unwind = struct.unpack_from("<III", image, offset)
@@ -241,25 +242,13 @@ def sections(blob):
     has a zero-filled tail that is still inside `.data`, and taking the raw size alone would place
     an address there outside every section.
     """
-    if len(blob) < 0x40:
-        raise Refuse("image is too short to carry a PE header")
-    e_lfanew = struct.unpack_from("<I", blob, 0x3C)[0]
-    if e_lfanew + 24 > len(blob) or blob[e_lfanew : e_lfanew + 4] != b"PE\0\0":
-        raise Refuse("image does not start with a PE signature at e_lfanew")
-    count = struct.unpack_from("<H", blob, e_lfanew + 6)[0]
-    opt_size = struct.unpack_from("<H", blob, e_lfanew + 20)[0]
-    table = e_lfanew + 24 + opt_size
-    out = []
-    for i in range(count):
-        off = table + i * 40
-        if off + 40 > len(blob):
-            raise Refuse(f"section header {i} runs past the end of the image")
-        name = blob[off : off + 8].rstrip(b"\0").decode("ascii", "replace")
-        virtual_size, rva, raw_size, _raw_ptr = struct.unpack_from("<IIII", blob, off + 8)
-        characteristics = struct.unpack_from("<I", blob, off + 36)[0]
-        # IMAGE_SCN_MEM_EXECUTE: the page protection the loader applies is what decides whether
-        # a detour can run there.
-        out.append((name, rva, max(virtual_size, raw_size), bool(characteristics & 0x20000000)))
+    try:
+        table = pe_image.PeImage(blob).sections
+    except pe_image.PeError as error:
+        raise Refuse(str(error)) from error
+    # IMAGE_SCN_MEM_EXECUTE: the page protection the loader applies is what decides whether
+    # a detour can run there.
+    out = [(s.name, s.rva, s.size, s.executable) for s in table]
     if not out:
         raise Refuse("image declares no sections")
     return out

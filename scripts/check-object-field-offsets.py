@@ -193,13 +193,16 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 import er_game_image  # noqa: E402 - repo-local, and the sys.path line above is what makes it work
+from repo_source_scan import iter_rust_sources  # noqa: E402
 
 IMAGE_BASE = er_game_image.BASE
 # Memory operands on these bases are stack or rip-relative, never an object field.
 NON_FIELD_BASES = ("rip", "rsp", "rbp", "esp", "ebp")
 
-# Directories that are copies of this tree, not this tree.
-EXCLUDED_DIRS = (".git", "target", "node_modules", ".worktrees", ".claude")
+# Directories that are copies of this tree, not this tree: repo_source_scan's own set (`.git`,
+# `target`, `.worktrees`, `.claude`) plus `node_modules`. `third_party` is read, as it always was.
+ALSO_IGNORE = ("node_modules",)
+KEEP = ("third_party",)
 
 # --------------------------------------------------------------------------------------------
 # The measurement. Each row: which object, which field, the offset the 1.16.2 model gives it, the
@@ -1424,11 +1427,7 @@ def load_matcher():
 
 
 def rust_files():
-    for root, dirs, files in os.walk(REPO):
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS]
-        for name in files:
-            if name.endswith(".rs"):
-                yield Path(root) / name
+    return iter_rust_sources(REPO, also_ignore=ALSO_IGNORE, keep=KEEP)
 
 
 def _int_literal(text):

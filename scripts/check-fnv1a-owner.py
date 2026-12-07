@@ -18,6 +18,9 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_code_by_line, rust_source_files  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OWNER = Path("crates/er-game-base/src/fnv1a.rs")
 OFFSET_BASIS = 0xCBF29CE484222325
@@ -28,9 +31,6 @@ FNV_FUNCTION = re.compile(r"\b(?:const\s+)?fn\s+[A-Za-z0-9_]*fnv[A-Za-z0-9_]*\s*
 LOCAL_ROUND = re.compile(
     r"\.wrapping_mul\s*\(\s*(?:er_game_base\s*::\s*fnv1a\s*::\s*)?FNV1A64_PRIME\s*\)"
 )
-BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
-RAW_QUOTED = re.compile(r'(?s)(?:br|r)(?P<hashes>#{0,16})".*?"(?P=hashes)')
-QUOTED = re.compile(r'(?s)(?:b)?"(?:\\.|[^"\\])*"')
 
 
 @dataclass(frozen=True)
@@ -40,16 +40,8 @@ class Finding:
     reason: str
 
 
-def code_only(text: str) -> str:
-    """Remove comments and ordinary quoted strings while preserving line coordinates."""
-
-    def blank(match: re.Match[str]) -> str:
-        return "".join("\n" if char == "\n" else " " for char in match.group(0))
-
-    text = BLOCK_COMMENT.sub(blank, text)
-    text = RAW_QUOTED.sub(blank, text)
-    text = QUOTED.sub(blank, text)
-    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+# Comments and quoted strings removed with line coordinates kept: repo_source_scan's line reader.
+code_only = rust_code_by_line
 
 
 def number_value(token: str) -> int:
@@ -64,9 +56,9 @@ def scan(root: Path) -> list[Finding]:
     crates = root / "crates"
     if not crates.is_dir():
         return findings
-    for path in sorted(crates.rglob("*.rs")):
+    for path in rust_source_files(crates):
         rel = path.relative_to(root)
-        if rel == OWNER or "target" in rel.parts:
+        if rel == OWNER:
             continue
         code = code_only(path.read_text(encoding="utf-8", errors="replace"))
         rel_text = rel.as_posix()

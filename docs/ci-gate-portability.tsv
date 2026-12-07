@@ -77,8 +77,6 @@ portable	-	check-oracle-writers.py --selftest	source/AST/text analysis only	sour
 portable	-	check-oracle-writers.py	source/AST/text analysis only	source
 portable	-	check-panic-reporter-installed.py --selftest	source/AST/text analysis only	source
 portable	-	check-panic-reporter-installed.py	source/AST/text analysis only	source
-portable	-	check-counter-writers.py --selftest	source/AST/text analysis only	source
-portable	-	check-counter-writers.py	source/AST/text analysis only	source
 partial	image-1172	check-oracle-singleton-globals.py --selftest	the source half and the planted-address controls still assert; the image half prints that it was skipped	addresses
 partial	image-1172	check-oracle-singleton-globals.py	the source half (one agreed value per singleton across crates/) still asserts; the image half prints that it was skipped	addresses
 partial	game-install	ersc_identify.py --selftest	the five synthetic banner assertions run everywhere and say '0 failure(s)'; the four real-image assertions are replaced by 'no ersc.dll at <path>; synthetic checks only'. Measured with ER_GAME_DIR pointed at a directory that does not exist.	runtime-tools
@@ -154,7 +152,7 @@ portable	-	er-pre-push-clear.py --selftest	fixture spent-authorization files in 
 portable	-	cupcake_user_asked_teardown.py --selftest	fixture transcripts in a temp dir; no game image, no network	policy
 portable	-	test-regulation-params-zstd-skip.py	blinds the interpreter in a subprocess; no game image, no regulation.bin	product
 portable	-	test-elden-ring-invasion-range.py	a fake PE and hand-built param bytes in a temp dir; no game image, no regulation.bin	product
-portable	-	test-throttle-affinity.py	pins its own process and a two-worker fork pool; prints skip and asserts nothing on a machine with fewer than 3 usable CPUs (a 4-vCPU runner has them)	product
+blocked	numpy	test-throttle-affinity.py	loads er-mechanics-ash-interrupt.py, which imports numpy at module level; without numpy the import raises before the first assertion	product
 portable	-	check-no-lossy-utf8.py	source/AST/text analysis only	lint
 portable	-	check-comment-caps.py --selftest	source/AST/text analysis only	lint
 portable	-	check-comment-caps.py	source/AST/text analysis only, plus git ls-files/show in the checkout itself	lint
@@ -187,6 +185,7 @@ portable	-	test-release-workflow.py	source/AST/text analysis only	product
 portable	-	check-rust-file-sizes.py	source/AST/text analysis only	lint
 portable	-	check-crate-extraction-roadmap.py --selftest	source/AST/text analysis only	docs
 portable	-	check-crate-extraction-roadmap.py	source/AST/text analysis only	docs
+portable	-	repo_source_scan.py --selftest	source/AST/text analysis only	addresses
 portable	-	rva_symbols.py --selftest	source/AST/text analysis only	addresses
 portable	-	check-stale-rva-calls.py --selftest	source/AST/text analysis only	addresses
 portable	-	check-stale-rva-calls.py	source/AST/text analysis only	addresses
@@ -250,6 +249,7 @@ portable	-	check-me3-dll-conflicts.py --selftest	source/AST/text analysis only	p
 portable	-	check-me3-dll-conflicts.py	source/AST/text analysis only	product
 portable	-	check-profile-select-chrome-answered.py --selftest	source/AST/text analysis only	product
 portable	-	check-profile-select-chrome-answered.py	source/AST/text analysis only	product
+portable	-	me3-dll-list.py --selftest	source/AST/text analysis only	product
 portable	-	check-me3-dll-catalog.py --selftest	source/AST/text analysis only	product
 portable	-	check-me3-dll-catalog.py	source/AST/text analysis only	product
 portable	-	check-quit-row-flow-overlap.py --selftest	source/AST/text analysis only	product

@@ -83,6 +83,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from me3_dll_list import shipped_packages  # noqa: E402
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRATES_DIR = REPO_ROOT / "crates"
 CONFLICTS_TOML = REPO_ROOT / "scripts" / "me3-dll-conflicts.toml"
@@ -378,7 +382,7 @@ def flows_supplied(text: str, features: frozenset[str], fields: tuple[str, ...])
 
 
 def crate_sources(package: str) -> list[Path]:
-    return sorted((CRATES_DIR / package / "src").rglob("*.rs"))
+    return rust_source_files(CRATES_DIR / package / "src")
 
 
 def row_arming_shells(shipped: set[str], fields: tuple[str, ...]) -> dict[str, set[str]]:
@@ -665,15 +669,7 @@ def main() -> int:
     if args.selftest:
         return selftest()
 
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location(
-        "me3_dll_list", REPO_ROOT / "scripts" / "me3-dll-list.py"
-    )
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    shipped = {package for package, _artifact in module.dll_pairs()}
+    shipped = set(shipped_packages())
 
     try:
         fields = flow_fields()

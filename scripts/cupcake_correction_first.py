@@ -30,7 +30,7 @@ Two halves live here so the UserPromptSubmit reminder and the Stop guard cannot 
 
   `judge(prompt, span)`    for the transcript tail after the user's latest typed prompt: the facts the
                            Stop guard halts on, or None. The turn's tool calls are sorted into
-                             enforcement -- an Edit/Write to .cupcake/**, AGENTS.md, docs/agents/**,
+                             enforcement -- an Edit/Write to .cupcake/**, AGENTS.md,
                                             scripts/cupcake_*.py, scripts/test-cupcake-*.py or
                                             scripts/test-*-signal.py, or an Agent launch whose brief
                                             names one of those paths;
@@ -316,7 +316,6 @@ def correction(prompt: str) -> str:
 ENFORCEMENT_PATH_RE = re.compile(
     r"(?:^|/)\.cupcake/"
     r"|(?:^|/)AGENTS\.md$"
-    r"|(?:^|/)docs/agents/"
     r"|(?:^|/)scripts/cupcake_[^/]*\.py$"
     r"|(?:^|/)scripts/test-cupcake-[^/]*\.py$"
     r"|(?:^|/)scripts/test-[^/]*-signal\.py$"
@@ -328,7 +327,7 @@ ENFORCEMENT_PATH_RE = re.compile(
 # brief that says only those can leave every file under .cupcake/ untouched, and "guard" is also an
 # Elden Ring mechanic (a guard counter, guard damage).
 ENFORCEMENT_BRIEF_RE = re.compile(
-    r"\.cupcake/|\bAGENTS\.md\b|\bdocs/agents/|\bscripts/cupcake_|\bscripts/test-cupcake-"
+    r"\.cupcake/|\bAGENTS\.md\b|\bscripts/cupcake_|\bscripts/test-cupcake-"
     r"|\btest-[\w-]+-signal\.py\b"
 )
 

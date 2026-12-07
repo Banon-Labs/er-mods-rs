@@ -25,7 +25,7 @@ add_context contains context if {
 	context := concat("", [
 		"CORRECTION FIRST: this message reads as a correction ('",
 		sentence,
-		"'). The turn's first change must encode it for future agents -- executable enforcement (a guard plus tests under .cupcake/), or an AGENTS.md / docs/agents entry where a guard is impossible, done directly or by a launched agent whose brief names those paths -- before any action on the instance. Reads may come first.",
+		"'). The turn's first change must encode it for future agents -- executable enforcement (a guard plus tests under .cupcake/), or an AGENTS.md entry where a guard is impossible, done directly or by a launched agent whose brief names those paths -- before any action on the instance. Reads may come first.",
 	])
 }
 

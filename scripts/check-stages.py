@@ -208,9 +208,6 @@ STAGES: tuple[Stage, ...] = (
             ".cupcake/**/*",
             ".auto/*",
             ".claude/settings.json",
-            # `scripts/cupcake_markdown_rule.py` names the agent notes it judges a closing message
-            # against, so a push that changes one can change that signal's verdict.
-            "docs/agents/**/*",
             "crates/**/*.rs",
             "crates/**/Cargo.toml",
             "scripts/*.py",
@@ -336,6 +333,9 @@ STAGES: tuple[Stage, ...] = (
             # and `check-stale-rva-calls.py` name it in code, as the procedure their failures point
             # at, so a push that edits the procedure selects the gates that cite it.
             "docs/game-build.md",
+            # `repo_source_scan.rust_source_files(keep=("third_party",))` walks the vendored Rust
+            # too (the oracle census reads it), so a push that changes it reruns those gates.
+            "third_party/**/*.rs",
         ),
     ),
     Stage(
@@ -365,6 +365,7 @@ STAGES: tuple[Stage, ...] = (
             ".cargo/config.toml",
             "scripts/er-build-dlls.sh",
             "scripts/me3-dll-list.py",
+            "scripts/me3_dll_list.py",
         ),
     ),
 )

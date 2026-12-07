@@ -56,15 +56,16 @@ BASELINE_PATH = AUTO_DIR / "env_gate_comment_baseline.json"
 POLICY_PATH = AUTO_DIR / "env_gate_comment_policy.rego"
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# One dialect, not another ad-HOC stripper. `code_only` lives in `scripts/rva_symbols.py` and is
-# shared with `check-reload-trace-policy.py`, `check-stale-rva-calls.py` and `audit-ungated-game-addresses.py`.
-# A private blanker is exactly what went wrong in `audit-1170-gate-bypass.py`, whose own stripper did
-# not know a Rust char literal from a lifetime and erased live code in 42 files. Do not grow a fourth.
+# One dialect, not another ad-HOC stripper. `code_only` is `rust_code_only` in
+# `scripts/repo_source_scan.py`, shared with `rva_symbols.py`, `check-reload-trace-policy.py`,
+# `audit-ungated-game-addresses.py` and others. A private blanker is exactly what went wrong in
+# `audit-1170-gate-bypass.py`, whose own stripper did not know a Rust char literal from a lifetime
+# and erased live code in 42 files. Do not grow another.
 try:  # noqa: E402 - repo-local; the sys.path line above is what makes it work
-    from rva_symbols import code_only
+    from repo_source_scan import iter_rust_sources, rust_code_only as code_only
 except ImportError as missing:  # a shared reader that cannot load must stop the gate, not degrade
     raise ImportError(
-        "scripts/rva_symbols.py could not be imported, so comments and string bodies cannot be "
+        "scripts/repo_source_scan.py could not be imported, so comments and string bodies cannot be "
         "blanked before matching. Without it this gate reads PROSE as an env feature gate and "
         "attributes reads to functions that exist only inside block comments. Fix the import "
         "rather than restoring a local copy."
@@ -175,7 +176,7 @@ def scan_gates() -> list[Gate]:
     rust_paths: list[Path] = []
     for src_dir in scan_dirs():
         if src_dir.exists():
-            rust_paths.extend(src_dir.rglob("*.rs"))
+            rust_paths.extend(iter_rust_sources(src_dir))
     for path in sorted(rust_paths):
         text = path.read_text(encoding="utf-8", errors="replace")
         for read in facts_from_text(text)["env_reads"]:

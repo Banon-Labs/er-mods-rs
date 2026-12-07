@@ -25,29 +25,17 @@ import struct
 import sys
 from collections import defaultdict
 
-PATH = os.environ.get("ERSC", "/home/banon/Elden/ersc.dll")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pe_image import PeImage  # noqa: E402
+
+PATH = os.environ.get("ERSC", os.path.expanduser("~/Elden/ersc.dll"))
 BASE = 0x180000000
 
 with open(PATH, "rb") as fh:
     D = fh.read()
 
-# (name, rawaddr, rawsize, virtaddr, virtsize)
-SECS = []
-
-
-def _parse_secs():
-    e = struct.unpack_from("<I", D, 0x3C)[0]
-    nsec = struct.unpack_from("<H", D, e + 6)[0]
-    optsz = struct.unpack_from("<H", D, e + 20)[0]
-    sh = e + 24 + optsz
-    for i in range(nsec):
-        o = sh + i * 40
-        nm = D[o : o + 8].rstrip(b"\x00").decode("latin1")
-        vs, va, rs, ra = struct.unpack_from("<IIII", D, o + 8)
-        SECS.append((nm, ra, rs, va, vs))
-
-
-_parse_secs()
+# (name, rawaddr, rawsize, virtaddr, virtsize), from pe_image's section table.
+SECS = [(s.name, s.raw_off, s.raw_size, s.rva, s.vsize) for s in PeImage(D, PATH).sections]
 
 
 def r2f(rva):

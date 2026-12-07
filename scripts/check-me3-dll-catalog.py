@@ -44,15 +44,16 @@ Exit status is 1 on any failure, so this can gate.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import sys
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from me3_dll_list import shipped_packages  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CATALOG_TOML = REPO_ROOT / "scripts" / "me3-dll-catalog.toml"
 CONFLICTS_TOML = REPO_ROOT / "scripts" / "me3-dll-conflicts.toml"
-DLL_LIST = REPO_ROOT / "scripts" / "me3-dll-list.py"
 
 VALID_CATEGORIES = {
     "menus-and-saves",
@@ -76,14 +77,6 @@ MAX_BLURB = 200
 # sometimes a second note -- so it has to be a phrase, not a sentence. 40 leaves the longest
 # label a row that still fits the 80 columns a terminal opens at.
 MAX_CAUTION = 40
-
-
-def shipped_packages() -> list[str]:
-    spec = importlib.util.spec_from_file_location("me3_dll_list", DLL_LIST)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return [package for package, _artifact in module.dll_pairs()]
 
 
 def conflict_pairs(table: dict) -> list[tuple[str, str]]:

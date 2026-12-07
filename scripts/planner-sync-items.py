@@ -36,17 +36,20 @@ import re
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import planner_api  # noqa: E402
+
 spec = importlib.util.spec_from_file_location("er_npc_planner_link", HERE / "er-npc-planner-link.py")
 link = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(link)
 upload = link.upload
 
-SERVER_FIELDS = ("id", "author", "views", "revision", "computed")
+SERVER_FIELDS = planner_api.SERVER_FIELDS
 NPC_EXPORT = re.compile(r"\(\d{4,}\)$")
 #: ` (RL90)`, ` (Lvl 125)`, ` (150)`: a level in parentheses, with the space before it.
 LEVEL_TAG = re.compile(r"\s*\((?:[A-Za-z]{0,5}[\s.:-]*)?\d+\)")
 ITEM_KEYS = ("tools", "flasks", "crystalTears")
-LOGIN_CODE = pathlib.Path("~/.config/er-mods-rs/planner-login-code")
+LOGIN_CODE = planner_api.LOGIN_CODE
 
 
 def items_view(doc: dict) -> dict:

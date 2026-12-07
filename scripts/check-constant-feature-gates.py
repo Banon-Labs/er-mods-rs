@@ -48,6 +48,10 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from repo_source_scan import iter_rust_sources  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "scripts", "constant-feature-gates.baseline.json")
@@ -80,13 +84,10 @@ def is_gate_name(name: str) -> bool:
 
 
 def rust_sources(root: str = ROOT) -> list[str]:
-    found = []
-    for base, dirs, files in os.walk(os.path.join(root, "crates")):
-        dirs[:] = [d for d in dirs if d not in ("target", ".git")]
-        for name in files:
-            if name.endswith(".rs"):
-                found.append(os.path.relpath(os.path.join(base, name), root))
-    return sorted(found)
+    """Every `.rs` under `<root>/crates`, root-relative and sorted as strings."""
+    return sorted(
+        os.path.relpath(path, root) for path in iter_rust_sources(Path(root) / "crates")
+    )
 
 
 def scan(root: str = ROOT, sources: list[str] | None = None) -> dict[str, list[str]]:

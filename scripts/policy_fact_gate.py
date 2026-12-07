@@ -29,10 +29,10 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:  # noqa: E402 - repo-local; the sys.path line above is what makes it work
-    from rva_symbols import code_only
+    from repo_source_scan import rust_code_only as code_only
 except ImportError as missing:  # a shared reader that cannot load must stop the gate, not degrade
     raise ImportError(
-        "scripts/rva_symbols.py could not be imported, so comments and string bodies cannot be "
+        "scripts/repo_source_scan.py could not be imported, so comments and string bodies cannot be "
         "blanked before matching. Without it the policy gates read PROSE as code. Fix the import "
         "rather than restoring a local copy."
     ) from missing

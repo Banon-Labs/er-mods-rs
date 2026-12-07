@@ -768,10 +768,10 @@ stick of section 10f is therefore a two-hand buff by the data, not a body buff.
 - The gain comes from a physical-rate weapon buff cast from the off-hand, which reaches both
   hands. On the halberd Cragblade's x1.15 physical beats the +135 lightning grease.
 
-- Cragblade is mountable on 151 of the 324 off-hand candidates (`er-setup-mountable.py`,
+- Cragblade is mountable on 151 of the 324 off-hand candidates (`er-setup-report.py mountable`,
   `can_mount`); the other 173 (unique weapons, sorcery swords, ...) never get it.
 
-### Stamina (`er-setup-stamina.py`, MEASURED)
+### Stamina (`er-setup-report.py stamina`, MEASURED)
 
 Halberd running R1 18, Hand Axe L1 12, catch L1 12: a loop costs 42 of the corpus median bar
 145, so 3.4 loops back to back with no regeneration (4.8 without the catch). At 45/s the bar is

@@ -1,7 +1,7 @@
 # Counters that are DECLARED but have NO WRITE SITE anywhere in the tree -- known debt.
-# Enforced by scripts/check-counter-writers.py.
+# Enforced by scripts/check-oracle-writers.py, its declared-but-unwritten verdict.
 #
-# This is the SUPERSET the sibling scripts/oracle-writers-allowlist.txt could never see. That gate
+# This is the SUPERSET the sibling scripts/oracle-writers-allowlist.txt could never see. That verdict
 # fires only on `writes == 0 and reads > 0`; its own selftest pins the exclusion ("unread counters
 # are out of scope"). So a counter that is declared, written nowhere, and never `.load()`ed was
 # DELIBERATELY invisible to it -- and that is most of this list.

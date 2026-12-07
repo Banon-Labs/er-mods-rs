@@ -23,9 +23,9 @@ POLICY_PATH = REPO_ROOT / ".auto" / "reload_trace_policy.rego"
 OPA_TIMEOUT_SECONDS = 10
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# One dialect, not another ad-HOC stripper. `code_only` lives in `scripts/rva_symbols.py` and is
-# shared by `check-stale-rva-calls.py`, `audit-ungated-game-addresses.py` and others for the same reason
-# it is needed here: a snippet counter run over raw source text reads prose as code. On 2026-08-30
+# One dialect, not another ad-HOC stripper. `code_only` is `rust_code_only` in
+# `scripts/repo_source_scan.py`, shared by `rva_symbols.py`, `audit-ungated-game-addresses.py` and
+# others for the same reason it is needed here: a snippet counter run over raw source text reads prose as code. On 2026-08-30
 # this gate denied a clean `er-reload-trace` build because a `//` comment explaining a removed
 # hook's history said the words `product_autoload_enabled()` while describing another crate's
 # gating function -- not importing or calling it. `SAVE_OR_LOADER_SNIPPETS` matched the substring
@@ -33,10 +33,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # string bodies are blanked before every snippet count below so only real code can trip the deny
 # rules.
 try:  # noqa: E402 - repo-local; the sys.path line above is what makes it work
-    from rva_symbols import code_only
+    from repo_source_scan import rust_code_only as code_only, rust_source_files
 except ImportError as missing:  # a shared reader that cannot load must stop the gate, not degrade
     raise ImportError(
-        "scripts/rva_symbols.py could not be imported, so comments and string bodies cannot be "
+        "scripts/repo_source_scan.py could not be imported, so comments and string bodies cannot be "
         "blanked before matching. Without it this gate reads PROSE as forbidden imports/calls -- "
         "measured 2026-08-30 against a doc comment naming product_autoload_enabled(). Fix the "
         "import rather than restoring a local copy."
@@ -98,7 +98,7 @@ def crate_sources() -> list[Path]:
     src = CRATE_PATH / "src"
     if not src.exists():
         return []
-    return sorted(src.rglob("*.rs"))
+    return rust_source_files(src)
 
 
 def cargo_cdylib() -> bool:

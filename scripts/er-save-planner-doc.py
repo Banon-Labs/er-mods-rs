@@ -67,8 +67,11 @@ REPO = HERE.parent
 LAYOUT = REPO / "crates/er-build-import-core/data/planner-sliders-layout.json"
 PLANNER_SCRIPTS = pathlib.Path(os.environ.get("ER_NPC_PLANNER_SCRIPTS", REPO / ".worktrees/pr-npc-planner/scripts"))
 PLANNER_NAMES = PLANNER_SCRIPTS.parent / "data/planner-item-names.json"
-LOGIN_CODE = pathlib.Path.home() / ".config/er-mods-rs/planner-login-code"
-PLANNER_SITE = "https://er-build-planner.nyasu.business/?b="
+sys.path.insert(0, str(HERE))
+import planner_api  # noqa: E402
+
+LOGIN_CODE = planner_api.LOGIN_CODE
+PLANNER_SITE = planner_api.PLANNER
 
 
 def module(name: str, path: pathlib.Path):

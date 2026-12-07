@@ -41,14 +41,16 @@ Exit status is 1 on any failure, so this can gate.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import sys
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Every package in the `me3_shells` array, plus the product.
+from me3_dll_list import shipped_packages  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFLICTS_TOML = REPO_ROOT / "scripts" / "me3-dll-conflicts.toml"
-DLL_LIST = REPO_ROOT / "scripts" / "me3-dll-list.py"
 
 VALID_KINDS = {
     "hook-collision",
@@ -76,15 +78,6 @@ VALID_MECHANISMS = {
     # companion image through the `er_effects_union_register_2720` export -- and chain.
     "hook-union",
 }
-
-
-def shipped_packages() -> list[str]:
-    """Every package in the `me3_shells` array, plus the product, via me3-dll-list.py."""
-    spec = importlib.util.spec_from_file_location("me3_dll_list", DLL_LIST)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return [package for package, _artifact in module.dll_pairs()]
 
 
 def load_table(path: Path = CONFLICTS_TOML) -> dict:

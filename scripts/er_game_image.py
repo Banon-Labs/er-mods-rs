@@ -23,7 +23,11 @@ from __future__ import annotations
 import bisect
 import os
 import struct
+import sys
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pe_image  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 BASE = 0x1_4000_0000
@@ -59,27 +63,19 @@ class FlatImage:
     def __init__(self, data: bytes, path: Path | None = None):
         self.path = path
         self.data = data
-        pe = struct.unpack_from("<I", data, 0x3C)[0]
-        if data[pe : pe + 4] != b"PE\0\0":
-            raise ValueError(f"{path}: not a PE image")
-        count = struct.unpack_from("<H", data, pe + 6)[0]
-        optional = struct.unpack_from("<H", data, pe + 20)[0]
-        table = pe + 24 + optional
+        # Headers through pe_image.py; a non-PE file raises pe_image.PeError, a ValueError.
+        table = pe_image.PeImage(data, path).sections
         # Every section named `.text`, in table order. The game carries two: the real code at
         # 0x1000 and an Arxan tail at the top of the image. Runtime scanners use the first
         # (`er_game_base::mem::module_text_range`), so `text[0]` is the scanned range.
         self.text: list[tuple[int, int]] = []
         self.sections: dict[str, tuple[int, int]] = {}
         self.section_list: list[tuple[str, int, int, int]] = []
-        for index in range(count):
-            entry = data[table + index * 40 : table + (index + 1) * 40]
-            name = entry[:8].rstrip(b"\0").decode("latin1")
-            vsize, va, rsize, _raw = struct.unpack_from("<IIII", entry, 8)
-            characteristics = struct.unpack_from("<I", entry, 36)[0]
-            span = (va, max(vsize, rsize))
-            self.sections.setdefault(name, span)
-            self.section_list.append((name, va, max(vsize, rsize), characteristics))
-            if name == ".text":
+        for sec in table:
+            span = (sec.rva, sec.size)
+            self.sections.setdefault(sec.name, span)
+            self.section_list.append((sec.name, sec.rva, sec.size, sec.chars))
+            if sec.name == ".text":
                 self.text.append(span)
         self._spans: list[tuple[int, int]] | None = None
         self._starts: list[int] | None = None

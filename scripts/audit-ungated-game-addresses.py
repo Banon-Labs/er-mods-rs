@@ -127,7 +127,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from rva_symbols import code_only  # noqa: E402
+from repo_source_scan import rust_code_only as code_only  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(REPO, "scripts", "audit-ungated-game-addresses.baseline.json")

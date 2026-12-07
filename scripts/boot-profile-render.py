@@ -21,7 +21,7 @@ Two more readings of the same `er-quickload-profile.jsonl`, printed instead of t
                    ancestor (the phase driver and its callers) appears in most samples, so ranking
                    by frequency isolates the real call chain above a hot leaf and tells whether the
                    phase is a loop over independent items. Symbolize the addresses with the Ghidra
-                   lookups in docs/agents/ghidra.md.
+                   MCP lookups (`scripts/ghidra/mcp-up.sh`).
 
   --attribute [LO_MS [HI_MS [DLL_SIZE]]]
                    Attribute the samples to threads, and our DLL's samples to functions, answering

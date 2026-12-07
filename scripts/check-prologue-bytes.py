@@ -56,7 +56,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from repo_source_scan import NOT_REPO_SOURCE, REPO_ROOT, rust_source_files  # noqa: E402
+from repo_source_scan import (  # noqa: E402
+    NOT_REPO_SOURCE,
+    REPO_ROOT,
+    rust_code_by_line,
+    rust_source_files,
+)
 
 # The shared "not this repo's source" set (.git/.worktrees/.claude/target/third_party), plus a
 # `vendor` this gate alone excludes: a vendored crate's byte tables are not hand-typed machine
@@ -82,9 +87,6 @@ DECLARATION = re.compile(
     re.DOTALL,
 )
 HEX_BYTE = re.compile(r"0x[0-9a-fA-F]{1,2}")
-BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
-RAW_STRING = re.compile(r'(?s)(?:br|r)(?P<hashes>#{0,16})".*?"(?P=hashes)')
-STRING = re.compile(r'(?s)(?:b)?"(?:\\.|[^"\\])*"')
 
 
 @dataclass(frozen=True)
@@ -95,16 +97,9 @@ class Finding:
     byte_count: int
 
 
-def blank_out(match: re.Match[str]) -> str:
-    """Replace a span with spaces, keeping every newline so line numbers survive."""
-    return "".join("\n" if char == "\n" else " " for char in match.group(0))
-
-
-def code_only(text: str) -> str:
-    text = BLOCK_COMMENT.sub(blank_out, text)
-    text = RAW_STRING.sub(blank_out, text)
-    text = STRING.sub(blank_out, text)
-    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+# Comments and strings blanked, every newline kept so line numbers survive: repo_source_scan's
+# line reader, shared with check-fnv1a-owner.
+code_only = rust_code_by_line
 
 
 def is_scanned(relative: Path) -> bool:

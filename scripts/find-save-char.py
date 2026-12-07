@@ -122,11 +122,10 @@ def clear_cache() -> int:
 
 
 def _load_oracle():
-    spec = importlib.util.spec_from_file_location("save_slot_oracle", HERE / "save-slot-oracle.py")
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    sys.path.insert(0, str(HERE))
+    import er_sibling
+
+    return er_sibling.load("save-slot-oracle.py")
 
 
 # --- highest weapon upgrade -------------------------------------------------

@@ -35,7 +35,7 @@ test_effort_reason_says_unmeasurable_and_quotes if {
 	contains(d.reason, "sizes development work")
 	contains(d.reason, "Yes, and it's nearly free.")
 	contains(d.reason, "time the smallest sample")
-	contains(d.reason, "Forecasts of time and effort are claims, cited or not made")
+	contains(d.reason, "A forecast of time or effort cites a measured number, or is not made")
 }
 
 test_runtime_reason_asks_for_a_measured_number if {

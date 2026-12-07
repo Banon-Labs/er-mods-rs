@@ -2,10 +2,10 @@
 """Generic offline PARAM dumper: decrypt `regulation.bin`, lay rows out with the
 ER paramdef, print the field table and/or decoded row values.
 
-Stages 1-4 (AES-256-CBC -> DCX/zstd -> BND4 -> PARAM) are lifted from
-`scripts/regulation-params.py` and `scripts/npcparam-fp-stamina-census.py`, which
-are validated against this install. This generalises them to any param + any
-paramdef so a schema/value question can be answered without Smithbox or dotnet.
+Stages 1-4 (AES-256-CBC -> DCX/zstd -> BND4 -> PARAM) are imported from
+`scripts/regulation-params.py`, which is validated against this install. This
+generalises them to any param + any paramdef so a schema/value question can be
+answered without Smithbox or dotnet.
 
     python3 scripts/dump-param-rows.py LockCamParam --fields --ids
     python3 scripts/dump-param-rows.py NpcParam --only hit --row 45000000
@@ -25,23 +25,16 @@ import argparse
 import os
 import re
 import struct
-import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from compression import zstd
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_sibling  # noqa: E402
 
-# SoulsFormats `RegulationKey.EldenRing`.
-REGULATION_KEY = "99BFFC366A6BC8C6F5827D093602D676C42892A01C207FB024D3AF4E493FEF99"
+RP = er_sibling.load("regulation-params.py")
 
-DEFAULT_REGULATION = os.path.join(
-    os.environ.get(
-        "ER_GAME_DIR",
-        os.path.expanduser("~/.local/share/Steam/steamapps/common/ELDEN RING/Game"),
-    ),
-    "regulation.bin",
-)
+DEFAULT_REGULATION = RP.DEFAULT_REGULATION
 
 DEFAULT_PARAMDEF_DIR = os.environ.get(
     "ER_PARAMDEF_DIR",
@@ -56,69 +49,6 @@ TYPES = {
     "s32": (4, "<i"), "u32": (4, "<I"),
     "f32": (4, "<f"), "angle32": (4, "<f"), "f64": (8, "<d"),
 }
-
-
-def decrypt(path):
-    """Stage 1: AES-256-CBC, IV = the file's first 16 bytes."""
-    raw = open(path, "rb").read()
-    iv, ciphertext = raw[:16], raw[16:]
-    ciphertext = ciphertext[: len(ciphertext) // 16 * 16]
-    with tempfile.TemporaryDirectory() as work:
-        enc = os.path.join(work, "ct")
-        dec = os.path.join(work, "pt")
-        open(enc, "wb").write(ciphertext)
-        subprocess.run(
-            ["openssl", "enc", "-d", "-aes-256-cbc", "-nopad",
-             "-K", REGULATION_KEY, "-iv", iv.hex(), "-in", enc, "-out", dec],
-            check=True, timeout=25,
-        )
-        plain = open(dec, "rb").read()
-    if plain[:4] != b"DCX\0":
-        raise SystemExit(f"decrypt produced {plain[:8]!r}, not a DCX -- wrong key or file")
-    return plain
-
-
-def dcx_unpack(dcx):
-    """Stage 2: DCX header (big-endian) wrapping a zstd payload."""
-    uncompressed = struct.unpack_from(">I", dcx, 0x1C)[0]
-    compressed = struct.unpack_from(">I", dcx, 0x20)[0]
-    data_offset = struct.unpack_from(">I", dcx, 0x14)[0]
-    if dcx[0x24:0x28] != b"DCP\0" or dcx[0x28:0x2C] != b"ZSTD":
-        raise SystemExit(f"unexpected DCX compression {dcx[0x24:0x2C]!r}")
-    out = zstd.decompress(dcx[data_offset:data_offset + compressed])
-    if len(out) != uncompressed or out[:4] != b"BND4":
-        raise SystemExit(f"DCX payload is {len(out)} bytes of {out[:4]!r}")
-    return out
-
-
-def bnd4_entries(bnd):
-    """Stage 3: BND4 directory -> {name: bytes}."""
-    count = struct.unpack_from("<i", bnd, 0x0C)[0]
-    files = {}
-    for index in range(count):
-        header = 0x40 + index * 0x24
-        size = struct.unpack_from("<q", bnd, header + 0x10)[0]
-        data_offset = struct.unpack_from("<I", bnd, header + 0x18)[0]
-        name_offset = struct.unpack_from("<I", bnd, header + 0x20)[0]
-        end = name_offset
-        while bnd[end:end + 2] != b"\x00\x00":
-            end += 2
-        files[bnd[name_offset:end].decode("utf-16-le")] = bnd[data_offset:data_offset + size]
-    return files
-
-
-def param_rows(param):
-    """Stage 4: PARAM row index -> [(id, data_offset)] plus ParamdefDataVersion."""
-    row_count = struct.unpack_from("<H", param, 0x0A)[0]
-    data_version = struct.unpack_from("<H", param, 0x08)[0]
-    rows = []
-    for index in range(row_count):
-        base = 0x40 + index * 24
-        rows.append((
-            struct.unpack_from("<i", param, base)[0],
-            struct.unpack_from("<q", param, base + 8)[0],
-        ))
-    return rows, data_version
 
 
 DEF_RE = re.compile(
@@ -192,20 +122,6 @@ def read_field(blob, base, offset, ftype, count, bitinfo):
     return round(value, 4) if ftype in ("f32", "angle32", "f64") else value
 
 
-def load_param(param_name, regulation):
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    cache = os.path.join(CACHE_DIR, param_name + ".param")
-    if os.path.exists(cache):
-        return open(cache, "rb").read()
-    files = bnd4_entries(dcx_unpack(decrypt(regulation)))
-    key = next((n for n in files
-                if n.rsplit("\\", 1)[-1].removesuffix(".param") == param_name), None)
-    if key is None:
-        raise SystemExit(f"{param_name} not in regulation ({len(files)} params)")
-    open(cache, "wb").write(files[key])
-    return files[key]
-
-
 def hexdump_rows(param_name, param, row_index, wanted_rows, length):
     """Raw bytes of each wanted row, 16 to a line; 1 if any row is absent."""
     print(f"{param_name}: {len(row_index)} rows, {length} (0x{length:x}) bytes per row")
@@ -243,14 +159,14 @@ def main():
     args = parser.parse_args()
 
     if args.list_params:
-        for name in sorted(bnd4_entries(dcx_unpack(decrypt(args.regulation)))):
+        for name in sorted(RP.load_files(args.regulation)):
             print(name)
         return 0
     if not args.param:
         parser.error("param name required")
 
-    param = load_param(args.param, args.regulation)
-    rows, data_version = param_rows(param)
+    param = RP.load_param(args.param, args.regulation, cache_dir=CACHE_DIR)
+    rows, data_version = RP.param_row_index(param)
 
     offsets = sorted(offset for _, offset in rows)
     deltas = {}

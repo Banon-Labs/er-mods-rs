@@ -94,6 +94,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO = Path(__file__).resolve().parent.parent
 CRATES = REPO / "crates"
 
@@ -299,9 +302,7 @@ def scan_repo() -> tuple[list[str], list[str], int, int]:
     exemptions: list[str] = []
     files = 0
     batched = 0
-    for path in sorted(CRATES.rglob("*.rs")):
-        if "/target/" in str(path):
-            continue
+    for path in rust_source_files(CRATES):
         src = path.read_text(encoding="utf-8", errors="replace")
         if APPLY_CALL not in src:
             continue
