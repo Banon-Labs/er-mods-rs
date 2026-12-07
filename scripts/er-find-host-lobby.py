@@ -19,6 +19,16 @@ answer is the current population rather than a remembered id.
 
 Read-only: one `RequestLobbyList` plus `GetLobbyData` getters. Nothing is joined, nothing is
 published, and no game state is touched.
+
+`--lobby <id>` skips the query and prints every key one host publishes on that lobby, as JSON
+(`GetLobbyDataCount` / `GetLobbyDataByIndex` through the data agent's own export).
+`scripts/er-pool-check.py` answers one question -- same pool or not -- and prints only `lobby_key`.
+When the answer is "different", the next question is what the host publishes for every other field
+as well: the band pair, the advertised-availability flag, the master-lobby marker, the DLC number.
+Aiming a forced query at a host needs all of them, and reading them one `--lobby` flag at a time was
+costing a Frida attach per field.
+
+    uv run --with frida python3 scripts/er-find-host-lobby.py --lobby 109775241920204385
 """
 
 from __future__ import annotations
@@ -32,9 +42,11 @@ import time
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 HERE = REPO / "scripts"
+sys.path.insert(0, str(HERE))
+import er_frida  # noqa: E402 -- sibling module, found through the line above
+
 SEARCH_AGENT = HERE / "frida" / "lobby-search-proof.js"
 DATA_AGENT = HERE / "frida" / "seamless-search-filters.js"
-ENDPOINT = "127.0.0.1:27042"
 
 # Seamless's own key names, hashed per build but stable for the one build this repo supports.
 AVAILABLE_KEY = "91489e05e1c2c5e7701b2d92ec209a8acd594349f1e21e73422430b114a7c467"
@@ -72,31 +84,31 @@ def main() -> int:
         "advertising host is reported.",
     )
     parser.add_argument("--json", help="write the findings here")
+    parser.add_argument("--lobby", help="print every key this one lobby publishes, as JSON, and stop")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args()
 
     if args.selftest:
         return selftest()
 
-    import frida
-
-    device = frida.get_device_manager().add_remote_device(ENDPOINT)
-    pid = None
-    for process in device.enumerate_processes():
-        if process.name.lower() == "eldenring.exe":
-            pid = process.pid
-            break
-    if pid is None:
-        print("eldenring.exe not found through the wine-side frida server", file=sys.stderr)
+    try:
+        _device, session, _pid = er_frida.attach_game()
+    except er_frida.GameNotFound as exc:
+        print(exc, file=sys.stderr)
         return 2
 
-    session = device.attach(pid)
-    search = session.create_script(SEARCH_AGENT.read_text(encoding="utf-8"))
-    search.on("message", lambda message, data: None)
-    search.load()
-    reader = session.create_script(DATA_AGENT.read_text(encoding="utf-8"))
-    reader.on("message", lambda message, data: None)
-    reader.load()
+    ignore = lambda message, data: None  # noqa: E731 -- the drivers read exports, not messages
+    if args.lobby:
+        reader, _ = er_frida.load_script(session, DATA_AGENT.read_text(encoding="utf-8"), ignore)
+        try:
+            print(json.dumps(reader.exports_sync.lobby_data(args.lobby), indent=2))
+        finally:
+            reader.unload()
+            session.detach()
+        return 0
+
+    search, _ = er_frida.load_script(session, SEARCH_AGENT.read_text(encoding="utf-8"), ignore)
+    reader, _ = er_frida.load_script(session, DATA_AGENT.read_text(encoding="utf-8"), ignore)
 
     # Every host running this mod publishes the map key, so a non-empty test on it is the widest
     # net that still only returns hosts -- and it is the query the DLL's own sweep uses.

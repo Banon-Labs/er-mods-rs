@@ -55,6 +55,8 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_run_lib  # noqa: E402 -- sibling module, found through the line above
 
 # Wine thread-death chokepoints, in the order we want them reported.  NtTerminateThread is
 # the deepest and catches every death (normal return from the thread entry stub, ExitThread,
@@ -121,15 +123,7 @@ def read_text(path: str, limit: int = 4096) -> str | None:
 
 def find_pids_by_comm(name: str) -> list[int]:
     """Locate processes by /proc/<pid>/comm (pgrep is guard-blocked and false-negatives here)."""
-    out: list[int] = []
-    for entry in glob.glob("/proc/[0-9]*"):
-        comm = read_text(entry + "/comm", 256)
-        if comm == name:
-            try:
-                out.append(int(os.path.basename(entry)))
-            except ValueError:
-                pass
-    return sorted(out)
+    return er_run_lib.pids_by_comm(name)
 
 
 def thread_ids(pid: int) -> list[int]:
@@ -165,31 +159,33 @@ def parse_syscall(pid: int, tid: int) -> dict:
 
     Format is `nr arg0..arg5 sp pc`, or the literal `running` when the thread is
     executing in userspace (in which case there is no stack pointer to be had), or
-    a bare `-1 0x... 0x...` for a thread that is not in a syscall.
+    a bare `-1 0x... 0x...` for a thread that is not in a syscall. The decoding is
+    `er_run_lib.thread_syscall`; this adds the syscall's name and keeps this tool's record shape.
     """
-    raw = read_text(f"/proc/{pid}/task/{tid}/syscall", 512)
-    if raw is None:
+    return _named_syscall(er_run_lib.thread_syscall(pid, tid))
+
+
+def _named_syscall(decoded: dict) -> dict:
+    """`er_run_lib`'s decoded syscall in this tool's JSON record shape, with the syscall named."""
+    state = decoded["state"]
+    if state in ("gone", "unreadable"):
         return {"raw": None, "state": "unreadable"}
-    if raw == "running":
-        return {"raw": raw, "state": "running", "sp": None, "pc": None}
-    parts = raw.split()
-    try:
-        nr = int(parts[0])
-    except (ValueError, IndexError):
-        return {"raw": raw, "state": "unparsed"}
-    if len(parts) < 3:
-        return {"raw": raw, "state": "unparsed", "nr": nr}
-    sp = int(parts[-2], 16)
-    pc = int(parts[-1], 16)
-    args = [int(x, 16) for x in parts[1:-2]]
+    if state == "running":
+        return {"raw": decoded["raw"], "state": "running", "sp": None, "pc": None}
+    if state == "unparsed":
+        record = {"raw": decoded["raw"], "state": "unparsed"}
+        if "nr" in decoded:
+            record["nr"] = decoded["nr"]
+        return record
+    nr = decoded["nr"]
     return {
-        "raw": raw,
+        "raw": decoded["raw"],
         "state": "blocked",
         "nr": nr,
         "name": X86_64_SYSCALL_NAMES.get(nr, f"syscall_{nr}"),
-        "args": args,
-        "sp": sp,
-        "pc": pc,
+        "args": decoded["args"],
+        "sp": decoded["sp"],
+        "pc": decoded["pc"],
     }
 
 
@@ -208,39 +204,20 @@ class MemReader:
 
     def __init__(self, pid: int):
         self.pid = pid
-        self.fd = self._open_through_a_live_thread(pid)
-
-    @staticmethod
-    def _open_through_a_live_thread(pid: int) -> int:
-        """`/proc/<pid>/mem`, falling back to a live thread's when the leader is a zombie.
-
-        `/proc/<pid>/mem` is the leader's, so it fails with ESRCH once the leader is a zombie
-        while every other thread is readable: this tool's exact subject (measured 2026-08-29).
-        """
-        try:
-            return os.open(f"/proc/{pid}/mem", os.O_RDONLY)
-        except OSError:
-            pass
-        for task in sorted(glob.glob(f"/proc/{pid}/task/*")):
-            try:
-                with open(f"{task}/stat", encoding="utf-8") as handle:
-                    if handle.read().split()[2] == "Z":
-                        continue
-            except (OSError, IndexError):
-                continue
-            try:
-                return os.open(f"{task}/mem", os.O_RDONLY)
-            except OSError:
-                continue
-        raise OSError(f"no readable thread memory for pid {pid}")
+        # Opened through a live thread, because `/proc/<pid>/mem` is the leader's and fails with
+        # ESRCH once the leader is a zombie while every other thread is readable: this tool's
+        # exact subject (measured 2026-08-29). See `er_run_lib.open_process_memory`.
+        self.handle = er_run_lib.open_process_memory(pid)
+        if self.handle is None:
+            raise OSError(f"no readable thread memory for pid {pid}")
 
     def read(self, addr: int, size: int) -> bytes:
-        os.lseek(self.fd, addr, os.SEEK_SET)
-        return os.read(self.fd, size)
+        self.handle.seek(addr)
+        return self.handle.read(size)
 
     def close(self) -> None:
         try:
-            os.close(self.fd)
+            self.handle.close()
         except OSError:
             pass
 
@@ -888,18 +865,7 @@ def _selftest_capture_path() -> dict | None:
 
 def _parse_syscall_text(raw: str) -> dict:
     """Pure-string half of parse_syscall(), so the selftest needs no live process."""
-    if raw == "running":
-        return {"raw": raw, "state": "running", "sp": None, "pc": None}
-    parts = raw.split()
-    nr = int(parts[0])
-    if len(parts) < 3:
-        return {"raw": raw, "state": "unparsed", "nr": nr}
-    return {
-        "raw": raw, "state": "blocked", "nr": nr,
-        "name": X86_64_SYSCALL_NAMES.get(nr, f"syscall_{nr}"),
-        "args": [int(x, 16) for x in parts[1:-2]],
-        "sp": int(parts[-2], 16), "pc": int(parts[-1], 16),
-    }
+    return _named_syscall(er_run_lib.parse_thread_syscall(raw))
 
 
 def _tool_version(tool: str) -> str | None:

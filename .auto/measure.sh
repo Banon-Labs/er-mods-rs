@@ -12,7 +12,7 @@ from pathlib import Path
 
 root = Path.cwd()
 bd = Path(os.environ.get("BD_REAL_BIN", str(Path.home() / ".local/bin/bd")))
-roadmap = (root / "docs/plans/crate-extraction-execution-roadmap.md").read_text(encoding="utf-8")
+roadmap = (root / "docs/crate-extraction-ledger.md").read_text(encoding="utf-8")
 
 # Parse only authoritative work-package cells/bullets, not incidental cross-references in prose.
 # Plus-suffixed umbrellas remain nodes until R0 expands them into child labels such as R12B1.

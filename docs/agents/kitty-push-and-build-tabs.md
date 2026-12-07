@@ -153,7 +153,11 @@ python3 scripts/kitty-user-command.py --title 'undraft #<n>' --why '<why it is r
 
 Then arm a run_in_background until-loop on that status file's `exit=` line (tailed like any other
 background task), keep its CI under `gh pr checks <n> --watch` in the background, and merge it with
-a merge commit (the repo allows no squash) once both are done and its checks pass.
+a merge commit (the repo allows no squash) once both are done and its checks pass, with the
+worktree cleanup chained to it: `gh pr merge <n> --merge --repo Banon-Labs/er-mods-rs && python3
+scripts/after-merge-cleanup.py <n>`. The Stop guard `merged_pr_worktree.rego` halts a turn that
+merged a PR whose worktree is still on disk (AGENTS.md, "A worktree is removed when its work is
+done").
 ## "CI is still running" needs a watcher of those checks (user correction 2026-11-25)
 
 The `CI STATE (measured, not remembered)` line that each prompt injects is one read of

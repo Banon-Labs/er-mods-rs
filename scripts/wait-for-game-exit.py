@@ -23,20 +23,13 @@ import os
 import select
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_run_lib  # noqa: E402 -- sibling module, found through the line above
+
 GAME_COMM = "eldenring.exe"
 
-
-def game_pid() -> int | None:
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        try:
-            with open(f"/proc/{entry}/comm", encoding="utf-8") as handle:
-                if handle.read().strip() == GAME_COMM:
-                    return int(entry)
-        except OSError:
-            continue
-    return None
+# The game by its exact `comm`, which only the game itself carries (not a launcher naming it).
+game_pid = er_run_lib.game_pid
 
 
 def main() -> int:

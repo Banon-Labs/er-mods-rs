@@ -27,7 +27,7 @@
 #         --gzf ~/pc_eldenring_runtime.1.17.0.exe.gzf --proj-dir ~/ghidra_maporch/proj1170
 #         --proj-name ermaporch1170
 #   2720  $HOME/ghidra_maporch/proj-deobf-2720 erdeobf2720, from scripts/ghidra/import-deobf.sh.
-#         Not imported yet as of 2026-12-05 (docs/plans/retire-old-re-inputs.md), so this build
+#         Not imported yet as of 2026-12-05, so this build
 #         refuses with the import command until it is.
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

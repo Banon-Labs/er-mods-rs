@@ -1,5 +1,5 @@
 //! The vertex splice measured over a vkd3d-proton shader dump: the pass/fail numbers of V0
-//! (`docs/plans/er-shader-editor-vertex.md`, section 11), items 1 to 10.
+//! (`git show 7ecb564f:docs/plans/er-shader-editor-vertex.md`, section 11), items 1 to 10.
 //!
 //! For every vertex shader in the dump it disassembles the container, reassembles the text
 //! unchanged (item 1), then splices each carrier into it, assembles, validates and signs the

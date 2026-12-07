@@ -1640,6 +1640,13 @@ python3 "$repo_root/scripts/test-authorize-run-stamp-signal.py"
 python3 "$repo_root/scripts/test-live-er-run-signal.py"
 opa test "$repo_root/.cupcake/policies/claude/no_ask_without_receiver.rego" "$repo_root/.cupcake/tests/no_ask_without_receiver_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/ready_ask_needs_link.rego" "$repo_root/.cupcake/tests/ready_ask_needs_link_test.rego"
+# The worktree ledger (user directive 2026-12-02: "get in a better habit of tracking these and
+# deleting them when we are done"): the inventory and its removal rules against a throwaway
+# repository, the merge-time Stop guard's classifier and policy, and the SessionStart count.
+python3 "$repo_root/scripts/worktree-ledger.py" --selftest
+python3 "$repo_root/scripts/cupcake_merged_worktree.py" --selftest
+opa test "$repo_root/.cupcake/policies/claude/merged_pr_worktree.rego" "$repo_root/.cupcake/tests/merged_pr_worktree_test.rego"
+opa test "$repo_root/.cupcake/policies/claude/worktree_ledger_context.rego" "$repo_root/.cupcake/tests/worktree_ledger_context_test.rego"
 # The push escape hatch (user directive 2026-10-07): the signal against fixture transcripts and a
 # throwaway repository, then the policy, then the guard that keeps transcripts unwritten.
 python3 "$repo_root/scripts/test-push-authorization-signal.py"
@@ -2363,7 +2370,7 @@ cargo test --manifest-path "$repo_root/Cargo.toml" \
 # the serialized-save reader and the record writer -- building and running on the shipping target.
 cargo test --manifest-path "$repo_root/Cargo.toml" -p er-profile-summary-core
 
-# The world-map invasion-spawn warp crates (docs/plans/world-map-invasion-warp.md). The
+# The world-map invasion-spawn warp crates (git show 7ecb564f:docs/plans/world-map-invasion-warp.md). The
 # catalog, the block grouping, the BlockId disk/memory byte-order conversion and the on-disk
 # `.aip` decoder are all pure logic, so the host run is their real coverage -- that
 # testability is the point of the crate split. The corpus test that decodes the 365 real

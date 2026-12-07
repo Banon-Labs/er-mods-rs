@@ -472,7 +472,7 @@ class Game:
         # so it is replaced on every attach rather than trusted.
         subprocess.run([sys.executable, str(HERE / "er-frida-up.py"), "--force"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=SUBPROCESS_SECONDS, check=True)
-        dev = self.frida.get_device_manager().add_remote_device(self.watch.DEFAULT_ENDPOINT)
+        dev = self.watch.device(self.watch.DEFAULT_ENDPOINT)
         self.pid = self.watch.find_game_bounded(dev)
         if self.pid is None:
             raise GameGone("frida-server lists no eldenring.exe")

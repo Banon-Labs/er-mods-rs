@@ -55,7 +55,7 @@ lint_commands := [
 	"cargo xwin clippy -p er-quickload --target x86_64-pc-windows-msvc",
 	"~/.cargo/bin/cargo clippy -p x",
 	"rustfmt crates/er-quickload/src/lib.rs",
-	"shellcheck scripts/run-camera-smoke.sh",
+	"shellcheck scripts/run-product-continue-direct-probe.sh",
 	"ruff check scripts",
 	"uvx ruff format scripts",
 	"uv run --with ruff ruff check .",

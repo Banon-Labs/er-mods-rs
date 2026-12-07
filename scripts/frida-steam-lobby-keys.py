@@ -37,7 +37,8 @@ import os
 import sys
 import threading
 
-GADGET = "127.0.0.1:27042"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_frida  # noqa: E402 -- sibling module, found through the line above
 DEFAULT_OUT = (
     "/tmp/claude-1000/-home-banon-projects-er-mods-rs/"
     "fdd5f467-bf36-402d-bbcd-6defe1f4d0b7/scratchpad/steam-lobby-keys.jsonl"
@@ -221,7 +222,8 @@ def _selftest() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--iface", help="ISteamMatchmaking pointer, e.g. 0x45d1bb50")
-    ap.add_argument("--gadget", default=GADGET)
+    ap.add_argument("--gadget", default=None,
+                    help="attach through a frida-gadget at this address instead of the prefix server")
     ap.add_argument("--out", default=DEFAULT_OUT)
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
@@ -241,10 +243,9 @@ def main() -> int:
         print("ERROR: run under `uv run --with frida python3`", file=sys.stderr)
         return 7
     try:
-        device = frida.get_device_manager().add_remote_device(args.gadget)
-        session = device.attach("Gadget")
+        _device, session = er_frida.attach(gadget=args.gadget)
     except Exception as exc:
-        print(f"ERROR: gadget unreachable: {exc}", file=sys.stderr)
+        print(f"ERROR: frida unreachable: {exc}", file=sys.stderr)
         return 3
 
     script = session.create_script(AGENT)

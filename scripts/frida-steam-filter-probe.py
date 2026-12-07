@@ -50,6 +50,9 @@ import os
 import sys
 import threading
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_frida  # noqa: E402 -- sibling module, found through the line above
+
 GADGET = "127.0.0.1:27042"
 
 
@@ -414,8 +417,7 @@ def main() -> int:
         print("ERROR: run under `uv run --with frida python3`", file=sys.stderr)
         return 7
     try:
-        device = frida.get_device_manager().add_remote_device(args.gadget)
-        session = device.attach("Gadget")
+        device, session = er_frida.attach_gadget(args.gadget)
     except Exception as exc:
         print(f"ERROR: gadget unreachable: {exc}", file=sys.stderr)
         return 3

@@ -419,6 +419,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
+import er_mem  # noqa: E402  MemAvailable, read before a set starts
 
 
 def _spells():
@@ -4369,16 +4370,8 @@ def mix_arrays(arrs, weights):
     return out
 
 
-def mem_available():
-    """The system's available memory in bytes (/proc/meminfo MemAvailable), None where there is none."""
-    try:
-        with open('/proc/meminfo') as f:
-            for ln in f:
-                if ln.startswith('MemAvailable:'):
-                    return int(ln.split()[1]) * 1024
-    except (OSError, ValueError):
-        pass
-    return None
+#: The system's available memory in bytes (/proc/meminfo MemAvailable), None where there is none.
+mem_available = er_mem.mem_available
 
 
 #: `MemoryGuard`'s defaults: below `MEM_STOP_GIB` of available memory the attack set started last is

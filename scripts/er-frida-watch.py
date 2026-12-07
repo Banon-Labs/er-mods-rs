@@ -52,10 +52,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 # The pipeline's sleepless waits. Everything this watcher waits on is an event: an inotify write in
 # the agent's directory, an inotify write in the game directory, or a byte on the detach pipe.
+import er_frida
 import er_run_lib
 
-PORT = 27042
-DEFAULT_ENDPOINT = f"127.0.0.1:{PORT}"
+PORT = er_frida.PORT
+DEFAULT_ENDPOINT = er_frida.DEFAULT_ENDPOINT
 # A line in an agent containing this keeps the watcher from reloading it in place on an edit.
 NO_RELOAD_MARKER = "er-frida-watch: no-reload"
 DEFAULT_AGENT = pathlib.Path(__file__).resolve().parent / "frida" / "ersc-session.js"
@@ -194,89 +195,23 @@ def blocking_slice(watch: er_run_lib.DirectoryWatch, seconds: float) -> None:
     er_run_lib.wait_for_exit(os.getpid(), seconds)
 
 
-def device(endpoint: str = DEFAULT_ENDPOINT):
-    import frida
-
-    return frida.get_device_manager().add_remote_device(endpoint)
-
-
-def find_game(dev, name: str = "eldenring.exe"):
-    for process in dev.enumerate_processes():
-        if process.name.lower() == name:
-            return process.pid
-    return None
+# The server connection, the game lookup and its stale-server bound live in `er_frida`; these names
+# stay here for the scripts that path-load this file for them.
+device = er_frida.device
+find_game = er_frida.find_game
+find_game_bounded = er_frida.find_game_bounded
+find_pid_bounded = er_frida.find_pid_bounded
 
 
 def linux_game_pid() -> int | None:
-    """The Linux pid of `eldenring.exe`, or `None`.
+    """The Linux pid of `eldenring.exe`, or `None` (`er_run_lib.game_pid`).
 
     Separate from `find_game`, which answers with the Windows pid the prefix uses. A pidfd -- the
     primitive every wait in this pipeline blocks on -- takes the Linux one, so the two are not
     interchangeable. Matched on `comm` because the Proton wrapper processes carry the executable's
     name in their command line without being it.
     """
-    for pid in er_run_lib.find_game_pids():
-        try:
-            comm = pathlib.Path(f"/proc/{pid}/comm").read_text(encoding="utf-8").strip()
-        except OSError:
-            continue
-        if comm == "eldenring.exe":
-            return pid
-    return None
-
-
-def find_game_bounded(dev, timeout_seconds: float = 6.0):
-    """`find_game` with a bound, because the underlying call has none.
-
-    `enumerate_processes` against a server whose wineserver is gone never returns. Running it on a
-    daemon thread and abandoning it converts an indefinite hang into a `TimeoutError` the caller can
-    report, which is the difference between a watcher that says what is wrong and one that says
-    nothing for four minutes.
-    """
-    import threading
-
-    result: list = []
-
-    def ask() -> None:
-        try:
-            result.append(find_game(dev))
-        except Exception as exc:
-            result.append(exc)
-
-    worker = threading.Thread(target=ask, daemon=True)
-    worker.start()
-    worker.join(timeout_seconds)
-    if not result:
-        raise TimeoutError("enumerate_processes did not answer")
-    if isinstance(result[0], Exception):
-        raise result[0]
-    return result[0]
-
-
-def find_pid_bounded(dev, pid: int, timeout_seconds: float = 6.0):
-    """Return a Windows process by pid with the same stale-server bound as `find_game_bounded`."""
-    import threading
-
-    result: list = []
-
-    def ask() -> None:
-        try:
-            for process in dev.enumerate_processes():
-                if process.pid == pid:
-                    result.append(process)
-                    return
-            result.append(None)
-        except Exception as exc:
-            result.append(exc)
-
-    worker = threading.Thread(target=ask, daemon=True)
-    worker.start()
-    worker.join(timeout_seconds)
-    if not result:
-        raise TimeoutError("enumerate_processes did not answer")
-    if isinstance(result[0], Exception):
-        raise result[0]
-    return result[0]
+    return er_run_lib.game_pid()
 
 
 def agent_prelude(role: str, endpoint: str, pid: int, config: dict | None = None) -> str:

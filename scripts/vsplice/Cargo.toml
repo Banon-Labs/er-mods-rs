@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
-# The vertex-layer splicer's offline measurement tools (V0 of `docs/plans/er-shader-editor-vertex.md`,
+# The vertex-layer splicer's offline measurement tools (V0 of `git show 7ecb564f:docs/plans/er-shader-editor-vertex.md`,
 # section 11). The splicer itself is `crates/er-shader-compiler/src/vsplice.rs`, which the
 # compiler helper runs; the binaries here measure it over a vkd3d-proton shader dump on Linux
 # (`vsplice_sweep`) and under Wine with the pinned dxcompiler.dll (`vsplice_windows`).

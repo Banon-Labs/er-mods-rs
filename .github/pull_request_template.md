@@ -23,7 +23,7 @@ Two rules this body is held to, enforced by the global cupcake policy
     quotation should look like anyway.
   * 2500 CHARACTERS, whole body. If it does not fit, the change is too big: split
     the PR, or move the long reasoning to the commit message, a doc under
-    docs/plans/, or the issue tracker, and link it in a line.
+    docs/, or the issue tracker, and link it in a line.
 -->
 
 ---

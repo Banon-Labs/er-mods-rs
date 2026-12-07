@@ -30,18 +30,10 @@ import time
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 AGENT = REPO / "scripts" / "frida" / "seamless-search-filters.js"
-EVIDENCE_SCRIPT = REPO / "scripts" / "er-frida-evidence.py"
+sys.path.insert(0, str(REPO / "scripts"))
+import er_frida  # noqa: E402 -- sibling module, found through the line above
 
-
-def evidence_module():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("er_frida_evidence", EVIDENCE_SCRIPT)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {EVIDENCE_SCRIPT}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+evidence_module = er_frida.evidence_module
 
 
 def describe(entry: dict) -> str:
@@ -69,14 +61,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    import frida
-
-    device = frida.get_device_manager().add_remote_device(f"127.0.0.1:{args.port}")
-    target = None
-    for process in device.enumerate_processes():
-        if process.name.lower() == "eldenring.exe":
-            target = process.pid
-            break
+    device = er_frida.device(f"127.0.0.1:{args.port}")
+    target = er_frida.find_game_bounded(device)
     if target is None:
         raise SystemExit("eldenring.exe not found through the wine-side frida server")
 
