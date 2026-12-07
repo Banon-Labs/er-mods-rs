@@ -22,7 +22,7 @@
 #
 # Projects:
 #   1162  $HOME/ghidra_maporch/proj1162 ermaporch1162. Survives only as this imported project;
-#         its gzf no longer exists here, so it cannot be re-imported (docs/agents/ghidra.md).
+#         its gzf no longer exists here, so it cannot be re-imported.
 #   1170  $HOME/ghidra_maporch/proj1170 ermaporch1170, from scripts/ghidra/import-runtime-gzf.sh
 #         --gzf ~/pc_eldenring_runtime.1.17.0.exe.gzf --proj-dir ~/ghidra_maporch/proj1170
 #         --proj-name ermaporch1170

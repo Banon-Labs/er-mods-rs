@@ -2,25 +2,6 @@
 
 This project uses **bd** (beads) for issue tracking. **Invoke the real binary directly at `$HOME/.local/bin/bd`** -- do NOT use the bare `bd` command. The bare `bd` is a shell guard *function* (from the interactive shell snapshot) that errors with `bd guard error: unable to locate real bd binary` unless `BD_REAL_BIN` is exported, and non-interactive/agent shells do not get that function or env var. The local-bin path is the same ELF binary the guard would exec, so calling it directly works across current-user home directories. Run `$HOME/.local/bin/bd prime` for the bounded workflow context (memory search index + newest memories + ready queue); the project instructions themselves live in this file.
 
-## Read on demand
-
-The rest of the project instructions live in `docs/agents/`. Nothing there is loaded automatically: read
-the file that matches the work before starting it.
-
-| Before you ... | read |
-|---|---|
-| push, or start a long background build, board run or check suite | `docs/agents/kitty-push-and-build-tabs.md` |
-| touch a live game: probe, hook, watchpoint, "who wrote this field" | `docs/agents/frida.md` |
-| launch Elden Ring: autoload, Steam preflight, user-inspection runs | `docs/agents/runtime-launch.md` |
-| claim a runtime or visual result, add an oracle, set a probe timeout | `docs/agents/runtime-evidence.md` |
-| touch the supported Seamless Co-op version or its archive | `docs/agents/seamless.md` |
-| any RE lookup: names, decompiles, struct layouts, which image an address is on | `docs/agents/ghidra.md` |
-| disassemble, decode in-process, hook mid-function, attach or inject | `docs/agents/disassembly-and-hooking.md` |
-| networking RE (network params, session pointer paths) | `docs/agents/networking-cheat-table.md` |
-| work on Load Character / repeat-load, or name the quit-menu rows | `docs/agents/no-compromises.md` |
-| build, test, run `check.sh`, or brief a subagent on which checks to run | `docs/agents/build-and-test.md` |
-| write Rust, Python or comments, or draw an in-game overlay | `docs/agents/conventions.md` |
-
 ## A command for the user goes into a kitty split, never into the reply (user directive 2026-10-13)
 
 When the agent wants the user to run a command, it does not paste a bash block into its
@@ -75,7 +56,9 @@ A long command goes in a file passed as `--command-file <path>`: a `git push && 
 create ... --body-file ...` chain inline ran the policy engine out of memory on 2026-10-13.
 The Stop hook refuses a closing message that carries a shell code block.
 
-A push and a long background build each also get a kitty split: `docs/agents/kitty-push-and-build-tabs.md`.
+A push and a long background build each also get a kitty split: `python3 scripts/kitty-tail-push.py
+--log <push task output> --title 'push <branch>'` for a push (`--help`, `--selftest`), and the
+`tail-build-task` skill for a build or board run.
 
 So does a background subagent (user, 2026-11-11: "I don't understand how you could have a round
 running without me being able to see the output"). Right after an Agent call answers with
@@ -374,8 +357,7 @@ claims about timelines?"). A closing message that says how long a run takes or h
 measured number it projects from: a timed sample, the running job's pace, or a timing-log figure. A
 forecast of development effort ("nearly free", "not a big lift", "easy", "a couple of hours of
 work") has no such number before the work exists and is not made: say it is unmeasured. The
-reasoning and the record behind it are in `docs/agents/runtime-evidence.md`, "Forecasts of time and
-effort are claims, cited or not made". Enforced by `.cupcake/policies/claude/no_unmeasured_estimate.rego` over
+record behind it is in the docstring of `scripts/cupcake_unmeasured_estimate.py`. Enforced by `.cupcake/policies/claude/no_unmeasured_estimate.rego` over
 `.cupcake/signals/last_assistant_unmeasured_estimate.sh` (`scripts/cupcake_unmeasured_estimate.py
 --selftest`; `--replay` judges the closing messages of recent transcripts), tested by
 `scripts/test-unmeasured-estimate-signal.py` and the `unmeasured_estimate*.jsonl` fixtures in
@@ -383,7 +365,7 @@ effort are claims, cited or not made". Enforced by `.cupcake/policies/claude/no_
 
 Text in a markdown file is guidance, not a "rule" (user correction 2026-11-11: "This is probably the
 100th time I've told you that its logically inconsistent to use the word rule in reference to
-markdown files"). An entry in AGENTS.md, in `docs/agents/`, in a memory or in a note binds nothing:
+markdown files"). An entry in AGENTS.md, in a `docs/` file, in a memory or in a note binds nothing:
 an agent can miss it or ignore it and nothing stops the turn that does. Only executable enforcement
 (a policy, a test, a hook) binds. So a closing message calls such an entry a note, a convention,
 guidance, or a description of what a guard enforces ("AGENTS.md describes it"), and keeps the word
@@ -397,7 +379,7 @@ Enforced by `.cupcake/policies/claude/no_markdown_rule.rego` over
 A correction is encoded for future agents before the instance is touched (user directive 2026-11-11:
 "My largest concern is that every time I correct you, you fix the issue instead of fix it for future
 agents first"). When the user's message corrects how you work, the turn's first change is a guard
-plus tests under `.cupcake/`, or an AGENTS.md / `docs/agents/` entry where a guard is impossible,
+plus tests under `.cupcake/`, or an AGENTS.md entry where a guard is impossible,
 made directly or by an agent whose brief names those paths; reads may come first, and the fix to the
 instance comes after. If nothing can carry it, the closing message says why. The UserPromptSubmit
 policy `.cupcake/policies/claude/correction_encoded_first_reminder.rego` (signal
@@ -653,7 +635,7 @@ The agent had coded "a weapon's passive counts from any equipped slot" from the
 user's "I get benefits from shield on back", then recoded it from the user's next message, with no
 read of the game in between. The rules for such a claim:
 - **Establish it first.** Before a model encodes where, when or how much a mechanic applies, the
-  game's own code or params establish it. Read statically first (`docs/agents/ghidra.md`).
+  game's own code or params establish it. Read statically first.
 - **Quote the user's words as the hypothesis.** They go in the brief, quoted, as the hypothesis to
   check. In the code they may appear as `USER-STATED` only beside the citation that verifies them.
 - **Until the read exists, change nothing.** The model keeps its previous behavior, marked
@@ -916,8 +898,8 @@ reference we adopt from, never as a place we contribute back to.
 
 ## Conventions & Patterns
 
-The full list is `docs/agents/conventions.md`. This entry stays here because
-`scripts/color-spelling.baseline.json` counts its spelling in this file.
+This entry stays here because `scripts/color-spelling.baseline.json` counts its spelling in this
+file.
 
 - **Write `color`, never `colour`** (user request 2026-10-20), in prose, identifiers, config keys
   and messages alike. `scripts/check-color-spelling.py` (in check.sh's `lint` stage) is a ratchet
