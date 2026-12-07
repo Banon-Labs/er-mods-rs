@@ -222,6 +222,9 @@ STAGES: tuple[Stage, ...] = (
             # redirect through the rulebook, so the guards are held to the Ghidra helper's real
             # path; a push that moves or renames it has to rerun those cases.
             "scripts/ghidra/mcp_query.py",
+            # `worktree-ledger.py` names `.claude/worktrees`, which holds the tracked
+            # `fromsoftware-rs` gitlink, so a push that moves that gitlink reruns its selftest.
+            ".claude/worktrees/**/*",
         ),
     ),
     Stage(

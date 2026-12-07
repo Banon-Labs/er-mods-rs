@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AI lab: one Frida attach serving a local web page to watch and change NPC AI live.
+r"""AI lab: one Frida attach serving a local web page to watch and change NPC AI live.
 
     python3 scripts/er-frida-up.py                         # once, after the player is in world
     uv run --with frida python3 scripts/er-ai-lab.py       # then open http://127.0.0.1:8770/
@@ -21,6 +21,33 @@ few seconds at most, for the new gear to reach spawn-npc.js. A respawn request,
 
 The page streams every agent message over server-sent events, edits hot.lua (saving it is the
 reload), and posts REPL code. Everything the agents send is also appended to `--log` as JSON lines.
+
+Client modes, run with plain python3 against a lab that is already serving:
+
+    python3 scripts/er-ai-lab.py eval 'return ai:GetDist(TARGET_LOCALPLAYER)' [--think ID]
+    python3 scripts/er-ai-lab.py rest [--preset great-jar] [--clear <flag> ...]
+    tail -n 0 -F ~/.cache/er-frida/ai-lab.jsonl | python3 -u scripts/er-ai-lab.py events \
+        | python3 scripts/monitor-throttle.py 10
+    python3 scripts/er-ai-lab.py --selftest
+
+`eval` asks a Lua question about one NPC: `ai` is bound to LAB_AI[<think>] (Moongrum by default).
+_lab.lua empties LAB_AI on every apply, about every 2 s, so a handle exists only between one of his
+own AI calls and the next apply; a question landing in that gap answers `__no_handle__` (exit 1)
+rather than a guess.
+
+`rest` rests at a grace without a grace: respawn dead enemies, restart map events, refill flasks.
+It calls spawn-npc.js's graceRest RPC, which runs the game's own ResetWorld() on the frame thread,
+then BonfirelikeRecovery() and the chest refill (recipe: bd grace-rest-recipe-1171-2026-10-06),
+and waits on the lab's log for the reset to finish. Event flags a restarted event would read can be
+cleared first, so an encounter that finished for good comes back: --preset names a known set,
+--clear takes raw ids.
+
+`events` turns the lab's JSON-lines log on stdin into one line per block-trainer result, for a
+Monitor. A pb-recipe line (scripts/frida/block-trainer.js, cfg.mode 'recipe') becomes its
+condition, outcome, guard bit, damage, stamina lost, when the drop was made, the attack, the stun
+clips and the partner's animation and move speed from 2 frames before the hit to 4 after. A
+pb-attempt line (the timing search) becomes its outcome and timing. Trainer and lab errors pass
+through.
 """
 
 from __future__ import annotations
@@ -41,6 +68,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -613,12 +641,231 @@ def make_handler(lab: Lab):
     return Handler
 
 
+DEFAULT_PORT = 8770
+DEFAULT_LOG = pathlib.Path.home() / ".cache" / "er-frida" / "ai-lab.jsonl"
+
+
+# --- client modes: eval, rest, events ----------------------------------------------------------
+
+
+def post(port: int, path: str, payload: dict, timeout: float) -> dict:
+    """`POST` one JSON body to a serving lab and return its JSON answer."""
+    body = json.dumps(payload).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
+
+
+def eval_code(think: int, code: str) -> str:
+    """The Lua the eval mode sends: `ai` bound to LAB_AI[think], or `__no_handle__`."""
+    return f'local ai = LAB_AI[{think}]; if ai == nil then return "__no_handle__" end; ' + code
+
+
+def cmd_eval(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="er-ai-lab.py eval", description="ask the lab a Lua question about one NPC")
+    ap.add_argument("code", help="Lua statements; `ai` is the NPC's handle")
+    ap.add_argument("--think", type=int, default=523590100)
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    args = ap.parse_args(argv)
+    r = post(args.port, "/api/eval", {"code": eval_code(args.think, args.code)}, timeout=8)
+    print(json.dumps(r))
+    return 0 if r.get("ok") and "__no_handle__" not in str(r.get("out", "")) else 1
+
+
+# Flags to clear before the reset, and flags to read afterwards as proof.
+REST_PRESETS = {
+    # North Caelid Great Jar: three Knights of the Great Jar as invader signs. 1047419200 (trial
+    # accepted) stays set; 1047412350 turning 1 after the reset means the signs were placed.
+    "great-jar": {
+        "clear": [1047419201, 1047412350, 1047412220, 1047412221, 1047412222,
+                  1047410230, 1047410231, 1047410232],
+        "check": [1047419200, 1047419201, 1047412350],
+        "expect": {1047412350: 1},
+    },
+}
+
+
+def spawn_rpc(port: int, method: str, *args):
+    out = post(port, "/api/rpc", {"agent": "spawn", "method": method, "args": list(args)}, timeout=5)
+    if not out.get("ok"):
+        sys.exit(f"{method} failed: {out}")
+    return out["out"]
+
+
+def lab_events(log: pathlib.Path, offset: int, deadline: float):
+    """The lab's log events written after `offset`, as they arrive, until `deadline`.
+
+    `tail -f` follows the file and `select` returns the moment a line lands, so the wait ends on
+    an event rather than on a polling interval.
+    """
+    tail = subprocess.Popen(["tail", "-c", f"+{offset + 1}", "-f", str(log)],
+                            stdout=subprocess.PIPE, text=True)
+    try:
+        while (left := deadline - time.time()) > 0:
+            if not select.select([tail.stdout], [], [], left)[0]:
+                return
+            line = tail.stdout.readline()
+            if not line:
+                return
+            try:
+                yield json.loads(line)
+            except ValueError:
+                continue
+    finally:
+        tail.kill()
+        tail.wait()
+
+
+def reset_verdict(events):
+    """('done' | 'refused: ...' | 'error: ...' | 'timed out', respawn states) from lab events."""
+    states = []
+    for ev in events:
+        kind = ev.get("kind")
+        if kind == "grace-rest" and not ev.get("ok"):
+            return f"refused: {ev.get('why')} {ev.get('state', '')}".strip(), states
+        if kind == "hook-error" and str(ev.get("where", "")).startswith("grace"):
+            return f"error: {ev.get('error')}", states
+        if kind == "grace-rest-state":
+            states.append(ev["state"])
+            if ev["state"] == 0:
+                return "done", states
+    return "timed out", states
+
+
+def cmd_rest(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="er-ai-lab.py rest",
+                                 description="rest at a grace without a grace (the lab's graceRest RPC)")
+    ap.add_argument("--preset", choices=sorted(REST_PRESETS))
+    ap.add_argument("--clear", type=int, nargs="*", default=[], help="event flag ids to set to 0")
+    ap.add_argument("--timeout", type=float, default=10.0)
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--log", type=pathlib.Path, default=DEFAULT_LOG, help="the serving lab's --log")
+    a = ap.parse_args(argv)
+
+    def log_size():
+        return a.log.stat().st_size if a.log.exists() else 0
+
+    def read_flags(ids):
+        return {k: v[1] for k, v in spawn_rpc(a.port, "eventFlags", ids, None).items()}
+
+    preset = REST_PRESETS.get(a.preset, {"clear": [], "check": [], "expect": {}})
+    clear = preset["clear"] + a.clear
+    if clear:
+        changed = {k: v for k, v in spawn_rpc(a.port, "eventFlags", clear, 0).items() if v[0] != v[1]}
+        print(f"cleared {len(clear)} flags, changed: {changed or 'none'}")
+
+    offset = log_size()
+    spawn_rpc(a.port, "graceRest")
+    verdict, states = reset_verdict(lab_events(a.log, offset, time.time() + a.timeout))
+    print(f"reset: {verdict}, respawn states {states}")
+    if verdict != "done":
+        return 1
+
+    if preset["check"]:
+        # The restarted map events set their flags on later frames, so a single read taken the
+        # moment the reset finishes reports them unset: re-read on each lab event until `expect`
+        # holds or the timeout passes.
+        flags = read_flags(preset["check"])
+        for _ in lab_events(a.log, log_size(), time.time() + a.timeout):
+            if all(flags.get(str(k)) == v for k, v in preset["expect"].items()):
+                break
+            flags = read_flags(preset["check"])
+        print("flags:", flags)
+    return 0
+
+
+def block_recipe_line(d: dict) -> str:
+    # g<guard up><guard held>: the guard state the game reports, then the input the trainer holds.
+    frames = " ".join(f"{s['f']}:{s['anim']}/{s['speed']}/dl{s.get('dl')}/g{int(bool(s.get('guardFlag')))}"
+                      f"{int(bool(s.get('guard')))}" for s in d.get("trace") or [] if -2 <= s["f"] <= 5)
+    stun = [s["anim"] for s in d.get("stun") or []]
+    return (f"{d.get('name')} {d.get('outcome')} guard={d.get('guard')} dmg={d.get('damage')} "
+            f"spLost={d.get('staminaLost')} poise={d.get('poiseFound')}/{d.get('poise')}->{d.get('poiseAfter')}"
+            f"->{d.get('poiseLater')} asked={d.get('asked')} "
+            f"drop={d.get('drop')}@{d.get('dropFramesBeforeHit')} "
+            f"atk={d.get('attack')} stun={stun} | {frames}")
+
+
+def block_attempt_line(d: dict) -> str:
+    return (f"{d.get('outcome')} atk={d.get('anim')} lead={d.get('lead')} release={d.get('release')} "
+            f"guard={d.get('guard')} dmg={d.get('damage')}")
+
+
+def event_line(line: str) -> str | None:
+    """The one line the events mode prints for one log line, or None to stay silent."""
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return None
+    kind = d.get("kind", "")
+    if kind == "pb-recipe":
+        # An attempt nobody swung at says only that the player is away; one a quarter minute
+        # would wake a watcher for nothing.
+        if d.get("outcome") == "never hit":
+            return None
+        # A hit landing while the defender backs off between attempts belongs to no condition;
+        # against an attacker that chases, there is one most rounds.
+        if d.get("name") == "stray":
+            return None
+        return block_recipe_line(d)
+    if kind == "pb-attempt":
+        return block_attempt_line(d)
+    if kind in ("pb-error", "load-error", "unload-error"):
+        return "ERROR " + json.dumps(d)[:300]
+    return None
+
+
+def cmd_events(argv: list[str]) -> int:
+    argparse.ArgumentParser(prog="er-ai-lab.py events",
+                            description="one line per block-trainer result from the lab log on stdin").parse_args(argv)
+    for line in sys.stdin:
+        out = event_line(line)
+        if out is not None:
+            print(out, flush=True)
+    return 0
+
+
+def selftest() -> int:
+    """The client modes' pure parts: the eval wrapper, the reset verdict, the event lines."""
+    code = eval_code(7, "return 1")
+    assert code.startswith("local ai = LAB_AI[7];") and code.endswith("return 1"), code
+
+    assert reset_verdict([{"kind": "grace-rest-state", "state": 2},
+                          {"kind": "grace-rest-state", "state": 0}]) == ("done", [2, 0])
+    assert reset_verdict([{"kind": "grace-rest", "ok": False, "why": "busy"}]) == ("refused: busy", [])
+    assert reset_verdict([{"kind": "hook-error", "where": "graceRest", "error": "x"}]) == ("error: x", [])
+    assert reset_verdict([{"kind": "other"}]) == ("timed out", [])
+
+    recipe = {"kind": "pb-recipe", "name": "late", "outcome": "blocked", "guard": 1, "damage": 0,
+              "trace": [{"f": -3, "anim": 1, "speed": 0}, {"f": 0, "anim": 2, "speed": 1.5, "guard": True}],
+              "stun": [{"anim": 9}]}
+    line = event_line(json.dumps(recipe))
+    assert line.startswith("late blocked guard=1 dmg=0 ") and line.endswith("stun=[9] | 0:2/1.5/dlNone/g01"), line
+    assert event_line(json.dumps({**recipe, "outcome": "never hit"})) is None
+    assert event_line(json.dumps({**recipe, "name": "stray"})) is None
+    assert event_line(json.dumps({"kind": "pb-attempt", "outcome": "hit", "anim": 3})) == \
+        "hit atk=3 lead=None release=None guard=None dmg=None"
+    assert event_line('{"kind": "pb-error", "e": 1}') == 'ERROR {"kind": "pb-error", "e": 1}'
+    assert event_line("not json") is None and event_line('{"kind": "status"}') is None
+    print("selftest ok")
+    return 0
+
+
+CLIENT_MODES = {"eval": cmd_eval, "rest": cmd_rest, "events": cmd_events}
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--port", type=int, default=8770)
+    if len(sys.argv) > 1 and sys.argv[1] in CLIENT_MODES:
+        return CLIENT_MODES[sys.argv[1]](sys.argv[2:])
+    if sys.argv[1:] == ["--selftest"]:
+        return selftest()
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="Client modes against a serving lab: `eval CODE`, `rest`, `events` (each takes --help); "
+               "`--selftest` checks them offline.")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--endpoint", default="127.0.0.1:27042")
-    parser.add_argument("--log", type=pathlib.Path,
-                        default=pathlib.Path.home() / ".cache" / "er-frida" / "ai-lab.jsonl")
+    parser.add_argument("--log", type=pathlib.Path, default=DEFAULT_LOG)
     parser.add_argument("--spawn-config", default='{"replace": false, "god": true}',
                         help="JSON for spawn-npc.js cfg (replace false adopts a live spawn)")
     parser.add_argument("--ai-config", default="{}", help="JSON for ai-lua-hot-reload.js cfg")

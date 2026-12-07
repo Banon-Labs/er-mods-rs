@@ -122,7 +122,7 @@
 #     which the directive names as something that cannot exempt a handback rather than as a handback
 #     itself), end-anchored the participle spelling of `b`, cut its first-person spelling to the
 #     build/launch/run family, and added the offer exemption for a destructive or user-visible action
-#     and for a genuine fork. See scripts/audit-diagnosis-signal-false-positives.py.
+#     and for a genuine fork. See scripts/cupcake_replay.py diagnosis.
 #
 #     ER-EFFECTS-NO-DEFERRED-INVESTIGATION (added 2026-09-12) is the fourth rule here, and it is the
 #     first arm keyed on a future tense. The shape: the closing prose names the agent's own next
@@ -170,7 +170,7 @@
 #     suppressed in the signal. One survivor is declared rather than exempted -- "the flow behind them
 #     is the next step, not this one" scopes a turn out of work rather than deferring an
 #     investigation, and every exemption that would cover it would cover the family too.
-#     See scripts/audit-diagnosis-signal-false-positives.py --rule=deferral.
+#     See scripts/cupcake_replay.py diagnosis --arm deferral.
 #   routing:
 #     required_events: ["Stop"]
 #     required_signals: ["last_assistant_diagnosis_without_fix"]

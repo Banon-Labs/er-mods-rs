@@ -20,7 +20,7 @@
 # Empty output when the turn named no next step at all.
 #
 # Biased toward quiet, by measurement: replayed over 2,142 real turns
-# (`scripts/audit-described-next-step-false-positives.py`) it fires on 9 (0.4%). The narrowings:
+# (`scripts/cupcake_replay.py described-next-step`) it fires on 9 (0.4%). The narrowings:
 #   * a word ahead of the phrase demotes it (`PRECEDING_DEMOTERS`: "on the next run:");
 #   * a copula is required after the phrase, a bare colon refused;
 #   * "what is left is" and "is the right move" are not prescriptions;

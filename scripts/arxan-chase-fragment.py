@@ -11,47 +11,32 @@ Usage (addresses are VAs of the image read, here the installed 2.7.2.0 build):
     python3 scripts/arxan-chase-fragment.py 1172 0x1404478f0 [more...]
     python3 scripts/arxan-chase-fragment.py 1172 --window 1404478f0 140447ef0
 
-`1172` is the only build key: the image is `eldenring-deobf-1.17.2.bin` at the repo root or the
-nearest directory above it (the images are gitignored, so a linked worktree reads the main
-checkout's), or `ER_DEOBF_BIN`, whose addresses are then that image's own.
+`1172` is the only build key: the image is the one `scripts/er_game_image.py` locates
+(`$ER_DEOBF_BIN_1172`, else `eldenring-deobf-1.17.2.bin` beside this checkout or above it, since
+the images are gitignored and a linked worktree reads the main checkout's), and the `.pdata`
+records come from `scripts/function_extent.py`. numpy is needed: `uv run --with numpy`.
 """
-import bisect, struct, sys, os
+import bisect, struct, sys
+from pathlib import Path
+
 import numpy as np
 
-BASE = 0x140000000
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_game_image  # noqa: E402 - repo-local, and the sys.path line above is what makes it work
+import function_extent  # noqa: E402 - same
 
-
-def find_image(name="eldenring-deobf-1.17.2.bin"):
-    """`ER_DEOBF_BIN` when set, else `name` at the repo root or the nearest directory above it."""
-    if os.environ.get("ER_DEOBF_BIN"):
-        return os.environ["ER_DEOBF_BIN"]
-    d = ROOT
-    while True:
-        if os.path.exists(os.path.join(d, name)):
-            return os.path.join(d, name)
-        if os.path.dirname(d) == d:
-            return os.path.join(ROOT, name)
-        d = os.path.dirname(d)
-
-
-IMAGES = {"1172": find_image()}
+BASE = er_game_image.BASE
+IMAGES = {"1172": er_game_image.image_path}
 _C = {}
 
 
 def img(build):
     if build not in _C:
-        data = open(IMAGES[build], "rb").read()
-        e = struct.unpack_from("<I", data, 0x3C)[0]
-        magic = struct.unpack_from("<H", data, e + 24)[0]
-        dirs = e + 24 + (112 if magic == 0x20B else 96)
-        prva, psz = struct.unpack_from("<II", data, dirs + 3 * 8)
-        recs = []
-        for o in range(prva, prva + psz, 12):
-            b, en, u = struct.unpack_from("<III", data, o)
-            if b or en:
-                recs.append((b, en, u))
-        recs.sort()
+        path = IMAGES[build]()
+        if path is None:
+            raise SystemExit(er_game_image.missing_reason())
+        data = path.read_bytes()
+        recs = sorted(function_extent.runtime_functions(data))
         _C[build] = (data, recs, [r[0] for r in recs], np.frombuffer(data, dtype=np.uint8))
     return _C[build]
 
@@ -158,10 +143,40 @@ def refs_into(build, lo, hi):
     return sorted(out)
 
 
+def selftest():
+    """A synthetic flat image: a `.pdata` function at 0x1000 calls a fragment at 0x1800 in a gap."""
+    data = bytearray(0x3000)
+    pe = 0x80
+    struct.pack_into("<I", data, 0x3C, pe)
+    struct.pack_into("<H", data, pe + 24, 0x20B)
+    struct.pack_into("<II", data, pe + 24 + 112 + 3 * 8, 0x2000, 12)
+    struct.pack_into("<III", data, 0x2000, 0x1000, 0x1100, 0)
+    data[0x1010] = 0xE8                                     # call 0x1800 from inside 0x1000..0x1100
+    struct.pack_into("<i", data, 0x1011, 0x1800 - 0x1015)
+    struct.pack_into("<Q", data, 0x2800, BASE + 0x1800)     # and a qword pointing at it
+    data = bytes(data)
+    recs = sorted(function_extent.runtime_functions(data))
+    _C["selftest"] = (data, recs, [r[0] for r in recs], np.frombuffer(data, dtype=np.uint8))
+    failures = []
+    got = sorted(refs("selftest", BASE + 0x1800))
+    if got != [(BASE + 0x1010, "call"), (BASE + 0x2800, "qword")]:
+        failures.append(f"refs {got!r}")
+    if enclosing("selftest", BASE + 0x1010) != (BASE + 0x1000, BASE + 0x1100):
+        failures.append(f"enclosing {enclosing('selftest', BASE + 0x1010)!r}")
+    if enclosing("selftest", BASE + 0x1800) is not None:
+        failures.append("the fragment is in a gap, not inside a function")
+    for line in failures:
+        print(f"selftest FAIL {line}")
+    print(f"selftest: {len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--selftest"]:
+        raise SystemExit(selftest())
     build = sys.argv[1]
     if build not in IMAGES:
-        raise SystemExit(f"unknown build {build!r}: the only one is 1172 (set ER_DEOBF_BIN for another image)")
+        raise SystemExit(f"unknown build {build!r}: the only one is 1172 (set ER_DEOBF_BIN_1172 for another image)")
     if sys.argv[2] == "--window":
         lo, hi = int(sys.argv[3], 16), int(sys.argv[4], 16)
         for va, tg, kind in refs_into(build, lo, hi):

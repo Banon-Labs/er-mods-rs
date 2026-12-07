@@ -35,12 +35,19 @@ where you have not confirmed a symbol, say "verify" rather than assert it.
 - **`scripts/` inspection & authoring helpers** (Python, `python3 scripts/<name> ...`):
   - `gfx_display_list.py <file.gfx> [--json OUT]` -- sprite tree / PlaceObject depth (z-order) /
     matrices / edit-text bounds. Use this to understand the display list before editing.
+    `--edittext <file.gfx> ...` lists every DefineEditText with the instance names that place it,
+    its bounds, flags, font height and MaxLength (the text-truncation questions);
+    `--counts [<file.gfx> ...]` tallies tags deep (into sprites) and top-level, over the whole
+    corpus when no file is given.
   - `gfx_tag_diff.py A.gfx B.gfx` -- tag-level unified diff of two movies; and
     `gfx_tag_diff.py vanilla.gfx edited.gfx --emit-rust CONST_NAME` -- **the deterministic generator**
     that emits a Rust `TagEdit` table you paste into a `*_edits.rs` module. Author your edited movie
     however (e.g. in an external GFX tool), then diff it against vanilla and emit the constants.
-  - `gfx_inventory_deep.py`, `gfx_verify_tags.py`, `gfx_features.py` -- deeper structural inventory,
-    tag-edit verification, and feature scans (read each header for its exact usage).
+  - `gfx_text_width.py --height-px N --box-px W 'text' ...` -- sums a game font's own advance table
+    to say whether a string fits a field (exit 1 on overflow).
+  - `gfx_features.py` -- corpus scan of external-image refs and shape fill-style kinds;
+    `gfx-abc-dump.py` -- FFDec-based ActionScript/timeline summary (read each header for its usage).
+  - All of the tag-stream readers share `gfx_swf.py` (bit reader, header, recursive tag walk).
 
 - **Vanilla `.gfx` corpus** -- UXM-unpacked loose files at `<ELDEN RING>/Game/menu/*.gfx`
   (e.g. `.../Game/menu/02_011_equip.gfx`). The er-gfx tests resolve the corpus root via
@@ -60,8 +67,8 @@ where you have not confirmed a symbol, say "verify" rather than assert it.
 
 ## Typical flow (inspect -> edit -> apply -> runtime)
 
-1. **Inspect**: `python3 scripts/gfx_display_list.py menu/NN_xxx.gfx --json out.json` (and
-   `gfx_inventory_deep.py`) to find the sprite id, tag code, and placement you want to change.
+1. **Inspect**: `python3 scripts/gfx_display_list.py menu/NN_xxx.gfx --json out.json` (and its
+   `--counts` mode) to find the sprite id, tag code, and placement you want to change.
 2. **Author the change**: build the edited movie, then
    `python3 scripts/gfx_tag_diff.py vanilla.gfx edited.gfx --emit-rust MY_EDITS` to get a `TagEdit`
    table. Add a new `src/<name>_edits.rs` module modeled on `title_05_010_edits.rs`.

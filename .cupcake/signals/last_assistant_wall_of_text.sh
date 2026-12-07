@@ -38,7 +38,7 @@
 # -- not the turn's prose summed together. Summing was the guard's worst false positive: a tool-heavy
 # turn emits a one-line preamble before each call, and eleven of those scored identically to an
 # eleven-paragraph essay. Measured over six real transcripts (179 turns with prose),
-# `scripts/audit-wall-of-text-false-positives.py` puts 15 turns in exactly that class.
+# `scripts/cupcake_replay.py paragraphs` puts 15 turns in exactly that class.
 #
 # Emits  WALLOFTEXT:<paragraph count>:<first 60 chars of the offending run>  ; empty when clean.
 set -uo pipefail

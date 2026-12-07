@@ -19,8 +19,8 @@ to 1.16.2 (`docs/game-build.md`, "Names come from 1.16.2"). This plan replaces t
 
 | Input | Build | Size on disk | Referenced from (tracked files) | What depends on it today |
 |---|---|---|---|---|
-| `$HOME/ghidra_maporch/proj1162` (`ermaporch1162`, program `pc_eldenring_runtime.1.16.2.exe`, 367,183 functions) | 1.16.2 | 26 GB | `scripts/ghidra/mcp-up-1162.sh`, `.mcp.json` (bridge on :8765), `docs/game-build.md` lines 62-84, `.claude/workflows/profile-row-rl-and-wl.js`, 86 files that name `:8765` | The only source of curated names, signatures, struct types and RTTI curation. Every `getDecompiledCode` / `searchFunctionsByName` an agent runs. Its `.gzf` is gone (original path `C:/Users/axd1x8a/Desktop/erdump/1_16_2/`, a dump made by the modder axd1x8a, probably with their `memory-mirror` tool; no public copy exists). Live now: daemon pid 1549479 listening on :8765. |
-| `$HOME/ghidra_maporch/proj1170` (`ermaporch1170`, 1.17.0 runtime dump, no curated names) | 1.17.0 | 28 GB, plus the 4.1 GB `$HOME/pc_eldenring_runtime.1.17.0.exe.gzf` | `scripts/ghidra/mcp-up-1170.sh`, 34 files naming `:8767` (5 in `crates/er-quickload`, plus `crates/er-title-flow`, `er-r3-view`, `er-quit-menu-core`, 3 in `scripts/frida`, `scripts/ghidra/gparam-meta-offsets.py`) | Structure only: call graph including leaf functions `.pdata` does not describe. Its only real use was the 1.16.2 to 1.17 migration, which is finished. |
+| `$HOME/ghidra_maporch/proj1162` (`ermaporch1162`, program `pc_eldenring_runtime.1.16.2.exe`, 367,183 functions) | 1.16.2 | 26 GB | `scripts/ghidra/mcp-up.sh 1162`, `.mcp.json` (bridge on :8765), `docs/agents/ghidra.md`, `docs/game-build.md` lines 62-84, `.claude/workflows/profile-row-rl-and-wl.js`, 86 files that name `:8765` | The only source of curated names, signatures, struct types and RTTI curation. Every `getDecompiledCode` / `searchFunctionsByName` an agent runs. Its `.gzf` is gone (original path `C:/Users/axd1x8a/Desktop/erdump/1_16_2/`, a dump made by the modder axd1x8a, probably with their `memory-mirror` tool; no public copy exists). Live now: daemon pid 1549479 listening on :8765. |
+| `$HOME/ghidra_maporch/proj1170` (`ermaporch1170`, 1.17.0 runtime dump, no curated names) | 1.17.0 | 28 GB, plus the 4.1 GB `$HOME/pc_eldenring_runtime.1.17.0.exe.gzf` | `scripts/ghidra/mcp-up.sh 1170`, 34 files naming `:8767` (5 in `crates/er-quickload`, plus `crates/er-title-flow`, `er-r3-view`, `er-quit-menu-core`, 3 in `scripts/frida`, `scripts/ghidra/gparam-meta-offsets.py`) | Structure only: call graph including leaf functions `.pdata` does not describe. Its only real use was the 1.16.2 to 1.17 migration, which is finished. |
 | `$HOME/ghidra_maporch/proj`, `proj_rocopy`, `proj_rocopy2`, `proj_shift` | 1.16.1 | 4.2 GB each, 16.8 GB total | `scripts/ghidra-query.sh` (defaults to `proj`/`ermaporch`), 18 files naming `ermaporch`, 15 of them in `scripts/ghidra/` | Nothing correct. `AGENTS.md` already says never to take an address from it; `ghidra-query.sh` still defaults to it. |
 | `$HOME/projects/reverse/ghidra-projects/pc_eldenring_runtime.1.16.1.exe.gzf` | 1.16.1 | 1.5 GB | bd memories `b80-GHIDRA-SaveLoad2-*` only | Nothing. |
 | `$HOME/ghidra_maporch/proj-deobf` (`erdeobf`, program `deobf.bin`, 230,729 functions, BinaryLoader) | 1.16.2 | 791 MB | `scripts/ghidra/import-deobf.sh` (comment), `scripts/ghidra/find-functions-rf*.sh`, `docs/ghidra-mcp-and-rf-finder.md` | The RF function-start finder's old target. `import-deobf.sh` was already repointed at 2.7.2.0 (`proj-deobf-2720` / `erdeobf2720`) but never run; that project does not exist. |
@@ -55,6 +55,24 @@ change needed beyond the example text): `find-deobf-bytes.py`, `find-deobf-calle
 `find-struct-field-refs.py`, `find-menu-event-id-callers.py`, `find-debug-flag-getter.py`,
 `refscan-deobf.py`, `riprefscan-deobf.py`, `rtti-scan-all.py`, `scan-field-access.py`,
 `scan-struct-field-access.py`, `deobf-read.py`, `scripts/disas-deobf.sh`.
+
+Consolidated on 2026-12-05 (`docs/plans/script-consolidation.md`, groups 7-13); the lists above
+are the inventory as it stood before:
+
+* `find-xrefs.py` took `refscan-deobf.py` (deleted, same scan), `find-deobf-callers.py`
+  (`--calls-only`), `riprefscan-deobf.py` (`--riprel`) and `store-scan-deobf.py`
+  (`--stores-only`); `refs-to-va-1162-1170.py` was deleted.
+* `er-rtti-map.py` took `rtti-scan-all.py` (`--out`) and `rtti-deobf.py` (`--slot`), and reads
+  any image with `--image`; `find-1170-vtable-by-rtti.py` was deleted.
+* `deobf-recover.py` took `deobf-read.py` (`--read`) and `deobf-emulate.py` (`--trace`).
+* `find-deobf-field-access.py` took `find-deobf-covering-loads.py` (`--covering`),
+  `scan-field-access.py` and `scan-struct-field-access.py` (`--imm`, `--size`, `--base-reg`,
+  `--skip-frame`, a comma list) and `find-struct-field-refs.py` (`--anchored`).
+* `classify-entry-kind.py --context N` replaced `pdata-enclosing-function.py` for 2.7.2.0;
+  `pdata-lookup-1162-1170.py` and `pdata-chain-root-1170.py` were deleted.
+* `compare-fn-shape.py` took `diff-function-bodies-1162-1170.py` (`--diff`) and
+  `pair-object-field-drift.py` (`--drift`), with the two images as `--a`/`--b`; `re117_pair.py`
+  was deleted. `riprel-string-targets.py` now defaults to 2.7.2.0 and keeps `1162:`/`1170:`.
 
 ### 1c. Recon tables keyed to old builds (tracked, in `docs/recon/`)
 
@@ -265,12 +283,19 @@ Times are estimates from the measurements cited; disk figures from `du` on 2026-
 
 ### Files that change (step 8)
 
+* `docs/agents/ghidra.md`: rewrite "Ghidra Runtime Dump: First-Pass RE Source" around one
+  project, `ermaporch2720` on :8765, with addresses equal to runtime rvas plus `0x140000000`. Remove
+  the 1.16.2 / 1.17.0 / 1.16.1 bullets, the shift-zero history, the `dump-deobf-shift.py` ban (the
+  script is gone) and the back-mapping recipe. In `docs/agents/disassembly-and-hooking.md`, "Elden Ring Disassembly", drop
+  the 1.16.2 `ER_DEOBF_BIN` caveat. Keep "Ghidra Shared Project Hygiene".
 * `docs/game-build.md`: replace "Names come from 1.16.2, addresses from 2.7.2.0" with "Names come
   from the 2.7.2.0 project", and add a step to "Moving to the next patch": build the next project
   from the next image and carry names from `ermaporch2720` with the step 3-5 tooling, which becomes
   a kept script (`scripts/ghidra/carry-names.py --old-port --new-port`) instead of a per-patch
   one-off.
-* `scripts/ghidra/mcp-up-1162.sh`, `mcp-up-1170.sh`: replaced by `mcp-up-2720.sh`.
+* `scripts/ghidra/mcp-up-1162.sh`, `mcp-up-1170.sh`: merged on 2026-12-05 into
+  `scripts/ghidra/mcp-up.sh <build>`, whose `2720` row (`proj-deobf-2720`, :8768) is the
+  replacement once that project is imported; dropping the `1162`/`1170` rows retires them.
 * `scripts/ghidra-query.sh`: default project `proj2720`/`ermaporch2720`, default install 12.1.2.
 * `scripts/ghidra/import-deobf.sh`: as step 2.
 * `scripts/ghidra/gparam-meta-offsets.py`: `DEFAULT_IMAGE` keyed by port names 1.16.2 and 1.17.0.
@@ -288,7 +313,7 @@ Times are estimates from the measurements cited; disk figures from `du` on 2026-
 * `.gitignore`: drop the old image lines only after the files are deleted (a stray copy must stay
   ignored until then).
 * `docs/recon/rva-map-1162-to-1170.functions.tsv`: delete after step 3 (128,603 rows, the last
-  ledger). `deobf-rtti-classmap.tsv`: delete; repoint `rtti-scan-all.py` and
+  ledger). `deobf-rtti-classmap.tsv`: delete; repoint `er-rtti-map.py --out` (formerly `rtti-scan-all.py`) and
   `dantelion-static-scraper.py` at `deobf-rtti-classmap-2720.tsv`.
 
 ### What to delete at the end (step 9)
