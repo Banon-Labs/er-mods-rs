@@ -3322,8 +3322,9 @@ def followup_delays(follow):
 #: The share of a strafing defender's escapes the scored mixup keeps (`FollowupForm.mixup`,
 #: `er-mechanics-ashes.FollowupModel.mixup` `strafe_share`). `INFERRED`: no param or measurement
 #: says how often desync and execution let a strafe through (his reaction and the two network legs
-#: are in the flown strafe, as a dodge's); the share is the user's to give. At 0.0 the strafe row
-#: is the stand row, so the mixup moves only the defender's
+#: are in the flown strafe, as a dodge's); the share is the user's to give. It scales every escape
+#: row alike (`er-mechanics-ashes.STRAFE_ESCAPES`: run or sprint, straight or round the attacker).
+#: At 0.0 the escape rows are the stand row, so the mixup moves only the defender's
 #: roll or stand and the attacker's blind delays. Glintstone Pebble then R2 on Intelligence + melee
 #: nets 413.1 / 342.4 / 320.4 at shares 0 / 0.5 / 1.0 (`MEASURED` 2026-11-16).
 STRAFE_SHARE = 0.0
@@ -3822,7 +3823,8 @@ class FollowupForm:
         (`parts` with `mix` False: the defender rolls the opening, the attacker presses by
         `outcome`'s policy), 'pure': the most the defender's best pure reply concedes in the game
         picked (min over his rows of the attacker's best column, under the strike as 'net' is), an
-        upper bound of 'net', 'stand' / 'strafe': the defender's mix on those rows, 'none': the
+        upper bound of 'net', 'stand' / 'strafe': the defender's mix on standing and on every
+        movement escape row (`er-mechanics-ashes.STRAFE_ROWS`), 'none': the
         attacker's mix on no follow-up, 'late': on a default delay above 0}. `open_roll` is the
         attacker's first roll frame when he does not press (the opening entity's `roll`; None
         offers no 'none' column, as scored). `strafe_share` defaults to `STRAFE_SHARE`. The
@@ -3900,11 +3902,13 @@ class FollowupForm:
             j = int(np.argmax(vals[opts]))
             g = games[opts[j]]
 
-            def share(name):
-                return float(sum(x for r, x in zip(g['rows'], g['x']) if r == name))
+            def share(*names):
+                return float(sum(x for r, x in zip(g['rows'], g['x']) if r in names))
             out.append({'net': float(vals[opts[j]]), 'opt': j, 'fixed': float(fixed[opts].max()),
                         'pure': float(pure[opts[j]]),
-                        'stand': share('stand'), 'strafe': share('strafe'),
+                        # 'strafe': every movement escape row (`STRAFE_ROWS`: run or sprint, straight
+                        # or round the attacker).
+                        'stand': share('stand'), 'strafe': share(*A.STRAFE_ROWS),
                         'none': float(sum(y for c_, y in zip(g['cols'], g['y']) if c_ == 'none')),
                         'late': float(sum(y for c_, y in zip(g['cols'], g['y']) if c_ != 'none' and c_ > 0))})
         return out

@@ -46,6 +46,25 @@ capped at 1, and sprinting calls `LockonFixedAngleCancel`, which drops the lock-
 locked-on player closes and backs off at run speed. The back and side run clips do not exist,
 so that they also move at 4.01 m/s is INFERRED.
 
+Read in the 1.17.2 script (`python3
+/home/banon/projects/er-mods-rs/scripts/er-hks-disasm.py --dump ChangeMoveSpeedIndex` and `--dump
+SpeedUpdate`):
+
+- VERIFIED: `ChangeMoveSpeedIndex(i)` (lines 18606-18610) sets `MoveSpeedIndex` to `i` and
+  `MoveSpeedIndexBLR` to 1 when `i` >= 2, else to `i`.
+- VERIFIED: `SpeedUpdate` takes index 2 when `MoveSpeedLevel` > 1.1 (line 18662), unless SpEffect
+  100020 is on (Smithbox: "[HKS] Out of Stamina"), which takes index 1 (lines 18663-18664).
+- VERIFIED: while SpEffect 100002 is on (Smithbox: "[HKS] Dashing"), `SpeedUpdate` calls
+  `act(110)` every update (lines 18682-18683), which stops stamina regeneration (exchange.md,
+  `SetStaminaRecoveryDisabled`). A run calls no such act.
+- INFERRED: the sprint branch calls `act(2018)` just before `ChangeMoveSpeedIndex(2)` (line
+  18667). The script has no `LockonFixedAngleCancel` string, so that act 2018 is that cancel is a
+  guess.
+- Not found: no param holds a sprint stamina drain. No paramdef has a dash or sprint stamina
+  field, and SpEffect 100002 leaves every stamina field at its default.
+
+`er-mechanics-ashes.STRAFE_ESCAPES` builds on these readings.
+
 ## 2. Threat (MEASURED)
 
 `python3 /home/banon/projects/er-mods-rs/scripts/er-mechanics-neutral.py pool --rl 150`

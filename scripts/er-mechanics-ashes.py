@@ -10792,31 +10792,24 @@ class FollowupModel:
                 best = fam
         return best
 
-    def strafe_escape(self, dist, run_floor, speed=None):
+    def strafe_escape(self, dist, run_floor, speed=None, circle=False):
         """The share of a strafing defender's starts that no opening geometry touches at `dist`
-        (`mixup`'s strafe row): he walks sideways at `speed` (default `STRAFE_SPEED_MPS`, either
-        side, the better one) from his reaction to the attack's start, no earlier than his move
-        cancel `run_floor`. His reaction is a dodge's (`reaction_delays`: the reaction time and two
-        network legs, he sees the attack one leg late and his walk reaches the attacker's machine
+        (`mixup`'s escape rows, `escape_share`): he moves sideways at `speed` (default
+        `STRAFE_SPEED_MPS`), straight across or, with `circle`, round the attacker at `dist`
+        (`STRAFE_ESCAPES`; either side, the better one) from his reaction to the attack's start, no
+        earlier than his move cancel `run_floor`. His reaction is a dodge's (`reaction_delays`: the
+        reaction time and two network legs, he sees the attack one leg late and his walk reaches the attacker's machine
         one leg late), as every reaction of his is (version 23; it was `attacker_reactions`, no
         network leg, which no game reason set apart), with a dodge's timing error (`pressed`,
         version 28: every press of his carries it). It runs from the attack's start, not from
         `burst_cue`: a walk needs no timing read, only that an attack is coming, as his strike
         (`er-mechanics-spells.strike_segments`). The flight of a homing shot is flown again
         against his path (`_catches`, `HOMING`)."""
-        import numpy as np
-        key = ('strafe', round(dist, 2), round(run_floor * 2) / 2, speed)
+        key = ('strafe', round(dist, 2), round(run_floor * 2) / 2, speed) + (('circle',) if circle else ())
         if key in self._stages:
             return self._stages[key]
         gs = [g for gs_, _ in self.open_bursts for g in gs_]
-        # His reaction plus each timing error, no sooner than his move cancel (`pressed`, version 28).
-        delays = [p for r, w in reaction_delays() for p in pressed(r, run_floor, w)]
-        starts = np.array([s for s, _ in delays], float)
-        wq = np.array([w for _, w in delays], float)
-        best = 0.0
-        for side in (1.0, -1.0):
-            h, _ = _catches(gs, dist, strafe_motion(side, speed), starts)
-            best = max(best, float(wq[h < 0].sum()))
+        best = escape_share(gs, dist, run_floor, speed, circle)
         self._stages[key] = best
         return best
 
@@ -10897,7 +10890,7 @@ class FollowupModel:
         return out
 
     def mixup(self, dist, floor, worth, open_worth=None, open_roll=None, run_floor=None, strafe_share=1.0,
-              blind=True, stand_escapes=None, mid_worth=None, open_mid=None, catch_escapes=None):
+              blind=True, stand_escapes=None, mid_worth=None, open_mid=None, catch_escapes=None, stamina_hp=0.0):
         """The attack at (`dist`, `floor`) as the two-sided choice it is (the
         user, 2026-11-16: "I think the pebble/R2 interaction is what is called a 50/50"): a
         zero-sum game of the attacker's net, solved for its mixed-strategy value (`zero_sum_game`).
@@ -10914,13 +10907,24 @@ class FollowupModel:
           follow-up `delays[d]` late) the attacker reacts to the caught defender's escape as he
           reacts to a roll (`_stand_values`, version 25); without it he presses at the column's
           delay whatever the defender does, as before;
-        - 'strafe' (with `run_floor`): he walks sideways from his move cancel (`strafe_escape`, on a
-          dodge's reaction and network delay); a start that escapes the opening leaves him free, and he meets the
-          follow-up reacting to its press as a free defender does (`_stage` from the press), and one
-          that does not is caught as 'stand' is. `strafe_share` (`INFERRED`, default 1.0: the
-          geometry as flown) scales the escaping share: desync and execution, which no
-          param establishes. Offered only against an opening aimed at its shots' creation
-          (`strafe_ok`): never against a search launch.
+        - the escape rows (with `run_floor`), one per `STRAFE_ESCAPES` entry: 'strafe' (a run
+          straight across), 'strafe-circle' (the locked-on run round the attacker), 'sprint'
+          (straight across) and 'sprint-circle' (round him). He moves from his move cancel
+          (`strafe_escape`, on a dodge's reaction and network delay); a start that escapes the
+          opening leaves him free, and he meets the follow-up reacting to its press as a free
+          defender does (`_stage` from the press, read at `dist`: where a circle leaves him, and
+          where a straight escape started), and one that does not is caught as 'stand' is.
+          `strafe_share` (`INFERRED`, default 1.0: the geometry as flown) scales every escape row's
+          escaping share: desync and execution, which no param establishes. Offered only against an
+          opening aimed at its shots' creation (`strafe_ok`): never against a search launch. Before
+          these four, 'strafe' was the only one.
+        Each row's stamina (`stamina`, aligned with `rows`): a roll row `STAMINA_ROLL` (its first
+        roll; `VERIFIED` there), 'stand' and the run rows 0, a sprint row `SPRINT_STAMINA` (the
+        regeneration a sprint stops). `stamina_hp` (default 0.0) adds stamina x `stamina_hp` to every
+        entry of a row, the attacker's net gaining what the defender spends. It is 0 because no
+        param or measurement prices a point of stamina in HP and the roll rows' 12 were never
+        charged either (`STAMINA_ROLL`: the step and the roll cost the same, so it dropped out);
+        charging the sprint alone would price one row's stamina and not another's.
         The attacker's (columns): 'none' (no follow-up, his roll at `open_roll`; offered with
         `open_worth`, the worth of a catch by the opening alone, and `open_roll`), and per default
         delay `delays[dr]` (all of them with `blind`, else the press at once only) the press policy
@@ -10929,8 +10933,8 @@ class FollowupModel:
 
         Returns {'value', 'rows', 'cols', 'M' (rows x cols, attacker net), 'x' (the defender's mix),
         'y' (the attacker's), 'fixed' (`outcome`'s scored net: the roll rows against the press
-        policy at once)}. `worth` and `open_worth` as `outcome`'s `worth`, `open_worth(indices)`
-        indexed as the whole attack is; `mid_worth` as `outcome`'s, and `open_mid(h, move, start,
+        policy at once), 'stamina' (per row, above)}. `worth` and `open_worth` as `outcome`'s
+        `worth`, `open_worth(indices)` indexed as the whole attack is; `mid_worth` as `outcome`'s, and `open_mid(h, move, start,
         catch)` a catch in his roll of the opening priced by the opening alone (version 25)."""
         import numpy as np
         D = len(self.delays)
@@ -11026,22 +11030,32 @@ class FollowupModel:
             rows.append('stand')
             M.append(row)
             if run_floor is not None and strafe_share > 0 and self.strafe_ok():
-                e = strafe_share * self.strafe_escape(dist, run_floor)
-                srow = [(1 - e) * row[0]] if none else []
-                for ci, dr in enumerate(cols_d):
-                    # Free and unhurt, he meets the follow-up as `_late` meets a press nothing of his
-                    # plan covers: pressed `d` late it is his floor `d` earlier, read from the press.
+                # Free and unhurt, he meets the follow-up as `_late` meets a press nothing of his
+                # plan covers: pressed `d` late it is his floor `d` earlier, read from the press. The
+                # same for every escape row.
+                frees = []
+                for dr in cols_d:
                     st = self._stage(0, dist, _grid(floor - self.delays[dr]), False, self.press)
-                    free = float(st[0] @ WF[dr]) + sum(x * WD[dr, pid] for pid, x in self._resolve(st[4], dr).items()) \
-                        - st[2] * PUNISH_HP if st[3] else 0.0
-                    srow.append(e * free + (1 - e) * sv[ci])
-                rows.append('strafe')
-                M.append(srow)
+                    frees.append(float(st[0] @ WF[dr]) + sum(x * WD[dr, pid] for pid, x in
+                                                             self._resolve(st[4], dr).items())
+                                 - st[2] * PUNISH_HP if st[3] else 0.0)
+                for name, speed, circle, _ in STRAFE_ESCAPES:
+                    e = strafe_share * self.strafe_escape(dist, run_floor, speed, circle)
+                    srow = [(1 - e) * row[0]] if none else []
+                    for ci in range(len(cols_d)):
+                        srow.append(e * frees[ci] + (1 - e) * sv[ci])
+                    rows.append(name)
+                    M.append(srow)
         M = np.array(M, float)
-        value, x, y = zero_sum_game(M)
         fixed = min(M[i][1 if none else 0] for i, r in enumerate(rows) if r.startswith('roll:'))
+        cost = {r: s for r, _, _, s in STRAFE_ESCAPES}
+        stamina = [float(STAMINA_ROLL) if r.startswith('roll:') else cost.get(r, 0.0) for r in rows]
+        if stamina_hp:
+            # The defender's stamina, priced: what he spends is the attacker's (`stamina_hp`, above).
+            M = M + float(stamina_hp) * np.array(stamina)[:, None]
+        value, x, y = zero_sum_game(M)
         return {'value': value, 'rows': rows, 'cols': (['none'] if none else []) + [float(self.delays[d]) for d in cols_d],
-                'M': M, 'x': x, 'y': y, 'fixed': fixed}
+                'M': M, 'x': x, 'y': y, 'fixed': fixed, 'stamina': stamina}
 
 
 class _CaughtRows:
@@ -11091,24 +11105,99 @@ class _CaughtRows:
 
 
 #: A strafing defender's speed (`FollowupModel.strafe_escape`): the run clip's root motion, 4.01 m/s
-#: (`MEASURED`, `er-mechanics-neutral` selftest: walk 1.50, run 4.01, sprint 6.04). That a locked-on
-#: defender strafes at the run clip's speed is `INFERRED` (the lock-on directional clips are not read).
+#: (`MEASURED`, `python3 scripts/er-mechanics-neutral.py movement`: walk a000_020000 1.50, run
+#: a000_020100 4.012, sprint a000_020200 6.035; the equip-load variants 020110/120 and 020210/220 the
+#: same). A locked-on player moves sideways at most at run speed: c0000.hks `ChangeMoveSpeedIndex`
+#: (`er-hks-disasm.py --dump ChangeMoveSpeedIndex`, lines 18606-18610) sets `MoveSpeedIndexBLR`, the
+#: index for back, left and right movement, to 1 whenever `MoveSpeedIndex` is 2 (sprint) and to the
+#: index itself below it (`VERIFIED`, the script). That the behavior graph plays the side and back
+#: blends off `MoveSpeedIndexBLR` is read from the variable's name, and that those blends move at the
+#: forward run clip's 4.01 m/s (no side or back run clip exists, neutral.md section 1) is `INFERRED`.
 STRAFE_SPEED_MPS = 4.01
+#: A sprinting defender's speed: the sprint clip's root motion, a000_020200, 6.035 m/s (`MEASURED`,
+#: as above). A sprint is a free run, not a locked-on one: sprinting drops the lock-on facing
+#: (`COMMUNITY`, neutral.md section 1, `LockonFixedAngleCancel`; c0000.hks `SpeedUpdate` calls
+#: `act(2018)` right before `ChangeMoveSpeedIndex(2)` at line 18667, and that 2018 is that cancel is
+#: `INFERRED`), and with `MoveSpeedIndexBLR` held at 1 only a forward sprint is one; the sprinter
+#: steers the stick to go across.
+SPRINT_SPEED_MPS = 6.035
 #: Real frames a strafe path covers (`strafe_motion`); past it he stands, as after a dodge clip.
 STRAFE_FRAMES = 150
+#: Stamina regenerated a second at 100% with no add (`er-mechanics-exchange.STAMINA_REGEN_PER_S`,
+#: `VERIFIED` and byte-checked there; the selftest holds the two equal).
+STAMINA_REGEN_PER_S = 45.0
+#: What a sprint escape costs in stamina: the regeneration it stops. c0000.hks `SpeedUpdate` (lines
+#: 18682-18683) calls `act(110)` (`SetStaminaRecoveryDisabled`, exchange.md section on stamina,
+#: `VERIFIED` there) every update while SpEffect 100002 is on him, the row Smithbox names "[HKS]
+#: Dashing" (`COMMUNITY` name; that the game puts it on a sprinter is `INFERRED` from it and from
+#: `SpeedUpdate`), so a sprint of `STRAFE_FRAMES` forgoes STAMINA_REGEN_PER_S / 30 a real frame:
+#: 225 stamina. A drain on top of it is not counted: no param carries one (no dash or sprint stamina
+#: field in any paramdef, SpEffect 100002 has every stamina field at its default; `INFERRED` 0). Out
+#: of stamina he cannot sprint at all: `SpeedUpdate` (line 18663) takes the run index under SpEffect
+#: 100020 ("[HKS] Out of Stamina"). A run escape stops nothing (`act(110)` is called only under
+#: 100002 there) and costs no stamina.
+SPRINT_STAMINA = STAMINA_REGEN_PER_S / TAE_FPS * STRAFE_FRAMES
+#: The defender's movement escapes (`FollowupModel.mixup`'s escape rows): (row, speed, circles,
+#: stamina). 'strafe' is the straight sideways run the model had alone before these; the others
+#: are the escapes players use against a homing cast (the research pass on Stars of Ruin, Bullet
+#: 10422000-10422087: whether it lands hinges on the escape's speed and path):
+#: - 'strafe-circle': the locked-on strafe. Locked on, he faces the attacker, so sideways movement
+#:   goes round him at the distance it started from (`strafe_motion` `circle`; that he holds the
+#:   distance exactly is `INFERRED`: a player steering).
+#: - 'sprint': a sprint straight across, as 'strafe' at `SPRINT_SPEED_MPS`.
+#: - 'sprint-circle': a sprint round the attacker at that distance (`INFERRED`: a player steering).
+#: The two run rows cost no stamina, the sprint rows `SPRINT_STAMINA`.
+STRAFE_ESCAPES = (('strafe', STRAFE_SPEED_MPS, False, 0.0),
+                  ('strafe-circle', STRAFE_SPEED_MPS, True, 0.0),
+                  ('sprint', SPRINT_SPEED_MPS, False, SPRINT_STAMINA),
+                  ('sprint-circle', SPRINT_SPEED_MPS, True, SPRINT_STAMINA))
+#: The escape rows' names (`STRAFE_ESCAPES`), for a caller that sums the defender's mix on them.
+STRAFE_ROWS = tuple(r for r, *_ in STRAFE_ESCAPES)
 
 
-def strafe_motion(side=1.0, speed=None):
-    """A sideways walk as an evasion move (`evasion_motion`'s keys): `path` straight to his right
-    (`side` 1) or left at `speed` m/s from his first frame, no invincibility, and every cancel at
-    once (he is walking, not committed to a clip). Cached per side and speed."""
+def strafe_motion(side=1.0, speed=None, circle=None):
+    """A sideways walk as an evasion move (`evasion_motion`'s keys): `path` to his right (`side` 1)
+    or left at `speed` m/s from his first frame, no invincibility, and every cancel at once (he is
+    walking, not committed to a clip). Straight across with `circle` None; with `circle` a distance
+    R, round the attacker R m ahead of him at that distance, the arc covered at `speed` (x = R sin a,
+    z = -R (1 - cos a) for a = speed t / R: -Z is toward the attacker, `evasion_motion`). The circle
+    is about where the attacker stood at the attack's start; his own root motion during it is not
+    followed (`INFERRED`). Cached per side, speed and radius."""
     v = STRAFE_SPEED_MPS if speed is None else float(speed)
-    key = ('strafe', float(side), v)
+    r = None if circle is None else float(circle)
+    key = ('strafe', float(side), v) if r is None else ('strafe', float(side), v, r)
     if key not in _MOTION:
-        path = [(side * v * f / TAE_FPS, 0.0) for f in range(STRAFE_FRAMES)]
-        _MOTION[key] = {'anim': f'strafe{"+" if side > 0 else "-"}{v:g}', 'iframes': 0.0, 'ready': 0.0, 'dodge': 0.0,
-                        'move': 0.0, 'path': path, 'distance': round(v * STRAFE_FRAMES / TAE_FPS, 2)}
+        if r is None:
+            path = [(side * v * f / TAE_FPS, 0.0) for f in range(STRAFE_FRAMES)]
+            name, far = f'strafe{"+" if side > 0 else "-"}{v:g}', round(v * STRAFE_FRAMES / TAE_FPS, 2)
+        else:
+            path = [(side * r * math.sin(v * f / TAE_FPS / r), -r * (1.0 - math.cos(v * f / TAE_FPS / r)))
+                    for f in range(STRAFE_FRAMES)]
+            name, far = f'circle{"+" if side > 0 else "-"}{v:g}r{r:g}', round(math.hypot(*path[-1]), 2)
+        _MOTION[key] = {'anim': name, 'iframes': 0.0, 'ready': 0.0, 'dodge': 0.0,
+                        'move': 0.0, 'path': path, 'distance': far}
     return _MOTION[key]
+
+
+def escape_share(geoms, dist, run_floor, speed=None, circle=False):
+    """The share of an escaping defender's starts that none of `geoms` touches at `dist`: he moves
+    sideways (`strafe_motion`; round the attacker at `dist` with `circle`) at `speed` (default
+    `STRAFE_SPEED_MPS`), either side, the better one, from his reaction to the attack's start, no
+    earlier than his move cancel `run_floor` (`FollowupModel.strafe_escape`, which reads it for its
+    opening). A homing shot is flown again against his path (`_catches`, `_homing_touch`): it turns
+    at most homingAngle x dt a step toward his lock point, and turns no more once inside
+    hormingStopRange (FUN_140398270, `_fly_loop_one`; `VERIFIED`, bd memory
+    bullet-in-flight-homing-fun-140398270-2026-11-10)."""
+    import numpy as np
+    # His reaction plus each timing error, no sooner than his move cancel (`pressed`, version 28).
+    delays = [p for r, w in reaction_delays() for p in pressed(r, run_floor, w)]
+    starts = np.array([s for s, _ in delays], float)
+    wq = np.array([w for _, w in delays], float)
+    best = 0.0
+    for side in (1.0, -1.0):
+        h, _ = _catches(geoms, dist, strafe_motion(side, speed, dist if circle else None), starts)
+        best = max(best, float(wq[h < 0].sum()))
+    return best
 
 
 def zero_sum_game(M):
@@ -13865,6 +13954,25 @@ def selftest():
               'sooner than the move cancel: 47 of 63 starts walk out',
               (round(fm_.strafe_escape(2.5, 5.0), 9), round(sv_ * 63, 9), len(rd_)), (round(47 / 63, 9), 47.0, 63),
               'FollowupModel.strafe_escape (version 23), pressed (version 28)')
+        # The movement escapes (`STRAFE_ESCAPES`) on the same non-homing case, the
+        # follow-up pressed 0, 4 or 8 frames late: the roll, stand and 'strafe' rows are what the
+        # model gave before the other three were added (322.2675736961449 a column, read off `HEAD`
+        # 05d2029b's mixup to the bit), and the game's value with them. A circle keeps him `dist` from
+        # the attacker on every frame; a run is free, a sprint forgoes 150 frames of regeneration.
+        fx_ = FollowupModel([(g1_, 0)], [(g2_, 1)], 30.0, [0.0, 4.0, 8.0], None)
+        mx_ = fx_.mixup(2.5, 0.0, lambda d, idx: np.array([10.0, 1000.0])[idx], run_floor=5.0)
+        cp_ = np.array(strafe_motion(-1.0, SPRINT_SPEED_MPS, 2.5)['path'])
+        check('the escape rows: run straight across (as before), run round him, sprint across, sprint round him; '
+              'the rows before them as before; each one\'s escaping starts of 63; a circle holds the distance; '
+              'the stamina per row; sprint regeneration from er-mechanics-exchange',
+              (mx_['rows'][4:], [float(v) for v in mx_['M'][5]], [float(v) for v in mx_['M'][4]],
+               float(mx_['M'][0][0]), float(mx_['value']),
+               [round(fx_.strafe_escape(2.5, 5.0, v_, c_) * 63, 6) for _, v_, c_, _ in STRAFE_ESCAPES],
+               round(float(np.abs(np.hypot(cp_[:, 0], 2.5 + cp_[:, 1]) - 2.5).max()), 12), mx_['stamina'][3:],
+               _load('er_mechanics_exchange', 'er-mechanics-exchange.py').STAMINA_REGEN_PER_S == STAMINA_REGEN_PER_S),
+              (['stand', 'strafe', 'strafe-circle', 'sprint', 'sprint-circle'], [322.2675736961449] * 3, [10.0] * 3,
+               1000.0000000000014, 10.0, [47.0, 47.0, 62.0, 60.0], 0.0, [12.0, 0.0, 0.0, 0.0, 225.0, 225.0], True),
+              'FollowupModel.mixup escape rows, strafe_motion circle, SPRINT_STAMINA (c0000.hks SpeedUpdate act 110)')
         # Launch frames in 3D.
         hd = lambda fr: tuple(round(x, 6) + 0.0 for x in frame_heading(fr))  # noqa: E731
         up = look_frame(_unit(0.0, 89.0))

@@ -726,7 +726,13 @@ the user is to give a realistic share. Even then the strafe row is offered only 
 whose shots are aimed when created (`FollowupModel.strafe_ok`), never a search launch: the strafe
 walks 150 frames, and the search fires when he is in the caster's cone, which the strafe's
 geometry does not model. Glintstone Pebble then R2 on Intelligence + melee netted 413.1 / 342.4 /
-320.4 at shares 0 / 0.5 / 1.0 (**MEASURED** 2026-11-16, before this version). The selftest (check
+320.4 at shares 0 / 0.5 / 1.0 (**MEASURED** before this version). Now
+the strafe is four rows (`er-mechanics-ashes.STRAFE_ESCAPES`): a run straight across, a run round
+the attacker at the starting distance (the locked-on strafe), a sprint straight across and a sprint
+round him. `STRAFE_SHARE` scales all four and the `strafe` mix sums them. A sprint row reports 225
+stamina, the regeneration that 150 frames of sprinting stop. No row's stamina is charged in HP,
+because no price for stamina exists (`mixup` `stamina_hp`, 0). Against Stars of Ruin's charged
+cast at 10 m only the sprint round the caster escapes, on all 63 starts. The selftest (check
 30) holds the game's value under what the defender's best pure reply concedes in every situation,
 and at least the fixed sequence's mean on Ghostflame Ignition then R1, where the blind delays help.
 
