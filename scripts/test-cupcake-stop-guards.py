@@ -1319,6 +1319,19 @@ CASES = [
         "running-CI claim, must NOT halt",
     ),
     Case(
+        "ci_running_pending_commit.jsonl",
+        None,
+        "the 2026-12-06 closer, verbatim: 'The next pending commit is the `main` merge into "
+        "`chore/remove-docs-agents` (PR 717), staged in ...' -- 'pending' qualifies a local commit "
+        "waiting on `authorize commit`, not CI, must NOT halt",
+    ),
+    Case(
+        "ci_running_checks_pending_possessive.jsonl",
+        "says CI is still running, and nothing in this session is following it",
+        "'717's checks are pending.' with no watcher -- a bare PR number as the possessive of "
+        "checks is still a CI claim, must halt",
+    ),
+    Case(
         "ci_running_watched_redirect.jsonl",
         None,
         "the claim names PR #630 and one background command runs `gh pr checks 630 "
