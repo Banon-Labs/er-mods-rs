@@ -111,14 +111,11 @@ def attach(messages: queue.Queue):
 
     Every agent message goes onto `messages`. Returns (session, script, pid).
     """
-    import frida
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import er_frida
 
-    dev = frida.get_device_manager().add_remote_device(ENDPOINT)
-    pid = None
-    for proc in dev.enumerate_processes():
-        if proc.name.lower() == "eldenring.exe":
-            pid = proc.pid
-            break
+    dev = er_frida.device(ENDPOINT)
+    pid = er_frida.find_game_bounded(dev)
     if pid is None:
         sys.exit(f"eldenring.exe not visible through {ENDPOINT}; is the game running?")
     session = dev.attach(pid)

@@ -138,7 +138,7 @@ test_allow_relative_delete_with_overapproximated_root if {
 # --------------------------------------------------------------------------
 
 commit_message_heredoc_command := concat("\n", [
-	"git add crates/er-quickload/src/lib.rs docs/save/save-machinery-1162.md && git commit -q -F - <<'EOF' && git log --oneline -4 && git status --porcelain",
+	"git add crates/er-quickload/src/lib.rs docs/er-mechanics/buffs.md && git commit -q -F - <<'EOF' && git log --oneline -4 && git status --porcelain",
 	"save-flow: install the save-write suppression, making Save Game the only writer",
 	"",
 	"Both DLLs would detour `0x140e6fb50` / `0x140e6e430`, corrupting each other's",

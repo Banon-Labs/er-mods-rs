@@ -67,12 +67,15 @@ def main() -> int:
     import frida
 
     value = int(args.vtable, 16)
-    device = frida.get_device_manager().add_remote_device(DEVICE)
-    matches = [p for p in device.enumerate_processes() if p.name.lower() == GAME]
-    if not matches:
+    sys.path.insert(0, __file__.rpartition("/")[0] or ".")
+    import er_frida
+
+    device = er_frida.device(DEVICE)
+    game = er_frida.find_game_bounded(device, name=GAME)
+    if game is None:
         print(f"{GAME} is not running", file=sys.stderr)
         return 2
-    session = device.attach(matches[0].pid)
+    session = device.attach(game)
     received: list = []
     delivered = threading.Event()
 

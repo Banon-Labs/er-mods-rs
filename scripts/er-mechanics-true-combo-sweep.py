@@ -2460,7 +2460,8 @@ def main():
 #: The scripts the rows come from (`er_source_stamp.sources_sha256`, comments left out).
 TABLE_SOURCES = ("er-mechanics-true-combo-sweep.py", "er-mechanics-combo.py", "er-mechanics-frame-advantage.py",
                  "er-mechanics-attacks.py", "er-mechanics-ashes.py", "er-hks-disasm.py",
-                 "er-behbnd-cmsg-fallbacks.py", "er-param-read.py", "er-mechanics-powerstance-guard.py")
+                 "er-behbnd-cmsg-fallbacks.py", "er-param-read.py", "er-mechanics-powerstance-guard.py",
+                 "er_mem.py")
 #: A worker waits before its next weapon while less memory than this is available, and goes on once
 #: it is back (the run pauses for the user's own programs instead of being killed by them).
 FULL_MIN_FREE_GIB = 4.0
@@ -2474,15 +2475,8 @@ def table_stamp():
     return er_source_stamp.sources_sha256([HERE / n for n in TABLE_SOURCES])[:16]
 
 
-def mem_available_gib():
-    try:
-        with open("/proc/meminfo") as fh:
-            for line in fh:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) / 2 ** 20
-    except OSError:
-        pass
-    return None
+sys.path.insert(0, str(HERE))
+import er_mem  # noqa: E402  MemAvailable, and the wait for it before a weapon starts
 
 
 def _worker_init(buffs, all_rows, offhand, min_free):
@@ -2497,10 +2491,7 @@ def _worker_run(job):
     import time
     wid, out = job
     out, w = Path(out), _WORKER
-    waited = 0.0
-    while (mem_available_gib() or w["min_free"]) < w["min_free"]:
-        time.sleep(FULL_WAIT_S)
-        waited += FULL_WAIT_S
+    waited = er_mem.wait_for_memory(w["min_free"], FULL_WAIT_S)
     t0 = time.time()
     err = io.StringIO()
     failed = None

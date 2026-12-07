@@ -1,4 +1,4 @@
-//! Item 11 of V0 (`docs/plans/er-shader-editor-vertex.md`, section 11): the splice through the
+//! Item 11 of V0 (`git show 7ecb564f:docs/plans/er-shader-editor-vertex.md`, section 11): the splice through the
 //! Windows `dxcompiler.dll`, run under Wine with no game.
 //!
 //! It does what the helper's `PatchVertex` will: load dxcompiler.dll by full path, create the

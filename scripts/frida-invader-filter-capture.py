@@ -52,7 +52,8 @@ import os
 import sys
 import threading
 
-GADGET = "127.0.0.1:27042"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_frida  # noqa: E402 -- sibling module, found through the line above
 ACCESSOR = "SteamAPI_SteamMatchmaking_v009"
 
 #: `ELobbyComparison`, from the Steamworks SDK. Captured as an integer and named here rather than
@@ -541,7 +542,8 @@ def _selftest() -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--gadget", default=GADGET)
+    ap.add_argument("--gadget", default=None,
+                    help="attach through a frida-gadget at this address instead of the prefix server")
     ap.add_argument("--out", default=_default_out())
     ap.add_argument("--seconds", type=float, default=0.0,
                     help="stop after N seconds; 0 runs until the script is stopped")
@@ -570,10 +572,9 @@ def main() -> int:
         print("ERROR: run under `uv run --with frida python3`", file=sys.stderr)
         return 7
     try:
-        device = frida.get_device_manager().add_remote_device(args.gadget)
-        session = device.attach("Gadget")
+        _device, session = er_frida.attach(gadget=args.gadget)
     except Exception as exc:
-        print(f"ERROR: gadget unreachable: {exc}", file=sys.stderr)
+        print(f"ERROR: frida unreachable: {exc}", file=sys.stderr)
         return 3
 
     script = session.create_script(AGENT)

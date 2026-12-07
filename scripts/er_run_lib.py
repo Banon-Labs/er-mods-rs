@@ -314,6 +314,218 @@ def game_pid() -> int | None:
     return None
 
 
+def pids_by_comm(name: str) -> list[int]:
+    """Every pid whose `comm` is exactly `name`, ascending.
+
+    The exact-name form of [`game_pid`] for a tool that takes the process name as an argument.
+    """
+    found: list[int] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if (entry / "comm").read_text(encoding="utf-8", errors="replace").strip() == name:
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return sorted(found)
+
+
+def find_pid_by_name(name: str) -> int | None:
+    """The first pid whose `comm` matches `name`, allowing for the kernel's 15-byte truncation.
+
+    `comm` is cut to 15 bytes, so a longer name is matched on its prefix: "eldenring.exe" fits and
+    matches exactly, while a longer executable name still resolves. Case does not matter. For the
+    game itself prefer [`game_pid`], whose exact match cannot land on a launcher.
+    """
+    want = name.lower()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/comm", encoding="utf-8", errors="replace") as handle:
+                comm = handle.read().strip().lower()
+        except OSError:
+            continue
+        if comm and (comm == want or want.startswith(comm) or comm.startswith(want[:15])):
+            return int(entry)
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# /proc reads of another process: maps, threads, stacks, memory
+#
+# Every helper here is a read through /proc. Nothing attaches, injects, stops a thread or writes,
+# which is why the live-game tools use these instead of Frida: `frida.attach()` on this Wine
+# target can kill the session it was meant to inspect (bd
+# `frida-attach-kills-wine-eldenring-use-proc-mem-2026-08-12`).
+# ---------------------------------------------------------------------------------------------
+
+
+def memory_regions(pid: int) -> list[tuple[int, int, str, str]]:
+    """`/proc/<pid>/maps` as `(start, end, perms, path)`, in map order.
+
+    `path` is the rest of the line after the inode, which is empty for an anonymous mapping. Under
+    Wine a PE image maps anonymously too, so an empty path does not mean "not code". Raises
+    `OSError` when the maps file cannot be read: a caller that wants an empty list catches it.
+    """
+    out: list[tuple[int, int, str, str]] = []
+    with open(f"/proc/{pid}/maps", encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            parts = line.rstrip("\n").split(maxsplit=5)
+            if len(parts) < 5:
+                continue
+            low, _, high = parts[0].partition("-")
+            try:
+                start, end = int(low, 16), int(high, 16)
+            except ValueError:
+                continue
+            out.append((start, end, parts[1], parts[5] if len(parts) > 5 else ""))
+    return out
+
+
+def read_bytes(pid: int, address: int, size: int) -> bytes | None:
+    """`size` bytes at `address` in `pid`, or `None` when any of them is not mapped.
+
+    Buffering is off: a buffered reader reads ahead past the requested window into an unmapped
+    neighbouring page and turns a good read into an error. A short read is refused rather than
+    returned, so a caller never parses half a structure.
+    """
+    try:
+        with open(f"/proc/{pid}/mem", "rb", 0) as mem:
+            mem.seek(address)
+            data = mem.read(size)
+    except (OSError, ValueError, OverflowError):
+        return None
+    return data if data and len(data) == size else None
+
+
+# How much of a region one `scan_qword` read takes. Large enough that a heap scan is a few hundred
+# reads, small enough that one unreadable page costs at most this much of the scan.
+SCAN_CHUNK = 1 << 20
+
+
+def scan_qword(
+    pid: int,
+    value: int,
+    regions: list[tuple[int, int, str]],
+    limit: int,
+    low: int = 0,
+) -> tuple[list[tuple[int, str]], bool]:
+    """Every 8-aligned address in `regions` holding the qword `value`, as `(address, label)`.
+
+    `regions` is `(start, end, label)`; the caller picks them (heap only, or images too) and the
+    label comes back beside each hit. Addresses below `low` are skipped, which keeps a vtable's own
+    slot in the mapped image from being reported as an instance. Returns `(hits, capped)`, where
+    `capped` says the scan stopped at `limit` hits. A chunk that cannot be read is skipped, not
+    fatal: one guard page must not end a heap scan.
+    """
+    needle = value.to_bytes(8, "little")
+    hits: list[tuple[int, str]] = []
+    with open(f"/proc/{pid}/mem", "rb", 0) as mem:
+        for start, end, label in regions:
+            if end <= low:
+                continue
+            address = max(start, low)
+            while address < end:
+                size = min(SCAN_CHUNK, end - address)
+                try:
+                    mem.seek(address)
+                    buf = mem.read(size)
+                except (OSError, ValueError, OverflowError):
+                    address += size
+                    continue
+                if not buf:
+                    address += size
+                    continue
+                offset = buf.find(needle)
+                while offset != -1:
+                    if (address + offset) % 8 == 0:
+                        hits.append((address + offset, label))
+                        if len(hits) >= limit:
+                            return hits, True
+                    offset = buf.find(needle, offset + 1)
+                address += size
+    return hits, False
+
+
+def live_threads(pid: int) -> list[str]:
+    """`/proc/<pid>/task/<tid>` paths whose thread is not a zombie, sorted."""
+    out = []
+    for task in sorted(Path(f"/proc/{pid}/task").glob("*")):
+        try:
+            if task.joinpath("stat").read_text(encoding="utf-8").split()[2] != "Z":
+                out.append(str(task))
+        except (OSError, IndexError):
+            continue
+    return out
+
+
+def open_process_memory(pid: int):
+    """A read-only, unbuffered `mem` handle for `pid`, opened through a live thread, or `None`.
+
+    `/proc/<pid>/mem` is the thread-group leader's, and once the leader is a zombie that open fails
+    with ESRCH while the process is alive and its other threads are readable. That is the state the
+    wedge tools exist to inspect: measured 2026-08-29, the game's main thread exited ~12 s into boot
+    and left 81 live threads behind a `Z` leader. Every thread shares one address space, so any live
+    thread's handle reads the same memory.
+    """
+    for task in live_threads(pid):
+        try:
+            return open(f"{task}/mem", "rb", 0)  # noqa: SIM115 -- caller closes
+        except OSError:
+            continue
+    return None
+
+
+def thread_syscall(pid: int, tid: int | str) -> dict:
+    """Decode `/proc/<pid>/task/<tid>/syscall` into `state`, and `nr`, `args`, `sp`, `pc`.
+
+    The file is `nr arg0..arg5 sp pc` for a thread blocked in a syscall, `-1 sp pc` for one that is
+    stopped outside a syscall, and the literal `running` for one on a CPU in userspace, which has no
+    stack pointer to give. `state` is `blocked`, `running`, `unparsed`, `unreadable`, or `gone` when
+    the thread no longer exists; `sp` and `pc` are present (possibly `None`) in every state.
+    """
+    try:
+        with open(f"/proc/{pid}/task/{tid}/syscall", encoding="utf-8", errors="replace") as handle:
+            raw = handle.read(512).strip()
+    except FileNotFoundError:
+        return {"raw": None, "state": "gone", "sp": None, "pc": None}
+    except OSError:
+        return {"raw": None, "state": "unreadable", "sp": None, "pc": None}
+    return parse_thread_syscall(raw)
+
+
+def parse_thread_syscall(raw: str) -> dict:
+    """The decoding half of [`thread_syscall`], on the file's text, so it can be tested offline."""
+    if raw == "running":
+        return {"raw": raw, "state": "running", "sp": None, "pc": None}
+    parts = raw.split()
+    try:
+        nr = int(parts[0])
+    except (ValueError, IndexError):
+        return {"raw": raw, "state": "unparsed", "sp": None, "pc": None}
+    if len(parts) < 3:
+        return {"raw": raw, "state": "unparsed", "nr": nr, "sp": None, "pc": None}
+    try:
+        sp = int(parts[-2], 16)
+        pc = int(parts[-1], 16)
+        args = [int(x, 16) for x in parts[1:-2]]
+    except ValueError:
+        return {"raw": raw, "state": "unparsed", "nr": nr, "sp": None, "pc": None}
+    return {"raw": raw, "state": "blocked", "nr": nr, "args": args, "sp": sp, "pc": pc}
+
+
+def stack_qwords(buf: bytes):
+    """`(offset, value)` for every whole qword of a stack window read from a thread's SP.
+
+    The last qword is left out when the window ends exactly on it, as every stack scanner here has
+    always done (`range(0, len - 8, 8)`), so their outputs stay comparable.
+    """
+    for offset in range(0, len(buf) - 8, 8):
+        yield offset, int.from_bytes(buf[offset : offset + 8], "little")
+
+
 # The base the game image is mapped at. Elden Ring's preferred base is honoured under Proton --
 # every `/proc/<pid>/maps` for `eldenring.exe` on this target opens with a `140000000-` span, which
 # is also the identity test `scripts/er-find-seamless-osm.py` uses to tell the game apart from the
@@ -399,15 +611,8 @@ def read_qword(pid: int, address: int) -> int | None:
     """
     if not MIN_OBJECT_POINTER <= address < MAX_OBJECT_POINTER:
         return None
-    try:
-        with open(f"/proc/{pid}/mem", "rb", 0) as mem:
-            mem.seek(address)
-            data = mem.read(8)
-    except (OSError, ValueError, OverflowError):
-        return None
-    if not data or len(data) != 8:
-        return None
-    return int.from_bytes(data, "little")
+    data = read_bytes(pid, address, 8)
+    return None if data is None else int.from_bytes(data, "little")
 
 
 def image_time_date_stamp(pid: int, base: int) -> int | None:
@@ -876,8 +1081,98 @@ def selftest() -> int:
         finally:
             RUN_STATE_ROOT = previous_root
 
+    for label, passed in proc_read_selftest():
+        check(passed, label)
+
     print("selftest:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
+
+
+def proc_read_selftest() -> list[tuple[str, bool]]:
+    """The /proc read helpers, on recorded text and on a child process with planted memory.
+
+    A child is the target for the memory reads, so the cross-process path is what runs, not a
+    same-process shortcut. The syscall decoding runs on recorded lines because a live thread's
+    state cannot be chosen.
+    """
+    import subprocess
+    import sys
+
+    results: list[tuple[str, bool]] = []
+    blocked = parse_thread_syscall("202 0x1 0x80 0x0 0x0 0x0 0x0 0x7ffd1000 0x7f0012345678")
+    results.append(("a blocked thread's syscall line gives nr, sp and pc",
+                    blocked["state"] == "blocked" and blocked["nr"] == 202
+                    and blocked["sp"] == 0x7FFD1000 and blocked["pc"] == 0x7F0012345678
+                    and blocked["args"] == [1, 0x80, 0, 0, 0, 0]))
+    stopped = parse_thread_syscall("-1 0x7ffd2000 0x140001234")
+    results.append(("a thread stopped outside a syscall still gives its sp",
+                    stopped["state"] == "blocked" and stopped["sp"] == 0x7FFD2000))
+    results.append(("a running thread has no sp",
+                    parse_thread_syscall("running") == {"raw": "running", "state": "running",
+                                                        "sp": None, "pc": None}))
+    results.append(("an unparsable syscall line has no sp",
+                    parse_thread_syscall("x y z")["sp"] is None
+                    and parse_thread_syscall("")["state"] == "unparsed"))
+    window = (0x140001000).to_bytes(8, "little") + (5).to_bytes(8, "little") + bytes(8)
+    results.append(("stack_qwords leaves out the window's last qword, as the scanners always did",
+                    list(stack_qwords(window)) == [(0, 0x140001000), (8, 5)]))
+
+    me = os.getpid()
+    my_comm = Path(f"/proc/{me}/comm").read_text(encoding="utf-8").strip()
+    results.append(("pids_by_comm finds this process by its comm", me in pids_by_comm(my_comm)))
+    results.append(("find_pid_by_name resolves this process's comm",
+                    find_pid_by_name(my_comm) is not None))
+    results.append(("find_pid_by_name answers None for a missing name",
+                    find_pid_by_name("no-such-process-x") is None))
+    regions = memory_regions(me)
+    results.append(("memory_regions parses this process's maps, [stack] included",
+                    any(path == "[stack]" for _s, _e, _p, path in regions)))
+    results.append(("live_threads lists this process's own thread", len(live_threads(me)) >= 1))
+    handle = open_process_memory(me)
+    results.append(("open_process_memory opens a read-only handle", handle is not None))
+    if handle is not None:
+        handle.close()
+    own = thread_syscall(me, me)
+    results.append(("thread_syscall reads this process's main thread",
+                    own["state"] in ("blocked", "running")))
+    results.append(("thread_syscall reports a missing thread as gone",
+                    thread_syscall(me, 999_999_999)["state"] in ("gone", "unreadable")))
+
+    child_source = (
+        "import ctypes, struct, sys\n"
+        "buf = ctypes.create_string_buffer(4096)\n"
+        "struct.pack_into('<Q', buf, 8, 0xfeedfacecafe)\n"
+        "struct.pack_into('<Q', buf, 24, 0xfeedfacecafe)\n"
+        "print(ctypes.addressof(buf), flush=True)\n"
+        "sys.stdin.readline()\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", child_source], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        line = child.stdout.readline().strip() if child.stdout else ""
+        if not line.isdigit():
+            return results + [(f"the selftest child reported an address (got {line!r})", False)]
+        base = int(line)
+        data = read_bytes(child.pid, base, 32)
+        results.append(("read_bytes reads a planted qword across processes",
+                        data is not None and int.from_bytes(data[8:16], "little") == 0xFEEDFACECAFE))
+        results.append(("read_bytes refuses an unmapped address", read_bytes(child.pid, 1 << 46, 8) is None))
+        spans = [(s, e, path or "[anon]") for s, e, perms, path in memory_regions(child.pid)
+                 if "r" in perms and s <= base < e]
+        hits, capped = scan_qword(child.pid, 0xFEEDFACECAFE, spans, limit=64)
+        found = {address for address, _label in hits}
+        results.append(("scan_qword finds both planted slots",
+                        {base + 8, base + 24} <= found and not capped))
+        one, capped_one = scan_qword(child.pid, 0xFEEDFACECAFE, spans, limit=1)
+        results.append(("scan_qword stops at its limit and says so", len(one) == 1 and capped_one))
+        above, _ = scan_qword(child.pid, 0xFEEDFACECAFE, spans, limit=64, low=base + 16)
+        results.append(("scan_qword skips addresses below `low`",
+                        base + 8 not in {a for a, _l in above} and base + 24 in {a for a, _l in above}))
+    finally:
+        child.kill()
+        child.wait(timeout=SELFTEST_CHILD_REAP_SECONDS)
+    return results
 
 
 if __name__ == "__main__":

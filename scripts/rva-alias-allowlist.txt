@@ -142,7 +142,7 @@
 #
 # They were `todo:` and not `exempt:` because the debt was real, and this is how it cleared: the
 # fork was deleted rather than reconciled (phase 3 of
-# `docs/plans/menus-and-saves-consolidation.md`), so one declaration survives each address and the
+# `git show 7ecb564f:docs/plans/menus-and-saves-consolidation.md`), so one declaration survives each address and the
 # rows go. The extraction that was measured at 5,000 to 10,500 lines, blocked on splitting
 # `system_quit_menu_window_run_post`, is still undone and is still what a SECOND row shell would
 # need; it is no longer what this file is waiting on.
