@@ -1,6 +1,6 @@
 // Measure, read-only, the five game mechanisms the next er-npc-summons change rests on, so the
 // Rust that uses them is written against a live answer rather than a static one
-// (docs/plans/npc-duel-signs-and-custom-mimic.md section 6, "Gaps").
+// (git show 7ecb564f:docs/plans/npc-duel-signs-and-custom-mimic.md section 6, "Gaps").
 //
 //   1. Summon groups: after every `CreateSummonChr`, walk `SummonBuddyManager+0x78` (the group
 //      tree keyed by owner event id) and report the creator's group, its size, and whether the

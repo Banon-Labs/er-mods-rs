@@ -3,7 +3,7 @@
 
 The shader editor compiles HLSL in game through `er-shader-compiler.exe`, which loads the
 dxcompiler.dll er-cel-shade names on its command line, and er-cel-shade loads the same file itself
-only when the helper cannot be run from the game (design `docs/plans/er-shader-editor.md`, 7.5).
+only when the helper cannot be run from the game (design `git show 7ecb564f:docs/plans/er-shader-editor.md`, 7.5).
 er-cel-shade looks for the helper and for the compiler each on its own, beside the DLL and then
 in `<Game>/er-shader-editor/compiler/`, so the compiler may be fetched to either while cargo leaves
 the helper beside the DLL. Neither imports it, so both run without it; with it, layers compile.

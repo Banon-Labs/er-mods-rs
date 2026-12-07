@@ -105,7 +105,7 @@ ARM_CALLS = (
 # The two shells known to arm as of 2026-09-20. A scanner that finds fewer has stopped matching
 # something rather than found a simpler workspace, and says so instead of passing. Raise this when
 # a new row shell lands; lowering it is only correct alongside a deleted crate. The product and
-# `er-quit-menu` are the end state of `docs/plans/menus-and-saves-consolidation.md`, so a scanner
+# `er-quit-menu` are the end state of `git show 7ecb564f:docs/plans/menus-and-saves-consolidation.md`, so a scanner
 # reporting one has found a defect.
 MIN_ARMING_SHELLS = 2
 
