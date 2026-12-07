@@ -159,6 +159,11 @@ def selftest() -> int:
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--selftest"]:
+        # The selftest runs the real engine. Callers that import this module apply their own.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import cpu_courtesy
+
+        cpu_courtesy.apply("cupcake_eval_harness")
         raise SystemExit(selftest())
     print(__doc__)
     raise SystemExit(2)
