@@ -10,38 +10,26 @@ set -uo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 hook="$repo_root/scripts/hooks/pre-push"
-
-fail=0
-ok() { printf '  ok    %s\n' "$1"; }
-bad() {
-	printf '  FAIL  %s\n' "$1" >&2
-	fail=1
-}
+# shellcheck source=lib/shell-test-kit.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+source "$repo_root/scripts/lib/shell-test-kit.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/er-pre-push-gates-pushed-ref.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 tmp=$(cd -- "$tmp" && pwd -P)
 
-# This suite is itself run by the pre-push hook, and in a linked worktree git exports GIT_DIR to
-# that hook. A `git init` that inherits it builds no fixture and edits this repository instead.
-git_clean=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git)
-
 fixture="$tmp/fixture"
 gate="$fixture/.worktrees/pre-push-gate"
 log="$tmp/suite.log"
 logs="$tmp/pre-push-logs"
-"${git_clean[@]}" init -q -b work "$fixture"
-"${git_clean[@]}" -C "$fixture" config user.email selftest@example.invalid
-"${git_clean[@]}" -C "$fixture" config user.name selftest
-"${git_clean[@]}" -C "$fixture" config commit.gpgsign false
+make_fixture_repo "$fixture"
 
 # Every script the hook calls before the suite, stubbed to pass, so what is measured is only which
 # tree the suite runs in. scripts/test-pre-push-deletion-only.sh, -dirty-tree.sh and
 # test-git-pre-push-block-main.sh prove those earlier steps themselves.
 mkdir -p "$fixture/scripts"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/git-pre-push-block-main.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/check-committed-compiles.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/check-runtime-evidence.sh"
+stub_pass "$fixture/scripts/git-pre-push-block-main.sh" "$fixture/scripts/check-committed-compiles.sh" \
+	"$fixture/scripts/check-runtime-evidence.sh"
 printf 'import sys\nsys.exit(0)\n' >"$fixture/scripts/er-change-scope.py"
 cat >"$fixture/scripts/ci-gate-portability.py" <<'PY'
 import sys
@@ -73,16 +61,16 @@ SH
 printf 'game-image.bin\n.worktrees/\n' >"$fixture/.gitignore"
 printf 'A\n' >"$fixture/which.txt"
 printf '0\n' >"$fixture/verdict.txt"
-"${git_clean[@]}" -C "$fixture" add -A
-"${git_clean[@]}" -C "$fixture" commit -q -m 'A: the checked-out commit, whose suite passes'
-sha_a=$("${git_clean[@]}" -C "$fixture" rev-parse HEAD)
+git_clean -C "$fixture" add -A
+git_clean -C "$fixture" commit -q -m 'A: the checked-out commit, whose suite passes'
+sha_a=$(git_clean -C "$fixture" rev-parse HEAD)
 
-"${git_clean[@]}" -C "$fixture" checkout -q -b other
+git_clean -C "$fixture" checkout -q -b other
 printf 'B\n' >"$fixture/which.txt"
 printf '1\n' >"$fixture/verdict.txt"
-"${git_clean[@]}" -C "$fixture" commit -q -am 'B: the pushed commit, whose suite fails'
-sha_b=$("${git_clean[@]}" -C "$fixture" rev-parse HEAD)
-"${git_clean[@]}" -C "$fixture" checkout -q work
+git_clean -C "$fixture" commit -q -am 'B: the pushed commit, whose suite fails'
+sha_b=$(git_clean -C "$fixture" rev-parse HEAD)
+git_clean -C "$fixture" checkout -q work
 
 # Present in the checkout, ignored by git, absent from any fresh worktree.
 printf 'the-image\n' >"$fixture/game-image.bin"
@@ -92,13 +80,8 @@ status=0
 hook_under_test=$hook
 run_hook() { # run_hook <ref line>... -- one push through the hook, as git drives it
 	: >"$log"
-	(
-		cd "$fixture" || exit 99
-		printf '%s\n' "$@" | env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
-			PRE_PUSH_GATES_TEST_LOG="$log" ER_PRE_PUSH_LOG_DIR="$logs" ER_PRE_PUSH_NO_CACHE=1 bash "$hook_under_test" origin \
-			https://example.invalid/fixture.git >"$tmp/out" 2>"$tmp/err"
-	)
-	status=$?
+	run_pre_push "$fixture" "$hook_under_test" "$tmp/out" "$tmp/err" "$(printf '%s\n' "$@")" \
+		PRE_PUSH_GATES_TEST_LOG="$log" ER_PRE_PUSH_LOG_DIR="$logs" ER_PRE_PUSH_NO_CACHE=1
 }
 line_for() { grep "which=$1 " "$log" | head -1; }
 ref_a="refs/heads/work $sha_a refs/heads/work $zero"
@@ -137,7 +120,7 @@ if [[ $rec == *"input=the-image"* ]]; then
 else
 	bad "the gitignored input did not reach the gate worktree: $rec"
 fi
-if [[ $("${git_clean[@]}" -C "$fixture" rev-parse HEAD) == "$sha_a" && $(cat "$fixture/which.txt") == A ]]; then
+if [[ $(git_clean -C "$fixture" rev-parse HEAD) == "$sha_a" && $(cat "$fixture/which.txt") == A ]]; then
 	ok "the pushing checkout was left on A, untouched"
 else
 	bad "the pushing checkout was moved or edited"
@@ -155,7 +138,7 @@ if [[ -n $rec && $rec == *"head=$sha_b "* ]]; then
 else
 	bad "a dirty checkout leaked into the run for B: $(cat "$log")"
 fi
-"${git_clean[@]}" -C "$fixture" checkout -q -- which.txt
+git_clean -C "$fixture" checkout -q -- which.txt
 if [[ ! -e $gate/stray-from-a-previous-run.txt ]]; then
 	ok "a file left in the gate worktree by a previous run is removed before the next"
 else
@@ -242,8 +225,4 @@ else
 	bad "negative control: expected the not-HEAD test twice in the hook, found $occurrences"
 fi
 
-if [[ $fail -ne 0 ]]; then
-	printf '[test-pre-push-gates-pushed-ref] FAILED\n' >&2
-	exit 1
-fi
-printf '[test-pre-push-gates-pushed-ref] passed\n'
+finish '[test-pre-push-gates-pushed-ref] passed' '[test-pre-push-gates-pushed-ref] FAILED'

@@ -1308,6 +1308,8 @@ python3 "$repo_root/scripts/conventional-commit-subject.py" --selftest
 python3 "$repo_root/scripts/check-no-committed-build-artifacts.py" --selftest
 python3 "$repo_root/scripts/check-no-committed-build-artifacts.py"
 python3 "$repo_root/scripts/test-no-timeouts.py"
+# The reporters, fixture-repo bootstrap and hook driver every pre-push shell test below sources.
+bash "$repo_root/scripts/lib/shell-test-kit.sh" --selftest
 bash "$repo_root/scripts/test-git-pre-push-block-main.sh"
 # ...and that the hook cannot let any of the ~250 gates below edit the live repository. git
 # exports GIT_DIR to hooks in a linked WORKTREE, so a fixture write leaks onto the shared
@@ -1460,7 +1462,6 @@ python3 "$repo_root/scripts/test-er-readiness-watch.py"
 python3 "$repo_root/scripts/test-save-slot-oracle.py"
 python3 "$repo_root/scripts/test-detect-proc.py"
 python3 "$repo_root/scripts/test-input-harness-static.py"
-python3 "$repo_root/scripts/test-wall-of-text-classifier.py"
 # The other half of the challenged-convention guard. Its Rego suite pins what the policy does with
 # a facts line; this pins where the facts line comes from, which is the half that decides whether
 # the guard convicts an ordinary question about the game binary. Both directions are asserted, and
@@ -1520,19 +1521,18 @@ python3 "$repo_root/scripts/check-no-rva-zero.py" --selftest
 python3 "$repo_root/scripts/check-no-rva-zero.py"
 # Selftest first (mirrors check-no-rva-zero above). Both gates read Rust and Rego through
 # `code_only`; their --selftest carries the frozen controls plus the non-vacuity proof that
-# blinding the matcher turns them red. Without it a blinded matcher reports a clean tree.
-# UNWIRED 2026-08-31: the committed check-env-gate-comments.py has no --selftest -- the flag lives
-# in that script's uncommitted edit, so at this commit the step exits 2 with `unrecognized arguments`
-# -- a step that produces no verdict about anything, which is the one thing this file refuses.
-# Re-arm it in the commit that lands scripts/check-env-gate-comments.py.
-# python3 "$repo_root/scripts/check-env-gate-comments.py" --selftest
+# blinding the matcher turns them red. Without it a blinded matcher reports a clean tree. Both
+# gates, and check-reload-trace-policy.py's selftest, share scripts/policy_fact_gate.py, whose own
+# selftest runs first. (The two gate selftests were unwired on 2026-08-31 while their --selftest
+# flag was still uncommitted; it has been committed since, so they run again.)
+python3 "$repo_root/scripts/policy_fact_gate.py" --selftest
+python3 "$repo_root/scripts/check-env-gate-comments.py" --selftest
 python3 "$repo_root/scripts/check-env-gate-comments.py"
 python3 "$repo_root/scripts/test-env-gate-comments.py"
-# UNWIRED 2026-08-31: same shape as the --selftest two rows up. The committed check-marker-file-gates.py
-# has no --selftest either. Re-arm it in the commit that lands scripts/check-marker-file-gates.py.
-# python3 "$repo_root/scripts/check-marker-file-gates.py" --selftest
+python3 "$repo_root/scripts/check-marker-file-gates.py" --selftest
 python3 "$repo_root/scripts/check-marker-file-gates.py"
 python3 "$repo_root/scripts/test-marker-file-gates.py"
+python3 "$repo_root/scripts/check-reload-trace-policy.py" --selftest
 python3 "$repo_root/scripts/check-reload-trace-policy.py" --audit
 python3 "$repo_root/scripts/check-windows-proof-render.py"
 python3 "$repo_root/scripts/test-windows-proof-render.py"
@@ -1548,6 +1548,11 @@ if [[ -z $_check_stage || -z $_check_cupcake_stage || $_check_stage == "$_check_
 	}
 fi
 cupcake validate --log-level error
+# The engine argv and event builder the policy tests share, and the transcript-and-run harness every
+# test-*-signal.py below uses. A kit bug would fail those suites all at once or, worse, let them pass
+# without running a signal, so each kit is pinned first.
+python3 "$repo_root/scripts/cupcake_eval_harness.py" --selftest
+python3 "$repo_root/scripts/signal_test_kit.py" --selftest
 python3 "$repo_root/scripts/test-cupcake-policies.py" --selftest
 python3 "$repo_root/scripts/test-cupcake-policies.py"
 # Every cupcake guard in this REPO was partly or wholly inert until 2026-08-22, and the suite was
@@ -1587,6 +1592,13 @@ python3 "$repo_root/scripts/test-cupcake-hook-shim.py"
 # fix: the hook must hand it the exact unlock command and hold Stop until the closing message is
 # that command alone (user directive 2026-10-19). Runs a throwaway copy of .cupcake, never the live one.
 python3 "$repo_root/scripts/test-cupcake-hook-engine-failure.py"
+# The global wrapper (~/.claude/hooks/cupcake-hook.sh, tracked by no repository) skips its own
+# evaluation when this repo's shim covers the event; a wrong skip turns this repo's guards off.
+# Skipped where the wrapper is not installed (ledger dep global-claude-hook).
+python3 "$repo_root/scripts/test-global-cupcake-hook-dedupe.py"
+# The backwards transcript reader the prompt-time signals use, against the whole-file read, on
+# synthetic files only (without --selftest it also reads the newest real transcripts in ~/.claude).
+python3 "$repo_root/scripts/test-turn-scan-from-end.py" --selftest
 python3 "$repo_root/scripts/test-cupcake-stop-guards.py"
 python3 "$repo_root/scripts/test-authority-agreement-signal.py"
 python3 "$repo_root/scripts/test-idle-hold-signal.py"
@@ -1596,14 +1608,15 @@ python3 "$repo_root/scripts/test-native-ownership-vocab-signal.py"
 python3 "$repo_root/scripts/test-diagnosis-signal.py"
 python3 "$repo_root/scripts/test-future-commitment-signal.py"
 python3 "$repo_root/scripts/test-stall-on-friction-signal.py"
+# Its first phase pins the paragraph classifier in process, against the code the signal imports.
 python3 "$repo_root/scripts/test-wall-of-text-signal.py"
 # The transcript readers and prose helpers every Stop signal imports from cupcake_turn_scan, and the
 # from-the-end reader checked against the whole-file one on synthetic files (CR, CRLF, bad UTF-8).
 python3 "$repo_root/scripts/cupcake_turn_scan.py" --selftest
 python3 "$repo_root/scripts/test-turn-scan-from-end.py" --selftest
 # The unscoped-universal-state-claim detector (2026-09-06). Pure module, no transcript needed, so it
-# is pinned the way test-wall-of-text-classifier.py pins its classifier: against the code the signal
-# actually imports. It carries the verbatim incident sentence as a frozen true positive, plus the
+# is pinned the way test-wall-of-text-signal.py's first phase pins its classifier: against the code
+# the signal actually imports. It carries the verbatim incident sentence as a frozen true positive, plus the
 # eleven real closing-prose shapes that made an earlier draft halt 5.7% of 438 measured turns.
 python3 "$repo_root/scripts/test-unscoped-state-claim-classifier.py"
 python3 "$repo_root/scripts/test-deferred-evidence-read-signal.py"
@@ -1619,8 +1632,8 @@ python3 "$repo_root/scripts/test-unmeasured-estimate-signal.py"
 python3 "$repo_root/scripts/cupcake_markdown_rule.py" --selftest
 python3 "$repo_root/scripts/test-markdown-rule-signal.py"
 python3 "$repo_root/scripts/cupcake_correction_first.py" --selftest
+# Also scores the shared classifier on the corpus .cupcake/tests/corpus/correction_prompts.jsonl.
 python3 "$repo_root/scripts/test-correction-first-signal.py"
-python3 "$repo_root/scripts/test-cupcake-correction-classifier.py"
 python3 "$repo_root/scripts/cupcake_filed_not_started.py" --selftest
 python3 "$repo_root/scripts/cupcake_negated_opener.py" --selftest
 python3 "$repo_root/scripts/cupcake_ready_ask_link.py" --selftest
@@ -1785,6 +1798,12 @@ opa test "$repo_root/.cupcake/"
 # This blinds the interpreter with a sys.meta_path finder instead of hoping someone runs an old
 # python, so the regression is catchable here. See scripts/test-regulation-params-zstd-skip.py.
 python3 "$repo_root/scripts/test-regulation-params-zstd-skip.py"
+# The invasion-range tool's table decoders, range maths and signature scan, on a fake PE and
+# hand-built param bytes.
+python3 "$repo_root/scripts/test-elden-ring-invasion-range.py"
+# A throttled pool must not leave later pools on one CPU (2026-10-20: ten workers shared one core
+# for hours). Skips on a machine with fewer than 3 usable CPUs.
+python3 "$repo_root/scripts/test-throttle-affinity.py"
 python3 "$repo_root/scripts/check-no-lossy-utf8.py"
 # Capitals in a comment name something -- a const, an env var, an acronym, a register, an
 # upstream symbol -- and are never emphasis. All 38,682 shouted English words this tree carried
@@ -2287,6 +2306,8 @@ shellcheck "$repo_root/scripts/check-rust-build.sh"
 shellcheck "$repo_root/scripts/check-committed-compiles.sh"
 shellcheck "$repo_root/scripts/lib/cpu-courtesy.sh"
 shellcheck "$repo_root/scripts/lib/pinned-worktree.sh"
+shellcheck "$repo_root/scripts/lib/shell-test-kit.sh"
+shellcheck "$repo_root/scripts/test-pre-push-dirty-tree.sh"
 shellcheck "$repo_root/scripts/test-pre-push-gates-pushed-ref.sh"
 shellcheck "$repo_root/scripts/test-pre-push-green-cache.sh"
 shellcheck "$repo_root/scripts/test-pre-push-authorized-teardown.sh"

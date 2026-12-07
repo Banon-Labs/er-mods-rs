@@ -33,6 +33,8 @@ import uuid as uuid_mod
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import cupcake_eval_harness as harness  # noqa: E402  (the engine argv)
 READER = REPO_ROOT / "scripts" / "cupcake_commit_authorization.py"
 SHARED = REPO_ROOT / "scripts" / "cupcake_push_authorization.py"
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "commit_authorization.sh"
@@ -906,9 +908,7 @@ def end_to_end(sb: Sandbox) -> None:
         event = {"session_id": "fixture", "transcript_path": str(path), "cwd": str(repo),
                  "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": tool_use_id,
                  "tool_input": {"command": command, "timeout": 30000}, "permission_mode": "default"}
-        proc = subprocess.run(["cupcake", "eval", "--harness", "claude", "--strict", "--log-level", "error"],
-                              cwd=root, input=json.dumps(event), text=True, capture_output=True,
-                              timeout=25, env=clean_env())
+        proc = harness.run_engine(event, cwd=root, env=clean_env())
         out = proc.stdout + proc.stderr
         denied = proc.returncode != 0 or '"deny"' in out
         return (1 if denied else 0), out

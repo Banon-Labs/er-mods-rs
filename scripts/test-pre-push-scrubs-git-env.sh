@@ -19,10 +19,11 @@ set -uo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 hook="$repo_root/scripts/hooks/pre-push"
-
-fail=0
-ok()  { printf '  ok    %s\n' "$1"; }
-bad() { printf '  FAIL  %s\n' "$1" >&2; fail=1; }
+# Only the reporters come from the kit: git here is deliberately unscrubbed, since what this test
+# measures is where an inherited GIT_DIR sends a write.
+# shellcheck source=lib/shell-test-kit.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+source "$repo_root/scripts/lib/shell-test-kit.sh"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -81,9 +82,4 @@ else
 	bad "scrub at line $line_unset is out of position (cd=$line_cd, first gate=$line_first_gate)"
 fi
 
-if [[ $fail -eq 0 ]]; then
-	echo "[test-pre-push-scrubs-git-env] passed"
-else
-	echo "[test-pre-push-scrubs-git-env] FAILED" >&2
-fi
-exit "$fail"
+finish "[test-pre-push-scrubs-git-env] passed" "[test-pre-push-scrubs-git-env] FAILED"

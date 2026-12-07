@@ -23,28 +23,17 @@ set -uo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 hook="$repo_root/scripts/hooks/pre-push"
-
-fail=0
-ok() { printf '  ok    %s\n' "$1"; }
-bad() {
-	printf '  FAIL  %s\n' "$1" >&2
-	fail=1
-}
+# shellcheck source=lib/shell-test-kit.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+source "$repo_root/scripts/lib/shell-test-kit.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/er-pre-push-agent-ledger.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 tmp=$(cd -- "$tmp" && pwd -P)
 
-# This suite is itself run by the pre-push hook, and in a linked worktree git exports GIT_DIR to
-# that hook. A `git init` that inherits it builds no fixture and edits this repository instead.
-git_clean=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git)
-
 fixture="$tmp/.claude/worktrees/agent-ledger-fixture"
 mkdir -p "$(dirname -- "$fixture")"
-"${git_clean[@]}" init -q -b work "$fixture"
-"${git_clean[@]}" -C "$fixture" config user.email selftest@example.invalid
-"${git_clean[@]}" -C "$fixture" config user.name selftest
-"${git_clean[@]}" -C "$fixture" config commit.gpgsign false
+make_fixture_repo "$fixture"
 
 # The gates under test, and what they read, as they are in this checkout. check-comment-caps.py is
 # the comment scanner check-stages.py --audit-inputs loads to strip prose from the gate scripts it
@@ -59,12 +48,11 @@ done
 # scripts/test-git-pre-push-block-main.sh, test-pre-push-dirty-tree.sh and
 # check-runtime-evidence.sh --selftest prove those steps themselves. Exit 3 from the scope tool is
 # "nothing cargo compiles changed", so the compile gate is not reached.
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/git-pre-push-block-main.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/check-runtime-evidence.sh"
+stub_pass "$fixture/scripts/git-pre-push-block-main.sh" "$fixture/scripts/check-runtime-evidence.sh"
 printf 'import sys\nsys.exit(3 if "--rust-touched" in sys.argv else 0)\n' >"$fixture/scripts/er-change-scope.py"
-"${git_clean[@]}" -C "$fixture" add -A
-"${git_clean[@]}" -C "$fixture" commit -q -m 'consistent: check.sh and its ledger agree'
-sha_clean=$("${git_clean[@]}" -C "$fixture" rev-parse HEAD)
+git_clean -C "$fixture" add -A
+git_clean -C "$fixture" commit -q -m 'consistent: check.sh and its ledger agree'
+sha_clean=$(git_clean -C "$fixture" rev-parse HEAD)
 
 # The e98bb2a4 edit: one new check.sh step, no ledger row. The step is named for this fixture only:
 # e98bb2a4's own step, cupcake_ci_running_claim.py --selftest, now has its row in the real ledger,
@@ -83,19 +71,13 @@ if ! ANCHOR=$anchor NEW=$new_step awk '
 	END { exit n != 1 }' "$repo_root/scripts/check.sh" >"$fixture/scripts/check.sh"; then
 	bad "check.sh no longer has the line $anchor exactly once; pick another anchor"
 fi
-"${git_clean[@]}" -C "$fixture" commit -q -am 'the defect: a check.sh step with no ledger row'
-sha_defect=$("${git_clean[@]}" -C "$fixture" rev-parse HEAD)
+git_clean -C "$fixture" commit -q -am 'the defect: a check.sh step with no ledger row'
+sha_defect=$(git_clean -C "$fixture" rev-parse HEAD)
 
 zero=0000000000000000000000000000000000000000
 status=0
 run_hook() { # run_hook <ref line> -- one push through the hook, as git drives it
-	(
-		cd "$fixture" || exit 99
-		printf '%s\n' "$1" | env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
-			ER_PRE_PUSH_NO_CACHE=1 bash "$hook" origin https://example.invalid/fixture.git \
-			>"$tmp/out" 2>"$tmp/err"
-	)
-	status=$?
+	run_pre_push "$fixture" "$hook" "$tmp/out" "$tmp/err" "$1" ER_PRE_PUSH_NO_CACHE=1
 }
 red_gates() { grep -o 'RED python3 [^ ]* [^ ]*' "$tmp/err" | sed 's/^RED python3 //' | sort | tr '\n' ' '; }
 
@@ -129,8 +111,8 @@ for gate in "scripts/ci-gate-portability.py --check" "scripts/check-stages.py --
 done
 
 # --- the same defect as another branch's tip, read out of the commit ------------------------
-"${git_clean[@]}" -C "$fixture" branch -q defect "$sha_defect"
-"${git_clean[@]}" -C "$fixture" checkout -q --detach "$sha_clean"
+git_clean -C "$fixture" branch -q defect "$sha_defect"
+git_clean -C "$fixture" checkout -q --detach "$sha_clean"
 run_hook "refs/heads/defect $sha_defect refs/heads/defect $zero"
 if [[ $status -eq 1 ]] && grep -q "no ledger row for '$step_key'" "$tmp/err"; then
 	ok "a defective tip that is not HEAD is refused too, though the working tree is consistent"
@@ -145,20 +127,20 @@ if [[ $status -eq 0 ]] && grep -q 'ok  python3 scripts/check-stages.py --audit-i
 else
 	bad "a consistent HEAD was refused (exit $status): $(tail -20 "$tmp/err")"
 fi
-"${git_clean[@]}" -C "$fixture" checkout -q work
+git_clean -C "$fixture" checkout -q work
 
 # --- the fix: the ledger row, committed, turns every gate green -----------------------------
 printf 'portable\t-\t%s\tsource/text only\tpolicy\n' "$step_key" \
 	>>"$fixture/docs/ci-gate-portability.tsv"
-"${git_clean[@]}" -C "$fixture" commit -q -am 'the fix: its ledger row'
-sha_fixed=$("${git_clean[@]}" -C "$fixture" rev-parse HEAD)
+git_clean -C "$fixture" commit -q -am 'the fix: its ledger row'
+sha_fixed=$(git_clean -C "$fixture" rev-parse HEAD)
 run_hook "refs/heads/work $sha_fixed refs/heads/work $zero"
 if [[ $status -eq 0 && -z $(red_gates) ]]; then
 	ok "with the ledger row added, the same push passes"
 else
 	bad "the fixed commit was still refused (exit $status, red: $(red_gates)): $(tail -20 "$tmp/err")"
 fi
-"${git_clean[@]}" -C "$fixture" checkout -q --detach "$sha_defect"
+git_clean -C "$fixture" checkout -q --detach "$sha_defect"
 run_hook "refs/heads/work $sha_fixed refs/heads/work $zero"
 if [[ $status -eq 0 ]] && grep -q 'audit-inputs NOT run -- this tip is not HEAD' "$tmp/err"; then
 	ok "a consistent tip that is not HEAD passes, and says --audit-inputs did not run on it"
@@ -166,8 +148,4 @@ else
 	bad "a consistent non-HEAD tip was refused or did not report the skip (exit $status): $(tail -20 "$tmp/err")"
 fi
 
-if [[ $fail -ne 0 ]]; then
-	printf '[test-pre-push-agent-worktree-ledger] FAILED\n' >&2
-	exit 1
-fi
-printf '[test-pre-push-agent-worktree-ledger] passed\n'
+finish '[test-pre-push-agent-worktree-ledger] passed' '[test-pre-push-agent-worktree-ledger] FAILED'

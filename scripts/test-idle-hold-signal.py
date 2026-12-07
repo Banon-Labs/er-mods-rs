@@ -12,29 +12,19 @@ We drive it against crafted transcript JSONL under a temporary home so the scrip
 """
 from __future__ import annotations
 
-import json
 import os
 import subprocess
-import tempfile
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signal_test_kit as kit  # noqa: E402  (path set above)
+from signal_test_kit import assistant_text, tool_result, user  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_idle_hold.sh"
 
 PROJECT_DIR = "/fake/project/er-quickload"
-
-
-def user(text: str) -> dict:
-    return {"type": "user", "message": {"content": text}}
-
-
-def tool_result() -> dict:
-    """A tool-result carrier user event -- must not split the assistant turn."""
-    return {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}
-
-
-def assistant_text(text: str) -> dict:
-    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
 
 
 def assistant_bash(command: str) -> dict:
@@ -70,38 +60,24 @@ def run_signal(events: list[dict], *, event_name: str | None = None, live: tuple
     under this test's own pid, which the signal is pinned to as `CLAUDE_PID`; so the processes of a
     Claude Code session this test may run under are never read. `subagents` writes
     `<session>/subagents/agent-<id>.jsonl` beside the transcript."""
-    with tempfile.TemporaryDirectory() as home:
-        key = PROJECT_DIR.replace("/", "-")
-        tdir = Path(home) / ".claude" / "projects" / key
-        tdir.mkdir(parents=True, exist_ok=True)
-        with (tdir / "session.jsonl").open("w", encoding="utf-8") as fh:
-            for ev in events:
-                fh.write(json.dumps(ev) + "\n")
+    with kit.fixture_home(events, PROJECT_DIR) as (home, transcript):
         for aid, sub_events in (subagents or {}).items():
-            sub = tdir / "session" / "subagents"
+            sub = transcript.parent / "session" / "subagents"
             sub.mkdir(parents=True, exist_ok=True)
             (sub / f"agent-{aid}.jsonl").write_text(
-                "".join(json.dumps({**ev, "isSidechain": True}) + "\n" for ev in sub_events), encoding="utf-8")
-        hook_event = {"transcript_path": str(tdir / "session.jsonl"), "session_id": "session"}
+                kit.jsonl([{**ev, "isSidechain": True} for ev in sub_events]), encoding="utf-8")
+        hook_event = {"transcript_path": str(transcript), "session_id": "session"}
         if event_name:
             hook_event["hook_event_name"] = event_name
         procs = []
-        tasks = Path(home) / "tasks"
+        tasks = home / "tasks"
         tasks.mkdir()
         try:
             for tid in live:
                 with (tasks / f"{tid}.output").open("w") as out:
                     procs.append(subprocess.Popen(["sleep", "30"], stdout=out, stderr=out))
-            proc = subprocess.run(
-                ["bash", str(SIGNAL)],
-                input=json.dumps(hook_event),
-                cwd=REPO_ROOT,
-                text=True,
-                capture_output=True,
-                timeout=25,
-                env={**os.environ, "HOME": home, "CLAUDE_PROJECT_DIR": PROJECT_DIR,
-                     "CLAUDE_PID": str(os.getpid())},
-            )
+            proc = kit.invoke(SIGNAL, hook_event,
+                              env=kit.home_env(home, PROJECT_DIR, CLAUDE_PID=str(os.getpid())))
         finally:
             for p in procs:
                 p.kill()

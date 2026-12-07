@@ -40,6 +40,7 @@ rows would add ~60 rows that all say the same thing and could go stale.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import shutil
@@ -111,6 +112,13 @@ DEP_PROBES = {
     ).exists(),
     # The user's own launcher, ~/Elden/launch.sh. A wrapper's selftest asserts it is really there.
     "user-launcher": lambda root: (Path.home() / "Elden/launch.sh").exists(),
+    # The global Claude Code hook wrapper, ~/.claude/hooks/cupcake-hook.sh, which steps aside when
+    # this repo's own scripts/cupcake-hook.sh already judges the event. No repository tracks it, so
+    # its one test lives here and runs only where it is installed. GLOBAL_HOOK_UNDER_TEST is the
+    # test's own override for a candidate wrapper.
+    "global-claude-hook": lambda root: Path(
+        os.environ.get("GLOBAL_HOOK_UNDER_TEST") or Path.home() / ".claude/hooks/cupcake-hook.sh"
+    ).is_file(),
     # Real .sl2/.co2 save containers. Game-derived; AGENTS.md forbids committing them, so the
     # gates that parse them carry a synthetic half and skip the fixture half.
     "save-corpus": lambda root: (
@@ -133,6 +141,8 @@ DEP_PROBES = {
     "ghidra-8767": lambda root: _port_open(8767),
     # capstone's provisioner. No system pip exists here on purpose.
     "uv": lambda root: shutil.which("uv") is not None,
+    # numpy, which the er-mechanics models import at module level; the runner's python has none.
+    "numpy": lambda root: importlib.util.find_spec("numpy") is not None,
     # Lua 5.1 compiler, for the syntax half of check-ai-lua-dialect.py.
     "luac5.1": lambda root: shutil.which("luac5.1") is not None,
     # DXC, for the half of `build-cel-shaders.py --check` that recompiles the shader ports and

@@ -19,29 +19,19 @@ set -uo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 hook="$repo_root/scripts/hooks/pre-push"
-
-fail=0
-ok() { printf '  ok    %s\n' "$1"; }
-bad() {
-	printf '  FAIL  %s\n' "$1" >&2
-	fail=1
-}
+# shellcheck source=lib/shell-test-kit.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+source "$repo_root/scripts/lib/shell-test-kit.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/er-pre-push-authorized-teardown.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 tmp=$(cd -- "$tmp" && pwd -P)
 
-git_clean=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git)
-
 fixture="$tmp/fixture"
-"${git_clean[@]}" init -q -b work "$fixture"
-"${git_clean[@]}" -C "$fixture" config user.email selftest@example.invalid
-"${git_clean[@]}" -C "$fixture" config user.name selftest
-"${git_clean[@]}" -C "$fixture" config commit.gpgsign false
+make_fixture_repo "$fixture"
 
 mkdir -p "$fixture/scripts"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/git-pre-push-block-main.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$fixture/scripts/check-committed-compiles.sh"
+stub_pass "$fixture/scripts/git-pre-push-block-main.sh" "$fixture/scripts/check-committed-compiles.sh"
 # shellcheck disable=SC2016 # the stub expands the variable when it runs, not here
 printf '#!/usr/bin/env bash\nexit "$(cat "$PRE_PUSH_TD_EVIDENCE")"\n' >"$fixture/scripts/check-runtime-evidence.sh"
 printf 'import sys\nsys.exit(0)\n' >"$fixture/scripts/er-change-scope.py"
@@ -70,9 +60,9 @@ exit 0
 SH
 printf '.worktrees/\n.cupcake/state/\n' >"$fixture/.gitignore"
 printf 'one\n' >"$fixture/file.txt"
-"${git_clean[@]}" -C "$fixture" add -A
-"${git_clean[@]}" -C "$fixture" commit -q -m 'the commit being pushed'
-head=$("${git_clean[@]}" -C "$fixture" rev-parse HEAD)
+git_clean -C "$fixture" add -A
+git_clean -C "$fixture" commit -q -m 'the commit being pushed'
+head=$(git_clean -C "$fixture" rev-parse HEAD)
 
 zero=0000000000000000000000000000000000000000
 ref_line="refs/heads/work $head refs/heads/work $zero"
@@ -101,15 +91,10 @@ status=0
 run_hook() {
 	: >"$tdlog"
 	: >"$suite"
-	(
-		cd "$fixture" || exit 99
-		printf '%s\n' "$ref_line" | env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u ER_CHECK_FORCE \
-			ER_PRE_PUSH_NO_CACHE=1 ER_PRE_PUSH_LOG_DIR="$tmp/logs" ER_RUN_STATE_DIR="$runs" \
-			PRE_PUSH_TD_GAME="$game" PRE_PUSH_TD_WEDGED="$wedged" PRE_PUSH_TD_LOG="$tdlog" \
-			PRE_PUSH_TD_SUITE="$suite" PRE_PUSH_TD_EVIDENCE="$evidence" \
-			bash "$hook" origin https://example.invalid/fixture.git >"$tmp/out" 2>"$tmp/err"
-	)
-	status=$?
+	run_pre_push "$fixture" "$hook" "$tmp/out" "$tmp/err" "$ref_line" -u ER_CHECK_FORCE \
+		ER_PRE_PUSH_NO_CACHE=1 ER_PRE_PUSH_LOG_DIR="$tmp/logs" ER_RUN_STATE_DIR="$runs" \
+		PRE_PUSH_TD_GAME="$game" PRE_PUSH_TD_WEDGED="$wedged" PRE_PUSH_TD_LOG="$tdlog" \
+		PRE_PUSH_TD_SUITE="$suite" PRE_PUSH_TD_EVIDENCE="$evidence"
 }
 echo 0 >"$evidence"
 
@@ -191,10 +176,6 @@ if [[ $status -ne 0 ]] && last_record | grep -q '"refunded": "dirty-tree"'; then
 else
 	bad "dirty tree: status $status, last: $(last_record)"
 fi
-"${git_clean[@]}" -C "$fixture" checkout -q -- file.txt
+git_clean -C "$fixture" checkout -q -- file.txt
 
-if [[ $fail -ne 0 ]]; then
-	echo "test-pre-push-authorized-teardown: FAIL" >&2
-	exit 1
-fi
-echo "test-pre-push-authorized-teardown: ok"
+finish "test-pre-push-authorized-teardown: ok" "test-pre-push-authorized-teardown: FAIL"

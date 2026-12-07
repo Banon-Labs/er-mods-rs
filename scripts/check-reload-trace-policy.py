@@ -41,6 +41,7 @@ except ImportError as missing:  # a shared reader that cannot load must stop the
         "measured 2026-08-30 against a doc comment naming product_autoload_enabled(). Fix the "
         "import rather than restoring a local copy."
     ) from missing
+import policy_fact_gate as pfg  # noqa: E402  (selftest scaffolding shared with the env/marker gates)
 
 ENV_GATE_SNIPPETS = ("std::env::var", "ER_QUICKLOAD_")
 INPUT_API_SNIPPETS = (
@@ -173,25 +174,10 @@ def opa_eval(facts: dict[str, object]) -> tuple[bool, list[str]]:
     return bool(value.get("allow", False)), sorted(value.get("deny", []))
 
 
-def _blank_nothing(text: str) -> str:
-    """The gate's behaviour before this fix -- comments and strings are not stripped at all.
-
-    Frozen and named for what it is, not composed from `code_only`: it is `selftest`'s stand-in
-    for "the private stripper never ran", used only to show that a prose control would have been
-    misread as code by the old gate. Never used outside `selftest`.
-    """
-    return text
-
-
-def _blank_everything(text: str) -> str:
-    """A `blank` that sees nothing -- every character replaced with a space, offsets preserved.
-
-    `selftest`'s stand-in for a code_only that broke in the other direction: over-blanking, the
-    failure mode `scripts/audit-1170-gate-bypass.py` shipped with (its private char-literal-blind
-    stripper erased live code in 42 files). Used only to prove the positive control in
-    `selftest` is capable of failing -- see the non-VACUITY block. Never used outside `selftest`.
-    """
-    return " " * len(text)
+# The gate before it blanked anything, and a blanker that erases everything (see the non-VACUITY
+# block in `selftest`): shared with the env/marker gates in `scripts/policy_fact_gate.py`.
+_blank_nothing = pfg.blank_nothing
+_blank_everything = pfg.blank_everything
 
 
 def selftest() -> int:
@@ -199,11 +185,8 @@ def selftest() -> int:
     defect this fix closes) nor letting a broken blanker swallow a genuine one (the mirror-image
     failure, and the one `audit-1170-gate-bypass.py` shipped with).
     """
-    failures: list[str] = []
-
-    def check(name: str, condition: object) -> None:
-        if not condition:
-            failures.append(name)
+    checks = pfg.Checks()
+    check = checks.check
 
     # ---------------------------------------------------------------- World 1: The prose false positive
     # Frozen verbatim from crates/er-reload-trace/src/lib.rs, the exact text that flipped
@@ -336,10 +319,7 @@ def selftest() -> int:
         live["hook_count"] >= 32,
     )
 
-    for line in failures:
-        print(f"selftest FAIL {line}")
-    print(f"selftest: {len(failures)} failure(s)")
-    return 1 if failures else 0
+    return checks.report()
 
 
 def main() -> int:

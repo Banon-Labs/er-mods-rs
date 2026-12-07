@@ -16,13 +16,14 @@ design; the `unchecked` case runs regardless, with `PATH` emptied of both.
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signal_test_kit as kit  # noqa: E402  (path set above)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "rego_compile_check.sh"
@@ -90,9 +91,7 @@ def fresh_tree(tmp: Path) -> Path:
 
 
 def run_signal(event: dict, env: dict | None = None) -> str:
-    proc = subprocess.run(["bash", str(SIGNAL)], input=json.dumps(event), text=True,
-                          capture_output=True, timeout=25, env=env)
-    return proc.stdout.strip()
+    return kit.invoke(SIGNAL, event, cwd=None, env=env).stdout.strip()
 
 
 # The verdict cases ask the reader what a write does to the set, with as long as the check takes.

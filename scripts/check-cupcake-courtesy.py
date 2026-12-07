@@ -40,11 +40,13 @@ REPO = Path(__file__).resolve().parent.parent
 # The courtesy itself, which names the binaries only to describe them; and programs run only from
 # scripts/cupcake-hook.sh, which inherit its `cpu_courtesy_hook` and must not lower their priority:
 # `cupcake_engine_unlock.py` runs one `opa check` on the hook's engine-failure path, under a 10 s cap.
+# `ci-gate-portability.py` names the global `cupcake-hook.sh` only to ask whether the file exists.
 EXEMPT = {
     "scripts/cpu_courtesy.py",
     "scripts/lib/cpu-courtesy.sh",
     "scripts/check-cupcake-courtesy.py",
     "scripts/cupcake_engine_unlock.py",
+    "scripts/ci-gate-portability.py",
 }
 
 PY_STARTS = re.compile(

@@ -13,9 +13,7 @@ over a copy of the policy, which decides and executes nothing.
 from __future__ import annotations
 
 import importlib.util
-import json
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -27,6 +25,10 @@ SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "tool_miss_report.sh"
 POLICY = REPO_ROOT / ".cupcake" / "policies" / "claude" / "no_product_work_before_tool_fix.rego"
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import cupcake_eval_harness as harness  # noqa: E402  (path set above)
+import signal_test_kit as kit  # noqa: E402
+
 _spec = importlib.util.spec_from_file_location(
     "push_signal_tests", REPO_ROOT / "scripts" / "test-push-authorization-signal.py")
 push_tests = importlib.util.module_from_spec(_spec)
@@ -63,9 +65,7 @@ def run_signal(event: dict, expect_line: bool = True) -> str:
     is retried; a case that expects nothing runs once.
     """
     for _ in range(3 if expect_line else 1):
-        proc = subprocess.run(["bash", str(SIGNAL)], input=json.dumps(event), text=True,
-                              capture_output=True, timeout=20, check=False)
-        out = proc.stdout.strip()
+        out = kit.invoke(SIGNAL, event, cwd=None, timeout=kit.SHORT_SIGNAL_TIMEOUT_SECONDS).stdout.strip()
         if out or not expect_line:
             return out
     return out
@@ -169,9 +169,7 @@ def main() -> int:
             def verdict(user_prompt: str, agent_prompt: str, tid: str) -> tuple[bool, str]:
                 path = chain_after(user_prompt, tid).write(tmp / f"e2e-{tid}.jsonl")
                 ev = event_for(path, tid, agent_prompt, permission_mode="default")
-                proc = subprocess.run(
-                    ["cupcake", "eval", "--harness", "claude", "--strict", "--log-level", "error"],
-                    cwd=root, input=json.dumps(ev), text=True, capture_output=True, timeout=25)
+                proc = harness.run_engine(ev, cwd=root)
                 out = proc.stdout + proc.stderr
                 return (proc.returncode != 0 or '"deny"' in out), out
 

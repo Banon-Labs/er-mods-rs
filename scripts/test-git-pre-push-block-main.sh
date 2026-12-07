@@ -5,11 +5,13 @@ repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 guard="$repo_root/scripts/git-pre-push-block-main.sh"
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/er-quickload-pre-push-main-guard.XXXXXX")
 trap 'rm -rf "$tmp_dir"' EXIT
+# shellcheck source=lib/shell-test-kit.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+source "$repo_root/scripts/lib/shell-test-kit.sh"
 
 repo="$tmp_dir/main-repo"
-git_clean=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git)
-"${git_clean[@]}" init -q "$repo"
-"${git_clean[@]}" -C "$repo" symbolic-ref HEAD refs/heads/main
+git_clean init -q "$repo"
+git_clean -C "$repo" symbolic-ref HEAD refs/heads/main
 
 expect_block() {
 	local label=$1
@@ -60,7 +62,7 @@ expect_allow "feature to feature FROM a main checkout" $'refs/heads/fix/some-bra
 expect_allow "feature to feature from a main checkout, unterminated final line" 'refs/heads/fix/some-branch 1111111111111111111111111111111111111111 refs/heads/fix/some-branch 2222222222222222222222222222222222222222'
 expect_block "explicit main destination FROM a main checkout" $'refs/heads/fix/some-branch 1111111111111111111111111111111111111111 refs/heads/main 2222222222222222222222222222222222222222\n'
 
-"${git_clean[@]}" -C "$repo" checkout -q -b feature/pre-push-guard
+git_clean -C "$repo" checkout -q -b feature/pre-push-guard
 expect_allow "feature to feature" $'refs/heads/feature/pre-push-guard 1111111111111111111111111111111111111111 refs/heads/feature/pre-push-guard 2222222222222222222222222222222222222222\n'
 expect_block "feature to remote main" $'refs/heads/feature/pre-push-guard 1111111111111111111111111111111111111111 refs/heads/main 2222222222222222222222222222222222222222\n'
 

@@ -28,6 +28,8 @@ import uuid as uuid_mod
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import cupcake_eval_harness as harness  # noqa: E402  (the engine argv)
 READER = REPO_ROOT / "scripts" / "cupcake_push_authorization.py"
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "push_authorization.sh"
 
@@ -1165,8 +1167,7 @@ def end_to_end(sb: Sandbox) -> None:
         event = {"session_id": "fixture", "transcript_path": str(path), "cwd": str(sb.repo),
                  "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": tool_use_id,
                  "tool_input": {"command": PUSH, "timeout": 30000}, "permission_mode": "default"}
-        proc = subprocess.run(["cupcake", "eval", "--harness", "claude", "--strict", "--log-level", "error"],
-                              cwd=root, input=json.dumps(event), text=True, capture_output=True, timeout=25)
+        proc = harness.run_engine(event, cwd=root)
         return proc.returncode, proc.stdout + proc.stderr
 
     authorized = Chain()
@@ -1213,8 +1214,7 @@ def end_to_end(sb: Sandbox) -> None:
         event = {"session_id": "fixture", "transcript_path": str(path), "cwd": str(sb.repo),
                  "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": tool_use_id,
                  "tool_input": {"command": PUSH, "timeout": 30000}, "permission_mode": "default"}
-        out, rc, _ = run_late(["cupcake", "eval", "--harness", "claude", "--strict", "--log-level", "error"],
-                              root, event, path, [line] if lands else [])
+        out, rc, _ = run_late(harness.engine_argv(), root, event, path, [line] if lands else [])
         return rc, out
 
     late = Chain()

@@ -2,9 +2,9 @@
 """Ad-hoc live-WASM-engine check for a single Bash command, for use during
 agent policy work when the harness's own worktree-isolation guard refuses an
 inline Bash call containing the literal substring "eval" (the `cupcake eval`
-subcommand name). Mirrors eval_bash() in scripts/test-cupcake-delivered-shape.py
-but as a standalone one-shot CLI so the word never has to appear on the outer
-Bash tool call line.
+subcommand name). Builds its event and engine call with scripts/cupcake_eval_harness.py,
+as scripts/test-cupcake-delivered-shape.py does, but as a standalone one-shot CLI so the
+word never has to appear on the outer Bash tool call line.
 
 Usage:
     python3 scripts/cupcake-check-command.py '<command>'
@@ -38,9 +38,7 @@ repository):
 from __future__ import annotations
 
 import argparse
-import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -99,6 +97,7 @@ def main(argv: list[str]) -> int:
     # Yield the CPU before the evaluation (scripts/check-cupcake-courtesy.py).
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import cpu_courtesy
+    import cupcake_eval_harness as harness
 
     cpu_courtesy.apply("cupcake-check-command", quiet=True)
     args = parse_args(argv)
@@ -106,32 +105,14 @@ def main(argv: list[str]) -> int:
         command = Path(args.command_file).read_text(encoding="utf-8").rstrip("\n")
     else:
         command = args.command
-    event = {
-        "session_id": "cupcake-check-command",
-        "transcript_path": "/tmp/cupcake-check-command.jsonl",
-        "cwd": args.cwd or str(REPO_ROOT),
-        "hook_event_name": "PreToolUse",
-        "tool_name": args.tool_name,
-        "tool_input": {"command": command, "timeout": 30000},
-        "signals": {"current_branch": "feature/cupcake-check-command\n"},
-    }
+    event = harness.bash_event(command, session="cupcake-check-command", branch="feature/cupcake-check-command",
+                               cwd=args.cwd or str(REPO_ROOT), tool_name=args.tool_name)
     env = {**os.environ}
     for pair in args.env:
         name, _, value = pair.partition("=")
         env[name] = value
-    argv_engine = ["cupcake", "eval", "--harness", "claude", "--strict", "--log-level", args.log_level]
-    if args.policy_dir:
-        argv_engine += ["--policy-dir", args.policy_dir]
-    result = subprocess.run(
-        argv_engine,
-        cwd=REPO_ROOT,
-        input=json.dumps(event),
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=25,
-        env=env,
-    )
+    result = harness.run_engine(event, cwd=REPO_ROOT, env=env, log_level=args.log_level,
+                                policy_dir=args.policy_dir or None)
     verdict = "DENY" if result.returncode != 0 else "ALLOW"
     print(f"{verdict}  tool_name={args.tool_name!r}  {command!r}")
     output = (result.stdout + result.stderr).strip()

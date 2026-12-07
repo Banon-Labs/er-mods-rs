@@ -387,7 +387,7 @@ policy `.cupcake/policies/claude/correction_encoded_first_reminder.rego` (signal
 guard `.cupcake/policies/claude/correction_encoded_first.rego` (signal
 `.cupcake/signals/last_assistant_correction_encoded_first.sh`) halts a turn that acted first. Both use
 `scripts/cupcake_correction_first.py` (`--selftest`); tested by
-`scripts/test-correction-first-signal.py`, `scripts/test-cupcake-correction-classifier.py` (corpus
+`scripts/test-correction-first-signal.py` (which also scores the classifier on the corpus
 `.cupcake/tests/corpus/correction_prompts.jsonl`) and `scripts/test-cupcake-stop-guards.py`.
 
 Every single write to a policy file leaves the policy set compiling. Cupcake compiles every policy

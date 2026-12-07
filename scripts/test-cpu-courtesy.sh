@@ -10,9 +10,9 @@ set -uo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root" || exit 1
 
-fail=0
-ok()  { printf '  ok    %s\n' "$1"; }
-bad() { printf '  FAIL  %s\n' "$1" >&2; fail=1; }
+# shellcheck source=lib/shell-test-kit.sh
+# shellcheck disable=SC1091  # sourced at run time; shellcheck -x is not how this suite is linted.
+source "$repo_root/scripts/lib/shell-test-kit.sh"
 check() { # check <label> <expected> <actual>
 	if [[ "$2" == "$3" ]]; then ok "$1 = $3"; else bad "$1: expected $2, got $3"; fi
 }
@@ -173,9 +173,4 @@ print(os.environ["CARGO_BUILD_JOBS"])
 ')
 check "python leaves an already-applied courtesy alone" 7 "$q_jobs"
 
-if [[ $fail -eq 0 ]]; then
-	echo "[test-cpu-courtesy] passed"
-else
-	echo "[test-cpu-courtesy] FAILED" >&2
-fi
-exit "$fail"
+finish "[test-cpu-courtesy] passed" "[test-cpu-courtesy] FAILED"

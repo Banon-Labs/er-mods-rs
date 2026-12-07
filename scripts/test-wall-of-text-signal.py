@@ -19,15 +19,25 @@ Three properties matter and each has a wrong answer that already shipped:
 
 We drive the real signal against crafted transcript JSONL under a temporary home so its
 `~/.claude/projects/<cwd-key>/*.jsonl` discovery resolves to our fixture, then assert the tag.
+
+Before that, `classifier_failures` pins the classifier the signal runs, in process (it was
+scripts/test-wall-of-text-classifier.py until 2026-12-05). It imports
+`scripts/cupcake_turn_scan.prose_paragraphs`, the single definition that the signal and
+`scripts/cupcake_replay.py paragraphs` also use, and pins two things:
+  * prose_paragraphs -- what counts as a paragraph, and what is exempt structure (scanned, not read);
+  * Turn.text_runs   -- the unit the rule measures. A tool-heavy turn's one-line preambles are
+                        separate runs of one paragraph each, not an N-paragraph wall; scoring them
+                        as one lump is what made the old guard fire on ordinary work.
 """
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signal_test_kit as kit  # noqa: E402  (path set above)
+from cupcake_turn_scan import Turn, prose_paragraphs  # noqa: E402
+from signal_test_kit import assistant_text, user  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_wall_of_text.sh"
@@ -35,20 +45,9 @@ SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_wall_of_text.sh"
 PROJECT_DIR = "/fake/project/er-quickload"
 
 
-def user(text: str) -> dict:
-    return {"type": "user", "message": {"content": text}}
-
-
 def tool_result(tool_use_id: str = "toolu_x") -> dict:
-    """A tool-result carrier user event -- must not split the assistant turn."""
-    return {
-        "type": "user",
-        "message": {"content": [{"type": "tool_result", "tool_use_id": tool_use_id, "content": "ok"}]},
-    }
-
-
-def assistant_text(text: str) -> dict:
-    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    """A tool-result carrier user event -- must not split the assistant turn. It carries an id."""
+    return kit.tool_result(tool_use_id)
 
 
 def assistant_text_then_bash(text: str, tool_use_id: str = "toolu_b") -> dict:
@@ -64,23 +63,7 @@ def assistant_text_then_bash(text: str, tool_use_id: str = "toolu_b") -> dict:
 
 
 def run_signal(events: list[dict], extra_env: dict[str, str] | None = None) -> str:
-    with tempfile.TemporaryDirectory() as home:
-        key = PROJECT_DIR.replace("/", "-")
-        tdir = Path(home) / ".claude" / "projects" / key
-        tdir.mkdir(parents=True, exist_ok=True)
-        with (tdir / "session.jsonl").open("w", encoding="utf-8") as fh:
-            for ev in events:
-                fh.write(json.dumps(ev) + "\n")
-        proc = subprocess.run(
-            ["bash", str(SIGNAL)],
-            input=json.dumps({"transcript_path": str(tdir / "session.jsonl")}),
-            cwd=REPO_ROOT,
-            text=True,
-            capture_output=True,
-            timeout=25,
-            env={**os.environ, "HOME": home, "CLAUDE_PROJECT_DIR": PROJECT_DIR, **(extra_env or {})},
-        )
-        return proc.stdout.strip()
+    return kit.run_signal_home(SIGNAL, events, PROJECT_DIR, extra_env=extra_env)
 
 
 FAILURES: list[str] = []
@@ -115,7 +98,148 @@ FOUR_PARAGRAPHS = (
 )
 
 
+# ---- The classifier, in process -----------------------------------------------------------------
+
+
+def paragraphs(text: str) -> int:
+    return len(prose_paragraphs(text))
+
+
+CLASSIFIER_CASES = [
+    ("single paragraph passes", "This is the case.", 1),
+    ("two paragraphs halt", "First.\n\nSecond.", 2),
+    ("paragraph plus fenced code is structure", "Prose.\n\n```\ncode\n```", 1),
+    ("paragraph plus table is structure", "Prose.\n\n| a | b |\n|---|---|\n| 1 | 2 |", 1),
+    ("paragraph plus list is structure", "Prose.\n\n- one\n- two", 1),
+    ("prose after a list still halts", "Prose.\n\n- one\n\nMore prose.", 2),
+    ("code containing blank lines does not split", "Prose.\n\n```\na\n\nb\n```", 1),
+    ("numbered list is structure", "Prose.\n\n1. one\n2. two", 1),
+    # --- shapes the per-block rule got wrong, which is most of what an answer actually looks like ---
+    (
+        "caption plus its table is one scannable unit, not prose",
+        "Findings:\n| a | b |\n|---|---|\n| 1 | 2 |",
+        0,
+    ),
+    (
+        "bold caption plus its list is not prose",
+        "**Changed:**\n- the signal\n- the policy",
+        0,
+    ),
+    (
+        "prose, then two captioned tables, is still ONE paragraph",
+        "Here is the answer.\n\nBefore:\n| a |\n|---|\n\nAfter:\n| b |\n|---|",
+        1,
+    ),
+    ("a heading is a signpost, not a paragraph", "## Root cause\n\nOne paragraph.", 1),
+    ("headings alone are not prose at all", "## One\n\n## Two\n\n## Three", 0),
+    ("a horizontal rule is not a paragraph", "Prose.\n\n---\n\nMore prose.", 2),
+    (
+        "indented list continuations do not turn a list into prose",
+        "Prose.\n\n- one\n  continued here\n- two\n  also continued",
+        1,
+    ),
+    (
+        "an unterminated fence does not leak its contents into the count",
+        "Prose.\n\n```\nline one\n\nline two\n\nline three",
+        1,
+    ),
+    ("empty text has no paragraphs", "", 0),
+    ("whitespace-only text has no paragraphs", "   \n\n  \n", 0),
+    # --- a reply phrase handed on its own line, which AGENTS.md requires, is not a paragraph ---
+    (
+        "prose then a handed `authorize commit` line is one paragraph",
+        "The guards branch is ready to keep.\n\n`authorize commit`",
+        1,
+    ),
+    (
+        "prose then a handed `authorize <sha>` line is one paragraph",
+        "The guards branch is ready to push.\n\n`authorize 1f3a9c2e7b4d`",
+        1,
+    ),
+    (
+        "a handed phrase without backticks is still not prose",
+        "The guards branch is ready to keep.\n\nauthorize commit",
+        1,
+    ),
+    (
+        "two prose paragraphs and a handed phrase line are still two",
+        "The guards branch is ready to keep.\n\nThe audit changed no other verdict.\n\n`authorize commit`",
+        2,
+    ),
+    (
+        "a phrase named inside a sentence is prose",
+        "Send the authorize commit reply when ready.\n\nThe audit changed no other verdict.",
+        2,
+    ),
+]
+
+
+def text_block(value: str) -> tuple:
+    return ("text", value)
+
+
+def tool_block(name: str = "Bash") -> tuple:
+    return ("tool", {"type": "tool_use", "name": name, "input": {"command": "echo hi"}})
+
+
+RUN_CASES = [
+    (
+        "eleven one-line preambles between tool calls are eleven runs of one paragraph",
+        Turn(blocks=[b for i in range(11) for b in (text_block(f"Step {i}."), tool_block())]),
+        11,  # runs
+        1,  # worst run's paragraph count
+    ),
+    (
+        "a genuine multi-paragraph closer is one run of many paragraphs",
+        Turn(blocks=[text_block("Preamble."), tool_block(), text_block("One.\n\nTwo.\n\nThree.")]),
+        2,
+        3,
+    ),
+    (
+        "consecutive text blocks with no tool between them are ONE run",
+        Turn(blocks=[text_block("One."), text_block("Two.")]),
+        1,
+        2,
+    ),
+    (
+        "a turn that never spoke has no runs",
+        Turn(blocks=[tool_block(), tool_block()]),
+        0,
+        0,
+    ),
+]
+
+
+def classifier_failures() -> int:
+    """Run the in-process classifier cases; print each and return how many failed."""
+    bad = 0
+    for name, text, want in CLASSIFIER_CASES:
+        got = paragraphs(text)
+        ok = got == want
+        bad += 0 if ok else 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {name}: expected {want}, got {got}")
+
+    for name, turn, want_runs, want_worst in RUN_CASES:
+        runs = turn.text_runs
+        worst = max((paragraphs(r) for r in runs), default=0)
+        ok = len(runs) == want_runs and worst == want_worst
+        bad += 0 if ok else 1
+        print(
+            f"  {'ok  ' if ok else 'FAIL'} {name}: expected {want_runs} run(s)/worst {want_worst}, "
+            f"got {len(runs)} run(s)/worst {worst}"
+        )
+
+    if bad:
+        print(f"wall-of-text classifier: {bad} FAILED", file=sys.stderr)
+    else:
+        print(f"wall-of-text classifier: all {len(CLASSIFIER_CASES) + len(RUN_CASES)} cases passed")
+    return bad
+
+
 def main() -> int:
+    if classifier_failures():
+        FAILURES.append("classifier")
+
     # ---- The defect -------------------------------------------------------------------------------
 
     expect(

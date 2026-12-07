@@ -27,6 +27,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signal_test_kit as kit  # noqa: E402  (path set above)
+
 REPO = Path(__file__).resolve().parents[1]
 SIGNAL = REPO / ".cupcake/signals/live_er_run.sh"
 POLICY = REPO / ".cupcake/policies/claude/no_source_edit_during_live_run.rego"
@@ -65,16 +68,7 @@ UNDISCOVERABLE_CASES = [
 
 def run_signal(event: dict, profiles: str) -> str:
     env = dict(os.environ, LIVE_ER_RUN_PROFILES_OVERRIDE=profiles)
-    out = subprocess.run(
-        ["bash", str(SIGNAL)],
-        input=json.dumps(event),
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=REPO,
-        timeout=TIMEOUT,
-    )
-    return out.stdout
+    return kit.invoke(SIGNAL, event, cwd=REPO, env=env, timeout=TIMEOUT).stdout
 
 
 def denied(event: dict) -> bool:
