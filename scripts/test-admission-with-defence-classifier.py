@@ -43,7 +43,8 @@ from cupcake_admission_with_defence import (  # noqa: E402  (path set above)
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STALL_SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_stall_on_friction.sh"
+# The program of .cupcake/signals/last_assistant_stall_on_friction.sh, which holds ADMISSION_RES.
+STALL_SIGNAL = REPO_ROOT / "scripts" / "cupcake_stall_on_friction.py"
 
 # The verbatim closing message, 2026-09-10. Kept whole because the conjunction is about where each
 # clause sits relative to the admission, and a trimmed copy cannot prove that.

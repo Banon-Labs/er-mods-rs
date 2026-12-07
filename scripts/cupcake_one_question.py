@@ -231,5 +231,23 @@ def selftest() -> int:
     return 1 if bad else 0
 
 
+def stop_signal(hook) -> None:
+    """The `last_assistant_one_question` signal, run by scripts/cupcake_stop_signal.py: the ONEQ
+    line for the closing prose run of a turn that ended on it, or nothing."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    found = verdict(turn.text_runs[-1])
+    if not found:
+        return
+    kind, qs, statement = found
+
+    def field(s):
+        return " ".join(s.replace("|", "/").split())[:200]
+
+    print("ONEQ|kind={}|count={}|first={}|statement={}".format(
+        kind, len(qs), field(qs[0]), field(statement)))
+
+
 if __name__ == "__main__":
     sys.exit(selftest() if "--selftest" in sys.argv[1:] else 0)

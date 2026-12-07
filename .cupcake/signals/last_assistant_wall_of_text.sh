@@ -40,7 +40,23 @@
 # eleven-paragraph essay. Measured over six real transcripts (179 turns with prose),
 # `scripts/cupcake_replay.py paragraphs` puts 15 turns in exactly that class.
 #
-# Emits  WALLOFTEXT:<paragraph count>:<first 60 chars of the offending run>  ; empty when clean.
+# The word arm (merged here 2026-12-05 from the separate last_assistant_prose_words signal, which
+# read the same transcript and walked the same runs). A paragraph count of 1 passes the paragraph arm
+# unconditionally. On 2026-09-03 a single 281-word paragraph carried four separate subjects and
+# ended with a pronoun; the user answered "it", there was no unique antecedent, and the agent could
+# not resolve its own sentence. Their words: "If a user says it, and you have more than one subject
+# it could apply to, that is a problem with your prose being overloaded." Subjects arrive at a
+# roughly fixed rate per word, so the word count of the same longest run is measured too.
+#
+# Its budget, 60 words (`CUPCAKE_PROSE_WORD_BUDGET`), is measured, not guessed. Over 113 prose runs
+# in the session that prompted it the median was 20 words and the mean 61; every run the user
+# objected to sat at 228-323. A first budget of 120 ("between the two populations") only moved the
+# next answers to 110-130 words, and the user objected again in the same terms; 60 is the length the
+# agent already writes when it is not padding, room for one answer and its proof.
+#
+# Emits, a line each and empty when clean:
+#   WALLOFTEXT:<paragraph count>:<first 60 chars of the offending run>
+#   PROSEWORDS:<word count>:<first 60 chars of the wordiest run>
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 export CUPCAKE_SIGNAL_REPO_ROOT
@@ -71,11 +87,25 @@ if turn is None:
     sys.exit(0)
 
 worst, count = "", 0
+wordiest, words = "", 0
 for run in turn.text_runs:
     paragraphs = scan.prose_paragraphs(run)
     if len(paragraphs) > count:
         worst, count = paragraphs[0], len(paragraphs)
+    if not paragraphs:
+        continue
+    run_words = sum(len(p.split()) for p in paragraphs)
+    if run_words > words:
+        wordiest, words = paragraphs[0], run_words
 
 if count > 1:
     print("WALLOFTEXT:%d:%s" % (count, " ".join(worst.split())[:60]))
+
+# A malformed budget drops only the word line, never the paragraph line above it.
+try:
+    budget = int(os.environ.get("CUPCAKE_PROSE_WORD_BUDGET", "60"))
+except ValueError:
+    sys.exit(0)
+if words > budget:
+    print("PROSEWORDS:%d:%s" % (words, " ".join(wordiest.split())[:60]))
 PY

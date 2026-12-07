@@ -132,12 +132,15 @@ portable	-	test-unexecuted-promise-signal.py	source/AST/text analysis only	polic
 portable	-	test-native-ownership-vocab-signal.py	source/AST/text analysis only	policy
 portable	-	test-stall-on-friction-signal.py	source/AST/text analysis only	policy
 portable	-	test-wall-of-text-signal.py	source/AST/text analysis only	policy
+portable	-	cupcake_turn_scan.py --selftest	fixture transcript lines in a temp dir; no game image, no network	policy
+portable	-	test-turn-scan-from-end.py --selftest	synthetic transcripts in a temp dir only (no ~/.claude read); no game image, no network	policy
 portable	-	test-unscoped-state-claim-classifier.py	source/AST/text analysis only	policy
 portable	-	test-cupcake-delivered-shape.py --selftest	source/AST/text analysis only	policy
 portable	-	test-cupcake-delivered-shape.py	source/AST/text analysis only	policy
 portable	-	cupcake_push_target_repo.py --selftest	builds a linked working tree and a stranger repository in a temp dir; no game image, no network	policy
 portable	-	cupcake_python_script_writes.py --selftest	scans python files it writes to a temp dir; no game image, no network	policy
 portable	-	cupcake_stamped_run.py --selftest	builds three fixture repositories and run roots in a temp dir and points the evidence scan at them; no game image, no network	policy
+portable	-	cupcake_worktree_branches.py --selftest	parses porcelain text held in the script; no git, no game image, no network	policy
 portable	-	cupcake_push_teardown.py --selftest	fixture transcripts and a throwaway git repo in a temp dir; no game image, no network	policy
 portable	-	er-pre-push-clear.py --selftest	fixture spent-authorization files in a temp dir and injected game/teardown callbacks; no game, no network	policy
 portable	-	cupcake_user_asked_teardown.py --selftest	fixture transcripts in a temp dir; no game image, no network	policy
@@ -311,7 +314,9 @@ portable	-	test-push-authorization-signal.py	fixture transcripts and a throwaway
 portable	-	test-commit-authorization-signal.py	fixture transcripts in a temp dir; the cupcake end-to-end cases skip when cupcake is absent	policy
 portable	-	test-unexplained-running-tasks-signal.py	source/AST/text analysis only	policy
 portable	-	test-untailed-long-run-signal.py	drives the signal script over transcripts it writes to a temp dir; source/text only	policy
-portable	-	cupcake_ci_running_claim.py --selftest	transcript events built in memory and fixture transcripts in a temp dir; no game image, no network	policy
+portable	-	cupcake_ci_running_claim.py --selftest	transcript events built in memory and fixture transcripts in a temp dir, and the two CI signals run with stub gh and git on PATH; no game image, no network	policy
+portable	-	cupcake_stop_signal.py --selftest	copies the runner and cupcake_turn_scan into a throwaway repo root in a temp dir and runs fixture signal wrappers there; no game image, no network	policy
+portable	-	cupcake_replay.py --selftest	verdict parsers, boundaries and --diff over strings and temp files; reads only the repo's own signal files, no transcripts; no game image, no network	policy
 portable	-	cupcake_red_stage_watch.py --selftest	transcript events built in memory; no game image, no network	policy
 portable	-	test-unclosed-finished-agents-signal.py	drives the signal script over transcripts it writes to a temp dir; source/text only (measured with an empty HOME, 5 s)	policy
 portable	-	cupcake_session_tasks.py --selftest	a fake process table and session transcripts in a temp dir; never reads /proc or ~/.claude (measured with an empty HOME, 4 s)	policy

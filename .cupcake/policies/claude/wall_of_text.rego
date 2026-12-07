@@ -59,7 +59,7 @@
 #     costs a transcript scan on every tool call.
 #   routing:
 #     required_events: ["UserPromptSubmit"]
-#     required_signals: ["last_assistant_wall_of_text", "last_assistant_prose_words"]
+#     required_signals: ["last_assistant_wall_of_text"]
 package cupcake.policies.claude.wall_of_text
 
 import rego.v1
@@ -108,15 +108,6 @@ words_hit := w if {
 	w := {"words": parts[1], "opener": concat(":", array.slice(parts, 2, count(parts)))}
 }
 
-words_raw := trim(words_matched, " \t\r\n")
-
-words_matched := s if {
-	s := input.signals.last_assistant_prose_words
-	is_string(s)
-} else := s if {
-	s := input.signals.last_assistant_prose_words.output
-} else := ""
-
 # Parse the tagged signal into {count, opener}. Untagged-but-non-empty is treated as clean: unlike a
 # banned phrase, a raw value here carries no measurement to quote, and a guessed number in the
 # correction would be a fabricated fact. Empty -> hit undefined -> standing rule only. `words_hit`
@@ -128,7 +119,18 @@ hit := h if {
 	h := {"count": parts[1], "opener": concat(":", array.slice(parts, 2, count(parts)))}
 }
 
-raw := trim(matched, " \t\r\n")
+# One signal measures the run once and prints a line per arm: `WALLOFTEXT:` when it ran past one
+# paragraph, `PROSEWORDS:` when it ran past the word budget. Until 2026-12-05 the word count was a
+# second signal, last_assistant_prose_words, that read the same transcript and walked the same runs.
+raw := tagged_line("WALLOFTEXT:")
+
+words_raw := tagged_line("PROSEWORDS:")
+
+tagged_line(tag) := line if {
+	lines := [l | some piece in split(matched, "\n"); l := trim(piece, " \t\r"); startswith(l, tag)]
+	count(lines) > 0
+	line := lines[0]
+} else := ""
 
 # Signal value tolerates both the bare-string and {output: ...} shapes cupcake may hand back.
 matched := s if {

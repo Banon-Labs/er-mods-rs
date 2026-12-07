@@ -226,6 +226,23 @@ def selftest() -> int:
     return 1 if bad else 0
 
 
+def stop_signal(hook) -> None:
+    """The `last_assistant_filed_not_started` signal, run by scripts/cupcake_stop_signal.py: the
+    FILEDFACTS line for the closing prose run of a turn that ended on it, or nothing."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    closing = turn.text_runs[-1]
+    filed = filed_not_started(turn.tools(), closing)
+    if filed:
+        first = re.split(r"(?<=[.!?])\s+", " ".join(closing.split()), maxsplit=1)[0]
+        print("FILEDFACTS|kind=filed|filed={}|closing={}".format(filed, first.replace("|", "/")[:200]))
+        return
+    deferred = deferred_apply(closing)
+    if deferred:
+        print("FILEDFACTS|kind=deferred|closing={}".format(deferred.replace("|", "/")[:200]))
+
+
 if __name__ == "__main__":
     sys.path.insert(0, __import__("os").path.dirname(__file__))
     sys.exit(selftest() if "--selftest" in sys.argv[1:] else 0)

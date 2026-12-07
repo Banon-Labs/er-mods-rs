@@ -537,7 +537,9 @@ def _promise_openers():
     its own: the bare present continuous in OPENER_RE, `close` in the action list, and
     de-gerunding. One arm per fix, each reverted independently."""
     g = ["python3", "scripts/test-unexecuted-promise-signal.py"]
-    s = ".cupcake/signals/last_assistant_unexecuted_promise.sh"
+    # The signal's program, which last_assistant_unexecuted_promise.sh runs through
+    # scripts/cupcake_stop_signal.py.
+    s = "scripts/cupcake_unexecuted_promise.py"
     # Each arm must fail this verbatim production case, not merely fail somewhere.
     FROZEN_CASE = "true-positive-the-present-continuous-instance"
 

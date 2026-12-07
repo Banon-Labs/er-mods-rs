@@ -932,5 +932,12 @@ def main() -> int:
     return 0
 
 
+def stop_signal(hook) -> None:
+    """The `last_assistant_unwatched_red_stage` signal, run by scripts/cupcake_stop_signal.py."""
+    line = signal_line(hook.events)
+    if line:
+        sys.stdout.write(line)
+
+
 if __name__ == "__main__":
     sys.exit(main())

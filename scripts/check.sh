@@ -1601,6 +1601,10 @@ python3 "$repo_root/scripts/test-diagnosis-signal.py"
 python3 "$repo_root/scripts/test-future-commitment-signal.py"
 python3 "$repo_root/scripts/test-stall-on-friction-signal.py"
 python3 "$repo_root/scripts/test-wall-of-text-signal.py"
+# The transcript readers and prose helpers every Stop signal imports from cupcake_turn_scan, and the
+# from-the-end reader checked against the whole-file one on synthetic files (CR, CRLF, bad UTF-8).
+python3 "$repo_root/scripts/cupcake_turn_scan.py" --selftest
+python3 "$repo_root/scripts/test-turn-scan-from-end.py" --selftest
 # The unscoped-universal-state-claim detector (2026-09-06). Pure module, no transcript needed, so it
 # is pinned the way test-wall-of-text-classifier.py pins its classifier: against the code the signal
 # actually imports. It carries the verbatim incident sentence as a frozen true positive, plus the
@@ -1671,6 +1675,12 @@ opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policie
 opa test "$repo_root/.cupcake/policies/claude/no_untailed_long_run.rego" "$repo_root/.cupcake/tests/no_untailed_long_run_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_unwatched_ci_claim.rego" "$repo_root/.cupcake/tests/no_unwatched_ci_claim_test.rego"
 python3 "$repo_root/scripts/cupcake_ci_running_claim.py" --selftest
+# The runner most Stop signals hand their work to: a bug in it would silence every one of them at
+# once, so its selftest drives real wrappers in a throwaway root through each way it must fail open.
+python3 "$repo_root/scripts/cupcake_stop_signal.py" --selftest
+# The replay that compares a signal's verdicts before and after a change; its selftest lifts every
+# replayed signal's body, heredoc or runner call, and checks the verdict parsers and --diff.
+python3 "$repo_root/scripts/cupcake_replay.py" --selftest
 # A background push or check suite with no Monitor that wakes the agent on a red stage (user
 # 2026-11-25: "not wait until all checks pass before addressing any one of the failing reds").
 python3 "$repo_root/scripts/cupcake_red_stage_watch.py" --selftest
@@ -1855,6 +1865,9 @@ python3 "$repo_root/scripts/cupcake_python_script_writes.py" --selftest
 # whole command on `PROVEN` alone; a false `PROVEN` ends a run nothing has finished with, so each
 # refusal is selftested against a real repository and run root.
 python3 "$repo_root/scripts/cupcake_stamped_run.py" --selftest
+# The one parser of `git worktree list --porcelain` that the stamped-run reader, the commit-ask
+# signal and the authorize-without-run-stamp signal resolve a branch or sha to its checkout with.
+python3 "$repo_root/scripts/cupcake_worktree_branches.py" --selftest
 # Whether the user's last reply is an unspent `authorize <sha>` for a local branch tip. The
 # push_teardown signal hands this to teardown_must_relaunch, which admits
 # `er-teardown.py --reason=push-<token>` as a whole command on `AUTHORIZED` alone; a false

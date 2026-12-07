@@ -48,7 +48,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from cupcake_turn_scan import is_structure_line, prose_paragraphs  # noqa: E402  (path set above)
+from cupcake_turn_scan import is_structure_line, prose_paragraphs, scrub  # noqa: E402  (path set above)
 
 # --- what a quantifier looks like ---------------------------------------------------------------
 
@@ -227,13 +227,10 @@ _CAPS_NEIGHBOURHOOD = 24
 
 def strip_quoted(text: str) -> str:
     """Remove fenced/backticked/quoted spans so quoting this policy, its test fixture, or someone
-    else's sentence cannot trip the guard. Identical intent to the sibling's function of the same
-    name; kept local so neither guard can silently change the other's stripping."""
-    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
-    text = re.sub(r"`[^`]*`", " ", text)
-    text = re.sub(r'"[^"]{0,400}"', " ", text)
-    text = re.sub(r"“[^”]{0,400}”", " ", text)
-    return text
+    else's sentence cannot trip the guard. The sibling classifiers' rule (`cupcake_turn_scan.scrub`
+    with the 400-character quote cap), plus curly-quoted spans; each guard passes its own flags, so
+    a change to one guard's stripping is a change to its call, not to the others'."""
+    return scrub(text, quote_cap=400, curly=True)
 
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")

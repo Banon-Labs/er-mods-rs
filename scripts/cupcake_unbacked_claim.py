@@ -10,7 +10,12 @@ transcript -- the sibling guard's logic lives in cupcake_turn_scan.py for the sa
 
 from __future__ import annotations
 
+import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cupcake_turn_scan as _scan  # noqa: E402  (path set above)
 
 # First-person completion verbs. Present-perfect and simple past only: a future promise is the
 # sibling guard's job, and matching both here would double-halt one turn.
@@ -102,10 +107,7 @@ def _asserts_completion(sentence: str) -> bool:
 
 def strip_quoted(text: str) -> str:
     """Remove fenced/backticked/quoted spans so quoting a claim cannot trip the guard."""
-    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
-    text = re.sub(r"`[^`]*`", " ", text)
-    text = re.sub(r'"[^"]{0,400}"', " ", text)
-    return text
+    return _scan.scrub(text, quote_cap=400)
 
 
 def turn_wrote_a_file(events: list[dict]) -> bool:
