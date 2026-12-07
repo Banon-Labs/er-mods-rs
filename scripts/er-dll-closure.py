@@ -67,7 +67,6 @@ Exit status: 0 sound, 1 hard error (bad base, git failure), 2 conflicting closur
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import re
 import subprocess
@@ -76,10 +75,13 @@ import tomllib
 from collections import deque
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Re-exported: er-change-scope.py calls `shipped_pairs` on this module.
+from me3_dll_list import shipped_pairs  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRATES_DIR = REPO_ROOT / "crates"
 CONFLICTS_TOML = REPO_ROOT / "scripts" / "me3-dll-conflicts.toml"
-DLL_LIST = REPO_ROOT / "scripts" / "me3-dll-list.py"
 
 # Every agent-run shell op in this repo is capped well under a minute; a hung `git fetch`
 # must fail fast rather than eat the caller's budget.
@@ -105,14 +107,6 @@ def git(*args: str, cwd: Path = REPO_ROOT, check: bool = True) -> str:
     if check and proc.returncode != 0:
         raise ClosureError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout
-
-
-def shipped_pairs() -> list[tuple[str, str]]:
-    spec = importlib.util.spec_from_file_location("me3_dll_list", DLL_LIST)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.dll_pairs()
 
 
 def path_dependents(crates_dir: Path = CRATES_DIR) -> dict[str, set[str]]:

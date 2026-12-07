@@ -60,6 +60,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # The registrars, and how many arguments each one's dispatcher carries. Matched on the bare name:
@@ -245,9 +248,7 @@ def blank_comments(text: str) -> str:
 
 def read_sources(root: Path) -> dict[str, str]:
     sources = {}
-    for path in sorted(root.glob("crates/**/*.rs")):
-        if "/target/" in str(path):
-            continue
+    for path in rust_source_files(root / "crates"):
         raw = path.read_text(encoding="utf-8", errors="replace")
         sources[str(path.relative_to(root))] = blank_comments(raw)
     return sources

@@ -320,7 +320,7 @@ def package_for(module: str) -> str | None:
     Four crates override `[lib] name`, so swapping dashes for underscores is not the map.
     """
     try:
-        pairs = load_script("me3_dll_list", "me3-dll-list.py").dll_pairs()
+        pairs = load_script("me3_dll_list", "me3_dll_list.py").dll_pairs()
     except Exception:  # noqa: BLE001 -- an unreadable list means "cannot prove", not a crash
         return None
     stem = module[:-4] if module.endswith(".dll") else module
@@ -384,7 +384,7 @@ def shell_compiled_crates() -> set[str] | None:
     into any shell that ran" -- and it is compiled into no shell at all.
     """
     try:
-        pairs = load_script("me3_dll_list", "me3-dll-list.py").dll_pairs()
+        pairs = load_script("me3_dll_list", "me3_dll_list.py").dll_pairs()
     except Exception:  # noqa: BLE001 -- an unreadable list means "cannot narrow", not a crash
         return None
     found: set[str] = set()

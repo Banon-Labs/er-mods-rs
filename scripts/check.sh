@@ -1355,20 +1355,16 @@ bash "$repo_root/scripts/test-cpu-courtesy.sh"
 # on 16 cores while the user played. See the header of scripts/check-cupcake-courtesy.py.
 python3 "$repo_root/scripts/check-cupcake-courtesy.py" --selftest
 python3 "$repo_root/scripts/check-cupcake-courtesy.py"
-# Telemetry honesty: no counter may be read to emit an oracle while written nowhere. Selftest first,
-# so the gate is never trusted on its own say-so.
+# Telemetry honesty, two verdicts from one walk: no counter may be read to emit an oracle while
+# written nowhere, and no counter may be declared while written nowhere. The second is the SUPERSET
+# the first is blind to by construction (it fires only on `writes == 0 and reads > 0`): 85 such
+# counters on 2026-08-31, against the 4 the first knew about. An unread one is not harmless -- it
+# gets `.load()`ed later by someone who assumes a declared counter is a live counter, and the
+# permanent 0 then reads as "the feature ran and did nothing". Selftest first, so the gate is never
+# trusted on its own say-so; it carries a frozen negative: a counter written only through an
+# identifier a macro constructs makes the census refuse rather than call the counter dead.
 python3 "$repo_root/scripts/check-oracle-writers.py" --selftest
 python3 "$repo_root/scripts/check-oracle-writers.py"
-# ...and the SUPERSET the gate above is blind to by construction. It fires only on
-# `writes == 0 and reads > 0`; its own selftest pins the exclusion ("unread counters are out of
-# scope"), so a counter that is declared, written nowhere and never `.load()`ed was invisible to it.
-# That is where most of the debt was: 85 such counters on 2026-08-31, against the 4 the sibling
-# knew about. An unread one is not harmless -- it gets `.load()`ed later by someone who assumes a
-# declared counter is a live counter, and the permanent 0 then reads as "the feature ran and did
-# nothing". Selftest first, and it carries a frozen negative: a counter written only through an
-# identifier a macro constructs makes the census refuse rather than call the counter dead.
-python3 "$repo_root/scripts/check-counter-writers.py" --selftest
-python3 "$repo_root/scripts/check-counter-writers.py"
 # The counter gate above asks whether an oracle has a writer. This one asks where its reads point.
 # `standalone_tick` reaches four game singletons, and on 2026-08-31 all four fields went constant
 # for a whole 4,350-record run because the addresses were 1.16.2 slots read on 1.17 -- a wrong
@@ -1954,6 +1950,11 @@ python3 "$repo_root/scripts/check-crate-extraction-roadmap.py"
 # searching for one spelling, which is how both callers were wrong on 2026-08-30. Its controls
 # include an address declared only as an enum discriminant, checked against the frozen pre-fix
 # matcher so the proof that the widening is load-bearing cannot quietly widen with it.
+# The resolver, and twenty-odd gates beside it, walk and read Rust through repo_source_scan: one
+# walk that prunes other agents' worktrees and build output, and the two "code only" readers
+# (`rust_code_only`, `rust_code_by_line`). Its selftest pins each reader's output on the inputs
+# where the gates' rules differ, so a reader that loses a parameter goes red here first.
+python3 "$repo_root/scripts/repo_source_scan.py" --selftest
 python3 "$repo_root/scripts/rva_symbols.py" --selftest
 python3 "$repo_root/scripts/check-stale-rva-calls.py" --selftest
 python3 "$repo_root/scripts/check-stale-rva-calls.py"
@@ -2910,6 +2911,10 @@ python3 "$repo_root/scripts/check-profile-select-chrome-answered.py"
 # A cdylib with no catalog entry is shipped and unreachable: the installer builds its rows from
 # that file and nothing else. The gate also proves the out-of-box selection is conflict-free,
 # which is the one failure a picker has no excuse for -- a first profile that cannot load.
+# Both catalog gates, the conflict gate, er-dll-closure, the installer generator and the release
+# builder take the shipped list from me3_dll_list; its selftest proves the three views of that
+# list agree with the parsed `me3_shells` array.
+python3 "$repo_root/scripts/me3-dll-list.py" --selftest
 python3 "$repo_root/scripts/check-me3-dll-catalog.py" --selftest
 python3 "$repo_root/scripts/check-me3-dll-catalog.py"
 

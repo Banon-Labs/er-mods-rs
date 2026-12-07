@@ -38,9 +38,13 @@ seeing a gating mechanism would otherwise report a clean tree over a broken one.
 from __future__ import annotations
 
 import re
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
 
 TEST_ATTR = re.compile(r"^\s*#\[(?:tokio::)?test\]")
 INNER_CFG = re.compile(r"^\s*#!\[cfg\((.*)\)\]\s*$")
@@ -328,7 +332,7 @@ def crate_tests(crate_dir: Path) -> CrateTests:
 
     src = crate_dir / "src"
     if src.is_dir():
-        for f in sorted(src.rglob("*.rs")):
+        for f in rust_source_files(src):
             if f.resolve() in walker.reached:
                 continue
             solo = _CrateWalker(defaults)

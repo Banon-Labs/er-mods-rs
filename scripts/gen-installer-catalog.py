@@ -29,15 +29,16 @@ Exit status is 1 on any failure, so `--check` can gate.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import sys
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from me3_dll_list import shipped_pairs  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CATALOG_TOML = REPO_ROOT / "scripts" / "me3-dll-catalog.toml"
 CONFLICTS_TOML = REPO_ROOT / "scripts" / "me3-dll-conflicts.toml"
-DLL_LIST = REPO_ROOT / "scripts" / "me3-dll-list.py"
 OUT_RS = REPO_ROOT / "tools" / "er-installer" / "src" / "catalog.rs"
 
 # One sentence per failure mode, addressed to a player rather than to whoever measured it.
@@ -74,14 +75,6 @@ CATEGORY_ORDER = [
     ("cosmetic", "Cosmetic"),
     ("diagnostics", "Diagnostics"),
 ]
-
-
-def shipped_pairs() -> list[tuple[str, str]]:
-    spec = importlib.util.spec_from_file_location("me3_dll_list", DLL_LIST)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.dll_pairs()
 
 
 def rust_str(value: str) -> str:

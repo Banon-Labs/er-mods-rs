@@ -42,6 +42,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import iter_rust_sources, rust_source_files  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "crates/er-quickload/src"
 # The crate-root modules that were never under `experiments/` and never ledgered: a file is exempt
@@ -134,7 +137,7 @@ def ledgered(relative: str) -> bool:
 def current_inventory(root: Path = SOURCE) -> dict[str, int]:
     return {
         relative: sum(1 for _ in path.open(encoding="utf-8", errors="replace"))
-        for path in sorted(root.rglob("*.rs"))
+        for path in rust_source_files(root)
         if ledgered(relative := path.relative_to(root).as_posix())
     }
 
@@ -144,7 +147,7 @@ def source_has_function(function: str) -> bool:
     return any(
         pattern.search(path.read_text(encoding="utf-8", errors="replace"))
         for root in DEFINITION_ROOTS
-        for path in root.rglob("*.rs")
+        for path in iter_rust_sources(root)
     )
 
 

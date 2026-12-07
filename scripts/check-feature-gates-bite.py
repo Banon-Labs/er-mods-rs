@@ -32,6 +32,9 @@ import re
 import sys
 import tomllib
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 CRATE = REPO / "crates" / "er-quickload"
 MANIFEST = CRATE / "Cargo.toml"
@@ -59,7 +62,7 @@ def declared_features() -> list[str]:
 
 
 def source_files() -> list[pathlib.Path]:
-    return sorted(SOURCE.rglob("*.rs"))
+    return rust_source_files(SOURCE)
 
 
 def measure(files: list[pathlib.Path]) -> dict[str, int]:

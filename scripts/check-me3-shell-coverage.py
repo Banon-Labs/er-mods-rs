@@ -42,6 +42,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import iter_rust_sources  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "check-rust-build.sh"
 CRATES_DIR = REPO_ROOT / "crates"
@@ -125,7 +128,7 @@ def defines_dllmain(crates_dir: Path, package: str) -> bool:
                 break
         else:
             return False
-    for source in crate_dir.glob("src/**/*.rs"):
+    for source in iter_rust_sources(crate_dir / "src"):
         if re.search(r"fn\s+DllMain", source.read_text(encoding="utf-8", errors="replace")):
             return True
     return False

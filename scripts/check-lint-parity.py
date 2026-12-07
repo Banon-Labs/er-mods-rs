@@ -65,6 +65,9 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # Env-overridable, current-user-aware. The root crate uses `../fromsoftware-rs` path
@@ -243,9 +246,7 @@ def check_member(manifest: Path, repo: Path) -> list[str]:
 def check_blanket_allows(repo: Path) -> list[str]:
     """Unconditional module-level `#![allow(...)]` must carry a parity justification."""
     problems: list[str] = []
-    for source in sorted((repo / "crates").rglob("*.rs")) + sorted((repo / "tools").rglob("*.rs")):
-        if "target" in source.parts:
-            continue
+    for source in rust_source_files(repo / "crates") + rust_source_files(repo / "tools"):
         try:
             lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:

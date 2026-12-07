@@ -76,8 +76,6 @@ portable	-	check-oracle-writers.py --selftest	source/AST/text analysis only	sour
 portable	-	check-oracle-writers.py	source/AST/text analysis only	source
 portable	-	check-panic-reporter-installed.py --selftest	source/AST/text analysis only	source
 portable	-	check-panic-reporter-installed.py	source/AST/text analysis only	source
-portable	-	check-counter-writers.py --selftest	source/AST/text analysis only	source
-portable	-	check-counter-writers.py	source/AST/text analysis only	source
 partial	image-1172	check-oracle-singleton-globals.py --selftest	the source half and the planted-address controls still assert; the image half prints that it was skipped	addresses
 partial	image-1172	check-oracle-singleton-globals.py	the source half (one agreed value per singleton across crates/) still asserts; the image half prints that it was skipped	addresses
 partial	game-install	ersc_identify.py --selftest	the five synthetic banner assertions run everywhere and say '0 failure(s)'; the four real-image assertions are replaced by 'no ersc.dll at <path>; synthetic checks only'. Measured with ER_GAME_DIR pointed at a directory that does not exist.	runtime-tools
@@ -177,6 +175,7 @@ portable	-	test-release-workflow.py	source/AST/text analysis only	product
 portable	-	check-rust-file-sizes.py	source/AST/text analysis only	lint
 portable	-	check-crate-extraction-roadmap.py --selftest	source/AST/text analysis only	docs
 portable	-	check-crate-extraction-roadmap.py	source/AST/text analysis only	docs
+portable	-	repo_source_scan.py --selftest	source/AST/text analysis only	addresses
 portable	-	rva_symbols.py --selftest	source/AST/text analysis only	addresses
 portable	-	check-stale-rva-calls.py --selftest	source/AST/text analysis only	addresses
 portable	-	check-stale-rva-calls.py	source/AST/text analysis only	addresses
@@ -240,6 +239,7 @@ portable	-	check-me3-dll-conflicts.py --selftest	source/AST/text analysis only	p
 portable	-	check-me3-dll-conflicts.py	source/AST/text analysis only	product
 portable	-	check-profile-select-chrome-answered.py --selftest	source/AST/text analysis only	product
 portable	-	check-profile-select-chrome-answered.py	source/AST/text analysis only	product
+portable	-	me3-dll-list.py --selftest	source/AST/text analysis only	product
 portable	-	check-me3-dll-catalog.py --selftest	source/AST/text analysis only	product
 portable	-	check-me3-dll-catalog.py	source/AST/text analysis only	product
 portable	-	check-quit-row-flow-overlap.py --selftest	source/AST/text analysis only	product

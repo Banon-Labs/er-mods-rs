@@ -91,9 +91,13 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import er_game_image  # noqa: E402 - repo-local, and the sys.path line above is what makes it work
 import function_extent  # noqa: E402 - repo-local, and the sys.path line above is what makes it work
+from repo_source_scan import rust_source_files  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-EXCLUDED_DIRS = (".git", "target", "node_modules", ".worktrees", ".claude")
+# repo_source_scan's own pruned set (`.git`, `target`, `.worktrees`, `.claude`) plus
+# `node_modules`; `third_party` is read, as it always was.
+ALSO_IGNORE = ("node_modules",)
+KEEP = ("third_party",)
 
 # Crates whose "offsets" are file-format offsets, checked by parsing real files, not by reading
 # live game memory. A wrong value there fails a parse; it does not silently return a neighbour.
@@ -193,14 +197,10 @@ NAME_TELL = re.compile(
 
 
 def rust_files():
-    for p in sorted(REPO.rglob("*.rs")):
-        rel = p.relative_to(REPO).as_posix()
-        # Relative parts, not absolute ones. `REPO` is this script's own checkout, and a
-        # `git worktree` checkout lives at `<repo>/.worktrees/<name>`, so every absolute path
-        # under it contains `.worktrees` and an absolute test would exclude the entire corpus.
-        if any(part in EXCLUDED_DIRS for part in Path(rel).parts):
-            continue
-        yield rel, p
+    # The walk prunes on relative names. `REPO` is this script's own checkout, and a `git worktree`
+    # checkout lives at `<repo>/.worktrees/<name>`, so an absolute test would exclude the corpus.
+    for p in rust_source_files(REPO, also_ignore=ALSO_IGNORE, keep=KEEP):
+        yield p.relative_to(REPO).as_posix(), p
 
 
 def comment_block(lines, idx):
