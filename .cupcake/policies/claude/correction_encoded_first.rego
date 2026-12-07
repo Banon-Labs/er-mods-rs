@@ -20,7 +20,7 @@
 #     Halts a turn opened by a prompt that reads as a correction when an action on the instance came
 #     before any action that encodes the correction for future agents, or when the turn ended with
 #     no such action at all and its closing message gives no reason enforcement is impossible.
-#     Encoding is an Edit/Write to .cupcake/**, AGENTS.md, docs/agents/**, scripts/cupcake_*.py,
+#     Encoding is an Edit/Write to .cupcake/**, AGENTS.md, scripts/cupcake_*.py,
 #     scripts/test-cupcake-*.py or scripts/test-*-signal.py, or an agent launch whose brief names
 #     one of those paths (a bare "guard" or "policy" with no path does not count). Reads do not
 #     count either way. Once this guard has halted
@@ -53,7 +53,7 @@ reason := concat("", [
 	object.get(fact, "correction", ""),
 	"'). ",
 	what_happened,
-	" User directive 2026-11-11: \"My largest concern is that every time I correct you, you fix the issue instead of fix it for future agents first\". Encode it for future agents first: a guard plus tests under .cupcake/ (or an AGENTS.md / docs/agents entry where a guard is impossible), made directly or by an agent whose brief names those paths. If neither a guard nor an entry can carry it, say why in one sentence of the closing message ('this cannot be enforced because ...').",
+	" User directive 2026-11-11: \"My largest concern is that every time I correct you, you fix the issue instead of fix it for future agents first\". Encode it for future agents first: a guard plus tests under .cupcake/ (or an AGENTS.md entry where a guard is impossible), made directly or by an agent whose brief names those paths. If neither a guard nor an entry can carry it, say why in one sentence of the closing message ('this cannot be enforced because ...').",
 ])
 
 what_happened := msg if {
@@ -71,7 +71,7 @@ what_happened := msg if {
 		object.get(fact, "first_instance", ""),
 		") and encoded nothing for future agents.",
 	])
-} else := "The turn ended without encoding it: no edit under .cupcake/, AGENTS.md or docs/agents/, and no agent launched to make one."
+} else := "The turn ended without encoding it: no edit under .cupcake/ or to AGENTS.md, and no agent launched to make one."
 
 # --- signal parsing ------------------------------------------------------------------------------
 # CORRECTIONFACTS|correction=..|verdict=..|first_instance=..|encoded_later=..

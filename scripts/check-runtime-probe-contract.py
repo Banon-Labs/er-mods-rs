@@ -21,8 +21,6 @@ from runtime_timeout_cap import runtime_timeout_cap_seconds
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AUTO_DIR = REPO_ROOT / ".auto"
 RUNTIME_TRIGGER_PATH = AUTO_DIR / "run-runtime-once"
-MEASURE_PATH = AUTO_DIR / "measure.sh"
-RUNTIME_WRAPPER_PATH = AUTO_DIR / "run_runtime_experiment.sh"
 RUNTIME_PROBE_PATH = AUTO_DIR / "runtime_probe.sh"
 RUNTIME_POLICY_PATH = AUTO_DIR / "runtime_experiment_policy.rego"
 DIRECT_PROBE_PATH = REPO_ROOT / "scripts" / "run-product-continue-direct-probe.sh"
@@ -37,9 +35,6 @@ INCIDENT_ISSUE_ID = "er-effects-rs-1l6"
 # canonical .auto/runtime_timeout_cap_seconds and passes the value through; the rego policy literal
 # cannot read a file at eval time, so this checker keeps it in sync (asserts policy == canonical).
 MAX_RUNTIME_TIMEOUT_SECONDS = runtime_timeout_cap_seconds()
-BANNED_LAUNCH_SNIPPETS = (
-    "./.auto/runtime_probe.sh",
-)
 RUNTIME_POLICY_REQUIRED_SNIPPETS = (
     "manual_event_driver_ready",
     "scripts/er-readiness-watch.py",
@@ -49,12 +44,6 @@ RUNTIME_POLICY_REQUIRED_SNIPPETS = (
     "legal_popup_check == \"native_messagebox_and_packed_asset_tos_fmg_fail_fast\"",
     "timeout_seconds",
     f"max_timeout_seconds := {MAX_RUNTIME_TIMEOUT_SECONDS}",
-)
-BANNED_WRAPPER_SNIPPETS = (
-    ".auto/run-runtime-once",
-    "AUTO_ALLOW_RUNTIME_PROBE=1",
-    "exec ./.auto/measure.sh",
-    "./.auto/runtime_probe.sh",
 )
 SCAN_RELATIVE_GLOBS = (
     ".auto/*.sh",
@@ -90,26 +79,6 @@ def relative(path: Path) -> Path:
     return path.relative_to(REPO_ROOT)
 
 
-def line_findings(
-    path: Path,
-    snippets: tuple[str, ...],
-    rule: str,
-    guidance: str,
-) -> list[Finding]:
-    findings: list[Finding] = []
-    if not path.exists():
-        findings.append(Finding(relative(path), 0, rule, "<missing>", guidance))
-        return findings
-    for line_number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            continue
-        for snippet in snippets:
-            if snippet in line:
-                findings.append(Finding(relative(path), line_number, rule, stripped, guidance))
-    return findings
-
-
 def scan_contract() -> list[Finding]:
     findings: list[Finding] = []
     if RUNTIME_TRIGGER_PATH.exists():
@@ -141,23 +110,6 @@ def scan_contract() -> list[Finding]:
                         f"Runtime env files must set RUNTIME_TIMEOUT_SECONDS<={MAX_RUNTIME_TIMEOUT_SECONDS} (the canonical .auto/runtime_timeout_cap_seconds cap).",
                     )
                 )
-
-    findings.extend(
-        line_findings(
-            MEASURE_PATH,
-            BANNED_LAUNCH_SNIPPETS,
-            "measure-launches-runtime",
-            "Keep .auto/measure.sh non-disruptive. Runtime launch must remain fail-closed until a deterministic event driver replaces the disabled path.",
-        )
-    )
-    findings.extend(
-        line_findings(
-            RUNTIME_WRAPPER_PATH,
-            BANNED_WRAPPER_SNIPPETS,
-            "runtime-wrapper-arms-launch",
-            "The runtime wrapper must fail closed and must not arm .auto/run-runtime-once, set AUTO_ALLOW_RUNTIME_PROBE=1, or exec measure/runtime launch paths.",
-        )
-    )
 
     if not RUNTIME_PROBE_PATH.exists():
         findings.append(

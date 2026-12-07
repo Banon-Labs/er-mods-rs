@@ -40,6 +40,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import iter_rust_sources, rust_source_files  # noqa: E402
+
 REPO = Path(__file__).resolve().parent.parent
 BASELINE = Path("scripts/overlay-theme.baseline.json")
 THEME_CRATE = "er-overlay-theme"
@@ -175,7 +178,7 @@ def violations_in(text: str) -> list[tuple[int, str, str]]:
 
 
 def crate_uses_imgui(src: Path) -> bool:
-    for path in src.rglob("*.rs"):
+    for path in iter_rust_sources(src):
         for line in path.read_text(encoding="utf-8").splitlines():
             stripped = line.lstrip()
             if stripped.startswith("//"):
@@ -204,7 +207,7 @@ def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[tuple[str, int, st
         if not depends_on_theme(crate / "Cargo.toml"):
             counts.setdefault(manifest, {})["theme-dependency"] = 1
             lines.append((manifest, 0, "theme-dependency", f"{crate.name} does not depend on {THEME_CRATE}"))
-        for path in sorted((crate / "src").rglob("*.rs")):
+        for path in rust_source_files(crate / "src"):
             rel = path.relative_to(root).as_posix()
             for number, rule, text in violations_in(path.read_text(encoding="utf-8")):
                 bucket = counts.setdefault(rel, {})

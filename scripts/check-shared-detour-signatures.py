@@ -45,6 +45,9 @@ import tomllib
 from collections import defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # A byte-pattern literal: at least this many space-separated hex bytes or `??` wildcards. Ten is
@@ -88,9 +91,7 @@ def crate_of(path: Path, root: Path) -> str:
 def signatures(root: Path) -> dict[str, list[tuple[Path, int]]]:
     """Every AOB literal under `root`, keyed by its normalised bytes."""
     found: dict[str, list[tuple[Path, int]]] = defaultdict(list)
-    for path in sorted(root.glob("crates/**/*.rs")):
-        if "/target/" in str(path):
-            continue
+    for path in rust_source_files(root / "crates"):
         text = path.read_text(encoding="utf-8", errors="replace")
         for index, line in enumerate(text.splitlines(), 1):
             for match in AOB.finditer(line):

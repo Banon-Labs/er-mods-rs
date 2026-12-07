@@ -32,7 +32,12 @@ the background-work helper stay in `cupcake_turn_scan.py`, shared with every nei
 
 from __future__ import annotations
 
+import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cupcake_turn_scan as _scan  # noqa: E402  (path set above)
 
 # --- shared text handling ----------------------------------------------------------------------
 
@@ -41,9 +46,7 @@ def strip_quoted(text: str) -> str:
     """Remove fenced, backticked and double-quoted spans, so quoting a banned sentence -- this
     module, the policy, a report about the guard -- cannot trip it. Single quotes are left alone
     because the openers themselves carry apostrophes."""
-    text = re.sub(r"```.*?```", " ", text or "", flags=re.DOTALL)
-    text = re.sub(r"`[^`]*`", " ", text)
-    return re.sub(r'"[^"]{0,400}"', " ", text)
+    return _scan.scrub(text, quote_cap=400)
 
 
 def sentences(text: str) -> list[str]:
@@ -53,12 +56,7 @@ def sentences(text: str) -> list[str]:
     hangs a second clause off the promise ("...; the one thing I need from you is X"), and without
     the split the promise cannot be located at the end of the message.
     """
-    out = []
-    for chunk in re.split(r"(?<=[.!?;])\s+|\n+", text or ""):
-        collapsed = " ".join(chunk.split())
-        if collapsed:
-            out.append(collapsed)
-    return out
+    return _scan.sentences(text)
 
 
 def quote(sentence: str, limit: int = 170) -> str:

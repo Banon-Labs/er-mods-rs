@@ -114,12 +114,10 @@ test_defines_no_halt if {
 # 281-word paragraph carried four subjects and closed on a pronoun the agent could not resolve when
 # the user answered "it". These pin the arm that catches that shape.
 
+# One signal carries both arms, a line each, in the order the signal prints them.
 words_event(para_sig, words_sig) := {
 	"hook_event_name": "UserPromptSubmit",
-	"signals": {
-		"last_assistant_wall_of_text": para_sig,
-		"last_assistant_prose_words": words_sig,
-	},
+	"signals": {"last_assistant_wall_of_text": concat("\n", [para_sig, words_sig])},
 }
 
 has_words_correction(ctxs) if {
@@ -173,7 +171,40 @@ test_untagged_word_signal_does_not_fabricate if {
 test_word_arm_contributes_nothing_on_stop if {
 	ctxs := guard.add_context with input as {
 		"hook_event_name": "Stop",
-		"signals": {"last_assistant_prose_words": "PROSEWORDS:400:A long single paragraph"},
+		"signals": {"last_assistant_wall_of_text": "PROSEWORDS:400:A long single paragraph"},
 	}
 	count(ctxs) == 0
+}
+
+# --- one signal, two lines --------------------------------------------------------------------
+
+# The word line alone, as the signal prints it when the run is one long paragraph.
+test_word_line_alone_is_read if {
+	ctxs := guard.add_context with input as ups_event("PROSEWORDS:281:The fallback is the in-game missing-save picker\n")
+	has_words_correction(ctxs)
+	not has_paragraph_correction(ctxs)
+}
+
+has_paragraph_correction(ctxs) if {
+	some c in ctxs
+	contains(c, "paragraphs of prose in one unbroken run")
+}
+
+# Both lines: the paragraph arm takes the turn, and its opener does not swallow the next line.
+test_both_lines_split_cleanly if {
+	ctxs := guard.add_context with input as ups_event("WALLOFTEXT:3:Root cause: late\nPROSEWORDS:400:Root cause: late\n")
+	some c in ctxs
+	startswith(c, "MEASURED:")
+	contains(c, "3 paragraphs")
+	contains(c, "beginning 'Root cause: late'.")
+	not has_words_correction(ctxs)
+}
+
+# The object shape carries both lines too.
+test_object_shaped_signal_with_the_word_line if {
+	ctxs := guard.add_context with input as {
+		"hook_event_name": "UserPromptSubmit",
+		"signals": {"last_assistant_wall_of_text": {"output": "PROSEWORDS:99:Ninety-nine words", "exit_code": 0}},
+	}
+	has_words_correction(ctxs)
 }

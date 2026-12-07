@@ -1,7 +1,6 @@
 {
   "files": {
     ".cupcake/signals/last_assistant_future_commitment.sh": 5,
-    ".cupcake/signals/last_assistant_unexecuted_promise.sh": 1,
     "crates/er-build-import-core/src/plan.rs": 1,
     "crates/er-build-import-runtime/src/character.rs": 1,
     "crates/er-crash-logging-core/src/hang.rs": 2,

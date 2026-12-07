@@ -72,17 +72,7 @@ if not diluted:
 
 # `split_turns` keeps blocks, not the prompt that opened the turn, so the prompt is recovered the
 # way the neighbouring signals recover it: the last real user prompt in the transcript.
-def prompt_text(ev):
-    content = ev.get("message", {}).get("content")
-    if isinstance(content, str):
-        return content
-    parts = []
-    for block in content or []:
-        if isinstance(block, dict) and block.get("type") == "text":
-            parts.append(block.get("text") or "")
-        elif isinstance(block, str):
-            parts.append(block)
-    return "\n".join(parts)
+prompt_text = scan.prompt_text
 
 
 prompt = ""

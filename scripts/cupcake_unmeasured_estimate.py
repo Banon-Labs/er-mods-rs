@@ -14,8 +14,8 @@ hours. The same session also announced r10 as "about 7 hours" and later "roughly
 left. The user, 2026-11-11: "You also estimated yesterday over 24 hours ago after I started this
 project that generating similiarity scores woudln't be a big lift", and then: "should I ever listen
 to you for timelines? Are timeline predictions useful? Should an LLM be prohibited from making
-non-cited claims about timelines?". The reasoning is in docs/agents/runtime-evidence.md, "Forecasts
-of time and effort are claims, cited or not made".
+non-cited claims about timelines?". AGENTS.md describes the guard in "A forecast of time or effort
+cites a measured number, or is not made".
 
 Two kinds of forecast, judged sentence by sentence over the closing message with fenced code, inline
 code and double-quoted spans removed:
@@ -463,6 +463,19 @@ def main() -> int:
     if args.replay:
         return replay(args.limit, args.dir, args.all)
     return 0
+
+
+def stop_signal(hook) -> None:
+    """The `last_assistant_unmeasured_estimate` signal, run by scripts/cupcake_stop_signal.py: the
+    UNMEASURED line for the closing prose run of a turn that ended on it, or nothing."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    found = unmeasured_estimate(turn.text_runs[-1])
+    if not found:
+        return
+    kind, sentence = found
+    print("UNMEASURED|kind={}|forecast={}".format(kind, " ".join(sentence.replace("|", "/").split())[:240]))
 
 
 if __name__ == "__main__":

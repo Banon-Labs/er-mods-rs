@@ -47,6 +47,9 @@ import re
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from repo_source_scan import rust_code_only  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCAN_ROOTS = ("crates", "build-support", "tools")
 SCAN_SUFFIXES = (".rs", ".toml")
@@ -85,59 +88,18 @@ DELETED = (
     ("pre-2.7.2.0 hub export name", re.compile(r"\ber_effects_union_register5?\b")),
 )
 
-# `r"..."` / `r#"..."#` openers, and a char literal -- tracked so a quote or a slash inside one
-# cannot desynchronise the comment scan. A lifetime (`'a`) deliberately does not match.
-RAW_STRING = re.compile(r"r(#*)\"")
-CHAR_LITERAL = re.compile(r"'(?:\\.|[^\\'])'")
-
-
 def strip_comments(text):
     """`text` with Rust comments blanked to spaces, string literals kept, newlines preserved.
 
     Strings are kept on purpose: two of the deleted names live in them -- a ledger path handed to
     `include_str!` or `fs::read`, and a hub export looked up with `GetProcAddress(.., b"name\\0")`.
+    The lexer is `repo_source_scan.rust_code_only`, with this gate's rules: a char literal is one
+    character or one escape (a lifetime `'a` does not match), and `r"` opens a raw string only
+    where the `r` does not follow an identifier character.
     """
-    out = []
-    i, n = 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            end = text.find("\n", i)
-            end = n if end == -1 else end
-            out.append(" " * (end - i))
-            i = end
-        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if text.startswith("/*", j):
-                    depth, j = depth + 1, j + 2
-                elif text.startswith("*/", j):
-                    depth, j = depth - 1, j + 2
-                else:
-                    j += 1
-            out.append("".join(c if c == "\n" else " " for c in text[i:j]))
-            i = j
-        elif ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and (
-            m := RAW_STRING.match(text, i)
-        ):
-            close = '"' + "#" * len(m.group(1))
-            end = text.find(close, m.end())
-            end = n if end == -1 else end + len(close)
-            out.append(text[i:end])
-            i = end
-        elif ch == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            out.append(text[i : j + 1])
-            i = j + 1
-        elif ch == "'" and (m := CHAR_LITERAL.match(text, i)):
-            out.append(m.group(0))
-            i = m.end()
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+    return rust_code_only(
+        text, keep_strings=True, char_literal="single", raw_string_after_identifier=False
+    )
 
 
 def strip_toml_comments(text):

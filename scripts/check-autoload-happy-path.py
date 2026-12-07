@@ -7,6 +7,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import iter_rust_sources  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # The product modules (save_redirect, trace, startup_hooks, input_block, own_load, ...) lived under
 # `crates/er-quickload/src/experiments/` until 2026-10-22 and now sit directly in `src/`. The
@@ -33,7 +36,8 @@ RUNTIME_PROBE = REPO_ROOT / ".auto" / "runtime_probe.sh"
 DIRECT_PROBE = REPO_ROOT / "scripts" / "run-product-continue-direct-probe.sh"
 # The measure contract is gone, and so are the 18 assertions that checked it (2026-08-19).
 #
-# This file used to assert that `.auto/measure.sh` scored the autoload happy path -- that it
+# This file used to assert that the Pi autoresearch measure script (deleted 2026-12-05 with the
+# rest of that scaffolding) scored the autoload happy path -- that it
 # exposed `readiness_gate_failures`, read the er-title-flow sources, penalised
 # Seamless-contaminated artifacts, and so on. Commit 40ed6c5a ("Add the crate-extraction plans
 # of record for experiments/") deleted 1573 lines of that file and replaced them with a
@@ -76,7 +80,7 @@ def read_module_tree(root_file: Path, module_dir: Path | None = None) -> str:
         parts.append(read(root_file))
     if module_dir is not None and module_dir.is_dir():
         files = sorted(
-            module_dir.rglob("*.rs"),
+            iter_rust_sources(module_dir),
             key=lambda p: (p.name != "mod.rs", len(p.relative_to(module_dir).parts), str(p.relative_to(module_dir))),
         )
         parts.extend(read(p) for p in files)
@@ -114,7 +118,7 @@ def read_product_modules() -> str:
     files = sorted(
         (
             path
-            for path in RUNTIME_SRC.rglob("*.rs")
+            for path in iter_rust_sources(RUNTIME_SRC)
             if not any(
                 relative.startswith(entry) if entry.endswith("/") else relative == entry
                 for relative in [path.relative_to(RUNTIME_SRC).as_posix()]

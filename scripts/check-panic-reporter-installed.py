@@ -45,6 +45,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRATES_DIR = REPO_ROOT / "crates"
 SUBPROCESS_TIMEOUT = 20
@@ -103,7 +106,7 @@ def installs_hook(package: str, provenance) -> tuple[bool, str | None, list[str]
         crate_src = CRATES_DIR / member / "src"
         if not crate_src.is_dir():
             continue
-        for source in sorted(crate_src.rglob("*.rs")):
+        for source in rust_source_files(crate_src):
             text = source.read_text(encoding="utf-8", errors="replace")
             if member == DEFINING_CRATE and source.name == "panic_report.rs":
                 continue

@@ -40,6 +40,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CRATES_DIR = REPO_ROOT / "crates"
 
@@ -89,7 +92,7 @@ def scan_text(path_label: str, text: str) -> list[str]:
 
 def scan_repo() -> list[str]:
     findings: list[str] = []
-    for path in sorted(CRATES_DIR.rglob("*.rs")):
+    for path in rust_source_files(CRATES_DIR):
         findings.extend(
             scan_text(
                 str(path.relative_to(REPO_ROOT)),

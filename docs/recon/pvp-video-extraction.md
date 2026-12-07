@@ -285,7 +285,7 @@ experiment below measures it.
 | frame-exact alignment of video and game state | **partial** | constant-60 fps window recording with frame N = N/60 s exists (`scripts/record-er-boot-video.py`, `scripts/record-er-window-wf.py`, `wf-recorder -r 60 -D`). A per-frame game-frame counter written beside it, and a sync mark, need building |
 | a second fighter whose gear we choose | yes, partly | c0000 companions dressed by `CharaInitParam` (`crates/er-npc-summons-core/src/dress.rs`); `er-npc-possess` requests animations by id or behavior name |
 | driving our own character's combat inputs | **build** | `crates/er-input-harness` injects input at the stages the game reads (DInput `GetDeviceState` via the quickload export, pad virtual-key array), proven for menus. Combat input driving is not built |
-| quick hook prototyping | yes | Frida through a Wine-side server (`docs/agents/frida.md`, `scripts/er-frida-up.py`); a plain `frida.attach()` crashes the bootstrapper |
+| quick hook prototyping | yes | Frida through a Wine-side server (`scripts/er-frida-up.py`); a plain `frida.attach()` crashes the bootstrapper |
 | screen positions of the characters (bounding boxes) | **build** | needs camera matrix plus character position projected to screen. Nothing does it yet |
 
 Two limits on where labelled footage can come from:

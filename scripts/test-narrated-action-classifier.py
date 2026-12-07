@@ -39,7 +39,8 @@ from cupcake_narrated_action import (  # noqa: E402  (path set above)
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PROMISSORY_SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_diagnosis_without_fix.sh"
+# The program of .cupcake/signals/last_assistant_diagnosis_without_fix.sh, which holds CLOSER_VERBS.
+PROMISSORY_SIGNAL = REPO_ROOT / "scripts" / "cupcake_diagnosis_without_fix.py"
 
 # The five verbatim closers, one session, 2026-09-10.
 RERUN = "Re-running it now without the cap."

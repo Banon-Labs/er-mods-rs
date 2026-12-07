@@ -481,11 +481,12 @@ def _input_harness():
                                           "const VK_ID_MAX: u32 = 1090;", 1)):
         rc, out = run(g)
         expect("input-harness-static", "sens/const-changed", rc, out, True)
-    with edit_file(f, lambda t: t.replace(
-            "const CS_INGAME_PAD_TYPEID_RVAS: [usize; 2] = [0x3d5df27, 0x3d5df28];",
-            "const CS_INGAME_PAD_TYPEID_RVAS: [usize; 2] = [0x3d5df27, 0x3d5df29];", 1)):
+    # The padMaps TypeID tree-walk was deleted on 2026-08-31 (it wrote past a 152-byte object), and
+    # the gate now refuses its tokens. This control used to edit that constant's value, which made
+    # the replace a no-op once the constant was gone and left the control green on every tree.
+    with edit_file(f, lambda t: t + "\nconst CS_INGAME_PAD_TYPEID_RVAS: [usize; 2] = [0x3d5df27, 0x3d5df28];\n"):
         rc, out = run(g)
-        expect("input-harness-static", "sens/rva-changed", rc, out, True)
+        expect("input-harness-static", "sens/padmaps-walk-returns", rc, out, True)
     # Its own docstring promises re-wrapped prose must not break it. Re-wrap a `///` LINE:
     # replacing the first textual occurrence of the range instead put a line break inside a
     # code statement, which failed an unrelated assertion -- a broken mutant, not a gate defect.
@@ -537,7 +538,9 @@ def _promise_openers():
     its own: the bare present continuous in OPENER_RE, `close` in the action list, and
     de-gerunding. One arm per fix, each reverted independently."""
     g = ["python3", "scripts/test-unexecuted-promise-signal.py"]
-    s = ".cupcake/signals/last_assistant_unexecuted_promise.sh"
+    # The signal's program, which last_assistant_unexecuted_promise.sh runs through
+    # scripts/cupcake_stop_signal.py.
+    s = "scripts/cupcake_unexecuted_promise.py"
     # Each arm must fail this verbatim production case, not merely fail somewhere.
     FROZEN_CASE = "true-positive-the-present-continuous-instance"
 
@@ -676,8 +679,11 @@ def _oracle_writers():
                                           '    PC_PROBE_DEAD_COUNTER.fetch_add(1, Ordering::Relaxed);\n}\n'):
         rc, out = run(g)
         expect("oracle-writers", "spec/read-and-written", rc, out, False)
+    # Handed to the installer by reference, as a MinHook trampoline is. Until 2026-12-06 this read
+    # `let _ = &PC_PROBE_ORIG;`, a discard binding the gate has counted as no write since
+    # 2026-08-31 (its selftest case DEAD_BEHIND_DISCARD), so the control was red on every tree.
     orig = ('\npub static PC_PROBE_ORIG: AtomicUsize = AtomicUsize::new(0);\n'
-            'pub fn pc_probe_install() {\n    let _ = &PC_PROBE_ORIG;\n}\n'
+            'pub fn pc_probe_install() {\n    register(addr, detour, &PC_PROBE_ORIG);\n}\n'
             'pub fn pc_probe_call() -> usize {\n    PC_PROBE_ORIG.load(Ordering::Relaxed)\n}\n')
     with edit_file(w, lambda t: t + orig):
         rc, out = run(g)
@@ -685,11 +691,12 @@ def _oracle_writers():
 
 
 @control("counter-writers", fast=False,
-         baseline=["python3", "scripts/check-counter-writers.py"])
+         baseline=["python3", "scripts/check-oracle-writers.py"])
 def _counter_writers():
-    """A counter declared with no write site anywhere, read or not (check-oracle-writers covers
-    only read ones), plus the refusal on a macro-written counter."""
-    g = ["python3", "scripts/check-counter-writers.py"]
+    """check-oracle-writers' declared-but-unwritten verdict: a counter declared with no write site
+    anywhere, read or not (the "oracle-writers" control covers only read ones), plus the refusal on
+    a macro-written counter."""
+    g = ["python3", "scripts/check-oracle-writers.py"]
     w = "crates/er-telemetry-core/src/counters.rs"
 
     # Sensitivity 1: declared, never written, never read.
@@ -784,22 +791,20 @@ def _test_target_coverage():
          baseline=["python3", "scripts/check-stale-rva-calls.py"])
 def _stale_rva():
     g = ["python3", "scripts/check-stale-rva-calls.py"]
+    # Since 2026-10-23 the gate looks for the deleted build-carry API, not `transmute(base + RVA)`
+    # (every address is a native 2.7.2.0 rva now); the old raw-transmute mutant stayed green.
     p = "crates/er-enemynpc-effects/src/_pc_probe_stale.rs"
-    bad = ('pub const PC_PROBE_TARGET_RVA: usize = 0x00b0d400;\n'
-           'pub unsafe fn pc_probe(base: usize) -> u64 {\n'
-           '    let f: extern "C" fn() -> u64 = unsafe { core::mem::transmute(base + PC_PROBE_TARGET_RVA) };\n'
-           '    f()\n}\n')
+    bad = ('pub fn pc_probe() -> Option<usize> {\n'
+           '    er_game_base::game_build::carry_1171_rva(0x00b0d400)\n}\n')
     with new_file(p, bad):
         rc, out = run(g)
-        expect("stale-rva-calls", "sens/raw-transmute-call", rc, out, True, ["_pc_probe_stale.rs"])
-    good = ('pub const PC_PROBE_TARGET_RVA: usize = 0x00b0d400;\n'
-            'pub unsafe fn pc_probe() -> u64 {\n'
-            '    let addr = er_game_base::mem::game_rva(PC_PROBE_TARGET_RVA);\n'
-            '    let f: extern "C" fn() -> u64 = unsafe { core::mem::transmute(addr) };\n'
-            '    f()\n}\n')
+        expect("stale-rva-calls", "sens/deleted-carry-call", rc, out, True, ["_pc_probe_stale.rs"])
+    good = ('// carry_1171_rva was deleted on 2026-10-23; the address is native now.\n'
+            'pub fn pc_probe() -> usize {\n'
+            '    er_game_base::mem::game_rva(0x00b0d400)\n}\n')
     with new_file(p, good):
         rc, out = run(g)
-        expect("stale-rva-calls", "spec/gated-via-game_rva", rc, out, False)
+        expect("stale-rva-calls", "spec/carry-name-in-comment", rc, out, False)
 
 
 @control("dll-freshness")

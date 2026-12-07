@@ -62,6 +62,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRATES = REPO_ROOT / "crates"
 SCRIPTS = REPO_ROOT / "scripts"
@@ -172,11 +175,7 @@ class Launcher:
 
 
 def _rust_sources() -> list[Path]:
-    return sorted(
-        path
-        for path in CRATES.rglob("*.rs")
-        if "target" not in path.parts and not path.name.startswith(".")
-    )
+    return [path for path in rust_source_files(CRATES) if not path.name.startswith(".")]
 
 
 ENV_LOOKUP = re.compile(r'env::var(?:_os)?\(\s*"(ER_QUICKLOAD_[A-Z0-9_]+)"')
@@ -301,9 +300,7 @@ def _crate_const_value(source: Path, ident: str) -> str | None:
     crate = _crate_of(source)
     if crate is None:
         return None
-    for sibling in sorted(crate.rglob("*.rs")):
-        if "target" in sibling.parts:
-            continue
+    for sibling in rust_source_files(crate):
         value = _const_value(sibling.read_text(encoding="utf-8", errors="replace"), ident)
         if value is not None:
             return value

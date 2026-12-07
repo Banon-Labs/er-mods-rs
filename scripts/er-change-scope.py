@@ -75,6 +75,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLOSURE = REPO_ROOT / "scripts" / "er-dll-closure.py"
 CHECK_SH = REPO_ROOT / "scripts" / "check.sh"
@@ -557,9 +560,7 @@ def _included_paths() -> list[tuple[str, str]]:
     into the test binary without any build script being involved.
     """
     out = []
-    for source in sorted(REPO_ROOT.glob("crates/**/*.rs")):
-        if "target" in source.relative_to(REPO_ROOT).parts:
-            continue
+    for source in rust_source_files(REPO_ROOT / "crates"):
         text = source.read_text(encoding="utf-8", errors="replace")
         for match in INCLUDE_MACRO.finditer(text):
             resolved = (source.parent / match.group(1)).resolve()
