@@ -15,16 +15,15 @@ DLPanics -- crashes the game -- on overflow.
 Env overrides: ER_REGULATION_BIN (full path), ER_GAME_DIR (directory holding regulation.bin).
 """
 
-import os
-import struct
-import subprocess
 import sys
 from pathlib import Path
 
-# SoulsFormats RegulationKey.EldenRing.
-REGULATION_KEY = (
-    "99bffc366a6bc8c6f5827d093602d676c42892a01c207fb024d3af4e493fef99"
-)
+# The four stages (AES-256-CBC -> DCX/zstd -> BND4 -> PARAM) and the regulation lookup live in
+# regulation-params.py; the hyphen in its name is why it goes through er_sibling.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_sibling  # noqa: E402
+
+RP = er_sibling.load("regulation-params.py")
 
 # GetEquipParamReplenishType, 1.16.2. Byte offset of autoReplenishType within each row.
 WEAPON_AUTOREPLENISH_OFFSET = 0x197
@@ -35,102 +34,10 @@ GOODS_AUTOREPLENISH_OFFSET = 0x6E
 TRACKER_CAPACITY = 0x800
 
 
-def locate_regulation() -> Path:
-    explicit = os.environ.get("ER_REGULATION_BIN")
-    if explicit:
-        return Path(explicit)
-    game_dir = os.environ.get("ER_GAME_DIR")
-    if game_dir:
-        return Path(game_dir) / "regulation.bin"
-    home = Path.home()
-    candidates = [
-        home / ".local/share/Steam/steamapps/common/ELDEN RING/Game/regulation.bin",
-        home / ".steam/steam/steamapps/common/ELDEN RING/Game/regulation.bin",
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    raise SystemExit(
-        "regulation.bin not found; set ER_REGULATION_BIN or ER_GAME_DIR. Looked in:\n  "
-        + "\n  ".join(str(c) for c in candidates)
-    )
-
-
-def decrypt(path: Path) -> bytes:
-    """AES-256-CBC. IV is the first 16 bytes of the file, ciphertext is the rest."""
-    raw = path.read_bytes()
-    iv, body = raw[:16], raw[16:]
-    body = body[: len(body) - len(body) % 16]
-    plain = subprocess.run(
-        [
-            "openssl", "enc", "-d", "-aes-256-cbc", "-nopad",
-            "-K", REGULATION_KEY,
-            "-iv", iv.hex(),
-        ],
-        input=body,
-        capture_output=True,
-        check=True,
-        timeout=30,
-    ).stdout
-    if plain[:4] != b"DCX\0":
-        raise SystemExit(f"decrypt failed: expected DCX magic, got {plain[:4]!r}")
-    return plain
-
-
-def decompress_dcx(dcx: bytes) -> bytes:
-    """Big-endian DCX wrapper around a zstd payload."""
-    uncompressed_size = struct.unpack_from(">i", dcx, 0x1C)[0]
-    compressed_size = struct.unpack_from(">i", dcx, 0x20)[0]
-    data_offset = struct.unpack_from(">i", dcx, 0x14)[0]
-    if dcx[0x24:0x28] != b"DCP\0" or dcx[0x28:0x2C] != b"ZSTD":
-        raise SystemExit("unexpected DCX format (expected ZSTD)")
-    from compression import zstd  # python 3.14 stdlib
-
-    # Slice to exactly compressed_size: the -nopad AES decrypt leaves trailing bytes past the
-    # zstd frame, and the stdlib decoder treats those as a second frame ("Unknown frame descriptor").
-    out = zstd.decompress(dcx[data_offset : data_offset + compressed_size])
-    if len(out) != uncompressed_size:
-        raise SystemExit(f"zstd size mismatch: {len(out)} != {uncompressed_size}")
-    if out[:4] != b"BND4":
-        raise SystemExit(f"expected BND4, got {out[:4]!r}")
-    return out
-
-
-def read_bnd4(bnd: bytes) -> dict[str, bytes]:
-    """Every entry in the regulation BND4 is stored uncompressed."""
-    file_count = struct.unpack_from("<i", bnd, 0x0C)[0]
-    files: dict[str, bytes] = {}
-    for i in range(file_count):
-        entry = 0x40 + i * 0x24
-        size = struct.unpack_from("<q", bnd, entry + 0x10)[0]
-        data_offset = struct.unpack_from("<I", bnd, entry + 0x18)[0]
-        name_offset = struct.unpack_from("<I", bnd, entry + 0x20)[0]
-        end = bnd.index(b"\0\0", name_offset)
-        if (end - name_offset) % 2:
-            end += 1
-        name = bnd[name_offset:end].decode("utf-16-le")
-        files[name] = bnd[data_offset : data_offset + size]
-    return files
-
-
-def param_rows(param: bytes) -> list[tuple[int, bytes]]:
-    """Row size is not stored; derive it from the gap between consecutive row data offsets."""
-    row_count = struct.unpack_from("<H", param, 0x0A)[0]
-    # Row index entry, 24 bytes: id<i, pad<i, dataOffset<q, nameOffset<q.
-    index = [
-        struct.unpack_from("<iiqq", param, 0x40 + i * 24) for i in range(row_count)
-    ]
-    offsets = sorted(o for _, _, o, _ in index)
-    if len(offsets) < 2:
-        return []
-    row_size = min(b - a for a, b in zip(offsets, offsets[1:]))
-    return [(row_id, param[off : off + row_size]) for row_id, _, off, _ in index]
-
-
 def census(name: str, param: bytes, offset: int) -> dict[int, int]:
     """Count rows by autoReplenishType value."""
     by_type: dict[int, int] = {}
-    for _row_id, row in param_rows(param):
+    for _row_id, row, _size in RP.param_row_slices(param):
         if len(row) <= offset:
             continue
         by_type[row[offset]] = by_type.get(row[offset], 0) + 1
@@ -138,9 +45,9 @@ def census(name: str, param: bytes, offset: int) -> dict[int, int]:
 
 
 def main() -> int:
-    path = locate_regulation()
+    path = RP.locate_regulation()
     print(f"regulation: {path} ({path.stat().st_size} bytes)")
-    files = read_bnd4(decompress_dcx(decrypt(path)))
+    files = RP.load_files(path)
 
     targets = [
         ("EquipParamWeapon", WEAPON_AUTOREPLENISH_OFFSET),

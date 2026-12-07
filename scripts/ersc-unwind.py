@@ -28,10 +28,12 @@ import os
 import struct
 import sys
 
-DEFAULT_DLL = os.environ.get(
-    "ER_ERSC_DLL",
-    "/home/banon/.local/share/Steam/steamapps/common/ELDEN RING/Game/SeamlessCoop/ersc.dll",
-)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ersc_image  # noqa: E402
+from pe_image import DIR_EXCEPTION  # noqa: E402
+
+# `$ER_ERSC_DLL`, else the installed DLL under the current user's Steam roots.
+DEFAULT_DLL = ersc_image.default_dll()
 
 UNW_FLAG_EHANDLER = 0x1
 UNW_FLAG_UHANDLER = 0x2
@@ -54,32 +56,21 @@ REGS = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
         "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
 
 
-class Image:
+class Image(ersc_image.Pe):
     def __init__(self, path: str) -> None:
-        self.path = path
-        d = self.data = open(path, "rb").read()
-        pe = struct.unpack_from("<I", d, 0x3C)[0]
-        nsec = struct.unpack_from("<H", d, pe + 6)[0]
-        optsize = struct.unpack_from("<H", d, pe + 20)[0]
-        self.base = struct.unpack_from("<Q", d, pe + 24 + 24)[0]
-        sect = pe + 24 + optsize
-        self.secs = []
-        for i in range(nsec):
-            o = sect + i * 40
-            name = d[o : o + 8].rstrip(b"\0").decode(errors="replace")
-            vs, va, rs, rp = struct.unpack_from("<IIII", d, o + 8)
-            self.secs.append((name, va, vs, rp, rs))
-        self.dir_rva, self.dir_size = struct.unpack_from("<II", d, pe + 24 + 112 + 3 * 8)
+        with open(path, "rb") as handle:
+            super().__init__(handle.read(), path)
+        self.dir_rva, self.dir_size = self.directory(DIR_EXCEPTION)
         self.tables = {
             "new": self._read_table(self.dir_rva, self.dir_size),
             "old": self._read_table(*self._section_span(".pdata")),
         }
 
     def _section_span(self, want):
-        for name, va, vs, _rp, _rs in self.secs:
-            if name == want:
-                return va, vs
-        raise KeyError(want)
+        sec = self.section(want)
+        if sec is None:
+            raise KeyError(want)
+        return sec.rva, sec.vsize
 
     def _read_table(self, rva, size):
         o = self.off(rva)
@@ -90,18 +81,6 @@ class Image:
                 continue
             out.append((s, e, u))
         return out
-
-    def off(self, rva):
-        for _n, va, vs, rp, rs in self.secs:
-            if va <= rva < va + max(vs, rs):
-                return rp + (rva - va)
-        return None
-
-    def section_of(self, rva):
-        for n, va, vs, rp, rs in self.secs:
-            if va <= rva < va + max(vs, rs):
-                return n
-        return None
 
     def u32(self, rva):
         return struct.unpack_from("<I", self.data, self.off(rva))[0]

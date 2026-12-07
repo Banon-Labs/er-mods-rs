@@ -36,7 +36,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -48,8 +47,11 @@ BIN_NAME = "er-worn-gear"
 CACHE = pathlib.Path(os.environ.get("ER_DUELIST_GEAR_CACHE",
                                     pathlib.Path.home() / ".cache" / "er-mods-rs" / "duelist-gear"))
 
-API = "https://er-inventory-api.nyasu.business/inventories"
-PLANNER = "https://er-build-planner.nyasu.business/?b="
+sys.path.insert(0, str(HERE))
+import planner_api  # noqa: E402
+
+PLANNER = planner_api.PLANNER
+# Its own user agent, so the API's logs tell the duelist lab's reads from the importer's.
 USER_AGENT = "er-mods-rs duelist-gear (+github.com/Banon-Labs)"
 # The three bounds add up to under the 30 s scripts/er-ai-lab.py gives this whole script.
 FETCH_TIMEOUT_S = 8
@@ -107,10 +109,8 @@ def share_id(link: str) -> str:
 
 
 def fetch(build_id: str) -> dict:
-    request = urllib.request.Request(f"{API}/{build_id}", headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_S) as response:
-            return json.load(response)
+        return planner_api.get_build(build_id, timeout=FETCH_TIMEOUT_S, user_agent=USER_AGENT)
     except Exception as exc:  # urllib raises several unrelated types; all mean "no build"
         raise GearError(f"fetching build {build_id}: {type(exc).__name__}: {exc}") from exc
 

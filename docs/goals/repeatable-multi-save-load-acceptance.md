@@ -120,7 +120,7 @@ needs no live user input and ends in finite time with a short human-readable pas
   loading draw-state — `oracle_chr_draw_group_enabled == false` through the whole 20 fps window while
   `render_group`/`enable_render` are true. New present-cadence semaphores exist:
   `oracle_present_sync_interval`, `oracle_present_refresh_per_present_x100`, `oracle_present_qpc_delta_us`
-  (`present_overlay.rs`). Diff tool: `scripts/analyze-reload-fps-oracle-diff.py`.
+  (`present_overlay.rs`). Diff tool: `scripts/gpu-oracle-delta.py --components`.
 - **The DLL is NOT the same code path across OS** (`bd dll-not-same-path-across-os-*`): on native Windows
   the entire DLL overlay/composite is suppressed (`composite_suppressed_on_native`), while Wine/vkd3d runs
   the full portrait composite. So a Linux-vs-Windows fps comparison is confounded — but the direction
@@ -182,7 +182,7 @@ needs no live user input and ends in finite time with a short human-readable pas
 `.../experiments/save_picker*`, `.../experiments/present_overlay.rs`.
 
 **Harness / analysis:** `scripts/er-run-branch.py` (boot autoload only),
-`scripts/analyze-reload-fps-oracle-diff.py`.
+`scripts/gpu-oracle-delta.py --components`.
 
 > **The multi-load harness this section used to name is GONE (2026-09-05, user directive).**
 > `run-samechar-3x-threedll.sh`, `capture-samechar-3x.py`, `run-multi-save-load-proof.sh` and the

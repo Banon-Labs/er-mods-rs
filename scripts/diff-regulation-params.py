@@ -32,14 +32,11 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_EFFECTS_JSON = os.path.join(REPO, "data", "effects.json")
 
 def _load_sibling():
-    """Import `regulation-params.py` despite the hyphen in its name."""
-    import importlib.util
+    """Import `regulation-params.py` despite the hyphen in its name (`er_sibling.load`)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import er_sibling
 
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "regulation-params.py")
-    spec = importlib.util.spec_from_file_location("regulation_params", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return er_sibling.load("regulation-params.py")
 
 
 RP = _load_sibling()

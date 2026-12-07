@@ -4938,6 +4938,170 @@ def mode_report(roles_path, all_mains=False, use_cross=True, ladder=False):
     return 0
 
 
+def _load_ar(register: bool):
+    """A fresh `er-mechanics-ar` module; with `register`, also put in `sys.modules`."""
+    spec = importlib.util.spec_from_file_location("er_mechanics_ar", HERE / "er-mechanics-ar.py")
+    mod = importlib.util.module_from_spec(spec)
+    if register:
+        sys.modules["er_mechanics_ar"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def set_modes_report(roles_path, embed_path, want="Straight Sword") -> int:
+    """`--set-modes <roles.json> <embed.json> [class]`: every mode one weapon class's main hands
+    can be played in, side by side. `mode_report` prints only each main hand's best set and
+    carries no powerstance records. This prints, for each main hand of class `want`, the best set
+    of each mode: the overall best, the best powerstance (from the embed's `powerstance`
+    records), the best shield off hand, the best off hand with no cross-hand link, and two-handed
+    alone. Scores are `set_score`, so the same per-feature set value the build uses."""
+    AR = _load_ar(False)
+    cr = _class_roles()
+    roles = json.loads(Path(roles_path).read_text())
+    prefs = tomllib.loads(PREFS.read_text())
+    emb = json.loads(Path(embed_path).read_text())
+    tables = AR.Tables(None)
+    ps = powerstance_offs(emb.get("powerstance") or (), tables, roles, cr)
+    cache = json.loads(CROSS_HAND_CACHE.read_text()) if CROSS_HAND_CACHE.exists() else {}
+    by = collections.defaultdict(dict)
+    for k, v in cache.items():
+        model, rl, r, l = k.split("|", 3)
+        if model == CROSS_HAND_MODEL:
+            by[rl][r, l] = v
+    xs = by[max(by, key=lambda x: len(by[x]))] if by else {}
+
+    def cross(r, l):
+        return tuple(xs[r, l]) if xs.get((r, l)) else None
+
+    mains, offs_for = hand_scores(roles, cr, roles.get("weights") or cr.pick_weights(EXCLUDE["ashes"]),
+                                  prefs["offhand_pick_weights"], lambda w: True, lambda w, a: True,
+                                  ps, cross, all_mains=True)
+
+    def label(o):
+        if o.alone:
+            return "2H alone"
+        if o.two_hand:
+            return "2H paired"
+        return f"+ {o[2]}" + (" (powerstance)" if o.ps else "")
+
+    def show(t):
+        return "-" if t is None else f"{t[0]:.3f} {label(t[1])}"
+
+    if not any(m[1] == want for m in mains):
+        print(f"no {want!r} main hand; {len(mains)} main hands, e.g. {mains[:3]}", file=sys.stderr)
+    for m in mains:
+        if m[1] != want:
+            continue
+        rows = sorted(((set_score(m, o), o) for o in offs_for(m)), key=lambda t: -t[0])
+        pick = {
+            "best": rows[0] if rows else None,
+            "powerstance": next((t for t in rows if t[1].ps), None),
+            "shield": next((t for t in rows if not t[1].ps and not t[1].alone and "Shield" in str(t[1][1])), None),
+            "no link": next((t for t in rows if not t[1].ps and not t[1].alone and not t[1].two_hand
+                             and not getattr(t[1], "cross", 0)), None),
+            "2H": next((t for t in rows if t[1].alone), None),
+        }
+        print(f"{m[3]} {m[2]}: " + " | ".join(f"{k} {show(v)}" for k, v in pick.items()))
+    return 0
+
+
+def dry_sets(argv) -> int:
+    """`--dry-sets <prefix> [--roles R] [--embed E] [--exclude B] [--affinity A] [--mode M ...]
+    [--explain N]`: draw a finished pipeline run's equip sets again, without the rest of the
+    loadout. Writes nothing.
+
+    `<prefix>` is a `er-mechanics-build-pipeline.sh` output prefix (`<dir>/<name>-<id>`), whose
+    `-roles.json`, `-embed.json`, `-planner-build.json`, `-weight-cost.json` and sweep files
+    (`-main.json`, `-inbuild.json`, `-fixed.json`, `-status.json`) it reads. It calls
+    `derive_combos` the way `main` does -- the same weight cost, speed term and affinity rule,
+    both hands limited to role picks and build weapons with sweep rows left after `--exclude` and
+    the affinity rule -- and prints each mode's set lines. The ash-level cuts `main` makes later
+    (dominance, rank cut) are not applied; they drop ashes, not weapons.
+
+    Modes: `after` draws with the powerstance candidates (`PowerstanceOffs`) and the
+    movement-family off-hand weights (`er-mechanics-class-roles.offhand_weights`); `after-nops`
+    without the candidates; `before` with neither, the off-hand weights as written, for comparing
+    against a roles file the earlier scoring made."""
+    ap = argparse.ArgumentParser(prog="er-mechanics-combo-loadout.py --dry-sets",
+                                 description=dry_sets.__doc__.split("\n\n")[0])
+    ap.add_argument("prefix")
+    ap.add_argument("--roles", type=Path, help="roles file to draw from (default <prefix>-roles.json)")
+    ap.add_argument("--embed", type=Path, help="embedding to draw from (default <prefix>-embed.json)")
+    ap.add_argument("--exclude", type=Path)
+    ap.add_argument("--affinity", default="Heavy")
+    ap.add_argument("--mode", action="append", choices=("before", "after", "after-nops"))
+    ap.add_argument("--explain", type=int, default=0, metavar="N",
+                    help="with `after`: per main hand, its powerstance records and its N best off hands")
+    a = ap.parse_args(argv)
+    P = a.prefix
+    sys.modules.setdefault("er_mechanics_combo_loadout", sys.modules[__name__])
+    AR = _load_ar(True)
+    cr = _class_roles()
+    if a.exclude:
+        ex = json.loads(a.exclude.read_text())
+        EXCLUDE.update(weapons=set(ex.get("weapons", ())), ashes=set(ex.get("ashes", ())),
+                       ash_affinity={tuple(x) for x in ex.get("ash_affinity", ())},
+                       rows=[tuple(r) for r in ex.get("rows", ())])
+    rows = []
+    for f in ("main", "inbuild", "fixed", "status"):
+        p = Path(f"{P}-{f}.json")
+        if p.exists():
+            rows += json.loads(p.read_text())
+    rows = [x for x in rows if not excluded(x)]
+    tables = AR.Tables(None)
+    build = json.loads(Path(f"{P}-planner-build.json").read_text())
+    stats = {k: build["stats"][k] for k in STATS}
+    prim, _ = affinity_primaries(AR, tables, sorted({x["weapon"] for x in rows}), stats, 25)
+
+    def infusable(w):
+        try:
+            tables.find_weapon(w, a.affinity)
+            return True
+        except (SystemExit, KeyError):
+            return False
+    rule = AffinityRule(a.affinity, prim, infusable)
+    row_ws = {x["weapon"] for x in rows if rule.keep(x)}
+    emb = json.loads((a.embed or Path(f"{P}-embed.json")).read_text())
+    cover = cr.PunishCoverage(emb)
+    wc_path = Path(f"{P}-weight-cost.json")
+    wc = WeightCost(json.loads(wc_path.read_text())) if wc_path.exists() else None
+    roles = json.loads((a.roles or Path(f"{P}-roles.json")).read_text())
+    keep = {unicodedata.normalize("NFKD", s["name"]).encode("ascii", "ignore").decode()
+            for s in build["inventory"]["slots"]}
+    for r in roles["classes"].values():
+        keep |= {r["scaling"], r["reach"], r.get("damage_top")} | {p["weapon"] for p in r["fun"]}
+        keep |= {(r.get(h) or {}).get("weapon") for h in ("main_hand", "offhand")}
+    off_w = tomllib.loads(cr.PREFS.read_text())["offhand_pick_weights"]
+
+    def std_weight(w):
+        return tables.weapons[tables.find_weapon(w, "Standard")]["weight"]
+    for mode in a.mode or ["after"]:
+        ps = powerstance_offs(emb["powerstance"], tables, roles, cr) if mode == "after" else None
+        spread = cr.offhand_weights
+        if mode == "before":
+            cr.offhand_weights = dict
+        try:
+            _, log = derive_combos(roles, cr, roles.get("weights") or cr.pick_weights(EXCLUDE["ashes"]), off_w,
+                                   usable=lambda w: w in keep and w in row_ws, aff_ok=rule.ok_any,
+                                   **({"weight": std_weight, "cost": wc} if wc else {}),
+                                   speed=SetSpeed(roles, cover, emb["powerstance"] if mode == "after" else ()),
+                                   k=cr.punish_k(), ps=ps)
+        finally:
+            cr.offhand_weights = spread
+        print(f"== {mode}" + (f" ({len(ps.pool)} powerstance candidates in the off-hand pool)" if ps else ""))
+        for line in log:
+            print("   " + line)
+        if a.explain and ps:
+            usable = lambda w: w in keep and w in row_ws  # noqa: E731
+            mains, offs_for = hand_scores(roles, cr, roles.get("weights"), off_w, usable, rule.ok_any, ps)
+            for m in mains:
+                recs = ps.by_right.get(m[2], ())
+                print(f"   main {m[3]} {m[2]} ({m[1]}, {m[0]:.4f}): {len(recs)} powerstance records, "
+                      f"{sum(usable(r[0]) for r in recs)} with a usable left hand; best off hands: "
+                      + "; ".join(f"{'PS ' if o.ps else ''}{o[3]} {o[2]} {o[0]:.4f}" for o in offs_for(m)[:a.explain]))
+    return 0
+
+
 def main() -> int:
     if sys.argv[1:] == ["--selftest"]:
         return selftest()
@@ -4945,6 +5109,14 @@ def main() -> int:
         # `--mode-report <roles.json> [all] [nocross] [ladder]`: `mode_report`.
         return mode_report(sys.argv[2], "all" in sys.argv[3:], "nocross" not in sys.argv[3:],
                            "ladder" in sys.argv[3:])
+    if sys.argv[1:2] == ["--set-modes"]:
+        # `--set-modes <roles.json> <embed.json> [class]`: `set_modes_report`.
+        if len(sys.argv) < 4:
+            print(set_modes_report.__doc__, file=sys.stderr)
+            return 2
+        return set_modes_report(sys.argv[2], sys.argv[3], *sys.argv[4:5])
+    if sys.argv[1:2] == ["--dry-sets"]:
+        return dry_sets(sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("rows", type=Path, nargs="+", help="one or more er-mechanics-ash-table.py --json sweeps")
     ap.add_argument("--out", type=Path, required=True)

@@ -45,11 +45,11 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import struct
 import sys
 
-IMAGE_SCN_MEM_EXECUTE = 0x20000000
-IMAGE_SCN_MEM_WRITE = 0x80000000
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pe_image  # noqa: E402
+from pe_image import IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_WRITE  # noqa: E402,F401
 
 # The version banner ersc builds into its own image, e.g. "Seamless Co-op v2.0.0 by Yui".
 #
@@ -106,24 +106,10 @@ def version_in_bytes(data: bytes) -> str | None:
     return text if _VERSION_BODY_RE.match(body) else None
 
 
-class Section:
-    __slots__ = ("name", "rva", "vsize", "raw_off", "raw_size", "chars")
+class Section(pe_image.Section):
+    """A `pe_image` section-table entry, plus the packer-VM test this tool is about."""
 
-    def __init__(self, name, rva, vsize, raw_off, raw_size, chars):
-        self.name = name
-        self.rva = rva
-        self.vsize = vsize
-        self.raw_off = raw_off
-        self.raw_size = raw_size
-        self.chars = chars
-
-    @property
-    def executable(self) -> bool:
-        return bool(self.chars & IMAGE_SCN_MEM_EXECUTE)
-
-    @property
-    def writable(self) -> bool:
-        return bool(self.chars & IMAGE_SCN_MEM_WRITE)
+    __slots__ = ()
 
     @property
     def is_vm(self) -> bool:
@@ -136,27 +122,15 @@ class Section:
         return self.executable and self.writable
 
 
-class ErscImage:
+class ErscImage(pe_image.PeImage):
+    """The headers come from `pe_image.py`; a non-PE file raises `pe_image.PeError` (a ValueError)."""
+
     def __init__(self, path: str):
-        self.path = path
         with open(path, "rb") as handle:
-            self.data = handle.read()
-        d = self.data
-        pe = struct.unpack_from("<I", d, 0x3C)[0]
-        if d[pe : pe + 4] != b"PE\0\0":
-            raise ValueError(f"{path}: not a PE image")
-        nsec = struct.unpack_from("<H", d, pe + 6)[0]
-        self.timestamp = struct.unpack_from("<I", d, pe + 8)[0]
-        optsz = struct.unpack_from("<H", d, pe + 20)[0]
-        opt = pe + 24
-        self.base = struct.unpack_from("<Q", d, opt + 24)[0]
-        self.sections = []
-        for i in range(nsec):
-            o = pe + 24 + optsz + i * 40
-            name = d[o : o + 8].rstrip(b"\0").decode("latin1")
-            vsize, rva, raw_size, raw_off = struct.unpack_from("<IIII", d, o + 8)
-            chars = struct.unpack_from("<I", d, o + 36)[0]
-            self.sections.append(Section(name, rva, vsize, raw_off, raw_size, chars))
+            super().__init__(handle.read(), path)
+        self.base = self.image_base
+        self.sections = [Section(s.name, s.rva, s.vsize, s.raw_off, s.raw_size, s.chars)
+                         for s in self.sections]
 
     @property
     def size(self) -> int:

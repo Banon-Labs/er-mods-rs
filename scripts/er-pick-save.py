@@ -96,11 +96,10 @@ def expected_save_bytes() -> int:
 
 
 def oracle():
-    spec = importlib.util.spec_from_file_location("save_slot_oracle", ORACLE_SCRIPT)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    sys.path.insert(0, str(Path(ORACLE_SCRIPT).parent))
+    import er_sibling
+
+    return er_sibling.load(str(ORACLE_SCRIPT))
 
 
 def main_checkout_root() -> Path | None:

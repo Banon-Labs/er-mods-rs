@@ -16,16 +16,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import struct
+import sys
 from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("save_slot_oracle", HERE / "save-slot-oracle.py")
-assert spec and spec.loader
-oracle = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(oracle)
+sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
+
+oracle = er_sibling.load("save-slot-oracle.py")
 
 # The starting classes, indexed by PlayerGameData::archetype. This is the second copy of the
 # list -- the product's is `STARTING_CLASSES` in crates/er-build-import-core/src/class.rs --

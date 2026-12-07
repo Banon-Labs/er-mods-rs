@@ -43,22 +43,53 @@ HANDLE_PREFIX = {
 }
 
 
+# BND4 header fields, mirroring crates/er-save-loader/src/bnd4.rs: file count at 0x0C, the
+# offset of the entry table at 0x10, and the size of one entry header at 0x20. An entry header
+# carries the body size at +0x08, the body offset at +0x10 and the name offset at +0x14.
+BND4_FILE_COUNT_OFF = 0x0C
+BND4_HEADER_SIZE_OFF = 0x10
+BND4_ENTRY_HEADER_SIZE_OFF = 0x20
+
+
+def bnd4_table(data: bytes) -> list[dict]:
+    """Every BND4 entry as `{index, name, offset, size, header, name_offset}`, or [] for non-BND4.
+
+    The one save-container walk for this directory: `bnd4_entries` here,
+    `er-save-active-slots.py` and `save-slot-oracle.py` read through it. It reads the table
+    offset and entry stride from the header (0x40 and 0x20 in every save measured) rather than
+    assuming them, stops at an entry header that runs past the end, and reads a name to its
+    UTF-16 NUL or the end of the file, so a truncated or foreign file yields fewer entries
+    instead of an exception or an endless scan.
+    """
+    if data[:4] != b"BND4" or len(data) < 0x28:
+        return []
+    count = struct.unpack_from("<I", data, BND4_FILE_COUNT_OFF)[0]
+    # A zero field (a hand-built test container that sets only the count) means the layout
+    # every real save has, which is what the readers this replaced assumed outright.
+    table = struct.unpack_from("<q", data, BND4_HEADER_SIZE_OFF)[0] or 0x40
+    stride = struct.unpack_from("<q", data, BND4_ENTRY_HEADER_SIZE_OFF)[0] or 0x20
+    out = []
+    for index in range(count):
+        header = table + index * stride
+        if header < 0 or header + 0x18 > len(data):
+            break
+        size = struct.unpack_from("<Q", data, header + 0x08)[0]
+        offset = struct.unpack_from("<I", data, header + 0x10)[0]
+        name_offset = struct.unpack_from("<I", data, header + 0x14)[0]
+        end = name_offset
+        while end + 1 < len(data) and not (data[end] == 0 and data[end + 1] == 0):
+            end += 2
+        name = data[name_offset:end].decode("utf-16le", errors="replace") if name_offset < len(data) else ""
+        out.append({"index": index, "name": name, "offset": offset, "size": size,
+                    "header": header, "name_offset": name_offset})
+    return out
+
+
 def bnd4_entries(data: bytes) -> list[tuple[str, int, int, int]]:
     """`(name, data_offset, size, header_offset)` for every BND4 entry."""
     if data[:4] != b"BND4":
         raise ValueError("not a BND4 container")
-    count = struct.unpack_from("<i", data, 0x0C)[0]
-    out = []
-    for index in range(count):
-        header = 0x40 + index * 0x20
-        size = struct.unpack_from("<q", data, header + 0x08)[0]
-        offset = struct.unpack_from("<i", data, header + 0x10)[0]
-        name_offset = struct.unpack_from("<i", data, header + 0x14)[0]
-        end = name_offset
-        while data[end:end + 2] != b"\0\0":
-            end += 2
-        out.append((data[name_offset:end].decode("utf-16le"), offset, size, header))
-    return out
+    return [(e["name"], e["offset"], e["size"], e["header"]) for e in bnd4_table(data)]
 
 
 def entry(data: bytes, name: str) -> tuple[int, int]:

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Disassemble / read any archived or installed `ersc.dll` build, for Seamless re-pin work.
 
-Reads the DLLs in place (AGENTS.md forbids copying or staging `ersc.dll`). Reuses the PE
-reader and pin parser from `locate-ersc-entry-points.py` so there is one implementation of
-"which sections hold real code".
+Reads the DLLs in place (AGENTS.md forbids copying or staging `ersc.dll`). The PE reader and
+the build resolution are `ersc_image.py`'s, so there is one implementation of "which sections
+hold real code" and of "which file is which build".
 
 Usage
     uv run --with capstone python3 scripts/ersc-disas.py disas 0x1800258d0 0x1800259d0 --build v200
@@ -29,17 +29,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = 0x180000000
 
 
-def _locate_module():
-    path = os.path.join(ROOT, "scripts", "locate-ersc-entry-points.py")
-    spec = importlib.util.spec_from_file_location("_ersc_locate", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ersc_image as EI  # noqa: E402
 
-
-LOC = _locate_module()
-Pe = LOC.Pe
-
+Pe = EI.Pe
 
 # `--build` names a seamless version, and it is resolved by the version marker inside the
 # file -- never by which directory the file sits in.
@@ -48,31 +41,14 @@ Pe = LOC.Pe
 # is installed (v2.0.0 and v2.0.1 have the same file size). So this resolves the way the repo's
 # locator does, fails closed when the asked-for build is not on disk, and
 # says which builds are available rather than quietly handing back the wrong bytes.
-BUILD_MARKERS = {
-    "v199": "Seamless Co-op v1.9.9 by Yui",
-    "v200": "Seamless Co-op v2.0.0 by Yui",
-    "v201": "Seamless Co-op v2.0.1 by Yui",
-    "v202": "Seamless Co-op v2.0.2 by Yui",
-    "v203": "Seamless Co-op v2.0.3 by Yui",
-}
-
-
-def available_builds():
-    """`{build_name: path}` for every version marker found among the candidate files."""
-    found = {}
-    for path in LOC.ersc_candidates(None, None):
-        pe = LOC.load_pe(path)
-        if pe is None:
-            continue
-        for name, marker in BUILD_MARKERS.items():
-            if name not in found and LOC.match_marker(pe, marker):
-                found[name] = path
-    return found
+BUILD_MARKERS = EI.BUILD_MARKERS
+available_builds = EI.available_builds
+load = EI.load_build
 
 
 def build_paths():
     """`(installed_path, reference_path)` -- kept for callers that want the install layout."""
-    installed = LOC.find_installed(None)
+    installed = EI.find_installed(None)
     reference = None
     if installed:
         game = os.path.dirname(os.path.dirname(installed))
@@ -82,24 +58,6 @@ def build_paths():
     if os.environ.get("ER_ERSC_DLL_REFERENCE"):
         reference = os.environ["ER_ERSC_DLL_REFERENCE"]
     return installed, reference
-
-
-def load(which):
-    marker = BUILD_MARKERS.get(which)
-    if marker is None:
-        raise SystemExit(f"unknown --build {which!r}; known: {', '.join(sorted(BUILD_MARKERS))}")
-    found = available_builds()
-    path = found.get(which)
-    if not path:
-        have = ", ".join(f"{k}={v}" for k, v in sorted(found.items())) or "none"
-        raise SystemExit(
-            f"no ersc.dll carrying {marker!r} was found.\n"
-            f"  builds present: {have}\n"
-            "  archive a copy at vendor-archive/seamless/ersc-<version>.dll, or point\n"
-            "  ER_ERSC_DLL / ER_ERSC_DLL_REFERENCE at it."
-        )
-    with open(path, "rb") as handle:
-        return Pe(handle.read()), path
 
 
 def _md():
@@ -204,9 +162,9 @@ def find_string(pe, text, encoding="ascii"):
     needle = text.encode(encoding if encoding != "utf16" else "utf-16le")
     hits, at = [], pe.image.find(needle)
     while at != -1 and len(hits) < 64:
-        for _, vsize, vaddr, rsize, rptr, _ in pe.sections:
-            if rptr <= at < rptr + rsize:
-                hits.append(BASE + vaddr + (at - rptr))
+        for sec in pe.sections:
+            if sec.raw_off <= at < sec.raw_off + sec.raw_size:
+                hits.append(BASE + sec.rva + (at - sec.raw_off))
                 break
         at = pe.image.find(needle, at + 1)
     return hits
@@ -220,19 +178,7 @@ def pdata_entries(pe):
     an entry's index a build-independent fact about where a function sits in link order --
     evidence of a different kind from any byte pattern.
     """
-    import struct
-
-    for name, vsize, _, _, rptr, _ in pe.sections:
-        if name != ".pdata":
-            continue
-        out = []
-        for index in range(vsize // 12):
-            begin, end, _unwind = struct.unpack_from("<III", pe.image, rptr + 12 * index)
-            if begin == 0:
-                break
-            out.append((begin, end))
-        return out
-    return []
+    return pe.pdata_section_entries()
 
 
 def size_signature_matches(old_entries, new_entries, rva, radius=4):
@@ -479,7 +425,7 @@ def body_diff_all(old, new):
 def selftest():
     failures = []
     payload = bytes([0xF3, 0x0F, 0x1E, 0xFA, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0xC3])
-    image, va = LOC.synth_pe(payload, payload)
+    image, va = EI.synth_pe(payload, payload)
     pe = Pe(image)
     if find_bytes(pe, "f3 0f 1e fa 56 57") != [va]:
         failures.append("find_bytes did not return exactly the .text hit")

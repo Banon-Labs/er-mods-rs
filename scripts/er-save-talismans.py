@@ -26,15 +26,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import struct
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location("save_slot_oracle", HERE / "save-slot-oracle.py")
-assert _spec and _spec.loader
-oracle = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(oracle)
+sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
+
+oracle = er_sibling.load("save-slot-oracle.py")
 
 MD5_LEN = 0x10
 GAITEM_COUNT = 0x1400

@@ -28,9 +28,10 @@ import os
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_spec = importlib.util.spec_from_file_location("disas_ersc", os.path.join(_HERE, "disas-ersc.py"))
-_disas = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_disas)
+sys.path.insert(0, _HERE)
+import er_sibling  # noqa: E402
+
+_disas = er_sibling.load("disas-ersc.py")
 Image = _disas.Image
 DEFAULT_DLL = _disas.DEFAULT_DLL
 

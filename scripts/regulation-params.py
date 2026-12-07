@@ -9,6 +9,12 @@ key or a format change fails loudly rather than producing plausible garbage.
 
     python3 scripts/regulation-params.py EquipParamWeapon
     python3 scripts/regulation-params.py --contains 16110217 EquipParamWeapon
+    python3 scripts/regulation-params.py --selftest
+
+Other scripts import it for the stages (`decrypt`, `dcx_unpack`, `bnd4_entries`, `load_files`,
+`load_param`, `param_key`) and the row readers (`param_row_ids`, `param_row_index`,
+`param_row_slices`); check-starting-classes.py, a check.sh gate, is one of them, so those
+names are an interface.
 
 Field names need a paramdef this does not have. Row IDS do not, which is what
 makes this enough to answer "is this id a row at all" -- the question that
@@ -141,6 +147,147 @@ def param_row_ids(param):
     return [struct.unpack_from("<i", param, 0x40 + index * 24)[0] for index in range(row_count)]
 
 
+def param_row_index(param):
+    """Stage 4: PARAM row index -> ([(id, data_offset)], ParamdefDataVersion), in file order."""
+    row_count = struct.unpack_from("<H", param, 0x0A)[0]
+    data_version = struct.unpack_from("<H", param, 0x08)[0]
+    rows = []
+    for index in range(row_count):
+        base = 0x40 + index * 24
+        rows.append((
+            struct.unpack_from("<i", param, base)[0],
+            struct.unpack_from("<q", param, base + 8)[0],
+        ))
+    return rows, data_version
+
+
+def param_row_slices(param):
+    """Stage 4: PARAM rows as [(id, row_bytes, row_size)], in file order.
+
+    The row size is not stored in the PARAM; it is the smallest gap between consecutive row
+    data offsets. A PARAM with fewer than two rows has no gap and yields an empty list.
+    """
+    row_count = struct.unpack_from("<H", param, 0x0A)[0]
+    # Row index entry, 24 bytes: id<i, pad<i, dataOffset<q, nameOffset<q.
+    index = [struct.unpack_from("<iiqq", param, 0x40 + i * 24) for i in range(row_count)]
+    offsets = sorted(offset for _, _, offset, _ in index)
+    if len(offsets) < 2:
+        return []
+    row_size = min(b - a for a, b in zip(offsets, offsets[1:]))
+    return [(row_id, param[off : off + row_size], row_size) for row_id, _, off, _ in index]
+
+
+def locate_regulation():
+    """The installed regulation.bin as a Path.
+
+    ER_REGULATION_BIN (the file) wins, then ER_GAME_DIR (the directory holding it), then the
+    two Steam library roots this machine has used. Exits naming every place it looked.
+    """
+    from pathlib import Path
+
+    explicit = os.environ.get("ER_REGULATION_BIN")
+    if explicit:
+        return Path(explicit)
+    game_dir = os.environ.get("ER_GAME_DIR")
+    if game_dir:
+        return Path(game_dir) / "regulation.bin"
+    home = Path.home()
+    candidates = [
+        home / ".local/share/Steam/steamapps/common/ELDEN RING/Game/regulation.bin",
+        home / ".steam/steam/steamapps/common/ELDEN RING/Game/regulation.bin",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise SystemExit(
+        "regulation.bin not found; set ER_REGULATION_BIN or ER_GAME_DIR. Looked in:\n  "
+        + "\n  ".join(str(c) for c in candidates)
+    )
+
+
+def load_files(regulation=None):
+    """Stages 1-3 in one call: {BND4 entry name: PARAM bytes}."""
+    return bnd4_entries(dcx_unpack(decrypt(str(regulation or DEFAULT_REGULATION))))
+
+
+def param_key(files, stem, ignore_case=False):
+    """The BND4 entry name whose basename is `<stem>.param`, or None.
+
+    Entry names are Windows paths (`N:\\GR\\data\\Param\\param\\GameParam\\NpcParam.param`), so
+    the basename is taken by hand: `os.path.basename` does not split on a backslash here.
+    """
+    stem = stem.removesuffix(".param")
+    if ignore_case:
+        stem = stem.lower()
+    for name in files:
+        base = name.replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".param")
+        if (base.lower() if ignore_case else base) == stem:
+            return name
+    return None
+
+
+def load_param(param_name, regulation=None, cache_dir=None):
+    """One PARAM's bytes. With `cache_dir`, the blob is kept there as `<name>.param` and reused.
+
+    The cache is keyed by the param name alone, so a cache_dir must not outlive a regulation
+    update; callers put it under $TMPDIR.
+    """
+    cache = None
+    if cache_dir:
+        os.makedirs(cache_dir, exist_ok=True)
+        cache = os.path.join(cache_dir, param_name + ".param")
+        if os.path.exists(cache):
+            return open(cache, "rb").read()
+    files = load_files(regulation)
+    key = param_key(files, param_name)
+    if key is None:
+        raise SystemExit(f"{param_name} not in regulation ({len(files)} params)")
+    if cache:
+        open(cache, "wb").write(files[key])
+    return files[key]
+
+
+def selftest():
+    """Exercise the row readers and the entry lookup on synthetic bytes; no regulation needed."""
+    rows = [(10, bytes(range(8))), (20, bytes(range(8, 16))), (7, bytes(range(16, 24)))]
+    data_start = 0x40 + len(rows) * 24
+    param = bytearray(data_start + 8 * len(rows))
+    struct.pack_into("<H", param, 0x08, 9)
+    struct.pack_into("<H", param, 0x0A, len(rows))
+    for i, (row_id, body) in enumerate(rows):
+        off = data_start + 8 * i
+        struct.pack_into("<iiqq", param, 0x40 + i * 24, row_id, 0, off, 0)
+        param[off : off + 8] = body
+    param = bytes(param)
+    failures = []
+
+    def check(label, got, want):
+        if got != want:
+            failures.append(f"{label}: got {got!r}, want {want!r}")
+
+    check("param_row_ids", param_row_ids(param), [10, 20, 7])
+    index, version = param_row_index(param)
+    check("param_row_index ids", [r for r, _ in index], [10, 20, 7])
+    check("param_row_index offsets", [o for _, o in index], [data_start, data_start + 8, data_start + 16])
+    check("param_row_index version", version, 9)
+    check("param_row_slices", param_row_slices(param), [(r, b, 8) for r, b in rows])
+    one = bytearray(param)
+    struct.pack_into("<H", one, 0x0A, 1)
+    check("param_row_slices one row", param_row_slices(bytes(one)), [])
+    files = {"N:\\GR\\data\\Param\\param\\GameParam\\NpcParam.param": b"n",
+             "N:\\GR\\data\\Param\\param\\GameParam\\EquipParamGoods.param": b"g"}
+    check("param_key exact", param_key(files, "NpcParam"), next(iter(files)))
+    check("param_key suffix", param_key(files, "NpcParam.param"), next(iter(files)))
+    check("param_key case", param_key(files, "npcparam"), None)
+    check("param_key ignore_case", param_key(files, "equipparamgoods", ignore_case=True),
+          list(files)[1])
+    check("param_key absent", param_key(files, "Magic"), None)
+    for line in failures:
+        print("FAIL", line)
+    print(f"regulation-params selftest: {'FAILED' if failures else 'ok'} ({11 - len(failures)}/11)")
+    return 1 if failures else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("params", nargs="*", default=["EquipParamWeapon"],
@@ -151,7 +298,11 @@ def main():
     parser.add_argument("--write-ids", metavar="DIR",
                         help="write <param>.ids, one row id per line, into DIR")
     parser.add_argument("--list", action="store_true", help="list every param in the regulation and exit")
+    parser.add_argument("--selftest", action="store_true",
+                        help="check the row readers on synthetic bytes (no regulation needed)")
     args = parser.parse_args()
+    if args.selftest:
+        return selftest()
 
     files = bnd4_entries(dcx_unpack(decrypt(args.regulation)))
     if args.list:

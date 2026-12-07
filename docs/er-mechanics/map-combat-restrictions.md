@@ -50,7 +50,7 @@ numbers or mid-instruction noise.
 |---|---|---|---|
 | `0x1403daa90` (gate at `0x1403dac29`) | `FUN_1403daa80(PadManipulator*, FD4Time*)`, the player pad manipulator update | `CSChrActionRequestModule::SetDisabledInputState` (`0x1404080e0`) is called with action types 0, 1, 2, 3 (R1, R2, L1, L2) and `true` | VERIFIED |
 | `0x1404fac00` | `CS::SpecialEffect::CanUseMagic` `0x1404f9e30` | returns false for a spell with `MagicParam` byte +0x32 bit 6 (`isUseNoAttackRegion`) clear | VERIFIED (1.16.2 decompile, 1.17 paired by function map) |
-| `0x1404faae0` | `CanUseGoods(SpecialEffect*, int)` `0x1404f9d10` | returns false for goods with `EquipParamGoods` byte +0x74 bit 0 (`isUseNoAttackRegion`, default 1) clear | VERIFIED (same) |
+| `0x1404faae0` | `CanUseGoods(SpecialEffect*, int)` `0x1404f9d10` | returns false for goods with `EquipParamGoods` byte +0x73 bit 0 (`isUseNoAttackRegion`, default 1) clear | VERIFIED (1.16.2 `0x1404f9de4` `movzbl 0x73(%rdx),%eax; and $0x1,%eax`, then state 0x1c9 at `0x1404f9def`; an earlier +0x74 came from a paramdef layout one byte off in this param) |
 | `0x140773900` | `CSFeManImp::UpdatePlayerComponents` `0x140772a80` | left/right weapon slots and the spell slot get their disabled HUD state | VERIFIED call, INFERRED meaning of the HUD flags |
 | `0x140771a20` | `FUN_140770ba0(CSFeManImp*)` | the spirit-ash summon prompt is not raised | VERIFIED call, INFERRED meaning |
 
@@ -182,8 +182,8 @@ an EMEVD `Set Character Team Type` changes any of these NPCs at runtime.
 # SpEffect row and the only stateInfo 457 row
 python3 /home/banon/projects/er-mods-rs/scripts/er-param-read.py SpEffectParam --where stateInfo=457 --names
 # field offsets of the two isUseNoAttackRegion bits
-python3 /home/banon/projects/er-mods-rs/scripts/paramdef-field-offset.py MagicParam isUseNoAttackRegion
-python3 /home/banon/projects/er-mods-rs/scripts/paramdef-field-offset.py EquipParamGoods isUseNoAttackRegion
+python3 /home/banon/projects/er-mods-rs/scripts/er-param-read.py MagicParam --layout --fields isUseNoAttackRegion
+python3 /home/banon/projects/er-mods-rs/scripts/er-param-read.py EquipParamGoods --layout --fields isUseNoAttackRegion
 # every 0x1c9 immediate in 1.17.1
 ER_DEOBF_BIN=eldenring-deobf-1.17.1.bin python3 /home/banon/projects/er-mods-rs/scripts/find-deobf-bytes.py 'ba c9 01 00 00'
 # the pad manipulator gate

@@ -74,7 +74,6 @@ import subprocess
 import sys
 import time
 import threading
-import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -82,6 +81,7 @@ sys.path.insert(0, str(HERE))
 # The repo's sleepless waits: inotify on a directory, and a pidfd wait as the bounded fallback.
 import er_run_lib  # noqa: E402
 from er_artifact_env import ARTIFACT_ENV, artifact_env  # noqa: E402
+import planner_api  # noqa: E402
 REPO = HERE.parent
 HOME = pathlib.Path.home()
 STEAM = HOME / ".local/share/Steam"
@@ -91,12 +91,11 @@ SHOTS_ROOT = pathlib.Path(os.environ.get("ER_PORTRAIT_SHOTS", HOME / ".cache/er-
 PLANNER_SCRIPTS = pathlib.Path(
     os.environ.get("ER_NPC_PLANNER_SCRIPTS", REPO / ".worktrees/pr-npc-planner/scripts")
 )
-LOGIN_CODE = HOME / ".config/er-mods-rs/planner-login-code"
+LOGIN_CODE = planner_api.LOGIN_CODE
 ME3_PROFILE = os.environ.get("ME3_PROFILE", str(HOME / "Elden/all-mods-enabled.me3"))
 LAUNCHER = HOME / "Elden/launch.sh"
 APP_ID = 1245620
-PLANNER_SITE = "https://er-build-planner.nyasu.business/?b="
-PLANNER_API = "https://er-inventory-api.nyasu.business/inventories"
+PLANNER_SITE = planner_api.PLANNER
 IMAGE_HOST = "https://steamuserimages-a.akamaihd.net/ugc/"
 SHOTS = ("body", "portrait", "face_three_quarter", "face_profile")
 # The current version of each shot. Raising one retakes that shot on every page already filled,
@@ -673,9 +672,7 @@ class Planner:
     def public(build_id: str) -> dict:
         """One build as anyone reads it: a single unauthenticated `GET`, not the account listing,
         which is every build on the account and cost 10 s a call (measured 2026-10-13)."""
-        req = urllib.request.Request(f"{PLANNER_API}/{build_id}", headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=20) as response:
-            return json.load(response)
+        return planner_api.get_build(build_id, user_agent="Mozilla/5.0")
 
     def write(self, build: dict, images: list[dict], state: "State | None" = None) -> None:
         """Store `images` on `build`, whose `data` the listing at start-up already fetched.
