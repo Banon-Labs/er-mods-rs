@@ -27,8 +27,9 @@ or workflow run in a clause whose sentence names CI or a PR. A PR number alone i
 "The fix for #<n> is still in progress" is about the work, not its checks. A report that CI
 finished, passing or failing, has no such predicate. Quoted text (fenced code, `> ` block quotes, double-quoted spans, backtick spans)
 is folded away before matching, so quoting the injection or the user is not a claim. A negated
-predicate ("nothing is still running", "nothing in it is still running", "none pending") and "pending
-review" are not claims. A clause about a local task (a push, a build, a subagent, a background task
+predicate ("nothing is still running", "nothing in it is still running", "none pending"), "pending
+review" and "pending" in front of a commit, push or authorization ("the next pending commit") are not
+claims. A clause about a local task (a push, a build, a subagent, a background task
 id) is not a CI claim, nor is one that says nothing was pushed or committed ("Nothing is pushed, so
 CI has not started").
 
@@ -94,7 +95,12 @@ SOFT_SUBJECT_RE = re.compile(
     r"|\bstages?\b|" + CODE_TOKEN,
     re.IGNORECASE,
 )
-PR_REF_RE = re.compile(r"(?:\bPR\s*#?|\bpull\s+request\s+#?|(?<![\w/])#)(\d{1,6})\b", re.IGNORECASE)
+# A bare number counts as a PR only as the possessive of CI's own things: "717's checks are pending".
+PR_REF_RE = re.compile(
+    r"(?:\bPR\s*#?|\bpull\s+request\s+#?|(?<![\w/])#"
+    r"|(?<![\w/.#])(?=\d{1,6}['’]s\s+(?:CI|checks?|jobs?|runs?)\b))(\d{1,6})\b",
+    re.IGNORECASE,
+)
 # Words that make a clause about a local task, not about CI, unless the clause says CI outright.
 LOCAL_RE = re.compile(
     r"\b(?:push|pushes|pushing|build|builds|building|subagent|agent|task|monitor|local|pre-push"
@@ -126,9 +132,15 @@ RUNNING_RE = re.compile(
     r"jobs?\b|PR\b|#\d|results\b|" + CODE_TOKEN + r")",
     re.IGNORECASE,
 )
-# "pending review", "pending your merge": a PR's state, not CI's.
+# "pending review", "pending your merge": a PR's state, not CI's. So is "pending" in front of a
+# local thing waiting on the user: "The next pending commit is the `main` merge into `x` (PR <n>)"
+# is a commit waiting on `authorize commit` (2026-12-06: that closer was halted, because the bare
+# `pending` matched and its backtick spans read as job names in a sentence naming a PR). "The
+# pending checks on the PR" keeps its CI noun and stays a claim.
 NOT_CI_PENDING_RE = re.compile(
-    r"\bpending\s+(?:a\s+|the\s+|your\s+|user\s+|human\s+)?(?:review|approval|merge|undraft|decision)",
+    r"\bpending\s+(?:a\s+|the\s+|your\s+|user\s+|human\s+)?(?:review|approval|merge|undraft|decision"
+    r"|authori[sz]|commits?\b|push(?:es)?\b|changes?\b|edits?\b|fix(?:es)?\b|work\b|items?\b"
+    r"|questions?\b|asks?\b|repl(?:y|ies)\b)",
     re.IGNORECASE,
 )
 # "waiting on your `authorize commit`": the user, not CI.
@@ -298,6 +310,11 @@ CLAIMS = [
     "CI has not failed, but `cargo-test` is still running.",
     "Nothing failed and `cargo-test` on #632 is still running.",
     "The checks on PR #632 are still pending.",
+    # 2026-12-06: the real claims the pending-commit exemption must leave alone.
+    "CI is pending on #717.",
+    "Checks are still running for PR 717.",
+    "717's checks are pending.",
+    "The pending checks on #717 are `compiles` and `cargo-test`.",
 ]
 
 NOT_CLAIMS = [
@@ -339,6 +356,13 @@ NOT_CLAIMS = [
     "PR #630 is open and your merge is pending.",
     "CI on #630 finished with every job green, so nothing in it is still running.",
     "Nothing is pushed, so CI has not started.",
+    # 2026-12-06, verbatim: a local commit waiting on the user's `authorize commit`, beside a PR
+    # number and backtick spans that read as job names.
+    "The `main` merge into `chore/remove-docs-plans` (PR 716) is committed. The next pending commit "
+    "is the `main` merge into `chore/remove-docs-agents` (PR 717), staged in "
+    "`/home/banon/projects/er-mods-rs/.worktrees/remove-docs-agents`.\n\nauthorize commit",
+    "The pending authorization for `fix/x` (PR 717) is `authorize commit`.",
+    "Two pending commits remain for #717: `a1` and `b2`.",
 ]
 
 P630, P628, P612 = frozenset({"630"}), frozenset({"628"}), frozenset({"612"})
@@ -509,6 +533,9 @@ def selftest() -> int:
         assert got == (want_ok, want_pr), f"{cmd!r}: got {got}, want {(want_ok, want_pr)}"
         n += 1
     assert claimed_prs(INSTANCE) == {"630"}, claimed_prs(INSTANCE)
+    assert claimed_prs("717's checks are pending.") == {"717"}
+    assert claimed_prs("It took 3's worth of tries.") == set()
+    n += 2
     assert follows("gh pr checks 630 --watch", {"630"})
     assert not follows("gh pr checks 631 --watch", {"630"}), "a watcher of another PR follows nothing claimed"
     assert follows("gh pr checks --watch", {"630"}), "the current branch's PR is not knowable offline"
