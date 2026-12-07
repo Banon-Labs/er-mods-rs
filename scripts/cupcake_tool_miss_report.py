@@ -19,7 +19,7 @@ and `.cupcake/policies/claude/no_product_work_before_tool_fix.rego` refuses the 
 commit guards read it (`cupcake_push_authorization.last_prompt` and its `prompt_text`): only a
 message the user typed counts, never assistant text, a system reminder or a task notification. When
 the dispatch's own line is not in the transcript yet, the chain is read from its newest entry
-instead (`prompt_at_head`).
+instead (`cupcake_push_authorization.prompt_for_call` and `prompt_at_head`).
 
 Fails open (prints nothing) on any error, a subagent's call, or a transcript it cannot read: this
 guard refuses work, and a broken reader must not wedge every dispatch.
@@ -99,53 +99,6 @@ def selftest() -> int:
 LOCATE_DEADLINE_SECONDS = 1.0
 
 
-def prompt_at_head(shared, path: str) -> tuple[str, str]:
-    """(uuid, text) of the last genuine prompt on the chain ending at the newest main-chain entry.
-
-    What is on disk while the dispatch's hooks run is the conversation up to this turn, and the
-    pending call descends from its newest main-chain entry. The walk keeps the push reader's rules:
-    only an entry its `prompt_text` accepts counts, a compaction summary ends the walk, and a
-    repeated uuid refuses.
-    """
-    transcript = shared.Transcript(path)
-    transcript.refresh()
-    entries = transcript.entries()
-    by_uuid: dict[str, dict] = {}
-    for e in entries:
-        uid = e.get("uuid")
-        if isinstance(uid, str):
-            if uid in by_uuid:
-                raise shared.Refused("the transcript repeats an entry uuid, so it cannot be trusted")
-            by_uuid[uid] = e
-    node = next((e for e in reversed(entries)
-                 if isinstance(e.get("uuid"), str) and not e.get("isSidechain")), None)
-    seen: set[str] = set()
-    while node is not None:
-        uid = node["uuid"]
-        if uid in seen:
-            break
-        seen.add(uid)
-        text = shared.prompt_text(node)
-        if text is not None:
-            return uid, text
-        if node.get("type") == "user" and node.get("isCompactSummary"):
-            break
-        parent = node.get("parentUuid")
-        node = by_uuid.get(parent) if isinstance(parent, str) else None
-    raise shared.Refused("no message typed by the user precedes this tool call")
-
-
-def prompt_for_call(shared, path: str, tool_use_id: str, deadline: float) -> tuple[str, str]:
-    """The prompt this dispatch answers: from its own line when that lands by `deadline`, else from
-    the chain's head. Every refusal other than the line being missing stands."""
-    try:
-        return shared.last_prompt(path, tool_use_id, deadline)
-    except shared.Refused as r:
-        if "not in the transcript" not in r.reason:
-            raise
-    return prompt_at_head(shared, path)
-
-
 def main() -> int:
     if sys.argv[1:] == ["--selftest"]:
         return selftest()
@@ -165,10 +118,10 @@ def main() -> int:
         import cupcake_push_authorization as shared
 
         if isinstance(tool_use_id, str) and tool_use_id:
-            _uuid, text = prompt_for_call(shared, path, tool_use_id,
-                                          started + LOCATE_DEADLINE_SECONDS)
+            _uuid, text = shared.prompt_for_call(path, tool_use_id,
+                                                 started + LOCATE_DEADLINE_SECONDS)
         else:
-            _uuid, text = prompt_at_head(shared, path)
+            _uuid, text = shared.prompt_at_head(path)
     except Exception:  # noqa: BLE001 -- fail open, see the module docstring
         return 0
     snippet = " ".join(text.split())[:160].replace("|", "/")

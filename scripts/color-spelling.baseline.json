@@ -1,7 +1,5 @@
 {
   "_reasons": {
-    ".agents/skills/improve-codebase-architecture/HTML-REPORT.md": "Vendored skill: skills-lock.json:94 pins it to mattpocock/skills, so its prose belongs to that repo and a local respelling is overwritten by the next skill update.",
-    ".agents/skills/prototype/UI.md": "Vendored skill: skills-lock.json:118 pins it to mattpocock/skills, so its prose belongs to that repo and a local respelling is overwritten by the next skill update.",
     ".cupcake/tests/corpus/correction_prompts.jsonl": "A corpus of the user's typed prompts, kept verbatim because the correction classifier is tested on exactly what was typed.",
     "AGENTS.md": "Both name the rule this gate enforces, in its Conventions & Patterns entry: the banned spelling itself, and the `colour_levels` key the entry lists as a contract.",
     "crates/er-build-import-core/build.rs": "1 of 3 is a contract: the `\"colour\"` match arm at build.rs:60 is the planner's own layout `type` string, read from data/planner-sliders-layout.json at build.rs:22. The `Colour` variant name (build.rs:60, :66) is ours and deprecable.",
@@ -15,8 +13,6 @@
     "scripts/planner-face-hex.py": "3 of 4 are a contract: the layout `type` value at planner-face-hex.py:51 and the `skinColour` key at :83 and :85 come from the planner's layout table. The label at :89 is ours."
   },
   "files": {
-    ".agents/skills/improve-codebase-architecture/HTML-REPORT.md": 2,
-    ".agents/skills/prototype/UI.md": 2,
     ".claude/skills/tail-build-task/SKILL.md": 2,
     ".cupcake/policies/claude/no_future_tense_commitment.rego": 1,
     ".cupcake/tests/corpus/correction_prompts.jsonl": 1,
@@ -107,9 +103,6 @@
     "crates/er-shaderkit/tests/fixtures/ubo_probe_ps.hlsl": 1,
     "crates/er-target-bars/src/art.rs": 11,
     "crates/er-target-bars/src/model.rs": 2,
-    "docs/plans/er-shader-editor-vertex.md": 1,
-    "docs/plans/er-shader-editor.md": 30,
-    "docs/plans/invasion-warp-banner-and-config.md": 1,
     "docs/recon/npc-summons-addresses.tsv": 1,
     "scripts/check-me3-dll-catalog.py": 1,
     "scripts/check-shader-editor-probe.py": 74,

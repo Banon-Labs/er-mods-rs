@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
-GADGET = "127.0.0.1:27042"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_frida  # noqa: E402 -- sibling module, found through the line above
 ACCESSOR = "SteamAPI_SteamMatchmaking_v009"
 
 #: The keys that decide whether a lobby is reachable by a Seamless invasion query. Taken from the
@@ -210,7 +212,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--session", help="Seamless session pointer, hex")
     ap.add_argument("--span", type=lambda v: int(v, 0), default=0x400)
-    ap.add_argument("--gadget", default=GADGET)
+    ap.add_argument("--gadget", default=None,
+                    help="attach through a frida-gadget at this address instead of the prefix server")
     ap.add_argument("--dump", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
@@ -226,10 +229,9 @@ def main() -> int:
         print("ERROR: run under `uv run --with frida python3`", file=sys.stderr)
         return 7
     try:
-        device = frida.get_device_manager().add_remote_device(args.gadget)
-        session = device.attach("Gadget")
+        _device, session = er_frida.attach(gadget=args.gadget)
     except Exception as exc:
-        print(f"ERROR: gadget unreachable: {exc}", file=sys.stderr)
+        print(f"ERROR: frida unreachable: {exc}", file=sys.stderr)
         return 3
 
     script = session.create_script(AGENT)

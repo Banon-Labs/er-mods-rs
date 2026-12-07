@@ -17,7 +17,14 @@ Usage:
                                       [--out F.json] [transcript.jsonl ...]
     python3 scripts/cupcake_replay.py --diff OLD.json NEW.json
     python3 scripts/cupcake_replay.py paragraphs [--limit N] [--examples N] [transcript.jsonl ...]
+    python3 scripts/cupcake_replay.py raw --signals A,B [--root DIR] [--per N] [--out F.json]
+                                      [transcript.jsonl ...]
     python3 scripts/cupcake_replay.py --selftest
+
+`raw` keeps every named signal's stdout byte for byte at every boundary instead of a verdict, so a
+refactor of shared helpers can show it moved nothing: replay the old tree with `--root` (a `git
+archive` of the base commit) and the checkout without it, then `--diff` the two files. It runs the
+signals in this process over the same windows as window mode.
 
 With no transcripts it reads the guard's default number of newest `*.jsonl` in the main checkout's
 Claude Code project directory (`cupcake_turn_scan.default_transcript_dir`, so a worktree replays the
@@ -30,7 +37,8 @@ Two ways a boundary is replayed, per guard:
           way the hook runs it. Older events fall outside the window, which can only make a guard
           fire more than in production -- the safe direction for a false-positive count. `--fast`
           runs the same window in this process instead: the signal's python body is lifted out of
-          its `python3 - <<'PY'` wrapper and executed with `cupcake_turn_scan`'s transcript loader
+          its `python3 - <<'PY'` wrapper (or its `cupcake_stop_signal.py` call is made here, for a
+          signal that hands its work to that runner) and executed with `cupcake_turn_scan`'s loader
           stubbed to hand back the window -- same code, same facts line, 2,000 boundaries in seconds
           rather than ten minutes. It was compared with the subprocess path on a whole transcript for
           described-next-step; the subprocess path stays the default because it proves the wrapper
@@ -75,8 +83,10 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import io
+import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -367,16 +377,33 @@ def boundaries(lines: list[str], rule: str) -> list[int]:
 # --- running a signal -------------------------------------------------------------------------
 
 
+# A signal that hands its work to `scripts/cupcake_stop_signal.py <module> [<function>]`.
+RUNNER_RE = re.compile(
+    r'^python3 "\$root/scripts/cupcake_stop_signal\.py" ([A-Za-z_]\w*)(?: ([A-Za-z_]\w*))? 2>/dev/null \|\| true$',
+    re.MULTILINE)
+HEREDOC_RE = re.compile(r"^python3 - <<'PY'.*$", re.MULTILINE)
+
+
 def signal_body(path: Path) -> object:
-    """The signal's python program between `python3 - <<'PY'` and the closing `PY`, compiled.
+    """The signal's python program, compiled: the body between `python3 - <<'PY'` and the closing
+    `PY`, or a call of `cupcake_stop_signal.run(<module>, <function>)` for a signal that execs the
+    shared runner.
 
     Lifting it rather than copying it is the point: a copy is a second rule that drifts, and a
-    replay exists to measure the rule that ships.
+    replay exists to measure the rule that ships. Only a heredoc that opens a line counts, so a
+    pattern quoting `python3 - <<'PY'` inside the program is not taken for a second one.
     """
     text = path.read_text(encoding="utf-8")
-    if text.count("python3 - <<'PY'") != 1:
+    heredocs = list(HEREDOC_RE.finditer(text))
+    if not heredocs:
+        runner = RUNNER_RE.search(text)
+        if runner is None:
+            raise SystemExit(f"{path.name} holds no python heredoc and runs no cupcake_stop_signal module")
+        call = f"import cupcake_stop_signal as _runner\n_runner.run({runner.group(1)!r}, {runner.group(2)!r})\n"
+        return compile(call, str(path), "exec")
+    if len(heredocs) != 1:
         raise SystemExit(f"{path.name} holds other than one python heredoc; replay it without --fast")
-    start = text.index("\n", text.index("python3 - <<'PY'")) + 1
+    start = heredocs[0].end() + 1
     return compile(text[start:text.rindex("\nPY")], str(path), "exec")
 
 
@@ -567,6 +594,75 @@ def diff(old_path: str, new_path: str) -> int:
     return 0
 
 
+# --- raw: every signal's stdout, for a refactor that must not move one byte ----------------------
+
+
+def use_root(root: Path) -> Path:
+    """Run the signals and helpers of another checkout (an exported baseline) in this process."""
+    global scan
+    root = root.resolve()
+    for name in [m for m in sys.modules if m.startswith("cupcake_") and m != "cupcake_replay"]:
+        del sys.modules[name]
+    sys.path.insert(0, str(root / "scripts"))
+    os.environ["CUPCAKE_SIGNAL_REPO_ROOT"] = str(root)
+    scan = importlib.import_module("cupcake_turn_scan")
+    return root / ".cupcake" / "signals"
+
+
+def run_raw(code: object) -> str:
+    """A lifted signal body's exact stdout; a raise is recorded, since a crash is a verdict too."""
+    captured = io.StringIO()
+    real_stdout = sys.stdout
+    sys.stdout = captured
+    try:
+        exec(code, {"__name__": "__main__"})
+    except SystemExit:
+        pass
+    except Exception as exc:  # noqa: BLE001 -- production fails open here; the replay records it
+        captured.write(f"\n<raised {type(exc).__name__}>")
+    finally:
+        sys.stdout = real_stdout
+    return captured.getvalue()
+
+
+def replay_raw(signals: list[str], signal_dir: Path, paths: list[str], window: int, per: int) -> dict:
+    """Each boundary's window, run through every named signal in this process, output kept verbatim.
+
+    No loader is stubbed: the window is written as the session transcript and the hook event names
+    it, so a signal that reads the file itself (from the end, or line by line) reads it too. What
+    runs is measured from the process table at Stop, which a replay cannot have, so
+    `cupcake_session_tasks.hook_report` stands in nothing, as `--live off` does for idle-hold.
+    """
+    try:
+        tasks = importlib.import_module("cupcake_session_tasks")
+        tasks.hook_report = lambda *_a, **_k: None
+    except Exception:  # noqa: BLE001 -- a checkout without it has no signal reading it
+        pass
+    codes = {name: signal_body(signal_dir / name) for name in signals if (signal_dir / name).is_file()}
+    for name in sorted(set(signals) - set(codes)):
+        print(f"{name}: no such signal in {signal_dir}, skipped", flush=True)
+    hits: dict[str, dict] = {}
+    total = 0
+    with tempfile.TemporaryDirectory() as home:
+        runner = WindowRunner(home, window)
+        for path in paths:
+            lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+            cuts = boundaries(lines, "prompts")
+            cuts = cuts[-per:] if per else cuts
+            for boundary in cuts:
+                if not runner.write(lines, boundary):
+                    continue
+                total += 1
+                os.environ["CUPCAKE_SIGNAL_EVENT"] = json.dumps(
+                    {"hook_event_name": "Stop", "transcript_path": str(runner.fixture)})
+                for name, code in codes.items():
+                    out = run_raw(code)
+                    if out:
+                        hits[f"{name}|{Path(path).name[:8]}:{boundary}"] = {"arm": name, "kind": "out", "out": out}
+            print(f"{Path(path).name[:8]}: {len(cuts)} boundaries", flush=True)
+    return {"boundaries": total, "hits": hits, "errors": []}
+
+
 def default_transcripts(limit: int | None) -> list[str]:
     import glob
 
@@ -631,8 +727,30 @@ def selftest() -> int:
 
     for name, guard in GUARDS.items():
         case(f"{name}: signal exists", (SIGNALS / guard.signal).is_file(), guard.signal)
-        if guard.mode == "whole":
-            case(f"{name}: signal body lifts", signal_body(SIGNALS / guard.signal) is not None)
+        case(f"{name}: signal body lifts", signal_body(SIGNALS / guard.signal) is not None)
+
+    # A runner call lifts to that call; a heredoc quoted inside a program is not a second heredoc.
+    with tempfile.TemporaryDirectory() as tmp:
+        runner_sh = Path(tmp, "r.sh")
+        runner_sh.write_text('# runs cupcake_stop_signal.py with no module here\n'
+                             'python3 "$root/scripts/cupcake_stop_signal.py" cupcake_x stop_signal 2>/dev/null || true\n')
+        names = signal_body(runner_sh).co_names
+        case("a runner call lifts to cupcake_stop_signal.run", ("cupcake_stop_signal" in names, "run" in names),
+             (True, True))
+        program_sh = Path(tmp, "p.sh")
+        program_sh.write_text('python3 "$root/scripts/cupcake_stop_signal.py" cupcake_y 2>/dev/null || true\n')
+        case("a program call lifts too", "run" in signal_body(program_sh).co_names, True)
+        heredoc_sh = Path(tmp, "h.sh")
+        heredoc_sh.write_text("python3 - <<'PY' 2>/dev/null || true\nPAT = r\"python3 - <<'PY'\"\nprint(PAT)\nPY\n")
+        captured = io.StringIO()
+        real, sys.stdout = sys.stdout, captured
+        try:
+            exec(signal_body(heredoc_sh), {"__name__": "__main__"})
+        finally:
+            sys.stdout = real
+        case("a heredoc quoted inside the body lifts as one", captured.getvalue(), "python3 - <<'PY'\n")
+        case("run_raw keeps a raise as a verdict", run_raw(compile("print('x')\nraise KeyError", "t", "exec")),
+             "x\n\n<raised KeyError>")
 
     # Each verdict on a halting line, an exempt line and a stranger's line.
     samples = [
@@ -737,6 +855,9 @@ def main() -> int:
     ap.add_argument("--signal", type=Path,
                     help="replay this copy of the guard's signal instead (an older one, for a --diff)")
     ap.add_argument("--examples", type=int, default=6, help="paragraphs: example rows per list")
+    ap.add_argument("--signals", help="raw: comma-separated signal files under .cupcake/signals")
+    ap.add_argument("--root", type=Path, help="raw: run another checkout's signals and helpers")
+    ap.add_argument("--per", type=int, default=0, help="raw: only the last N boundaries of each transcript")
     ap.add_argument("--out", help="write {guard, boundaries, seconds, errors, hits} here as JSON")
     ap.add_argument("--diff", nargs=2, metavar=("OLD", "NEW"), help="compare two --out files")
     ap.add_argument("--selftest", action="store_true")
@@ -752,10 +873,24 @@ def main() -> int:
             print(f"  {name:24} {guard.mode:6} {guard.boundaries:7} newest {default:>3}  {guard.signal}"
                   + (f"  ({guard.note})" if guard.note else ""))
         print(f"  {'paragraphs':24} wall-of-text counting schemes, newest 6")
+        print(f"  {'raw':24} window  prompts newest  10  every --signals output, verbatim, for a --diff")
         return 0 if args.list else 2
     if args.guard == "paragraphs":
         paths = args.transcripts or default_transcripts(None if args.all else (args.limit or 6))
         return paragraphs(paths, args.examples)
+    if args.guard == "raw":
+        if not args.signals:
+            ap.error("raw needs --signals")
+        signal_dir = use_root(args.root) if args.root else SIGNALS
+        names = [s if s.endswith(".sh") else s + ".sh" for s in args.signals.split(",") if s]
+        paths = args.transcripts or default_transcripts(None if args.all else (args.limit or 10))
+        started = time.monotonic()
+        result = replay_raw(names, signal_dir, paths, args.window, args.per)
+        result = {"guard": "raw", **result, "seconds": round(time.monotonic() - started, 1)}
+        if args.out:
+            Path(args.out).write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
+        print(f"raw: {result['boundaries']} boundaries, {len(result['hits'])} outputs, {result['seconds']} s")
+        return 0
     guard = GUARDS.get(args.guard)
     if guard is None:
         ap.error(f"unknown guard {args.guard!r}; --list names them")

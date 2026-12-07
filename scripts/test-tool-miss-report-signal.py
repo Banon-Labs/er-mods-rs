@@ -119,6 +119,38 @@ def main() -> int:
         out = run_signal(event_for(tmp / "missing.jsonl", "toolu_f", PRODUCT), expect_line=False)
         check("an unreadable transcript fails open", out == "", out)
 
+        # The shared readers themselves (`cupcake_push_authorization.prompt_for_call` and
+        # `prompt_at_head`, which tool_miss_report and task_stop_waiting_agent both call).
+        sys.path.insert(0, str(SHARED.parent))
+        import time
+
+        import cupcake_push_authorization as shared
+
+        p = chain_after(REPORT, "toolu_g").write(tmp / "g.jsonl")
+        _uid, text = shared.prompt_for_call(str(p), "toolu_g", time.monotonic())
+        check("prompt_for_call reads the prompt from the call's own line", text == REPORT, text)
+        c = Chain()
+        c.human("score the claw builds")
+        c.say("Done.")
+        c.human(REPORT)
+        c.say("Dispatching.")
+        p = c.write(tmp / "h.jsonl")
+        _uid, text = shared.prompt_for_call(str(p), "toolu_absent", time.monotonic())
+        check("prompt_for_call falls back to the chain's head when the line is not on disk",
+              text == REPORT, text)
+        _uid, head = shared.prompt_at_head(str(p))
+        check("prompt_at_head walks back from the newest main-chain entry", head == REPORT, head)
+        c = Chain()
+        c.say("Nobody typed anything yet.")
+        p = c.write(tmp / "i.jsonl")
+        try:
+            shared.prompt_at_head(str(p))
+            refused = ""
+        except shared.Refused as r:
+            refused = r.reason
+        check("prompt_at_head refuses when no typed message precedes the call",
+              "no message typed by the user" in refused, refused)
+
         if shutil.which("cupcake") is None:
             print("SKIP end-to-end: cupcake not on PATH")
         else:

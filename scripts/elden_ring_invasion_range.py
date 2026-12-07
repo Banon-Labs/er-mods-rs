@@ -9,6 +9,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import er_run_lib  # noqa: E402 -- sibling module, found through the line above
+
 try:
     from compression import zstd as _stdlib_zstd
 except ImportError:
@@ -411,17 +414,7 @@ def scan_executable(exe_path: str | pathlib.Path) -> dict[str, SignatureMatch]:
 
 
 def find_pid(process_name: str) -> int | None:
-    wanted = process_name.lower()
-    for entry in PROC.iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            comm = (entry / "comm").read_text(errors="replace").strip().lower()
-        except OSError:
-            continue
-        if comm and (comm == wanted or wanted.startswith(comm) or comm.startswith(wanted[:15])):
-            return int(entry.name)
-    return None
+    return er_run_lib.find_pid_by_name(process_name)
 
 
 def read_process_memory(pid: int, address: int, size: int) -> bytes:

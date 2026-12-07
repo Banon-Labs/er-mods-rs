@@ -60,12 +60,7 @@ if not transcript:
     sys.exit(0)
 
 
-def assistant_text(ev):
-    out = []
-    for block in ev.get("message", {}).get("content", []) or []:
-        if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
-            out.append(block["text"])
-    return "\n".join(out)
+assistant_text = scan.assistant_text
 
 
 # Bucket assistant text into turns delimited by real user prompts and keep the last bucket that has

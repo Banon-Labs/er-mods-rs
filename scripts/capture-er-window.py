@@ -8,7 +8,12 @@ focusHistoryID. grim -g captures the validated ER window region only (never the 
 unrelated fallback window), so the artifact can be taken at the loading-screen-portrait/portrait-cover
 moment instead of at teardown.
 
-Usage: capture-er-window.py <out.jpg>
+`--full-res` keeps the capture at full resolution (no 854x480 downscale / quality-35 jpg) so
+on-screen menu and title text is legible, and writes grim's PNG straight to <out>. It also requires
+a running eldenring.exe and, when no window carries the exact class, falls back to the window owned
+by an eldenring.exe pid -- never to any other window or the desktop.
+
+Usage: capture-er-window.py [--full-res] <out.jpg|out.png>
 Exit 0 always (best-effort evidence; never fails the caller's runtime probe).
 """
 from __future__ import annotations
@@ -32,10 +37,15 @@ def hypr_clients(hyprctl: str) -> list[dict]:
         return []
 
 
-def find_er(clients: list[dict]) -> dict | None:
+def find_er(clients: list[dict], pids: set[int] | None = None) -> dict | None:
+    """The exact-class window; with `pids` (full-res mode), else the window one of them owns."""
     for c in clients:
         if str(c.get("class") or "") == WINDOW_CLASS:
             return c
+    if pids:
+        for c in clients:
+            if c.get("pid") in pids:
+                return c
     return None
 
 
@@ -51,8 +61,96 @@ def problems(w: dict) -> list[str]:
     return p
 
 
-def summary(w: dict) -> dict:
-    return {k: w.get(k) for k in ("class", "at", "size", "mapped", "hidden", "focusHistoryID", "fullscreen")}
+SUMMARY_KEYS = ("class", "at", "size", "mapped", "hidden", "focusHistoryID", "fullscreen")
+FULL_RES_SUMMARY_KEYS = ("class", "pid", "at", "size", "mapped", "hidden", "focusHistoryID", "fullscreen")
+
+
+def summary(w: dict, keys: tuple[str, ...] = SUMMARY_KEYS) -> dict:
+    return {k: w.get(k) for k in keys}
+
+
+def game_pids() -> set[int]:
+    """Every pid whose comm is exactly eldenring.exe (what `pgrep -x eldenring.exe` matched)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import er_run_lib
+
+        return set(er_run_lib.pids_by_comm("eldenring.exe"))
+    except Exception:
+        return set()
+
+
+def selftest() -> int:
+    """Window choice and fail-closed checks on recorded client lists, then both modes end to end
+    against stand-in `hyprctl` and `grim` programs in a temp dir (no compositor, no game)."""
+    import os
+    import stat
+    import tempfile
+
+    failures: list[str] = []
+
+    def check(label: str, ok: bool) -> None:
+        print(("  ok   " if ok else "  FAIL ") + label)
+        if not ok:
+            failures.append(label)
+
+    game = {"class": WINDOW_CLASS, "pid": 4242, "at": [0, 0], "size": [2560, 1440], "mapped": True,
+            "hidden": False, "focusHistoryID": 0, "address": "0xabc", "workspace": {"id": 3}}
+    other = {"class": "kitty", "pid": 7, "at": [0, 0], "size": [800, 600]}
+    by_pid = dict(game, **{"class": "wine-unnamed"})
+    check("the exact class wins over everything", find_er([other, game]) is game)
+    check("without pids no other window is ever chosen", find_er([other, by_pid]) is None)
+    check("full-res falls back to the window an eldenring.exe pid owns",
+          find_er([other, by_pid], {4242}) is by_pid)
+    check("full-res never falls back to a window no game pid owns", find_er([other], {4242}) is None)
+    check("a sane window has no problems", problems(game) == [])
+    check("unmapped, hidden and zero-size windows fail closed",
+          problems(dict(game, mapped=False, hidden=True, size=[0, 0])) == ["unmapped", "hidden", "bad_geometry"])
+    check("the full-res summary carries the pid", summary(game, FULL_RES_SUMMARY_KEYS)["pid"] == 4242
+          and "pid" not in summary(game))
+
+    global game_pids
+    real_game_pids = game_pids
+    real_argv, real_path = sys.argv, os.environ.get("PATH", "")
+    with tempfile.TemporaryDirectory() as raw:
+        bin_dir = Path(raw) / "bin"
+        bin_dir.mkdir()
+        clients = Path(raw) / "clients.json"
+        tools = {
+            "hyprctl": f'#!/bin/sh\n[ "$1" = clients ] && cat "{clients}"\nexit 0\n',
+            "grim": '#!/bin/sh\nfor last; do :; done\nprintf PNG > "$last"\n',
+        }
+        for name, body in tools.items():
+            path = bin_dir / name
+            path.write_text(body, encoding="utf-8")
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        os.environ["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+        try:
+            clients.write_text(json.dumps([other, by_pid]), encoding="utf-8")
+            game_pids = lambda: {4242}  # noqa: E731 -- a stand-in for the /proc lookup
+            shot = Path(raw) / "full.png"
+            sys.argv = ["capture-er-window.py", "--full-res", str(shot)]
+            main()
+            note = shot.with_suffix(".txt").read_text(encoding="utf-8")
+            check("full-res writes grim's capture to <out> without a downscale",
+                  shot.read_bytes() == b"PNG" and note.startswith("captured 0,0 2560x1440 -> full.png"))
+            game_pids = lambda: set()  # noqa: E731
+            sys.argv = ["capture-er-window.py", "--full-res", str(Path(raw) / "none.png")]
+            main()
+            check("full-res fails closed without an eldenring.exe",
+                  (Path(raw) / "none.txt").read_text(encoding="utf-8")
+                  == "capture fail-closed: no eldenring.exe process\n")
+            sys.argv = ["capture-er-window.py", str(Path(raw) / "low.jpg")]
+            main()
+            check("the default mode does not take a window by pid",
+                  (Path(raw) / "low.txt").read_text(encoding="utf-8").startswith(
+                      f"capture fail-closed: no window class={WINDOW_CLASS}"))
+        finally:
+            game_pids = real_game_pids
+            sys.argv = real_argv
+            os.environ["PATH"] = real_path
+    print(f"selftest: {len(failures)} failure(s)")
+    return 1 if failures else 0
 
 
 def main() -> int:
@@ -60,17 +158,32 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
         print(__doc__)
         return 0
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("er-window.jpg")
+    if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
+        return selftest()
+    args = sys.argv[1:]
+    full_res = "--full-res" in args
+    args = [a for a in args if a != "--full-res"]
+    out = Path(args[0]) if args else Path("er-window.png" if full_res else "er-window.jpg")
     note = out.with_suffix(".txt")
+    keys = FULL_RES_SUMMARY_KEYS if full_res else SUMMARY_KEYS
     hyprctl = shutil.which("hyprctl")
     grim = shutil.which("grim")
     if not hyprctl or not grim:
         note.write_text(f"capture skipped: missing tool hyprctl={hyprctl} grim={grim}\n")
         return 0
 
-    w = find_er(hypr_clients(hyprctl))
+    pids: set[int] | None = None
+    if full_res:
+        pids = game_pids()
+        if not pids:
+            note.write_text("capture fail-closed: no eldenring.exe process\n")
+            return 0
+    w = find_er(hypr_clients(hyprctl), pids)
     if w is None:
-        note.write_text(f"capture fail-closed: no window class={WINDOW_CLASS} (game gone/crashed)\n")
+        if full_res:
+            note.write_text(f"capture fail-closed: no game window for pids={pids}\n")
+        else:
+            note.write_text(f"capture fail-closed: no window class={WINDOW_CLASS} (game gone/crashed)\n")
         return 0
 
     # Make the ER window visible for grim's region capture, but do not require focus to stick.
@@ -92,7 +205,7 @@ def main() -> int:
                 subprocess.run([hyprctl, "dispatch", "alterzorder", f"top,address:{addr}"], capture_output=True, timeout=10)
         except Exception:
             pass
-        w2 = find_er(hypr_clients(hyprctl))
+        w2 = find_er(hypr_clients(hyprctl), pids)
         if w2:
             w = w2
             fh = w.get("focusHistoryID")
@@ -101,19 +214,30 @@ def main() -> int:
 
     probs = problems(w)
     if probs:
-        note.write_text(f"capture fail-closed: ER window unsafe {probs} window={summary(w)}\n")
+        if full_res:
+            note.write_text(f"capture fail-closed: window unsafe {probs} {summary(w, keys)}\n")
+        else:
+            note.write_text(f"capture fail-closed: ER window unsafe {probs} window={summary(w)}\n")
         return 0
 
     at, size = w["at"], w["size"]
     geom = f"{int(at[0])},{int(at[1])} {int(size[0])}x{int(size[1])}"
-    png = out.with_suffix(".png")
+    png = out if full_res else out.with_suffix(".png")
     try:
         rc = subprocess.run([grim, "-g", geom, str(png)], text=True, capture_output=True, timeout=15)
     except Exception as exc:
-        note.write_text(f"capture failed: grim error {exc}\n")
+        note.write_text(f"capture failed: grim {exc}\n" if full_res else f"capture failed: grim error {exc}\n")
         return 0
     if rc.returncode != 0 or not png.exists():
-        note.write_text(f"capture failed: grim rc={rc.returncode} stderr={rc.stderr.strip()}\n")
+        if full_res:
+            note.write_text(f"capture failed: grim rc={rc.returncode} {rc.stderr.strip()}\n")
+        else:
+            note.write_text(f"capture failed: grim rc={rc.returncode} stderr={rc.stderr.strip()}\n")
+        return 0
+
+    if full_res:
+        note.write_text(f"captured {geom} -> {out.name} ({summary(w, keys)})\n")
+        print(f"captured {out} geom={geom} class={w.get('class')} pid={w.get('pid')}")
         return 0
 
     # Downscale to a low-quality jpg (small artifact); keep the png if no imagemagick.

@@ -162,13 +162,14 @@ def home_env(home: Path, project_dir: str, **extra: str) -> dict[str, str]:
 
 
 def run_signal_home(signal: Path, events: list[dict], project_dir: str, *,
-                    timeout: float = SIGNAL_TIMEOUT_SECONDS) -> str:
+                    timeout: float = SIGNAL_TIMEOUT_SECONDS,
+                    extra_env: dict[str, str] | None = None) -> str:
     """The signal's stripped stdout for `events` written under a temp `HOME` (see `fixture_home`).
 
-    The hook event is `{"transcript_path": ...}` and nothing else."""
+    The hook event is `{"transcript_path": ...}` and nothing else. `extra_env` is added on top."""
     with fixture_home(events, project_dir) as (home, transcript):
-        proc = invoke(signal, {"transcript_path": str(transcript)}, env=home_env(home, project_dir),
-                      timeout=timeout)
+        proc = invoke(signal, {"transcript_path": str(transcript)},
+                      env=home_env(home, project_dir, **(extra_env or {})), timeout=timeout)
         return proc.stdout.strip()
 
 

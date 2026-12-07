@@ -27,8 +27,9 @@ or workflow run in a clause whose sentence names CI or a PR. A PR number alone i
 "The fix for #<n> is still in progress" is about the work, not its checks. A report that CI
 finished, passing or failing, has no such predicate. Quoted text (fenced code, `> ` block quotes, double-quoted spans, backtick spans)
 is folded away before matching, so quoting the injection or the user is not a claim. A negated
-predicate ("nothing is still running", "nothing in it is still running", "none pending") and "pending
-review" are not claims. A clause about a local task (a push, a build, a subagent, a background task
+predicate ("nothing is still running", "nothing in it is still running", "none pending"), "pending
+review" and "pending" in front of a commit, push or authorization ("the next pending commit") are not
+claims. A clause about a local task (a push, a build, a subagent, a background task
 id) is not a CI claim, nor is one that says nothing was pushed or committed ("Nothing is pushed, so
 CI has not started").
 
@@ -38,6 +39,7 @@ signal `.cupcake/signals/last_assistant_ci_running_claim.sh` does the transcript
 """
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import sys
@@ -93,7 +95,12 @@ SOFT_SUBJECT_RE = re.compile(
     r"|\bstages?\b|" + CODE_TOKEN,
     re.IGNORECASE,
 )
-PR_REF_RE = re.compile(r"(?:\bPR\s*#?|\bpull\s+request\s+#?|(?<![\w/])#)(\d{1,6})\b", re.IGNORECASE)
+# A bare number counts as a PR only as the possessive of CI's own things: "717's checks are pending".
+PR_REF_RE = re.compile(
+    r"(?:\bPR\s*#?|\bpull\s+request\s+#?|(?<![\w/])#"
+    r"|(?<![\w/.#])(?=\d{1,6}['’]s\s+(?:CI|checks?|jobs?|runs?)\b))(\d{1,6})\b",
+    re.IGNORECASE,
+)
 # Words that make a clause about a local task, not about CI, unless the clause says CI outright.
 LOCAL_RE = re.compile(
     r"\b(?:push|pushes|pushing|build|builds|building|subagent|agent|task|monitor|local|pre-push"
@@ -125,9 +132,15 @@ RUNNING_RE = re.compile(
     r"jobs?\b|PR\b|#\d|results\b|" + CODE_TOKEN + r")",
     re.IGNORECASE,
 )
-# "pending review", "pending your merge": a PR's state, not CI's.
+# "pending review", "pending your merge": a PR's state, not CI's. So is "pending" in front of a
+# local thing waiting on the user: "The next pending commit is the `main` merge into `x` (PR <n>)"
+# is a commit waiting on `authorize commit` (2026-12-06: that closer was halted, because the bare
+# `pending` matched and its backtick spans read as job names in a sentence naming a PR). "The
+# pending checks on the PR" keeps its CI noun and stays a claim.
 NOT_CI_PENDING_RE = re.compile(
-    r"\bpending\s+(?:a\s+|the\s+|your\s+|user\s+|human\s+)?(?:review|approval|merge|undraft|decision)",
+    r"\bpending\s+(?:a\s+|the\s+|your\s+|user\s+|human\s+)?(?:review|approval|merge|undraft|decision"
+    r"|authori[sz]|commits?\b|push(?:es)?\b|changes?\b|edits?\b|fix(?:es)?\b|work\b|items?\b"
+    r"|questions?\b|asks?\b|repl(?:y|ies)\b)",
     re.IGNORECASE,
 )
 # "waiting on your `authorize commit`": the user, not CI.
@@ -297,6 +310,11 @@ CLAIMS = [
     "CI has not failed, but `cargo-test` is still running.",
     "Nothing failed and `cargo-test` on #632 is still running.",
     "The checks on PR #632 are still pending.",
+    # 2026-12-06: the real claims the pending-commit exemption must leave alone.
+    "CI is pending on #717.",
+    "Checks are still running for PR 717.",
+    "717's checks are pending.",
+    "The pending checks on #717 are `compiles` and `cargo-test`.",
 ]
 
 NOT_CLAIMS = [
@@ -338,6 +356,13 @@ NOT_CLAIMS = [
     "PR #630 is open and your merge is pending.",
     "CI on #630 finished with every job green, so nothing in it is still running.",
     "Nothing is pushed, so CI has not started.",
+    # 2026-12-06, verbatim: a local commit waiting on the user's `authorize commit`, beside a PR
+    # number and backtick spans that read as job names.
+    "The `main` merge into `chore/remove-docs-plans` (PR 716) is committed. The next pending commit "
+    "is the `main` merge into `chore/remove-docs-agents` (PR 717), staged in "
+    "`/home/banon/projects/er-mods-rs/.worktrees/remove-docs-agents`.\n\nauthorize commit",
+    "The pending authorization for `fix/x` (PR 717) is `authorize commit`.",
+    "Two pending commits remain for #717: `a1` and `b2`.",
 ]
 
 P630, P628, P612 = frozenset({"630"}), frozenset({"628"}), frozenset({"612"})
@@ -373,8 +398,129 @@ WATCHERS = [
 ]
 
 
+# --- the measured CI state ------------------------------------------------------------------------
+#
+# `ci_verdict` reduces `gh pr checks <branch> --json name,state` to `PASS` / `PENDING` / `FAIL` / `UNKNOWN`.
+# Both CI signals use it: `ci_state_for_branch.sh` (the UserPromptSubmit `CI STATE` line this
+# module's claims come from) and `last_assistant_mergeable_claim.sh` (the mergeable Stop guard).
+# Until 2026-12-05 each carried its own copy and they disagreed: the CI line counted `NEUTRAL` as a
+# pass and ignored any state on neither list, so `NEUTRAL`-only rows, or a `STALE` or STARTUP_FAILURE
+# row beside a `SUCCESS`, read `PASS` there and `UNKNOWN` in the mergeable guard. The stricter copy is the
+# rule: a job that skipped or ended neutral never ran anything, so it decides nothing either way,
+# and a state this list does not know cannot vouch for green. The 25 newest PRs of this repo, read
+# that day, carried only `SUCCESS`, `SKIPPED` and `FAILURE`, on which the two copies agreed.
+
+CI_FAIL_STATES = ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED")
+CI_PENDING_STATES = ("PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED")
+CI_IDLE_STATES = ("SKIPPED", "NEUTRAL")
+
+
+def ci_verdict(rows: object) -> str:
+    """`PASS` only when every row that ran is `SUCCESS`; `FAIL` and `PENDING` win over it in that order."""
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return "UNKNOWN"
+    live = [s for s in (str(r.get("state", "")).upper() for r in rows) if s not in CI_IDLE_STATES]
+    if not live:
+        return "UNKNOWN"
+    if any(s in CI_FAIL_STATES for s in live):
+        return "FAIL"
+    if any(s in CI_PENDING_STATES for s in live):
+        return "PENDING"
+    if all(s == "SUCCESS" for s in live):
+        return "PASS"
+    return "UNKNOWN"
+
+
+def ci_line(raw: str, summary: bool) -> str:
+    """What the signals print for the rows text `raw`: the verdict, or `<verdict>:<summary>`."""
+    try:
+        rows = json.loads(raw)
+    except ValueError:
+        return "UNKNOWN:check rows did not parse" if summary else "UNKNOWN"
+    if not summary:
+        return ci_verdict(rows)
+    if not rows:
+        return "UNKNOWN:no check rows"
+    verdict = ci_verdict(rows)
+    if verdict == "UNKNOWN" and not isinstance(rows, list):
+        return "UNKNOWN:check rows did not parse"
+    names = ",".join("%s=%s" % (r.get("name", "?"), str(r.get("state") or "").upper().lower())
+                     for r in rows if isinstance(r, dict))
+    return "%s:%s" % (verdict, names[:400])
+
+
+CI_ROWS = [
+    ([{"name": "check", "state": "SUCCESS"}, {"name": "docs", "state": "SKIPPED"}], "PASS"),
+    ([{"name": "check", "state": "FAILURE"}, {"name": "docs", "state": "SKIPPED"},
+      {"name": "x", "state": "SUCCESS"}], "FAIL"),
+    ([{"name": "check", "state": "IN_PROGRESS"}, {"name": "x", "state": "SUCCESS"}], "PENDING"),
+    ([{"name": "check", "state": "FAILURE"}, {"name": "x", "state": "QUEUED"}], "FAIL"),
+    ([{"name": "check", "state": "SKIPPED"}], "UNKNOWN"),
+    ([{"name": "check", "state": "NEUTRAL"}], "UNKNOWN"),
+    ([{"name": "check", "state": "NEUTRAL"}, {"name": "x", "state": "SUCCESS"}], "PASS"),
+    ([{"name": "check", "state": "STALE"}, {"name": "x", "state": "SUCCESS"}], "UNKNOWN"),
+    ([{"name": "check", "state": "success"}], "PASS"),
+    ([{"name": "check"}], "UNKNOWN"),
+    ([], "UNKNOWN"),
+    ({"name": "check", "state": "SUCCESS"}, "UNKNOWN"),
+    (["SUCCESS"], "UNKNOWN"),
+]
+
+
+def ci_signal_outputs(rows: list) -> tuple[str, str]:
+    """(ci_state_for_branch, last_assistant_mergeable_claim) stdout for `rows`, with `gh` and `git`
+    stubbed on `PATH` and a transcript whose closing message calls the PR mergeable."""
+    import os
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    signals = Path(__file__).resolve().parents[1] / ".cupcake" / "signals"
+    with tempfile.TemporaryDirectory(prefix="ci-verdict-") as tmp:
+        stubs = Path(tmp)
+        (stubs / "rows.json").write_text(json.dumps(rows), encoding="utf-8")
+        (stubs / "gh").write_text(
+            '#!/usr/bin/env bash\ncase "$*" in\n'
+            f'  "pr checks"*) cat "{stubs}/rows.json" ;;\n'
+            '  "pr view"*) echo 7 ;;\nesac\n', encoding="utf-8")
+        (stubs / "git").write_text('#!/usr/bin/env bash\necho feat\n', encoding="utf-8")
+        for stub in ("gh", "git"):
+            (stubs / stub).chmod(0o755)
+        transcript = stubs / "t.jsonl"
+        transcript.write_text(
+            json.dumps({"type": "user", "message": {"content": "is it ready?"}}) + "\n"
+            + json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "The PR is mergeable now."}]}}) + "\n", encoding="utf-8")
+        env = {**os.environ, "PATH": f"{stubs}:{os.environ.get('PATH', '')}"}
+        event = json.dumps({"hook_event_name": "Stop", "transcript_path": str(transcript)})
+        outs = []
+        for name in ("ci_state_for_branch.sh", "last_assistant_mergeable_claim.sh"):
+            proc = subprocess.run(["bash", str(signals / name)], input=event, text=True,
+                                  capture_output=True, timeout=20, env=env, cwd=tmp)
+            outs.append(proc.stdout.strip())
+    return outs[0], outs[1]
+
+
 def selftest() -> int:
     n = 0
+    # Both CI signals print the same verdict for every state, through the real bash.
+    for rows, want in CI_ROWS[:9]:
+        state, mergeable = ci_signal_outputs(rows)
+        assert state.startswith(f"CISTATE:feat:7:{want}:"), f"ci_state_for_branch on {rows!r}: {state!r}"
+        assert mergeable == f"MERGEABLECLAIM:1:{want}", f"mergeable_claim on {rows!r}: {mergeable!r}"
+        n += 1
+    for rows, want in CI_ROWS:
+        assert ci_verdict(rows) == want, f"ci_verdict({rows!r}) = {ci_verdict(rows)}, want {want}"
+        n += 1
+    assert ci_line('[{"name":"check","state":"SUCCESS"},{"name":"d","state":"SKIPPED"}]', True) \
+        == "PASS:check=success,d=skipped"
+    assert ci_line('[{"name":"check","state":"SUCCESS"}]', False) == "PASS"
+    assert ci_line("not json", True) == "UNKNOWN:check rows did not parse"
+    assert ci_line("not json", False) == "UNKNOWN"
+    assert ci_line("[]", True) == "UNKNOWN:no check rows"
+    assert ci_line('{"a": 1}', True) == "UNKNOWN:check rows did not parse"
+    assert ci_line('[{"state":"PENDING"}]', True) == "PENDING:?=pending"
+    n += 7
     for text in CLAIMS:
         assert ci_running_claims(text), f"missed claim: {text!r}"
         n += 1
@@ -387,6 +533,9 @@ def selftest() -> int:
         assert got == (want_ok, want_pr), f"{cmd!r}: got {got}, want {(want_ok, want_pr)}"
         n += 1
     assert claimed_prs(INSTANCE) == {"630"}, claimed_prs(INSTANCE)
+    assert claimed_prs("717's checks are pending.") == {"717"}
+    assert claimed_prs("It took 3's worth of tries.") == set()
+    n += 2
     assert follows("gh pr checks 630 --watch", {"630"})
     assert not follows("gh pr checks 631 --watch", {"630"}), "a watcher of another PR follows nothing claimed"
     assert follows("gh pr checks --watch", {"630"}), "the current branch's PR is not knowable offline"
@@ -404,6 +553,10 @@ def selftest() -> int:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--selftest"]:
         raise SystemExit(selftest())
+    if sys.argv[1:2] == ["--ci-verdict"] and sys.argv[2:] in ([], ["--summary"]):
+        print(ci_line(sys.stdin.read(), summary=sys.argv[2:] == ["--summary"]))
+        raise SystemExit(0)
     print(__doc__.strip().splitlines()[0])
     print("usage: cupcake_ci_running_claim.py --selftest")
+    print("       cupcake_ci_running_claim.py --ci-verdict [--summary] < gh-pr-checks.json")
     raise SystemExit(2)

@@ -682,7 +682,40 @@ Note the cupcake/OPA PreToolUse guard still INTERCEPTS raw `grep`/`ls`/`find`/`c
 
 ## Local Hidden Worktrees
 
-- `/.worktrees/` is intentionally gitignored and may contain local git worktrees/sandboxes (for example `.worktrees/bevy-shader-tinkering`, a Bevy WGSL shader lab). Do not treat these directories as repo dirt, and do not delete/reconcile them unless the user explicitly asks.
+- `/.worktrees/` is intentionally gitignored and may contain local git worktrees/sandboxes (for example `.worktrees/bevy-shader-tinkering`, a Bevy WGSL shader lab). Do not treat these directories as repo dirt, and do not delete one by hand: removal goes through `scripts/worktree-ledger.py` and `scripts/after-merge-cleanup.py` (below), which keep anything holding work.
+
+### A worktree is removed when its work is done (user directive 2026-12-02)
+
+User words, verbatim: "90 older worktrees. Damn. We really really really really really need to get
+in a better habit of tracking these and deleting them when we are done". The inventory that day
+counted 275 registered worktrees: hand-made ones under `.worktrees/`, the Agent tool's under
+`.claude/worktrees/`, the gate worktrees each of those grew under its own `.worktrees/`, and a few
+beside the repo. So:
+
+- `python3 scripts/worktree-ledger.py` lists every worktree with its branch, uncommitted files,
+  commits origin/main lacks (patch-equivalent ones and ones a merged PR holds dropped), PR, upstream,
+  last activity, live processes and a verdict: `remove` (clean, nothing unmerged, no ignored files
+  but build output, caches, logs or copies, no live process, idle 24 h), `review` (holds work),
+  `active`, `pinned` (a gate worktree), `main`. `--json` for the data, `--prune` to remove the
+  `remove` ones (each inspected again first; a local branch goes only when fully merged), and
+  `--record <path> --purpose '<why>'` to note what a new worktree is for.
+- A PR is merged with its cleanup in the same command:
+  `gh pr merge <N> --merge && python3 scripts/after-merge-cleanup.py <N>`. The cleanup removes every
+  worktree holding the PR's head branch under the ledger's refusals (all but the 24 h idle window) and
+  prints what it kept and why.
+- A `review` worktree is finished, pushed or deleted by whoever made it; nothing removes one for
+  them.
+
+Enforced by the Stop guard `.cupcake/policies/claude/merged_pr_worktree.rego`
+(ER-EFFECTS-MERGED-PR-WORKTREE) over `.cupcake/signals/last_assistant_merged_worktree.sh`
+(`scripts/cupcake_merged_worktree.py --selftest`), which halts a turn that merged a PR, or says one
+merged, while a worktree still holds its branch and `after-merge-cleanup.py <N>` never ran in the
+session. The SessionStart context `.cupcake/policies/claude/worktree_ledger_context.rego` over
+`.cupcake/signals/worktree_ledger.sh` puts the count of week-old `remove` and `review` worktrees in
+front of every session, read from the ledger's cache. Tested by `scripts/worktree-ledger.py
+--selftest`, `.cupcake/tests/merged_pr_worktree_test.rego`,
+`.cupcake/tests/worktree_ledger_context_test.rego`, and the `merged_worktree_*.jsonl` and
+SessionStart cases in `scripts/test-cupcake-stop-guards.py`.
 - Work inside a `.worktrees/<name>` checkout only when that checkout is the intended active repo/branch. Do not merge sandbox contents into `main` just because they live under the repo root; persist shared policy in tracked root files instead.
 - The Bevy shader lab is local tinkering by default. Productizing it into the main workspace requires an explicit user request and normal review of the `Cargo.toml`/`Cargo.lock` impact.
 
@@ -894,7 +927,7 @@ The full list is `docs/agents/conventions.md`. This entry stays here because
   respelling, run `python3 scripts/check-color-spelling.py --write-baseline` and commit the
   smaller numbers with the change. `_reasons` marks the files whose spelling is someone else's
   contract -- the build planner's JSON keys, the `colour_levels` key users already have in
-  `er-cel-shade.toml`, vendored skills, the generated English word list -- so those need a
+  `er-cel-shade.toml`, the generated English word list -- so those need a
   migration rather than a respelling; a reason never lets its file grow. The Edit guard
   `.cupcake/policies/claude/edit_color_spelling_guard.rego` refuses an edit that adds one outside a
   double-quoted span; it does not judge `Write`, whose previous count it cannot see.

@@ -531,5 +531,22 @@ def main() -> int:
     return 0
 
 
+def stop_signal(hook) -> None:
+    """The `last_assistant_markdown_rule` signal, run by scripts/cupcake_stop_signal.py: the MDRULE
+    line for the closing prose run of a turn that ended on it, or nothing."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    found = markdown_rule(turn.text_runs[-1])
+    if not found:
+        return
+    sentence, referent = found
+
+    def field(s, n):
+        return " ".join(s.replace("|", "/").split())[:n]
+
+    print("MDRULE|referent={}|sentence={}".format(field(referent, 120), field(sentence, 240)))
+
+
 if __name__ == "__main__":
     sys.exit(main())

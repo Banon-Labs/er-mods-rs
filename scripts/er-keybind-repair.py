@@ -32,9 +32,12 @@ which is the point, but it is also why this refuses to touch a row the default l
 from __future__ import annotations
 
 import argparse
-import os
 import struct
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_run_lib  # noqa: E402 -- sibling module, found through the line above
 
 PROC = "/proc"
 
@@ -79,31 +82,15 @@ def find_pid(name: str) -> int | None:
     """Resolve a process name by scanning /proc.
 
     Deliberately not pgrep, which the repo's guard blocks and which false-negatives on this box.
-    `comm` is truncated to 15 characters by the kernel, so match on a prefix.
+    `comm` is truncated to 15 characters by the kernel, so match on a prefix
+    (`er_run_lib.find_pid_by_name`).
     """
-    want = name.lower()
-    for entry in os.listdir(PROC):
-        if not entry.isdigit():
-            continue
-        try:
-            with open(f"{PROC}/{entry}/comm", encoding="utf-8", errors="replace") as handle:
-                comm = handle.read().strip().lower()
-        except OSError:
-            continue
-        if comm and (comm == want or want.startswith(comm) or comm.startswith(want[:15])):
-            return int(entry)
-    return None
+    return er_run_lib.find_pid_by_name(name)
 
 
 def read_mem(pid: int, addr: int, size: int) -> bytes | None:
     """Read `size` bytes out of another process. None when the address is not mapped."""
-    try:
-        with open(f"{PROC}/{pid}/mem", "rb", 0) as handle:
-            handle.seek(addr)
-            data = handle.read(size)
-    except (OSError, ValueError):
-        return None
-    return data if data and len(data) == size else None
+    return er_run_lib.read_bytes(pid, addr, size)
 
 
 def write_i32(pid: int, addr: int, value: int) -> bool:

@@ -3116,7 +3116,7 @@ def main() -> int:
     # A launcher script path passed as an argument to a non-executing command stays allowed.
     cases.extend([
         PolicyCase("allow-git-add-launcher-name", "git add scripts/run-vanilla-reload-agentdriven.sh", True),
-        PolicyCase("allow-shellcheck-launcher-name", "shellcheck scripts/run-camera-smoke.sh", True),
+        PolicyCase("allow-shellcheck-launcher-name", "shellcheck scripts/run-product-continue-direct-probe.sh", True),
     ])
 
     # --- `ER-EFFECTS-REQUIRE-RUNTIME-EVIDENCE`, through the live engine -----------------------------

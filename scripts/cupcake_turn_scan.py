@@ -27,6 +27,11 @@ What lives here (and nowhere else):
   * replay of past transcripts   -- `closing_messages`, `replay_closings`: every closing message a
                                     Stop classifier's `--replay` judges, chosen the way its signal
                                     chooses the turn
+  * reading a transcript         -- `load_events` (whole, or only the lines a pattern finds, or only
+                                    its tail), `load_needle_events`, `last_text_turn_from_end`
+  * quoting and sentences        -- `scrub`, `sentence_span`, `clause`, `sentences`, `prompt_text`:
+                                    the prose helpers several signals and classifiers shared as
+                                    private copies; `--selftest` pins them
 
 Signal-specific prose classification (which phrases are banned, how long is too long) stays in the
 individual signal: that is the part each guard genuinely owns.
@@ -36,7 +41,9 @@ missing/renamed file can never wedge a session.
 """
 from __future__ import annotations
 
+import functools
 import json
+import mmap
 import os
 import re
 from dataclasses import dataclass, field
@@ -88,9 +95,25 @@ def hook_transcript(raw_event: str | None = None) -> str | None:
 REPLAY_EVENT_TYPES = ("api-request-blob", "api-request-shape")
 
 
-def load_events(path: str) -> list[dict]:
+#: The harness's request copies name their type near the start of the line; none is a conversation
+#: event (`REPLAY_EVENT_TYPES`). A filtered read drops them before parsing.
+REQUEST_COPY_RE = re.compile(rb'"type":\s*"api-request')
+
+
+def load_events(path: str, line_re: re.Pattern | None = None, tail: int = 0) -> list[dict]:
     """Parse a transcript into events, skipping unparseable lines and the harness's request copies
-    (`REPLAY_EVENT_TYPES`). Returns [] on any read error."""
+    (`REPLAY_EVENT_TYPES`). Returns [] on any read error.
+
+    `line_re` (a bytes pattern) parses only the lines it finds, and `tail` only the last `tail`
+    bytes, the partial first line dropped; either one also skips a line whose first 300 bytes name
+    a request copy (`REQUEST_COPY_RE`) without parsing it. Those two were
+    `cupcake_session_tasks.read_events` until 2026-12-05, and they read the file as that did: in
+    bytes, split at newlines only, a line that is not UTF-8 dropped. The whole read is text with
+    universal newlines and UTF-8 replacement, which `last_text_turn_from_end` matches line for line
+    (scripts/test-turn-scan-from-end.py), so the two ways are kept apart rather than merged.
+    """
+    if line_re is not None or tail:
+        return _load_filtered(path, line_re, tail)
     events: list[dict] = []
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -107,6 +130,91 @@ def load_events(path: str) -> list[dict]:
     except OSError:
         return []
     return events
+
+
+def _load_filtered(path: str, line_re: re.Pattern | None, tail: int) -> list[dict]:
+    out: list[dict] = []
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return out
+    with fh:
+        if tail:
+            size = fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, size - tail))
+            if size > tail:
+                fh.readline()
+        for raw in fh:
+            if line_re is not None and not line_re.search(raw):
+                continue
+            if REQUEST_COPY_RE.search(raw, 0, 300):
+                continue
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(ev, dict) and ev.get("type") not in REPLAY_EVENT_TYPES:
+                out.append(ev)
+    return out
+
+
+#: The size from which `load_needle_events` searches the whole file instead of each line.
+NEEDLE_SEARCH_MIN_BYTES = 4 << 20
+
+
+@functools.lru_cache(maxsize=None)
+def _needle_re(needles: tuple[bytes, ...]) -> re.Pattern:
+    return re.compile(b"|".join(re.escape(n) for n in needles))
+
+
+def load_needle_events(path: str, needles: tuple[bytes, ...]) -> list[dict]:
+    """`load_events(path, <a regex of needles' alternation>)`, found by searching the whole file for
+    each needle instead of running the regex over every line (`cupcake_session_tasks`'s
+    `read_needle_events` until 2026-12-05).
+
+    Python's `re` tries each alternative at each position, so the per-line search of
+    `AGENT_LINE_RE` cost 0.84 s over session 9853a628's 74.8 MB, against 0.27 s for one `find` pass
+    per needle (measured 2026-12-02). Below `NEEDLE_SEARCH_MIN_BYTES` the per-line regex is the
+    faster one (300 transcripts under 2 MB: 3.2 s by regex, 4.0 s by needle), so a small file is read
+    that way. A needle holds no newline, so a hit lies inside one line, and the lines come back in
+    file order. [] when the file cannot be read."""
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return []
+    with fh:
+        try:
+            size = os.fstat(fh.fileno()).st_size
+            if size == 0:
+                return []
+            if size < NEEDLE_SEARCH_MIN_BYTES:
+                return load_events(path, _needle_re(needles))
+            buf = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        except (OSError, ValueError):
+            return []
+    with buf:
+        starts: set[int] = set()
+        for needle in needles:
+            i = buf.find(needle)
+            while i >= 0:
+                starts.add(buf.rfind(b"\n", 0, i) + 1)
+                end = buf.find(b"\n", i)
+                if end < 0:
+                    break
+                i = buf.find(needle, end + 1)
+        out: list[dict] = []
+        for start in sorted(starts):
+            end = buf.find(b"\n", start)
+            raw = buf[start:] if end < 0 else buf[start:end + 1]
+            if REQUEST_COPY_RE.search(raw, 0, 300):
+                continue
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(ev, dict) and ev.get("type") not in REPLAY_EVENT_TYPES:
+                out.append(ev)
+    return out
 
 
 # --- reading a transcript from its end ----------------------------------------------------------
@@ -599,6 +707,109 @@ def prose_paragraphs(text: str) -> list[str]:
             continue  # a caption introducing the structure beneath it
         out.append(block.strip())
     return out
+
+
+# --- quoting, sentences and the prompt's text, for the Stop signals' prose rules ---------------
+#
+# Each of these was a private copy in several `.cupcake/signals/last_assistant_*.sh` heredocs until
+# 2026-12-05; only copies whose code was identical (docstrings aside) were folded, and a variant
+# kept its own body unless one keyword reproduces it exactly. The ones left alone, and why:
+#   * ask_without_receiver's scrub stops quoted spans at a newline, folds curly quotes, keeps a
+#     backticked task id and folds the curly apostrophe: a different rule.
+#   * deferred_evidence_read's sentence_span finds boundaries with its own BOUNDARY_RE over the
+#     whole run (an abbreviation-aware split), not at every `.`, `!`, `?` or newline.
+#   * unexecuted_promise's clause quotes a span of its own scrubbed text by offsets.
+#   * idle_hold's prompt_text drops bare string blocks and reads a non-list content as "".
+#   * cupcake_user_own_rule's strip_quoted stops backticked and quoted spans at a newline, with no
+#     length cap; cupcake_ci_running_claim's fold_quotes keeps placeholders and drops `> ` quote
+#     lines; its sentences and cupcake_unmeasured_estimate's split on other boundaries.
+
+
+def scrub(text: str | None, repl=" ", quote_cap: int | None = None, open_fence: bool = False,
+          curly: bool = False) -> str:
+    """`text` with fenced code, backticked spans and double-quoted spans replaced by `repl`.
+
+    Quoting a banned phrase is not saying it, so a prose rule matches the scrubbed text. `repl` is
+    " " (each span becomes one space), or a function of the match, such as one that blanks the span
+    to whitespace of the same length so offsets into the raw text stay valid. The closing-message
+    classifiers (`cupcake_*_claim.py` and kin, their `strip_quoted`) pass the rest: `quote_cap`
+    bounds a double-quoted span's length (400 for them, so a stray quote mark cannot swallow the
+    message), `open_fence` also drops a fence left open to the end, and `curly` also drops a
+    “curly-quoted” span under the same cap. None reads as "".
+    """
+    text = re.sub(r"```.*?```", repl, text or "", flags=re.DOTALL)
+    if open_fence:
+        text = re.sub(r"```.*\Z", repl, text, flags=re.DOTALL)
+    text = re.sub(r"`[^`]*`", repl, text)
+    span = "*" if quote_cap is None else "{0,%d}" % quote_cap
+    text = re.sub(r'"[^"]%s"' % span, repl, text)
+    if curly:
+        text = re.sub(r"“[^”]%s”" % span, repl, text)
+    return text
+
+
+def sentences(text: str | None) -> list[str]:
+    """Sentences, whitespace collapsed: split after `.`, `!`, `?` or `;` and whitespace, and at
+    every run of newlines. The semicolon is a boundary because a closer often hangs a second clause
+    off one ("...; the one thing I need from you is X"), and each classifier quotes its clause back
+    on its own."""
+    out = []
+    for chunk in re.split(r"(?<=[.!?;])\s+|\n+", text or ""):
+        collapsed = " ".join(chunk.split())
+        if collapsed:
+            out.append(collapsed)
+    return out
+
+
+def sentence_span(text: str, pos: int, skip_space: bool = False) -> tuple[int, int]:
+    """(start, end) of the sentence holding offset `pos`: from just past the last `.`, `!`, `?` or
+    newline before it, through the first one at or after it (or the end). `skip_space` moves the
+    start past leading whitespace, never beyond `pos`."""
+    start = 0
+    for m in re.finditer(r"[.!?\n]", text[:pos]):
+        start = m.end()
+    if skip_space:
+        while start < pos and text[start].isspace():
+            start += 1
+    end = len(text)
+    for m in re.finditer(r"[.!?\n]", text[pos:]):
+        end = pos + m.start() + 1
+        break
+    return start, end
+
+
+def clause(text: str, m: re.Match) -> str:
+    """The sentence holding match `m`, collapsed and clipped, for quoting back at the agent.
+
+    Clipped around the match rather than from the start of the sentence. A long markdown line, or a
+    sentence whose start was misplaced by an abbreviation such as `AGENTS.md`, otherwise produces a
+    120-character quote that stops before the phrase it is quoting. Pipes are replaced, because the
+    facts lines are pipe-delimited and a sentence lifted out of a markdown table carries them.
+    """
+    start, end = sentence_span(text, m.start())
+    collapsed = " ".join(text[start:end].split())
+    if len(collapsed) <= 120:
+        return collapsed.replace("|", "/")
+    # Keep a little of the run-up so the sentence reads, then the phrase and what follows it.
+    window_start = max(start, m.start() - 40)
+    clipped = " ".join(text[window_start:window_start + 130].split())
+    prefix = "..." if window_start > start else ""
+    return (prefix + clipped + " ...").replace("|", "/")
+
+
+def prompt_text(ev: dict) -> str:
+    """A user event's text: the string content, or its text blocks and bare string blocks joined by
+    newlines."""
+    content = ev.get("message", {}).get("content")
+    if isinstance(content, str):
+        return content
+    parts = []
+    for block in content or []:
+        if isinstance(block, dict) and block.get("type") == "text":
+            parts.append(block.get("text") or "")
+        elif isinstance(block, str):
+            parts.append(block)
+    return "\n".join(parts)
 
 
 # --- blocked on the user ----------------------------------------------------------------------
@@ -1329,3 +1540,93 @@ def subagent_states(events: list[dict]) -> list[Subagent]:
                     elif RESUMING_AGENT_RE.search(text):
                         mark(to, "running", index)
     return sorted(agents.values(), key=lambda a: a.changed_at)
+
+
+# --- selftest -----------------------------------------------------------------------------------
+
+
+def selftest() -> int:
+    """The shared readers and prose helpers. The turn and agent logic is tested through the signals
+    that use it (scripts/test-*-signal.py, scripts/test-cupcake-stop-guards.py)."""
+    import tempfile
+
+    failures: list[str] = []
+
+    def case(label: str, got: object, want: object) -> None:
+        if got != want:
+            failures.append(f"{label}: got {got!r}, want {want!r}")
+
+    def blank(match: re.Match) -> str:
+        return re.sub(r"[^\n]", " ", match.group(0))
+
+    text = 'Run `x y` then "quoted words" and\n```\ncode\n```\nend.'
+    case("scrub", scrub(text), "Run   then   and\n \nend.")
+    blanked = scrub(text, blank)
+    case("scrub keeps offsets with a blanking repl", (len(blanked), blanked.index("end.")), (len(text), text.index("end.")))
+    case("scrub keeps newlines inside a blanked fence", blanked.count("\n"), text.count("\n"))
+    case("scrub None", scrub(None), "")
+    stray = 'He said "' + "x" * 500 + '" and ' + "“short”" + " then ```open"
+    case("scrub without a cap takes a long quote", scrub(stray).startswith("He said   and"), True)
+    case("scrub quote_cap leaves a long quote", '"' in scrub(stray, quote_cap=400), True)
+    case("scrub curly", "short" in scrub(stray, quote_cap=400, curly=True), False)
+    case("scrub keeps curly quotes by default", "short" in scrub(stray, quote_cap=400), True)
+    case("scrub open_fence", scrub(stray, open_fence=True).endswith("then  "), True)
+    case("scrub leaves an open fence's text by default", scrub(stray).endswith("open"), True)
+    case("sentences", sentences("One. Two;  three!\n\nFour?five\n"), ["One.", "Two;", "three!", "Four?five"])
+    case("sentences None", sentences(None), [])
+
+    s = "First one. Second  sentence here! Third"
+    case("sentence_span", sentence_span(s, s.index("sentence")), (10, 33))
+    case("sentence_span skip_space", sentence_span(s, s.index("sentence"), skip_space=True), (11, 33))
+    case("sentence_span runs to the end", sentence_span(s, s.index("Third")), (33, len(s)))
+    case("sentence_span skip_space stops at pos", sentence_span("a.   b", 4, skip_space=True), (4, 6))
+    case("clause short", clause(s, re.search("Second", s)), "Second sentence here!")
+    long = "Intro. " + "word " * 40 + "TARGET | rest " + "more " * 30 + "."
+    got = clause(long, re.search("TARGET", long))
+    case("clause clips around the match", (got.startswith("..."), "TARGET / rest" in got, got.endswith(" ...")),
+         (True, True, True))
+
+    case("prompt_text string", prompt_text({"message": {"content": "hi"}}), "hi")
+    case("prompt_text blocks", prompt_text({"message": {"content": [
+        {"type": "text", "text": "a"}, "b", {"type": "image"}, {"type": "text", "text": None}]}}), "a\nb\n")
+    case("prompt_text nothing", prompt_text({"message": {}}), "")
+
+    with tempfile.TemporaryDirectory(prefix="turn-scan-") as tmp:
+        path = os.path.join(tmp, "t.jsonl")
+        lines = [
+            {"type": "user", "message": {"content": "one"}},
+            {"type": "api-request-blob", "message": {"content": "Agent"}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Agent"}]}},
+            {"type": "user", "message": {"content": "café"}},
+        ]
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(json.dumps(x) for x in lines) + "\nnot json\n\n")
+        case("load_events skips request copies and bad lines", load_events(path), [lines[0], lines[2], lines[3]])
+        agent = re.compile(rb'"Agent"')
+        case("load_events line_re", load_events(path, agent), [lines[2]])
+        last = (json.dumps(lines[3]) + "\nnot json\n\n").encode()
+        case("load_events tail drops the partial first line", load_events(path, tail=len(last) + 3), [lines[3]])
+        case("load_events missing file", load_events(path + ".absent"), [])
+        global NEEDLE_SEARCH_MIN_BYTES
+        saved = NEEDLE_SEARCH_MIN_BYTES
+        try:
+            for floor in (1, saved):
+                NEEDLE_SEARCH_MIN_BYTES = floor
+                case(f"load_needle_events (floor {floor})", load_needle_events(path, (b'"Agent"',)), [lines[2]])
+        finally:
+            NEEDLE_SEARCH_MIN_BYTES = saved
+        case("load_needle_events missing file", load_needle_events(path + ".absent", (b"x",)), [])
+
+    for failure in failures:
+        print(f"FAIL {failure}")
+    print("cupcake_turn_scan selftest: " + ("ok" if not failures else f"{len(failures)} failure(s)"))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--selftest"]:
+        raise SystemExit(selftest())
+    print("usage: cupcake_turn_scan.py --selftest   (the module is imported by the cupcake signals)")
+    raise SystemExit(2)

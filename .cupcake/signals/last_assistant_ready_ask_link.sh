@@ -17,37 +17,6 @@
 # (`--selftest`, `--replay`); transcript discovery and turn bucketing come from
 # `scripts/cupcake_turn_scan.py`, as for the other Stop signals.
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-# The hook event on stdin names this session's transcript; see cupcake_turn_scan.hook_transcript.
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
-python3 - <<'PY' 2>/dev/null || true
-import os, sys
-
-sys.path.insert(0, os.path.join(os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."), "scripts"))
-try:
-    import cupcake_turn_scan as scan
-    import cupcake_ready_ask_link as ready
-except Exception:
-    sys.exit(0)  # fail open: a missing helper must never wedge a session
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-events = scan.load_events(path)
-turn = scan.last_text_turn(scan.split_turns(events))
-if turn is None or not turn.text_runs:
-    sys.exit(0)
-# A turn that kept going past its last prose did not end on that prose.
-if turn.last_text_index < 0 or turn.tool_after(turn.last_text_index):
-    sys.exit(0)
-
-verdict = ready.judge(turn.text_runs[-1], events)
-if verdict is None:
-    sys.exit(0)
-print(ready.facts_line(verdict, events))
-PY
+# The runner reads the hook event, finds the transcript and fails open; see its docstring.
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+python3 "$root/scripts/cupcake_stop_signal.py" cupcake_ready_ask_link stop_signal 2>/dev/null || true

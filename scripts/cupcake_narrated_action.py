@@ -44,7 +44,12 @@ neighbouring signal.
 
 from __future__ import annotations
 
+import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cupcake_turn_scan as _scan  # noqa: E402  (path set above)
 
 # --- shared text handling ------------------------------------------------------------------------
 
@@ -79,12 +84,7 @@ def sentences(text: str) -> list[str]:
     verbatim instance hangs a request off the narration with one, so splitting there is what stops
     this rule from charging that sentence a second time.
     """
-    out = []
-    for chunk in re.split(r"(?<=[.!?;])\s+|\n+", text or ""):
-        collapsed = " ".join(chunk.split())
-        if collapsed:
-            out.append(collapsed)
-    return out
+    return _scan.sentences(text)
 
 
 def quote(sentence: str, limit: int = 170) -> str:
@@ -134,9 +134,9 @@ ACTION_GROUPS: dict[str, tuple[str, ...]] = {
 ACTION_CLASS = {verb: group for group, verbs in ACTION_GROUPS.items() for verb in verbs}
 
 # The gerunds `ER-EFFECTS-NO-PROMISSORY-CLOSER` already owns, copied from `CLOSER_VERBS` in
-# `.cupcake/signals/last_assistant_diagnosis_without_fix.sh`. They must never appear in
+# `scripts/cupcake_diagnosis_without_fix.py` (the program of that signal). They must never appear in
 # `ACTION_GROUPS`, or one closing sentence would be charged by two rules with two different
-# corrections. `scripts/test-narrated-action-classifier.py` re-reads that signal file and fails if
+# corrections. `scripts/test-narrated-action-classifier.py` re-reads that file and fails if
 # the two sets ever intersect, so the boundary is enforced rather than remembered.
 PROMISSORY_CLOSER_VERBS = frozenset(
     """fixing implementing porting wiring adding patching bypassing switching rewriting replacing

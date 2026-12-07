@@ -211,7 +211,6 @@ INERT_TOP_LEVEL = {
     ".github",        # workflow files
     ".githooks",      # git hooks
     ".claude",        # Claude Code settings, skills, and agent worktrees
-    ".agents",        # agent configuration
 }
 
 
@@ -1061,7 +1060,7 @@ TOML
   expect_verdict "$REPO_ROOT/scripts/er-launch-gate.py" SKIP "scripts/er-launch-gate.py (pre-launch gate)"
   expect_verdict "$REPO_ROOT/.cupcake/policies/claude/idle_hold.rego" SKIP ".cupcake policy (not code)"
   expect_verdict "$REPO_ROOT/.cupcake/tests/idle_hold_test.rego" SKIP ".cupcake policy test"
-  expect_verdict "$REPO_ROOT/docs/plans/world-map-invasion-warp.md" SKIP "docs/"
+  expect_verdict "$REPO_ROOT/docs/er-mechanics/buffs.md" SKIP "docs/"
   expect_branch "$REPO_ROOT/AGENTS.md" inert-documentation "AGENTS.md (repo-root prose)"
   expect_branch "$REPO_ROOT/CLAUDE.md" inert-documentation "CLAUDE.md (repo-root prose)"
   expect_branch "$REPO_ROOT/README.md" inert-documentation "README.md (repo-root prose)"

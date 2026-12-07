@@ -1614,6 +1614,10 @@ python3 "$repo_root/scripts/test-future-commitment-signal.py"
 python3 "$repo_root/scripts/test-stall-on-friction-signal.py"
 # Its first phase pins the paragraph classifier in process, against the code the signal imports.
 python3 "$repo_root/scripts/test-wall-of-text-signal.py"
+# The transcript readers and prose helpers every Stop signal imports from cupcake_turn_scan, and the
+# from-the-end reader checked against the whole-file one on synthetic files (CR, CRLF, bad UTF-8).
+python3 "$repo_root/scripts/cupcake_turn_scan.py" --selftest
+python3 "$repo_root/scripts/test-turn-scan-from-end.py" --selftest
 # The unscoped-universal-state-claim detector (2026-09-06). Pure module, no transcript needed, so it
 # is pinned the way test-wall-of-text-signal.py's first phase pins its classifier: against the code
 # the signal actually imports. It carries the verbatim incident sentence as a frozen true positive, plus the
@@ -1653,6 +1657,13 @@ python3 "$repo_root/scripts/test-authorize-run-stamp-signal.py"
 python3 "$repo_root/scripts/test-live-er-run-signal.py"
 opa test "$repo_root/.cupcake/policies/claude/no_ask_without_receiver.rego" "$repo_root/.cupcake/tests/no_ask_without_receiver_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/ready_ask_needs_link.rego" "$repo_root/.cupcake/tests/ready_ask_needs_link_test.rego"
+# The worktree ledger (user directive 2026-12-02: "get in a better habit of tracking these and
+# deleting them when we are done"): the inventory and its removal rules against a throwaway
+# repository, the merge-time Stop guard's classifier and policy, and the SessionStart count.
+python3 "$repo_root/scripts/worktree-ledger.py" --selftest
+python3 "$repo_root/scripts/cupcake_merged_worktree.py" --selftest
+opa test "$repo_root/.cupcake/policies/claude/merged_pr_worktree.rego" "$repo_root/.cupcake/tests/merged_pr_worktree_test.rego"
+opa test "$repo_root/.cupcake/policies/claude/worktree_ledger_context.rego" "$repo_root/.cupcake/tests/worktree_ledger_context_test.rego"
 # The push escape hatch (user directive 2026-10-07): the signal against fixture transcripts and a
 # throwaway repository, then the policy, then the guard that keeps transcripts unwritten.
 python3 "$repo_root/scripts/test-push-authorization-signal.py"
@@ -1677,6 +1688,12 @@ opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policie
 opa test "$repo_root/.cupcake/policies/claude/no_untailed_long_run.rego" "$repo_root/.cupcake/tests/no_untailed_long_run_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_unwatched_ci_claim.rego" "$repo_root/.cupcake/tests/no_unwatched_ci_claim_test.rego"
 python3 "$repo_root/scripts/cupcake_ci_running_claim.py" --selftest
+# The runner most Stop signals hand their work to: a bug in it would silence every one of them at
+# once, so its selftest drives real wrappers in a throwaway root through each way it must fail open.
+python3 "$repo_root/scripts/cupcake_stop_signal.py" --selftest
+# The replay that compares a signal's verdicts before and after a change; its selftest lifts every
+# replayed signal's body, heredoc or runner call, and checks the verdict parsers and --diff.
+python3 "$repo_root/scripts/cupcake_replay.py" --selftest
 # A background push or check suite with no Monitor that wakes the agent on a red stage (user
 # 2026-11-25: "not wait until all checks pass before addressing any one of the failing reds").
 python3 "$repo_root/scripts/cupcake_red_stage_watch.py" --selftest
@@ -1867,6 +1884,9 @@ python3 "$repo_root/scripts/cupcake_python_script_writes.py" --selftest
 # whole command on `PROVEN` alone; a false `PROVEN` ends a run nothing has finished with, so each
 # refusal is selftested against a real repository and run root.
 python3 "$repo_root/scripts/cupcake_stamped_run.py" --selftest
+# The one parser of `git worktree list --porcelain` that the stamped-run reader, the commit-ask
+# signal and the authorize-without-run-stamp signal resolve a branch or sha to its checkout with.
+python3 "$repo_root/scripts/cupcake_worktree_branches.py" --selftest
 # Whether the user's last reply is an unspent `authorize <sha>` for a local branch tip. The
 # push_teardown signal hands this to teardown_must_relaunch, which admits
 # `er-teardown.py --reason=push-<token>` as a whole command on `AUTHORIZED` alone; a false
@@ -2384,7 +2404,7 @@ cargo test --manifest-path "$repo_root/Cargo.toml" \
 # the serialized-save reader and the record writer -- building and running on the shipping target.
 cargo test --manifest-path "$repo_root/Cargo.toml" -p er-profile-summary-core
 
-# The world-map invasion-spawn warp crates (docs/plans/world-map-invasion-warp.md). The
+# The world-map invasion-spawn warp crates (git show 7ecb564f:docs/plans/world-map-invasion-warp.md). The
 # catalog, the block grouping, the BlockId disk/memory byte-order conversion and the on-disk
 # `.aip` decoder are all pure logic, so the host run is their real coverage -- that
 # testability is the point of the crate split. The corpus test that decodes the 365 real

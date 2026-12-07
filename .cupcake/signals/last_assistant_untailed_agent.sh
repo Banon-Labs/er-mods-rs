@@ -14,27 +14,6 @@
 # a SendMessage that resumed one, with no later `scripts/kitty-tail-agent.py` call naming that id,
 # while the agent has not finished. Transcript discovery is `cupcake_turn_scan.hook_transcript`.
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
-python3 - <<'PY' 2>/dev/null || true
-import os, sys
-
-sys.path.insert(0, os.path.join(os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."), "scripts"))
-try:
-    import cupcake_turn_scan as scan
-    import cupcake_untailed_agent as ua
-except Exception:
-    sys.exit(0)  # fail open: a missing helper must never wedge a session
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-line = ua.signal_line(scan.load_events(path))
-if line:
-    sys.stdout.write(line)
-PY
+# The runner reads the hook event, finds the transcript and fails open; see its docstring.
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+python3 "$root/scripts/cupcake_stop_signal.py" cupcake_untailed_agent stop_signal 2>/dev/null || true

@@ -62,15 +62,16 @@ def assistant_text_then_bash(text: str, tool_use_id: str = "toolu_b") -> dict:
     }
 
 
-def run_signal(events: list[dict]) -> str:
-    return kit.run_signal_home(SIGNAL, events, PROJECT_DIR)
+def run_signal(events: list[dict], extra_env: dict[str, str] | None = None) -> str:
+    return kit.run_signal_home(SIGNAL, events, PROJECT_DIR, extra_env=extra_env)
 
 
 FAILURES: list[str] = []
 
 
-def expect(name: str, events: list[dict], predicate, describe: str) -> None:
-    out = run_signal(events)
+def expect(name: str, events: list[dict], predicate, describe: str,
+           extra_env: dict[str, str] | None = None) -> None:
+    out = run_signal(events, extra_env)
     if predicate(out):
         print(f"  ok   {name}")
     else:
@@ -346,6 +347,51 @@ def main() -> int:
         ],
         fires(2),
         "expected two real paragraphs to be reported as 2 with the phrase line dropped",
+    )
+
+    # ---- The word arm (the PROSEWORDS line, merged in from last_assistant_prose_words) -----------
+
+    long_paragraph = " ".join(f"word{i}" for i in range(80)) + "."
+    expect(
+        "one-long-paragraph-prints-only-the-word-line",
+        [user("status?"), assistant_text(long_paragraph)],
+        lambda out: out == ("PROSEWORDS:80:" + " ".join(long_paragraph.split())[:60]).rstrip(),
+        "expected PROSEWORDS:80 with the run's opener and no WALLOFTEXT line",
+    )
+
+    # The words of a run are its prose paragraphs' words: a table or a code block adds none.
+    expect(
+        "structure-adds-no-words",
+        [user("status?"), assistant_text("Short answer.\n\n```\n" + long_paragraph + "\n```")],
+        silent,
+        "expected fenced code not to count toward the word budget",
+    )
+
+    # Both arms on one run: a line each, paragraph line first.
+    wordy_walls = "\n\n".join([" ".join(f"w{p}x{i}" for i in range(25)) for p in range(3)])
+    expect(
+        "both-arms-print-a-line-each",
+        [user("status?"), assistant_text(wordy_walls)],
+        lambda out: out.splitlines()[0].startswith("WALLOFTEXT:3:")
+        and out.splitlines()[1].startswith("PROSEWORDS:75:") and len(out.splitlines()) == 2,
+        "expected WALLOFTEXT:3 then PROSEWORDS:75",
+    )
+
+    # The budget is the environment's; a malformed one drops the word line and keeps the other.
+    expect(
+        "budget-comes-from-the-environment",
+        [user("status?"), assistant_text(FOUR_PARAGRAPHS)],
+        lambda out: len(out.splitlines()) == 2 and out.startswith("WALLOFTEXT:4:")
+        and out.splitlines()[1].startswith("PROSEWORDS:"),
+        "expected a 10-word budget to add a PROSEWORDS line to the four-paragraph answer",
+        {"CUPCAKE_PROSE_WORD_BUDGET": "10"},
+    )
+    expect(
+        "malformed-budget-keeps-the-paragraph-line",
+        [user("status?"), assistant_text(wordy_walls)],
+        lambda out: out.startswith("WALLOFTEXT:3:") and "PROSEWORDS" not in out,
+        "expected only the WALLOFTEXT line when the budget does not parse",
+        {"CUPCAKE_PROSE_WORD_BUDGET": "sixty"},
     )
 
     # ---- Clean ------------------------------------------------------------------------------------

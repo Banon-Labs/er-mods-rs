@@ -33,6 +33,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 # The inotify watch and the pid primitives this script blocks on, shared with the launchers.
+import er_frida
 import er_run_lib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -65,26 +66,15 @@ def enumerate_bounded(dev, timeout_seconds: float = ENUMERATE_TIMEOUT):
     The same shape `scripts/er-frida-watch.py` uses, for the same reason: an open port is not proof
     of a working server. A server started beside the game's container accepts the connection and
     then answers nothing, and without this the script hangs there instead of naming the fix.
+    The bound itself is `er_frida.enumerate_bounded`.
     """
-    answer: list = []
-
-    def ask() -> None:
-        try:
-            answer.append(dev.enumerate_processes())
-        except Exception as exc:  # noqa: BLE001 -- re-raised below, whatever it was
-            answer.append(exc)
-
-    worker = threading.Thread(target=ask, daemon=True)
-    worker.start()
-    worker.join(timeout_seconds)
-    if not answer:
+    try:
+        return er_frida.enumerate_bounded(dev, timeout_seconds)
+    except TimeoutError:
         raise SystemExit(
             "the frida server accepted the connection but did not answer enumerate_processes -- "
             "its prefix is stale. Restart it with `python3 scripts/er-frida-up.py --force`."
-        )
-    if isinstance(answer[0], Exception):
-        raise answer[0]
-    return answer[0]
+        ) from None
 
 
 def attach(frida):
@@ -95,7 +85,7 @@ def attach(frida):
     arrives. Where inotify is unavailable there is no event to wait on, and a retry loop with
     nothing to wake it is a delay wearing a loop -- so that case asks once and says so.
     """
-    dev = frida.get_device_manager().add_remote_device(SERVER_ADDRESS)
+    dev = er_frida.device(SERVER_ADDRESS)
     deadline = time.monotonic() + ATTACH_TIMEOUT
     with er_run_lib.DirectoryWatch(er_run_lib.game_dir()) as launch:
         while True:

@@ -41,7 +41,12 @@ bucketing stay in `cupcake_turn_scan.py`, shared with every neighbouring signal.
 
 from __future__ import annotations
 
+import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cupcake_turn_scan as _scan  # noqa: E402  (path set above)
 
 # --- shared text handling ----------------------------------------------------------------------
 
@@ -53,19 +58,12 @@ def strip_quoted(text: str) -> str:
     Single quotes are left alone deliberately. The third verbatim prompt carries its challenge
     around two single-quoted spans, and stripping those would take the sentence with them.
     """
-    text = re.sub(r"```.*?```", " ", text or "", flags=re.DOTALL)
-    text = re.sub(r"`[^`]*`", " ", text)
-    return re.sub(r'"[^"]{0,400}"', " ", text)
+    return _scan.scrub(text, quote_cap=400)
 
 
 def sentences(text: str) -> list[str]:
     """Sentences, treating a semicolon as a boundary, the way the neighbouring signals do."""
-    out = []
-    for chunk in re.split(r"(?<=[.!?;])\s+|\n+", text or ""):
-        collapsed = " ".join(chunk.split())
-        if collapsed:
-            out.append(collapsed)
-    return out
+    return _scan.sentences(text)
 
 
 def quote(sentence: str, limit: int = 170) -> str:

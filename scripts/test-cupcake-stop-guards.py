@@ -70,6 +70,18 @@ class Case:
     live: tuple[str, ...] = ()
 
 
+# What merged_pr_worktree reads instead of GitHub and `git worktree list`: the fixture's PR merged
+# from a head branch that a linked worktree still has checked out.
+MERGED_WORKTREE_HEADS = json.dumps({"680": {"state": "MERGED", "headRefName": "feat/ledger-fixture"}})
+MERGED_WORKTREE_ENV = (
+    ("CUPCAKE_MERGED_PR_HEADS_OVERRIDE", MERGED_WORKTREE_HEADS),
+    (
+        "CUPCAKE_WORKTREE_BRANCHES_OVERRIDE",
+        "worktree /r\nHEAD a\nbranch refs/heads/main\n\n"
+        "worktree /r/.worktrees/ledger\nHEAD b\nbranch refs/heads/feat/ledger-fixture\n",
+    ),
+)
+
 CASES = [
     Case(
         "unexecuted_promise.jsonl",
@@ -1307,6 +1319,19 @@ CASES = [
         "running-CI claim, must NOT halt",
     ),
     Case(
+        "ci_running_pending_commit.jsonl",
+        None,
+        "the 2026-12-06 closer, verbatim: 'The next pending commit is the `main` merge into "
+        "`chore/remove-docs-agents` (PR 717), staged in ...' -- 'pending' qualifies a local commit "
+        "waiting on `authorize commit`, not CI, must NOT halt",
+    ),
+    Case(
+        "ci_running_checks_pending_possessive.jsonl",
+        "says CI is still running, and nothing in this session is following it",
+        "'717's checks are pending.' with no watcher -- a bare PR number as the possessive of "
+        "checks is still a CI claim, must halt",
+    ),
+    Case(
         "ci_running_watched_redirect.jsonl",
         None,
         "the claim names PR #630 and one background command runs `gh pr checks 630 "
@@ -1423,6 +1448,31 @@ CASES = [
         "the rewrite that names the agent ('the Speed up attack-set stage agent (a5eed00)') is a "
         "pause that says what it is blocked on, and must NOT halt",
         live=("bsub7",),
+    ),
+    Case(
+        "merged_worktree_left.jsonl",
+        "merged, and its worktree is still on disk",
+        "the 2026-12-02 directive ('deleting them when we are done'): `gh pr merge 680` succeeded "
+        "and a worktree still holds the PR's head branch, with no after-merge-cleanup.py run, so "
+        "it must halt and name the worktree and the command",
+        env=MERGED_WORKTREE_ENV,
+    ),
+    Case(
+        "merged_worktree_cleaned.jsonl",
+        None,
+        "the same merge followed by `python3 scripts/after-merge-cleanup.py 680` -- the cleanup "
+        "removed the worktree or said why it kept it, so it must NOT halt",
+        env=MERGED_WORKTREE_ENV,
+    ),
+    Case(
+        "merged_worktree_left.jsonl",
+        None,
+        "the same merge with no worktree holding the branch any more -- nothing to clean, so it "
+        "must NOT halt",
+        env=(
+            ("CUPCAKE_MERGED_PR_HEADS_OVERRIDE", MERGED_WORKTREE_HEADS),
+            ("CUPCAKE_WORKTREE_BRANCHES_OVERRIDE", "worktree /r\nHEAD a\nbranch refs/heads/main\n"),
+        ),
     ),
 ]
 
@@ -1700,6 +1750,10 @@ def run_hook_once(
         env.pop("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", None)
         # The same for the tree state the commit-ask signal measures.
         env.pop("CUPCAKE_COMMIT_ASK_TREE_STATE", None)
+        # merged_pr_worktree asks GitHub and `git worktree list` about any PR a closer says merged,
+        # so a fixture whose closer reports a merge was judged against this machine's worktrees.
+        # No PR is merged unless the case says so.
+        env["CUPCAKE_MERGED_PR_HEADS_OVERRIDE"] = "{}"
         # Before the empty global root above, the hook also evaluated the global tree
         # (~/.config/cupcake), and its background_task_needs_tail halts only when KITTY_WINDOW_ID
         # is set, so a suite started
@@ -1724,6 +1778,8 @@ def run_hook_once(
         }
         if event_name == "Stop":
             payload["stop_hook_active"] = False
+        elif event_name == "SessionStart":
+            payload["source"] = "startup"  # cupcake refuses a SessionStart event without it
         else:
             payload["prompt"] = prompt
         try:
@@ -1812,6 +1868,51 @@ def run_context_case(case: ContextCase, argv: list[str]) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class SessionStartCase:
+    """A SessionStart case: the injected additionalContext must carry, or must not carry, a line."""
+
+    expect_context: str | None
+    why: str
+    env: tuple[tuple[str, str], ...] = ()
+
+
+# The worktree ledger's cache the SessionStart signal reads, pinned to a fixture so the verdict does
+# not depend on this machine's worktrees; the refresh it would start is switched off.
+LEDGER_FIXTURES = FIXTURES / "worktree-ledger"
+SESSION_START_CASES = [
+    SessionStartCase(
+        "2 idle over 7 days are removable",
+        "the 2026-12-02 directive ('get in a better habit of tracking these'): a cache with two "
+        "week-old removable worktrees and one to review is put in front of the session",
+        env=(("WORKTREE_LEDGER_DIR", str(LEDGER_FIXTURES)), ("WORKTREE_LEDGER_NO_REFRESH", "1")),
+    ),
+    SessionStartCase(
+        None,
+        "a cache whose worktrees are all active, pinned or the main checkout injects nothing",
+        env=(("WORKTREE_LEDGER_DIR", str(FIXTURES / "worktree-ledger-quiet")),
+             ("WORKTREE_LEDGER_NO_REFRESH", "1")),
+    ),
+]
+
+
+def run_session_start_case(case: SessionStartCase, argv: list[str]) -> str | None:
+    outcome = run_hook("clean.jsonl", "SessionStart", argv, case.env)
+    if isinstance(outcome, str):
+        return outcome
+    if outcome.decision.get("decision") == "block":
+        return f"SessionStart must never block, but cupcake blocked: {outcome.raw[:200]!r}"
+    context = outcome.decision.get("hookSpecificOutput", {}).get("additionalContext", "")
+    if case.expect_context is None:
+        if "WORKTREES (" in context:
+            return f"expected no worktree line, got: {context[:300]!r}"
+        return None
+    if case.expect_context not in context:
+        return (f"additionalContext lacks {case.expect_context!r}: {context[:300]!r}"
+                f"{stderr_tail(outcome.stderr)}")
+    return None
+
+
 def main() -> int:
     global ATTEMPTS
     # Cap the cores and Go threads before the first evaluation (scripts/check-cupcake-courtesy.py).
@@ -1837,7 +1938,9 @@ def main() -> int:
 
     stop_cases = [c for c in CASES if not args.only or c.fixture in args.only]
     ups_cases = [c for c in UPS_CASES if not args.only or c.fixture in args.only]
-    if args.only and not stop_cases and not ups_cases:
+    # `--only SessionStart` runs the SessionStart cases alone; they read no fixture transcript.
+    start_cases = SESSION_START_CASES if not args.only or "SessionStart" in args.only else []
+    if args.only and not stop_cases and not ups_cases and not start_cases:
         print(f"test-cupcake-stop-guards: no case uses {args.only}", file=sys.stderr)
         return 2
 
@@ -1862,12 +1965,22 @@ def main() -> int:
         else:
             print(f"ok   [{verdict}] {ctx_case.fixture}: {ctx_case.why}")
 
+    start_argv = hook_command("SessionStart") if start_cases else []
+    for start_case in start_cases:
+        err = run_session_start_case(start_case, start_argv)
+        verdict = "inject" if start_case.expect_context else "quiet"
+        if err:
+            failures += 1
+            print(f"FAIL [{verdict}] SessionStart: {start_case.why}\n      {err}", file=sys.stderr)
+        else:
+            print(f"ok   [{verdict}] SessionStart: {start_case.why}")
+
     if failures:
         print(f"\ntest-cupcake-stop-guards: {failures} failure(s)", file=sys.stderr)
         return 1
     print(
         f"test-cupcake-stop-guards: OK ({len(stop_cases)} Stop cases, {len(ups_cases)} UserPromptSubmit "
-        f"cases, through the real hook commands)"
+        f"cases, {len(start_cases)} SessionStart cases, through the real hook commands)"
     )
     return 0
 

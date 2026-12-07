@@ -72,7 +72,7 @@ longer counts either. `question=1` means the message holds a question, which the
 message answers with "answer it and stop there".
 
 The message is read the way `no_product_work_before_tool_fix` reads it, through
-`cupcake_tool_miss_report.prompt_for_call` and the push guard's `prompt_text`: only a message the
+`cupcake_push_authorization.prompt_for_call` and that module's `prompt_text`: only a message the
 user typed counts, never assistant text, a system reminder or a task notification. When no typed
 message can be found (a compaction summary ends the walk), there is no override.
 
@@ -346,7 +346,7 @@ def _event_at(buf, start: int, tasks, scan) -> dict | None:
     """The event on the line starting at `start`, or None when it is none `load_events` keeps."""
     end = buf.find(b"\n", start)
     raw = buf[start:end if end >= 0 else len(buf)]
-    if tasks.REQUEST_COPY_RE.search(raw, 0, 300):
+    if scan.REQUEST_COPY_RE.search(raw, 0, 300):
         return None
     try:
         ev = json.loads(raw)
@@ -396,15 +396,14 @@ def without_void_stops(events: list[dict], task_id: str, tool_use_id: str, stop_
 def last_typed_prompt(path: str, tool_use_id: str) -> str | None:
     """The user's last typed message before this call, or None when none can be found."""
     import cupcake_push_authorization as shared
-    import cupcake_tool_miss_report as miss
 
     try:
         if tool_use_id:
             # No wait for the call's own line: in the main session it lands only after the hooks
             # return, and the walk from the chain's head reaches the same prompt.
-            _uuid, text = miss.prompt_for_call(shared, path, tool_use_id, time.monotonic())
+            _uuid, text = shared.prompt_for_call(path, tool_use_id, time.monotonic())
         else:
-            _uuid, text = miss.prompt_at_head(shared, path)
+            _uuid, text = shared.prompt_at_head(path)
     except shared.Refused:
         return None
     return text

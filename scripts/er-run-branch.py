@@ -697,19 +697,10 @@ def game_pid() -> int | None:
     reader the opposite of the truth and invited them to tear down a session someone was playing.
     Observed 2026-09-09 against pid 1574375, up and burning cpu, while the message said it was gone.
 
-    Same `/proc` walk as `stale_launchers`, and for the same reason: this workspace forbids
-    process-name tools.
+    A `/proc` walk (`er_run_lib.game_pid`), for the same reason as `stale_launchers`: this
+    workspace forbids process-name tools.
     """
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            comm = (entry / "comm").read_text().strip()
-        except OSError:
-            continue
-        if comm == "eldenring.exe":
-            return int(entry.name)
-    return None
+    return er_run_lib.game_pid()
 
 
 def stale_launcher_state() -> str:

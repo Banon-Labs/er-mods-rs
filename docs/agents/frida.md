@@ -35,6 +35,14 @@ away the entire time, and the section above already said so.
   scripts/er-frida-watch.py --agent scripts/frida/<agent>.js --crate <crate>`. Editing the `.js`
   reloads it in place. That is Frida's intended workflow and it is also the safer one here -- every
   attach/detach cycle installs and reverts trampolines under running game threads.
+- **A driver script attaches through `scripts/er_frida.py`, not its own copy.** `attach_game()`
+  returns `(device, session, windows_pid)` and raises `GameNotFound` or `TimeoutError`;
+  `load_script(session, source)` returns the script and a queue of its `send()` payloads;
+  `evidence_module()` loads `er-frida-evidence.py`. Its process lookup is bounded, because
+  `enumerate_processes` against a stale server never returns. It honors `ER_FRIDA_ENDPOINT`.
+  `attach_gadget()` is for a `frida-gadget.dll` profile, the one way to be in the process from its
+  first instruction. `er-frida-watch.py` re-exports `device` and the `find_*` helpers for the
+  scripts that path-load it.
 - **Name the crate the session is for.** The guard ER-EFFECTS-NO-RUST-EDIT-WITHOUT-FRIDA-PROOF
   (`.cupcake/policies/claude/no_rust_edit_without_frida_proof.rego`) refuses a write to
   `crates/<crate>/**/*.rs` unless `scripts/er-frida-evidence.py --check` finds a record, newer than

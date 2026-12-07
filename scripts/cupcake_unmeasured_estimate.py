@@ -465,5 +465,18 @@ def main() -> int:
     return 0
 
 
+def stop_signal(hook) -> None:
+    """The `last_assistant_unmeasured_estimate` signal, run by scripts/cupcake_stop_signal.py: the
+    UNMEASURED line for the closing prose run of a turn that ended on it, or nothing."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    found = unmeasured_estimate(turn.text_runs[-1])
+    if not found:
+        return
+    kind, sentence = found
+    print("UNMEASURED|kind={}|forecast={}".format(kind, " ".join(sentence.replace("|", "/").split())[:240]))
+
+
 if __name__ == "__main__":
     sys.exit(main())

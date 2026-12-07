@@ -63,8 +63,10 @@ for tests; otherwise `$PATH` is searched and then `~/.local/bin` and `~/bin`.
 scratch analysis reuses it (the 2026-09-29 script loaded `scripts/er-mechanics-ashes.py` with
 `spec_from_file_location`): the location must be a string literal naming a file under this
 repo's `scripts/` tree by the same path test the policy applies to `python3 <path>.py`, and a
-`sys.path` entry must be a literal naming a directory there. Anything else from `importlib`, or
-a computed location, counts as a write.
+`sys.path` entry must be a literal naming a directory there. Since 2026-12-06 "a literal" means
+every value `LiteralValues` can trace the expression to, all of them literals: a `Path` constant
+joined with a loop's literal file names passes. Anything else from `importlib`, or a location
+that may take a value not traced to literals, counts as a write.
 
 Fail-closed choices on the command, each of which makes every operand `UNKNOWN`:
 
@@ -72,7 +74,9 @@ Fail-closed choices on the command, each of which makes every operand `UNKNOWN`:
 * a write-capable tool anywhere in the command (`cp`, `mv`, `tee`, ...), since it could
   replace the script between this read and python's. A plain `git rev-parse` does not count,
   since 2026-11-26: it is the one subcommand measured to run no program named in repo config
-  (`GIT_READ_ONLY_SUBCOMMANDS`); see `git_reads_only` for what still marks it;
+  (`GIT_READ_ONLY_SUBCOMMANDS`); see `git_reads_only` for what still marks it. Nor, since
+  2026-12-06, does a `git grep` whose options and config name no program it would run
+  (`git_grep_reads_only`);
 * a `sed` that can write: `-i`/`--in-place`, a script read from a file (`-f`), a script that
   is not a literal (any part outside single quotes holding `$`, a backtick or a glob), or a
   literal script with a `w`/`W`/`e` command, an `s///w` or `s///e` flag, or anything the
@@ -132,6 +136,21 @@ WRITE_TOOLS = {
 # can run anything.
 GIT_READ_ONLY_SUBCOMMANDS = {"rev-parse"}
 GIT_SAFE_GLOBAL_FLAGS = {"--no-pager", "-P", "--no-optional-locks"}
+# `git grep` is let through too since 2026-12-06, on a reading of its config (`git_grep_reads_only`).
+# Refused that day: `python3 <job tmp>/imports_used.py <file>; git grep -n -F '<name>.py' -- scripts
+# | grep -v ... | head`, whose scratch script only reads, because `git` marked the command. Measured
+# the same day with git 2.56.1 in a clone holding the config and attributes listed above plus
+# `pager.grep`, `filter.<x>.smudge`/`clean` and `diff.<x>.textconv` on `*`: `git grep` piped ran
+# `core.fsmonitor` only; under a tty it also ran `pager.grep`; `--no-pager` and `-P` ran fsmonitor
+# only; `--textconv` ran the textconv driver (and the smudge filter on a tree); `-O<cmd>` ran
+# `<cmd>`; no hook ran. `git config --get-regexp` ran nothing piped (`pager.config` under a tty).
+# So a grep passes only when no flag runs a program and the config names none that it would run.
+GIT_GREP_CONFIG_RE = r"^(core\.fsmonitor|core\.pager|pager\.grep)$"
+GIT_BOOLEANS = {"true", "false", "yes", "no", "on", "off", "1", "0"}
+GIT_FALSE = {"false", "no", "off", "0"}
+# Long options of `git grep` that run a program, as git's unambiguous-prefix matching reads them;
+# the shortest prefix that names only that option first.
+GIT_GREP_PROGRAM_OPTIONS = (("open-files-in-pager", 2), ("textconv", 5), ("recurse-submodules", 7))
 # A name git reads from its environment (`GIT_TRACE=<file>` writes a file, `GIT_CONFIG_*` adds
 # config), or one that picks which git or which code runs. It marks every `git` when it appears
 # as a word anywhere in the command, quoted or under `bash -c`, other than read as `$NAME`.
@@ -488,6 +507,237 @@ def committed_scripts_dir(path: str) -> bool:
 # `importlib` calls that only look a module up or run a loader already vetted by the rules below.
 IMPORTLIB_PASSIVE = {"module_from_spec", "exec_module", "find_spec", "reload", "invalidate_caches"}
 
+# Calls that hand back the path they are given (`Path(x)`, `str(x)`), and the join helpers.
+PATH_IDENTITY_CALLS = {
+    "str", "os.fspath", "Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PosixPath",
+    "pathlib.PosixPath", "PurePosixPath", "pathlib.PurePosixPath",
+}
+PATH_JOIN_CALLS = {"os.path.join", "posixpath.join"}
+MAX_LITERAL_VALUES = 256
+MAX_LITERAL_DEPTH = 24
+
+
+class LiteralValues:
+    """Every string an expression of a script can take, when only literals can reach it.
+
+    Until 2026-12-06 an `importlib` location, a `sys.path` entry and a `getattr` name had to be a
+    string literal in the call itself. Refused that day: a read-only comparison script that set
+    `OLD = Path("<repo>/scripts")` and `NEW = Path("<repo>/.worktrees/<name>/scripts")` and
+    loaded each through `def load(where, name, ...)`, calling
+    `spec_from_file_location(alias, where / name)` and `sys.path.insert(0, str(where))`, with
+    `name` and the `getattr` name taken from a `for` over a literal list of tuples.
+
+    `values(node)` is the set of strings the expression can be, or None when anything but
+    literals may reach it. A name is followed through every binding of that identifier anywhere
+    in the file, scopes merged, which can only add values: a plain or tuple assignment, a `for`
+    or comprehension over a literal list or tuple, and a parameter of a plain function whose
+    every use is a direct call without `*`/`**` (each call's argument, or the default). Any other
+    binding (an import, `with ... as`, `+=`, a method, a lambda, a decorated function, a function
+    passed as a value) makes the name unknown. A name met again while it is being resolved adds
+    nothing new, so that loop yields no values from itself. Expressions: a `str` literal, the
+    calls in `PATH_IDENTITY_CALLS` and `PATH_JOIN_CALLS`, `/` (joined as `os.path.join` and
+    `Path` do), `+`, and an f-string without format specs."""
+
+    def __init__(self, tree: ast.AST) -> None:
+        self.bindings: dict[str, list[ast.AST | None]] = {}
+        self.params: dict[str, list[tuple[str, int | None, ast.AST | None]]] = {}
+        self.functions: dict[str, list[ast.FunctionDef]] = {}
+        self.calls: dict[str, list[ast.Call]] = {}
+        self.escaped: set[str] = set()
+        call_funcs: set[int] = set()
+        methods: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                methods.update(id(item) for item in node.body)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                self.calls.setdefault(node.func.id, []).append(node)
+                call_funcs.add(id(node.func))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.unknown(node.name)
+                if isinstance(node, ast.FunctionDef) and id(node) not in methods and not node.decorator_list:
+                    self.functions.setdefault(node.name, []).append(node)
+                    self.bind_params(node)
+                else:
+                    self.unknown_params(node.args)
+            elif isinstance(node, ast.Lambda):
+                self.unknown_params(node.args)
+            elif isinstance(node, ast.ClassDef):
+                self.unknown(node.name)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    self.bind(target, node.value)
+            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                self.bind(node.target, node.value)
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                self.bind_loop(node.target, node.iter)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    self.unknown((alias.asname or alias.name).split(".")[0])
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                if id(node) not in call_funcs:
+                    self.escaped.add(node.id)
+            elif isinstance(node, (ast.AugAssign, ast.withitem)):
+                target = node.target if isinstance(node, ast.AugAssign) else node.optional_vars
+                for name in self.names_in(target):
+                    self.unknown(name)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                self.unknown(node.name)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                for name in node.names:
+                    self.unknown(name)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+                self.unknown(node.name)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                self.unknown(node.rest)
+
+    @staticmethod
+    def names_in(target: ast.AST | None) -> list[str]:
+        if target is None:
+            return []
+        return [n.id for n in ast.walk(target) if isinstance(n, ast.Name)]
+
+    def unknown(self, name: str) -> None:
+        self.bindings.setdefault(name, []).append(None)
+
+    def unknown_params(self, args: ast.arguments) -> None:
+        for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]:
+            if arg is not None:
+                self.unknown(arg.arg)
+
+    def bind(self, target: ast.AST, value: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            self.bindings.setdefault(target.id, []).append(value)
+        elif (
+            isinstance(target, (ast.Tuple, ast.List))
+            and isinstance(value, (ast.Tuple, ast.List))
+            and len(target.elts) == len(value.elts)
+            and not any(isinstance(e, ast.Starred) for e in [*target.elts, *value.elts])
+        ):
+            for sub, part in zip(target.elts, value.elts):
+                self.bind(sub, part)
+        else:
+            for name in self.names_in(target):
+                self.unknown(name)
+
+    def bind_loop(self, target: ast.AST, iterable: ast.AST) -> None:
+        if isinstance(iterable, (ast.Tuple, ast.List, ast.Set)) and not any(
+            isinstance(e, ast.Starred) for e in iterable.elts
+        ):
+            for element in iterable.elts:
+                self.bind(target, element)
+        else:
+            for name in self.names_in(target):
+                self.unknown(name)
+
+    def bind_params(self, node: ast.FunctionDef) -> None:
+        args = node.args
+        for arg in (args.vararg, args.kwarg):
+            if arg is not None:
+                self.unknown(arg.arg)
+        positional = [*args.posonlyargs, *args.args]
+        defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
+        for position, (arg, default) in enumerate(zip(positional, defaults)):
+            self.params.setdefault(arg.arg, []).append((node.name, position, default))
+        for arg, default in zip(args.kwonlyargs, args.kw_defaults):
+            self.params.setdefault(arg.arg, []).append((node.name, None, default))
+
+    def param_values(
+        self, func: str, position: int | None, name: str, default: ast.AST | None
+    ) -> list[ast.AST] | None:
+        """The argument expressions every call of `func` hands parameter `name`."""
+        if func in self.escaped or len(self.functions.get(func, [])) != 1:
+            return None
+        out: list[ast.AST] = []
+        for call in self.calls.get(func, []):
+            if any(isinstance(a, ast.Starred) for a in call.args) or any(
+                kw.arg is None for kw in call.keywords
+            ):
+                return None
+            if position is not None and position < len(call.args):
+                out.append(call.args[position])
+                continue
+            given = [kw.value for kw in call.keywords if kw.arg == name]
+            if given:
+                out.append(given[0])
+            elif default is not None:
+                out.append(default)
+        return out
+
+    def values(self, node: ast.AST | None, stack: tuple[str, ...] = ()) -> set[str] | None:
+        if node is None or len(stack) > MAX_LITERAL_DEPTH:
+            return None
+        if isinstance(node, ast.Constant):
+            return {node.value} if isinstance(node.value, str) else None
+        if isinstance(node, ast.Name):
+            return self.name_values(node.id, stack)
+        if isinstance(node, ast.JoinedStr):
+            parts: list[set[str]] = []
+            for part in node.values:
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    parts.append({part.value})
+                elif isinstance(part, ast.FormattedValue) and part.format_spec is None and part.conversion in (-1, 115):
+                    got = self.values(part.value, stack)
+                    if got is None:
+                        return None
+                    parts.append(got)
+                else:
+                    return None
+            return self.product(parts, "".join)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):
+            left, right = self.values(node.left, stack), self.values(node.right, stack)
+            if left is None or right is None:
+                return None
+            joiner = (lambda p: os.path.join(*p)) if isinstance(node.op, ast.Div) else "".join
+            return self.product([left, right], joiner)
+        if isinstance(node, ast.Call) and not node.keywords and node.args:
+            name = dotted(node.func)
+            if any(isinstance(a, ast.Starred) for a in node.args):
+                return None
+            if name in PATH_JOIN_CALLS or (name in PATH_IDENTITY_CALLS and name not in {"str", "os.fspath"}):
+                parts = [self.values(a, stack) for a in node.args]
+                if any(p is None for p in parts):
+                    return None
+                return self.product(parts, lambda p: os.path.join(*p))
+            if name in PATH_IDENTITY_CALLS and len(node.args) == 1:
+                return self.values(node.args[0], stack)
+        return None
+
+    def name_values(self, name: str, stack: tuple[str, ...]) -> set[str] | None:
+        if name in stack:
+            return set()
+        sources: list[ast.AST] = []
+        for value in self.bindings.get(name, []):
+            if value is None:
+                return None
+            sources.append(value)
+        for func, position, default in self.params.get(name, []):
+            got = self.param_values(func, position, name, default)
+            if got is None:
+                return None
+            sources.extend(got)
+        if not sources:
+            return None
+        out: set[str] = set()
+        for source in sources:
+            got = self.values(source, (*stack, name))
+            if got is None:
+                return None
+            out |= got
+            if len(out) > MAX_LITERAL_VALUES:
+                return None
+        return out
+
+    @staticmethod
+    def product(parts: list[set[str]], joiner) -> set[str] | None:
+        """`joiner` over every pick of one value from each part, or None past the cap."""
+        acc: list[tuple[str, ...]] = [()]
+        for part in parts:
+            acc = [prefix + (value,) for prefix in acc for value in part]
+            if len(acc) > MAX_LITERAL_VALUES:
+                return None
+        return {joiner(list(p)) for p in acc}
+
 
 def local_module(script_dir: str, top: str) -> bool:
     return os.path.exists(os.path.join(script_dir, top + ".py")) or os.path.isdir(
@@ -496,12 +746,15 @@ def local_module(script_dir: str, top: str) -> bool:
 
 
 def importlib_verdict(
-    call: ast.Call, func: ast.Attribute, name: str, script_dir: str
+    call: ast.Call, func: ast.Attribute, name: str, script_dir: str, literals: LiteralValues
 ) -> str | None:
+    """Why this `importlib` or `sys.path` call may load code from outside this repo's
+    `scripts/`, or None. A location or entry passes when every value `literals` finds for it
+    passes the path test; one it cannot pin down to literals does not."""
     if func.attr in {"insert", "append", "extend"} and name.startswith("sys.path."):
         target = call.args[-1] if call.args else None
-        literal = str_const(target) if target is not None else None
-        if literal is None or not committed_scripts_dir(literal):
+        found = literals.values(target)
+        if not found or not all(committed_scripts_dir(value) for value in found):
             return "extends sys.path outside this repo's scripts/"
         return None
     if not name.startswith("importlib.") and func.attr not in {
@@ -514,8 +767,8 @@ def importlib_verdict(
         for kw in call.keywords:
             if kw.arg in {"location", "path"}:
                 location = kw.value
-        literal = str_const(location) if location is not None else None
-        if literal is None or not committed_script_path(literal):
+        found = literals.values(location)
+        if not found or not all(committed_script_path(value) for value in found):
             return f"importlib.{func.attr} outside this repo's scripts/"
         return None
     if func.attr == "import_module":
@@ -539,6 +792,7 @@ def scan_source(source: str, script_dir: str) -> str | None:
         tree = ast.parse(source)
     except SyntaxError as err:
         return f"does not parse ({err.msg})"
+    literals = LiteralValues(tree)
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             if isinstance(node, ast.ImportFrom) and node.level:
@@ -570,13 +824,15 @@ def scan_source(source: str, script_dir: str) -> str | None:
                 if reason:
                     return reason
             if func.id in {"getattr", "setattr", "delattr"}:
-                attr = str_const(node.args[1]) if len(node.args) > 1 else None
-                if attr is None:
+                # Every name `literals` finds is checked, as for an importlib location.
+                found = literals.values(node.args[1]) if len(node.args) > 1 else None
+                if not found:
                     return f"{func.id}() with a non-literal name"
-                if attr in WRITE_METHODS or attr in OS_MUTATORS or attr in DYNAMIC_BUILTINS:
-                    return f"{func.id}(..., {attr!r})"
+                for attr in sorted(found):
+                    if attr in WRITE_METHODS or attr in OS_MUTATORS or attr in DYNAMIC_BUILTINS:
+                        return f"{func.id}(..., {attr!r})"
         elif isinstance(func, ast.Attribute):
-            reason = importlib_verdict(node, func, name, script_dir)
+            reason = importlib_verdict(node, func, name, script_dir, literals)
             if reason:
                 return reason
             if name.startswith("os.") and func.attr in OS_MUTATORS:
@@ -1088,14 +1344,17 @@ def git_env_changed(command: str, lists: list[list[str]]) -> bool:
     )
 
 
-def git_reads_only(tokens: list[str], index: int, nested: bool, env_changed: bool) -> bool:
-    """The `git` at `tokens[index]` runs only `git rev-parse`: the word is exactly `git` (found
-    on `PATH`, not `./git`), in command position of the command line itself (`nested` is a
-    word list read out of a `bash -c`, `sh -c`, `eval` or quoted string, which counts as not),
-    nothing in the command changes git's environment (`env_changed`), only `-C <dir>` and the
-    flags in `GIT_SAFE_GLOBAL_FLAGS` come before the subcommand, and no word of the git command
-    holds `$` or a backtick, whose value this cannot see (2026-11-26: `o=--output=R/reader.py;
-    git diff $o` passed while `diff` was exempt)."""
+def git_reads_only(
+    tokens: list[str], index: int, nested: bool, env_changed: bool, cwd: str | None = None
+) -> bool:
+    """The `git` at `tokens[index]` runs only `git rev-parse`, or a `git grep` that
+    `git_grep_reads_only` passes: the word is exactly `git` (found on `PATH`, not `./git`), in
+    command position of the command line itself (`nested` is a word list read out of a
+    `bash -c`, `sh -c`, `eval` or quoted string, which counts as not), nothing in the command
+    changes git's environment (`env_changed`), only `-C <dir>` and the flags in
+    `GIT_SAFE_GLOBAL_FLAGS` come before the subcommand, and no word of the git command holds `$`
+    or a backtick, whose value this cannot see (2026-11-26: `o=--output=R/reader.py; git diff $o`
+    passed while `diff` was exempt). `cwd` is the working directory at the `git`, or None."""
     if nested or env_changed or tokens[index] != "git" or not command_position(tokens, index):
         return False
     end = index + 1
@@ -1112,17 +1371,113 @@ def git_reads_only(tokens: list[str], index: int, nested: bool, env_changed: boo
             j += 1
         else:
             break
-    return j < len(words) and words[j] in GIT_READ_ONLY_SUBCOMMANDS
+    if j >= len(words):
+        return False
+    if words[j] in GIT_READ_ONLY_SUBCOMMANDS:
+        return True
+    if words[j] == "grep":
+        piped = end < len(tokens) and tokens[end] in {"|", "|&"}
+        return git_grep_reads_only(words, j, piped, cwd)
+    return False
 
 
-def write_tool_reason(command: str, lists: list[list[str]]) -> str | None:
+def git_grep_option_runs_program(word: str) -> bool:
+    """`word`, an option of `git grep`, runs a program: `-O` in a bundle of short options, or a
+    prefix of a long option in `GIT_GREP_PROGRAM_OPTIONS`."""
+    if word.startswith("--"):
+        name = word[2:].split("=", 1)[0]
+        return any(
+            len(name) >= shortest and option.startswith(name)
+            for option, shortest in GIT_GREP_PROGRAM_OPTIONS
+        )
+    return word.startswith("-") and "O" in word[1:]
+
+
+def git_grep_reads_only(words: list[str], sub: int, piped: bool, cwd: str | None) -> bool:
+    """`git <words>`, whose subcommand `words[sub]` is `grep`, runs no program that the command
+    or the repo's config names (the measurement is at `GIT_GREP_CONFIG_RE`):
+    * no option before `--` runs one (`git_grep_option_runs_program`);
+    * the config the grep will read sets `core.fsmonitor` to nothing but a boolean (any other
+      value is a hook program it runs);
+    * a pager cannot start, or would be the default `less`: its output goes into a pipe, or
+      `--no-pager`/`-P` is given, or `pager.grep` is false, or neither `core.pager` nor a
+      non-boolean `pager.grep` is set. A stdout redirect is not counted, since `2>&1` and `>`
+      would have to be told apart.
+    The config is read with `git config --get-regexp` in the directory the grep runs in: `cwd`,
+    then each `-C <dir>` before the subcommand. An unknown directory, or a lookup that fails,
+    is not read-only."""
+    for word in words[sub + 1 :]:
+        if word == "--":
+            break
+        if git_grep_option_runs_program(word):
+            return False
+    directory = cwd
+    no_pager = False
+    k = 0
+    while k < sub:
+        if words[k] == "-C":
+            target = os.path.expanduser(words[k + 1])
+            if not os.path.isabs(target):
+                if directory is None:
+                    return False
+                target = os.path.join(directory, target)
+            directory = os.path.normpath(target)
+            k += 2
+            continue
+        no_pager = no_pager or words[k] in {"--no-pager", "-P"}
+        k += 1
+    if directory is None or not os.path.isdir(directory):
+        return False
+    config = git_grep_config(directory)
+    if config is None:
+        return False
+    fsmonitor = config.get("core.fsmonitor")
+    if fsmonitor is not None and fsmonitor.lower() not in GIT_BOOLEANS:
+        return False
+    if piped or no_pager:
+        return True
+    pager_grep = config.get("pager.grep")
+    if pager_grep is not None and pager_grep.lower() in GIT_FALSE:
+        return True
+    if pager_grep is not None and pager_grep.lower() not in GIT_BOOLEANS:
+        return False
+    return "core.pager" not in config
+
+
+def git_grep_config(directory: str) -> dict[str, str] | None:
+    """The `GIT_GREP_CONFIG_RE` keys git reads in `directory`, last value winning, or None when
+    the lookup fails. Unlike `git_read` this keeps `GIT_DIR` and its kin: the grep in the
+    command runs with this process's environment, so its config is the one read here."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["git", "--no-pager", "-C", directory, "config", "--get-regexp", GIT_GREP_CONFIG_RE],
+            capture_output=True, text=True, timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode not in {0, 1} or (proc.returncode == 1 and proc.stdout.strip()):
+        return None
+    out: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        key, _, value = line.partition(" ")
+        out[key.lower()] = value.strip()
+    return out
+
+
+def write_tool_reason(
+    command: str, lists: list[list[str]], cwds: list[str | None] | None = None
+) -> str | None:
+    """Why a tool in `command` can write, or None. `cwds` is `cwd_track` of `lists[0]`."""
     env_changed = git_env_changed(command, lists)
     for depth_index, toks in enumerate(lists):
         for index, word in enumerate(toks):
             name = word.rsplit("/", 1)[-1]
             if name not in WRITE_TOOLS:
                 continue
-            if name == "git" and git_reads_only(toks, index, depth_index > 0, env_changed):
+            cwd = cwds[index] if depth_index == 0 and cwds is not None else None
+            if name == "git" and git_reads_only(toks, index, depth_index > 0, env_changed, cwd):
                 continue
             return "a write-capable tool in the same command"
     return None
@@ -1134,16 +1489,16 @@ def judge(command: str, cwd: str | None = None) -> list[str]:
         return []
     lists = list(token_lists(tokens))
     every_word = [word for toks in lists for word in toks]
+    env = assignments(every_word)
     command_reason = None
     if "`" in command or "<(" in command or ">(" in command:
         command_reason = "command substitution"
-    elif write_tool_reason(command, lists):
+    elif write_tool_reason(command, lists, cwd_track(tokens, cwd, env)):
         command_reason = "a write-capable tool in the same command"
     else:
         sed_why = sed_reason(command)
         if sed_why:
             command_reason = f"a write-capable tool in the same command ({sed_why})"
-    env = assignments(every_word)
     has_cd = any(t in {"cd", "pushd", "popd"} for t in tokens)
     dirs = search_dirs()
     lines: list[str] = []
@@ -1411,6 +1766,153 @@ def selftest_guard_worktrees() -> list[str]:
     return failures
 
 
+def selftest_refusals_of_2026_12_06() -> list[str]:
+    """The two refusals of 2026-12-06: a `git grep` beside a read-only scratch script, and a
+    read-only script loading a worktree's `scripts/` through computed paths."""
+    import subprocess
+    import tempfile
+
+    failures: list[str] = []
+    repo_scripts = "/home/banon/projects/er-mods-rs/scripts"
+    wt_scripts = "/home/banon/projects/er-mods-rs/.worktrees/w2/scripts"
+    # The shape of the refused comparison script, cut down: what it loads is a placeholder,
+    # since this only reads it.
+    compare = (
+        "import importlib.util, sys\nfrom pathlib import Path\n"
+        f"OLD = Path({repo_scripts!r})\nNEW = Path({wt_scripts!r})\n"
+        "def load(where, name, alias):\n"
+        "    sys.path.insert(0, str(where))\n"
+        "    spec = importlib.util.spec_from_file_location(alias, where / name)\n"
+        "    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+        "    sys.path.remove(str(where))\n    return mod\n"
+        "def findings(mod, scan):\n    return getattr(mod, scan)()\n"
+        "for name, scan in [('check-a.py', 'scan_gates'), ('check-b.py', 'scan_marker_gates')]:\n"
+        "    old = load(OLD, name, 'old_' + name[:-3])\n"
+        "    new = load(NEW, name, alias='new_' + name[:-3])\n"
+        "    print(findings(old, scan) == findings(new, scan))\n"
+    )
+    admitted = {
+        "r_compare.py": compare,
+        "r_fstring.py": "import importlib.util\nfrom pathlib import Path\n"
+        "ROOT = '/home/banon/projects/er-mods-rs/.worktrees/w2'\n"
+        "importlib.util.spec_from_file_location('m', f'{ROOT}/scripts/x.py')\n",
+        "r_join.py": "import importlib.util, os, sys\nROOT = '/home/banon/projects/er-mods-rs'\n"
+        "sys.path.append(os.path.join(ROOT, 'scripts'))\n"
+        "importlib.util.spec_from_file_location('m', os.path.join(ROOT, 'scripts', 'x.py'))\n",
+        "r_default.py": "import importlib.util\n"
+        f"def load(name, where={wt_scripts!r}):\n"
+        "    return importlib.util.spec_from_file_location(name, where + '/' + name + '.py')\n"
+        "load('check_a')\n",
+    }
+    refused = {
+        # One call site hands the loader a scratch directory.
+        "x_scratch_call.py": compare + "load(Path('/tmp/x'), 'patch.py', 'p')\n",
+        # The file name comes from the command line.
+        "x_argv_loop.py": compare.replace(
+            "[('check-a.py', 'scan_gates'), ('check-b.py', 'scan_marker_gates')]",
+            "[(a, 'scan_gates') for a in sys.argv[1:]]",
+        ),
+        "x_dotdot.py": compare + "load(OLD, '../../tmp/patch.py', 'p')\n",
+        "x_escaped.py": compare + "list(map(load, [OLD], ['a.py'], ['a']))\n",
+        "x_star_call.py": compare + "load(*sys.argv[1:4])\n",
+        "x_augassign.py": compare + "OLD += 'x'\n",
+        "x_getattr_write.py": compare.replace("'scan_marker_gates'", "'write_text'"),
+        "x_getattr_input.py": "import pathlib\ngetattr(pathlib.Path('a'), input())('x')\n",
+        "x_method.py": "import importlib.util\nclass L:\n"
+        "    def load(self, where):\n"
+        "        return importlib.util.spec_from_file_location('m', where + '/x.py')\n"
+        f"L().load({repo_scripts!r})\n",
+        "x_copy_tree.py": "import importlib.util\n"
+        "ROOT = '/home/banon/projects/er-mods-rs/.worktrees/w2/target/wf/scripts'\n"
+        "importlib.util.spec_from_file_location('m', ROOT + '/x.py')\n",
+        "x_cycle_only.py": "import importlib.util\n"
+        "def load(where):\n"
+        "    importlib.util.spec_from_file_location('m', where)\n    load(where)\n",
+    }
+    saved = {k: os.environ.get(k) for k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            def put(name: str, body: str) -> str:
+                path = os.path.join(tmp, name)
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(body)
+                return path
+
+            for name, body in admitted.items():
+                got = judge(f"python3 {put(name, body)}")
+                if len(got) != 1 or not got[0].startswith("READONLY "):
+                    failures.append(f"{name}: expected READONLY, got {got}")
+            for name, body in refused.items():
+                got = judge(f"python3 {put(name, body)}")
+                if len(got) != 1 or not got[0].startswith("WRITES "):
+                    failures.append(f"{name}: expected WRITES, got {got}")
+
+            # `git grep` beside a read-only script, judged on a repo whose config this sets.
+            os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+            os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+            reader = put("imports_used.py", "import ast, sys\nprint(ast.parse(open(sys.argv[1]).read()))\n")
+            repo = os.path.join(tmp, "repo")
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], capture_output=True, timeout=10, check=True)
+
+            git("init", "-q", repo)
+
+            def check(command: str, want: str, cwd: str | None = repo) -> None:
+                got = judge(command, cwd)
+                if not any(line.startswith(want) for line in got):
+                    failures.append(f"{command!r} (cwd {cwd}): expected {want!r}, got {got}")
+
+            ok, marked = f"READONLY {reader}", f"UNKNOWN {reader} a write-capable tool"
+            # The refused command, both halves, and spellings of it.
+            check(f"cd {repo} && python3 {reader} $PWD/scripts/test-x.py; "
+                  "git grep -n -F 'test-x.py' -- scripts | grep -v '^scripts/test-x.py' | head", ok, tmp)
+            check(f"python3 {reader} x; cd {repo} && git grep -n -F 'test-x' -- scripts | head", ok, "/")
+            check(f"git -C {repo} grep -n foo | head; python3 {reader}", ok, None)
+            check(f"git grep -n -e foo --or -e bar -- '*.py' | head -3; python3 {reader}", ok)
+            check(f"git grep -n foo; python3 {reader}", ok)
+            check(f"git --no-pager grep --text --only-matching foo; python3 {reader}", ok)
+            # A grep option that runs a program, or a word whose value this cannot see.
+            for grep in ["git grep -O/x/pager foo", "git grep -nO foo", "git grep --open-files=/x foo",
+                         "git grep --op foo", "git grep --textconv foo", "git grep --textc foo",
+                         "git grep --recurse-submodules foo", "git grep $p", "git grep \"$(echo x)\""]:
+                check(f"{grep} | head; python3 {reader}", f"UNKNOWN {reader}")
+            # Not where the command line itself runs it, or with git's environment changed.
+            check(f"bash -c \"git grep foo\" | head; python3 {reader}", marked)
+            check(f"timeout 5 git grep foo | head; python3 {reader}", marked)
+            check(f"GIT_PAGER=/x git grep foo; python3 {reader}", marked)
+            check(f"git config core.fsmonitor /x; git grep foo | head; python3 {reader}", marked)
+            # A directory this cannot read the config of.
+            check(f"git grep foo | head; python3 {reader}", marked, None)
+            check(f"git -C {tmp}/missing grep foo | head; python3 {reader}", marked)
+            # The config: an fsmonitor hook runs on every grep, a pager only without a pipe.
+            git("-C", repo, "config", "core.fsmonitor", "true")
+            check(f"git grep foo | head; python3 {reader}", ok)
+            git("-C", repo, "config", "core.fsmonitor", "/x/hook")
+            check(f"git grep foo | head; python3 {reader}", marked)
+            check(f"git --no-pager grep foo; python3 {reader}", marked)
+            git("-C", repo, "config", "--unset", "core.fsmonitor")
+            git("-C", repo, "config", "core.pager", "/x/pager")
+            check(f"git grep foo; python3 {reader}", marked)
+            check(f"git grep foo | head; python3 {reader}", ok)
+            check(f"git -P grep foo; python3 {reader}", ok)
+            git("-C", repo, "config", "pager.grep", "false")
+            check(f"git grep foo; python3 {reader}", ok)
+            git("-C", repo, "config", "pager.grep", "/x/pager")
+            check(f"git grep foo; python3 {reader}", marked)
+            # Other subcommands stay marked.
+            check(f"git ls-files | head; python3 {reader}", marked)
+    except (OSError, subprocess.SubprocessError) as err:
+        failures.append(f"2026-12-06 fixture: {type(err).__name__}: {err}")
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    return failures
+
+
 def selftest() -> int:
     import tempfile
 
@@ -1587,6 +2089,7 @@ def selftest() -> int:
             failures.append(f"mixed command: {mixed}")
     failures.extend(selftest_exec_and_guard_tests())
     failures.extend(selftest_guard_worktrees())
+    failures.extend(selftest_refusals_of_2026_12_06())
     for failure in failures:
         print("FAIL", failure)
     print("selftest:", "FAIL" if failures else "ok", f"({len(failures)} failures)")

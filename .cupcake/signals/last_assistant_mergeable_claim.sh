@@ -24,7 +24,8 @@
 # claimed is 1 when the turn's closing prose called the pull request mergeable, 0 otherwise.
 # verdict is the measured CI state for the current branch -- `PASS` / `PENDING` / `FAIL` / `NOPR` /
 # `UNKNOWN`
-# -- computed the same way ci_state_for_branch computes it. Nothing is emitted when the transcript
+# -- computed by `cupcake_ci_running_claim.ci_verdict`, which ci_state_for_branch uses too. Nothing
+# is emitted when the transcript
 # cannot be read, so an absent signal asserts nothing.
 set -uo pipefail
 CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
@@ -45,25 +46,7 @@ if command -v gh >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
 	if [ -n "$branch" ]; then
 		rows="$(gh pr checks "$branch" --json name,state 2>/dev/null || true)"
 		if [ -n "$rows" ]; then
-			verdict="$(printf '%s' "$rows" | python3 -c '
-import json, sys
-try:
-    rows = json.load(sys.stdin)
-except Exception:
-    print("UNKNOWN"); raise SystemExit(0)
-states = [str(r.get("state", "")).upper() for r in rows]
-live = [s for s in states if s not in ("SKIPPED", "NEUTRAL")]
-if not live:
-    print("UNKNOWN")
-elif any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED") for s in live):
-    print("FAIL")
-elif any(s in ("PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED") for s in live):
-    print("PENDING")
-elif all(s == "SUCCESS" for s in live):
-    print("PASS")
-else:
-    print("UNKNOWN")
-' 2>/dev/null || true)"
+			verdict="$(printf '%s' "$rows" | python3 "$CUPCAKE_SIGNAL_REPO_ROOT/scripts/cupcake_ci_running_claim.py" --ci-verdict 2>/dev/null || true)"
 		fi
 	fi
 fi
@@ -90,7 +73,10 @@ if turn is None:
 if turn.last_text_index < 0 or turn.tool_after(turn.last_text_index):
     sys.exit(0)
 
-text = turn.text(turn.last_text_index)
+# The closing prose run. `turn.text` is the whole turn's prose and a property, not a method: the
+# call `turn.text(turn.last_text_index)` that stood here raised on every turn that ended on prose,
+# so until 2026-12-05 this signal printed nothing and the guard never fired.
+text = turn.text_runs[-1]
 
 # Quoted spans and code fences are how a policy's own wording, a log line, or `gh` output gets
 # reproduced. Reporting what a tool printed is not the same as adopting it as the verdict.

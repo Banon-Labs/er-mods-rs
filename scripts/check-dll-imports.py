@@ -2,7 +2,7 @@
 """Assert that er_cel_shade.dll does not import dxcompiler.dll or dxil.dll.
 
 The shader editor compiles HLSL through dxcompiler.dll, which is fetched onto the user's machine
-and never bundled (design `docs/plans/er-shader-editor.md`, sections 7.5 and 15). er-cel-shade
+and never bundled (design `git show 7ecb564f:docs/plans/er-shader-editor.md`, sections 7.5 and 15). er-cel-shade
 loads it by path with `LoadLibraryExW` and `GetProcAddress`, and only when the compiler helper
 cannot start. A module that imports it instead fails to load wherever it is missing -- and for
 er_cel_shade.dll that would be no cel shading at all for want of an optional editor. The `windows`
