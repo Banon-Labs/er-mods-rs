@@ -66,11 +66,12 @@ def main(argv: list[str]) -> int:
         ["hyprctl", "dispatch", 'hl.dsp.focus({ window = "class:steam_app_1245620" })'],
         capture_output=True, text=True, timeout=10)
 
-    device = frida.get_device_manager().add_remote_device("127.0.0.1:27042")
-    procs = [p for p in device.enumerate_processes() if p.name.lower() == "eldenring.exe"]
-    if not procs:
-        raise SystemExit("no eldenring.exe visible to the frida server")
-    session = device.attach(procs[0].pid)
+    import er_frida
+
+    try:
+        _device, session, _pid = er_frida.attach_game()
+    except er_frida.GameNotFound:
+        raise SystemExit("no eldenring.exe visible to the frida server") from None
     script = session.create_script(AGENT.read_text(encoding="utf-8"))
     script.load()
     pad = Pad(session)

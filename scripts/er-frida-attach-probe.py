@@ -59,15 +59,10 @@ AGENT_REPLY_SECONDS = 5
 
 
 def find_pid(process: str) -> int | None:
-    for entry in pathlib.Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            if (entry / "comm").read_text(encoding="utf-8").strip() == process:
-                return int(entry.name)
-        except OSError:
-            continue
-    return None
+    """The pid whose `comm` is exactly `process` (`er_run_lib.game_pid` for the game itself)."""
+    if process == "eldenring.exe":
+        return er_run_lib.game_pid()
+    return (er_run_lib.pids_by_comm(process) or [None])[0]
 
 
 def alive(pid: int) -> bool:
