@@ -88,12 +88,8 @@ def find_pid(name: str) -> int | None:
 
 
 def read_mem(pid: int, addr: int, size: int) -> bytes | None:
-    try:
-        with open(f"{PROC}/{pid}/mem", "rb", 0) as fh:
-            fh.seek(addr)
-            return fh.read(size)
-    except (OSError, ValueError):
-        return None
+    """`size` bytes at `addr`, or `None` on a failed or short read (`er_run_lib.read_bytes`)."""
+    return er_run_lib.read_bytes(pid, addr, size)
 
 
 def read_environ(pid: int) -> dict[str, str]:

@@ -2,18 +2,13 @@
 """Read the `WeaponCategoryID` guard table out of Elden Ring's compiled `common_define.hks`.
 
 The file is Havok Script bytecode: a Lua 5.1 descendant, big-endian, with its own
-header, function layout and opcode numbering. The layout below follows
-DSLuaDecompiler (`LuaDecompilerCore/LuaFile.cs` and `HksDecompiler.cs`, katalash):
+header, function layout and opcode numbering. The function layout, the constant table
+and the instruction fields are read by `er_hks_chunk.py`, which `er-hks-disasm.py`
+shares. This script keeps its own header handling:
 
 - header: `\\x1bLua`, version `0x51`, format `0x0e`, then sizes, then a type-name
-  table; the main function starts at file offset `0xee`.
-- function: i32 unk, u32 params, u8 unk, u32 slots, u32 unk, i32 instruction
-  count, pad to 4, instructions, i32 constant count, constants (tag byte: 0 nil,
-  1 bool, 3 number as f32 when the header's number size is 4, 4 string with a u64
-  length that includes the terminating NUL).
-- instruction: opcode = bits 25..31, A = bits 0..7, C = bits 8..16,
-  B = bits 17..25, Bx = bits 8..24. A B or C with bit 8 set names constant
-  `value & 0xff` rather than a register.
+  table; the main function starts at file offset `0xee`. A number may be 4 or 8
+  bytes (header byte 10), and constant tags 2 and 11 are refused.
 
 The main chunk of `common_define.hks` is straight-line global definitions, so the
 table is recovered by executing that chunk symbolically: registers hold constants,
@@ -32,8 +27,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import struct
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_hks_chunk  # noqa: E402  the chunk reader er-hks-disasm shares
 
 DEFAULT_HKS = os.path.expanduser(
     "~/er-extract/LOOK_HERE_ALL_ASSETS_20260713/action/script/common_define.hks"
@@ -88,74 +85,16 @@ class Table:
         return [self.array[i] for i in range(1, n + 1)]
 
 
-class Reader:
-    def __init__(self, data: bytes, pos: int) -> None:
-        self.data = data
-        self.pos = pos
-
-    def take(self, n: int) -> bytes:
-        if self.pos + n > len(self.data):
-            raise ValueError(f"read past end at 0x{self.pos:x} (+{n})")
-        out = self.data[self.pos : self.pos + n]
-        self.pos += n
-        return out
-
-    def u8(self) -> int:
-        return self.take(1)[0]
-
-    def u32(self) -> int:
-        return struct.unpack(">I", self.take(4))[0]
-
-    def i32(self) -> int:
-        return struct.unpack(">i", self.take(4))[0]
-
-    def u64(self) -> int:
-        return struct.unpack(">Q", self.take(8))[0]
-
-
 def parse_main_function(data: bytes) -> tuple[list[int], list[object]]:
     if data[:4] != b"\x1bLua" or data[4] != 0x51 or data[5] != 0x0E:
         raise ValueError("not a Havok Script 5.1 chunk (want \\x1bLua 0x51 0x0e)")
     if data[6] != 0:
         raise ValueError(f"endianness byte {data[6]} is not the big-endian 0 this reader handles")
     number_size = data[10]
-    r = Reader(data, MAIN_FUNCTION_OFFSET)
-    r.i32()
-    r.u32()
-    r.u8()
-    r.u32()
-    r.u32()
-    count = r.i32()
-    r.pos = (r.pos + 3) & ~3
-    code = list(struct.unpack(f">{count}I", r.take(count * 4)))
-    constants: list[object] = []
-    for _ in range(r.i32()):
-        tag = r.u8()
-        if tag == 0:
-            constants.append(None)
-        elif tag == 1:
-            constants.append(bool(r.u8()))
-        elif tag == 3:
-            fmt = ">f" if number_size == 4 else ">d"
-            constants.append(struct.unpack(fmt, r.take(number_size))[0])
-        elif tag == 4:
-            length = r.u64()
-            raw = r.take(length)
-            if length and raw[-1] != 0:
-                raise ValueError(f"string constant at 0x{r.pos:x} is not NUL-terminated")
-            constants.append(raw[:-1].decode("utf-8"))
-        else:
-            raise ValueError(f"unknown constant tag {tag} at 0x{r.pos - 1:x}")
+    r = er_hks_chunk.Reader(data, MAIN_FUNCTION_OFFSET)
+    code = er_hks_chunk.read_function_head(r)[4]
+    constants = er_hks_chunk.read_constants(r, number_size, wide=False)
     return code, constants
-
-
-def decode(ins: int) -> tuple[int, int, int, int, int]:
-    op = (ins & 0xFF000000) >> 25
-    a = ins & 0xFF
-    c = (ins & 0x1FF00) >> 8
-    b = (ins & 0x1FE0000) >> 17
-    bx = (ins & 0x1FFFF00) >> 8
-    return op, a, b, c, bx
 
 
 def run_main_chunk(code: list[int], constants: list[object]) -> dict[str, object]:
@@ -169,7 +108,7 @@ def run_main_chunk(code: list[int], constants: list[object]) -> dict[str, object
         return regs.get(v, Unknown(f"r{v} unset"))
 
     for pc, ins in enumerate(code):
-        op, a, b, c, bx = decode(ins)
+        op, a, b, c, bx = er_hks_chunk.decode(ins)
         if op == OP_LOADK:
             regs[a] = constants[bx]
         elif op in (OP_GETGLOBAL, OP_GETGLOBAL_MEM):
@@ -290,7 +229,7 @@ def print_table(result: dict) -> None:
 def selftest(path: str) -> int:
     failures = []
     # Instruction field layout, checked on a hand-assembled word: LOADK A=3 Bx=0x1234.
-    op, a, _, _, bx = decode((OP_LOADK << 25) | (0x1234 << 8) | 3)
+    op, a, _, _, bx = er_hks_chunk.decode((OP_LOADK << 25) | (0x1234 << 8) | 3)
     if (op, a, bx) != (OP_LOADK, 3, 0x1234):
         failures.append(f"decode round-trip gave {(op, a, bx)}")
     if not os.path.exists(path):

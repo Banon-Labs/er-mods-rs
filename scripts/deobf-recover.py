@@ -66,6 +66,7 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import er_game_image  # noqa: E402 - repo-local, and the sys.path line above is what makes it work
+import pe_image  # noqa: E402 - same
 
 BASE = 0x140000000
 IMAGE_NAME = er_game_image.IMAGE_NAME
@@ -110,16 +111,11 @@ def pe_stamp(img):
 def set_ranges(img):
     """Game code is the first `.text` up to `.interpr`; Arxan's is `.interpr` and the second `.text`."""
     global ARX, GAME
-    pe = struct.unpack_from("<I", img, 0x3C)[0]
-    count = struct.unpack_from("<H", img, pe + 6)[0]
-    opt = struct.unpack_from("<H", img, pe + 20)[0]
-    sections = []
-    for i in range(count):
-        o = pe + 24 + opt + 40 * i
-        vsize, va = struct.unpack_from("<II", img, o + 8)
-        sections.append((img[o:o + 8].rstrip(b"\0"), BASE + va, BASE + va + vsize))
-    texts = [s for s in sections if s[0] == b".text"]
-    interp = next(s for s in sections if s[0] == b".interpr")
+    # Each range ends at the section's virtual size, not pe_image's max(virtual, raw) extent.
+    sections = [(s.name, BASE + s.rva, BASE + s.rva + s.vsize)
+                for s in pe_image.PeImage(img).sections]
+    texts = [s for s in sections if s[0] == ".text"]
+    interp = next(s for s in sections if s[0] == ".interpr")
     GAME = (texts[0][1], interp[1])
     ARX = [(interp[1], interp[2]), (texts[1][1], texts[1][2])]
 

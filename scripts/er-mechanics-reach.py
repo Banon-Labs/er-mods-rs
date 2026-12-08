@@ -108,6 +108,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import er_flver  # noqa: E402  the FLVER2 header and dummy records the asset catalog reads too
 
 
 def _load(name, filename):
@@ -144,14 +146,12 @@ JUMP_TABLE_STATE_GATE_OFFSET = ATK.JUMP_TABLE_STATE_GATE_OFFSET
 #: The Lance's judge 5000-5005 hitboxes carry 187 (only SpEffect 1908 has that state info).
 ATTACK_STATE_INFO_OFFSET = 0xe
 
-#: FLVER2 layout (SoulsFormats FLVER2; header 0x80, dummy 0x40, material 0x20, bone 0x80).
-FLVER_HEADER_SIZE, FLVER_DUMMY_SIZE = 0x80, 0x40
-FLVER_MATERIAL_SIZE, FLVER_BONE_SIZE = 0x20, 0x80
-#: Header byte 0x49 is the Unicode flag; a bone's name offset is the i32 at +0xc.
-FLVER_UNICODE_OFFSET, FLVER_BONE_NAME_OFFSET = 0x49, 0xc
-#: Dummy fields: position f32x3 @0, forward @0x10, ReferenceID s16 @0x1c, ParentBoneIndex s16
-#: @0x1e, upward @0x20, AttachBoneIndex s16 @0x2c.
-DUMMY_REF_OFFSET, DUMMY_ATTACH_OFFSET = 0x1c, 0x2c
+#: FLVER2 layout, read by `er_flver` (header 0x80, dummy 0x40, material 0x20, bone 0x80; the
+#: Unicode flag at header byte 0x49; a bone's name offset the i32 at +0xc). Named here too
+#: because `er-mechanics-ashes._dummy_axes` reads them off this module.
+FLVER_HEADER_SIZE, FLVER_DUMMY_SIZE = er_flver.HEADER_SIZE, er_flver.DUMMY_SIZE
+FLVER_MATERIAL_SIZE, FLVER_BONE_SIZE = er_flver.MATERIAL_SIZE, er_flver.BONE_SIZE
+FLVER_UNICODE_OFFSET, FLVER_BONE_NAME_OFFSET = er_flver.UNICODE_OFFSET, er_flver.BONE_NAME_OFFSET
 #: AtkParam dummy ids >= 10000 carry a model prefix: 10xxx right weapon, 11xxx left weapon
 #: (`INFERRED` from the value ranges; 21xxx occurs and is left unresolved).
 DMY_PREFIX_RIGHT, DMY_PREFIX_LEFT = 10, 11
@@ -226,16 +226,15 @@ def read_flver(path):
     """{'bbox': (min, max), 'dummies': [...], 'bones': [...]} from a FLVER2 file."""
     with open(path, 'rb') as handle:
         b = handle.read()
-    if b[:6] != b'FLVER\0' or b[6:8] != b'L\0':
+    if not er_flver.is_le_flver2(b):
         raise ValueError(f'{path}: not a little-endian FLVER')
-    dummy_count, material_count, bone_count = struct.unpack_from('<3i', b, 0x14)
-    bbox = (struct.unpack_from('<3f', b, 0x28), struct.unpack_from('<3f', b, 0x34))
+    dummy_count, material_count, bone_count = er_flver.counts(b)[:3]
+    bbox = er_flver.bbox(b)
     dummies = []
     for i in range(dummy_count):
-        o = FLVER_HEADER_SIZE + i * FLVER_DUMMY_SIZE
-        ref, parent = struct.unpack_from('<hh', b, o + DUMMY_REF_OFFSET)
-        dummies.append({'id': ref, 'pos': struct.unpack_from('<3f', b, o), 'parent': parent,
-                        'attach': struct.unpack_from('<h', b, o + DUMMY_ATTACH_OFFSET)[0]})
+        d = er_flver.dummy(b, i)
+        dummies.append({'id': d['ref'], 'pos': d['pos'], 'parent': d['parent_bone'],
+                        'attach': d['attach_bone']})
     bones = []
     base = FLVER_HEADER_SIZE + dummy_count * FLVER_DUMMY_SIZE + material_count * FLVER_MATERIAL_SIZE
     unicode = b[FLVER_UNICODE_OFFSET]

@@ -73,6 +73,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import er_frida  # noqa: E402
 import er_run_lib  # noqa: E402
 
 PAGE = HERE / "er-ai-lab.html"
@@ -864,7 +865,7 @@ def main() -> int:
         epilog="Client modes against a serving lab: `eval CODE`, `rest`, `events` (each takes --help); "
                "`--selftest` checks them offline.")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--endpoint", default="127.0.0.1:27042")
+    parser.add_argument("--endpoint", default=er_frida.DEFAULT_ENDPOINT)
     parser.add_argument("--log", type=pathlib.Path, default=DEFAULT_LOG)
     parser.add_argument("--spawn-config", default='{"replace": false, "god": true}',
                         help="JSON for spawn-npc.js cfg (replace false adopts a live spawn)")

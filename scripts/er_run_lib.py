@@ -737,13 +737,20 @@ def world_chr_man_in_image(image: Path | None = None) -> tuple[bool | None, str]
     if image is None:
         wanted = os.environ.get("ER_DEOBF_BIN_1172") or GAME_IMAGE_NAME
         return None, f"{wanted} is not here, so the WorldChrMan rva went unchecked"
+    # Imported here, not at the top: this module is copied alone into test fixtures
+    # (test-pre-push-authorized-teardown.sh), and only this check reads an image. Its callers put
+    # scripts/ on sys.path to import this module, which is what finds pe_image too.
+    import pe_image
+
     data = image.read_bytes()
-    lfanew = struct.unpack_from("<I", data, 0x3C)[0]
-    stamp = struct.unpack_from("<I", data, lfanew + 8)[0]
-    if stamp != GAME_TIME_DATE_STAMP:
-        return False, f"{image.name} has PE TimeDateStamp 0x{stamp:x}, not 0x{GAME_TIME_DATE_STAMP:x}"
-    sections = lfanew + 24 + struct.unpack_from("<H", data, lfanew + 20)[0]
-    _, text_size, text_rva = struct.unpack_from("<8sII", data, sections)
+    try:
+        pe = pe_image.PeImage(data, image)
+    except pe_image.PeError as err:
+        return False, str(err)
+    if pe.timestamp != GAME_TIME_DATE_STAMP:
+        return False, f"{image.name} has PE TimeDateStamp 0x{pe.timestamp:x}, not 0x{GAME_TIME_DATE_STAMP:x}"
+    # The first section is `.text`; it is scanned to its virtual end.
+    text_rva, text_size = pe.sections[0].rva, pe.sections[0].vsize
     text = data[: text_rva + text_size]
     target = GAME_PREFERRED_IMAGE_BASE + WORLD_CHR_MAN_GLOBAL_RVA
     walk = struct.pack("<I", WORLD_CHR_MAN_MAIN_PLAYER_OFFSET)

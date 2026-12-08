@@ -35,6 +35,9 @@ import sys
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_flver  # noqa: E402  the FLVER2 header the reach model reads too
+
 EXTRACT_ROOT = os.environ.get("ER_EXTRACT_ROOT", os.path.expanduser("~/er-extract"))
 CORPUS = "LOOK_HERE_WITCHY_RECURSIVE_20260713/sharded"
 DEFAULT_ROOT = os.path.join(EXTRACT_ROOT, CORPUS)
@@ -201,26 +204,25 @@ def _string(f, offset, unicode):
 def read_flver(f):
     """Header summary of a FLVER2 file object, or None when it is not a little-endian FLVER2.
 
-    Header fields (SoulsFormats FLVER2): version 0x08, dummy/material/bone/mesh/vertex-buffer
-    counts 0x14..0x24, bbox min 0x28 and max 0x34, TrueFaceCount 0x40, unicode flag 0x49. The
-    material table follows the 0x80 header and 0x40-byte dummies, 0x20 bytes per entry with the
-    name offset at +0 and the matxml path offset at +4.
+    Header fields are read by `er_flver` (version, the counts, bbox min and max, TrueFaceCount,
+    the Unicode flag). The material table follows the 0x80 header and 0x40-byte dummies, 0x20
+    bytes per entry with the name offset at +0 and the matxml path offset at +4.
     """
-    head = f.read(0x80)
-    if len(head) < 0x80 or head[:6] != b"FLVER\0" or head[6:8] != b"L\0":
+    head = f.read(er_flver.HEADER_SIZE)
+    if len(head) < er_flver.HEADER_SIZE or not er_flver.is_le_flver2(head):
         return None
-    version = struct.unpack_from("<I", head, 0x08)[0]
-    dummies, materials, bones, meshes, buffers = struct.unpack_from("<5i", head, 0x14)
-    lo = struct.unpack_from("<3f", head, 0x28)
-    hi = struct.unpack_from("<3f", head, 0x34)
-    faces = struct.unpack_from("<i", head, 0x40)[0]
-    unicode = head[0x49] != 0
+    version = er_flver.version(head)
+    dummies, materials, bones, meshes, buffers = er_flver.counts(head)
+    lo, hi = er_flver.bbox(head)
+    faces = er_flver.true_faces(head)
+    unicode = head[er_flver.UNICODE_OFFSET] != 0
     empty = any(lo[i] > hi[i] or abs(lo[i]) > 1e30 or abs(hi[i]) > 1e30 for i in range(3))
     mats = []
     if 0 <= materials <= 4096 and 0 <= dummies <= 65536:
-        f.seek(0x80 + dummies * 0x40)
-        table = f.read(materials * 0x20)
-        offsets = [struct.unpack_from("<2i", table, i * 0x20) for i in range(len(table) // 0x20)]
+        f.seek(er_flver.HEADER_SIZE + dummies * er_flver.DUMMY_SIZE)
+        table = f.read(materials * er_flver.MATERIAL_SIZE)
+        size = er_flver.MATERIAL_SIZE
+        offsets = [struct.unpack_from("<2i", table, i * size) for i in range(len(table) // size)]
         for name_off, mtd_off in offsets:
             path = _string(f, mtd_off, unicode) if mtd_off > 0 else ""
             name = _string(f, name_off, unicode) if name_off > 0 else ""

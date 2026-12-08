@@ -48,7 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import er_frida  # noqa: E402 -- sibling module, found through the line above
 
 #: The gadget's listen address, from target/frida-gadget/frida-gadget.config.
-DEFAULT_GADGET = "127.0.0.1:27042"
+DEFAULT_GADGET = er_frida.DEFAULT_ENDPOINT
 AGENT_JS_PATH = Path(__file__).resolve().parent / "frida-dump-module.agent.js"
 # Big enough that a 5 MB module is a few hundred messages, small enough that no single read
 # holds the target still for long.

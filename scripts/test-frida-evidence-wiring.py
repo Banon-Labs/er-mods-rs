@@ -275,12 +275,14 @@ def main() -> int:
         ok("and writes nothing, so the gate stays shut", not rows, str(rows))
 
         # A recorder that cannot be loaded is a broken gate, not a broken watch.
-        real = watch.EVIDENCE_SCRIPT
-        watch.EVIDENCE_SCRIPT = tmp / "not-here.py"
+        # The watcher loads the recorder through `er_frida.evidence_module`, which reads
+        # `er_frida.EVIDENCE_SCRIPT` at call time, so that is the path to break.
+        real = watch.er_frida.EVIDENCE_SCRIPT
+        watch.er_frida.EVIDENCE_SCRIPT = tmp / "not-here.py"
         try:
             code, rows, problems = one_watch(tmp, agent, 5, "detach")
         finally:
-            watch.EVIDENCE_SCRIPT = real
+            watch.er_frida.EVIDENCE_SCRIPT = real
         ok("a broken recorder leaves the watcher's exit code alone", code == 0, f"exit={code}")
         ok("and writes nothing, so the gate stays shut", not rows, str(rows))
 

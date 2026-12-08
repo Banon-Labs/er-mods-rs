@@ -3027,7 +3027,8 @@ count, so a corpus that moves a line or a count moves the stamp), the situations
 file, the paramdef XMLs, the blacklist, every loaded script (er-mechanics-build-tags and
 er_corpus among them), and the two HKS inputs that pick every skill's opening clip: the parser
 `scripts/er-hks-weapon-category-table.py` (which `er-mechanics-ashes.sword_arts_categories` loads
-into a local variable, out of reach of the loaded-module walk) and the `common_define.hks` it
+into a local variable, out of reach of the loaded-module walk) with the chunk reader it imports,
+`scripts/er_hks_chunk.py`, and the `common_define.hks` it
 reads (`ER_COMMON_DEFINE_HKS`), and the opponent members cache the pool's run-ins are read from
 (`~/.cache/er-build-planner/interrupt-members.json`, `members_stamp`). A full run or the selftest
 refuses that cache when it was built from other sources than the current

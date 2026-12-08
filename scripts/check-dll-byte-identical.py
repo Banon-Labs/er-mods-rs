@@ -64,6 +64,10 @@ import subprocess
 import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+# test-dll-byte-identical.py loads this file by path (importlib), so the scripts/ directory is put
+# on the path here rather than relied on from the caller.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pe_image  # noqa: E402 - repo-local, found through the sys.path line above
 
 #: How much of the sha crates/er-game-base/build.rs bakes into `ER_BUILD_GIT`. It spells this as
 #: `--short=12`; the two must agree or the mask silently matches nothing.
@@ -87,36 +91,25 @@ class Pe:
     """Just enough PE parsing to locate the volatile fields and name sections."""
 
     def __init__(self, data: bytes) -> None:
+        # The headers are read once by pe_image, whose PeError is a ValueError, as this raised
+        # before. The bytes stay a mutable copy here because normalize() zeroes fields in place.
+        self._image = pe_image.PeImage(bytes(data))
         self.data = bytearray(data)
-        self.pe_offset = struct.unpack_from("<I", self.data, 0x3C)[0]
-        if bytes(self.data[self.pe_offset : self.pe_offset + 4]) != b"PE\0\0":
-            raise ValueError("not a PE image (missing PE\\0\\0 signature)")
+        self.pe_offset = self._image.e_lfanew
         self.coff = self.pe_offset + 4
-        self.opt = self.pe_offset + 24
-        magic = struct.unpack_from("<H", self.data, self.opt)[0]
+        self.opt = self._image.optional_offset
         self.data_dirs = self.opt + (
             OPT_DATA_DIRECTORIES_PE32PLUS
-            if magic == PE32PLUS_MAGIC
+            if self._image.magic == PE32PLUS_MAGIC
             else OPT_DATA_DIRECTORIES_PE32
         )
-        section_count = struct.unpack_from("<H", self.data, self.coff + 2)[0]
-        opt_size = struct.unpack_from("<H", self.data, self.coff + 16)[0]
-        table = self.opt + opt_size
-        self.sections = []
-        for index in range(section_count):
-            entry = table + index * 40
-            name = bytes(self.data[entry : entry + 8]).rstrip(b"\0").decode("ascii", "replace")
-            virtual_size, virtual_address, raw_size, raw_pointer = struct.unpack_from(
-                "<IIII", self.data, entry + 8
-            )
-            self.sections.append((name, virtual_address, virtual_size, raw_pointer, raw_size))
+        self.sections = [
+            (s.name, s.rva, s.vsize, s.raw_off, s.raw_size) for s in self._image.sections
+        ]
 
     def rva_to_offset(self, rva: int) -> int | None:
-        for _, virtual_address, virtual_size, raw_pointer, raw_size in self.sections:
-            span = max(virtual_size, raw_size)
-            if virtual_address <= rva < virtual_address + span:
-                return raw_pointer + (rva - virtual_address)
-        return None
+        """File offset of `rva`, within a section's max(virtual, raw) extent."""
+        return self._image.rva_to_offset(rva)
 
     def section_of_offset(self, offset: int) -> str:
         for name, virtual_address, _, raw_pointer, raw_size in self.sections:

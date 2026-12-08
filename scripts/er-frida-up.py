@@ -50,10 +50,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 # The pipeline's sleepless waits: `wait_for_exit` blocks on a pidfd, so every wait below returns on
 # the event -- a process dying -- rather than on a clock. See its module docstring.
+import er_frida
 import er_run_lib
 
 FRIDA_VERSION = "17.17.0"
-DEFAULT_PORT = 27042
+DEFAULT_PORT = er_frida.PORT
 PORT = DEFAULT_PORT
 STEAM_APP_ID = "1245620"
 # Where the downloaded server is cached between runs. Not in the repo: it is a 65 MB third-party

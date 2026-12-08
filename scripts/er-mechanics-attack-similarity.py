@@ -382,7 +382,8 @@ population: dominance stays per attacker build.
   no character, so its hits are left out (partial) rather than flown from the parent's contact.
 - Direct-AtkParam spells have no reach model; two-handed openings are read one-handed.
 - The cache stamp covers the regulation, the paramdefs, the blacklist, every loaded script, the
-  HKS parser `er-hks-weapon-category-table.py` and the `common_define.hks` it reads (which pick
+  HKS parser `er-hks-weapon-category-table.py` with its chunk reader `er_hks_chunk.py`, and the
+  `common_define.hks` it reads (which pick
   every skill's opening clip), not the TAE/HKX extraction or the FMG name cache: `--refresh` after
   re-extracting either.
 """
@@ -5676,18 +5677,22 @@ def stamp(stats, catalysts, rl, include_blacklisted, situations, strikes, defend
 #: The HKS parser `er-mechanics-ashes.sword_arts_categories` loads into a local variable, which
 #: `code_stamp`'s walk over module attributes never reaches.
 HKS_PARSER = HERE / 'er-hks-weapon-category-table.py'
+#: The chunk reader `HKS_PARSER` imports, stamped with it: whether `code_stamp` sees it depends on
+#: whether the parser was loaded before the stamp was taken.
+HKS_CHUNK = 'er_hks_chunk.py'
 
 
 def hks_stamp(A, parser=None):
-    """{'parser': `er_source_stamp.source_sha256` of `HKS_PARSER` (or `parser`, a Python script, so a
-    comment-only edit leaves it), 'common_define': [path, size, mtime_ns] of
-    `A.COMMON_DEFINE_HKS`}: the two inputs of the `SwordArtsCategory` table, which picks the opening
-    clip of every skill on every weapon (`weapon_diff_category`, `ONE_SHOT_VARIANT`) and keys the
-    opening buckets. A missing file stamps as None (its table is then empty)."""
+    """{'parser': `er_source_stamp.sources_sha256` of `HKS_PARSER` (or `parser`, a Python script, so
+    a comment-only edit leaves it) and the `HKS_CHUNK` beside it, 'common_define': [path, size,
+    mtime_ns] of `A.COMMON_DEFINE_HKS`}: the inputs of the `SwordArtsCategory` table, which picks
+    the opening clip of every skill on every weapon (`weapon_diff_category`, `ONE_SHOT_VARIANT`) and
+    keys the opening buckets. A missing file stamps as None (its table is then empty)."""
     hk = Path(A.COMMON_DEFINE_HKS)
     st = hk.stat() if hk.exists() else None
     parser = HKS_PARSER if parser is None else Path(parser)
-    return {'parser': er_source_stamp.source_sha256(parser) if parser.exists() else None,
+    sources = [parser, parser.parent / HKS_CHUNK]
+    return {'parser': er_source_stamp.sources_sha256(sources) if all(p.exists() for p in sources) else None,
             'common_define': [str(hk), st.st_size if st else None, st.st_mtime_ns if st else None]}
 
 
@@ -10671,16 +10676,17 @@ def selftest(timing_log=None, keep_going=False):
           and stale is not None and '--build-cache' in stale)
     check(f"16. the HKS inputs are the parser {HKS_PARSER.name}, which no module attribute holds (so code_stamp "
           f"cannot see it), and {A.COMMON_DEFINE_HKS}",
-          ins6['hks']['parser'] == er_source_stamp.source_sha256(HKS_PARSER)
+          ins6['hks']['parser'] == er_source_stamp.sources_sha256([HKS_PARSER, HERE / HKS_CHUNK])
           and ins6['hks']['common_define'][0] == str(A.COMMON_DEFINE_HKS) and HKS_PARSER.name not in code_stamp())
     # 16. Both code stamps ignore a comment and move on code: every loaded script (`code_stamp`, a
     # comment added to this one) and the HKS parser (`hks_stamp`).
     loaded = sorted(code_stamp(), key=lambda n: n != Path(__file__).name)
     er_source_stamp.stamp_selftest_check(lambda ok, msg: check(f'16. {msg}', ok), lambda r: code_stamp(root=r),
                                          loaded, HERE, 'code_stamp')
-    er_source_stamp.stamp_selftest_check(lambda ok, msg: check(f'16. {msg}', ok),
-                                         lambda r: hks_stamp(A, parser=r / HKS_PARSER.name)['parser'],
-                                         [HKS_PARSER.name], HERE, "hks_stamp's parser")
+    for names in ([HKS_PARSER.name, HKS_CHUNK], [HKS_CHUNK, HKS_PARSER.name]):
+        er_source_stamp.stamp_selftest_check(lambda ok, msg: check(f'16. {msg}', ok),
+                                             lambda r: hks_stamp(A, parser=r / HKS_PARSER.name)['parser'],
+                                             names, HERE, "hks_stamp's parser")
     # 17. Fork safety.
     _SIM['ctx'] = c
     _SIM['inputs'] = {}

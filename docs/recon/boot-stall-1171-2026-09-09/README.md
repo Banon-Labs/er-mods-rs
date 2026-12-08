@@ -71,7 +71,8 @@ the stale staged copies left in place. It reached `ENTERING WORLD 11/11`.
 ## Files here
 
 - `decisive-lines.md` -- the log lines the diagnosis turned on, both runs, quoted verbatim.
-- `frida-title-rowvector.json` -- the `TitleTopDialog` row vector, walked live.
+- `frida-title-rowvector.json` -- the `TitleTopDialog` row vector, walked live. The Frida
+  agent that wrote it is in git history only (`git log --diff-filter=D -- scripts/frida/`).
 - `frida-menumemberfuncjob-scan.{json,txt}` -- process-wide vtable scan, 98.5% coverage.
 
 The full run logs are `*.log` and gitignored, so they are not here; `decisive-lines.md` is the

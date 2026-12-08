@@ -202,7 +202,7 @@ POOL_FAMILIES = ("r1", "r2", "move", "jump")
 W_FAMILIES = ("r1", "r2", "move", "jump", "l1")
 
 SEQ_VERSION = 3
-SEQ_SOURCES = ("er-mechanics-attacks.py", "er-mechanics-reach.py",
+SEQ_SOURCES = ("er-mechanics-attacks.py", "er-mechanics-reach.py", "er_flver.py",
                "er-mechanics-moveset.py", "er-mechanics-exchange.py", "er-mechanics-ashes.py")
 
 

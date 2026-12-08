@@ -12,8 +12,8 @@ This module is that copy, so every driver gets the bound:
   four-minute hang into an error the caller can report.
 * The endpoint is `ER_FRIDA_ENDPOINT` when set, else `127.0.0.1:27042`, the port er-frida-up uses.
 
-`er-frida-watch.py` re-exports `device`, `find_game`, `find_game_bounded` and `find_pid_bounded`
-for the scripts that path-load it. `import frida` happens inside the functions, so importing this
+`er-frida-watch.py` re-exports `device`, `find_game`, `find_game_bounded`, `find_pid_bounded`,
+`EVIDENCE_SCRIPT` and `evidence_module` for the scripts that path-load it. `import frida` happens inside the functions, so importing this
 module needs no Frida.
 
     import er_frida

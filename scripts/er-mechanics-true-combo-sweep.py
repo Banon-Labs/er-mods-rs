@@ -2459,7 +2459,7 @@ def main():
 
 #: The scripts the rows come from (`er_source_stamp.sources_sha256`, comments left out).
 TABLE_SOURCES = ("er-mechanics-true-combo-sweep.py", "er-mechanics-combo.py", "er-mechanics-frame-advantage.py",
-                 "er-mechanics-attacks.py", "er-mechanics-ashes.py", "er-hks-disasm.py",
+                 "er-mechanics-attacks.py", "er-mechanics-ashes.py", "er-hks-disasm.py", "er_hks_chunk.py",
                  "er-behbnd-cmsg-fallbacks.py", "er-param-read.py", "er-mechanics-powerstance-guard.py",
                  "er_mem.py")
 #: A worker waits before its next weapon while less memory than this is available, and goes on once

@@ -42,7 +42,6 @@ import planner_api  # noqa: E402
 spec = importlib.util.spec_from_file_location("er_npc_planner_link", HERE / "er-npc-planner-link.py")
 link = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(link)
-upload = link.upload
 
 SERVER_FIELDS = planner_api.SERVER_FIELDS
 NPC_EXPORT = re.compile(r"\(\d{4,}\)$")
@@ -166,14 +165,14 @@ def main() -> int:
         view, copy = next((MODES[a] for a in args if a in MODES), (items_view, copy_items))
     session = link.load_session(LOGIN_CODE)
     if ref_id:
-        ref = upload.request(f"{upload.API}/{ref_id}")
+        ref = planner_api.request(f"{planner_api.API}/{ref_id}")
     builds = [b for b in link.account_builds(session)
               if b["id"] != ref_id and not NPC_EXPORT.search(b["data"].get("name", ""))]
     print(f"{len(builds)} builds" + (f", reference {ref.get('name')!r}" if ref else ""))
     changed = same = failed = 0
     for b in builds:
         try:
-            doc = upload.request(f"{upload.API}/{b['id']}")
+            doc = planner_api.request(f"{planner_api.API}/{b['id']}")
         except SystemExit as e:  # deleted since the listing; `request` exits on an HTTP error
             print(f"  gone     {b['id']} {b['data'].get('name')!r} {e}")
             continue
@@ -190,9 +189,8 @@ def main() -> int:
             changed += 1
             print(f"  would    {b['id']} {doc.get('name')!r} {note}")
             continue
-        stored = upload.request(upload.API, {"id": b["id"], "data": doc, "gameId": 1, "version": doc.get("version")},
-                                link.headers(session))
-        back = upload.request(f"{upload.API}/{b['id']}")
+        stored = planner_api.upload(doc, session, b["id"])
+        back = planner_api.request(f"{planner_api.API}/{b['id']}")
         ok = stored.get("id") == b["id"] and view(back) == want
         changed += ok
         failed += not ok

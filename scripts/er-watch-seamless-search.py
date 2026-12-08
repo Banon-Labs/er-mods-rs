@@ -51,7 +51,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=float, default=60.0, help="how long to watch")
     parser.add_argument("--lobby", help="also enumerate this lobby's published keys")
-    parser.add_argument("--port", type=int, default=27042)
+    parser.add_argument("--port", type=int, default=er_frida.PORT)
     parser.add_argument("--json", help="write every record here")
     parser.add_argument(
         "--crate",

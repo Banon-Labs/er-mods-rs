@@ -126,8 +126,8 @@ MIN_ATTRIBUTED = 320
 # `lea 0x142b80128(%rip),%rax ; mov %rax,(%r14)` -- it stores this class'S own VTABLE at
 # `[r14+0]`, so r14 is `this` and the object identity does not rest on the function map at all.
 # The 1.17 body stores 0x142b831d8 at the corresponding instruction, which is exactly the 1.17
-# vtable `scripts/rtti-classmap-both.py` pairs to the same mangled class name. 64/64 instructions
-# align with zero inserts, deletes or replacements.
+# vtable the 1.16.2/1.17 RTTI pairing (a since-deleted script) matched to the same mangled class
+# name. 64/64 instructions align with zero inserts, deletes or replacements.
 PROF_MODEL_REND_CTOR = dict(va=0x140BBFB20, len=0x111, bases=("r14",))
 # The orbit -> view-matrix builder the camera prose names (`PROFILE_CAM_BUILD_MATRIX_RVA`), a pure
 # math leaf: `fn(renderer /rcx/, out /rdx/)`. 295/295 instructions align, again with no structural

@@ -35,10 +35,14 @@ import bisect
 import collections
 import struct
 import sys
+from pathlib import Path
 
-IMAGE_DIRECTORY_ENTRY_EXCEPTION = 3
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pe_image  # noqa: E402 - repo-local, found through the sys.path line above
+
+IMAGE_DIRECTORY_ENTRY_EXCEPTION = pe_image.DIR_EXCEPTION
 RUNTIME_FUNCTION_SIZE = 12
-PE32PLUS_MAGIC = 0x20B
+PE32PLUS_MAGIC = pe_image.MAGIC_PE32_PLUS
 DEFAULT_MAX_DEPTH = 5
 # Every non-game operation in this repo is hard-capped (scripts/check-no-timeouts.py); a PDB dump
 # of a 3 MB symbol file takes under a second, so this is a fail-fast backstop, not a budget.
@@ -47,26 +51,15 @@ PDB_DUMP_TIMEOUT_SECONDS = 25
 
 def parse_pe(data):
     """Sections, image base, and the .pdata directory. Enough to locate code; nothing more."""
-    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
-    if data[pe_off : pe_off + 4] != b"PE\0\0":
-        raise SystemExit("not a PE file")
-    coff = pe_off + 4
-    nsec = struct.unpack_from("<H", data, coff + 2)[0]
-    opt_size = struct.unpack_from("<H", data, coff + 16)[0]
-    opt = coff + 20
-    if struct.unpack_from("<H", data, opt)[0] != PE32PLUS_MAGIC:
+    try:
+        image = pe_image.PeImage(data)
+    except pe_image.PeError:
+        raise SystemExit("not a PE file") from None
+    if image.magic != PE32PLUS_MAGIC:
         raise SystemExit("not PE32+ (x86-64)")
-    image_base = struct.unpack_from("<Q", data, opt + 24)[0]
-    dirs = opt + 112
-    exc_rva, exc_size = struct.unpack_from("<II", data, dirs + IMAGE_DIRECTORY_ENTRY_EXCEPTION * 8)
-    sec_tbl = opt + opt_size
-    sections = []
-    for i in range(nsec):
-        o = sec_tbl + i * 40
-        name = data[o : o + 8].rstrip(b"\0").decode("ascii", "replace")
-        vsize, vaddr, rawsize, rawptr = struct.unpack_from("<IIII", data, o + 8)
-        sections.append((name, vaddr, vsize, rawptr, rawsize))
-    return image_base, sections, exc_rva, exc_size
+    exc_rva, exc_size = image.directory(IMAGE_DIRECTORY_ENTRY_EXCEPTION)
+    sections = [(s.name, s.rva, s.vsize, s.raw_off, s.raw_size) for s in image.sections]
+    return image.image_base, sections, exc_rva, exc_size
 
 
 def make_rva2off(sections):

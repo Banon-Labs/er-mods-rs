@@ -41,6 +41,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_run_lib  # noqa: E402 -- sibling module, found through the line above
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WINDOW_CLASS = "steam_app_1245620"
 FPS = 60
@@ -63,20 +66,6 @@ def runtime_cap_seconds() -> int:
         return int((REPO_ROOT / ".auto" / "runtime_timeout_cap_seconds").read_text().strip())
     except Exception:
         return 60
-
-
-def eldenring_pids() -> list[int]:
-    """Exact-comm /proc scan (no pgrep: embedding the exe name in a shell command trips guards)."""
-    pids: list[int] = []
-    for proc in Path("/proc").iterdir():
-        if not proc.name.isdigit():
-            continue
-        try:
-            if (proc / "comm").read_text().strip() == "eldenring.exe":
-                pids.append(int(proc.name))
-        except OSError:
-            continue
-    return pids
 
 
 def hypr_er_window(hyprctl: str) -> dict | None:
@@ -186,7 +175,8 @@ def stop_recorder(recorder: subprocess.Popen | None) -> float | None:
 
 def teardown_game() -> float:
     epoch = time.time()
-    for pid in eldenring_pids():
+    # Exact-comm /proc scan, not pgrep: the exe name in a shell command trips the repo guards.
+    for pid in er_run_lib.pids_by_comm("eldenring.exe"):
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
@@ -344,7 +334,7 @@ def main() -> int:
                     teardown_epoch = teardown_game()
                     recorder_sigint_epoch = stop_recorder(recorder)
                     break
-                if not eldenring_pids():
+                if not er_run_lib.pids_by_comm("eldenring.exe"):
                     stop_reason = "game_exited_before_trigger" if grace_until is None else stop_reason
                     recorder_sigint_epoch = stop_recorder(recorder)
                     break

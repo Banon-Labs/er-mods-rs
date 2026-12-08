@@ -157,7 +157,7 @@ fi
 # The sweep and every model it reads are inputs: a fix to a link model must not leave old combos in use.
 if ! fresh "$P-true-combos.jsonl" "$P-wieldable.txt" scripts/er-mechanics-true-combo-sweep.py \
         scripts/er-mechanics-combo.py scripts/er-mechanics-frame-advantage.py scripts/er-mechanics-attacks.py \
-        scripts/er-mechanics-ashes.py scripts/er-hks-disasm.py; then
+        scripts/er-mechanics-ashes.py scripts/er-hks-disasm.py scripts/er_hks_chunk.py; then
     step "7a true combos"
     python3 scripts/er-mechanics-true-combo-sweep.py "$P-wieldable.txt" > "$P-true-combos.jsonl" 2> "$P-true-combos.err"
 fi

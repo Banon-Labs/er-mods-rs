@@ -73,8 +73,8 @@ WAIT_FOR_GAME_SECONDS = 300
 # How often the "still waiting" line is printed while the game has yet to appear.
 PROGRESS_EVERY_SECONDS = 10.0
 # The evidence recorder, beside this file. Hyphenated, so it is loaded by path rather than imported
-# by name; see `evidence_module`.
-EVIDENCE_SCRIPT = pathlib.Path(__file__).resolve().parent / "er-frida-evidence.py"
+# by name; `evidence_module` is `er_frida.evidence_module`, which reads `er_frida.EVIDENCE_SCRIPT`.
+EVIDENCE_SCRIPT = er_frida.EVIDENCE_SCRIPT
 # A log at least this big is moved to `<name>.prev` when a session opens it, so the disk holds at
 # most two of them (one per-frame probe wrote 4.5 GB in three hours, 2026-09-17).
 ROTATE_LOG_BYTES = 64 * 1024 * 1024
@@ -134,20 +134,9 @@ class SessionLog:
             pass
 
 
-def evidence_module():
-    """`scripts/er-frida-evidence.py` as a module object.
-
-    Loaded from its path because the filename carries hyphens and no `import` statement can spell
-    it. Its `__name__` is not `__main__` here, so its argument parser does not run.
-    """
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("er_frida_evidence", EVIDENCE_SCRIPT)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {EVIDENCE_SCRIPT}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+# `scripts/er-frida-evidence.py` as a module object, loaded by path. Its `__name__` is not
+# `__main__` there, so its argument parser does not run.
+evidence_module = er_frida.evidence_module
 
 
 def record_evidence(
