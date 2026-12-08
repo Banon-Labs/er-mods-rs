@@ -52,6 +52,13 @@ test_no_halt_on_untagged_signal if {
 	count(halts) == 0
 }
 
+test_reason_names_finished_watcher if {
+	finished := concat("", [sig, ". Watcher `bw630ci1` already followed these checks to their end: if nothing was pushed since, CI is not running, so read its output and report what it printed instead"])
+	halts := guard.halt with input as stop_event(finished)
+	some d in halts
+	contains(d.reason, "`bw630ci1` already followed these checks to their end")
+}
+
 test_no_halt_on_non_stop_event if {
 	halts := guard.halt with input as {
 		"hook_event_name": "UserPromptSubmit",

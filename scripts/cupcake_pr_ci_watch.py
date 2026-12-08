@@ -442,6 +442,15 @@ def watched(pr: PullRequest, s: Scan) -> bool:
     return any(at > pr.anchor and settled_read_covers(cmd, pr) for at, cmd in s.settled_reads)
 
 
+def finished_ci_watchers(events: list[dict], prs: set[str]) -> list[str]:
+    """Task ids, in launch order, of background watchers of `prs`' checks (any PR when `prs` is
+    empty, as `ci.follows` reads it) that ran to their end in this session. The
+    `last_assistant_ci_running_claim` signal names them in its halt: a "CI is still running" claim
+    made after one of them ended is usually a stale read of a run that already settled."""
+    return [t.task_id for t in sorted(walk(events).tasks.values(), key=lambda t: t.launched_at)
+            if not t.is_push and t.status in WATCHED_TO_END and ci.follows(t.command, prs)]
+
+
 def unwatched_prs(events: list[dict]) -> list[PullRequest]:
     s = walk(events)
     return [pr for pr in sorted(s.prs.values(), key=lambda p: p.created_at)
@@ -659,6 +668,16 @@ def selftest() -> int:
           push_branches("git -C %s push" % shlex.quote(str(REPO_ROOT))) == (checked_out_branch(str(REPO_ROOT)),)
           or not checked_out_branch(str(REPO_ROOT)), True)
     check("echoed push is no push", push_branches("echo git push origin fix/x"), ())
+    finished = _bg("tu_w", "bw1", watch) + [_notify("bw1")]
+    check("a watcher that ran to its end is a finished CI watcher",
+          finished_ci_watchers(_created(finished), {"725"}), ["bw1"])
+    check("it is not one for another PR", finished_ci_watchers(_created(finished), {"724"}), [])
+    check("a still-running watcher is not finished", finished_ci_watchers(_created(_bg("tu_w", "bw1", watch)),
+                                                                          {"725"}), [])
+    check("a stopped watcher did not see the checks end", finished_ci_watchers(
+        _created(_bg("tu_w", "bw1", watch) + [_notify("bw1", "killed")]), {"725"}), [])
+    check("an isDraft poll that finished is no CI watcher", finished_ci_watchers(
+        _created(_bg("tu_d", "bd1", DRAFT_POLL) + [_notify("bd1")]), {"725"}), [])
     check("gh pr create -H", created_head("gh pr create -H owner:fix/y --title t"), "fix/y")
 
     for f in failures:
