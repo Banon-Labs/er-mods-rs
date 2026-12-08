@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Start wave 1."}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Wave 1 is running as workflow task `wy8txi48y`: 15 batches, each implemented in its own worktree and left uncommitted, then adversarially reviewed and fixed up, while a parallel pass verifies the six planner gaps (dead items across all crates, unreferenced frida/ghidra helpers, tool crates, CI wiring). Blocked on `wy8txi48y` until it hands back the worktrees."}]}}

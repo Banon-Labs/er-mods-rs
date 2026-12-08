@@ -19,7 +19,14 @@ The rule. A closing message halts when all of these hold:
    committed", "haven't committed", "nothing is committed", "none committed". Fenced code, inline
    code, double-quoted spans and blockquote lines are blanked first, so quoting the user's words
    or a command trips nothing. "no uncommitted files", "without uncommitted changes" and "Nothing
-   removed had uncommitted files" deny there is any, and are skipped (NEGATED_BEFORE_RE).
+   removed had uncommitted files" deny there is any, and are skipped (NEGATED_BEFORE_RE). So is a
+   description of what a running job or a later step will leave (`prospective`): "Wave 1 is
+   running as workflow task `wy8txi48y`: 15 batches, each implemented in its own worktree and left
+   uncommitted, ..." was halted as finished work, though nothing had finished. A job in progress
+   ("is running", "running as workflow task"), a future ("will", "'ll", but not the agent's own
+   "I'll") or "go into <path> and stay" earlier in the report's sentence makes it prospective,
+   unless a clause of its own sits between ("; the fix is uncommitted", ", and the fix is done and
+   left uncommitted").
 2. What it names is measured, not taken on its word. For each report, the paths, branches and
    worktree names in the same sentence or table row are its targets; else those of the sentence
    before it in the same paragraph, the table right after it, or the sentence after it
@@ -94,6 +101,47 @@ NEGATED_BEFORE_RE = re.compile(
 )
 ASK_LINE_RE = re.compile(r"^[ \t]*`?authorize\s+commit`?[ \t]*$", re.MULTILINE | re.IGNORECASE)
 
+# What a running job, or a future step, will produce is not finished work. The halt this narrows
+# fired on "Wave 1 is running as workflow task `wy8txi48y`: 15 batches, each implemented in its own
+# worktree and left uncommitted, then adversarially reviewed and fixed up, ...", a description of
+# what a background job would hand back. A report is prospective when, earlier in its own
+# sentence, one of these governs it:
+# - a job in progress: "is running", "are still working", "running as workflow task", "in progress";
+# - a future: "will", "'ll", "going to", "is to", except the agent's own ("I'll", "we will");
+# - where a job's output lands: "go into <path> and stay uncommitted".
+PROSPECTIVE_LEAD_RE = re.compile(
+    r"\b(?:is|are|['’](?:s|re))\s+(?:still\s+|now\s+|currently\s+)?"
+    r"(?:running|working|in\s+progress|under\s*way|implementing|building|writing|reviewing|porting)\b"
+    r"|\bstill\s+running\b"
+    r"|\b(?:running|runs|run)\s+(?:as|in)\s+(?:the\s+|a\s+|its\s+)?(?:own\s+)?"
+    r"(?:background|workflow|task|agent|subagent|job|batch)"
+    # "I'll leave the fix uncommitted" is the agent holding back finished work: not a lead.
+    r"|(?<!\bI\s)(?<!\bwe\s)\b(?:will|shall|gonna)\b|(?<!\bI['’]m\s)\bgoing\s+to\b"
+    r"|(?<!\bI)(?<!\bwe)['’]ll\b|\b(?:is|are)\s+to\s+(?:be|stay|remain|leave)\b"
+    r"|\b(?:go|goes|land|lands)\s+(?:in|into|to)\b",
+    re.IGNORECASE,
+)
+# Between that lead and the report, a clause of its own ("; the fix is uncommitted", ", and the fix
+# is uncommitted", "it's done and uncommitted") breaks the link: that report is about something
+# already finished, and stays one.
+FINITE_BREAK_RE = re.compile(
+    r";|\b(?:is|are|was|were|has|have|had|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|hasn['’]t"
+    r"|haven['’]t)\b|\b(?:it|that|this|there|what|he|she|which)['’]s\b|\b(?:they|we|you)['’]re\b"
+    r"|\b(?:done|finished|ready|complete|tested|passing|pass|passes)\b",
+    re.IGNORECASE,
+)
+
+
+def prospective(seg: str, at: int) -> bool:
+    """Whether the report at `seg[at:]` describes what a running job or a future step will leave,
+    not work already finished: a lead from PROSPECTIVE_LEAD_RE earlier in the sentence, with no
+    clause of its own between that lead and the report."""
+    head = seg[:at]
+    for lead in PROSPECTIVE_LEAD_RE.finditer(head):
+        if not FINITE_BREAK_RE.search(head[lead.end():]):
+            return True
+    return False
+
 FENCE_RE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 QUOTED_RE = re.compile(r'"[^"\n]*"|“[^”\n]*”')
@@ -153,6 +201,8 @@ def reports(closing: str) -> list[int]:
         seg = trig[u.start:u.end]
         for m in TRIGGER_RE.finditer(seg):
             if m.group(0).lower() == "uncommitted" and NEGATED_BEFORE_RE.search(seg[: m.start()]):
+                continue
+            if prospective(seg, m.start()):
                 continue
             found.append(i)
             break
@@ -598,6 +648,36 @@ def selftest() -> int:
          "- Delete them (recommended): main loses nothing.\n- Keep them: the ledger keeps flagging "
          "them.", DIRTY, False, []),
         ("Nothing to report about commits.", DIRTY, False, []),
+        # What a running job or a future step will leave is not finished work. The closer this
+        # guard halted, verbatim:
+        ("Wave 1 is running as workflow task `wy8txi48y`: 15 batches, each implemented in its own "
+         "worktree and left uncommitted, then adversarially reviewed and fixed up, while a parallel "
+         "pass verifies the six planner gaps (dead items across all crates, unreferenced "
+         "frida/ghidra helpers, tool crates, CI wiring). Blocked on `wy8txi48y` until it hands back "
+         "the worktrees.", DIRTY, False, []),
+        (f"The port agent is still running and will leave its fix uncommitted in `{hit}`.", DIRTY,
+         False, []),
+        # The same session's earlier closer, the one change a replay of 2206 closers found:
+        ("Its 15 batches go into separate worktrees and stay uncommitted, and each gets an "
+         "adversarial review and fix-up pass.", DIRTY, False, []),
+        ("Each batch's edits go into `.worktrees/b1` through `.worktrees/b15` and stay uncommitted "
+         "until the review pass ends.", DIRTY, False, []),
+        ("Workflow `w7o94dimq` will leave each fix uncommitted in its own worktree for review.",
+         DIRTY, False, []),
+        ("The workflow is running, so nothing is committed yet.", DIRTY, False, []),
+        # ... while finished work beside a running job, or held back by the agent, still halts.
+        (f"The review agent is running; the fix is uncommitted in `{hit}`.", DIRTY, True, [hit]),
+        (f"The review agent is still running, and the guard fix is done and left uncommitted in "
+         f"`{hit}`.", DIRTY, True, [hit]),
+        (f"The fix is done and left uncommitted in `{hit}`.", DIRTY, True, [hit]),
+        (f"Agent a1 finished: its fix is uncommitted in `{hit}`, while agent b2 is still running.",
+         DIRTY, True, [hit]),
+        (f"Both fixes are written and tested, left uncommitted in `{hit}`; the CI watcher is running.",
+         DIRTY, True, [hit]),
+        (f"I'll leave the fix uncommitted in `{hit}` until you reply.", DIRTY, True, [hit]),
+        (f"We will keep it uncommitted in `{hit}` for now.", DIRTY, True, [hit]),
+        (f"The batch agent is running. The fix it already wrote is uncommitted in `{hit}`.", DIRTY,
+         True, [hit]),
     ]
     bad = 0
     total = 0

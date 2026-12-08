@@ -393,6 +393,28 @@ CASES = [
         env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
     ),
     Case(
+        "commit_ask_running_job_prospective.jsonl",
+        None,
+        "the closer this guard halted, verbatim: 'Wave 1 is running as workflow task `wy8txi48y`: "
+        "15 batches, each implemented in its own worktree and left uncommitted, ...' describes what "
+        "a running job will hand back, not finished work, and must NOT halt",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
+    ),
+    Case(
+        "commit_ask_running_job_finished_beside.jsonl",
+        "1. /home/banon/projects/er-mods-rs/.worktrees/split-watch (dirty)",
+        "'The review agent is still running ...; the guard fix is done and uncommitted in "
+        "`.../split-watch`': the running job is beside finished work, which still needs the ask",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
+    ),
+    Case(
+        "commit_ask_left_uncommitted_done.jsonl",
+        "1. /home/banon/projects/er-mods-rs/.worktrees/hit-skill-buff (dirty)",
+        "'The port is finished: ... tested, and left uncommitted in `.../hit-skill-buff`': 'left "
+        "uncommitted' about work already done halts as before",
+        env=(("CUPCAKE_COMMIT_ASK_TREE_STATE", "dirty"),),
+    ),
+    Case(
         "unmeasured_estimate.jsonl",
         "sizes development work",
         "the 2026-11-09 21:16Z closer, verbatim: 'it's nearly free ... a few seconds on top of a kit "

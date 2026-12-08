@@ -611,7 +611,8 @@ def default_transcript_dir() -> str:
     path with every character that is not a letter or digit turned into "-"; a worktree's own
     directory holds only its own sessions, so a worktree replays the main checkout's."""
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    main_repo = repo.split("/.worktrees/")[0]
+    # Hand-made worktrees live under `.worktrees/`, the Agent tool's under `.claude/worktrees/`.
+    main_repo = repo.split("/.worktrees/")[0].split("/.claude/worktrees/")[0]
     return os.path.expanduser("~/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", main_repo))
 
 
