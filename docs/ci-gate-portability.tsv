@@ -318,6 +318,7 @@ portable	-	cupcake_ci_running_claim.py --selftest	transcript events built in mem
 portable	-	cupcake_stop_signal.py --selftest	copies the runner and cupcake_turn_scan into a throwaway repo root in a temp dir and runs fixture signal wrappers there; no game image, no network	policy
 portable	-	cupcake_replay.py --selftest	verdict parsers, boundaries and --diff over strings and temp files; reads only the repo's own signal files, no transcripts; no game image, no network	policy
 portable	-	cupcake_red_stage_watch.py --selftest	transcript events built in memory; no game image, no network	policy
+portable	-	cupcake_pr_ci_watch.py --selftest	transcript events built in memory and three tiny scripts in a temp dir; one read-only `git symbolic-ref` of this checkout; no game image, no network	policy
 portable	-	test-unclosed-finished-agents-signal.py	drives the signal script over transcripts it writes to a temp dir; source/text only (measured with an empty HOME, 5 s)	policy
 portable	-	cupcake_session_tasks.py --selftest	a fake process table and session transcripts in a temp dir; never reads /proc or ~/.claude (measured with an empty HOME, 4 s)	policy
 portable	-	test-session-tasks-signal.py	drives the signal script over transcripts it writes to a temp dir; source/text only (measured with an empty HOME, 8 s)	policy

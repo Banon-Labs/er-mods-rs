@@ -1681,6 +1681,10 @@ python3 "$repo_root/scripts/cupcake_replay.py" --selftest
 # 2026-11-25: "not wait until all checks pass before addressing any one of the failing reds").
 python3 "$repo_root/scripts/cupcake_red_stage_watch.py" --selftest
 opa test "$repo_root/.cupcake/policies/claude/no_unwatched_red_stage.rego" "$repo_root/.cupcake/tests/no_unwatched_red_stage_test.rego"
+# A pull request the session opened or pushed to with nothing watching its CI (CI went
+# red on the merge with main and the user had to say "its failing CI").
+python3 "$repo_root/scripts/cupcake_pr_ci_watch.py" --selftest
+opa test "$repo_root/.cupcake/policies/claude/no_unwatched_pr_ci.rego" "$repo_root/.cupcake/tests/no_unwatched_pr_ci_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_untailed_agent.rego" "$repo_root/.cupcake/tests/no_untailed_agent_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_inline_user_command.rego" "$repo_root/.cupcake/tests/no_inline_user_command_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_authorize_without_run_stamp.rego" "$repo_root/.cupcake/tests/no_authorize_without_run_stamp_test.rego"

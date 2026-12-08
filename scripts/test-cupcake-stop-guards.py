@@ -1358,6 +1358,24 @@ CASES = [
         "watch, must NOT halt",
     ),
     Case(
+        "unwatched_pr_ci.jsonl",
+        "nothing in this session is watching it: PR #725",
+        "the incident's shape: `gh pr create --draft` printed the PR's URL and the only background "
+        "task polls `isDraft`, so nothing watches its checks; CI went red on the merge with main "
+        "and the user had to say 'its failing CI'",
+    ),
+    Case(
+        "unwatched_pr_ci_watched.jsonl",
+        None,
+        "the same PR with `gh pr checks 725 --watch` in the background, tailed in a split and named "
+        "by task id in the closer -- must NOT halt",
+    ),
+    Case(
+        "unwatched_pr_ci_closed.jsonl",
+        None,
+        "the same PR closed with `gh pr close 725` -- no CI left to watch, must NOT halt",
+    ),
+    Case(
         "untailed_agent.jsonl",
         "opened no kitty tab following its transcript: a505613c401ed9d43",
         "the 2026-11-11 shape: 'Speed up attack sets, round 2' launched in the background and no "
