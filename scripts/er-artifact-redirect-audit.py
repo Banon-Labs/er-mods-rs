@@ -765,7 +765,6 @@ def selftest() -> int:
     for expected in (
         "run-me3-product-smoke.sh",
         "run-product-continue-direct-probe.sh",
-        "er-smoke-driver.sh",
     ):
         check(expected in names, f"{expected} is recognised as a launcher")
     check(
@@ -810,7 +809,6 @@ def selftest() -> int:
     for expected in (
         "er-run-branch.py",
         "capture-er-frame.sh",
-        "er-smoke-driver.sh",
         "run-me3-product-smoke.sh",
         "run-product-continue-direct-probe.sh",
         "run-windows-proof-render-smoke.sh",

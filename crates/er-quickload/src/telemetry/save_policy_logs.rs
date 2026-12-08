@@ -775,8 +775,8 @@ static CONTINUE_TRACE_REPEATS: er_game_base::repeat::RepeatFilter =
 /// Verbatim repeats are collapsed here, at the writer, because several hooks sit on polled game
 /// paths (e.g. `save_dispatch_combined`, entered every frame with identical arguments) and the
 /// trace is on in every product run (`trace_continue_enabled()` is `product_autoload_enabled()`).
-/// No script parses this file's lines (`scripts/er-smoke-driver.sh` copies it,
-/// `scripts/er-user-session-watch.py` polls its size).
+/// No script parses this file's lines
+/// (`scripts/er-user-session-watch.py` only polls its size).
 pub(crate) fn append_continue_trace(args: std::fmt::Arguments<'_>) {
     let message = args.to_string();
     let (note, write_message) = match CONTINUE_TRACE_REPEATS.observe(&message) {

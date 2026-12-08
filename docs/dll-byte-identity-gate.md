@@ -60,8 +60,9 @@ by section: .rdata 37786, .text 1321, .reloc 1218, .pdata 694, .data 9
 
 Cause: rustc embeds the crate-relative source path **and line number** of every panic
 site (`core::panic::Location`) and derives symbol hashes from module paths.
-`er_quickload.dll` currently carries 56 distinct project source paths in `.rdata`, e.g.
-`crates/er-quickload/src/experiments/startup_hooks/loading_cover/profile_table_gfx_files.rs`.
+`er_quickload.dll` carried 56 distinct project source paths in `.rdata` when this was measured,
+e.g. the path of `crates/er-quickload/src/startup_hooks/loading_cover/profile_table_gfx_files.rs`,
+which then sat under er-quickload's src/experiments/ (since dissolved into src/).
 Move a file and the string changes; move a function inside a file and the line numbers
 change; rename a module and the mangled hashes change. `--remap-path-prefix` does not
 help -- the embedded paths are already crate-relative.

@@ -25,18 +25,17 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import struct
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import er_save_slot  # noqa: E402  (the shared save-container BND4 walk)
 import er_sibling  # noqa: E402
 
 oracle = er_sibling.load("save-slot-oracle.py")
 
-MD5_LEN = 0x10
 GAITEM_COUNT = 0x1400
 PGD_SIZE = 0x1B0
 AFTER_PGD_GAP = 0xD0
@@ -106,12 +105,15 @@ class Slot:
         )
 
 
-def slot_entry(data: bytes, slot: int) -> dict:
-    wanted = f"USER_DATA{slot:03d}"
-    for entry in oracle.bnd4_entries(data):
-        if entry["name"] == wanted:
-            return entry
-    raise SystemExit(f"{wanted} not found")
+def slot_body(data: bytes, slot: int) -> bytearray:
+    """A copy of the slot's body after its MD5; a container without that slot ends the run.
+
+    A file that is not a BND4 holds no slot either, so both end with the same message.
+    """
+    try:
+        return bytearray(er_save_slot.slot_body(data, slot))
+    except (KeyError, ValueError):
+        raise SystemExit(f"{er_save_slot.slot_entry_name(slot)} not found") from None
 
 
 def check_equip_consistency(s: Slot) -> list[str]:
@@ -132,8 +134,7 @@ def check_equip_consistency(s: Slot) -> list[str]:
 
 
 def describe(data: bytes, slot: int) -> None:
-    entry = slot_entry(data, slot)
-    body = bytearray(data[entry["offset"] + MD5_LEN : entry["offset"] + entry["size"]])
+    body = slot_body(data, slot)
     s = Slot(body)
     print(f"slot {slot}: name={s.name()!r} pgd={s.pgd:#x} "
           f"pouch={body[s.pgd + PGD_UNLOCKED_TALISMAN_SLOTS]} "
@@ -147,9 +148,7 @@ def describe(data: bytes, slot: int) -> None:
 
 
 def edit(data: bytearray, slot: int, talismans: list[int]) -> Slot:
-    entry = slot_entry(data, slot)
-    start = entry["offset"]
-    body = bytearray(data[start + MD5_LEN : start + entry["size"]])
+    body = slot_body(data, slot)
     s = Slot(body)
     if problems := check_equip_consistency(s):
         raise SystemExit("layout check failed before editing:\n" + "\n".join(problems))
@@ -181,8 +180,7 @@ def edit(data: bytearray, slot: int, talismans: list[int]) -> Slot:
 
     if problems := check_equip_consistency(s):
         raise SystemExit("layout check failed after editing:\n" + "\n".join(problems))
-    data[start + MD5_LEN : start + entry["size"]] = body
-    data[start : start + MD5_LEN] = hashlib.md5(body).digest()
+    er_save_slot.put_entry_body(data, er_save_slot.slot_entry_name(slot), bytes(body))
     return s
 
 
@@ -197,7 +195,7 @@ def main() -> None:
 
     data = bytearray(args.src.read_bytes())
     if args.inspect:
-        for slot in range(oracle.SLOT_COUNT):
+        for slot in range(er_save_slot.SLOT_COUNT):
             describe(bytes(data), slot)
         return
     if not args.dst or not args.talismans:

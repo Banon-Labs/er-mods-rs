@@ -28,7 +28,9 @@ The module also holds the readers that turn a Rust file into "code only" for a t
 flag, because the gates that use each were measured against that algorithm's output and the two
 disagree on nested comments and on a `//` inside a string. Until 2026-12-05 five gates carried
 private copies of these: `rva_symbols.code_only`, the `strip_comments` of check-hook-log-sink and
-check-stale-rva-calls, and the `code_only` of check-fnv1a-owner and check-prologue-bytes.
+check-stale-rva-calls, and the `code_only` of check-fnv1a-owner and check-prologue-bytes. A sixth,
+check-hook-batch-abort's `mask_comments_and_strings`, is now `rust_code_only` with
+`char_literal="single", blank_char_literals=True`.
 """
 
 from __future__ import annotations
@@ -98,6 +100,7 @@ def rust_code_only(
     *,
     char_literal: str = "lifetime",
     raw_string_after_identifier: bool = True,
+    blank_char_literals: bool = False,
 ) -> str:
     """`text` with every Rust comment blanked to spaces, offsets and newlines preserved.
 
@@ -118,7 +121,11 @@ def rust_code_only(
       * `raw_string_after_identifier=True`: `r"` / `r#"` opens a raw string wherever it appears,
         `br"..."` included. `False` (check-stale-rva-calls): only where the `r` does not follow an
         identifier character.
-    Char literals are never blanked, in either mode.
+
+    Char literals are kept unless `blank_char_literals=True`, which blanks each literal the
+    `char_literal` rule recognises, quotes included (check-hook-batch-abort). That gate matches
+    braces in the result to find function bodies, so a `'{'` left in place would close the wrong
+    one. String quotes and raw-string delimiters stay in every mode.
     """
     if char_literal not in ("lifetime", "single"):
         raise ValueError(f"char_literal must be 'lifetime' or 'single', not {char_literal!r}")
@@ -192,16 +199,20 @@ def rust_code_only(
         if c == "'":
             if char_literal == "single":
                 match = _SINGLE_CHAR_LITERAL.match(text, i)
-                i = match.end() if match else i + 1
+                end = match.end() if match else None
+            elif i + 2 < n and text[i + 1] == "\\":
+                close = text.find("'", i + 2)
+                end = n if close < 0 else close + 1
+            elif i + 2 < n and text[i + 2] == "'":
+                end = i + 3
+            else:
+                end = None  # a lifetime, not a literal
+            if end is None:
+                i += 1
                 continue
-            if i + 2 < n and text[i + 1] == "\\":
-                end = text.find("'", i + 2)
-                i = n if end < 0 else end + 1
-                continue
-            if i + 2 < n and text[i + 2] == "'":
-                i += 3
-                continue
-            i += 1  # a lifetime, not a literal
+            if blank_char_literals:
+                blank(i, end)
+            i = end
             continue
         i += 1
     return "".join(out)
@@ -236,6 +247,11 @@ def rust_code_by_line(text: str) -> str:
 # "stale" check-stale-rva-calls', and "lines" the code_only of check-fnv1a-owner and
 # check-prologue-bytes. Case 4 is the one input where `char_literal` changes the answer, and case 5
 # the one where `raw_string_after_identifier` does; a reader that lost either parameter fails here.
+# "batch" is the output of check-hook-batch-abort's private mask_comments_and_strings, except that
+# the private copy also blanked string quotes and raw-string delimiters (`r#"`, `"#`); none of that
+# gate's patterns can match one, and its verdicts on the tree were the same either way. Cases 6 and
+# 8 are where `blank_char_literals` changes the answer; case 8's `'{'` would close a function body
+# early in that gate's brace matcher if it were kept.
 _CODE_READER_CASES = (
     (
         'let s = "a // b"; // c',
@@ -244,6 +260,7 @@ _CODE_READER_CASES = (
             "sink": 'let s = "a // b";     ',
             "stale": 'let s = "a // b";     ',
             "lines": "let s =         ; ",
+            "batch": 'let s = "      ";     ',
         },
     ),
     (
@@ -253,6 +270,7 @@ _CODE_READER_CASES = (
             "sink": "a                   e",
             "stale": "a                   e",
             "lines": "a              d */ e",
+            "batch": "a                   e",
         },
     ),
     (
@@ -262,6 +280,7 @@ _CODE_READER_CASES = (
             "sink": 'x = r#"q // "# + 1;     ',
             "stale": 'x = r#"q // "# + 1;     ',
             "lines": "x =            + 1; ",
+            "batch": 'x = r#"     "# + 1;     ',
         },
     ),
     (
@@ -271,6 +290,7 @@ _CODE_READER_CASES = (
             "sink": "'\\u{\"}' // c",
             "stale": "'\\u{\"}' // c",
             "lines": "'\\u{\"}' ",
+            "batch": "'\\u{\"       ",
         },
     ),
     (
@@ -280,6 +300,7 @@ _CODE_READER_CASES = (
             "sink": 'br#"x " // y"# z     ',
             "stale": 'br#"x "              ',
             "lines": "               z ",
+            "batch": 'br#"        "# z     ',
         },
     ),
     (
@@ -289,6 +310,7 @@ _CODE_READER_CASES = (
             "sink": "f::<'a>(&'a x); '\\n'     ",
             "stale": "f::<'a>(&'a x); '\\n'     ",
             "lines": "f::<'a>(&'a x); '\\n' ",
+            "batch": "f::<'a>(&'a x);          ",
         },
     ),
     (
@@ -298,6 +320,17 @@ _CODE_READER_CASES = (
             "sink": 'p = "a\\"b";     \n      q',
             "stale": 'p = "a\\"b";     \n      q',
             "lines": "p =       ;     \n      q",
+            "batch": 'p = "    ";     \n      q',
+        },
+    ),
+    (
+        "let c = '{'; f(\"}\") // '}'",
+        {
+            "scan": "let c = '{'; f(\" \")       ",
+            "sink": "let c = '{'; f(\"}\")       ",
+            "stale": "let c = '{'; f(\"}\")       ",
+            "lines": "let c = '{'; f(   ) ",
+            "batch": "let c =    ; f(\" \")       ",
         },
     ),
 )
@@ -311,6 +344,7 @@ def _selftest_code_readers(failures: list[str]) -> None:
             t, keep_strings=True, char_literal="single", raw_string_after_identifier=False
         ),
         "lines": rust_code_by_line,
+        "batch": lambda t: rust_code_only(t, char_literal="single", blank_char_literals=True),
     }
     for number, (text, expected) in enumerate(_CODE_READER_CASES, 1):
         for name, want in expected.items():

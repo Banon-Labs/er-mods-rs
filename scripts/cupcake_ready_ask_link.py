@@ -48,6 +48,8 @@ import re
 import sys
 from dataclasses import dataclass, field
 
+import cupcake_turn_scan as scan
+
 USER_WORDS = (
     "waiting for you to provide me links to PRs you want made ready or a kitty tab/split that has "
     "the command prefilled and for me to not have to remind you of this ever again"
@@ -178,11 +180,7 @@ def open_refs(text: str) -> list[Ref]:
 def scrub(text: str) -> str:
     """Blank what the message quotes rather than says: fenced code, backticked and double-quoted
     spans. Spans are replaced by a space so sentence and cell boundaries stay put."""
-    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
-    text = re.sub(r"`[^`\n]*`", " ", text)
-    text = re.sub(r'"[^"\n]*"', " ", text)
-    text = re.sub(r"“[^”\n]*”", " ", text)
-    return text.replace("’", "'")
+    return scan.scrub(text, curly=True, newline=True).replace("’", "'")
 
 
 def _sentences(text: str) -> list[str]:
@@ -247,17 +245,6 @@ class Split:
     open: bool = True
 
 
-def _result_text(block: dict) -> str:
-    content = block.get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            (sub.get("text") or "") if isinstance(sub, dict) else str(sub) for sub in content
-        )
-    return ""
-
-
 def _ready_targets(text: str) -> list[tuple[str, str | None, str | None]]:
     out = []
     for m in READY_CMD_RE.finditer(text or ""):
@@ -316,7 +303,7 @@ def scan_session(events: list[dict]) -> tuple[list[Split], dict[str, int]]:
                 if use is None:
                     continue
                 cmd = str(use[1].get("command") or "")
-                text = _result_text(block)
+                text = scan._result_text(block)
                 if CREATE_RE.search(cmd):
                     for m in PULL_URL_RE.finditer(text):
                         created[m.group(3)] = i
@@ -408,7 +395,7 @@ def github_change_splits(events: list[dict]) -> list[ChangeSplit]:
                 if "kitty-user-command.py" not in cmd or re.search(
                         r"--(?:consume|selftest|live-selftest|dry-run|watch-command|follow)\b", cmd):
                     continue
-                text = _result_text(block)
+                text = scan._result_text(block)
                 wid = WINDOW_ID_RE.search(text)
                 if wid is None:
                     continue
@@ -627,9 +614,6 @@ def selftest() -> int:
 def replay(limit: int) -> int:
     """Judge the closing messages of the `limit` newest transcripts on their text alone (no split
     is credited), printing each that would halt. For measuring how often the guard would fire."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import cupcake_turn_scan as scan
-
     hits = []
 
     def judge_one(sid, i, stamp, closing):

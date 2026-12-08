@@ -176,7 +176,7 @@ def main(argv: list[str]) -> int:
     #
     # Not by whether the selected id changes after a Down tap: with a single item in the quick-slot
     # ring it cannot. Liveness is measured where it is observable: the mask the game is handed
-    # (`scripts/er-pad-reaches.py`). Cycling is then
+    # (`scripts/er-pad-reaches.py` at bfd44e77, run br-20260917-025609-d24a). Cycling is then
     # only about reaching the wanted item, and a ring of one needs no cycling at all.
     reaches = sess.create_script((REPO / "scripts/frida/pad-reaches-the-game.js").read_text())
     reaches.load()

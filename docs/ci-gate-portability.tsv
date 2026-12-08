@@ -80,6 +80,7 @@ portable	-	check-panic-reporter-installed.py	source/AST/text analysis only	sourc
 partial	image-1172	check-oracle-singleton-globals.py --selftest	the source half and the planted-address controls still assert; the image half prints that it was skipped	addresses
 partial	image-1172	check-oracle-singleton-globals.py	the source half (one agreed value per singleton across crates/) still asserts; the image half prints that it was skipped	addresses
 partial	game-install	ersc_identify.py --selftest	the five synthetic banner assertions run everywhere and say '0 failure(s)'; the four real-image assertions are replaced by 'no ersc.dll at <path>; synthetic checks only'. Measured with ER_GAME_DIR pointed at a directory that does not exist.	runtime-tools
+portable	-	pe_image.py --selftest	synthetic PE32 and PE32+ images built in memory; stdlib only, no game image, no network	runtime-tools
 portable	-	check-fromsoftware-symbols.py --selftest	source/AST/text analysis only	source
 portable	-	check-fromsoftware-symbols.py	source/AST/text analysis only	source
 portable	-	check-sibling-pin-lockstep.py --selftest	source/AST/text analysis only	suite
@@ -129,7 +130,7 @@ portable	-	check-cupcake-dispatcher.py	source/AST/text analysis only	policy
 portable	-	test-cupcake-hook-shim.py	source/AST/text analysis only	policy
 portable	-	test-cupcake-hook-engine-failure.py	throwaway git checkout of .cupcake; needs the cupcake, opa and git binaries	policy
 blocked	global-claude-hook	test-global-cupcake-hook-dedupe.py	tests the installed ~/.claude/hooks/cupcake-hook.sh, which no repository tracks; without it the test exits 1 naming the missing wrapper	policy
-portable	-	test-turn-scan-from-end.py --selftest	synthetic transcripts it writes to a temp dir; the real-transcript half (no --selftest) is not run here	policy
+portable	-	test-turn-scan-from-end.py --selftest	synthetic transcripts in a temp dir only (no ~/.claude read); no game image, no network	policy
 portable	-	test-cupcake-stop-guards.py	source/AST/text analysis only	policy
 portable	-	test-fix-claim-classifier.py	pure python over fixed strings; no game image, no cupcake binary	policy
 portable	-	test-authority-agreement-signal.py	source/AST/text analysis only	policy
@@ -139,7 +140,6 @@ portable	-	test-native-ownership-vocab-signal.py	source/AST/text analysis only	p
 portable	-	test-stall-on-friction-signal.py	source/AST/text analysis only	policy
 portable	-	test-wall-of-text-signal.py	source/AST/text analysis only	policy
 portable	-	cupcake_turn_scan.py --selftest	fixture transcript lines in a temp dir; no game image, no network	policy
-portable	-	test-turn-scan-from-end.py --selftest	synthetic transcripts in a temp dir only (no ~/.claude read); no game image, no network	policy
 portable	-	test-unscoped-state-claim-classifier.py	source/AST/text analysis only	policy
 portable	-	test-cupcake-delivered-shape.py --selftest	source/AST/text analysis only	policy
 portable	-	test-cupcake-delivered-shape.py	source/AST/text analysis only	policy
@@ -153,6 +153,8 @@ portable	-	cupcake_user_asked_teardown.py --selftest	fixture transcripts in a te
 portable	-	test-regulation-params-zstd-skip.py	blinds the interpreter in a subprocess; no game image, no regulation.bin	product
 portable	-	test-elden-ring-invasion-range.py	a fake PE and hand-built param bytes in a temp dir; no game image, no regulation.bin	product
 blocked	numpy	test-throttle-affinity.py	loads er-mechanics-ash-interrupt.py, which imports numpy at module level; without numpy the import raises before the first assertion	product
+portable	-	er_mem.py --selftest	a meminfo file it writes to a temp dir, plus one read of /proc/meminfo that may answer None; stdlib only, no game image, no network	product
+portable	-	er_sibling.py --selftest	probe modules it writes to a temp dir; stdlib only, no game image, no network	product
 portable	-	check-no-lossy-utf8.py	source/AST/text analysis only	lint
 portable	-	check-comment-caps.py --selftest	source/AST/text analysis only	lint
 portable	-	check-comment-caps.py	source/AST/text analysis only, plus git ls-files/show in the checkout itself	lint
@@ -225,6 +227,7 @@ portable	-	er-stale-run-sentinel.sh --selftest	source/AST/text analysis only	run
 portable	-	er-frida-evidence.py --selftest	tempdir log + a non-repo path for the HEAD lookup; no game, no frida module, no network	runtime-tools
 portable	-	er-frida-watch.py --selftest	source/AST/text analysis only; its agent file is tracked	runtime-tools
 portable	-	test-frida-evidence-wiring.py	drives run() against a stubbed device in-process; stdlib only, no game, no frida module, no network	runtime-tools
+portable	-	er_frida.py --selftest	a stand-in device and session in-process; imports frida only inside the attach functions it does not call, so no game, no frida module, no network	runtime-tools
 portable	-	er-launch-gate.py --selftest	source/AST/text analysis only	runtime-tools
 blocked	game-install	diff-regulation-params.py --effects-json	exits 2 on purpose: 'could not look' is not evidence the effects.json ids agree	product
 blocked	game-install	check-starting-classes.py	exits 2 on purpose: the starting-class table drifts silently	product
@@ -263,6 +266,7 @@ portable	-	gen-r3-weapon-boards.py --selftest	text rules on inline fixtures; rea
 portable	-	check-r3-weapon-boards.py --selftest	selection over fixed path lists, one ref that does not resolve, and a stacked branch in a throwaway git repository	product
 partial	game-install	check-r3-weapon-boards.py	body and repository sources still compared; prints which data files (regulation.bin, the planner cache) it could not compare; blocks only a diff touching crates/er-r3-view/ or the generator, and blocks when the diff cannot be resolved (no origin/main)	product
 portable	-	planner-item-names.py --selftest	parses a fixture of the planner bundle's item literals; fetches nothing	product
+portable	-	planner_api.py --selftest	urlopen replaced by an in-process recorder, so nothing is fetched; reads no login code or session file	product
 portable	-	dsr-er-fit-probe.py --selftest	builds its FLVERs, export directory and skeleton in memory; reads no game file	product
 portable	-	build-installer-release.py --selftest	source/AST/text analysis only	product
 portable	-	dsr-chr-census.py --selftest	builds its DCX/BND3/FLVER/TPF fixtures in a temp directory; reads no game install	product
@@ -319,6 +323,7 @@ portable	-	test-future-commitment-signal.py	source/AST/text analysis only	policy
 portable	-	test-deferred-evidence-read-signal.py	source/AST/text analysis only	policy
 portable	-	test-ask-without-receiver-signal.py	source/AST/text analysis only	policy
 portable	-	test-unbacked-claim-signal.py	source/AST/text analysis only	policy
+portable	-	cupcake_tool_miss_report.py --selftest	classifier cases held in the script; source/text only, no game image, no network	policy
 portable	-	test-tool-miss-report-signal.py	fixture transcripts in a temp dir; the cupcake end-to-end cases skip when cupcake is absent	policy
 portable	-	test-push-authorization-signal.py	fixture transcripts and a throwaway git repo; the cupcake end-to-end case skips when cupcake is absent	policy
 portable	-	test-commit-authorization-signal.py	fixture transcripts in a temp dir; the cupcake end-to-end cases skip when cupcake is absent	policy
@@ -340,6 +345,7 @@ portable	-	cupcake_rego_compile_check.py --selftest	command parsing cases held i
 portable	-	test-rego-compile-check-signal.py	copies .cupcake into a temp dir and runs opa check on it; needs the cupcake and opa binaries, no game (measured with an empty HOME, 26 s)	policy
 portable	-	test-untailed-agent-signal.py	drives the signal script over transcripts it writes to a temp dir; source/text only (measured with an empty HOME and no kitty, 7 s)	policy
 portable	-	kitty-tail-agent.py --selftest	a fake session in a temp dir; checks the kitty launch argv without sending it (measured with an empty HOME and no kitty, 4 s)	policy
+portable	-	test-watch-workflow-end.py	run dirs and transcripts it builds in a temp dir, read by the real watch-workflow.py view; stdlib only, no kitty, no ~/.claude read (measured 9.9 s)	policy
 portable	-	cupcake_markdown_rule.py --selftest	classifier cases held in the script; source/text only (--replay, which reads ~/.claude, is not run here)	policy
 portable	-	test-markdown-rule-signal.py	drives the signal script over transcripts it writes to a temp dir; source/text only	policy
 portable	-	cupcake_correction_first.py --selftest	classifier and turn cases held in the script; source/text only (measured with an empty HOME, under 1 s)	policy
@@ -347,6 +353,9 @@ portable	-	test-correction-first-signal.py	drives the Stop and UserPromptSubmit 
 portable	-	cupcake_filed_not_started.py --selftest	classifier cases held in the script; source/text only (measured with an empty HOME, under 1 s)	policy
 portable	-	cupcake_negated_opener.py --selftest	classifier cases held in the script; source/text only (measured with an empty HOME, under 1 s)	policy
 portable	-	cupcake_ready_ask_link.py --selftest	classifier and transcript cases held in the script; source/text only, no game image, no network	policy
+portable	-	cupcake_user_own_rule.py --selftest	classifier cases held in the script; source/text only, no game image, no network	policy
+portable	-	cupcake_tracker_ref_scope.py --selftest	throwaway git repositories and a linked worktree in a temp dir; needs only git, no game image, no network	policy
+portable	-	cupcake_one_question.py --selftest	classifier cases held in the script; source/text only, no game image, no network	policy
 portable	-	cupcake_commit_ask.py --selftest	classifier and transcript cases held in the script, plus throwaway git repos it makes in a temp dir; needs only git, no game image, no network	policy
 portable	-	cupcake_worktree_remove_dirty.py --selftest	command-parsing cases held in the script, plus a throwaway git repo of worktrees it makes in a temp dir; needs only git, no game image, no network	policy
 portable	-	worktree-ledger.py --selftest	throwaway git repos of worktrees it makes in a temp dir, PR lookups stubbed; needs only git, no game image, no network (measured with an empty HOME, under 1 s)	policy

@@ -37,7 +37,11 @@ POLICY = REPO_ROOT / ".cupcake" / "policies" / "claude" / "bash_elden_ring_launc
 # makes, and a name that no module defines is still an error.
 CUPCAKE_SYSTEM_DIR = REPO_ROOT / ".cupcake" / "system"
 AGENTS = REPO_ROOT / "AGENTS.md"
-SMOKE_DRIVER = REPO_ROOT / "scripts" / "er-smoke-driver.sh"
+# The launchers whose source is scanned for a forbidden launch form are the ones the artifact
+# redirect audit discovers by their launch command, read from that script rather than listed here,
+# so a new launcher is scanned without an edit to this file. `er-run-branch.py`, the main launcher,
+# does not source `me3-launch-lib.sh`, so scanning the library alone would miss it.
+LAUNCHER_DISCOVERY = REPO_ROOT / "scripts" / "er-artifact-redirect-audit.py"
 RUNTIME_PROBE = REPO_ROOT / ".auto" / "runtime_probe.sh"
 RELEASE_SCRIPT = REPO_ROOT / "scripts" / "stage-autoload-release.sh"
 AUTO_LOG = REPO_ROOT / ".auto" / "log.jsonl"
@@ -83,8 +87,7 @@ AGENTS_REQUIRED_SNIPPETS = (
     "Do not bundle `ersc.dll`",
 )
 
-SMOKE_DRIVER_FORBIDDEN_SNIPPETS = (
-    "direct-protected",
+LAUNCHER_FORBIDDEN_SNIPPETS = (
     "steam://rungameid/1245620",
     "steam -applaunch 1245620",
     "start_protected_game.exe directly through Proton",
@@ -159,6 +162,35 @@ def forbidden_line_findings(path: Path, snippets: tuple[str, ...], rule: str, gu
         for snippet in snippets:
             if snippet in line:
                 findings.append(Finding(rel(path), line_no, rule, stripped, guidance))
+    return findings
+
+
+def discovered_launchers() -> list[Path]:
+    """Every launcher `er-artifact-redirect-audit.py` discovers, libraries included."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("er_artifact_redirect_audit", LAUNCHER_DISCOVERY)
+    if spec is None or spec.loader is None:
+        return []
+    module = importlib.util.module_from_spec(spec)
+    # Registered before execution: `@dataclass` resolves its own module out of `sys.modules`.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return [launcher.path for launcher in module.discover_launchers()]
+
+
+def launcher_forbidden_launch_findings() -> list[Finding]:
+    guidance = "Remove Steam and start_protected_game launch forms from the launcher; only direct offline eldenring.exe launch may remain."
+    try:
+        launchers = discovered_launchers()
+    except Exception as error:  # noqa: BLE001 -- a discovery fault must fail the gate, not skip it
+        return [Finding(rel(LAUNCHER_DISCOVERY), 0, "launcher-discovery-failed", repr(error), guidance)]
+    if not launchers:
+        # An empty set would leave the scan green while it read nothing.
+        return [Finding(rel(LAUNCHER_DISCOVERY), 0, "launcher-discovery-failed", "no launchers discovered", guidance)]
+    findings: list[Finding] = []
+    for path in launchers:
+        findings.extend(forbidden_line_findings(path, LAUNCHER_FORBIDDEN_SNIPPETS, "launcher-forbidden-launch-mode", guidance))
     return findings
 
 
@@ -253,7 +285,7 @@ def scan_contract() -> list[Finding]:
                 findings.append(Finding(rel(POLICY), 0, "launch-guard-policy-invalid-rego", (run.stderr or run.stdout).strip(), "Fix the Rego syntax before relying on the launch guard."))
 
     findings.extend(snippet_findings(AGENTS, AGENTS_REQUIRED_SNIPPETS, "agents-missing-launch-guard-instructions", "Record the launch/bundle rule in AGENTS.md so future agents see it before acting."))
-    findings.extend(forbidden_line_findings(SMOKE_DRIVER, SMOKE_DRIVER_FORBIDDEN_SNIPPETS, "smoke-driver-forbidden-launch-mode", "Remove Steam and start_protected_game launch modes from the smoke driver; only direct offline eldenring.exe launch may remain."))
+    findings.extend(launcher_forbidden_launch_findings())
     findings.extend(forbidden_line_findings(RUNTIME_PROBE, RUNTIME_PROBE_FORBIDDEN_SNIPPETS, "runtime-probe-bundles-ersc-into-target", "Do not stage SeamlessCoop/ersc.dll into repo target artifacts; stage locally beside the source file if it must be temporarily moved."))
     findings.extend(forbidden_line_findings(RELEASE_SCRIPT, RELEASE_FORBIDDEN_SNIPPETS, "release-script-bundles-ersc", "Release staging must include only LazyLoader proxy/config and er_quickload.dll, never SeamlessCoop/ersc.dll."))
     findings.extend(artifact_forbidden_launch_findings())

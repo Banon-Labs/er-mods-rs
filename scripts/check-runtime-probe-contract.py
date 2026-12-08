@@ -26,7 +26,6 @@ RUNTIME_POLICY_PATH = AUTO_DIR / "runtime_experiment_policy.rego"
 DIRECT_PROBE_PATH = REPO_ROOT / "scripts" / "run-product-continue-direct-probe.sh"
 CAPTURE_HELPER_PATH = REPO_ROOT / "scripts" / "capture-er-window.py"
 READINESS_WATCH_PATH = REPO_ROOT / "scripts" / "er-readiness-watch.py"
-SMOKE_DRIVER_PATH = REPO_ROOT / "scripts" / "er-smoke-driver.sh"
 AUTO_LOG_PATH = AUTO_DIR / "log.jsonl"
 INCIDENT_ISSUE_ID = "er-effects-rs-1l6"
 
@@ -145,42 +144,6 @@ def scan_contract() -> list[Finding]:
                     "runtime-probe-policy-call-after-setup",
                     "validate_runtime_policy appears after setup_runtime_payload",
                     "Call validate_runtime_policy before setup_runtime_payload or any launch/setup side effect.",
-                )
-            )
-
-    if not SMOKE_DRIVER_PATH.exists():
-        findings.append(
-            Finding(
-                relative(SMOKE_DRIVER_PATH),
-                0,
-                "missing-runtime-driver-guard",
-                "<missing>",
-                "The smoke driver must exist and require ER_QUICKLOAD_ALLOW_RUNTIME_DRIVER=1 before drive side effects.",
-            )
-        )
-    else:
-        driver_text = SMOKE_DRIVER_PATH.read_text(encoding="utf-8", errors="replace")
-        drive_index = driver_text.find("drive() {")
-        guard_index = driver_text.find("require_runtime_driver_opt_in", drive_index + 1)
-        preflight_index = driver_text.find("preflight", drive_index + 1)
-        if "ER_QUICKLOAD_ALLOW_RUNTIME_DRIVER" not in driver_text:
-            findings.append(
-                Finding(
-                    relative(SMOKE_DRIVER_PATH),
-                    0,
-                    "runtime-driver-missing-explicit-opt-in",
-                    "ER_QUICKLOAD_ALLOW_RUNTIME_DRIVER missing",
-                    "The drive command must require ER_QUICKLOAD_ALLOW_RUNTIME_DRIVER=1 before any build/install/launch/attach side effect.",
-                )
-            )
-        if drive_index == -1 or guard_index == -1 or preflight_index == -1 or guard_index > preflight_index:
-            findings.append(
-                Finding(
-                    relative(SMOKE_DRIVER_PATH),
-                    0,
-                    "runtime-driver-guard-not-first",
-                    "drive() does not call require_runtime_driver_opt_in before preflight",
-                    "Call require_runtime_driver_opt_in as the first drive action so direct smoke-driver runtime execution is fail-closed.",
                 )
             )
 

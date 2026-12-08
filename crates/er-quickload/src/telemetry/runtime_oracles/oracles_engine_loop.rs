@@ -37,11 +37,11 @@ fn write_engine_loop_oracles(body: &mut String, base: usize) {
     // GameMan b80 (`GameMan::saveState`, set by the save lane and the load lane; nonzero once
     // continue is confirmed) and c30 (`stayInMultipleAreaBlockId`, the saved map id).
     //
-    // The keys `oracle_load_in_progress_b80` / `oracle_saved_map_c30` are a wire format: recorded
-    // runs in `data/oracle/imprints.db` and archived `save-files/**/er-effects-telemetry.json`
-    // snapshots match on them. `scripts/er-readiness-watch.py` and `switch-character-oracle.py`
-    // compare c30 with the save file's body+0x04, the dword the deserializer (0x14067d070; 1.16.2
-    // `FUN_14067bd70`) writes here.
+    // The keys `oracle_load_in_progress_b80` / `oracle_saved_map_c30` are a wire format:
+    // archived `save-files/**/er-effects-telemetry.json` snapshots match on them.
+    // `scripts/er-readiness-watch.py` and `switch-character-oracle.py` compare c30 with the save
+    // file's body+0x04, the dword the deserializer (0x14067d070; 1.16.2 `FUN_14067bd70`) writes
+    // here.
     let gm = crate::game_man_ptr_or_null();
     let read_i32 = |addr: usize| -> i32 {
         unsafe { crate::safe_read_usize(addr) }

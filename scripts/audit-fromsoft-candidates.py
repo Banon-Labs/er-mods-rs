@@ -16,8 +16,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import repo_source_scan  # noqa: E402 - repo-local, and the sys.path line above is what makes it work
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-IGNORED_DIRECTORIES = {".git", "target", "third_party"}
 IGNORED_FILES = {Path("scripts/dearxan-deobfuscate.rs")}
 NUMERIC_LITERAL_RE = re.compile(
     r"(?<![A-Za-z0-9_.])"
@@ -140,15 +142,16 @@ def strip_strings_and_comments(line: str, in_block_comment: bool) -> tuple[str, 
 
 
 def rust_source_files(repo_root: Path) -> list[Path]:
-    paths: list[Path] = []
-    for path in repo_root.rglob("*.rs"):
-        relative = path.relative_to(repo_root)
-        if any(part in IGNORED_DIRECTORIES for part in relative.parts):
-            continue
-        if relative in IGNORED_FILES:
-            continue
-        paths.append(path)
-    return sorted(paths)
+    """The repository's `.rs` files under `repo_root`, minus `IGNORED_FILES`.
+
+    The directory list is `repo_source_scan.NOT_REPO_SOURCE`, pruned during the walk. The private
+    list this replaced lacked `.worktrees` and `.claude`, so the walk read every sibling agent's
+    worktree copy of the tree."""
+    return [
+        path
+        for path in repo_source_scan.rust_source_files(repo_root)
+        if path.relative_to(repo_root) not in IGNORED_FILES
+    ]
 
 
 def owner_for(name: str) -> str:

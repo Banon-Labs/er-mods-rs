@@ -40,6 +40,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_source_scan import rust_source_files  # noqa: E402 - the sys.path line above
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "check.yml"
 CRATES_DIR = REPO_ROOT / "crates"
@@ -129,10 +132,10 @@ def defines(pinned_text: str, name: str) -> bool:
 
 
 def repo_sources() -> dict[str, str]:
+    """`{repo-relative path: text}` for every `crates/**/*.rs`, walked by `repo_source_scan`."""
     return {
         str(p.relative_to(REPO_ROOT)): p.read_text(encoding="utf-8", errors="replace")
-        for p in sorted(CRATES_DIR.rglob("*.rs"))
-        if ".worktrees" not in p.parts and "target" not in p.parts
+        for p in rust_source_files(CRATES_DIR)
     }
 
 

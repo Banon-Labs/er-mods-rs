@@ -27,8 +27,7 @@ where you have not confirmed a symbol, say "verify" rather than assert it.
     aborts with the movie untouched). `sprite_id: None` targets the root tag stream; `Some(id)` targets
     the nested stream of the top-level `DefineSprite` with that id.
   - Worked per-file edit modules (read these as templates for a new one):
-    `src/options_02_040.rs` (+ `options_02_040_quit4_edits.rs`),
-    `src/title_05_000.rs` (+ `title_05_000_edits.rs`),
+    `src/options_02_040.rs` (+ `options_02_040_quit6_edits.rs`),
     `src/title_05_010.rs` (+ `title_05_010_edits.rs`).
   - `examples/inspect.rs` -- runnable movie inspector (`cargo run -p er-gfx --example inspect -- <file>`; verify args).
 
@@ -45,8 +44,7 @@ where you have not confirmed a symbol, say "verify" rather than assert it.
     however (e.g. in an external GFX tool), then diff it against vanilla and emit the constants.
   - `gfx_text_width.py --height-px N --box-px W 'text' ...` -- sums a game font's own advance table
     to say whether a string fits a field (exit 1 on overflow).
-  - `gfx_features.py` -- corpus scan of external-image refs and shape fill-style kinds;
-    `gfx-abc-dump.py` -- FFDec-based ActionScript/timeline summary (read each header for its usage).
+  - `gfx-abc-dump.py` -- FFDec-based ActionScript/timeline summary (read each header for its usage).
   - All of the tag-stream readers share `gfx_swf.py` (bit reader, header, recursive tag walk).
 
 - **Vanilla `.gfx` corpus** -- UXM-unpacked loose files at `<ELDEN RING>/Game/menu/*.gfx`
@@ -58,8 +56,8 @@ where you have not confirmed a symbol, say "verify" rather than assert it.
 
 - **Runtime application (load-time swap)** -- the DLL intercepts a specific Scaleform GFX load and
   substitutes edited bytes without touching game files. Reference pattern:
-  `crates/er-quickload/src/startup_hooks/profile_table_gfx_files.rs`
-  (the `05_000_title.gfx` / `title_05_010` MemoryFile-swap path: a FileOpener/MemoryFile hook reads the
+  `crates/er-quickload/src/startup_hooks/loading_cover/profile_table_gfx_files.rs`
+  (the `05_010_profileselect.gfx` / `title_05_010` MemoryFile-swap path: a FileOpener/MemoryFile hook reads the
   native movie's own vanilla payload, applies the edit, and hands back the edited buffer, cached for
   process lifetime). To intercept a different `menu/NN_xxx.gfx`, mirror that path: match the URL, read
   the native MemoryFile's vanilla payload, run your `apply_edits`/derivation, validate `len`+FNV, swap.

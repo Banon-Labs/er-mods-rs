@@ -8,7 +8,7 @@ crafted transcript, hands its path to the signal on stdin the way cupcake does, 
 verdict. `PROMPT_CASES` run the UserPromptSubmit signal `user_prompt_correction` the same way, on
 the hook event's `prompt` field. `corpus_failures` scores the classifier both signals share on the
 labelled corpus `.cupcake/tests/corpus/correction_prompts.jsonl` (no `other` prompt flagged, recall
-at least 0.90); it was scripts/test-cupcake-correction-classifier.py until 2026-12-05.
+at least 0.90); it was scripts/test-cupcake-correction-classifier.py before.
 
 The first two cases are the turns the guard was written from (session 5ec7b779, 2026-11-11), with
 their tool calls in the order the transcript recorded them; the commands are shortened, not changed

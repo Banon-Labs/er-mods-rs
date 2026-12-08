@@ -615,9 +615,9 @@ pub fn standalone_tick() {
     const GAME_DATA_MAN_PLAY_TIME_A0_OFFSET: usize = 0xa0;
     let flipper = read_singleton(CS_FLIPPER_SINGLETON_RVA, "CS_FLIPPER_SINGLETON_RVA");
     // `-2.0` = the CSFlipperImp global could not be resolved for this build; `-1.0` = it resolved
-    // and the object is not there (or the field read faulted). Every reader of these fields
-    // (`analyze-core-contention.py`, `report-harness-phases.py`, `analyze-vanilla-reload-fps.py`)
-    // filters on a positive value.
+    // and the object is not there (or the field read faulted). `report-harness-phases.py`
+    // (`oracle_flip_task_delta`) and `gpu-oracle-delta.py --periods` (`oracle_flip_fixed_spf`)
+    // filter on a positive value; `oracle-steadystate-diff.py` takes the median of both raw.
     let read_f32 = |ptr: Option<usize>, off: usize| -> f32 {
         match ptr {
             None => UNRESOLVED_F32,
@@ -639,7 +639,7 @@ pub fn standalone_tick() {
         }
     };
 
-    // Per-core + this-process CPU, to test whether single-core contention (H-B) drives the load2 20fps.
+    // Per-core + this-process CPU, kept from the single-core contention (H-B) test of load2 20fps.
     let (core_max_busy, cores_saturated, ncores, proc_cpu_cores) = cpu::sample();
     // RenderDoc: capture the reload's playable frame when running under the capture layer (no-op else).
     let renderdoc_captures = maybe_trigger_renderdoc(play_time_ms, flip_task_delta, n);
@@ -669,10 +669,10 @@ pub fn standalone_tick() {
         counters::WINRECONFIG_EARLY_APPLY_RECT.load(Ordering::SeqCst);
     // One field per row; `render_sample` omits any field byte-identical to the previous record
     // (run `br-20260831-160354-2513`: 18 of 27 fields never changed in 4,350 records, and the 13
-    // `oracle_winreconfig_*` counters were 58% of every line's bytes). Every reader
-    // (`scripts/analyze-core-contention.py`, `analyze-vanilla-reload-fps.py`,
-    // `report-harness-phases.py`) uses `dict.get(...)` with a filter, so an absent field reads as
-    // "no new sample".
+    // `oracle_winreconfig_*` counters were 58% of every line's bytes). The readers
+    // (`scripts/gpu-oracle-delta.py`, `report-harness-phases.py`, `oracle-steadystate-diff.py`)
+    // skip a missing field (`dict.get(...)` with a filter, or a `key in row` test), so an absent
+    // field reads as "no new sample".
     let fields = [
         ("oracle_standalone_ticks", n.to_string()),
         ("oracle_game_module_base", format!("\"0x{base:x}\"")),

@@ -485,9 +485,9 @@ pub(super) fn cached_owner_from_item_handler_closure(
 ) -> Option<(usize, usize)> {
     let at = NEEDLE_CLOSURE.load(Ordering::SeqCst);
     if at != 0 {
-        // Revalidate by pointer identity, not with the state-sensitive `identifies_a_session`
-        // (that cost 90 walks on run br-20260917-025609-d24a; `scripts/er-closure-chain-stability.py`
-        // saw owner and session identical across 24 samples in states `0x12` and `0x16`).
+        // Revalidate by pointer identity, not with the state-sensitive `identifies_a_session` (that
+        // cost 90 walks on run br-20260917-025609-d24a; `scripts/er-closure-chain-stability.py` at
+        // bfd44e77 saw owner and session identical across 24 samples in states `0x12` and `0x16`).
         let still = unsafe { er_game_base::mem::safe_read_usize(at - 8) }
             .and_then(|captured| unsafe {
                 er_game_base::mem::safe_read_usize(captured + abi.item_handler_owner_offset)

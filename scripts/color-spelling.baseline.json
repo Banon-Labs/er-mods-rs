@@ -123,7 +123,6 @@
     "scripts/frida/npc-summons-tag-check.js": 8,
     "scripts/frida/portrait-shots.js": 2,
     "scripts/frida/spawn-npc.js": 6,
-    "scripts/invasion-topup-timeline.py": 1,
     "scripts/kitty-tail-push.py": 11,
     "scripts/lib/cupcake-non-verdict.sh": 1,
     "scripts/map-icon-colors.py": 3,

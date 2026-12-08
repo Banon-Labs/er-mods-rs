@@ -207,6 +207,31 @@ def data_directory(data: bytes, index: int) -> tuple[int, int]:
     return struct.unpack_from("<II", data, directories + index * 8)
 
 
+def pe_timestamp(path) -> int | None:
+    """The `COFF TimeDateStamp` of the PE file at `path`, or None when it is unreadable or not a PE.
+
+    This is the link identity a loaded shell prints on its `build` line (`pe=0x...`), so comparing
+    the two ties the binary on disk to the binary that ran. `er-dll-provenance.py` records it and
+    `er-runtime-evidence.py` compares against it, so both read it here and agree byte for byte.
+
+    Unlike `PeImage`, which raises `PeError`, this returns None on a missing file, a non-MZ file or
+    a missing `PE\\0\\0` signature: both callers treat "no stamp" as an answer, not an error. Only
+    the first 0x400 bytes are read, which holds the DOS header and the COFF header of every DLL
+    this workspace links.
+    """
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(0x400)
+    except OSError:
+        return None
+    if len(head) < 0x40 or head[:2] != b"MZ":
+        return None
+    offset = struct.unpack_from("<I", head, 0x3C)[0]
+    if offset + 12 > len(head) or head[offset : offset + 4] != b"PE\0\0":
+        return None
+    return struct.unpack_from("<I", head, offset + 8)[0]
+
+
 def _synthetic(sections, plus=True, image_base=0x180000000, pdata=None):
     """A minimal PE with the given `(name, rva, vsize, raw_off, raw_size, chars)` sections."""
     e_lfanew = 0x80
@@ -290,6 +315,31 @@ def selftest() -> int:
             pass
         else:
             failures.append(f"{label}: no PeError")
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pe_file = Path(tmp) / "synthetic.dll"
+        pe_file.write_bytes(bytes(data))
+        check("pe_timestamp synthetic", pe_timestamp(pe_file), 0x1234)
+        check("pe_timestamp agrees with PeImage", pe_timestamp(pe_file), PeImage.load(pe_file).timestamp)
+        text_file = Path(tmp) / "notes.txt"
+        text_file.write_bytes(b"not a portable executable\n" * 4)
+        check("pe_timestamp non-MZ", pe_timestamp(text_file), None)
+        no_sig = bytearray(0x200)
+        no_sig[:2] = b"MZ"
+        struct.pack_into("<I", no_sig, 0x3C, 0x80)
+        no_sig_file = Path(tmp) / "nosig.dll"
+        no_sig_file.write_bytes(bytes(no_sig))
+        check("pe_timestamp no PE signature", pe_timestamp(no_sig_file), None)
+        far = bytearray(0x200)
+        far[:2] = b"MZ"
+        struct.pack_into("<I", far, 0x3C, 0x3F8)
+        far_file = Path(tmp) / "far.dll"
+        far_file.write_bytes(bytes(far))
+        check("pe_timestamp e_lfanew past the head", pe_timestamp(far_file), None)
+        check("pe_timestamp missing file", pe_timestamp(Path(tmp) / "absent.dll"), None)
+        check("pe_timestamp directory", pe_timestamp(Path(tmp)), None)
     for line in failures:
         print("FAIL", line)
     print(f"pe_image selftest: {'FAILED' if failures else 'ok'} ({len(failures)} failure(s))")

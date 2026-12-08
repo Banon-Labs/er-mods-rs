@@ -31,7 +31,6 @@ fail() {
 # --- GAME_DIR resolution ---
 if [[ -z "${GAME_DIR:-}" ]]; then
 	for c in \
-		"/mnt/c/SteamLibrary/steamapps/common/ELDEN RING/Game" \
 		"$HOME/.local/share/Steam/steamapps/common/ELDEN RING/Game" \
 		"$HOME/.steam/steam/steamapps/common/ELDEN RING/Game"; do
 		[[ -f "$c/eldenring.exe" ]] && {
@@ -57,39 +56,17 @@ if python3 "$REPO_ROOT/scripts/detect-proc.py" 'eldenring\.exe|start_protected_g
 	fail "An Elden Ring process is already running. Tear it down before launching (never a blanket kill)."
 fi
 
-# --- me3 resolution: platform-aware, never a hard-coded Windows-user path.
-#     Native Linux box (Linux Steam/Proton): the `me3` binary on path, invoked the same
-#     way as the known-good ~/Elden/launch.sh (me3 --steam-dir <root> launch -p ... -e ...).
-#     WSL box (Windows Steam): the Windows me3.exe, discovered across /mnt/c/Users/*.
+# --- me3 resolution: the native Linux `me3` binary on `PATH` (Linux Steam/Proton), invoked
+#     the same way as the known-good ~/Elden/launch.sh (me3 --steam-dir <root> launch -p ... -e ...).
 if [[ -z "${ME3:-}" ]]; then
-	if command -v me3 >/dev/null 2>&1; then
-		ME3="$(command -v me3)"
-	else
-		for c in /mnt/c/Users/*/AppData/Local/garyttierney/me3/bin/me3.exe; do
-			[[ -f "$c" ]] && {
-				ME3="$c"
-				break
-			}
-		done
-	fi
+	command -v me3 >/dev/null 2>&1 && ME3="$(command -v me3)"
 fi
-[[ -n "${ME3:-}" ]] || fail "me3 not found: no 'me3' on PATH and no /mnt/c/Users/*/AppData/Local/garyttierney/me3/bin/me3.exe (set ME3=<path>)"
-case "$ME3" in
-*.exe) ME3_NATIVE=0 ;;
-*) ME3_NATIVE=1 ;;
-esac
-# Process boundary flag (same test as armament-icons-watch.py / detect-proc.py).
-if command -v tasklist.exe >/dev/null 2>&1; then IS_WSL=1; else IS_WSL=0; fi
-if [[ "$ME3_NATIVE" == 1 ]]; then
-	# Steam root that owns the game dir: .../<root>/steamapps/common/ELDEN RING/Game
-	ME3_STEAM_DIR="${ME3_STEAM_DIR:-$(cd "$GAME_DIR/../../../.." && pwd)}"
-	ME3_IMAGES=(me3)
-else
-	ME3_IMAGES=(me3.exe me3-launcher.exe)
-fi
+[[ -n "${ME3:-}" ]] || fail "me3 not found on PATH (set ME3=<path>)"
+# Steam root that owns the game dir: .../<root>/steamapps/common/ELDEN RING/Game
+ME3_STEAM_DIR="${ME3_STEAM_DIR:-$(cd "$GAME_DIR/../../../.." && pwd)}"
+ME3_IMAGES=(me3)
 
 mkdir -p "$ARTIFACT_DIR"
-win_path() { python3 -c "import sys;p=sys.argv[1];print((p[5].upper()+':\\\\'+p[7:].replace('/','\\\\')) if p.startswith('/mnt/') and len(p)>6 and p[6]=='/' else p)" "$1"; }
 
 # --- stage the 3 DLLs + profile ---
 HARNESS_GAMEDIR="$GAME_DIR/er_input_harness.dll"
@@ -108,16 +85,16 @@ PROFILE="$ARTIFACT_DIR/armament-icons-smoke.me3"
 	echo 'game = "eldenring"'
 	echo
 	echo '[[natives]]'
-	echo "path = '$(win_path "$HARNESS_GAMEDIR")'"
+	echo "path = '$HARNESS_GAMEDIR'"
 	echo
 	echo '[[natives]]'
-	echo "path = '$(win_path "$TELEM_GAMEDIR")'"
+	echo "path = '$TELEM_GAMEDIR'"
 	# Badge=0 omits the badge DLL entirely -> vanilla baseline capture (no glyph) for the
 	# pixel-diff oracle. Default includes it.
 	if [[ "${BADGE:-1}" != "0" ]]; then
 		echo
 		echo '[[natives]]'
-		echo "path = '$(win_path "$BADGE_GAMEDIR")'"
+		echo "path = '$BADGE_GAMEDIR'"
 	fi
 } >"$PROFILE"
 
@@ -127,9 +104,8 @@ echo -n "${MODE:-inv}" >"$GAME_DIR/er-harness-drive-mode.txt"
 # Snapshot what the marker actually contained at launch time (attribution evidence if the
 # in-game flag read misses, e.g. launcher CWD drift).
 cp -f "$GAME_DIR/er-harness-drive-mode.txt" "$ARTIFACT_DIR/er-harness-drive-mode.txt.staged"
-# Diagnostic overrides reach the Windows game via file markers, not env: WSL bash env vars do
-# not cross the WSL->Windows boundary unless in WSLENV (bd wslenv-env-not-propagating-to-windows-game).
-# The DLL reads er-armament-icons-force-icon.txt / -target.txt from the game dir (env is fallback).
+# Diagnostic overrides reach the game via file markers first: the DLL reads
+# er-armament-icons-force-icon.txt / -target.txt from the game dir (env is fallback).
 #   FORCE_ICON=<u16>|mirror : draw a fixed visible icon into every badge (locator / oracle proof).
 #   Target=<childName>      : approach-B draw target clip (e.g. AttributeIcon; default AutoReplenish/IconImage).
 export ER_ARMAMENT_ICONS_FORCE_ICON="${FORCE_ICON:-}"
@@ -147,11 +123,7 @@ rm -f "$GAME_DIR"/er-harness-probe-hold-id.txt "$GAME_DIR"/er-harness-os-input.t
 
 # SAFETY (bd never-blanket-kill-eldenring): only tear down the PIDs this run spawns.
 pids_for() {
-	if [[ "$IS_WSL" == 1 ]]; then
-		tasklist.exe /FI "IMAGENAME eq $1" /FO CSV /NH 2>/dev/null |
-			python3 -c "import sys,csv; print(' '.join(r[1] for r in csv.reader(sys.stdin) if len(r)>1 and r[1].isdigit()))"
-	else
-		python3 - "$1" <<'PY'
+	python3 - "$1" <<'PY'
 import os, sys
 want = sys.argv[1].lower()
 hits = []
@@ -168,16 +140,11 @@ for e in os.listdir('/proc'):
         hits.append(e)
 print(' '.join(hits))
 PY
-	fi
 }
 # Invoked only from the cleanup trap path.
 # shellcheck disable=SC2317,SC2329
 kill_one() {
-	if [[ "$IS_WSL" == 1 ]]; then
-		taskkill.exe /F /PID "$1" >/dev/null 2>&1
-	else
-		kill -9 "$1" 2>/dev/null
-	fi
+	kill -9 "$1" 2>/dev/null
 }
 PRE_ER_PIDS=" $(pids_for eldenring.exe) "
 PRE_ME3_PIDS=" $(for img in "${ME3_IMAGES[@]}"; do pids_for "$img"; done | tr '\n' ' ') "
@@ -210,78 +177,46 @@ echo "==   INPUT WILL BE DRIVEN (raw-pad taps) -- agent-owned bounded run    =="
 echo "==   artifacts -> $ARTIFACT_DIR"
 echo "======================================================================"
 
-if [[ "$ME3_NATIVE" == 1 ]]; then
-	# Same invocation shape as the known-good ~/Elden/launch.sh (offline comes from the
-	# profile's start_online=false; me3 runs from the game dir).
-	# Every per-run artifact goes into this run's directory (a GAME_DIR artifact is single-slot).
-	# Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise init
-	# (scripts/er-cpu-affinity.sh).
-	# shellcheck source=scripts/er-cpu-affinity.sh
-	source "$REPO_ROOT/scripts/er-cpu-affinity.sh"
-	(er_widen_affinity && cd "$GAME_DIR" && env \
-		ER_QUICKLOAD_TELEMETRY_PATH="$ARTIFACT_DIR/er-quickload-telemetry.json" \
-		ER_QUICKLOAD_INVASION_WARP_LOG_PATH="$ARTIFACT_DIR/er-invasion-warp.log" \
-		ER_QUICKLOAD_INVASION_WARP_TELEMETRY_PATH="$ARTIFACT_DIR/er-invasion-warp-telemetry.json" \
-		ER_QUICKLOAD_INVASION_WARP_RUN_PATH="$ARTIFACT_DIR/er-invasion-warp-run.json" \
-		ER_QUICKLOAD_AUTOLOAD_DEBUG_PATH="$ARTIFACT_DIR/er-quickload-autoload-debug.log" \
-		ER_QUICKLOAD_CRASH_LOG_PATH="$ARTIFACT_DIR/er-quickload-crash-log.txt" \
-		ER_QUICKLOAD_TRACE_CONTINUE_PATH="$ARTIFACT_DIR/er-quickload-continue-trace.log" \
-		ER_QUICKLOAD_INPUT_TRACE_PATH="$ARTIFACT_DIR/er-quickload-input-trace.jsonl" \
-		ER_QUICKLOAD_BOOTSTRAP_PATH="$ARTIFACT_DIR/er-quickload-bootstrap.jsonl" \
-		ER_QUICKLOAD_BOOTSTRAP_STATE_PATH="$ARTIFACT_DIR/er-quickload-bootstrap-state.json" \
-		ER_QUICKLOAD_PROFILE_PATH="$ARTIFACT_DIR/er-quickload-profile.jsonl" \
-		ER_QUICKLOAD_RELOAD_TRACE_PATH="$ARTIFACT_DIR/er-reload-trace.log" \
-		ER_QUICKLOAD_INPUT_HARNESS_LOG_PATH="$ARTIFACT_DIR/er-input-harness.log" \
-		ER_QUICKLOAD_INPUT_HARNESS_PHASES_PATH="$ARTIFACT_DIR/er-input-harness-phases.jsonl" \
-		ER_QUICKLOAD_DIAG_HARNESS_PATH="$ARTIFACT_DIR/er-diag-harness.log" \
-		ER_QUICKLOAD_TIMESERIES_PATH="$ARTIFACT_DIR/er-telemetry-timeseries.jsonl" \
-		ER_QUICKLOAD_CPU_PROFILE_PATH="$ARTIFACT_DIR/er-cpu-profile.txt" \
-		ER_QUICKLOAD_ARMAMENT_ICONS_PATH="$ARTIFACT_DIR/er-armament-icons.log" \
-		ER_QUICKLOAD_SAVE_DISABLE_LOG_PATH="$ARTIFACT_DIR/er-save-disable.log" \
-		ER_QUICKLOAD_SAVE_DISABLE_TELEMETRY_PATH="$ARTIFACT_DIR/er-save-disable-telemetry.json" \
-		ER_QUICKLOAD_LOADING_PORTRAIT_PATH="$ARTIFACT_DIR/er-loading-portrait.log" \
-		ER_QUICKLOAD_LOADING_PORTRAIT_CRASH_LOG_PATH="$ARTIFACT_DIR/er-loading-portrait-crash-log.txt" \
-		ER_QUICKLOAD_CRASH_LOGGING_LOG_PATH="$ARTIFACT_DIR/er-crash-log.txt" \
-		ER_QUICKLOAD_CRASH_LOGGING_LATEST_PATH="$ARTIFACT_DIR/er-crash-latest.txt" \
-		ER_QUICKLOAD_CRASH_LOGGING_BREADCRUMB_PATH="$ARTIFACT_DIR/er-crash-breadcrumb-latest.txt" \
-		ER_QUICKLOAD_CRASH_LOGGING_MODULES_PATH="$ARTIFACT_DIR/er-crash-modules.txt" \
-		ER_QUICKLOAD_FOCUS_INPUT_LOG_PATH="$ARTIFACT_DIR/er-focus-input.log" \
-		ER_QUICKLOAD_QUIT_MENU_LOG_PATH="$ARTIFACT_DIR/er-quit-menu.log" \
-		ER_QUICKLOAD_CEL_SHADE_TELEMETRY_PATH="$ARTIFACT_DIR/er-cel-shade-telemetry.json" \
-		ER_QUICKLOAD_RENDER_SCALE_TELEMETRY_PATH="$ARTIFACT_DIR/er-render-scale-telemetry.json" \
-		"$ME3" --steam-dir "$ME3_STEAM_DIR" launch -p "$PROFILE" -g eldenring -e "$GAME_DIR/eldenring.exe") >"$ARTIFACT_DIR/me3-launch.log" 2>&1 &
-else
-	env \
-		ER_QUICKLOAD_TELEMETRY_PATH="$ARTIFACT_DIR/er-quickload-telemetry.json" \
-		ER_QUICKLOAD_AUTOLOAD_DEBUG_PATH="$ARTIFACT_DIR/er-quickload-autoload-debug.log" \
-		ER_QUICKLOAD_CRASH_LOG_PATH="$ARTIFACT_DIR/er-quickload-crash-log.txt" \
-		ER_QUICKLOAD_TRACE_CONTINUE_PATH="$ARTIFACT_DIR/er-quickload-continue-trace.log" \
-		ER_QUICKLOAD_INPUT_TRACE_PATH="$ARTIFACT_DIR/er-quickload-input-trace.jsonl" \
-		ER_QUICKLOAD_BOOTSTRAP_PATH="$ARTIFACT_DIR/er-quickload-bootstrap.jsonl" \
-		ER_QUICKLOAD_BOOTSTRAP_STATE_PATH="$ARTIFACT_DIR/er-quickload-bootstrap-state.json" \
-		ER_QUICKLOAD_PROFILE_PATH="$ARTIFACT_DIR/er-quickload-profile.jsonl" \
-		ER_QUICKLOAD_RELOAD_TRACE_PATH="$ARTIFACT_DIR/er-reload-trace.log" \
-		ER_QUICKLOAD_INPUT_HARNESS_LOG_PATH="$ARTIFACT_DIR/er-input-harness.log" \
-		ER_QUICKLOAD_INPUT_HARNESS_PHASES_PATH="$ARTIFACT_DIR/er-input-harness-phases.jsonl" \
-		ER_QUICKLOAD_DIAG_HARNESS_PATH="$ARTIFACT_DIR/er-diag-harness.log" \
-		ER_QUICKLOAD_TIMESERIES_PATH="$ARTIFACT_DIR/er-telemetry-timeseries.jsonl" \
-		ER_QUICKLOAD_CPU_PROFILE_PATH="$ARTIFACT_DIR/er-cpu-profile.txt" \
-		ER_QUICKLOAD_ARMAMENT_ICONS_PATH="$ARTIFACT_DIR/er-armament-icons.log" \
-		ER_QUICKLOAD_SAVE_DISABLE_LOG_PATH="$ARTIFACT_DIR/er-save-disable.log" \
-		ER_QUICKLOAD_SAVE_DISABLE_TELEMETRY_PATH="$ARTIFACT_DIR/er-save-disable-telemetry.json" \
-		ER_QUICKLOAD_LOADING_PORTRAIT_PATH="$ARTIFACT_DIR/er-loading-portrait.log" \
-		ER_QUICKLOAD_LOADING_PORTRAIT_CRASH_LOG_PATH="$ARTIFACT_DIR/er-loading-portrait-crash-log.txt" \
-		ER_QUICKLOAD_CRASH_LOGGING_LOG_PATH="$ARTIFACT_DIR/er-crash-log.txt" \
-		ER_QUICKLOAD_CRASH_LOGGING_LATEST_PATH="$ARTIFACT_DIR/er-crash-latest.txt" \
-		ER_QUICKLOAD_CRASH_LOGGING_BREADCRUMB_PATH="$ARTIFACT_DIR/er-crash-breadcrumb-latest.txt" \
-		ER_QUICKLOAD_CRASH_LOGGING_MODULES_PATH="$ARTIFACT_DIR/er-crash-modules.txt" \
-		ER_QUICKLOAD_FOCUS_INPUT_LOG_PATH="$ARTIFACT_DIR/er-focus-input.log" \
-		ER_QUICKLOAD_QUIT_MENU_LOG_PATH="$ARTIFACT_DIR/er-quit-menu.log" \
-		ER_QUICKLOAD_CEL_SHADE_TELEMETRY_PATH="$ARTIFACT_DIR/er-cel-shade-telemetry.json" \
-		ER_QUICKLOAD_RENDER_SCALE_TELEMETRY_PATH="$ARTIFACT_DIR/er-render-scale-telemetry.json" \
-		ER_QUICKLOAD_BUILD_IMPORT_LOG_PATH="$ARTIFACT_DIR/er-build-import.log" \
-		"$ME3" launch -g eldenring --online false -p "$(wslpath -w "$PROFILE")" >"$ARTIFACT_DIR/me3-launch.log" 2>&1 &
-fi
+# Same invocation shape as the known-good ~/Elden/launch.sh (offline comes from the
+# profile's start_online=false; me3 runs from the game dir).
+# Every per-run artifact goes into this run's directory (a GAME_DIR artifact is single-slot).
+# Every allowed CPU, not the caller's: a game on the agent's narrowed mask dies in Wwise init
+# (scripts/er-cpu-affinity.sh).
+# shellcheck source=scripts/er-cpu-affinity.sh
+source "$REPO_ROOT/scripts/er-cpu-affinity.sh"
+(er_widen_affinity && cd "$GAME_DIR" && env \
+	ER_QUICKLOAD_TELEMETRY_PATH="$ARTIFACT_DIR/er-quickload-telemetry.json" \
+	ER_QUICKLOAD_INVASION_WARP_LOG_PATH="$ARTIFACT_DIR/er-invasion-warp.log" \
+	ER_QUICKLOAD_INVASION_WARP_TELEMETRY_PATH="$ARTIFACT_DIR/er-invasion-warp-telemetry.json" \
+	ER_QUICKLOAD_INVASION_WARP_RUN_PATH="$ARTIFACT_DIR/er-invasion-warp-run.json" \
+	ER_QUICKLOAD_AUTOLOAD_DEBUG_PATH="$ARTIFACT_DIR/er-quickload-autoload-debug.log" \
+	ER_QUICKLOAD_CRASH_LOG_PATH="$ARTIFACT_DIR/er-quickload-crash-log.txt" \
+	ER_QUICKLOAD_TRACE_CONTINUE_PATH="$ARTIFACT_DIR/er-quickload-continue-trace.log" \
+	ER_QUICKLOAD_INPUT_TRACE_PATH="$ARTIFACT_DIR/er-quickload-input-trace.jsonl" \
+	ER_QUICKLOAD_BOOTSTRAP_PATH="$ARTIFACT_DIR/er-quickload-bootstrap.jsonl" \
+	ER_QUICKLOAD_BOOTSTRAP_STATE_PATH="$ARTIFACT_DIR/er-quickload-bootstrap-state.json" \
+	ER_QUICKLOAD_PROFILE_PATH="$ARTIFACT_DIR/er-quickload-profile.jsonl" \
+	ER_QUICKLOAD_RELOAD_TRACE_PATH="$ARTIFACT_DIR/er-reload-trace.log" \
+	ER_QUICKLOAD_INPUT_HARNESS_LOG_PATH="$ARTIFACT_DIR/er-input-harness.log" \
+	ER_QUICKLOAD_INPUT_HARNESS_PHASES_PATH="$ARTIFACT_DIR/er-input-harness-phases.jsonl" \
+	ER_QUICKLOAD_DIAG_HARNESS_PATH="$ARTIFACT_DIR/er-diag-harness.log" \
+	ER_QUICKLOAD_TIMESERIES_PATH="$ARTIFACT_DIR/er-telemetry-timeseries.jsonl" \
+	ER_QUICKLOAD_CPU_PROFILE_PATH="$ARTIFACT_DIR/er-cpu-profile.txt" \
+	ER_QUICKLOAD_ARMAMENT_ICONS_PATH="$ARTIFACT_DIR/er-armament-icons.log" \
+	ER_QUICKLOAD_SAVE_DISABLE_LOG_PATH="$ARTIFACT_DIR/er-save-disable.log" \
+	ER_QUICKLOAD_SAVE_DISABLE_TELEMETRY_PATH="$ARTIFACT_DIR/er-save-disable-telemetry.json" \
+	ER_QUICKLOAD_LOADING_PORTRAIT_PATH="$ARTIFACT_DIR/er-loading-portrait.log" \
+	ER_QUICKLOAD_LOADING_PORTRAIT_CRASH_LOG_PATH="$ARTIFACT_DIR/er-loading-portrait-crash-log.txt" \
+	ER_QUICKLOAD_CRASH_LOGGING_LOG_PATH="$ARTIFACT_DIR/er-crash-log.txt" \
+	ER_QUICKLOAD_CRASH_LOGGING_LATEST_PATH="$ARTIFACT_DIR/er-crash-latest.txt" \
+	ER_QUICKLOAD_CRASH_LOGGING_BREADCRUMB_PATH="$ARTIFACT_DIR/er-crash-breadcrumb-latest.txt" \
+	ER_QUICKLOAD_CRASH_LOGGING_MODULES_PATH="$ARTIFACT_DIR/er-crash-modules.txt" \
+	ER_QUICKLOAD_FOCUS_INPUT_LOG_PATH="$ARTIFACT_DIR/er-focus-input.log" \
+	ER_QUICKLOAD_QUIT_MENU_LOG_PATH="$ARTIFACT_DIR/er-quit-menu.log" \
+	ER_QUICKLOAD_CEL_SHADE_TELEMETRY_PATH="$ARTIFACT_DIR/er-cel-shade-telemetry.json" \
+	ER_QUICKLOAD_RENDER_SCALE_TELEMETRY_PATH="$ARTIFACT_DIR/er-render-scale-telemetry.json" \
+	ER_QUICKLOAD_BUILD_IMPORT_LOG_PATH="$ARTIFACT_DIR/er-build-import.log" \
+	"$ME3" --steam-dir "$ME3_STEAM_DIR" launch -p "$PROFILE" -g eldenring -e "$GAME_DIR/eldenring.exe") >"$ARTIFACT_DIR/me3-launch.log" 2>&1 &
 
 # --- delegate the timed watch + teardown to the Python watcher (no shell sleep;
 #     scripts/check-no-timeouts.py bans shell sleeps, Python time.sleep is fine). ---

@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import sys
@@ -46,6 +45,8 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import er_save_slot  # noqa: E402  (the shared save-container BND4 walk)
 
 # Save-data containers plus the settings/graphics files the game also persists.
 # "Everywhere the game expects to save" includes the non-character writes, so a
@@ -93,21 +94,11 @@ def is_watched(path: Path) -> str | None:
     return None
 
 
-def load_bnd4_entries(data: bytes) -> list[dict[str, Any]]:
-    """Reuse save-slot-oracle.py's BND4 walk rather than forking a second parser."""
-    oracle = REPO_ROOT / "scripts" / "save-slot-oracle.py"
-    spec = importlib.util.spec_from_file_location("er_save_slot_oracle", oracle)
-    if spec is None or spec.loader is None:
-        return []
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.bnd4_entries(data)
-
-
 def digest_entries(data: bytes) -> list[dict[str, Any]]:
+    """A digest per BND4 entry, read through `er_save_slot.bnd4_table` ([] for a non-BND4 file)."""
     out: list[dict[str, Any]] = []
     try:
-        entries = load_bnd4_entries(data)
+        entries = er_save_slot.bnd4_table(data)
     except Exception as exc:  # noqa: BLE001 - a witness must never crash the caller
         return [{"name": "<bnd4-parse-failed>", "error": str(exc)}]
     for entry in entries:
@@ -261,20 +252,9 @@ def render_diff(result: dict[str, Any]) -> str:
 
 def selftest() -> int:
     """Prove the witness detects each change class before anyone trusts a clean."""
-    bnd4 = bytearray(b"BND4" + b"\x00" * 0x3C)
-    bnd4[0x0C:0x10] = (1).to_bytes(4, "little")
-    name_offset = 0x60
-    data_offset = 0x80
     payload = b"SLOTBYTES" + b"\x00" * 55
-    entry = bytearray(0x20)
-    entry[0x08:0x10] = len(payload).to_bytes(8, "little")
-    entry[0x10:0x14] = data_offset.to_bytes(4, "little")
-    entry[0x14:0x18] = name_offset.to_bytes(4, "little")
-    blob = bytearray(bnd4 + entry)
-    blob.extend(b"\x00" * (name_offset - len(blob)))
-    blob.extend("USER_DATA000".encode("utf-16-le") + b"\x00\x00")
-    blob.extend(b"\x00" * (data_offset - len(blob)))
-    blob.extend(payload)
+    blob = er_save_slot.synthetic_bnd4([("USER_DATA000", payload)])
+    data_offset, _ = er_save_slot.entry(blob, "USER_DATA000")
 
     failures: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:

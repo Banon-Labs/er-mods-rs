@@ -46,36 +46,46 @@ HANDLE_PREFIX = {
 # BND4 header fields, mirroring crates/er-save-loader/src/bnd4.rs: file count at 0x0C, the
 # offset of the entry table at 0x10, and the size of one entry header at 0x20. An entry header
 # carries the body size at +0x08, the body offset at +0x10 and the name offset at +0x14.
+BND4_MAGIC = b"BND4"
 BND4_FILE_COUNT_OFF = 0x0C
 BND4_HEADER_SIZE_OFF = 0x10
 BND4_ENTRY_HEADER_SIZE_OFF = 0x20
+BND4_ENTRY_SIZE_OFF = 0x08
+BND4_ENTRY_DATA_OFFSET_OFF = 0x10
+BND4_ENTRY_NAME_OFFSET_OFF = 0x14
+# The table offset and entry stride every save measured carries, and what a zero field means.
+BND4_TABLE_OFF = 0x40
+BND4_ENTRY_STRIDE = 0x20
+# The two flag words at the head of each entry header in a game-written save.
+BND4_ENTRY_FLAGS = (0x50, -1)
 
 
 def bnd4_table(data: bytes) -> list[dict]:
     """Every BND4 entry as `{index, name, offset, size, header, name_offset}`, or [] for non-BND4.
 
-    The one save-container walk for this directory: `bnd4_entries` here,
-    `er-save-active-slots.py` and `save-slot-oracle.py` read through it. It reads the table
+    The one save-container walk for this directory: `bnd4_entries` and `entry` here, and through
+    them `er-save-active-slots.py`, `er-save-talismans.py`, `save-slot-oracle.py`,
+    `save-write-witness.py` and `er-build-to-save.py`, read through it. It reads the table
     offset and entry stride from the header (0x40 and 0x20 in every save measured) rather than
     assuming them, stops at an entry header that runs past the end, and reads a name to its
     UTF-16 NUL or the end of the file, so a truncated or foreign file yields fewer entries
     instead of an exception or an endless scan.
     """
-    if data[:4] != b"BND4" or len(data) < 0x28:
+    if data[:4] != BND4_MAGIC or len(data) < 0x28:
         return []
     count = struct.unpack_from("<I", data, BND4_FILE_COUNT_OFF)[0]
     # A zero field (a hand-built test container that sets only the count) means the layout
     # every real save has, which is what the readers this replaced assumed outright.
-    table = struct.unpack_from("<q", data, BND4_HEADER_SIZE_OFF)[0] or 0x40
-    stride = struct.unpack_from("<q", data, BND4_ENTRY_HEADER_SIZE_OFF)[0] or 0x20
+    table = struct.unpack_from("<q", data, BND4_HEADER_SIZE_OFF)[0] or BND4_TABLE_OFF
+    stride = struct.unpack_from("<q", data, BND4_ENTRY_HEADER_SIZE_OFF)[0] or BND4_ENTRY_STRIDE
     out = []
     for index in range(count):
         header = table + index * stride
         if header < 0 or header + 0x18 > len(data):
             break
-        size = struct.unpack_from("<Q", data, header + 0x08)[0]
-        offset = struct.unpack_from("<I", data, header + 0x10)[0]
-        name_offset = struct.unpack_from("<I", data, header + 0x14)[0]
+        size = struct.unpack_from("<Q", data, header + BND4_ENTRY_SIZE_OFF)[0]
+        offset = struct.unpack_from("<I", data, header + BND4_ENTRY_DATA_OFFSET_OFF)[0]
+        name_offset = struct.unpack_from("<I", data, header + BND4_ENTRY_NAME_OFFSET_OFF)[0]
         end = name_offset
         while end + 1 < len(data) and not (data[end] == 0 and data[end + 1] == 0):
             end += 2
@@ -87,7 +97,7 @@ def bnd4_table(data: bytes) -> list[dict]:
 
 def bnd4_entries(data: bytes) -> list[tuple[str, int, int, int]]:
     """`(name, data_offset, size, header_offset)` for every BND4 entry."""
-    if data[:4] != b"BND4":
+    if data[:4] != BND4_MAGIC:
         raise ValueError("not a BND4 container")
     return [(e["name"], e["offset"], e["size"], e["header"]) for e in bnd4_table(data)]
 
@@ -120,6 +130,56 @@ def put_entry_body(data: bytearray, name: str, body: bytes) -> None:
         raise ValueError(f"{name}: body is {len(body):#x} bytes, entry holds {size - SLOT_MD5_SIZE:#x}")
     data[offset + SLOT_MD5_SIZE: offset + size] = body
     data[offset:offset + SLOT_MD5_SIZE] = hashlib.md5(body).digest()
+
+
+def synthetic_bnd4(entries, *, explicit_layout: bool = False, data_offset: int | None = None,
+                   fix_md5: bool = False) -> bytearray:
+    """A hand-built BND4 for selftests, since a game-written container stays out of the repo.
+
+    `entries` holds `(name, size)` for a zero-filled entry or `(name, content)` for one holding
+    exactly those bytes, its leading 0x10-byte MD5 included. Entry headers start at 0x40, 0x20
+    apart, the names follow them, and the entry data starts at `data_offset` (by default the
+    first 0x10 boundary after the names).
+
+    Two header forms, because `bnd4_table` has a branch for each:
+    * default: only the file count is set, so the table offset and stride fields read zero and
+      `bnd4_table` takes its 0x40/0x20 fallback;
+    * `explicit_layout`: both fields are written, as in every game-written save.
+
+    `fix_md5` writes each entry's MD5 over its body through `put_entry_body`.
+    """
+    count = len(entries)
+    names_at = BND4_TABLE_OFF + count * BND4_ENTRY_STRIDE
+    encoded_names = [name.encode("utf-16le") + b"\0\0" for name, _ in entries]
+    names_end = names_at + sum(len(name) for name in encoded_names)
+    if data_offset is None:
+        data_offset = (names_end + 0xF) & ~0xF
+    elif data_offset < names_end:
+        raise ValueError(f"data_offset {data_offset:#x} overlaps the names, which end at {names_end:#x}")
+    contents = [bytes(content) if isinstance(content, (bytes, bytearray)) else bytes(int(content))
+                for _, content in entries]
+    out = bytearray(data_offset + sum(len(content) for content in contents))
+    out[:4] = BND4_MAGIC
+    struct.pack_into("<I", out, BND4_FILE_COUNT_OFF, count)
+    if explicit_layout:
+        struct.pack_into("<q", out, BND4_HEADER_SIZE_OFF, BND4_TABLE_OFF)
+        struct.pack_into("<q", out, BND4_ENTRY_HEADER_SIZE_OFF, BND4_ENTRY_STRIDE)
+    name_at = names_at
+    at = data_offset
+    for index, (name, content) in enumerate(zip(encoded_names, contents)):
+        header = BND4_TABLE_OFF + index * BND4_ENTRY_STRIDE
+        struct.pack_into("<ii", out, header, *BND4_ENTRY_FLAGS)
+        struct.pack_into("<Q", out, header + BND4_ENTRY_SIZE_OFF, len(content))
+        struct.pack_into("<I", out, header + BND4_ENTRY_DATA_OFFSET_OFF, at)
+        struct.pack_into("<I", out, header + BND4_ENTRY_NAME_OFFSET_OFF, name_at)
+        out[name_at:name_at + len(name)] = name
+        out[at:at + len(content)] = content
+        name_at += len(name)
+        at += len(content)
+    if fix_md5:
+        for (name, _), content in zip(entries, contents):
+            put_entry_body(out, name, content[SLOT_MD5_SIZE:])
+    return out
 
 
 class Reader:

@@ -323,8 +323,8 @@ mod live {
     }
 
     /// Fetch the lobbies a finished query matched, with their keys. Proven live
-    /// (`scripts/er-prove-lobby-handoff.py`, run `br-20260918-003310-606c`): the same flat exports in
-    /// the same sequence returned lobby `109775241801277563` carrying
+    /// (`scripts/er-prove-lobby-handoff.py` at bfd44e77, run `br-20260918-003310-606c`): the
+    /// same flat exports in the same sequence returned lobby `109775241801277563` carrying
     /// `er_invasion_warp_map = m61_48_45_00` and `er_invasion_warp_effects = allow_invaders`.
     #[must_use]
     pub fn fetch_lobbies(matching: u32) -> Vec<FoundLobby> {
@@ -371,9 +371,9 @@ mod live {
 
     /// Say whether the hosts the sweep found are in a pool this player's search can reach. Not by
     /// joining: a bare `JoinLobby` arrives as a co-op guest (measured; the proven join chain is in
-    /// `scripts/frida/hand-lobby-to-seamless.js`). `GetLobbyData` needs no membership (all nine of a
-    /// live host's keys read from outside), and Seamless compares `lobby_key` for equality against
-    /// `lobby_publish::seamless_match_key`.
+    /// `scripts/frida/hand-lobby-to-seamless.js` at bfd44e77). `GetLobbyData` needs no
+    /// membership (all nine of a live host's keys read from outside), and Seamless compares
+    /// `lobby_key` for equality against `lobby_publish::seamless_match_key`.
     fn report_found_lobbies() {
         let lobbies = with_sweep(|slot| {
             slot.as_ref()

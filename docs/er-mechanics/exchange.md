@@ -105,7 +105,7 @@ The same expression replaces `win - loss` in `f_exchange` here and in `f_neutral
 Without `--opponents-from` every `D_k` is 388 (`OPPONENT_HP_FALLBACK`).
 
 **The clamp, `TRADE_CLAMP` = 1 (INFERRED, decided on the measurement below).** On the RL 150
-ranking (822 rows, `scripts/er-builds-trade-dig.py`, the stored slots re-scored) the priced net of
+ranking (822 rows, the stored slots re-scored by er-builds-trade-dig.py, deleted in b9bc8535) the priced net of
 the scored neutral contests has p1/p10/p50/p90/p99 = -1.35 / -1.07 / -0.49 / +0.65 / +1.06, min
 -1.47, max +1.27; the clamp binds on 398 of 2371 contests, 338 of them on the losing side (a
 light hit trading into a heavy one). Clamped and unclamped rank alike: |rank change| between them

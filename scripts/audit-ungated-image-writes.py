@@ -30,13 +30,23 @@ check is never acceptable, and this audit is what holds that line.
 """
 from __future__ import annotations
 
-import glob
 import os
 import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from repo_source_scan import REPO_ROOT, rust_source_files  # noqa: E402
 from rustfn import mask_source  # noqa: E402
+
+
+def crate_sources() -> list[str]:
+    """Every `crates/**/*.rs`, repo-relative and in string order, wherever the script runs from.
+
+    Read them through `scan(paths, REPO_ROOT)`. A cwd-relative glob found nothing when the
+    script ran from outside the repo root, and the scan then passed on an empty corpus."""
+    return sorted(
+        p.relative_to(REPO_ROOT).as_posix() for p in rust_source_files(REPO_ROOT / "crates")
+    )
 
 GATED = re.compile(
     r"game_data_addr(?:_offset)?\s*\(|resolve_game_address(?:_fmt)?\s*\(|resolve_detour_address\s*\("
@@ -120,13 +130,14 @@ def primitive_gating_sources(sources) -> dict[str, bool]:
     return gated
 
 
-def primitive_gating(paths) -> dict[str, bool]:
-    """`primitive_gating_sources` over the files at `paths`, skipping unreadable ones."""
+def primitive_gating(paths, root=".") -> dict[str, bool]:
+    """`primitive_gating_sources` over the files at `paths` (relative to `root`), skipping
+    unreadable ones."""
 
     def readable(paths):
         for p in paths:
             try:
-                yield open(p, encoding="utf-8", errors="replace").read()
+                yield open(os.path.join(root, p), encoding="utf-8", errors="replace").read()
             except OSError:
                 continue
 
@@ -188,13 +199,14 @@ def scan_text(path: str, src: str, gating: dict[str, bool] | None = None) -> lis
     return out
 
 
-def scan(paths) -> list:
+def scan(paths, root=".") -> list:
+    """Findings over `paths`, which are read relative to `root` and reported as given."""
     out = []
-    gating = primitive_gating(paths)
+    gating = primitive_gating(paths, root)
     for p in paths:
         if SKIP_DIR.search(p):
             continue
-        src = open(p, encoding="utf-8", errors="replace").read()
+        src = open(os.path.join(root, p), encoding="utf-8", errors="replace").read()
         for cls, line, sym, text in scan_text(p, src, gating):
             out.append((cls, p, line, sym, text))
     return out
@@ -285,7 +297,7 @@ def selftest() -> int:
 
     # A gate that cannot see the real primitives licenses every call site. Refuse to pass if the
     # definitions have moved out of the scanned corpus.
-    real = primitive_gating(sorted(glob.glob("crates/**/*.rs", recursive=True)))
+    real = primitive_gating(crate_sources(), REPO_ROOT)
     missing = [n for n in PRIMITIVE_NAMES if n not in real]
     print(f"  corpus            -> primitives found: {sorted(real)}" + (f" MISSING {missing}" if missing else ""))
     if missing:
@@ -300,10 +312,9 @@ def selftest() -> int:
 def main() -> int:
     if "--selftest" in sys.argv:
         return selftest()
-    paths = [a for a in sys.argv[1:] if not a.startswith("-")] or sorted(
-        glob.glob("crates/**/*.rs", recursive=True)
-    )
-    rows = scan(paths)
+    given = [a for a in sys.argv[1:] if not a.startswith("-")]
+    # Paths named on the command line stay relative to the working directory, as before.
+    rows = scan(given) if given else scan(crate_sources(), REPO_ROOT)
     for cls, p, line, sym, text in sorted(rows):
         print(f"{cls:9} {p}:{line}  [{sym}]\n          {text}")
     counts = {}

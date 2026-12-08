@@ -57,10 +57,6 @@ PRODUCT_PACKAGE = "er-quickload"
 # reason: an unexplained exemption is how a real shell gets quietly dropped from the gate.
 EXEMPT: dict[str, str] = {
     "er-ags-stub": "AMD AGS shim loaded by the game as amd_ags_x64.dll, not an me3 native",
-    "er-flver": "FLVER tooling library; the cdylib is for host tooling, not for injection",
-    "er-hook": "shared MinHook union consumed by the shells, never loaded on its own",
-    "er-save-suppress": "save-suppression helper library, not an me3 native",
-    "er-shaderkit": "shader tooling library, not an me3 native",
 }
 
 

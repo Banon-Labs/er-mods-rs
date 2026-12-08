@@ -1154,28 +1154,13 @@ def install_den_save(source: Path, build_dir: Path, destinations: tuple[Path, ..
 
 # ----------------------------------------------------------------------------------- selftest
 def synthetic_container() -> bytearray:
-    """A BND4 with ten zeroed slots and a zeroed USER_DATA010/011, laid out like the game's."""
-    count = 12
+    """A BND4 with ten zeroed slots and a zeroed USER_DATA010/011, laid out like the game's.
+
+    Only the file count is set in its header, so it also covers `bnd4_table`'s fallback.
+    """
     sizes = [S.SLOT_BODY_SIZE + S.SLOT_MD5_SIZE] * 10 + [0x60010, 0x240020]
-    header = bytearray(0x300)
-    header[:4] = b"BND4"
-    struct.pack_into("<i", header, 0x0C, count)
-    names = b""
-    name_base = 0x40 + count * 0x20
-    offset = 0x300
-    for index in range(count):
-        name = f"USER_DATA{index:03d}".encode("utf-16le") + b"\0\0"
-        e = 0x40 + index * 0x20
-        struct.pack_into("<iiqii", header, e, 0x50, -1, sizes[index], offset, name_base + len(names))
-        names += name
-        offset += sizes[index]
-    header[name_base:name_base + len(names)] = names
-    data = header + bytearray(sum(sizes))
-    for index in range(count):
-        name = f"USER_DATA{index:03d}"
-        off, size = S.entry(data, name)
-        S.put_entry_body(data, name, bytes(size - S.SLOT_MD5_SIZE))
-    return data
+    return S.synthetic_bnd4([(S.slot_entry_name(index), size) for index, size in enumerate(sizes)],
+                            data_offset=0x300, fix_md5=True)
 
 
 def selftest() -> int:

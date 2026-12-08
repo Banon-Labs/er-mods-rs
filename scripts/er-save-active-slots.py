@@ -30,41 +30,30 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import er_save_slot  # noqa: E402  (the shared save-container BND4 walk)
 
-ENTRY_MD5_LEN = 0x10
 SAVE_SLOT_COUNT = 10
-# Mirrors crates/er-save-loader/src/bnd4.rs. Kept as named constants so a drift between
-# this diagnostic and the crate is visible as a changed literal, not as a silent skew.
-HDR_FILE_COUNT_OFF = 0x0C
-HDR_HEADER_SIZE_OFF = 0x10
-HDR_FILE_HEADER_SIZE_OFF = 0x20
-ENT_SIZE_OFF = 0x08
-ENT_DATA_OFFSET_OFF = 0x10
-ENT_NAME_OFFSET_OFF = 0x14
+# Mirrors crates/er-save-loader/src/bnd4.rs (`active_slots`). The BND4 header and entry
+# offsets the crate reads are `er_save_slot`'s `BND4_*` constants.
 USER_DATA010_MENU_SAVE_LOAD_LEN_OFF = 0x150
 USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF = 0x154
 
 
-def parse_entries(data: bytes) -> list[tuple[str, int, int]]:
-    """`(name, data_offset, size)` per BND4 entry, through `er_save_slot.bnd4_table`.
-
-    That walk reads the table offset (0x10) and entry stride (0x20) from the header the same
-    way crates/er-save-loader/src/bnd4.rs does, which is what this diagnostic replays.
-    """
-    if data[:4] != b"BND4":
-        raise ValueError("not a BND4 container")
-    return [(e["name"], e["offset"], e["size"]) for e in er_save_slot.bnd4_table(data)]
-
-
 def entry_body(data: bytes, name: str) -> bytes | None:
-    for entry_name, offset, size in parse_entries(data):
-        if entry_name == name:
-            return data[offset + ENTRY_MD5_LEN : offset + size]
-    return None
+    """`name`'s body after its MD5, or None when the container holds no such entry.
+
+    The entry comes from `er_save_slot.entry`, whose walk reads the table offset (0x10) and
+    entry stride (0x20) from the header the same way crates/er-save-loader/src/bnd4.rs does,
+    which is what this diagnostic replays. A file that is not a BND4 raises ValueError.
+    """
+    try:
+        offset, size = er_save_slot.entry(data, name)
+    except KeyError:
+        return None
+    return data[offset + er_save_slot.SLOT_MD5_SIZE : offset + size]
 
 
 def active_slot_bytes(data: bytes) -> tuple[bytes, int, int]:
     """The crate's read, replayed: length prefix at 0x150, bitmap right after the blob."""
-    body = entry_body(data, "USER_DATA010")
+    body = entry_body(data, er_save_slot.USER_DATA_10)
     if body is None:
         raise ValueError("no USER_DATA010 entry")
     blob_len = struct.unpack_from("<I", body, USER_DATA010_MENU_SAVE_LOAD_LEN_OFF)[0]
@@ -76,7 +65,7 @@ def slot_body_is_populated(data: bytes, slot: int) -> bool:
     """A cheap independent occupancy witness: does `USER_DATA00N` carry any nonzero bytes
     in its first 4 KiB? An unused slot body is a zero fill, so this needs no PGD layout
     knowledge and cannot drift with it."""
-    body = entry_body(data, f"USER_DATA{slot:03d}")
+    body = entry_body(data, er_save_slot.slot_entry_name(slot))
     if body is None:
         return False
     return any(body[:0x1000])
@@ -239,7 +228,7 @@ def report(path: Path, deep: bool) -> None:
     rune_ok: list[int] = []
     face_ok: list[int] = []
     for slot in range(SAVE_SLOT_COUNT):
-        body = entry_body(data, f"USER_DATA{slot:03d}")
+        body = entry_body(data, er_save_slot.slot_entry_name(slot))
         if body is None:
             continue
         pgds = rune_invariant_pgd_offsets(body)
@@ -270,7 +259,9 @@ def selftest() -> int:
     """Prove the bitmap reader on a synthesised container rather than on a game file.
 
     Game-derived bytes are never versioned here, so the fixture is generated: a minimal
-    BND4 with one `USER_DATA010` entry whose bitmap marks slots 0 and 3.
+    BND4 with one `USER_DATA010` entry whose bitmap marks slots 0 and 3. Its header writes
+    the table offset and entry stride, as a game-written save does, so the walk reads them
+    rather than falling back.
     """
     want = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
     blob_len = 0x20
@@ -278,24 +269,10 @@ def selftest() -> int:
     struct.pack_into("<I", body, USER_DATA010_MENU_SAVE_LOAD_LEN_OFF, blob_len)
     bitmap_at = USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF + blob_len
     body[bitmap_at : bitmap_at + SAVE_SLOT_COUNT] = bytes(want)
-
-    header_size = 0x40
-    stride = 0x20
-    entry_head = header_size
-    name_at = header_size + stride
-    name = "USER_DATA010".encode("utf-16-le") + b"\0\0"
-    data_at = name_at + len(name)
-    total = data_at + ENTRY_MD5_LEN + len(body)
-    blob = bytearray(total)
-    blob[0:4] = b"BND4"
-    struct.pack_into("<i", blob, HDR_FILE_COUNT_OFF, 1)
-    struct.pack_into("<q", blob, HDR_HEADER_SIZE_OFF, header_size)
-    struct.pack_into("<q", blob, HDR_FILE_HEADER_SIZE_OFF, stride)
-    struct.pack_into("<q", blob, entry_head + ENT_SIZE_OFF, ENTRY_MD5_LEN + len(body))
-    struct.pack_into("<i", blob, entry_head + ENT_DATA_OFFSET_OFF, data_at)
-    struct.pack_into("<i", blob, entry_head + ENT_NAME_OFFSET_OFF, name_at)
-    blob[name_at : name_at + len(name)] = name
-    blob[data_at + ENTRY_MD5_LEN :] = bytes(body)
+    blob = er_save_slot.synthetic_bnd4(
+        [(er_save_slot.USER_DATA_10, bytes(er_save_slot.SLOT_MD5_SIZE) + bytes(body))],
+        explicit_layout=True,
+    )
 
     got, got_len, got_off = active_slot_bytes(bytes(blob))
     assert got_len == blob_len, f"blob_len {got_len:#x} != {blob_len:#x}"

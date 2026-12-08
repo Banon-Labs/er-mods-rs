@@ -210,9 +210,9 @@ def scrub(text: str) -> str:
     Quoting the word is the airquotes the directive asks for, so a scare-quoted "fix" and a
     backticked one both stop being claims here rather than needing a rule of their own.
     """
-    text = re.sub(r"```.*?```", " ", text or "", flags=re.DOTALL)
-    text = re.sub(r"`[^`]*`", " ", text)
-    return re.sub(r'"[^"]{0,400}"', " ", text)
+    import cupcake_turn_scan as scan
+
+    return scan.scrub(text, quote_cap=400)
 
 
 def fix_claim(closing_text: str) -> str:

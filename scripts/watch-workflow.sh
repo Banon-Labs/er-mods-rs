@@ -7,7 +7,7 @@
 #   --tab   open a new tab instead of a split in the agent's own tab
 #
 # The split is a new kitty window in the tab holding $KITTY_WINDOW_ID, the agent's window
-# (user request 2026-11-07), placed the way scripts/kitty-user-command.py's `placement` does.
+# (user request 2026-11-07), placed by scripts/kitty-user-command.py's `placement`.
 # Requires kitty remote control (KITTY_LISTEN_ON set; `allow_remote_control yes`).
 # Falls back to a separate kitty window, then to running inline, if it is off.
 set -euo pipefail
@@ -34,18 +34,22 @@ TITLE="wf:$(basename "${RUNDIR:-run}")"
 
 CMD=(python3 "$RENDER" "$ARG" --follow "${PASS[@]}")
 
-# --match is a tab match for a launch, and window_id:<n> is the tab holding window n; kitty
-# ignores --next-to unless that window is in the target tab, so a split gives both.
-if [[ $KIND == tab ]]; then
-  PLACE=(--type=tab --tab-title "$TITLE"); WHERE="a new tab"
-elif [[ "${KITTY_WINDOW_ID:-}" =~ ^[0-9]+$ ]]; then
-  PLACE=(--type=window --location=split --window-title "$TITLE"
-    --match "window_id:$KITTY_WINDOW_ID" --next-to "id:$KITTY_WINDOW_ID")
-  WHERE="the agent's tab, next to window $KITTY_WINDOW_ID"
-else
-  PLACE=(--type=window --location=split --window-title "$TITLE")
-  WHERE="the focused tab: KITTY_WINDOW_ID is not set, so the agent's own tab is unknown"
+# The `kitty @ launch` options and where they land, in words, from kitty-user-command.py's
+# `placement`: NUL-separated, the options first and the words last.
+mapfile -d '' PLACE < <(python3 - "$REPO/scripts/kitty-user-command.py" "$KIND" "$TITLE" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("kitty_user_command", sys.argv[1])
+kuc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kuc)
+argv, where = kuc.placement(sys.argv[2], sys.argv[3])
+sys.stdout.write("\0".join([*argv, where]))
+PY
+)
+if (( ${#PLACE[@]} < 2 )); then
+  echo "watch-workflow.sh: kitty-user-command.py placement() gave no launch options" >&2
+  exit 1
 fi
+WHERE="${PLACE[-1]}"; unset 'PLACE[-1]'
 
 if [[ -n "${KITTY_LISTEN_ON:-}" ]] && kitty @ --to "$KITTY_LISTEN_ON" ls >/dev/null 2>&1; then
   kitty @ --to "$KITTY_LISTEN_ON" launch "${PLACE[@]}" --keep-focus \
