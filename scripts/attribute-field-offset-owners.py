@@ -89,6 +89,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 import er_game_image  # noqa: E402 - repo-local, and the sys.path line above is what makes it work
+from repo_source_scan import rust_source_files  # noqa: E402 - same
 
 RATCHET = REPO / "docs" / "recon" / "unattributed-field-offsets.txt"
 # The single-image field measurement, shared with the struct-field gate rather than copied.
@@ -470,7 +471,7 @@ def witnessed_constant_findings(unattributed_by_name, attributed_by_name, read_t
     """Each witnessed constant must still exist, still hold its measured literal, and be owned."""
     read_text = read_text or (lambda path: path.read_text(encoding="utf-8", errors="replace"))
     texts = {}
-    for path in REPO.joinpath("crates").rglob("*.rs"):
+    for path in rust_source_files(REPO / "crates"):
         texts[path] = read_text(path)
     findings = []
     for name, (obj, value) in sorted(WITNESSED_CONSTANTS.items()):

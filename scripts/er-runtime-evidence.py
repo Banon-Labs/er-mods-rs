@@ -97,9 +97,13 @@ import json
 import os
 import pathlib
 import re
-import struct
 import subprocess
 import sys
+
+_SCRIPTS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+import pe_image  # noqa: E402 - repo-local, found through the sys.path line above
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -295,23 +299,11 @@ def artifact_dir() -> pathlib.Path:
     return REPO_ROOT / "target" / target / "release"
 
 
-def pe_timestamp(artifact: pathlib.Path) -> int | None:
-    """The `COFF TimeDateStamp` of a `PE` file: its link identity, four bytes after the signature.
-
-    This is the value a loaded module reports on its own identity line, so comparing the two is
-    what ties the binary on disk to the binary that ran.
-    """
-    try:
-        with artifact.open("rb") as handle:
-            head = handle.read(0x400)
-    except OSError:
-        return None
-    if len(head) < 0x40 or head[:2] != b"MZ":
-        return None
-    offset = struct.unpack_from("<I", head, 0x3C)[0]
-    if offset + 12 > len(head) or head[offset : offset + 4] != b"PE\0\0":
-        return None
-    return struct.unpack_from("<I", head, offset + 8)[0]
+# The `COFF TimeDateStamp` of a `PE` file, the value a loaded module reports on its own identity
+# line, so comparing the two ties the binary on disk to the binary that ran. The same reader
+# er-dll-provenance.py records with. Bound to a module-level name, and called by that name,
+# because the selftest swaps `globals()["pe_timestamp"]` for stubs.
+pe_timestamp = pe_image.pe_timestamp
 
 
 def package_for(module: str) -> str | None:

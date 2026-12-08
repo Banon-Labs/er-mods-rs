@@ -95,7 +95,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from repo_source_scan import rust_source_files  # noqa: E402
+from repo_source_scan import rust_code_only, rust_source_files  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 CRATES = REPO / "crates"
@@ -125,89 +125,15 @@ ATOMIC_MARKER_RE = re.compile(r"//\s*HOOK-BATCH-ATOMIC:[ \t]*(\S.*?)\s*$", re.MU
 
 
 def mask_comments_and_strings(src: str) -> str:
-    """Replace comment and string-literal content with spaces, preserving every byte offset.
+    """Replace comment, string-literal and char-literal content with spaces, preserving offsets.
 
     Offsets must survive: the caller slices the original text with indices measured here, so a
-    mask that shortens the text would report the wrong lines and match the wrong braces.
+    mask that shortens the text would report the wrong lines and match the wrong braces. Char
+    literals are blanked too, because a `'{'` left in place would be counted as a brace. The
+    lexer is the shared `repo_source_scan.rust_code_only`; string quotes and raw-string
+    delimiters stay in its output, and none of this gate's patterns can match one.
     """
-    out = list(src)
-    i, n = 0, len(src)
-    while i < n:
-        c = src[i]
-        # line comment
-        if c == "/" and i + 1 < n and src[i + 1] == "/":
-            while i < n and src[i] != "\n":
-                out[i] = " "
-                i += 1
-            continue
-        # block comment (Rust nests them)
-        if c == "/" and i + 1 < n and src[i + 1] == "*":
-            depth = 1
-            out[i] = out[i + 1] = " "
-            i += 2
-            while i < n and depth:
-                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
-                    depth += 1
-                    out[i] = out[i + 1] = " "
-                    i += 2
-                    continue
-                if src[i] == "*" and i + 1 < n and src[i + 1] == "/":
-                    depth -= 1
-                    out[i] = out[i + 1] = " "
-                    i += 2
-                    continue
-                if src[i] != "\n":
-                    out[i] = " "
-                i += 1
-            continue
-        # raw string  r"..." / r#"..."#
-        if c == "r" and i + 1 < n and src[i + 1] in '#"':
-            j = i + 1
-            hashes = 0
-            while j < n and src[j] == "#":
-                hashes += 1
-                j += 1
-            if j < n and src[j] == '"':
-                terminator = '"' + "#" * hashes
-                end = src.find(terminator, j + 1)
-                end = n if end < 0 else end + len(terminator)
-                for k in range(i, end):
-                    if src[k] != "\n":
-                        out[k] = " "
-                i = end
-                continue
-        # char literal / lifetime: only mask a real 1-3 byte char literal
-        if c == "'":
-            m = re.match(r"'(\\.|[^\\'])'", src[i:])
-            if m:
-                for k in range(i, i + m.end()):
-                    out[k] = " "
-                i += m.end()
-                continue
-            i += 1
-            continue
-        # normal string
-        if c == '"':
-            out[i] = " "
-            i += 1
-            while i < n:
-                if src[i] == "\\":
-                    if src[i] != "\n":
-                        out[i] = " "
-                    if i + 1 < n and src[i + 1] != "\n":
-                        out[i + 1] = " "
-                    i += 2
-                    continue
-                if src[i] == '"':
-                    out[i] = " "
-                    i += 1
-                    break
-                if src[i] != "\n":
-                    out[i] = " "
-                i += 1
-            continue
-        i += 1
-    return "".join(out)
+    return rust_code_only(src, char_literal="single", blank_char_literals=True)
 
 
 def iter_fn_bodies(masked: str):
@@ -437,8 +363,16 @@ pub fn install_then_report() {
 }
 '''
 
-# The masker earns its keep here: without it the brace inside the doc comment and the `{status:?}`
-# in the format string mis-match the body and the red case above is silently missed.
+# The red case with a `'{'` char literal in the batched install fn. A mask that kept char literals
+# would count it as an opening brace, the body would never close, and the abort would be missed.
+# This pins the `blank_char_literals=True` the gate passes to the shared reader.
+RED_BRACE_CHAR_LITERAL = RED_SHARED_OK.replace(
+    "    let mut ok = true;\n", "    let mut ok = true;\n    let open = '{';\n", 1
+)
+
+# The shared reader (`repo_source_scan.rust_code_only`, through mask_comments_and_strings) earns
+# its keep here: without it the brace inside the doc comment and the `{status:?}` in the format
+# string mis-match the body and the red case above is silently missed.
 GREEN_COMMENT_ONLY_MENTION = r'''
 /// Historical note: this used to read
 /// ```text
@@ -457,6 +391,7 @@ pub fn install_documented() {
 def selftest() -> int:
     cases = [
         ("RED shared-ok batch abort", RED_SHARED_OK, True),
+        ("RED batch abort with a '{' char literal", RED_BRACE_CHAR_LITERAL, True),
         ("GREEN per-hook latch", GREEN_PER_HOOK_LATCH, False),
         ("GREEN single hook", GREEN_SINGLE_HOOK, False),
         ("GREEN one hook, two failure modes", GREEN_ONE_HOOK_TWO_FAILURE_MODES, False),

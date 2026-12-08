@@ -9,7 +9,8 @@
 > pair tables they wrote beside it (`npc-possess-rva-map-1170.verified.tsv`,
 > `npc-possess-candidates-1170.tsv`, `-bridges-1170`, `-resolved-1170`, `-vtslots-1170`,
 > `-candidates-recheck`), which nothing read; the last copies of all of them are at commit
-> `41d6a363`. The sections below describe how the table was built at the time.
+> `41d6a363`. The 1.16.2-to-1.17 pair table `npc-possess-allpairs-1170.tsv` went the same way;
+> its last copy is at commit `6ac3e2c3`. The sections below describe how the table was built at the time.
 
 **Status: uncommitted. Every row below is byte-evidence, not permission -- read the 1.17 function
 before you hook it.**

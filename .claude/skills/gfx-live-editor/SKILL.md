@@ -33,8 +33,8 @@ Use these files as the reference implementation:
 - rebuild helper: `scripts/rebuild-profile-05-010-layout.sh`
 - GFX generator integration: `crates/er-gfx/examples/make_05_010_stats.rs`
 - runtime MemoryFile serving: `crates/er-quickload/src/startup_hooks/loading_cover/profile_table_gfx_files.rs`
-- DLL runtime bridge: `crates/er-quickload/src/startup_hooks/quit_menu/profile_05_010_editor_runtime.rs`
-- hook wiring examples: `profile_row_populate_hook` / `profile_current_row_populate_hook` in the quit-menu startup hooks.
+- DLL runtime bridge: `crates/er-quickload/src/startup_hooks/save_picker/profile_05_010_editor_runtime.rs`
+- hook wiring examples: `profile_row_populate_hook` / `profile_current_row_populate_hook`, installed in `crates/er-quickload/src/startup_hooks/loading_cover/title_visual_hooks.rs` (bodies in `title_resources_stats_text.rs` beside it) and defined and installed together in `crates/er-quit-menu-core/src/profile_row_chrome.rs`.
 
 For a new surface, create parallel names instead of overloading `05_010` paths:
 

@@ -38,7 +38,6 @@ def configure_module_paths(checker) -> None:
     checker.DIRECT_PROBE_PATH = FIXTURE_ROOT / "scripts" / "run-product-continue-direct-probe.sh"
     checker.CAPTURE_HELPER_PATH = FIXTURE_ROOT / "scripts" / "capture-er-window.py"
     checker.READINESS_WATCH_PATH = FIXTURE_ROOT / "scripts" / "er-readiness-watch.py"
-    checker.SMOKE_DRIVER_PATH = FIXTURE_ROOT / "scripts" / "er-smoke-driver.sh"
     checker.AUTO_LOG_PATH = checker.AUTO_DIR / "log.jsonl"
 
 
@@ -77,10 +76,6 @@ def base_fixture(cap: int) -> None:
     write_fixture(
         "scripts/capture-er-window.py",
         "WINDOW_CLASS = \"steam_app_1245620\"\ndef problems(w):\n    p = []\n    if w.get('mapped') is False:\n        p.append('unmapped')\n    if w.get('hidden') is True:\n        p.append('hidden')\n    at, size = w.get('at') or [], w.get('size') or []\n    if len(at) != 2 or len(size) != 2:\n        p.append('bad_geometry')\n    return p\n# uses hyprctl, grim, and records focusHistoryID in the note\n",
-    )
-    write_fixture(
-        "scripts/er-smoke-driver.sh",
-        "#!/usr/bin/env bash\nset -euo pipefail\nrequire_runtime_driver_opt_in() { [[ \"${ER_QUICKLOAD_ALLOW_RUNTIME_DRIVER:-0}\" == \"1\" ]] || exit 2; }\npreflight() { :; }\ndrive() {\n  require_runtime_driver_opt_in\n  preflight\n}\n",
     )
 
 
@@ -164,15 +159,6 @@ def main() -> int:
     )
     assert_rules(checker, {"event-capture-focus-dependent"})
     base_fixture(cap)
-
-    write_fixture(
-        "scripts/er-smoke-driver.sh",
-        "#!/usr/bin/env bash\nset -euo pipefail\npreflight() { :; }\ndrive() {\n  preflight\n}\n",
-    )
-    assert_rules(
-        checker,
-        {"runtime-driver-missing-explicit-opt-in", "runtime-driver-guard-not-first"},
-    )
 
     print("runtime probe contract regression tests passed")
     return 0

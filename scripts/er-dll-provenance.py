@@ -61,6 +61,19 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+# `scripts/` on the path, because this file is also loaded by file path through importlib
+# (er-runtime-evidence.py, check-panic-reporter-installed.py), which does not put it there.
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+# The `COFF TimeDateStamp`: the link identity a loaded shell prints on its `build` line. Recorded
+# so that a run's log can be tied to this record by the stamp alone. Without it the tie has to go
+# through the file on disk, and a relink after the run -- a bare `cargo` build, which writes no
+# record -- breaks it even when the record still describes the binary that ran. Measured on
+# `er_render_scale.dll`: run at `0x6ad13150`, relinked nine minutes later to `0x6ad13385`, record
+# untouched. One reader, shared with er-runtime-evidence.py.
+from pe_image import pe_timestamp  # noqa: E402 - repo-local, found through the sys.path line above
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRATES_DIR = REPO_ROOT / "crates"
 FINGERPRINT_SCRIPT = REPO_ROOT / "scripts" / "dll-code-fingerprint.py"
@@ -181,28 +194,6 @@ def source_sha(members: list[str]) -> tuple[str, int]:
 
 def provenance_path(artifact: Path) -> Path:
     return artifact.with_name(artifact.name + ".provenance.json")
-
-
-def pe_timestamp(artifact: Path) -> int | None:
-    """The `COFF TimeDateStamp`: the link identity a loaded shell prints on its `build` line.
-
-    Recorded so that a run's log can be tied to this record by the stamp alone. Without it the
-    tie has to go through the file on disk, and a relink after the run -- a bare `cargo` build,
-    which writes no record -- breaks it even when the record still describes the binary that ran.
-    Measured 2026-10-15 on `er_render_scale.dll`: run at `0x6ad13150`, relinked nine minutes later
-    to `0x6ad13385`, record untouched.
-    """
-    try:
-        with artifact.open("rb") as handle:
-            head = handle.read(0x400)
-    except OSError:
-        return None
-    if len(head) < 0x40 or head[:2] != b"MZ":
-        return None
-    offset = int.from_bytes(head[0x3C:0x40], "little")
-    if offset + 12 > len(head) or head[offset : offset + 4] != b"PE\0\0":
-        return None
-    return int.from_bytes(head[offset + 8 : offset + 12], "little")
 
 
 def build_record(package: str, artifact: Path) -> dict:

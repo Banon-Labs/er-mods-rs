@@ -27,8 +27,6 @@ import collections
 import importlib.util
 import json
 import math
-import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -58,18 +56,6 @@ def _mod(name, filename):
     sys.modules[name] = m
     spec.loader.exec_module(m)
     return m
-
-
-def be_nice():
-    try:
-        os.setpriority(os.PRIO_PROCESS, 0, 19)
-    except OSError:
-        pass
-    try:
-        subprocess.run(['ionice', '-c', '3', '-p', str(os.getpid())], check=False,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-    except OSError:
-        pass
 
 
 def corpus(mirror, rl_lo, rl_hi):
@@ -348,7 +334,7 @@ def main():
     ap.add_argument('--min-exposure', type=int, default=30)
     ap.add_argument('--json')
     a = ap.parse_args()
-    be_nice()
+    _mod('er_builds_pvp', 'er-builds-pvp.py').lower_priority()
     ash = _mod('er_mechanics_ashes', 'er-mechanics-ashes.py')
     t = ash.AshTables()
     with open(a.pvp) as fh:

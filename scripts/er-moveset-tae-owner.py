@@ -46,18 +46,6 @@ def _load(name, filename):
 GEN = _load('gen', 'er-moveset-table-gen.py')
 
 
-def family_base(variation):
-    """The chr id whose `.tae` describes the animations of a creature with this variation.
-
-    `behaviorVariationId` is `<family> * 100 + <variant>`, and the family's animations and
-    TimeAct are shipped under `c<family>0`. Returns None for a variation the convention
-    cannot express (None, or the 100000+ sentinels `resolve` already refuses).
-    """
-    if variation is None or variation >= 100000 or variation < 0:
-        return None
-    return f'c{variation // 100 * 10:04d}'
-
-
 def tae_index(root):
     """{chrId: [tae path, ...]} over the corpus, wherever inside the anibnd it sits."""
     out = {}
@@ -78,7 +66,7 @@ def resolve(root, regulation, chr_ids=None):
             continue
         variation = regulation.variation_for(chr_id)
         own = bool(taes.get(chr_id))
-        base = family_base(variation)
+        base = GEN.family_base(variation)
         base_has = bool(base and taes.get(base))
         if own:
             verdict = 'own'

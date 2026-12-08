@@ -35,7 +35,7 @@ Why this stage, and the runs it rests on:
 | 2026-07-18 (bd `synthetic-xinput-injection-does-not-move-character-2026`) | XInput stick | No movement. Later explained: the hook was laid on the Wine thunk and never ran (0 hook fires). |
 | br-20260916-082140-882f (bd `xinput-thunk-must-be-followed-first-agent-driven-movement-2026-09-16`) | XInput stick, after following the thunk | The character moved about 20 units. 331 hook fires, 170 stamps. |
 | br-20260916-083935-5990, br-20260916-160436-f3e8 | XInput A (0x1000), X (0x4000) | X used the quick item. A answered the invasion-bounds popup and accepted Seamless's dialog. This is the only live evidence that an injected button confirms a menu. |
-| br-20260917-025609-d24a (`scripts/er-pad-reaches.py`) | XInput D-pad Down | The game polled 31 times and received the mask on 20 of them. |
+| br-20260917-025609-d24a (`scripts/er-pad-reaches.py` at bfd44e77) | XInput D-pad Down | The game polled 31 times and received the mask on 20 of them. |
 | br-20260916-083008-92e8, -083455-0b71 | XInput D-pad Down and stick Down in the bounds popup | The cursor did not move. This is still unexplained (bd `bounds-popup-always-answers-nearbyonly-cursor-wont-move-2026-09-16`). |
 | 2026-07-22/23 (bd `CONVERGENCE-both-memory-injection-paths-fail-...`) | `CSInGamePad+0x88` and `inputmgr+0x90` memory writes | These did not drive the pause menu. The driver writes neither. |
 | 2026-09-19 (bd `dpad-right-weapon-switch-what-is-actually-established-2026-09-19`) | none (the player's real press) | `DLUID::PadDevice::Poll` 0x141f6d940 copies XInput `wButtons` to `device+0x890`. This is the readback the driver uses to verify the block. |

@@ -40,8 +40,7 @@ fail() {
 if [[ -z "${GAME_DIR:-}" ]]; then
 	for c in \
 		"$HOME/.local/share/Steam/steamapps/common/ELDEN RING/Game" \
-		"$HOME/.steam/steam/steamapps/common/ELDEN RING/Game" \
-		"/mnt/c/SteamLibrary/steamapps/common/ELDEN RING/Game"; do
+		"$HOME/.steam/steam/steamapps/common/ELDEN RING/Game"; do
 		[[ -f "$c/eldenring.exe" ]] && {
 			GAME_DIR="$c"
 			break

@@ -374,15 +374,6 @@ def block_is_substantive(block: dict) -> bool:
     return False
 
 
-def assistant_has_substantive_tool(ev: dict) -> bool:
-    """A turn is doing real work if it has an Edit/Write/Agent tool_use, or a Bash call that is not a
-    pure status/log peek."""
-    for block in ev.get("message", {}).get("content", []) or []:
-        if block_is_substantive(block):
-            return True
-    return False
-
-
 @dataclass
 class Turn:
     """One assistant turn: its text blocks and tool_use blocks, in order.
@@ -713,9 +704,16 @@ def prose_paragraphs(text: str) -> list[str]:
 #
 # Each of these was a private copy in several `.cupcake/signals/last_assistant_*.sh` heredocs until
 # 2026-12-05; only copies whose code was identical (docstrings aside) were folded, and a variant
-# kept its own body unless one keyword reproduces it exactly. The ones left alone, and why:
+# kept its own body unless one keyword reproduces it exactly. Folded since: merged_worktree's and
+# ready_ask_link's scrub (`curly=True, newline=True`; ready_ask_link still folds the curly
+# apostrophe itself), fix_claim's (`quote_cap=400`), and the `_result_text` copies in
+# future_commitment, ready_ask_link and task_stop_waiting_agent. The ones left alone, and why:
 #   * ask_without_receiver's scrub stops quoted spans at a newline, folds curly quotes, keeps a
 #     backticked task id and folds the curly apostrophe: a different rule.
+#   * idle_hold's scrub drops only double-quoted spans, unbounded; no keyword here reproduces it.
+#   * stall_on_friction's event_text drops empty text blocks and bare strings, and its closing
+#     bucket clears at every tool call and joins with one newline: neither prompt_text nor
+#     Turn.text_runs. Only its transcript read became the runner's `HOOK.events`.
 #   * deferred_evidence_read's sentence_span finds boundaries with its own BOUNDARY_RE over the
 #     whole run (an abbreviation-aware split), not at every `.`, `!`, `?` or newline.
 #   * unexecuted_promise's clause quotes a span of its own scrubbed text by offsets.
@@ -726,7 +724,7 @@ def prose_paragraphs(text: str) -> list[str]:
 
 
 def scrub(text: str | None, repl=" ", quote_cap: int | None = None, open_fence: bool = False,
-          curly: bool = False) -> str:
+          curly: bool = False, newline: bool = False) -> str:
     """`text` with fenced code, backticked spans and double-quoted spans replaced by `repl`.
 
     Quoting a banned phrase is not saying it, so a prose rule matches the scrubbed text. `repl` is
@@ -735,16 +733,19 @@ def scrub(text: str | None, repl=" ", quote_cap: int | None = None, open_fence: 
     classifiers (`cupcake_*_claim.py` and kin, their `strip_quoted`) pass the rest: `quote_cap`
     bounds a double-quoted span's length (400 for them, so a stray quote mark cannot swallow the
     message), `open_fence` also drops a fence left open to the end, and `curly` also drops a
-    “curly-quoted” span under the same cap. None reads as "".
+    “curly-quoted” span under the same cap. `newline` stops a backticked, double-quoted or curly
+    span at a newline, so an unmatched mark cannot reach into the next line (merged_worktree and
+    ready_ask_link). None reads as "".
     """
     text = re.sub(r"```.*?```", repl, text or "", flags=re.DOTALL)
     if open_fence:
         text = re.sub(r"```.*\Z", repl, text, flags=re.DOTALL)
-    text = re.sub(r"`[^`]*`", repl, text)
+    nl = "\\n" if newline else ""
+    text = re.sub(r"`[^`%s]*`" % nl, repl, text)
     span = "*" if quote_cap is None else "{0,%d}" % quote_cap
-    text = re.sub(r'"[^"]%s"' % span, repl, text)
+    text = re.sub(r'"[^"%s]%s"' % (nl, span), repl, text)
     if curly:
-        text = re.sub(r"“[^”]%s”" % span, repl, text)
+        text = re.sub(r"“[^”%s]%s”" % (nl, span), repl, text)
     return text
 
 

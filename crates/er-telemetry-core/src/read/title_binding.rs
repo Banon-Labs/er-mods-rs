@@ -196,9 +196,9 @@ fn scan_for_owner(base: usize) -> Option<usize> {
     // forever. Refuse instead, as `dialog_active.rs::dialog_class` does.
     if want_vtable == 0 || want_table == 0 {
         if !NEEDLE_REFUSAL_LOGGED.swap(true, Ordering::SeqCst) {
-            // Deliberately shaped as a non-sample: `epoch` is null, so the analyzer buckets it
-            // on its own (`analyze-title-binding-stream.py` already sorts a null epoch last) and
-            // none of the `proxy_*` fractions can absorb it. One line, once, per process.
+            // Deliberately shaped as a non-sample: `epoch` is null, so an epoch reader skips it
+            // (`wait-title-rebuild-teardown.py` takes only integer epochs) and none of the
+            // `proxy_*` fractions can absorb it. One line, once, per process.
             super::append_line(
                 OUT_FILE,
                 "{\"epoch\":null,\"owner_ptr\":null,\"scan_refused\":\"needle-rva-unmapped\",\

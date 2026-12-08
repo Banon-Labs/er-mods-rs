@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import er_save_slot  # noqa: E402  (the shared synthetic BND4 builder)
+
 ORACLE_PATH = REPO_ROOT / "scripts" / "save-slot-oracle.py"
 FIXTURE_PATH = REPO_ROOT / "third_party" / "ER-Save-File-Readers" / "testdata" / "vagabond" / "save_slots" / "0.sl2"
 EXPECTED_MAP_ID = 0x0A010000
@@ -111,10 +114,6 @@ def main() -> int:
     return 0
 
 
-# Where the synthetic container below puts its one entry name and its one entry body. Anything
-# past the 0x40-byte header and the single 0x20-byte entry record will do.
-SYNTHETIC_NAME_OFFSET = 0x60
-SYNTHETIC_DATA_OFFSET = 0x100
 TITLEFLOW_PAYLOAD_SIZE = 0x20
 FACE_CHUNK_ID = 0xFACE
 
@@ -133,21 +132,13 @@ def synthetic_user_data010(oracle, blob: bytes, bitmap: bytes | None = None) -> 
 
     Synthetic on purpose: a real container is game-derived and stays out of the repo, and the
     framing under test is ours to state -- `[len][chunk stream][ten bitmap bytes]` at body+0x150.
+    Only the header's file count is set, so the walk takes its 0x40/0x20 fallback.
     """
     body = bytearray(oracle.USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF)
     struct.pack_into("<I", body, oracle.USER_DATA010_MENU_SAVE_LOAD_LEN_OFF, len(blob))
     body += blob + (bitmap if bitmap is not None else bytes(oracle.SLOT_COUNT))
-    entry = bytes(oracle.ENTRY_MD5_LEN) + bytes(body)
-    data = bytearray(SYNTHETIC_DATA_OFFSET)
-    data[0 : len(oracle.BND4_MAGIC)] = oracle.BND4_MAGIC
-    struct.pack_into("<I", data, oracle.BND4_FILE_COUNT_OFFSET, 1)
-    record = oracle.BND4_ENTRY_TABLE_OFFSET
-    struct.pack_into("<Q", data, record + oracle.BND4_ENTRY_SIZE_OFFSET, len(entry))
-    struct.pack_into("<I", data, record + oracle.BND4_ENTRY_DATA_OFFSET, SYNTHETIC_DATA_OFFSET)
-    struct.pack_into("<I", data, record + oracle.BND4_ENTRY_NAME_OFFSET, SYNTHETIC_NAME_OFFSET)
-    name = oracle.USER_DATA010_NAME.encode("utf-16le") + b"\0\0"
-    data[SYNTHETIC_NAME_OFFSET : SYNTHETIC_NAME_OFFSET + len(name)] = name
-    return bytes(data) + entry
+    entry = bytes(er_save_slot.SLOT_MD5_SIZE) + bytes(body)
+    return bytes(er_save_slot.synthetic_bnd4([(er_save_slot.USER_DATA_10, entry)]))
 
 
 def check_last_used_slot(oracle) -> None:

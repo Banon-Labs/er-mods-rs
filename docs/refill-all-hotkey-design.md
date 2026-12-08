@@ -94,8 +94,8 @@ explicit `false` entries written.
 ## 5. Where the tracker lives, and what is already typed
 
 `PlayerGameData +0x2b0` (`equipGameData`, by value) `+0x338` (`itemReplenishStateTracker*`) =
-**`+0x5e8`**. That matches the constant already in `crates/er-better-refills-dll` on
-`better-refills-decoupled`.
+**`+0x5e8`**. That matches the constant already in `crates/er-better-refills` (then named
+er-better-refills-dll, on `better-refills-decoupled`).
 
 `fromsoftware-rs` already types the whole structure —
 `crates/eldenring/src/cs/player_game_data.rs`:
@@ -128,7 +128,7 @@ Two passes, because they have different risk:
    Bounded by the 449 census.
 
 Marking state alone moves no items. The actual transfer is still `ReplanishItemsFromChest`
-(`0x14024dff0`), which `er-better-refills-dll` already calls directly — so an "apply now" option is
+(`0x14024dff0`), which `er-better-refills` already calls directly — so an "apply now" option is
 a call away rather than a wait for the next grace.
 
 ## 6. Which direction a press goes
@@ -188,9 +188,13 @@ when it is not. No handler can be silently dropped, here or in another mod.
 
 ## 7. The input half, as built
 
-`er-hotkey-config` — the shared owner of key names and hot reload — is **keyboard-only**, so the
-controller half is a new `PadChord` type in `crates/er-refill-all/src/pad.rs` rather than a change
-to that shared crate:
+`er-hotkey-config` -- the shared owner of key names and hot reload -- was **keyboard-only** when
+this was built, so the controller half began as a new `PadChord` type inside er-refill-all rather
+than a change to that shared crate. It has since moved into the shared crate, as
+`crates/er-hotkey-config/src/pad.rs`.
+
+When this was built, the crate's only chord type was the keyboard `Chord` in
+`crates/er-hotkey-config/src/keys.rs`:
 
 ```rust
 pub struct Chord {
@@ -200,8 +204,9 @@ pub struct Chord {
 }
 ```
 
-No mouse button in its key table, no gamepad concept anywhere in the crate. Binding `"mouse4"` or
-`"LB+RB"` today produces a parse rejection, not a working chord. Both halves need adding.
+Its key table had no mouse button, and the crate had no gamepad concept, so binding `"mouse4"` or
+`"LB+RB"` produced a parse rejection, not a working chord. The controller half has since been added
+(`PadChord` in `pad.rs`); binding a mouse button is still a parse rejection.
 
 **Not built: mouse.** It remains a small extension of the same poll, and the caveats below still
 apply, but nothing in this crate binds a mouse button today.

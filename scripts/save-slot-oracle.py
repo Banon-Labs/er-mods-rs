@@ -27,14 +27,6 @@ from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import er_save_slot  # noqa: E402  (the shared save-container BND4 walk)
 
-BND4_MAGIC = b"BND4"
-BND4_FILE_COUNT_OFFSET = 0x0C
-BND4_ENTRY_TABLE_OFFSET = 0x40
-BND4_ENTRY_SIZE = 0x20
-BND4_ENTRY_SIZE_OFFSET = 0x08
-BND4_ENTRY_DATA_OFFSET = 0x10
-BND4_ENTRY_NAME_OFFSET = 0x14
-USER_DATA_PREFIX = "USER_DATA"
 SLOT_COUNT = 10
 U8_SIZE = 1
 U16_SIZE = 2
@@ -243,12 +235,19 @@ def bnd4_entries(data: bytes) -> list[dict[str, Any]]:
 
 # `USER_DATA010.active_slot`: the authoritative per-slot occupancy bitmap, mirroring
 # `er_save_loader::bnd4::active_slots`. Offsets are that decoder's, byte for byte.
-USER_DATA010_NAME = "USER_DATA010"
 USER_DATA010_MENU_SAVE_LOAD_LEN_OFF = 0x150
 USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF = 0x154
-# The offsets above are into the plaintext body, after each BND4 entry's leading MD5; from the
-# entry start they read `menu_len = 0` and ten zero bytes.
-ENTRY_MD5_LEN = 0x10
+# The offsets above are into the plaintext body, after each BND4 entry's leading MD5
+# (`er_save_slot.SLOT_MD5_SIZE`); from the entry start they read `menu_len = 0` and ten zero bytes.
+
+
+def user_data010_body_start(data: bytes) -> int | None:
+    """Where `USER_DATA010`'s body starts, past its MD5, or None when the file has no such entry."""
+    try:
+        offset, _ = er_save_slot.entry(data, er_save_slot.USER_DATA_10)
+    except (KeyError, ValueError):  # ValueError: not a BND4 container
+        return None
+    return offset + er_save_slot.SLOT_MD5_SIZE
 
 
 def active_slot_bitmap(data: bytes) -> list[bool] | None:
@@ -261,21 +260,19 @@ def active_slot_bitmap(data: bytes) -> list[bool] | None:
 
     None means "cannot answer", never "nothing is occupied".
     """
-    for entry in bnd4_entries(data):
-        if entry["name"] != USER_DATA010_NAME:
-            continue
-        body_start = entry["offset"] + ENTRY_MD5_LEN
-        menu_len = read_u32_le(data, body_start + USER_DATA010_MENU_SAVE_LOAD_LEN_OFF)
-        if menu_len is None:
-            return None
-        active_off = body_start + USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF + menu_len
-        raw = data[active_off : active_off + SLOT_COUNT]
-        if len(raw) != SLOT_COUNT:
-            return None
-        if any(byte not in (0, 1) for byte in raw):
-            return None  # not the bitmap we think it is; refuse rather than misreport
-        return [byte == 1 for byte in raw]
-    return None
+    body_start = user_data010_body_start(data)
+    if body_start is None:
+        return None
+    menu_len = read_u32_le(data, body_start + USER_DATA010_MENU_SAVE_LOAD_LEN_OFF)
+    if menu_len is None:
+        return None
+    active_off = body_start + USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF + menu_len
+    raw = data[active_off : active_off + SLOT_COUNT]
+    if len(raw) != SLOT_COUNT:
+        return None
+    if any(byte not in (0, 1) for byte in raw):
+        return None  # not the bitmap we think it is; refuse rather than misreport
+    return [byte == 1 for byte in raw]
 
 
 # The menu-save blob that `active_slot_bitmap` skips over is a stream of `[u32 id][u32 size]
@@ -306,39 +303,38 @@ def last_used_slot(data: bytes) -> int | None:
     separate question: a stored slot whose character was deleted reads here as a number, and
     `active_slot_bitmap` is what says whether anything lives in it.
     """
-    for entry in bnd4_entries(data):
-        if entry["name"] != USER_DATA010_NAME:
-            continue
-        body_start = entry["offset"] + ENTRY_MD5_LEN
-        menu_len = read_u32_le(data, body_start + USER_DATA010_MENU_SAVE_LOAD_LEN_OFF)
-        if menu_len is None:
-            return None
-        blob_start = body_start + USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF
-        blob = data[blob_start : blob_start + menu_len]
-        if len(blob) != menu_len:
-            return None
-        offset = 0
-        while offset + MENU_SAVE_CHUNK_HEADER_SIZE <= len(blob):
-            chunk_id, size = struct.unpack_from("<II", blob, offset)
-            payload = offset + MENU_SAVE_CHUNK_HEADER_SIZE
-            if payload + size > len(blob):
-                return None  # a size running off the blob means this is not a chunk stream
-            if chunk_id == MENU_SAVE_TITLEFLOW_CHUNK_ID:
-                if size < U32_SIZE:
-                    return None
-                slot = struct.unpack_from("<i", blob, payload)[0]
-                return slot if 0 <= slot < SLOT_COUNT else None
-            if (chunk_id, size) == MENU_SAVE_END_CHUNK:
-                return None
-            offset = payload + size
+    body_start = user_data010_body_start(data)
+    if body_start is None:
         return None
+    menu_len = read_u32_le(data, body_start + USER_DATA010_MENU_SAVE_LOAD_LEN_OFF)
+    if menu_len is None:
+        return None
+    blob_start = body_start + USER_DATA010_MENU_SAVE_LOAD_DATA_AFTER_LEN_OFF
+    blob = data[blob_start : blob_start + menu_len]
+    if len(blob) != menu_len:
+        return None
+    offset = 0
+    while offset + MENU_SAVE_CHUNK_HEADER_SIZE <= len(blob):
+        chunk_id, size = struct.unpack_from("<II", blob, offset)
+        payload = offset + MENU_SAVE_CHUNK_HEADER_SIZE
+        if payload + size > len(blob):
+            return None  # a size running off the blob means this is not a chunk stream
+        if chunk_id == MENU_SAVE_TITLEFLOW_CHUNK_ID:
+            if size < U32_SIZE:
+                return None
+            slot = struct.unpack_from("<i", blob, payload)[0]
+            return slot if 0 <= slot < SLOT_COUNT else None
+        if (chunk_id, size) == MENU_SAVE_END_CHUNK:
+            return None
+        offset = payload + size
     return None
 
 
 def extract_slot(data: bytes, slot: int) -> tuple[bytes, dict[str, Any]]:
+    # The walk, not `er_save_slot.entry`: the whole entry record goes into the metadata.
     entries = bnd4_entries(data)
     if entries:
-        wanted = f"{USER_DATA_PREFIX}{slot:03d}"
+        wanted = er_save_slot.slot_entry_name(slot)
         for entry in entries:
             if entry["name"] == wanted:
                 start = int(entry["offset"])

@@ -314,8 +314,9 @@ def candidate_relative_paths(tracked: set[Path] | None, root: Path = REPO_ROOT) 
     them is pure waste. Measured 2026-08-31 at loadavg ~9 on 16 cores:
     `REPO_ROOT.rglob("*")` enumerates 1,117,583 entries and `source_files()` took 69.2s, against
     2.1s for the scan it feeds -- 97% of this gate's wall clock spent walking `.worktrees`, `.claude`
-    and `target` to find 1112 files that `git ls-files` lists in 0.011s. That is the same defect
-    `audit-fromsoft-candidates.py` was found to have on the same day.
+    and `target` to find 1112 files that `git ls-files` lists in 0.011s.
+    `audit-fromsoft-candidates.py` had the same defect; it now walks through
+    `repo_source_scan.rust_source_files`, which prunes.
 
     When git is unavailable, fall back to the filesystem walk so the gate fails open and still scans
     everything -- it must never silently narrow itself just because git is missing. That walk PRUNES

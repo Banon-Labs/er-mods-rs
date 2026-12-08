@@ -1387,6 +1387,9 @@ python3 "$repo_root/scripts/check-oracle-singleton-globals.py"
 # image when there is one. Only `--selftest` runs: the bare form is a report, and it exits
 # non-zero when no game is installed, which is not a repo defect.
 python3 "$repo_root/scripts/ersc_identify.py" --selftest
+# The PE header and section-table parser ersc_identify and the ersc_* readers share, on synthetic
+# PE32 and PE32+ images built in memory.
+python3 "$repo_root/scripts/pe_image.py" --selftest
 # Who the game itself calls a hostile phantom, read from two tables in the game image --
 # `CharacterTypeProperties` and `MultiplayProperties`. This gate re-reads both and fails if the
 # classification stops being the one the recorded sets were derived from. It exists because a
@@ -1597,7 +1600,8 @@ python3 "$repo_root/scripts/test-cupcake-hook-engine-failure.py"
 # Skipped where the wrapper is not installed (ledger dep global-claude-hook).
 python3 "$repo_root/scripts/test-global-cupcake-hook-dedupe.py"
 # The backwards transcript reader the prompt-time signals use, against the whole-file read, on
-# synthetic files only (without --selftest it also reads the newest real transcripts in ~/.claude).
+# synthetic files only (CR, CRLF, bad UTF-8; without --selftest it also reads the newest real
+# transcripts in ~/.claude).
 python3 "$repo_root/scripts/test-turn-scan-from-end.py" --selftest
 python3 "$repo_root/scripts/test-cupcake-stop-guards.py"
 python3 "$repo_root/scripts/test-authority-agreement-signal.py"
@@ -1610,10 +1614,8 @@ python3 "$repo_root/scripts/test-future-commitment-signal.py"
 python3 "$repo_root/scripts/test-stall-on-friction-signal.py"
 # Its first phase pins the paragraph classifier in process, against the code the signal imports.
 python3 "$repo_root/scripts/test-wall-of-text-signal.py"
-# The transcript readers and prose helpers every Stop signal imports from cupcake_turn_scan, and the
-# from-the-end reader checked against the whole-file one on synthetic files (CR, CRLF, bad UTF-8).
+# The transcript readers and prose helpers every Stop signal imports from cupcake_turn_scan.
 python3 "$repo_root/scripts/cupcake_turn_scan.py" --selftest
-python3 "$repo_root/scripts/test-turn-scan-from-end.py" --selftest
 # The unscoped-universal-state-claim detector (2026-09-06). Pure module, no transcript needed, so it
 # is pinned the way test-wall-of-text-signal.py's first phase pins its classifier: against the code
 # the signal actually imports. It carries the verbatim incident sentence as a frozen true positive, plus the
@@ -1622,6 +1624,8 @@ python3 "$repo_root/scripts/test-unscoped-state-claim-classifier.py"
 python3 "$repo_root/scripts/test-deferred-evidence-read-signal.py"
 python3 "$repo_root/scripts/test-ask-without-receiver-signal.py"
 python3 "$repo_root/scripts/test-unbacked-claim-signal.py"
+# The tool-miss classifier on its own cases, before the signal test drives it through transcripts.
+python3 "$repo_root/scripts/cupcake_tool_miss_report.py" --selftest
 python3 "$repo_root/scripts/test-tool-miss-report-signal.py"
 python3 "$repo_root/scripts/test-unexplained-running-tasks-signal.py"
 python3 "$repo_root/scripts/test-unclosed-finished-agents-signal.py"
@@ -1637,6 +1641,11 @@ python3 "$repo_root/scripts/test-correction-first-signal.py"
 python3 "$repo_root/scripts/cupcake_filed_not_started.py" --selftest
 python3 "$repo_root/scripts/cupcake_negated_opener.py" --selftest
 python3 "$repo_root/scripts/cupcake_ready_ask_link.py" --selftest
+# The restated-user-rule classifier, on fixed sentences (its bare run is the same selftest).
+python3 "$repo_root/scripts/cupcake_user_own_rule.py" --selftest
+# Whether an edited path is one the tracker-reference scan reads, against throwaway git
+# repositories and a linked worktree in a temp dir.
+python3 "$repo_root/scripts/cupcake_tracker_ref_scope.py" --selftest
 python3 "$repo_root/scripts/cupcake_task_stop_waiting_agent.py" --selftest
 python3 "$repo_root/scripts/test-task-stop-waiting-agent-signal.py"
 python3 "$repo_root/scripts/cupcake_rego_compile_check.py" --selftest
@@ -1648,6 +1657,9 @@ opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policie
 python3 "$repo_root/scripts/test-untailed-long-run-signal.py"
 python3 "$repo_root/scripts/test-untailed-agent-signal.py"
 python3 "$repo_root/scripts/kitty-tail-agent.py" --selftest
+# A followed workflow view exits when its run ends, against run dirs it builds in a temp dir.
+# About 9 s, most of it three fixed 3 s waits for views that must stay open.
+python3 "$repo_root/scripts/test-watch-workflow-end.py"
 python3 "$repo_root/scripts/test-inline-user-command-signal.py"
 python3 "$repo_root/scripts/test-authorize-run-stamp-signal.py"
 python3 "$repo_root/scripts/test-live-er-run-signal.py"
@@ -1672,6 +1684,8 @@ opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policie
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_lint_before_commit.rego" "$repo_root/.cupcake/tests/no_lint_before_commit_test.rego"
 # A closer that reports finished work as uncommitted ends on `authorize commit` (user correction
 # 2026-12-02): the classifier against real closers and a throwaway repository, then the policy.
+# The one-question classifier it imports goes first, on its own cases.
+python3 "$repo_root/scripts/cupcake_one_question.py" --selftest
 python3 "$repo_root/scripts/cupcake_commit_ask.py" --selftest
 opa test "$repo_root/.cupcake/policies/claude/uncommitted_needs_commit_ask.rego" "$repo_root/.cupcake/tests/uncommitted_needs_commit_ask_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_unexplained_running_tasks.rego" "$repo_root/.cupcake/tests/no_unexplained_running_tasks_test.rego"
@@ -1808,6 +1822,12 @@ python3 "$repo_root/scripts/test-elden-ring-invasion-range.py"
 # A throttled pool must not leave later pools on one CPU (2026-10-20: ten workers shared one core
 # for hours). Skips on a machine with fewer than 3 usable CPUs.
 python3 "$repo_root/scripts/test-throttle-affinity.py"
+# The MemAvailable reader and wait the long mechanics runs share, on a meminfo file it writes to a
+# temp dir.
+python3 "$repo_root/scripts/er_mem.py" --selftest
+# The one loader for hyphen-named sibling scripts: caching, the sys.modules key, and refusing a key
+# collision, on probe modules it writes to a temp dir.
+python3 "$repo_root/scripts/er_sibling.py" --selftest
 python3 "$repo_root/scripts/check-no-lossy-utf8.py"
 # Capitals in a comment name something -- a const, an env var, an acronym, a register, an
 # upstream symbol -- and are never emphasis. All 38,682 shouted English words this tree carried
@@ -2245,7 +2265,8 @@ python3 "$repo_root/scripts/check-hook-batch-abort.py" --selftest
 # early. Its non-vacuity did not need synthesising: at 475a9963 this gate named both real sites
 # and at a04f84ed it names none, so it has been observed going red on the real defect and green
 # on the real fix. `audit-selftest-vacuity.py --only check-hook-batch-abort` agrees -- PROVABLE,
-# 531 regexes neutered, selftest red on "a reasonless marker exempted anyway".
+# 74 regexes neutered since its masker moved into repo_source_scan.rust_code_only, selftest red on
+# "a reasonless marker exempted anyway".
 python3 "$repo_root/scripts/check-hook-batch-abort.py"
 # The version gate. On 2026-08-29 every product DLL died within a second of loading, and it took
 # eight game launches to find out why: `ERGameVersion::from_lang_version` in the sibling
@@ -2358,6 +2379,9 @@ python3 "$repo_root/scripts/er-frida-watch.py" --selftest
 # runs fails here instead of quietly leaving every future edit ungated. No game, no Frida, no
 # network.
 python3 "$repo_root/scripts/test-frida-evidence-wiring.py"
+# The attach helpers forty-odd live-game drivers share (er_frida), against a stand-in device and
+# session: the bounded process enumeration, script loading and payload queue. No Frida, no game.
+python3 "$repo_root/scripts/er_frida.py" --selftest
 
 # Launch REACHABILITY gate (2026-08-04). A launch takes the user's screen and yields one recording;
 # spending it on a predicate that cannot fire returns a clean-looking run that proves nothing. The
@@ -2990,6 +3014,9 @@ python3 "$repo_root/scripts/check-r3-weapon-boards.py"
 # it uploads (the stored name is the icon URL, and `Misericorde` has no full-size icon). Offline:
 # the selftest parses a fixture of the bundle's item literals, it does not fetch the site.
 python3 "$repo_root/scripts/planner-item-names.py" --selftest
+# The build planner API client the planner-* scripts share: login-code decoding, auth headers, and
+# the requests it would send, with urlopen replaced by a recorder so nothing leaves the machine.
+python3 "$repo_root/scripts/planner_api.py" --selftest
 
 # The mushroom-man-builder fit probe, which scores a builder export against the gates the
 # approved c2280 build sets. The selftest builds its FLVERs, export directory and skeleton in

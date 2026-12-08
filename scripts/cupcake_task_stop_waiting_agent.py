@@ -246,17 +246,6 @@ def selftest() -> int:
     return 1 if bad else 0
 
 
-def _result_text(block: dict) -> str:
-    content = block.get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            (sub.get("text") or "") if isinstance(sub, dict) else str(sub) for sub in content
-        )
-    return ""
-
-
 def agent_events(path: str, task_id: str, stop_tools) -> list[dict]:
     """The events `without_void_stops` and `subagent_states` act on for agent `task_id`, in file
     order: every line that names `task_id`, and the other half of each tool call among them.
@@ -360,6 +349,8 @@ def _event_at(buf, start: int, tasks, scan) -> dict | None:
 def without_void_stops(events: list[dict], task_id: str, tool_use_id: str, stop_tools) -> list[dict]:
     """The events with every stop that has not closed anything taken out: the call being judged, and
     each earlier stop naming `task_id` that got no result or a PreToolUse hook refusal."""
+    import cupcake_turn_scan as scan
+
     answered: dict[str, str] = {}
     for ev in events:
         content = (ev.get("message") or {}).get("content") if isinstance(ev.get("message"), dict) else None
@@ -367,7 +358,7 @@ def without_void_stops(events: list[dict], task_id: str, tool_use_id: str, stop_
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
                     answered[str(block.get("tool_use_id") or "")] = (
-                        _result_text(block) if block.get("is_error") else ""
+                        scan._result_text(block) if block.get("is_error") else ""
                     )
 
     def void(block: object) -> bool:

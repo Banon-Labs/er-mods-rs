@@ -12,9 +12,12 @@ With --emit-rust, instead of a diff it emits a Rust `TagEdit` table (the
 `crates/er-gfx` structured-edit format): for each container (root stream or a
 DefineSprite body) the two tag sequences are aligned with SequenceMatcher and
 every delete becomes `new_tag: None`, every replace pairs old/new full
-serialized tag bytes (RecordHeader included). Inserts are rejected -- the edit
-model is remove/replace only. This is the deterministic generator for
-`crates/er-gfx/src/title_05_000_edits.rs`.
+serialized tag bytes (RecordHeader included), and every insert becomes an
+`EditOp::InsertAfter` anchored on the preceding vanilla tag, which must be
+unique in its container (an insert at a container's front has no anchor and
+is rejected). This is the deterministic generator for
+`crates/er-gfx/src/title_05_010_edits.rs` and for edits 1-2 of
+`crates/er-gfx/src/options_02_040_quit6_edits.rs`.
 
 Usage:
   python3 scripts/gfx_tag_diff.py A.gfx B.gfx
@@ -242,9 +245,15 @@ def emit_rust(a_fn: str, b_fn: str, const_name: str):
 
 
 def main():
-    a_fn, b_fn = sys.argv[1], sys.argv[2]
-    if len(sys.argv) > 3 and sys.argv[3] == "--emit-rust":
-        emit_rust(a_fn, b_fn, sys.argv[4] if len(sys.argv) > 4 else "TITLE_05_000_STRIP_EDITS")
+    args = sys.argv[1:]
+    if not args or args[0] in ("-h", "--help") or len(args) < 2:
+        print(__doc__.strip())
+        sys.exit(0 if args and args[0] in ("-h", "--help") else 2)
+    a_fn, b_fn = args[0], args[1]
+    if len(args) > 2 and args[2] == "--emit-rust":
+        if len(args) < 4:
+            sys.exit("--emit-rust needs the const name: --emit-rust CONST_NAME")
+        emit_rust(a_fn, b_fn, args[3])
         return
     a, b = lines(a_fn), lines(b_fn)
     print(f"# A={a_fn} tags={len(a)}")

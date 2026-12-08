@@ -321,13 +321,14 @@ def _launch():
                                                     "Do not bundle the co-op DLL", 1)):
         rc, out = run(g)
         expect("launch-guardrails", "sens/contract-snippet-gone", rc, out, True, ["ersc.dll"])
-    # an EXECUTABLE line: the gate deliberately skips `#` comments.
-    with edit_file("scripts/er-smoke-driver.sh",
+    # an EXECUTABLE line: the gate deliberately skips `#` comments. Planted in the shared launch
+    # library, which the launcher scan reads because the redirect audit's library marker names it.
+    with edit_file("scripts/me3-launch-lib.sh",
                    lambda t: t + "\n_pc_probe() { xdg-open " + forbidden + "; }\n"):
         rc, out = run(g)
         expect("launch-guardrails", "sens/forbidden-launch-form", rc, out, True,
-               ["er-smoke-driver.sh", "smoke-driver-forbidden-launch-mode"])
-    with edit_file("scripts/er-smoke-driver.sh",
+               ["me3-launch-lib.sh", "launcher-forbidden-launch-mode"])
+    with edit_file("scripts/me3-launch-lib.sh",
                    lambda t: t + '\n_pc_probe() { "$PROTON" run "$GAME_DIR/eldenring.exe"; }\n'):
         rc, out = run(g)
         expect("launch-guardrails", "spec/direct-offline-launch", rc, out, False)

@@ -115,6 +115,7 @@ def pair_files(args, mode: str) -> list[Path]:
 # it, and so does `--out-dir`.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import struct_drift_out  # noqa: E402 -- the path is set up on the line above
+from repo_source_scan import rust_source_files  # noqa: E402 -- same
 
 DEFAULT_OUT = struct_drift_out.default_out()
 
@@ -1045,7 +1046,12 @@ def collect_structs() -> dict[str, list[tuple[str, str]]]:
     for base in roots:
         if not base.is_dir():
             continue
-        for path in base.rglob("*.rs"):
+        # Sorted, so a name defined more than once in one root goes to the file last in path
+        # order. Eleven names are, under crates/ (the crash-log and FFI mirrors such as
+        # ExceptionRecordMin, MemoryBasicInformation, XInputStateRaw). Under the unsorted `rglob`
+        # this replaced, the winner was the filesystem's listing order; sorting changed it for
+        # five of them and left `inventory()` the same, row for row.
+        for path in rust_source_files(base):
             text = path.read_text(encoding="utf-8", errors="replace")
             if "repr(C" not in text:
                 continue
@@ -1180,7 +1186,7 @@ def name_hint(name: str) -> int | None:
 def collect_pins() -> dict[str, int]:
     """`const _: () = assert!(NAME == 0x..)` pins, which the compiler proves for this build."""
     pins: dict[str, int] = {}
-    for path in (ROOT / "crates").rglob("*.rs"):
+    for path in rust_source_files(ROOT / "crates"):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "assert!(" not in text:
             continue
@@ -1232,7 +1238,7 @@ def inventory() -> list[dict]:
     layouts: dict[str, dict[str, int] | None] = {}
     rows: list[dict] = []
     constants = const_fold.Constants.scan(ROOT)
-    for path in sorted((ROOT / "crates").rglob("*.rs")):
+    for path in rust_source_files(ROOT / "crates"):
         text = path.read_text(encoding="utf-8", errors="replace")
         rel = path.relative_to(ROOT).as_posix()
         crate = rel.split("/")[1]
@@ -1557,7 +1563,7 @@ def offset_use_sites() -> dict[str, dict]:
     if not names:
         return {}
     pattern = re.compile(r"\b(" + "|".join(sorted(map(re.escape, names))) + r")\b")
-    for path in (ROOT / "crates").rglob("*.rs"):
+    for path in rust_source_files(ROOT / "crates"):
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:

@@ -8,11 +8,11 @@ here verbatim from its heredoc on 2026-12-05. The runner does what the heredoc o
 root, the hook event, the imports and the transcript lookup, each failing open) and hands the
 result over as `HOOK`.
 """
-import json, os, re, sys
+import os, re, sys
 
 from cupcake_stop_signal import HOOK
 
-scan, transcript = HOOK.scan, HOOK.path
+scan = HOOK.scan
 
 
 is_real_user_prompt = scan.is_real_user_prompt
@@ -53,36 +53,31 @@ def assistant_has_action(ev):
 # no_admission_with_defence): narration between two tool calls is not the account the user is handed
 # at turn end, and a halt over it could never be cleared, because a sentence already sent cannot be
 # rewritten and every continuation stays inside the same turn.
+#
+# The events are the runner's `HOOK.events` (`scan.load_events`): an unreadable transcript reads as
+# no events, so no turn has text and the program exits below, as the OSError exit here used to.
 turns = [{"prompt": "", "text": [], "closing": [], "acted": False}]
-try:
-    with open(transcript, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            try:
-                ev = json.loads(line)
-            except ValueError:
+for ev in HOOK.events:
+    if is_real_user_prompt(ev):
+        turns.append({"prompt": event_text(ev), "text": [], "closing": [], "acted": False})
+    elif ev.get("type") == "assistant":
+        t = event_text(ev)
+        if t:
+            turns[-1]["text"].append(t)
+        if assistant_has_action(ev):
+            turns[-1]["acted"] = True
+        content = ev.get("message", {}).get("content")
+        if isinstance(content, str):
+            if content:
+                turns[-1]["closing"].append(content)
+            continue
+        for block in content or []:
+            if not isinstance(block, dict):
                 continue
-            if is_real_user_prompt(ev):
-                turns.append({"prompt": event_text(ev), "text": [], "closing": [], "acted": False})
-            elif ev.get("type") == "assistant":
-                t = event_text(ev)
-                if t:
-                    turns[-1]["text"].append(t)
-                if assistant_has_action(ev):
-                    turns[-1]["acted"] = True
-                content = ev.get("message", {}).get("content")
-                if isinstance(content, str):
-                    if content:
-                        turns[-1]["closing"].append(content)
-                    continue
-                for block in content or []:
-                    if not isinstance(block, dict):
-                        continue
-                    if block.get("type") == "tool_use":
-                        turns[-1]["closing"] = []
-                    elif block.get("type") == "text" and block.get("text"):
-                        turns[-1]["closing"].append(block["text"])
-except OSError:
-    sys.exit(0)
+            if block.get("type") == "tool_use":
+                turns[-1]["closing"] = []
+            elif block.get("type") == "text" and block.get("text"):
+                turns[-1]["closing"].append(block["text"])
 
 prompt = ""
 turn = ""

@@ -34,7 +34,7 @@ The `scripts/check-crate-extraction-roadmap.py` gate checks the paths, line coun
 
 The three files that left `experiments/**` are `startup_hooks/diagnostics/{msb_parse_trace,loadlist_wait_trace,dlc_roots_trace}.rs`, into the new `crates/er-diag-harness` cdylib. They were the only rows on the D4 list that a second image could take: each is observe-and-forward, none exports an `oracle_*` field, and none reads or writes a product static.
 
-The rest of D4 does **not** follow them, and the reason is measured rather than judged. `trace/**` (4,134 lines) cannot move: `install_continue_trace_hooks` runs on every normal product boot -- its gate is `trace_continue_enabled()`, which is `product_autoload_enabled()`, armed by default -- and `create_continue_trace_hook` is `er-title-flow`'s SOLE hook-install primitive for eight product hooks, wired in from `bootstrap.rs`. Inside those files, `map_mount_guard_flip_tick` and `blockres_phase2_hook` write game memory as corrective fixes, `cap_builder_hook` overrides the native LoadGame slot argument, and `cap_dialog_factory_hook` drives the own-stepper into STAGE2; seven of their statics are read by product code outside the family, and four feed `oracle_*` fields. `menu_diag/menu_observation.rs` is likewise blocked: `decode_thunk_hop` is on the live `er-title-flow` seam. `input_trace.rs` has no hooks of its own -- it borrows the XInput detour that `input_block.rs` installs for the save picker, and `input_block.rs:786` calls back into it -- so moving it would need that detour to become a `[[shared]]` hook-union anchor first.
+The rest of D4 does **not** follow them, and the reason is measured rather than judged. `trace/**` (4,134 lines) cannot move: `install_continue_trace_hooks` runs on every normal product boot -- its gate is `trace_continue_enabled()`, which is `product_autoload_enabled()`, armed by default -- and `create_continue_trace_hook` is `er-title-flow`'s SOLE hook-install primitive for eight product hooks, wired in from `bootstrap.rs`. Inside those files, `map_mount_guard_flip_tick` and `blockres_phase2_hook` write game memory as corrective fixes, `cap_builder_hook` overrides the native LoadGame slot argument, and `cap_dialog_factory_hook` drives the own-stepper into STAGE2; seven of their statics are read by product code outside the family, and four feed `oracle_*` fields. `menu_diag/menu_observation.rs` is likewise blocked: `decode_thunk_hop` is on the live `er-title-flow` seam. `input_trace.rs` has no hooks of its own -- it borrows the XInput detour that `input_block.rs` installs for the save picker, and `input_block.rs`'s `xinput_get_state_common` calls back into it -- so moving it would need that detour to become a `[[shared]]` hook-union anchor first.
 
 ### ProfileSummary extraction accepted (2026-08-26): `er-profile-summary-core`
 
@@ -266,14 +266,14 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `gpu_readback/boot_progress.rs` | 2,407 | loading-bar, boot-cover, and product adapter families | R4-R5 |
 | `gpu_readback/save_picker_overlay.rs` | 48 | product compatibility shim | R17 |
 | `input_block.rs` | 1,371 | product input ownership | `STAY` |
-| `input_trace.rs` | 897 | product diagnostic | D4 |
+| `input_trace.rs` | 897 | product diagnostic | `STAY` |
 | `lifecycle.rs` | 19 | S10 lifecycle facade | R20 |
 | `lifecycle/hook_installers.rs` | 105 | product install ordering | `STAY` |
 | `lifecycle/task_tick.rs` | 248 | product recurring-task scheduling | `STAY` |
 | `lifecycle/title_visual_startup.rs` | 119 | product startup arming/order | R22 |
 | `mem.rs` | 24 | product compatibility helpers | R3 and R5 |
-| `menu_diag.rs` | 4 | product diagnostic facade | D4 |
-| `menu_diag/menu_observation.rs` | 745 | product menu observation | D4 |
+| `menu_diag.rs` | 4 | product diagnostic facade | `STAY` |
+| `menu_diag/menu_observation.rs` | 745 | product menu observation | `STAY` |
 | `product_core_own_stepper.rs` | 474 | product core own-stepper | D5 |
 | `product_core_own_stepper/fallback_drives.rs` | 497 | product fallback-drive diagnostic | D5 |
 | `own_load.rs` | 12 | S11 own-load facade | D5 |
@@ -323,10 +323,10 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `startup_hooks/save_picker/save_picker_boot.rs` | 297 | boot picker surface | R17 |
 | `startup_hooks/save_picker/save_picker_os_dialog.rs` | 19 | compatibility shim | R17-R18 |
 | `startup_hooks/save_picker/save_picker_surface.rs` | 149 | picker surface routing adapter | R17-R18 |
-| `trace.rs` | 10 | trace facade | R6A-R6D and D4 |
-| `trace/menu_constructor_capture.rs` | 1,337 | menu constructor capture family | R6B and D4 |
-| `trace/menu_trace_hooks.rs` | 1,910 | title reload and menu trace families | R6C, R21, and D4 |
-| `trace/native_result_map_hooks.rs` | 816 | native result-map hook family | R6A and D4 |
+| `trace.rs` | 10 | trace facade | `STAY` |
+| `trace/menu_constructor_capture.rs` | 1,337 | menu constructor capture family | `STAY` |
+| `trace/menu_trace_hooks.rs` | 1,910 | title reload and menu trace families | R21, then `STAY` |
+| `trace/native_result_map_hooks.rs` | 816 | native result-map hook family | `STAY` |
 
 ## Appendix B -- R32 save-redirect ownership rebaseline
 

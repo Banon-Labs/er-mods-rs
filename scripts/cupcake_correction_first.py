@@ -24,9 +24,10 @@ Two halves live here so the UserPromptSubmit reminder and the Stop guard cannot 
                            "Never ..."), and a challenge to a choice the agent made (reused from
                            `cupcake_challenged_convention.challenged_choice`). A task request ("run
                            r10"), a question about the game or the code, and a fact the user supplies
-                           are not corrections. Measured on 100 labelled real prompts (and 13
-                           borderline ones, reported unscored) by
-                           scripts/test-cupcake-correction-classifier.py.
+                           are not corrections. Measured on 108 labelled real prompts (and 13
+                           borderline ones, reported unscored) in
+                           .cupcake/tests/corpus/correction_prompts.jsonl by the `corpus_failures`
+                           phase of scripts/test-correction-first-signal.py.
 
   `judge(prompt, span)`    for the transcript tail after the user's latest typed prompt: the facts the
                            Stop guard halts on, or None. The turn's tool calls are sorted into

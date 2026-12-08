@@ -81,6 +81,10 @@ import bisect
 import os
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from repo_source_scan import rust_source_files  # noqa: E402 - the sys.path line above
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -222,16 +226,15 @@ def _role_at(blanked: str, start: int, end: int, imports: list[tuple[int, int]])
 
 
 def index_sources(root: str | None = None) -> dict[str, str]:
-    """Every `crates/**/*.rs` file, read once."""
+    """Every `crates/**/*.rs` file, read once, keyed by its path relative to the repo root.
+
+    The walk is `repo_source_scan`'s, so `target/`, `.worktrees/` and the rest of its list are
+    pruned under `root` as well."""
     base = root or os.path.join(ROOT, "crates")
     sources: dict[str, str] = {}
-    for directory, _dirs, files in os.walk(base):
-        for name in sorted(files):
-            if not name.endswith(".rs"):
-                continue
-            path = os.path.join(directory, name)
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                sources[os.path.relpath(path, ROOT)] = handle.read()
+    for path in rust_source_files(Path(base)):
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            sources[os.path.relpath(path, ROOT)] = handle.read()
     return sources
 
 

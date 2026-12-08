@@ -580,25 +580,8 @@ LAUNCH_ACK_RE = re.compile(
     re.IGNORECASE,
 )
 
-TASK_NOTIFICATION_RE = re.compile(r"<task-notification>", re.IGNORECASE)
-TASK_TOOL_USE_ID_RE = re.compile(r"<tool-use-id>\s*([^<\s]+)\s*</tool-use-id>", re.IGNORECASE)
-TASK_STATUS_RE = re.compile(r"<status>\s*([^<\s]+)\s*</status>", re.IGNORECASE)
+# Not `_scan.FINISHED_STATUSES`: that one also counts "stopped" as finished.
 FINISHED_STATUSES = {"completed", "complete", "failed", "error", "killed", "cancelled", "canceled"}
-
-
-def _result_text(block: dict) -> str:
-    content = block.get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for sub in content:
-            if isinstance(sub, dict) and sub.get("type") == "text":
-                parts.append(sub.get("text") or "")
-            elif isinstance(sub, str):
-                parts.append(sub)
-        return "\n".join(parts)
-    return ""
 
 
 def unreported_dispatch(turn_tool_blocks: list[dict], events: list[dict]) -> bool:
@@ -622,9 +605,9 @@ def unreported_dispatch(turn_tool_blocks: list[dict], events: list[dict]) -> boo
         message = ev.get("message", {}) if isinstance(ev, dict) else {}
         content = message.get("content")
         if isinstance(content, str):
-            if TASK_NOTIFICATION_RE.search(content):
-                ident = TASK_TOOL_USE_ID_RE.search(content)
-                status = TASK_STATUS_RE.search(content)
+            if _scan.TASK_NOTIFICATION_RE.search(content):
+                ident = _scan.TASK_TOOL_USE_ID_RE.search(content)
+                status = _scan.TASK_STATUS_RE.search(content)
                 if ident and status and status.group(1).lower() in FINISHED_STATUSES:
                     finished.add(ident.group(1))
             continue
@@ -632,7 +615,7 @@ def unreported_dispatch(turn_tool_blocks: list[dict], events: list[dict]) -> boo
             if not isinstance(block, dict) or block.get("type") != "tool_result":
                 continue
             ident = block.get("tool_use_id")
-            if ident in dispatched and not LAUNCH_ACK_RE.search(_result_text(block)):
+            if ident in dispatched and not LAUNCH_ACK_RE.search(_scan._result_text(block)):
                 # A real result rather than the launch acknowledgement: the agent answered inline.
                 finished.add(ident)
     return bool(dispatched - finished)

@@ -17,7 +17,6 @@ spawned (passed in), copies artifacts, writes report.txt. Exit 0 on pass.
 from __future__ import annotations
 
 import argparse
-import csv
 import os
 import shutil
 import signal
@@ -32,12 +31,10 @@ from er_artifact_env import resolve_artifact  # noqa: E402
 
 POLL_SECONDS = 2.0
 
-# Process boundary for this box (same philosophy as scripts/detect-proc.py): WSL interop
-# sees the game via tasklist.exe; native Linux (CachyOS + Linux Steam/Proton) sees it in
-# /proc. me3 image names differ per platform too (Windows me3.exe/me3-launcher.exe vs the
-# native Linux `me3` binary).
-IS_WSL = shutil.which("tasklist.exe") is not None
-ME3_IMAGES = ("me3.exe", "me3-launcher.exe") if IS_WSL else ("me3",)
+# Process boundary for this box (same philosophy as scripts/detect-proc.py): native Linux
+# (CachyOS + Linux Steam/Proton) sees the game in /proc, and me3 is the native Linux `me3`
+# binary.
+ME3_IMAGES = ("me3",)
 KILL_VERIFY_SECONDS = 2.0
 # Never set: `.wait(n)` paces the poll loop as an interruptible bounded wait (the repo's
 # watcher idiom), not a raw time.sleep.
@@ -46,20 +43,7 @@ _POLL_WAIT = threading.Event()
 
 def pids_for(image: str) -> set[int]:
     """PIDs whose image/executable basename equals `image` on this box's boundary."""
-    if IS_WSL:
-        try:
-            out = subprocess.run(
-                ["tasklist.exe", "/FI", f"IMAGENAME eq {image}", "/FO", "CSV", "/NH"],
-                text=True, capture_output=True, timeout=15,
-            ).stdout
-        except Exception:
-            return set()
-        pids: set[int] = set()
-        for row in csv.reader(out.splitlines()):
-            if len(row) > 1 and row[1].isdigit():
-                pids.add(int(row[1]))
-        return pids
-    pids = set()
+    pids: set[int] = set()
     want = image.lower()
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
@@ -87,26 +71,14 @@ def contains(path: Path, needle: str) -> bool:
 
 
 def capture_window(repo_root: Path, artifact_dir: Path) -> str:
-    """Capture the live ER window (WSL: PowerShell helper; native Linux: the fail-closed
-    Hyprland helper scripts/capture-er-window.py). Returns a status line. Never raises."""
+    """Capture the live ER window with the fail-closed Hyprland helper
+    scripts/capture-er-window.py. Returns a status line. Never raises."""
     out = artifact_dir / "armament-icons-equip.png"
     try:
-        if IS_WSL:
-            ps1 = repo_root / "scripts" / "capture-er-window-win.ps1"
-            win_out = subprocess.run(["wslpath", "-w", str(out)], text=True,
-                                     capture_output=True, timeout=15).stdout.strip()
-            win_ps1 = subprocess.run(["wslpath", "-w", str(ps1)], text=True,
-                                     capture_output=True, timeout=15).stdout.strip()
-            subprocess.run(
-                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                 "-File", win_ps1, win_out],
-                capture_output=True, timeout=25,
-            )
-        else:
-            subprocess.run(
-                ["python3", str(repo_root / "scripts" / "capture-er-window.py"), str(out)],
-                capture_output=True, timeout=25,
-            )
+        subprocess.run(
+            ["python3", str(repo_root / "scripts" / "capture-er-window.py"), str(out)],
+            capture_output=True, timeout=25,
+        )
     except Exception as exc:
         return f"capture error: {exc}"
     note = out.with_suffix(".txt")
@@ -115,14 +87,10 @@ def capture_window(repo_root: Path, artifact_dir: Path) -> str:
 
 
 def kill_pid(pid: int) -> None:
-    if IS_WSL:
-        subprocess.run(["taskkill.exe", "/F", "/PID", str(pid)],
-                       capture_output=True, timeout=15)
-    else:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def teardown(pre_er: set[int], pre_me3: set[int]) -> str:

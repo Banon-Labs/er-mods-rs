@@ -63,10 +63,9 @@ OTHER_REPO_BEFORE_RE = re.compile(r"([A-Za-z0-9_.]+(?:-[A-Za-z0-9_.]+)+|[\w.-]+/
 
 
 def scrub(text: str) -> str:
-    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
-    text = re.sub(r"`[^`\n]*`", " ", text)
-    text = re.sub(r'"[^"\n]*"', " ", text)
-    return re.sub(r"“[^”\n]*”", " ", text)
+    import cupcake_turn_scan as scan
+
+    return scan.scrub(text, curly=True, newline=True)
 
 
 def _repo_is_ours(repo: str | None) -> bool:
