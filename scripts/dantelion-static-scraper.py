@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Offline Dantelion/FromSoftware static scrapers for mapped PE images.
 
-This ports the process-friendly parts of the donated Ghidra Java scripts so an
-agent can run them from the normal repo workflow without opening a shared Ghidra
-project. The default input is the repo-local dearxan mapped image of the installed build
-(`eldenring-deobf-1.17.2.bin`, 2.7.2.0) where file offset == RVA and VA == image_base + offset.
+This ports the process-friendly parts of the donated Ghidra Java scripts
+(`third_party/ghidra-scripts/`) so an agent can run them from the normal repo workflow without
+opening a shared Ghidra project. The default input is the repo-local dearxan mapped image of the
+installed build (`eldenring-deobf-1.17.2.bin`, 2.7.2.0) where file offset == RVA and
+VA == image_base + offset.
 
 `ER_DEOBF_BIN` names another image. Without it the image is looked up at the repo root and then in
 each directory above it, because the images are gitignored and a linked worktree under
