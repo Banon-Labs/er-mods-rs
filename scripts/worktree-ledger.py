@@ -37,7 +37,8 @@ counts its own reads as activity.
              committed-compiles` or `.../pre-push-gate`; scripts/lib/pinned-worktree.sh). Never
              removed on its own; one inside a removed worktree goes with it when idle.
     active   a live process has its cwd inside, a live lock holds it, or it was touched in the
-             last 24 h.
+             last 24 h. A Claude Code agent lock is not live once its agent has finished
+             (`agent_lock_finished`), though the session that holds it still runs.
     review   it holds uncommitted files, unmerged commits, or ignored files that are not build
              output, cache, logs or a copy (`DISPOSABLE_*`), its directory is gone, or a worktree
              inside it needs review. A person or agent decides: finish, push, or delete.
@@ -48,7 +49,8 @@ counts its own reads as activity.
 before it goes. It runs `git worktree remove` without `--force` (git refuses a dirty tree on its
 own as well), except where git refuses a tree only because a populated submodule is inside it, which
 the fresh status has already shown clean. A lock whose owner is gone (a Claude Code agent lock
-naming a pid that is dead or was reused) is released first. A local branch is deleted only when it
+naming a pid that is dead or was reused, or one whose agent the harness's records show finished)
+is released first. A local branch is deleted only when it
 is fully merged: `git branch -d`, or, when that refuses only because the main checkout's `HEAD` is
 behind origin/main, `git update-ref -d` against the tip already shown to be in origin/main.
 `main` and `master` are never deleted.
@@ -63,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import glob
 import json
 import os
 import re
@@ -223,6 +226,91 @@ def lock_is_stale(reason: str | None) -> bool:
     return bool(m.group(2)) and int(m.group(2)) != start
 
 
+# The lock the Agent tool's `isolation: worktree` puts on its worktree: `claude agent agent-<id> (pid N
+# start T)`, the wording of all 10 locks registered in this repo when this was written. The pid is
+# the main Claude Code session's, not the agent's, so the lock outlives the agent until that session
+# ends: an after-merge cleanup kept an agent's worktree as "active: locked" although the agent had
+# handed back its report and the worktree was clean and merged.
+AGENT_LOCK_RE = re.compile(r"\Aclaude agent agent-([A-Za-z0-9_-]+) \(pid \d+(?: start \d+)?\)\Z")
+
+
+def projects_root() -> Path:
+    """Where Claude Code keeps its transcripts. `WORKTREE_LEDGER_PROJECTS_ROOT` stands in for it in
+    the selftest; Claude Code itself moves it with `CLAUDE_CONFIG_DIR`."""
+    override = os.environ.get("WORKTREE_LEDGER_PROJECTS_ROOT")
+    if override:
+        return Path(override)
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")) / "projects"
+
+
+def _agent_status_class():
+    """`AgentStatus` of scripts/watch-workflow.py, the reader kitty-tail-agent.py already uses to tell
+    whether one agent is still working, so the two cannot disagree. None when it cannot load."""
+    import importlib.util
+    here = Path(__file__).resolve().parent
+    try:
+        spec = importlib.util.spec_from_file_location("watch_workflow", here / "watch-workflow.py")
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.AgentStatus
+    except Exception:  # noqa: BLE001 - any failure means "cannot tell", which keeps the lock
+        return None
+
+
+def agent_lock_finished(reason: str | None, path: str) -> str | None:
+    """Why a Claude Code agent lock on `path` no longer holds anything, or None.
+
+    It is released only when two records the harness writes both say the agent is done:
+      * `<projects>/<project>/<session>/subagents/agent-<id>.meta.json` carries `"finished": true`
+        and names `path` as its `worktreePath`. Measured over every meta file under
+        ~/.claude/projects: 744 carried `finished: true`, and the 6 without it were agents still
+        running or cut off with their session; no finished one had its transcript written after it;
+      * the main session's transcript, `<project>/<session>.jsonl`, leaves the agent `finished` or
+        `stopped` (watch-workflow.py's `AgentStatus`): its last notification is `Agent "<d>"
+        finished`, not "is waiting on its own background work", or a TaskStop named it, and no
+        SendMessage resumed it since.
+    Anything else -- another lock wording, no meta or more than one, a meta for another path, a
+    transcript that cannot be read, an agent running, waiting or resumed -- returns None and the lock
+    keeps the worktree, as before. A live process inside the worktree is refused on its own in
+    `judge`, ahead of the lock."""
+    m = AGENT_LOCK_RE.match(reason or "")
+    if not m:
+        return None
+    agent_id = m.group(1)
+    pattern = os.path.join(glob.escape(str(projects_root())), "*", "*", "subagents",
+                           f"agent-{agent_id}.meta.json")
+    metas = [Path(p) for p in glob.glob(pattern)]
+    if len(metas) != 1:
+        return None
+    try:
+        meta = json.loads(metas[0].read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(meta, dict) or meta.get("finished") is not True:
+        return None
+    wt = meta.get("worktreePath")
+    if not isinstance(wt, str) or os.path.realpath(wt) != os.path.realpath(path):
+        return None
+    main_transcript = Path(str(metas[0].parent.parent) + ".jsonl")
+    status_cls = _agent_status_class()
+    if status_cls is None or not main_transcript.is_file():
+        return None
+    status = status_cls(str(main_transcript), agent_id)
+    needle = agent_id.encode()
+    try:
+        with main_transcript.open("rb") as fh:
+            for raw in fh:  # line by line: one main transcript here measured 206 MB
+                if needle in raw:
+                    status._line(raw)
+    except OSError:
+        return None
+    if status.state not in ("finished", "stopped"):
+        return None
+    return f"agent {agent_id} {status.state}: {status.summary}"
+
+
 # --- pull requests ---------------------------------------------------------------------------------
 
 def fetch_prs(repo: str) -> tuple[list[dict], str | None]:
@@ -272,6 +360,7 @@ class Entry:
     live_pids: list[str] = field(default_factory=list)
     locked: str | None = None
     lock_stale: bool = False
+    lock_stale_why: str = ""   # why a lock no longer holds: a dead owner pid, or a finished agent
     has_submodule: bool = False
     purpose: str | None = None
     inside: str | None = None  # the registered worktree this one sits inside, other than main
@@ -365,8 +454,15 @@ def mtime(p: Path) -> float:
 def inspect(reg: Registered, ctx: "Context") -> Entry:
     e = Entry(path=reg.path, branch=reg.branch, head=reg.head, locked=reg.locked)
     e.purpose = ctx.records.get(reg.path, {}).get("purpose")
-    if reg.locked is not None:
-        e.lock_stale = lock_is_stale(reg.locked)
+    if reg.locked is not None and reg.path != ctx.main:
+        if lock_is_stale(reg.locked):
+            e.lock_stale = True
+            e.lock_stale_why = "its owner pid is gone"
+        else:
+            why = agent_lock_finished(reg.locked, reg.path)
+            if why:
+                e.lock_stale = True
+                e.lock_stale_why = why
     if reg.path == ctx.main:
         e.verdict = "main"
         return e
@@ -504,7 +600,7 @@ def judge(e: Entry, ctx: "Context") -> None:
         return
     e.verdict = "remove"
     if e.locked is not None:
-        e.reasons.append(f"stale lock: {e.locked}")
+        e.reasons.append(f"stale lock ({e.lock_stale_why}): {e.locked}")
 
 
 # --- the whole inventory ---------------------------------------------------------------------------
@@ -982,6 +1078,10 @@ def selftest() -> int:
         os.utime(adm / "index", (later - 3600, later - 3600))
         os.utime(adm / "HEAD", (later - 3600, later - 3600))
         sleeper = subprocess.Popen(["sleep", "60"], cwd=str(live))
+        # Transcripts the agent-lock checks read: the selftest's own, never the real ones.
+        projects = t / "projects"
+        saved_root = os.environ.get("WORKTREE_LEDGER_PROJECTS_ROOT")
+        os.environ["WORKTREE_LEDGER_PROJECTS_ROOT"] = str(projects)
         try:
             prs = [
                 {"number": 7, "headRefName": "feat/squash", "headRefOid": squash_head,
@@ -1062,9 +1162,74 @@ def selftest() -> int:
             check(code == 1 and live.is_dir(), "after-merge keeps a worktree with a live process")
             code, lines = after_merge(str(main), 11, pr_info={"state": "OPEN", "headRefName": "feat/dirty"}, fetch=False)
             check(code == 2 and dirty.is_dir(), "after-merge refuses an unmerged PR")
+
+            # after-merge and the Agent tool's lock, which names the main session's pid: alive (this
+            # process) for as long as that session runs, whether or not its agent has finished.
+            live_owner = f"(pid {os.getpid()} start {proc_start_ticks(os.getpid())})"
+            session = projects / "-proj" / "sess-1"
+            (session / "subagents").mkdir(parents=True)
+            transcript: list[dict] = []
+
+            def notify(aid: str, summary: str) -> None:
+                transcript.append({"type": "user", "isSidechain": False, "message": {
+                    "role": "user", "content": f"<task-notification>\n<task-id>{aid}</task-id>\n"
+                    f"<status>completed</status>\n<summary>Agent \"{aid}\" {summary}</summary>\n"
+                    "</task-notification>"}})
+
+            def agent_wt(name: str, aid: str, finished: bool, wt_path: Path | None = None) -> Path:
+                p = wt(name, "-b", f"feat/{name}")
+                g(main, "worktree", "lock", "--reason", f"claude agent agent-{aid} {live_owner}", str(p))
+                meta: dict = {"worktreePath": str(wt_path or p), "description": name}
+                if finished:
+                    meta["finished"] = True
+                (session / "subagents" / f"agent-{aid}.meta.json").write_text(json.dumps(meta))
+                return p
+
+            done_id, run_id, resumed_id, other_id = ("a" + c * 16 for c in "1234")
+            done = agent_wt("agent-done", done_id, True)
+            notify(done_id, "is waiting on its own background work")
+            notify(done_id, "finished")
+            running = agent_wt("agent-running", run_id, False)
+            resumed = agent_wt("agent-resumed", resumed_id, True)
+            notify(resumed_id, "finished")
+            transcript.append({"type": "user", "isSidechain": False, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1",
+                 "content": json.dumps({"success": True, "resumedAgentId": resumed_id})}]}})
+            elsewhere = agent_wt("agent-elsewhere", other_id, True, wt_path=t / "not-this-tree")
+            notify(other_id, "finished")
+            (projects / "-proj" / "sess-1.jsonl").write_text(
+                "".join(json.dumps(ev) + "\n" for ev in transcript))
+
+            def merged_pr(n: int, branch: str) -> tuple[int, list[str]]:
+                return after_merge(str(main), n, pr_info={"state": "MERGED", "headRefName": branch,
+                                                          "headRefOid": g(main, "rev-parse", "HEAD")},
+                                   fetch=False)
+
+            code, lines = merged_pr(12, "feat/agent-done")
+            check(code == 0 and not done.exists() and "feat/agent-done" not in g(main, "branch"),
+                  f"after-merge unlocks and removes a finished agent's locked worktree ({lines})")
+            code, lines = merged_pr(13, "feat/agent-running")
+            check(code == 1 and running.is_dir() and any("locked: claude agent" in ln for ln in lines),
+                  f"after-merge keeps a still-running agent's locked worktree ({lines})")
+            code, lines = merged_pr(14, "feat/agent-resumed")
+            check(code == 1 and resumed.is_dir(),
+                  f"after-merge keeps an agent resumed after it finished ({lines})")
+            code, lines = merged_pr(15, "feat/agent-elsewhere")
+            check(code == 1 and elsewhere.is_dir(),
+                  f"after-merge keeps a tree whose agent's record names another path ({lines})")
+            code, lines = merged_pr(16, "feat/locked")
+            check(code == 1 and locked.is_dir() and any("in use by a person" in ln for ln in lines),
+                  f"after-merge keeps a worktree under a lock that is not an agent's ({lines})")
+            check(agent_lock_finished(f"claude agent agent-{done_id} {live_owner}", str(running)) is None
+                  and agent_lock_finished("in use by a person", str(locked)) is None,
+                  "a finished agent's record releases only its own tree, and only an agent lock")
         finally:
             sleeper.kill()
             sleeper.wait()
+            if saved_root is None:
+                os.environ.pop("WORKTREE_LEDGER_PROJECTS_ROOT", None)
+            else:
+                os.environ["WORKTREE_LEDGER_PROJECTS_ROOT"] = saved_root
 
         check(parse_porcelain("worktree /x\nHEAD ab\nbranch refs/heads/f/g\nlocked\n\nworktree /y\nHEAD cd\ndetached\nprunable gitdir file points to non-existent location\n")
               == [Registered("/x", "ab", "f/g", "", False), Registered("/y", "cd", None, None, True)],

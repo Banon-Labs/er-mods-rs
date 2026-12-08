@@ -13,7 +13,9 @@ branch checked out, then deletes the local branch when it is fully merged. The r
 scripts/worktree-ledger.py's, minus its 24 h rule (the PR merged minutes ago, so the tree was
 touched minutes ago): a worktree with uncommitted files, with commits that neither origin/main nor
 the merged PR holds, with a live process inside, with a live lock or with a worktree inside it that
-cannot go is kept, and the reason is printed.
+cannot go is kept, and the reason is printed. The lock the Agent tool puts on an `isolation:
+worktree` agent's tree names the main session's pid and lasts as long as that session; it does not
+count as live once the agent has finished (worktree-ledger.py's `agent_lock_finished`).
 
 Exit 0: removed, or no worktree held the branch. Exit 1: a worktree was kept; finish, push or
 delete what it holds. Exit 2: the PR is not merged or could not be read.
