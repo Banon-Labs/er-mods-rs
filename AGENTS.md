@@ -78,6 +78,19 @@ each future case"). `scripts/kitty-tail-push.py` prints the Monitor command afte
 split. Enforced by `.cupcake/policies/claude/no_unwatched_red_stage.rego` over
 `.cupcake/signals/last_assistant_unwatched_red_stage.sh` (`scripts/cupcake_red_stage_watch.py
 --selftest`, fixtures `unwatched_red_stage*.jsonl` in `scripts/test-cupcake-stop-guards.py`).
+A pull request the session opens, or pushes to, gets a watcher of its GitHub checks too, because CI
+runs on the merge with main, which the local pre-push suite does not test (a PR opened
+with only an `isDraft` poll behind it went red on `stage / policy` and `stage / product`, and the
+user had to say "its failing CI"). Start `gh pr checks <N> --watch --repo <owner>/<repo>` with
+`run_in_background` and tail it with `python3 scripts/kitty-tail-task.py --split --title 'CI: PR
+#<N>' --file <its output file>`; a `gh run watch`, a loop polling the checks or
+`statusCheckRollup`, or a merge-when-green script naming the PR also counts. The Stop guard
+`.cupcake/policies/claude/no_unwatched_pr_ci.rego` (ER-EFFECTS-NO-UNWATCHED-PR-CI) over
+`.cupcake/signals/last_assistant_unwatched_pr_ci.sh` (`scripts/cupcake_pr_ci_watch.py --selftest`)
+halts a turn while a PR a `gh pr create` in the session opened, not seen merged or closed, has no
+such watcher still running or finished after the latest push to its head branch. Tested by
+`.cupcake/tests/no_unwatched_pr_ci_test.rego` and the `unwatched_pr_ci*.jsonl` fixtures in
+`scripts/test-cupcake-stop-guards.py`.
 
 ## A command written for the user is spelled absolutely
 
