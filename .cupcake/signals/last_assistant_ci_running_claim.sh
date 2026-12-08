@@ -23,6 +23,11 @@
 # watcher naming no PR, or a claim naming none, matches any). The PR number in the suggestion is
 # the one the claim names, else the latest `CI STATE` injection's.
 #
+# A watcher of that PR that already ran to its end does not back the claim: `gh pr checks --watch`
+# and `gh run watch` exit when the checks settle, so CI they saw end is not running unless a later
+# push restarted it. The halt names such watchers (`cupcake_pr_ci_watch.finished_ci_watchers`) so the
+# fix it points at is reading their output rather than starting another watcher.
+#
 # Tailing that watcher in a kitty split is `no_untailed_long_run`'s job: its LONG_RUNS list holds
 # `gh pr checks --watch` and `gh run watch`.
 set -uo pipefail
@@ -73,5 +78,11 @@ if pr is None:
         for m in INJECTED_PR_RE.finditer(text):
             pr = m.group(1)
 
-sys.stdout.write(("UNWATCHEDCI:\"%s\" => %s" % (ci.readable(claims[0]), ci.suggestion(pr)))[:1200])
+try:
+    import cupcake_pr_ci_watch as prw
+    finished = prw.finished_ci_watchers(events, prs)
+except Exception:
+    finished = []  # the hint is optional; the halt stands without it
+
+sys.stdout.write(("UNWATCHEDCI:\"%s\" => %s" % (ci.readable(claims[0]), ci.suggestion(pr, finished)))[:1200])
 PY

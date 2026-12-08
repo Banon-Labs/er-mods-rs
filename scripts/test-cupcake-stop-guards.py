@@ -1294,6 +1294,19 @@ CASES = [
         "running -- nothing follows it any more, must halt",
     ),
     Case(
+        "ci_running_watcher_finished.jsonl",
+        "Watcher `bw630ci1` already followed these checks to their end",
+        "the same halt names the watcher that already ran to its end, so the fix it points at is "
+        "reading that watcher's output, not starting another",
+    ),
+    Case(
+        "ci_running_pr_ready_wait.jsonl",
+        None,
+        "the closer, verbatim: '`b65x3icpl` waits for PR #729 to be marked ready.' while an isDraft "
+        "poll runs and the PR's `gh pr checks 729 --watch` already completed -- a wait on the PR's "
+        "ready state is not a claim that CI runs, must NOT halt",
+    ),
+    Case(
         "ci_running_watched_untailed.jsonl",
         "opened no kitty split tailing its real output",
         "a live `gh pr checks 630 --watch` backs the claim but no split tails it -- "

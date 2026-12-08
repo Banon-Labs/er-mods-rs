@@ -28,8 +28,9 @@ or workflow run in a clause whose sentence names CI or a PR. A PR number alone i
 finished, passing or failing, has no such predicate. Quoted text (fenced code, `> ` block quotes, double-quoted spans, backtick spans)
 is folded away before matching, so quoting the injection or the user is not a claim. A negated
 predicate ("nothing is still running", "nothing in it is still running", "none pending"), "pending
-review" and "pending" in front of a commit, push or authorization ("the next pending commit") are not
-claims. A clause about a local task (a push, a build, a subagent, a background task
+review", "pending" in front of a commit, push or authorization ("the next pending commit"), and a
+wait on a PR's own state ("waits for PR <n> to be marked ready", "to merge", "to leave draft") are
+not claims. A clause about a local task (a push, a build, a subagent, a background task
 id) is not a CI claim, nor is one that says nothing was pushed or committed ("Nothing is pushed, so
 CI has not started").
 
@@ -145,6 +146,28 @@ NOT_CI_PENDING_RE = re.compile(
 )
 # "waiting on your `authorize commit`": the user, not CI.
 NOT_CI_WAIT_RE = re.compile(r"wait(?:ing)?\s+(?:on|for)\s+(?:you\b|your\b|the\s+user|a\s+reply)", re.IGNORECASE)
+# A wait on a pull request's own state -- ready, draft, merged, approved, reviewed, closed -- is not
+# a wait on its checks. The instance (verbatim in NOT_CLAIMS): a closer saying a background poll
+# "waits for PR <n> to be marked ready" was halted as a CI claim, because `waits for PR` matched and
+# the backtick task id read as a job name in a sentence naming a PR, while that PR's checks had
+# already finished green under a `gh pr checks <n> --watch` that completed earlier in the session.
+# A wait on the PR's checks, or on CI on the PR, keeps CI's own things as the object and stays a
+# claim.
+PR_STATE_WORD = (
+    r"(?:ready|merged?|undraft(?:ed)?|un-drafted|approved?|reviewed?|closed?|reopened?|land(?:ed)?"
+    r"|published)\b"
+)
+PR_STATE_WAIT_RE = re.compile(
+    r"wait(?:ing|s|ed)?\s+(?:on|for)\s+(?:the\s+|its\s+|a\s+)?"
+    r"(?:(?:PR|pull\s+request)(?:\s*#?\s*\d+)?|#\d+)"
+    r"(?:['’]s\s+(?:ready|draft|merge|review|approval)\s+(?:state|status|flag|flip)\b"
+    r"|\s+(?:\([^)\n]*\)\s+)?"
+    r"(?:to\s+(?:be\s+|get\s+)?(?:marked\s+|made\s+|set\s+|flipped\s+)?(?:as\s+)?" + PR_STATE_WORD
+    + r"|to\s+(?:leave|come\s+out\s+of|exit|go\s+out\s+of)\s+draft\b"
+    r"|(?:being|getting)\s+(?:marked\s+|made\s+)?(?:as\s+)?" + PR_STATE_WORD
+    + r"|(?:ready|draft|merge|review|approval)\s+(?:state|status|flag|flip)\b))",
+    re.IGNORECASE,
+)
 # A negation in the predicate's own stretch of words: "nothing is still running", "none pending",
 # "no job is queued", "nothing in it is still running". Up to five words may sit between, but not
 # punctuation or a conjunction, so "CI has not failed, but `x` is still running" and "nothing failed
@@ -162,7 +185,8 @@ def running_predicate(clause: str) -> bool:
         at = m.group(0).lower().rfind("pending")
         if at >= 0 and NOT_CI_PENDING_RE.match(clause, m.start() + at):
             continue
-        if m.group(0).lower().startswith("wait") and NOT_CI_WAIT_RE.match(clause, m.start()):
+        if m.group(0).lower().startswith("wait") and (
+                NOT_CI_WAIT_RE.match(clause, m.start()) or PR_STATE_WAIT_RE.match(clause, m.start())):
             continue
         if NEGATED_BEFORE_RE.search(clause[: m.start()]):
             continue
@@ -276,14 +300,26 @@ def follows(cmd: str, prs: set[str]) -> bool:
 
 # --- the halt text -------------------------------------------------------------------------------
 
-def suggestion(pr: str | None) -> str:
+def suggestion(pr: str | None, finished: list[str] | tuple[str, ...] = ()) -> str:
+    """The remedy the halt names. `finished` are task ids of watchers of the claimed PR that already
+    ran to their end in this session. They do not back the claim -- `gh pr checks --watch` and
+    `gh run watch` exit when the checks settle, so CI they saw end is not running unless a later
+    push started it again -- but they are named, because reading what they printed is usually the
+    fix, not a new watcher."""
     n = pr or "<pr>"
-    return (
+    text = (
         f"start `gh pr checks {n} --watch` with run_in_background: true (or `gh run watch <run-id>` "
         f"for one workflow run), then open its tail split in the same turn: "
         f"`python3 scripts/kitty-tail-task.py --title 'CI: PR #{n}' --file <its output file> "
         f"--match 'gh pr checks'`, and name its task id in the closing message"
     )
+    if finished:
+        ids = ", ".join(f"`{t}`" for t in finished)
+        text += (
+            f". Watcher {ids} already followed these checks to their end: if nothing was pushed "
+            f"since, CI is not running, so read its output and report what it printed instead"
+        )
+    return text
 
 
 # --- selftest ------------------------------------------------------------------------------------
@@ -315,6 +351,13 @@ CLAIMS = [
     "Checks are still running for PR 717.",
     "717's checks are pending.",
     "The pending checks on #717 are `compiles` and `cargo-test`.",
+    # The PR-state-wait exemption must leave these alone: CI or the PR's checks are the object.
+    "CI is still running on #729.",
+    "Checks are pending on PR #729.",
+    "Waiting for CI on PR 729.",
+    "`b65x3icpl` waits for PR #729's checks.",
+    "Waiting for PR #729 to finish its checks.",
+    "The PR is ready; waiting for its checks to finish on #729.",
 ]
 
 NOT_CLAIMS = [
@@ -363,6 +406,15 @@ NOT_CLAIMS = [
     "`/home/banon/projects/er-mods-rs/.worktrees/remove-docs-agents`.\n\nauthorize commit",
     "The pending authorization for `fix/x` (PR 717) is `authorize commit`.",
     "Two pending commits remain for #717: `a1` and `b2`.",
+    # Verbatim closer: a background poll waits for the PR's draft-to-ready flip, not for CI, which
+    # had already finished green under a completed `gh pr checks 729 --watch`.
+    "Blocked on `bdnk53ksk` (wave-1 test suites). `b65x3icpl` waits for PR #729 to be marked ready.",
+    "`b1234567` waits for PR #729 to merge.",
+    "The poll waits on #729 being marked ready.",
+    "Waiting for PR 729 to leave draft.",
+    "`bx` is waiting for the PR to be merged before cleanup runs.",
+    "It waits for pull request #729 (the docs change) to be approved.",
+    "`b9` waits on PR #729's draft flag.",
 ]
 
 P630, P628, P612 = frozenset({"630"}), frozenset({"628"}), frozenset({"612"})
@@ -545,7 +597,10 @@ def selftest() -> int:
     n += 6
     s = suggestion("630")
     assert "gh pr checks 630 --watch" in s and "kitty-tail-task.py" in s and "run_in_background" in s, s
-    n += 1
+    assert "already followed" not in s, s
+    s = suggestion("630", ["bw630ci1"])
+    assert "`bw630ci1` already followed these checks to their end" in s and "gh pr checks 630 --watch" in s, s
+    n += 2
     print(f"cupcake_ci_running_claim selftest: OK ({n} checks)")
     return 0
 
