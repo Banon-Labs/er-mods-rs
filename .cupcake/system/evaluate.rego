@@ -32,6 +32,7 @@ evaluate := {
 all_halts contains decision if some decision in data.cupcake.policies.builtins.git_pre_check.halt
 all_halts contains decision if some decision in data.cupcake.policies.builtins.protected_paths.halt
 all_halts contains decision if some decision in data.cupcake.policies.builtins.rulebook_security_guardrails.halt
+all_halts contains decision if some decision in data.cupcake.policies.claude.authorize_sha_not_a_tip.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.correction_encoded_first.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.guard_layer_destructive_guard.halt
 all_halts contains decision if some decision in data.cupcake.policies.claude.idle_hold.halt

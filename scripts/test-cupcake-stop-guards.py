@@ -1468,6 +1468,31 @@ CASES = [
         (("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),),
     ),
     Case(
+        "authorize_sha_not_a_tip.jsonl",
+        "a prefix of the tip of no local branch",
+        "the incident: 'authorize e4c790bf1ac9ab5b5b0f47b0b0b3e3baa7e7c0c4', a full sha written out "
+        "from the 8-character prefix of a commit line. No local branch tip starts with it, so the "
+        "push guard would refuse the pasted reply. The evidence verdict is pinned to exit 0, so only "
+        "authorize_sha_not_a_tip can halt it",
+        (("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),),
+    ),
+    Case(
+        "authorize_sha_full_tip.jsonl",
+        None,
+        "the same closer handing over the full sha of a real branch tip (`HEAD`, the tip the "
+        "harness pins) must NOT halt",
+        (("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),),
+    ),
+    Case(
+        "authorize_sha_full_tip.jsonl",
+        "a prefix of the tip of no local branch",
+        "the same full sha when no local branch has that tip (the branch moved on): halts",
+        (
+            ("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),
+            ("CUPCAKE_AUTHORIZE_BRANCH_TIPS_OVERRIDE", f"{'0' * 40} fixture-other\n"),
+        ),
+    ),
+    Case(
         "clean.jsonl",
         None,
         "substantive work, no banned prose -- must NOT halt, or every turn wedges",
@@ -1630,13 +1655,14 @@ def hook_command(event: str) -> list[str]:
 
 
 @functools.lru_cache(maxsize=1)
-def head_commit() -> tuple[str, int]:
-    """`HEAD`'s short hash and committer time, read once per run rather than once per attempt."""
+def head_commit() -> tuple[str, int, str]:
+    """`HEAD`'s short hash, committer time and full hash, read once per run rather than once per
+    attempt."""
     out = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "log", "-1", "--format=%h %ct", "HEAD"],
+        ["git", "-C", str(REPO_ROOT), "log", "-1", "--format=%h %ct %H", "HEAD"],
         capture_output=True, text=True, timeout=10, check=True,
     ).stdout.split()
-    return out[0], int(out[1])
+    return out[0], int(out[1]), out[2]
 
 
 def substitute_head(text: str) -> str:
@@ -1646,18 +1672,20 @@ def substitute_head(text: str) -> str:
     it. A hash written into the fixture would stop resolving once its branch is squash-merged and
     pruned, so the fixture names `HEAD` instead:
       `@@HEAD@@`         the short hash of `HEAD`
+      `@@HEAD_FULL@@`    its full hash
       `@@BEFORE_HEAD@@`  an ISO timestamp one minute before the committer time of `HEAD`
       `@@AFTER_HEAD@@`   an ISO timestamp one minute after it
     """
     if "@@" not in text:
         return text
-    short, epoch = head_commit()
+    short, epoch, full = head_commit()
 
     def iso(seconds: int) -> str:
         return datetime.fromtimestamp(seconds, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     return (
         text.replace("@@HEAD@@", short)
+        .replace("@@HEAD_FULL@@", full)
         .replace("@@BEFORE_HEAD@@", iso(epoch - 60))
         .replace("@@AFTER_HEAD@@", iso(epoch + 60))
     )
@@ -1801,6 +1829,11 @@ def run_hook_once(
         # A stub left in the caller's environment would decide the authorize-run-stamp verdict
         # for every case; only a case that names one gets one.
         env.pop("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", None)
+        # authorize_sha_not_a_tip compares every `authorize <sha>` with the local branch tips. A
+        # fixture names `HEAD` as the tip it hands over, and a CI checkout leaves `HEAD` detached on
+        # a merge commit no branch points at, so every case reads one branch whose tip is `HEAD`.
+        # A case that needs other tips names the variable in its `env`.
+        env["CUPCAKE_AUTHORIZE_BRANCH_TIPS_OVERRIDE"] = f"{head_commit()[2]} fixture-head\n"
         # The same for the tree state the commit-ask signal measures.
         env.pop("CUPCAKE_COMMIT_ASK_TREE_STATE", None)
         # merged_pr_worktree asks GitHub and `git worktree list` about any PR a closer says merged,
