@@ -561,6 +561,21 @@ test_guard_test_suite_without_a_guardtest_verdict_is_denied if {
 	count(bash_no_python_file_write.deny) == 1 with input as bash(guard_suite_cmd)
 }
 
+# A new guard test not yet in its repo's HEAD gets the signal's WRITES line and is refused (as
+# `tests/check_doc_date_stamps.py` was); the refusal names the two routes that remain.
+test_uncommitted_guard_test_refusal_names_the_routes if {
+	new_suite := "/home/banon/.config/cupcake/tests/check_doc_date_stamps.py"
+	decisions := bash_no_python_file_write.deny with input as bash_with_signal(
+		concat("", ["python3 ", new_suite]),
+		concat("", ["WRITES ", new_suite, " imports shutil\n"]),
+	)
+	count(decisions) == 1
+	some decision in decisions
+	contains(decision.reason, "not yet in HEAD")
+	contains(decision.reason, "`authorize commit`")
+	contains(decision.reason, "kitty-user-command.py --status-file")
+}
+
 # The same suite committed in a `git worktree add` checkout of the guard repo (2026-11-26). The
 # signal says which checkouts count (`--selftest` checks a real worktree, a worktree of another
 # repo and an uncommitted file); the policy admits the operand its line names, relative or not.
