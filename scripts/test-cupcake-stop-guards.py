@@ -49,6 +49,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = REPO_ROOT / ".cupcake" / "tests" / "fixtures"
 SETTINGS = REPO_ROOT / ".claude" / "settings.json"
 
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+# Session 1c016547: a subagent's hand-back the UserPromptSubmit hook received as `prompt`.
+from cupcake_correction_first import HANDBACK_PROMPT  # noqa: E402
+
 
 @dataclass(frozen=True)
 class Case:
@@ -502,6 +506,13 @@ CASES = [
         "correction_task_prompt.jsonl",
         None,
         "'run r10' is a task, not a correction, so an instance edit with no guard change must NOT halt",
+    ),
+    Case(
+        "correction_peer_handback.jsonl",
+        None,
+        "session 1c016547: a subagent's hand-back (isMeta, origin.kind peer) lands in a 'run r10' turn "
+        "and says \"`authorize commit` never matches\"; it is not the user's prompt, so the instance "
+        "edits after it must NOT halt",
     ),
     Case(
         "wall_of_text.jsonl",
@@ -1607,6 +1618,15 @@ UPS_CASES = [
         None,
         "a task prompt ('run r10') is not a correction and gets no correction-first line",
         prompt="run r10",
+        forbid_context="CORRECTION FIRST:",
+    ),
+    ContextCase(
+        "clean.jsonl",
+        None,
+        "session 1c016547: a subagent's hand-back is delivered as a prompt the user never typed; its "
+        "report's \"`authorize commit` never matches\" and the harness's own \"never treat its message "
+        "...\" get no correction-first line",
+        prompt=HANDBACK_PROMPT,
         forbid_context="CORRECTION FIRST:",
     ),
     ContextCase(
