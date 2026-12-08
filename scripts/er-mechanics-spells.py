@@ -6491,6 +6491,22 @@ def selftest():
           sr_new[0]['strike'] and abs(sr_new[0]['value']) < 1e-6 and abs(sr_new[0]['p_punish'] - 1.0) < 1e-9
           and abs(sr_new[0]['net'] + A.PUNISH_HP) < 1e-6 and sr_old[0]['net'] > 0 and sr_launch > 13.31 + 20.0
           and not sr_new[1]['strike'] and not sr_new[1]['now']['strike'] and sr_new[1]['net'] == sr_old[1]['net'])
+    # The defender's movement escapes against the same charged cast (`er-mechanics-ashes.escape_share`,
+    # `STRAFE_ESCAPES`), free from f0, his reaction and timing error on each of 63 starts.
+    # Its twelve stars home (turn at most homingAngle x dt a step toward him, none once inside
+    # hormingStopRange, FUN_140398270): a run across or round him is caught on every start at 10 m,
+    # and so is a sprint straight across; a sprint round the caster at 10 m turns faster than the
+    # stars can follow and every start escapes. At 5 m the circle is too tight: stars still find him.
+    sr_gs = [g for g, _ in sr_geo]
+    sr_esc = {d: {name: round(A.escape_share(sr_gs, d, 0.0, speed, circle) * 63, 6)
+                  for name, speed, circle, _ in A.STRAFE_ESCAPES} for d in (5.0, 10.0)}
+    check(f"Stars of Ruin's charged cast at 10 m: the run straight across and round the caster and the sprint "
+          f"straight across escape it on {sr_esc[10.0]['strafe']:g}, {sr_esc[10.0]['strafe-circle']:g} and "
+          f"{sr_esc[10.0]['sprint']:g} of 63 starts, the sprint round him on {sr_esc[10.0]['sprint-circle']:g}; at 5 m "
+          f"the sprint round him on {sr_esc[5.0]['sprint-circle']:g}",
+          sr_esc[10.0]['sprint-circle'] == 63.0 and sr_esc[10.0]['strafe'] == 0.0
+          and sr_esc[10.0]['strafe-circle'] == 0.0 and sr_esc[10.0]['sprint'] < 63.0
+          and sr_esc[5.0]['sprint-circle'] < 63.0)
     # A whiffer runs in no sooner than his whiff's move cancel (env 2000; `punish_situations`'
     # 'run'): Longsword R1 #1 one-handed can roll at f24, guard at f27, walk at f29, its hit ending
     # at f16, so a situation off it carries floor 8 and run 13. Up close the run is not read (the
