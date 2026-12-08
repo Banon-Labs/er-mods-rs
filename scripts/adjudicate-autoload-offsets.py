@@ -1,53 +1,21 @@
-#!/usr/bin/env python3
-"""Adjudicate the unknown-STRUCT autoload field offsets: Cleared, moved, or still-unknown.
+"""The repo's hand-read owner tables for game-struct field offsets.
 
-What makes a clearance valid here
----------------------------------
-Three things at once, and a verdict that has fewer is an annotation, not a clearance:
+A data module: `scripts/check-singleton-field-offsets.py` imports `OWNERS` from it,
+`scripts/attribute-field-offset-owners.py` imports `OWNERS` and `NAMED_WITNESS`, and
+`scripts/find-dead-items.py` counts its mentions of repo constants as uses. Nothing runs it.
 
-  1. A named object, identified independently in both images. That comes from MSVC RTTI
-     (`scripts/rtti-classmap-both.py`), so the class exists in 1.16.2 and in 1.17 as FromSoft's
-     own embedded type descriptor rather than as a guess at a name.
-  2. A base register that provably holds a pointer to that object, tracked from the incoming
-     `this` (the cross-build `clear-fields-by-object.py`, deleted 2026-10-23; the witness rows of
-     `scripts/check-object-field-offsets.py` are re-measured on 2.7.2.0 now).
-  3. A WITNESS: two function bodies that are instruction-for-instruction identical apart from
-     numbers, so a displacement that did not change did not change because the code did not
-     change.
+It used to also adjudicate each unknown-struct autoload offset as cleared, moved or still-unknown
+across 1.16.2 and 1.17, from MSVC RTTI class pairs and cross-build function witnesses. That driver
+read caches nothing in the tree writes any more (the RTTI pairing and witness scripts are gone
+since the repo moved to native 2.7.2.0 rvas), so it was removed. The witness rows of
+`scripts/check-object-field-offsets.py` are what measure an owned offset now.
 
-And one soundness gate on top: the class must be a leaf. In a method of class `C`, `this` may
-point at anything derived from `C`, so a field read through a shared base like
-`DLUT::DLReferenceCountObject` (422 derived classes) or `CS::MenuJob` (131) could belong to any
-of them. A leaf's `this` is unambiguous. Evidence from a base class is reported as
-base-class-evidence and never as cleared.
-
-Ownership
----------
-`OWNERS` below maps a repo constant to its owning class, read out of the doc comment the RE was
-recorded in. Where no owner is stated the constant stays still-unknown with the reason. An
-auto-suggestion is used only when the prose names exactly one leaf class -- and even then the
-verdict prints the class it used, so a wrong owner is visible rather than silent.
-
-Output: `autoload-offset-verdicts.tsv` under the drift out-dir, plus a summary.
+An owner is a class, not a clearance. In a method of class `C`, `this` may point at anything
+derived from `C`, so a field read through a shared base like `DLUT::DLReferenceCountObject` (422
+derived classes) or `CS::MenuJob` (131) could belong to any of them; only a leaf's `this` is
+unambiguous.
 """
 from __future__ import annotations
-
-import argparse
-import collections
-import csv
-import importlib.util
-import json
-import os
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-# The output directory comes from scripts/struct_drift_out.py; `$ER_STRUCT_DRIFT_OUT` overrides
-# it, and so does `--out-dir`.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import struct_drift_out  # noqa: E402 -- the path is set up on the line above
-
-DEFAULT_OUT = struct_drift_out.default_out()
 
 # Owning object per repo constant, read out of the doc comment the RE was recorded in -- never
 # inferred from the number, and never from a class name that merely appears nearby (the same file
@@ -322,13 +290,6 @@ NON_GAME_STRUCT_REASONS = {
     "COFF_OPTIONAL_HEADER_SIZE_FIELD": "PE/COFF header, fixed by the PE/COFF spec",
 }
 
-# An MSVC polymorphic object begins with its 8-byte vfptr, and route B only accepts a witness
-# that stores the class's vtable at `[this + 0]` -- which places that class's own sub-object at
-# offset 0. So for a shared base, evidence from a route other than its own virtual methods is
-# still sound below this bound (the first two machine words are the base's, whatever the dynamic
-# type is), and unsound above it, where the field could belong to any of the derived classes.
-BASE_SUBOBJECT_LIMIT = 0x10
-
 # Constants whose owning object has no vtable of its own, adjudicated instead against one named
 # consumer function: `constant -> (witness label prefix, base register)`, measured by a cross-build
 # witness, never quoted from notes. The object identity here rests on the repo's own RE
@@ -383,219 +344,3 @@ NAMED_WITNESS: dict[str, tuple[str, str]] = {
     "MOVEMAPSTEP_COUNTDOWN_100_OFFSET": ("0x140af7cf0", "rbx"),
     "MOVEMAPSTEP_PAUSE_GAME_128_OFFSET": ("0x140af7cf0", "rbx"),
 }
-
-
-def load_bases(out_dir: Path) -> dict[str, int]:
-    path = out_dir / "rtti-bases.tsv"
-    out: dict[str, int] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("#") or not line.strip():
-            continue
-        name, count = line.split("\t")
-        out[name] = int(count)
-    return out
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
-    ap.add_argument("--selftest", action="store_true")
-    ap.add_argument("--show", default="", help="print only this verdict")
-    args = ap.parse_args()
-    if args.selftest:
-        return selftest(args.out_dir)
-
-    bases = load_bases(args.out_dir)
-    evidence = {c["class"]: c for c in
-                json.loads((args.out_dir / "object-field-evidence.json").read_text())}
-    suggest = {(r["constant"], r["site"]): r
-               for r in json.loads((args.out_dir / "autoload-class-suggest.json").read_text())}
-
-    filecaps = sorted(c for c in evidence if c.endswith("FileCap"))
-
-    def classes_for(name: str):
-        owner = OWNERS.get(name, "")
-        if owner == FILE_CAP_SUBCLASSES:
-            return filecaps, "every concrete FD4FileCap subclass (the base has no vtable of its own)"
-        if isinstance(owner, tuple):
-            return list(owner), "curated: the field is in a shared base, so the classes must agree"
-        if owner is None:
-            return None, "not a game structure"
-        if owner == "":
-            return [], "no owner stated in the constant's doc comment"
-        return [owner], "curated from the constant's own doc comment"
-
-    def bracket(cls: str, offset: int):
-        """A held field below and a held field above, on one base register in one function pair.
-
-        That is the only shape in which a bracket means anything: it says no bytes were inserted
-        between those two fields of this object, so a field lying between them did not move. Held
-        sets pooled across functions or across registers do not support the argument, and pooling
-        them is what made the anonymous version of this worthless.
-        """
-        ev = evidence.get(cls)
-        if not ev:
-            return None
-        for span in ev.get("spans", []):
-            held = span["held"]
-            if held and held[0] < offset < held[-1]:
-                below = max(h for h in held if h < offset)
-                above = min(h for h in held if h > offset)
-                return (f"{cls}: {below:#x} and {above:#x} both held on base {span['base']} in "
-                        f"one function pair ({span['tag']}), so nothing was inserted between "
-                        f"them and {offset:#x} lies inside that span")
-        return None
-
-    def look_up(cls: str, offset: int):
-        """(state, detail) for one class: 'moved', 'held' or None, honouring the base gate."""
-        ev = evidence.get(cls)
-        if ev is None:
-            return None, f"{cls}: no witness set built"
-        derived = bases.get(cls, 0)
-        key = f"{offset:#x}"
-        if derived and offset >= BASE_SUBOBJECT_LIMIT:
-            # Shared base above its own first two words: only its own virtual methods can speak,
-            # because a constructor witness may be a derived class's, with a derived `this`.
-            moved, held = ev["vslot_moved"].get(key), ev["vslot_held"].get(key)
-            route = f"{cls}'s own virtual methods (it is a base of {derived} classes)"
-        else:
-            moved, held = ev["all_moved"].get(key), ev["all_held"].get(key)
-            route = cls if not derived else (
-                f"{cls} (a base of {derived}; {key} is inside its own vfptr/refcount words)")
-        if moved:
-            return "moved", f"{route}: {key} -> " + ", ".join(f"{m:#x}" for m in sorted(set(moved)))
-        if held:
-            hit = next((r for r in ev["rows"] if r["offset"] == offset), None)
-            return "held", (hit["detail"] if hit else f"{route}: held in {held} instruction(s)")
-        return None, (f"{route}: witnessed in {ev['usable_pairs']} paired bodies, none of which "
-                      f"touches {key} through `this`")
-
-    witness_rows = []
-    wpath = args.out_dir / "named-witness-evidence.json"
-    if wpath.is_file():
-        witness_rows = json.loads(wpath.read_text())
-
-    def named_witness(name: str, offset: int):
-        spec = NAMED_WITNESS.get(name)
-        if not spec:
-            return None
-        va, base = spec
-        for w in witness_rows:
-            if w["va_1162"] != va or w["base"] != base:
-                continue
-            for old, new in w["moved"]:
-                if old == offset:
-                    return ("MOVED", f"{w['label']}: base {base} {old:#x} -> {new:#x}")
-            if offset in w["held"]:
-                return ("CLEARED-BY-NAMED-WITNESS",
-                        f"{w['label']}  --  held on base {base} in the pair "
-                        f"{w['va_1162']} -> {w['va_1170']}")
-            held = w["held"]
-            if held and held[0] < offset < held[-1]:
-                below = max(h for h in held if h < offset)
-                above = min(h for h in held if h > offset)
-                return ("CLEARED-BY-BRACKET",
-                        f"{w['label']}  --  {below:#x} and {above:#x} both held on base {base} in "
-                        f"the pair {w['va_1162']} -> {w['va_1170']}, so nothing was inserted "
-                        f"between them and {offset:#x} lies inside that span")
-        return None
-
-    rows = []
-    verdicts = collections.Counter()
-    for (name, site), row in sorted(suggest.items()):
-        offset = int(row["offset"], 16)
-        hit = named_witness(name, offset)
-        if hit:
-            verdict, detail = hit
-            verdicts[verdict] += 1
-            rows.append({"verdict": verdict, "constant": name, "offset": row["offset"],
-                         "owner": "(named consumer function)", "written": row["written"],
-                         "why_owner": "adjudicated against one named consumer function",
-                         "detail": detail, "site": site, "prior": row["verdict"]})
-            continue
-        classes, why = classes_for(name)
-        if classes is None:
-            verdict, detail, owner = "NOT-A-GAME-STRUCT", NON_GAME_STRUCT_REASONS.get(name, "not a game structure"), ""
-        elif not classes:
-            verdict, detail, owner = "STILL-UNKNOWN", why, ""
-        else:
-            owner = ", ".join(classes) if len(classes) <= 3 else f"{len(classes)} FileCap classes"
-            states = [look_up(c, offset) for c in classes]
-            moved = [d for st, d in states if st == "moved"]
-            held = [d for st, d in states if st == "held"]
-            silent = [d for st, d in states if st is None]
-            if moved:
-                verdict, detail = "MOVED", "; ".join(moved[:3])
-            elif held and not silent:
-                verdict, detail = "CLEARED", held[0] + (
-                    f"  [+{len(held) - 1} more classes agree]" if len(held) > 1 else "")
-            elif held and silent:
-                # Some asked classes saw it, some did not. That is not disagreement -- it is
-                # partial coverage -- but it is also not a consensus, so it is not a clearance.
-                verdict = "CLEARED-PARTIAL-CONSENSUS"
-                detail = (f"{len(held)} of {len(classes)} classes witnessed it held, "
-                          f"{len(silent)} had no witness at that offset: {held[0]}")
-            else:
-                braced = next((b for b in (bracket(c, offset) for c in classes) if b), None)
-                if braced:
-                    verdict, detail = "CLEARED-BY-BRACKET", braced
-                else:
-                    verdict, detail = "STILL-UNKNOWN", silent[0] if silent else why
-        verdicts[verdict] += 1
-        rows.append({"verdict": verdict, "constant": name, "offset": row["offset"],
-                     "owner": owner, "written": row["written"], "why_owner": why,
-                     "detail": detail, "site": site, "prior": row["verdict"]})
-
-    dest = args.out_dir / "autoload-offset-verdicts.tsv"
-    with dest.open("w", encoding="utf-8") as fh:
-        fh.write("verdict\tconstant\toffset\towner\twritten\tdetail\tsite\tprior_annotation\n")
-        for r in rows:
-            fh.write("\t".join((r["verdict"], r["constant"], r["offset"], r["owner"],
-                                r["written"], r["detail"].replace("\t", " "), r["site"],
-                                r["prior"])) + "\n")
-    print(f"{len(rows)} autoload UNKNOWN-STRUCT offsets adjudicated -> {dest}\n")
-    for label, count in verdicts.most_common():
-        print(f"  {label:<22} {count}")
-    written = [r for r in rows if r["written"] == "W"]
-    print(f"\nof the {len(written)} that are WRITTEN through:")
-    for label, count in collections.Counter(r["verdict"] for r in written).most_common():
-        print(f"  {label:<22} {count}")
-    if args.show:
-        print()
-        for r in rows:
-            if r["verdict"] == args.show:
-                print(f"{r['constant']} = {r['offset']}  [{r['owner'] or '?'}]"
-                      f"{'  WRITTEN' if r['written'] else ''}\n    {r['detail']}\n    {r['site']}")
-    return 0
-
-
-def selftest(out_dir: Path) -> int:
-    ok = True
-    bases = load_bases(out_dir) if (out_dir / "rtti-bases.tsv").is_file() else {}
-    if not bases:
-        print("SKIP: rtti-bases.tsv absent")
-        return 0
-    # Positive controls on the leaf/base gate, which is what makes a clearance sound.
-    for cls, want_leaf in (("CS::MoveMapStep", True), ("CS::GridControl", True),
-                           ("Scaleform::MemoryFile", True),
-                           ("DLUT::DLReferenceCountObject", False),
-                           ("CS::MenuJob", False), ("CS::MenuWindow", False)):
-        is_leaf = bases.get(cls, 0) == 0
-        if is_leaf != want_leaf:
-            print(f"FAIL: {cls} leaf={is_leaf}, expected {want_leaf}")
-            ok = False
-    if ok:
-        print("ok: 6 leaf/base controls (3 leaves, 3 shared bases)")
-    # MUTATION: if the gate is deleted, a 422-derived base would be treated as a nameable object.
-    if bases.get("DLUT::DLReferenceCountObject", 0) < 100:
-        print("FAIL: mutation guard -- DLReferenceCountObject should have many derived classes")
-        ok = False
-    else:
-        print(f"ok: DLReferenceCountObject has {bases['DLUT::DLReferenceCountObject']} derived "
-              "classes, so its field evidence is unattributable")
-    print("SELFTEST", "PASS" if ok else "FAIL")
-    return 0 if ok else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

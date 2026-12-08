@@ -41,10 +41,7 @@ import sys
 import unicodedata
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-# The API constants and `request` are re-exported: er-npc-planner-link, planner-best-infusions,
-# planner-equip-load and planner-sync-items read them as attributes of this module.
 import planner_api  # noqa: E402
-from planner_api import API, PLANNER, SERVER_FIELDS, SESSION, USER_AGENT, request  # noqa: E402,F401
 
 CATEGORIES = ("bullet", "non-bullet", "melee bullet")
 LEFT_HAND_1 = 3
@@ -289,8 +286,8 @@ def publish(a, slots, set_names, ammo=None):
         s["name"] = spelled
     if ammo:
         ammo = dict(zip(ammo, planner_spelling(list(ammo.values()))))
-    doc = request(f"{API}/{a.base}")
-    for key in SERVER_FIELDS:
+    doc = planner_api.request(f"{planner_api.API}/{a.base}")
+    for key in planner_api.SERVER_FIELDS:
         doc.pop(key, None)
     doc["inventory"] = {"slots": slots, "sorting": {"method": "acquisition", "direction": "asc"}}
     if ammo:
@@ -341,10 +338,10 @@ def publish(a, slots, set_names, ammo=None):
     if not new_id:
         print(f"upload refused: {stored}", file=sys.stderr)
         return 1
-    back = request(f"{API}/{new_id}")
+    back = planner_api.request(f"{planner_api.API}/{new_id}")
     got = [(s["name"], s.get("weaponArt"), s.get("infusion")) for s in back["inventory"]["slots"]]
     sent = [(s["name"], s["weaponArt"], s["infusion"]) for s in slots]
-    print(f"{back['name']}  {PLANNER}{new_id}")
+    print(f"{back['name']}  {planner_api.PLANNER}{new_id}")
     print("read back matches" if got == sent else f"read back differs: {got}")
     print("sets read back:", [s["name"] for s in back["sets"]["weapons"]])
     if a.gear:

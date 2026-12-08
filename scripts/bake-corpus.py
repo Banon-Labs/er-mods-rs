@@ -26,6 +26,9 @@ import argparse, importlib.util, json, os, random, re, shutil, sys, time
 from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from pe_image import pe_timestamp  # noqa: E402 - repo-local, found through the sys.path line above
+
 TSV = os.path.join(HERE, "arxan-thunks.tsv")
 #: PE TimeDateStamp of the 1.16.2 image the thunk corpus was measured on.
 CORPUS_BUILD_STAMP = 0x69E21187
@@ -128,11 +131,10 @@ def main():
     # (2.7.2.0) unless `ER_DEOBF` names another; baking those VAs out of any other build bakes
     # whatever code happens to sit there. No 2.7.2.0 thunk corpus exists, so refuse instead.
     image = bf.DR.find_deobf()
-    with open(image, "rb") as handle:
-        head = handle.read(0x1000)
-    stamp = int.from_bytes(head[int.from_bytes(head[0x3C:0x40], "little") + 8:][:4], "little")
+    stamp = pe_timestamp(image)
     if stamp != CORPUS_BUILD_STAMP:
-        sys.exit(f"{image} is not the 1.16.2 image (PE stamp {stamp:#x}, want "
+        found = "not a PE" if stamp is None else f"PE stamp {stamp:#x}"
+        sys.exit(f"{image} is not the 1.16.2 image ({found}, want "
                  f"{CORPUS_BUILD_STAMP:#x}) that {os.path.basename(TSV)} lists VAs of; "
                  "set ER_DEOBF to the 1.16.2 image")
     rows = read_corpus()

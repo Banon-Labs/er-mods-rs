@@ -504,9 +504,7 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
         'skill_levers', 'skill_table', 'stat_caps'
     ),
     'er-hks-weapon-category-table.py': (
-        'Reader.__init__', 'Reader.i32', 'Reader.take', 'Reader.u32', 'Reader.u64', 'Reader.u8',
-        'Table.__init__', 'Table.as_list', 'Unknown.__init__', 'decode', 'parse_main_function',
-        'run_main_chunk'
+        'Table.__init__', 'Table.as_list', 'Unknown.__init__', 'parse_main_function', 'run_main_chunk'
     ),
     'er-hkx-pose.py': (
         'Animation.__init__', 'Animation.local_tracks', 'Animation.root_motion', 'RagdollBody.__init__',
@@ -662,6 +660,13 @@ STAMP_DEPS: dict[str, tuple[str, ...]] = {
     ),
     'er_corpus.py': (
         'iter_rows', 'kept'
+    ),
+    'er_flver.py': (
+        'bbox', 'counts', 'dummy', 'is_le_flver2'
+    ),
+    'er_hks_chunk.py': (
+        '<class>HksError', '<class>Instr', 'Reader.__init__', 'Reader.string', 'Reader.take', 'Reader.u32',
+        'Reader.u64', 'Reader.u8', 'decode', 'read_constants', 'read_function_head'
     ),
     'er_sibling.py': (
         'load', 'module_key'

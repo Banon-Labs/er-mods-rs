@@ -976,8 +976,8 @@ def _roll():
 #: What `_geometry` keeps on disk, and the sources its numbers come from (`er-mechanics-weapon-embed`
 #: `REACH_SOURCES`, the same reach measurement): a change to any of them names a new file.
 GEO_VERSION = 1
-GEO_SOURCES = ('er-mechanics-reach.py', 'er-mechanics-attacks.py', 'er-hkx-pose.py', 'er-param-read.py',
-               'er-tae-event-scan.py')
+GEO_SOURCES = ('er-mechanics-reach.py', 'er_flver.py', 'er-mechanics-attacks.py', 'er-hkx-pose.py',
+               'er-param-read.py', 'er-tae-event-scan.py')
 _GEO_DISK = {}
 
 

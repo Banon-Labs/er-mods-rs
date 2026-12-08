@@ -46,7 +46,6 @@ import re
 import struct
 import sys
 import urllib.error
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = pathlib.Path(HERE).parent
@@ -380,8 +379,7 @@ load_session = planner_api.load_session
 
 
 def store(doc: dict, update: str, session: dict) -> str:
-    stored = upload.request(upload.API, {"id": update, "data": doc, "gameId": 1, "version": doc["version"]},
-                            headers(session))
+    stored = planner_api.upload(doc, session, update)
     new_id = stored.get("id")
     if not new_id:
         sys.exit(f"upload refused: {stored}")
@@ -390,13 +388,9 @@ def store(doc: dict, update: str, session: dict) -> str:
 
 def make_public(build_id: str, session: dict) -> bool:
     """The planner's `setInventoryVisibility`: `PATCH /inventories/<id>/visibility {isPublic}`."""
-    req = urllib.request.Request(f"{upload.API}/{build_id}/visibility", method="PATCH",
-                                 data=json.dumps({"isPublic": True}).encode(),
-                                 headers={"User-Agent": upload.USER_AGENT, "Content-Type": "application/json",
-                                          **headers(session)})
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            json.load(resp)
+        planner_api.request(f"{planner_api.API}/{build_id}/visibility", {"isPublic": True}, headers(session),
+                            method="PATCH", exit_on_http_error=False)
         return True
     except urllib.error.HTTPError as e:
         print(f"  {build_id}: HTTP {e.code} {e.read()[:200]!r}", file=sys.stderr)
@@ -407,7 +401,7 @@ def account_builds(session: dict) -> list[dict]:
     """Every build the session's account stores: `{id, data, createdAt, isPublic}`."""
     out, page, pages = [], 1, 1
     while page <= pages:
-        listed = upload.request(f"{upload.API}?page={page}", headers=headers(session))
+        listed = planner_api.request(f"{planner_api.API}?page={page}", headers=headers(session))
         out += listed.get("data") or []
         pages = listed.get("pagination", {}).get("pages", 0)
         page += 1
@@ -428,7 +422,7 @@ def upload_all(decoder, cat: Catalogue, index: dict, npc_names: dict[int, str], 
     room = len(everyone)
     if session is not None:
         held = {b["data"].get("name", "") for b in account_builds(session)}
-        limits = upload.request(f"{upload.API.rsplit('/', 1)[0]}/limits", headers=headers(session))
+        limits = planner_api.request(f"{planner_api.API.rsplit('/', 1)[0]}/limits", headers=headers(session))
         room = limits["limits"]["build"] - limits["current"]["inventories"]
         print(f"account holds {limits['current']['inventories']} of {limits['limits']['build']} builds")
     todo = [v for v in everyone if not any(h.startswith(f"{v.name} (") for h in held)]
@@ -448,7 +442,7 @@ def upload_all(decoder, cat: Catalogue, index: dict, npc_names: dict[int, str], 
             continue
         new_id = store(doc, "", session)
         stored.append(new_id)
-        print(f"  {who.name} ({row_id})  {upload.PLANNER}{new_id}" + (f"  [{len(notes)} notes]" if notes else ""))
+        print(f"  {who.name} ({row_id})  {planner_api.PLANNER}{new_id}" + (f"  [{len(notes)} notes]" if notes else ""))
     left = todo[max(room, 0):]
     if left:
         print(f"not uploaded, the account is full: {', '.join(v.name for v in left)}")
@@ -520,6 +514,46 @@ def selftest() -> int:
         check("a short code is refused", False)
     except ValueError:
         check("a short code is refused", True)
+
+    # store and make_public, with urlopen replaced by a recorder: no request leaves the machine.
+    seen = []
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, *a):
+            return b'{"id": "new1"}'
+
+    def fake(req, timeout=None):
+        seen.append((req.get_method(), req.full_url, dict(req.header_items()), json.loads(req.data or "null"),
+                     timeout))
+        if req.full_url.endswith("/refuse/visibility"):
+            raise urllib.error.HTTPError(req.full_url, 403, "no", {}, None)
+        return Reply()
+
+    real = planner_api.urllib.request.urlopen
+    planner_api.urllib.request.urlopen = fake
+    session = {"session": "s", "user": "u"}
+    signed = {"Authorization": "Basic s", "User": "u", "Content-type": "application/json",
+              "User-agent": planner_api.USER_AGENT}
+    try:
+        new_id = store({"version": PLANNER_VERSION, "name": "x"}, "old", session)
+        check("store posts the document over the build it updates, signed by the session",
+              new_id == "new1" and seen[-1] == ("POST", planner_api.API, signed,
+                                                {"id": "old", "data": {"version": PLANNER_VERSION, "name": "x"},
+                                                 "gameId": 1, "version": PLANNER_VERSION}, planner_api.TIMEOUT_S))
+        check("make_public patches the build's visibility",
+              make_public("abc", session) is True
+              and seen[-1] == ("PATCH", f"{planner_api.API}/abc/visibility", signed, {"isPublic": True},
+                               planner_api.TIMEOUT_S))
+        check("a refused make_public returns False instead of ending the run",
+              make_public("refuse", session) is False and seen[-1][0] == "PATCH")
+    finally:
+        planner_api.urllib.request.urlopen = real
     return 1 if failed else 0
 
 
@@ -537,7 +571,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--login-code-file", type=pathlib.Path,
                     help="a file holding the planner's Settings login code; the builds go to that account")
     ap.add_argument("--dry-run", action="store_true", help="print the document, upload nothing")
-    ap.add_argument("--selftest", action="store_true", help="check the face mapping offline")
+    ap.add_argument("--selftest", action="store_true", help="check the face mapping and the planner requests offline")
     a = ap.parse_args(argv)
     if a.selftest:
         return selftest()
@@ -568,10 +602,10 @@ def main(argv: list[str]) -> int:
         print(json.dumps(doc, indent=1, ensure_ascii=False))
         return 0
     new_id = store(doc, a.update, load_session(a.login_code_file))
-    back = upload.request(f"{upload.API}/{new_id}")
+    back = planner_api.request(f"{planner_api.API}/{new_id}")
     sent = back.get("sliders", {}).get("sliders", {})
     same = sent == doc["sliders"]["sliders"]
-    print(f"{back['name']}  {upload.PLANNER}{new_id}")
+    print(f"{back['name']}  {planner_api.PLANNER}{new_id}")
     print(f"  read back: {len(sent)} slider values ({'as sent' if same else 'differ from what was sent'}), "
           f"{len(back['inventory']['slots'])} weapons, {len(back['spells']['slots'])} spells, "
           f"class {back['characterClass']}, keys {len(back)}")

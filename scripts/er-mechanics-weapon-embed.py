@@ -166,8 +166,8 @@ FUN_MAX_SHARE = 0.05
 #: The code that measures a world reach. Reach is geometry and animation, the same at every stat
 #: block, and it was 551 of a 693 s embedding (measured 2026-10-14), so reaches are kept across
 #: runs in a file named for a hash of this code (`default_reach_cache`).
-REACH_SOURCES = ("er-mechanics-weapon-embed.py", "er-mechanics-reach.py", "er-mechanics-attacks.py",
-                 "er-hkx-pose.py", "er-param-read.py", "er-tae-event-scan.py")
+REACH_SOURCES = ("er-mechanics-weapon-embed.py", "er-mechanics-reach.py", "er_flver.py",
+                 "er-mechanics-attacks.py", "er-hkx-pose.py", "er-param-read.py", "er-tae-event-scan.py")
 #: The reach file is rewritten at most this often while weapons are measured, and once at the end.
 REACH_SAVE_S = 10.0
 

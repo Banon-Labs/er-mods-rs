@@ -13,52 +13,37 @@ Standard library only. A site whose key is computed shows `vk=?`; those need a d
 import argparse
 import re
 import struct
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pe_image  # noqa: E402 - repo-local, found through the sys.path line above
 
 KEY_IMPORTS = {"GetAsyncKeyState", "GetKeyState", "GetKeyboardState", "RegisterHotKey"}
 MEMORY_LOADS = rb"\xff\x15|\xff\x25|\x48\x8b[\x05\x0d\x15\x1d\x2d\x35\x3d]|\x4c\x8b[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]"
-
-
-def sections(image):
-    pe = struct.unpack_from("<I", image, 0x3C)[0]
-    count = struct.unpack_from("<H", image, pe + 6)[0]
-    optional = struct.unpack_from("<H", image, pe + 20)[0]
-    out = []
-    for index in range(count):
-        at = pe + 24 + optional + 40 * index
-        virtual_size, rva, raw_size, raw_at = struct.unpack_from("<IIII", image, at + 8)
-        flags = struct.unpack_from("<I", image, at + 36)[0]
-        out.append((rva, virtual_size, raw_at, raw_size, flags))
-    return pe, out
-
-
-def to_offset(secs, rva):
-    for start, virtual_size, raw_at, raw_size, _ in secs:
-        if start <= rva < start + max(virtual_size, raw_size):
-            return rva - start + raw_at
-    return None
 
 
 def c_string(image, at):
     return image[at : at + 128].split(b"\0")[0].decode("latin1")
 
 
-def key_import_slots(image, pe, secs):
-    table_rva = struct.unpack_from("<I", image, pe + 24 + 120)[0]
-    at = to_offset(secs, table_rva)
+def key_import_slots(image, pe):
+    """`{IAT slot rva: import name}` for the key-state imports, from the import directory."""
+    table_rva, _size = pe.directory(pe_image.DIR_IMPORT)
+    at = pe.rva_to_offset(table_rva)
     slots = {}
     while at is not None:
         names, _, _, dll_name, thunks = struct.unpack_from("<IIIII", image, at)
         if not dll_name:
             break
-        walk = to_offset(secs, names or thunks)
+        walk = pe.rva_to_offset(names or thunks)
         index = 0
         while True:
             value = struct.unpack_from("<Q", image, walk + index * 8)[0]
             if not value:
                 break
             if not value >> 63:
-                name = c_string(image, to_offset(secs, value & 0x7FFFFFFF) + 2)
+                name = c_string(image, pe.rva_to_offset(value & 0x7FFFFFFF) + 2)
                 if name in KEY_IMPORTS:
                     slots[thunks + index * 8] = name
             index += 1
@@ -81,14 +66,15 @@ def main():
     args = parser.parse_args()
 
     image = args.dll.read_bytes()
-    pe, secs = sections(image)
-    slots = key_import_slots(image, pe, secs)
+    pe = pe_image.PeImage(image, args.dll)
+    slots = key_import_slots(image, pe)
     print(f"key imports: { {hex(slot): name for slot, name in slots.items()} }")
 
-    for start, _, raw_at, raw_size, flags in secs:
-        if not flags & 0x20000000:
+    for section in pe.sections:
+        if not section.executable:
             continue
-        code = image[raw_at : raw_at + raw_size]
+        start = section.rva
+        code = image[section.raw_off : section.raw_off + section.raw_size]
         for match in re.finditer(MEMORY_LOADS, code):
             operand = match.end()
             if operand + 4 > len(code):

@@ -20,15 +20,18 @@
 //! its neighbours itself. Every other set goes in under `FC_M_0000_<set>` ([`set_prefix`]), for a
 //! retargeted `C[AMSN]` material that names its textures by path ([`body_tpf`]).
 
-use er_tpf::{TEX_TYPE_TEXTURE, TPF_ENCODING_UTF16, TPF_PLATFORM_PC, Tpf, TpfTexture};
+use er_tpf::{
+    D3D10_RESOURCE_DIMENSION_TEXTURE2D, DDPF_ALPHAPIXELS, DDPF_FOURCC, DDS_DXT10_HEADER_SIZE,
+    DDS_HEADER_SIZE, DDS_LEGACY_PIXEL_DATA_OFFSET as DDS_HEADER_END, DDS_MAGIC,
+    DDS_PIXELFORMAT_SIZE, TEX_TYPE_TEXTURE, TPF_DEFAULT_FLAG2, TPF_ENCODING_UTF16, TPF_HEADER_SIZE,
+    TPF_PC_ENTRY_SIZE, TPF_PLATFORM_PC, Tpf, TpfTexture,
+};
 
 use crate::{
     error::{Error, Result},
     flver::source::SourceMaterial,
 };
 
-const FLAG2: u8 = 0x03;
-const DDS_MAGIC: &[u8; 4] = b"DDS ";
 const DDS_MIP_COUNT_OFFSET: usize = 0x1C;
 
 /// One texture a material samples: its name in a TPF and the character whose binder holds it.
@@ -455,7 +458,7 @@ pub fn part_tpf(
     let sources = read_sources(tpfs)?;
     let mut built = Tpf {
         platform: TPF_PLATFORM_PC,
-        flag2: FLAG2,
+        flag2: TPF_DEFAULT_FLAG2,
         encoding: TPF_ENCODING_UTF16,
         textures: Vec::new(),
     };
@@ -619,14 +622,11 @@ fn donor_tpf(
     }
     write_tpf(&Tpf {
         platform: TPF_PLATFORM_PC,
-        flag2: FLAG2,
+        flag2: TPF_DEFAULT_FLAG2,
         encoding: TPF_ENCODING_UTF16,
         textures,
     })
 }
-
-const TPF_HEADER_SIZE: usize = 0x10;
-const TPF_ENTRY_SIZE: usize = 0x14;
 
 /// A PC TPF laid out the way Elden Ring's own are: header, entries, every name, then every
 /// texture's data back to back.
@@ -653,7 +653,7 @@ pub fn write_tpf(tpf: &Tpf) -> Result<Vec<u8>> {
             }
         })
         .collect();
-    let mut name_offset = TPF_HEADER_SIZE + tpf.textures.len() * TPF_ENTRY_SIZE;
+    let mut name_offset = TPF_HEADER_SIZE + tpf.textures.len() * TPF_PC_ENTRY_SIZE;
     let mut data_offset = name_offset + names.iter().map(Vec::len).sum::<usize>();
     let total: usize = tpf.textures.iter().map(|texture| texture.dds.len()).sum();
     let u32_of = |value: usize| u32::try_from(value).map_err(|_| Error::new("TPF exceeds 4 GiB"));
@@ -689,9 +689,6 @@ pub fn write_tpf(tpf: &Tpf) -> Result<Vec<u8>> {
 const ALBEDO_SLOT: &str = "_a";
 const NORMAL_SLOT: &str = "_n";
 const DDS_FOURCC_OFFSET: usize = 0x54;
-const DDS_HEADER_END: usize = 0x80;
-const DX10_HEADER_SIZE: usize = 20;
-const DX10_TEXTURE_2D: u32 = 3;
 
 /// The `DXGI_FORMAT` values this module reads or writes.
 mod dxgi {
@@ -737,10 +734,10 @@ fn as_srgb_albedo(dds: Vec<u8>) -> Vec<u8> {
         }
         _ => return dds,
     };
-    let mut out = Vec::with_capacity(dds.len() + DX10_HEADER_SIZE);
+    let mut out = Vec::with_capacity(dds.len() + DDS_DXT10_HEADER_SIZE);
     out.extend_from_slice(&dds[..DDS_HEADER_END]);
     out[DDS_FOURCC_OFFSET..DDS_FOURCC_OFFSET + 4].copy_from_slice(b"DX10");
-    for value in [srgb_of_legacy, DX10_TEXTURE_2D, 0, 1, 0] {
+    for value in [srgb_of_legacy, D3D10_RESOURCE_DIMENSION_TEXTURE2D, 0, 1, 0] {
         out.extend_from_slice(&value.to_le_bytes());
     }
     out.extend_from_slice(&dds[DDS_HEADER_END..]);
@@ -854,7 +851,7 @@ fn is_bc3(dds: &[u8]) -> bool {
 /// The 16-byte blocks of a BC3 `dds`, after its header.
 fn bc3_blocks(dds: &[u8]) -> Result<&[[u8; BC_BLOCK]]> {
     let start = if dds.get(DDS_FOURCC_OFFSET..DDS_FOURCC_OFFSET + 4) == Some(b"DX10".as_slice()) {
-        DDS_HEADER_END + DX10_HEADER_SIZE
+        DDS_HEADER_END + DDS_DXT10_HEADER_SIZE
     } else {
         DDS_HEADER_END
     };
@@ -890,7 +887,6 @@ fn as_er_albedo(dds: Vec<u8>) -> Result<Vec<u8>> {
 /// `dwPitchOrLinearSize` and the pixel format's flags in a DDS header.
 const DDS_LINEAR_SIZE_OFFSET: usize = 0x14;
 const DDS_PIXEL_FORMAT_FLAGS_OFFSET: usize = 0x50;
-const DDPF_ALPHAPIXELS: u32 = 0x1;
 
 /// A specular map in the format Elden Ring's parts give their `_3m`, legacy `DXT1`.
 ///
@@ -1098,10 +1094,7 @@ fn tpf_format_byte(dds: &[u8]) -> Result<u8> {
 /// Edge length of a generated stand-in map, with a full mip chain under it.
 const GENERATED_SIZE: u32 = 64;
 const DDSD_CAPS_HEIGHT_WIDTH_PIXELFORMAT_MIPMAPCOUNT_LINEARSIZE: u32 = 0x000A_1007;
-const DDPF_FOURCC: u32 = 0x4;
 const DDSCAPS_COMPLEX_TEXTURE_MIPMAP: u32 = 0x0040_1008;
-const DDS_HEADER_SIZE: u32 = 124;
-const DDS_PIXEL_FORMAT_SIZE: u32 = 32;
 
 /// A zero `_3m` for a material with no specular map: legacy DXT1, every block black, the same
 /// header shape c2280's own `_s` has.
@@ -1141,7 +1134,7 @@ fn generated_dds(fourcc: &[u8; 4], dxgi_format: Option<u32>, block: &[u8]) -> Ve
     let mips = GENERATED_SIZE.ilog2() + 1;
     let blocks_at = |level: u32| ((GENERATED_SIZE >> level).div_ceil(4)).pow(2) as usize;
     let mut out = Vec::new();
-    out.extend_from_slice(DDS_MAGIC);
+    out.extend_from_slice(&DDS_MAGIC.to_le_bytes());
     for value in [
         DDS_HEADER_SIZE,
         DDSD_CAPS_HEIGHT_WIDTH_PIXELFORMAT_MIPMAPCOUNT_LINEARSIZE,
@@ -1154,7 +1147,7 @@ fn generated_dds(fourcc: &[u8; 4], dxgi_format: Option<u32>, block: &[u8]) -> Ve
         out.extend_from_slice(&value.to_le_bytes());
     }
     out.resize(DDS_HEADER_END - 0x34, 0);
-    for value in [DDS_PIXEL_FORMAT_SIZE, DDPF_FOURCC] {
+    for value in [DDS_PIXELFORMAT_SIZE, DDPF_FOURCC] {
         out.extend_from_slice(&value.to_le_bytes());
     }
     out.extend_from_slice(fourcc);
@@ -1162,7 +1155,7 @@ fn generated_dds(fourcc: &[u8; 4], dxgi_format: Option<u32>, block: &[u8]) -> Ve
     out.extend_from_slice(&DDSCAPS_COMPLEX_TEXTURE_MIPMAP.to_le_bytes());
     out.resize(DDS_HEADER_END, 0);
     if let Some(format) = dxgi_format {
-        for value in [format, DX10_TEXTURE_2D, 0, 1, 0] {
+        for value in [format, D3D10_RESOURCE_DIMENSION_TEXTURE2D, 0, 1, 0] {
             out.extend_from_slice(&value.to_le_bytes());
         }
     }
@@ -1176,7 +1169,7 @@ fn generated_dds(fourcc: &[u8; 4], dxgi_format: Option<u32>, block: &[u8]) -> Ve
 
 /// `dwMipMapCount` out of a DDS header, at least one.
 fn dds_mip_count(dds: &[u8]) -> Result<u8> {
-    if dds.get(..4) != Some(DDS_MAGIC.as_slice()) {
+    if dds.get(..4) != Some(DDS_MAGIC.to_le_bytes().as_slice()) {
         return Err(Error::new("a DSR texture is not a DDS file"));
     }
     let count = crate::bytes::u32_le(dds, DDS_MIP_COUNT_OFFSET)?;
@@ -1263,7 +1256,7 @@ mod tests {
 
     fn bc3_dds(header: &[u8; 4], format: Option<u32>, blocks: &[[u8; BC_BLOCK]]) -> Vec<u8> {
         let mut dds = vec![0; DDS_HEADER_END];
-        dds[..4].copy_from_slice(DDS_MAGIC);
+        dds[..4].copy_from_slice(&DDS_MAGIC.to_le_bytes());
         dds[DDS_MIP_COUNT_OFFSET..DDS_MIP_COUNT_OFFSET + 4].copy_from_slice(&1_u32.to_le_bytes());
         let size = (blocks.len() * BC_BLOCK) as u32;
         dds[DDS_LINEAR_SIZE_OFFSET..DDS_LINEAR_SIZE_OFFSET + 4]
@@ -1272,7 +1265,7 @@ mod tests {
             .copy_from_slice(&(DDPF_FOURCC | DDPF_ALPHAPIXELS).to_le_bytes());
         dds[DDS_FOURCC_OFFSET..DDS_FOURCC_OFFSET + 4].copy_from_slice(header);
         if let Some(format) = format {
-            for value in [format, DX10_TEXTURE_2D, 0, 1, 0] {
+            for value in [format, D3D10_RESOURCE_DIMENSION_TEXTURE2D, 0, 1, 0] {
                 dds.extend_from_slice(&value.to_le_bytes());
             }
         }
@@ -1365,7 +1358,7 @@ mod tests {
     fn a_bc3_albedo_becomes_bc7_srgb_that_draws_the_same_texels() {
         let blocks = bc3_test_blocks();
         for (input, header_growth) in [
-            (bc3_dds(b"DXT5", None, &blocks), DX10_HEADER_SIZE),
+            (bc3_dds(b"DXT5", None, &blocks), DDS_DXT10_HEADER_SIZE),
             (bc3_dds(b"DX10", Some(dxgi::BC3_UNORM_SRGB), &blocks), 0),
         ] {
             let out = as_er_albedo(input.clone()).unwrap();
@@ -1376,7 +1369,7 @@ mod tests {
                 dxgi::BC7_UNORM_SRGB
             );
             assert_eq!(tpf_format_byte(&out).unwrap(), 102);
-            let converted = out[DDS_HEADER_END + DX10_HEADER_SIZE..]
+            let converted = out[DDS_HEADER_END + DDS_DXT10_HEADER_SIZE..]
                 .as_chunks::<BC_BLOCK>()
                 .0;
             for (index, (bc3, bc7)) in blocks.iter().zip(converted).enumerate() {
@@ -1450,13 +1443,13 @@ mod tests {
             (flat_mask(), b"DXT1", 0, 8),
             (flat_normal(), b"DX10", 107, 16),
         ] {
-            assert_eq!(&dds[..4], DDS_MAGIC);
+            assert_eq!(&dds[..4], &DDS_MAGIC.to_le_bytes());
             assert_eq!(&dds[DDS_FOURCC_OFFSET..DDS_FOURCC_OFFSET + 4], fourcc);
             assert_eq!(dds_mip_count(&dds).unwrap(), 7, "64, 32, 16, 8, 4, 2, 1");
             assert_eq!(tpf_format_byte(&dds).unwrap(), format);
             let header = DDS_HEADER_END
                 + if fourcc == b"DX10" {
-                    DX10_HEADER_SIZE
+                    DDS_DXT10_HEADER_SIZE
                 } else {
                     0
                 };
@@ -1464,12 +1457,12 @@ mod tests {
             assert_eq!(crate::bytes::u32_le(&dds, 4).unwrap(), DDS_HEADER_SIZE);
         }
         assert!(flat_mask()[DDS_HEADER_END..].iter().all(|&b| b == 0));
-        assert_eq!(flat_normal()[DDS_HEADER_END + DX10_HEADER_SIZE], 0x80);
+        assert_eq!(flat_normal()[DDS_HEADER_END + DDS_DXT10_HEADER_SIZE], 0x80);
     }
 
     fn dds(mips: u32, fill: u8) -> Vec<u8> {
         let mut bytes = vec![fill; 0x80 + 16];
-        bytes[..4].copy_from_slice(DDS_MAGIC);
+        bytes[..4].copy_from_slice(&DDS_MAGIC.to_le_bytes());
         bytes[DDS_MIP_COUNT_OFFSET..DDS_MIP_COUNT_OFFSET + 4].copy_from_slice(&mips.to_le_bytes());
         bytes
     }
@@ -1500,7 +1493,7 @@ mod tests {
     fn source_tpf(textures: Vec<TpfTexture>) -> Vec<u8> {
         Tpf {
             platform: TPF_PLATFORM_PC,
-            flag2: FLAG2,
+            flag2: TPF_DEFAULT_FLAG2,
             encoding: TPF_ENCODING_UTF16,
             textures,
         }
@@ -1964,7 +1957,7 @@ mod tests {
     fn every_name_precedes_every_texture_payload() {
         let tpf = Tpf {
             platform: TPF_PLATFORM_PC,
-            flag2: FLAG2,
+            flag2: TPF_DEFAULT_FLAG2,
             encoding: TPF_ENCODING_UTF16,
             textures: ["A_a", "A_n"]
                 .iter()

@@ -102,7 +102,7 @@ import er_frida  # noqa: E402 -- sibling module, found through the line above
 #: not merely that the new build boots. `scripts/locate-ersc-entry-points.py` is the measurement.
 MEASURED_ERSC_VERSION = "1.9.9"
 
-GADGET = "127.0.0.1:27042"
+GADGET = er_frida.DEFAULT_ENDPOINT
 DEFAULT_OUT = (
     "/tmp/claude-1000/-home-banon-projects-er-mods-rs/"
     "fdd5f467-bf36-402d-bbcd-6defe1f4d0b7/scratchpad/ersc-session-trace.jsonl"

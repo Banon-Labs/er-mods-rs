@@ -115,6 +115,7 @@ def pair_files(args, mode: str) -> list[Path]:
 # it, and so does `--out-dir`.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import struct_drift_out  # noqa: E402 -- the path is set up on the line above
+import pe_image  # noqa: E402 -- same
 from repo_source_scan import rust_source_files  # noqa: E402 -- same
 
 DEFAULT_OUT = struct_drift_out.default_out()
@@ -151,19 +152,14 @@ class Image:
     def __init__(self, path: Path):
         self.path = path
         self.data = path.read_bytes()
-        pe = struct.unpack_from("<I", self.data, 0x3C)[0]
-        if self.data[pe : pe + 4] != b"PE\0\0":
-            raise SystemExit(f"{path}: not a PE image")
-        nsec = struct.unpack_from("<H", self.data, pe + 6)[0]
-        optsz = struct.unpack_from("<H", self.data, pe + 20)[0]
-        off = pe + 24 + optsz
+        try:
+            image = pe_image.PeImage(self.data, path)
+        except pe_image.PeError:
+            raise SystemExit(f"{path}: not a PE image") from None
         self.sections: dict[str, tuple[int, int]] = {}
-        for i in range(nsec):
-            entry = self.data[off + i * 40 : off + (i + 1) * 40]
-            name = entry[:8].rstrip(b"\0").decode("latin1")
-            vsz, va, rsz, _raw = struct.unpack_from("<IIII", entry, 8)
+        for section in image.sections:
             # Two sections can share the name ".text"; the first is the real one.
-            self.sections.setdefault(name, (va, max(vsz, rsz)))
+            self.sections.setdefault(section.name, (section.rva, section.size))
 
     def function_ends(self) -> dict[int, int]:
         """start_rva -> end_rva for every RUNTIME_FUNCTION in `.pdata`.

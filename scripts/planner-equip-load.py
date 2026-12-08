@@ -31,7 +31,7 @@ def _sibling(name: str):
 
 link = _sibling("er-npc-planner-link")
 OPT = _sibling("er-builds-optimize")
-RES, EMBED, upload = OPT.RES, OPT.EMBED, link.upload
+RES, EMBED = OPT.RES, OPT.EMBED
 NPC_EXPORT = re.compile(r"\(\d{4,}\)$")
 LOGIN_CODE = planner_api.LOGIN_CODE
 
@@ -71,7 +71,7 @@ def main() -> int:
     tiers: dict = {}
     rows = []
     for b in builds:
-        doc = upload.request(f"{upload.API}/{b['id']}")
+        doc = planner_api.request(f"{planner_api.API}/{b['id']}")
         r = load(doc)
         tiers[r["tier"]] = tiers.get(r["tier"], 0) + 1
         if every or r["tier"] in ("heavy", "overloaded"):

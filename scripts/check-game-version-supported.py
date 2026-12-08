@@ -45,6 +45,9 @@ import struct
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pe_image  # noqa: E402 - repo-local, found through the sys.path line above
+
 # The `match (lang_id, version)` arms in the sibling's rva.rs.  Parsed, never
 # assumed: the whole point is to read what the code actually accepts.
 VERSION_ARM = re.compile(r'\(\s*LANG_ID_(?:EN|JP)\s*,\s*"([0-9]+(?:\.[0-9]+)*)"\s*\)')
@@ -76,25 +79,14 @@ def _sections(data: bytes) -> tuple[list[tuple[str, int, int, int]], int]:
     """Return (name, va, vsize, raw_ptr) per section, plus the resource dir RVA."""
     if data[:2] != b"MZ":
         raise Unreadable("not a PE image (no MZ)")
-    pe = _u32(data, 0x3C)
-    if data[pe : pe + 4] != b"PE\0\0":
-        raise Unreadable("not a PE image (no PE signature)")
-    nsec = _u16(data, pe + 6)
-    optsz = _u16(data, pe + 20)
-    opt = pe + 24
-    magic = _u16(data, opt)
-    if magic != 0x20B:
-        raise Unreadable(f"not a PE32+ image (optional header magic {magic:#06x})")
-    # Data directory 2 is the resource table; it starts 0x70 into a PE32+
-    # optional header, and each entry is (rva, size).
-    res_rva = _u32(data, opt + 0x70 + 2 * 8)
-    off = opt + optsz
-    out = []
-    for i in range(nsec):
-        e = data[off + i * 40 : off + (i + 1) * 40]
-        name = e[:8].rstrip(b"\0").decode("latin1")
-        vsz, va, rsz, rp = struct.unpack_from("<IIII", e, 8)
-        out.append((name, va, max(vsz, rsz), rp))
+    try:
+        image = pe_image.PeImage(data)
+    except pe_image.PeError as err:
+        raise Unreadable(f"not a PE image (no PE signature): {err}") from err
+    if image.magic != pe_image.MAGIC_PE32_PLUS:
+        raise Unreadable(f"not a PE32+ image (optional header magic {image.magic:#06x})")
+    res_rva, _res_size = image.directory(pe_image.DIR_RESOURCE)
+    out = [(s.name, s.rva, s.size, s.raw_off) for s in image.sections]
     return out, res_rva
 
 

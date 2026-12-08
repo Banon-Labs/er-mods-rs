@@ -1,11 +1,6 @@
 [workspace]
 members = [
   "crates/er-quickload",
-  # Offline answer to the exact question the DLL now asks before it will wait on a Continue slot:
-  # which character slots does this save container actually hold? Same parser
-  # (`er_save_loader::bnd4::active_character_slots`), so a runtime refusal can be predicted and
-  # reviewed without launching the game. Host-buildable and game-free.
-  "tools/er-slot-truth",
   # Prints the shipped default text of the two settings files whose content is computed in Rust
   # rather than written as a literal, so the installer's settings walkthrough offers the bytes
   # the DLLs actually write instead of a second spelling of them. Feeds

@@ -7,7 +7,9 @@ own opcode numbering and 7-bit opcodes.  This tool parses the whole chunk
 (every function prototype, its constants, instructions and debug info) and
 then reports every call that sets the player's turn speed.
 
-Layout, each piece checked against the file itself (see `--selftest`):
+Layout, each piece checked against the file itself (see `--selftest`). The function
+head, the constant table and the instruction fields are read by `er_hks_chunk.py`,
+which `er-hks-weapon-category-table.py` shares:
 
   header   "\\x1bLua" 0x51 0x0e endian=0(big) int=4 size_t=8 instr=4 number=4
            integral=0 flags(1) pad(1) typecount(u32) {id u32, len u32, name}
@@ -37,6 +39,10 @@ import os
 import struct
 import sys
 from dataclasses import dataclass, field
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_hks_chunk  # noqa: E402  the chunk reader er-hks-weapon-category-table shares
+from er_hks_chunk import Reader  # noqa: E402
 
 DEFAULT_FILE = os.environ.get(
     "ER_HKS_FILE",
@@ -72,37 +78,11 @@ CALL_OPS = {OP[n] for n in ("CALL_I", "CALL_C", "CALL_M", "CALL", "CALL_I_R1",
                              "TAILCALL", "TAILCALL_I_R1")}
 
 
-class ParseError(Exception):
-    pass
+ParseError = er_hks_chunk.HksError
 
 
-@dataclass
-class Instr:
-    raw: int
-
-    @property
-    def op(self) -> int:
-        return self.raw >> 25
-
-    @property
-    def a(self) -> int:
-        return self.raw & 0xFF
-
-    @property
-    def b(self) -> int:
-        return (self.raw >> 17) & 0xFF
-
-    @property
-    def c(self) -> int:
-        return (self.raw >> 8) & 0x1FF
-
-    @property
-    def bx(self) -> int:
-        return (self.raw >> 8) & 0x1FFFF
-
-    @property
-    def sbx(self) -> int:
-        return self.bx - 0xFFFF
+class Instr(er_hks_chunk.Instr):
+    """The shared instruction with its opcode's name in this tool's numbering."""
 
     @property
     def name(self) -> str:
@@ -128,54 +108,10 @@ class Func:
     index: int = -1
 
 
-class Reader:
-    def __init__(self, data: bytes):
-        self.d = data
-        self.p = 0
-
-    def u8(self) -> int:
-        if self.p + 1 > len(self.d):
-            raise ParseError(f"eof reading u8 at {self.p:#x}")
-        v = self.d[self.p]
-        self.p += 1
-        return v
-
-    def u32(self) -> int:
-        if self.p + 4 > len(self.d):
-            raise ParseError(f"eof reading u32 at {self.p:#x}")
-        v = struct.unpack_from(">I", self.d, self.p)[0]
-        self.p += 4
-        return v
-
-    def u64(self) -> int:
-        if self.p + 8 > len(self.d):
-            raise ParseError(f"eof reading u64 at {self.p:#x}")
-        v = struct.unpack_from(">Q", self.d, self.p)[0]
-        self.p += 8
-        return v
-
-    def f32(self) -> float:
-        v = struct.unpack_from(">f", self.d, self.p)[0]
-        self.p += 4
-        return v
-
-    def string(self) -> str | None:
-        n = self.u64()
-        if n == 0:
-            return None
-        if n > 1 << 20 or self.p + n > len(self.d):
-            raise ParseError(f"implausible string length {n} at {self.p - 8:#x}")
-        raw = self.d[self.p:self.p + n]
-        self.p += n
-        if raw[-1] != 0:
-            raise ParseError(f"string at {self.p - n:#x} not NUL-terminated")
-        return raw[:-1].decode("utf-8", errors="strict")
-
-
 def parse_header(r: Reader) -> dict:
-    if r.d[:5] != b"\x1bLuaQ":
+    if r.data[:5] != b"\x1bLuaQ":
         raise ParseError("not a Lua 5.1 / HKS chunk")
-    r.p = 5
+    r.pos = 5
     fmt, endian, isz, ssz, insz, nsz, integral, flags, _pad = (r.u8() for _ in range(9))
     if (endian, isz, ssz, insz, nsz) != (0, 4, 8, 4, 4):
         raise ParseError(f"unexpected sizes {(endian, isz, ssz, insz, nsz)}")
@@ -184,45 +120,21 @@ def parse_header(r: Reader) -> dict:
     for _ in range(ntypes):
         tid = r.u32()
         n = r.u32()
-        types[tid] = r.d[r.p:r.p + n - 1].decode()
-        r.p += n
+        types[tid] = r.data[r.pos:r.pos + n - 1].decode()
+        r.pos += n
     return {"format": fmt, "flags": flags, "integral": integral, "types": types}
 
 
 def parse_func(r: Reader) -> Func:
-    off = r.p
-    upvals = r.u32()
-    params = r.u32()
-    vararg = r.u8()
-    framesize = r.u32()
-    r.u32()  # unknown, zero in every function seen
-    ninstr = r.u32()
-    if ninstr > 1 << 20:
-        raise ParseError(f"implausible instruction count {ninstr} at {off:#x}")
-    r.p = (r.p + 3) & ~3
-    instrs = [Instr(v) for v in struct.unpack_from(f">{ninstr}I", r.d, r.p)]
-    r.p += 4 * ninstr
-    nconst = r.u32()
-    consts: list = []
-    for _ in range(nconst):
-        t = r.u8()
-        if t == 0:
-            consts.append(None)
-        elif t == 1:
-            consts.append(bool(r.u8()))
-        elif t == 3:
-            consts.append(r.f32())
-        elif t == 4:
-            s = r.string()
-            consts.append(_Str(s if s is not None else ""))
-        elif t in (2, 11):
-            consts.append(("ui64", r.u64()))
-        else:
-            raise ParseError(f"unknown constant type {t} at {r.p - 1:#x}")
+    off = r.pos
+    upvals, params, vararg, framesize, words = er_hks_chunk.read_function_head(r)
+    instrs = [Instr(v) for v in words]
+    # The header admits only a 4-byte number (`parse_header`); tags 2 and 11 read as u64.
+    consts = er_hks_chunk.read_constants(r, 4, wide=True, string=_Str)
     f = Func(off, upvals, params, vararg, framesize, instrs, consts)
     hasdebug = r.u32()
     if hasdebug not in (0, 1):
-        raise ParseError(f"debug flag {hasdebug} at {r.p - 4:#x}")
+        raise ParseError(f"debug flag {hasdebug} at {r.pos - 4:#x}")
     if hasdebug:
         nlines = r.u32()
         nlocals = r.u32()
@@ -240,7 +152,7 @@ def parse_func(r: Reader) -> Func:
             r.string()
     nchild = r.u32()
     if nchild > 1 << 16:
-        raise ParseError(f"implausible child count {nchild} at {r.p - 4:#x}")
+        raise ParseError(f"implausible child count {nchild} at {r.pos - 4:#x}")
     for _ in range(nchild):
         c = parse_func(r)
         c.parent = f
@@ -260,7 +172,7 @@ def parse_file(path: str):
     # Every chunk ends in a 12-byte tail after the main prototype; in c0000.hks
     # it is u32 1 then eight zero bytes.  Its meaning is not established, so it
     # is returned raw and the selftest pins its shape across all scripts.
-    return data, r.p, hdr, main
+    return data, r.pos, hdr, main
 
 
 def walk(f: Func):

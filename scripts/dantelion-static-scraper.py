@@ -30,6 +30,9 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pe_image  # noqa: E402 - repo-local, found through the sys.path line above
+
 IMAGE_NAME = "eldenring-deobf-1.17.2.bin"
 
 
@@ -99,25 +102,24 @@ class MappedPeImage:
         self.path = path
         self.image_base = image_base
         self.data = path.read_bytes()
-        self.sections = self._parse_sections()
-
-    def _parse_sections(self) -> list[Section]:
         if len(self.data) < 0x200 or self.data[:2] != b"MZ":
             raise ValueError(f"{self.path} is not a PE/MZ image")
-        pe_offset = struct.unpack_from("<I", self.data, 0x3C)[0]
-        if self.data[pe_offset : pe_offset + 4] != b"PE\0\0":
-            raise ValueError(f"{self.path} has no PE signature")
-        section_count = struct.unpack_from("<H", self.data, pe_offset + 6)[0]
-        optional_header_size = struct.unpack_from("<H", self.data, pe_offset + 20)[0]
-        section_table = pe_offset + 24 + optional_header_size
-        sections: list[Section] = []
-        for index in range(section_count):
-            entry = section_table + index * 40
-            name = self.data[entry : entry + 8].split(b"\0", maxsplit=1)[0].decode("ascii", errors="replace")
-            virtual_size, virtual_address = struct.unpack_from("<II", self.data, entry + 8)
-            start_va = self.image_base + virtual_address
-            sections.append(Section(name=name, start_va=start_va, end_va=start_va + virtual_size))
-        return sections
+        try:
+            pe = pe_image.PeImage(self.data, path)
+        except pe_image.PeError as err:
+            raise ValueError(f"{self.path} has no PE signature: {err}") from err
+        #: The COFF TimeDateStamp, which picks the committed RTTI classmap (`RTTI_BY_STAMP`).
+        self.timestamp = pe.timestamp
+        # A section here ends at its virtual size, not pe_image's max(virtual, raw) extent: the
+        # scans below walk `.text` code, and a raw tail past the virtual end is file padding.
+        self.sections = [
+            Section(
+                name=s.name.split("\0", maxsplit=1)[0],
+                start_va=self.image_base + s.rva,
+                end_va=self.image_base + s.rva + s.vsize,
+            )
+            for s in pe.sections
+        ]
 
     def section_ranges(self, name: str) -> Iterator[tuple[int, int]]:
         for section in self.sections:
@@ -554,8 +556,7 @@ def main(argv: list[str] | None = None) -> int:
     image = MappedPeImage(args.image)
     rtti_path = args.rtti
     if rtti_path is None:
-        stamp = struct.unpack_from("<I", image.data, struct.unpack_from("<I", image.data, 0x3C)[0] + 8)[0]
-        rtti_path = RTTI_BY_STAMP.get(stamp)
+        rtti_path = RTTI_BY_STAMP.get(image.timestamp)
     rtti = load_rtti(rtti_path) if rtti_path is not None else {}
     if args.command == "dlmethod":
         rows = scan_dlmethod(image, rtti, args.limit)

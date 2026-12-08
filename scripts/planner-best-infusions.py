@@ -259,7 +259,7 @@ def main() -> int:
     if not a.build:
         ap.error("a build id or link is required")
     bid = build_id(a.build)
-    doc = UPLOAD.request(f"{UPLOAD.API}/{bid}")
+    doc = planner_api.request(f"{planner_api.API}/{bid}")
     stats = attacker(doc)
     two = bool(doc.get("is2h")) if a.two is None else a.two
     dfn, scope = defender(a.rl, a.window, a.defender_end, a.end_window)
@@ -280,12 +280,11 @@ def main() -> int:
     for k in SERVER_FIELDS:
         doc.pop(k, None)
     session = LINK.load_session(LOGIN_CODE)
-    stored = UPLOAD.request(UPLOAD.API, {"id": bid, "data": doc, "gameId": 1, "version": doc.get("version")},
-                            LINK.headers(session))
-    back = UPLOAD.request(f"{UPLOAD.API}/{bid}")
+    stored = planner_api.upload(doc, session, bid)
+    back = planner_api.request(f"{planner_api.API}/{bid}")
     got = [(s["name"], s.get("infusion"), s.get("weaponArt")) for s in back["inventory"]["slots"]]
     ok = stored.get("id") == bid and got == want
-    print(f"{'stored' if ok else 'STORE FAILED'}: {UPLOAD.PLANNER}{bid}")
+    print(f"{'stored' if ok else 'STORE FAILED'}: {planner_api.PLANNER}{bid}")
     return 0 if ok else 1
 
 

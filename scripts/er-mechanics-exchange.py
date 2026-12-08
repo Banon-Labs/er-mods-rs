@@ -396,7 +396,8 @@ def _corpus_builds(mirror: Path, rl_lo: int, rl_hi: int) -> tuple[list[dict], Co
 
 #: Modules whose output the cached pool holds: a change to any of them rebuilds it, so the pool
 #: and the scored slots never read different frames.
-POOL_SOURCES = ("er-mechanics-exchange.py", "er-mechanics-reach.py", "er-mechanics-attacks.py", "er_corpus.py",
+POOL_SOURCES = ("er-mechanics-exchange.py", "er-mechanics-reach.py", "er_flver.py", "er-mechanics-attacks.py",
+                "er_corpus.py",
                 # `follow`: the true-combo table's rows (`follow_up`, `_follow_rows`).
                 "er-mechanics-true-combo-sweep.py", "er-mechanics-combo.py", "er-mechanics-frame-advantage.py")
 

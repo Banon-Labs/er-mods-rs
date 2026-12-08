@@ -48,7 +48,7 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import er_frida  # noqa: E402 -- sibling module, found through the line above
 
-GADGET = "127.0.0.1:27042"
+GADGET = er_frida.DEFAULT_ENDPOINT
 DEFAULT_OUT = (
     "/tmp/claude-1000/-home-banon-projects-er-mods-rs/"
     "fdd5f467-bf36-402d-bbcd-6defe1f4d0b7/scratchpad/steam-vtable-trace.jsonl"

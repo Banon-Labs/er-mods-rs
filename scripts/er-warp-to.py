@@ -57,7 +57,10 @@ import re
 import sys
 import time
 
-ENDPOINT = os.environ.get("ER_FRIDA_ENDPOINT", "127.0.0.1:27042")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_frida  # noqa: E402 -- sibling module, found through the line above
+
+ENDPOINT = er_frida.DEFAULT_ENDPOINT
 AGENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frida", "warp-to-point.js")
 BLOCK_NAME = re.compile(r"^m(\d{2})_(\d{2})_(\d{2})_(\d{2})$")
 # Ceiling on any single blocking wait for an agent message.
@@ -111,9 +114,6 @@ def attach(messages: queue.Queue):
 
     Every agent message goes onto `messages`. Returns (session, script, pid).
     """
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import er_frida
-
     dev = er_frida.device(ENDPOINT)
     pid = er_frida.find_game_bounded(dev)
     if pid is None:

@@ -12,6 +12,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import er_run_lib  # noqa: E402
 import er_sibling  # noqa: E402
+import pe_image  # noqa: E402
 
 RP = er_sibling.load("regulation-params.py")
 
@@ -246,33 +247,20 @@ def load_matchmaking_tables(
 
 
 def parse_pe_layout(data: bytes) -> PeLayout | None:
+    """The image base and section table, or None for anything malformed, so that `scan_executable`
+    falls back to raw offsets instead of failing."""
     if len(data) < 0x40 or data[:2] != b"MZ":
         return None
-    pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
-    if pe_offset + 0x18 > len(data) or data[pe_offset:pe_offset + 4] != b"PE\0\0":
+    try:
+        image = pe_image.PeImage(data)
+    except (pe_image.PeError, struct.error):
         return None
-    coff = pe_offset + 4
-    number_of_sections = struct.unpack_from("<H", data, coff + 2)[0]
-    optional_size = struct.unpack_from("<H", data, coff + 16)[0]
-    optional_offset = coff + 20
-    if optional_offset + optional_size > len(data):
+    if image.optional_offset + image.optional_size > len(data):
         return None
-    magic = struct.unpack_from("<H", data, optional_offset)[0]
-    if magic == 0x20B:
-        image_base = struct.unpack_from("<Q", data, optional_offset + 0x18)[0]
-    elif magic == 0x10B:
-        image_base = struct.unpack_from("<I", data, optional_offset + 0x1C)[0]
-    else:
+    if image.magic not in (pe_image.MAGIC_PE32, pe_image.MAGIC_PE32_PLUS):
         return None
-    section_offset = optional_offset + optional_size
-    sections = []
-    for index in range(number_of_sections):
-        offset = section_offset + index * 40
-        if offset + 40 > len(data):
-            return None
-        virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from("<IIII", data, offset + 8)
-        sections.append(Section(virtual_address, virtual_size, raw_offset, raw_size))
-    return PeLayout(image_base=image_base, sections=sections)
+    sections = [Section(s.rva, s.vsize, s.raw_off, s.raw_size) for s in image.sections]
+    return PeLayout(image_base=image.image_base, sections=sections)
 
 
 def raw_offset_to_virtual_address(layout: PeLayout | None, raw_offset: int) -> int:

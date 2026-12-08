@@ -13,7 +13,10 @@ Usage: er-asset-slab-census.py [--prefix AEG004] [--thin 1.2] [--root <sharded/a
 import argparse
 import glob
 import os
-import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_flver  # noqa: E402  the FLVER2 header
 
 DEFAULT_ROOT = os.path.join(
     os.environ.get("ER_EXTRACT_ROOT", os.path.expanduser("~/er-extract")),
@@ -24,9 +27,9 @@ DEFAULT_ROOT = os.path.join(
 def bounds(path):
     with open(path, "rb") as f:
         head = f.read(0x40)
-    if head[:6] != b"FLVER\0" or head[6:8] != b"L\0":
+    if not er_flver.is_le_flver2(head):
         return None
-    return struct.unpack_from("<3f", head, 0x28), struct.unpack_from("<3f", head, 0x34)
+    return er_flver.bbox(head)
 
 
 def main():

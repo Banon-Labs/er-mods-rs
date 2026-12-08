@@ -36,31 +36,29 @@ import struct
 import sys
 from pathlib import Path
 
-DEBUG_DIR_INDEX = 6  # IMAGE_DIRECTORY_ENTRY_DEBUG
+# er-dll-provenance loads this file by path (importlib), so the scripts/ directory is put on the
+# path here rather than relied on from the caller.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pe_image  # noqa: E402 - repo-local, found through the sys.path line above
+
+DEBUG_DIR_INDEX = pe_image.DIR_DEBUG
 DEBUG_ENTRY_SIZE = 28
 
 
-def _parse(blob: bytes):
-    pe = struct.unpack_from("<I", blob, 0x3C)[0]
-    if blob[pe:pe + 4] != b"PE\0\0":
-        raise ValueError("not a PE file")
-    n_sections = struct.unpack_from("<H", blob, pe + 6)[0]
-    opt_size = struct.unpack_from("<H", blob, pe + 20)[0]
-    opt = pe + 24
-    magic = struct.unpack_from("<H", blob, opt)[0]
-    # PE32+ (0x20b) puts the data directories 16 bytes further in than PE32 (0x10b).
-    dd_off = opt + (112 if magic == 0x20B else 96)
-    return pe, opt, opt_size, n_sections, dd_off
+def _image(blob: bytes) -> pe_image.PeImage:
+    """The headers; `pe_image.PeError` is a `ValueError`, which is what this raised before."""
+    return pe_image.PeImage(blob)
 
 
 def _mask_ranges(blob: bytes) -> list[tuple[int, int]]:
     """Byte ranges that carry build identity rather than program content."""
-    pe, opt, opt_size, _n, dd_off = _parse(blob)
+    image = _image(blob)
+    pe, opt = image.e_lfanew, image.optional_offset
     ranges = [
         (pe + 8, pe + 12),      # COFF TimeDateStamp
         (opt + 64, opt + 68),   # optional header CheckSum
     ]
-    dbg_rva, dbg_size = struct.unpack_from("<II", blob, dd_off + DEBUG_DIR_INDEX * 8)
+    dbg_rva, dbg_size = image.directory(DEBUG_DIR_INDEX)
     if not dbg_rva or not dbg_size:
         return ranges
 
@@ -80,18 +78,13 @@ def _mask_ranges(blob: bytes) -> list[tuple[int, int]]:
 
 
 def _sections(blob: bytes):
-    pe, _opt, opt_size, n_sections, _dd = _parse(blob)
-    table = pe + 24 + opt_size
-    out = []
-    for i in range(n_sections):
-        off = table + 40 * i
-        name = blob[off:off + 8].rstrip(b"\0").decode("ascii", "replace")
-        _vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", blob, off + 8)
-        out.append((name, vaddr, rptr, rsize))
-    return out
+    """`(name, rva, raw offset, raw size)` per section, in table order."""
+    return [(s.name, s.rva, s.raw_off, s.raw_size) for s in _image(blob).sections]
 
 
 def _rva_to_off(sections, rva: int):
+    # Bounded by the raw size alone, not pe_image's max(virtual, raw) extent: the debug directory
+    # and its CodeView blob are file bytes, and an rva past them has nothing to mask.
     for _name, vaddr, rptr, rsize in sections:
         if vaddr <= rva < vaddr + rsize:
             return rptr + (rva - vaddr)
@@ -124,7 +117,7 @@ def selftest() -> int:
     base = fingerprint(sample)
 
     # Flipping a masked byte (the COFF timestamp) must not move the fingerprint.
-    pe = struct.unpack_from("<I", bytes(blob), 0x3C)[0]
+    pe = _image(bytes(blob)).e_lfanew
     poked = bytearray(blob)
     poked[pe + 8] ^= 0xFF
     tmp = sample.with_suffix(".selftest.tmp")

@@ -104,11 +104,10 @@ import er_run_lib  # noqa: E402
 AGENT = SCRIPTS / "frida" / "shader-editor-stats.js"
 CAPTURE = SCRIPTS / "capture-er-window.py"
 PROBE_CHECKER = SCRIPTS / "check-shader-editor-probe.py"
-EVIDENCE_SCRIPT = SCRIPTS / "er-frida-evidence.py"
 EXPORTS_RS = REPO / "crates" / "er-cel-shade" / "src" / "exports.rs"
 REPLACE_RS = REPO / "crates" / "er-cel-shade" / "src" / "replace.rs"
 
-SERVER_ADDRESS = "127.0.0.1:27042"
+SERVER_ADDRESS = er_frida.DEFAULT_ENDPOINT
 
 MODE_NORMAL = 0
 MODE_VANILLA = 1
@@ -658,10 +657,7 @@ CRATES: list[str] = []
 def record_evidence(pid: int, messages: int, seconds: float) -> None:
     """Record the session for the Rust-edit gate; nothing here may change the verdict."""
     try:
-        spec = importlib.util.spec_from_file_location("er_frida_evidence", EVIDENCE_SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        module.record(str(AGENT.relative_to(REPO)), pid, messages, seconds, CRATES)
+        er_frida.evidence_module().record(str(AGENT.relative_to(REPO)), pid, messages, seconds, CRATES)
     except Exception as exc:  # noqa: BLE001
         print(f"evidence not recorded: {exc}", file=sys.stderr, flush=True)
 

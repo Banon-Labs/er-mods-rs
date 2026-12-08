@@ -1014,9 +1014,9 @@ def holds_weapon(plan: dict, weapon: str) -> bool:
 
 
 def fetch_build(build_id: str) -> dict:
-    up = _mod("planner_ash_loadout_upload", "planner-ash-loadout-upload.py")
-    doc = up.request(f"{up.API}/{build_id}")
-    for key in up.SERVER_FIELDS:
+    api = _mod("planner_api", "planner_api.py")
+    doc = api.request(f"{api.API}/{build_id}")
+    for key in api.SERVER_FIELDS:
         doc.pop(key, None)
     return doc
 
@@ -2495,7 +2495,7 @@ def main() -> int:
         return 0
     with phase("upload", "upload"):
         # Waited on by its exit: each of its requests carries its own 20 s timeout
-        # (`planner-ash-loadout-upload.request`), and a cap on the whole could cut it off between
+        # (`planner_api.request`), and a cap on the whole could cut it off between
         # storing the build and reading it back.
         rc = subprocess.Popen(upload).wait()
     return rc

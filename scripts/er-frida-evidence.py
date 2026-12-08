@@ -168,6 +168,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pe_image  # noqa: E402 - repo-local, found through the sys.path line above
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -968,10 +971,11 @@ def function_entries(data: bytes) -> set[int] | None:
         pe = struct.unpack_from("<I", data, 0x3C)[0]
         if data[pe : pe + 4] != b"PE\0\0":
             return None
-        optional = pe + 24
-        if struct.unpack_from("<H", data, optional)[0] != 0x20B:
+        if struct.unpack_from("<H", data, pe + 24)[0] != pe_image.MAGIC_PE32_PLUS:
             return None
-        table, size = struct.unpack_from("<II", data, optional + 112 + 3 * 8)
+        # `data_directory`, not `PeImage`: the selftest images carry only MZ, e_lfanew, the
+        # signature, the magic and this directory, with no valid section table.
+        table, size = pe_image.data_directory(data, pe_image.DIR_EXCEPTION)
     except struct.error:
         return None
     if not table or size < 12 or table + size > len(data):

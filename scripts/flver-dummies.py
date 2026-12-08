@@ -8,39 +8,31 @@ the offline check that a model has the dummy a param row names, and where on the
     python3 scripts/flver-dummies.py <file.flver> [...]
     python3 scripts/flver-dummies.py --selftest
 
-Layout (SoulsFormats FLVER2 / FLVER.Dummy): a 0x80-byte header with the dummy count at 0x14,
-then 0x40-byte dummies. Per dummy: position f32x3 at 0x00, color at 0x0C, forward f32x3 at
-0x10, reference id s16 at 0x1C, parent bone s16 at 0x1E, upward f32x3 at 0x20, attach bone s16
-at 0x2C, flag1 u8 at 0x2E, use-upward u8 at 0x2F.
+Layout (SoulsFormats FLVER2 / FLVER.Dummy), read by `er_flver`: a 0x80-byte header with the
+dummy count at 0x14, then 0x40-byte dummies. Per dummy: position f32x3 at 0x00, color at 0x0C,
+forward f32x3 at 0x10, reference id s16 at 0x1C, parent bone s16 at 0x1E, upward f32x3 at 0x20,
+attach bone s16 at 0x2C, flag1 u8 at 0x2E, use-upward u8 at 0x2F.
 """
 import argparse
+import os
 import struct
 import sys
 
-DUMMY_SIZE = 0x40
-HEADER_SIZE = 0x80
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_flver  # noqa: E402  the FLVER2 header and dummy records
+
+DUMMY_SIZE = er_flver.DUMMY_SIZE
+HEADER_SIZE = er_flver.HEADER_SIZE
 
 
 def dummies(blob):
     """List of dicts, one per dummy, or None when `blob` is not a little-endian FLVER2."""
-    if len(blob) < HEADER_SIZE or blob[:6] != b"FLVER\0" or blob[6:8] != b"L\0":
+    if len(blob) < HEADER_SIZE or not er_flver.is_le_flver2(blob):
         return None
-    count = struct.unpack_from("<i", blob, 0x14)[0]
+    count = er_flver.counts(blob)[0]
     if not 0 <= count <= 65536 or HEADER_SIZE + count * DUMMY_SIZE > len(blob):
         return None
-    out = []
-    for i in range(count):
-        at = HEADER_SIZE + i * DUMMY_SIZE
-        pos = struct.unpack_from("<3f", blob, at)
-        fwd = struct.unpack_from("<3f", blob, at + 0x10)
-        ref, parent = struct.unpack_from("<2h", blob, at + 0x1C)
-        up = struct.unpack_from("<3f", blob, at + 0x20)
-        attach = struct.unpack_from("<h", blob, at + 0x2C)[0]
-        out.append({
-            "index": i, "ref": ref, "pos": pos, "forward": fwd, "up": up,
-            "parent_bone": parent, "attach_bone": attach,
-        })
-    return out
+    return [er_flver.dummy(blob, i) for i in range(count)]
 
 
 def fmt(v):

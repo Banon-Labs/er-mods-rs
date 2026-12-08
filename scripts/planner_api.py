@@ -37,12 +37,13 @@ CODE_EXPIRY, CODE_USER, CODE_SESSION = 1, 2, 4
 TIMEOUT_S = 20
 
 
-def request(url, body=None, headers=None, *, exit_on_http_error: bool = True, timeout: float = TIMEOUT_S):
-    """One JSON request: a `GET`, or a `POST` of `body`. An HTTP error status ends the process with
-    the method, URL, code and the first 500 bytes of the reply, unless `exit_on_http_error` is
-    false, when the `HTTPError` propagates."""
+def request(url, body=None, headers=None, *, method: str | None = None, exit_on_http_error: bool = True,
+            timeout: float = TIMEOUT_S):
+    """One JSON request: a `GET`, or a `POST` of `body`, or `method` (a `PATCH`) when given. An HTTP
+    error status ends the process with the method, URL, code and the first 500 bytes of the reply,
+    unless `exit_on_http_error` is false, when the `HTTPError` propagates."""
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT,
+    req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": USER_AGENT,
         "Content-Type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -183,6 +184,11 @@ def selftest() -> int:
               and json.loads(data) == {"id": "old", "data": {"version": "3.12.2", "name": "x"}, "gameId": 1,
                                        "version": "3.12.2"}
               and hdr.get("Authorization") == "Basic s" and hdr.get("User") == "u")
+        request(f"{API}/abc/visibility", {"isPublic": True}, {"User": "u"}, method="PATCH")
+        m, url, hdr, data, timeout = seen[-1]
+        check("a method argument sends that method with the body",
+              (m, url, json.loads(data), timeout) == ("PATCH", f"{API}/abc/visibility", {"isPublic": True}, TIMEOUT_S)
+              and hdr.get("User") == "u" and hdr.get("Content-type") == "application/json")
         try:
             request(f"{API}/refuse")
             check("an HTTP error ends the process", False)
