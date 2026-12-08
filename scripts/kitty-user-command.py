@@ -117,6 +117,30 @@ SELFTEST_COMMANDS = (
 )
 
 
+# A command file of several lines, shaped like the one that was joined into one command: an
+# assignment the later lines read, a line with single quotes, and a trailing comment line that
+# must not swallow the status wrapper's closing parenthesis.
+SELFTEST_COMMAND_FILE = (
+    "E=/tmp/no-such-dir/er-frida-evidence.py\n"
+    "printf '[%s]\\n' \"$E\" --waive --crate er-a --reason 'a waiver'\"'\"'s reason'\n"
+    "x=$(printf '%s' two)\n"
+    "printf '[%s]\\n' \"$x\" 'back\\slash' \"$HOME is expanded\"\n"
+    "# a comment line last\n"
+)
+
+
+def read_command_file(path: str) -> str:
+    """The command in `path`, its lines kept as lines.
+
+    A multi-line file runs as bash runs the file: each line its own command, in order, an
+    assignment visible to the lines after it. The lines used to be joined with spaces, so a file
+    of `E=/path` then seven `python3 $E ...` lines became one command whose `E=` was a prefix and
+    whose later `python3` words were arguments of the first. The newlines stay inside the
+    `bash -c '...'` quotes, where fish keeps a pasted newline in the buffer, unrun."""
+    with open(path, encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
 def wrap(command: str, raw: bool) -> str:
     """The text left at the prompt."""
     return command if raw else f"bash -c {shlex.quote(command)}"
@@ -126,9 +150,12 @@ def with_status(command: str, status_file: str) -> str:
     """`command` reporting to `status_file`: a `started` line when the user presses enter, the
     command's own output, then `exit=<code>`, whether it succeeds or fails, so a watcher on the file
     sees the start and every end. Watching only what a command writes on success missed both
-    (2026-11-17)."""
+    (2026-11-17). A multi-line command goes in the subshell on lines of its own, so a comment on
+    its last line cannot comment out the closing parenthesis; its exit code is its last
+    command's, as when bash runs the file."""
     p = shlex.quote(status_file)
-    return (f'echo "started $(date +%T)" >> {p}; ( {command} ) 2>&1 | tee -a {p}; '
+    body = f"(\n{command}\n)" if "\n" in command else f"( {command} )"
+    return (f'echo "started $(date +%T)" >> {p}; {body} 2>&1 | tee -a {p}; '
             f'echo "exit=${{PIPESTATUS[0]}} $(date +%T)" >> {p}')
 
 
@@ -485,11 +512,12 @@ def live_selftest(kind: str) -> int:
     listener = listener_or_exit()
     ok = live_probe(listener, kind, tall=False)
     ok = live_probe(listener, kind, tall=True) and ok
+    ok = live_probe(listener, kind, tall=False, multiline=True) and ok
     print("live selftest:", "PASS" if ok else "FAILED")
     return 0 if ok else 1
 
 
-def live_probe(listener: str, kind: str, tall: bool) -> bool:
+def live_probe(listener: str, kind: str, tall: bool, multiline: bool = False) -> bool:
     comments = comment_lines(["why it's run", "second line"])
     match, _ = launch_ready_window(listener, "quote-probe", "/tmp", keep_focus=True, kind=kind)
     try:
@@ -500,7 +528,15 @@ def live_probe(listener: str, kind: str, tall: bool) -> bool:
         # cannot be told from two lines on read-back.
         rows, cols = window_size(listener, match)
         padding = "w" * (2 * rows * cols if tall else 400)
-        probe = f"p=\"{padding}\"; printf '[%s]\\n' \"account's\" \"tail.md\" \"${{#p}}\" && echo '[done]'"
+        if multiline:
+            # A command file's lines, pasted with their newlines: assignments the later lines
+            # read, one line starting with `$` (fish's paste strips a `$ ` prompt prefix from each
+            # line), and single quotes. Joined by spaces, `E=printf` would only prefix a command
+            # whose `$E` is expanded before the assignment, so empty.
+            probe = (f"p=\"{padding}\"\nE=printf\n$E '[%s]\\n' \"account's\" \"tail.md\"\n"
+                     f"\"$E\" '[%s]\\n' \"${{#p}}\" && echo '[done]'")
+        else:
+            probe = f"p=\"{padding}\"; printf '[%s]\\n' \"account's\" \"tail.md\" \"${{#p}}\" && echo '[done]'"
         expected = f"[account's]\n[tail.md]\n[{len(padding)}]\n[done]\n"
         placed, placed_words = placement_check(listener, int(match.removeprefix("id:")), kind)
         how = paste_and_confirm(listener, match, comments, wrap(probe, raw=False))
@@ -523,7 +559,8 @@ def live_probe(listener: str, kind: str, tall: bool) -> bool:
     comments_shown = "# why it's run" in screen and "# second line" in screen
     ok = got == expected and (comments_shown or how == "tail") and not ran_early
     print(
-        f"{'ok  ' if ok else 'FAIL'} fish executed -> {got!r}; block shown={how}; "
+        f"{'ok  ' if ok else 'FAIL'} {'multi-line ' if multiline else ''}"
+        f"fish executed -> {got!r}; block shown={how}; "
         f"comments shown={comments_shown}; ran before enter={ran_early}; "
         f"{len(probe)}-character command in a {rows}x{cols} window"
     )
@@ -603,6 +640,7 @@ def selftest() -> int:
                       and lines[2].startswith(f"exit={code} "))
                 failures += not ok
                 print(f"{'ok  ' if ok else 'FAIL'} {shell:4} status file of {command!r} -> {lines!r}")
+    failures += command_file_selftest()
     failures += tall_block_selftest()
     failures += placement_selftest()
     failures += watch_selftest()
@@ -632,7 +670,7 @@ def gh_without_repo(command: str) -> list[str]:
     window's shell starts in `--cwd` (the home directory by default), where gh finds no repository:
     a merge window answered "fatal: not a git repository" on 2026-12-02."""
     out = []
-    for step in re.split(r"&&|\|\||[;|]", command):
+    for step in re.split(r"&&|\|\||[;|\n]", command):
         words = step.split()
         if len(words) >= 2 and words[0] == "gh" and words[1] in GH_REPO_SCOPED:
             if not any(w in ("--repo", "-R") or w.startswith("--repo=") for w in words):
@@ -663,7 +701,7 @@ def gh_merge_refused(command: str, settings=repo_merge_settings) -> list[str]:
     2026-12-03 a merge window waited 11 minutes of CI and then answered "Squash merges are
     not allowed on this repository", because the command it was handed said `--squash`."""
     out = []
-    for step in re.split(r"&&|\|\||[;|]", command):
+    for step in re.split(r"&&|\|\||[;|\n]", command):
         words = step.split()
         if words[:3] != ["gh", "pr", "merge"]:
             continue
@@ -678,6 +716,68 @@ def gh_merge_refused(command: str, settings=repo_merge_settings) -> list[str]:
                        + ", ".join(f for f, m in GH_MERGE_METHODS.items()
                                    if f.startswith("--") and allowed.get(m)) + ")")
     return out
+
+
+def command_file_selftest() -> int:
+    """A multi-line `--command-file` runs its lines as bash runs the file, through the bash -c wrap
+    in bash and fish, with and without the status file; a one-line file is handed over as before."""
+    import tempfile
+
+    failures = 0
+
+    def check(name: str, ok: bool, detail: object = "") -> None:
+        nonlocal failures
+        failures += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} command file: {name}{'' if ok else f' -> {detail!r}'}")
+
+    home = os.path.expanduser("~")
+    want = ["[/tmp/no-such-dir/er-frida-evidence.py]", "[--waive]", "[--crate]", "[er-a]", "[--reason]",
+            "[a waiver's reason]", "[two]", "[back\\slash]", f"[{home} is expanded]"]
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "command.sh")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(SELFTEST_COMMAND_FILE)
+        command = read_command_file(path)
+        as_file = subprocess.run(["bash", path], capture_output=True, text=True, timeout=10, check=False)
+        check("the fixture, run by bash as a file, prints what the case expects",
+              as_file.stdout.splitlines() == want, as_file.stdout)
+        check("the bash -c argument at the prompt is the file's lines, unjoined",
+              shlex.split(wrap(command, raw=False)) == ["bash", "-c", SELFTEST_COMMAND_FILE.strip()],
+              wrap(command, raw=False))
+        joined = " ".join(SELFTEST_COMMAND_FILE.split("\n")).strip()
+        old = subprocess.run(["bash", "-c", joined], capture_output=True, text=True, timeout=10, check=False)
+        check("the lines joined by spaces, as they used to be, do not print the same",
+              old.stdout.splitlines() != want, old.stdout)
+        for shell in ("bash", "fish"):
+            if shutil.which(shell) is None:
+                print(f"SKIP {shell}: not on PATH")
+                continue
+            got = subprocess.run([shell, "-c", wrap(command, raw=False)], capture_output=True, text=True,
+                                 timeout=10, check=False).stdout
+            check(f"{shell} runs the wrapped lines as bash runs the file", got.splitlines() == want, got)
+            for name, body, code in (("ends in a comment line", command, 0),
+                                     ("ends in a failing line", command + "\necho last; false", 1)):
+                status = os.path.join(d, f"status-{shell}-{code}")
+                subprocess.run([shell, "-c", wrap(with_status(body, status), raw=False)],
+                               capture_output=True, text=True, timeout=10, check=False)
+                lines = open(status).read().splitlines() if os.path.exists(status) else []
+                body_want = want + (["last"] if code else [])
+                check(f"{shell} status file of a file that {name}",
+                      len(lines) == len(body_want) + 2 and lines[0].startswith("started ")
+                      and lines[1:-1] == body_want and lines[-1].startswith(f"exit={code} "), lines)
+        one = os.path.join(d, "one.sh")
+        with open(one, "w", encoding="utf-8") as handle:
+            handle.write("git -C /x push -u origin fix/y\n")
+        single = read_command_file(one)
+        check("a one-line file reads as the one command, the status wrap unchanged",
+              single == "git -C /x push -u origin fix/y" and wrap(single, raw=False)
+              == "bash -c 'git -C /x push -u origin fix/y'"
+              and "; ( git -C /x push -u origin fix/y ) 2>&1 | tee -a " in with_status(single, "/s"),
+              (single, with_status(single, "/s")))
+    check("a gh step on a later line without --repo is found",
+          gh_without_repo("gh pr view 3 --repo o/r\ngh pr merge 4 --merge") == ["gh pr merge 4 --merge"],
+          gh_without_repo("gh pr view 3 --repo o/r\ngh pr merge 4 --merge"))
+    return failures
 
 
 def tall_block_selftest() -> int:
@@ -881,8 +981,7 @@ def main(argv: list[str]) -> int:
     if args.watch_command:
         given = ""
         if args.command_file:
-            with open(args.command_file, encoding="utf-8") as handle:
-                given = " ".join(handle.read().split("\n"))
+            given = read_command_file(args.command_file)
         arm = receivers(args.watch_command, given or " ".join(args.command))
         print_receivers(arm)
         return 0
@@ -895,8 +994,7 @@ def main(argv: list[str]) -> int:
     if args.command_file and args.command:
         parser.error("give the command after -- or in --command-file, not both")
     if args.command_file:
-        with open(args.command_file, encoding="utf-8") as handle:
-            command = " ".join(handle.read().split("\n")).strip()
+        command = read_command_file(args.command_file)
     else:
         command = " ".join(args.command).strip()
     if not command:
