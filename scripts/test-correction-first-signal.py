@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signal_test_kit as kit  # noqa: E402  (path set above)
 from signal_test_kit import say  # noqa: E402
+from cupcake_correction_first import HANDBACK_PROMPT  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "last_assistant_correction_encoded_first.sh"
@@ -44,6 +45,13 @@ def notification(task: str) -> dict:
     return {"type": "user", "origin": {"kind": "task-notification"}, "promptSource": "system",
             "message": {"role": "user", "content": f"<task-notification>\n<task-id>{task}</task-id>\n"
                                                     "<status>completed</status>\n</task-notification>"}}
+
+
+def handback(text: str) -> dict:
+    """A subagent's hand-back as the transcript records it (session 1c016547, message 5896c2ec)."""
+    return {"type": "user", "isMeta": True, "promptSource": "system",
+            "origin": {"kind": "peer", "from": "ae65d26c3b8a5e14b", "handback": True},
+            "message": {"role": "user", "content": text}}
 
 
 def call(name: str, inp: dict, out: str = "ok", is_error: bool = False) -> list[dict]:
@@ -214,6 +222,12 @@ CASES = [
     ("a > redirect into a repo file before AGENTS.md acts on the instance",
      [typed(CORRECTION_1), *REDIRECT_INTO_REPO, *AGENTS_EDIT, say("Encoded.")], HALT,
      "first_instance=Bash sed -n 1,40p scripts/a.py > scripts/b.py"),
+    ("a subagent's hand-back is not the user's prompt: the task turn it lands in is not judged",
+     [typed("run r10"), *SOURCE_EDIT, handback(HANDBACK_PROMPT), *SOURCE_EDIT, say("Applied the report.")],
+     ALLOW, None),
+    ("a subagent's hand-back does not end the user's correction turn",
+     [typed(CORRECTION_1), handback(HANDBACK_PROMPT), *TASK_STOP, say("Closed.")], HALT,
+     "verdict=instance_first|first_instance=TaskStop b9x"),
 ]
 
 
@@ -239,6 +253,13 @@ PROMPT_CASES = [
      _cf.USAGE_RESET_PROMPT + "\nDo not repeat work that is already complete, you redid the r10 run.",
      "CORRECTION|Do not repeat work"),
     ("a task request", "run r10", ""),
+    # Session 1c016547: a subagent's hand-back, which the hook received as `prompt`.
+    ("a subagent's hand-back, framed as the harness delivers it", _cf.HANDBACK_PROMPT, ""),
+    ("a hand-back without its envelope", _cf.HANDBACK_FRAME + _cf.HANDBACK_REPORT, ""),
+    ("a coordinator message", _cf.COORDINATOR_PROMPT, ""),
+    ("a task notification under the system-notification preamble", _cf.SYSTEM_NOTIFICATION_PROMPT, ""),
+    ("the user's words after a hand-back", _cf.HANDBACK_PROMPT + "\n\nYou forgot the flag again.",
+     "CORRECTION|You forgot the flag again"),
 ]
 
 
@@ -295,6 +316,12 @@ def run_prompt_signal(prompt: str) -> str:
 # me the command instead of authorize commit so I can paste it myself?" as a correction (other: it asks
 # whether the agent can work another way). The corpus now holds 53 corrections, 55 others and 13
 # borderline lines.
+#
+# Three `tuned` lines were added from session 1c016547, after the UserPromptSubmit reminder quoted "never
+# matches." from a subagent's hand-back (message 5896c2ec), which the harness delivers as a prompt the
+# user never typed. All three are other: that hand-back with its report cut to three lines, a coordinator
+# message as a subagent receives it, and a task notification under the system-notification
+# preamble the harness puts above it. The corpus now holds 53 corrections, 58 others and 13 borderline lines.
 #
 # The gate: no `other` prompt may be flagged, and at least 90% of `correction` prompts must be.
 CORPUS = REPO_ROOT / ".cupcake" / "tests" / "corpus" / "correction_prompts.jsonl"
