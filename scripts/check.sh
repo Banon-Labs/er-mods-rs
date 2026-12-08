@@ -2809,7 +2809,8 @@ python3 "$repo_root/scripts/er-moveset-coverage.py" --check
 # stopped running the moment the crate went away, and the line read as a test failure rather than
 # as a name that no longer resolves.
 #
-# Measured 2026-09-14 after that removal: 647 tests across the fourteen crates below, all passing.
+# Measured 2026-09-14 after that removal: 647 tests across the fourteen crates then named below,
+# all passing; er-safe-input was one of them and has since been deleted, so the count is history.
 # The previous count here was 201 from 2026-09-01 and had been stale since well before the
 # deletion -- er-npc-possess joined the line afterwards, and er-save-suppress alone now carries
 # 406 of the total. A per-crate breakdown is deliberately not restated: it went out of date within
@@ -2818,7 +2819,7 @@ python3 "$repo_root/scripts/er-moveset-coverage.py" --check
 cargo test --manifest-path "$repo_root/Cargo.toml" \
 	-p er-quickload-data -p er-build-watermark-core -p er-enemynpc-effects \
 	-p er-crash-logging-core -p er-hotkey-config -p er-loading-bar-core \
-	-p er-player-name-filter -p er-safe-input -p er-save-suppress \
+	-p er-player-name-filter -p er-save-suppress \
 	-p er-better-refills -p er-inventory-sort \
 	-p er-loading-portrait -p er-save-disable -p er-npc-possess
 # er-npc-possess joined this batch when the crate landed. Its whole point is that everything

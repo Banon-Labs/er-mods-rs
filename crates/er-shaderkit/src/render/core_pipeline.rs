@@ -130,18 +130,14 @@ pub struct ImageBinding {
     pub sample_type: wgpu::TextureSampleType,
 }
 
-fn spv_word(b: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]])
-}
-
 /// Reflect every sampled-image (texture) binding's dimension + sample type from SPIR-V,
 /// so [`Headless::draw_object_passthrough`] can stub each with a matching 1×1 texture.
 pub fn parse_image_bindings(spv: &[u8]) -> Vec<ImageBinding> {
+    use crate::spirv::{instructions, is_spirv, word as spv_word};
     use std::collections::{HashMap, HashSet};
-    if spv.len() < 20 || spv_word(spv, 0) != 0x0723_0203 {
+    if !is_spirv(spv) {
         return Vec::new();
     }
-    let total = spv.len() / 4;
     let mut floats: HashSet<u32> = HashSet::new();
     let mut sints: HashSet<u32> = HashSet::new();
     let mut uints: HashSet<u32> = HashSet::new();
@@ -151,15 +147,9 @@ pub fn parse_image_bindings(spv: &[u8]) -> Vec<ImageBinding> {
     let mut var_ptr: HashMap<u32, u32> = HashMap::new(); // var -> result-type ptr
     let mut set_of: HashMap<u32, u32> = HashMap::new();
     let mut bind_of: HashMap<u32, u32> = HashMap::new();
-    let mut i = 5;
-    while i < total {
-        let w0 = spv_word(spv, i);
-        let wc = (w0 >> 16) as usize;
-        let op = (w0 & 0xffff) as u16;
-        if wc == 0 || i + wc > total {
-            break;
-        }
-        match op {
+    for ins in instructions(spv) {
+        let (i, wc) = (ins.index, ins.word_count);
+        match ins.opcode {
             22 if wc >= 2 => {
                 floats.insert(spv_word(spv, i + 1));
             }
@@ -208,7 +198,6 @@ pub fn parse_image_bindings(spv: &[u8]) -> Vec<ImageBinding> {
             }
             _ => {}
         }
-        i += wc;
     }
     let mut out = Vec::new();
     for (&var, &ptype) in &var_ptr {

@@ -767,16 +767,16 @@ def _test_target_coverage():
                ["er-save-suppress", "no longer an offender"])
 
     # Sensitivity 3: a test file no module tree reaches, so cargo never compiles it.
-    orphan = "crates/er-safe-input/src/_pc_probe_orphan.rs"
+    orphan = "crates/er-hotkey-config/src/_pc_probe_orphan.rs"
     with new_file(orphan, "#[cfg(test)]\nmod tests {\n    #[test]\n    fn pc_probe() {}\n}\n"):
         rc, out = run(g)
         expect("test-target-coverage", "sens/orphaned-test-file", rc, out, True,
                ["_pc_probe_orphan.rs", "NO module tree reaches"])
 
     # Specificity 1: the same file reached by a `mod` declaration in a covered crate.
-    wired = "crates/er-safe-input/src/_pc_probe_wired.rs"
+    wired = "crates/er-hotkey-config/src/_pc_probe_wired.rs"
     with new_file(wired, "#[cfg(test)]\nmod tests {\n    #[test]\n    fn pc_probe() {}\n}\n"):
-        with edit_file("crates/er-safe-input/src/lib.rs", lambda t: t + "\nmod _pc_probe_wired;\n"):
+        with edit_file("crates/er-hotkey-config/src/lib.rs", lambda t: t + "\nmod _pc_probe_wired;\n"):
             rc, out = run(g)
             expect("test-target-coverage", "spec/new-tests-in-a-covered-crate", rc, out, False)
 

@@ -163,7 +163,7 @@ The other half of the repo: host-side Rust that runs on Linux, with no game atta
 | `er-objectkit` | Traces a shader/material back to the objects that use it. |
 | `er-shaderkit` + `tools/er-shaderlab`, `tools/er-shader-viewer` | Shader ingestion and viewing (naga/wgpu/bevy; host-only, never linked into a game DLL). |
 | `er-save-loader`, `erpx-rs` | Save-container parsing; a container for raw RGBA8 portrait dumps. |
-| `er-hook`, `er-game-base`, `er-telemetry-core`, `er-hotkey-config`, `er-safe-input` | The shared runtime substrate: the MinHook union, RVA tables, telemetry counters, user-nameable hotkeys that reload without a restart. |
+| `er-hook`, `er-game-base`, `er-telemetry-core`, `er-hotkey-config` | The shared runtime substrate: the MinHook union, RVA tables, telemetry counters, user-nameable hotkeys that reload without a restart. |
 | `*-core` crates | Every game-free half of a mod, split out so its logic is testable on Linux. |
 
 Cheat Engine tables -- including the bundled CJK font override for Seamless/offline users -- live

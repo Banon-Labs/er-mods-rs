@@ -1,17 +1,4 @@
 
-/// A minimal title-accept fallback plan expressed in safe logical input terms.
-/// Callers must choose a backend; this crate does not move the host mouse or
-/// require the game window to be focused.
-pub fn title_accept_fallback_sequence(
-    config: SafeInputConfig,
-) -> Result<Vec<SafeInputAction>, SafeInputError> {
-    Ok(vec![SafeInputAction::tap(
-        SafeButton::Confirm,
-        TITLE_ACCEPT_CONFIRM_FRAMES,
-        config,
-    )?])
-}
-
 unsafe fn request_direct_menu_wrapper<G, F>(
     game_man: &mut G,
     module_base: usize,
@@ -590,21 +577,6 @@ mod tests {
         assert!(request.own_load_install_job);
         // Independent of the save-writing continue lever.
         assert!(!request.own_load_continue);
-    }
-
-    #[test]
-    fn title_accept_fallback_is_bounded_safe_input() {
-        let sequence = title_accept_fallback_sequence(SafeInputConfig {
-            max_hold_frames: TITLE_ACCEPT_CONFIRM_FRAMES,
-        })
-        .unwrap();
-        assert_eq!(
-            sequence,
-            vec![SafeInputAction::Tap {
-                button: SafeButton::Confirm,
-                frames: TITLE_ACCEPT_CONFIRM_FRAMES,
-            }]
-        );
     }
 
     #[test]

@@ -48,16 +48,6 @@ unsafe extern "system" {
     /// Flush the CPU instruction cache after patching executable code so threads see the
     /// new bytes (current-process pseudo-handle -1; null base + 0 size = whole process).
     pub(crate) fn FlushInstructionCache(process: isize, base: *const c_void, size: usize) -> i32;
-    /// Fault-tolerant read: false on unmapped/freed memory instead of an access violation. Live
-    /// callers use er-game-base's copy.
-    #[allow(dead_code)]
-    pub(crate) fn ReadProcessMemory(
-        process: isize,
-        base: *const c_void,
-        buffer: *mut c_void,
-        size: usize,
-        read: *mut usize,
-    ) -> i32;
 }
 
 /// EXCEPTION_RECORD (Win64) through `ExceptionInformation` (`EXCEPTION_MAXIMUM_PARAMETERS` = 15).

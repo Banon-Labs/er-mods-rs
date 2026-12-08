@@ -21,7 +21,7 @@ ratchet measures exactly what it measured before.
 
 | scope | files | lines |
 |---|---:|---:|
-| all ledgered source | 73 | 36,382 |
+| all ledgered source | 73 | 36,346 |
 | excluding `startup_hooks/**` | 43 | 25,089 |
 | `startup_hooks/**` plus `startup_hooks.rs` | 33 | 24,599 |
 | lifecycle S10 split | 5 | 2,275 |
@@ -263,7 +263,7 @@ Every row below is a current source file. `Current partition` is the exact prese
 | `gating/runtime_modes.rs` | 49 | product runtime-mode policy | D1 |
 | `gpu_frame_timing.rs` | 394 | product diagnostic | `STAY` |
 | `gpu_readback.rs` | 16 | product GPU-readback facade | R4-R5 |
-| `gpu_readback/boot_progress.rs` | 2,407 | loading-bar, boot-cover, and product adapter families | R4-R5 |
+| `gpu_readback/boot_progress.rs` | 2,371 | loading-bar, boot-cover, and product adapter families | R4-R5 |
 | `gpu_readback/save_picker_overlay.rs` | 48 | product compatibility shim | R17 |
 | `input_block.rs` | 1,371 | product input ownership | `STAY` |
 | `input_trace.rs` | 897 | product diagnostic | `STAY` |

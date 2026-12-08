@@ -1,5 +1,7 @@
 use super::*;
 use er_game_base::fnv1a::fnv1a64;
+use er_loading_bar_core::draw_text_rgb as boot_draw_text_rgb;
+use er_loading_bar_core::fill_rect_rgb as boot_fill_rect;
 // Boot-progress view: our own pre-Continue cover, drawn from the first presented frame.
 //
 // With splash/logo/title suppressed, every frame between the first `Present` (~+3.5s after attach)
@@ -1463,28 +1465,6 @@ fn boot_view_phase_submilestone(
     }
 }
 
-/// Pixel width of `text` in the 5x7 label font at `scale`.
-#[allow(dead_code)] // Retained: Measurement half of the boot-view text API, beside the live draw half.
-pub(crate) fn boot_text_width(text: &str, scale: usize) -> usize {
-    er_loading_bar_core::text_width(text, scale)
-}
-
-/// Blit `text` into the tight RGBA buffer at (x, y), scaled by `scale`.
-// Pass-through of `er_loading_bar_core::draw_text_rgb`; the argument count belongs to that API.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn boot_draw_text_rgb(
-    buf: &mut [u8],
-    w: usize,
-    h: usize,
-    x: usize,
-    y: usize,
-    text: &str,
-    rgb: [u8; 3],
-    scale: usize,
-) {
-    er_loading_bar_core::draw_text_rgb(buf, w, h, x, y, text, rgb, scale);
-}
-
 fn boot_draw_text(
     buf: &mut [u8],
     w: usize,
@@ -1517,22 +1497,6 @@ fn boot_draw_text_shadowed(
         scale,
     );
     boot_draw_text(buf, w, h, x, y, text, scale);
-}
-
-/// Axis-aligned opaque fill into the tight RGBA buffer (clamped).
-// Pass-through of `er_loading_bar_core::fill_rect_rgb`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn boot_fill_rect(
-    buf: &mut [u8],
-    w: usize,
-    h: usize,
-    x0: usize,
-    y0: usize,
-    rw: usize,
-    rh: usize,
-    rgb: [u8; 3],
-) {
-    er_loading_bar_core::fill_rect_rgb(buf, w, h, x0, y0, rw, rh, rgb);
 }
 
 fn boot_bg_image() -> Option<&'static er_boot_background::BootBgImage> {

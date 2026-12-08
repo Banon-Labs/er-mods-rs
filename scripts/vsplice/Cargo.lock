@@ -195,16 +195,11 @@ name = "er-hotkey-config"
 version = "0.1.0"
 
 [[package]]
-name = "er-safe-input"
-version = "0.1.0"
-
-[[package]]
 name = "er-save-loader"
 version = "0.1.0"
 dependencies = [
  "eldenring",
  "er-game-base",
- "er-safe-input",
 ]
 
 [[package]]
