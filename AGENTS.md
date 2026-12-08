@@ -872,6 +872,17 @@ no longer governs commits.
    `.cupcake/policies/claude/no_authorize_without_run_stamp.rego` over the
    `last_assistant_authorize_without_run_stamp` signal halts a closing message that asks for
    `authorize <sha>` while that check exits 1, and allows when it cannot measure.
+
+   **The phrase is copied from git, never typed out.** A closer once handed over
+   `authorize e4c790bf1ac9ab5b5b0f47b0b0b3e3baa7e7c0c4` for a branch whose tip was
+   e4c790bfda34632b5d83c8395f6e5c505f4a6a99: the full sha was written from an 8-character prefix,
+   so the pasted reply would have been refused. Take it from `git rev-parse refs/heads/<branch>`.
+   The Stop guard `.cupcake/policies/claude/authorize_sha_not_a_tip.rego`
+   (ER-EFFECTS-AUTHORIZE-SHA-NOT-A-TIP) over `.cupcake/signals/last_assistant_authorize_sha_tip.sh`
+   (`scripts/cupcake_authorize_sha_tip.py --selftest`) halts a closer whose `authorize <sha>` is a
+   prefix of no local branch tip, names the nearest branch, and allows when git cannot run. Tested
+   by `.cupcake/tests/authorize_sha_not_a_tip_test.rego` and the `authorize_sha_*.jsonl` fixtures in
+   `scripts/test-cupcake-stop-guards.py`.
 5. **Clean up** - Clear stashes
 6. **Verify** - Uncommitted changes named by path, any authorized commit made, and the unpushed
    branches named
