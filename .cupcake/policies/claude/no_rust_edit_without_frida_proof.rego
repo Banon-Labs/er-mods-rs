@@ -684,7 +684,8 @@ git_subcommand(words, start) := words[index] if {
 	index := min(indexes)
 }
 
-git_options_with_an_argument := {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+# GIT_VALUE_OPTIONS in scripts/cupcake_git_globals.py, whose --selftest keeps this copy equal.
+git_options_with_an_argument := {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--exec-path", "--super-prefix", "--list-cmds"}
 
 restore_writes_worktree(words) if {
 	not restore_has_flag(words, "--staged", "S")

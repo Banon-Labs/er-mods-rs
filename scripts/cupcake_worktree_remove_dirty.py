@@ -75,9 +75,12 @@ SHELLS = {"bash", "sh", "zsh", "fish", "dash", "ksh"}
 # Words that may stand before the program of a command.
 PLAIN_WRAPPERS = {"command", "exec", "nohup", "setsid", "time", "builtin", "!", "{", "if", "then",
                   "else", "elif", "do", "while", "until", "sudo", "doas"}
-# git's global options that take their value as the next word (`git --help`, git 2.5x).
-GIT_VALUED_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix",
-                      "--config-env", "--exec-path", "--list-cmds", "--attr-source"}
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+# git's global options before the subcommand, and the one porcelain parser.
+from cupcake_git_globals import walk as walk_git_globals  # noqa: E402
+from cupcake_worktree_branches import worktree_entries  # noqa: E402
 
 
 def git_env() -> dict[str, str]:
@@ -187,18 +190,12 @@ def force_word(word: str) -> bool:
 def git_worktree_remove(words: list[str], at: int, cwd: str) -> list[tuple[str, str]]:
     """(base directory, worktree argument) for a forced `git ... worktree remove` at `at`."""
     base = cwd
-    k = at + 1
-    while k < len(words):
-        word = words[k]
-        if word in GIT_VALUED_OPTIONS:
-            if word == "-C" and k + 1 < len(words):
-                base = os.path.normpath(os.path.join(base, os.path.expanduser(words[k + 1])))
-            k += 2
-            continue
-        if word.startswith("-"):
-            k += 1
-            continue
-        break
+    found = walk_git_globals(words, at + 1)
+    for option in found.options:
+        # Only `-C <dir>` moves the base; a joined `-C<dir>`, which git refuses, is passed over.
+        if option.word == "-C" and option.value is not None:
+            base = os.path.normpath(os.path.join(base, os.path.expanduser(option.value)))
+    k = found.sub if found.sub is not None else len(words)
     if k + 1 >= len(words) or words[k] != "worktree" or words[k + 1] != "remove":
         return []
     rest = words[k + 2:]
@@ -287,8 +284,7 @@ def resolve(base: str, argument: str, deadline: float) -> str | None:
     except Unchecked:
         return None
     suffix = "/" + expanded.strip("/")
-    matches = [line[len("worktree "):] for line in listing.splitlines()
-               if line.startswith("worktree ") and line.endswith(suffix)]
+    matches = [p for p, _ref in worktree_entries(listing) if p.endswith(suffix)]
     if len(matches) == 1 and os.path.isdir(matches[0]):
         return matches[0]
     return None
@@ -446,6 +442,9 @@ def selftest() -> int:
         ("git worktree remove x --force", [("/r", "x")]),
         ("git -C /repo worktree remove -f .worktrees/a", [("/repo", ".worktrees/a")]),
         ("git -C /repo -C sub worktree remove -f a", [("/repo/sub", "a")]),
+        # git refuses `-C<dir>`; the removal is still judged, against the caller's directory.
+        ("git -C/repo worktree remove -f a", [("/r", "a")]),
+        ("git --attr-source HEAD worktree remove -f a", [("/r", "a")]),
         ("git -c core.x=1 --no-pager worktree remove -f a", [("/r", "a")]),
         ("cd /repo && git worktree remove -f a", [("/repo", "a")]),
         ("echo hi; git worktree remove -f a && echo done", [("/r", "a")]),

@@ -62,7 +62,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cupcake_turn_scan as scan  # noqa: E402
 import cupcake_ci_running_claim as ci  # noqa: E402
-from cupcake_red_stage_watch import _GIT_PUSH_RE, _argv, _expand, _pipelines  # noqa: E402
+from cupcake_red_stage_watch import _GIT_PUSH_RE, _argv, _expand, _pipelines, pushless_globals  # noqa: E402
+from cupcake_git_globals import walk as walk_git_globals  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -160,13 +161,13 @@ def push_branches(cmd: str) -> tuple[str, ...]:
             if not m:
                 continue
             globals_, args = _argv(m.group(1)), _argv(m.group(2))
+            found = walk_git_globals(globals_, 0)
+            if pushless_globals(found):
+                continue
             where = _cd_dir(pipelines[:pi])
-            i = 0
-            while i < len(globals_):
-                if globals_[i] == "-C" and i + 1 < len(globals_):
-                    where = os.path.normpath(os.path.join(where or str(REPO_ROOT), _expand(globals_[i + 1])))
-                    i += 1
-                i += 1
+            for option in found.options:
+                if option.word == "-C" and option.value is not None:
+                    where = os.path.normpath(os.path.join(where or str(REPO_ROOT), _expand(option.value)))
             positional: list[str] = []
             skip = False
             refused = False
@@ -668,6 +669,13 @@ def selftest() -> int:
           push_branches("git -C %s push" % shlex.quote(str(REPO_ROOT))) == (checked_out_branch(str(REPO_ROOT)),)
           or not checked_out_branch(str(REPO_ROOT)), True)
     check("echoed push is no push", push_branches("echo git push origin fix/x"), ())
+    check("repeated -C still name the branch", push_branches("git -C /a -C b push origin fix/x"), ("fix/x",))
+    check("a bare push under repeated -C names the branch of the dir they resolve to",
+          push_branches("git -C %s -C %s push" % (shlex.quote(str(REPO_ROOT.parent)), shlex.quote(REPO_ROOT.name)))
+          == (checked_out_branch(str(REPO_ROOT)),) or not checked_out_branch(str(REPO_ROOT)), True)
+    # git refuses `-C<dir>` ("unknown option", exit 129) and pushes nothing; it used to name the branch.
+    check("a joined -C<dir> pushes nothing", push_branches("git -C/a push origin fix/x"), ())
+    check("repeated joined -C<dir> push nothing", push_branches("git -C/a -Cb push origin fix/x"), ())
     finished = _bg("tu_w", "bw1", watch) + [_notify("bw1")]
     check("a watcher that ran to its end is a finished CI watcher",
           finished_ci_watchers(_created(finished), {"725"}), ["bw1"])

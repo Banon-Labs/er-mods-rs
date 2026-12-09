@@ -37,6 +37,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import cupcake_eval_harness as harness  # noqa: E402  (the engine argv)
 READER = REPO_ROOT / "scripts" / "cupcake_commit_authorization.py"
 SHARED = REPO_ROOT / "scripts" / "cupcake_push_authorization.py"
+GLOBALS = REPO_ROOT / "scripts" / "cupcake_git_globals.py"  # `SHARED` imports it
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "commit_authorization.sh"
 POLICIES = ("git_commit_authorization.rego", "no_lint_before_commit.rego")
 
@@ -124,6 +125,7 @@ class Sandbox:
         (self.root / ".cupcake" / "signals").mkdir(parents=True)
         shutil.copy2(READER, self.root / "scripts" / READER.name)
         shutil.copy2(SHARED, self.root / "scripts" / SHARED.name)
+        shutil.copy2(GLOBALS, self.root / "scripts" / GLOBALS.name)
         shutil.copy2(SIGNAL, self.root / ".cupcake" / "signals" / SIGNAL.name)
         self.state = self.root / ".cupcake" / "state" / "commit-authorizations.jsonl"
         self.repos = 0
@@ -234,6 +236,9 @@ def authorized_shapes(sb: Sandbox) -> None:
            reply_then(sb, AUTH, "toolu_a5", source="queued"), "AUTHORIZED", None)
     expect("a commit aimed at a directory in no repository is admitted (it cannot land)",
            reply_then(sb, AUTH, "toolu_a6", f"git -C {sb.dir / 'nowhere'} commit -m x"), "AUTHORIZED", None)
+    expect("repeated -C resolve each against the one before, as git does",
+           reply_then(sb, AUTH, "toolu_a7", f"git -C {sb.repo.parent} -C {sb.repo.name} -c x.y=1 commit -m x"),
+           "AUTHORIZED", None)
 
     # Lints ride on a live authorization, and only on one.
     expect("a lint while the authorization is live is LIVE",
@@ -710,9 +715,16 @@ def refused_shapes(sb: Sandbox) -> None:
                              "git commit -F - <<'EOF'\nmsg\nEOF", 'git commit -m "$(cat msg)"',
                              'git commit -m "`cat msg`"', "git commit -m $(cat msg)",
                              "bash -c 'git commit -m x'", "cd /tmp/w && git commit -am x",
-                             "git commit -m x # trailing", "git commit -m 'unclosed"]):
+                             "git commit -m x # trailing", "git commit -m 'unclosed",
+                             # Global options other than `-C <dir>` and `-c <value>` are refused.
+                             "git --git-dir=/tmp/x commit -m x", "git --no-pager commit -m x",
+                             "git -c x.y=1 --no-pager commit -m x"]):
         out = reply_then(sb, AUTH, f"toolu_f{i}", cmd)
         expect(f"refused shape denies: {cmd.splitlines()[0]}", out, "DENIED", None)
+    # git refuses a joined `-C<dir>` ("unknown option", exit 129) and commits nothing, and
+    # COMMIT_RE does not take it for a commit.
+    expect("a joined -C<dir> is not a commit", reply_then(sb, AUTH, "toolu_fj", "git -C/tmp commit -m x"),
+           "-", "LIVE")
 
 
 def forgery_and_subagents(sb: Sandbox) -> None:
@@ -899,6 +911,7 @@ def end_to_end(sb: Sandbox) -> None:
     (root / ".cupcake" / "rulebook.yml").write_text("signals: {}\nbuiltins: {}\n", encoding="utf-8")
     shutil.copy2(READER, root / "scripts" / READER.name)
     shutil.copy2(SHARED, root / "scripts" / SHARED.name)
+    shutil.copy2(GLOBALS, root / "scripts" / GLOBALS.name)
     repo = sb.new_repo()
 
     def verdict(c: Chain, tool_use_id: str, command: str, own_line: bool = True) -> tuple[int, str]:

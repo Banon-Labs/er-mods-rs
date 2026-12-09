@@ -77,6 +77,12 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+# after-merge-cleanup.py loads this file by path, so its own directory may not be on sys.path.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from cupcake_worktree_branches import worktree_records  # noqa: E402 -- the one porcelain parser
+
 DAY = 86400.0
 #: Hard cap on every git/gh call (the repo's no-timeouts gate allows at most 30 s). A removal or
 #: fetch that runs past it reports a failure for that worktree; the next --prune finishes it.
@@ -134,26 +140,18 @@ class Registered:
 
 
 def parse_porcelain(text: str) -> list[Registered]:
+    """The ledger's view of `cupcake_worktree_branches.worktree_records`, the one porcelain parser."""
     out: list[Registered] = []
-    cur: Registered | None = None
-    for line in text.splitlines():
-        if line.startswith("worktree "):
-            cur = Registered(line[len("worktree "):])
-            out.append(cur)
-            continue
-        if cur is None:
-            continue
-        if line.startswith("HEAD "):
-            cur.head = line[5:].strip()
-        elif line.startswith("branch "):
-            ref = line[7:].strip()
-            cur.branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
-        elif line == "locked" or line.startswith("locked "):
-            cur.locked = line[7:].strip() if line.startswith("locked ") else ""
-        elif line.startswith("prunable"):
-            cur.prunable = True
-        elif line == "bare":
-            cur.bare = True
+    for w in worktree_records(text):
+        ref = w.branch.strip() if w.branch is not None else None
+        out.append(Registered(
+            w.path,
+            head=(w.head or "").strip(),
+            branch=ref[len("refs/heads/"):] if ref is not None and ref.startswith("refs/heads/") else ref,
+            locked=w.locked.strip() if w.locked is not None else None,
+            prunable=w.prunable,
+            bare=w.bare,
+        ))
     return out
 
 

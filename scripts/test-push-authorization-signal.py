@@ -31,6 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import cupcake_eval_harness as harness  # noqa: E402  (the engine argv)
 READER = REPO_ROOT / "scripts" / "cupcake_push_authorization.py"
+GLOBALS = REPO_ROOT / "scripts" / "cupcake_git_globals.py"  # the reader imports it
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "push_authorization.sh"
 
 sys.path.insert(0, str(READER.parent))
@@ -354,6 +355,7 @@ class Sandbox:
         (self.root / "scripts").mkdir(parents=True)
         (self.root / ".cupcake" / "signals").mkdir(parents=True)
         shutil.copy2(READER, self.root / "scripts" / READER.name)
+        shutil.copy2(GLOBALS, self.root / "scripts" / GLOBALS.name)
         shutil.copy2(SIGNAL, self.root / ".cupcake" / "signals" / SIGNAL.name)
         self.repo = self.dir / "repo"
         self.repo.mkdir()
@@ -493,7 +495,11 @@ def main() -> int:
                                  "git push origin feat/x other", "git push",
                                  "git push origin feat/x; git push origin main",
                                  "git push origin feat/x && echo ok", "bash -c 'git push origin feat/x'",
-                                 "git push origin $(echo feat/x)", "git push nosuchremote feat/x"]):
+                                 "git push origin $(echo feat/x)", "git push nosuchremote feat/x",
+                                 # One `-C <dir>` at most, spelled apart: git refuses `-C<dir>`.
+                                 f"git -C {sb.repo} -C {sb.repo} push origin feat/x",
+                                 f"git -C{sb.repo} push origin feat/x",
+                                 "git -c core.hooksPath=/dev/null push origin feat/x"]):
             _, out = ask_then_push(sb, f"authorize {sb.tip}", f"toolu_f{i}", cmd)
             expect(f"refused shape denies: {cmd}", out, "DENIED")
 
@@ -1160,6 +1166,7 @@ def end_to_end(sb: Sandbox) -> None:
                  root / ".cupcake" / "policies" / "claude")
     (root / ".cupcake" / "rulebook.yml").write_text("signals: {}\nbuiltins: {}\n", encoding="utf-8")
     shutil.copy2(READER, root / "scripts" / READER.name)
+    shutil.copy2(GLOBALS, root / "scripts" / GLOBALS.name)
 
     def verdict(c: Chain, tool_use_id: str) -> tuple[int, str]:
         c.use(tool_use_id, PUSH)

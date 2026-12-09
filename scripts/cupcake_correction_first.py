@@ -65,6 +65,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import cupcake_challenged_convention as cc  # noqa: E402
 import cupcake_turn_scan as scan  # noqa: E402
+from cupcake_git_globals import walk as walk_git_globals  # noqa: E402
 
 try:  # the one definition of a typed prompt; without it the Stop half says nothing
     from cupcake_push_authorization import prompt_text as typed_prompt_text  # noqa: E402
@@ -847,9 +848,14 @@ def _command_reads(words: list[str], heredoc: bool, depth: int) -> bool:
     if name == "git":
         if any(t.startswith("--output") for t in rest):
             return False
-        j = 0
-        while j < len(rest) and rest[j] in ("-C", "-c", "--git-dir", "--work-tree"):
-            j += 2
+        # Past `-C`, `-c`, `--git-dir` and `--work-tree` with their values; any other global option
+        # stands where the subcommand would, and reads as none.
+        found = walk_git_globals(rest, 0)
+        j = found.sub if found.sub is not None else len(rest)
+        for option in found.options:
+            if option.word not in ("-C", "-c", "--git-dir", "--work-tree"):
+                j = option.index
+                break
         sub = rest[j] if j < len(rest) else ""
         if sub in _GIT_READ:
             return True
@@ -1256,6 +1262,7 @@ def selftest() -> int:
         "cd /x && timeout 25 python3 scripts/test-wall-of-text-classifier.py 2>&1 | tail -1",
         "sed -n 1,60p .cupcake/policies/claude/x.rego",
         "git -C /x status --short && git diff --stat | tail -1",
+        "git -C /x -C y -c a.b=1 status --short",
         "python3 - <<'PY'\nif a > 3:\n    print(a)\nPY",
         "opa test .cupcake/ 2>&1 | tail -3",
         "mkdir -p /tmp/claude-1000/x/scratchpad/c && python3 -c 'print(1)' > /tmp/claude-1000/x/scratchpad/c/o.txt",
@@ -1294,6 +1301,9 @@ def selftest() -> int:
     writes = [
         "python3 scripts/er-run-branch.py --with er-net-effects",
         "git commit -m 'x'",
+        # A global option other than -C, -c, --git-dir and --work-tree reads as no subcommand.
+        "git -C/x status --short",
+        "git --namespace n status --short",
         "python3 -c \"open('a','w').write('x')\"",
         "python3 -c \"p='a'; f=open(p,'w'); print('x', file=f)\"",
         "python3 -c \"open(os.path.join(d, 'b'), mode='a')\"",

@@ -21,6 +21,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 READER = REPO_ROOT / "scripts" / "cupcake_tool_miss_report.py"
 SHARED = REPO_ROOT / "scripts" / "cupcake_push_authorization.py"
+GLOBALS = REPO_ROOT / "scripts" / "cupcake_git_globals.py"  # `SHARED` imports it
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "tool_miss_report.sh"
 POLICY = REPO_ROOT / ".cupcake" / "policies" / "claude" / "no_product_work_before_tool_fix.rego"
 
@@ -165,6 +166,7 @@ def main() -> int:
                                                             encoding="utf-8")
             shutil.copy2(READER, root / "scripts" / READER.name)
             shutil.copy2(SHARED, root / "scripts" / SHARED.name)
+            shutil.copy2(GLOBALS, root / "scripts" / GLOBALS.name)
 
             def verdict(user_prompt: str, agent_prompt: str, tid: str) -> tuple[bool, str]:
                 path = chain_after(user_prompt, tid).write(tmp / f"e2e-{tid}.jsonl")

@@ -103,6 +103,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STATE_FILE = REPO_ROOT / ".cupcake" / "state" / "push-authorizations.jsonl"
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cupcake_git_globals import walk as walk_git_globals  # noqa: E402
+
 AUTH_RE = re.compile(r"authorize ([0-9a-fA-F]{7,40})")
 PASTE_RE = re.compile(r'<pasted_content id="([^"\n]*)">\n?(.*)\n?</pasted_content id="\1">', re.S)
 PROTECTED_BRANCHES = {"main", "master", "HEAD"}
@@ -159,11 +163,15 @@ def parse_push(command: str, cwd: str) -> tuple[str, str, str]:
         raise Refused("the command could not be tokenized")
     if not tokens or tokens[0] != "git":
         raise Refused("the command does not start with `git`")
-    i, repo = 1, cwd
-    if tokens[i:i + 1] == ["-C"] and len(tokens) > i + 1:
-        repo = tokens[i + 1] if os.path.isabs(tokens[i + 1]) else os.path.join(cwd, tokens[i + 1])
-        i += 2
-    if tokens[i:i + 1] != ["push"]:
+    found, repo = walk_git_globals(tokens, 1), cwd
+    # No global option, or exactly one `-C <dir>`: not a repeated `-C`, a joined `-C<dir>` or `-c`.
+    if len(found.options) == 1 and found.options[0].word == "-C" and found.options[0].value is not None:
+        target = found.options[0].value
+        repo = target if os.path.isabs(target) else os.path.join(cwd, target)
+    elif found.options:
+        raise Refused("only `git [-C <dir>] push ...` can be authorized")
+    i = found.sub
+    if i is None or tokens[i] != "push":
         raise Refused("only `git [-C <dir>] push ...` can be authorized")
     rest = [t for t in tokens[i + 1:] if t not in ("-u", "--set-upstream")]
     if any(t.startswith("-") for t in rest):

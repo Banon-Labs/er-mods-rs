@@ -65,6 +65,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cupcake_turn_scan as scan  # noqa: E402
+from cupcake_git_globals import GitGlobals  # noqa: E402
+from cupcake_git_globals import walk as walk_git_globals  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -367,19 +369,22 @@ def _push_runs_suite(stage: str, earlier: list[list[tuple[str, str]]],
         argv = _argv(pipeline[0][0]) if len(pipeline) == 1 else []
         if len(argv) == 2 and argv[0] == "cd":
             where = (where or repo_root) / _expand(argv[1])
-    i = 0
-    while i < len(globals_):
-        opt = globals_[i]
-        val = globals_[i + 1] if i + 1 < len(globals_) else ""
-        if opt == "-C":
-            where = (where or repo_root) / _expand(val)
-            i += 1
-        elif opt == "-c":
-            if val.lower().startswith("core.hookspath="):
-                return False
-            i += 1
-        i += 1
+    found = walk_git_globals(globals_, 0)
+    if pushless_globals(found):
+        return False
+    for option in found.options:
+        if option.word == "-C":
+            where = (where or repo_root) / _expand(option.value or "")
+        elif option.word == "-c" and (option.value or "").lower().startswith("core.hookspath="):
+            return False
     return where is None or same_repo(os.path.normpath(str(where)), str(repo_root))
+
+
+def pushless_globals(found: GitGlobals) -> bool:
+    """git runs no push behind these global options: it refuses a joined `-C<dir>` or
+    `-c<name>=<value>` ("unknown option", exit 129, git 2.56.1), and a word a value option left
+    over is the command git runs in place of `push`."""
+    return found.sub is not None or any(o.joined and o.name in ("-C", "-c") for o in found.options)
 
 
 def _holder(downstream: list[str]) -> tuple[str, tuple[str, ...]]:
@@ -768,6 +773,19 @@ def selftest() -> int:
         "cd %s && git push origin x" % shlex.quote(str(REPO_ROOT))), "git push")
     check("push: -C a dir that does not exist is not one",
           suite_name("git -C /nonexistent/er-red-stage push origin x"), None)
+    check("push: repeated -C resolve against each other, ending in this repo", suite_name(
+        "git -C %s -C %s push origin x" % (shlex.quote(str(main_top.parent)), shlex.quote(main_top.name))),
+          "git push")
+    check("push: repeated -C ending in a dir that does not exist is not one", suite_name(
+        "git -C %s -C nonexistent-er-red-stage push origin x" % shlex.quote(str(main_top))), None)
+    # git refuses `-C<dir>` and `-c<name>=<value>` ("unknown option", exit 129) and pushes nothing;
+    # these used to count as this repo's push.
+    check("push: a joined -C<dir> runs no push",
+          suite_name("git -C%s push origin x" % shlex.quote(str(main_top))), None)
+    check("push: a joined -C<dir> in another place runs no push",
+          suite_name("git -C/tmp push origin x"), None)
+    check("push: a joined -c<name>=<value> runs no push",
+          suite_name("git -cuser.name=x push origin x"), None)
     check("push: no -C counts", suite_name("git push -u origin x"), "git push")
     check("push: --no-verify runs no hook", suite_name("git push --no-verify origin x"), None)
     check("push: --no-verify after -C this repo, the same",
