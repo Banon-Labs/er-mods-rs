@@ -1150,19 +1150,23 @@ def _hooks_content():
         rc, out = run(["bash", g, str(repo)])
         expect("git-hooks-content", "spec/relocated-forwarding-shim", rc, out, False)
 
-        # Specificity 3: the `.githooks/pre-push` forwarder.
+        # Sensitivity 5: the shim, still the relocated hook, stopped naming scripts/hooks/.
+        stub = "#!/usr/bin/env bash\n# no longer forwards anywhere\nexit 0\n"
+        write(repo / "scripts/hooks-fallback-shim", stub)
+        write(repo / ".beads/hooks/pre-push", stub)
+        rc, out = run(["bash", g, str(repo)])
+        expect("git-hooks-content", "sens/wrapper-stopped-forwarding", rc, out, True,
+               ["forward"])
+        write(repo / "scripts/hooks-fallback-shim", shim)
+
+        # Sensitivity 6: a `.githooks/pre-push` forwarder, retired with the directory, is not a
+        # wrapper this repo ships.
         write(repo / ".githooks/pre-push",
               '#!/usr/bin/env bash\nexec bash scripts/hooks/pre-push "$@"\n')
         git(repo, "config", "core.hooksPath", ".githooks")
         rc, out = run(["bash", g, str(repo)])
-        expect("git-hooks-content", "spec/legacy-githooks-forwarder", rc, out, False)
-
-        # Sensitivity 5: a wrapper that stopped naming scripts/hooks/.
-        write(repo / ".githooks/pre-push",
-              "#!/usr/bin/env bash\n# no longer forwards anywhere\nexit 0\n")
-        rc, out = run(["bash", g, str(repo)])
-        expect("git-hooks-content", "sens/wrapper-stopped-forwarding", rc, out, True,
-               ["forward"])
+        expect("git-hooks-content", "sens/retired-githooks-forwarder", rc, out, True,
+               [".githooks"])
 
 
 @control("decode-extent-bounds",

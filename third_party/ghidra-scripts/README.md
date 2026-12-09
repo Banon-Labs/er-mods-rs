@@ -36,5 +36,6 @@ they depend on Ghidra's symbol table and function manager.
 
 Add this directory to Ghidra's script directories (Script Manager, "Manage Script Directories"),
 or pass it as `-scriptPath` to a headless run. Do not copy these files into `scripts/ghidra/rt/`:
-`scripts/ghidra/query.sh` compiles every `.java` in that directory under Ghidra 12.1, and these
+`scripts/ghidra-query.sh` run with `GHIDRA_SCRIPT_CACHE` set to that directory compiles every
+`.java` in it under Ghidra 12.1, and these
 have not been checked against it.

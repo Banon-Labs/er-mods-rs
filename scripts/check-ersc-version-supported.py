@@ -39,7 +39,7 @@ Relationship to the build script
 it is about to ground-truth constants against -- which `ER_ERSC_DLL` may redirect to
 an archived copy of the supported build so a developer can still compile.  This gate
 answers the other question: what will the machine actually load.  It honours
-`ERSC_DLL`/`ER_GAME_DIR` (there is no single hard-coded user path in this repo) but
+`ERSC_DLL`/`ER_GAME_DIR`/`ME3_STEAM_DIR` (`er_run_lib.installed_game_dir`) but
 not `ER_ERSC_DLL`, so the build-side escape hatch cannot wave a real mismatch past
 the validation suite.
 
@@ -54,6 +54,9 @@ import os
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_run_lib  # noqa: E402
 
 # `pub const ERSC_SUPPORTED_VERSION: &str = "1.9.9";` -- parsed, never assumed, so this
 # gate cannot disagree with the build scripts about what "supported" means.
@@ -78,18 +81,10 @@ class Unreadable(Exception):
     """Something we need is absent or unparseable.  Not a gate failure."""
 
 
-def game_dir() -> Path:
-    """The ELDEN RING `Game` directory, env-overridable, no hard-coded user path."""
-    env = os.environ.get("ER_GAME_DIR")
-    if env:
-        return Path(env)
-    return Path.home() / ".local/share/Steam/steamapps/common/ELDEN RING/Game"
-
-
 def installed_path() -> Path:
     """What the game will load.  Deliberately not `ER_ERSC_DLL`; see the module docstring."""
     env = os.environ.get("ERSC_DLL")
-    return Path(env) if env else game_dir() / "SeamlessCoop" / "ersc.dll"
+    return Path(env) if env else er_run_lib.installed_game_dir() / "SeamlessCoop" / "ersc.dll"
 
 
 def version_in_bytes(data: bytes) -> str | None:

@@ -93,7 +93,7 @@ ACTIONS = {
     "ship", "harden", "delegate", "dispatch", "spawn", "teardown", "follow",
     # Terminal actions on a branch, PR or script (`gh pr close` is a tool call).
     "close", "archive", "retire", "withdraw", "abandon",
-    # In-game input is agent work in this repo (standing order: the agent drives every input), so a
+    # In-game input is work the agent can do itself (er-input-harness, frida), so a
     # promise to press/drive/navigate/inject is a promise of a tool call like any other.
     "press", "drive", "navigate", "inject",
 }

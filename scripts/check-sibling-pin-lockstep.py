@@ -28,6 +28,16 @@ Rules
 R3 is the one that actually caught the 2026-09-01 break: both broken workflows would have
 passed R1 (their rev matched) and R2 is only meaningful because R3 forces the clone to use it.
 
+Two more pins are copied into several workflows under the same kind of "Keep equal to
+check.yml's pin" comment, so they get the same treatment:
+
+  R4  every workflow that defines CARGO_XWIN_VERSION names the same version, and every
+      workflow that reads `env.CARGO_XWIN_VERSION` defines it. The xwin CRT/SDK cache key
+      embeds the version and is shared across workflows on purpose (release.yml rides
+      check.yml's warmed cache), so a split version also splits the cache.
+  R5  every `git clone` of MinHook names a tag with --branch/-b, and all of them name the
+      same tag
+
     python3 scripts/check-sibling-pin-lockstep.py            # the gate
     python3 scripts/check-sibling-pin-lockstep.py --selftest # red/green positive controls
 """
@@ -53,9 +63,54 @@ HARDCODED_CLONE_RE = re.compile(
 # A `git clone` that goes through the variable, in either shell spelling.
 VAR_CLONE_RE = re.compile(r"^\s*git\s+clone\b[^\n]*\$\{?FROMSOFTWARE_RS_REMOTE\}?", re.M)
 
+XWIN_RE = re.compile(r"^\s*CARGO_XWIN_VERSION:\s*(\S+)\s*$", re.M)
+XWIN_USE_RE = re.compile(r"env\.CARGO_XWIN_VERSION\b")
+# A `git clone` line whose source names MinHook, in any case.
+MINHOOK_CLONE_RE = re.compile(r"^[^\n#]*\bgit\s+clone\b[^\n]*minhook[^\n]*$", re.M | re.I)
+BRANCH_RE = re.compile(r"(?:--branch(?:=|\s+)|\s-b\s+)(\S+)")
+
 
 def workflow_files(root: Path) -> list[Path]:
     return sorted(p for p in root.glob("*.yml") if SIBLING in p.read_text(encoding="utf-8"))
+
+
+def audit_tool_pins(root: Path) -> list[str]:
+    """R4 and R5, over every workflow (not only the ones that clone the sibling)."""
+    problems: list[str] = []
+    xwin: dict[str, str] = {}
+    minhook: dict[str, set[str]] = {}
+
+    for path in sorted(root.glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        name = path.name
+
+        version = XWIN_RE.search(text)
+        if version:
+            xwin[name] = version.group(1)
+        elif XWIN_USE_RE.search(text):
+            problems.append(
+                f"R4 {name}: reads env.CARGO_XWIN_VERSION but defines no CARGO_XWIN_VERSION."
+            )
+
+        for line in MINHOOK_CLONE_RE.findall(text):
+            tag = BRANCH_RE.search(line)
+            if not tag:
+                problems.append(
+                    f"R5 {name}: clones MinHook with no --branch tag: {line.strip()}"
+                )
+                continue
+            minhook.setdefault(name, set()).add(tag.group(1))
+
+    if len(set(xwin.values())) > 1:
+        detail = ", ".join(f"{n}={v}" for n, v in sorted(xwin.items()))
+        problems.append(f"R4 CARGO_XWIN_VERSION disagrees across workflows: {detail}")
+
+    tags = {t for ts in minhook.values() for t in ts}
+    if len(tags) > 1:
+        detail = ", ".join(f"{n}={'/'.join(sorted(ts))}" for n, ts in sorted(minhook.items()))
+        problems.append(f"R5 MinHook clone tag disagrees across workflows: {detail}")
+
+    return problems
 
 
 def audit(root: Path) -> list[str]:
@@ -104,6 +159,7 @@ def audit(root: Path) -> list[str]:
         detail = ", ".join(f"{n}={r}" for n, r in sorted(named.items()))
         problems.append(f"R2 FROMSOFTWARE_RS_REMOTE disagrees across workflows: {detail}")
 
+    problems.extend(audit_tool_pins(root))
     return problems
 
 
@@ -121,6 +177,19 @@ jobs:
         run: |
           git clone "$FROMSOFTWARE_RS_REMOTE" "$GITHUB_WORKSPACE/../fromsoftware-rs"
           git -C "$GITHUB_WORKSPACE/../fromsoftware-rs" checkout "$FROMSOFTWARE_RS_REV"
+"""
+
+TOOL_PINS = """\
+env:
+  CARGO_XWIN_VERSION: 0.23.1
+jobs:
+  build:
+    steps:
+      - name: Check out MinHook vendor source
+        run: git clone --depth 1 --branch v1.3.4 https://github.com/TsudaKageyu/minhook.git vendor/minhook
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-xwin@${{ env.CARGO_XWIN_VERSION }}
 """
 
 
@@ -181,9 +250,49 @@ def selftest() -> int:
         _write(root, "docs.yml", "# a note about fromsoftware-rs and nothing else\n")
         case("a prose-only mention is not a cloner", audit(root) == [])
 
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pins = GOOD + TOOL_PINS
+
+        # GREEN: matching xwin version and MinHook tag, in a sibling-free workflow too.
+        _write(root, "check.yml", pins)
+        _write(root, "release.yml", pins)
+        _write(root, "refactor.yml", TOOL_PINS)
+        case("matching tool pins are green", audit(root) == [])
+
+        # Red R4: one workflow moves CARGO_XWIN_VERSION alone.
+        _write(root, "refactor.yml", TOOL_PINS.replace("0.23.1", "0.24.0"))
+        case(
+            "divergent CARGO_XWIN_VERSION is red",
+            any(p.startswith("R4 CARGO_XWIN_VERSION") for p in audit(root)),
+        )
+
+        # Red R4: a workflow reads the variable without defining it.
+        _write(
+            root, "refactor.yml", TOOL_PINS.replace("  CARGO_XWIN_VERSION: 0.23.1\n", "")
+        )
+        case(
+            "reading an undefined CARGO_XWIN_VERSION is red",
+            any(p.startswith("R4 refactor.yml") for p in audit(root)),
+        )
+
+        # Red R5: one MinHook clone names a different tag.
+        _write(root, "refactor.yml", TOOL_PINS.replace("v1.3.4", "v1.3.3"))
+        case(
+            "divergent MinHook tag is red",
+            any(p.startswith("R5 MinHook") for p in audit(root)),
+        )
+
+        # Red R5: a MinHook clone with no tag at all.
+        _write(root, "refactor.yml", TOOL_PINS.replace("--branch v1.3.4 ", ""))
+        case(
+            "an untagged MinHook clone is red",
+            any(p.startswith("R5 refactor.yml") for p in audit(root)),
+        )
+
     if failures:
         return 1
-    print("[check-sibling-pin-lockstep] selftest ok (6 red/green cases)")
+    print("[check-sibling-pin-lockstep] selftest ok (11 red/green cases)")
     return 0
 
 
@@ -202,7 +311,8 @@ def main() -> int:
     files = [p.name for p in workflow_files(WORKFLOWS)]
     print(
         f"[check-sibling-pin-lockstep] ok -- {len(files)} workflow(s) name {SIBLING}; "
-        f"every clone goes through FROMSOFTWARE_RS_REMOTE and the pins agree"
+        f"every clone goes through FROMSOFTWARE_RS_REMOTE and the pins agree; "
+        f"CARGO_XWIN_VERSION and the MinHook tag agree across workflows"
     )
     return 0
 

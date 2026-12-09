@@ -16,10 +16,7 @@ import pe_image  # noqa: E402
 
 RP = er_sibling.load("regulation-params.py")
 
-DEFAULT_GAME_DIR = pathlib.Path(
-    os.environ.get("ER_GAME_DIR", pathlib.Path.home() / ".local/share/Steam/steamapps/common/ELDEN RING/Game")
-)
-DEFAULT_REGULATION = DEFAULT_GAME_DIR / "regulation.bin"
+DEFAULT_REGULATION = pathlib.Path(RP.DEFAULT_REGULATION)
 HOSTILE_WEAPON_UPPER_OFFSETS = (*range(0x167, 0x172), *range(0x28B, 0x29A))
 REINFORCE_MAX_LEVEL_OFFSET = 0x57
 PLAYER_GAME_DATA_LEVEL_OFFSET = 0x68

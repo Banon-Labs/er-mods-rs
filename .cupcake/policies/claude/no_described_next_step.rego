@@ -83,8 +83,8 @@
 #     It denies. AGENTS.md allows a turn to end on "an in-game observation you have no oracle for",
 #     and this is not one: the thing unseen is a log line the agent's own DLL prints, which is an
 #     oracle it has and names in the same breath -- a `tail` away, not a "did the popup appear?".
-#     What it defers to is an in-game INPUT, and the standing order of 2026-07-22 makes every input
-#     the agent's own job; the sibling handback arm in `no_diagnosis_without_fix` already encodes
+#     What it defers to is an in-game INPUT the agent can drive itself and gave no reason not to;
+#     the sibling handback arm in `no_diagnosis_without_fix` already encodes
 #     exactly that, refusing to read a request for in-game input as an observation only the user can
 #     make. So the sentence names work the agent owns end to end and stops in front of it.
 #

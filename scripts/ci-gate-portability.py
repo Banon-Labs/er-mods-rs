@@ -145,6 +145,8 @@ DEP_PROBES = {
     "numpy": lambda root: importlib.util.find_spec("numpy") is not None,
     # Lua 5.1 compiler, for the syntax half of check-ai-lua-dialect.py.
     "luac5.1": lambda root: shutil.which("luac5.1") is not None,
+    # Lua 5.1 interpreter, which runs the AI lab's host tests.
+    "lua5.1": lambda root: shutil.which("lua5.1") is not None,
     # DXC, for the half of `build-cel-shaders.py --check` that recompiles the shader ports and
     # compares them with the committed blobs. Found where that script looks: `$DXC`, else the
     # layout `er-shaderlab setup` installs.

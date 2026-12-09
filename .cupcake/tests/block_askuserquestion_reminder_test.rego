@@ -15,8 +15,8 @@ has_advisory(ctxs) if {
 }
 
 # Every UserPromptSubmit turn gets the advisory reminder. This is the live "goal-active case still gets
-# a signal" coverage for the advisory path: since no reliable goal-active signal exists (see
-# block_askuserquestion.rego METADATA), the reminder fires unconditionally rather than being gated.
+# a signal" coverage for the advisory path: since no reliable goal-active signal exists (see this
+# policy's METADATA), the reminder fires unconditionally rather than being gated.
 test_advisory_present_on_every_prompt if {
 	ctxs := guard.add_context with input as {"hook_event_name": "UserPromptSubmit"}
 	has_advisory(ctxs)

@@ -173,6 +173,19 @@ def game_dir() -> Path:
     return steam / "steamapps/common/ELDEN RING/Game"
 
 
+def installed_game_dir() -> Path:
+    """The `ELDEN RING/Game` directory a tool READS game-directory files from.
+
+    `ER_GAME_DIR` wins, then `game_dir()` (`ME3_STEAM_DIR`, then the default Steam root). An
+    empty `ER_GAME_DIR` counts as unset: an empty value used as a path resolves against the
+    current directory, which is never the game. The launch side (er-run-branch.py,
+    er-portrait-batch.py) uses `game_dir()` itself, because the game it starts reads its
+    files from there whatever `ER_GAME_DIR` says.
+    """
+    explicit = os.environ.get("ER_GAME_DIR")
+    return Path(explicit) if explicit else game_dir()
+
+
 def parse_cpu_list(text: str) -> set[int]:
     """A kernel CPU list ("0-3,8,10-15") as a set of CPU numbers."""
     cpus: set[int] = set()

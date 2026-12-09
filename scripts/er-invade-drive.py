@@ -3,10 +3,10 @@
 
 # Why this exists
 
-AGENTS.md: the agent drives every required input, and asking the user to press a button is an
-instruction-following failure. Starting an invasion needs exactly one value -- the option-menu
-object -- because `ersc+0x25850` reads `rcx` and nothing else. `scripts/frida/ersc-handoff.js`
-finds that object by walking ersc.dll's writable data, so no press is needed to obtain it.
+It lets the agent start an invasion without asking the user for a press. Starting an invasion
+needs exactly one value -- the option-menu object -- because `ersc+0x25850` reads `rcx` and
+nothing else. `scripts/frida/ersc-handoff.js` finds that object by walking ersc.dll's writable
+data, so no press is needed to obtain it.
 
 It also hands the pointer to `er_invasion_warp.dll` through
 `er_invasion_warp_adopt_menu_object`, which is how the DLL resolves the session without detouring

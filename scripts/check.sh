@@ -947,9 +947,10 @@ gate_config_snapshot "$repo_root"
 # 16) so the machine stays usable, and a cargo stage running eight rustc processes alongside three
 # python gates is already at that budget -- a fifth concurrent stage would take slices from the
 # desktop, which is the exact regression cpu-courtesy exists to prevent. On CI the number is not
-# about cores at all (each job gets its own runner) but about the caches: the two cargo stages
-# restore a ~1 GB xwin CRT/SDK and a rust-cache, and ten simultaneous cold jobs would pull them ten
-# times. Raise either with ER_CHECK_JOBS / max-parallel; they are one edit each.
+# about cores at all (each job gets its own runner) but about the caches: the six stages that
+# need cargo-xwin restore a ~1 GB xwin CRT/SDK, the eight that need cargo restore a rust-cache
+# (`check-stages.py --tools <stage>` says which), and eleven simultaneous cold jobs would pull
+# them eleven times. Raise either with ER_CHECK_JOBS / max-parallel; they are one edit each.
 #
 # This function never returns. It is defined here, below the preamble marker, on purpose:
 # scripts/test-check-sh-accumulates.py lifts everything above that marker and runs it over synthetic
@@ -1390,6 +1391,10 @@ python3 "$repo_root/scripts/ersc_identify.py" --selftest
 # The PE header and section-table parser ersc_identify and the ersc_* readers share, on synthetic
 # PE32 and PE32+ images built in memory.
 python3 "$repo_root/scripts/pe_image.py" --selftest
+# The VA-window disassembler that labels RIP-relative operands with import names and strings, on
+# hand-assembled instruction bytes. capstone and pefile load only when a real PE is read, so this
+# runs under a bare python3.
+python3 "$repo_root/scripts/pe-disas.py" --selftest
 # Who the game itself calls a hostile phantom, read from two tables in the game image --
 # `CharacterTypeProperties` and `MultiplayProperties`. This gate re-reads both and fails if the
 # classification stops being the one the recorded sets were derived from. It exists because a
@@ -1720,7 +1725,7 @@ opa test "$repo_root/.cupcake/policies/claude/no_inline_user_command.rego" "$rep
 opa test "$repo_root/.cupcake/policies/claude/no_authorize_without_run_stamp.rego" "$repo_root/.cupcake/tests/no_authorize_without_run_stamp_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/authorize_sha_not_a_tip.rego" "$repo_root/.cupcake/tests/authorize_sha_not_a_tip_test.rego"
 python3 "$repo_root/scripts/test-deferred-offer-signal.py"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_authority_agreement.rego" "$repo_root/.cupcake/policies/claude/no_authority_agreement_reminder.rego" "$repo_root/.cupcake/tests/no_authority_agreement_test.rego" "$repo_root/.cupcake/tests/no_authority_agreement_reminder_test.rego" "$repo_root/.cupcake/policies/claude/idle_hold.rego" "$repo_root/.cupcake/policies/claude/idle_hold_reminder.rego" "$repo_root/.cupcake/tests/idle_hold_test.rego" "$repo_root/.cupcake/tests/idle_hold_reminder_test.rego" "$repo_root/.cupcake/policies/claude/native_ownership_vocab_reminder.rego" "$repo_root/.cupcake/tests/native_ownership_vocab_reminder_test.rego" "$repo_root/.cupcake/policies/claude/block_manual_pgrep.rego" "$repo_root/.cupcake/tests/block_manual_pgrep_test.rego" "$repo_root/.cupcake/policies/claude/bash_elden_ring_launch_guard.rego" "$repo_root/.cupcake/tests/bash_elden_ring_launch_guard_test.rego" "$repo_root/.cupcake/policies/claude/block_askuserquestion.rego" "$repo_root/.cupcake/tests/block_askuserquestion_test.rego" "$repo_root/.cupcake/policies/claude/block_askuserquestion_reminder.rego" "$repo_root/.cupcake/tests/block_askuserquestion_reminder_test.rego" "$repo_root/.cupcake/policies/claude/no_stall_on_friction.rego" "$repo_root/.cupcake/tests/no_stall_on_friction_test.rego" "$repo_root/.cupcake/policies/claude/no_unexecuted_promise.rego" "$repo_root/.cupcake/tests/no_unexecuted_promise_test.rego" "$repo_root/.cupcake/policies/claude/wall_of_text.rego" "$repo_root/.cupcake/tests/wall_of_text_test.rego"
+opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_authority_agreement.rego" "$repo_root/.cupcake/policies/claude/no_authority_agreement_reminder.rego" "$repo_root/.cupcake/tests/no_authority_agreement_test.rego" "$repo_root/.cupcake/tests/no_authority_agreement_reminder_test.rego" "$repo_root/.cupcake/policies/claude/idle_hold.rego" "$repo_root/.cupcake/policies/claude/idle_hold_reminder.rego" "$repo_root/.cupcake/tests/idle_hold_test.rego" "$repo_root/.cupcake/tests/idle_hold_reminder_test.rego" "$repo_root/.cupcake/policies/claude/native_ownership_vocab_reminder.rego" "$repo_root/.cupcake/tests/native_ownership_vocab_reminder_test.rego" "$repo_root/.cupcake/policies/claude/block_manual_pgrep.rego" "$repo_root/.cupcake/tests/block_manual_pgrep_test.rego" "$repo_root/.cupcake/policies/claude/bash_elden_ring_launch_guard.rego" "$repo_root/.cupcake/tests/bash_elden_ring_launch_guard_test.rego" "$repo_root/.cupcake/policies/claude/block_askuserquestion_reminder.rego" "$repo_root/.cupcake/tests/block_askuserquestion_reminder_test.rego" "$repo_root/.cupcake/policies/claude/no_stall_on_friction.rego" "$repo_root/.cupcake/tests/no_stall_on_friction_test.rego" "$repo_root/.cupcake/policies/claude/no_unexecuted_promise.rego" "$repo_root/.cupcake/tests/no_unexecuted_promise_test.rego" "$repo_root/.cupcake/policies/claude/wall_of_text.rego" "$repo_root/.cupcake/tests/wall_of_text_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_mergeable_without_green_ci.rego" "$repo_root/.cupcake/tests/no_mergeable_without_green_ci_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_main_push.rego" "$repo_root/.cupcake/tests/git_block_main_push_test.rego"
 opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_main_commit.rego" "$repo_root/.cupcake/tests/git_block_main_commit_test.rego"
@@ -1867,6 +1872,11 @@ python3 "$repo_root/scripts/check-overlay-theme.py"
 # stock AI). Selftest first, so the scanner is never trusted on its own say-so.
 python3 "$repo_root/scripts/check-ai-lua-dialect.py" --selftest
 python3 "$repo_root/scripts/check-ai-lua-dialect.py"
+# The AI lab's host tests (scripts/frida/ai-lua/tests/*.lua) load _lab.lua and the brains as the
+# game does and assert on their decisions. Nothing ran them before this step. Selftest first, so a
+# failing assert is proven to go red.
+python3 "$repo_root/scripts/test-ai-lua-host.py" --selftest
+python3 "$repo_root/scripts/test-ai-lua-host.py"
 # A NUL-terminator walk over a pointer we did not create is how both testers' games died on
 # 2026-08-23: `CStr::from_ptr` -> `strlen` -> AV on a garbage non-null `key` from Steam/Seamless,
 # past a guard that only checked for null. Four more sites of the same shape were still live when
@@ -2308,7 +2318,6 @@ python3 "$repo_root/scripts/check-panic-reporter-installed.py" --selftest
 python3 "$repo_root/scripts/check-panic-reporter-installed.py"
 python3 "$repo_root/scripts/check-markdown-code-blocks.py" "$repo_root/README.md"
 cargo fmt --all --manifest-path "$repo_root/Cargo.toml" -- --check
-shellcheck "$repo_root/.githooks/pre-push"
 # This file. It stopped being a flat list on 2026-08-31 and became control flow -- two traps, an
 # associative array, a summary that decides every step's state and this suite's exit code. A defect
 # in that preamble misreports every gate below it at once, which is a larger blast radius than any

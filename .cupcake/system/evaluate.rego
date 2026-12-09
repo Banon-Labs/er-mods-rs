@@ -76,12 +76,10 @@ all_halts contains decision if some decision in data.cupcake.policies.claude.mer
 # Deny decisions.
 all_denials contains decision if some decision in data.cupcake.policies.bash_elden_ring_launch_guard.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.bash_no_python_file_write.deny
-all_denials contains decision if some decision in data.cupcake.policies.claude.block_askuserquestion.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.block_askuserquestion_reminder.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.block_compositor_input_injection.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.block_manual_pgrep.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.cap_parallel_fanout.deny
-all_denials contains decision if some decision in data.cupcake.policies.builtins.claude_code_enforce_full_file_read.deny
 all_denials contains decision if some decision in data.cupcake.policies.builtins.git_block_no_verify.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.edit_color_spelling_guard.deny
 all_denials contains decision if some decision in data.cupcake.policies.claude.edit_no_comment_caps_guard.deny
@@ -119,7 +117,6 @@ all_denials contains decision if some decision in data.cupcake.policies.claude.t
 
 # Prompt-context decisions.
 all_add_context contains decision if some decision in data.cupcake.policies.claude.block_askuserquestion_reminder.add_context
-all_add_context contains decision if some decision in data.cupcake.policies.builtins.claude_code_always_inject_on_prompt.add_context
 all_add_context contains decision if some decision in data.cupcake.policies.claude.correction_encoded_first_reminder.add_context
 all_add_context contains decision if some decision in data.cupcake.policies.claude.idle_hold_reminder.add_context
 all_add_context contains decision if some decision in data.cupcake.policies.claude.native_ownership_vocab_reminder.add_context

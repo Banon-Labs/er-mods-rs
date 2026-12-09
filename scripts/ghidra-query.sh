@@ -4,7 +4,9 @@
 #
 #   scripts/ghidra-query.sh <postScript.java> [scriptArg ...]
 #
-# The .java GhidraScript may live anywhere; its directory is added to -scriptPath.
+# The .java GhidraScript may live anywhere; it is copied into GHIDRA_SCRIPT_CACHE, which is the
+# -scriptPath. Set GHIDRA_SCRIPT_CACHE to the script's own dir (e.g. scripts/ghidra/rt, kept
+# compiling under Ghidra 12.1) to run it in place with no copy.
 # Defaults are current-user/home-aware and can be overridden:
 #   GHIDRA_PROJ_DIR=/path/to/proj
 #   GHIDRA_PROJ_NAME=ermaporch
@@ -107,6 +109,9 @@ SCRIPT_NAME="$(basename "$SCRIPT_FILE")"
 SCRIPT_CACHE="${GHIDRA_SCRIPT_CACHE:-$HOME/ghidra_maporch/gscripts}"
 
 mkdir -p "$TMP" "$SCRIPT_CACHE"
+# Absolute, so a relative GHIDRA_SCRIPT_CACHE naming the script's own dir matches SCRIPT_SOURCE_DIR
+# below instead of making cp copy the script onto itself.
+SCRIPT_CACHE="$(cd "$SCRIPT_CACHE" && pwd)"
 # Ghidra's JavaScriptProvider can fail to form an OSGi bundle for arbitrary repo paths on some
 # WSL/Windows-mounted installs. Keep scripts versioned in the repo, but execute a fresh copy from
 # the current user's stable Ghidra script cache.

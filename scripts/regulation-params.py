@@ -14,7 +14,9 @@ key or a format change fails loudly rather than producing plausible garbage.
 Other scripts import it for the stages (`decrypt`, `dcx_unpack`, `bnd4_entries`, `load_files`,
 `load_param`, `param_key`) and the row readers (`param_row_ids`, `param_row_index`,
 `param_row_slices`); check-starting-classes.py, a check.sh gate, is one of them, so those
-names are an interface.
+names are an interface. So are the regulation finder (`find_regulation`, `locate_regulation`,
+`DEFAULT_REGULATION`) and the gates' report of a regulation they could not read
+(`missing_regulation`, `could_not_look`).
 
 Field names need a paramdef this does not have. Row IDS do not, which is what
 makes this enough to answer "is this id a row at all" -- the question that
@@ -27,6 +29,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+
+# Consumers load this file by path (`er_sibling.load`, or a bare `spec_from_file_location` in
+# test-regulation-params-zstd-skip.py), so its own directory may not be on sys.path yet.
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+import er_run_lib  # noqa: E402 - repo-local, found through the sys.path line above
 
 # `compression.zstd` is Python 3.14 and newer only (PEP 784), and this import used to be bare.
 #
@@ -43,7 +53,7 @@ import tempfile
 # runner does not have cannot detect its own unavailability, so it reads as proof when it is
 # silence. Deferring the failure to the one function that actually needs zstd lets an absent
 # decompressor be reported the way this file already reports an absent regulation -- see
-# `missing_regulation` in diff-regulation-params.py: a printed skip, never a silent exit 0.
+# `could_not_look` below: a printed skip, never a silent exit 0.
 try:
     from compression import zstd
 except ModuleNotFoundError as _zstd_import_error:  # pragma: no cover - interpreter-dependent
@@ -74,13 +84,104 @@ def require_zstd():
 # SoulsFormats `RegulationKey.EldenRing`.
 REGULATION_KEY = "99BFFC366A6BC8C6F5827D093602D676C42892A01C207FB024D3AF4E493FEF99"
 
-DEFAULT_REGULATION = os.path.join(
-    os.environ.get(
-        "ER_GAME_DIR",
-        os.path.expanduser("~/.local/share/Steam/steamapps/common/ELDEN RING/Game"),
-    ),
-    "regulation.bin",
-)
+#: Variables naming the regulation file itself. When both are set, ER_REGULATION_BIN wins;
+#: ER_REGULATION is the name check-starting-classes and diff-regulation-params read before they
+#: shared this finder, so both keep working.
+REGULATION_FILE_ENV = ("ER_REGULATION_BIN", "ER_REGULATION")
+
+#: The Steam library roots, under the user's home, that the default search tries in order.
+STEAM_ROOTS = (".local/share/Steam", ".steam/steam")
+
+
+def _regulation_from_env():
+    """The regulation.bin an environment variable names, or None when none is set.
+
+    The file variables (`REGULATION_FILE_ENV`) first, then the game directory:
+    `er_run_lib.installed_game_dir`, which reads ER_GAME_DIR, then ME3_STEAM_DIR. An empty value
+    counts as unset.
+    """
+    for name in REGULATION_FILE_ENV:
+        explicit = os.environ.get(name)
+        if explicit:
+            return Path(explicit)
+    if os.environ.get("ER_GAME_DIR") or os.environ.get("ME3_STEAM_DIR"):
+        return er_run_lib.installed_game_dir() / "regulation.bin"
+    return None
+
+
+def _steam_candidates():
+    home = Path.home()
+    return [home / root / "steamapps/common/ELDEN RING/Game/regulation.bin" for root in STEAM_ROOTS]
+
+
+def find_regulation():
+    """The installed regulation.bin as a Path, which may not exist. Never raises.
+
+    The path an environment variable names (`_regulation_from_env`), else the first Steam root
+    that holds the file, else the first root. A gate that must report a missing file under
+    ER_ALLOW_MISSING_REGULATION takes this path and calls `missing_regulation` itself.
+    """
+    named = _regulation_from_env()
+    if named is not None:
+        return named
+    candidates = _steam_candidates()
+    return next((c for c in candidates if c.is_file()), candidates[0])
+
+
+def locate_regulation():
+    """`find_regulation`, but exits naming every place it looked when no root holds the file.
+
+    A path an environment variable names is returned as it is, whether or not it exists.
+    """
+    named = _regulation_from_env()
+    if named is not None:
+        return named
+    candidates = _steam_candidates()
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise SystemExit(
+        "regulation.bin not found; set ER_REGULATION_BIN, ER_REGULATION or ER_GAME_DIR. "
+        "Looked in:\n  " + "\n  ".join(str(c) for c in candidates)
+    )
+
+
+#: Read at import by dump-param-rows, er-param-read, er-mechanics-attack-similarity,
+#: map-region-place-names and elden_ring_invasion_range, so it stays a str.
+DEFAULT_REGULATION = str(find_regulation())
+
+#: Explicit opt-out for an environment that genuinely cannot have the game installed (CI).
+#: Set to 1 to downgrade a missing regulation from a failure to a printed skip. Absent this,
+#: a missing regulation is exit 2 -- "could not look" must never read as "agreed".
+ALLOW_MISSING_REGULATION_ENV = "ER_ALLOW_MISSING_REGULATION"
+
+
+def could_not_look(why, what):
+    """Report a regulation a gate could not read. Returns the exit code to use.
+
+    `why` says what went wrong (an absent file, an interpreter without zstd); `what` names what
+    the gate checks. Exit 2, or 0 with a printed SKIPPED line when ER_ALLOW_MISSING_REGULATION=1.
+    """
+    if os.environ.get(ALLOW_MISSING_REGULATION_ENV) == "1":
+        print(
+            f"SKIPPED: {why}, and {ALLOW_MISSING_REGULATION_ENV}=1. {what} was NOT checked.",
+            file=sys.stderr,
+        )
+        return 0
+    print(f"FAIL: {why}", file=sys.stderr)
+    print(
+        f"      set ER_REGULATION_BIN, ER_REGULATION or ER_GAME_DIR, or pass the path, or set\n"
+        f"      {ALLOW_MISSING_REGULATION_ENV}=1 on a machine that cannot have the game. This\n"
+        f"      exits 2 rather than passing, because {what} drifts SILENTLY and 'could not\n"
+        f"      look' is not evidence of agreement.",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def missing_regulation(path, what):
+    """Report an absent regulation at `path` (`could_not_look`). Returns the exit code to use."""
+    return could_not_look(f"no regulation.bin at {path}", what)
 
 
 def decrypt(path):
@@ -175,34 +276,6 @@ def param_row_slices(param):
         return []
     row_size = min(b - a for a, b in zip(offsets, offsets[1:]))
     return [(row_id, param[off : off + row_size], row_size) for row_id, _, off, _ in index]
-
-
-def locate_regulation():
-    """The installed regulation.bin as a Path.
-
-    ER_REGULATION_BIN (the file) wins, then ER_GAME_DIR (the directory holding it), then the
-    two Steam library roots this machine has used. Exits naming every place it looked.
-    """
-    from pathlib import Path
-
-    explicit = os.environ.get("ER_REGULATION_BIN")
-    if explicit:
-        return Path(explicit)
-    game_dir = os.environ.get("ER_GAME_DIR")
-    if game_dir:
-        return Path(game_dir) / "regulation.bin"
-    home = Path.home()
-    candidates = [
-        home / ".local/share/Steam/steamapps/common/ELDEN RING/Game/regulation.bin",
-        home / ".steam/steam/steamapps/common/ELDEN RING/Game/regulation.bin",
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    raise SystemExit(
-        "regulation.bin not found; set ER_REGULATION_BIN or ER_GAME_DIR. Looked in:\n  "
-        + "\n  ".join(str(c) for c in candidates)
-    )
 
 
 def load_files(regulation=None):

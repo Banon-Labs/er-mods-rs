@@ -2455,8 +2455,8 @@ def main() -> int:
         help="declare that the AGENT drives this run's input, which lets a --with-pinned "
         "er-input-harness through the drives-input conflict. The run block then says outright "
         "that the player was not in control, so no such run can be mistaken for a user-driven "
-        "one. Required by AGENTS.md's 2026-07-22 order that the agent drive every input; without "
-        "it the closure refuses the harness, which is the correct default.",
+        "one. Pass it when the agent chooses to drive a run's input itself; without it the "
+        "closure refuses the harness, which is the correct default.",
     )
     parser.add_argument("--with", dest="pinned", action="append", default=[], metavar="PACKAGE")
     parser.add_argument(

@@ -216,9 +216,9 @@ def resolve_conflicts(
     `agent_driven` accepts the one conflict kind that is a statement about who is driving rather
     than about corruption: `drives-input`. Its whole content is "a run that loads this cannot be
     described as user-driven", which is not a defect when the run is declared agent-driven --
-    AGENTS.md's 2026-07-22 standing order requires the agent to drive every input, and the
-    input harness is how. It is a narrow admission, not a bypass: no other kind is affected, the
-    loser must still be `--with`-pinned, and the acceptance is recorded in `excluded` (kind
+    the agent may choose to drive a run's input itself, and the input harness is how. It is a
+    narrow admission, not a bypass: no other kind is affected, the loser must still be
+    `--with`-pinned, and the acceptance is recorded in `excluded` (kind
     `drives-input-accepted`) so the run block states that the user was not in control.
     """
     kept = set(selected)

@@ -24,11 +24,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+import er_run_lib  # noqa: E402 - repo-local, found through the sys.path line above
+
 API = "https://er-inventory-api.nyasu.business/inventories"
 PLANNER = "https://er-build-planner.nyasu.business/?b="
 USER_AGENT = "er-mods-rs build-import (+github.com/Banon-Labs)"
-SESSION = (pathlib.Path(os.environ.get("ER_GAME_DIR", pathlib.Path.home()
-    / ".local/share/Steam/steamapps/common/ELDEN RING/Game")) / "er-build-planner-session.json")
+SESSION = er_run_lib.installed_game_dir() / "er-build-planner-session.json"
 LOGIN_CODE = pathlib.Path.home() / ".config/er-mods-rs/planner-login-code"
 #: Fields the API adds to a stored build; a new build is posted without them.
 SERVER_FIELDS = ("id", "author", "views", "revision", "computed")
@@ -140,8 +144,7 @@ def selftest() -> int:
           LOGIN_CODE == pathlib.Path.home() / ".config/er-mods-rs/planner-login-code")
     check("the session file is in the game directory",
           SESSION.name == "er-build-planner-session.json"
-          and SESSION.parent == pathlib.Path(os.environ.get("ER_GAME_DIR", pathlib.Path.home()
-              / ".local/share/Steam/steamapps/common/ELDEN RING/Game")))
+          and SESSION.parent == er_run_lib.installed_game_dir())
 
     # No request leaves the machine: urlopen is replaced by a recorder.
     seen = []

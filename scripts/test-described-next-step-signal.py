@@ -66,7 +66,7 @@ ESCAPE_REMAINING_WORK = "The remaining work is to wire it into the game task."
 
 # The judgement call, recorded in the policy comment under "the unperformed measurement". It ends on
 # naming a measurement nobody took, and it denies: the thing unseen is a log line the agent's own
-# DLL prints, so the oracle exists, and what it defers to is an in-game input the agent drives
+# DLL prints, so the oracle exists, and what it defers to is an in-game input the agent can drive
 # itself. Verbatim, same session.
 UNPERFORMED_MEASUREMENT = (
     "The one thing measurement has not yet covered: I have proved the query answers correctly from "

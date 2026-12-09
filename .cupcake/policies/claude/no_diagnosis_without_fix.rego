@@ -93,8 +93,8 @@
 #     own next actions, known and unblocked. Every existing guard was disarmed by the last clause:
 #     ER-EFFECTS-NO-UNEXECUTED-PROMISE and ER-EFFECTS-NO-DESCRIBED-NEXT-STEP both exempt a turn that
 #     hands the obligation to the user, and "I'll need from you ... a single use of the item" reads
-#     as exactly that -- except that in this repo the agent drives every in-game input itself, so it
-#     is not a handoff at all.
+#     as exactly that -- except that a single use of an item is an input the agent can drive
+#     itself, so it is not a handoff at all.
 #
 #     Its facts:
 #       handback     -- the closing sentence that hands work back.
@@ -106,7 +106,7 @@
 #       userneed     -- the closing prose asks for something only the user has: an observation with
 #                       no memory-read oracle, a subjective or external-only decision. This is the
 #                       exemption that keeps a legitimate ending legitimate. A request for in-game
-#                       input is not one, because the agent drives input itself.
+#                       input is not one, because the agent can drive input itself.
 #       extblocked   -- a dependency outside the agent's reach: sudo, credentials, a login, a
 #                       purchase, a live game, network, a gate it is waiting on. Deliberately not
 #                       the `blocked` fact the other two arms read, which folds in "blocked on the
@@ -304,7 +304,7 @@ handback_reason_for(clause) := msg if {
 	msg := concat("", [
 		"You ended the turn with nothing for the user to reply: '",
 		clause,
-		"'. That costs them a round trip and carries no information -- they read it, learn nothing they can act on, and have to tell you to carry on with work you had already chosen. Take the action now, in this turn: run the build, run the launch, make the edit, start the subagent. Do not offer to do work you are already authorised to do, and do not announce your own next step as a closing line. End on the user only when their reply would carry something you cannot get yourself: an observation with no memory-read oracle ('tell me what you saw'), a subjective or external-only decision, or a genuine blocker you name in one line. Asking them to press a key or use an item is not one of those -- you drive every in-game input yourself.",
+		"'. That costs them a round trip and carries no information -- they read it, learn nothing they can act on, and have to tell you to carry on with work you had already chosen. Take the action now, in this turn: run the build, run the launch, make the edit, start the subagent. Do not offer to do work you are already authorised to do, and do not announce your own next step as a closing line. End on the user only when their reply would carry something you cannot get yourself: an observation with no memory-read oracle ('tell me what you saw'), a subjective or external-only decision, or a genuine blocker you name in one line. Asking them to press a key or use an item is not one of those here -- this guard counts an in-game input as one you can drive yourself.",
 	])
 }
 

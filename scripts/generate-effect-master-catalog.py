@@ -31,9 +31,10 @@ def ancestor_candidates(relative: Path) -> list[Path]:
     return [ancestor / relative for ancestor in (REPO_ROOT, *REPO_ROOT.parents)]
 
 
-# The native-Linux Steam library, as `regulation-params.py` and `er-net-effects-mark-patterns.py`
-# resolve it. The `/mnt/c/SteamLibrary` candidate that used to come first belonged to the
-# retired WSL2 setup and resolves to nothing here.
+# The native-Linux Steam library, spelled out here rather than taken from
+# `er_run_lib.installed_game_dir`: stage-net-effects-release.sh ships this script into the release
+# on its own, without er_run_lib. The `/mnt/c/SteamLibrary` candidate that used to come first
+# belonged to the retired WSL2 setup and resolves to nothing here.
 DEFAULT_GAME_DIR = Path(
     os.environ.get(
         "ER_GAME_DIR",
