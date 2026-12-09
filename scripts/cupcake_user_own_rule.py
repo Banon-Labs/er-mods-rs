@@ -177,5 +177,29 @@ def selftest() -> int:
     return 0
 
 
+def stop_signal(hook) -> None:
+    """The `last_assistant_user_own_rule` signal, run by scripts/cupcake_stop_signal.py: the
+    OWNRULEFACTS line for the closing prose run of a turn that ended on it, or nothing.
+
+    A turn that kept going past its last prose did not end on that prose, so the clause sat between
+    two tool calls and is exactly the shape this guard must never touch."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    closing = turn.text_runs[-1]
+    found = restated_user_rule(closing)
+    if not found:
+        return
+    clause, rule_id = found
+    print(
+        "OWNRULEFACTS|clause={}|ruleid={}|command={}|guardevent={}".format(
+            clause,
+            rule_id,
+            int(hands_over_command(closing)),
+            int(reports_guard_event(closing)),
+        )
+    )
+
+
 if __name__ == "__main__":
     raise SystemExit(selftest())

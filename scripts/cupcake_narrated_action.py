@@ -393,3 +393,29 @@ EXTERNAL_BLOCKER_RE = re.compile(
 
 def externally_blocked(closing_text: str) -> bool:
     return bool(EXTERNAL_BLOCKER_RE.search(strip_inline(fold_fences(closing_text))))
+
+
+def stop_signal(hook) -> None:
+    """The `last_assistant_narrated_action` signal, run by scripts/cupcake_stop_signal.py: the
+    NARRATIONFACTS line for the closing prose run of a turn that ended on it, or nothing.
+
+    A turn that kept going past its last prose did not end on that prose, so its narration sat
+    between two tool calls and is exactly the shape this guard must never touch."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    closing = turn.text_runs[-1]
+    found = narrated_action(closing)
+    if not found:
+        return
+    narration, action_class, shape = found
+    print(
+        "NARRATIONFACTS|narration={}|actionclass={}|shape={}|reported={}|banner={}|blocked={}".format(
+            narration,
+            action_class,
+            shape,
+            int(reported_outcome(closing)),
+            int(launch_banner(closing)),
+            int(externally_blocked(closing)),
+        )
+    )

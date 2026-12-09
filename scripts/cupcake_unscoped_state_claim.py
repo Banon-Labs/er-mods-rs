@@ -321,3 +321,18 @@ def offending_clause(final_text: str) -> str:
     """The first unscoped universal state claim in the closing prose, or '' when it is clean."""
     hits = unscoped_clauses(final_text)
     return hits[0] if hits else ""
+
+
+def stop_signal(hook) -> None:
+    """The `last_assistant_unscoped_state_claim` signal, run by scripts/cupcake_stop_signal.py: the
+    UNSCOPED line for the last turn that said something, or nothing.
+
+    `text_runs[-1]` is the closing contiguous prose run, the block the user is left reading. Using
+    the whole turn instead would scan mid-turn narration the turn has already superseded."""
+    turn = hook.turn
+    if turn is None:
+        return
+    runs = turn.text_runs
+    hit = offending_clause(runs[-1] if runs else "")
+    if hit:
+        print("UNSCOPED:" + hit)

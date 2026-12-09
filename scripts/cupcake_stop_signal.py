@@ -13,10 +13,17 @@ live here once, and a signal file is its header comment plus one call of this ru
 
     python3 "$root/scripts/cupcake_stop_signal.py" cupcake_markdown_rule stop_signal 2>/dev/null || true
 
+Every `last_assistant_*.sh` signal now runs through here. Two keep shell work around the call:
+`last_assistant_mergeable_claim.sh` computes its CI verdict in a bash prelude and exports it before
+the call, and `last_assistant_merged_worktree.sh` runs the call under `timeout 13`. A prelude must
+not read stdin (the hook event is still on it), and `cupcake_replay.RUNNER_RE` accepts the
+`timeout <seconds>` prefix.
+
 The `.sh` file stays because cupcake discovers a signal by its file name.
 
 With a function, the module is imported and `function(HOOK)` called; `HOOK` (a `Hook`) carries the
-transcript path and reads the events, turns and closing turn on first use. Without one, the module
+transcript path and reads the events, turns, closing turn and last user prompt on first use.
+Without one, the module
 file is run as a program, the way its heredoc used to run: from top to bottom with `__name__` set to
 `"__main__"`. A program takes the hook with `from cupcake_stop_signal import HOOK`. That form is for
 the signals whose bodies were large heredocs: they moved here verbatim, because wrapping them in a
@@ -74,6 +81,19 @@ class Hook:
         if turn is None or turn.last_text_index < 0 or turn.tool_after(turn.last_text_index):
             return None
         return turn
+
+    def last_prompt_text(self) -> str:
+        """The text of the last real user prompt in the transcript, or "" when there is none or
+        reading one raises. `split_turns` keeps blocks, not the prompt that opened a turn, so this
+        is how a signal recovers the prompt its closing turn answers."""
+        prompt = ""
+        try:
+            for ev in self.events:
+                if self.scan.is_real_user_prompt(ev):
+                    prompt = self.scan.prompt_text(ev)
+        except Exception:  # noqa: BLE001 -- an unreadable prompt reads as none
+            prompt = ""
+        return prompt
 
 
 def read_event(fd: int = 0, seconds: float = EVENT_SECONDS) -> str:
@@ -156,7 +176,7 @@ def main(argv: list[str]) -> int:
 WRAPPER = """#!/usr/bin/env bash
 set -uo pipefail
 root="$(cd -- "$(dirname -- "${{BASH_SOURCE[0]:-$0}}")/../.." && pwd)"
-python3 "$root/scripts/cupcake_stop_signal.py" {args} 2>/dev/null || true
+{prelude}{prefix}python3 "$root/scripts/cupcake_stop_signal.py" {args} 2>/dev/null || true
 """
 
 MODULE = '''
@@ -173,6 +193,16 @@ def stop_signal(hook):
 def raises(hook):
     print("BEFORE")
     raise RuntimeError("boom")
+
+
+def prompt(hook):
+    print("PROMPT|" + hook.last_prompt_text() + "|" + os.environ.get("FIXTURE_VERDICT", "-"))
+
+
+def slow(hook):
+    import signal
+    signal.pause()  # blocks until the wrapper's `timeout` kills it
+    print("LATE")
 '''
 
 PROGRAM = '''
@@ -220,12 +250,25 @@ def selftest() -> int:
             "nomodule": "fixture_absent stop_signal",
             "noprogram": "fixture_absent",
             "broken": "fixture_broken stop_signal",
+            "prompt": "fixture_signal prompt",
         }
         for name, args in signals.items():
-            (root / ".cupcake" / "signals" / f"{name}.sh").write_text(WRAPPER.format(args=args), encoding="utf-8")
+            (root / ".cupcake" / "signals" / f"{name}.sh").write_text(
+                WRAPPER.format(prelude="", prefix="", args=args), encoding="utf-8")
+        # The two shapes a wrapper may add around the call: a prelude that exports what it computed
+        # (and leaves stdin alone), and a `timeout` cap over the whole run.
+        (root / ".cupcake" / "signals" / "prelude.sh").write_text(WRAPPER.format(
+            prelude='FIXTURE_VERDICT="$(printf PASS </dev/null)"\nexport FIXTURE_VERDICT\n', prefix="",
+            args="fixture_signal prompt"), encoding="utf-8")
+        (root / ".cupcake" / "signals" / "capped.sh").write_text(WRAPPER.format(
+            prelude="", prefix="timeout 13 ", args="fixture_signal prompt"), encoding="utf-8")
+        (root / ".cupcake" / "signals" / "capped_slow.sh").write_text(WRAPPER.format(
+            prelude="", prefix="timeout 1 ", args="fixture_signal slow"), encoding="utf-8")
         transcript = Path(tmp, "t.jsonl")
         transcript.write_text(
             json.dumps({"type": "user", "message": {"content": "status?"}}) + "\n"
+            + json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}})
+            + "\n"
             + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}})
             + "\n", encoding="utf-8")
         event = json.dumps({"hook_event_name": "Stop", "transcript_path": str(transcript)}) + "\n\n"
@@ -241,6 +284,12 @@ def selftest() -> int:
         case("program mode runs top to bottom as __main__ and stops at sys.exit",
              signal("program"), (0, "PROGRAM|Done.|__main__\n"))
         case("an exception keeps what was printed and the wrapper still exits 0", signal("raises"), (0, "BEFORE\n"))
+        case("last_prompt_text is the last real prompt, a tool-result carrier skipped",
+             signal("prompt"), (0, "PROMPT|status?|-\n"))
+        case("a prelude's export reaches the signal and the event is still on stdin after it",
+             signal("prelude"), (0, "PROMPT|status?|PASS\n"))
+        case("a run under a timeout cap behaves as one without", signal("capped"), (0, "PROMPT|status?|-\n"))
+        case("a run past its timeout cap prints nothing and the wrapper exits 0", signal("capped_slow"), (0, ""))
         for name in ("nofunction", "nomodule", "noprogram", "broken"):
             case(f"{name}: fails open", signal(name), (0, ""))
         case("an event naming no transcript prints nothing", signal("closing", "{}"), (0, ""))

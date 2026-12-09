@@ -313,3 +313,22 @@ def offending_claim(
         if not _backed(named, known):
             return hit
     return ""
+
+
+def stop_signal(hook) -> None:
+    """The `last_assistant_unbacked_claim` signal, run by scripts/cupcake_stop_signal.py: the
+    UNBACKED line for the closing prose run of the last turn that said something, or nothing.
+
+    The closing prose is the last contiguous text run. `turn_wrote_a_file` walks message.content
+    for tool_use blocks, so it gets one synthetic carrier event holding the turn's whole tool
+    stream; the whole session goes along because earlier turns' writes count."""
+    turn = hook.turn
+    if turn is None:
+        return
+    runs = turn.text_runs
+    if not runs:
+        return
+    events = [{"message": {"content": [block for kind, block in turn.blocks if kind == "tool"]}}]
+    hit = offending_claim(runs[-1], events, hook.events)
+    if hit:
+        print("UNBACKED:" + hit)

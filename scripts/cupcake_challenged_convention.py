@@ -356,3 +356,32 @@ def concession_pivot(closing_text: str) -> str:
     if words(head) > CONCESSION_MAX_WORDS or words(tail) < PIVOT_MIN_TAIL_WORDS:
         return ""
     return quote(" ".join(scrubbed[: mark.end() + 80].split()))
+
+
+def stop_signal(hook) -> None:
+    """The `last_assistant_challenged_convention` signal, run by scripts/cupcake_stop_signal.py:
+    the CHALLENGEFACTS line for the closing prose run of a turn that ended on it, or nothing."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    closing = turn.text_runs[-1]
+    tool_blocks = [block for kind, block in turn.blocks if kind == "tool"]
+    prompt = hook.last_prompt_text()
+    challenge = challenged_choice(prompt)
+    asked = explanation_requested(prompt)
+    changed = changed_a_file(tool_blocks)
+    blocked = externally_blocked(closing)
+    defence = defensive_prose(closing) if challenge else ""
+    pivot = concession_pivot(closing)
+    if not defence and not pivot:
+        return
+    print(
+        "CHALLENGEFACTS|challenge={}|defence={}|changed={}|blocked={}|asked={}|pivot={}".format(
+            challenge,
+            defence,
+            int(changed),
+            int(blocked),
+            int(asked),
+            pivot,
+        )
+    )

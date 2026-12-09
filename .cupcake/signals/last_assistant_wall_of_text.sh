@@ -58,54 +58,7 @@
 #   WALLOFTEXT:<paragraph count>:<first 60 chars of the offending run>
 #   PROSEWORDS:<word count>:<first 60 chars of the wordiest run>
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-# The hook event on stdin names this session's transcript; see cupcake_turn_scan.hook_transcript.
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
-python3 - <<'PY' 2>/dev/null || true
-import os, sys
-
-sys.path.insert(0, os.path.join(os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."), "scripts"))
-try:
-    import cupcake_turn_scan as scan
-except Exception:
-    sys.exit(0)  # fail open: a missing helper must never wedge a session
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-
-# last_text_turn, not turns[-1]: at UserPromptSubmit the new prompt may already be on disk, which
-# leaves an empty trailing turn. The turn being judged is the last one that actually said something.
-# Read from the end: that turn is all this needs, and the whole file is tens of MB.
-turn = scan.last_text_turn_from_end(path)
-if turn is None:
-    sys.exit(0)
-
-worst, count = "", 0
-wordiest, words = "", 0
-for run in turn.text_runs:
-    paragraphs = scan.prose_paragraphs(run)
-    if len(paragraphs) > count:
-        worst, count = paragraphs[0], len(paragraphs)
-    if not paragraphs:
-        continue
-    run_words = sum(len(p.split()) for p in paragraphs)
-    if run_words > words:
-        wordiest, words = paragraphs[0], run_words
-
-if count > 1:
-    print("WALLOFTEXT:%d:%s" % (count, " ".join(worst.split())[:60]))
-
-# A malformed budget drops only the word line, never the paragraph line above it.
-try:
-    budget = int(os.environ.get("CUPCAKE_PROSE_WORD_BUDGET", "60"))
-except ValueError:
-    sys.exit(0)
-if words > budget:
-    print("PROSEWORDS:%d:%s" % (words, " ".join(wordiest.split())[:60]))
-PY
+# The program is `stop_signal` in scripts/cupcake_wall_of_text.py.
+# The runner reads the hook event, finds the transcript and fails open (see its docstring).
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+python3 "$root/scripts/cupcake_stop_signal.py" cupcake_wall_of_text stop_signal 2>/dev/null || true

@@ -619,3 +619,57 @@ def unreported_dispatch(turn_tool_blocks: list[dict], events: list[dict]) -> boo
                 # A real result rather than the launch acknowledgement: the agent answered inline.
                 finished.add(ident)
     return bool(dispatched - finished)
+
+
+def stop_signal(hook) -> None:
+    """The `last_assistant_future_commitment` signal, run by scripts/cupcake_stop_signal.py: the
+    FUTUREFACTS line for the closing prose run of a turn that ended on it, or nothing."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    events = hook.events
+    closing = turn.text_runs[-1]
+    tool_blocks = [block for kind, block in turn.blocks if kind == "tool"]
+
+    promise = promised_action(closing)
+    commit, action_class, time_marker, conditional = promise if promise else ("", "", False, False)
+
+    acted = bool(commit) and action_taken(action_class, tool_blocks)
+    blocked = bool(EXTERNAL_BLOCKER_RE.search(strip_quoted(closing)))
+    try:
+        live_background = bool(hook.scan.live_background_work(events))
+    except Exception:  # noqa: BLE001 -- an unreadable task list reads as no live work
+        live_background = False
+    # The promise sentence, not the whole message: see `deferred_to_started_work`.
+    deferred = bool(commit) and deferred_to_started_work(commit, tool_blocks, live_background)
+    planasked = plan_requested(hook.last_prompt_text())
+
+    delegation = ""
+    reported = True
+    instructed = False
+    if unreported_dispatch(tool_blocks, events):
+        delegation = delegation_claim(closing)
+        reported = False
+        # Only when no claim survived: a message that describes its instruction and then asserts
+        # the output still convicts on the assertion. See `delegation_instruction_framed`.
+        instructed = not delegation and delegation_instruction_framed(closing)
+
+    if not commit and not delegation:
+        return
+
+    print(
+        "FUTUREFACTS|commit={}|actionclass={}|timemarker={}|acted={}|blocked={}|planasked={}"
+        "|deferred={}|conditional={}|delegation={}|reported={}|instructed={}".format(
+            commit,
+            action_class,
+            int(time_marker),
+            int(acted),
+            int(blocked),
+            int(planasked),
+            int(deferred),
+            int(conditional),
+            delegation,
+            int(reported),
+            int(instructed),
+        )
+    )

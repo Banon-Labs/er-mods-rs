@@ -1714,8 +1714,9 @@ opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policie
 opa test "$repo_root/.cupcake/policies/claude/no_untailed_long_run.rego" "$repo_root/.cupcake/tests/no_untailed_long_run_test.rego"
 opa test "$repo_root/.cupcake/policies/claude/no_unwatched_ci_claim.rego" "$repo_root/.cupcake/tests/no_unwatched_ci_claim_test.rego"
 python3 "$repo_root/scripts/cupcake_ci_running_claim.py" --selftest
-# The runner most Stop signals hand their work to: a bug in it would silence every one of them at
-# once, so its selftest drives real wrappers in a throwaway root through each way it must fail open.
+# The runner every last_assistant_* Stop signal hands its work to: a bug in it would silence all of
+# them at once, so its selftest drives real wrappers in a throwaway root (a prelude and a timeout
+# cap included) through each way it must fail open.
 python3 "$repo_root/scripts/cupcake_stop_signal.py" --selftest
 # The replay that compares a signal's verdicts before and after a change; its selftest lifts every
 # replayed signal's body, heredoc or runner call, and checks the verdict parsers and --diff.

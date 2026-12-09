@@ -605,6 +605,49 @@ def selftest() -> int:
     return 0
 
 
+# The PR the CI-state context injected into the session names, for a claim that names none.
+INJECTED_PR_RE = re.compile(r"CI STATE \(measured[^)]*\): PR #(\d+)")
+
+
+def stop_signal(hook) -> None:
+    """The `last_assistant_ci_running_claim` signal, run by scripts/cupcake_stop_signal.py: the
+    UNWATCHEDCI line when the closing prose run claims CI is running and no running background
+    task follows the PR it names, or nothing."""
+    events = hook.events
+    turn = hook.turn
+    if turn is None or not turn.text_runs:
+        return
+    closing = turn.text_runs[-1]
+
+    claims = ci_running_claims(closing)
+    if not claims:
+        return
+
+    prs = claimed_prs(" ".join(claims)) or claimed_prs(closing)
+    if any(follows(t.command, prs) for t in hook.scan.running_background_tasks(events)):
+        return
+
+    pr = sorted(prs, key=int)[0] if prs else None
+    if pr is None:
+        for ev in events:
+            att = ev.get("attachment")
+            if not isinstance(att, dict) or att.get("type") != "hook_additional_context":
+                continue
+            content = att.get("content")
+            text = "\n".join(content) if isinstance(content, list) else str(content or "")
+            for m in INJECTED_PR_RE.finditer(text):
+                pr = m.group(1)
+
+    try:
+        import cupcake_pr_ci_watch as prw
+
+        finished = prw.finished_ci_watchers(events, prs)
+    except Exception:  # noqa: BLE001 -- the hint is optional; the halt stands without it
+        finished = []
+
+    sys.stdout.write(("UNWATCHEDCI:\"%s\" => %s" % (readable(claims[0]), suggestion(pr, finished)))[:1200])
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--selftest"]:
         raise SystemExit(selftest())

@@ -42,54 +42,7 @@
 # disagreeing about the same turn. Quoted spans are stripped before matching, so a message that
 # quotes one of these sentences -- a report about this guard included -- cannot trip it.
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-# The hook event on stdin names this session's transcript; see cupcake_turn_scan.hook_transcript.
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
-python3 - <<'PY' 2>/dev/null || true
-import os, sys
-
-sys.path.insert(0, os.path.join(os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."), "scripts"))
-try:
-    import cupcake_turn_scan as scan
-    import cupcake_user_own_rule as own
-except Exception:
-    sys.exit(0)  # fail open: a missing helper must never wedge a session
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-events = scan.load_events(path)
-turns = scan.split_turns(events)
-turn = scan.last_text_turn(turns)
-if turn is None:
-    sys.exit(0)
-
-# A turn that kept going past its last prose did not end on that prose, so the clause sat between
-# two tool calls and is exactly the shape this rule must never touch.
-if turn.last_text_index < 0 or turn.tool_after(turn.last_text_index):
-    sys.exit(0)
-
-runs = turn.text_runs
-if not runs:
-    sys.exit(0)
-closing = runs[-1]
-
-found = own.restated_user_rule(closing)
-if not found:
-    sys.exit(0)
-clause, rule_id = found
-
-print(
-    "OWNRULEFACTS|clause={}|ruleid={}|command={}|guardevent={}".format(
-        clause,
-        rule_id,
-        int(own.hands_over_command(closing)),
-        int(own.reports_guard_event(closing)),
-    )
-)
-PY
+# The program is `stop_signal` in scripts/cupcake_user_own_rule.py.
+# The runner reads the hook event, finds the transcript and fails open (see its docstring).
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+python3 "$root/scripts/cupcake_stop_signal.py" cupcake_user_own_rule stop_signal 2>/dev/null || true

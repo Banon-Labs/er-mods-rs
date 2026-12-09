@@ -31,58 +31,7 @@
 # Tailing that watcher in a kitty split is `no_untailed_long_run`'s job: its LONG_RUNS list holds
 # `gh pr checks --watch` and `gh run watch`.
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-# The hook event on stdin names this session's transcript; see cupcake_turn_scan.hook_transcript.
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
-python3 - <<'PY' 2>/dev/null || true
-import os, re, sys
-
-sys.path.insert(0, os.path.join(os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."), "scripts"))
-try:
-    import cupcake_turn_scan as scan
-    import cupcake_ci_running_claim as ci
-except Exception:
-    sys.exit(0)  # fail open: a missing helper must never wedge a session
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-events = scan.load_events(path)
-turn = scan.last_text_turn(scan.split_turns(events))
-if turn is None or not turn.text_runs:
-    sys.exit(0)
-closing = turn.text_runs[-1]
-
-claims = ci.ci_running_claims(closing)
-if not claims:
-    sys.exit(0)
-
-prs = ci.claimed_prs(" ".join(claims)) or ci.claimed_prs(closing)
-if any(ci.follows(t.command, prs) for t in scan.running_background_tasks(events)):
-    sys.exit(0)
-
-INJECTED_PR_RE = re.compile(r"CI STATE \(measured[^)]*\): PR #(\d+)")
-pr = sorted(prs, key=int)[0] if prs else None
-if pr is None:
-    for ev in events:
-        att = ev.get("attachment")
-        if not isinstance(att, dict) or att.get("type") != "hook_additional_context":
-            continue
-        content = att.get("content")
-        text = "\n".join(content) if isinstance(content, list) else str(content or "")
-        for m in INJECTED_PR_RE.finditer(text):
-            pr = m.group(1)
-
-try:
-    import cupcake_pr_ci_watch as prw
-    finished = prw.finished_ci_watchers(events, prs)
-except Exception:
-    finished = []  # the hint is optional; the halt stands without it
-
-sys.stdout.write(("UNWATCHEDCI:\"%s\" => %s" % (ci.readable(claims[0]), ci.suggestion(pr, finished)))[:1200])
-PY
+# The program is `stop_signal` in scripts/cupcake_ci_running_claim.py.
+# The runner reads the hook event, finds the transcript and fails open (see its docstring).
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+python3 "$root/scripts/cupcake_stop_signal.py" cupcake_ci_running_claim stop_signal 2>/dev/null || true

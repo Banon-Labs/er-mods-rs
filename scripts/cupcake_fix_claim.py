@@ -3,7 +3,8 @@
 
 User directive 2026-09-11: no "fix" without runtime evidence.
 
-Imported by `.cupcake/signals/last_assistant_fix_claim_without_runtime_evidence.sh` and by
+Run by `.cupcake/signals/last_assistant_fix_claim_without_runtime_evidence.sh` (through
+scripts/cupcake_stop_signal.py, which calls `stop_signal`) and imported by
 `scripts/test-fix-claim-classifier.py`, so the test runs the classifier production runs.
 
 The participle "fixing" belongs to `ER-EFFECTS-NO-PROMISSORY-CLOSER`; no pattern here matches it.
@@ -12,6 +13,7 @@ The participle "fixing" belongs to `ER-EFFECTS-NO-PROMISSORY-CLOSER`; no pattern
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -432,3 +434,36 @@ def runtime_evidence(blocks: list[tuple], crates: set[str]) -> tuple[bool, bool]
         for kind, block in blocks[anchor:]
     )
     return True, evidence
+
+
+def stop_signal(hook) -> None:
+    """The `last_assistant_fix_claim_without_runtime_evidence` signal, run by
+    scripts/cupcake_stop_signal.py: the FIXFACTS line for the closing prose run of a turn that ended
+    on it, or nothing.
+
+    A turn that kept going past its last prose did not end on that prose, so the sentence was a
+    working note between two tool calls rather than a claim delivered to anyone."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    closing = turn.text_runs[-1]
+    claim = fix_claim(closing)
+    if not claim:
+        return
+    repo_root = os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", ".")
+    changed, evidence = runtime_evidence(turn.blocks, runtime_crates(repo_root))
+    # The prose citing a run artifact counts as evidence on its own. Searched unscrubbed over the
+    # whole turn, the way the proof-without-observation guard searches its own evidence half: a run
+    # id most often arrives inside a fenced block, and a generous evidence search fails toward
+    # silence.
+    cited = evidence or cites_run_artifact(turn.text)
+    print(
+        "FIXFACTS|claim={}|changed={}|evidence={}|hedged={}|blocked={}|hostobject={}".format(
+            claim,
+            int(changed),
+            int(cited),
+            int(hedged(closing)),
+            int(externally_blocked(closing)),
+            int(host_object(claim)),
+        )
+    )
