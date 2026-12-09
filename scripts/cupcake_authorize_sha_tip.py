@@ -25,7 +25,7 @@ reported (fail-open).
 It also reads the branch tips of every other repository the session worked in, because a phrase
 for a branch of another repository is a real tip there. The false positive this was added for: a
 closer handed over `authorize 37d2294b9cef7ba566f32dd058bb7d9042e5fb0d`, the exact output of
-`git -C ~/.config/cupcake rev-parse refs/heads/fix/pr-body-count-names-match`, for a branch the
+`git -C ~/.config/cupcake rev-parse refs/heads/<branch>`, for a branch the
 session had committed to with `git -C ~/.config/cupcake/.worktrees/... commit`, and the guard
 halted because it looked only at this repository. The other repositories are found in two places:
 
