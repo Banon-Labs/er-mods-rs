@@ -68,7 +68,6 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -77,6 +76,9 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_sibling  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 CHECK_SH = REPO / "scripts" / "check.sh"
@@ -90,16 +92,7 @@ def _load_portability():
     step is. `step_pattern` reads check.sh's own `_check_step_pattern`, so there is exactly one
     definition of "a step" in the repository and it lives in check.sh.
     """
-    path = REPO / "scripts" / "ci-gate-portability.py"
-    spec = importlib.util.spec_from_file_location("er_ci_gate_portability", path)
-    if spec is None or spec.loader is None:
-        raise SystemExit(f"check-stages: cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    # Registered before execution because its `@dataclass` decorator resolves annotations through
-    # `sys.modules[cls.__module__]`, which raises on python 3.14 when the module is absent there.
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    return er_sibling.load(str(REPO / "scripts" / "ci-gate-portability.py"), name="er_ci_gate_portability")
 
 
 @dataclass(frozen=True)
@@ -365,6 +358,8 @@ STAGES: tuple[Stage, ...] = (
             "scripts/er-build-dlls.sh",
             "scripts/me3-dll-list.py",
             "scripts/me3_dll_list.py",
+            # me3_dll_list loads check-me3-shell-coverage through it.
+            "scripts/er_sibling.py",
         ),
     ),
 )
@@ -775,14 +770,7 @@ def code_without_prose(text: str, suffix: str) -> str:
 
 
 def _load_comment_scanner():
-    path = REPO / "scripts" / "check-comment-caps.py"
-    spec = importlib.util.spec_from_file_location("er_comment_caps_for_stages", path)
-    if spec is None or spec.loader is None:
-        raise SystemExit(f"check-stages: cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    return er_sibling.load(str(REPO / "scripts" / "check-comment-caps.py"), name="er_comment_caps_for_stages")
 
 
 def named_repo_paths(source: str, top_level: frozenset[str]) -> set[str]:
@@ -1279,13 +1267,7 @@ def changed_paths_for(base_ref: str, revs: list[str]) -> list[str]:
     pushed rather than the working tree, which is the question a pre-push hook has -- a dirty
     tree is not what reaches origin.
     """
-    path = REPO / "scripts" / "er-dll-closure.py"
-    spec = importlib.util.spec_from_file_location("er_dll_closure_for_stages", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {path}")
-    closure = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = closure
-    spec.loader.exec_module(closure)
+    closure = er_sibling.load(str(REPO / "scripts" / "er-dll-closure.py"), name="er_dll_closure_for_stages")
     # Never fetched. A stale base widens the diff, which selects more stages, which is the safe
     # direction; a network round trip on every push is a cost nobody asked for.
     merge_base, _ = closure.resolve_base(base_ref, False)

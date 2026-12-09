@@ -90,6 +90,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import er_game_image  # noqa: E402 - repo-local, and the sys.path line above is what makes it work
+import er_sibling  # noqa: E402 - repo-local, and the sys.path line above is what makes it work
 import function_extent  # noqa: E402 - repo-local, and the sys.path line above is what makes it work
 from repo_source_scan import rust_source_files  # noqa: E402
 
@@ -160,13 +161,12 @@ def load_kinds():
 
 def load_pinned():
     """The gate's measured-and-frozen constant names, imported so there is one copy of the list."""
-    import importlib.util
+    return {row[0] for row in _gate().PINNED_CONSTANTS}
 
-    spec = importlib.util.spec_from_file_location("_offsets_gate", GATE)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["_offsets_gate"] = module
-    spec.loader.exec_module(module)
-    return {row[0] for row in module.PINNED_CONSTANTS}
+
+def _gate():
+    """`check-object-field-offsets.py`, loaded once for both the pinned list and the ctor extent."""
+    return er_sibling.load(str(GATE), name="_offsets_gate")
 
 
 KIND_ORDER = ("GAME", "PINNED", "OS-ABI", "MACHINE-CODE", "OUR-OWN", "FORMAT", "NOT-AN-OFFSET")
@@ -495,13 +495,7 @@ def selftest_lea_following(out=sys.stdout):
     imported rather than retyped: two copies of an address are two things to keep in step, and
     this file already imports that module for `PINNED_CONSTANTS`.
     """
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("_offsets_gate_ctors", GATE)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["_offsets_gate_ctors"] = module
-    spec.loader.exec_module(module)
-    ctor = module.GAME_MAN_CTOR
+    ctor = _gate().GAME_MAN_CTOR
 
     path = er_game_image.image_path()
     if path is None:

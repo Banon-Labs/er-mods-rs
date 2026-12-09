@@ -64,7 +64,6 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import hashlib
-import importlib.util
 import json
 import os
 import pathlib
@@ -77,6 +76,7 @@ import threading
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
 
 # The repo's sleepless waits: inotify on a directory, and a pidfd wait as the bounded fallback.
 import er_run_lib  # noqa: E402
@@ -91,7 +91,7 @@ GAME_DIR = er_run_lib.game_dir()
 CONFIG = GAME_DIR / "er-quickload.toml"
 SHOTS_ROOT = pathlib.Path(os.environ.get("ER_PORTRAIT_SHOTS", HOME / ".cache/er-portrait-shots"))
 PLANNER_SCRIPTS = pathlib.Path(
-    os.environ.get("ER_NPC_PLANNER_SCRIPTS", REPO / ".worktrees/pr-npc-planner/scripts")
+    os.environ.get("ER_NPC_PLANNER_SCRIPTS", HERE)
 )
 LOGIN_CODE = planner_api.LOGIN_CODE
 ME3_PROFILE = os.environ.get("ME3_PROFILE", str(HOME / "Elden/all-mods-enabled.me3"))
@@ -122,7 +122,7 @@ def outfit(build: dict) -> list[int] | None:
     if build.get("save"):
         return None
     if "decoder" not in _NPC:
-        _NPC["mod"] = module("er_npc_chara_init", PLANNER_SCRIPTS / "er-npc-chara-init.py")
+        _NPC["mod"] = er_sibling.load(str(PLANNER_SCRIPTS / "er-npc-chara-init.py"))
         _NPC["decoder"] = _NPC["mod"].Decoder(None)
     row_id = int(NUMBERED.search(build["data"]["name"]).group(0).strip("() \t"))
     row = _NPC["decoder"].tables["CharaInitParam"][row_id]
@@ -177,14 +177,6 @@ SAVES_ROOT = pathlib.Path(os.environ.get(
 STARTING_CLASSES = ("Vagabond", "Warrior", "Hero", "Bandit", "Astrologer", "Prophet", "Samurai", "Prisoner",
                     "Confessor", "Wretch")
 FILLER_LEVEL = 10
-
-
-def module(name: str, path: pathlib.Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    loaded = importlib.util.module_from_spec(spec)
-    sys.modules[name] = loaded
-    spec.loader.exec_module(loaded)
-    return loaded
 
 
 def say(*parts) -> None:
@@ -381,7 +373,7 @@ class Game:
         import frida
 
         self.frida = frida
-        self.watch = module("er_frida_watch", HERE / "er-frida-watch.py")
+        self.watch = er_sibling.load("er-frida-watch.py")
         self.run_lib = er_run_lib
         # Every launch writes the DLL's logs here rather than into the game directory, where the
         # next launch of anything would rotate them away.
@@ -593,7 +585,7 @@ def windows_path(path: pathlib.Path) -> str:
 
 class Steam:
     def __init__(self):
-        self.cef = module("steam_cef_eval", HERE / "steam-cef-eval.py")
+        self.cef = er_sibling.load("steam-cef-eval.py")
         roots = [p for p in (STEAM / "userdata").glob(f"*/760/remote/{APP_ID}/screenshots") if p.is_dir()]
         if not roots:
             raise SystemExit("no Steam screenshot library for Elden Ring")
@@ -664,7 +656,7 @@ def finished(build: dict) -> bool:
 
 class Planner:
     def __init__(self):
-        self.link = module("er_npc_planner_link", PLANNER_SCRIPTS / "er-npc-planner-link.py")
+        self.link = er_sibling.load(str(PLANNER_SCRIPTS / "er-npc-planner-link.py"))
         self.session = self.link.load_session(LOGIN_CODE)
 
     def builds(self) -> list[dict]:
@@ -756,7 +748,7 @@ def photograph(game: Game, build: dict, state: State) -> None:
     if saved != set(SHOTS):
         raise RuntimeError(f"portrait-shots saved {sorted(saved)}")
     # In this process rather than a `uv run` per build, which spent its time starting up.
-    png = module("er_portrait_shots_png", HERE / "er-portrait-shots-png.py")
+    png = er_sibling.load("er-portrait-shots-png.py")
     for stem in sorted({p.with_name(p.name.split(".")[0]) for p in take.glob("*.color.bin")}):
         png.convert(stem)
     for shot in SHOTS:

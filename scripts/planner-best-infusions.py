@@ -26,33 +26,23 @@ Standard. A better affinity the ash forbids is reported, not applied.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import pathlib
 import sys
 import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
-
-
-def _sibling(name: str):
-    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), HERE / f"{name}.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-OPT = _sibling("er-builds-optimize")
-AR, DEF = OPT.AR, OPT.DEF
-ASH = _sibling("er-mechanics-ashes")
-CATALOG = _sibling("er-builds-catalog")
-SAVE_DOC = _sibling("er-save-planner-doc")
-LINK = _sibling("er-npc-planner-link")
-UPLOAD = LINK.upload
-
 sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
 import planner_api  # noqa: E402
+
+OPT = er_sibling.load("er-builds-optimize.py")
+AR, DEF = OPT.AR, OPT.DEF
+ASH = er_sibling.load("er-mechanics-ashes.py")
+CATALOG = er_sibling.load("er-builds-catalog.py")
+SAVE_DOC = er_sibling.load("er-save-planner-doc.py")
+LINK = er_sibling.load("er-npc-planner-link.py")
+UPLOAD = LINK.upload
 
 LOGIN_CODE = planner_api.LOGIN_CODE
 SERVER_FIELDS = planner_api.SERVER_FIELDS

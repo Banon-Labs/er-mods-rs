@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import importlib.util
 import json
 import os
 import pathlib
@@ -52,19 +51,12 @@ REPO = pathlib.Path(HERE).parent
 LAYOUT = REPO / "crates/er-build-import-core/data/planner-sliders-layout.json"
 
 
-def load_module(name: str, filename: str):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, filename))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 sys.path.insert(0, HERE)
+import er_sibling  # noqa: E402
 import planner_api  # noqa: E402
 
-npc = load_module("er_npc_chara_init", "er-npc-chara-init.py")
-upload = load_module("planner_ash_loadout_upload", "planner-ash-loadout-upload.py")
+npc = er_sibling.load("er-npc-chara-init.py")
+upload = er_sibling.load("planner-ash-loadout-upload.py")
 
 #: Planner schema version (`er-build-export`'s `PLANNER_VERSION`); stamping the current one makes
 #: every migration on load a no-op.
@@ -579,7 +571,7 @@ def main(argv: list[str]) -> int:
         ap.error("name the NPC, or pass --all")
 
     decoder = npc.Decoder(a.regulation)
-    item_names = load_module("er_item_name", "er-item-name.py")
+    item_names = er_sibling.load("er-item-name.py")
     npc_names = item_names.game_names("NpcName")
     index = npc.build_index(decoder.names("CharaInitParam"), npc_names, decoder.body_rows())
     layout = json.loads(LAYOUT.read_text(encoding="utf-8"))

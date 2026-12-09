@@ -27,7 +27,6 @@ Needs Python 3.14+ (regulation.bin is zstd-compressed; see scripts/regulation-pa
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import pathlib
@@ -48,6 +47,7 @@ CACHE = pathlib.Path(os.environ.get("ER_DUELIST_GEAR_CACHE",
                                     pathlib.Path.home() / ".cache" / "er-mods-rs" / "duelist-gear"))
 
 sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
 import planner_api  # noqa: E402
 
 PLANNER = planner_api.PLANNER
@@ -69,13 +69,6 @@ MAX_REGULAR_LEVEL = 25
 MAX_SOMBER_LEVEL = 10
 # EquipParamGem.iconId values that draw no icon (the field is unsigned, so "none" is either end).
 NO_ICON = (0, 0xFFFF)
-
-
-def _load(name: str, file: str):
-    spec = importlib.util.spec_from_file_location(name, HERE / file)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class GearError(RuntimeError):
@@ -172,8 +165,8 @@ def rows_from_tables(weapons, reinforce_ids, protectors, accessories, gems, name
 
 def catalog_rows() -> tuple[list[dict], list[str]]:
     """The catalog from the installed game's own tables, and anything worth a warning."""
-    names_mod = _load("er_item_name", "er-item-name.py")
-    params = _load("er_param_read", "er-param-read.py")
+    names_mod = er_sibling.load("er-item-name.py")
+    params = er_sibling.load("er-param-read.py")
     notes = []
     state = names_mod.cache_state()
     if state == "missing":
@@ -274,7 +267,7 @@ def face_hex(doc: dict, template: str | None) -> str | None:
     sliders = (doc.get("sliders") or {}).get("sliders")
     if not isinstance(sliders, dict) or not sliders or template is None:
         return None
-    face = _load("planner_face_hex", "planner-face-hex.py")
+    face = er_sibling.load("planner-face-hex.py")
     buffer = bytearray(bytes.fromhex(template))
     face.encode_into(sliders, buffer, face.load_layout())
     return buffer.hex().upper()
@@ -520,7 +513,7 @@ def selftest() -> int:
     checks["unresolved is listed"] = "--   Unknown Charm: talisman not in catalog" in text
     checks["no face without sliders"] = "lab_face" not in text
 
-    dialect = _load("check_ai_lua_dialect", "check-ai-lua-dialect.py")
+    dialect = er_sibling.load("check-ai-lua-dialect.py")
     checks["no `#` or `%` the game's Lua rejects"] = dialect.dialect_violations(text) == []
     with_face = render(config, link, doc, gear, "46414345", [])
     lua = shutil.which("lua5.1")

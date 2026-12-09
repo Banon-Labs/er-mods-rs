@@ -52,7 +52,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -65,27 +64,18 @@ import unicodedata
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
 LAYOUT = REPO / "crates/er-build-import-core/data/planner-sliders-layout.json"
-PLANNER_SCRIPTS = pathlib.Path(os.environ.get("ER_NPC_PLANNER_SCRIPTS", REPO / ".worktrees/pr-npc-planner/scripts"))
+PLANNER_SCRIPTS = pathlib.Path(os.environ.get("ER_NPC_PLANNER_SCRIPTS", HERE))
 PLANNER_NAMES = PLANNER_SCRIPTS.parent / "data/planner-item-names.json"
 sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
 import planner_api  # noqa: E402
 
 LOGIN_CODE = planner_api.LOGIN_CODE
 PLANNER_SITE = planner_api.PLANNER
 
 
-def module(name: str, path: pathlib.Path):
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, path)
-    loaded = importlib.util.module_from_spec(spec)
-    sys.modules[name] = loaded
-    spec.loader.exec_module(loaded)
-    return loaded
-
-
-oracle = module("save_slot_oracle", HERE / "save-slot-oracle.py")
-item_names = module("er_item_name", HERE / "er-item-name.py")
+oracle = er_sibling.load("save-slot-oracle.py")
+item_names = er_sibling.load("er-item-name.py")
 
 # --- save layout ---------------------------------------------------------------------------
 
@@ -257,7 +247,7 @@ class GameData:
     def __init__(self):
         self.names = {stem: item_names.game_names(stem) for stem in
                       ("WeaponName", "ProtectorName", "AccessoryName", "GoodsName", "ArtsName")}
-        pr = module("er_param_read", HERE / "er-param-read.py")
+        pr = er_sibling.load("er-param-read.py")
         files = pr.load()
 
         def table(stem):
@@ -687,7 +677,7 @@ LEVEL_SUFFIX = re.compile(r"\s*\(RL\d+\)\s*$")
 
 
 def planner():
-    link = module("er_npc_planner_link", PLANNER_SCRIPTS / "er-npc-planner-link.py")
+    link = er_sibling.load(str(PLANNER_SCRIPTS / "er-npc-planner-link.py"))
     with contextlib.redirect_stdout(io.StringIO()):
         session = link.load_session(LOGIN_CODE)
     return link, session
@@ -698,7 +688,7 @@ def held_key(name: str, level) -> tuple[str, int | None]:
 
 
 def upload(dry_run: bool, only: list[str] | None) -> int:
-    batch = module("er_portrait_batch", HERE / "er-portrait-batch.py")
+    batch = er_sibling.load("er-portrait-batch.py")
     characters = batch.save_characters()
     link, session = planner()
     held = {held_key(b["data"].get("name", ""), (b["data"].get("stats") or {}).get("rl")): b["id"]

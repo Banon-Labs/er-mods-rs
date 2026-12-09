@@ -24,11 +24,12 @@ module needs no Frida.
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import pathlib
 import queue
 import threading
+
+import er_sibling  # this file's own directory: whoever imports er_frida has it on sys.path
 
 PORT = 27042
 DEFAULT_ENDPOINT = os.environ.get("ER_FRIDA_ENDPOINT", f"127.0.0.1:{PORT}")
@@ -178,13 +179,12 @@ def drain(events: queue.Queue) -> list:
 
 
 def evidence_module():
-    """`scripts/er-frida-evidence.py`, loaded by path (its name carries a hyphen)."""
-    spec = importlib.util.spec_from_file_location("er_frida_evidence", EVIDENCE_SCRIPT)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {EVIDENCE_SCRIPT}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """`scripts/er-frida-evidence.py`, loaded by path (its name carries a hyphen).
+
+    A fresh copy on every call, read from `EVIDENCE_SCRIPT` as it is at that moment: a test points
+    that at a missing file to break the recorder (`test-frida-evidence-wiring.py`).
+    """
+    return er_sibling.load(str(EVIDENCE_SCRIPT), name="er_frida_evidence", fresh=True)
 
 
 def selftest() -> int:

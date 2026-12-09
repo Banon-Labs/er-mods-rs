@@ -67,7 +67,6 @@ Exit status: 0 fine, 1 the caller must fail open and run everything.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import re
@@ -76,6 +75,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_sibling  # noqa: E402
 from repo_source_scan import rust_source_files  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -158,20 +158,8 @@ class ScopeError(RuntimeError):
     """Something the caller must answer by running everything."""
 
 
-def _load(path: Path, name: str):
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    # Registered before exec: `ci-gate-portability.py` defines a @dataclass, and dataclasses
-    # resolves annotations through `sys.modules[cls.__module__]`. Without this line that lookup
-    # returns None and the import dies in the decorator, nowhere near the real cause.
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 def closure_module():
-    return _load(CLOSURE, "er_dll_closure")
+    return er_sibling.load(str(CLOSURE), name="er_dll_closure")
 
 
 # --- the predicate -------------------------------------------------------------------------
@@ -206,7 +194,7 @@ def is_build_input(path: str) -> bool:
 
 
 def comment_scanner():
-    return _load(REPO_ROOT / "scripts" / "check-comment-caps.py", "er_comment_caps")
+    return er_sibling.load("check-comment-caps.py", name="er_comment_caps")
 
 
 def code_projection(text: str, suffix: str, scanner) -> str | None:
@@ -427,7 +415,7 @@ def classify_step(text: str) -> tuple[str, list[str]]:
 
 def check_sh_skips(scope: dict) -> list[tuple[int, str]]:
     """(line, reason) for every check.sh step this diff cannot invalidate."""
-    portability = _load(PORTABILITY, "ci_gate_portability")
+    portability = er_sibling.load(str(PORTABILITY), name="ci_gate_portability")
     affected = set(scope["affected_crates"])
     out: list[tuple[int, str]] = []
     for step in portability.parse_steps(CHECK_SH):
@@ -763,7 +751,7 @@ def selftest() -> int:
     )
 
     # --- Anti-drift 2: every compile-invoking gate in check.sh is declared ------------------
-    portability = _load(PORTABILITY, "ci_gate_portability")
+    portability = er_sibling.load(str(PORTABILITY), name="ci_gate_portability")
     undeclared = []
     seen_declared = set()
     for step in portability.parse_steps(CHECK_SH):
