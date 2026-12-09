@@ -39,6 +39,17 @@ test_reason_names_the_nearest_branch if {
 	contains(d.reason, concat("", ["the phrase is `authorize ", real, "`"]))
 }
 
+test_hint_names_a_branch_of_another_repository if {
+	sig := concat("", [
+		"AUTHSHANOTIP:", fake,
+		"\tfix/x (in /home/u/.config/cupcake)\t", real,
+	])
+	halts := guard.halt with input as stop_event(sig)
+	some d in halts
+	contains(d.reason, concat("", ["The nearest tip is branch fix/x (in /home/u/.config/cupcake) at ", real]))
+	contains(d.reason, "or another repository this session ran git in or your message names by path")
+}
+
 test_no_hint_without_a_nearest_branch if {
 	halts := guard.halt with input as stop_event("AUTHSHANOTIP:1234567abc\t\t")
 	some d in halts
