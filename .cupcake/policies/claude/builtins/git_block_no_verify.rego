@@ -90,7 +90,7 @@ git_subcommand_index(words, git) := min(indexes) if {
 		some j, word in words
 		j > git
 		not startswith(word, "-")
-		not words[j - 1] in {"-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+		not words[j - 1] in {"-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--exec-path", "--super-prefix", "--list-cmds"}
 	]
 	count(indexes) > 0
 }

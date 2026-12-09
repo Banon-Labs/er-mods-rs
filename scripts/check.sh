@@ -1933,7 +1933,7 @@ python3 "$repo_root/scripts/cupcake_stamped_run.py" --selftest
 python3 "$repo_root/scripts/cupcake_worktree_branches.py" --selftest
 # The one walker of git's global options before the subcommand, which the push and commit
 # authorization signals, the push-target, python-write, red-stage, PR-CI, correction-first and
-# dirty-worktree-removal signals read. Its selftest also keeps the two rego copies of its
+# dirty-worktree-removal signals read. Its selftest also keeps the rego copies of its
 # value-option table equal to it.
 python3 "$repo_root/scripts/cupcake_git_globals.py" --selftest
 # Whether the user's last reply is an unspent `authorize <sha>` for a local branch tip. The

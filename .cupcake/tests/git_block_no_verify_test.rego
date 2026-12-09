@@ -32,6 +32,12 @@ test_deny_git_dash_c_commit_no_verify_short if {
 	"BUILTIN-GIT-BLOCK-NO-VERIFY" in rule_ids(denials)
 }
 
+# `--attr-source` takes a value, so `HEAD` is its operand and `commit` is the subcommand.
+test_deny_git_attr_source_commit_no_verify_short if {
+	denials := guard.deny with input as bash_event("git --attr-source HEAD commit -n -m bad")
+	"BUILTIN-GIT-BLOCK-NO-VERIFY" in rule_ids(denials)
+}
+
 test_allow_git_commit_help_piped_to_sed_n if {
 	denials := guard.deny with input as bash_event("git commit -h 2>&1 | sed -n '1,80p'")
 	count(denials) == 0
@@ -455,15 +461,11 @@ test_allow_reading_a_hook_and_grepping_for_the_word if {
 # The shape that denied an inspection one-liner in the sibling guard: a python
 # brace puts a quoted token in command position unless quoted spans are deleted.
 test_allow_python_one_liner_inspecting_a_hook if {
-	denials := guard.deny with input as bash_event(concat("", [
-		`python3 -c "s={'rm'}; print(open('`, hooks_dir, `/pre-commit').read())"`,
-	]))
+	denials := guard.deny with input as bash_event(concat("", [`python3 -c "s={'rm'}; print(open('`, hooks_dir, `/pre-commit').read())"`]))
 	count(denials) == 0
 }
 
 test_allow_commit_message_naming_both_tokens if {
-	denials := guard.deny with input as bash_event(concat("", [
-		`git commit -m "stop rm -rf /tmp/lab from reading as a `, hooks_dir, ` removal"`,
-	]))
+	denials := guard.deny with input as bash_event(concat("", [`git commit -m "stop rm -rf /tmp/lab from reading as a `, hooks_dir, ` removal"`]))
 	count(denials) == 0
 }

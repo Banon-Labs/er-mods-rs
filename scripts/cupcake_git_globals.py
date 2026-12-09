@@ -30,10 +30,12 @@ What git does with the shapes the walker reports (measured with git 2.56.1):
   are refused ("unknown option"). Skipping a word after them therefore cannot hide a subcommand git
   would run, while reading that word as the subcommand would judge one git never runs.
 
-`GIT_VALUE_OPTIONS` is the one table of value-taking global options. Two policies cannot import it
+`GIT_VALUE_OPTIONS` is the one table of value-taking global options. The policies cannot import it
 and carry a copy, which `--selftest` compares against it:
-`.cupcake/policies/claude/no_force_remove_dirty_worktree.rego` (`global_option_value`) and
-`.cupcake/policies/claude/no_rust_edit_without_frida_proof.rego` (`git_options_with_an_argument`).
+`.cupcake/policies/claude/no_force_remove_dirty_worktree.rego` (`global_option_value`),
+`.cupcake/policies/claude/no_rust_edit_without_frida_proof.rego` (`git_options_with_an_argument`),
+and `.cupcake/policies/claude/builtins/git_block_no_verify.rego` (`git_subcommand_index`), which
+lowercases the command first and so is compared with the lowercased table.
 """
 from __future__ import annotations
 
@@ -53,6 +55,13 @@ REGO_COPIES = {
         re.compile(r"unquoted\(args\[k - 1\]\) in \{([^}]*)\}"),
     ".cupcake/policies/claude/no_rust_edit_without_frida_proof.rego":
         re.compile(r"^git_options_with_an_argument := \{([^}]*)\}", re.M),
+}
+
+# Policies that lowercase the command before they read it, so `-C` arrives as `-c`: their copy is
+# compared with the lowercased table.
+REGO_LOWERCASED_COPIES = {
+    ".cupcake/policies/claude/builtins/git_block_no_verify.rego":
+        re.compile(r"not words\[j - 1\] in \{([^}]*)\}"),
 }
 
 
@@ -142,7 +151,10 @@ def selftest() -> int:
           [(1, "-C"), (3, "-Cx"), (4, "--no-pager")])
 
     root = Path(__file__).resolve().parents[1]
-    for rel, pattern in REGO_COPIES.items():
+    lowered = {o.lower() for o in GIT_VALUE_OPTIONS}
+    copies = [(rel, pattern, set(GIT_VALUE_OPTIONS)) for rel, pattern in REGO_COPIES.items()]
+    copies += [(rel, pattern, lowered) for rel, pattern in REGO_LOWERCASED_COPIES.items()]
+    for rel, pattern, want in copies:
         try:
             table = rego_table((root / rel).read_text(encoding="utf-8"), pattern)
         except OSError as exc:
@@ -150,9 +162,9 @@ def selftest() -> int:
             continue
         if table is None:
             failures.append(f"{rel}: the value-option table was not found")
-        elif table != set(GIT_VALUE_OPTIONS):
+        elif table != want:
             failures.append(f"{rel}: its table differs from GIT_VALUE_OPTIONS: missing "
-                            f"{sorted(set(GIT_VALUE_OPTIONS) - table)}, extra {sorted(table - set(GIT_VALUE_OPTIONS))}")
+                            f"{sorted(want - table)}, extra {sorted(table - want)}")
 
     for failure in failures:
         print(f"FAIL {failure}")
