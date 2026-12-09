@@ -26,7 +26,8 @@
 #   * "what is left is" and "is the right move" are not prescriptions;
 #   * a step contingent on something landing or merging is exempt.
 # The reversed-copula families (`is_the_next`, `remaining_work`, `still_undone`, `not_yet_done`)
-# carry their own notes below. Fenced, backticked and double-quoted spans and markdown table rows are
+# carry their own notes in scripts/cupcake_described_next_step.py. Fenced, backticked and
+# double-quoted spans and markdown table rows are
 # stripped first. The shared classification comes from `scripts/cupcake_turn_scan.py`. Fail-open
 # (empty output) on any error.
 set -uo pipefail

@@ -19,28 +19,7 @@
 # the enforcement/instance split and the halt rule live in `scripts/cupcake_correction_first.py`
 # (`--selftest`), shared with the UserPromptSubmit signal `user_prompt_correction.sh`.
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-# The hook event on stdin names this session's transcript; see cupcake_turn_scan.hook_transcript.
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
-python3 - <<'PY' 2>/dev/null || true
-import os, sys
-
-sys.path.insert(0, os.path.join(os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."), "scripts"))
-try:
-    import cupcake_turn_scan as scan
-    import cupcake_correction_first as cf
-except Exception:
-    sys.exit(0)  # fail open: a missing helper must never wedge a session
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-line = cf.judge_transcript(path)
-if line:
-    print(line)
-PY
+# The program is `stop_signal` in scripts/cupcake_correction_first.py.
+# The runner reads the hook event, finds the transcript and fails open (see its docstring).
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+python3 "$root/scripts/cupcake_stop_signal.py" cupcake_correction_first stop_signal 2>/dev/null || true

@@ -316,6 +316,19 @@ def selftest() -> int:
     return 1 if failures else 0
 
 
+def stop_signal(hook) -> None:
+    """The `last_assistant_merged_worktree` signal, run by scripts/cupcake_stop_signal.py under the
+    13 s cap its wrapper sets: the MERGEDWT facts line for the last turn that said something, or
+    nothing. git runs in the checkout the runner set as CUPCAKE_SIGNAL_REPO_ROOT."""
+    turn = hook.turn
+    if turn is None or not turn.text_runs:
+        return
+    verdict = judge(turn, hook.events, os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."))
+    if verdict is None:
+        return
+    print(facts_line(verdict))
+
+
 if __name__ == "__main__":
     if "--selftest" in sys.argv[1:]:
         sys.exit(selftest())

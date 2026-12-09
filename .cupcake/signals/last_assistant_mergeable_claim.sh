@@ -28,80 +28,25 @@
 # is emitted when the transcript
 # cannot be read, so an absent signal asserts nothing.
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-# The hook event on stdin names this session's transcript; see cupcake_turn_scan.hook_transcript.
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 
-# The CI half first, so the python below only has to read the transcript. `gh pr checks` exits
-# non-zero whenever anything is failing or pending, so the exit code is ignored and the verdict
-# comes from the rows. Every error path leaves `UNKNOWN`, which the policy treats as not-green.
+# The CI half first, so the python only has to read the transcript. `gh pr checks` exits non-zero
+# whenever anything is failing or pending, so the exit code is ignored and the verdict comes from
+# the rows. Every error path leaves `UNKNOWN`, which the policy treats as not-green. git and gh read
+# no stdin: the hook event is still on it, for the runner.
 verdict="UNKNOWN"
 if command -v gh >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
-	branch="$(git branch --show-current 2>/dev/null || true)"
+	branch="$(git branch --show-current 2>/dev/null </dev/null || true)"
 	if [ -n "$branch" ]; then
-		rows="$(gh pr checks "$branch" --json name,state 2>/dev/null || true)"
+		rows="$(gh pr checks "$branch" --json name,state 2>/dev/null </dev/null || true)"
 		if [ -n "$rows" ]; then
-			verdict="$(printf '%s' "$rows" | python3 "$CUPCAKE_SIGNAL_REPO_ROOT/scripts/cupcake_ci_running_claim.py" --ci-verdict 2>/dev/null || true)"
+			verdict="$(printf '%s' "$rows" | python3 "$root/scripts/cupcake_ci_running_claim.py" --ci-verdict 2>/dev/null || true)"
 		fi
 	fi
 fi
 [ -n "$verdict" ] || verdict="UNKNOWN"
 export CUPCAKE_SIGNAL_CI_VERDICT="$verdict"
 
-python3 - <<'PY' 2>/dev/null || true
-import os, re, sys
-
-sys.path.insert(0, os.path.join(os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."), "scripts"))
-try:
-    import cupcake_turn_scan as scan
-except Exception:
-    sys.exit(0)  # fail open: a missing helper must never wedge a session
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-turn = scan.last_text_turn(scan.split_turns(scan.load_events(path)))
-if turn is None:
-    sys.exit(0)
-
-# A turn that kept working past its last prose did not end on that prose.
-if turn.last_text_index < 0 or turn.tool_after(turn.last_text_index):
-    sys.exit(0)
-
-# The closing prose run. `turn.text` is the whole turn's prose and a property, not a method: the
-# call `turn.text(turn.last_text_index)` that stood here raised on every turn that ended on prose,
-# so until 2026-12-05 this signal printed nothing and the guard never fired.
-text = turn.text_runs[-1]
-
-# Quoted spans and code fences are how a policy's own wording, a log line, or `gh` output gets
-# reproduced. Reporting what a tool printed is not the same as adopting it as the verdict.
-scrubbed = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
-scrubbed = re.sub(r"`[^`]*`", " ", scrubbed)
-scrubbed = re.sub(r'"[^"]*"', " ", scrubbed)
-
-# The word itself, however it is spelled or emphasised, plus the paraphrase that carries the same
-# claim without it. "not mergeable" / "no longer mergeable" are the honest report and are excluded.
-CLAIM_RE = re.compile(
-    r"(?<!not\s)(?<!isn't\s)(?<!is\snot\s)\bmerge-?able\b"
-    r"|\bready\s+to\s+merge\b"
-    r"|\bsafe\s+to\s+merge\b"
-    r"|\bthe\s+conflicts?\s+(?:are|is)\s+gone\b",
-    re.IGNORECASE,
-)
-NEGATED_RE = re.compile(
-    r"\b(?:not|never|isn't|is\s+not|no\s+longer|un)\s*merge-?able\b"
-    r"|\bmerge-?able\s+(?:is|was)\s+(?:false|no)\b",
-    re.IGNORECASE,
-)
-
-claimed = 0
-if CLAIM_RE.search(scrubbed) and not NEGATED_RE.search(scrubbed):
-    claimed = 1
-
-print("MERGEABLECLAIM:%d:%s" % (claimed, os.environ.get("CUPCAKE_SIGNAL_CI_VERDICT", "UNKNOWN")))
-PY
+# The program is `stop_signal` in scripts/cupcake_mergeable_claim.py.
+# The runner reads the hook event, finds the transcript and fails open (see its docstring).
+python3 "$root/scripts/cupcake_stop_signal.py" cupcake_mergeable_claim stop_signal 2>/dev/null || true

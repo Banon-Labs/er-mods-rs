@@ -36,9 +36,11 @@ Two ways a boundary is replayed, per guard:
           a temporary `HOME` as the session transcript, and the signal runs as a `bash` subprocess the
           way the hook runs it. Older events fall outside the window, which can only make a guard
           fire more than in production -- the safe direction for a false-positive count. `--fast`
-          runs the same window in this process instead: the signal's python body is lifted out of
-          its `python3 - <<'PY'` wrapper (or its `cupcake_stop_signal.py` call is made here, for a
-          signal that hands its work to that runner) and executed with `cupcake_turn_scan`'s loader
+          runs the same window in this process instead: the signal's `cupcake_stop_signal.py` call
+          is made here (every last_assistant_* signal hands its work to that runner; a wrapper's
+          bash prelude and `timeout` cap are not run), or, for an older checkout given to `raw
+          --root`, its python body is lifted out of its `python3 - <<'PY'` heredoc, and either is
+          executed with `cupcake_turn_scan`'s loader
           stubbed to hand back the window -- same code, same facts line, 2,000 boundaries in seconds
           rather than ten minutes. It was compared with the subprocess path on a whole transcript for
           described-next-step; the subprocess path stays the default because it proves the wrapper
@@ -377,11 +379,14 @@ def boundaries(lines: list[str], rule: str) -> list[int]:
 # --- running a signal -------------------------------------------------------------------------
 
 
-# A signal that hands its work to `scripts/cupcake_stop_signal.py <module> [<function>]`.
+# A signal that hands its work to `scripts/cupcake_stop_signal.py <module> [<function>]`, with an
+# optional `timeout <seconds>` cap in front (last_assistant_merged_worktree.sh caps its run at 13 s).
+# The replay runs the call in this process, so the cap is not applied here.
 RUNNER_RE = re.compile(
-    r'^python3 "\$root/scripts/cupcake_stop_signal\.py" ([A-Za-z_]\w*)(?: ([A-Za-z_]\w*))? 2>/dev/null \|\| true$',
+    r'^(?:timeout \d+ )?python3 "\$root/scripts/cupcake_stop_signal\.py" ([A-Za-z_]\w*)(?: ([A-Za-z_]\w*))?'
+    r' 2>/dev/null \|\| true$',
     re.MULTILINE)
-HEREDOC_RE = re.compile(r"^python3 - <<'PY'.*$", re.MULTILINE)
+HEREDOC_RE = re.compile(r"^(?:timeout \d+ )?python3 - <<'PY'.*$", re.MULTILINE)
 
 
 def signal_body(path: Path) -> object:
@@ -740,6 +745,17 @@ def selftest() -> int:
         program_sh = Path(tmp, "p.sh")
         program_sh.write_text('python3 "$root/scripts/cupcake_stop_signal.py" cupcake_y 2>/dev/null || true\n')
         case("a program call lifts too", "run" in signal_body(program_sh).co_names, True)
+        capped_sh = Path(tmp, "c.sh")
+        capped_sh.write_text('timeout 13 python3 "$root/scripts/cupcake_stop_signal.py" cupcake_z stop_signal'
+                             ' 2>/dev/null || true\n')
+        case("a runner call under a timeout cap lifts too", "cupcake_z" in signal_body(capped_sh).co_consts, True)
+        capped_heredoc = Path(tmp, "ch.sh")
+        capped_heredoc.write_text("timeout 13 python3 - <<'PY' 2>/dev/null || true\nprint('capped')\nPY\n")
+        case("a heredoc under a timeout cap lifts too", "capped" in signal_body(capped_heredoc).co_consts, True)
+        prelude_sh = Path(tmp, "pre.sh")
+        prelude_sh.write_text('verdict="UNKNOWN"\nexport CUPCAKE_SIGNAL_CI_VERDICT="$verdict"\n'
+                              'python3 "$root/scripts/cupcake_stop_signal.py" cupcake_w stop_signal 2>/dev/null || true\n')
+        case("a runner call after a bash prelude lifts", "cupcake_w" in signal_body(prelude_sh).co_consts, True)
         heredoc_sh = Path(tmp, "h.sh")
         heredoc_sh.write_text("python3 - <<'PY' 2>/dev/null || true\nPAT = r\"python3 - <<'PY'\"\nprint(PAT)\nPY\n")
         captured = io.StringIO()

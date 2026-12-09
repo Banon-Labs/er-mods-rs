@@ -60,34 +60,7 @@
 #
 # Emitted as  UNSCOPED:<the offending clause>  ; empty when the turn is clean. Fail-open on error.
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-# The hook event on stdin names this session's transcript; see cupcake_turn_scan.hook_transcript.
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
-python3 - <<'PY' 2>/dev/null || true
-import os, sys
-
-sys.path.insert(0, os.path.join(os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."), "scripts"))
-try:
-    import cupcake_turn_scan as scan
-    import cupcake_unscoped_state_claim as unscoped
-except Exception:
-    sys.exit(0)  # fail open: a missing helper must never wedge a session
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-turn = scan.last_text_turn(scan.split_turns(scan.load_events(path)))
-if turn is None:
-    sys.exit(0)
-# `text_runs[-1]` is the closing contiguous prose run -- the block the user is left reading. Using
-# the whole turn instead would scan mid-turn narration the turn has already superseded.
-runs = turn.text_runs
-hit = unscoped.offending_clause(runs[-1] if runs else "")
-if hit:
-    print("UNSCOPED:" + hit)
-PY
+# The program is `stop_signal` in scripts/cupcake_unscoped_state_claim.py.
+# The runner reads the hook event, finds the transcript and fails open (see its docstring).
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+python3 "$root/scripts/cupcake_stop_signal.py" cupcake_unscoped_state_claim stop_signal 2>/dev/null || true

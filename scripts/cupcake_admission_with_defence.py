@@ -353,3 +353,33 @@ EXTERNAL_BLOCKER_RE = re.compile(
 
 def externally_blocked(closing_text: str) -> bool:
     return bool(EXTERNAL_BLOCKER_RE.search(strip_quoted(closing_text)))
+
+
+def stop_signal(hook) -> None:
+    """The `last_assistant_admission_with_defence` signal, run by scripts/cupcake_stop_signal.py:
+    the ADMISSIONFACTS line for the closing prose run of a turn that ended on it, or nothing.
+
+    A turn that kept going past its last prose did not end on that prose, so its admission sat
+    between two tool calls and is exactly the shape this guard must never touch."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    closing = turn.text_runs[-1]
+    found = admission(closing)
+    if not found:
+        return
+    admitted, index, offset = found
+    diluted = dilutions(closing, index, offset)
+    if not diluted:
+        return
+    prompt = hook.last_prompt_text()
+    print(
+        "ADMISSIONFACTS|admission={}|dilution={}|kind={}|table={}|solicited={}|blocked={}".format(
+            admitted,
+            diluted[0][0],
+            kinds(diluted),
+            int(table_after(closing, index)),
+            int(correction_solicited(prompt)),
+            int(externally_blocked(closing)),
+        )
+    )

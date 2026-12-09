@@ -27,41 +27,7 @@
 # Unlike the running-tasks guard, nothing in the closing message excuses an open agent. The close is
 # the act the user watches for, so the only way past this signal is the TaskStop.
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
-python3 - <<'PY' 2>/dev/null || true
-import os, sys
-
-sys.path.insert(0, os.path.join(os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."), "scripts"))
-try:
-    import cupcake_turn_scan as scan
-except Exception:
-    sys.exit(0)
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-
-open_agents = scan.finished_open_agents(scan.load_events(path))
-if not open_agents:
-    sys.exit(0)
-
-# Every id is named, since TaskStop needs each one; descriptions go in while the line stays short.
-BUDGET = 1400
-parts, used = [], 0
-for agent in open_agents:
-    desc = " ".join((agent.description or "").split())
-    if len(desc) > 60:
-        desc = desc[:57] + "..."
-    entry = '%s ("%s")' % (agent.agent_id, desc) if desc else agent.agent_id
-    if used + len(entry) > BUDGET:
-        entry = agent.agent_id
-    parts.append(entry)
-    used += len(entry) + 2
-sys.stdout.write("UNCLOSEDAGENTS:" + "; ".join(parts))
-PY
+# The program is `stop_signal` in scripts/cupcake_unclosed_finished_agents.py.
+# The runner reads the hook event, finds the transcript and fails open (see its docstring).
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+python3 "$root/scripts/cupcake_stop_signal.py" cupcake_unclosed_finished_agents stop_signal 2>/dev/null || true

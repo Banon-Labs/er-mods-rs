@@ -1408,5 +1408,13 @@ def selftest() -> int:
     return 1 if bad else 0
 
 
+def stop_signal(hook) -> None:
+    """The `last_assistant_correction_encoded_first` signal, run by scripts/cupcake_stop_signal.py:
+    `judge_transcript`'s facts line for the session transcript, or nothing."""
+    line = judge_transcript(hook.path)
+    if line:
+        print(line)
+
+
 if __name__ == "__main__":
     sys.exit(selftest() if "--selftest" in sys.argv[1:] else 0)

@@ -116,5 +116,21 @@ def selftest() -> int:
     return 1 if bad else 0
 
 
+def stop_signal(hook) -> None:
+    """The `last_assistant_negated_opener` signal, run by scripts/cupcake_stop_signal.py: the
+    NEGOPENER line for the closing prose run of a turn that ended on it, or nothing."""
+    turn = hook.closing_turn()
+    if turn is None or not turn.text_runs:
+        return
+    found = negated_opener(hook.last_prompt_text(), turn.text_runs[-1])
+    if not found:
+        return
+
+    def field(s):
+        return " ".join(s.replace("|", "/").split())[:200]
+
+    print("NEGOPENER|question={}|opener={}".format(field(found[0]), field(found[1])))
+
+
 if __name__ == "__main__":
     sys.exit(selftest() if "--selftest" in sys.argv[1:] else 0)

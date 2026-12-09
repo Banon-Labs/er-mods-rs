@@ -33,39 +33,7 @@
 # Emitted as  UNBACKED:<the offending clause>  ; empty when the turn is clean. Fail-open on error,
 # so `scripts/test-cupcake-stop-guards.py` drives the real hook to prove it fires.
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-# The Stop hook's event (with its `transcript_path`) arrives on stdin and is the only source; no
-# event means no verdict. The session matters now that earlier turns' writes count.
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
-python3 - <<'PY' 2>/dev/null || true
-import json, os, re, sys
-
-sys.path.insert(0, os.path.join(os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", "."), "scripts"))
-try:
-    import cupcake_turn_scan as scan
-    import cupcake_unbacked_claim as claim
-except Exception:
-    sys.exit(0)  # fail open: a missing helper must never wedge a session
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-session = scan.load_events(path)
-turn = scan.last_text_turn(scan.split_turns(session))
-if turn is None:
-    sys.exit(0)
-# The closing prose is the last contiguous text run. `turn_wrote_a_file` walks message.content for
-# tool_use blocks, so it gets one synthetic carrier event holding the turn's whole tool stream.
-runs = turn.text_runs
-if not runs:
-    sys.exit(0)
-events = [{"message": {"content": [block for kind, block in turn.blocks if kind == "tool"]}}]
-hit = claim.offending_claim(runs[-1], events, session)
-if hit:
-    print("UNBACKED:" + hit)
-PY
+# The program is `stop_signal` in scripts/cupcake_unbacked_claim.py.
+# The runner reads the hook event, finds the transcript and fails open (see its docstring).
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+python3 "$root/scripts/cupcake_stop_signal.py" cupcake_unbacked_claim stop_signal 2>/dev/null || true

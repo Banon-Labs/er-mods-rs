@@ -16,35 +16,10 @@
 # and turn bucketing come from `scripts/cupcake_turn_scan.py`, as for the other Stop signals.
 #
 # Registered in .cupcake/rulebook.yml for the timeout: a turn that merged asks `gh pr view` for the
-# PR's state and head branch. Every other turn answers from the transcript alone.
+# PR's state and head branch. Every other turn answers from the transcript alone. The whole run,
+# reading the hook event included, is capped at 13 s, inside the rulebook's 15.
 set -uo pipefail
-CUPCAKE_SIGNAL_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
-export CUPCAKE_SIGNAL_REPO_ROOT
-CUPCAKE_SIGNAL_EVENT=""
-if [ ! -t 0 ]; then
-	CUPCAKE_SIGNAL_EVENT="$(timeout 2 cat 2>/dev/null || true)"
-fi
-export CUPCAKE_SIGNAL_EVENT
-timeout 13 python3 - <<'PY' 2>/dev/null || true
-import os, sys
-
-root = os.environ.get("CUPCAKE_SIGNAL_REPO_ROOT", ".")
-sys.path.insert(0, os.path.join(root, "scripts"))
-try:
-    import cupcake_turn_scan as scan
-    import cupcake_merged_worktree as merged
-except Exception:
-    sys.exit(0)  # fail open: a missing helper must never wedge a session
-
-path = scan.hook_transcript()
-if not path:
-    sys.exit(0)
-events = scan.load_events(path)
-turn = scan.last_text_turn(scan.split_turns(events))
-if turn is None or not turn.text_runs:
-    sys.exit(0)
-verdict = merged.judge(turn, events, root)
-if verdict is None:
-    sys.exit(0)
-print(merged.facts_line(verdict))
-PY
+# The program is `stop_signal` in scripts/cupcake_merged_worktree.py.
+# The runner reads the hook event, finds the transcript and fails open (see its docstring).
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
+timeout 13 python3 "$root/scripts/cupcake_stop_signal.py" cupcake_merged_worktree stop_signal 2>/dev/null || true

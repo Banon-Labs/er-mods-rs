@@ -16,7 +16,8 @@
 #   promise   -- the subjectless-gerund closer ("Fixing both: bypass the union ..."), which commits
 #                nobody and so passes the first-person promise signal. A closer is last in the turn,
 #                so it reads `edited`, a write anywhere in the turn.
-#   handback, unread, deferral, unfixed, unchecked -- described at their sections below.
+#   handback, unread, deferral, unfixed, unchecked -- described at their sections in
+#                scripts/cupcake_diagnosis_without_fix.py.
 #
 # Exemptions where explaining is the deliverable: `asked` (the prompt asked a question; broad on
 # purpose) and `blocked` (a real dependency, or waiting on the user).
