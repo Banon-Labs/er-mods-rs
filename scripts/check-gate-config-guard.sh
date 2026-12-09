@@ -34,10 +34,39 @@ gate_config_hookdir() {
 	realpath -m -- "$value" 2>/dev/null || printf '%s' "$value"
 }
 
+# The checkout-relative name a configured value gives its hooks directory: `scripts/hooks` for
+# `scripts/hooks`, `<root>/scripts/hooks` and `<main checkout>/scripts/hooks` alike.
+#
+# In a linked worktree those are two directories, and beads writes the absolute spelling of the
+# main checkout's one into the shared config: a suite run from .worktrees/cleanup-rust failed with
+# `core.hooksPath scripts/hooks -> /home/banon/projects/er-mods-rs/scripts/hooks`, a re-spelling
+# no gate made. A value outside both checkouts keeps its absolute path, so a redirect anywhere
+# else still compares unequal.
+gate_config_hookrel() {
+	local dir prefix
+	dir=$(gate_config_hookdir "$1")
+	[[ -n "$dir" ]] || return 0
+	# This checkout first: a linked worktree may live inside the main checkout (.worktrees/<name>).
+	for prefix in "${GATE_CONFIG_ROOT:-}" "${GATE_CONFIG_MAIN_ROOT:-}"; do
+		[[ -n "$prefix" ]] || continue
+		prefix=$(realpath -m -- "$prefix" 2>/dev/null || printf '%s' "$prefix")
+		[[ "$dir" == "$prefix"/* ]] || continue
+		printf '%s' "${dir#"$prefix"/}"
+		return 0
+	done
+	printf '%s' "$dir"
+}
+
 gate_config_snapshot() {
 	local root=${1:-.}
 	GATE_CONFIG_ROOT=$(cd -- "$root" && pwd)
 	GATE_CONFIG_COMMON_DIR=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+	# The main checkout is the directory holding the common `.git`; a bare or separate git dir
+	# names none, and then only this checkout's spelling is taken as the same directory.
+	GATE_CONFIG_MAIN_ROOT=
+	if [[ "${GATE_CONFIG_COMMON_DIR##*/}" == .git ]]; then
+		GATE_CONFIG_MAIN_ROOT=$(realpath -m -- "${GATE_CONFIG_COMMON_DIR%/.git}" 2>/dev/null || true)
+	fi
 	GATE_CONFIG_BARE_BEFORE=$(gate_config_key core.bare)
 	GATE_CONFIG_HOOKSPATH_BEFORE=$(gate_config_key core.hooksPath)
 	GATE_CONFIG_HOOKDIR_BEFORE=$(gate_config_hookdir "$GATE_CONFIG_HOOKSPATH_BEFORE")
@@ -56,6 +85,17 @@ gate_config_report() {
 		[[ "$GATE_CONFIG_HOOKSPATH_BEFORE" == "$hookspath_after" ]] ||
 			printf 'note: core.hooksPath was re-spelled %s -> %s during this run; same directory (%s), so not a config change. beads writes the absolute form.\n' \
 				"$GATE_CONFIG_HOOKSPATH_BEFORE" "$hookspath_after" "$hookdir_after" >&2
+		return 0
+	fi
+	# From a linked worktree, `R` and `<main checkout>/R` (either way round) name the same
+	# checkout-relative hooks directory: beads' spelling, reported but not refused.
+	local rel_before rel_after
+	rel_before=$(gate_config_hookrel "$GATE_CONFIG_HOOKSPATH_BEFORE")
+	rel_after=$(gate_config_hookrel "$hookspath_after")
+	if [[ "$GATE_CONFIG_BARE_BEFORE" == "$bare_after" && -n "$rel_before" && "$rel_before" == "$rel_after" ]]; then
+		printf 'note: core.hooksPath was re-spelled %s -> %s during this run; both name %s of a checkout (this one %s, the main one %s), so not a config change. beads writes the main checkout'"'"'s absolute form.\n' \
+			"$GATE_CONFIG_HOOKSPATH_BEFORE" "$hookspath_after" "$rel_after" \
+			"$GATE_CONFIG_ROOT" "${GATE_CONFIG_MAIN_ROOT:-<none>}" >&2
 		return 0
 	fi
 	echo "FAIL: this gate suite CHANGED the repository configuration it was checking." >&2

@@ -252,7 +252,7 @@ if [[ "${ER_CHECK_FORCE:-}" != "1" && "${ER_CHECK_LOCK_HELD:-}" != "1" ]] && com
 		for _c in /proc/[0-9]*/cmdline; do
 			[[ -r $_c ]] || continue
 			[[ ${_c%/cmdline} == /proc/$$ ]] && continue
-			if tr '\0' ' ' <"$_c" 2>/dev/null | grep -q 'scripts/check\.sh'; then
+			if grep -q 'scripts/check\.sh' < <(tr '\0' ' ' <"$_c" 2>/dev/null); then
 				_other_check=1
 				break
 			fi
@@ -1003,7 +1003,7 @@ _check_fanout() {
 		live=1
 	fi
 	for stage_name in "${stages[@]}"; do
-		if ! printf '%s\n' "${selected[@]}" | grep -qxF -- "$stage_name"; then
+		if ! grep -qxF -- "$stage_name" < <(printf '%s\n' "${selected[@]}"); then
 			command python3 "$repo_root/scripts/check-stages.py" \
 				--result-stub "$stage_name" --state SKIPPED \
 				--reason "NOT SELECTED FOR THIS DIFF -- no changed path matches this stage's inputs" \

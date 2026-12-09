@@ -119,7 +119,7 @@ if [[ $status -ne 0 && -e $game && ! -s $tdlog && ! -s $suite ]]; then
 else
 	bad "user game: status $status, teardown: $(cat "$tdlog"), suite: $(cat "$suite")"
 fi
-if last_record | grep -q '"refunded": "game-running"'; then
+if grep -q '"refunded": "game-running"' <<<"$(last_record)"; then
 	ok "...and the user's authorization is refunded, not spent"
 else
 	bad "user game: no refund recorded: $(last_record)"
@@ -141,7 +141,7 @@ touch "$game" "$wedged"
 agent_run $$
 authorize
 run_hook
-if [[ $status -ne 0 && -e $game && ! -s $suite ]] && last_record | grep -q refunded; then
+if [[ $status -ne 0 && -e $game && ! -s $suite ]] && grep -q refunded <<<"$(last_record)"; then
 	ok "a game the teardown could not close refuses the push and refunds the reply"
 else
 	bad "wedged: status $status, suite: $(cat "$suite"), last: $(last_record)"
@@ -151,7 +151,7 @@ rm -f "$wedged" "$game"
 # --- no game: nothing torn down, nothing refunded ------------------------------------------------
 authorize
 run_hook
-if [[ $status -eq 0 && ! -s $tdlog ]] && ! last_record | grep -q refunded; then
+if [[ $status -eq 0 && ! -s $tdlog ]] && ! grep -q refunded <<<"$(last_record)"; then
 	ok "with no game up nothing is torn down and the authorization stays spent"
 else
 	bad "no game: status $status, teardown: $(cat "$tdlog"), last: $(last_record)"
@@ -161,7 +161,7 @@ fi
 authorize
 echo 1 >"$evidence"
 run_hook
-if [[ $status -ne 0 ]] && last_record | grep -q '"refunded": "no-runtime-evidence"'; then
+if [[ $status -ne 0 ]] && grep -q '"refunded": "no-runtime-evidence"' <<<"$(last_record)"; then
 	ok "a push refused for missing runtime evidence refunds the reply"
 else
 	bad "evidence: status $status, last: $(last_record)"
@@ -171,7 +171,7 @@ echo 0 >"$evidence"
 authorize
 printf 'two\n' >"$fixture/file.txt"
 run_hook
-if [[ $status -ne 0 ]] && last_record | grep -q '"refunded": "dirty-tree"'; then
+if [[ $status -ne 0 ]] && grep -q '"refunded": "dirty-tree"' <<<"$(last_record)"; then
 	ok "a push refused for a dirty working tree refunds the reply"
 else
 	bad "dirty tree: status $status, last: $(last_record)"

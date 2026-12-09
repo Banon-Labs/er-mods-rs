@@ -88,7 +88,7 @@ check_case() {
 		fail=1
 		return
 	fi
-	if ! printf '%s' "$out" | grep -q "$expect"; then
+	if ! grep -q "$expect" <<<"$out"; then
 		echo "$label FAIL: $name was refused, but the message never named the key that changed" >&2
 		echo "  (expected to see: $expect). Got:" >&2
 		printf '%s\n' "$out" | sed 's/^/    /' >&2
@@ -111,7 +111,7 @@ check_case hookspath_redirected 'git config core.hooksPath .beads/hooks' 'core.h
 build_fixture "$tmp/absolutised" "git config core.hooksPath \"$tmp/absolutised/scripts/hooks\""
 if out=$(run_fixture "$tmp/absolutised"); then
 	echo "$label ok -- an absolute re-spelling of the same hooks directory is accepted"
-	if ! printf '%s' "$out" | grep -q 'same directory'; then
+	if ! grep -q 'same directory' <<<"$out"; then
 		echo "$label FAIL: the re-spelling passed silently. It has to be reported, or a config" >&2
 		echo "  that moved under the run looks afterwards like a checkout nothing touched." >&2
 		fail=1
@@ -121,6 +121,91 @@ else
 	echo "  scripts/hooks and <root>/scripts/hooks are one directory, and beads writes the second." >&2
 	fail=1
 fi
+
+# --- the same re-spelling seen from a linked WORKTREE ---------------------------------------------
+# beads writes the absolute spelling of the main checkout's scripts/hooks into the shared config.
+# Run from a linked worktree, the relative value resolves against the worktree, so the two
+# spellings name two directories and the guard used to refuse a change no gate made (a suite run
+# from .worktrees/cleanup-rust: `core.hooksPath scripts/hooks -> <main>/scripts/hooks`). It must
+# pass with a note, either way round, while a different directory or a core.bare flip still fails.
+#
+# build_worktree_fixture <name> <worktree path relative to the main checkout> <before> <body>
+build_worktree_fixture() {
+	local name=$1 wt_rel=$2 before=$3 body=$4 main="$tmp/$1-main"
+	build_fixture "$main" "$body"
+	git -C "$main" add scripts
+	git -C "$main" -c user.name=fixture -c user.email=fixture@invalid commit -q --no-verify -m fixture
+	git -C "$main" worktree add -q "$main/$wt_rel" 2>/dev/null
+	git -C "$main" config core.hooksPath "$before"
+	wt_dir="$main/$wt_rel"
+}
+
+expect_pass_note() {
+	local name=$1 dir=$2 out
+	if out=$(run_fixture "$dir"); then
+		if grep -q 'both name scripts/hooks of a checkout' <<<"$out"; then
+			echo "$label ok -- $name is accepted as a re-spelling, and reported"
+		else
+			echo "$label FAIL: $name passed silently; the re-spelling has to be reported. Got:" >&2
+			printf '%s\n' "$out" | sed 's/^/    /' >&2
+			fail=1
+		fi
+	else
+		echo "$label FAIL: $name was REFUSED, but both values name scripts/hooks of a checkout. Got:" >&2
+		printf '%s\n' "$out" | sed 's/^/    /' >&2
+		fail=1
+	fi
+}
+
+expect_refused() {
+	local name=$1 dir=$2 expect=$3 out
+	if out=$(run_fixture "$dir"); then
+		echo "$label FAIL: $name was ACCEPTED from a linked worktree. Got:" >&2
+		printf '%s\n' "$out" | sed 's/^/    /' >&2
+		fail=1
+	elif ! grep -qF -- "$expect" <<<"$out"; then
+		echo "$label FAIL: $name was refused without naming the change (expected: $expect). Got:" >&2
+		printf '%s\n' "$out" | sed 's/^/    /' >&2
+		fail=1
+	else
+		echo "$label ok -- $name is refused from a linked worktree"
+	fi
+}
+
+# The live shape: the worktree inside the main checkout, relative before, main's absolute after.
+build_worktree_fixture wt_inside .worktrees/wt scripts/hooks \
+	"git config core.hooksPath \"$tmp/wt_inside-main/scripts/hooks\""
+expect_pass_note wt_inside_relative_to_main_absolute "$wt_dir"
+
+# A worktree beside the main checkout rather than inside it.
+build_worktree_fixture wt_beside ../wt_beside-wt scripts/hooks \
+	"git config core.hooksPath \"$tmp/wt_beside-main/scripts/hooks\""
+expect_pass_note wt_beside_relative_to_main_absolute "$wt_dir"
+
+# The reverse: main's absolute spelling before, repaired to the relative one during the run.
+build_worktree_fixture wt_reverse .worktrees/wt "$tmp/wt_reverse-main/scripts/hooks" \
+	'git config core.hooksPath scripts/hooks'
+expect_pass_note wt_main_absolute_to_relative "$wt_dir"
+
+# A genuinely different directory in the main checkout is still a redirect.
+build_worktree_fixture wt_redirect .worktrees/wt scripts/hooks \
+	"git config core.hooksPath \"$tmp/wt_redirect-main/.beads/hooks\""
+expect_refused wt_redirected_to_main_beads "$wt_dir" \
+	"core.hooksPath scripts/hooks -> $tmp/wt_redirect-main/.beads/hooks"
+
+# A directory outside both checkouts is a redirect too, whatever its last components are.
+build_worktree_fixture wt_elsewhere .worktrees/wt scripts/hooks \
+	"git config core.hooksPath \"$tmp/elsewhere/scripts/hooks\""
+expect_refused wt_redirected_outside "$wt_dir" "core.hooksPath scripts/hooks -> $tmp/elsewhere/scripts/hooks"
+
+# The re-spelling does not cover a core.bare flip made in the same run.
+build_worktree_fixture wt_bare .worktrees/wt scripts/hooks \
+	"git config core.hooksPath \"$tmp/wt_bare-main/scripts/hooks\"; git config core.bare true"
+expect_refused wt_respelled_and_bare_flipped "$wt_dir" 'core.bare      false -> true'
+
+# An unset key is still damage from a worktree.
+build_worktree_fixture wt_unset .worktrees/wt scripts/hooks 'git config --unset core.hooksPath'
+expect_refused wt_hookspath_unset "$wt_dir" 'core.hooksPath scripts/hooks -> <unset>'
 
 if ((fail)); then
 	exit 1
