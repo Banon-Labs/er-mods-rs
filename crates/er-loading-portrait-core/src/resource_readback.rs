@@ -622,30 +622,6 @@ pub unsafe fn readback_offscreen_rgba8(gpu_child: usize) -> Option<(u32, u32, Ve
     .flatten()
 }
 
-/// Standalone color readback (uncalled): resolves the content RT fresh, preferring the pinned
-/// `PROFILE_RT_PIN`, and copies with the cached `RB_FAST_*` objects. Returns the candidate pointer
-/// for the caller to pin.
-///
-/// # Safety
-///
-/// Same contract as [`find_d3d12_resource`].
-#[allow(dead_code)]
-pub unsafe fn readback_offscreen_fast(gpu_child: usize) -> Option<(u32, u32, Vec<u8>, usize)> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let prefer = PROFILE_RT_PIN.load(Ordering::SeqCst);
-        let (resource, cand) = find_d3d12_resource_ex(gpu_child, 0, false, prefer)?;
-        readback_resource_cached_fast(resource).map(|(w, h, px)| (w, h, px, cand))
-    }))
-    .ok()
-    .flatten()
-}
-
-/// Take the coherently-captured depth, once (uncalled: nothing writes `COHERENT_DEPTH`).
-#[allow(dead_code)]
-pub fn take_coherent_depth() -> Option<(u32, u32, Vec<f32>, usize)> {
-    COHERENT_DEPTH.lock().ok().and_then(|mut g| g.take())
-}
-
 /// A staged readback: color and depth were copied into ring `slot`'s staging buffers and waited on,
 /// but not mapped or de-swizzled; the worker does that from this footprint metadata. Holds no game
 /// pointer and no D3D12 object.

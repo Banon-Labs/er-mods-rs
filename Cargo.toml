@@ -173,7 +173,6 @@ members = [
   # document. Self-contained links carry the whole build, so producing one needs no account
   # and no network -- pure host-side data transformation, same as er-build-import-core.
   "crates/er-build-export",
-  "crates/er-safe-input",
   "crates/er-save-loader",
   "crates/er-tpf",
   "crates/erpx-rs",

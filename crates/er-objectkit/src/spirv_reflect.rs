@@ -7,7 +7,7 @@
 //! kind) from `OpDecorate` + `OpVariable` storage classes. Just enough to lay out a
 //! pipeline; not a full disassembler.
 
-const MAGIC: u32 = 0x0723_0203;
+use er_shaderkit::spirv::{MAGIC, instructions};
 
 // Op codes we care about.
 const OP_ENTRY_POINT: u16 = 15;
@@ -124,16 +124,9 @@ pub fn reflect(spirv: &[u8]) -> Result<Reflection, ReflectError> {
     let mut stage = Stage::Other;
     let mut entry_name = String::new();
 
-    let mut i = 5usize; // skip 5-word header
-    while i < words.len() {
-        let word0 = words[i];
-        let op = (word0 & 0xFFFF) as u16;
-        let len = (word0 >> 16) as usize;
-        if len == 0 || i + len > words.len() {
-            break;
-        }
-        let operands = &words[i + 1..i + len];
-        match op {
+    for ins in instructions(spirv) {
+        let operands = ins.operands(&words);
+        match ins.opcode {
             OP_ENTRY_POINT => {
                 // operands: [execution model, entry id, name..., interface ids...]
                 if let Some(&model) = operands.first() {
@@ -212,7 +205,6 @@ pub fn reflect(spirv: &[u8]) -> Result<Reflection, ReflectError> {
                 }
             _ => {}
         }
-        i += len;
     }
 
     let mut input_locations: Vec<u32> = input_ids
@@ -389,16 +381,9 @@ pub fn block_byte_sizes(spirv: &[u8]) -> Vec<(u32, u32, u64)> {
     let mut variables: Vec<(u32, u32, u32)> = Vec::new(); // (id, storage class, ptr type)
     let mut ctx = TypeCtx::default();
 
-    let mut i = 5usize;
-    while i < words.len() {
-        let word0 = words[i];
-        let op = (word0 & 0xFFFF) as u16;
-        let len = (word0 >> 16) as usize;
-        if len == 0 || i + len > words.len() {
-            break;
-        }
-        let o = &words[i + 1..i + len];
-        match op {
+    for ins in instructions(spirv) {
+        let o = ins.operands(&words);
+        match ins.opcode {
             OP_DECORATE if o.len() >= 2 => match o[1] {
                 DEC_DESCRIPTOR_SET => {
                     if let Some(&v) = o.get(2) {
@@ -453,7 +438,6 @@ pub fn block_byte_sizes(spirv: &[u8]) -> Vec<(u32, u32, u64)> {
             }
             _ => {}
         }
-        i += len;
     }
 
     let mut out = Vec::new();

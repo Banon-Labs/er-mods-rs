@@ -3420,10 +3420,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "er-safe-input"
-version = "0.1.0"
-
-[[package]]
 name = "er-save-disable"
 version = "0.1.0"
 dependencies = [
@@ -3438,7 +3434,6 @@ version = "0.1.0"
 dependencies = [
  "eldenring",
  "er-game-base",
- "er-safe-input",
 ]
 
 [[package]]

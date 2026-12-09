@@ -63,16 +63,6 @@ pub use er_telemetry_core::counters::PROFILE_PUBLISH_SHARE_MIN;
 /// checks how much is cut, IoU checks where.
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_BADIOU;
 pub use er_telemetry_core::counters::PROFILE_PUBLISH_SKIPPED_BADIOU_WINDOW_MARK;
-pub use er_telemetry_core::counters::RB_DEPTH_ALLOC;
-pub use er_telemetry_core::counters::RB_DEPTH_BUFFER;
-pub use er_telemetry_core::counters::RB_DEPTH_BUFSIZE;
-pub use er_telemetry_core::counters::RB_DEPTH_FENCE;
-pub use er_telemetry_core::counters::RB_DEPTH_FENCEVAL;
-pub use er_telemetry_core::counters::RB_DEPTH_LIST;
-/// Per-frame depth readback objects, separate from RB_FAST_* so the two readbacks never share a list
-/// or fence. The depth sibling is `R32G8X24_TYPELESS` (fmt 19); plane 0 (R32 float) is copied and
-/// read as `f32`. Raw COM pointers owned here, released on a footprint change.
-pub use er_telemetry_core::counters::RB_DEPTH_QUEUE;
 /// Last computed depth-key mask (w, h, per pixel: 1 = background/cut, 0 = keep). Depth carries
 /// content only on re-render frames; on frames it reads back cleared, this mask is re-applied.
 pub static LAST_DEPTH_MASK: Mutex<Option<(usize, usize, Vec<u8>)>> = Mutex::new(None);
@@ -119,20 +109,13 @@ pub static RB_COH_CBUF: [AtomicUsize; RB_COH_RING] = [const { AtomicUsize::new(0
 pub static RB_COH_CBUFSIZE: [AtomicU64; RB_COH_RING] = [const { AtomicU64::new(0) }; RB_COH_RING];
 pub static RB_COH_DBUF: [AtomicUsize; RB_COH_RING] = [const { AtomicUsize::new(0) }; RB_COH_RING];
 pub static RB_COH_DBUFSIZE: [AtomicU64; RB_COH_RING] = [const { AtomicU64::new(0) }; RB_COH_RING];
+pub use er_telemetry_core::counters::COHERENT_READ_FALLBACK;
+/// Draw ticks where the coherent readback succeeded (`_OK`) or fell back (`_FALLBACK`).
+pub use er_telemetry_core::counters::COHERENT_READ_OK;
 /// Round-robin frame counter for choosing the next ring slot.
 pub use er_telemetry_core::counters::RB_COH_FRAME;
 /// Frames dropped because the chosen ring slot was still busy.
 pub use er_telemetry_core::counters::RB_COH_SLOT_BUSY_DROPS;
-/// One coherently-captured depth frame: `(dw, dh, depth, depth_cand)` -- dimensions, the de-swizzled
-/// f32 depth plane, and the candidate pointer the plane was read from (identity proof).
-pub type CoherentDepth = (u32, u32, Vec<f32>, usize);
-/// Depth captured with the current color frame (uncalled: nothing writes it now; the worker reads
-/// depth from the staging slot).
-#[allow(dead_code)]
-pub static COHERENT_DEPTH: Mutex<Option<CoherentDepth>> = Mutex::new(None);
-pub use er_telemetry_core::counters::COHERENT_READ_FALLBACK;
-/// Draw ticks where the coherent readback succeeded (`_OK`) or fell back (`_FALLBACK`).
-pub use er_telemetry_core::counters::COHERENT_READ_OK;
 
 /// Resolve the content RT's vkd3d `ID3D12Resource` from a CSGxTexture by the fixed wrapper chain
 /// (see `GX_RES_CHAIN_*`), validating each hop's vtable; no scan, so nothing races the teardown
@@ -694,216 +677,6 @@ pub unsafe fn readback_resource_cached_fast(
             for t in 0..texels {
                 dst_row.swap(t * RGBA8_BPP, t * RGBA8_BPP + 2);
             }
-        }
-    }
-    let write_range = D3D12_RANGE { Begin: 0, End: 0 };
-    unsafe { readback.Unmap(0, Some(&write_range)) };
-    Some((width, height, out))
-}
-
-/// Standalone readback of the offscreen depth sibling (uncalled: the coherent readback captures
-/// depth with color on one fence). Returns `(width, height, plane-0 R32 depth, candidate)`.
-///
-/// # Safety
-///
-/// Same contract as [`find_d3d12_resource`]; the `RB_DEPTH_*` objects are unlocked too.
-#[allow(dead_code)]
-pub unsafe fn readback_depth_fast(gpu_child: usize) -> Option<(u32, u32, Vec<f32>, usize)> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let (resource, cand) = find_depth_resource(gpu_child)?;
-        readback_depth_resource_cached(resource).map(|(w, h, d)| (w, h, d, cand))
-    }))
-    .ok()
-    .flatten()
-}
-
-/// Depth twin of `readback_resource_cached_fast` on the `RB_DEPTH_*` objects: copies plane 0 (the
-/// R32 depth of `R32G8X24_TYPELESS`, whose footprint `GetCopyableFootprints(&desc, 0, 1, ..)` gives
-/// directly) and reads each texel as `f32`.
-unsafe fn readback_depth_resource_cached(resource: ID3D12Resource) -> Option<(u32, u32, Vec<f32>)> {
-    let mut device_opt: Option<ID3D12Device> = None;
-    unsafe { resource.GetDevice(&mut device_opt) }.ok()?;
-    let device = device_opt?;
-    let desc: D3D12_RESOURCE_DESC = unsafe { resource.GetDesc() };
-    let width = desc.Width as u32;
-    let height = desc.Height;
-    if width == 0 || height == 0 || width > MAX_RT_DIM || height > MAX_RT_DIM {
-        return None;
-    }
-    let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
-    let mut total_bytes: u64 = 0;
-    unsafe {
-        device.GetCopyableFootprints(
-            &desc,
-            0,
-            1,
-            0,
-            Some(&mut footprint),
-            None,
-            None,
-            Some(&mut total_bytes),
-        )
-    };
-    if total_bytes == 0 || footprint.Footprint.RowPitch == 0 {
-        return None;
-    }
-    if RB_DEPTH_QUEUE.load(Ordering::SeqCst) == 0 {
-        let queue_desc = D3D12_COMMAND_QUEUE_DESC {
-            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-            Priority: 0,
-            Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
-            NodeMask: 0,
-        };
-        let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&queue_desc) }.ok()?;
-        let allocator: ID3D12CommandAllocator =
-            unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }.ok()?;
-        let list: ID3D12GraphicsCommandList = unsafe {
-            device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
-        }
-        .ok()?;
-        unsafe { list.Close() }.ok()?;
-        let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
-        RB_DEPTH_QUEUE.store(queue.into_raw() as usize, Ordering::SeqCst);
-        RB_DEPTH_ALLOC.store(allocator.into_raw() as usize, Ordering::SeqCst);
-        RB_DEPTH_LIST.store(list.into_raw() as usize, Ordering::SeqCst);
-        RB_DEPTH_FENCE.store(fence.into_raw() as usize, Ordering::SeqCst);
-    }
-    if RB_DEPTH_BUFSIZE.load(Ordering::SeqCst) != total_bytes {
-        let heap_props = D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_READBACK,
-            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-            MemoryPoolPreference: D3D12_MEMORY_POOL_UNKNOWN,
-            CreationNodeMask: 1,
-            VisibleNodeMask: 1,
-        };
-        let buffer_desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Alignment: 0,
-            Width: total_bytes,
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            Format: DXGI_FORMAT_UNKNOWN,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            Flags: D3D12_RESOURCE_FLAG_NONE,
-        };
-        let mut readback_opt: Option<ID3D12Resource> = None;
-        unsafe {
-            device.CreateCommittedResource(
-                &heap_props,
-                D3D12_HEAP_FLAG_NONE,
-                &buffer_desc,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                None,
-                &mut readback_opt,
-            )
-        }
-        .ok()?;
-        let buf = readback_opt?;
-        let old = RB_DEPTH_BUFFER.swap(buf.into_raw() as usize, Ordering::SeqCst);
-        if old != 0 {
-            drop(unsafe { ID3D12Resource::from_raw(old as *mut c_void) });
-        }
-        RB_DEPTH_BUFSIZE.store(total_bytes, Ordering::SeqCst);
-    }
-    let q_raw = RB_DEPTH_QUEUE.load(Ordering::SeqCst) as *mut c_void;
-    let a_raw = RB_DEPTH_ALLOC.load(Ordering::SeqCst) as *mut c_void;
-    let l_raw = RB_DEPTH_LIST.load(Ordering::SeqCst) as *mut c_void;
-    let f_raw = RB_DEPTH_FENCE.load(Ordering::SeqCst) as *mut c_void;
-    let b_raw = RB_DEPTH_BUFFER.load(Ordering::SeqCst) as *mut c_void;
-    let (Some(queue), Some(allocator), Some(list), Some(fence), Some(readback)) = (unsafe {
-        (
-            ID3D12CommandQueue::from_raw_borrowed(&q_raw),
-            ID3D12CommandAllocator::from_raw_borrowed(&a_raw),
-            ID3D12GraphicsCommandList::from_raw_borrowed(&l_raw),
-            ID3D12Fence::from_raw_borrowed(&f_raw),
-            ID3D12Resource::from_raw_borrowed(&b_raw),
-        )
-    }) else {
-        return None;
-    };
-    if unsafe { allocator.Reset() }.is_err() {
-        return None;
-    }
-    if unsafe { list.Reset(allocator, None) }.is_err() {
-        return None;
-    }
-    unsafe {
-        record_transition(
-            list,
-            &resource,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_STATE_COPY_SOURCE,
-        )
-    };
-    let mut src_location = D3D12_TEXTURE_COPY_LOCATION {
-        pResource: ManuallyDrop::new(Some(resource.clone())),
-        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-            SubresourceIndex: 0,
-        },
-    };
-    let mut dst_location = D3D12_TEXTURE_COPY_LOCATION {
-        pResource: ManuallyDrop::new(Some(readback.clone())),
-        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-            PlacedFootprint: footprint,
-        },
-    };
-    unsafe { list.CopyTextureRegion(&dst_location, 0, 0, 0, &src_location, None) };
-    unsafe { ManuallyDrop::drop(&mut src_location.pResource) };
-    unsafe { ManuallyDrop::drop(&mut dst_location.pResource) };
-    unsafe {
-        record_transition(
-            list,
-            &resource,
-            D3D12_RESOURCE_STATE_COPY_SOURCE,
-            D3D12_RESOURCE_STATE_COMMON,
-        )
-    };
-    if unsafe { list.Close() }.is_err() {
-        return None;
-    }
-    let base_list: ID3D12CommandList = list.cast().ok()?;
-    unsafe { queue.ExecuteCommandLists(&[Some(base_list)]) };
-    let val = RB_DEPTH_FENCEVAL.fetch_add(1, Ordering::SeqCst) + 1;
-    unsafe { queue.Signal(fence, val) }.ok()?;
-    if unsafe { fence.GetCompletedValue() } < val {
-        let event: HANDLE = unsafe { CreateEventW(None, false, false, None) }.ok()?;
-        unsafe { fence.SetEventOnCompletion(val, event) }.ok()?;
-        let wait = unsafe { WaitForSingleObject(event, READBACK_FENCE_WAIT_MS) };
-        let _ = unsafe { CloseHandle(event) };
-        if wait != WAIT_OBJECT_0 {
-            return None;
-        }
-    }
-    let read_range = D3D12_RANGE {
-        Begin: 0,
-        End: total_bytes as usize,
-    };
-    let mut mapped: *mut c_void = std::ptr::null_mut();
-    unsafe { readback.Map(0, Some(&read_range), Some(&mut mapped)) }.ok()?;
-    if mapped.is_null() {
-        return None;
-    }
-    let w = width as usize;
-    let h = height as usize;
-    let row_pitch = footprint.Footprint.RowPitch as usize;
-    let total = total_bytes as usize;
-    let src = mapped as *const u8;
-    let mut out = vec![0f32; w * h];
-    for y in 0..h {
-        let row_off = y * row_pitch;
-        if row_off + w * 4 > total {
-            break;
-        }
-        for x in 0..w {
-            let b = unsafe { std::slice::from_raw_parts(src.add(row_off + x * 4), 4) };
-            out[y * w + x] = f32::from_bits(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         }
     }
     let write_range = D3D12_RANGE { Begin: 0, End: 0 };

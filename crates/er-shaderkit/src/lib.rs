@@ -15,6 +15,7 @@
 pub mod dxbc;
 #[cfg(feature = "gpu")]
 pub mod render;
+pub mod spirv;
 pub mod spirv_patch;
 pub mod translate;
 pub mod validate;

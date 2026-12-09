@@ -14,6 +14,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::spirv::{Cursor, instructions, is_spirv, word as rd, write_word as wr};
+
 const OP_DECORATE: u16 = 71;
 const OP_LOAD: u16 = 61;
 const OP_COPY_OBJECT: u16 = 83;
@@ -29,43 +31,23 @@ const DECO_NON_WRITABLE: u32 = 24;
 const BUILTIN_BASE_VERTEX: u32 = 4424;
 const BUILTIN_BASE_INSTANCE: u32 = 4425;
 const STORAGE_CLASS_STORAGE_BUFFER: u32 = 12;
-const SPIRV_MAGIC: u32 = 0x0723_0203;
-
-fn rd(spv: &[u8], word: usize) -> u32 {
-    u32::from_le_bytes([
-        spv[word * 4],
-        spv[word * 4 + 1],
-        spv[word * 4 + 2],
-        spv[word * 4 + 3],
-    ])
-}
-fn wr(spv: &mut [u8], word: usize, v: u32) {
-    spv[word * 4..word * 4 + 4].copy_from_slice(&v.to_le_bytes());
-}
 
 /// Force `gl_BaseInstance`/`gl_BaseVertex` loads to `0`. Returns the number of loads
 /// rewritten (0 if the shader doesn't use these builtins, or no matching `uint 0`
 /// constant exists). No-op on non-SPIR-V input.
 pub fn neutralize_draw_parameters(spv: &mut [u8]) -> usize {
-    if spv.len() < 20 || rd(spv, 0) != SPIRV_MAGIC {
+    if !is_spirv(spv) {
         return 0;
     }
-    let total = spv.len() / 4;
 
     // Pass 1: collect uint type ids, `uint 0` constants (by type), and the variable ids
     // decorated as BaseInstance/BaseVertex.
     let mut uint_types: HashSet<u32> = HashSet::new();
     let mut zero_by_type: HashMap<u32, u32> = HashMap::new();
     let mut builtin_vars: HashSet<u32> = HashSet::new();
-    let mut i = 5;
-    while i < total {
-        let word0 = rd(spv, i);
-        let wc = (word0 >> 16) as usize;
-        let op = (word0 & 0xffff) as u16;
-        if wc == 0 || i + wc > total {
-            break;
-        }
-        match op {
+    for ins in instructions(spv) {
+        let (i, wc) = (ins.index, ins.word_count);
+        match ins.opcode {
             OP_TYPE_INT if wc >= 4 => {
                 // result, width, signedness — unsigned 32-bit.
                 if rd(spv, i + 2) == 32 && rd(spv, i + 3) == 0 {
@@ -87,7 +69,6 @@ pub fn neutralize_draw_parameters(spv: &mut [u8]) -> usize {
             }
             _ => {}
         }
-        i += wc;
     }
     if builtin_vars.is_empty() || zero_by_type.is_empty() {
         return 0;
@@ -96,15 +77,10 @@ pub fn neutralize_draw_parameters(spv: &mut [u8]) -> usize {
     // Pass 2: rewrite `OpLoad <uint> <res> <builtinVar>` -> `OpCopyObject <uint> <res> <const0>`.
     // Both are 4-word instructions, so this is an in-place edit.
     let mut patched = 0;
-    let mut i = 5;
-    while i < total {
-        let word0 = rd(spv, i);
-        let wc = (word0 >> 16) as usize;
-        let op = (word0 & 0xffff) as u16;
-        if wc == 0 || i + wc > total {
-            break;
-        }
-        if op == OP_LOAD && wc == 4 && builtin_vars.contains(&rd(spv, i + 3)) {
+    let mut cursor = Cursor::new();
+    while let Some(ins) = cursor.next(spv) {
+        let i = ins.index;
+        if ins.opcode == OP_LOAD && ins.word_count == 4 && builtin_vars.contains(&rd(spv, i + 3)) {
             let result_type = rd(spv, i + 1);
             if let Some(&zero) = zero_by_type.get(&result_type) {
                 wr(spv, i, (4u32 << 16) | OP_COPY_OBJECT as u32);
@@ -112,7 +88,6 @@ pub fn neutralize_draw_parameters(spv: &mut [u8]) -> usize {
                 patched += 1;
             }
         }
-        i += wc;
     }
     patched
 }
@@ -127,25 +102,18 @@ pub fn neutralize_draw_parameters(spv: &mut [u8]) -> usize {
 /// correct. Only `NonWritable` SSBOs are touched, and only `uint`-typed loads through a
 /// (possibly nested) access chain rooted at such a buffer. Returns the count rewritten.
 pub fn force_readonly_ssbo_loads_zero(spv: &mut [u8]) -> usize {
-    if spv.len() < 20 || rd(spv, 0) != SPIRV_MAGIC {
+    if !is_spirv(spv) {
         return 0;
     }
-    let total = spv.len() / 4;
 
     // Pass 1: uint types + `uint 0` consts; NonWritable ids; StorageBuffer variable ids.
     let mut uint_types: HashSet<u32> = HashSet::new();
     let mut zero_by_type: HashMap<u32, u32> = HashMap::new();
     let mut non_writable: HashSet<u32> = HashSet::new();
     let mut ssbo_vars: HashSet<u32> = HashSet::new();
-    let mut i = 5;
-    while i < total {
-        let word0 = rd(spv, i);
-        let wc = (word0 >> 16) as usize;
-        let op = (word0 & 0xffff) as u16;
-        if wc == 0 || i + wc > total {
-            break;
-        }
-        match op {
+    for ins in instructions(spv) {
+        let (i, wc) = (ins.index, ins.word_count);
+        match ins.opcode {
             OP_TYPE_INT if wc >= 4 => {
                 if rd(spv, i + 2) == 32 && rd(spv, i + 3) == 0 {
                     uint_types.insert(rd(spv, i + 1));
@@ -165,7 +133,6 @@ pub fn force_readonly_ssbo_loads_zero(spv: &mut [u8]) -> usize {
             }
             _ => {}
         }
-        i += wc;
     }
     // Keep only read-only SSBO variables.
     ssbo_vars.retain(|v| non_writable.contains(v));
@@ -175,35 +142,23 @@ pub fn force_readonly_ssbo_loads_zero(spv: &mut [u8]) -> usize {
 
     // Pass 2: access-chain result ids rooted at a read-only SSBO var (transitively).
     let mut from_ssbo: HashSet<u32> = HashSet::new();
-    let mut i = 5;
-    while i < total {
-        let word0 = rd(spv, i);
-        let wc = (word0 >> 16) as usize;
-        let op = (word0 & 0xffff) as u16;
-        if wc == 0 || i + wc > total {
-            break;
-        }
-        if (op == OP_ACCESS_CHAIN || op == OP_IN_BOUNDS_ACCESS_CHAIN) && wc >= 4 {
+    for ins in instructions(spv) {
+        let (i, op) = (ins.index, ins.opcode);
+        if (op == OP_ACCESS_CHAIN || op == OP_IN_BOUNDS_ACCESS_CHAIN) && ins.word_count >= 4 {
             let base = rd(spv, i + 3);
             if ssbo_vars.contains(&base) || from_ssbo.contains(&base) {
                 from_ssbo.insert(rd(spv, i + 2));
             }
         }
-        i += wc;
     }
 
     // Pass 3: rewrite `OpLoad <uint> <res> <chain-into-ssbo>` -> `OpCopyObject <uint> <res> 0`.
     let mut patched = 0;
-    let mut i = 5;
-    while i < total {
-        let word0 = rd(spv, i);
-        let wc = (word0 >> 16) as usize;
-        let op = (word0 & 0xffff) as u16;
-        if wc == 0 || i + wc > total {
-            break;
-        }
-        if op == OP_LOAD
-            && wc == 4
+    let mut cursor = Cursor::new();
+    while let Some(ins) = cursor.next(spv) {
+        let i = ins.index;
+        if ins.opcode == OP_LOAD
+            && ins.word_count == 4
             && from_ssbo.contains(&rd(spv, i + 3))
             && let Some(&zero) = zero_by_type.get(&rd(spv, i + 1))
         {
@@ -211,7 +166,6 @@ pub fn force_readonly_ssbo_loads_zero(spv: &mut [u8]) -> usize {
             wr(spv, i + 3, zero);
             patched += 1;
         }
-        i += wc;
     }
     patched
 }
@@ -227,21 +181,14 @@ pub fn force_readonly_ssbo_loads_zero(spv: &mut [u8]) -> usize {
 /// resource set, the two modules must be compacted against a common map (a vertex-isolation
 /// draw, which binds only the vertex resources, is unaffected).
 pub fn compact_descriptor_bindings(spv: &mut [u8]) -> Vec<((u32, u32), (u32, u32))> {
-    if spv.len() < 20 || rd(spv, 0) != SPIRV_MAGIC {
+    if !is_spirv(spv) {
         return Vec::new();
     }
-    let total = spv.len() / 4;
     let mut id_set: HashMap<u32, u32> = HashMap::new();
     let mut id_binding: HashMap<u32, (u32, usize)> = HashMap::new(); // id -> (binding, value word)
-    let mut i = 5;
-    while i < total {
-        let word0 = rd(spv, i);
-        let wc = (word0 >> 16) as usize;
-        let op = (word0 & 0xffff) as u16;
-        if wc == 0 || i + wc > total {
-            break;
-        }
-        if op == OP_DECORATE && wc >= 4 {
+    for ins in instructions(spv) {
+        let i = ins.index;
+        if ins.opcode == OP_DECORATE && ins.word_count >= 4 {
             let target = rd(spv, i + 1);
             match rd(spv, i + 2) {
                 DECO_DESCRIPTOR_SET => {
@@ -253,7 +200,6 @@ pub fn compact_descriptor_bindings(spv: &mut [u8]) -> Vec<((u32, u32), (u32, u32
                 _ => {}
             }
         }
-        i += wc;
     }
     // Group bindings by set, then assign a contiguous index in ascending-binding order.
     let mut by_set: BTreeMap<u32, Vec<(u32, usize)>> = BTreeMap::new();
@@ -288,21 +234,14 @@ pub fn compact_descriptor_bindings_unified(
     let mut word_locs: Vec<(usize, usize, u32, u32)> = Vec::new(); // (module, word, set, old)
     let mut union: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for (mi, spv) in modules.iter().enumerate() {
-        if spv.len() < 20 || rd(spv, 0) != SPIRV_MAGIC {
+        if !is_spirv(spv) {
             continue;
         }
-        let total = spv.len() / 4;
         let mut id_set: HashMap<u32, u32> = HashMap::new();
         let mut id_binding: HashMap<u32, (u32, usize)> = HashMap::new();
-        let mut i = 5;
-        while i < total {
-            let word0 = rd(spv, i);
-            let wc = (word0 >> 16) as usize;
-            let op = (word0 & 0xffff) as u16;
-            if wc == 0 || i + wc > total {
-                break;
-            }
-            if op == OP_DECORATE && wc >= 4 {
+        for ins in instructions(spv) {
+            let i = ins.index;
+            if ins.opcode == OP_DECORATE && ins.word_count >= 4 {
                 let target = rd(spv, i + 1);
                 match rd(spv, i + 2) {
                     DECO_DESCRIPTOR_SET => {
@@ -314,7 +253,6 @@ pub fn compact_descriptor_bindings_unified(
                     _ => {}
                 }
             }
-            i += wc;
         }
         for (&id, &(b, word)) in &id_binding {
             let s = id_set.get(&id).copied().unwrap_or(0);
@@ -363,22 +301,15 @@ pub fn assign_unique_bindings(modules: &mut [&mut [u8]]) -> Vec<Vec<(u32, u32, u
     let mut maps = Vec::new();
     for spv in modules.iter_mut() {
         let mut out: Vec<(u32, u32, u32)> = Vec::new();
-        if spv.len() < 20 || rd(spv, 0) != SPIRV_MAGIC {
+        if !is_spirv(spv) {
             maps.push(out);
             continue;
         }
-        let total = spv.len() / 4;
         let mut binding_words: Vec<(u32, u32, usize)> = Vec::new(); // (id, old_binding, value word)
         let mut var_sc: HashMap<u32, u32> = HashMap::new(); // var id -> storage class
-        let mut i = 5;
-        while i < total {
-            let w0 = rd(spv, i);
-            let wc = (w0 >> 16) as usize;
-            let op = (w0 & 0xffff) as u16;
-            if wc == 0 || i + wc > total {
-                break;
-            }
-            match op {
+        for ins in instructions(spv) {
+            let (i, wc) = (ins.index, ins.word_count);
+            match ins.opcode {
                 OP_DECORATE if wc >= 4 && rd(spv, i + 2) == DECO_BINDING => {
                     binding_words.push((rd(spv, i + 1), rd(spv, i + 3), i + 3));
                 }
@@ -389,7 +320,6 @@ pub fn assign_unique_bindings(modules: &mut [&mut [u8]]) -> Vec<Vec<(u32, u32, u
                     let _ = OP_TYPE_POINTER;
                 }
             }
-            i += wc;
         }
         // Deterministic order: by original binding then id.
         binding_words.sort_by_key(|x| (x.1, x.0));
@@ -408,6 +338,7 @@ pub fn assign_unique_bindings(modules: &mut [&mut [u8]]) -> Vec<Vec<(u32, u32, u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spirv::MAGIC as SPIRV_MAGIC;
 
     #[test]
     fn no_op_on_garbage() {
