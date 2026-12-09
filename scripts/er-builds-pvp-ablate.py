@@ -20,12 +20,12 @@ from __future__ import annotations
 
 import argparse
 import importlib._bootstrap_external as _be
-import importlib.util
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
 
 ABLATIONS = ("kept-on", "cast-buff")
 #: {ablation: number of module copies patched}, filled as modules load.
@@ -52,10 +52,7 @@ def install(which: frozenset) -> None:
 
 
 def load_pvp():
-    spec = importlib.util.spec_from_file_location("er_builds_pvp", HERE / "er-builds-pvp.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return er_sibling.load("er-builds-pvp.py", fresh=True)
 
 
 def selftest() -> int:

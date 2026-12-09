@@ -34,13 +34,13 @@ Shields and bows need nothing else: they are weapon copies like any other.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import pathlib
 import sys
 import unicodedata
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import er_sibling  # noqa: E402
 import planner_api  # noqa: E402
 
 CATEGORIES = ("bullet", "non-bullet", "melee bullet")
@@ -317,15 +317,11 @@ def publish(a, slots, set_names, ammo=None):
         doc["name"] = a.name
     doc["description"] = a.description
     if a.gear and json.loads(a.gear.read_text()).get("tags") == "derive":
-        spec = importlib.util.spec_from_file_location("er_mechanics_build_tags", HERE / "er-mechanics-build-tags.py")
-        tags = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tags)
+        tags = er_sibling.load("er-mechanics-build-tags.py")
         doc["tags"] = tags.tags(doc)
         print("tags:", doc["tags"])
     if a.ladder:
-        spec = importlib.util.spec_from_file_location("er_builds_ladder", HERE / "er-builds-ladder.py")
-        ladder = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ladder)
+        ladder = er_sibling.load("er-builds-ladder.py")
         broken = ladder.check(doc, every=True, ladder_rl=None, params=True)
         if broken:
             print(f"breaks the duel ladder rules, nothing uploaded: {'; '.join(broken)}", file=sys.stderr)

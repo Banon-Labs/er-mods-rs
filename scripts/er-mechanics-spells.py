@@ -468,7 +468,6 @@ from __future__ import annotations
 import argparse
 import bisect
 import collections
-import importlib.util
 import json
 import math
 import os
@@ -482,17 +481,12 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import er_sibling  # noqa: E402
 import er_source_stamp  # noqa: E402  the hash a cache keys a source file on
 
 
 def _mod(name, fname):
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, fname))
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    return er_sibling.load(fname, name=name)
 
 
 AR = _mod('er_mechanics_ar', 'er-mechanics-ar.py')

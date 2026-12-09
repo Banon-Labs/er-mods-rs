@@ -92,7 +92,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import pathlib
@@ -103,6 +102,7 @@ import sys
 _SCRIPTS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+import er_sibling  # noqa: E402 - repo-local, found through the sys.path line above
 import pe_image  # noqa: E402 - repo-local, found through the sys.path line above
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -129,33 +129,6 @@ EXIT_UNMEASURABLE = 2
 CANDIDATES = 2
 
 GIT_TIMEOUT_SECONDS = 20
-
-
-_LOADED: dict[str, object] = {}
-
-
-def load_script(name: str, filename: str):
-    """Import a sibling script under a dashed file name, once per process.
-
-    Registered in `sys.modules` before it executes, because `@dataclass` resolves its own
-    module out of that table: `scripts/er_run_lib.py` raises `AttributeError` on `NoneType`
-    partway through import without it, which a caller then reads as "the game directory does
-    not exist" rather than "the module failed to load".
-    """
-    if name in _LOADED:
-        return _LOADED[name]
-    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "scripts" / filename)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {filename}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        del sys.modules[name]
-        raise
-    _LOADED[name] = module
-    return module
 
 
 class Entry:
@@ -198,7 +171,7 @@ def game_dir() -> pathlib.Path | None:
     cannot be loaded.
     """
     try:
-        return pathlib.Path(load_script("er_run_lib", "er_run_lib.py").installed_game_dir())
+        return pathlib.Path(er_sibling.load("er_run_lib.py").installed_game_dir())
     except Exception:  # noqa: BLE001 -- a signal that cannot resolve a path must not crash
         return None
 
@@ -309,7 +282,7 @@ def package_for(module: str) -> str | None:
     Four crates override `[lib] name`, so swapping dashes for underscores is not the map.
     """
     try:
-        pairs = load_script("me3_dll_list", "me3_dll_list.py").dll_pairs()
+        pairs = er_sibling.load("me3_dll_list.py").dll_pairs()
     except Exception:  # noqa: BLE001 -- an unreadable list means "cannot prove", not a crash
         return None
     stem = module[:-4] if module.endswith(".dll") else module
@@ -322,7 +295,7 @@ def package_for(module: str) -> str | None:
 def closure_members(package: str) -> list[str] | None:
     """The in-repo crates whose source compiles into `package`."""
     try:
-        provenance = load_script("er_dll_provenance", "er-dll-provenance.py")
+        provenance = er_sibling.load("er-dll-provenance.py")
         members, _external = provenance.forward_closure(package)
     except Exception:  # noqa: BLE001
         return None
@@ -332,7 +305,7 @@ def closure_members(package: str) -> list[str] | None:
 def provenance_is_fresh(package: str, artifact: pathlib.Path) -> tuple[bool, str]:
     """Does the record beside `artifact` still describe this source tree?"""
     try:
-        provenance = load_script("er_dll_provenance", "er-dll-provenance.py")
+        provenance = er_sibling.load("er-dll-provenance.py")
         code, failures = provenance.verify(package, artifact)
     except Exception as err:  # noqa: BLE001
         return False, f"its provenance record could not be read ({err})"
@@ -373,7 +346,7 @@ def shell_compiled_crates() -> set[str] | None:
     into any shell that ran" -- and it is compiled into no shell at all.
     """
     try:
-        pairs = load_script("me3_dll_list", "me3_dll_list.py").dll_pairs()
+        pairs = er_sibling.load("me3_dll_list.py").dll_pairs()
     except Exception:  # noqa: BLE001 -- an unreadable list means "cannot narrow", not a crash
         return None
     found: set[str] = set()
@@ -488,7 +461,7 @@ def artifact_candidates(module: str) -> list[pathlib.Path]:
 def eligible_source(path: str) -> bool:
     """`er-dll-provenance.py`'s own filter, so the two hashes are over the same files."""
     try:
-        provenance = load_script("er_dll_provenance", "er-dll-provenance.py")
+        provenance = er_sibling.load("er-dll-provenance.py")
         return provenance.provenance_eligible_source(path)
     except Exception:  # noqa: BLE001 -- without the filter the hashes cannot be compared
         return False
@@ -1115,7 +1088,7 @@ def selftest_provenance(check) -> None:  # noqa: C901 -- one scenario, told in o
     """
     import tempfile
 
-    provenance = load_script("er_dll_provenance", "er-dll-provenance.py")
+    provenance = er_sibling.load("er-dll-provenance.py")
     saved_env = {name: os.environ.get(name) for name in ("ER_ME3_RUN_ROOT", "ER_GAME_DIR", "XDG_RUNTIME_DIR")}
     saved = (globals()["package_for"], globals()["pe_timestamp"], PUSH_REPO[0], provenance.REPO_ROOT)
     _TREE_HASHES.clear()

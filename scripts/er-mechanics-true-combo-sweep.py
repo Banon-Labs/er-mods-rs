@@ -142,7 +142,6 @@ one-shot are left out: `DrawStanceRightAttackLight_onUpdate`'s branch to R1 #2 (
 traced.
 """
 import argparse
-import importlib.util
 import json
 import re
 import struct
@@ -151,19 +150,17 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
+
 #: The child `--selftest` compares against; the cap only stops a hung one.
 FRAME_ADVANTAGE_TIMEOUT_S = 30
 TAE_FPS = 30
 
 
 def _load(name, filename):
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, HERE / filename)
-    m = importlib.util.module_from_spec(spec)
-    sys.modules[name] = m
-    spec.loader.exec_module(m)
-    return m
+    """The sibling, registered under `name`: `string_hits` finds the model's module in `sys.modules`."""
+    return er_sibling.load(filename, name=name)
 
 
 class Advantage:

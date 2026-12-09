@@ -154,7 +154,6 @@ the planner computes those builds' absorption against monsters (`defEnemyDmgCorr
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import subprocess
@@ -168,14 +167,15 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import er_corpus  # noqa: E402  the corpus floor every mirror read goes through
 import er_mem  # noqa: E402  MemAvailable, read before the --units scheduler forks its next row
+import er_sibling  # noqa: E402
 CACHE = Path.home() / ".cache/er-build-planner"
 
 
 def _sibling(name: str):
-    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), HERE / f"{name}.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """A private copy of a sibling, never registered: this script writes module globals on its
+    copies (`FIGHT_SECONDS`, `AGGREGATE`, `ENGAGEMENT_SECONDS`, `FIGHT_WINDOW_S`, `DISENGAGE`),
+    and a shared module would carry those writes to every other loader in the process."""
+    return er_sibling.load(f"{name}.py", fresh=True)
 
 
 _CACHED: dict = {}

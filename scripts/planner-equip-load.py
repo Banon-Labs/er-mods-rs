@@ -12,25 +12,17 @@ one in `~/.config/er-mods-rs/planner-login-code` (see er-npc-planner-link.py).
 """
 from __future__ import annotations
 
-import importlib.util
 import pathlib
 import re
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
 import planner_api  # noqa: E402
 
-
-def _sibling(name: str):
-    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), HERE / f"{name}.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-link = _sibling("er-npc-planner-link")
-OPT = _sibling("er-builds-optimize")
+link = er_sibling.load("er-npc-planner-link.py")
+OPT = er_sibling.load("er-builds-optimize.py")
 RES, EMBED = OPT.RES, OPT.EMBED
 NPC_EXPORT = re.compile(r"\(\d{4,}\)$")
 LOGIN_CODE = planner_api.LOGIN_CODE

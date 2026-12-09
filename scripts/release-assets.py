@@ -24,13 +24,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import shutil
 import sys
 import tempfile
 import tomllib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_sibling  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CATALOG_TOML = REPO_ROOT / "scripts" / "me3-dll-catalog.toml"
@@ -39,21 +41,13 @@ GEN_CATALOG = REPO_ROOT / "scripts" / "gen-installer-catalog.py"
 PROVENANCE_ASSET = "provenance.json"
 
 
-def _load(path: Path, name: str):
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def shipped_pairs() -> list[tuple[str, str]]:
     """[(package, "<artifact>.dll"), ...] for every DLL a release carries."""
-    return [(package, f"{stem}.dll") for package, stem in _load(DLL_LIST, "me3_dll_list").dll_pairs()]
+    return [(package, f"{stem}.dll") for package, stem in er_sibling.load(str(DLL_LIST)).dll_pairs()]
 
 
 def category_order() -> list[tuple[str, str]]:
-    return list(_load(GEN_CATALOG, "gen_installer_catalog").CATEGORY_ORDER)
+    return list(er_sibling.load(str(GEN_CATALOG)).CATEGORY_ORDER)
 
 
 def stage(source: Path, dist: Path, pairs: list[tuple[str, str]]) -> list[str]:

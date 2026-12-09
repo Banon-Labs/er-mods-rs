@@ -39,13 +39,13 @@ Usage
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_sibling  # noqa: E402
 from repo_source_scan import rust_source_files  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -73,11 +73,7 @@ def _provenance_module():
     silent in the direction that matters: this gate would search a smaller closure than the build
     uses and report a gap for a shell that does install the hook.
     """
-    path = REPO_ROOT / "scripts" / "er-dll-provenance.py"
-    spec = importlib.util.spec_from_file_location("er_dll_provenance", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return er_sibling.load(str(REPO_ROOT / "scripts" / "er-dll-provenance.py"))
 
 
 def shells() -> list[tuple[str, str]]:

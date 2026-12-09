@@ -29,7 +29,6 @@ what would change.
 from __future__ import annotations
 
 import collections
-import importlib.util
 import json
 import pathlib
 import re
@@ -37,11 +36,10 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
 import planner_api  # noqa: E402
 
-spec = importlib.util.spec_from_file_location("er_npc_planner_link", HERE / "er-npc-planner-link.py")
-link = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(link)
+link = er_sibling.load("er-npc-planner-link.py")
 
 SERVER_FIELDS = planner_api.SERVER_FIELDS
 NPC_EXPORT = re.compile(r"\(\d{4,}\)$")
@@ -139,6 +137,9 @@ MODES = {"--talisman-order": (talisman_view, copy_talisman_order), "--armor": (a
 
 def main() -> int:
     args = sys.argv[1:]
+    if args[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
     apply = "--apply" in args
     if "--great-rune" in args:
         rune = args[args.index("--great-rune") + 1]

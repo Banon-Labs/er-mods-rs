@@ -59,9 +59,11 @@ script takes exactly those two forms.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import pathlib
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import er_sibling  # noqa: E402
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 CHECK_SCRIPT = REPO_ROOT / "scripts" / "check-rust-build.sh"
@@ -118,10 +120,7 @@ def companions() -> list[tuple[str, str, str]]:
 
 def _coverage_module():
     """Import scripts/check-me3-shell-coverage.py (dashed name, so not importable directly)."""
-    spec = importlib.util.spec_from_file_location("check_me3_shell_coverage", COVERAGE_CHECK)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return er_sibling.load(str(COVERAGE_CHECK))
 
 
 def dll_pairs() -> list[tuple[str, str]]:

@@ -24,18 +24,19 @@ from __future__ import annotations
 
 import argparse
 import collections
-import importlib.util
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import er_sibling  # noqa: E402
+
 CACHE = Path.home() / ".cache/er-build-planner"
 
 
 def _sibling(name: str):
-    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), HERE / f"{name}.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """A private, unregistered copy of a model module, as this report has always loaded them."""
+    return er_sibling.load(f"{name}.py", fresh=True)
 
 
 def mountable(a) -> int:
