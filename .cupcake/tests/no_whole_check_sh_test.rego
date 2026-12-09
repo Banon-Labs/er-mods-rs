@@ -81,6 +81,41 @@ test_deny_force_override if {
 	denied("ER_CHECK_FORCE=1 bash scripts/check.sh")
 }
 
+# The marker the pre-push hook sets lifts check.sh's agent-worktree refusal; typed by an agent it
+# lifts nothing here.
+test_deny_pre_push_marker if {
+	denied("ER_CHECK_PRE_PUSH=1 bash scripts/check.sh")
+}
+
+# --- the pre-push hook run by hand is the suite by another name --------------
+test_deny_hook_run_by_hand if {
+	denied("bash scripts/hooks/pre-push origin https://example.invalid/x.git")
+}
+
+test_deny_hook_absolute_path if {
+	denied("bash /home/banon/projects/er-mods-rs/.claude/worktrees/agent-x/scripts/hooks/pre-push")
+}
+
+test_deny_installed_hook if {
+	denied("printf 'refs/heads/a 1 refs/heads/a 0' | .git/hooks/pre-push origin x")
+}
+
+test_deny_hook_after_cd if {
+	denied("cd scripts && bash hooks/pre-push")
+}
+
+test_allow_hook_syntax_check if {
+	allowed("bash -n scripts/hooks/pre-push")
+}
+
+test_allow_copying_the_hook if {
+	allowed("cp -f scripts/hooks/pre-push .git/hooks/pre-push")
+}
+
+test_allow_hook_test_script if {
+	allowed("bash scripts/test-pre-push-agent-worktree.sh")
+}
+
 # --- naming the command is not running it ------------------------------------
 # The half `require_scoped_cargo` declared unwritable: a guard on this script must
 # not block the commit, the memory or the doc that describes it, or the edit that

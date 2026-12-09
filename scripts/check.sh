@@ -140,7 +140,16 @@ fi
 #
 # Both refusals happen before the summary trap installs, so a refusal prints one line rather
 # than a 234-row table of steps that never ran. Deliberate override: ER_CHECK_FORCE=1.
-if [[ "${ER_CHECK_FORCE:-}" != "1" && "$repo_root" == */.claude/worktrees/agent-* ]]; then
+#
+# The first refusal does not apply to a run the pre-push hook starts, which sets ER_CHECK_PRE_PUSH=1.
+# Only the main session pushes (git_block_any_push.rego refuses a subagent's push), but it pushes
+# from whichever checkout holds the branch, often an agent worktree it took over. The hook used to
+# skip this suite there, so one such push ran no lint stage and CI's `stage / lint` went red on
+# check-no-tracker-refs.py, a gate the local suite would have run. The marker turns off only the
+# path test: the live-game refusal and the lock still apply, which ER_CHECK_FORCE=1 would not keep.
+# A subagent cannot reach this file with the marker: no_whole_check_sh.rego denies an agent Bash
+# command that runs check.sh or the pre-push hook, marker or not. Stage children inherit it.
+if [[ "${ER_CHECK_FORCE:-}" != "1" && "${ER_CHECK_PRE_PUSH:-}" != "1" && "$repo_root" == */.claude/worktrees/agent-* ]]; then
 	echo "check.sh: REFUSED -- this is an agent worktree ($repo_root)." >&2
 	echo "  Validate your own change instead: cargo test -p <crate>, plus the specific" >&2
 	echo "  scripts/<gate>.py your edit touches. Naming the crates is your work; the build" >&2
@@ -1339,11 +1348,10 @@ bash "$repo_root/scripts/test-pre-push-green-cache.sh"
 # 2026-10-27 check.sh refused an authorized push on the agent's own stamping run and the reply was
 # spent for nothing. See the header of scripts/test-pre-push-authorized-teardown.sh.
 bash "$repo_root/scripts/test-pre-push-authorized-teardown.sh"
-# An agent worktree skips this suite at push time but still runs the gates that hold this file and
-# its ledger in step, and refuses the push when one is red. On 2026-11-25 a check.sh step with no
-# ledger row was pushed from an agent worktree and the first gate to notice was CI's suite stage.
-# See the header of scripts/test-pre-push-agent-worktree-ledger.sh.
-bash "$repo_root/scripts/test-pre-push-agent-worktree-ledger.sh"
+# A push from an agent worktree runs this suite, with its stage selection, like a push from any
+# other checkout. The hook used to skip it there, and CI's lint stage then went red on a gate this
+# suite would have run. See the header of scripts/test-pre-push-agent-worktree.sh.
+bash "$repo_root/scripts/test-pre-push-agent-worktree.sh"
 # ...and that the push helper refuses a local ref carrying no commit main does not already have,
 # before the push and before this suite the push triggers. On 2026-09-14 a `worktree-agent-<id>`
 # branch that had never moved was pushed over an open pull request's branch and took two commits
@@ -2349,7 +2357,7 @@ shellcheck "$repo_root/scripts/test-pre-push-dirty-tree.sh"
 shellcheck "$repo_root/scripts/test-pre-push-gates-pushed-ref.sh"
 shellcheck "$repo_root/scripts/test-pre-push-green-cache.sh"
 shellcheck "$repo_root/scripts/test-pre-push-authorized-teardown.sh"
-shellcheck "$repo_root/scripts/test-pre-push-agent-worktree-ledger.sh"
+shellcheck "$repo_root/scripts/test-pre-push-agent-worktree.sh"
 shellcheck "$repo_root/scripts/test-cpu-courtesy.sh"
 shellcheck "$repo_root/scripts/check-git-hooks-installed.sh"
 shellcheck "$repo_root/scripts/check-gate-config-guard.sh"
