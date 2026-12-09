@@ -28,8 +28,9 @@ Read-ONLY: arguments are logged, never altered.
 Reaching the process
 --------------------
 Wine/Proton, so `frida.attach()` sees nothing. `frida-gadget.dll` loads into the game as an me3
-`[[natives]]` entry and listens on 127.0.0.1:27042; connect to that as a remote device. Use a
-gadget-bearing profile, e.g. /home/banon/Elden/pr190-invasion-warp-seamless-frida.me3
+`[[natives]]` entry and listens on 127.0.0.1:27042; connect to that as a remote device. The
+frida-gadget-proton-debugging skill (.claude/skills/frida-gadget-proton-debugging) sets up a
+gadget-bearing profile.
 
 Attach at boot. An interface fetched during startup is invisible to a tracer that attaches after
 it, and the accessors are typically called exactly once. That mistake already cost one run.

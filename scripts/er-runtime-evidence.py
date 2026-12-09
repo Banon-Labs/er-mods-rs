@@ -193,15 +193,12 @@ def run_root() -> pathlib.Path:
 def game_dir() -> pathlib.Path | None:
     """The `ELDEN RING/Game` directory, where a launcher run's DLLs write their logs.
 
-    `ER_GAME_DIR` wins, as in the other tools that read game-directory artifacts; otherwise the
-    path comes from `er_run_lib.game_dir`, the one owner of that layout in this repo, so the
-    `ME3_STEAM_DIR` override and the default Steam root are not spelled a second time here.
+    `er_run_lib.installed_game_dir`: `ER_GAME_DIR`, then `ME3_STEAM_DIR`, then the default Steam
+    root, as in the other tools that read game-directory artifacts. None when that module
+    cannot be loaded.
     """
-    explicit = os.environ.get("ER_GAME_DIR")
-    if explicit:
-        return pathlib.Path(explicit)
     try:
-        return pathlib.Path(load_script("er_run_lib", "er_run_lib.py").game_dir())
+        return pathlib.Path(load_script("er_run_lib", "er_run_lib.py").installed_game_dir())
     except Exception:  # noqa: BLE001 -- a signal that cannot resolve a path must not crash
         return None
 

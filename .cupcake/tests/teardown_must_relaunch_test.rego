@@ -121,8 +121,9 @@ test_allow_teardown_alone_after_measurement_with_hook_normalized_cd if {
 
 # --- a standalone teardown that declares the run invalid is ALLOWED ------------
 #
-# AGENTS.md obliges the agent to stop an agent-launched run that has become invalid, and such a
-# run has produced no measurement, so the evidence gate cannot be the condition. Refused
+# An agent-launched run that has become invalid (its patch did not apply, the wrong build loaded,
+# or its state cannot answer the question) has to be stopped, and such a run has produced no
+# measurement, so the evidence gate cannot be the condition. Refused
 # 2026-10-07 on the build-import run whose import never applied.
 
 test_allow_invalid_run_teardown_without_evidence if {
@@ -205,7 +206,7 @@ test_deny_empty_invalid_run_token if {
 
 # --- a standalone teardown that ends the run which stamped the push ------------
 #
-# AGENTS.md says to close Elden Ring before pushing, since check.sh refuses while it runs, and a
+# Elden Ring has to be closed before pushing, since check.sh refuses while it runs, and a
 # push of crate code waits for a run of its exact tip. Refused 2026-10-22 after run
 # br-20261022-023259-d732 had stamped a9be7625 and the user had authorized the push.
 

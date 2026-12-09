@@ -1,12 +1,13 @@
 # scripts/ghidra/rt -- in-repo Ghidra query toolkit (clean OSGi bundle)
 
 Version-controlled Ghidra `analyzeHeadless` postScripts for querying the persistent ER 1.16.1
-runtime-dump project, run via `scripts/ghidra/query.sh`:
+runtime-dump project, run from the repo root via `scripts/ghidra-query.sh` with
+`GHIDRA_SCRIPT_CACHE` pointed at this directory:
 
 ```bash
-bash scripts/ghidra/query.sh scripts/ghidra/rt/RtDecomp.java 0x140aec810   # decompile a dump VA
-bash scripts/ghidra/query.sh scripts/ghidra/rt/RtSymAddr.java STEP_MoveMap_Update  # resolve symbols
-bash scripts/ghidra/query.sh scripts/ghidra/rt/RtSyms.java movemapstep     # keyword symbol search
+GHIDRA_SCRIPT_CACHE="$PWD/scripts/ghidra/rt" bash scripts/ghidra-query.sh scripts/ghidra/rt/RtDecomp.java 0x140aec810   # decompile a dump VA
+GHIDRA_SCRIPT_CACHE="$PWD/scripts/ghidra/rt" bash scripts/ghidra-query.sh scripts/ghidra/rt/RtSymAddr.java STEP_MoveMap_Update  # resolve symbols
+GHIDRA_SCRIPT_CACHE="$PWD/scripts/ghidra/rt" bash scripts/ghidra-query.sh scripts/ghidra/rt/RtSyms.java movemapstep     # keyword symbol search
 ```
 
 ## Why this dir exists (the OSGi-clean contract)
@@ -17,8 +18,10 @@ script silently fails. The repo's top-level `scripts/ghidra/` has ~80 historical
 least one that does not compile under 12.1, so it cannot be used as a `-scriptPath`.
 
 **This directory is kept deliberately clean: every `.java` here MUST compile under Ghidra 12.1.**
-`query.sh` adds the passed script's own directory to `-scriptPath`, so pointing it at a script in
-here compiles only this dir's files. If you add a helper, verify it compiles by running any script
+With `GHIDRA_SCRIPT_CACHE` set to this directory, `scripts/ghidra-query.sh` copies nothing and uses
+this directory as `-scriptPath`, so running a script from here compiles only this dir's files.
+Without it, the script is copied into `~/ghidra_maporch/gscripts` and that directory is compiled
+instead. If you add a helper, verify it compiles by running any script
 from here (a compile failure in a sibling will surface as "class could not be found" for the one you
 ran). This satisfies the standing rule that everything we run is tracked in the repo -- no out-of-tree
 `.java`.

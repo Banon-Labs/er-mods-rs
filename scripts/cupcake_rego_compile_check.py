@@ -17,14 +17,15 @@ the file lives in (`policies/`, `system/`, `signals/`, `rulebook.yml`), with tha
 
 The package set is the engine's own. The copy is handed to `cupcake eval` with this script as its
 `--opa-path`. Measured 2026-11-11 against cupcake 0.5.2 by logging what it hands opa: it scans
-`.cupcake/policies/claude/` recursively, keeps only the builtins the rulebook enables (their source is
-embedded in cupcake, not on disk), adds `.cupcake/system/*.rego`, flattens the lot into a temp
-directory and runs `opa build -t wasm -O 2 -e cupcake/system/evaluate <dir>`. In shim mode this script
-receives that call and runs `opa check <dir>` on the directory cupcake prepared instead, so the check
-sees exactly the files the engine would compile. `opa check` reports what broke the engine -- the
-`value_of` replay prints the engine's own line, "rego_type_error: undefined function value_of" -- and
-type and parse errors the same way. The global set (`--global-config`) is pointed at an empty
-directory, because a project file cannot change it.
+`.cupcake/policies/claude/` recursively, keeps only the builtins the rulebook enables (read from
+their files under `policies/claude/builtins/`), adds `.cupcake/system/*.rego`, flattens the lot
+into a temp directory and runs `opa build -t wasm -O 2 -e cupcake/system/evaluate <dir>`. In
+shim mode this script receives that call and runs `opa check <dir>` on the directory cupcake
+prepared instead, so the check sees exactly the files the engine would compile. `opa check`
+reports what broke the engine -- the `value_of` replay prints the engine's own line,
+"rego_type_error: undefined function value_of" -- and type and parse errors the same way. The
+global set (`--global-config`) is pointed at an empty directory, because a project file cannot
+change it.
 
 A file outside `policies/` and `system/` (`tests/`, `signals/`) is not scanned by the engine and is
 not judged. A Bash write this cannot resolve to content (`sed -i`, a redirect from another command,

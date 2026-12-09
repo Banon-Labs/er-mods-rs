@@ -402,7 +402,7 @@ test_handback_reason_quotes_the_clause_and_names_the_legitimate_endings if {
 	contains(d.reason, "Rebuilding and relaunching now")
 	contains(d.reason, "Take the action now")
 	contains(d.reason, "tell me what you saw")
-	contains(d.reason, "you drive every in-game input yourself")
+	contains(d.reason, "this guard counts an in-game input as one you can drive yourself")
 }
 
 # An offer to do something destructive or visible on the user's own desktop is an offer worth

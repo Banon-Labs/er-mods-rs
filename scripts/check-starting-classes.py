@@ -87,47 +87,6 @@ def load_regulation_reader():
     return er_sibling.load("regulation-params.py")
 
 
-#: Explicit opt-out for an environment that genuinely cannot have the game installed (CI).
-#: Set to 1 to downgrade a missing regulation from a failure to a printed skip. Absent this,
-#: a missing regulation is exit 2 -- "could not look" must never read as "agreed".
-ALLOW_MISSING_REGULATION_ENV = "ER_ALLOW_MISSING_REGULATION"
-
-
-def missing_regulation(path, what):
-    """Report an absent regulation. Returns the exit code to use."""
-    if os.environ.get(ALLOW_MISSING_REGULATION_ENV) == "1":
-        print(
-            f"SKIPPED: no regulation.bin at {path}, and {ALLOW_MISSING_REGULATION_ENV}=1. "
-            f"{what} was NOT checked.",
-            file=sys.stderr,
-        )
-        return 0
-    print(f"FAIL: no regulation.bin at {path}", file=sys.stderr)
-    print(
-        f"      set ER_REGULATION or pass the path, or set {ALLOW_MISSING_REGULATION_ENV}=1 on a\n"
-        f"      machine that cannot have the game. This exits 2 rather than passing, because\n"
-        f"      {what} drifts SILENTLY and 'could not look' is not evidence of agreement.",
-        file=sys.stderr,
-    )
-    return 2
-
-
-def default_regulation() -> str:
-    """The installed game's regulation, resolved for the current user.
-
-    `ER_REGULATION` wins; otherwise the Steam library under this user's home. No
-    hard-coded `/home/<someone>`: this script has to run for whoever checks out the repo.
-    """
-    env = os.environ.get("ER_REGULATION")
-    if env:
-        return env
-    steam = os.path.join(
-        os.path.expanduser("~"),
-        ".local/share/Steam/steamapps/common/ELDEN RING/Game/regulation.bin",
-    )
-    return steam
-
-
 def params(reader, path: str) -> dict[str, bytes]:
     """{param name: PARAM bytes} for one regulation."""
     blob = reader.dcx_unpack(reader.decrypt(path))
@@ -343,12 +302,12 @@ def main() -> int:
     parser.add_argument("--quiet", action="store_true", help="print only failures")
     args = parser.parse_args()
 
-    regulation = args.regulation or default_regulation()
+    reader = load_regulation_reader()
+    regulation = args.regulation or str(reader.find_regulation())
     if not os.path.exists(regulation):
-        return missing_regulation(regulation, "the starting-class table")
+        return reader.missing_regulation(regulation, "the starting-class table")
 
     listed = rust_class_list(args.class_rs)
-    reader = load_regulation_reader()
     table = params(reader, regulation)
 
     for name in ("BaseChrSelectMenuParam", "CharaInitParam"):

@@ -52,6 +52,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_run_lib  # noqa: E402
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Read from the game directory, where generate-effect-master-catalog.py writes it and the DLL
 # reads it. The default used to be data/effect-master-catalog.json: gitignored, last built from
@@ -72,13 +75,7 @@ PAIR_POOL = 12
 
 
 def game_dir() -> str:
-    explicit = os.environ.get("ER_GAME_DIR")
-    if explicit:
-        return explicit
-    steam = os.environ.get(
-        "ME3_STEAM_DIR", os.path.join(os.path.expanduser("~"), ".local/share/Steam")
-    )
-    return os.path.join(steam, "steamapps/common/ELDEN RING/Game")
+    return str(er_run_lib.installed_game_dir())
 
 
 def parse_id_list(text: str) -> list[int]:

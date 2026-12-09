@@ -47,7 +47,7 @@
 # Biased toward staying quiet, and the bias was measured rather than asserted. Replayed over 1,751
 # real turns from the session transcripts by `scripts/cupcake_replay.py deferred-offer`, it
 # halts 10 of them (0.57%): eight are "say the word and I'll ..." parking real work, and two ask the
-# user to perform an in-game input, which the 2026-07-22 standing order bans outright. Four
+# user to perform an in-game input the agent could drive itself and gave no reason not to. Four
 # narrowings earned their place in that replay, each removing a class of hit that was not this
 # defect:
 #   * a path or a dotted identifier is not a verb -- `run` lifted out of a log path made "the full

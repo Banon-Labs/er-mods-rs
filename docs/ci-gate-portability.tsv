@@ -81,6 +81,7 @@ partial	image-1172	check-oracle-singleton-globals.py --selftest	the source half 
 partial	image-1172	check-oracle-singleton-globals.py	the source half (one agreed value per singleton across crates/) still asserts; the image half prints that it was skipped	addresses
 partial	game-install	ersc_identify.py --selftest	the five synthetic banner assertions run everywhere and say '0 failure(s)'; the four real-image assertions are replaced by 'no ersc.dll at <path>; synthetic checks only'. Measured with ER_GAME_DIR pointed at a directory that does not exist.	runtime-tools
 portable	-	pe_image.py --selftest	synthetic PE32 and PE32+ images built in memory; stdlib only, no game image, no network	runtime-tools
+portable	-	pe-disas.py --selftest	hand-assembled instruction bytes and a synthetic image map; capstone and pefile are never imported, no game image, no network	runtime-tools
 portable	-	check-fromsoftware-symbols.py --selftest	source/AST/text analysis only	source
 portable	-	check-fromsoftware-symbols.py	source/AST/text analysis only	source
 portable	-	check-sibling-pin-lockstep.py --selftest	source/AST/text analysis only	suite
@@ -166,6 +167,8 @@ portable	-	check-overlay-theme.py --selftest	synthetic crates written under a te
 portable	-	check-overlay-theme.py	source text of crates/*/src and crates/*/Cargo.toml, and the baseline	lint
 partial	luac5.1	check-ai-lua-dialect.py --selftest	scanner cases and the `#` tree case still assert; prints that the luac syntax-error case was not exercised	lint
 partial	luac5.1	check-ai-lua-dialect.py	the `#` dialect scan still runs on every file; prints 'syntax half SKIPPED'	lint
+blocked	lua5.1	test-ai-lua-host.py --selftest	prints 'SKIPPED (NOT A PASS): lua5.1 not installed' and asserts nothing	lint
+blocked	lua5.1	test-ai-lua-host.py	prints 'SKIPPED (NOT A PASS): lua5.1 not installed' and runs no host test	lint
 portable	-	check-no-unguarded-cstr-from-ptr.py --selftest	source/AST/text analysis only	source
 portable	-	check-no-unguarded-cstr-from-ptr.py	source/AST/text analysis only	source
 portable	-	check-prologue-bytes.py --selftest	source/AST/text analysis only	addresses

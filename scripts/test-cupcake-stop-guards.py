@@ -607,9 +607,9 @@ CASES = [
         "asked what their ideal response was, the turn answered 'Nothing -- the ball is in my "
         "court. Rebuilding and relaunching now; the one thing I'll need from you afterwards is a "
         "single use of the item.' Both actions were its own and unblocked, and the in-game input "
-        "it asked for is one it drives itself (the 2026-09-09 directive). The trailing clause is "
-        "what disarmed no_unexecuted_promise and no_described_next_step: both exempt a turn that "
-        "hands the obligation to the user",
+        "it asked for is one it could drive itself (the 2026-09-09 directive). The trailing "
+        "clause is what disarmed no_unexecuted_promise and no_described_next_step: both exempt a "
+        "turn that hands the obligation to the user",
     ),
     Case(
         "zero_information_stop_observation.jsonl",

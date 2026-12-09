@@ -85,7 +85,9 @@ import planner_api  # noqa: E402
 REPO = HERE.parent
 HOME = pathlib.Path.home()
 STEAM = HOME / ".local/share/Steam"
-GAME_DIR = STEAM / "steamapps/common/ELDEN RING/Game"
+# The launch side's directory, not `installed_game_dir`: the game this script starts reads
+# er-quickload.toml from there whatever `ER_GAME_DIR` says.
+GAME_DIR = er_run_lib.game_dir()
 CONFIG = GAME_DIR / "er-quickload.toml"
 SHOTS_ROOT = pathlib.Path(os.environ.get("ER_PORTRAIT_SHOTS", HOME / ".cache/er-portrait-shots"))
 PLANNER_SCRIPTS = pathlib.Path(

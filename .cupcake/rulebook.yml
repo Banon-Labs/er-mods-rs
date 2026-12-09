@@ -111,7 +111,9 @@ signals:
 
 # A builtin runs only when its block says `enabled: true`, however fully it is otherwise
 # configured (measured against cupcake 0.5.2 on 2026-08-31: "Skipping disabled builtin policy").
-# Builtin policies live in .cupcake/policies/builtins/.
+# Builtin policies live in .cupcake/policies/claude/builtins/, and the engine compiles them from
+# those files: enabling a builtin whose .rego is not there loads nothing and denies nothing
+# (measured against cupcake 0.5.2 with cupcake eval on a copy of .cupcake).
 builtins:
   git_pre_check:
     enabled: true

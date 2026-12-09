@@ -156,8 +156,8 @@ def main() -> int:
 
     # --- the endings AGENTS.md says may legitimately land on the user ------------------------------
 
-    # An in-game observation with no memory-read oracle. The agent drives every input itself, but it
-    # cannot see the screen, so asking what appeared there is a real question.
+    # An in-game observation with no memory-read oracle. The agent cannot see the screen, so asking
+    # what appeared there is a real question.
     expect_facts(
         "observation-only-the-user-can-make",
         [user("go"), assistant_text("The run is live. Let me know what you see on screen.")],

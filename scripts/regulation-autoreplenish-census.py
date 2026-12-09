@@ -12,7 +12,8 @@ AES key and reports how many rows return non-zero, because the durable state tra
 (`CS::EquipGameData::ItemReplenishStateTracker`) is a DLFixedVector capped at 2048 entries that
 DLPanics -- crashes the game -- on overflow.
 
-Env overrides: ER_REGULATION_BIN (full path), ER_GAME_DIR (directory holding regulation.bin).
+Env overrides: ER_REGULATION_BIN or ER_REGULATION (full path), ER_GAME_DIR (directory holding
+regulation.bin), ME3_STEAM_DIR (Steam root); see regulation-params `find_regulation`.
 """
 
 import sys

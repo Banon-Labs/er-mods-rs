@@ -52,6 +52,7 @@ Usage:
   python3 scripts/check-stages.py --list           # every step with its stage
   python3 scripts/check-stages.py --stages         # stage names, one per line
   python3 scripts/check-stages.py --matrix         # stage names as JSON, for the CI matrix
+  python3 scripts/check-stages.py --plan --only a,b --scope b,c  # selected=/dropped= for CI
   python3 scripts/check-stages.py --lines <stage>  # check.sh line numbers in one stage
   python3 scripts/check-stages.py --skip-lines <stage>   # the complement: what --stage must skip
   python3 scripts/check-stages.py --inputs <stage>       # files whose hash keys that stage's cache
@@ -133,7 +134,6 @@ STAGES: tuple[Stage, ...] = (
             "scripts/*.py",
             "scripts/*.sh",
             "scripts/*.toml",
-            ".githooks/*",
             ".github/workflows/*.yml",
             "crates/**/*",
             "data/*",
@@ -196,7 +196,6 @@ STAGES: tuple[Stage, ...] = (
             "**/*.cjs",
             "**/*.jsonc",
             "**/*.frag",
-            ".githooks/*",
             "scripts/hooks/*",
             "scripts/hooks-fallback-shim",
         ),
@@ -1074,6 +1073,7 @@ def selftest() -> int:
                 "otherwise find the step or gate script that matched and fix the pattern."
             )
     failures += selection_selftest()
+    failures += plan_selftest()
     print(f"check-stages selftest: {failures} failure(s)")
     return 1 if failures else 0
 
@@ -1353,6 +1353,54 @@ def _emit_selection(args) -> int:
     return 0
 
 
+def plan_stages(
+    only: str, scope: str, names: tuple[str, ...] | list[str] | None = None
+) -> tuple[list[str], list[str]]:
+    """(selected, dropped) for CI: the stages in both filters, in stage-list order.
+
+    Each filter is a comma- or space-separated list; an empty one is "no opinion", which is how a
+    push event and an omitted workflow input both mean every stage. A name that is no stage
+    raises ValueError rather than being dropped, so a typo in the workflow's `stages` input fails
+    the plan job instead of silently narrowing the matrix. This lives here rather than in a
+    heredoc inside .github/workflows/check.yml so the refusal has a selftest.
+    """
+    order = list(STAGE_NAMES if names is None else names)
+    keep = set(order)
+    for csv in (only, scope):
+        want = [w for w in csv.replace(",", " ").split() if w]
+        unknown = [w for w in want if w not in order]
+        if unknown:
+            raise ValueError(f"no such stage(s): {unknown}; have {order}")
+        if want:
+            keep &= set(want)
+    return [s for s in order if s in keep], [s for s in order if s not in keep]
+
+
+def plan_selftest() -> int:
+    """Positive controls for `plan_stages`, against a synthetic stage list."""
+    names = ("lint", "policy", "suite")
+    failures = 0
+    cases = [
+        ("no filter selects every stage", "", "", (["lint", "policy", "suite"], [])),
+        ("one requested stage is a one-entry matrix", "lint", "", (["lint"], ["policy", "suite"])),
+        ("the two filters intersect", "lint,policy", "policy suite", (["policy"], ["lint", "suite"])),
+        ("order follows the stage list", "suite,lint", "", (["lint", "suite"], ["policy"])),
+        ("an unknown requested name is refused", "lint,typo", "", ValueError),
+        ("an unknown scoped name is refused", "", "nope", ValueError),
+    ]
+    for label, only, scope, want in cases:
+        try:
+            got: object = plan_stages(only, scope, names)
+        except ValueError:
+            got = ValueError
+        ok = got == want
+        print(f"  {'ok  ' if ok else 'FAIL'}  {label}")
+        if not ok:
+            failures += 1
+            print(f"          want {want!r}, got {got!r}")
+    return failures
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--check", action="store_true", help="the parity gate")
@@ -1363,8 +1411,21 @@ def main() -> int:
         "--only",
         metavar="CSV",
         default="",
-        help="restrict --matrix to these stage names. An empty value means all of them, so a "
-        "caller can pass a workflow input straight through without branching on it.",
+        help="restrict --matrix/--plan to these stage names. An empty value means all of them, "
+        "so a caller can pass a workflow input straight through without branching on it.",
+    )
+    ap.add_argument(
+        "--scope",
+        metavar="CSV",
+        default="",
+        help="a second filter for --matrix/--plan, intersected with --only: the stages a pull "
+        "request's diff can reach (--stages-for-diff). Empty means no opinion, like --only.",
+    )
+    ap.add_argument(
+        "--plan",
+        action="store_true",
+        help="print `selected=<JSON>` and `dropped=<names>` lines for $GITHUB_OUTPUT, from the "
+        "same --only/--scope intersection --matrix prints",
     )
     ap.add_argument("--lines", metavar="STAGE", help="check.sh line numbers in one stage")
     ap.add_argument("--skip-lines", metavar="STAGE", help="line numbers NOT in one stage")
@@ -1449,21 +1510,17 @@ def main() -> int:
         print("\n".join(STAGE_NAMES))
         return 0
 
-    if args.matrix:
-        # The intersection lives here rather than in a heredoc inside .github/workflows/check.yml,
-        # whose `<<PY` terminator would have to land in column 1 of a YAML block scalar. An unknown
-        # name is refused rather than dropped, so a typo cannot silently narrow the matrix.
-        names = list(STAGE_NAMES)
-        if args.only:
-            want = [w.strip() for w in args.only.split(",") if w.strip()]
-            unknown = [w for w in want if w not in names]
-            if unknown:
-                print(
-                    f"check-stages: no such stage(s): {unknown}; have {names}", file=sys.stderr
-                )
-                return 2
-            names = [n for n in names if n in want]
-        print(json.dumps(names))
+    if args.matrix or args.plan:
+        try:
+            selected, dropped = plan_stages(args.only, args.scope)
+        except ValueError as err:
+            print(f"check-stages: {err}", file=sys.stderr)
+            return 2
+        if args.plan:
+            print("selected=" + json.dumps(selected))
+            print("dropped=" + " ".join(dropped))
+        else:
+            print(json.dumps(selected))
         return 0
 
     if args.lines:

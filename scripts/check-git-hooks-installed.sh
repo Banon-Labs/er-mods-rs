@@ -118,16 +118,16 @@ tracked_matches_head() {
 # its shims into it (measured 2026-08-31), here the version-controlled scripts/hooks, and every
 # check above stays green. Three depths, each seeing a state the others cannot:
 #
-#   (a) git executes scripts/hooks/<name>, a byte-identical copy, or one of the two wrappers this
-#       repo ships (scripts/hooks-fallback-shim, .githooks/<name>), which must still name
-#       scripts/hooks/ and match their committed blobs. Catches core.hooksPath aimed elsewhere
+#   (a) git executes scripts/hooks/<name>, a byte-identical copy, or the wrapper this repo ships
+#       (scripts/hooks-fallback-shim), which must still name scripts/hooks/ and match its
+#       committed blob. Catches core.hooksPath aimed elsewhere
 #       (`.beads/hooks` is what beads writes when the key is absent).
 #   (b) scripts/hooks/<name> matches its blob at `HEAD`, the only independent copy when git runs
 #       the worktree file directly. An uncommitted hook edit is refused too.
 #   (c) scripts/hooks/<name> still invokes its gate (hook_required_invocations), since one commit
 #       defeats (b).
 check_hook_identity() {
-	local root=$1 resolved=$2 name src exe shim wrapper accepted needle rc
+	local root=$1 resolved=$2 name src exe shim accepted needle rc
 	local head_seen=0 head_missing=0
 	shim="$root/scripts/hooks-fallback-shim"
 
@@ -143,18 +143,13 @@ check_hook_identity() {
 		if ! [[ "$exe" -ef "$src" ]]; then
 			accepted=""
 			cmp -s "$src" "$exe" && accepted="$src"
-			if [[ -z "$accepted" ]]; then
-				for wrapper in "$shim" "$root/.githooks/$name"; do
-					[[ -f "$wrapper" ]] || continue
-					cmp -s "$wrapper" "$exe" || continue
-					# A wrapper is exempt only while it forwards to scripts/hooks/.
-					grep -qF -- 'scripts/hooks/' "$wrapper" ||
-						fail "$exe is $wrapper, which no longer forwards to scripts/hooks/$name -- a wrapper that stopped forwarding is a second implementation of the gate, and nothing keeps a second implementation in step"
-					accepted="$wrapper"
-					break
-				done
+			if [[ -z "$accepted" && -f "$shim" ]] && cmp -s "$shim" "$exe"; then
+				# The wrapper is exempt only while it forwards to scripts/hooks/.
+				grep -qF -- 'scripts/hooks/' "$shim" ||
+					fail "$exe is $shim, which no longer forwards to scripts/hooks/$name -- a wrapper that stopped forwarding is a second implementation of the gate, and nothing keeps a second implementation in step"
+				accepted="$shim"
 			fi
-			[[ -n "$accepted" ]] || fail "git will run $exe, which is neither scripts/hooks/$name nor either wrapper this repo ships (scripts/hooks-fallback-shim, .githooks/$name) -- some other tool installed its own $name. 'bd hooks install' writes its shims into whatever core.hooksPath already names. Repair: bash scripts/install-git-hooks.sh"
+			[[ -n "$accepted" ]] || fail "git will run $exe, which is neither scripts/hooks/$name nor the wrapper this repo ships (scripts/hooks-fallback-shim) -- some other tool installed its own $name. 'bd hooks install' writes its shims into whatever core.hooksPath already names. Repair: bash scripts/install-git-hooks.sh"
 		fi
 
 		# (b)
@@ -174,13 +169,12 @@ check_hook_identity() {
 		done < <(hook_required_invocations "$name")
 	done
 
-	# Wrappers are executed too, so each must match its own committed blob.
-	for wrapper in scripts/hooks-fallback-shim .githooks/pre-commit .githooks/pre-push; do
-		[[ -f "$root/$wrapper" ]] || continue
+	# The wrapper is executed too, so it must match its own committed blob.
+	if [[ -f "$shim" ]]; then
 		rc=0
-		tracked_matches_head "$root" "$wrapper" || rc=$?
-		[[ "$rc" -ne 1 ]] || fail "$wrapper does not match the blob committed at HEAD -- git runs it whenever core.hooksPath is unset or points at its directory, and nothing else reviews it"
-	done
+		tracked_matches_head "$root" scripts/hooks-fallback-shim || rc=$?
+		[[ "$rc" -ne 1 ]] || fail "scripts/hooks-fallback-shim does not match the blob committed at HEAD -- git runs it whenever core.hooksPath is unset or points at its directory, and nothing else reviews it"
+	fi
 
 	if [[ "$head_seen" == 1 ]]; then
 		printf '[check-git-hooks-installed] ok -- hook CONTENT verified: executed == tracked, tracked == HEAD blob, required invocations present\n'
@@ -342,24 +336,31 @@ if [[ "${1:-}" == "--selftest" ]]; then
 		exit 1
 	}
 
-	# The .githooks/<name> forwarder, accepted while it names scripts/hooks/ and refused after.
+	# The shim stops being a wrapper once it no longer names scripts/hooks/.
+	cp -f "$tmp/after/scripts/hooks-fallback-shim" "$tmp/shim.keep"
+	printf '#!/usr/bin/env bash\n# a second implementation, no longer forwarding\nexit 0\n' \
+		>"$tmp/after/scripts/hooks-fallback-shim"
+	cp -f "$tmp/after/scripts/hooks-fallback-shim" "$tmp/after/.beads/hooks/pre-push"
+	chmod 0755 "$tmp/after/.beads/hooks/pre-push"
+	if "$0" "$tmp/after" >/dev/null 2>&1; then
+		echo "[check-git-hooks-installed] SELFTEST FAIL: a shim that stopped forwarding was accepted as the wrapper -- that is a second copy of the gate, and nothing keeps a second copy in step" >&2
+		exit 1
+	fi
+	cp -f "$tmp/shim.keep" "$tmp/after/scripts/hooks-fallback-shim"
+	chmod 0755 "$tmp/after/scripts/hooks-fallback-shim"
+
+	# A .githooks/<name> forwarder is not a wrapper this repo ships, so a redirection to it is
+	# refused (the .githooks/pre-push forwarder was retired; nothing sets core.hooksPath to it).
 	mkdir -p "$tmp/after/.githooks"
 	printf '#!/usr/bin/env bash\nexec bash scripts/hooks/pre-push "$@"\n' \
 		>"$tmp/after/.githooks/pre-push"
 	chmod 0755 "$tmp/after/.githooks/pre-push"
 	git -C "$tmp/after" config core.hooksPath .githooks
-	"$0" "$tmp/after" >/dev/null || {
-		echo "[check-git-hooks-installed] SELFTEST FAIL: the legacy .githooks forwarder was rejected -- a gate red on a legitimate wrapper is a gate people route around" >&2
-		exit 1
-	}
-	printf '#!/usr/bin/env bash\n# a second implementation, no longer forwarding\nexit 0\n' \
-		>"$tmp/after/.githooks/pre-push"
-	chmod 0755 "$tmp/after/.githooks/pre-push"
 	if "$0" "$tmp/after" >/dev/null 2>&1; then
-		echo "[check-git-hooks-installed] SELFTEST FAIL: a .githooks wrapper that stopped forwarding was accepted -- that is a second copy of the gate, and nothing keeps a second copy in step" >&2
+		echo "[check-git-hooks-installed] SELFTEST FAIL: core.hooksPath aimed at a retired .githooks forwarder was accepted" >&2
 		exit 1
 	fi
-	rm -rf -- "$tmp/after/.githooks"
+	rm -rf -- "$tmp/after/.githooks" "$tmp/after/.beads/hooks"
 	git -C "$tmp/after" config core.hooksPath scripts/hooks
 
 	# --- (b) and (c) in isolation: each mutant below is invisible to the other layer.

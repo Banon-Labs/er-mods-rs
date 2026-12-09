@@ -48,7 +48,6 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import os
 import pathlib
 import re
 import sys
@@ -60,8 +59,6 @@ SCRIPTS = REPO_ROOT / "scripts"
 DEFAULT_OUTPUT = REPO_ROOT / "data" / "pvp-allowed-effects.json"
 
 SCHEMA_VERSION = 2
-
-ALLOW_MISSING_REGULATION_ENV = "ER_ALLOW_MISSING_REGULATION"
 
 VFX_FIELDS = ("vfxId", *(f"vfxId{index}" for index in range(1, 8)))
 CHAIN_FIELDS = ("replaceSpEffectId", "cycleOccurrenceSpEffectId")
@@ -357,30 +354,8 @@ def read_regulation(regulation: pathlib.Path):
     return out["SpEffectParam"], out["SpEffectVfxParam"], source
 
 
-def default_regulation() -> pathlib.Path:
-    explicit = os.environ.get("ER_REGULATION_BIN") or os.environ.get("ER_REGULATION")
-    if explicit:
-        return pathlib.Path(explicit)
-    game = os.environ.get("ER_GAME_DIR") or os.path.join(
-        os.environ.get("ME3_STEAM_DIR", os.path.expanduser("~/.local/share/Steam")),
-        "steamapps/common/ELDEN RING/Game",
-    )
-    return pathlib.Path(game) / "regulation.bin"
-
-
-def could_not_look(why: str) -> int:
-    """Exit 2 when the regulation cannot be read, unless the machine is declared gameless.
-
-    'Could not look' is not 'agreed', so it is never a silent 0.
-    """
-    if os.environ.get(ALLOW_MISSING_REGULATION_ENV) == "1":
-        print(f"SKIPPED: {why}, and {ALLOW_MISSING_REGULATION_ENV}=1. "
-              "data/pvp-allowed-effects.json was NOT checked.", file=sys.stderr)
-        return 0
-    print(f"FAIL: {why}", file=sys.stderr)
-    print(f"      set ER_REGULATION_BIN or ER_GAME_DIR, or {ALLOW_MISSING_REGULATION_ENV}=1 on a "
-          "machine that cannot have the game.", file=sys.stderr)
-    return 2
+#: What `--check` compares, named in regulation-params' `SKIPPED` and `FAIL` lines.
+CHECKED = "data/pvp-allowed-effects.json"
 
 
 def selftest() -> int:
@@ -471,7 +446,8 @@ def selftest() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--regulation", type=pathlib.Path, default=None,
-                        help="default: ER_REGULATION_BIN, else <ER_GAME_DIR>/regulation.bin")
+                        help="default: ER_REGULATION_BIN or ER_REGULATION, else regulation.bin "
+                             "under ER_GAME_DIR, ME3_STEAM_DIR or the Steam library")
     parser.add_argument("--output", type=pathlib.Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--check", action="store_true",
                         help="derive and compare against the file on disk instead of writing it")
@@ -483,14 +459,14 @@ def main() -> int:
     if args.selftest:
         return selftest()
 
-    regulation = args.regulation or default_regulation()
-    if not regulation.is_file():
-        return could_not_look(f"no regulation.bin at {regulation}")
     reader = load_sibling("regulation_params", "regulation-params.py")
+    regulation = args.regulation or reader.find_regulation()
+    if not regulation.is_file():
+        return reader.missing_regulation(regulation, CHECKED)
     try:
         rows, vfx_rows, source = read_regulation(regulation)
     except reader.ZstdUnavailable as error:
-        return could_not_look(str(error))
+        return reader.could_not_look(str(error), CHECKED)
 
     if args.why:
         verdict = decide(rows, vfx_rows)

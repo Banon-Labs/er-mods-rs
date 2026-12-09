@@ -27,7 +27,8 @@ for exactly that reason.
 Decrypt/unpack is the four-stage path validated in `regulation-params.py` (AES-256-CBC ->
 DCX/zstd -> BND4 -> PARAM); no Smithbox, no dotnet, no paramdef, no pip.
 
-Env overrides: ER_REGULATION_BIN (full path), ER_GAME_DIR (directory holding regulation.bin).
+Env overrides: ER_REGULATION_BIN or ER_REGULATION (full path), ER_GAME_DIR (directory holding
+regulation.bin), ME3_STEAM_DIR (Steam root); see regulation-params `find_regulation`.
 
     python3 scripts/regulation-potgroup-census.py
     python3 scripts/regulation-potgroup-census.py --rows      # every row id, one per line

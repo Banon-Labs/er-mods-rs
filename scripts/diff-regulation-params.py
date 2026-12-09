@@ -42,45 +42,6 @@ def _load_sibling():
 RP = _load_sibling()
 
 
-#: Explicit opt-out for an environment that genuinely cannot have the game installed (CI).
-#: Set to 1 to downgrade a missing regulation from a failure to a printed skip. Absent this,
-#: a missing regulation is exit 2 -- "could not look" must never read as "agreed".
-ALLOW_MISSING_REGULATION_ENV = "ER_ALLOW_MISSING_REGULATION"
-
-
-def missing_regulation(path, what):
-    """Report an absent regulation. Returns the exit code to use."""
-    if os.environ.get(ALLOW_MISSING_REGULATION_ENV) == "1":
-        print(
-            f"SKIPPED: no regulation.bin at {path}, and {ALLOW_MISSING_REGULATION_ENV}=1. "
-            f"{what} was NOT checked.",
-            file=sys.stderr,
-        )
-        return 0
-    print(f"FAIL: no regulation.bin at {path}", file=sys.stderr)
-    print(
-        f"      set ER_REGULATION or pass the path, or set {ALLOW_MISSING_REGULATION_ENV}=1 on a\n"
-        f"      machine that cannot have the game. This exits 2 rather than passing, because\n"
-        f"      {what} drifts SILENTLY and 'could not look' is not evidence of agreement.",
-        file=sys.stderr,
-    )
-    return 2
-
-
-def installed_regulation():
-    """The regulation of the game installed for the current user.
-
-    `ER_REGULATION` wins; otherwise the native-Linux Steam library under this user's
-    home. Never a hard-coded `/home/<someone>`: this has to run for whoever checks the
-    repo out, and a path that silently resolves to nothing reads as "the file is
-    missing" instead of "you looked in the wrong place".
-    """
-    return os.environ.get("ER_REGULATION") or os.path.join(
-        os.path.expanduser("~"),
-        ".local/share/Steam/steamapps/common/ELDEN RING/Game/regulation.bin",
-    )
-
-
 def short_name(bnd_path):
     """`N:\\GR\\...\\SpEffectParam.param` -> `SpEffectParam`."""
     return bnd_path.rsplit("\\", 1)[-1].removesuffix(".param")
@@ -211,7 +172,7 @@ def main():
                         help="baseline regulation.bin; optional with --effects-json")
     parser.add_argument("new", nargs="?", default=None,
                         help="regulation.bin to check (default with --effects-json: the "
-                             "installed game, or $ER_REGULATION)")
+                             "installed game, or $ER_REGULATION_BIN / $ER_REGULATION)")
     parser.add_argument("--param", action="append", default=[],
                         help="restrict to these params (repeatable)")
     parser.add_argument("--rows", action="append", default=[],
@@ -230,13 +191,13 @@ def main():
     # --effects-json the baseline is optional, so a lone path is the regulation to check.
     old, new = args.old, args.new
     if args.effects_json and new is None:
-        old, new = None, old or installed_regulation()
+        old, new = None, old or str(RP.find_regulation())
     if new is None or (old is None and not args.effects_json):
         parser.error("a diff needs two regulations; only --effects-json runs on one")
 
     for path in (p for p in (old, new) if p is not None):
         if not os.path.exists(path):
-            return missing_regulation(path, "the SpEffect id list in data/effects.json")
+            return RP.missing_regulation(path, "the SpEffect id list in data/effects.json")
 
     new_files = load(new)
     old_files = load(old) if old is not None else None

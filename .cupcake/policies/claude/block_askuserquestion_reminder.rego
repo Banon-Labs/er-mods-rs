@@ -6,8 +6,8 @@
 #   severity: LOW
 #   id: ER-EFFECTS-BLOCK-ASKUSERQUESTION-REMINDER
 #   description: >-
-#     Companion to block_askuserquestion.rego (the PreToolUse routing anchor, currently inert -- its own
-#     metadata block records the full 2026-08-15 investigation). PreToolUse cannot carry a non-blocking advisory in
+#     The PreToolUse deny on AskUserQuestion this once accompanied was removed after it fired on a
+#     legitimate question outside /goal work. PreToolUse cannot carry a non-blocking advisory in
 #     this cupcake+Claude-Code integration (empirically confirmed 2026-08-15 via direct `cupcake eval`
 #     calls: both `add_context` and `ask` silently no-op to Allow on a PreToolUse event -- neither produces
 #     any hookSpecificOutput at all), so the advisory instead runs here on UserPromptSubmit, the only event
@@ -18,9 +18,10 @@
 #     This is deliberately advisory-only, not a block: AskUserQuestion is legitimate outside /goal work
 #     (see the user's own auto-memory `ask-multiple-choice-via-questionnaire-tool.md`, which says to use
 #     AskUserQuestion for any enumerated choice), and there is no reliable in-process signal to distinguish
-#     a goal-active turn from a non-goal-active one (see block_askuserquestion.rego METADATA). Because that
-#     distinction cannot be made, the reminder fires unconditionally on every prompt rather than being
-#     gated -- it is deliberately over-inclusive advice, never an over-inclusive block. Mirrors the
+#     a goal-active turn from a non-goal-active one (no `/goal` command, hook or marker file
+#     exists that a signal in `.cupcake/signals/` could read). Because that distinction cannot be
+#     made, the reminder fires unconditionally on every prompt rather than being gated -- it is
+#     deliberately over-inclusive advice, never an over-inclusive block. Mirrors the
 #     idle_hold_reminder / no_authority_agreement_reminder / native_ownership_vocab_reminder
 #     companion-reminder pattern already used in this policy directory.
 #   routing:

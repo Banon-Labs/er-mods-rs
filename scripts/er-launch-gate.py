@@ -65,8 +65,6 @@ DEBUG_LOG_NAMES = (
 # Missing files are skipped silently: absence is what "no run has looked yet" looks like.
 EXTRA_EVIDENCE_PATHS = (
     "/tmp/claude-1000/-home-banon-projects-er-mods-rs/"
-    "fdd5f467-bf36-402d-bbcd-6defe1f4d0b7/scratchpad/steam-matchmaking-trace.jsonl",
-    "/tmp/claude-1000/-home-banon-projects-er-mods-rs/"
     "fdd5f467-bf36-402d-bbcd-6defe1f4d0b7/scratchpad/steam-vtable-trace.jsonl",
     "/tmp/claude-1000/-home-banon-projects-er-mods-rs/"
     "fdd5f467-bf36-402d-bbcd-6defe1f4d0b7/scratchpad/ersc-session-trace.jsonl",

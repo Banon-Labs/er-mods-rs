@@ -37,7 +37,8 @@ Paths resolve env-first so this works on any machine:
     ERSC_DLL      installed build   (default: Game/SeamlessCoop/ersc.dll under the Steam install)
     ERSC_DLL_REF  reference build   (default: Game/_SeamlessCoop/ersc.dll, the backup the
                                      Seamless launcher leaves behind when it updates)
-    ER_GAME_DIR   the `Game` directory both defaults hang off
+    ER_GAME_DIR   the `Game` directory both defaults hang off (else the one under
+                  ME3_STEAM_DIR, else under the default Steam root)
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import er_run_lib  # noqa: E402
 import pe_image  # noqa: E402
 from pe_image import IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_WRITE  # noqa: E402,F401
 
@@ -63,14 +65,8 @@ _VERSION_BODY_RE = re.compile(r"\A\d+\.\d+\.\d+(?: by .{1,32})?\Z")
 
 
 def game_dir() -> str:
-    """The ELDEN RING `Game` directory, env-overridable, no hard-coded user path."""
-    env = os.environ.get("ER_GAME_DIR")
-    if env:
-        return env
-    return os.path.join(
-        os.path.expanduser("~"),
-        ".local/share/Steam/steamapps/common/ELDEN RING/Game",
-    )
+    """The ELDEN RING `Game` directory (`er_run_lib.installed_game_dir`)."""
+    return str(er_run_lib.installed_game_dir())
 
 
 def installed_path() -> str:
