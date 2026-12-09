@@ -156,6 +156,9 @@ def load_symbols(syms_path, sections):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return 0
     if len(sys.argv) >= 4 and sys.argv[2] == "--find":
         data = open(sys.argv[1], "rb").read()
         _base, sections, _rva, _size = parse_pe(data)
