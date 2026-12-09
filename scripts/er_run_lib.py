@@ -174,7 +174,7 @@ def game_dir() -> Path:
 
 
 def installed_game_dir() -> Path:
-    """The `ELDEN RING/Game` directory a tool READS game-directory files from.
+    """The `ELDEN RING/Game` directory a tool reads game-directory files from.
 
     `ER_GAME_DIR` wins, then `game_dir()` (`ME3_STEAM_DIR`, then the default Steam root). An
     empty `ER_GAME_DIR` counts as unset: an empty value used as a path resolves against the

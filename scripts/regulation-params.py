@@ -160,7 +160,7 @@ def could_not_look(why, what):
     """Report a regulation a gate could not read. Returns the exit code to use.
 
     `why` says what went wrong (an absent file, an interpreter without zstd); `what` names what
-    the gate checks. Exit 2, or 0 with a printed SKIPPED line when ER_ALLOW_MISSING_REGULATION=1.
+    the gate checks. Exit 2, or 0 with a printed `SKIPPED` line when ER_ALLOW_MISSING_REGULATION=1.
     """
     if os.environ.get(ALLOW_MISSING_REGULATION_ENV) == "1":
         print(

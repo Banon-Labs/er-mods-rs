@@ -354,7 +354,7 @@ def read_regulation(regulation: pathlib.Path):
     return out["SpEffectParam"], out["SpEffectVfxParam"], source
 
 
-#: What `--check` compares, named in regulation-params' SKIPPED and FAIL lines.
+#: What `--check` compares, named in regulation-params' `SKIPPED` and `FAIL` lines.
 CHECKED = "data/pvp-allowed-effects.json"
 
 
