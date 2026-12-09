@@ -15,7 +15,11 @@
 #     The signal (scripts/cupcake_authorize_sha_tip.py, --selftest) reads every
 #     `authorize <7..40 hex>` in the closing prose and halts on one that is a prefix of the tip of
 #     no local branch (`git for-each-ref refs/heads` in the session's cwd and in this checkout;
-#     linked worktrees share the refs). When git cannot be run it allows. The matching lives in the
+#     linked worktrees share the refs). It also reads every other repository the session ran git
+#     in (`git -C <dir>`, `--git-dir`, `cd <dir> && git ...` in its Bash calls) or the closing
+#     message names by path: a closer once handed over the exact tip of a branch of
+#     ~/.config/cupcake and was halted because only this repository was read. When git cannot be
+#     run it allows. The matching lives in the
 #     signal: a regex in a rego rule can trap cupcake's WASM runtime and silence every policy.
 #   routing:
 #     required_events: ["Stop"]
@@ -36,7 +40,7 @@ halt contains decision if {
 }
 
 reason := concat("", [
-	"Your closing message hands the user `authorize <sha>` with a sha that is a prefix of the tip of no local branch in this repository or its worktrees (`git for-each-ref refs/heads`): ",
+	"Your closing message hands the user `authorize <sha>` with a sha that is a prefix of the tip of no local branch in this repository, its worktrees, or another repository this session ran git in or your message names by path (`git for-each-ref refs/heads`): ",
 	shas, ". ",
 	"The push guard pays for a push only when the reply's sha is a prefix of the branch's current local tip, so pasting this line would spend the user's authorization on a refused push. ",
 	"Take the phrase from `git rev-parse refs/heads/<branch>` and paste its output whole; never write a full sha out from a short one you saw in a log or a commit line. ",

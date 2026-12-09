@@ -1504,6 +1504,40 @@ CASES = [
         ),
     ),
     Case(
+        "authorize_sha_other_repo.jsonl",
+        None,
+        "the false positive: 'authorize 37d2294b...' is the exact tip of a branch of another "
+        "repository (the global cupcake config) that a Bash call of the session committed to with "
+        "`git -C <its worktree> commit`. That repository's tips are pinned to hold it, so the "
+        "guard must NOT halt",
+        (
+            ("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),
+            (
+                "CUPCAKE_AUTHORIZE_SESSION_REPO_TIPS_OVERRIDE",
+                json.dumps({
+                    "/fixture-home/.config/cupcake/.worktrees/pr-body-count-names-match":
+                        "37d2294b9cef7ba566f32dd058bb7d9042e5fb0d fix/pr-body-count-names-match\n",
+                }),
+            ),
+        ),
+    ),
+    Case(
+        "authorize_sha_other_repo.jsonl",
+        "a prefix of the tip of no local branch",
+        "the same closer when that other repository has no branch at that sha (the invented-sha "
+        "incident, in another repository): halts",
+        (
+            ("CUPCAKE_AUTHORIZE_EVIDENCE_CHECK", "true"),
+            (
+                "CUPCAKE_AUTHORIZE_SESSION_REPO_TIPS_OVERRIDE",
+                json.dumps({
+                    "/fixture-home/.config/cupcake/.worktrees/pr-body-count-names-match":
+                        f"{'0' * 40} fix/pr-body-count-names-match\n",
+                }),
+            ),
+        ),
+    ),
+    Case(
         "clean.jsonl",
         None,
         "substantive work, no banned prose -- must NOT halt, or every turn wedges",
@@ -1854,6 +1888,9 @@ def run_hook_once(
         # a merge commit no branch points at, so every case reads one branch whose tip is `HEAD`.
         # A case that needs other tips names the variable in its `env`.
         env["CUPCAKE_AUTHORIZE_BRANCH_TIPS_OVERRIDE"] = f"{head_commit()[2]} fixture-head\n"
+        # The other repositories a fixture's Bash calls ran git in read nothing unless the case
+        # pins their tips.
+        env.pop("CUPCAKE_AUTHORIZE_SESSION_REPO_TIPS_OVERRIDE", None)
         # The same for the tree state the commit-ask signal measures.
         env.pop("CUPCAKE_COMMIT_ASK_TREE_STATE", None)
         # merged_pr_worktree asks GitHub and `git worktree list` about any PR a closer says merged,
