@@ -90,10 +90,11 @@ SHELL_WRAPPERS = {"bash", "sh", "zsh", "dash", "ksh"}
 # Words that may sit in front of the real verb without changing it.
 TRANSPARENT_PREFIXES = {"command", "builtin", "exec", "nohup", "time", "sudo", "env"}
 
-# git's own options that take a value, so the subcommand is not mistaken for one of their
-# operands. Only the value-taking spellings matter here; a flag with no operand cannot swallow
-# the verb that follows it.
-GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path"}
+# git's own options before the subcommand (`cupcake_git_globals.GIT_VALUE_OPTIONS` lists the ones
+# that take a value), so the subcommand is not mistaken for one of their operands.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cupcake_git_globals import walk as walk_git_globals  # noqa: E402
 
 # Hard cap on every git read below, and not a synchronisation device: each one is a `rev-parse` or
 # an `init` against a local object store, measured in milliseconds. It exists because this runs
@@ -166,26 +167,11 @@ def git_c_directories(segment: list[str]) -> tuple[list[str], bool]:
     git applies repeated `-C` cumulatively, each relative to the last, which is why they come
     back as a list rather than a single value.
     """
-    directories: list[str] = []
-    index = 1
-    while index < len(segment):
-        word = segment[index]
-        if word == "-C" and index + 1 < len(segment):
-            directories.append(segment[index + 1])
-            index += 2
-            continue
-        if word.startswith("-C") and len(word) > 2:
-            directories.append(word[2:])
-            index += 1
-            continue
-        if word in GIT_VALUE_OPTIONS:
-            index += 2
-            continue
-        if word.startswith("-"):
-            index += 1
-            continue
-        return directories, word == "push"
-    return directories, False
+    found = walk_git_globals(segment, 1)
+    # A joined `-C<dir>` is kept as a directory although git refuses it and pushes nothing: the
+    # answer then names a directory that pushes nothing, never misses one that does.
+    directories = [o.value for o in found.options if o.name == "-C" and o.value is not None]
+    return directories, found.sub is not None and segment[found.sub] == "push"
 
 
 class Unresolvable(Exception):
@@ -329,6 +315,21 @@ def selftest() -> int:
         "repeated `-C` operands compose, as git applies them",
         push_directories("git -C /other -C sub push", cwd),
         {"/other/sub"},
+    )
+    check(
+        "a joined `-C<dir>` is still named (git refuses it, so it pushes nothing)",
+        push_directories("git -C/other push", cwd),
+        {"/other"},
+    )
+    check(
+        "repeated joined `-C<dir>` compose the same way",
+        push_directories("git -C/other -Csub push", cwd),
+        {"/other/sub"},
+    )
+    check(
+        "`--attr-source <tree>` takes its value, so the push behind it is seen",
+        push_directories("git --attr-source HEAD -C /other push", cwd),
+        {"/other"},
     )
     check(
         "a cd that is not followed by a push finds nothing",

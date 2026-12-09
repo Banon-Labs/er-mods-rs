@@ -107,6 +107,11 @@ import re
 import shlex
 import sys
 
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cupcake_git_globals import GitGlobals  # noqa: E402
+from cupcake_git_globals import walk as walk_git_globals  # noqa: E402
+
 # `subprocess` and `tempfile` are imported where they are used: this runs on every Bash call
 # since 2026-11-16, and the two cost ~18 ms of a ~44 ms run between them (measured with
 # `python3 -X importtime`). Only a guard-test lookup needs the first and only the selftest the
@@ -1363,21 +1368,19 @@ def git_reads_only(
     words = tokens[index + 1 : end]
     if any("$" in word or "`" in word for word in words):
         return False
-    j = 0
-    while j < len(words):
-        if words[j] == "-C" and j + 1 < len(words):
-            j += 2
-        elif words[j] in GIT_SAFE_GLOBAL_FLAGS:
-            j += 1
-        else:
-            break
-    if j >= len(words):
+    found = walk_git_globals(words, 0)
+    for option in found.options:
+        # `-C <dir>` and the safe flags only: `-c`, a joined `-C<dir>` and any other option mark it.
+        if not ((option.word == "-C" and option.value is not None) or option.word in GIT_SAFE_GLOBAL_FLAGS):
+            return False
+    j = found.sub
+    if j is None:
         return False
     if words[j] in GIT_READ_ONLY_SUBCOMMANDS:
         return True
     if words[j] == "grep":
         piped = end < len(tokens) and tokens[end] in {"|", "|&"}
-        return git_grep_reads_only(words, j, piped, cwd)
+        return git_grep_reads_only(words, found, piped, cwd)
     return False
 
 
@@ -1393,8 +1396,9 @@ def git_grep_option_runs_program(word: str) -> bool:
     return word.startswith("-") and "O" in word[1:]
 
 
-def git_grep_reads_only(words: list[str], sub: int, piped: bool, cwd: str | None) -> bool:
-    """`git <words>`, whose subcommand `words[sub]` is `grep`, runs no program that the command
+def git_grep_reads_only(words: list[str], found: GitGlobals, piped: bool, cwd: str | None) -> bool:
+    """`git <words>`, whose global options `git_reads_only` read into `found` (only `-C <dir>` and
+    `GIT_SAFE_GLOBAL_FLAGS`) and whose subcommand `words[found.sub]` is `grep`, runs no program that the command
     or the repo's config names (the measurement is at `GIT_GREP_CONFIG_RE`):
     * no option before `--` runs one (`git_grep_option_runs_program`);
     * the config the grep will read sets `core.fsmonitor` to nothing but a boolean (any other
@@ -1406,26 +1410,24 @@ def git_grep_reads_only(words: list[str], sub: int, piped: bool, cwd: str | None
     The config is read with `git config --get-regexp` in the directory the grep runs in: `cwd`,
     then each `-C <dir>` before the subcommand. An unknown directory, or a lookup that fails,
     is not read-only."""
-    for word in words[sub + 1 :]:
+    assert found.sub is not None
+    for word in words[found.sub + 1 :]:
         if word == "--":
             break
         if git_grep_option_runs_program(word):
             return False
     directory = cwd
     no_pager = False
-    k = 0
-    while k < sub:
-        if words[k] == "-C":
-            target = os.path.expanduser(words[k + 1])
+    for option in found.options:
+        if option.word == "-C" and option.value is not None:
+            target = os.path.expanduser(option.value)
             if not os.path.isabs(target):
                 if directory is None:
                     return False
                 target = os.path.join(directory, target)
             directory = os.path.normpath(target)
-            k += 2
             continue
-        no_pager = no_pager or words[k] in {"--no-pager", "-P"}
-        k += 1
+        no_pager = no_pager or option.word in {"--no-pager", "-P"}
     if directory is None or not os.path.isdir(directory):
         return False
     config = git_grep_config(directory)
@@ -1869,6 +1871,11 @@ def selftest_refusals_of_2026_12_06() -> list[str]:
                   "git grep -n -F 'test-x.py' -- scripts | grep -v '^scripts/test-x.py' | head", ok, tmp)
             check(f"python3 {reader} x; cd {repo} && git grep -n -F 'test-x' -- scripts | head", ok, "/")
             check(f"git -C {repo} grep -n foo | head; python3 {reader}", ok, None)
+            # Repeated `-C` resolve each against the one before; a joined `-C<dir>` git refuses.
+            check(f"git -C {os.path.dirname(repo)} -C {os.path.basename(repo)} grep -n foo | head; "
+                  f"python3 {reader}", ok, None)
+            check(f"git -C {repo} -C nowhere grep -n foo | head; python3 {reader}", marked, None)
+            check(f"git -C{repo} grep -n foo | head; python3 {reader}", marked, None)
             check(f"git grep -n -e foo --or -e bar -- '*.py' | head -3; python3 {reader}", ok)
             check(f"git grep -n foo; python3 {reader}", ok)
             check(f"git --no-pager grep --text --only-matching foo; python3 {reader}", ok)
@@ -2041,6 +2048,10 @@ def selftest() -> int:
             (f"git rev-parse HEAD && python3 {reader}", f"READONLY {reader}"),
             (f"git -C {tmp} --no-pager -P --no-optional-locks rev-parse --show-toplevel; python3 {reader}",
              f"READONLY {reader}"),
+            (f"git -C / -C {tmp} rev-parse --show-toplevel; python3 {reader}", f"READONLY {reader}"),
+            # git refuses a joined `-C<dir>`; only `-C <dir>` and the safe flags pass.
+            (f"git -C{tmp} rev-parse --show-toplevel; python3 {reader}", f"UNKNOWN {reader} a write-capable tool"),
+            (f"git --git-dir {tmp}/.git rev-parse HEAD; python3 {reader}", f"UNKNOWN {reader} a write-capable tool"),
             (f"cd {tmp} && git rev-parse HEAD 2>&1 | head -1 && python3 {reader}", f"READONLY {reader}"),
             # The review of 2026-11-26: config runs `diff.external`, textconv, fsmonitor,
             # filter drivers and `gpg.program` with no flag on the command line.

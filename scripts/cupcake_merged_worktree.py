@@ -39,6 +39,11 @@ import subprocess
 import sys
 import time
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from cupcake_worktree_branches import worktree_records  # noqa: E402 -- the one porcelain parser
+
 USER_WORDS = (
     "90 older worktrees. Damn. We really really really really really need to get in a better habit "
     "of tracking these and deleting them when we are done"
@@ -185,15 +190,9 @@ def worktrees(cwd: str) -> list[tuple[str, str | None, bool]]:
         except (OSError, subprocess.TimeoutExpired):
             return []
     out: list[tuple[str, str | None, bool]] = []
-    for line in text.splitlines():
-        if line.startswith("worktree "):
-            out.append((line[9:], None, False))
-        elif out and line.startswith("branch refs/heads/"):
-            p, _b, pr = out[-1]
-            out[-1] = (p, line[len("branch refs/heads/"):], pr)
-        elif out and line.startswith("prunable"):
-            p, b, _pr = out[-1]
-            out[-1] = (p, b, True)
+    for w in worktree_records(text):
+        short = w.branch[len("refs/heads/"):] if w.branch and w.branch.startswith("refs/heads/") else None
+        out.append((w.path, short, w.prunable))
     return out
 
 

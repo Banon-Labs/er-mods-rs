@@ -1926,9 +1926,15 @@ python3 "$repo_root/scripts/cupcake_python_script_writes.py" --selftest
 # whole command on `PROVEN` alone; a false `PROVEN` ends a run nothing has finished with, so each
 # refusal is selftested against a real repository and run root.
 python3 "$repo_root/scripts/cupcake_stamped_run.py" --selftest
-# The one parser of `git worktree list --porcelain` that the stamped-run reader, the commit-ask
-# signal and the authorize-without-run-stamp signal resolve a branch or sha to its checkout with.
+# The one parser of `git worktree list --porcelain`: the stamped-run reader, the commit-ask signal
+# and the authorize-without-run-stamp signal resolve a branch or sha to its checkout with it, and
+# the merged-worktree and dirty-worktree-removal signals and worktree-ledger.py read it too.
 python3 "$repo_root/scripts/cupcake_worktree_branches.py" --selftest
+# The one walker of git's global options before the subcommand, which the push and commit
+# authorization signals, the push-target, python-write, red-stage, PR-CI, correction-first and
+# dirty-worktree-removal signals read. Its selftest also keeps the two rego copies of its
+# value-option table equal to it.
+python3 "$repo_root/scripts/cupcake_git_globals.py" --selftest
 # Whether the user's last reply is an unspent `authorize <sha>` for a local branch tip. The
 # push_teardown signal hands this to teardown_must_relaunch, which admits
 # `er-teardown.py --reason=push-<token>` as a whole command on `AUTHORIZED` alone; a false

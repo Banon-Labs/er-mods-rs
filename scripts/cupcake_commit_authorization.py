@@ -224,18 +224,23 @@ def parse_commit(command: str, cwd: str | None) -> str:
         raise Refused("the commit command could not be tokenized")
     if not tokens or tokens[0] != "git":
         raise Refused("the command does not start with `git`")
-    directory, i = cwd, 1
-    while i < len(tokens) and tokens[i] in ("-C", "-c"):
-        if i + 1 >= len(tokens):
-            raise Refused(f"`{tokens[i]}` has no value")
-        if tokens[i] == "-C":
+    directory = cwd
+    found = shared.walk_git_globals(tokens, 1)
+    for option in found.options:
+        # `-C <dir>` and `-c <value>` only: not a joined `-C<dir>`, which git refuses, nor any
+        # other option.
+        if option.word not in ("-C", "-c"):
+            raise Refused("only `git [-C <dir>] commit ...` can be authorized")
+        if option.value is None:
+            raise Refused(f"`{option.word}` has no value")
+        if option.word == "-C":
             # git resolves each `-C` against the one before it, as os.path.join does.
-            target = tokens[i + 1]
+            target = option.value
             if not os.path.isabs(target) and directory is None:
                 raise Refused("the event names no working directory to resolve `-C` against")
             directory = os.path.join(directory or "", target)
-        i += 2
-    if i >= len(tokens) or tokens[i] != "commit":
+    i = found.sub
+    if i is None or tokens[i] != "commit":
         raise Refused("only `git [-C <dir>] commit ...` can be authorized")
     if directory is None:
         raise Refused("the event names no working directory, so the repository is unknown")

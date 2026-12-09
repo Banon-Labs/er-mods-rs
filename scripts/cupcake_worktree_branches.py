@@ -29,8 +29,10 @@ commit into a worktree mid-rebase was denied from a session on main (2026-12-03,
 reads the line, and it still denies `rebasing refs/heads/main`; the push guard reads `branch`
 lines alone. A rebase of a detached head (head-name `detached HEAD`) adds nothing.
 
-`worktree_entries` is the shared parser of the same listing for the Stop signals that resolve a
-branch or a sha to its checkout; `--selftest` pins it and `blocks`.
+`worktree_records` is the shared parser of the same listing for every other script that reads it
+(`worktree_entries` gives its (path, branch ref) pairs): the Stop signals that resolve a branch or
+a sha to its checkout, the merged-worktree and dirty-worktree-removal signals, and
+`worktree-ledger.py`. `--selftest` pins it, `worktree_entries` and `blocks`.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 # The rulebook gives the signal 3 s; python's start and the session checkout's own listing come out
 # of the same budget, so every target lookup stops by this deadline from start.
@@ -162,22 +165,58 @@ def annotate(path: str, block: str) -> str:
     return block if name is None else f"{block}\nrebasing {name}"
 
 
-def worktree_entries(text: str) -> list[tuple[str, str | None]]:
-    """(worktree path, branch ref or None) for every `worktree` block of `git worktree list
-    --porcelain`, in git's order. A detached or bare worktree has no `branch` line, so None.
+@dataclass
+class Worktree:
+    """One block of `git worktree list --porcelain`. Values are as git wrote them, unstripped."""
+    path: str
+    head: str | None = None      # the `HEAD <sha>` value
+    branch: str | None = None    # the full ref of the block's first `branch` line
+    detached: bool = False
+    bare: bool = False
+    locked: str | None = None    # the lock reason, "" for a bare `locked` line, None when unlocked
+    prunable: bool = False
 
-    The one parser of that listing: `last_assistant_authorize_without_run_stamp.sh` takes the
-    paths, `cupcake_stamped_run.worktrees` the (path, ref) pairs, and `cupcake_commit_ask` maps
-    branch to path. Each used to loop the lines itself. Git writes at most one `branch` line per
-    block and every block opens with its `worktree` line; a stray `branch` line is ignored.
+
+def worktree_records(text: str) -> list[Worktree]:
+    """Every `worktree` block of `git worktree list --porcelain`, in git's order.
+
+    The one parser of that listing. `worktree_entries` gives its (path, branch ref) pairs, which
+    `last_assistant_authorize_without_run_stamp.sh`, `cupcake_stamped_run.worktrees`,
+    `cupcake_commit_ask` and `cupcake_worktree_remove_dirty.resolve` read;
+    `cupcake_merged_worktree.worktrees` reads the prunable flag, and `worktree-ledger.py`'s
+    `parse_porcelain` the head, lock and bare flag too. Each used to loop the lines itself.
+    Git writes at most one `branch` line per block and every block opens with its `worktree` line;
+    a line before the first block is ignored, and a second `branch` line keeps the first.
     """
-    entries: list[tuple[str, str | None]] = []
+    records: list[Worktree] = []
     for line in text.splitlines():
         if line.startswith("worktree "):
-            entries.append((line[len("worktree "):], None))
-        elif line.startswith("branch ") and entries and entries[-1][1] is None:
-            entries[-1] = (entries[-1][0], line[len("branch "):])
-    return entries
+            records.append(Worktree(line[len("worktree "):]))
+            continue
+        if not records:
+            continue
+        cur = records[-1]
+        if line.startswith("HEAD "):
+            cur.head = line[len("HEAD "):]
+        elif line.startswith("branch "):
+            if cur.branch is None:
+                cur.branch = line[len("branch "):]
+        elif line == "detached":
+            cur.detached = True
+        elif line == "bare":
+            cur.bare = True
+        elif line == "locked" or line.startswith("locked "):
+            cur.locked = line[len("locked "):]
+        elif line.startswith("prunable"):
+            cur.prunable = True
+    return records
+
+
+def worktree_entries(text: str) -> list[tuple[str, str | None]]:
+    """(worktree path, branch ref or None) for every `worktree` block of `git worktree list
+    --porcelain`, in git's order, from `worktree_records`. A detached or bare worktree has no
+    `branch` line, so None."""
+    return [(w.path, w.branch) for w in worktree_records(text)]
 
 
 def selftest() -> int:
@@ -200,6 +239,17 @@ def selftest() -> int:
     case("a second branch line keeps the first", worktree_entries("worktree /p\nbranch refs/heads/a\nbranch refs/heads/b\n"),
          [("/p", "refs/heads/a")])
     case("bare repository", worktree_entries("worktree /r.git\nbare\n"), [("/r.git", None)])
+    case("records", worktree_records(
+        "worktree /r.git\nbare\n\n"
+        "worktree /x\nHEAD ab\nbranch refs/heads/f/g\nlocked\n\n"
+        "worktree /y\nHEAD cd\ndetached\nlocked by hand\nprunable gitdir file points to non-existent location\n"),
+        [Worktree("/r.git", bare=True),
+         Worktree("/x", head="ab", branch="refs/heads/f/g", locked=""),
+         Worktree("/y", head="cd", detached=True, locked="by hand", prunable=True)])
+    case("records: a second branch line keeps the first",
+         worktree_records("worktree /p\nbranch refs/heads/a\nbranch refs/heads/b\n")[0].branch, "refs/heads/a")
+    case("records: a line before any worktree is ignored", worktree_records("prunable x\nworktree /p\n"),
+         [Worktree("/p")])
     case("blocks", [p for p, _ in blocks(listing)], ["/r", "/r/.worktrees/a b", "/r/.worktrees/c"])
     for failure in failures:
         print(f"FAIL {failure}")

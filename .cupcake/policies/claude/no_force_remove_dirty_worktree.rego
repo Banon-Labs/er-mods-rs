@@ -86,7 +86,9 @@ subcommand_at(args) := min(positions) if {
 
 global_option_value(args, k) if {
 	k > 0
-	unquoted(args[k - 1]) in {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"}
+
+	# GIT_VALUE_OPTIONS in scripts/cupcake_git_globals.py, whose --selftest keeps this copy equal.
+	unquoted(args[k - 1]) in {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--exec-path", "--super-prefix", "--list-cmds"}
 }
 
 command_end(words, index) := end if {
