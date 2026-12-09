@@ -3168,6 +3168,14 @@ def main() -> int:
             False,
             "The agent does not run scripts/check.sh",
         ),
+        # The pre-push hook run by hand runs check.sh with the marker that lifts its agent-worktree
+        # refusal, so it is denied the same way.
+        PolicyCase(
+            "check-sh-guard-denies-the-pre-push-hook-run-by-hand",
+            "bash scripts/hooks/pre-push origin https://example.invalid/x.git < /dev/null",
+            False,
+            "The agent does not run scripts/check.sh",
+        ),
         PolicyCase(
             "allow-commit-message-naming-the-check-script",
             'git commit -m "guard: the agent no longer runs bash scripts/check.sh"',

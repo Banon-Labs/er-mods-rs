@@ -7,7 +7,8 @@
 #   id: ER-EFFECTS-NO-CHECK-SH
 #   description: >-
 #     Hard block on an agent Bash command that runs `scripts/check.sh`, in any
-#     form, with or without `--stage`. The pre-push hook runs it and CI runs it,
+#     form, with or without `--stage`, or runs the pre-push hook by hand, which
+#     runs check.sh. The pre-push hook runs it and CI runs it,
 #     both on a box with no game on it, and neither needs the agent's help.
 #
 #     The user asked for this as a question on 2026-09-18 -- "why would I ever
@@ -73,6 +74,14 @@ check_script_path(path) if path == "check.sh"
 
 check_script_path(path) if endswith(path, "/check.sh")
 
+# The pre-push hook, run by hand, is check.sh by another name: it runs the suite, and it sets
+# ER_CHECK_PRE_PUSH=1, which lifts check.sh's agent-worktree refusal. Git runs the hook for a push,
+# and only the main session may push (git_block_any_push), so that path never passes through here.
+# Run as a command, `scripts/hooks/pre-push` or `.git/hooks/pre-push`, it is denied like check.sh.
+check_script_path(path) if path == "hooks/pre-push"
+
+check_script_path(path) if endswith(path, "/hooks/pre-push")
+
 runs_check_sh if {
 	some text in executed_texts
 	words := commands.command_slot_words(text)
@@ -98,6 +107,7 @@ runs_check_sh_in(words) if {
 	# for that walk once per mention.
 	not commands.index_inside(spans, index)
 	not commands.operand_shaped(words, index)
+
 	# `launched_`, so `chrt --idle 0 bash scripts/check.sh` counts; see "Exec launchers" in
 	# `.cupcake/system/commands.rego`.
 	commands.launched_word_in_command_slot(words, index)
