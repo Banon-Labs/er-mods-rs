@@ -516,12 +516,17 @@ fn slot_pgd_score(body: &[u8], offset: usize) -> usize {
 /// and ordered after the window: a body the window already resolved keeps the exact offset it had,
 /// because an equal score does not displace the incumbent.
 ///
-/// `pub(crate)` since 2026-09-01 because the dependency also runs the other way: when the Rune
-/// Level identity refuses a real character (a stored level that disagrees with its own attribute
-/// sum -- measured, see `stats::slot_stats_from_body`), `stats` falls back to this locator. Only
+/// `pub` because it is the one `PlayerGameData` locator in the workspace:
+/// `er_profile_summary_core::SerializedSaveSlot::player_game_data` calls it rather than keeping
+/// its own copy of the window scan and the plausibility test, so the DLL's profile-record rebuild
+/// and this crate's `active_character_slots` cannot disagree about where a character is.
+///
+/// The dependency also runs the other way: when the Rune Level identity refuses a real character
+/// (a stored level that disagrees with its own attribute sum -- measured, see
+/// `stats::slot_stats_from_body`), `stats` falls back to this locator. Only
 /// [`crate::stats::located_stat_block_offset`] is called from here, so the two directions cannot
 /// recurse.
-pub(crate) fn slot_player_game_data_offset(body: &[u8]) -> Option<usize> {
+pub fn slot_player_game_data_offset(body: &[u8]) -> Option<usize> {
     let mut best = None;
     let mut best_score = 0usize;
     let consider = |offset: usize, best: &mut Option<usize>, best_score: &mut usize| {
