@@ -47,6 +47,11 @@ is not the main session's own and that the user has not asked to stop? The targe
     still needs. A shell whose agent is still working, or is waiting before its report, is judged as
     before.
 
+    Nor is a waiting agent the session-tasks report lists as stalled (`is_stalled`): no shell of its
+    own still runs, no agent it launched still works, and its transcript has been idle. What it waits
+    on is gone, so it never wakes, and stopping it kills nothing (subagent af2a9b779029a5b3b, parked
+    on shell bonixsbbp, which was gone a day later along with its log).
+
 For such a target it prints
 
     STOPTARGET|kind=<agent|shell>|id=<task id>|state=<running|waiting|shell>|owner=<the agent that
@@ -240,6 +245,25 @@ def selftest() -> int:
         if (got, got_q) != (want, want_q):
             bad.append(f"FAIL [{kind} {tid}] want stop={want} question={want_q}, got stop={got} "
                        f"question={got_q}: {text}")
+    import os
+
+    import cupcake_session_tasks as tasks
+    import cupcake_turn_scan as scan
+    stuck = {"stalled": [(scan.Subagent("aOLD", "Fix check 31", "waiting", 0), "main")]}
+    saved, saved_env = tasks.hook_report, os.environ.get("CLAUDE_CODE_SESSION_ID")
+    tasks.hook_report = lambda _event: stuck
+    os.environ["CLAUDE_CODE_SESSION_ID"] = "live"
+    try:
+        got = [is_stalled({"session_id": "live"}, "aOLD"), is_stalled({"session_id": "live"}, "aNEW"),
+               is_stalled({"session_id": "replayed"}, "aOLD")]
+    finally:
+        tasks.hook_report = saved
+        if saved_env is None:
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        else:
+            os.environ["CLAUDE_CODE_SESSION_ID"] = saved_env
+    if got != [True, False, False]:
+        bad.append(f"FAIL is_stalled: the live session's stalled agent, another agent, another session's: {got}")
     for line in bad:
         print(line, file=sys.stderr)
     print("cupcake_task_stop_waiting_agent selftest:", "OK" if not bad else f"{len(bad)} failure(s)")
@@ -471,6 +495,25 @@ def handed_back(agent_path: str) -> bool:
             return delivered
 
 
+def is_stalled(event: dict, agent_id: str) -> bool:
+    """Whether the session-tasks report lists `agent_id` as stalled: waiting, with nothing of its own
+    left running and its transcript idle (`cupcake_session_tasks.stalled_agents`). False when the
+    report cannot be read, and for an event of another session than the one this hook runs under
+    (`CLAUDE_CODE_SESSION_ID`): the process table says what runs only for the live session, and a
+    replayed or fixture event's agents have no shells today however busy they were then."""
+    import os
+
+    import cupcake_session_tasks as tasks
+    live_session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not live_session or str(event.get("session_id") or "") != live_session:
+        return False
+    try:
+        rep = tasks.hook_report(event)
+    except (OSError, ValueError, SystemExit):
+        return False
+    return any(a.agent_id == agent_id for a, _p in (rep or {}).get("stalled") or [])
+
+
 def judge(event: dict, raw_event: str) -> str:
     """The signal's line for one PreToolUse event, or "" for an allow."""
     import cupcake_turn_scan as scan
@@ -501,6 +544,8 @@ def judge(event: dict, raw_event: str) -> str:
     if agent is not None:
         if agent.state not in ("running", "waiting"):
             return ""
+        if agent.state == "waiting" and is_stalled(event, task_id):
+            return ""  # what it waits on is gone: the stop kills nothing
         kind, state, who, description = "agent", agent.state, "main", agent.description
     else:
         owner = shell_owner(path, task_id)

@@ -61,6 +61,15 @@ as the fixture's).
 an agent is working while its state is "running" or "waiting". A working subagent's own launches are
 read the same way from its transcript.
 
+A "waiting" agent is stalled, and listed apart from the working ones, when no live shell is its own,
+no agent it launched still works, and its transcript has not changed for `STALL_IDLE_S`. What it
+waits on is gone, so it is never woken again. What happened: subagent af2a9b779029a5b3b ("Fix
+attack-similarity selftest check 31") parked on its shell bonixsbbp, whose log was under
+/tmp/claude-heap; the shell and the log were gone a day later, the agent's transcript last changed
+28 hours before, and this report still called it "waiting" among the agents working, which the main
+session repeated to the user as "still working" until the user said "I see no subagents". The idle
+window keeps an agent whose shell has just exited, and whose notification has yet to land, working.
+
 # Cost
 
 A hook pays for this on every prompt, and one session measured 2026-11-11 had 52 MB of transcript
@@ -105,6 +114,9 @@ TASK_ID_AT_RE = re.compile(rb"[A-Za-z0-9_-]+")
 #: the transcript's last tool call or one of its parallel siblings, so only what was written after it
 #: lies between it and the end.
 PENDING_TAIL_BYTES = 2 << 20
+#: How long a waiting agent with nothing of its own running must have left its transcript untouched to
+#: be stalled: the harness writes the notification of an exited shell into it at once.
+STALL_IDLE_S = 600
 
 
 @dataclass
@@ -411,8 +423,26 @@ def session_report(session: str, claude_pid: int, projects: str | None = None, p
                     s.description = "this report's own call"
     owners = {s.owner for s in shells.values()} | set(working)
     descriptions = {aid: _meta_description(sub_dir, aid) for aid in owners if aid not in ("main", "unknown")}
+    stalled = stalled_agents(agents, shells.values(), sub_file)
     return {"session": session, "claude_pid": claude_pid, "shells": sorted(shells.values(), key=lambda s: -s.age_s),
-            "agents": agents, "descriptions": descriptions}
+            "agents": [x for x in agents if x not in stalled], "stalled": stalled, "descriptions": descriptions, "sub_dir": sub_dir}
+
+
+def stalled_agents(agents, shells, sub_file, now: float | None = None) -> list:
+    """The (agent, parent) pairs of `agents` that wait on nothing: "waiting", with no shell of
+    `shells` their own, no agent of `agents` launched by them, and a transcript (`sub_file(id)`)
+    untouched for `STALL_IDLE_S` or missing."""
+    now = time.time() if now is None else now
+    owned = {s.owner for s in shells}
+    parents = {p for _a, p in agents}
+
+    def idle(aid: str) -> bool:
+        try:
+            return now - os.path.getmtime(sub_file(aid)) >= STALL_IDLE_S
+        except OSError:
+            return True
+    return [(a, p) for a, p in agents if a.state == "waiting" and a.agent_id not in owned
+            and a.agent_id not in parents and idle(a.agent_id)]
 
 
 def hook_report(event: dict | None, proc: str = "/proc", main_events: list[dict] | None = None,
@@ -431,7 +461,15 @@ def hook_report(event: dict | None, proc: str = "/proc", main_events: list[dict]
 
 
 def live(rep: dict | None) -> bool:
-    return bool(rep and (rep["shells"] or rep["agents"]))
+    return bool(rep and (rep["shells"] or rep["agents"] or rep.get("stalled")))
+
+
+def _idle_for(rep: dict, aid: str) -> str:
+    sub = os.path.join(rep.get("sub_dir", ""), f"agent-{aid}.jsonl")
+    try:
+        return f", idle {span(time.time() - os.path.getmtime(sub))}"
+    except OSError:
+        return ""
 
 
 def span(s: float) -> str:
@@ -464,6 +502,12 @@ def render(rep: dict) -> str:
         by = "main session" if parent == "main" else f"agent {parent}"
         lines.append(f"  {a.agent_id}  {a.state}  {a.description}  (launched by {by}; shells: "
                      f"{', '.join(mine) or 'none'})")
+    stalled = rep.get("stalled") or []
+    if stalled:
+        lines.append(f"agents stalled (waiting on work of their own that no longer runs): {len(stalled)}")
+        for a, parent in stalled:
+            by = "main session" if parent == "main" else f"agent {parent}"
+            lines.append(f"  {a.agent_id}  {a.description}  (launched by {by}{_idle_for(rep, a.agent_id)})")
     return "\n".join(lines)
 
 
@@ -483,6 +527,12 @@ def brief(rep: dict | None, limit: int = 8) -> str:
                   f"{'' if parent == 'main' else ', launched by agent ' + parent})" for a, parent in agents[:limit]]
         more = f"; and {len(agents) - limit} more" if len(agents) > limit else ""
         parts.append(f"Agents working: {'; '.join(listed)}{more}.")
+    stalled = rep.get("stalled") or []
+    if stalled:
+        listed = [f"{a.agent_id} '{a.description}'{_idle_for(rep, a.agent_id)}" for a, _p in stalled[:limit]]
+        parts.append(f"Agents STALLED, not working: {'; '.join(listed)}. Each waits on a shell of its own that "
+                     "no longer runs and will never wake: read its transcript and worktree, carry its work on, "
+                     "and close it with TaskStop. Do not call it working.")
     return " ".join(parts)
 
 
@@ -495,6 +545,8 @@ def as_json(rep: dict) -> dict:
                     "description": s.description, "command": s.command} for s in rep["shells"]],
         "agents": [{"agent_id": a.agent_id, "state": a.state, "description": a.description,
                     "launched_by": parent} for a, parent in rep["agents"]],
+        "stalled": [{"agent_id": a.agent_id, "description": a.description, "launched_by": parent}
+                    for a, parent in rep.get("stalled") or []],
     }
 
 
@@ -727,6 +779,38 @@ def selftest() -> int:
               [json.loads(first), json.loads(launch)])
         check("brief is empty with nothing running",
               brief({"session": "q", "claude_pid": 1, "shells": [], "agents": [], "descriptions": {}}), "")
+
+        # Stalled: af2a9b779029a5b3b waited on bonixsbbp, which was gone, its transcript idle 28 h.
+        sdir = os.path.join(tmp, "stall")
+        os.makedirs(sdir)
+        sub = lambda aid: os.path.join(sdir, f"agent-{aid}.jsonl")  # noqa: E731
+        for aid in ("aOLD", "aFRESH", "aSHELL", "aPARENT", "aRUN"):
+            Path(sub(aid)).write_text("")
+        t0 = time.time()
+        for aid in ("aOLD", "aSHELL", "aPARENT", "aRUN"):
+            os.utime(sub(aid), (t0 - 28 * 3600, t0 - 28 * 3600))
+        ag = [(scan.Subagent("aOLD", "Fix check 31", "waiting", 0), "main"),
+              (scan.Subagent("aFRESH", "Just parked", "waiting", 0), "main"),
+              (scan.Subagent("aSHELL", "Has a shell", "waiting", 0), "main"),
+              (scan.Subagent("aPARENT", "Has a child", "waiting", 0), "main"),
+              (scan.Subagent("aKID", "The child", "running", 0), "aPARENT"),
+              (scan.Subagent("aRUN", "Running", "running", 0), "main"),
+              (scan.Subagent("aGONE", "No transcript", "waiting", 0), "main")]
+        sh = [Shell("bx1", 1, 0, 0, owner="aSHELL")]
+        check("stalled: waiting, no shell, no working child, transcript idle or missing; a fresh one, one "
+              "with a shell, one with a child, a running one are not",
+              [a.agent_id for a, _p in stalled_agents(ag, sh, sub, now=t0)], ["aOLD", "aGONE"])
+        srep = {"session": "q", "claude_pid": 1, "shells": [], "agents": [],
+                "stalled": [(scan.Subagent("aOLD", "Fix check 31", "waiting", 0), "main")],
+                "descriptions": {}, "sub_dir": sdir}
+        out = brief(srep)
+        check("brief lists a stalled agent as stalled, with its idle time, and never as working",
+              ("STALLED" in out, "aOLD 'Fix check 31', idle 28h00m" in out, "Agents working" in out), (True, True, False))
+        check("render lists a stalled agent apart; named_blocker does not take it as a blocker",
+              ("agents stalled" in render(srep), "agents working: 0" in render(srep),
+               named_blocker("Blocked on aOLD.", srep)), (True, True, ""))
+        check("--json carries the stalled agents", as_json(srep)["stalled"],
+              [{"agent_id": "aOLD", "description": "Fix check 31", "launched_by": "main"}])
     print(f"cupcake_session_tasks selftest {'ok' if not fails else 'FAILED'} ({total - len(fails)}/{total})")
     return 1 if fails else 0
 
