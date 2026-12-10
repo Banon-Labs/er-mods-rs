@@ -1,90 +1,3 @@
-/// Default-off ProfileSelect load flow (gate: `profile_select_load_flow_enabled`). Runs only in
-/// PHASE_MENU after menu-open (a40==1). Distinct from the proven native Continue commit: it renders
-/// the loaded character's profile portrait (for the now-loading screen) by firing the title menu's
-/// Load-Game row to open a live `ProfileLoadDialog` -- the only render context in which the profile
-/// renderer refresh's per-slot gate (`ProfileSummary->saveSlotsStates[slot]`) is satisfied, so the
-/// portrait actually renders (it never does at the bare main menu) -- holds the load-commit until the
-/// portrait has rendered + been captured, then drives the same STAGE2 commit (load_activate ->
-/// selector -> continue_confirm/SetState5) the Continue path's STAGE2 uses. Fail-open: commits after
-/// `PORTRAIT_HOLD_MAX_TICKS` regardless of capture, so the char-load can never be permanently blocked.
-///
-/// State is derived from existing latches: `OWN_STEPPER_TITLE_FIRED` (Load-Game row fired) and
-/// `OWN_STEPPER_DIALOG` (the live ProfileLoadDialog, latched by `cap_dialog_factory_hook` once the
-/// native factory builds it -- that hook defers its STAGE2 transition to us under this gate).
-unsafe fn product_profile_select_load_flow(owner: usize, base: usize, slot: i32, tick: u64) {
-    const PORTRAIT_HOLD_LOG_INTERVAL: usize = 30;
-    let null = TITLE_OWNER_SCAN_START_ADDRESS;
-    // (a) Fire the Load-Game row once -> opens the live ProfileLoadDialog (factory hook latches it).
-    if OWN_STEPPER_TITLE_FIRED.load(Ordering::SeqCst) == null {
-        let Some(action) = (unsafe { title_menu_action_ready(owner, base) }) else {
-            if tick % OWN_STEPPER_LOG_INTERVAL == null as u64 {
-                append_autoload_debug(format_args!(
-                    "profile-select-flow: waiting for native Load-Game MenuMemberFuncJob row owner=0x{owner:x} slot={slot} tick={tick}"
-                ));
-            }
-            return;
-        };
-        unsafe { fire_product_title_load_action(action, base, tick, slot) };
-        return;
-    }
-    // (b) Wait for the factory hook to latch the live ProfileLoadDialog.
-    let dialog = OWN_STEPPER_DIALOG.load(Ordering::SeqCst);
-    if dialog == null {
-        if tick % OWN_STEPPER_LOG_INTERVAL == null as u64 {
-            append_autoload_debug(format_args!(
-                "profile-select-flow: Load-Game fired; waiting for ProfileLoadDialog factory-hook capture (OWN_STEPPER_DIALOG) slot={slot} tick={tick}"
-            ));
-        }
-        return;
-    }
-    // (b cont.) portrait HOLD: re-kick the refresh each frame (idempotent per-slot via +0x754) while
-    // the ProfileLoadDialog is open, capture table[slot]'s rendered portrait, and hold the commit
-    // until captured or the tick cap. Fail-open at the cap.
-    if PORTRAIT_RENDER_WINDOW_DONE.load(Ordering::SeqCst) == 0 {
-        let refresh: unsafe extern "system" fn() = unsafe {
-            std::mem::transmute(
-                match title_fn(PROFILE_RENDERER_REFRESH_RVA, "PROFILE_RENDERER_REFRESH_RVA") {
-                    Some(address) => address,
-                    None => return,
-                },
-            )
-        };
-        unsafe { refresh() };
-        if PROFILE_REFRESH_KICKED.swap(1, Ordering::SeqCst) == 0 {
-            append_autoload_debug(format_args!(
-                "profile-select-flow: kicked profile refresh 0x{:x} with ProfileLoadDialog=0x{dialog:x} open (slot={slot}) -- saveSlotsStates[slot] now set, portrait can render",
-                er_game_base::mem::game_data_addr(
-                    base,
-                    PROFILE_RENDERER_REFRESH_RVA,
-                    "PROFILE_RENDERER_REFRESH_RVA"
-                )
-            ));
-        }
-        maybe_capture_portrait_gxtexture(base, slot);
-        let captured = LOADING_BG_PORTRAIT_GX_KEPT.load(Ordering::SeqCst) != 0;
-        let waited = PORTRAIT_HOLD_WAIT_TICKS.fetch_add(1, Ordering::SeqCst) + 1;
-        if !captured && waited < PORTRAIT_HOLD_MAX_TICKS {
-            if waited % PORTRAIT_HOLD_LOG_INTERVAL == 1 {
-                append_autoload_debug(format_args!(
-                    "profile-select-flow: holding load-commit for portrait render (captured={captured} waited={waited}/{PORTRAIT_HOLD_MAX_TICKS} dialog=0x{dialog:x} slot={slot})"
-                ));
-            }
-            return;
-        }
-        PORTRAIT_RENDER_WINDOW_DONE.store(1, Ordering::SeqCst);
-        append_autoload_debug(format_args!(
-            "profile-select-flow: portrait window release -> commit (captured={captured} waited={waited} dialog=0x{dialog:x} slot={slot})"
-        ));
-    }
-    // (c) COMMIT: hand the latched ProfileLoadDialog to the existing STAGE2 dispatch (it reads
-    // OWN_STEPPER_DIALOG). The next product_core_autoload_tick frame runs own_stepper_stage2.
-    if OWN_STEPPER_PHASE.load(Ordering::SeqCst) == OWN_STEPPER_PHASE_MENU {
-        own_stepper_enter_s2_phase(OWN_STEPPER_PHASE_S2_ACTIVATE);
-        append_autoload_debug(format_args!(
-            "profile-select-flow: COMMIT -> STAGE2 ACTIVATE dialog=0x{dialog:x} slot={slot} tick={tick}"
-        ));
-    }
-}
 pub unsafe fn title_menu_action_ready(owner: usize, base: usize) -> Option<MenuActionNode> {
     let null = TITLE_OWNER_SCAN_START_ADDRESS;
     let dialog =
@@ -877,8 +790,7 @@ pub unsafe fn native_arm_loop_tick(module_base: usize, slot: i32, tick: u64) {
     if game_man == null {
         return;
     }
-    let save_state =
-        unsafe { *((game_man + GAME_MAN_SAVE_STATE_B80_OFFSET) as *const u8) };
+    let save_state = unsafe { *((game_man + GAME_MAN_SAVE_STATE_B80_OFFSET) as *const u8) };
     let armed = unsafe { *((game_man + GAME_MAN_ARM_FLAG_B72_OFFSET) as *const u8) };
     let csfeman = unsafe {
         *((er_game_base::mem::game_data_addr(

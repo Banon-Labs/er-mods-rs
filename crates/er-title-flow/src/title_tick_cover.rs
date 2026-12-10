@@ -1555,10 +1555,9 @@ pub unsafe fn product_core_autoload_tick(module_base: usize, slot: i32, tick: u6
             if event_man == null {
                 (-1, null, null)
             } else {
-                let state = unsafe {
-                    safe_read_usize(event_man + CS_EVENT_MAN_DEAD_RESET_10_OFFSET)
-                }
-                .unwrap_or(null);
+                let state =
+                    unsafe { safe_read_usize(event_man + CS_EVENT_MAN_DEAD_RESET_10_OFFSET) }
+                        .unwrap_or(null);
                 let value = if state > 0x10000 {
                     unsafe { safe_read_i32(state + CS_EVENT_DEAD_RESET_STATE_8_OFFSET) }
                         .unwrap_or(-1)
@@ -1620,89 +1619,27 @@ pub unsafe fn product_core_autoload_tick(module_base: usize, slot: i32, tick: u6
             } else {
                 (0, 0)
             };
-        // Ending-request recovery for the cross-character switch stall. A genuine switch's return-title
-        // suppresses the quit-save (no-save-on-quit by design), so none of cVar10's inputs
-        // (b7c/b7d/force/warp/rt5d) are set, the advancer 0x140afbeb0 never writes menuData+0x5e=1,
-        // and the old world's MoveMapStep child parks at STEP_MoveMap(18): the InGameStep parent (step 7)
-        // waits forever on MoveMapStep+0x48 != -1, so the world never tears down (the switched-from char
-        // stays resident, mms_step pinned at 18, end5e=0, rt5d=0, b7c1=1, blocks>0 -- the exact runtime
-        // signature captured live). Differentiator (RE): an advancing child has menuData+0x5d(rt5d)==1;
-        // the stuck child has rt5d==0. So drive rt5d=1 -> the advancer computes cVar10=1 -> writes 0x5e=1
-        // -> STEP_MoveMap walks the child 18->Cleanup(19)->Finish(20)->-1, tearing down the old world so
-        // the clean-title autoload of the picked slot proceeds via the proven boot path. Then clear rt5d
-        // the frame the child leaves 18, before the ~4s resident-world bounce a lingering rt5d triggers via
-        // CheckReturnToTitle (constants_return_title.rs). This is distinct from bc4 (the 1st teardown flag): the
-        // suppressed quit-save that would pump bc4->3 and set 0x5d never runs, so we supply the
-        // ending-request input directly. Gate on the exact stuck signature + a sustained streak so a
-        // healthy load (leaves 18 in a few frames) never trips it. The same signature appears after
-        // Continue/SetState5 during AUTOLOAD_HANDOFF (run samechar-3x-settledgate-20260719-053409), so
-        // the recovery covers the whole active switch phase. It never runs at boot idle: setting 0x5d
-        // outside an active switch tears down the boot world. ENDING_REQUEST_SET_COUNT is the semaphore.
-        if let Some(md) = menudata {
+        // Frozen-MoveMapStep diagnostic. A cross-character switch's return-title suppresses the
+        // quit-save, so none of cVar10's inputs (b7c/b7d/force/warp/rt5d) are set, the advancer
+        // 0x140afbeb0 never writes menuData+0x5e=1, and the old world's MoveMapStep child can park at
+        // STEP_MoveMap(18) with the InGameStep parent waiting on MoveMapStep+0x48 != -1. This mod does
+        // not force menuData+0x5d to walk it out (not the vanilla path); it only logs the frozen
+        // signature, throttled. Fires only at mms18 with the player present and ig_d8 pending, so
+        // healthy loads stay quiet.
+        if menudata.is_some() {
             let quickload_phase = SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst);
             let active_switch_phase =
                 quickload_phase >= SYSTEM_QUIT_QUICKLOAD_PHASE_RETURN_TITLE_REQUESTED;
-            // FINALIZE-forcing disabled (user 2026-07-21): see the in-world FINALIZE drive above -- the
-            // menuData+0x5d finalize-forcing is not the vanilla path; disable it so the load follows vanilla.
-            const FINALIZE_FORCING_ENABLED: bool = false;
-            let stuck_mms18 = FINALIZE_FORCING_ENABLED
-                && active_switch_phase
+            if mms_step == MOVEMAPSTEP_STEP_MOVEMAP_INDEX
+                && player_present
                 && ig_d8 == INGAMESTEP_REQUEST_CODE_MOVEMAP_PENDING
-                && mms_step == MOVEMAPSTEP_STEP_MOVEMAP_INDEX
-                && md_5e == 0
-                && md_5d == 0
-                && mms_b7c1 == 1
-                && mms_blocks > 0;
-            if stuck_mms18 {
-                let streak = ENDING_REQUEST_STALL_STREAK.fetch_add(1, Ordering::SeqCst) + 1;
-                if streak >= ENDING_REQUEST_STALL_RELEASE_FRAMES
-                    && ENDING_REQUEST_SET
-                        .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-                        .is_ok()
-                {
-                    let n = ENDING_REQUEST_SET_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-                    // Drive rt5d=1 -- the non-warp finalize input load1 uses. Run 20260720-101944: LOAD1 completes
-                    // mms18->19(cleanup)->20(finish) with rt5d/end5e=1 and warp=0, while LOAD2 arrives at
-                    // mms18 with all cVar10 inputs 0 (warp consumed + our handoff over-cleared 0x5d/0x5e)
-                    // and freezes at finalize case 0 (present but frozen; 463 move-input frames, 4 moved).
-                    // Setting menuData+0x5d=1 makes the advancer 0x140afbeb0 compute cVar10=1 and write
-                    // 0x5e=1, walking the child 18->19->20 the same non-warp way load1 does -- no case-8
-                    // re-warp (warp stays native-owned/cleared, so no warp-reload teardown loop). The
-                    // ending-latch-residual-clear below clears rt5d the frame mms leaves 18, preventing the
-                    // ~4s CheckReturnToTitle bounce. One-shot per stall (ENDING_REQUEST_SET latch).
-                    unsafe {
-                        *((md + CS_MENU_DATA_RETURN_TITLE_REQUEST_5D_OFFSET) as *mut u8) = 1;
-                    }
+            {
+                let w = ENDING_REQUEST_WHYNOT_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+                let epoch_dbg =
+                    SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst);
+                if w <= 40 || w.is_multiple_of(10) {
                     append_autoload_debug(format_args!(
-                        "MMS18 RT5D DRIVE #{n}: drove menuData+0x5d=1 at mms18 stall (streak={streak} phase={quickload_phase} end5e=0 rt5d=0 b7c1=1 blocks={mms_blocks}) -- non-warp finalize driver (load1 path); warp left native-owned"
-                    ));
-                }
-            } else {
-                // Why-not diagnostic: load2 sits frozen at mms18/finalize-0 but the rt5d drive above did
-                // not fire, so one of stuck_mms18's sub-conditions is false. Log each one (throttled);
-                // b7c1==1/blocks>0 come from the cross-char switch stall and may not hold for the
-                // boot-reload freeze. Fires only at the
-                // frozen mms18 signature (present, ig_d8 pending) so healthy loads stay quiet.
-                if mms_step == MOVEMAPSTEP_STEP_MOVEMAP_INDEX
-                    && player_present
-                    && ig_d8 == INGAMESTEP_REQUEST_CODE_MOVEMAP_PENDING
-                {
-                    let w = ENDING_REQUEST_WHYNOT_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-                    let epoch_dbg =
-                        SYSTEM_QUIT_CONTINUE_CONFIRM_FRESH_DESER_COUNT.load(Ordering::SeqCst);
-                    if w <= 40 || w.is_multiple_of(10) {
-                        append_autoload_debug(format_args!(
-                            "MMS18 RT5D DRIVE WHY-NOT #{w} epoch={epoch_dbg}: stuck_mms18=false at frozen mms18 -- active_switch={active_switch_phase}(phase={quickload_phase}) ig_d8={ig_d8} md_5e={md_5e} md_5d={md_5d} b7c1={mms_b7c1} blocks={mms_blocks} (drive needs active_switch && ig_d8==1 && md_5e==0 && md_5d==0 && b7c1==1 && blocks>0)"
-                        ));
-                    }
-                }
-                ENDING_REQUEST_STALL_STREAK.store(0, Ordering::SeqCst);
-                if ENDING_REQUEST_SET.load(Ordering::SeqCst) == 1
-                    && mms_step != MOVEMAPSTEP_STEP_MOVEMAP_INDEX
-                {
-                    ENDING_REQUEST_SET.store(0, Ordering::SeqCst);
-                    append_autoload_debug(format_args!(
-                        "MMS18 NATIVE-WARP OBSERVE: cached mms left step 18 (mms_step={mms_step}); native owns warp_requested autoclear"
+                        "MMS18 FROZEN #{w} epoch={epoch_dbg}: at frozen mms18 -- active_switch={active_switch_phase}(phase={quickload_phase}) ig_d8={ig_d8} md_5e={md_5e} md_5d={md_5d} b7c1={mms_b7c1} blocks={mms_blocks}"
                     ));
                 }
             }
@@ -1829,8 +1766,7 @@ pub unsafe fn product_core_autoload_tick(module_base: usize, slot: i32, tick: u6
         {
             if b80_now == FULLREAD_B80_RESIDENT {
                 unsafe {
-                    *((gm + GAME_MAN_SAVE_STATE_B80_OFFSET) as *mut i32) =
-                        GAME_MAN_SAVE_STATE_IDLE;
+                    *((gm + GAME_MAN_SAVE_STATE_B80_OFFSET) as *mut i32) = GAME_MAN_SAVE_STATE_IDLE;
                 }
             }
             let mut cleared_save = false;
@@ -1937,8 +1873,8 @@ pub unsafe fn product_core_autoload_tick(module_base: usize, slot: i32, tick: u6
                 && ig_d8 == INGAMESTEP_REQUEST_CODE_MOVEMAP_PENDING
                 && menu_job == 0;
             if stale_shape {
-                let held = SWITCH_PHASE_TITLE_OWNER_SEEN_STALE_TICKS.fetch_add(1, Ordering::SeqCst)
-                    + 1;
+                let held =
+                    SWITCH_PHASE_TITLE_OWNER_SEEN_STALE_TICKS.fetch_add(1, Ordering::SeqCst) + 1;
                 if held == SWITCH_PHASE_TITLE_OWNER_SEEN_STALE_TICK_THRESHOLD {
                     SYSTEM_QUIT_QUICKLOAD_PHASE
                         .store(SYSTEM_QUIT_QUICKLOAD_PHASE_IDLE, Ordering::SeqCst);
@@ -2243,7 +2179,11 @@ pub unsafe fn product_core_autoload_tick(module_base: usize, slot: i32, tick: u6
             // and only that shape is honest: `Some(true)` needs one true term, `Some(false)`
             // needs every term readable and false.
             let bvar5_est = {
-                let terms = [dsg_should_save, dsg_b73_save_pending, dsg_b78.map(|b78| b78 != -1)];
+                let terms = [
+                    dsg_should_save,
+                    dsg_b73_save_pending,
+                    dsg_b78.map(|b78| b78 != -1),
+                ];
                 if terms.contains(&Some(true)) {
                     Some(true)
                 } else if terms.iter().all(|term| *term == Some(false)) {
@@ -2741,17 +2681,7 @@ pub unsafe fn product_core_autoload_tick(module_base: usize, slot: i32, tick: u6
                 ready.menu_opened_latch
             ));
         }
-        // After menu-open (a40==1): commit the load. Default = the proven native Continue char-load
-        // (the unchanged block below). The default-off ProfileSelect load flow instead fires the
-        // Load-Game row to open a live ProfileLoadDialog (the render context in which the profile
-        // renderer's per-slot refresh gate is satisfied), holds for the portrait render, then drives
-        // the same STAGE2 commit. `profile_select_load_flow_enabled()` is a compile-time const, so
-        // when off this branch is dead-code-eliminated and execution falls through to the unchanged
-        // Continue path below (byte-identical).
-        if profile_select_load_flow_enabled() {
-            unsafe { product_profile_select_load_flow(owner, module_base, slot, tick) };
-            return true;
-        }
+        // After menu-open (a40==1): commit the load through the native Continue char-load below.
         // Force live profile render (diagnostic, default-off): at the open main menu kick the live
         // character-model build + capture the rendered gx so the now-loading forge can display the
         // real head. One-shot; the build takes ~133ms (run 130619) and the teardown-spare hook keeps

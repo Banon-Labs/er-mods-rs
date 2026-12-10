@@ -54,8 +54,7 @@ use crate::{
     TITLE_OWNER_SCAN_START_ADDRESS, TITLE_STATE_OWNER_GONE, append_autoload_debug,
     append_continue_trace, b80_mount_trace_summary, decode_thunk_hop, functor_chain_hits_factory,
     game_module_base, own_stepper_enter_s2_phase, product_autoload_enabled,
-    profile_select_load_flow_enabled, record_continue_candidate, safe_read_usize,
-    trace_callers_summary, trace_first_game_caller_rva,
+    record_continue_candidate, safe_read_usize, trace_callers_summary, trace_first_game_caller_rva,
 };
 
 /// Forward a captured menu-UI call through its trampoline. Uniform 4-arg fastcall: the
@@ -704,20 +703,11 @@ pub(crate) unsafe extern "system" fn cap_dialog_factory_hook(
             )
     {
         OWN_STEPPER_DIALOG.store(ret, Ordering::SeqCst);
-        // Reached only with OWN_STEPPER_TITLE_FIRED set (never on the native Continue commit). Gate
-        // off: latch the dialog and enter STAGE2 activate. ProfileSelect load flow on: hold at
-        // PHASE_MENU so the flow captures the portrait first and drives STAGE2 itself.
-        if !profile_select_load_flow_enabled() {
-            own_stepper_enter_s2_phase(OWN_STEPPER_PHASE_S2_ACTIVATE);
-        }
+        // Reached only with OWN_STEPPER_TITLE_FIRED set (never on the native Continue commit):
+        // latch the dialog and enter STAGE2 activate.
+        own_stepper_enter_s2_phase(OWN_STEPPER_PHASE_S2_ACTIVATE);
         append_autoload_debug(format_args!(
-            "product-core-autoload: native TitleTopDialog Load-Game factory returned ProfileLoadDialog=0x{ret:x} vt=0x{ret_vt:x}; captured by factory hook (profile_select_flow={} -> {})",
-            profile_select_load_flow_enabled(),
-            if profile_select_load_flow_enabled() {
-                "HOLD at MENU for portrait"
-            } else {
-                "STAGE2 ACTIVATE"
-            }
+            "product-core-autoload: native TitleTopDialog Load-Game factory returned ProfileLoadDialog=0x{ret:x} vt=0x{ret_vt:x}; captured by factory hook -> STAGE2 ACTIVATE"
         ));
     }
     ret

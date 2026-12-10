@@ -12,13 +12,6 @@ use super::*;
 pub(crate) fn product_autoload_enabled() -> bool {
     PRODUCT_AUTOLOAD_ARMED.load(Ordering::SeqCst) == OWN_STEPPER_CALL_INC
 }
-/// Compile-time gate (default off) for the ProfileSelect load flow. Off, `product_core_autoload_tick`
-/// takes the native Continue commit. On, it opens a live `ProfileLoadDialog` from the title's
-/// Load-Game row (the context in which `ProfileSummary->saveSlotsStates[slot]` lets the portrait
-/// refresh), holds the commit until the portrait is captured, then runs the same STAGE2 commit.
-pub(crate) fn profile_select_load_flow_enabled() -> bool {
-    PROFILE_SELECT_LOAD_FLOW_ENABLED
-}
 /// True on native Windows (Wine's `ntdll` exports `wine_get_version`). Cached. Driving the game's
 /// offscreen model render mid-load crashes the strict native D3D12 driver (2026-07-15).
 pub(crate) fn is_native_windows() -> bool {
