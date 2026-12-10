@@ -9,8 +9,8 @@ name = "er_game_base"
 
 # Tier A (default) is ZERO external deps: fault-safe RAM readers, game base/rva
 # resolution, and the stable singleton RVA/offset table are all implemented over
-# raw `#[link(name = "kernel32")]` externs (mirroring the zero-dep mini-DLLs
-# er-reload-trace / er-input-harness) so the cross-compile stays lean.
+# raw kernel32 externs so the cross-compile stays lean. The mini-DLLs
+# (er-reload-trace, er-input-harness, er-crash-logging) read game memory through it.
 #
 # Tier B (`game-types`) re-exports the typed eldenring / fromsoftware-shared
 # accessors. It is cfg(windows)-gated so host-only tool crates and cargo

@@ -191,16 +191,6 @@ pub(crate) fn judge(kind: EntryKind, opening: &[u8], needed: u32) -> Result<(), 
     }
 }
 
-/// Read a little-endian `u32` from the running process, fault-safe.
-#[cfg(windows)]
-fn read_u32(address: usize) -> Option<u32> {
-    let mut raw = [0u8; 4];
-    match unsafe { er_game_base::mem::read_bytes(address, &mut raw) } {
-        true => Some(u32::from_le_bytes(raw)),
-        false => None,
-    }
-}
-
 /// Read a little-endian `u16` from the running process, fault-safe.
 #[cfg(windows)]
 fn read_u16(address: usize) -> Option<u16> {
@@ -216,7 +206,8 @@ fn read_u16(address: usize) -> Option<u16> {
 #[cfg(windows)]
 fn function_table() -> Option<(usize, usize)> {
     let base = er_game_base::mem::game_module_base().ok()?;
-    let pe = base + read_u32(base + DOS_PE_OFFSET_FIELD)? as usize;
+    let pe =
+        base + unsafe { er_game_base::mem::safe_read_u32(base + DOS_PE_OFFSET_FIELD) }? as usize;
     let mut signature = [0u8; PE_SIGNATURE.len()];
     if !unsafe { er_game_base::mem::read_bytes(pe, &mut signature) } || signature != PE_SIGNATURE {
         return None;
@@ -232,8 +223,8 @@ fn function_table() -> Option<(usize, usize)> {
     if entry + DATA_DIRECTORY_ENTRY_LEN > optional_size {
         return None;
     }
-    let table_rva = read_u32(optional + entry)? as usize;
-    let table_size = read_u32(optional + entry + 4)? as usize;
+    let table_rva = unsafe { er_game_base::mem::safe_read_u32(optional + entry) }? as usize;
+    let table_size = unsafe { er_game_base::mem::safe_read_u32(optional + entry + 4) }? as usize;
     if table_rva < FIRST_SECTION_RVA || table_size < RUNTIME_FUNCTION_LEN {
         return None;
     }

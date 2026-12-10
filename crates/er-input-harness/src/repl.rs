@@ -95,8 +95,9 @@ use windows::Win32::System::Memory::{
     MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
 };
 
+use er_game_base::mem::safe_read_usize;
+
 use crate::log::harness_log;
-use crate::win32::read_usize;
 
 /// How often the command file is consulted. A file read every frame would be a syscall per frame for
 /// a path that is idle almost always; 12 frames is a fifth of a second at 60fps and still costs the
@@ -136,9 +137,9 @@ fn log_picker_cursor(prefix: &str) {
         return;
     }
     let grid = dialog + PROFILE_DIALOG_CURSOR_GRID_A38_OFFSET;
-    let cursor = unsafe { read_usize(grid + GRID_CONTROL_SELECTED_D4_OFFSET) }
+    let cursor = unsafe { safe_read_usize(grid + GRID_CONTROL_SELECTED_D4_OFFSET) }
         .map_or(-1, |v| (v & 0xffff_ffff) as i32);
-    let bound = unsafe { read_usize(dialog + PROFILE_DIALOG_SLOT_BOUND_B08_OFFSET) }
+    let bound = unsafe { safe_read_usize(dialog + PROFILE_DIALOG_SLOT_BOUND_B08_OFFSET) }
         .map_or(-1, |v| (v & 0xffff_ffff) as i32);
     harness_log!(
         "repl: {prefix} PICKER dialog=0x{dialog:x} grid=0x{grid:x} cursor={cursor} bound={bound}"
@@ -222,7 +223,7 @@ fn advance_hold(_base: usize) -> bool {
     // than while the key is still down.
     let (_, hits, _) = grid_instances(DEFAULT_MAX_HITS);
     for hit in &hits {
-        let selected = unsafe { read_usize(hit + GRID_CONTROL_SELECTED_D4_OFFSET) }
+        let selected = unsafe { safe_read_usize(hit + GRID_CONTROL_SELECTED_D4_OFFSET) }
             .map_or(-1, |v| (v & 0xffff_ffff) as i32);
         harness_log!("repl: after-release GridControl 0x{hit:x} selected_cell={selected}");
     }
@@ -400,7 +401,9 @@ fn picker_cursor() -> i32 {
         return i32::MIN;
     }
     unsafe {
-        read_usize(dialog + PROFILE_DIALOG_CURSOR_GRID_A38_OFFSET + GRID_CONTROL_SELECTED_D4_OFFSET)
+        safe_read_usize(
+            dialog + PROFILE_DIALOG_CURSOR_GRID_A38_OFFSET + GRID_CONTROL_SELECTED_D4_OFFSET,
+        )
     }
     .map_or(i32::MIN, |v| (v & 0xffff_ffff) as i32)
 }
@@ -488,7 +491,7 @@ fn advance_sweep(_base: usize) -> bool {
     let cells: Vec<(usize, i32)> = hits
         .iter()
         .map(|hit| {
-            let cell = unsafe { read_usize(hit + GRID_CONTROL_SELECTED_D4_OFFSET) }
+            let cell = unsafe { safe_read_usize(hit + GRID_CONTROL_SELECTED_D4_OFFSET) }
                 .map_or(-1, |v| (v & 0xffff_ffff) as i32);
             (*hit, cell)
         })
@@ -642,7 +645,7 @@ fn run_command(base: usize, line: &str) {
             let count = parse_usize(parts.next()).unwrap_or(8).min(MAX_READ_QWORDS);
             for index in 0..count {
                 let at = address + index * 8;
-                match unsafe { read_usize(at) } {
+                match unsafe { safe_read_usize(at) } {
                     Some(value) => {
                         harness_log!("repl:   [0x{at:x}] +0x{:<4x} = 0x{value:x}", index * 8)
                     }
@@ -658,7 +661,7 @@ fn run_command(base: usize, line: &str) {
                 if capped { " (CAPPED)" } else { "" }
             );
             for hit in &hits {
-                let selected = unsafe { read_usize(hit + GRID_CONTROL_SELECTED_D4_OFFSET) }
+                let selected = unsafe { safe_read_usize(hit + GRID_CONTROL_SELECTED_D4_OFFSET) }
                     .map_or(-1, |v| (v & 0xffff_ffff) as i32);
                 harness_log!("repl:   GridControl 0x{hit:x} selected_cell={selected}");
             }
@@ -683,7 +686,7 @@ fn run_command(base: usize, line: &str) {
             // pointer write gets scored as ineffective when it actually worked for one frame.
             let (_, hits, _) = grid_instances(DEFAULT_MAX_HITS);
             for hit in &hits {
-                let selected = unsafe { read_usize(hit + GRID_CONTROL_SELECTED_D4_OFFSET) }
+                let selected = unsafe { safe_read_usize(hit + GRID_CONTROL_SELECTED_D4_OFFSET) }
                     .map_or(-1, |v| (v & 0xffff_ffff) as i32);
                 harness_log!("repl:   GridControl 0x{hit:x} selected_cell={selected}");
             }

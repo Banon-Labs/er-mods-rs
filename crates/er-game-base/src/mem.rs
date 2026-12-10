@@ -406,6 +406,30 @@ pub unsafe fn safe_read_u16(addr: usize) -> Option<u16> {
     }
 }
 
+/// Fault-tolerant u32 read (None on unmapped memory).
+///
+/// # Safety
+///
+/// As [`safe_read_usize`]: no precondition on `addr`; the caller owns the bytes' meaning.
+pub unsafe fn safe_read_u32(addr: usize) -> Option<u32> {
+    let mut value: u32 = 0;
+    let mut read: usize = ZERO;
+    let ok = unsafe {
+        ReadProcessMemory(
+            CURRENT_PROCESS_PSEUDO_HANDLE,
+            addr as *const c_void,
+            &mut value as *mut u32 as *mut c_void,
+            core::mem::size_of::<u32>(),
+            &mut read,
+        )
+    };
+    if ok != RPM_FALSE && read == core::mem::size_of::<u32>() {
+        Some(value)
+    } else {
+        None
+    }
+}
+
 /// Page granularity for [`safe_read_cstr`]'s walk. Mapping is per-page, so a page is either
 /// readable in full or not at all -- which is what makes a page-bounded chunk the largest read
 /// that cannot fail merely because of where the string happens to sit.

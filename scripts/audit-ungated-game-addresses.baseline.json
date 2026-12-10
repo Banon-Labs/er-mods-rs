@@ -31,7 +31,7 @@
       "expr": "base + table_rva",
       "sinks": ["STORE"],
       "count": 1,
-      "reason": "table_rva is the exception directory's rva, read out of the running image's own optional header (read_u32(optional + entry), with the entry bounds-checked against the size the COFF header declares and the rva checked against the first section), so it describes the running build on every build. It is the .pdata the *_runtime_derived hook APIs audit against."
+      "reason": "table_rva is the exception directory's rva, read out of the running image's own optional header (safe_read_u32(optional + entry), with the entry bounds-checked against the size the COFF header declares and the rva checked against the first section), so it describes the running build on every build. It is the .pdata the *_runtime_derived hook APIs audit against."
     },
     {
       "file": "crates/er-input-harness/src/rtti.rs",
