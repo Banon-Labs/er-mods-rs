@@ -8447,20 +8447,25 @@ def selftest_synthetic(check):
               and set(memory_now()) == {'pid', 'rss', 'hwm'} and last_['memos'] == {'fake._MEMO': [2, 48]}
               and last_['item'] == 'k2')
         # One mapped block freed raises glibc's mmap threshold past 160 KB, so the next ones come
-        # from the heap, and the small blocks kept between them stop it shrinking from its top.
+        # from the heap. Every other array in address order is freed and the highest one kept, so
+        # each freed block lies below a live one: free() hands back only the heap's top, so these
+        # stay resident until release_heap. Small blocks allocated between them did not separate
+        # them: with 32 MB free in 507 holes at this point of the selftest, the small blocks were
+        # cut from the holes, the arrays above the old top freed into it, and free() itself cut the
+        # arena from 319 MB to 45.
         np.ones(20000)
-        held_, pins_ = [], []
-        for _ in range(2000):
-            held_.append(np.ones(20000))
-            pins_.append(np.ones(100))
-        before_ = memory_now()['rss']
+        held_ = sorted((np.ones(20000) for _ in range(2000)), key=lambda a: a.ctypes.data)
+        kept_, gone_ = held_[1::2], held_[0::2]
         del held_
+        before_ = memory_now()['rss']
+        del gone_
         freed_ = memory_now()['rss']
         release_heap()
         trimmed_ = memory_now()['rss']
-        check(f'31. 2,000 freed arrays of 160 KB stay resident until the heap is handed back '
-              f'({before_ >> 20} MB held, {freed_ >> 20} freed, {trimmed_ >> 20} after release_heap)',
-              trimmed_ < freed_ - (200 << 20))
+        del kept_
+        check(f'31. 1,000 arrays of 160 KB freed between live ones stay resident until the heap is handed '
+              f'back ({before_ >> 20} MB held, {freed_ >> 20} freed, {trimmed_ >> 20} after release_heap)',
+              freed_ > before_ - (16 << 20) and trimmed_ < freed_ - (128 << 20))
         sd_ = Path(tmp) / 'x.sets'
         set_ = [('k1', {'net': np.arange(3, dtype=np.float32), 'aims_won': {'target': 0.25}, 'n': np.int64(7)},
                  {0: (np.ones(2), np.zeros(2)), 'line': (np.full(2, np.nan), None)}, [0.1, float('inf')], 'mem'),
