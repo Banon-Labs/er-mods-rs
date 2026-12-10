@@ -1851,6 +1851,9 @@ python3 "$repo_root/scripts/er_mem.py" --selftest
 # The one loader for hyphen-named sibling scripts: caching, the sys.modules key, and refusing a key
 # collision, on probe modules it writes to a temp dir.
 python3 "$repo_root/scripts/er_sibling.py" --selftest
+# The exact-class Elden Ring window lookup, sanity check and Lua focus dispatch, on recorded
+# hyprctl JSON and a stand-in hyprctl in a temp dir.
+python3 "$repo_root/scripts/er_hypr_window.py" --selftest
 python3 "$repo_root/scripts/check-no-lossy-utf8.py"
 # Capitals in a comment name something -- a const, an env var, an acronym, a register, an
 # upstream symbol -- and are never emphasis. All 38,682 shouted English words this tree carried

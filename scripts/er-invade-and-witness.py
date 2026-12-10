@@ -26,7 +26,6 @@ import hashlib
 import importlib.util
 import pathlib
 import queue
-import subprocess
 import sys
 import time
 
@@ -105,8 +104,9 @@ rpc.exports = {
 
 def focus_game() -> None:
     """Addressed by window class alone, so no other window is ever named or listed."""
-    subprocess.run(["hyprctl", "dispatch", 'hl.dsp.focus({ window = "class:steam_app_1245620" })'],
-                   capture_output=True, timeout=10)
+    import er_hypr_window
+
+    er_hypr_window.focus()
 
 
 def wait_for(condition, pad: Pad, deadline: float, frames: int = 30, tries: int = 60) -> bool:

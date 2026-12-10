@@ -25,40 +25,27 @@ import time
 from pathlib import Path
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_hypr_window  # noqa: E402 -- sibling module, found through the line above
+
 WINDOW_CLASS = "steam_app_1245620"
+assert WINDOW_CLASS == er_hypr_window.WINDOW_CLASS
 
-
-def hypr_clients(hyprctl: str) -> list[dict]:
-    try:
-        out = subprocess.run([hyprctl, "clients", "-j"], text=True, capture_output=True, timeout=10).stdout
-        clients = json.loads(out)
-        return [c for c in clients if isinstance(c, dict)]
-    except Exception:
-        return []
+hypr_clients = er_hypr_window.clients
+# unmapped, hidden, bad_geometry: none depends on focus, so a window not yet focused still captures.
+problems = er_hypr_window.problems
 
 
 def find_er(clients: list[dict], pids: set[int] | None = None) -> dict | None:
     """The exact-class window; with `pids` (full-res mode), else the window one of them owns."""
-    for c in clients:
-        if str(c.get("class") or "") == WINDOW_CLASS:
-            return c
+    w = er_hypr_window.first_of_class(clients, WINDOW_CLASS)
+    if w is not None:
+        return w
     if pids:
         for c in clients:
             if c.get("pid") in pids:
                 return c
     return None
-
-
-def problems(w: dict) -> list[str]:
-    p: list[str] = []
-    if w.get("mapped") is False:
-        p.append("unmapped")
-    if w.get("hidden") is True:
-        p.append("hidden")
-    at, size = w.get("at") or [], w.get("size") or []
-    if len(at) != 2 or len(size) != 2 or int(size[0] or 0) <= 0 or int(size[1] or 0) <= 0:
-        p.append("bad_geometry")
-    return p
 
 
 SUMMARY_KEYS = ("class", "at", "size", "mapped", "hidden", "focusHistoryID", "fullscreen")

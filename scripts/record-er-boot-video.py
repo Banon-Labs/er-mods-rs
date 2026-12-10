@@ -42,6 +42,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_hypr_window  # noqa: E402 -- sibling module, found through the line above
 import er_run_lib  # noqa: E402 -- sibling module, found through the line above
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -71,28 +72,10 @@ def runtime_cap_seconds() -> int:
 def hypr_er_window(hyprctl: str) -> dict | None:
     """Return only the exact-class ER client. The full client list is filtered in memory and
     never printed/logged/persisted (privacy: other windows must not leak into artifacts)."""
-    try:
-        out = subprocess.run(
-            [hyprctl, "clients", "-j"], text=True, capture_output=True, timeout=10
-        ).stdout
-        for c in json.loads(out):
-            if isinstance(c, dict) and str(c.get("class") or "") == WINDOW_CLASS:
-                return c
-    except Exception:
-        return None
-    return None
+    return er_hypr_window.first_of_class(er_hypr_window.clients(hyprctl), WINDOW_CLASS)
 
 
-def window_problems(w: dict) -> list[str]:
-    p: list[str] = []
-    if w.get("mapped") is False:
-        p.append("unmapped")
-    if w.get("hidden") is True:
-        p.append("hidden")
-    at, size = w.get("at") or [], w.get("size") or []
-    if len(at) != 2 or len(size) != 2 or int(size[0] or 0) <= 0 or int(size[1] or 0) <= 0:
-        p.append("bad_geometry")
-    return p
+window_problems = er_hypr_window.problems
 
 
 def window_geometry(w: dict) -> str:

@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_hypr_window  # noqa: E402 -- sibling module, found through the line above
 import er_run_lib  # noqa: E402 -- sibling module, found through the line above
 
 
@@ -64,11 +65,7 @@ def find_windows() -> list[dict[str, Any]]:
     hyprctl = hyprctl_path()
     if not hyprctl:
         return []
-    try:
-        clients = json.loads(run([hyprctl, "-j", "clients"]).stdout)
-    except Exception:
-        return []
-    return [c for c in clients if isinstance(c, dict) and c.get("class") == WINDOW_CLASS]
+    return er_hypr_window.of_class(er_hypr_window.clients(hyprctl, SUBPROCESS_TIMEOUT_SECONDS), WINDOW_CLASS)
 
 
 def sane_window(w: dict[str, Any] | None) -> bool:
