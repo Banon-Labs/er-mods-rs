@@ -1088,6 +1088,56 @@ def main() -> int:
         "dropping blob copies must not hide a launch that never returned",
     )
 
+    # (25) Session 1c016547: no_unexplained_running_tasks wants one clause per running task, and the
+    # verbose check counted those clauses, so with six tasks running every closer was halted by one
+    # guard or the other. This 183-char closer, verbatim, halted for its four sentences.
+    six = ("b119aaahg", "b26z99wea", "b1p1h3phn", "bby3l7sqv", "bqhx86usz", "bnl89call")
+    six_running = [typed("Push both branches and watch them.")]
+    for k, tid in enumerate(six):
+        six_running += bg_launch(f"toolu_six{k}", tid)
+    six_running += [assistant_text("Pushing."),
+                    stop_feedback_meta("Background tasks you started are still running")]
+    accounting_closer = (
+        "Blocked on b119aaahg, the xwin type-check. b26z99wea and b1p1h3phn run pre-push suites; "
+        "bby3l7sqv watches them. bqhx86usz watches PR #750's CI. bnl89call reruns the check-31 "
+        "selftest."
+    )
+    expect(
+        "pause-accounting-one-clause-per-running-task-is-clean",
+        six_running + [assistant_text(accounting_closer)],
+        lambda o: o == "",
+        "a blocker plus one short clause per running task is not a verbose pause",
+        live=six, **stop,
+    )
+    padded_recap = (
+        "Blocked on b119aaahg, the xwin type-check. The counter fix moves the hard-false read "
+        "behind the pointer check, which the first plain cargo check could not build. The xwin "
+        "toolchain is what er-build-dlls.sh uses. The offset was eight bytes off from main. "
+        "After it passes I commit, stamp a run and push. "
+        "b26z99wea and b1p1h3phn run pre-push suites."
+    )
+    expect(
+        "pause-padded-with-a-recap-beside-the-accounting-still-flags",
+        six_running + [assistant_text(padded_recap)],
+        lambda o: o.startswith("VERBOSEPAUSE:"),
+        "accounting clauses are free; findings and plans beside them still count",
+        live=six, **stop,
+    )
+    long_clause = (
+        "Blocked on b119aaahg, the xwin type-check of the counter fix, which moves the hard-false "
+        "read behind the pointer check because the first plain cargo check could not build the "
+        "Windows target and the struct offset I measured earlier was eight bytes off from main."
+    )
+    expect(
+        "pause-recap-riding-on-one-task-id-still-flags",
+        [typed("Check it.")] + bg_launch("toolu_one", "b119aaahg")
+        + [assistant_text("Checking."), stop_feedback_meta("x"),
+           assistant_text(long_clause + " " + long_clause)],
+        lambda o: o.startswith("VERBOSEPAUSE:"),
+        "a clause past the per-id budget is a recap, counted even though it names a task",
+        live=("b119aaahg",), **stop,
+    )
+
     print(f"idle-hold signal tests passed ({CASES_RUN} cases)")
     return 0
 

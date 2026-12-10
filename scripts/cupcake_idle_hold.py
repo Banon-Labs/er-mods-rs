@@ -89,16 +89,65 @@ HEADING_BULLET_RE = re.compile(r"(?m)^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s)")
 PARAGRAPH_BREAK_RE = re.compile(r"\n\s*\n")
 
 
+# A clause that only accounts for running work -- it names a running task's or a working agent's id
+# and says in a few words what that one does -- is not counted toward the length, the sentence count
+# or the paragraphs. no_unexplained_running_tasks requires one such clause per running task, so with
+# five tasks running a fixed budget halted every closer that satisfied it (session 1c016547: "Blocked
+# on b119aaahg, the xwin type-check. b26z99wea and b1p1h3phn run pre-push suites; bby3l7sqv watches
+# them. bqhx86usz watches the PR's CI. bnl89call reruns the check-31 selftest." halted at 183 chars
+# for its four sentences, and the 363-char form before it the same way). A clause gets
+# ACCOUNT_BUDGET_PER_ID characters for each id it names; a longer one is a recap riding on an id and
+# is counted. Headings and bullets still count wherever they are, a table is not accounting, and once
+# accounting is taken out the rest gets less room than a closer with none: two sentences,
+# ACCOUNTED_REST_MAX characters. Replayed over 30 transcripts (scripts/cupcake_replay.py idle-hold --diff), a 450-char,
+# three-sentence rest let recaps of a fix and status tables through beside the task clauses.
+ACCOUNT_BUDGET_PER_ID = 80
+ACCOUNTED_REST_MAX = 200
+TABLE_ROW_RE = re.compile(r"(?m)^\s*\|.*\|\s*$")
+CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|;\s*|\n+")
+
+
+def running_ids():
+    ids = {t.task_id for t in scan.running_background_tasks(events)}
+    try:
+        ids |= {a.agent_id for a in scan.subagent_states(events) + scan.workflow_states(events)
+                if a.state in ("running", "waiting")}
+    except Exception:
+        pass
+    return {i for i in ids if i}
+
+
+def accounting_only(clause, ids):
+    named = [i for i in ids
+             if re.search(r"(?<![A-Za-z0-9_-])" + re.escape(i) + r"(?![A-Za-z0-9_-])", clause)]
+    return bool(named) and len(clause.strip()) <= ACCOUNT_BUDGET_PER_ID * len(named)
+
+
 def verbose_char_count(text):
     t = text.strip()
     n = len(t)
     if n == 0:
         return None
-    if n > 450:
-        return n
-    if PARAGRAPH_BREAK_RE.search(t):
-        return n
     if HEADING_BULLET_RE.search(t):
+        return n
+    ids = running_ids()
+
+    def says_more(chunk):
+        return any(c.strip() and not accounting_only(c, ids) for c in CLAUSE_SPLIT_RE.split(chunk))
+
+    clauses = [c for c in CLAUSE_SPLIT_RE.split(t) if c.strip()]
+    kept = [c for c in clauses if not accounting_only(c, ids)] if ids else clauses
+    if len(kept) < len(clauses):
+        # Accounting was taken out, so what is left is the blocker and at most one more sentence:
+        # the room the clauses used is not handed back to a recap.
+        rest = "\n".join(kept)
+        sentences = [s for s in re.split(r"[.!?]+(?:\s|$)", rest) if s.strip()]
+        paragraphs = [p for p in PARAGRAPH_BREAK_RE.split(t) if says_more(p)]
+        if (len(rest) > ACCOUNTED_REST_MAX or len(sentences) > 2 or len(paragraphs) > 1
+                or TABLE_ROW_RE.search(t)):
+            return n
+        return None
+    if n > 450 or PARAGRAPH_BREAK_RE.search(t):
         return n
     sentences = [s for s in re.split(r"[.!?]+(?:\s|$)", t) if s.strip()]
     if len(sentences) > 3:
