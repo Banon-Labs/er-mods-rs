@@ -742,7 +742,8 @@ def prompt_at_head(path: str) -> tuple[str, str]:
     For a reader whose own tool call is not on disk yet: in the main session Claude Code writes a
     call's tool_use line only after every PreToolUse hook has returned, and the pending call descends
     from the newest main-chain entry. The walk keeps `last_prompt`'s rules: only an entry
-    `prompt_text` accepts counts, a compaction summary ends the walk, and a repeated uuid refuses.
+    `prompt_text` accepts counts, a compaction summary ends the walk unless it was made inside the
+    turn of the prompt beyond it (`cross_compaction`), and a repeated uuid refuses.
     Moved here 2026-12-05 from `cupcake_tool_miss_report`, so every "last typed prompt" read of a
     tool call (tool_miss_report, task_stop_waiting_agent) comes from this module.
     """
@@ -758,20 +759,39 @@ def prompt_at_head(path: str) -> tuple[str, str]:
             by_uuid[uid] = e
     node = next((e for e in reversed(entries)
                  if isinstance(e.get("uuid"), str) and not e.get("isSidechain")), None)
-    seen: set[str] = set()
+    lookup = _DictLookup(by_uuid)
+    seen: set = set()
+    chain: list[dict] = []
+    crossed = False
     while node is not None:
         uid = node["uuid"]
         if uid in seen:
             break
         seen.add(uid)
+        chain.append(node)
         text = prompt_text(node)
         if text is not None:
+            if crossed:
+                same_turn_or_refuse(node, chain, lookup, COMPACTED)
             return uid, text
         if node.get("type") == "user" and node.get("isCompactSummary"):
-            break
+            # Crossed only inside the turn the compaction was made in (`cross_compaction`).
+            node = cross_compaction(node, chain, seen, lookup)
+            crossed = True
+            continue
         parent = node.get("parentUuid")
         node = by_uuid.get(parent) if isinstance(parent, str) else None
     raise Refused("no message typed by the user precedes this tool call")
+
+
+class _DictLookup:
+    """A uuid -> entry dict read through `TranscriptIndex.get`'s signature (the child is unused)."""
+
+    def __init__(self, by_uuid: dict[str, dict]) -> None:
+        self.by_uuid = by_uuid
+
+    def get(self, uid: object, child: dict | None = None) -> dict | None:
+        return self.by_uuid.get(uid) if isinstance(uid, str) else None
 
 
 def prompt_for_call(path: str, tool_use_id: str, deadline: float) -> tuple[str, str]:
@@ -894,8 +914,11 @@ def walk_back(start: dict, by_uuid) -> tuple[str, str, list[dict]] | None:
     None when the walk reaches a parent the transcript does not hold yet. Raises Refused at a root,
     a loop or a compaction summary, where the conversation ends without one; at a root or a summary
     the refusal names an accepted `authorize <sha>` suggestion the walk passed (`suggestion_reason`).
+    A summary made inside the turn the walk is in is crossed instead, and the prompt found beyond it
+    counts only when it opened that turn (`cross_compaction`, `same_turn_or_refuse`); the chain then
+    holds the entries on both sides of the compaction.
     """
-    node, seen, chain = start, set(), []
+    node, seen, chain, crossed = start, set(), [], False
     while True:
         uid = node.get("uuid")
         if uid in seen:
@@ -904,15 +927,108 @@ def walk_back(start: dict, by_uuid) -> tuple[str, str, list[dict]] | None:
         chain.append(node)
         text = prompt_text(node)
         if text is not None and isinstance(uid, str):
+            if crossed:
+                same_turn_or_refuse(node, chain, by_uuid, COMPACTED)
             return uid, text, chain
         if node.get("type") == "user" and node.get("isCompactSummary"):
-            raise Refused(suggestion_reason(chain) or NO_PROMPT)
+            node = cross_compaction(node, chain, seen, by_uuid)
+            if node is None:
+                raise Refused(suggestion_reason(chain) or NO_PROMPT)
+            crossed = True
+            continue
         parent = node.get("parentUuid")
         if not isinstance(parent, str):
             raise Refused(suggestion_reason(chain) or NO_PROMPT)
         node = by_uuid.get(parent, node)
         if node is None:
             return None
+
+
+# A compaction made inside a turn (measured over the 74 compactions in this project's 60 newest
+# transcripts, session 1c016547 among them): Claude Code writes a root `system` entry with
+# `subtype: compact_boundary`, no `parentUuid` and a `logicalParentUuid` naming the entry the
+# conversation had reached, then a run of `attachment` entries (`compact_file_reference`,
+# `instructions`, `session_context`, `date`), then the `isCompactSummary` user entry. The summary
+# carries the `promptId` of the turn it was made in; every turn's opening entry (a typed prompt, a
+# task notification, a peer message) and every tool result in it carry that turn's own `promptId`,
+# while a `/compact` the user runs is a turn of its own with a new one. So a summary whose
+# `promptId` is that of the typed prompt the walk reaches beyond it, with every entry carrying a
+# `promptId` in between on the same turn, was made inside the turn that prompt opened, and the
+# prompt is still the user's last message. Anything else -- a summary with no `promptId`, another
+# turn in between, a `/compact`, a boundary of any other shape -- ends the walk, as every
+# compaction did before (session 1c016547: the user's `authorize commit` opened a turn, the harness
+# compacted at once, and the commit it paid for was refused as "no message typed by the user since
+# the conversation was last compacted").
+COMPACTED = ("no message typed by the user since the conversation was last compacted in an "
+             "earlier turn")
+COMPACTION_PREAMBLE_LIMIT = 256
+TURN_LOOKBACK_LIMIT = 4096
+
+
+def turn_of(entry: dict) -> str | None:
+    """The `promptId` of the turn an entry was written in, when it carries one."""
+    pid = entry.get("promptId")
+    return pid if isinstance(pid, str) and pid else None
+
+
+def chain_turns(chain: list[dict]) -> set[str]:
+    return {t for e in chain if (t := turn_of(e)) is not None}
+
+
+def cross_compaction(summary: dict, chain: list[dict], seen: set, by_uuid) -> dict | None:
+    """The entry the conversation had reached before the compaction `summary` ends, when the walk
+    may go on to it (the comment above), else None. The entries from the summary back to its
+    boundary are added to `chain` and `seen`."""
+    turn = turn_of(summary)
+    if turn is None or chain_turns(chain) != {turn}:
+        return None
+    node = summary
+    for _ in range(COMPACTION_PREAMBLE_LIMIT):
+        parent = node.get("parentUuid")
+        if not isinstance(parent, str):
+            return None
+        node = by_uuid.get(parent, node)
+        if node is None or node.get("uuid") in seen:
+            return None
+        if node.get("type") == "system" and node.get("subtype") == "compact_boundary":
+            logical = node.get("logicalParentUuid")
+            if node.get("parentUuid") is not None or not isinstance(logical, str):
+                return None
+            seen.add(node.get("uuid"))
+            chain.append(node)
+            return by_uuid.get(logical, node)
+        if node.get("type") != "attachment" or turn_of(node) not in (None, turn):
+            return None
+        seen.add(node.get("uuid"))
+        chain.append(node)
+    return None
+
+
+def same_turn_or_refuse(prompt: dict, chain: list[dict], by_uuid, reason: str) -> None:
+    """Refuse unless the walk that crossed a compaction found a prompt of the summary's turn.
+
+    A `type: user` prompt carries its turn's `promptId`. A message typed while a turn ran reaches
+    the chain as a `queued_command` attachment with none (50 of 50 measured), so its turn is that of
+    the nearest older entry carrying one; those entries are added to `chain`, so that
+    `TranscriptIndex.covers` judges them too.
+    """
+    own = turn_of(prompt)
+    if own is None and prompt.get("type") == "attachment":
+        node, seen = prompt, {prompt.get("uuid")}
+        for _ in range(TURN_LOOKBACK_LIMIT):
+            parent = node.get("parentUuid")
+            if not isinstance(parent, str):
+                break
+            node = by_uuid.get(parent, node)
+            if node is None or node.get("uuid") in seen:
+                break
+            seen.add(node.get("uuid"))
+            chain.append(node)
+            own = turn_of(node)
+            if own is not None:
+                break
+    if own is None or chain_turns(chain) != {own}:
+        raise Refused(reason)
 
 
 def suggestion_reason(chain: list[dict]) -> str | None:
