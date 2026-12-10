@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import pathlib
-import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -65,9 +64,9 @@ def main(argv: list[str]) -> int:
 
     # The game throws away injected pad state while its window is unfocused, which looks exactly
     # like a dead injector. The window is addressed by class alone, so no other client is named.
-    subprocess.run(
-        ["hyprctl", "dispatch", 'hl.dsp.focus({ window = "class:steam_app_1245620" })'],
-        capture_output=True, text=True, timeout=10)
+    import er_hypr_window
+
+    er_hypr_window.focus()
 
     import er_frida
 

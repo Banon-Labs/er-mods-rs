@@ -17,7 +17,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
-TARGET_CLASS = "steam_app_1245620"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import er_hypr_window  # noqa: E402 -- sibling module, found through the line above
+
+TARGET_CLASS = er_hypr_window.WINDOW_CLASS
 
 
 
@@ -35,7 +38,10 @@ def hypr_dispatch(expr: str) -> tuple[int, str, str]:
 
 
 def target_windows(window_class: str) -> list[dict[str, Any]]:
-    return [c for c in hypr_json("clients") if c.get("class") == window_class and c.get("mapped") and not c.get("hidden")]
+    # hypr_json raises when hyprctl fails, which this placer wants; the class match is the shared
+    # exact one. Only mapped (truthy, so a missing key counts as unmapped) and unhidden windows move.
+    return [c for c in er_hypr_window.of_class(hypr_json("clients"), window_class)
+            if c.get("mapped") and not c.get("hidden")]
 
 
 def monitor_for(monitors: list[dict[str, Any]], spec: str, window: dict[str, Any] | None) -> dict[str, Any] | None:

@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import pathlib
 import queue
-import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -78,9 +77,9 @@ def main(argv: list[str]) -> int:
     # read and then thrown away -- which looks exactly like a dead injector. Focus it first.
     # This Hyprland build's dispatch is a Lua shim: `hl.dsp.focus` takes a table, and the window
     # is addressed by class alone so no other client is ever named or listed.
-    focus = subprocess.run(
-        ["hyprctl", "dispatch", 'hl.dsp.focus({ window = "class:steam_app_1245620" })'],
-        capture_output=True, text=True, timeout=10)
+    import er_hypr_window
+
+    focus = er_hypr_window.focus()
     print(f"focus: {focus.stdout.strip() or focus.stderr.strip()}", flush=True)
 
     import er_frida

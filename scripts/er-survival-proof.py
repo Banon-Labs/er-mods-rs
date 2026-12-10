@@ -64,6 +64,7 @@ import sys
 import time
 from pathlib import Path
 
+import er_hypr_window
 import er_run_lib
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -262,13 +263,7 @@ def focus_game() -> bool:
         except OSError:
             connection = None
     try:
-        run(
-            [
-                "hyprctl",
-                "dispatch",
-                f'hl.dsp.focus{{window="class:{GAME_HYPR_CLASS}"}}',
-            ]
-        )
+        run(["hyprctl", "dispatch", er_hypr_window.focus_dispatch(GAME_HYPR_CLASS)])
         deadline = time.monotonic() + FOCUS_SETTLE_SECONDS
         while True:
             if active_is_game():

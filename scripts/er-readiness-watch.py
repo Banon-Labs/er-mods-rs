@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import er_hypr_window
 from runtime_timeout_cap import runtime_timeout_cap_seconds
 
 DEFAULT_RUNTIME_PROCESS_PATTERN = r"(?:^|[/\\])(eldenring\.exe|start_protected_game\.exe)(?:\s|$)"
@@ -2055,22 +2056,8 @@ def focus_target_window(window_class: str) -> None:
 
 
 def hypr_windows(window_class: str) -> list[dict[str, Any]]:
-    try:
-        clients = json.loads(
-            subprocess.check_output(
-                ["hyprctl", "clients", "-j"],
-                text=True,
-                timeout=OBSERVATION_SUBPROCESS_TIMEOUT_SECONDS,
-            )
-        )
-    except Exception:
-        return []
-    if not isinstance(clients, list):
-        return []
     matches: list[dict[str, Any]] = []
-    for client in clients:
-        if not isinstance(client, dict):
-            continue
+    for client in er_hypr_window.clients("hyprctl", OBSERVATION_SUBPROCESS_TIMEOUT_SECONDS):
         title = str(client.get("title") or "")
         klass = str(client.get("class") or "")
         if client_is_game_window(client, window_class):
