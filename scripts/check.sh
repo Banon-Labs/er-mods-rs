@@ -257,14 +257,17 @@ if [[ "${ER_CHECK_FORCE:-}" != "1" && "${ER_CHECK_LOCK_HELD:-}" != "1" ]] && com
 		# A /proc scan rather than a process-name search tool: the name-matching tools are
 		# blocked repo-wide because they false-negative on this box's Windows-side processes,
 		# and reading cmdline directly is what the sanctioned helpers do anyway.
+		# Only asked when the holder is dead: a live holder means the lock is not stale whatever
+		# else runs. And read with the mapfile builtin, not `tr | grep`, which forked twice per
+		# process: on a box with 2,650 processes at load 60, that scan alone outran the 30 s a
+		# refused fixture of test-check-sh-accumulates.py is given (pre-push of bb5aa96e).
 		_other_check=0
+		[[ $_holder_live == 1 ]] && _other_check=1
 		for _c in /proc/[0-9]*/cmdline; do
-			[[ -r $_c ]] || continue
+			[[ $_other_check == 1 ]] && break
 			[[ ${_c%/cmdline} == /proc/$$ ]] && continue
-			if grep -q 'scripts/check\.sh' < <(tr '\0' ' ' <"$_c" 2>/dev/null); then
-				_other_check=1
-				break
-			fi
+			mapfile -d '' -t _argv 2>/dev/null <"$_c" || continue
+			[[ " ${_argv[*]} " == *scripts/check.sh* ]] && _other_check=1
 		done
 		if [[ $_holder_live == 0 && $_other_check == 0 ]]; then
 			echo "check.sh: the lock is stale -- ${_holder:-no pid recorded} and no check.sh is running." >&2
