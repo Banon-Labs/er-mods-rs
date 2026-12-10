@@ -215,10 +215,6 @@ pub use er_telemetry_core::counters::PROFILE_SELECT_TABLE_DIAG_LAST;
 /// All ten profile-renderer table slots (bit per slot 0..9): the fully-empty `null_mask` value that
 /// triggers the in-world table rebuild.
 pub const PROFILE_TABLE_ALL_SLOTS_MASK: u32 = (1 << TITLE_PROFILE_SLOT_COUNT) - 1;
-/// Portrait hold: the autoload's load commit (`maybe_fire_tfc_continue`) waits at the main menu,
-/// where the ProfileSelect render context is valid, until the portrait is captured
-/// (`LOADING_BG_PORTRAIT_GX_KEPT`) or `PORTRAIT_HOLD_MAX_TICKS` ticks pass (~60/s, so ~4s).
-pub use er_telemetry_core::counters::PORTRAIT_HOLD_WAIT_TICKS;
 pub use er_telemetry_core::counters::PROFILE_RENDERER_SPARE_HITS;
 /// Fail-soft skips of the native builder: after the repair a slot still held a null entry, so the
 /// original would fault at `[entry+0x754]`. Exposed as `oracle_profileselect_table_guard_skips`.

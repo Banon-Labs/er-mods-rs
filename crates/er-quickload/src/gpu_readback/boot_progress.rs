@@ -1370,20 +1370,13 @@ fn boot_view_switch_confirmed_submilestone() -> (&'static str, usize, usize) {
     boot_view_single_submilestone("SLOT CONFIRMED")
 }
 
-/// Returning to title (reload) sub-progression: the menuData+0x5d teardown request we write, then
-/// the quickload FSM observing the title owner.
+/// Returning to title (reload) sub-progression: the quickload FSM observing the title owner.
 fn boot_view_returning_to_title_submilestone() -> (&'static str, usize, usize) {
     let quick_phase = SYSTEM_QUIT_QUICKLOAD_PHASE.load(Ordering::SeqCst);
-    boot_view_first_pending_substep(&[
-        (
-            ENDING_REQUEST_SET.load(Ordering::SeqCst) != 0,
-            "TEARDOWN REQUEST",
-        ),
-        (
-            quick_phase >= SYSTEM_QUIT_QUICKLOAD_PHASE_TITLE_OWNER_SEEN,
-            "WORLD RELEASED",
-        ),
-    ])
+    boot_view_first_pending_substep(&[(
+        quick_phase >= SYSTEM_QUIT_QUICKLOAD_PHASE_TITLE_OWNER_SEEN,
+        "WORLD RELEASED",
+    )])
 }
 
 /// Sub-progression for the active phase, keyed on phase identity. A phase without RAM granularity
