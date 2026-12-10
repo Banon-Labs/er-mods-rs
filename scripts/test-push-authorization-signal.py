@@ -399,13 +399,18 @@ def measured_instructions(argv: list[str], event: dict) -> tuple[str, float, flo
 
 def measured_best(run) -> tuple[list[str], float, float]:
     """`run()` -> (fields, wall, cpu), repeated up to `LARGE_RUNS` times until one costs under
-    `LARGE_CPU_SECONDS`; the run with the least CPU. `run` must give the same answer each time."""
+    `LARGE_CPU_SECONDS`; the run with the least CPU. `run` must give the same answer each time.
+
+    A run that answered nothing is never the best while one that answered exists, and does not end
+    the loop: a reader killed by its wrapper's timeout on a starved machine prints nothing and has
+    used little CPU, so least-CPU alone picked it (the pre-push run of 516aa9bb, "got []" at 0.24 s
+    CPU over 6.81 s wall). Up to `EMPTY_RETRIES` more runs are spent getting an answer."""
     best = None
-    for _ in range(LARGE_RUNS):
+    for _ in range(LARGE_RUNS + EMPTY_RETRIES):
         result = run()
-        if best is None or result[2] < best[2]:
+        if best is None or (bool(result[0]), -result[2]) > (bool(best[0]), -best[2]):
             best = result
-        if best[2] < LARGE_CPU_SECONDS:
+        if best[0] and best[2] < LARGE_CPU_SECONDS:
             break
     return best
 
