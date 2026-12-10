@@ -233,12 +233,25 @@ class Chain:
 # times the reader's idle CPU time, and `LARGE_CPU_SECONDS`, the signal's cap over 6, keeps that
 # inside the cap. The old readers spent 2.2-2.4 s of CPU on this fixture.
 #
-# CPU time is what the cases bound, not wall, since wall says more about the machine than the
-# reader. Each is judged on the fastest of up to `LARGE_RUNS` runs (`measured_best`), because a
-# busy machine inflates CPU time too, and the fastest run is closest to the reader's own cost.
+# What the cases bound is the reader's own work, not wall, since wall says more about the machine
+# than the reader. Where `perf` can count this process tree's user-space instructions, the bound is
+# that count, `LARGE_INSTRUCTIONS`, because CPU time is inflated by contention too and instructions
+# are not. Measured on this 8-core/16-thread Ryzen 7 5800X at load average 35-37 (cpu pressure some
+# avg10 53-79), 12 runs of the 256 MiB case, half under SCHED_IDLE: 2.757-2.774 G instructions
+# (0.6% apart) and 0.622-0.870 s of CPU (40% apart), the CPU spread coming from the clock
+# (2.95-3.51 GHz against a 4.85 GHz boost) and from IPC (1.02-1.29) as other work shares the core's
+# SMT sibling and caches. A pre-push that failed this case at 0.80 s against 0.75 s was inside that
+# spread, so it was the machine, not the reader. `LARGE_INSTRUCTIONS` leaves the measured count 45%
+# of room for interpreter drift and still fails a reader doing 1.5 times the work; the old readers'
+# 2.2-2.4 s of CPU was about six times the new one's.
+#
+# Without `perf` (CI runners, `perf_event_paranoid` above 2) the bound falls back to CPU time,
+# judged on the fastest of up to `LARGE_RUNS` runs (`measured_best`), the fastest run being
+# closest to the reader's own cost.
 LARGE_TRANSCRIPT_BYTES = 256 * 1024 * 1024
 LARGE_TURN_BYTES = 20 * 1024 * 1024  # longer than the reader's first scanned tail (16 MiB)
 LARGE_CPU_SECONDS = 4.5 / 6
+LARGE_INSTRUCTIONS = 4.0e9
 LARGE_RUNS = 3
 
 # Lines shaped like that file's. It had 73,403 lines with a mean of 2.5 KB, and 40,922 of them
@@ -322,6 +335,10 @@ def append_use(path: Path, c: Chain, tool_use_id: str, command: str) -> None:
         fh.write(json.dumps(c.use(tool_use_id, command)) + "\n")
 
 
+# Attempts for a push command whose signal printed nothing (a killed or crashed reader).
+EMPTY_RETRIES = 3
+
+
 def measured(argv: list[str], event: dict, env: dict | None = None) -> tuple[str, float, float]:
     """Run `argv` on `event`; (stdout, wall seconds, CPU seconds of it and its children)."""
     import resource
@@ -333,6 +350,51 @@ def measured(argv: list[str], event: dict, env: dict | None = None) -> tuple[str
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
     return proc.stdout, wall, cpu
+
+
+_PERF_COUNTS: list[bool] = []
+
+
+def perf_instructions(argv: list[str], stdin: str = "") -> tuple[subprocess.CompletedProcess, float | None]:
+    """`argv` under `perf stat`: (its process, the user-space instructions of its whole tree), the
+    count None where perf cannot count them. perf's report goes to a file of its own, so the
+    child's stdout and stderr are its own."""
+    with tempfile.NamedTemporaryFile(prefix="perf-stat-", suffix=".csv") as report:
+        proc = subprocess.run(["perf", "stat", "-x,", "-o", report.name, "-e", "instructions:u", "--",
+                               *argv], input=stdin, text=True, capture_output=True, timeout=30)
+        for line in Path(report.name).read_text(encoding="utf-8", errors="replace").splitlines():
+            fields = line.split(",")
+            if len(fields) > 2 and fields[2] == "instructions:u":
+                try:
+                    return proc, float(fields[0])
+                except ValueError:
+                    return proc, None  # `<not supported>`, `<not counted>`
+    return proc, None
+
+
+def perf_counts_instructions() -> bool:
+    """Whether `perf` is here and allowed to count this user's instructions (once per run)."""
+    if not _PERF_COUNTS:
+        ok = False
+        if shutil.which("perf"):
+            try:
+                ok = perf_instructions(["true"])[1] is not None
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+        _PERF_COUNTS.append(ok)
+    return _PERF_COUNTS[0]
+
+
+def measured_instructions(argv: list[str], event: dict) -> tuple[str, float, float, float | None]:
+    """`measured`, plus the user-space instructions the run retired (None where perf cannot say)."""
+    import resource
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    started = time.monotonic()
+    proc, instructions = perf_instructions(argv, json.dumps(event))
+    wall = time.monotonic() - started
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+    return proc.stdout, wall, cpu, instructions
 
 
 def measured_best(run) -> tuple[list[str], float, float]:
@@ -387,6 +449,16 @@ class Sandbox:
         out, _, _ = self.run_path(path, tool_use_id, command, **extra)
         return out
 
+    def run_path_counted(self, path: Path, tool_use_id: str,
+                         command: str) -> tuple[list[str], float, float, float | None]:
+        """`run_path` under `perf stat`: (fields, wall, CPU, user-space instructions)."""
+        event = {"session_id": "fixture", "transcript_path": str(path), "cwd": str(self.repo),
+                 "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": tool_use_id,
+                 "tool_input": {"command": command}}
+        out, wall, cpu, instructions = measured_instructions(
+            ["bash", str(self.root / ".cupcake" / "signals" / SIGNAL.name)], event)
+        return (out.strip().split("\t") if out.strip() else []), wall, cpu, instructions
+
     def run_path(self, path: Path, tool_use_id: str, command: str,
                  **extra) -> tuple[list[str], float, float]:
         """The signal on the transcript at `path`: (fields, wall seconds, CPU seconds)."""
@@ -394,8 +466,16 @@ class Sandbox:
                  "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": tool_use_id,
                  "tool_input": {"command": command}}
         event.update(extra)
-        out, wall, cpu = measured(["bash", str(self.root / ".cupcake" / "signals" / SIGNAL.name)],
-                                  event)
+        # The wrapper prints nothing for a command naming a push only when `timeout 4.5` killed the
+        # reader (or it crashed), which a starved machine causes: on pre-push 96dbb99 at load 34-57
+        # "several phrases: each still pays for one push" got [] between two cases that answered.
+        # Ask again rather than report a starved run as a wrong verdict; a reader that never
+        # answers still fails, on the empty result the case then compares.
+        for _ in range(EMPTY_RETRIES):
+            out, wall, cpu = measured(
+                ["bash", str(self.root / ".cupcake" / "signals" / SIGNAL.name)], event)
+            if out.strip() or "push" not in json.dumps(event):
+                break
         return (out.strip().split("\t") if out.strip() else []), wall, cpu
 
     def run_late(self, chain: Chain, tool_use_id: str, command: str, pieces: list[bytes],
@@ -952,21 +1032,32 @@ def parallel_replies(sb: Sandbox) -> None:
 
 
 def large_cases(sb: Sandbox) -> None:
-    """The reader on a transcript the size of a long session, inside `LARGE_CPU_SECONDS`."""
+    """The reader on a transcript the size of a long session, inside `LARGE_INSTRUCTIONS` (or,
+    where perf cannot count, `LARGE_CPU_SECONDS`)."""
     path = sb.dir / "large.jsonl"
     state = sb.root / ".cupcake" / "state" / "push-authorizations.jsonl"
     c = large_transcript(path, f"authorize {sb.tip}")
     size = path.stat().st_size
+    counted = perf_counts_instructions()
     for name, tool_use_id, lands in [("the call's line absent", real_tool_use_id(), False),
                                      ("the call's line present", real_tool_use_id(), True)]:
         state.unlink(missing_ok=True)  # each case is a first push on the reply
         if lands:
             append_use(path, c, tool_use_id, PUSH)
-        out, wall, cpu = measured_best(lambda: sb.run_path(path, tool_use_id, PUSH))
-        expect(f"a {size // 2**20} MiB transcript authorizes ({name})", out, "AUTHORIZED")
-        check(f"a {size // 2**20} MiB transcript costs the reader under {LARGE_CPU_SECONDS:.2f} s "
-              f"of CPU ({name}: {cpu:.2f} s CPU, {wall:.2f} s wall)",
-              cpu < LARGE_CPU_SECONDS, f"{cpu:.2f} s")
+        if counted:
+            out, wall, cpu, instructions = sb.run_path_counted(path, tool_use_id, PUSH)
+            expect(f"a {size // 2**20} MiB transcript authorizes ({name})", out, "AUTHORIZED")
+            check(f"a {size // 2**20} MiB transcript costs the reader under "
+                  f"{LARGE_INSTRUCTIONS / 1e9:.1f} G user-space instructions ({name}: "
+                  f"{(instructions or 0) / 1e9:.2f} G, {cpu:.2f} s CPU, {wall:.2f} s wall)",
+                  instructions is not None and instructions < LARGE_INSTRUCTIONS,
+                  f"{(instructions or 0) / 1e9:.2f} G")
+        else:
+            out, wall, cpu = measured_best(lambda: sb.run_path(path, tool_use_id, PUSH))
+            expect(f"a {size // 2**20} MiB transcript authorizes ({name})", out, "AUTHORIZED")
+            check(f"a {size // 2**20} MiB transcript costs the reader under {LARGE_CPU_SECONDS:.2f} s "
+                  f"of CPU ({name}: {cpu:.2f} s CPU, {wall:.2f} s wall; perf cannot count "
+                  "instructions here)", cpu < LARGE_CPU_SECONDS, f"{cpu:.2f} s")
         check(f"... and answers inside the signal's cap ({name})",
               wall < (signal_cap_seconds() or 0), f"{wall:.2f} s")
     path.unlink()

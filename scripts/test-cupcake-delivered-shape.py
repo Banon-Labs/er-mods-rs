@@ -54,6 +54,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cupcake_eval_harness as harness  # noqa: E402  (the engine argv and event shape)
+import starved_or_hung  # noqa: E402  (an expired eval window judged as hung, spinning or starved)
 
 
 def _pool_width(requested: int) -> int:
@@ -76,37 +77,23 @@ def _pool_width(requested: int) -> int:
     return max(1, min(requested, permitted))
 
 
+# One window of `_run_bounded`, under the 30 second limit in scripts/check-no-timeouts.py.
+EVAL_WINDOW_SECONDS = 25
+
+
 def _run_bounded(args: list[str], **kwargs) -> subprocess.CompletedProcess:
-    """`subprocess.run` under a 25 second cap, retried once when the cap is hit.
+    """`subprocess.run` whose 25 second window, when it expires, is judged rather than trusted.
 
-    One cupcake evaluation takes a second or two, but these calls run from wide pools, and while
-    another check suite loads the machine one of them can wait in the run queue long enough to
-    reach the cap (measured in a pre-push on 2026-10-20: a shim call timed out at 25s while the
-    same test passed alone). One retry absorbs that without raising the cap past the 30 second
-    limit in scripts/check-no-timeouts.py. A second timeout still raises, so a real hang in the
-    engine or in a signal stays red.
-
-    On an oversubscribed machine one retry is not enough: a later pre-push hit the cap twice on
-    one call with the load average at 82 on 16 cores, from work outside this suite, while the
-    same gate passed when run alone. So the attempts grow with the oversubscription
-    (`_attempts`), up to 4; on a machine with spare cores a hang still raises after two.
+    One cupcake evaluation takes a second or two, but these calls run from wide pools under
+    check.sh's SCHED_IDLE, and while other work loads the machine one of them can wait in the run
+    queue past any fixed cap (a pre-push timed a shim call out at 25s while the same test passed
+    alone; a later one hit the cap twice on one call at load 82 on 16 cores). Retries counted
+    from the load average guessed at that; scripts/starved_or_hung.py reads the call's own process
+    tree instead: runnable but short of CPU is starved and waited on, asleep or holding half a
+    core without answering is hung or spinning and raises, so a real hang in the engine or in a
+    signal stays red.
     """
-    for _ in range(_attempts() - 1):
-        try:
-            return subprocess.run(args, timeout=25, **kwargs)
-        except subprocess.TimeoutExpired:
-            pass
-    return subprocess.run(args, timeout=25, **kwargs)
-
-
-def _attempts() -> int:
-    """2, plus one for each whole multiple of the core count the 1-minute load average stands
-    above it, at most 4."""
-    try:
-        load, cores = os.getloadavg()[0], os.cpu_count() or 1
-    except OSError:
-        return 2
-    return 2 + max(0, min(2, int(load // cores) - 1))
+    return starved_or_hung.run(args, window=EVAL_WINDOW_SECONDS, **kwargs)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

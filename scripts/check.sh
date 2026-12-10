@@ -1666,7 +1666,7 @@ python3 "$repo_root/scripts/test-rego-compile-check-signal.py"
 # A forced `git worktree remove` of a worktree holding untracked, modified or target/ output files
 # (2026-12-03, `.worktrees/roar-build`): the reader against throwaway worktrees, then the policy.
 python3 "$repo_root/scripts/cupcake_worktree_remove_dirty.py" --selftest
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_force_remove_dirty_worktree.rego" "$repo_root/.cupcake/tests/no_force_remove_dirty_worktree_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_force_remove_dirty_worktree.rego" "$repo_root/.cupcake/tests/no_force_remove_dirty_worktree_test.rego"
 python3 "$repo_root/scripts/test-untailed-long-run-signal.py"
 python3 "$repo_root/scripts/test-untailed-agent-signal.py"
 python3 "$repo_root/scripts/kitty-tail-agent.py" --selftest
@@ -1679,40 +1679,40 @@ python3 "$repo_root/scripts/test-authorize-run-stamp-signal.py"
 # reader against a throwaway repo with a linked worktree, and the signal through its wrapper.
 python3 "$repo_root/scripts/cupcake_authorize_sha_tip.py" --selftest
 python3 "$repo_root/scripts/test-live-er-run-signal.py"
-opa test "$repo_root/.cupcake/policies/claude/no_ask_without_receiver.rego" "$repo_root/.cupcake/tests/no_ask_without_receiver_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/ready_ask_needs_link.rego" "$repo_root/.cupcake/tests/ready_ask_needs_link_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_ask_without_receiver.rego" "$repo_root/.cupcake/tests/no_ask_without_receiver_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/ready_ask_needs_link.rego" "$repo_root/.cupcake/tests/ready_ask_needs_link_test.rego"
 # The worktree ledger (user directive 2026-12-02: "get in a better habit of tracking these and
 # deleting them when we are done"): the inventory and its removal rules against a throwaway
 # repository, the merge-time Stop guard's classifier and policy, and the SessionStart count.
 python3 "$repo_root/scripts/worktree-ledger.py" --selftest
 python3 "$repo_root/scripts/cupcake_merged_worktree.py" --selftest
-opa test "$repo_root/.cupcake/policies/claude/merged_pr_worktree.rego" "$repo_root/.cupcake/tests/merged_pr_worktree_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/worktree_ledger_context.rego" "$repo_root/.cupcake/tests/worktree_ledger_context_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/merged_pr_worktree.rego" "$repo_root/.cupcake/tests/merged_pr_worktree_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/worktree_ledger_context.rego" "$repo_root/.cupcake/tests/worktree_ledger_context_test.rego"
 # The push escape hatch (user directive 2026-10-07): the signal against fixture transcripts and a
 # throwaway repository, then the policy, then the guard that keeps transcripts unwritten.
 python3 "$repo_root/scripts/test-push-authorization-signal.py"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_any_push.rego" "$repo_root/.cupcake/tests/git_block_any_push_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/transcript_write_guard.rego" "$repo_root/.cupcake/tests/transcript_write_guard_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_any_push.rego" "$repo_root/.cupcake/tests/git_block_any_push_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/transcript_write_guard.rego" "$repo_root/.cupcake/tests/transcript_write_guard_test.rego"
 # The commit and lint gates (user directive 2026-10-17): no commit without the user's
 # `authorize commit`, and no lint or formatter except between that reply and its commit.
 python3 "$repo_root/scripts/test-commit-authorization-signal.py"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_commit_authorization.rego" "$repo_root/.cupcake/tests/git_commit_authorization_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_lint_before_commit.rego" "$repo_root/.cupcake/tests/no_lint_before_commit_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_commit_authorization.rego" "$repo_root/.cupcake/tests/git_commit_authorization_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_lint_before_commit.rego" "$repo_root/.cupcake/tests/no_lint_before_commit_test.rego"
 # A closer that reports finished work as uncommitted ends on `authorize commit` (user correction
 # 2026-12-02): the classifier against real closers and a throwaway repository, then the policy.
 # The one-question classifier it imports goes first, on its own cases.
 python3 "$repo_root/scripts/cupcake_one_question.py" --selftest
 python3 "$repo_root/scripts/cupcake_commit_ask.py" --selftest
-opa test "$repo_root/.cupcake/policies/claude/uncommitted_needs_commit_ask.rego" "$repo_root/.cupcake/tests/uncommitted_needs_commit_ask_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_unexplained_running_tasks.rego" "$repo_root/.cupcake/tests/no_unexplained_running_tasks_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_unclosed_finished_agents.rego" "$repo_root/.cupcake/tests/no_unclosed_finished_agents_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/session_tasks_context.rego" "$repo_root/.cupcake/tests/session_tasks_context_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_unmeasured_estimate.rego" "$repo_root/.cupcake/tests/no_unmeasured_estimate_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_markdown_rule.rego" "$repo_root/.cupcake/tests/no_markdown_rule_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_stop_waiting_agent.rego" "$repo_root/.cupcake/tests/no_stop_waiting_agent_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/rego_must_compile.rego" "$repo_root/.cupcake/tests/rego_must_compile_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_untailed_long_run.rego" "$repo_root/.cupcake/tests/no_untailed_long_run_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_unwatched_ci_claim.rego" "$repo_root/.cupcake/tests/no_unwatched_ci_claim_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/uncommitted_needs_commit_ask.rego" "$repo_root/.cupcake/tests/uncommitted_needs_commit_ask_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_unexplained_running_tasks.rego" "$repo_root/.cupcake/tests/no_unexplained_running_tasks_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_unclosed_finished_agents.rego" "$repo_root/.cupcake/tests/no_unclosed_finished_agents_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/session_tasks_context.rego" "$repo_root/.cupcake/tests/session_tasks_context_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_unmeasured_estimate.rego" "$repo_root/.cupcake/tests/no_unmeasured_estimate_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_markdown_rule.rego" "$repo_root/.cupcake/tests/no_markdown_rule_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_stop_waiting_agent.rego" "$repo_root/.cupcake/tests/no_stop_waiting_agent_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/rego_must_compile.rego" "$repo_root/.cupcake/tests/rego_must_compile_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_untailed_long_run.rego" "$repo_root/.cupcake/tests/no_untailed_long_run_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_unwatched_ci_claim.rego" "$repo_root/.cupcake/tests/no_unwatched_ci_claim_test.rego"
 python3 "$repo_root/scripts/cupcake_ci_running_claim.py" --selftest
 # The runner every last_assistant_* Stop signal hands its work to: a bug in it would silence all of
 # them at once, so its selftest drives real wrappers in a throwaway root (a prelude and a timeout
@@ -1724,25 +1724,25 @@ python3 "$repo_root/scripts/cupcake_replay.py" --selftest
 # A background push or check suite with no Monitor that wakes the agent on a red stage (user
 # 2026-11-25: "not wait until all checks pass before addressing any one of the failing reds").
 python3 "$repo_root/scripts/cupcake_red_stage_watch.py" --selftest
-opa test "$repo_root/.cupcake/policies/claude/no_unwatched_red_stage.rego" "$repo_root/.cupcake/tests/no_unwatched_red_stage_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_unwatched_red_stage.rego" "$repo_root/.cupcake/tests/no_unwatched_red_stage_test.rego"
 # A pull request the session opened or pushed to with nothing watching its CI (CI went
 # red on the merge with main and the user had to say "its failing CI").
 python3 "$repo_root/scripts/cupcake_pr_ci_watch.py" --selftest
-opa test "$repo_root/.cupcake/policies/claude/no_unwatched_pr_ci.rego" "$repo_root/.cupcake/tests/no_unwatched_pr_ci_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_untailed_agent.rego" "$repo_root/.cupcake/tests/no_untailed_agent_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_inline_user_command.rego" "$repo_root/.cupcake/tests/no_inline_user_command_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_authorize_without_run_stamp.rego" "$repo_root/.cupcake/tests/no_authorize_without_run_stamp_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/authorize_sha_not_a_tip.rego" "$repo_root/.cupcake/tests/authorize_sha_not_a_tip_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_unwatched_pr_ci.rego" "$repo_root/.cupcake/tests/no_unwatched_pr_ci_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_untailed_agent.rego" "$repo_root/.cupcake/tests/no_untailed_agent_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_inline_user_command.rego" "$repo_root/.cupcake/tests/no_inline_user_command_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_authorize_without_run_stamp.rego" "$repo_root/.cupcake/tests/no_authorize_without_run_stamp_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/authorize_sha_not_a_tip.rego" "$repo_root/.cupcake/tests/authorize_sha_not_a_tip_test.rego"
 python3 "$repo_root/scripts/test-deferred-offer-signal.py"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_authority_agreement.rego" "$repo_root/.cupcake/policies/claude/no_authority_agreement_reminder.rego" "$repo_root/.cupcake/tests/no_authority_agreement_test.rego" "$repo_root/.cupcake/tests/no_authority_agreement_reminder_test.rego" "$repo_root/.cupcake/policies/claude/idle_hold.rego" "$repo_root/.cupcake/policies/claude/idle_hold_reminder.rego" "$repo_root/.cupcake/tests/idle_hold_test.rego" "$repo_root/.cupcake/tests/idle_hold_reminder_test.rego" "$repo_root/.cupcake/policies/claude/native_ownership_vocab_reminder.rego" "$repo_root/.cupcake/tests/native_ownership_vocab_reminder_test.rego" "$repo_root/.cupcake/policies/claude/block_manual_pgrep.rego" "$repo_root/.cupcake/tests/block_manual_pgrep_test.rego" "$repo_root/.cupcake/policies/claude/bash_elden_ring_launch_guard.rego" "$repo_root/.cupcake/tests/bash_elden_ring_launch_guard_test.rego" "$repo_root/.cupcake/policies/claude/block_askuserquestion_reminder.rego" "$repo_root/.cupcake/tests/block_askuserquestion_reminder_test.rego" "$repo_root/.cupcake/policies/claude/no_stall_on_friction.rego" "$repo_root/.cupcake/tests/no_stall_on_friction_test.rego" "$repo_root/.cupcake/policies/claude/no_unexecuted_promise.rego" "$repo_root/.cupcake/tests/no_unexecuted_promise_test.rego" "$repo_root/.cupcake/policies/claude/wall_of_text.rego" "$repo_root/.cupcake/tests/wall_of_text_test.rego"
-opa test "$repo_root/.cupcake/policies/claude/no_mergeable_without_green_ci.rego" "$repo_root/.cupcake/tests/no_mergeable_without_green_ci_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_main_push.rego" "$repo_root/.cupcake/tests/git_block_main_push_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_main_commit.rego" "$repo_root/.cupcake/tests/git_block_main_commit_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_authority_agreement.rego" "$repo_root/.cupcake/policies/claude/no_authority_agreement_reminder.rego" "$repo_root/.cupcake/tests/no_authority_agreement_test.rego" "$repo_root/.cupcake/tests/no_authority_agreement_reminder_test.rego" "$repo_root/.cupcake/policies/claude/idle_hold.rego" "$repo_root/.cupcake/policies/claude/idle_hold_reminder.rego" "$repo_root/.cupcake/tests/idle_hold_test.rego" "$repo_root/.cupcake/tests/idle_hold_reminder_test.rego" "$repo_root/.cupcake/policies/claude/native_ownership_vocab_reminder.rego" "$repo_root/.cupcake/tests/native_ownership_vocab_reminder_test.rego" "$repo_root/.cupcake/policies/claude/block_manual_pgrep.rego" "$repo_root/.cupcake/tests/block_manual_pgrep_test.rego" "$repo_root/.cupcake/policies/claude/bash_elden_ring_launch_guard.rego" "$repo_root/.cupcake/tests/bash_elden_ring_launch_guard_test.rego" "$repo_root/.cupcake/policies/claude/block_askuserquestion_reminder.rego" "$repo_root/.cupcake/tests/block_askuserquestion_reminder_test.rego" "$repo_root/.cupcake/policies/claude/no_stall_on_friction.rego" "$repo_root/.cupcake/tests/no_stall_on_friction_test.rego" "$repo_root/.cupcake/policies/claude/no_unexecuted_promise.rego" "$repo_root/.cupcake/tests/no_unexecuted_promise_test.rego" "$repo_root/.cupcake/policies/claude/wall_of_text.rego" "$repo_root/.cupcake/tests/wall_of_text_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/policies/claude/no_mergeable_without_green_ci.rego" "$repo_root/.cupcake/tests/no_mergeable_without_green_ci_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_main_push.rego" "$repo_root/.cupcake/tests/git_block_main_push_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_main_commit.rego" "$repo_root/.cupcake/tests/git_block_main_commit_test.rego"
 # A push detached with `setsid`/`nohup`/`&` is severed from the harness: nothing reports its exit,
 # so the result is only found by reading a log by hand. On 2026-09-14 one was not read for 29
 # minutes after it had already failed. The sanctioned shape runs the push in the foreground of a
 # Monitor via scripts/er-push-watched.sh, where the monitor process is the push.
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_detached_push.rego" "$repo_root/.cupcake/tests/git_block_detached_push_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_block_detached_push.rego" "$repo_root/.cupcake/tests/git_block_detached_push_test.rego"
 # The throttle every Monitor pipeline must end in -- cupcake refuses an unthrottled one, because a
 # live log has no natural rate and one backed-off line once notified for minutes. It lived only on
 # an unmerged feature branch until 2026-09-14, so switching the main checkout's branch deleted it
@@ -1752,7 +1752,7 @@ python3 "$repo_root/scripts/monitor-throttle.py" --selftest
 # The shared executed-text decomposition every git guard now reads. It is the one
 # place that decides what counts as executed rather than quoted, so a regression
 # here silently re-opens four guards at once.
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/tests/commands_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/tests/commands_test.rego"
 # Four suites, 89 assertions, written and committed and never executed once (wired 2026-08-31).
 # Among them is every test of the two rules standing between an agent and a root delete. They had
 # no runner at all: not here, not in CI, nowhere. 0.16s for all four -- the cost was never why.
@@ -1769,28 +1769,28 @@ opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/tests/c
 # Positive control (run against copies; .cupcake is not edited): dropping `fi|c|tc` back out of
 # that alternation takes protected_paths_test from pass 73/73 to fail 2/73 and commands_test from
 # 58/58 to fail 3/58. The bypass is genuinely gated, by these suites, now that they run.
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/builtins/protected_paths.rego" "$repo_root/.cupcake/tests/protected_paths_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/edit_no_tmp_scripts_guard.rego" "$repo_root/.cupcake/tests/edit_no_tmp_scripts_guard_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/builtins/protected_paths.rego" "$repo_root/.cupcake/tests/protected_paths_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/edit_no_tmp_scripts_guard.rego" "$repo_root/.cupcake/tests/edit_no_tmp_scripts_guard_test.rego"
 # The write-time half of the comment-caps rule. scripts/check-comment-caps.py is the authority and
 # runs above; this guard refuses the edit while the author still has the sentence in hand. Its
 # negative cases are the load-bearing ones -- it denies a write, so a false positive costs an edit
 # nobody can make -- and the live half runs in test-cupcake-policies.py, because an opa-green
 # policy that cupcake's WASM runtime cannot execute returns nothing and reads as a clean turn.
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/edit_no_comment_caps_guard.rego" "$repo_root/.cupcake/tests/edit_no_comment_caps_guard_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/edit_no_comment_caps_guard.rego" "$repo_root/.cupcake/tests/edit_no_comment_caps_guard_test.rego"
 # The write-time half of the color-spelling ratchet: it refuses an Edit that adds the British
 # spelling outside a quoted span, and never judges a Write, whose previous count it cannot see.
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/edit_color_spelling_guard.rego" "$repo_root/.cupcake/tests/edit_color_spelling_guard_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/edit_color_spelling_guard.rego" "$repo_root/.cupcake/tests/edit_color_spelling_guard_test.rego"
 # The write-time half of check-no-tracker-refs.py: it refuses a Write or Edit that adds a beads id,
 # pull request number or branch name to a whole-line comment, and reads less than the gate.
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/edit_no_tracker_refs_guard.rego" "$repo_root/.cupcake/tests/edit_no_tracker_refs_guard_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_unbacked_claim.rego" "$repo_root/.cupcake/tests/no_unbacked_claim_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_unscoped_state_claim.rego" "$repo_root/.cupcake/tests/no_unscoped_state_claim_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_described_next_step.rego" "$repo_root/.cupcake/tests/no_described_next_step_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_require_runtime_evidence.rego" "$repo_root/.cupcake/tests/git_require_runtime_evidence_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/block_compositor_input_injection.rego" "$repo_root/.cupcake/tests/block_compositor_input_injection_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/gh_pr_title_conventional.rego" "$repo_root/.cupcake/tests/gh_pr_title_conventional_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_repo_network_banners_prompt_context.rego" "$repo_root/.cupcake/tests/no_repo_network_banners_prompt_context_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/require_scoped_cargo.rego" "$repo_root/.cupcake/tests/require_scoped_cargo_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/edit_no_tracker_refs_guard.rego" "$repo_root/.cupcake/tests/edit_no_tracker_refs_guard_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_unbacked_claim.rego" "$repo_root/.cupcake/tests/no_unbacked_claim_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_unscoped_state_claim.rego" "$repo_root/.cupcake/tests/no_unscoped_state_claim_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_described_next_step.rego" "$repo_root/.cupcake/tests/no_described_next_step_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_require_runtime_evidence.rego" "$repo_root/.cupcake/tests/git_require_runtime_evidence_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/block_compositor_input_injection.rego" "$repo_root/.cupcake/tests/block_compositor_input_injection_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/gh_pr_title_conventional.rego" "$repo_root/.cupcake/tests/gh_pr_title_conventional_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/no_repo_network_banners_prompt_context.rego" "$repo_root/.cupcake/tests/no_repo_network_banners_prompt_context_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/require_scoped_cargo.rego" "$repo_root/.cupcake/tests/require_scoped_cargo_test.rego"
 # And the half `opa test` cannot reach. A green policy suite does not mean production-allowed or
 # production-denied: these suites feed raw multi-line text the engine never delivers -- it
 # collapses newlines to spaces outside balanced quoted spans, and the production shim rewrites
@@ -1808,8 +1808,8 @@ python3 "$repo_root/scripts/test-cupcake-delivered-shape.py"
 # These two had test files but no runner: written, committed, and never executed
 # once. Both carried the same wrapper hole as the guards above, and neither test
 # suite could have caught it because neither ever ran.
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_require_fresh_origin_main.rego" "$repo_root/.cupcake/tests/git_require_fresh_origin_main_test.rego"
-opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/builtins/git_block_no_verify.rego" "$repo_root/.cupcake/tests/git_block_no_verify_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/git_require_fresh_origin_main.rego" "$repo_root/.cupcake/tests/git_require_fresh_origin_main_test.rego"
+opa test --timeout 60s "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policies/claude/builtins/git_block_no_verify.rego" "$repo_root/.cupcake/tests/git_block_no_verify_test.rego"
 # ...AND the sweep that makes the ENUMERATION unnecessary (2026-08-31). Every line above names its
 # suite, and that is precisely why four of them sat committed for weeks with no runner anywhere and
 # 89 assertions that had never executed once -- among them every test of the rules standing between

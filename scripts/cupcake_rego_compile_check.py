@@ -65,6 +65,9 @@ REAL_OPA_ENV = "ER_REGO_CHECK_OPA"
 # check is one cupcake start plus one `opa check`, about 0.5 s on this tree; a failing write may need
 # a second one against the unchanged set.
 DEADLINE_SECONDS = 4.2
+# One window of the shim's `opa check`; a starved one gets more (scripts/starved_or_hung.py). Only a
+# caller with a longer deadline than the signal's (the verdict tests) can wait that long.
+SHIM_WINDOW_SECONDS = 25
 COPIED = ("policies", "system", "signals", "rulebook.yml")
 JUDGED_TOP = ("policies", "system")
 
@@ -83,7 +86,20 @@ def shim(argv: list[str]) -> int:
     dirs = [a for a in argv[1:] if os.path.isdir(a) and a != out]
     if not dirs:
         return 2
-    proc = subprocess.run([real, "check", dirs[-1]], capture_output=True, text=True, timeout=10)
+    # The window is judged rather than fixed (scripts/starved_or_hung.py): a fixed 10 s here was
+    # what ended the test's 60 s verdict cases under the policy stage's SCHED_IDLE at load 50, as
+    # "cupcake never reached the project compile", because the shim died on its own timeout without
+    # writing a result (reproduced with an `opa check` held for 11 s). The signal's budget is not
+    # this cap: under a hook the reader kills this whole session at DEADLINE_SECONDS.
+    import starved_or_hung
+
+    try:
+        proc = starved_or_hung.run([real, "check", dirs[-1]], text=True, window=SHIM_WINDOW_SECONDS,
+                                   note=lambda _line: None)
+    except starved_or_hung.NoAnswer as exc:
+        Path(result).write_text(json.dumps({"no_answer": exc.verdict, "detail": exc.detail}),
+                                encoding="utf-8")
+        return 1
     Path(result).write_text(json.dumps({
         "rc": proc.returncode, "output": (proc.stdout + proc.stderr).strip(), "dir": dirs[-1],
     }), encoding="utf-8")
@@ -237,7 +253,7 @@ def compile_set(root: str, writes: dict[str, str], deadline: float) -> tuple[int
             env=env, cwd=str(copy.parent), start_new_session=True,
         )
         try:
-            proc.communicate(json.dumps(event), timeout=remaining)
+            _stdout, stderr = proc.communicate(json.dumps(event), timeout=remaining)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -248,7 +264,13 @@ def compile_set(root: str, writes: dict[str, str], deadline: float) -> tuple[int
         try:
             data = json.loads(result.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            raise Unchecked("cupcake never reached the project compile")
+            tail = " ".join((stderr or "").split())[-300:]
+            raise Unchecked(f"cupcake never reached the project compile (cupcake exit {proc.returncode}"
+                            + (f": {tail})" if tail else ")"))
+        if data.get("no_answer"):
+            # The shim's `opa check` gave no answer in its windows: "starved" is load, "hung" and
+            # "spinning" are not (scripts/starved_or_hung.py).
+            raise Unchecked(f"the check timed out: opa check {data['no_answer']} ({data.get('detail', '')})")
         return int(data.get("rc", 1)), str(data.get("output") or ""), str(data.get("dir") or "")
 
 

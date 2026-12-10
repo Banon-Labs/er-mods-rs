@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signal_test_kit as kit  # noqa: E402  (path set above)
+import starved_or_hung  # noqa: E402  (the cpu pressure reading in a no-verdict note)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIGNAL = REPO_ROOT / ".cupcake" / "signals" / "rego_compile_check.sh"
@@ -122,6 +123,26 @@ def pre(tool: str, tool_input: dict, cwd: str) -> dict:
 ERROR, UNCHECKED, ALLOW = "error", "unchecked", "allow"
 
 
+# A verdict case that comes back `unchecked` because the check ran out of time has no verdict, which
+# is not a wrong one. Under the policy stage's SCHED_IDLE at load 50 that happened to a correct
+# reader. Such a case is run again, up to this many attempts in all. A check the shim found hung or
+# spinning is not load, and fails at once.
+NO_VERDICT_ATTEMPTS = 3
+
+
+def unchecked_reason(out: str) -> str:
+    return out.split("\n", 1)[1].strip() if "\n" in out else ""
+
+
+def ran_out_of_time(out: str) -> bool:
+    """Whether an `unchecked` answer says the check ran out of time while starved, rather than that
+    it hung, spun, or could not run at all."""
+    reason = unchecked_reason(out)
+    if "opa check hung" in reason or "opa check spinning" in reason:
+        return False
+    return "timed out" in reason or "no time left" in reason
+
+
 def verdict(out: str) -> str:
     if out.startswith("REGOCHECK\terror\t"):
         return ERROR
@@ -148,10 +169,23 @@ def main() -> int:
                  setup=None) -> None:
             nonlocal failures, total
             total += 1
-            if setup:
-                setup()
-            out = run_signal(event, env) if env is not None else run_reader(event)
-            got = verdict(out)
+            for attempt in range(1, NO_VERDICT_ATTEMPTS + 1):
+                if setup:
+                    setup()
+                out = run_signal(event, env) if env is not None else run_reader(event)
+                got = verdict(out)
+                if got != UNCHECKED or want == UNCHECKED or not ran_out_of_time(out):
+                    break
+                if attempt < NO_VERDICT_ATTEMPTS:
+                    print(f"note: {name}: no verdict on attempt {attempt} of {NO_VERDICT_ATTEMPTS} "
+                          f"({unchecked_reason(out)}; {starved_or_hung.cpu_pressure()}); running it again",
+                          file=sys.stderr, flush=True)
+            if got == UNCHECKED and want != UNCHECKED and ran_out_of_time(out):
+                failures += 1
+                print(f"FAIL {name}: starved, not a wrong verdict: no verdict in {NO_VERDICT_ATTEMPTS} "
+                      f"attempts, each out of time (last: {unchecked_reason(out)}; "
+                      f"{starved_or_hung.cpu_pressure()})", file=sys.stderr)
+                return
             problems = [] if got == want else [f"want {want}, got {got}"]
             problems += [f"output lacks {s!r}" for s in must if s not in out]
             if problems:
