@@ -1826,7 +1826,12 @@ opa test "$repo_root/.cupcake/system/commands.rego" "$repo_root/.cupcake/policie
 # 0.79s wall for all 662 assertions (3.9s CPU, parallel) against 0.16s for the four lines above, in
 # a suite whose neighbouring delivered-shape gate spends 19.9s. It also produces the 662/662 figure
 # that reports have been quoting from a hand-run command no gate computed.
-opa test "$repo_root/.cupcake/"
+#
+# `--timeout 60s` replaces opa's 5 s per-test deadline. The sweep runs its tests in parallel, so a
+# deadline here times the machine, not the policy: a pre-push went red when
+# test_program_behind_exec_launchers_is_in_the_launched_slot, 78 ms on its own, hit 5 s with the
+# load average at 82 from other work. A rule that really loops still trips 60 s.
+opa test --timeout 60s "$repo_root/.cupcake/"
 # What a local run of this file cannot see by construction. `compression.zstd` is stdlib only
 # from Python 3.14 (PEP 784); the dev box has it, GitHub's ubuntu-latest does not, and
 # scripts/regulation-params.py imported it bare -- so the import blew up at CI and nowhere else,

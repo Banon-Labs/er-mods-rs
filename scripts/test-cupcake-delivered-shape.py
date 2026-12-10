@@ -85,11 +85,28 @@ def _run_bounded(args: list[str], **kwargs) -> subprocess.CompletedProcess:
     same test passed alone). One retry absorbs that without raising the cap past the 30 second
     limit in scripts/check-no-timeouts.py. A second timeout still raises, so a real hang in the
     engine or in a signal stays red.
+
+    On an oversubscribed machine one retry is not enough: a later pre-push hit the cap twice on
+    one call with the load average at 82 on 16 cores, from work outside this suite, while the
+    same gate passed when run alone. So the attempts grow with the oversubscription
+    (`_attempts`), up to 4; on a machine with spare cores a hang still raises after two.
     """
+    for _ in range(_attempts() - 1):
+        try:
+            return subprocess.run(args, timeout=25, **kwargs)
+        except subprocess.TimeoutExpired:
+            pass
+    return subprocess.run(args, timeout=25, **kwargs)
+
+
+def _attempts() -> int:
+    """2, plus one for each whole multiple of the core count the 1-minute load average stands
+    above it, at most 4."""
     try:
-        return subprocess.run(args, timeout=25, **kwargs)
-    except subprocess.TimeoutExpired:
-        return subprocess.run(args, timeout=25, **kwargs)
+        load, cores = os.getloadavg()[0], os.cpu_count() or 1
+    except OSError:
+        return 2
+    return 2 + max(0, min(2, int(load // cores) - 1))
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
