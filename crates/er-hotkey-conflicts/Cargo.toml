@@ -35,6 +35,9 @@ fromsoftware-shared = { path = "../../../fromsoftware-rs/crates/shared" }
 # detour the DirectInput `GetDeviceState` slot, and a fourth private MinHook instance on that
 # prologue would silently disable one of them -- the exact class of bug this DLL reports on.
 er-hook = { path = "../er-hook" }
+# The DirectInput `GetDeviceState` probe those shells resolve the slot with, so this DLL watches
+# the address they detour. Only the probe is called: nothing here installs its suppression.
+er-dinput-suppress-core = { path = "../er-dinput-suppress-core" }
 # The one-imgui-host-per-process arbitration. This DLL never hosts: a diagnostic line is not
 # worth owning the swapchain, so it registers as a GUEST or draws nothing at all.
 er-build-watermark-core = { path = "../er-build-watermark-core" }

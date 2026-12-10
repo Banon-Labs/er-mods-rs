@@ -81,6 +81,9 @@ er-save-redirect = { path = "../er-save-redirect" }
 # ProfileSelect list builder, ...), so EVERY detour it installs must go through
 # `register_union_hook` -- never a bare `MhHook::new`.
 er-hook = { path = "../er-hook" }
+# The keyboard `GetDeviceState` probe the save picker's arrow reader resolves its slot with,
+# shared with every shell that detours that slot. Only the probe is called here.
+er-dinput-suppress-core = { path = "../er-dinput-suppress-core" }
 # Fault-safe RAM readers, game base/rva resolution, typed game bindings.
 er-game-base = { path = "../er-game-base", features = ["game-types"] }
 # The save picker stages ProfileSummary records as browse rows, and the preview hash it compares

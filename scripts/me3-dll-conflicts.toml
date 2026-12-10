@@ -90,7 +90,7 @@ crates/er-net-effects/src/input_suppression.rs:488 `register_shared_hook(keyboar
 dinput_kb_get_state_hook, &DINPUT_KB_GET_STATE_ORIG)`; \
 crates/er-enemynpc-effects/src/hotkey.rs:215 `register_shared_hook(get_state_address, \
 get_device_state_union, &GET_STATE_ORIG)`. All three resolve the slot the same way, through \
-`with_probe_device`/`probe_get_device_state_address` on `GUID_SysKeyboard`."""
+`er_dinput_suppress_core::get_device_state_address(&GUID_SYS_KEYBOARD)`."""
 
 [[shared]]
 a = "er-quickload"
@@ -122,7 +122,7 @@ crates/er-net-effects/src/input_suppression.rs:488 `register_shared_hook(keyboar
 dinput_kb_get_state_hook, &DINPUT_KB_GET_STATE_ORIG)`; \
 crates/er-enemynpc-effects/src/hotkey.rs:215 `register_shared_hook(get_state_address, \
 get_device_state_union, &GET_STATE_ORIG)`. All three resolve the slot the same way, through \
-`with_probe_device`/`probe_get_device_state_address` on `GUID_SysKeyboard`."""
+`er_dinput_suppress_core::get_device_state_address(&GUID_SYS_KEYBOARD)`."""
 
 [[shared]]
 a = "er-net-effects"
@@ -154,7 +154,7 @@ crates/er-net-effects/src/input_suppression.rs:488 `register_shared_hook(keyboar
 dinput_kb_get_state_hook, &DINPUT_KB_GET_STATE_ORIG)`; \
 crates/er-enemynpc-effects/src/hotkey.rs:215 `register_shared_hook(get_state_address, \
 get_device_state_union, &GET_STATE_ORIG)`. All three resolve the slot the same way, through \
-`with_probe_device`/`probe_get_device_state_address` on `GUID_SysKeyboard`."""
+`er_dinput_suppress_core::get_device_state_address(&GUID_SYS_KEYBOARD)`."""
 
 [[shared]]
 a = "er-quickload"
@@ -180,7 +180,7 @@ WHICH KEY any of them is bound to. Its exact `(module, key)` findings come from 
 argument-carrying user32 surfaces instead."""
 evidence = """crates/er-hotkey-conflicts/src/hooks.rs `register_shared_hook_with_budget(keyboard, \
 hook_get_device_state, &DINPUT_GET_STATE_ORIG, ...)`, resolved from the same probe device \
-(`probe_device_state_address` on `GUID_SysKeyboard`, vtable slot 9) as the three shells above."""
+(`er_dinput_suppress_core::get_device_state_address(&GUID_SYS_KEYBOARD)`, vtable slot 9) as the three shells above."""
 
 [[shared]]
 a = "er-net-effects"
@@ -206,7 +206,7 @@ WHICH KEY any of them is bound to. Its exact `(module, key)` findings come from 
 argument-carrying user32 surfaces instead."""
 evidence = """crates/er-hotkey-conflicts/src/hooks.rs `register_shared_hook_with_budget(keyboard, \
 hook_get_device_state, &DINPUT_GET_STATE_ORIG, ...)`, resolved from the same probe device \
-(`probe_device_state_address` on `GUID_SysKeyboard`, vtable slot 9) as the three shells above."""
+(`er_dinput_suppress_core::get_device_state_address(&GUID_SYS_KEYBOARD)`, vtable slot 9) as the three shells above."""
 
 [[shared]]
 a = "er-enemynpc-effects"
@@ -232,7 +232,7 @@ WHICH KEY any of them is bound to. Its exact `(module, key)` findings come from 
 argument-carrying user32 surfaces instead."""
 evidence = """crates/er-hotkey-conflicts/src/hooks.rs `register_shared_hook_with_budget(keyboard, \
 hook_get_device_state, &DINPUT_GET_STATE_ORIG, ...)`, resolved from the same probe device \
-(`probe_device_state_address` on `GUID_SysKeyboard`, vtable slot 9) as the three shells above."""
+(`er_dinput_suppress_core::get_device_state_address(&GUID_SYS_KEYBOARD)`, vtable slot 9) as the three shells above."""
 
 [[shared]]
 a = "er-diag-harness"

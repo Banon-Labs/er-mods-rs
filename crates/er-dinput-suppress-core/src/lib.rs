@@ -38,6 +38,7 @@ mod install;
 
 #[cfg(windows)]
 pub use install::{
+    GUID_SYS_KEYBOARD, GUID_SYS_MOUSE, ProbeError, get_device_state_address,
     install_keyboard_suppression, install_mouse_suppression, keyboard_hook_fires, mouse_hook_fires,
     suppressed_mouse_clicks,
 };
