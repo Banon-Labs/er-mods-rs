@@ -47,15 +47,16 @@ nothing else's.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
-import signal
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import starved_or_hung  # noqa: E402  (an expired eval window judged as hung, spinning or starved)
 
 REPO = Path(__file__).resolve().parents[1]
 SHIM = REPO / "scripts" / "cupcake-hook.sh"
@@ -99,7 +100,7 @@ def event(command: str, mode: str = "default") -> dict:
     }
 
 
-# How long one evaluation may go without the process tree either running or wanting to run.
+# How long one evaluation may go without answering before its process tree is judged.
 #
 # A plain `timeout=25` measured the wrong thing. check.sh puts itself under SCHED_IDLE and idle
 # I/O (scripts/lib/cpu-courtesy.sh), so while anything at normal priority keeps the cores busy
@@ -110,117 +111,33 @@ def event(command: str, mode: str = "default") -> dict:
 # timed out after 25s; idle, the same evaluation takes 0.6s. That is how the policy stage of a
 # multi-branch pre-push went red on 7cbe98b3 and green on every other tip with the same file.
 #
-# So a window that expires is only a hang when the tree also did not want the CPU: no member
-# thread runnable, and almost no CPU consumed in the window. A starved tree has a runnable
-# (`R`) thread and is given another window; a tree blocked on a lock or a pipe is asleep and is killed; a tree
-# spinning in a loop burns CPU and is killed. MAX_STARVED_WINDOWS bounds the waiting.
+# An expired window is judged by scripts/starved_or_hung.py, from the tree's thread states over
+# the window's last seconds and the CPU it got in the whole window: asleep in most samples is
+# hung, half a core held without answering is spinning, and runnable with less than that is
+# starved and given another window, up to MAX_STARVED_WINDOWS. This file's own judge used to be
+# one look at the thread states and a 2 CPU-second line: a starved call that happened to sit
+# between two processes at that instant, or that had been given 2 CPU-seconds without finishing,
+# was killed as hung. A pre-push at load 57 on 16 cores failed here with a bare TimeoutExpired
+# and no starvation note before it.
 EVAL_WINDOW_SECONDS = 25
 MAX_STARVED_WINDOWS = 12
-# Below this much CPU in a full window, the tree was not doing work of its own.
-STARVED_CPU_SECONDS = 2.0
-CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
-
-
-def _proc_stat(pid: int) -> list[str] | None:
-    """`/proc/<pid>/stat` fields after the command name, or None once the process is gone."""
-    try:
-        raw = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    # The command name is parenthesised and may itself contain spaces or parentheses.
-    return raw[raw.rindex(")") + 2 :].split()
-
-
-def _tree(root: int) -> dict[int, list[str]]:
-    """Stat fields of `root` and every live descendant, by pid."""
-    parent_of: dict[int, int] = {}
-    stats: dict[int, list[str]] = {}
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        fields = _proc_stat(int(entry.name))
-        if fields is None:
-            continue
-        stats[int(entry.name)] = fields
-        parent_of[int(entry.name)] = int(fields[1])
-    members = {root} if root in stats else set()
-    grew = True
-    while grew:
-        grew = False
-        for pid, ppid in parent_of.items():
-            if ppid in members and pid not in members:
-                members.add(pid)
-                grew = True
-    return {pid: stats[pid] for pid in members}
-
-
-def _wants_cpu(pid: int) -> bool:
-    """Whether any thread of pid is runnable (`R`) or in uninterruptible I/O (`D`).
-
-    Per thread, not per process: cupcake's main thread sleeps on a futex while its workers do
-    the evaluation, so the process line alone reads `S` for a tree that is starved. `D` counts
-    because the step also runs under idle I/O priority, where waiting for the disk is starvation
-    too.
-    """
-    try:
-        tasks = list(Path(f"/proc/{pid}/task").iterdir())
-    except OSError:
-        return False
-    for task in tasks:
-        try:
-            raw = (task / "stat").read_text()
-        except OSError:
-            continue
-        if raw[raw.rindex(")") + 2 :].split()[0] in ("R", "D"):
-            return True
-    return False
-
-
-def _tree_cpu_seconds(tree: dict[int, list[str]]) -> float:
-    # utime, stime, and the reaped children's cutime, cstime: fields 14-17 of stat, which are
-    # 11-14 once the pid and command name are stripped.
-    return sum(sum(int(f) for f in fields[11:15]) for fields in tree.values()) / CLOCK_TICKS
 
 
 def run_bounded(
     argv: list[str], payload: bytes, env: dict[str, str] | None
 ) -> tuple[int, bytes, bytes]:
-    """Run argv on payload; raise TimeoutExpired only for a tree that is hung, not starved."""
-    proc = subprocess.Popen(
+    """Run argv on payload; raise `starved_or_hung.NoAnswer` (a TimeoutExpired) only for a tree
+    that is hung, spinning, or starved past MAX_STARVED_WINDOWS -- its `str()` says which."""
+    result = starved_or_hung.run(
         argv,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        input=payload,
         env=env,
         cwd=str(REPO),
+        window=EVAL_WINDOW_SECONDS,
+        max_windows=MAX_STARVED_WINDOWS,
+        note=lambda line: print(f"[test-cupcake-hook-shim] {line}", file=sys.stderr, flush=True),
     )
-    pending: bytes | None = payload
-    cpu_before = 0.0
-    for _ in range(MAX_STARVED_WINDOWS):
-        try:
-            stdout, stderr = proc.communicate(pending, timeout=EVAL_WINDOW_SECONDS)
-            return proc.returncode, stdout, stderr
-        except subprocess.TimeoutExpired:
-            pending = None
-            tree = _tree(proc.pid)
-            cpu_now = _tree_cpu_seconds(tree)
-            runnable = any(_wants_cpu(pid) for pid in tree)
-            used = cpu_now - cpu_before
-            cpu_before = cpu_now
-            if not (runnable and used < STARVED_CPU_SECONDS):
-                break
-            print(
-                f"[test-cupcake-hook-shim] note: an evaluation was runnable but got "
-                f"{used:.1f}s of CPU in {EVAL_WINDOW_SECONDS}s -- starved, not hung; waiting",
-                file=sys.stderr,
-            )
-    # The whole tree: cupcake and its signal children hold the output pipes, so killing only the
-    # shell would leave communicate() waiting on them.
-    for pid in _tree(proc.pid):
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGKILL)
-    stdout, stderr = proc.communicate()
-    raise subprocess.TimeoutExpired(argv, EVAL_WINDOW_SECONDS, stdout, stderr)
+    return result.returncode, result.stdout, result.stderr
 
 
 def run(mode: str, command: str, env: dict[str, str] | None = None,

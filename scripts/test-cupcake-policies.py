@@ -18,8 +18,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import cupcake_eval_harness as harness  # noqa: E402  (the engine argv and event shape)
+import starved_or_hung  # noqa: E402  (a timed-out eval judged as hung, spinning or starved)
 
-# scripts/check-no-timeouts.py holds every subprocess timeout at or under 30s.
+# scripts/check-no-timeouts.py holds every subprocess timeout at or under 30s. This is one window;
+# an eval that is runnable but starved of CPU gets more of them (scripts/starved_or_hung.py).
 CASE_TIMEOUT_SECONDS = 30
 
 # Every `cupcake eval` runs `opa build -t wasm -O 2` on the rulebook twice (project and global).
@@ -41,7 +43,96 @@ def cupcake_eval_argv(real_opa: str | None = _REAL_OPA) -> list[str]:
 
 
 class CaseTimedOut(Exception):
-    """A case whose eval did not answer within CASE_TIMEOUT_SECONDS."""
+    """A case whose eval did not answer: hung, spinning, or starved past its windows.
+
+    `str()` is `starved_or_hung.NoAnswer`'s verdict and the reading behind it."""
+
+
+class CaseNoVerdict(CaseTimedOut):
+    """A case whose eval answered, wrongly, after a signal it read ran out of time.
+
+    Cupcake gives each signal a few seconds (`timeout_seconds` in .cupcake/rulebook.yml, 5 s for a
+    discovered one) and then evaluates without it: `worktree_branches` missing is a deny, so the
+    `allow-git-c-commit-*-from-main-session` cases came back denied under the policy stage's
+    SCHED_IDLE at load 56, with "Signal 'worktree_branches' failed: Signal execution timed out" on
+    stderr. `rego_compile_check` out of its own 4.2 s answers `unchecked`, an allow, which only
+    cupcake's debug trace shows. Either way the verdict was not computed from the signal, so the
+    case is run again rather than reported as a wrong verdict. `signals` names the signals that
+    cupcake dropped, for `signal_cost`."""
+
+    def __init__(self, reading: str, signals: tuple[str, ...] = (), event: dict | None = None,
+                 env: dict[str, str] | None = None):
+        super().__init__(reading)
+        self.signals = signals
+        self.event = event
+        self.env = env
+
+
+SIGNAL_TIMEOUT_RE = re.compile(r"Signal '([^']+)' failed: Signal execution timed out")
+# A signal value in cupcake's debug trace that says the signal ran out of time and judged nothing.
+# The trace prints each value Rust-escaped on the line after the signal's name.
+UNJUDGED_SIGNAL_RE = re.compile(
+    r"^\s+- (?P<name>[\w-]+): .*\n\s+→ \"(?P<value>REGOCHECK\\tunchecked\\t[^\n]*?"
+    r"(?:timed out|no time left)[^\n]*)\"$", re.MULTILINE)
+# A dropped discovered signal's budget, measured against cupcake 0.5.2 (.cupcake/rulebook.yml).
+DISCOVERED_SIGNAL_TIMEOUT_SECONDS = 5.0
+_DEBUG_ROOT = Path(tempfile.mkdtemp(prefix="cupcake-policy-regression-debug-"))
+atexit.register(shutil.rmtree, _DEBUG_ROOT, True)
+
+
+def no_verdict_reading(output: str, debug_dir: Path) -> tuple[str, tuple[str, ...]] | None:
+    """(what ran out of time, the signals cupcake dropped) when the eval's verdict was reached
+    without a signal it read; None when every signal answered."""
+    dropped = tuple(dict.fromkeys(SIGNAL_TIMEOUT_RE.findall(output)))
+    parts = [f"signal {name} timed out inside cupcake" for name in dropped]
+    for trace in sorted(debug_dir.glob("*.txt")) if debug_dir.is_dir() else ():
+        text = trace.read_text(encoding="utf-8", errors="replace")
+        for match in UNJUDGED_SIGNAL_RE.finditer(text):
+            reason = match.group("value").split("\\n", 1)[-1]
+            parts.append(f"signal {match.group('name')} answered unchecked ({reason})")
+    if not parts:
+        return None
+    pressure = starved_or_hung.cpu_pressure()
+    return "; ".join(parts) + (f", {pressure}" if pressure else ""), dropped
+
+
+def signal_timeout_seconds(name: str) -> float:
+    """The `timeout_seconds` .cupcake/rulebook.yml gives `name`, or a discovered signal's 5 s."""
+    try:
+        rulebook = (REPO_ROOT / ".cupcake" / "rulebook.yml").read_text(encoding="utf-8")
+    except OSError:
+        return DISCOVERED_SIGNAL_TIMEOUT_SECONDS
+    found = re.search(rf"^  {re.escape(name)}:\n(?:    .*\n)*?    timeout_seconds: ([0-9.]+)", rulebook,
+                      re.MULTILINE)
+    return float(found.group(1)) if found else DISCOVERED_SIGNAL_TIMEOUT_SECONDS
+
+
+def signal_cost(name: str, event: dict, env: dict[str, str]) -> str:
+    """Run signal `name` on its own on `event`, outside cupcake and its timeout, and say whether
+    the time it ran out of inside cupcake was the machine's or its own.
+
+    CPU time, not wall: a starved signal takes long in wall and little in CPU. CPU time is inflated
+    by contention too (test-push-authorization-signal.py measured 40% between runs of the same
+    work), which is why "regression" needs the CPU alone to reach the whole timeout."""
+    import resource
+
+    script = REPO_ROOT / ".cupcake" / "signals" / f"{name}.sh"
+    if not script.is_file():
+        return f"signal {name}: no {script.name} to run on its own"
+    limit = signal_timeout_seconds(name)
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    try:
+        result = starved_or_hung.run(["bash", str(script)], input=json.dumps(event), text=True,
+                                     env=env, cwd=REPO_ROOT, note=lambda _line: None)
+    except starved_or_hung.NoAnswer as exc:
+        return f"signal {name} run on its own gave no answer either -- {exc}"
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+    if cpu >= limit:
+        return (f"signal {name} run on its own spent {cpu:.2f} s of CPU, at or over its {limit:g} s "
+                f"timeout: a regression in the signal, not load (exit {result.returncode})")
+    return (f"signal {name} run on its own spent {cpu:.2f} s of CPU against its {limit:g} s timeout: "
+            f"starved, not a regression (exit {result.returncode})")
 
 
 @dataclass(frozen=True)
@@ -506,29 +597,40 @@ def run_case(case: PolicyCase) -> None:
     if _REAL_OPA:
         env["ER_OPA_REAL"] = _REAL_OPA
 
+    # The debug trace holds every signal's value, which is where an `unchecked` that ran out of
+    # time shows (CaseNoVerdict). A fresh directory per attempt, so a retry reads its own trace.
+    debug_dir = Path(tempfile.mkdtemp(prefix=re.sub(r"[^\w.-]", "_", case.name[:60]) + "-", dir=_DEBUG_ROOT))
     try:
-        result = subprocess.run(
-            cupcake_eval_argv(),
+        result = starved_or_hung.run(
+            cupcake_eval_argv() + ["--debug-files", "--debug-dir", str(debug_dir)],
             cwd=REPO_ROOT,
             input=json.dumps(event),
             text=True,
-            capture_output=True,
-            check=False,
-            timeout=CASE_TIMEOUT_SECONDS,
             env=env,
+            window=CASE_TIMEOUT_SECONDS,
+            note=lambda line: print(f"{case.name}: {line}", file=sys.stderr, flush=True),
         )
-    except subprocess.TimeoutExpired as exc:
-        raise CaseTimedOut(case.name) from exc
+    except starved_or_hung.NoAnswer as exc:
+        shutil.rmtree(debug_dir, ignore_errors=True)
+        raise CaseTimedOut(str(exc)) from exc
     output = result.stdout + result.stderr
     allowed = result.returncode == 0
+    problem = None
     if allowed != case.should_allow:
-        raise AssertionError(
-            f"{case.name}: expected allow={case.should_allow}, got returncode={result.returncode}\n{output}"
-        )
-    if case.expected_text and case.expected_text not in output:
-        raise AssertionError(f"{case.name}: missing {case.expected_text!r}\n{output}")
-    if case.absent_text and case.absent_text in output:
-        raise AssertionError(f"{case.name}: unexpected {case.absent_text!r}\n{output}")
+        problem = f"{case.name}: expected allow={case.should_allow}, got returncode={result.returncode}\n{output}"
+    elif case.expected_text and case.expected_text not in output:
+        problem = f"{case.name}: missing {case.expected_text!r}\n{output}"
+    elif case.absent_text and case.absent_text in output:
+        problem = f"{case.name}: unexpected {case.absent_text!r}\n{output}"
+    # Only a wrong answer is looked into: a right one reached without a signal is what it was
+    # before this check existed.
+    missing = no_verdict_reading(output, debug_dir) if problem else None
+    shutil.rmtree(debug_dir, ignore_errors=True)
+    if missing:
+        reading, dropped = missing
+        raise CaseNoVerdict(f"no verdict: {reading}", dropped, event, env)
+    if problem:
+        raise AssertionError(problem)
 
 
 # Rego unit suites that scripts/check.sh's per-suite `opa test` list does not run. A new suite
@@ -4036,41 +4138,66 @@ def pool_width(n_cases: int, permitted: int | None, load1: float | None, machine
     return max(1, min(width, n_cases))
 
 
+# How many times a case with no verdict is run again after the pool, one at a time.
+RETRY_ATTEMPTS = 3
+
+
 def run_cases(cases: Sequence[PolicyCase], runner: Callable[[PolicyCase], None], width: int,
               log: Callable[[str], None] = lambda line: print(line, file=sys.stderr, flush=True)) -> list[str]:
-    """Run every case on the pool, re-run each timed-out one once on its own, return the failures.
+    """Run every case on the pool, re-run each one that gave no verdict on its own, return the
+    failures.
 
-    A timeout inside the pool says the machine was busy as often as it says the case hung, so it
-    gets a second attempt after the pool has drained, alone, with nothing of this suite competing
-    with it. That attempt is logged. A case that times out again fails, so a real hang in a policy
-    or a signal is still a red gate and not a silent retry loop.
+    A case's eval is already judged when its window expires (scripts/starved_or_hung.py): one
+    that is runnable but starved of CPU is waited on, and only one that is asleep, spinning, or
+    starved past its windows reaches here. A case whose eval answered wrongly after a signal ran out
+    of time (CaseNoVerdict) reaches here too. Each gets up to RETRY_ATTEMPTS more attempts after the
+    pool has drained, one at a time, with nothing of this suite competing with it -- which says
+    nothing about the rest of the machine, so the failure carries the last attempt's own reading
+    (hung, spinning, starved, or the signal that ran out of time) rather than calling every second
+    timeout a hang. A hung or spinning reading is not load and is not tried again. A signal that ran
+    out of time on every attempt is run on its own (`signal_cost`), which says whether its CPU cost
+    fits its timeout (starved) or not (a regression). A wrong verdict with every signal answered
+    fails at once: that is a real one.
 
     Every failing case is reported, not only the first to finish: a rule change that moves several
     verdicts at once should be read as one list.
     """
     failures: list[str] = []
-    timed_out: list[PolicyCase] = []
+    timed_out: list[tuple[PolicyCase, str]] = []
     with ThreadPoolExecutor(max_workers=max(1, width)) as pool:
         futures = {pool.submit(runner, case): case for case in cases}
         for future in as_completed(futures):
             try:
                 future.result()
-            except CaseTimedOut:
-                timed_out.append(futures[future])
+            except CaseTimedOut as exc:
+                timed_out.append((futures[future], str(exc)))
             except AssertionError as exc:
                 failures.append(str(exc))
-    for case in sorted(timed_out, key=lambda c: c.name):
-        log(f"retry: {case.name} timed out after {CASE_TIMEOUT_SECONDS}s in the pool; "
-            "running it once more on its own")
-        try:
-            runner(case)
-        except CaseTimedOut:
-            failures.append(f"{case.name}: timed out after {CASE_TIMEOUT_SECONDS}s twice, the second "
-                            "time running alone -- a hang, not load")
-        except AssertionError as exc:
-            failures.append(str(exc))
-        else:
-            log(f"retry: {case.name} passed on its own")
+    for case, reading in sorted(timed_out, key=lambda pair: pair[0].name):
+        last: CaseTimedOut | None = None
+        for attempt in range(1, RETRY_ATTEMPTS + 1):
+            log(f"retry: {case.name} gave no verdict ({reading}); attempt {attempt} of "
+                f"{RETRY_ATTEMPTS} with no other case of this suite running")
+            try:
+                runner(case)
+            except CaseTimedOut as exc:
+                last, reading = exc, str(exc)
+                if reading.startswith(("hung:", "spinning:")):
+                    break
+                continue
+            except AssertionError as exc:
+                failures.append(str(exc))
+            else:
+                log(f"retry: {case.name} passed on its own")
+            last = None
+            break
+        if last is None:
+            continue
+        detail = str(last)
+        if isinstance(last, CaseNoVerdict) and last.event is not None:
+            detail += "".join(f"; {signal_cost(name, last.event, last.env or {})}" for name in last.signals)
+        failures.append(f"{case.name}: no verdict in the pool or in {attempt} attempt(s) after it with "
+                        f"no other case of this suite running -- {detail}")
     return failures
 
 
@@ -4092,27 +4219,79 @@ def selftest() -> int:
     expect("override", pool_width(176, 8, 36.6, 16, "5"), 5)
     expect("junk override ignored", pool_width(176, 8, 0.0, 16, "lots"), 8)
 
-    # Retry: a case that times out once passes on its retry and is logged; one that times out twice
-    # fails; an ordinary failure is not retried.
+    # Retry: a case with no verdict is run again, up to RETRY_ATTEMPTS times, and passes once it
+    # answers rightly; a hung one is tried once more and no further; a wrong verdict with every
+    # signal answered is not retried.
     attempts: dict[str, int] = {}
 
     def fake_runner(case: PolicyCase) -> None:
         attempts[case.name] = attempts.get(case.name, 0) + 1
         if case.name == "flaky" and attempts[case.name] == 1:
-            raise CaseTimedOut(case.name)
+            raise CaseTimedOut("starved: 0.2s of CPU in 30s")
         if case.name == "hang":
-            raise CaseTimedOut(case.name)
+            raise CaseTimedOut("hung: 0.0s of CPU in 30s, a thread runnable in 0 of 5 samples")
+        if case.name == "starved":
+            raise CaseTimedOut("starved: runnable but starved for 8 windows of 30s")
+        # The failed pre-push's `allow-git-c-commit-*-from-main-session` cases: a deny because
+        # worktree_branches ran out of time, here three times, then the allow they should give.
+        if case.name == "signal-starved" and attempts[case.name] <= 3:
+            raise CaseNoVerdict("no verdict: signal worktree_branches timed out inside cupcake")
+        if case.name == "signal-always":
+            raise CaseNoVerdict("no verdict: signal rego_compile_check answered unchecked (the check timed out)")
         if case.name == "wrong":
             raise AssertionError("wrong: expected allow=True")
 
     logged: list[str] = []
-    fake_cases = [PolicyCase(n, "true", True) for n in ("ok", "flaky", "hang", "wrong")]
+    fake_cases = [PolicyCase(n, "true", True)
+                  for n in ("ok", "flaky", "hang", "starved", "signal-starved", "signal-always", "wrong")]
     failures = run_cases(fake_cases, fake_runner, 4, logged.append)
-    expect("attempts", attempts, {"ok": 1, "flaky": 2, "hang": 2, "wrong": 1})
-    expect("failures", sorted(f.split(":")[0] for f in failures), ["hang", "wrong"])
-    expect("hang named as a hang", any("twice" in f for f in failures if f.startswith("hang")), True)
+    expect("attempts", attempts, {"ok": 1, "flaky": 2, "hang": 2, "starved": 1 + RETRY_ATTEMPTS,
+                                  "signal-starved": 4, "signal-always": 1 + RETRY_ATTEMPTS, "wrong": 1})
+    expect("failures", sorted(f.split(":")[0] for f in failures), ["hang", "signal-always", "starved", "wrong"])
+    expect("hang named as a hang", any("-- hung:" in f for f in failures if f.startswith("hang")), True)
+    # The failed pre-push called a second timeout "a hang, not load" whatever the machine was
+    # doing. A case starved on every attempt is reported as starved.
+    expect("starved named as starved, not a hang",
+           [("-- starved:" in f, "hung" in f) for f in failures if f.startswith("starved")], [(True, False)])
+    expect("a signal out of time on every attempt names the signal",
+           any("rego_compile_check answered unchecked" in f for f in failures if f.startswith("signal-always")),
+           True)
+    expect("no failure claims 'a hang, not load'", any("a hang, not load" in f for f in failures), False)
     expect("retry logged", sum("retry: flaky" in line for line in logged), 2)
-    expect("retry of a real hang logged", any("retry: hang timed out" in line for line in logged), True)
+    expect("retry of a real hang logged with its reading",
+           any("retry: hang gave no verdict (hung:" in line for line in logged), True)
+
+    # The no-verdict reading, on the two shapes the failed pre-pushes printed.
+    dropped_out = ("{\"hookSpecificOutput\":{}}\n\x1b[31mERROR\x1b[0m Signal 'worktree_branches' failed: "
+                   "Signal execution timed out\n")
+    with tempfile.TemporaryDirectory(prefix="no-verdict-selftest-") as tmp:
+        empty = Path(tmp) / "empty"
+        empty.mkdir()
+        got = no_verdict_reading(dropped_out, empty)
+        expect("a dropped signal is no verdict",
+               (got is not None and "signal worktree_branches timed out inside cupcake" in got[0],
+                got[1] if got else None), (True, ("worktree_branches",)))
+        expect("every signal answered is a verdict", no_verdict_reading("{}\n", empty), None)
+        traced = Path(tmp) / "traced"
+        traced.mkdir()
+        (traced / "trace.txt").write_text(
+            "  - rego_compile_check: ./.cupcake/signals/rego_compile_check.sh (4790ms)\n"
+            "    → \"REGOCHECK\\tunchecked\\t/r/.cupcake/policies/claude/p.rego\\nthe check timed out\"\n"
+            "  - other: ./.cupcake/signals/other.sh (3ms)\n    → \"REGOCHECK\\tunchecked\\t/r/p.rego\\n"
+            "cupcake or opa is not on PATH\"\n", encoding="utf-8")
+        got = no_verdict_reading("{}\n", traced)
+        expect("an unchecked that ran out of time is no verdict, one that could not run is not",
+               got[0].split(",")[0] if got else None,
+               "signal rego_compile_check answered unchecked (the check timed out)")
+    expect("a registered signal's timeout", signal_timeout_seconds("worktree_branches"), 3.0)
+    expect("a discovered signal's timeout", signal_timeout_seconds("rego_compile_check"),
+           DISCOVERED_SIGNAL_TIMEOUT_SECONDS)
+    cost = signal_cost("worktree_branches", {"tool_input": {"command": "true"}},
+                       {**os.environ, "CUPCAKE_WORKTREE_BRANCHES_OVERRIDE": "worktree /x\n"})
+    expect("a cheap signal run on its own reads as starved", "starved, not a regression" in cost, True)
+
+    # The judge behind CaseTimedOut, on numbers and on real children (scripts/starved_or_hung.py).
+    problems.extend(starved_or_hung.selftest())
 
     # The compile cache, against a fake `opa` that counts its compiles. Same tree in two different
     # directories hits; one changed byte misses; a non-build call passes straight through.
