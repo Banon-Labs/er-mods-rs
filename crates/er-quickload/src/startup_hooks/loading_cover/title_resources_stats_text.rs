@@ -1,6 +1,10 @@
 use super::*;
 use core::sync::atomic::AtomicUsize;
 use er_game_base::reentry::ReentryLatch;
+use er_quit_menu_core::scaleform_html::{
+    decode_scaleform_html_line, merge_scaleform_html_utf16_lines, nul_terminated_utf16,
+    scaleform_html_body,
+};
 
 pub(crate) fn install_title_menu_resource_acquire_observer_hook() {
     if TITLE_MENU_RESOURCE_ACQUIRE_INSTALLED.load(Ordering::SeqCst) != 0
@@ -886,10 +890,6 @@ pub(crate) unsafe extern "system" fn player_game_data_name_getter_hook(pgd: usiz
     override_ptr
 }
 
-fn nul_terminated_utf16(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(core::iter::once(0)).collect()
-}
-
 fn profile_editor_live_layout() -> Option<er_gfx::profile_05_010_layout::Profile05_010Layout> {
     let dir = std::env::var_os("ER_PROFILE_05_010_EDITOR_DIR")?;
     if dir.is_empty() {
@@ -1036,24 +1036,6 @@ pub(crate) fn build_loaded_char_attributes() -> Option<[i32; STATS_ATTR_COUNT]> 
 /// this compatibility name keeps the startup-hook callsite stable.
 pub(crate) use er_loading_portrait_core::build_title_stats_compact_html_utf16 as build_stats_compact_html_utf16;
 
-fn decode_scaleform_html_line(line: &[u16]) -> Option<String> {
-    let body = line.strip_suffix(&[0]).unwrap_or(line);
-    if body.is_empty() {
-        return None;
-    }
-    String::from_utf16(body).ok().filter(|s| !s.is_empty())
-}
-
-fn scaleform_html_body(line: &str) -> (&str, bool) {
-    if let Some(rest) = line.strip_prefix("<p align=\"")
-        && let Some((_align, body)) = rest.split_once("\">")
-        && let Some(body) = body.strip_suffix("</p>")
-    {
-        return (body, true);
-    }
-    (line, false)
-}
-
 fn scaleform_html_escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -1067,35 +1049,6 @@ fn scaleform_html_escape_text(text: &str) -> String {
         }
     }
     out
-}
-
-fn merge_scaleform_html_utf16_lines(first: &[u16], second: &[u16]) -> Vec<u16> {
-    let Some(first) = decode_scaleform_html_line(first) else {
-        return second.to_vec();
-    };
-    let Some(second) = decode_scaleform_html_line(second) else {
-        return first.encode_utf16().chain(core::iter::once(0)).collect();
-    };
-    let (first, _) = scaleform_html_body(&first);
-    let (second, _) = scaleform_html_body(&second);
-    let merged = format!(
-        "<p align=\"left\">{first} <font size=\"16\" color=\"#8f887a\">/</font> {second}</p>"
-    );
-    merged.encode_utf16().chain(core::iter::once(0)).collect()
-}
-
-#[allow(dead_code)] // Retained: Block (<br>) layout variant of the live inline merge; the two Scaleform-HTML shapes are kept side by side.
-fn merge_scaleform_html_utf16_block(first: &[u16], second: &[u16]) -> Vec<u16> {
-    let Some(first) = decode_scaleform_html_line(first) else {
-        return second.to_vec();
-    };
-    let Some(second) = decode_scaleform_html_line(second) else {
-        return first.encode_utf16().chain(core::iter::once(0)).collect();
-    };
-    let (first, _) = scaleform_html_body(&first);
-    let (second, _) = scaleform_html_body(&second);
-    let merged = format!("<p align=\"left\">{first}<br>{second}</p>");
-    merged.encode_utf16().chain(core::iter::once(0)).collect()
 }
 
 /// Profile/save slot count on the ProfileSelect screen.
